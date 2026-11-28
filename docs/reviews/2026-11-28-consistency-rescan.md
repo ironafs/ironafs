@@ -53,7 +53,7 @@ A Claude verification agent (`claude-code:claude-opus-5-5`, read-only, in a clon
 
 ## Every finding
 
-The findings' full text is the seats' own; this table gives where each goes. `G1` to `G12` are the rescan issues below; the verification's group 8 is split into `G8a` (class I) and `G8b` (class S), and `N1` is a finding the controller made while verifying. Every finding is `origin: pre-existing`: each is a retrospective finding on a landed merge. Kinds follow `docs/workflow.md` §3, step 7.
+The findings' full text is the seats' own; this table gives where each goes. `G1` to `G12` are the rescan issues below; the verification's group 8 is split into `G8a` (class I) and `G8b` (class S), R10 has its own class S brief `G6b`, and `N1` is a finding the controller made while verifying. Every finding is `origin: pre-existing`: each is a retrospective finding on a landed merge. Kinds follow `docs/workflow.md` §3, step 7.
 
 | Id | Merge | Seat's severity | Kind | Where, at the merge | Decision at 6c2388c | Goes to |
 |---|---|---|---|---|---|---|
@@ -66,7 +66,7 @@ The findings' full text is the seats' own; this table gives where each goes. `G1
 | R7 | `86c78e4` | minor | correctness | `crates/xtask/src/cell/definition.rs:651-664` | confirmed, present | G6 |
 | R8 | `86c78e4` | minor | consistency between parts | `crates/xtask/tests/fixtures/cell/pins-{duplicate,floating,no-arm64,other-version,query,real-cell,short-digest,trusted,two-errors,userinfo}.txt`; `crates/xtask/src/cell/definition/tests.rs:64-206` | partly | G6 |
 | R9 | `86c78e4` | minor | consistency between parts | `crates/xtask/src/cell/definition/tests.rs:312` | confirmed, present | G6; its `run_dir` part on #177 (comment) |
-| R10 | `86c78e4` | minor | correctness | `crates/xtask/src/cell/state.rs:190-193` | confirmed, present | G6 |
+| R10 | `86c78e4` | minor | correctness | `crates/xtask/src/cell/state.rs:190-193` | confirmed, present | G6b (class S) |
 | R11 | `86c78e4` | minor | consistency between parts | `crates/xtask/src/cell/state.rs:251` | confirmed, present | G6 |
 | R12 | `b260ec7` | minor | other | `crates/ironafs-test-support/src/property.rs:436-448`; `docs/reviews/2026-11-25-155-generator-labels.md:34-40` | confirmed, present | G7 |
 | R13 | `b260ec7` | minor | other | `crates/ironafs-test-support/src/source.rs:164-168`; `docs/reviews/2026-11-25-155-generator-labels.md:34-40` | confirmed, present | G7 |
@@ -165,6 +165,32 @@ Owner, 2026-11-28: "approve issues B and C and the #149 comment at 0332a1de". Ea
 
 ## The rescan's issue briefs
 
-RESCAN-BRIEFS-PENDING
+The verified findings were grouped into a parent issue and sub-issues, each a four-part brief, written by `claude-code:claude-opus-5-5`. Before drafting, the controller settled three points by research and a refute-first read (`codex:gpt-6.2-sol` at High, codex CLI, read-only, tracked-only snapshot of `6c2388c`; it agreed with each class decision and sharpened the acceptance texts of rulings 1 and 2, all accepted):
+
+- **R37(a).** Coding standards rule 4 ("Display messages are lowercase, with no trailing period") is read as sentence-style lowercase: established acronyms and the `U+XXXX` notation keep their spelling. Evidence: the reviewed config-syntax specification prescribes the hint "save the file as UTF-8 without a byte order mark" (`docs/specs/config-syntax.md:295`); the Rust API Guidelines' C-GOOD-ERR and the standard library's own messages ("invalid IPv4 address syntax", "invalid utf-8 sequence ..."). R37(a) is not a defect; R37(b), the missing sweep, stands.
+- **Group 8's class.** Split: G8a, the error constructors and R42's error kind, class I; G8b, the profile-limit predicate that keeps a decoded type within the depth and inline limits, class S.
+- **R39.** The specification row stays as written; the observer-driven unit case it names is added (class I), using the one `shaded` fixture through its parent alias.
+
+While checking the R37 ruling, the controller found N1: the hint for mixed and nested arrays differs from table 5.5 (class P, G12). Two further class decisions were taken before review: G1 is class S, as #170 is for the same kind of defect in check-seams; R28 is its own issue (G10).
+
+| Round, revision (SHA-256 prefix) | Review: `codex:gpt-6.2-sol` High, codex CLI, read-only; uncalibrated on IronAFS | Focused pass: `gemini:gemini-4-carbon-medium`, inlined, no tools; uncalibrated on IronAFS |
+|---|---|---|
+| 1, v1 `a282573f561c` | FAIL: 1 blocker, 22 majors, 2 minors | first attempt void (quota refusal, HTTP 429, no tokens); rerun after the reset on the same input: FAIL, 13 majors, 3 minors |
+| 2, fix round 1, v2 `0a40131e1e74` | FAIL: 0 blockers, 9 majors, 4 minors (V1-V13); of round 1's 25, 13 fixed and 12 partly; upheld all five partial refutations of Gemini findings at source | FAIL: 4 majors, 4 minors; the v2 fix diff split by draft into four inlined parts under the size cap, each with the round-1 findings and the author's dispositions |
+| 3, fix round 2, v3 `51527eb9dd5f` | FAIL: 0 blockers, 4 majors (W1 on G5, W2 on G6, W3 on G6b, W4 on G10), 2 minors (W5 on G11, W6 on the parent) | FAIL: 1 major (G6b, the same brief as W3), 1 minor (G8b); its second part passed |
+
+Quota headroom was not reported by either lane; Gemini's refusal reported a reset time only.
+
+- **Round 1.** Every finding was checked at source by the author before fixing; all 25 GPT findings were accepted. The blocker (GPT 11, origin: pre-existing in the draft, kind: correctness) was confirmed by the controller at `crates/xtask/src/files.rs:56-63`: `write_staged` can publish and then return a cleanup error, so after a failed state write the caller cannot know which file is on disk. R10 was split out of G6 into its own class S brief, G6b. Gemini's findings were accepted: eleven in full, five in part, each partial with its source evidence (Gemini 2: `Sizer::charge`'s defensive arm is unreachable, `crates/ironafs-xdr/src/encode.rs:584-595`; 3(b): setting `CC` in a unit test needs `unsafe` `set_var`, forbidden by `Cargo.toml:13`, `:28`; 5: a raw `r#cfg` is accepted today, `crates/xtask/src/seams.rs:527-528`, so its result is pinned until the design review decides; 12: the lossy path check keeps ASCII braces, `crates/xtask/src/bans.rs:1234`; 13: `Property::run`'s documented contract is kept).
+
+- **Rounds 2 and 3.** GPT ran in its round-1 session, resumed with each fix diff; Gemini ran fresh, inlined, each time with its own earlier findings and the author's dispositions. Every GPT and Gemini finding of rounds 2 and 3 was checked at source by the author and accepted; none was refuted.
+- **Convergence note, after round 3.** GPT: blockers 1, 0, 0; majors 22, 9, 4. Gemini: majors 13, 4, 1; minors 3, 4, 1. Open confirmed contract findings after round 3: GPT 6 (4 majors, 2 minors), Gemini 2. The last fix introduced few: the round-3 findings refine evidence the round-2 fixes added (where an observation is taken, which caller is driven, a prerequisite left implicit). The kinds narrowed to one: acceptance evidence that could pass without exercising the changed path.
+- **Stop rule.** Two fix rounds are done. The minors (W5, W6, Gemini v3-P1.2) were fixed with the seats' own replacement texts and recorded, with no further round (revision `fd1496278b4f`). The four briefs with a major left (G5, G6, G6b, G10) are not filed; a fix round 3 for each needs the owner's permission for that brief.
+- **Converged with nothing open:** G1, G2, G3, G4, G7, G8a, G9, G12 and the three comments; G8b, G11 and the parent after their minor fixes.
+
+### Measures
+
+- **Review runs per brief:** six family reviews of each brief, three per family (GPT one run per round; Gemini one run in round 1 and, from round 2, one part per group of drafts), plus one void Gemini attempt (a quota refusal, no tokens).
+- **Acceptance defects found at pickup or in code review:** none yet. No brief of this batch is filed at this record's commit; each is measured when its issue is picked up.
 
 This record was written by `claude-code:claude-opus-5-5` for the maintainer.
