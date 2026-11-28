@@ -91,6 +91,7 @@ the evidence that refutes it.
 | [2026-11-27-156-c4-disk-precursor-issue-brief](2026-11-27-156-c4-disk-precursor-issue-brief.md) | Issue #156: review of the brief for a phased `ironafs-disk` row in ADR 0004 C4 |
 | [2026-11-27-213-c4-disk-amendment](2026-11-27-213-c4-disk-amendment.md) | Issue #213: the phased `ironafs-disk` row and name identity in ADR 0004 C4, and its `check-deps` rules |
 | [2026-11-28-spec-status-issue-briefs](2026-11-28-spec-status-issue-briefs.md) | Review of the two issue briefs for the specification status rule and the status correction |
+| [2026-11-28-reuse-consistency-scope](2026-11-28-reuse-consistency-scope.md) | The consistency pass's scope, sibling readers, fix-round evidence and the whole-change read before landing |
 
 ADRs carry their review records in their own Review sections
 ([docs/adr/](../adr/README.md)).
