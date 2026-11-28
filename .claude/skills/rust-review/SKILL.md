@@ -72,8 +72,8 @@ review seats start.
 
   ```sh
   RE='(pub(\([^)]*\))?[[:space:]]+)?((const|async|unsafe|extern "[^"]*")[[:space:]]+)*fn[[:space:]]'
-  git diff <base> -- crates/ | grep -E "^[-+][[:space:]]*$RE"
-  git ls-files -z --others --exclude-standard -- crates/ |
+  git diff <base> -- crates/ fuzz/ | grep -E "^[-+][[:space:]]*$RE"
+  git ls-files -z --others --exclude-standard -- crates/ fuzz/ |
     xargs -0 grep -nE "^[[:space:]]*$RE" /dev/null
   ```
 

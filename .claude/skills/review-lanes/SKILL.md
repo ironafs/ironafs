@@ -131,7 +131,10 @@ and for implementer and fix-round briefs. A seat's brief then gives:
    and must not be argued, and what is already known.
 3. **The consistency pass** (`docs/workflow.md` §3a), named in the step 5
    seat's brief whenever any file is in scope: the path and changed-site
-   inventory and the comparisons `rust-review` sets.
+   inventory and the comparisons `rust-review` sets. For prose that changes
+   a contract, design or review rule, the brief names what it governs
+   (decisions, specs, skills, code and tests) and asks for the check
+   against each.
 4. **Output rules:** findings with location, defect, consequence and fix; no
    style nits; unverifiable claims go in `uncertain`.
 5. **Exclusions and scope**, before the artefact: "Do not read
@@ -243,7 +246,12 @@ a pass:
     any severity, how many of the last round's findings the last fix
     introduced, and any drift in the kind of defect found;
   - for each fix round past the second: your request, your recommendation,
-    and the owner's answer with its date.
+    and the owner's answer with its date;
+  - for each fix round, each fix's acceptance evidence (`docs/workflow.md`
+    §3, step 7);
+  - for a whole-change read (step 8): its pins (target base, pull request
+    head, candidate squash tree), the files read, the verdict, and any
+    basis for carrying it forward to a later candidate.
 - Only seats whose final verdict covers the landed tree go into
   `AI-Reviewed-by:` (ADR 0002).
 - Stop rule: stop patching when no blocker or major remains open, every
@@ -285,6 +293,6 @@ a pass:
   count.
 - Apply both merge gates of `docs/workflow.md` §3, step 8: a required
   seat's verdict that covers the landed tree, and, when triggered, the
-  whole-change read in a fresh session. Check the record for its pinned
-  range, files read and verdict, and that every fix verification concluded
+  whole-change read in a fresh session. Check the record for its pins,
+  files read and verdict, and that every fix verification concluded
   with its step 7 evidence. Credit follows ADR 0002.

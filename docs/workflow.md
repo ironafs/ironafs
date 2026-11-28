@@ -363,8 +363,9 @@ authoritative.
    a fresh session. For a step 7 fix verification, it pins the fix's own
    commits and includes each fix's acceptance evidence.
 7. **Fix rounds**: fix confirmed correctness and contract findings; review
-   only the fix's changes (step 8 names when the final verification reads
-   the whole change). Round 1 is the first review. One set of fixes
+   only the fix's changes (step 8 names when a whole-change read is also
+   required; it never replaces a fix round's scoped verification, which
+   keeps its acceptance evidence). Round 1 is the first review. One set of fixes
    submitted together is one fix round, even when several seats verify it;
    it counts once all its required verifications are conclusive and hold
    the acceptance evidence below. In the ordinary sequence, review round 3
@@ -463,8 +464,7 @@ authoritative.
    `AI-Reviewed-by:`. It pins the target base, the pull request head and the
    candidate squash tree, and reads the full substantive diff from that base
    to that tree. The record gives the pins, the files read and the verdict.
-   The whole-change read follows the latest merge of `main` into the branch
-   after substantive review began. If the PR head or target base moves,
+   If the PR head or target base moves,
    refresh the squash candidate and record its new pins. Repeat step 3's
    contract re-check when the target base moves. Repeat the whole-change
    read in a fresh session if the substantive diff or a contract it relies
