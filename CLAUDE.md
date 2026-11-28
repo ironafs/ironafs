@@ -11,7 +11,8 @@ The rules for every agent are in AGENTS.md:
 
 - Skills in `.claude/skills/`:
   - `rust-review`: the Rust house rules and the consistency pass. Use it
-    before committing Rust changes.
+    before committing Rust changes, and for every change in the pass's scope
+    (`docs/workflow.md` §3a).
   - `add-dependency`: use it before adding or upgrading any crate.
   - `wire-format`: use it for any wire message or on-disk format.
   - `phase-lifecycle`: use it at the start and exit of a phase of work.

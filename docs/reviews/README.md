@@ -91,6 +91,7 @@ the evidence that refutes it.
 | [2026-11-27-156-c4-disk-precursor-issue-brief](2026-11-27-156-c4-disk-precursor-issue-brief.md) | Issue #156: review of the brief for a phased `ironafs-disk` row in ADR 0004 C4 |
 | [2026-11-27-213-c4-disk-amendment](2026-11-27-213-c4-disk-amendment.md) | Issue #213: the phased `ironafs-disk` row and name identity in ADR 0004 C4, and its `check-deps` rules |
 | [2026-11-28-spec-status-issue-briefs](2026-11-28-spec-status-issue-briefs.md) | Review of the two issue briefs for the specification status rule and the status correction |
+| [2026-11-28-reuse-consistency-scope](2026-11-28-reuse-consistency-scope.md) | The consistency pass's scope, sibling readers, fix-round evidence and the whole-change read before landing |
 
 ADRs carry their review records in their own Review sections
 ([docs/adr/](../adr/README.md)).
@@ -114,7 +115,12 @@ record lists:
 - **from round 3 on:** the convergence note ([workflow](../workflow.md) §3,
   step 7), and for each fix round past the second, the controller's
   request, its recommendation, the owner's answer with its date, and the
-  controller's check of the updated note before that round.
+  controller's check of the updated note before that round;
+- **every fix round:** each fix's acceptance evidence ([workflow](../workflow.md)
+  §3, step 7);
+- **a whole-change read** ([workflow](../workflow.md) §3, step 8): its pins
+  (target base, pull request head, candidate squash tree), the files read,
+  the verdict, and any basis for carrying it forward to a later candidate.
 
 Records are written from the lanes' output and redacted: no paths outside the
 repository, hostnames, cell names, keys or other projects. Raw transcripts are
