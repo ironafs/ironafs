@@ -121,14 +121,17 @@ and for implementer and fix-round briefs. A seat's brief then gives:
 
 1. **What:** a commit range pinned by sha at both ends: for a first
    review, from the merge base (`$(git merge-base main <head>)..<head>`,
-   written out as shas); for a fix verification, the fix's own commits.
+   written out as shas); for a fix verification, the fix's own commits and
+   each fix's acceptance evidence; for step 8's whole-change read, the
+   target base, the pull request head and the candidate squash tree, the
+   entire substantive diff, in a fresh session.
    For a design in the working tree, the file and its sha256 prefix. And
    one bounded question.
 2. **Context:** the one-line repository description, decisions that are fixed
    and must not be argued, and what is already known.
-3. **The consistency pass** (`docs/workflow.md` §3a) as a named item when the
-   diff touches `crates/`: inventory every new function and compare it with its
-   neighbours.
+3. **The consistency pass** (`docs/workflow.md` §3a), named in the step 5
+   seat's brief whenever any file is in scope: the path and changed-site
+   inventory and the comparisons `rust-review` sets.
 4. **Output rules:** findings with location, defect, consequence and fix; no
    style nits; unverifiable claims go in `uncertain`.
 5. **Exclusions and scope**, before the artefact: "Do not read
@@ -243,9 +246,10 @@ a pass:
     and the owner's answer with its date.
 - Only seats whose final verdict covers the landed tree go into
   `AI-Reviewed-by:` (ADR 0002).
-- Stop rule: stop when a round produces no blocker or major, every
-  confirmed correctness or contract finding is resolved, whatever its
-  severity, and no judgement is pending or inconclusive. After two fix
+- Stop rule: stop patching when no blocker or major remains open, every
+  confirmed correctness or contract finding is resolved at any severity,
+  and no judgement is pending or inconclusive. Before landing, apply step 8,
+  including any whole-change read it requires. After two fix
   rounds on one change, split it, move the mechanism into specification
   items, redesign it, or record the blocker. A further fix round needs the
   owner's permission for that change alone: you ask, with the latest
@@ -268,7 +272,9 @@ a pass:
   fix round, under the stop rule above), or
   the change is split, redesigned or its blocker recorded; one that does
   not hold is closed as ruled and recorded, and any mechanism it asks for
-  becomes a specification item.
+  becomes a specification item. Once the tail is closed, complete any
+  whole-change read step 8 still requires; that read is not another full
+  round.
 - A part is converged when each required seat's last conclusive verdict
   covered its files at a pinned sha and no finding in them is open. Split
   it from the latest sha every required seat's verdict covers for those
@@ -277,6 +283,8 @@ a pass:
   own, with its own class and merge; its record carries the part's
   findings and their dispositions. The rest keeps the change's fix-round
   count.
-- Credit follows ADR 0002 unchanged. For class I and above, if no
-  required seat's final verdict covers the landed tree, a verification
-  round on the final diff comes before the merge.
+- Apply both merge gates of `docs/workflow.md` §3, step 8: a required
+  seat's verdict that covers the landed tree, and, when triggered, the
+  whole-change read in a fresh session. Check the record for its pinned
+  range, files read and verdict, and that every fix verification concluded
+  with its step 7 evidence. Credit follows ADR 0002.
