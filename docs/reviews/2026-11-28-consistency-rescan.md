@@ -9,7 +9,7 @@ It records three things:
 
 - **The rescan.** Eleven merges landed before #216 widened the consistency pass (`docs/workflow.md` §3a), and their review records name no pass, or describe one without naming its seat (#216's record, "Recording"). Each got one retrospective consistency seat. The seats reported 44 findings, which were verified at `6c2388c`.
 - **The briefs from #216's review.** Three issue briefs and one issue comment came out of the review that led to #216. Two briefs and the comment were filed; the third was dropped. Their reviews were kept outside the repository until this record.
-- **The rescan's issue briefs.** The verified findings were grouped into issue briefs, reviewed before filing (§3, step 3). That section is completed before this record leaves draft.
+- **The rescan's issue briefs.** The verified findings were grouped into issue briefs, reviewed before filing (§3, step 3). See "The rescan's issue briefs" below.
 
 ## The rescan seats
 
@@ -53,7 +53,7 @@ A Claude verification agent (`claude-code:claude-opus-5-5`, read-only, in a clon
 
 ## Every finding
 
-The findings' full text is the seats' own; this table gives where each goes. `G1` to `G12` are the rescan issues below; the verification's group 8 is split into `G8a` (class I) and `G8b` (class S), R10 has its own class S brief `G6b`, and `N1` is a finding the controller made while verifying. Every finding is `origin: pre-existing`: each is a retrospective finding on a landed merge. Kinds follow `docs/workflow.md` §3, step 7.
+The findings' full text is the seats' own; this table gives where each goes. `G1` to `G12` are the rescan issues below; the verification's group 8 is split into `G8a` (class I) and `G8b` (class S), R10 has its own class S brief `G6b`, and `N1` is a finding the controller made while checking the R37 ruling, before drafting. Every finding is `origin: pre-existing`: each is a retrospective finding on a landed merge. Kinds follow `docs/workflow.md` §3, step 7.
 
 | Id | Merge | Seat's severity | Kind | Where, at the merge | Decision at 6c2388c | Goes to |
 |---|---|---|---|---|---|---|
@@ -101,7 +101,7 @@ The findings' full text is the seats' own; this table gives where each goes. `G1
 | R42 | `c6c0bf9` | minor | correctness | `crates/ironafs-xdr/src/encode.rs:592` | partly: error kind only | G8a |
 | R43 | `c6c0bf9` | minor | other | `crates/ironafs-xdr/src/lib.rs:143`; `crates/ironafs-xdr/src/encode.rs` | partly; no action | none |
 | R44 | `c6c0bf9` | minor | consistency between parts | `crates/ironafs-xdr/tests/it/golden.rs:262-265`; `crates/ironafs-xdr/tests/it/roundtrip.rs:294-297` | confirmed, present | G9 |
-| N1 | (controller) | minor | contract | `crates/ironafs-config/src/syntax/error.rs:252`; `docs/specs/config-syntax.md:293` | found during verification: the mixed and nested array hint differs from the specification's table 5.5 | G12 |
+| N1 | (controller) | minor | contract | `crates/ironafs-config/src/syntax/error.rs:252`; `docs/specs/config-syntax.md:293` | found while checking the R37 ruling, before drafting: the mixed and nested array hint differs from the specification's table 5.5 | G12 |
 
 ## The briefs from #216's review
 
@@ -141,8 +141,12 @@ After round 3 (fix round 2):
 
 The two positions, as the seat received them (anonymised; neither family named):
 
-- **Finding 1.** A: "Issue C can accept green log-assertion plants. The first bullet explicitly requires the nonzero plant to fail. For the zero-exit omission and forbidden-result plants, it specifies the inputs and asks for run links, but never requires failure at the intended assertion. A deleted assertion could therefore leave a green run that satisfies the literal evidence requirement." B: Issue C's v3 acceptance bullet on the plants, quoted whole.
-- **Finding 2.** A: "#149's new fixtures allow a count-only completeness check. I checked the three cases against a comparator that verifies the range and count only. It rejects the omission and wrong range and accepts the excluded-only diff, exactly as v3 requires. It also accepts a report where one expected site is replaced by an unrelated site. The workflow requires completeness by identity." B: point 3 of the #149 comment's v3 text, quoted whole.
+- **Finding 1.** A: "Issue C can accept green log-assertion plants. The first bullet explicitly requires the nonzero plant to fail. For the zero-exit omission and forbidden-result plants, it specifies the inputs and asks for run links, but never requires failure at the intended assertion. A deleted assertion could therefore leave a green run that satisfies the literal evidence requirement." B, Issue C's v3 acceptance bullet:
+
+  > For each changed capture, isolated plants in PR CI: a command that emits a unique marker and returns nonzero must show the marker in the CI output and fail. For the log assertions, the command returns zero and one required result at a time is removed while the others stay present; each absence assertion gets a planted forbidden result. Later loop iterations and the second musl capture are exercised independently, so an earlier failure cannot mask them. The run links are recorded and the plants removed. Prerequisite: the rewritten captures, supplied by this issue.
+- **Finding 2.** A: "#149's new fixtures allow a count-only completeness check. I checked the three cases against a comparator that verifies the range and count only. It rejects the omission and wrong range and accepts the excluded-only diff, exactly as v3 requires. It also accepts a report where one expected site is replaced by an unrelated site. The workflow requires completeness by identity." B, point 3 of the #149 comment's v3 text:
+
+  > 3. **Scope.** Account for every changed path and site in the consistency-pass scope that issue A sets. Workflow steps and other unsupported kinds are listed as entries that need manual comparison. CI compares an independent expected inventory with the report's entry identities and fails for missing inputs, entries or parse results; a complete report can have zero candidates. Self-test cases show a changed workflow step and configuration file listed, and excluded paths (`LICENSE`, `LICENSES/`, lockfiles, `fuzz/seeds/`, `fuzz/corpus/`, prose) omitted. The expected inventory and the report are bound to the same pinned base and head. The completeness check runs against a report with one eligible site omitted while another remains, a report for the wrong range, and a fully inspected diff containing only excluded paths; the first two fail and the third passes. Issue A supplies the scope and blocks #149 in GitHub; #149 supplies the gate and fixtures.
 
 | Run | Seat | Verdict |
 |---|---|---|
@@ -160,16 +164,16 @@ Owner, 2026-11-28: "approve issues B and C and the #149 comment at 0332a1de". Ea
 
 ### Measures
 
-- **Review runs per brief filed:** Issue B, six family runs (three GPT, three Gemini; round 4 did not touch it); Issue C and the #149 comment, seven each (round 4 added one GPT run) and a share of one judgement.
+- **Review runs per brief filed:** Issue B, six family runs (three GPT, three Gemini; round 4 did not touch it); Issue C and the #149 comment, seven each (round 4 added one GPT run) and a share of one judgement, run twice (run 1 at the wrong tier, run 2 at max; run 2 is the ruling).
 - **Acceptance defects found at pickup or in code review:** none yet; #217, #218 and the #149 amendment are measured when picked up.
 
 ## The rescan's issue briefs
 
-The verified findings were grouped into a parent issue and sub-issues, each a four-part brief, written by `claude-code:claude-opus-5-5`. Before drafting, the controller settled three points by research and a refute-first read (`codex:gpt-6.2-sol` at High, codex CLI, read-only, tracked-only snapshot of `6c2388c`; it agreed with each class decision and sharpened the acceptance texts of rulings 1 and 2, all accepted):
+The verified findings were grouped into a parent issue and sub-issues, each a four-part brief, written by `claude-code:claude-opus-5-5`. Before drafting, the controller settled three points by research and a refute-first read (`codex:gpt-6.2-sol` at High, codex CLI, read-only, tracked-only snapshot of `6c2388c`, uncalibrated on IronAFS for this role; it agreed with each class decision and sharpened the acceptance texts of rulings 1 and 2, all accepted):
 
 - **R37(a).** Coding standards rule 4 ("Display messages are lowercase, with no trailing period") is read as sentence-style lowercase: established acronyms and the `U+XXXX` notation keep their spelling. Evidence: the reviewed config-syntax specification prescribes the hint "save the file as UTF-8 without a byte order mark" (`docs/specs/config-syntax.md:295`); the Rust API Guidelines' C-GOOD-ERR and the standard library's own messages ("invalid IPv4 address syntax", "invalid utf-8 sequence ..."). R37(a) is not a defect; R37(b), the missing sweep, stands.
 - **Group 8's class.** Split: G8a, the error constructors and R42's error kind, class I; G8b, the profile-limit predicate that keeps a decoded type within the depth and inline limits, class S.
-- **R39.** The specification row stays as written; the observer-driven unit case it names is added (class I), using the one `shaded` fixture through its parent alias.
+- **R39.** The specification row stays as written; the observer-driven unit case it names is added (class I), using the one `shaded` fixture through its parent alias. So R38's suggested direct import is not applied; only R38's module-doc fix stands (G9).
 
 While checking the R37 ruling, the controller found N1: the hint for mixed and nested arrays differs from table 5.5 (class P, G12). Two further class decisions were taken before review: G1 is class S, as #170 is for the same kind of defect in check-seams; R28 is its own issue (G10).
 
@@ -184,13 +188,23 @@ Quota headroom was not reported by either lane; Gemini's refusal reported a rese
 - **Round 1.** Every finding was checked at source by the author before fixing; all 25 GPT findings were accepted. The blocker (GPT 11, origin: pre-existing in the draft, kind: correctness) was confirmed by the controller at `crates/xtask/src/files.rs:56-63`: `write_staged` can publish and then return a cleanup error, so after a failed state write the caller cannot know which file is on disk. R10 was split out of G6 into its own class S brief, G6b. Gemini's findings were accepted: eleven in full, five in part, each partial with its source evidence (Gemini 2: `Sizer::charge`'s defensive arm is unreachable, `crates/ironafs-xdr/src/encode.rs:584-595`; 3(b): setting `CC` in a unit test needs `unsafe` `set_var`, forbidden by `Cargo.toml:13`, `:28`; 5: a raw `r#cfg` is accepted today, `crates/xtask/src/seams.rs:527-528`, so its result is pinned until the design review decides; 12: the lossy path check keeps ASCII braces, `crates/xtask/src/bans.rs:1234`; 13: `Property::run`'s documented contract is kept).
 
 - **Rounds 2 and 3.** GPT ran in its round-1 session, resumed with each fix diff; Gemini ran fresh, inlined, each time with its own earlier findings and the author's dispositions. Every GPT and Gemini finding of rounds 2 and 3 was checked at source by the author and accepted; none was refuted.
-- **Convergence note, after round 3.** GPT: blockers 1, 0, 0; majors 22, 9, 4. Gemini: majors 13, 4, 1; minors 3, 4, 1. Open confirmed contract findings after round 3: GPT 6 (4 majors, 2 minors), Gemini 2. The last fix introduced few: the round-3 findings refine evidence the round-2 fixes added (where an observation is taken, which caller is driven, a prerequisite left implicit). The kinds narrowed to one: acceptance evidence that could pass without exercising the changed path.
-- **Stop rule.** Two fix rounds are done. The minors (W5, W6, Gemini v3-P1.2) were fixed with the seats' own replacement texts and recorded, with no further round (revision `fd1496278b4f`). The four briefs with a major left (G5, G6, G6b, G10) are not filed; a fix round 3 for each needs the owner's permission for that brief.
-- **Converged with nothing open:** G1, G2, G3, G4, G7, G8a, G9, G12 and the three comments; G8b, G11 and the parent after their minor fixes.
+- **Convergence note, after round 3.** GPT: blockers 1, 0, 0; majors 22, 9, 4. Gemini: majors 13, 4, 1; minors 3, 4, 1. Open confirmed contract findings after round 3: GPT 6 (4 majors, 2 minors), Gemini 2. Introduced by the last fix: all eight round-3 findings (GPT W1-W6, Gemini v3-P1.1 and v3-P1.2) concern acceptance text added in fix round 2 (origin: introduced by fix round 2; kind: contract); none is a regression of an earlier fix. The kinds narrowed to one: acceptance evidence that could pass without exercising the changed path.
+- **Stop rule.** Two fix rounds are done. Seven briefs have a confirmed contract finding open: G5, G6, G6b and G10 a major each; G8b, G11 and the parent a minor each. The minors change acceptance meaning (not editorial), so fixing them is a fix round past the second too. None of the seven is filed; a fix round 3 for each needs the owner's permission for that brief. The seats' replacement texts for the three minors are drafted but not applied to the filing text.
+- **Converged with nothing open:** G1, G2, G3, G4, G7, G8a, G9, G12 and the three comments.
+- **Origin and kind.** Round 1's findings are origin: pre-existing in v1; rounds 2 and 3's findings are origin: introduced by the preceding fix round. All are kind: contract except GPT 11 (correctness).
 
 ### Measures
 
 - **Review runs per brief:** six family reviews of each brief, three per family (GPT one run per round; Gemini one run in round 1 and, from round 2, one part per group of drafts), plus one void Gemini attempt (a quota refusal, no tokens).
 - **Acceptance defects found at pickup or in code review:** none yet. No brief of this batch is filed at this record's commit; each is measured when its issue is picked up.
+
+## Record review
+
+| Round, record commit | Seat | Verdict |
+|---|---|---|
+| 1, `a44b1da` | `glm:glm-5.4` High, review of `6c2388c..a44b1da` with read-only repository tools in a tracked-only clone, given the seats' gate lines, the verification, the 44 findings and the #216 rounds as evidence; uncalibrated on IronAFS for this role; gate passed | FAIL: 2 majors (the judgement seat's tier; no origin or kind tags), 12 minors |
+| 2, `92c4013` (fixes `53a7784` and the briefs section `92c4013`) | the same seat, its session resumed, the same lane sentinel | PASS: the 14 findings fixed; 9 minors on the new text |
+
+Quota headroom was not reported. Round 2's nine minors (both positions of the judgement quoted in full; the judgement counted as run twice; a stale forward reference; origin and kind tags for the briefs' rounds; the count of findings the last fix introduced; one provenance for N1; R38's import against the R39 ruling; the round-3 minors classed as contract fixes needing the owner's permission; the uncalibrated note on the rulings read) were fixed in the commit after `92c4013`, under the stop rule, with no further round. The eighth corrected the controller: the briefs' round-3 minors change acceptance meaning, so applying them is a fix round past the second.
 
 This record was written by `claude-code:claude-opus-5-5` for the maintainer.
