@@ -10,6 +10,35 @@ use super::{NEXTEST_RELEASE, Refused, Stage, WINDOWS_MISSING, held, nextest_rele
 use crate::Error;
 use crate::bans::canary::differences;
 
+/// The `curl` options that take an argument, as the install step may
+/// write them: each is consumed with its argument, so neither can stand for
+/// the download URL.
+const CURL_ARGUMENTS: &[&str] = &[
+    "-o",
+    "--output",
+    "-e",
+    "--referer",
+    "-H",
+    "--header",
+    "-A",
+    "--user-agent",
+    "--proto",
+    "-d",
+    "--data",
+    "-u",
+    "--user",
+    "-x",
+    "--proxy",
+    "-w",
+    "--write-out",
+    "--retry",
+    "-m",
+    "--max-time",
+    "--connect-timeout",
+    "-r",
+    "--range",
+];
+
 /// Why `ci.yml`'s nextest install step does not name `NEXTEST_RELEASE`
 /// in both its archive assignment and its download URL, each on a line the
 /// shell runs, if it does not; a missing step is a problem too.
@@ -29,25 +58,40 @@ fn ci_pin_problem(workflow: &str) -> Option<String> {
     let archive = format!("archive=cargo-nextest-{NEXTEST_RELEASE}-");
     let url = format!("/releases/download/cargo-nextest-{NEXTEST_RELEASE}/");
     let assigned = step.iter().any(|line| line.starts_with(&archive));
-    // The download URL is the operand of an active `curl` command: its
-    // line, and the lines it continues onto with a trailing backslash,
-    // read as words up to an inline comment.
+    // The download URL is the one positional operand of an active `curl`
+    // command: its line, and the lines it continues onto with a trailing
+    // backslash, read as words up to an inline comment, with the options
+    // and their arguments consumed.
     let expected = format!("https://github.com/nextest-rs/nextest{url}$archive");
     let fetched = step.iter().enumerate().any(|(at, line)| {
-        line.starts_with("curl ")
-            && step
-                .iter()
-                .skip(at)
-                .scan(true, |continues, line| {
-                    let this = (*continues).then_some(*line);
-                    *continues = line.trim_end().ends_with('\\');
-                    this
-                })
-                .flat_map(|line| {
-                    line.split_whitespace()
-                        .take_while(|word| !word.starts_with('#'))
-                })
-                .any(|word| word.trim_matches('"') == expected)
+        if !line.starts_with("curl ") {
+            return false;
+        }
+        let words: Vec<&str> = step
+            .iter()
+            .skip(at)
+            .scan(true, |continues, line| {
+                let this = (*continues).then_some(*line);
+                *continues = line.trim_end().ends_with('\\');
+                this
+            })
+            .flat_map(|line| {
+                line.split_whitespace()
+                    .take_while(|word| !word.starts_with('#'))
+            })
+            .skip(1)
+            .filter(|word| *word != "\\")
+            .collect();
+        let mut positional = Vec::new();
+        let mut words = words.into_iter();
+        while let Some(word) = words.next() {
+            if CURL_ARGUMENTS.contains(&word) {
+                words.next();
+            } else if !word.starts_with('-') {
+                positional.push(word.trim_matches('"'));
+            }
+        }
+        positional == [expected.as_str()]
     });
     match (assigned, fetched) {
         (true, true) => None,
@@ -139,6 +183,18 @@ fn ci_pin_fails_when_either_side_names_another_release() {
     );
     assert_ne!(drifted, step);
     assert!(ci_pin_problem(&drifted).unwrap().contains("download URL"));
+    let pinned = format!(
+        "\"https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-{NEXTEST_RELEASE}/$archive\""
+    );
+    let referer = step
+        .replacen(
+            &format!("download/cargo-nextest-{NEXTEST_RELEASE}/$archive\""),
+            "download/cargo-nextest-0.9.1/$archive\"",
+            1,
+        )
+        .replacen("curl ", &format!("curl --referer {pinned} "), 1);
+    assert!(referer.contains("--referer"));
+    assert!(ci_pin_problem(&referer).unwrap().contains("download URL"));
     let continued_commented = continued.replacen("          curl ", "          # curl ", 1);
     assert!(ci_pin_problem(&continued_commented).is_some());
     assert!(
