@@ -14,7 +14,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::allowlist::{Cfg, allowlist_range, guard_of};
+use super::allowlist::{CRATE_ROOT_GUARD_SPAN, Cfg, allowlist_range, guard_of};
 use super::gate::{self, BUILD_SCRIPT};
 use super::inventory::Inventory;
 use super::pin::{self, Pinned};
@@ -487,10 +487,10 @@ pub(super) fn run(
         .get(Path::new("src/lib.rs"))
         .cloned()
         .unwrap_or_default();
-    check_guard_span(&lib, 0..113, "the crate root's guard")?;
+    check_guard_span(&lib, CRATE_ROOT_GUARD_SPAN, "the crate root's guard")?;
     report(
         output,
-        "passed: the crate root's guard spans tokens 0..113".to_owned(),
+        format!("passed: the crate root's guard spans tokens {CRATE_ROOT_GUARD_SPAN:?}"),
     )?;
     allowlist_case(&lib, cfgs)?;
     report(
@@ -714,7 +714,9 @@ fn allowlist_case(lib: &str, cfgs: &BTreeMap<String, Cfg>) -> Result<(), Error> 
             vec!["the crate root has none of the predicates to remove".to_owned()],
         ));
     }
-    check_guard_span(&weakened, 0..97, CASE)?;
+    let span = CRATE_ROOT_GUARD_SPAN;
+    // Each of the four removed predicates takes four tokens.
+    check_guard_span(&weakened, span.start..span.end - 16, CASE)?;
     let found = guard_found(&weakened, cfgs, CASE)?;
     let caught = ["x86_64-unikraft-linux-musl", "x86_64-win7-windows-msvc"]
         .iter()
@@ -727,16 +729,14 @@ fn allowlist_case(lib: &str, cfgs: &BTreeMap<String, Cfg>) -> Result<(), Error> 
 }
 
 /// Checks the token span from `#` through `]` against the fixture's marked range.
+/// The expected range tracks the live crate root's guard and accounts for
+/// any planted edit.
 fn check_guard_span(
     lib: &str,
     expected: std::ops::Range<usize>,
     case: &'static str,
 ) -> Result<(), Error> {
-    let failure = |found: String| Error::SelfTest {
-        check: CHECK,
-        case,
-        found: vec![found],
-    };
+    let failure = |found: String| Error::self_test(CHECK, case, vec![found]);
     let tokens = tokens_with_strings(lib).map_err(|error| failure(error.to_string()))?;
     let found = allowlist_range(&tokens);
     if found.as_ref() == Some(&expected) {
@@ -988,14 +988,14 @@ fn unscanned_case(
         let has_plant = !expected.is_empty();
         let names_plant = read.contains(Path::new(FILE));
         if names_plant != has_plant {
-            return Err(Error::SelfTest {
-                check: CHECK,
+            return Err(Error::self_test(
+                CHECK,
                 case,
-                found: vec![format!(
+                vec![format!(
                     "Cargo built {TARGET}; dep-info membership of {FILE} was {names_plant}, \
                      expected {has_plant}"
                 )],
-            });
+            ));
         }
 
         let (scanned, mut found) = crate_files(&workspace.root)?;
@@ -1034,11 +1034,11 @@ fn package_inputs(
     let dir = &workspace.root;
     match files_for(Some(pinned), workspace, dir, &dir.join("target"), target)? {
         Built::Files(files) => Ok(files),
-        Built::Refused(error) => Err(Error::SelfTest {
-            check: CHECK,
+        Built::Refused(error) => Err(Error::self_test(
+            CHECK,
             case,
-            found: vec![format!("{target}: {error}")],
-        }),
+            vec![format!("{target}: {error}")],
+        )),
     }
 }
 
@@ -1179,7 +1179,9 @@ fn widened_case(planting: &Planting<'_>, output: &mut impl Write) -> Result<(), 
          target_os = \"macos\",",
         CASE,
     )?;
-    check_guard_span(&planted, 0..124, CASE)?;
+    let span = CRATE_ROOT_GUARD_SPAN;
+    // The extra target clause adds eleven tokens.
+    check_guard_span(&planted, span.start..span.end + 11, CASE)?;
     let found = guard_found(&planted, planting.context.cfgs, CASE)?;
     if !matches!(found.as_slice(), [violation] if names(violation, "x86_64-unknown-freebsd")) {
         return Err(failure(CASE, &found));
@@ -1195,6 +1197,7 @@ fn widened_case(planting: &Planting<'_>, output: &mut impl Write) -> Result<(), 
 fn crate_attribute_case(planting: &Planting<'_>, output: &mut impl Write) -> Result<(), Error> {
     const CASE: &str = "a crate-level attribute that removes the crate and its guard";
     const ATTRIBUTE: &str = "#![cfg_attr(not(target_pointer_width = \"128\"), cfg(any()))]\n";
+    const ATTRIBUTE_TOKENS: usize = 20;
     let fail = |found: String| Error::self_test(CHECK, CASE, vec![found]);
     let guard_at = planting
         .lib
@@ -1205,7 +1208,12 @@ fn crate_attribute_case(planting: &Planting<'_>, output: &mut impl Write) -> Res
         planting.lib.get(..guard_at).unwrap_or_default(),
         planting.lib.get(guard_at..).unwrap_or_default()
     );
-    check_guard_span(&planted, 20..133, CASE)?;
+    let span = CRATE_ROOT_GUARD_SPAN;
+    check_guard_span(
+        &planted,
+        span.start + ATTRIBUTE_TOKENS..span.end + ATTRIBUTE_TOKENS,
+        CASE,
+    )?;
     let Err(refused) = guard_of(&planted) else {
         return Err(fail(
             "the guard reader accepted the planted root".to_owned(),

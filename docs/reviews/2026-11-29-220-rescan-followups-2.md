@@ -14,7 +14,7 @@ as one pull request (the two-active-pull-request limit,
 | [#160](https://github.com/ironafs/ironafs/issues/160) check-os's not-scanned self-test plants in a file Cargo compiled | #118's review | `91dee18` | `8284be9` | `crates/xtask/src/os/self_test.rs`, `crates/xtask/tests/fixtures/os/` |
 | [#224](https://github.com/ironafs/ironafs/issues/224) one self-test failure constructor; check-seams' tests share its fixture builders | #220 R27, R35 | `1e2dd4f`, fix `df4e360` | `b7b292b` (batch 1's changes, now on `main`) | `crates/xtask/src/lib.rs`, `tests.rs`, `fixture.rs`, each `*/self_test.rs`, `seams/{fixtures,tests}.rs`, `seams.rs` |
 | [#231](https://github.com/ironafs/ironafs/issues/231), parts R16 and R44 | #220 R16, R44 | `f0430a2` | `97f2ef5` | `crates/ironafs-xdr/tests/it/{decode_invariants,golden,roundtrip,support,unwind}.rs` |
-| [#218](https://github.com/ironafs/ironafs/issues/218) CI steps that check a log print it before failing | #220 (c83a5bc's major) | `b67785f` | `97f2ef5` | `.github/workflows/ci.yml` |
+| [#218](https://github.com/ironafs/ironafs/issues/218) CI steps that check a log print it before failing; both Linux jobs' `NATIVE_TESTS` lists name the same 17 tests; the statvfs and udp6 steps assert each test by name instead of a pass count | #220 (c83a5bc's major) | `b67785f` | `97f2ef5` | `.github/workflows/ci.yml` |
 
 #231's other parts (R39 and R38: the nested `test.sizing.shades` encoder
 unit case and the fixture's doc) are not here: the arrangement its ruling
@@ -58,6 +58,17 @@ either lane.
    consistency between parts`): a closure in `seams/tests.rs` hand-built the
    same `ironafs-time/src/wait.rs` fixture `pure_file` now supplies. Fixed in
    `df4e360` by calling `pure_file`.
+3. **#224, minor** (PR #261 whole-change read, finding 1, `origin:
+   pre-existing in the batch integration`, `kind: consistency between
+   parts`). The earlier #223 and #160 branches brought three literal
+   self-test errors into the merged tree. Fix round 1 routes
+   `check_guard_span`, `unscanned_case` and `package_inputs` through
+   `Error::self_test`.
+4. **#223, minor** (PR #261 whole-change read, finding 4, `origin:
+   pre-existing in the implementation`, `kind: consistency between
+   parts`). The live guard's token span was pinned in both the allowlist
+   unit test and the OS self-test. Fix round 1 shares the base span and
+   adjusts it for the tokens each self-test plant changes.
 
 The reviews' uncertain points were that the seats ran no Cargo command
 (read-only); they are settled by the executed checks below. Two further
@@ -95,8 +106,41 @@ EXECUTED by the controller on 2026-11-29, macOS arm64, Rust 1.100.0:
 tests). CI runs on the pull request, including the `os-linux` lanes for
 #223 and #160 and the log-capture steps #218 changes.
 
+EXECUTED for PR #261 fix round 1 on 2026-11-29, macOS arm64, Rust 1.100.0,
+offline, on `bca242f` and with the working-tree fixes.
+
+- **Finding 1.** One-off assertions for the three constructor calls
+  failed on the base (exit 1) and passed with the fix (exit 0).
+  A span mismatch, a dep-info membership mismatch and a refused build
+  each exited 1 with the same diagnostic on the base and fix.
+  `cargo --locked xtask check-os --self-test` exited 0 on both trees with
+  byte-identical diagnostics and 48 planted cases caught each time.
+- **Finding 4.** Adding a redundant `all(),` to the live guard made
+  `os::allowlist::tests::guard_range_covers_the_crate_root_attribute`
+  report `Some(0..117)` versus `Some(0..113)` (nextest exit 100).
+  `check-os --self-test` reported `guard spans Some(0..117), expected 0..113`
+  (exit 1). With the same plant and the shared span updated, both exited
+  0. The live guard and the shared span were then restored.
+- **Full check.** `cargo xtask check` reached cargo-deny on the base,
+  where the sandbox refused the advisory cache lock (exit 1). With an
+  offline advisory cache staged in the worktree, the full check on the
+  fix exited 0. The portable `check-abi --self-test` also exited 0 on
+  both trees.
+
+## Whole-change read
+
+Required by `docs/workflow.md` §3 step 8, since the branches were merged
+onto a newer `main`. Pins: target base `f410fc4`, pull request head
+`bca242f`, candidate squash tree `2a4c99e7`. A fresh GLM `glm-5.4` (high)
+session read the whole substantive diff `f410fc4..bca242f` (35 files),
+capped once at its turn limit and resumed in the same session. Verdict:
+PASS, no blocker or major, four minors: findings 3 and 4 above (fixed in
+fix round 1 below), this record's #218 row omitting the two list and
+assertion changes (fixed in the table), and this section's absence (this
+section). Its verification of fix round 1 is pending.
+
 ## Credit
 
 `Assisted-by: codex:gpt-6.2-sol` (all code of the five changes).
-`AI-Reviewed-by: glm:glm-5.4` for every file: each change's last GLM verdict
-is a PASS on its final text, and nothing else changed after it.
+`AI-Reviewed-by: glm:glm-5.4` for the five changes as reviewed on their
+individual branches. The reviews preceded PR #261's whole-change fixes.

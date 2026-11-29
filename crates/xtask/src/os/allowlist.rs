@@ -76,6 +76,9 @@ fn guard_attribute(tokens: &[Token]) -> Result<Range<usize>, &'static str> {
     Ok(open..call)
 }
 
+/// The guard's token span in the live `ironafs-os` crate root.
+pub(super) const CRATE_ROOT_GUARD_SPAN: Range<usize> = 0..113;
+
 /// The scanner's exemption spans an attribute shaped like `#[cfg(not(...))]`.
 /// The guard evaluator checks the placement and predicate separately.
 pub(super) fn allowlist_range(tokens: &[Token]) -> Option<Range<usize>> {

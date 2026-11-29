@@ -3,7 +3,7 @@
 
 //! Tests for the target-allowlist evaluator.
 
-use super::{Cfg, accepts, allowlist_range, guard, parse_cfg};
+use super::{CRATE_ROOT_GUARD_SPAN, Cfg, accepts, allowlist_range, guard, parse_cfg};
 use crate::rust_source::tokens_with_strings;
 
 fn cfg(lines: &str) -> Cfg {
@@ -39,7 +39,7 @@ fn guard_reads_the_allowlist_and_accepts_only_matching_cfg_sets() {
 #[test]
 fn guard_range_covers_the_crate_root_attribute() {
     let tokens = tokens_with_strings(include_str!("../../../../ironafs-os/src/lib.rs")).unwrap();
-    assert_eq!(allowlist_range(&tokens), Some(0..113));
+    assert_eq!(allowlist_range(&tokens), Some(CRATE_ROOT_GUARD_SPAN));
 }
 
 #[test]
