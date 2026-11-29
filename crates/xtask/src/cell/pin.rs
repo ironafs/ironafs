@@ -11,7 +11,10 @@ use std::fmt;
 
 use super::Failure;
 use super::archive::prepare;
-use super::definition::{Arch, Definition, Digest, PackagePin, REQUIRED, hex_bytes};
+use super::definition::{
+    Arch, Definition, Digest, PackagePin, REQUIRED, exact_version, hex_bytes, is_package_name,
+    pool_arch,
+};
 use super::index::Index;
 use super::runtime::{Run, Step, checked_output};
 use super::state::{RunDir, State};
@@ -126,7 +129,8 @@ const PRINT_URIS: &str = "apt-get print uris";
 /// the file name are percent-decoded, and the file name, which gives the
 /// package's name, version and architecture
 /// (`<name>_<version>_<arch>.deb`, the epoch's colon written `%3a`), must
-/// name the pool file.
+/// name the pool file. The name, version and pool path are checked as the
+/// pin file's reader checks them ([`pool_arch`]).
 ///
 /// # Errors
 ///
@@ -150,13 +154,6 @@ fn printed(line: &str, base_url: &str) -> Option<Printed> {
         return None;
     }
     let pool = percent_decode(tail)?;
-    let pool_ok = pool.starts_with("pool/")
-        && !pool
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..");
-    if !pool_ok {
-        return None;
-    }
     let mut fields = rest.split(' ');
     let (Some(file), Some(size), Some(hash), None) =
         (fields.next(), fields.next(), fields.next(), fields.next())
@@ -176,9 +173,12 @@ fn printed(line: &str, base_url: &str) -> Option<Printed> {
     else {
         return None;
     };
-    let upstream = version.split_once(':').map_or(version, |(_, rest)| rest);
-    let pool_file = pool.rsplit('/').next()?;
-    if pool_file != format!("{name}_{upstream}_{architecture}.deb") {
+    // The same package identity and pool path the pin file's reader
+    // accepts, so a row bound here reads back.
+    let identity_ok = is_package_name(name)
+        && exact_version(version)
+        && pool_arch(&pool, name, version) == Some(architecture);
+    if !identity_ok {
         return None;
     }
     Some(Printed {

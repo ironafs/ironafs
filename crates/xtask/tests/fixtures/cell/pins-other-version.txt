@@ -5,6 +5,7 @@ image docker.io/library/debian:trixie@sha256:9c6e381421d0f48d1b8133e573f33c185ee
 image-platform amd64 sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99
 image-platform arm64 sha256:e529717ccc8118a0b9d38525f2b4e78cf150dbe470ad60d733c7c0023cabc3b0
 snapshot https://snapshot.debian.org/archive/debian 20261120T023438Z trixie main
+snapshot-release 8604eb6fba4e103b48f029f4d945e8c96d07a418b663de8386617d0b78bd3bcf
 cell test.ironafs.invalid TEST.IRONAFS.INVALID
 package amd64 krb5-admin-server 1.21.3-5+deb13u1 40a6668be1d7de8b45305ac0f3568ae9f1ed9520ce457ff00b0a5fac77ffd1d6 pool/main/k/krb5/krb5-admin-server_1.21.3-5+deb13u1_amd64.deb
 package amd64 krb5-kdc 1.21.3-5+deb13u1 5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1 pool/main/k/krb5/krb5-kdc_1.21.3-5+deb13u1_amd64.deb

@@ -193,6 +193,36 @@ fn parse_print_uris_unexpected_row_reports_unexpected_output() {
     }
 }
 
+#[test]
+fn parse_print_uris_row_the_pin_file_would_refuse_reports_unexpected_output() {
+    let first = AMD64.lines().next().unwrap();
+    for row in [
+        // A pool path or a version with characters the pin file refuses.
+        first.replacen("/pool/main/k/", "/pool/main/k%3d/", 1),
+        first.replacen("/pool/main/k/", "/pool/main/k%20x/", 1),
+        first
+            .replacen("5%2bdeb13u1_amd64.deb'", "5%2bdeb13u1%3dx_amd64.deb'", 1)
+            .replacen(
+                "5+deb13u1_amd64.deb 95188",
+                "5+deb13u1=x_amd64.deb 95188",
+                1,
+            ),
+        // A package name the pin file refuses.
+        first
+            .replacen("/krb5-admin-server_", "/Krb5-admin-server_", 1)
+            .replacen(" krb5-admin-server_", " Krb5-admin-server_", 1),
+    ] {
+        assert_eq!(
+            parse_print_uris(&row, SNAPSHOT),
+            Err(Failure::UnexpectedOutput {
+                step: "apt-get print uris",
+                line: 1
+            }),
+            "{row}"
+        );
+    }
+}
+
 /// The committed amd64 pins' signed index.
 fn amd64_index() -> Index {
     parse_packages(packages_for(&parse(PINS).unwrap(), AMD64).as_bytes()).unwrap()

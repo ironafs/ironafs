@@ -67,7 +67,7 @@ fn parse_version_with_star_reports_floating() {
             "../../../tests/fixtures/cell/pins-floating.txt"
         )),
         vec![DefinitionError::FloatingVersion {
-            line: 14,
+            line: 15,
             name: FILESERVER.into()
         }]
     );
@@ -79,7 +79,7 @@ fn parse_short_digest_reports_bad_digest() {
         errors(include_str!(
             "../../../tests/fixtures/cell/pins-short-digest.txt"
         )),
-        vec![DefinitionError::BadDigest { line: 10 }]
+        vec![DefinitionError::BadDigest { line: 11 }]
     );
 }
 
@@ -172,7 +172,7 @@ fn parse_real_looking_cell_reports_not_synthetic() {
         errors(include_str!(
             "../../../tests/fixtures/cell/pins-real-cell.txt"
         )),
-        vec![DefinitionError::NotSynthetic { line: 8 }]
+        vec![DefinitionError::NotSynthetic { line: 9 }]
     );
 }
 
@@ -183,7 +183,7 @@ fn parse_duplicate_package_reports_duplicate() {
             "../../../tests/fixtures/cell/pins-duplicate.txt"
         )),
         vec![DefinitionError::Duplicate {
-            line: 11,
+            line: 12,
             what: "package amd64 krb5-kdc".into()
         }]
     );
@@ -196,9 +196,9 @@ fn parse_errors_are_all_reported_not_first_only() {
             "../../../tests/fixtures/cell/pins-two-errors.txt"
         )),
         vec![
-            DefinitionError::BadDigest { line: 10 },
+            DefinitionError::BadDigest { line: 11 },
             DefinitionError::FloatingVersion {
-                line: 14,
+                line: 15,
                 name: FILESERVER.into()
             },
         ]
@@ -212,6 +212,7 @@ fn parse_empty_text_reports_every_missing_entry() {
         vec![
             DefinitionError::Missing("image"),
             DefinitionError::Missing("snapshot"),
+            DefinitionError::Missing("snapshot-release"),
             DefinitionError::Missing("cell"),
             DefinitionError::Missing("ca-package"),
             DefinitionError::Missing("ca-bundle"),
@@ -499,4 +500,118 @@ fn load_returns_the_committed_text_and_its_definition() {
     let text = include_str!("../../../cell/pins.txt");
 
     assert_eq!(super::load(), Ok((text.to_owned(), parse(text).unwrap())));
+}
+
+/// The SHA-256 of the release text `sqv` verified for the pinned
+/// snapshot, as the committed pins hold it.
+const RELEASE: &str = "8604eb6fba4e103b48f029f4d945e8c96d07a418b663de8386617d0b78bd3bcf";
+
+#[test]
+fn parse_snapshot_release_is_read() {
+    let definition = parse(&committed()).unwrap();
+
+    assert_eq!(
+        definition.snapshot.release,
+        Digest::parse_hex(RELEASE).unwrap()
+    );
+}
+
+#[test]
+fn parse_without_snapshot_release_reports_missing() {
+    assert_eq!(
+        errors(&without_lines(&committed(), "snapshot-release ")),
+        vec![DefinitionError::Missing("snapshot-release")]
+    );
+}
+
+#[test]
+fn parse_snapshot_release_bad_or_twice_is_refused() {
+    let upper = committed().replace(
+        &format!("snapshot-release {RELEASE}"),
+        &format!("snapshot-release {}", RELEASE.to_ascii_uppercase()),
+    );
+    let twice = format!("{}snapshot-release {RELEASE}\n", committed());
+
+    assert_eq!(
+        errors(&upper),
+        vec![DefinitionError::BadDigest {
+            line: line_of(&upper, "snapshot-release ")
+        }]
+    );
+    assert_eq!(
+        errors(&twice),
+        vec![DefinitionError::Duplicate {
+            line: twice.lines().count(),
+            what: "snapshot-release".into()
+        }]
+    );
+}
+
+#[test]
+fn parse_package_named_as_the_ca_package_is_reserved() {
+    for arch in ["all", "amd64"] {
+        let text = format!(
+            "{}package {arch} ca-certificates 20250419 \
+             ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184 \
+             pool/main/c/ca-certificates/ca-certificates_20250419_all.deb\n",
+            committed()
+        );
+
+        assert_eq!(
+            errors(&text),
+            vec![DefinitionError::Reserved {
+                line: text.lines().count(),
+                name: "ca-certificates".into()
+            }],
+            "{arch}"
+        );
+    }
+}
+
+#[test]
+fn pool_arch_reads_the_architecture_of_a_plain_pool_file() {
+    let name = "krb5-kdc";
+    let pool = |file: &str| format!("pool/main/k/krb5/{file}");
+
+    assert_eq!(
+        super::pool_arch(
+            &pool("krb5-kdc_1.21.3-5+deb13u1_amd64.deb"),
+            name,
+            "1.21.3-5+deb13u1"
+        ),
+        Some("amd64")
+    );
+    assert_eq!(
+        super::pool_arch(&pool("krb5-kdc_1.21.3_all.deb"), name, "1:1.21.3"),
+        Some("all")
+    );
+    for (filename, version) in [
+        // The epoch is not in the pool file name.
+        (pool("krb5-kdc_1:1.21.3_amd64.deb"), "1:1.21.3"),
+        (pool("krb5-kdc_1.21.3_amd64.deb"), "1.21.4"),
+        (pool("krb5-admin-server_1.21.3_amd64.deb"), "1.21.3"),
+        (pool("krb5-kdc_1.21.3_amd64.udeb"), "1.21.3"),
+        (pool("krb5-kdc_1.21.3_x_amd64.deb"), "1.21.3"),
+        ("main/k/krb5/krb5-kdc_1.21.3_amd64.deb".to_owned(), "1.21.3"),
+        (
+            "pool/main/../krb5-kdc_1.21.3_amd64.deb".to_owned(),
+            "1.21.3",
+        ),
+        ("pool/main//krb5-kdc_1.21.3_amd64.deb".to_owned(), "1.21.3"),
+        ("pool/ma=in/krb5-kdc_1.21.3_amd64.deb".to_owned(), "1.21.3"),
+    ] {
+        assert_eq!(
+            super::pool_arch(&filename, name, version),
+            None,
+            "{filename}"
+        );
+    }
+}
+
+#[test]
+fn exact_version_refuses_patterns_and_other_characters() {
+    assert!(super::exact_version("1:1.21.3-5+deb13u1~bpo1"));
+    for version in ["", "1.*", "a1", ">=1", "1 2", "1/2", "1_2"] {
+        assert!(!super::exact_version(version), "{version}");
+    }
 }

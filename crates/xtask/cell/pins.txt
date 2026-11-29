@@ -7,6 +7,7 @@
 #   image <repository>:<tag>@sha256:<index digest>
 #   image-platform <amd64|arm64> sha256:<platform manifest digest>
 #   snapshot <https base> <YYYYMMDDTHHMMSSZ> <suite> <component>
+#   snapshot-release <sha256>
 #   cell <cell name ending .invalid> <realm ending .INVALID>
 #   package <amd64|arm64|all> <name> <version> <sha256> <pool filename>
 #   ca-package <name> <version> <size> <sha256> <pool filename>
@@ -18,6 +19,13 @@
 # `cargo xtask cell pin` resolves; it rewrites them and keeps every other
 # line.
 #
+# snapshot-release is the SHA-256 of the snapshot's release text, as sqv
+# writes it once it has verified the signed InRelease against the image's
+# archive keyring. It ties the snapshot to that one signed release: another
+# release validly signed for the same suite, which would list other
+# indexes and so another closure, is refused. A new snapshot needs a new
+# value; a run against the old one reports the digest it found.
+#
 # The image is pulled by its platform manifest digest; the index digest
 # records which multi-platform image those digests were read from.
 #
@@ -28,12 +36,14 @@
 # substitute another one. The bundle is the ca-member files, every one the
 # package holds under usr/share/ca-certificates/ and no other, concatenated
 # in the byte order of these names; ca-bundle is its SHA-256. The CA
-# package is not installed and does not join the package closure.
+# package is not installed and does not join the package closure: no
+# package line may name it.
 
 image docker.io/library/debian:trixie@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6
 image-platform amd64 sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99
 image-platform arm64 sha256:e529717ccc8118a0b9d38525f2b4e78cf150dbe470ad60d733c7c0023cabc3b0
 snapshot https://snapshot.debian.org/archive/debian 20261120T023438Z trixie main
+snapshot-release 8604eb6fba4e103b48f029f4d945e8c96d07a418b663de8386617d0b78bd3bcf
 cell test.ironafs.invalid TEST.IRONAFS.INVALID
 ca-package ca-certificates 20250419 161704 ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184 pool/main/c/ca-certificates/ca-certificates_20250419_all.deb
 ca-bundle 714d457d580922dbf1d0be8bd35ba236a842b50b0072ae791582a19adef772a5
