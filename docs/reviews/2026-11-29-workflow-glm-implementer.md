@@ -63,7 +63,10 @@ This change is policy text. It dispatches nothing to GLM.
 
 The GPT logs report the codex CLI, `gpt-6.2-sol`, high. The DeepSeek
 run receipts report headless Claude Code, `deepseek-flash`, max. The
-DeepSeek response logs confirm the model ID. Both pins are uncalibrated
+DeepSeek response logs confirm the model ID. The DeepSeek lane ran at
+`max`, as in earlier records, while §2's routing table gives `default` for
+this seat; that mismatch is older than this change and is not settled
+here. Both pins are uncalibrated
 on IronAFS for this review. The lane files report no quota headroom.
 
 Counts are blockers / majors / minors as labeled by each seat. GPT's
@@ -274,6 +277,13 @@ owner's answers were supplied for this record and dated 2026-11-29.
 - “permit fix round 3 on the GLM-implementer workflow change”
 - “permit fix round 4 on the GLM-implementer workflow change”
 - “permit fix round 5 on the GLM-implementer workflow change”
+
+The controller's requests and recommendations for those rounds were made
+in chat and were not saved with the lane files, so this record gives only
+the owner's answers. The change itself follows the owner's earlier answer
+to a question about GLM's spare capacity, 2026-11-29: "Also implement"
+(GLM may implement on its own task branches; GLM never reviews its own
+work).
 
 ## Merge of main
 

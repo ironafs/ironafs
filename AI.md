@@ -93,8 +93,8 @@ more independent reviewers it needs. When in doubt, the higher class wins.
 ### Who writes and who must review
 
 No model family reviews its own family's work. A required review always
-comes from a family that did not write the change: any of its text or code,
-or a contract or design it implements. Having reviewed an earlier draft, or
+comes from a family that did not write the change: any of its retained text
+or code, or a contract or design it implements. Having reviewed an earlier draft, or
 gathered research it draws on without its text entering the change, does
 not make a family an author (`docs/workflow.md` §2).
 
