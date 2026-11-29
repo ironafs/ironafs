@@ -99,7 +99,7 @@ fn capture_preserves_argument_boundaries_and_cannot_replace_a_record() {
     assert!(matches!(
         session.record(&[OsString::from("replacement")]),
         Err(Error::PathIo {
-            operation: "publish capture",
+            operation: "publish wipe capture",
             ..
         })
     ));
@@ -116,7 +116,23 @@ fn internal_wrapper_requires_a_scoped_capture_session() {
             [OsString::from("rustc")].into_iter(),
             &mut diagnostics
         ),
-        Err(Error::UnexpectedOutput("internal capture session"))
+        Err(Error::UnexpectedOutput("internal wipe capture session"))
     ));
     assert_eq!(diagnostics, [] as [u8; 0]);
+}
+
+#[test]
+fn cargo_messages_refuses_an_early_compiler_error_before_a_later_malformed_line() {
+    let stdout = br#"{"reason":"compiler-message","message":{"level":"error"}}
+not json
+{"reason":"build-finished","success":true}
+"#;
+    let Error::Rules { violations, .. } = cargo_messages(stdout, false, TARGET, &[]).unwrap_err()
+    else {
+        panic!("expected the compiler error's refusal")
+    };
+    assert_eq!(
+        violations,
+        ["Cargo reported a compiler error during wipe capture"]
+    );
 }

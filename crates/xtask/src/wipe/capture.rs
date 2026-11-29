@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use crate::capture::{self, Message, SESSION_ENV, Session, invalid_session};
+use crate::capture::{self, Message, SESSION_ENV, Session};
 use crate::json::Value;
 use crate::os::pin::{self, Pinned};
 use crate::{Command, Error};
@@ -193,7 +193,7 @@ fn marker(session: &Session) -> String {
 /// wipe build's: a target this check builds, and the stage's own
 /// directory above the session's.
 fn stage_of(session: &Session) -> Result<Stage, Error> {
-    let stage = Stage::read(&session.policy).ok_or(invalid_session())?;
+    let stage = Stage::read(&session.policy).ok_or_else(|| session.invalid())?;
     if !options::TARGETS.contains(&session.target.as_str())
         || session
             .dir
@@ -202,7 +202,7 @@ fn stage_of(session: &Session) -> Result<Stage, Error> {
             .and_then(Path::file_name)
             != Some(OsStr::new(stage.name()))
     {
-        return Err(invalid_session());
+        return Err(session.invalid());
     }
     Ok(stage)
 }
@@ -311,7 +311,7 @@ fn cargo_evidence(
     session: &Session,
     dirs: &[&Path],
 ) -> Result<BTreeSet<PathBuf>, Error> {
-    let stage = Stage::read(&session.policy).ok_or(invalid_session())?;
+    let stage = Stage::read(&session.policy).ok_or_else(|| session.invalid())?;
     let binary = stage == Stage::Binary;
     if binary {
         require_binary_stop(output.status.code(), &output.stderr, &marker(session))?;
@@ -334,7 +334,8 @@ fn cargo_messages(
 ) -> Result<BTreeSet<PathBuf>, Error> {
     let mut artifacts = BTreeSet::new();
     let mut finished = false;
-    for message in capture::messages(stdout)? {
+    for line in capture::lines(stdout)? {
+        let message = capture::decode(line)?;
         match message {
             Message::Finished(success) if !finished && success == Some(!binary) => {
                 finished = true;
