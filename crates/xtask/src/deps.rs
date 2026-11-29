@@ -329,6 +329,8 @@ pub(crate) enum Violation {
         manifest: PathBuf,
         differences: Vec<String>,
     },
+    /// A crate in its gate-only phase has a build script.
+    GateOnlyBuildScript(String),
     /// A crate that may have no dependencies has a dependency table.
     DependencyTable {
         name: String,
@@ -533,6 +535,11 @@ impl fmt::Display for Violation {
                  `unsafe_code = \"deny\"` (ADR 0005, point 1.5): {}",
                 manifest.display(),
                 differences.join("; ")
+            ),
+            Self::GateOnlyBuildScript(name) => write!(
+                formatter,
+                "{name} has a build script, which its gate-only phase does not allow (ADR 0004, \
+                 C4, point 3): remove it"
             ),
             Self::DependencyTable {
                 name,
@@ -1072,6 +1079,23 @@ fn dependency_table_violations(workspace: &Workspace, names: &[&str]) -> Vec<Vio
     violations
 }
 
+/// The gate-only members with a build script, as Cargo reports their
+/// targets (ADR 0004, C4, point 3).
+fn gate_only_build_scripts(workspace: &Workspace) -> Vec<Violation> {
+    workspace
+        .members
+        .iter()
+        .filter(|member| {
+            GATE_ONLY.contains(&member.name.as_str())
+                && member
+                    .target_kinds
+                    .iter()
+                    .any(|kind| kind == "custom-build")
+        })
+        .map(|member| Violation::GateOnlyBuildScript(member.name.clone()))
+        .collect()
+}
+
 /// A member's manifest, and its path as shown, relative to the workspace
 /// root.
 ///
@@ -1353,6 +1377,7 @@ fn check(
     violations.extend(lint_violations(workspace, OWN_LINTS)?);
     let no_tables: Vec<&str> = no_tables.iter().chain(GATE_ONLY).copied().collect();
     violations.extend(dependency_table_violations(workspace, &no_tables));
+    violations.extend(gate_only_build_scripts(workspace));
     violations.extend(edition_violations(workspace)?);
     violations.extend(fault::violations(workspace));
     let (found, scanned) = pure_source::scan(workspace)?;
