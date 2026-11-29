@@ -66,10 +66,15 @@ are the same either way, read from the lane's own log, and the review
 record names the route. Trailers credit both routes as `codex`, and
 either counts as the OpenAI lane wherever a rule names it (embargoed work
 included). GPT code is written only through the codex CLI. GLM also
-writes code (owner, 2026-11-29): its headless Claude Code lane runs with
-a write allowlist in the task's own worktree, where it may edit files and
-run the build, test, lint and format commands, and nothing else (no git,
-no network beyond its endpoint, `--permission-mode dontAsk`).
+writes code (owner, 2026-11-29), as a patch only. Its lane keeps the
+read-only tools of its review seats (`--permission-mode dontAsk`, no edit
+tools, no shell beyond read-only git commands) and returns the change as
+a unified diff in its structured answer, so it runs nothing it wrote. The
+controller applies each patch unchanged in the task's worktree, runs the
+checks there, and returns every failure to the same GLM session for its
+next patch; test-first means a failing-test patch, its recorded red run,
+then the fix. The controller never edits a GLM patch: a needed change
+goes back to GLM as a finding.
 
 | Role | Who | How |
 |---|---|---|
@@ -77,7 +82,7 @@ no network beyond its endpoint, `--permission-mode dontAsk`).
 | **Implementer** | Claude Code subagents, Opus 5.5 | Dispatched by the controller, one task at a time, with a written brief, test first. The default from M2a: the designs are Claude-written, so Claude implementing keeps one author family and leaves GLM and GPT free for the required and security seats. |
 | **Implementer for extra capacity** | codex CLI, `gpt-6.2-sol` | `codex exec` with a written brief, on a task separate from Claude's; `medium` effort for mechanical I/P work, `high` for S and R. Its seats exclude OpenAI and the design's family. |
 | **Implementer when codex is out of quota** | agy CLI (Gemini) | Same brief; a session allowlist that denies git. Brief paths must sit inside `--add-dir`. |
-| **Implementer for extra capacity (GLM)** | GLM (`glm-5.4`, high), through headless Claude Code on Z.ai's endpoint with a write allowlist | Same brief, on a task separate from the others', test first; class I and P work until a recorded calibration on IronAFS supports S and R. The controller reviews its report and commits its result. Its seats exclude Zhipu: GPT read-only is its first reviewer. |
+| **Implementer for extra capacity (GLM)** | GLM (`glm-5.4`, high), read-only, returning patches (above) | Same brief, on a task separate from the others'. Class I and P only; class S or R needs the owner's decision, a recorded implementation calibration on IronAFS (its cases, pass threshold and result) and a pin in "Model routing". The controller commits the applied patches. A task goes to GLM only when Zhipu held none of its pre-code contract or design seats. Its seats exclude Zhipu and the family that wrote the contract or design ("First reviewer, by author"). |
 | **First reviewer of implemented code** | GLM (`glm-review`) | Headless Claude Code on Z.ai's endpoint, read-only. The model and effort come from §2, "Model routing". |
 | **Second family when the class needs two** | GPT read-only, Gemini Carbon via agy (`gemini-review`), DeepSeek (`deepseek-review`) or a Claude seat, whichever wrote none of the change and is not already the first reviewer | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
 | **Design, rulings, research, refutations on work codex did not write** | GPT read-only: `codex exec -s read-only -m gpt-6.2-sol - < brief.md`; `-m gpt-6.2-astra -c model_reasoning_effort=xhigh` for the strongest row (§2, "Model routing"); either may run through `openai_lane.py` on the API credit (above) | GLM second when a second view is needed, at the model and effort for that seat in §2, "Model routing". |
@@ -123,7 +128,7 @@ seat.
 |---|---|
 | codex (OpenAI) | GLM |
 | agy (Google) | GLM |
-| GLM (Zhipu) | GPT read-only, or a Claude seat |
+| GLM (Zhipu) | GPT read-only, or a Claude seat, whichever wrote neither the contract nor the design |
 | Claude | GLM, or GPT read-only |
 | outside contributor | GLM, or GPT read-only if the contributor declared GLM |
 | the owner, with no model writing | GLM, or GPT read-only |
