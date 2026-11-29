@@ -3,9 +3,7 @@
 
 //! Traced decode and per-input invariants for the XDR tests and fuzz target.
 
-use ironafs_xdr::{
-    Decode, Encode, Error, Message, MessageType, Reservation, decode_traced, encode_into,
-};
+use ironafs_xdr::{Decode, Encode, Error, MessageType, Reservation, decode_traced, encode_into};
 
 use super::types::{
     Blob, Deep, Entry, Every, Five, Flag, Ints, Label, Names, Note, Pair, Sealed, Shade, Shaded,
@@ -25,42 +23,6 @@ pub(super) fn traced_with_budget<'a, T: Decode<'a> + MessageType>(
     (result, seen)
 }
 
-/// Checks the byte budget on every outcome and the heap ratio on success.
-///
-/// # Panics
-///
-/// Panics if either applicable bound is exceeded or cannot be computed.
-#[track_caller]
-pub(super) fn assert_ledger_byte_bounds(
-    message: &Message,
-    length: usize,
-    heap_ratio: Option<u64>,
-    accepted: bool,
-    seen: &[Reservation],
-) {
-    let total = seen.iter().try_fold(0_u64, |total, reservation| {
-        total.checked_add(reservation.bytes)
-    });
-    assert!(
-        total.is_some_and(|total| total <= message.budget),
-        "{}: requests over the memory budget",
-        message.name
-    );
-    if accepted {
-        let length = u64::try_from(length).ok();
-        let bound = heap_ratio
-            .zip(length)
-            .and_then(|(ratio, length)| ratio.checked_mul(length));
-        assert!(
-            total
-                .zip(bound)
-                .is_some_and(|(total, bound)| total <= bound),
-            "{}: requests over r × L on an accepted input",
-            message.name
-        );
-    }
-}
-
 /// One decode's outcome: the re-encoding of the accepted value, or the
 /// error, with the requests recorded. Comparing re-encodings rather than
 /// values also covers the secret-bearing type, which has no equality.
@@ -71,9 +33,28 @@ type Outcome = (Result<Vec<u8>, Error>, Vec<Reservation>);
 fn decode_once<'a, T: Decode<'a> + Encode + MessageType>(input: &'a [u8]) -> Outcome {
     let (result, seen) = traced_with_budget::<T>(input, T::MESSAGE.budget);
     let message = T::MESSAGE;
-    assert_ledger_byte_bounds(&message, input.len(), T::HEAP_RATIO, result.is_ok(), &seen);
+    let total = seen.iter().try_fold(0_u64, |total, reservation| {
+        total.checked_add(reservation.bytes)
+    });
+    assert!(
+        total.is_some_and(|total| total <= message.budget),
+        "{}: requests over the memory budget",
+        message.name
+    );
     let outcome = match result {
         Ok(value) => {
+            let ratio = <T as Decode<'a>>::HEAP_RATIO;
+            let length = u64::try_from(input.len()).ok();
+            let bound = ratio
+                .zip(length)
+                .and_then(|(ratio, length)| ratio.checked_mul(length));
+            assert!(
+                total
+                    .zip(bound)
+                    .is_some_and(|(total, bound)| total <= bound),
+                "{}: requests over r × L on an accepted input",
+                message.name
+            );
             let mut encoded = Vec::new();
             let encoding = encode_into(&value, &mut encoded);
             assert!(

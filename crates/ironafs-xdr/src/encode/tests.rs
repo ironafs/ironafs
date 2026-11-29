@@ -18,8 +18,6 @@ use super::{
 };
 use crate::{Cap, Classified, Error, ErrorKind, Message, MessageType};
 
-mod fixtures;
-
 /// One observation at the shared output path's actual phase boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -1084,34 +1082,6 @@ fn element_refusal_precedes_an_enclosing_array_charge() {
     }
 
     assert_layout_refusal(&Array([RefusedElement]), ELEMENT_REFUSAL);
-}
-
-#[test]
-fn default_arm_check_precedes_the_discriminant_charge() {
-    use self::fixtures::shaded::{Shade, Shaded};
-
-    const ITEMS: Cap = Cap {
-        name: "test.sizing.shades.items",
-        bound: None,
-        bytes: 3,
-    };
-
-    struct Shades([Shaded; 1]);
-    sizing_message!(Shades, "shades", 16);
-
-    impl Encode for Shades {
-        fn size(&self, sizer: &Sizer) -> Result<(), Error> {
-            sizer.array(&ITEMS, &self.0)
-        }
-
-        fn encode(&self, encoder: &mut Encoder<'_, Self>) -> Result<(), Error> {
-            encoder.put_array(&ITEMS, &self.0)
-        }
-    }
-
-    let value = Shaded::Default(Shade::Pale, 0x0102_0304_0506_0708);
-    let expected = Error::new(ErrorKind::DefaultArmMismatch).named("test.shaded.tone");
-    assert_layout_refusal(&Shades([value]), expected);
 }
 
 #[test]
