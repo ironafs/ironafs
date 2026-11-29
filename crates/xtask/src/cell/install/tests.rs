@@ -12,7 +12,7 @@ use super::{
 use crate::cell::Failure;
 use crate::cell::archive::sources;
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin, parse};
-use crate::cell::runtime::tests::{FakeRun, ok};
+use crate::cell::runtime::tests::{FakeRun, no_such_image, ok};
 use crate::cell::state::{RunDir, State};
 
 const BASE: &str = "base-files 13.8+deb13u1\ndebianutils 5.23.2\nlibc6 2.41-12\n";
@@ -229,13 +229,23 @@ fn run_dir(name: &str) -> (std::path::PathBuf, RunDir) {
 /// A fake engine whose outputs make an amd64 install of the committed
 /// pins succeed.
 fn clean_engine(definition: &Definition) -> FakeRun {
-    let mut run = FakeRun::default();
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", no_such_image());
+    run.script_ok(&[
+        "pull image",
+        "start builder",
+        "write sources",
+        "apt-get update",
+    ]);
     run.script("list base packages", ok(BASE.as_bytes()));
+    run.script_ok(&["apt-get download"]);
     run.script(
         "sha256sum",
         ok(sha256sum_output(&amd64(definition)).as_bytes()),
     );
+    run.script_ok(&["remove sources", "dpkg -i"]);
     run.script("list installed packages", ok(OK.as_bytes()));
+    run.script_ok(&["commit image"]);
     run
 }
 
@@ -252,6 +262,7 @@ fn install_clean_run_commits_the_image_after_every_check() {
     assert_eq!(
         run.names(),
         vec![
+            "inspect base image",
             "pull image",
             "start builder",
             "write sources",
@@ -267,12 +278,13 @@ fn install_clean_run_commits_the_image_after_every_check() {
     );
     assert_eq!(
         fs::read_to_string(dir.root.join("state.txt")).unwrap(),
-        "image docker.io/library/debian@sha256:\
+        "pulled docker.io/library/debian@sha256:\
          bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99\n\
          container ironafs-cell-r1-builder\n\
          image ironafs-cell:r1\n"
     );
-    let pull = &run.steps[0].args;
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    let pull = &run.steps[1].args;
     assert_eq!(
         pull.last().unwrap(),
         "docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99"
@@ -322,8 +334,16 @@ fn install_passes_values_as_arguments_not_script_text() {
 fn install_runs_hash_check_before_dpkg() {
     let definition = committed();
     let (target, dir) = run_dir("hash-first");
-    let mut run = FakeRun::default();
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", no_such_image());
+    run.script_ok(&[
+        "pull image",
+        "start builder",
+        "write sources",
+        "apt-get update",
+    ]);
     run.script("list base packages", ok(BASE.as_bytes()));
+    run.script_ok(&["apt-get download"]);
     let planted = sha256sum_output(&amd64(&definition)).replace(
         "5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1",
         "4533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1",
@@ -351,6 +371,7 @@ fn install_runs_hash_check_before_dpkg() {
     );
     assert_eq!(run.names().last(), Some(&"sha256sum"));
     assert!(!run.names().contains(&"dpkg -i"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
     fs::remove_dir_all(&target).unwrap();
 }
 
@@ -358,12 +379,21 @@ fn install_runs_hash_check_before_dpkg() {
 fn install_unpinned_package_stops_before_commit() {
     let definition = committed();
     let (target, dir) = run_dir("unpinned");
-    let mut run = FakeRun::default();
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", no_such_image());
+    run.script_ok(&[
+        "pull image",
+        "start builder",
+        "write sources",
+        "apt-get update",
+    ]);
     run.script("list base packages", ok(BASE.as_bytes()));
+    run.script_ok(&["apt-get download"]);
     run.script(
         "sha256sum",
         ok(sha256sum_output(&amd64(&definition)).as_bytes()),
     );
+    run.script_ok(&["remove sources", "dpkg -i"]);
     run.script(
         "list installed packages",
         ok(include_bytes!(
@@ -387,6 +417,7 @@ fn install_unpinned_package_stops_before_commit() {
         }]))
     );
     assert!(!run.names().contains(&"commit image"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
     fs::remove_dir_all(&target).unwrap();
 }
 
@@ -398,7 +429,7 @@ fn install_without_platform_pin_reports_missing_arch() {
         .platforms
         .retain(|(arch, _)| *arch != Arch::Arm64);
     let (target, dir) = run_dir("no-platform");
-    let mut run = FakeRun::default();
+    let mut run = FakeRun::strict();
 
     let result = install(
         &mut run,

@@ -287,6 +287,7 @@ fn opaque_checks_bound_before_cap() {
         Some(0),
     );
     assert_eq!(error.limit_value(), Some(32));
+    assert_eq!(error.extent(), None);
 }
 
 #[test]
@@ -299,6 +300,7 @@ fn opaque_over_cap_within_bound_is_cap_exceeded() {
     let error = result.unwrap_err();
     assert_error(&error, ErrorKind::CapExceeded, Some("test.m.name"), Some(0));
     assert_eq!(error.limit_value(), Some(16));
+    assert_eq!(error.extent(), None);
 }
 
 #[test]
@@ -626,6 +628,8 @@ fn secret_message_errors_carry_no_position() {
     let (result, _) = decode_with!(secret, &MESSAGE, &input, Decoder::read_u32);
     let error = result.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::MessageTooLarge);
+    assert_eq!(error.name(), Some("test.m"));
+    assert_eq!(error.limit_value(), Some(128));
     assert_eq!((error.offset(), error.extent()), (None, None));
 }
 
