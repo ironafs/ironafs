@@ -709,7 +709,8 @@ pub(crate) fn run(context: &Context, root: &Path, output: &mut impl Write) -> Re
     ))
 }
 
-/// A directory or file as its open handle reports it.
+/// A directory or file as its open handle, or an inspection that does not
+/// follow a link, reports it.
 #[cfg(any(unix, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Inspected {
@@ -722,22 +723,63 @@ struct Inspected {
 
 #[cfg(unix)]
 impl Inspected {
-    /// What the open handle `file` reports, not what a path names now.
-    fn of(file: &fs::File) -> std::io::Result<Self> {
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
-        let metadata = file.metadata()?;
-        Ok(Self {
+        Self {
             dir: metadata.is_dir(),
             uid: metadata.uid(),
             mode: metadata.mode(),
             dev: metadata.dev(),
             ino: metadata.ino(),
-        })
+        }
     }
 
-    /// Opens `path` and reads it from its handle.
-    fn open(path: &Path) -> std::io::Result<Self> {
-        Self::of(&fs::File::open(path)?)
+    /// The directory `path` names, inspected without following a link.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it is not one: a link, not a directory, or not
+    /// inspectable.
+    fn directory(path: &Path) -> Result<Self, String> {
+        let metadata = fs::symlink_metadata(path)
+            .map_err(|error| format!("{} cannot be inspected: {error}", path.display()))?;
+        if metadata.file_type().is_symlink() {
+            Err(format!("{} is a link", path.display()))
+        } else if metadata.is_dir() {
+            Ok(Self::from_metadata(&metadata))
+        } else {
+            Err(format!("{} is not a directory", path.display()))
+        }
+    }
+
+    /// Opens the directory `path`, which [`Self::directory`] read as
+    /// `seen`, and reads it from its handle. The open is of `path/.`, which
+    /// resolves only through a directory: a file put there since, a FIFO
+    /// among them, is refused without being opened, so the open cannot
+    /// block. The handle must be the directory that was seen, so a link
+    /// put there since is refused too.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it cannot be opened, or that it was replaced.
+    fn open_dir(path: &Path, seen: &Self) -> Result<Self, String> {
+        let opened = fs::File::open(path.join("."))
+            .and_then(|file| file.metadata())
+            .map(|metadata| Self::from_metadata(&metadata))
+            .map_err(|error| {
+                format!(
+                    "{} cannot be opened as a directory: {error}",
+                    path.display()
+                )
+            })?;
+        if (opened.dev, opened.ino) == (seen.dev, seen.ino) {
+            Ok(opened)
+        } else {
+            Err(format!(
+                "{} was replaced after it was inspected",
+                path.display()
+            ))
+        }
     }
 }
 
@@ -763,12 +805,13 @@ fn parent_problem(parent: &Inspected, own: u32) -> Option<String> {
 /// Why the private directory, as its handle reports it after creation,
 /// is not the one this run made, if it is not: a directory owned by this
 /// user with mode 0700, whose canonical parent is the parent that was
-/// checked.
+/// checked, and whose canonical path names the directory that was opened.
 #[cfg(any(unix, test))]
 fn base_problem(
     base: &Inspected,
     checked: &Inspected,
     canonical_parent: &Inspected,
+    canonical_base: &Inspected,
     own: u32,
 ) -> Option<String> {
     if !base.dir {
@@ -785,9 +828,49 @@ fn base_problem(
         ))
     } else if (canonical_parent.dev, canonical_parent.ino) != (checked.dev, checked.ino) {
         Some("the private directory's parent is not the parent that was checked".to_owned())
+    } else if (canonical_base.dev, canonical_base.ino) != (base.dev, base.ino) {
+        Some(
+            "the private directory's canonical path is not the directory that was opened"
+                .to_owned(),
+        )
     } else {
         None
     }
+}
+
+/// Why another user could replace an entry on the private directory's
+/// canonical path, if one could. `chain` is that path's directories, from
+/// the filesystem root down to the private directory, each as inspected.
+/// Each directory above the private one must be owned by root or by
+/// `own`; one that group or others can write to must be sticky, and the
+/// entry below it owned by root or by `own`. Only then does the path
+/// keep naming the directory checked.
+#[cfg(any(unix, test))]
+fn ancestry_problem(chain: &[(PathBuf, Inspected)], own: u32) -> Option<String> {
+    let trusted = |uid: u32| uid == 0 || uid == own;
+    chain.windows(2).find_map(|pair| {
+        let [(dir, above), (entry, below)] = pair else {
+            return None;
+        };
+        if !above.dir {
+            Some(format!("{} is not a directory", dir.display()))
+        } else if !trusted(above.uid) {
+            Some(format!(
+                "{} is owned by uid {}, who can replace {}",
+                dir.display(),
+                above.uid,
+                entry.display()
+            ))
+        } else if above.mode & 0o022 != 0 && (above.mode & 0o1000 == 0 || !trusted(below.uid)) {
+            Some(format!(
+                "group or others can replace {} in {}",
+                entry.display(),
+                dir.display()
+            ))
+        } else {
+            None
+        }
+    })
 }
 
 /// This process's user id: the owner, read from its open handle, of a
@@ -828,7 +911,9 @@ fn process_uid(dir: &Path) -> Result<u32, Error> {
 /// by `own`, this process's user, and writable by no one else; it is
 /// created new, never reused, with mode 0700; and after it is made, its
 /// own handle must show a directory of `own` with mode 0700 whose
-/// canonical parent is the parent that was checked.
+/// canonical parent is the parent that was checked and whose canonical
+/// path names it, on a path no other user can change. Each directory is
+/// inspected without following a link and opened only as a directory.
 ///
 /// # Errors
 ///
@@ -836,24 +921,18 @@ fn process_uid(dir: &Path) -> Result<u32, Error> {
 #[cfg(unix)]
 fn private_base(temporary: &Path, own: u32) -> Result<PathBuf, Error> {
     let parent = temporary.join("xtask-self-test");
-    let refuse = |problem: String| {
-        Error::Missing(format!(
-            "MISSING: {CHECK} --self-test: {}: {problem}",
-            parent.display()
-        ))
-    };
-    match fs::symlink_metadata(&parent) {
-        Ok(kind) if kind.file_type().is_symlink() => return Err(refuse("is a link".to_owned())),
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            new_dir(&parent).map_err(|error| refuse(format!("cannot be created: {error}")))?;
-        }
-        Err(error) => return Err(refuse(format!("cannot be inspected: {error}"))),
+    let refuse =
+        |problem: String| Error::Missing(format!("MISSING: {CHECK} --self-test: {problem}"));
+    if fs::symlink_metadata(&parent)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        new_dir(&parent)
+            .map_err(|error| refuse(format!("{} cannot be created: {error}", parent.display())))?;
     }
-    let checked =
-        Inspected::open(&parent).map_err(|error| refuse(format!("cannot be opened: {error}")))?;
+    let seen = Inspected::directory(&parent).map_err(refuse)?;
+    let checked = Inspected::open_dir(&parent, &seen).map_err(refuse)?;
     if let Some(problem) = parent_problem(&checked, own) {
-        return Err(refuse(problem));
+        return Err(refuse(format!("{}: {problem}", parent.display())));
     }
     let base = parent.join(format!("{CHECK}-{}", std::process::id()));
     new_dir(&base).map_err(|error| {
@@ -863,18 +942,25 @@ fn private_base(temporary: &Path, own: u32) -> Result<PathBuf, Error> {
             refuse(format!("{} cannot be created: {error}", base.display()))
         }
     })?;
-    let opened = fs::File::open(&base)
-        .and_then(|file| Inspected::of(&file))
-        .map_err(|error| refuse(format!("{} cannot be opened: {error}", base.display())))?;
+    let seen = Inspected::directory(&base).map_err(refuse)?;
+    let opened = Inspected::open_dir(&base, &seen).map_err(refuse)?;
     let canonical = fs::canonicalize(&base)
         .map_err(|error| refuse(format!("{} cannot be resolved: {error}", base.display())))?;
-    let canonical_parent = canonical
-        .parent()
-        .ok_or_else(|| refuse(format!("{} has no parent", canonical.display())))
-        .and_then(|dir| {
-            Inspected::open(dir).map_err(|error| refuse(format!("cannot be opened: {error}")))
-        })?;
-    if let Some(problem) = base_problem(&opened, &checked, &canonical_parent, own) {
+    let mut chain = canonical
+        .ancestors()
+        .map(|dir| Inspected::directory(dir).map(|inspected| (dir.to_path_buf(), inspected)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(refuse)?;
+    chain.reverse();
+    let (Some((_, canonical_base)), Some((_, canonical_parent))) =
+        (chain.last(), chain.iter().rev().nth(1))
+    else {
+        return Err(refuse(format!("{} has no parent", canonical.display())));
+    };
+    if let Some(problem) = base_problem(&opened, &checked, canonical_parent, canonical_base, own) {
+        return Err(refuse(format!("{}: {problem}", parent.display())));
+    }
+    if let Some(problem) = ancestry_problem(&chain, own) {
         return Err(refuse(problem));
     }
     Ok(canonical)
