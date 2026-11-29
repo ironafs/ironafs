@@ -278,6 +278,34 @@ fn library_names_refuse_other_test_support_exports() {
 }
 
 #[test]
+fn library_names_report_test_support_reason_and_citation() {
+    let tokens = rust_source::tokens("use ironafs_test_support::SeededClock;\n").unwrap();
+    let found = library_names(&tokens, None);
+    assert_eq!(
+        found,
+        [(
+            1,
+            "ironafs_test_support::SeededClock".into(),
+            "a pure crate's library source may use only Property and Source from \
+             ironafs-test-support",
+        )]
+    );
+    let (line, name, reason) = found.into_iter().next().unwrap();
+    let violation = Violation::Source {
+        file: Path::new("crates/ironafs-xdr/src/tests.rs").into(),
+        line,
+        name,
+        reason,
+    };
+    assert_eq!(
+        violation.to_string(),
+        "crates/ironafs-xdr/src/tests.rs:1: names ironafs_test_support::SeededClock: \
+         a pure crate's library source may use only Property and Source from ironafs-test-support \
+         (testing.md §5.1)"
+    );
+}
+
+#[test]
 fn library_names_allow_property_source_and_unrelated_names() {
     let source = "use ironafs_test_support::{Property, Source as Draws};\n\
                   use {::ironafs_test_support::Source as OtherDraws};\n\
