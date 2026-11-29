@@ -9,59 +9,76 @@ Patch SHA-256 `140b191541df0ad430a46dffb9b30e5de138c77030e2a831ed11683d42039f5f`
 
 | Seat | Model and effort | Range | Result |
 | --- | --- | --- | --- |
-| Implementer | claude-code `claude-opus-5-5` | `d665f3a..e4eece3` | Complete |
+| Implementer | claude-code `claude-opus-5-5`, effort unrecorded | `d665f3a..e4eece3` | Complete |
 | Class I review and consistency pass | glm `glm-5.4`, high | `d665f3a..67b42d0` | PASS, three minors |
-| Verification of the fixes | glm `glm-5.4`, high (same session) | `67b42d0..e4eece3` | PASS, zero findings |
+| Verification of the fixes | glm `glm-5.4`, high | `67b42d0..e4eece3` | PASS, zero findings |
 
 ## What changed
 
-Before any pull, the cell inspects the exact repository and platform-digest
-reference. A present image of the expected platform is reused and never
-recorded or removed; another platform stops the run. Only the engine's "no
-such image" answer counts as absent; any other answer stops the run without
-pulling. For an absent image, ownership is recorded before the pull, so an
-interrupted run's teardown still removes it; a record that cannot be written
-is dropped and nothing is pulled. A state row written before ownership was
-tracked is never passed to the engine: teardown reports it and keeps it, and
-an explicit forget drops it so the run directory can go. The inspect answer
-must be exactly one `os/arch` line. The fake engine gains a strict mode, used
-by the archive, install and pin tests.
+`prepare` inspects the exact repository and platform-digest reference before
+pulling. A successful inspect must return one UTF-8 `os/arch` line, with
+nonempty lowercase ASCII alphanumeric parts and an optional final LF. A
+matching platform is reused without a pull or an ownership row. A platform
+mismatch or malformed reply stops preparation. A failed inspect counts as
+absent only when stderr contains `no such image` or `image not known`,
+case-insensitively. Other inspect failures stop preparation.
+
+For an absent base, `prepare` writes a `pulled` row before pulling, so
+teardown can attempt removal after a failed or interrupted pull. If the write
+fails, `State::record` drops the in-memory row and `prepare` stops before
+pulling. Legacy `image` rows naming digest references load as `OwnerUnknown`.
+Teardown reports and retains them without passing the digest to the engine.
+The internal `down` helper can explicitly forget them. The archive, install
+and pin tests that exercise `prepare` use the strict fake.
 
 ## Findings and their dispositions
 
-1. Minor: a row of unknown ownership could never be cleared, so its run
-   directory was never removed. Fixed in `e4eece3`: `down` takes
-   `Unknown::{Keep, Forget}`; `Forget` drops the row without ever naming its
-   digest to the engine, tested by
-   `down_forgets_an_image_of_unknown_owner_only_when_told`.
-2. Minor: the engine behaviour the ownership rules rest on was presented as
-   fact. Fixed in `e4eece3`: the doc comments state each assumed fact as not
-   yet observed on a venue, and the inspect reader refuses anything but one
-   `os/arch` line (eleven malformed answers tested).
-3. Minor: the sibling install and pin tests used the lenient fake. Fixed in
-   `e4eece3`: they use the strict fake with every step scripted, and a new
-   test drives `cell pin` end to end with one cached and one absent base.
+1. **Minor** (`origin: pre-existing`, `kind: correctness`). At first review,
+   an unknown-owner row could never be cleared. Fixed in `e4eece3`.
+   `down_forgets_an_image_of_unknown_owner_only_when_told` checks that
+   `Unknown::Keep` retains and reports the row, and that `Unknown::Forget`
+   lets teardown remove the run directory without sending the digest to the
+   engine.
+2. **Minor** (`origin: pre-existing`, `kind: contract`). Engine assumptions
+   were presented as facts. Fixed in `e4eece3`. The comments identify the
+   unverified inspect and missing-image assumptions. The
+   `base_image_answer_other_than_one_platform_line_is_refused` test checks
+   eleven malformed replies, and
+   `base_image_answer_without_a_final_newline_is_read` checks the valid
+   no-final-LF case.
+3. **Minor** (`origin: pre-existing`, `kind: consistency between parts`).
+   The sibling install and pin tests used the lenient fake. Fixed in
+   `e4eece3` by scripting the steps on the strict fake.
+   `pin_teardown_removes_its_builders_and_only_the_base_it_pulled` calls
+   `pin::pin` and then tears down from reloaded state. It checks removal of
+   both builders and only the cold arm64 base.
 
 ## Consistency
 
-The reviewer inventoried `cell.rs` (`Failure`), `cell/archive.rs`
-(`Presence`, `base_presence`, `platform_line`, `prepare`), `cell/state.rs`
-(`Object` and its methods, `State::record`, `State::load`, `teardown`,
-`down`, `Unknown`) and the five test modules. The new code reuses the
-existing runner seam and state file; no second reader of engine output was
-added.
+The first review included the consistency pass at `67b42d0`. The scoped
+verification covered the fixes in `e4eece3`, including the new
+`platform_line` function and `Unknown` type. The patch reuses the existing
+runner and state file. Both inspect and image removal use `image_absent`,
+which delegates to `has_marker`. The five changed test modules are archive,
+install, pin, runtime and state. The implementer's inventory (`cell.rs`:
+`Failure`; `cell/archive.rs`: `Presence`, `base_presence`, `prepare`,
+`platform_line`; `cell/state.rs`: `Object` and its methods, `State::record`,
+`State::load`, `teardown`, `down`, `Unknown`; the five test modules) and the
+reviewer's agree site by site.
 
 ## Evidence
 
-- **EXECUTED** on arm64 macOS, Rust 1.100.0, at `e4eece3`:
-  `cargo fmt --all --check`, workspace Clippy with warnings denied,
-  `cargo nextest run --workspace --retries 0 --no-tests fail` (1,231 passed),
-  `cargo test --doc --workspace`, `reuse lint` and `cargo xtask check`, each
-  exit 0.
-- **EXECUTED.** Red before green: the ownership tests failed against the old
-  code (10 of 16), the warm-cache case showing a `remove image` step; the
-  state rules failed with the old behaviour restored (4); the forget test and
-  the empty-line inspect answer failed before their fixes.
+- **Reported by the implementer** (arm64 macOS, Rust 1.100.0, 2026-11-28, at
+  `e4eece3`): `cargo fmt --all --check`, workspace Clippy with warnings
+  denied, `cargo nextest run --workspace --retries 0 --no-tests fail` (1,231
+  passed), `cargo test --doc --workspace`, `reuse lint` and
+  `cargo xtask check`, each exit 0. CI on this pull request is the
+  independent run.
+- **Reported by the implementer**, red before green: 10 of 16 ownership tests
+  failed against the old code, with a `remove image` step in the warm-cache
+  case. Four state tests failed with the old behaviour restored. The forget
+  test and the empty-line inspect case failed before their fixes. The exact
+  assertion output is not kept in this record.
 - **MISSING.** The engine facts the rules assume (inspect output fields and
   form, the "no such image" wording and exit status on Docker and Podman,
   removal by digest across aliases), and cold and warm runs on a dedicated
