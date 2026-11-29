@@ -14,17 +14,39 @@ number and is marked retired; new rules are appended.
 
 1. **No panics on untrusted input.** Input is untrusted when a party outside
    the consumer's trust boundary can supply or influence data it interprets
-   in supported use. This includes fileserver replies, callbacks, XDR, local
-   IPC requests, client configuration, and externally influenced fields in
-   tool output or generated files. Apply this test at each input path,
-   including paths through a pinned tool, a signed source or an intermediate
-   file. Repository automation may treat checkout files, operator input and
-   local tool output as trusted where the relevant fields are controlled
-   within the same trust boundary. No `unwrap`, `expect`, `panic!`, `todo!`,
-   `unimplemented!`, `unreachable!`, slice indexing or string slicing is
-   reachable from untrusted input; the workspace lints deny these, and
-   `dbg!`. Tests may use `unwrap`, `expect`, `panic!` and indexing
-   (`clippy.toml`).
+   in supported use. Trust attaches to each field's source, not to the tool
+   or intermediate file that carries it. Untrusted input includes fileserver
+   replies, callbacks, XDR, local IPC requests, client configuration, data a
+   foreign call wrote, and externally influenced fields in tool output or
+   generated files. Apply this test at each input path, including paths
+   through a pinned tool, a signed source or an intermediate file: pinning
+   or signing fixes which party supplied a field, never that the party is
+   inside the boundary.
+   - **Repository automation** may trust a field only when a file committed
+     to its own checkout sets it, the operator types it at their own
+     terminal, or this repository's code or a local tool computes it from
+     such fields alone. Committed files include source, manifests and lock
+     files; a committed file is the source of its fields, whatever produced
+     them first.
+   - **Never trusted this way:** a pull-request description, an issue or
+     comment, a commit message a contributor supplies, a tool's report of
+     something it fetched (a package index, a container image, an engine's
+     report of a pull), registry data, and files written outside the
+     repository. One such field on any input path makes the whole reader
+     untrusted.
+   - **So, for example:** `xtask cell`'s apt and engine output is
+     untrusted. The pin file's reader is untrusted, because `cell pin`
+     reparses rows rendered from apt output before they are committed. The
+     trailers check's reader is untrusted, because CI gives it the
+     pull-request description. The cell's run-state file records image
+     references the engine reported, so its reader is untrusted. The fields
+     `cargo metadata` reports for registry packages are registry data, so
+     a reader of them is untrusted.
+
+   No `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
+   `unreachable!`, slice indexing or string slicing is reachable from
+   untrusted input; the workspace lints deny these, and `dbg!`. Tests may
+   use `unwrap`, `expect`, `panic!` and indexing (`clippy.toml`).
 
 2. **Arithmetic on untrusted values is checked.** Validating offsets, lengths
    and counts from the wire, building ranges and sizing allocations use
@@ -80,14 +102,16 @@ number and is marked retired; new rules are appended.
    The limits of the crates used for this are written down where they are
    used.
 
-9. **Wire formats and persistent state formats** follow the `wire-format`
-   skill. This includes on-disk formats used for runtime, recovery or
-   operational state, including formats IronAFS writes itself. Check caps
-   before allocating and compute checksums over the bytes received. Each
-   format has a spec, a fuzz target and golden vectors. Where an encoder
-   exists, it refuses what the decoder rejects and has round-trip tests.
-   Read-only formats have independent fixtures and invariant checks. Rule 15
-   covers source and build formats read for repository automation.
+9. **Wire formats and the client's persistent state formats** follow the
+   `wire-format` skill. The client is the code IronAFS ships. Its formats
+   include the on-disk formats it uses for runtime, recovery or operational
+   state, including formats it writes itself. Check caps before allocating
+   and compute checksums over the bytes received. Each format has a spec, a
+   fuzz target and golden vectors. Where an encoder exists, it refuses what
+   the decoder rejects and has round-trip tests. Read-only formats have
+   independent fixtures and invariant checks. Repository automation's
+   formats are under rule 15, not this rule: the source and build formats
+   it reads, and its own state files, its run state included.
 
 10. **Structure follows ownership, not size.**
     - A module holds one subject. An item belongs to the subject whose
@@ -211,18 +235,27 @@ number and is marked retired; new rules are appended.
       - Synchronous assertion helpers carry `#[track_caller]`. The attribute
         has no effect on an `async fn`, so async helpers assert at the call
         site or pass the location explicitly.
-    - **Parsers and decoders** of untrusted input (rule 1) get property
-      tests and a fuzz target, including when they are repository
-      automation. The same requirement applies to decoders for which rule 9,
-      an ADR or a specification requires a fuzz target. A target may cover
-      several decoders if it exercises each required input path and checks
-      its invariants. Rule 20 places the targets. Fuzzing needs nightly Rust
-      and runs on Linux and macOS only. Other parsers and decoders get
-      property tests or independent fixtures covering accepted and rejected
-      inputs and the relevant invariants. Test round trips wherever an
-      encoder exists (the `wire-format` skill). Read-only parsers with a
-      required fuzz target also get independent fixtures and invariant
-      checks.
+    - **Parsers, decoders and validators** of untrusted input (rule 1) get
+      property tests and a fuzz target, in repository automation as much
+      as in the client. The same applies to any parser, decoder or
+      validator for which rule 9, an ADR or a specification requires a
+      fuzz target.
+      - A target may cover several of them only if each one has a tracked
+        seed that reaches it and an assertion of its invariants, and the
+        target names every one it covers.
+      - A repository-automation target takes its tracked seeds from its
+        parser's accepted and rejected fixtures. Where the format names no
+        cap, its run line states the input-length bound it uses and why.
+      - Rule 20 places the targets. Fuzzing needs nightly Rust and runs on
+        Linux and macOS only.
+      - Other parsers, decoders and validators get property tests or
+        independent fixtures covering accepted and rejected inputs and the
+        relevant invariants. A repository-automation reader with no fuzz
+        target says in its doc comment which fields it reads and why rule 1
+        lets it trust them.
+      - Test round trips wherever an encoder exists (the `wire-format`
+        skill). Read-only parsers with a required fuzz target also get
+        independent fixtures and invariant checks.
     - **Deterministic, always.**
       - No real time or sleeps: use the clock seam (rule 7).
       - Random inputs come from a seed that is printed on failure.

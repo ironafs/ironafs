@@ -11,10 +11,17 @@ Cite a rule number in any `#[expect(..., reason)]`.
 
 ## Every change
 
-1. **Panics**: no `unwrap`/`expect`/`panic!`/slice-indexing reachable from
-   untrusted input (clippy denies them workspace-wide). Fileserver replies,
-   callbacks, XDR, local IPC requests and config files are all untrusted.
-   Tests may use them (`clippy.toml` allows them in tests only).
+1. **Panics** (rule 1): no `unwrap`/`expect`/`panic!`/slice-indexing
+   reachable from untrusted input (clippy denies them workspace-wide).
+   Input is untrusted when a party outside the consumer's trust boundary
+   can supply or influence it in supported use: fileserver replies,
+   callbacks, XDR, local IPC, client configuration, data a foreign call
+   wrote, and externally influenced fields in tool output or generated
+   files, in `xtask` as much as in the client. Check each field's source
+   against rule 1's lists: one field from a pull-request description, a
+   tool's report of something it fetched or a registry makes the whole
+   reader untrusted. Tests may use them (`clippy.toml` allows them in tests
+   only).
 2. **Arithmetic on untrusted offsets/lengths** (rule 2): checked operations
    and fallible conversions; saturation only where the format or algorithm
    defines clamping.
@@ -38,8 +45,10 @@ Cite a rule number in any `#[expect(..., reason)]`.
    `SystemTime::now` or random calls outside the injected seam.
 9. **Secrets** (rule 8): zeroed on drop, compared in constant time, never in
     `Debug`, logs or errors.
-10. **Formats**: any wire or on-disk format change follows the `wire-format`
-    skill.
+10. **Formats**: a change to a wire format or to the client's persistent
+    state formats follows the `wire-format` skill (rule 9). Repository
+    automation's formats, the source and build formats it reads and its own
+    state files, are rule 15's.
 11. **Comments and docs** (rule 14): no development narrative; a stated
     guarantee names what carries it; items cited by name; falsified comments
     fixed; `//!` on every module; `///` on public items and on private items
@@ -49,8 +58,10 @@ Cite a rule number in any `#[expect(..., reason)]`.
     no `foo/mod.rs`; integration tests in one `tests/it/` binary starting
     with `#![cfg(test)]`; versions only in `[workspace.dependencies]`;
     named for the behaviour; from the contract, with the right kind of red
-    evidence; the most specific assertion, no `#[should_panic]`;
-    deterministic; evidence lists the expected tests, the result, the exit
+    evidence; a parser, decoder or validator of untrusted input has property
+    tests and a fuzz target, and a repository-automation reader without one
+    says in its doc comment why rule 1 lets it trust its input; the most
+    specific assertion, no `#[should_panic]`; deterministic; evidence lists the expected tests, the result, the exit
     status, the revision and the machine.
 13. **Lint inheritance**: every crate's `Cargo.toml` has
     `[lints] workspace = true`.
