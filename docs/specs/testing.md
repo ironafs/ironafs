@@ -1240,18 +1240,28 @@ How each step of the procedure is checked:
 
 ### 10.6 Gaps
 
-Every test of section 10 is written by the issue that builds its part, and
-none is written yet: the inventory ratchet (#72); mutation testing and the
-planted-defect probe (#73); coverage (#74); the scheduled workflows, the
-freshness check, the runner and the reporter (#75); the flaky-test rule
-and the retries check (#76); the fuzz crate and its manifest check (#45);
-the simulator (#79, #96); the timed-benchmark harness (#38); the
-pure-crate test-support source check (#155, an addition to #46); the
-pull-request workflow check (#155, an addition to #1); the seam conformance
-bodies (#156, for the seams of #71 and #99); and, in issues not yet filed,
-the refusal-coverage check, the differential listing check, the release-build
-check of the fault feature, and the seam and ban census. Each issue not
-yet filed is named here by its number when it is filed.
+Every test of section 10 is written by the issue that builds its part.
+The status of each part is listed below.
+
+| Part | Implemented | Remaining |
+|---|---|---|
+| Inventory ratchet | — | Ratchet and its acceptance tests (#72). |
+| Mutation testing and planted-defect probe | — | Mutation testing and the planted-defect probe (#73). |
+| Coverage | — | Coverage checks and reports (#74). |
+| Scheduled testing | — | Scheduled workflows, freshness check, runner and reporter (#75). |
+| Flaky-test rule and retries check | [Coding standards rule 15](../coding-standards.md) forbids retries and the [Nextest profiles](../../.config/nextest.toml) set retries to zero. | Flaky-test rule amendment and automated retries check (#76). |
+| Fuzz crate and manifest check | The [fuzz crate](../../fuzz/Cargo.toml) and the [manifest check for seed replay](../../crates/xtask/src/fuzz.rs) landed in #45. | Scheduled fuzzing is part of #75. |
+| Simulator | — | Simulator (#79, #96). |
+| Timed-benchmark harness | The [injected-clock timing module](../../crates/ironafs-test-support/src/timing.rs) landed in #155. | Harness, including warm-up, iterations, statistics and JSON Lines records (#38). |
+| Pure-crate test-support source check | The [source check](../../crates/xtask/src/pure.rs) and its [self-test](../../crates/xtask/src/pure/self_test.rs) landed in #155, an addition to #46. | — |
+| Pull-request workflow check | [CI](../../.github/workflows/ci.yml) runs on pull requests. | Check that every workflow triggered by a pull request uses hosted runner labels and runs no timed benchmark (#155, an addition to #1). |
+| Seam conformance bodies | The [early seam census](../reviews/2026-11-27-156-early-seam-census.md) landed in #156. | Conformance bodies for the seams of #71 and #99, fault runs and the fault feature (#156). |
+| Refusal-coverage check | — | Refusal-coverage check. No supplier has been filed. |
+| Differential listing check | — | Differential listing check. No supplier has been filed. |
+| Release-build check of the fault feature | — | Prove the fault entry points absent from shipped release builds. No supplier has been filed for this check. |
+| Seam and ban census | The [early census](../../crates/xtask/src/seams/census.rs) lists written seam declarations and implementations (#156). [`check-bans`](../../crates/xtask/src/bans.rs) verifies the planted calls for the bans. | Full phase-gate census of seams and bans, including seam callers, conformance and fault evidence and the ban-to-plant inventory (5.5, point 10). No supplier has been filed for the full census. |
+
+Each issue not yet filed is named here by its number when it is filed.
 
 ## 11. Revisit if
 
