@@ -101,9 +101,9 @@ not make a family an author (`docs/workflow.md` §2).
 | Class | Usually written by | Required reviews before merge | Other checks |
 |---|---|---|---|
 | **E** | Claude or the owner | none; the owner re-reads it | links resolve |
-| **I** | Claude | one other family: the first eligible reviewer under `docs/workflow.md` §2, including its fallback order (GLM or GPT for Claude's or the owner's own work; GLM for codex's or agy's; GPT or Claude for GLM's) | tests and lints pass |
+| **I** | Claude | one other family: the first eligible reviewer under `docs/workflow.md` §2, including its fallback order | tests and lints pass |
 | **P** | Claude | as I, and the written contract (what users will see) is reviewed before any code | contract first |
-| **S** | Claude, from a design | the design is reviewed before code; the code by the first reviewer for its author (GLM, or GPT for Claude's work), plus a second family (Gemini, DeepSeek, GPT or Claude, whichever did not write it) when tokens, the wire or cache coherency are involved; a security review by GPT, Claude, GLM or Gemini, whichever wrote neither the design nor the code | a test that reproduces the failure |
+| **S** | Claude, from a design | the design is reviewed before code; the code by the first eligible reviewer for its author under `docs/workflow.md` §2, plus a second family (Gemini, DeepSeek, GPT or Claude, whichever did not write it) when tokens, the wire or cache coherency are involved; a security review by GPT, Claude, GLM or Gemini, whichever family wrote none of the change under `docs/workflow.md` §2 | a test that reproduces the failure |
 | **R** | as S | as S | the owner's decision |
 
 If too few independent families are available, a change waits; the bar is
@@ -118,8 +118,8 @@ its exact commit message, and nothing lands without their approval.
 | Claude Mythos 5.2 (Anthropic) | | promoted implementation only | the strongest seats: judgements, class R designs, architecture ADRs, load-bearing research synthesis | judgements | yes, every Claude security review |
 | GPT-6.2 Sol (OpenAI, via codex; read-only seats also via the API) | | yes (extra capacity, separate tasks; codex CLI only) | yes, read-only | yes, read-only, never codex's own work | no: Astra takes GPT's security seats |
 | GPT-6.2 Astra (OpenAI, via codex; read-only seats also via the API) | | after two recorded failures on the same defect | the strongest seats: judgements, class R designs, architecture ADRs, load-bearing research synthesis | judgements | yes, the default GPT security seat |
-| Gemini 4 Carbon (Google, via agy) | | when codex is out of quota | | yes, second family | yes, at `gemini-4-carbon-medium`, when it wrote neither the design nor the code ([record](docs/reviews/2026-11-22-gemini-security-seat.md)) |
-| GLM (Zhipu) | | yes (extra capacity, class I and P, separate tasks, as patches it does not run) | second view | yes, first reviewer | yes, when it wrote neither the design nor the code |
+| Gemini 4 Carbon (Google, via agy) | | when codex is out of quota | | yes, second family | yes, at `gemini-4-carbon-medium`, when its family wrote none of the change under `docs/workflow.md` §2 ([record](docs/reviews/2026-11-22-gemini-security-seat.md)) |
+| GLM (Zhipu) | | yes (extra capacity, class I and P, separate tasks, as patches it does not run) | second view | yes, first reviewer | yes, when its family wrote none of the change under `docs/workflow.md` §2 |
 | DeepSeek V4.1 Flash (DeepSeek) | | | research | yes, second family, off-peak (paid) | |
 
 When two seats disagree and the evidence does not settle it, a third

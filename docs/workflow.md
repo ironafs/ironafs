@@ -76,29 +76,30 @@ has no diff, no path inventory, an inventory that does not match the
 applied diff, a diff that does not apply cleanly to that base, or a path
 outside the brief's file list is void, not a pass. Before applying a
 patch, the controller verifies its base, paths and contents against the
-brief. It applies an accepted patch unchanged in an isolated task worktree
-and checks the resulting diff (new files included) against GLM's
-inventory. The controller runs the author self-check commands of step 4 in
-§3. Every controller check that can execute patched code, including red,
-green and pre-commit checks, runs in a disposable sandbox (a container or
-virtual machine that mounts only the task worktree, with no host home
-directory, credential files, credential services or git configuration).
-Network access is limited to task-local loopback, except for a test the
-brief names as needing more, which is granted it per run; a check whose
-deciding test did not run is void, not a pass. If the controller cannot
-establish these limits, the dispatch waits. Only the redacted evidence the
-next patch needs goes back to the same GLM session (§4). Where coding
-standards rule 15 asks for red and green evidence, the first patch is the
-failing test and its red run is recorded before the fix; other changes
-give the evidence §3 asks for. The controller never edits a GLM patch: a
-needed change goes back to GLM as a finding, and further fix rounds follow
-§3, step 7.
+brief. It applies the patch unchanged in an isolated task worktree, checks
+the resulting diff (new files included) against GLM's inventory, and
+accepts it only if they match; a mismatch voids the run and the applied
+patch is discarded. The controller runs the author self-check commands of
+step 4 in §3. Every controller check that can execute patched code,
+including red, green and pre-commit checks, runs in a disposable sandbox
+that mounts only the task worktree. Exclude credentials and private
+material from the sandbox environment and deny access to host home
+directories, credential files, credential services and Git configuration.
+Grant task-local loopback on ephemeral ports per run when a test named in
+the brief needs it. A check whose deciding test did not run is void. If
+the controller cannot establish these limits, the dispatch waits. Only the
+redacted evidence the next patch needs goes back to the same GLM session
+(§4). Where coding standards rule 15 asks for red and green evidence, the
+first patch is the failing test and its red run is recorded before the
+fix; other changes give the evidence §3 asks for. The controller never
+edits a GLM patch: a needed change goes back to GLM as a finding, and
+further fix rounds follow §3, step 7.
 
 | Role | Who | How |
 |---|---|---|
 | **Controller** | the maintainer's Claude Code session (following the maintainer's private instructions) | Plans, briefs, routes, verifies findings, asks the owner for any fix round past the second (§3, step 7), lands changes after the owner's approval. Writes code itself only for work only it can run; other code comes from the implementers it dispatches. |
 | **Implementer** | Claude Code subagents, Opus 5.5 | Dispatched by the controller, one task at a time, with a written brief, test first. The default from M2a: the designs are Claude-written, so Claude implementing keeps one author family and leaves GLM and GPT free for the required and security seats. |
-| **Implementer for extra capacity** | codex CLI, `gpt-6.2-sol` | `codex exec` with a written brief, on a task separate from Claude's; `medium` effort for mechanical I/P work, `high` for S and R. Its seats exclude OpenAI and the design's family. |
+| **Implementer for extra capacity** | codex CLI, `gpt-6.2-sol` | `codex exec` with a written brief, on a task separate from Claude's; `medium` effort for mechanical I/P work, `high` for S and R. Its seats exclude OpenAI and the contract's or design's family. |
 | **Implementer when codex is out of quota** | agy CLI (Gemini) | Same brief; a session allowlist that denies git. Brief paths must sit inside `--add-dir`. |
 | **Implementer for extra capacity (GLM)** | GLM (`glm-5.4`, high), read-only, returning patches (above) | Same brief, on a task separate from the others'. Class I and P implementation; before dispatching GLM for S or R, record the owner's approval for that class, a passing IronAFS implementation calibration for the patch lane, model and effort (its cases, the pass threshold set before the run, and a result that meets it), and the approved pin in the "Class S and R implementation" row of "Model routing". The controller commits the applied patches. A task goes to GLM only when Zhipu held none of its pre-code contract or design seats. Select every required seat under "Seats by class". |
 | **First reviewer of implemented code** | GLM (`glm-review`) | Headless Claude Code on Z.ai's endpoint, read-only. The model and effort come from §2, "Model routing". |
@@ -157,8 +158,10 @@ already the first reviewer.
 
 **Security review** (class S and R): GPT read-only, a Claude seat (always
 Mythos 5.2), GLM, or Gemini Carbon (always `gemini-4-carbon-medium`),
-whichever family wrote neither the design nor the code. Choose it when the
-design is assigned, so that one stays free. Gemini gets the artefact
+whichever family wrote none of the change under "Seats by class" (no
+retained text or code, and no contract or design it implements). Choose it
+when the contract or design is assigned, so that one stays free, and
+recheck it if the change's authors change. Gemini gets the artefact
 inlined, without tools, like every Gemini seat; it holds this seat on the
 evidence of its security-framed calibration runs
 ([record](reviews/2026-11-22-gemini-security-seat.md)).
