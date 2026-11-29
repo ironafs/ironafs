@@ -27,8 +27,8 @@
 //! Like `extern`, the names of the macros that read files are refused in
 //! the raw text of every file of the package too, so a token the reader
 //! misreads cannot hide one.
-//! The library source, including unit tests, may use only `Property`
-//! and `Source` from `ironafs-test-support` (testing.md §5.1).
+//! The library source, including unit tests, may use only the exports in
+//! `TEST_SUPPORT_NAMES` from `ironafs-test-support` (testing.md §5.1).
 //!
 //! The build's result is checked by identity too (`matrix`): the triples
 //! of crate, target and profile the compiler's own outputs show it
@@ -44,6 +44,7 @@ use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::LazyLock;
 
 use crate::deps::{self, Kind};
 use crate::json;
@@ -76,11 +77,18 @@ const CONFIG_WORDS: &[(&str, &str)] = &[
 /// The only line of a pure crate's source that may say `extern`.
 const EXTERN_ALLOWED: &str = "extern crate alloc;";
 
+/// The exports a pure library may select from `ironafs-test-support`.
+const TEST_SUPPORT_NAMES: &[&str] = &["Property", "Source"];
+
 /// Why a pure library's source may not name what it names.
 const STD: &str = "the standard library is out of a pure crate's reach under every cfg, \
                    including those the build does not compile";
-const TEST_SUPPORT: &str = "a pure crate's library source may use only Property and Source from \
-                            ironafs-test-support";
+static TEST_SUPPORT: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "a pure crate's library source may use only {} from ironafs-test-support",
+        TEST_SUPPORT_NAMES.join(" and ")
+    )
+});
 const NO_STD: &str = "a pure crate says no_std once, unconditionally, at the start of its \
                       library root";
 const UNSAFE: &str = "unsafe code, assembly and foreign functions are out of a pure crate's \
@@ -270,7 +278,7 @@ impl fmt::Display for Violation {
                 name,
                 reason,
             } => {
-                let rule = if *reason == TEST_SUPPORT {
+                let rule = if *reason == TEST_SUPPORT.as_str() {
                     "testing.md §5.1"
                 } else {
                     "ADR 0004, C4, point 1"
@@ -621,9 +629,9 @@ pub(crate) fn root_cfg_lines(tokens: &[Token]) -> Vec<usize> {
 /// assembly and of the macros that read files, anywhere; a macro
 /// called through a fragment; `#[path]` or a fragment in an attribute; a
 /// `#` not directly followed by `[` or `![`; and `extern` other than an
-/// `extern crate alloc;` with no outer attribute. Only `Property` and
-/// `Source` may be selected from `ironafs_test_support`; a root import,
-/// glob or fragment selecting an unknown export makes more names reachable.
+/// `extern crate alloc;` with no outer attribute. Only `TEST_SUPPORT_NAMES`
+/// may be selected from `ironafs_test_support`; a root import, glob or
+/// fragment selecting an unknown export makes more names reachable.
 /// A raw identifier such as `r#unsafe` is a name, not the keyword, but
 /// `r#include` still names the macro.
 pub(crate) fn library_names(
@@ -710,11 +718,19 @@ pub(crate) fn library_names(
             _ => {}
         }
     }
+    // `check-seams` refuses dependency renames in pure crates through
+    // `seams::renamed_dependencies`, so this uses the package's normalized name.
     found.extend(
         rust_source::named_paths(tokens, "ironafs_test_support")
             .into_iter()
-            .filter(|used| !matches!(used.path.split("::").nth(1), Some("Property" | "Source")))
-            .map(|used| (used.line, used.path, TEST_SUPPORT)),
+            .filter(|used| {
+                !used
+                    .path
+                    .split("::")
+                    .nth(1)
+                    .is_some_and(|name| TEST_SUPPORT_NAMES.contains(&name))
+            })
+            .map(|used| (used.line, used.path, TEST_SUPPORT.as_str())),
     );
     found.sort_by_key(|(line, _, _)| *line);
     found
