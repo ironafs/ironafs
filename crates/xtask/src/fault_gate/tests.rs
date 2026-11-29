@@ -778,3 +778,57 @@ fn the_witness_stage_changes_nothing_behind_a_linked_parent() {
     }
     crate::fixture::remove_dir(&base).unwrap();
 }
+
+/// A directory that looks like a checkout of its own: a workspace manifest
+/// beside `.git`.
+fn other_checkout(case: &str) -> std::path::PathBuf {
+    let base = crate::fixture::fresh_dir(&std::env::temp_dir(), case).unwrap();
+    crate::fixture::write_file(&base.join("Cargo.toml"), "[workspace]\n").unwrap();
+    std::fs::create_dir_all(base.join(".git")).unwrap();
+    std::fs::create_dir_all(base.join("crates")).unwrap();
+    std::fs::canonicalize(base).unwrap()
+}
+
+#[test]
+fn an_invocation_in_another_checkout_is_missing_naming_both() {
+    let other = other_checkout("fault-other-checkout");
+    let built = checkout_root().unwrap();
+    for (self_test, here) in [(false, other.clone()), (true, other.join("crates"))] {
+        let mut output = Vec::new();
+        let found = super::run_in(self_test, &here, &mut output).unwrap_err();
+        assert_eq!(found.exit_code(), 2, "{found}");
+        let line = found.to_string();
+        assert!(line.starts_with("MISSING: check-fault: "), "{line}");
+        assert!(line.contains(&other.display().to_string()), "{line}");
+        assert!(line.contains(&built.display().to_string()), "{line}");
+        assert_eq!(output, Vec::<u8>::new());
+    }
+    crate::fixture::remove_dir(&other).unwrap();
+}
+
+#[test]
+fn the_invoked_checkout_is_found_from_the_working_directory_up() {
+    let built = checkout_root().unwrap();
+    for here in [
+        built.clone(),
+        built.join("crates").join("xtask").join("src"),
+    ] {
+        assert_eq!(super::invoked_checkout(&here).unwrap(), built);
+    }
+    let other = other_checkout("fault-checkout-up");
+    assert_eq!(
+        super::invoked_checkout(&other.join("crates")).unwrap(),
+        other
+    );
+    // A manifest without a workspace table, or without `.git` beside it,
+    // is passed over for the one above.
+    let member = other.join("crates").join("member");
+    crate::fixture::write_file(&member.join("Cargo.toml"), "[package]\n").unwrap();
+    std::fs::create_dir_all(member.join(".git")).unwrap();
+    let nested = other.join("crates").join("nested");
+    crate::fixture::write_file(&nested.join("Cargo.toml"), "[workspace]\n").unwrap();
+    for here in [member, nested] {
+        assert_eq!(super::invoked_checkout(&here).unwrap(), other);
+    }
+    crate::fixture::remove_dir(&other).unwrap();
+}

@@ -37,7 +37,8 @@
 //!
 //! It exits 0 when every stage passed, 1 when one refused, and 2 (MISSING)
 //! when it could not run: on Windows, where its dep-info receipt has no
-//! native control; with a nextest other than the pinned release; with a
+//! native control; in another checkout than the one its xtask was built
+//! from; with a nextest other than the pinned release; with a
 //! host path to the disk; or with a configuration file outside the commit
 //! on the fixture's path. `--self-test` runs the same stages on planted
 //! copies (`docs/workflow.md` §3b).
@@ -224,6 +225,13 @@ pub(crate) struct Bound {
 /// Returns the stage's refusal, MISSING (exit 2) when the check could not
 /// run, or a self-test case that did not end as planted.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
+    let here = std::env::current_dir()
+        .map_err(|error| Error::Missing(format!("MISSING: {CHECK}: cannot run: {error}")))?;
+    run_in(self_test, &here, output)
+}
+
+/// [`run`], invoked in the directory `here`.
+fn run_in(self_test: bool, here: &Path, output: &mut impl Write) -> Result<(), Error> {
     if cfg!(windows) {
         return Err(Error::Missing(WINDOWS_MISSING.to_owned()));
     }
@@ -232,6 +240,15 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         error => Error::Missing(format!("MISSING: {CHECK}: cannot run: {error}")),
     };
     let root = checkout_root().map_err(cannot_run)?;
+    let invoked = invoked_checkout(here).map_err(cannot_run)?;
+    if invoked != root {
+        return Err(Error::Missing(format!(
+            "MISSING: {CHECK}: this xtask was built from the checkout {}, but it was invoked in \
+             the checkout {}: its evidence would be the other checkout's",
+            root.display(),
+            invoked.display()
+        )));
+    }
     let context = Context::resolve(&root).map_err(tools_missing)?;
     if self_test {
         return self_test::run(&context, &root, output).map_err(cannot_run);
@@ -258,6 +275,42 @@ fn checkout_root() -> Result<PathBuf, Error> {
         .and_then(Path::parent)
         .ok_or(Error::UnexpectedOutput("the xtask manifest directory"))?;
     canonical(root)
+}
+
+/// The checkout an invocation in `here` runs in, as the aggregate's other
+/// checks find it through Cargo's lookup from the working directory: the
+/// nearest directory, from `here` up, that holds `.git` and a `Cargo.toml`
+/// with a `[workspace]` table, canonical. No member's manifest is read.
+///
+/// # Errors
+///
+/// Returns MISSING if no directory from `here` up is one, or if one cannot
+/// be read.
+fn invoked_checkout(here: &Path) -> Result<PathBuf, Error> {
+    let here = canonical(here)?;
+    for dir in here.ancestors() {
+        let manifest = dir.join("Cargo.toml");
+        let text = match fs::read_to_string(&manifest) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(Error::Missing(format!(
+                    "MISSING: {CHECK}: {} cannot be read: {error}",
+                    manifest.display()
+                )));
+            }
+        };
+        if text.lines().any(|line| line.trim() == "[workspace]")
+            && fs::symlink_metadata(dir.join(".git")).is_ok()
+        {
+            return Ok(dir.to_path_buf());
+        }
+    }
+    Err(Error::Missing(format!(
+        "MISSING: {CHECK}: {} is in no checkout: no directory from it up holds .git and a \
+         workspace Cargo.toml",
+        here.display()
+    )))
 }
 
 /// A failure to resolve the pinned tools, as this check's MISSING: no
