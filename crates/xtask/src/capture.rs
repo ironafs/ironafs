@@ -28,8 +28,7 @@ const MAX_RECORD: usize = 256 * 1024;
 /// The policy that records every invocation, with its working directory.
 pub(crate) const EVERY: &str = "every";
 
-/// The words a policy's diagnostics use: check-wipe's are those it used
-/// before the transport was shared, kept as they were.
+/// The diagnostic wording for each capture policy.
 #[derive(Debug)]
 pub(crate) struct Words {
     check: &'static str,
