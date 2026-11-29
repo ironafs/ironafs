@@ -8,7 +8,7 @@
 use super::Failure;
 use super::definition::{Arch, Definition, DefinitionError};
 use super::runtime::{Ran, Run, Step, require_success, run_step};
-use super::state::{Object, RunDir, State};
+use super::state::{Object, RunDir, State, image_absent};
 
 #[cfg(test)]
 mod tests;
@@ -39,6 +39,61 @@ const UNVERIFIED: &[&str] = &[
 
 /// The name of the archive update step.
 const UPDATE: &str = "apt-get update";
+
+/// Whether the engine held the base image's exact reference before the run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presence {
+    /// It was there: the run reuses it and never removes it.
+    Present,
+    /// The engine said it has no such image: the run pulls it and owns it.
+    Absent,
+}
+
+/// Asks the engine whether it holds `image`, the exact repository and
+/// platform digest reference, and checks that a held image is for
+/// `platform`. An engine that says it has no such image is the only answer
+/// taken as absent; any other failure is reported, and the run takes no
+/// ownership of the image.
+///
+/// # Errors
+///
+/// Returns [`Failure::Step`] if the engine's answer is neither,
+/// [`Failure::WrongPlatform`] for a held image of another platform, and
+/// [`Failure::UnexpectedOutput`] for an answer that is not one line.
+fn base_presence(run: &mut impl Run, image: &str, platform: &str) -> Result<Presence, Failure> {
+    let step = Step::new(
+        "inspect base image",
+        [
+            "image",
+            "inspect",
+            "--format",
+            "{{.Os}}/{{.Architecture}}",
+            image,
+        ],
+    );
+    let ran = run.run(&step)?;
+    if !ran.success && image_absent(&ran.stderr) {
+        return Ok(Presence::Absent);
+    }
+    require_success(&step, &ran)?;
+    let stdout = String::from_utf8_lossy(&ran.stdout);
+    let mut lines = stdout.lines();
+    let (Some(found), None) = (lines.next(), lines.next()) else {
+        return Err(Failure::UnexpectedOutput {
+            step: step.name,
+            line: 1,
+        });
+    };
+    if found == platform {
+        Ok(Presence::Present)
+    } else {
+        Err(Failure::WrongPlatform {
+            image: image.to_owned(),
+            wanted: platform.to_owned(),
+            found: found.to_owned(),
+        })
+    }
+}
 
 /// The single deb822 source for the pinned snapshot, checked against the
 /// image's archive keyring. It carries no option that weakens the check.
@@ -74,13 +129,20 @@ pub(crate) fn check_apt_update(ran: &Ran) -> Result<(), Failure> {
 
 /// Starts a builder container from the pinned platform image, with the
 /// snapshot as its only apt source, and updates and checks the archive.
-/// The pulled image and the container, named `container`, are each recorded
-/// before they are created, so teardown removes both.
+///
+/// The run owns the base image only if the engine said it had no such
+/// image: then the image is recorded as pulled before the pull, so
+/// teardown removes it even after a pull that failed or was interrupted. A
+/// base image the engine already held for the pinned platform is reused,
+/// never pulled or recorded, so teardown leaves it. The container, named
+/// `container`, is recorded before it is created.
 ///
 /// # Errors
 ///
 /// Returns [`Failure::Definition`] if `arch` has no platform pin, before
-/// any step runs, and the first failed step or check otherwise.
+/// any step runs; the probe's failure, with nothing recorded or pulled, if
+/// the engine cannot say whether it holds the image; and the first failed
+/// step or check otherwise.
 pub(crate) fn prepare(
     run: &mut impl Run,
     def: &Definition,
@@ -102,11 +164,13 @@ pub(crate) fn prepare(
         })?;
     let image = format!("{}@sha256:{digest}", def.image.repository);
     let platform = format!("linux/{}", arch.debian());
-    state.record(dir, Object::Image(image.clone()))?;
-    run_step(
-        run,
-        &Step::new("pull image", ["pull", "--platform", &platform, &image]),
-    )?;
+    if base_presence(run, &image, &platform)? == Presence::Absent {
+        state.record(dir, Object::Pulled(image.clone()))?;
+        run_step(
+            run,
+            &Step::new("pull image", ["pull", "--platform", &platform, &image]),
+        )?;
+    }
     state.record(dir, Object::Container(container.to_owned()))?;
     run_step(
         run,

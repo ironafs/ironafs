@@ -12,7 +12,7 @@ use super::{
 use crate::cell::Failure;
 use crate::cell::archive::sources;
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin, parse};
-use crate::cell::runtime::tests::{FakeRun, ok};
+use crate::cell::runtime::tests::{FakeRun, no_such_image, ok};
 use crate::cell::state::{RunDir, State};
 
 const BASE: &str = "base-files 13.8+deb13u1\ndebianutils 5.23.2\nlibc6 2.41-12\n";
@@ -230,6 +230,7 @@ fn run_dir(name: &str) -> (std::path::PathBuf, RunDir) {
 /// pins succeed.
 fn clean_engine(definition: &Definition) -> FakeRun {
     let mut run = FakeRun::default();
+    run.script("inspect base image", no_such_image());
     run.script("list base packages", ok(BASE.as_bytes()));
     run.script(
         "sha256sum",
@@ -252,6 +253,7 @@ fn install_clean_run_commits_the_image_after_every_check() {
     assert_eq!(
         run.names(),
         vec![
+            "inspect base image",
             "pull image",
             "start builder",
             "write sources",
@@ -267,12 +269,12 @@ fn install_clean_run_commits_the_image_after_every_check() {
     );
     assert_eq!(
         fs::read_to_string(dir.root.join("state.txt")).unwrap(),
-        "image docker.io/library/debian@sha256:\
+        "pulled docker.io/library/debian@sha256:\
          bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99\n\
          container ironafs-cell-r1-builder\n\
          image ironafs-cell:r1\n"
     );
-    let pull = &run.steps[0].args;
+    let pull = &run.steps[1].args;
     assert_eq!(
         pull.last().unwrap(),
         "docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99"
@@ -323,6 +325,7 @@ fn install_runs_hash_check_before_dpkg() {
     let definition = committed();
     let (target, dir) = run_dir("hash-first");
     let mut run = FakeRun::default();
+    run.script("inspect base image", no_such_image());
     run.script("list base packages", ok(BASE.as_bytes()));
     let planted = sha256sum_output(&amd64(&definition)).replace(
         "5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1",
@@ -359,6 +362,7 @@ fn install_unpinned_package_stops_before_commit() {
     let definition = committed();
     let (target, dir) = run_dir("unpinned");
     let mut run = FakeRun::default();
+    run.script("inspect base image", no_such_image());
     run.script("list base packages", ok(BASE.as_bytes()));
     run.script(
         "sha256sum",

@@ -31,7 +31,14 @@ pub(crate) enum Object {
         expect(dead_code, reason = "TODO(#47): bring-up makes the cell's network")
     )]
     Network(String),
+    /// An image the run makes under its own run-specific name.
     Image(String),
+    /// A base image's exact reference that the engine did not hold before
+    /// the run pulled it.
+    Pulled(String),
+    /// A base image's digest reference recorded, as `image`, by a run that
+    /// did not record whether it was already there. Teardown keeps it.
+    OwnerUnknown(String),
 }
 
 /// The objects a run has recorded, in the order recorded.
@@ -51,6 +58,21 @@ const STATE_FILE: &str = "state.txt";
 
 /// The directory in a run directory holding its keys.
 pub(crate) const KEYS: &str = "keys";
+
+/// Markers in a failed image step's error output that say the engine has
+/// no such image. Docker and Podman word it differently.
+const NO_SUCH_IMAGE: &[&str] = &["no such image", "image not known"];
+
+/// Whether `stderr` from a failed image step says the engine has no such
+/// image.
+pub(crate) fn image_absent(stderr: &[u8]) -> bool {
+    has_marker(stderr, NO_SUCH_IMAGE)
+}
+
+fn has_marker(stderr: &[u8], markers: &[&str]) -> bool {
+    let text = String::from_utf8_lossy(stderr).to_lowercase();
+    markers.iter().any(|marker| text.contains(marker))
+}
 
 /// How many ids [`RunDir::create_new`] tries for one process.
 const ID_ATTEMPTS: u32 = 1000;
@@ -143,39 +165,88 @@ impl RunDir {
 }
 
 impl Object {
+    /// The word that starts the object's line in the state file.
     const fn kind(&self) -> &'static str {
         match self {
             Self::Container(_) => "container",
             Self::Network(_) => "network",
-            Self::Image(_) => "image",
+            Self::Image(_) | Self::OwnerUnknown(_) => "image",
+            Self::Pulled(_) => "pulled",
+        }
+    }
+
+    /// Teardown's pass for the object: containers, then networks, then
+    /// images.
+    const fn pass(&self) -> usize {
+        match self {
+            Self::Container(_) => 0,
+            Self::Network(_) => 1,
+            Self::Image(_) | Self::Pulled(_) | Self::OwnerUnknown(_) => 2,
         }
     }
 
     fn name(&self) -> &str {
         match self {
-            Self::Container(name) | Self::Network(name) | Self::Image(name) => name,
+            Self::Container(name)
+            | Self::Network(name)
+            | Self::Image(name)
+            | Self::Pulled(name)
+            | Self::OwnerUnknown(name) => name,
         }
     }
 
-    /// The engine step that removes the object.
-    fn removal(&self) -> Step {
-        match self {
+    /// Reads a state file line's object. An `image` line naming a digest
+    /// reference was written for a base image before the run recorded
+    /// whether it pulled it, so its owner is unknown; one naming a tag is
+    /// an image the run made.
+    fn parse(line: &str) -> Option<Self> {
+        Some(match line.split_once(' ')? {
+            ("container", name) => Self::Container(name.to_owned()),
+            ("network", name) => Self::Network(name.to_owned()),
+            ("image", name) if name.contains("@sha256:") => Self::OwnerUnknown(name.to_owned()),
+            ("image", name) => Self::Image(name.to_owned()),
+            ("pulled", name) => Self::Pulled(name.to_owned()),
+            _ => return None,
+        })
+    }
+
+    /// The engine step that removes the object; none for an image whose
+    /// owner is unknown.
+    fn removal(&self) -> Option<Step> {
+        Some(match self {
             Self::Container(name) => Step::new("remove container", ["rm", "-f", name]),
             Self::Network(name) => Step::new("remove network", ["network", "rm", name]),
-            Self::Image(name) => Step::new("remove image", ["rmi", name]),
-        }
+            Self::Image(name) | Self::Pulled(name) => Step::new("remove image", ["rmi", name]),
+            Self::OwnerUnknown(_) => return None,
+        })
     }
 
     /// Whether `stderr` from a failed removal says the object is already
     /// gone. Docker and Podman word it differently.
     fn already_gone(&self, stderr: &[u8]) -> bool {
-        let text = String::from_utf8_lossy(stderr).to_lowercase();
-        let markers: &[&str] = match self {
-            Self::Container(_) => &["no such container"],
-            Self::Network(_) => &["no such network", "network not found"],
-            Self::Image(_) => &["no such image", "image not known"],
+        match self {
+            Self::Container(_) => has_marker(stderr, &["no such container"]),
+            Self::Network(_) => has_marker(stderr, &["no such network", "network not found"]),
+            Self::Image(_) | Self::Pulled(_) | Self::OwnerUnknown(_) => image_absent(stderr),
+        }
+    }
+
+    /// Removes the object.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failed removal, or [`Failure::OwnerUnknown`] for an
+    /// image whose owner is unknown, which is not removed.
+    fn remove(&self, run: &mut impl Run) -> Result<(), Failure> {
+        let Some(step) = self.removal() else {
+            return Err(Failure::OwnerUnknown(self.name().to_owned()));
         };
-        markers.iter().any(|marker| text.contains(marker))
+        let ran = run.run(&step)?;
+        if !ran.success && self.already_gone(&ran.stderr) {
+            Ok(())
+        } else {
+            require_success(&step, &ran)
+        }
     }
 }
 
@@ -186,10 +257,14 @@ impl State {
     /// # Errors
     ///
     /// Returns [`Failure::Io`] if the state file cannot be written; the
-    /// object must then not be created.
+    /// object is then not recorded and must not be created.
     pub(crate) fn record(&mut self, dir: &RunDir, object: Object) -> Result<(), Failure> {
         self.objects.push(object);
-        self.save(dir)
+        let saved = self.save(dir);
+        if saved.is_err() {
+            self.objects.pop();
+        }
+        saved
     }
 
     fn save(&self, dir: &RunDir) -> Result<(), Failure> {
@@ -204,7 +279,7 @@ impl State {
     /// # Errors
     ///
     /// Returns [`Failure::Io`] if the file cannot be read or holds a line
-    /// that names no object.
+    /// that names no object. How a line is read is [`Object::parse`]'s.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "TODO(#47): `cell down` tears down the latest run")
@@ -218,15 +293,12 @@ impl State {
         let objects = text
             .lines()
             .enumerate()
-            .map(|(index, line)| match line.split_once(' ') {
-                Some(("container", name)) => Ok(Object::Container(name.to_owned())),
-                Some(("network", name)) => Ok(Object::Network(name.to_owned())),
-                Some(("image", name)) => Ok(Object::Image(name.to_owned())),
-                _ => Err(Failure::Io {
+            .map(|(index, line)| {
+                Object::parse(line).ok_or_else(|| Failure::Io {
                     operation: "read the cell state file",
                     path: path.clone(),
                     error: format!("line {} names no container, network or image", index + 1),
-                }),
+                })
             })
             .collect::<Result<_, _>>()?;
         Ok(Self { objects })
@@ -235,7 +307,9 @@ impl State {
 
 /// Removes a run's objects: containers, then networks, then images, each
 /// kind in the reverse of the order recorded. An object already gone counts
-/// as removed. Every removal is tried, whatever failed before it.
+/// as removed. Every removal is tried, whatever failed before it. An image
+/// whose owner is unknown is never removed: it is reported, and stays
+/// recorded.
 ///
 /// If everything was removed, the run directory goes too, keys included.
 /// Otherwise the keys are removed, the state file is rewritten to record
@@ -248,22 +322,14 @@ impl State {
 pub(crate) fn teardown(run: &mut impl Run, dir: &RunDir, state: &State) -> Result<(), Failure> {
     let mut failures = Vec::new();
     let mut remaining = Vec::new();
-    for kind in ["container", "network", "image"] {
+    for pass in 0..3 {
         for object in state
             .objects
             .iter()
             .rev()
-            .filter(|object| object.kind() == kind)
+            .filter(|object| object.pass() == pass)
         {
-            let step = object.removal();
-            let removed = run.run(&step).and_then(|ran| {
-                if !ran.success && object.already_gone(&ran.stderr) {
-                    Ok(())
-                } else {
-                    require_success(&step, &ran)
-                }
-            });
-            if let Err(failure) = removed {
+            if let Err(failure) = object.remove(run) {
                 failures.push(failure);
                 remaining.push(object.clone());
             }

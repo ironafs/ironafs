@@ -77,6 +77,11 @@ pub(in crate::cell) fn ok(stdout: &[u8]) -> Ran {
     }
 }
 
+/// The engine's answer for an image it does not hold.
+pub(in crate::cell) fn no_such_image() -> Ran {
+    failed(1, b"Error response from daemon: No such image\n")
+}
+
 /// A failed result with exit code `code` and `stderr`.
 pub(in crate::cell) fn failed(code: i32, stderr: &[u8]) -> Ran {
     Ran {

@@ -9,7 +9,7 @@ use std::fs;
 use super::{Printed, parse_print_uris, pin, render};
 use crate::cell::Failure;
 use crate::cell::definition::{Digest, parse};
-use crate::cell::runtime::tests::{FakeRun, ok};
+use crate::cell::runtime::tests::{FakeRun, no_such_image, ok};
 use crate::cell::state::{RunDir, State};
 
 const PINS: &str = include_str!("../../../cell/pins.txt");
@@ -41,6 +41,8 @@ fn pin_once(name: &str) -> String {
     let definition = parse(PINS).unwrap();
     let (target, dir) = run_dir(name);
     let mut run = FakeRun::default();
+    run.script("inspect base image", no_such_image());
+    run.script("inspect base image", no_such_image());
     run.script("apt-get print uris", ok(AMD64.as_bytes()));
     run.script("apt-get print uris", ok(arm64_reversed().as_bytes()));
 
@@ -129,6 +131,7 @@ fn pin_checks_the_archive_signature_before_resolving() {
     let definition = parse(PINS).unwrap();
     let (target, dir) = run_dir("signature");
     let mut run = FakeRun::default();
+    run.script("inspect base image", no_such_image());
     let mut update = ok(b"");
     update.stderr = b"W: GPG error: InRelease: NO_PUBKEY 0000000000000000\n".to_vec();
     run.script("apt-get update", update);
