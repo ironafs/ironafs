@@ -15,8 +15,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::ALLOWLIST;
 use super::scan::ExternItem;
+use super::{ALLOWLIST, MUSL_GNU};
 use crate::json::{self, Value};
 
 #[cfg(test)]
@@ -700,12 +700,6 @@ fn covers_linux(targets: &str) -> bool {
     }
     scopes.trim() == "every target" || scopes.split(',').any(|scope| scope.trim() == "Linux")
 }
-
-/// Each musl target and the glibc target of its architecture.
-const MUSL_GNU: [(&str, &str); 2] = [
-    ("x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu"),
-    ("aarch64-unknown-linux-musl", "aarch64-unknown-linux-gnu"),
-];
 
 /// Whether a row is withheld on musl (ADR 0005, sheet 14): it has
 /// qualified constants, and is implemented on each glibc target and only

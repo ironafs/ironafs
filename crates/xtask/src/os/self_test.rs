@@ -13,7 +13,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::allowlist::{Cfg, guard_of};
+use super::allowlist::{Cfg, allowlist_range, guard_of};
 use super::gate::{self, BUILD_SCRIPT};
 use super::inventory::Inventory;
 use super::pin::{self, Pinned};
@@ -484,6 +484,11 @@ pub(super) fn run(
         .get(Path::new("src/lib.rs"))
         .cloned()
         .unwrap_or_default();
+    check_guard_span(&lib, 0..113, "the crate root's guard")?;
+    report(
+        output,
+        "passed: the crate root's guard spans tokens 0..113".to_owned(),
+    )?;
     allowlist_case(&lib, cfgs)?;
     report(
         output,
@@ -744,6 +749,7 @@ fn allowlist_case(lib: &str, cfgs: &BTreeMap<String, Cfg>) -> Result<(), Error> 
             found: vec!["the crate root has none of the predicates to remove".to_owned()],
         });
     }
+    check_guard_span(&weakened, 0..97, CASE)?;
     let found = guard_found(&weakened, cfgs, CASE)?;
     let caught = ["x86_64-unikraft-linux-musl", "x86_64-win7-windows-msvc"]
         .iter()
@@ -752,6 +758,28 @@ fn allowlist_case(lib: &str, cfgs: &BTreeMap<String, Cfg>) -> Result<(), Error> 
         Ok(())
     } else {
         Err(failure(CASE, &found))
+    }
+}
+
+/// Checks the token span from `#` through `]` against the fixture's marked range.
+fn check_guard_span(
+    lib: &str,
+    expected: std::ops::Range<usize>,
+    case: &'static str,
+) -> Result<(), Error> {
+    let failure = |found: String| Error::SelfTest {
+        check: CHECK,
+        case,
+        found: vec![found],
+    };
+    let tokens = tokens_with_strings(lib).map_err(|error| failure(error.to_string()))?;
+    let found = allowlist_range(&tokens);
+    if found.as_ref() == Some(&expected) {
+        Ok(())
+    } else {
+        Err(failure(format!(
+            "guard spans {found:?}, expected {expected:?}"
+        )))
     }
 }
 
@@ -1086,6 +1114,7 @@ fn widened_case(planting: &Planting<'_>, output: &mut impl Write) -> Result<(), 
          target_os = \"macos\",",
         CASE,
     )?;
+    check_guard_span(&planted, 0..124, CASE)?;
     let found = guard_found(&planted, planting.context.cfgs, CASE)?;
     if !matches!(found.as_slice(), [violation] if names(violation, "x86_64-unknown-freebsd")) {
         return Err(failure(CASE, &found));
@@ -1115,6 +1144,7 @@ fn crate_attribute_case(planting: &Planting<'_>, output: &mut impl Write) -> Res
         planting.lib.get(..guard_at).unwrap_or_default(),
         planting.lib.get(guard_at..).unwrap_or_default()
     );
+    check_guard_span(&planted, 20..133, CASE)?;
     let Err(refused) = guard_of(&planted) else {
         return Err(fail(
             "the guard reader accepted the planted root".to_owned(),
