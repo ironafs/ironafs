@@ -4,9 +4,10 @@
 //! `check-os --self-test`: plants each change ADR 0005, point 6.7, names in
 //! copies of the crate's own files, held in memory, and proves the
 //! comparison fails on it with what was planted, against the files each
-//! target's real build read. The unplanted copies must pass. The
-//! confinement rule is proved on a small tree written under the target
-//! directory.
+//! target's real build read. The unplanted copies must pass. An isolated
+//! package build exercises the comparison with a file outside the scan's
+//! walk. The confinement rule is proved on a small tree written under the
+//! target directory.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -19,9 +20,11 @@ use super::inventory::Inventory;
 use super::pin::{self, Pinned};
 use super::scan::{self, BLOCK_BODY, CFG, CORE, TARGET_ENV};
 use super::{
-    ALLOWLIST, CrateFile, GLIBC_IMPORT, GLIBC_ONLY, GLIBC_OR_TEST_MODULE, Violation, compare,
-    gate_violations, guard_violations, outside_violations, rust_files,
+    ALLOWLIST, Built, CrateFile, GLIBC_IMPORT, GLIBC_ONLY, GLIBC_OR_TEST_MODULE, Violation,
+    compare, crate_files, files_for, gate_violations, guard_violations, outside_violations,
+    rust_files,
 };
+use crate::metadata::{self, Workspace};
 use crate::pure::toolchain_targets;
 use crate::rust_source::tokens_with_strings;
 use crate::{Command, Error, fixture};
@@ -477,7 +480,7 @@ pub(super) fn run(
         "caught: a build that read only the crate root".to_owned(),
     )?;
 
-    boundary_cases(context, &originals, inventory, compiled, output)?;
+    musl_key_case(context, &originals, output)?;
     let musl = musl_cases(&originals, inventory, compiled, output)?;
 
     let lib = originals
@@ -504,7 +507,7 @@ pub(super) fn run(
     if !guard_clean.is_empty() {
         return Err(failure("the crate root's guard, unplanted", &guard_clean));
     }
-    target_cases(context, &originals, &unlisted, output)?;
+    target_cases(context, &originals, inventory, &unlisted, output)?;
 
     let cases = outside_cases(target_dir)?;
     report(
@@ -512,7 +515,7 @@ pub(super) fn run(
         format!(
             "check-os --self-test: the crate's own files passed and {} planted cases failed as \
              planted",
-            CASES.len() + 4 + BOUNDARY_CASES + TARGET_CASES + musl + cases
+            CASES.len() + 5 + TARGET_CASES + musl + cases
         ),
     )
 }
@@ -558,38 +561,12 @@ fn musl_cases(
     Ok(planted)
 }
 
-/// How many cases `boundary_cases` plants.
-const BOUNDARY_CASES: usize = 2;
-
-/// The cases at the check's boundaries: a file the compiler read that was
-/// not scanned, and a cfg key that tells musl from glibc.
-fn boundary_cases(
+/// A cfg key that tells musl from glibc.
+fn musl_key_case(
     context: &Context<'_>,
     originals: &BTreeMap<PathBuf, String>,
-    inventory: &Inventory,
-    compiled: &BTreeMap<String, BTreeSet<PathBuf>>,
     output: &mut impl Write,
 ) -> Result<(), Error> {
-    let report = |output: &mut dyn Write, line: String| {
-        writeln!(output, "{line}").map_err(Error::io("report check-os self-test"))
-    };
-    let mut unscanned = compiled.clone();
-    for files in unscanned.values_mut() {
-        files.insert(PathBuf::from("src/unscanned.rs"));
-    }
-    let found = check_edited(originals, &[], inventory, &unscanned)?;
-    let as_planted = !found.is_empty()
-        && found.iter().all(|found| {
-            matches!(found, Violation::NotScanned { file, .. } if file == Path::new("src/unscanned.rs"))
-        });
-    if !as_planted {
-        return Err(failure("a compiled file this check did not scan", &found));
-    }
-    report(
-        output,
-        "caught: a compiled file this check did not scan".to_owned(),
-    )?;
-
     let keys = super::allowlist::musl_keys(context.pinned, context.root)?;
     let lib = originals
         .get(Path::new("src/lib.rs"))
@@ -608,12 +585,11 @@ fn boundary_cases(
     if !super::musl_key_uses(Path::new("src/lib.rs"), &lib, &keys).is_empty() {
         return Err(failure("the crate root, unplanted, naming a musl key", &[]));
     }
-    report(
+    writeln!(
         output,
-        "caught: a module gated on crt-static, which only musl targets set".to_owned(),
-    )?;
-
-    Ok(())
+        "caught: a module gated on crt-static, which only musl targets set"
+    )
+    .map_err(Error::io("report check-os self-test"))
 }
 
 /// The wipe's write changed in the code and in `sites.json` alike to a
@@ -920,9 +896,9 @@ fn about_list(violation: &Violation) -> bool {
 }
 
 /// How many cases `target_cases` plants.
-const TARGET_CASES: usize = GATE_CASES.len() + 4;
+const TARGET_CASES: usize = GATE_CASES.len() + 5;
 
-/// What point 5.3's cases are planted in and checked against.
+/// What the build and target cases are planted in and checked against.
 struct Planting<'a> {
     context: &'a Context<'a>,
     /// This process's own fixture directory, emptied first.
@@ -958,10 +934,12 @@ impl Planting<'_> {
 /// listed triple; and a guard widened by one target. With a gate that prints
 /// the target unescaped, one that names more than itself in its rerun rule,
 /// and a crate-level attribute that removes the guard, which the compiler
-/// confirms.
+/// confirms. An isolated build also gives the comparison a real file the
+/// production walk skips.
 fn target_cases(
     context: &Context<'_>,
     originals: &BTreeMap<PathBuf, String>,
+    inventory: &Inventory,
     unlisted: &[String],
     output: &mut impl Write,
 ) -> Result<(), Error> {
@@ -974,9 +952,109 @@ fn target_cases(
         script: text(BUILD_SCRIPT),
         lib: text("src/lib.rs"),
     };
-    let result = planted_cases(&planting, unlisted, output);
+    let result = unscanned_case(&planting, inventory, output)
+        .and_then(|()| planted_cases(&planting, unlisted, output));
     fixture::remove_dir(&planting.scratch)?;
     result
+}
+
+/// Cargo sees the module imported from the directory `crate_files` skips.
+/// The comparison must catch both the import and the omitted source file.
+fn unscanned_case(
+    planting: &Planting<'_>,
+    inventory: &Inventory,
+    output: &mut impl Write,
+) -> Result<(), Error> {
+    const CLEAN: &str = "the compiled-file fixture without the plant";
+    const CASE: &str = "a compiled file this check did not scan";
+    const TARGET: &str = "aarch64-unknown-linux-gnu";
+    const FILE: &str = "target/unscanned.rs";
+
+    let mut sources = planting.originals.clone();
+    sources.insert(
+        PathBuf::from(FILE),
+        include_str!("../../tests/fixtures/os/unscanned.rs").to_owned(),
+    );
+    let lib = planting.lib.trim_end();
+    sources.insert(
+        PathBuf::from("src/lib.rs"),
+        format!("{lib}\n\n#[path = \"../{FILE}\"]\npub mod unscanned;\n"),
+    );
+    let expected = [
+        Violation::Rule {
+            file: PathBuf::from("src/lib.rs"),
+            line: lib.lines().count() + 2,
+            what: scan::HIDDEN,
+        },
+        Violation::NotScanned {
+            target: TARGET.to_owned(),
+            file: PathBuf::from(FILE),
+        },
+    ];
+
+    for (name, case, sources, expected) in [
+        ("unscanned-clean", CLEAN, planting.originals, &[][..]),
+        ("unscanned-planted", CASE, &sources, expected.as_slice()),
+    ] {
+        let pinned = planting.context.pinned;
+        let dir = planting.scratch.join(name);
+        let workspace = write_package(pinned, &dir, sources, &planting.script)?;
+        let read = package_inputs(pinned, &workspace, TARGET, case)?;
+        let has_plant = !expected.is_empty();
+        let names_plant = read.contains(Path::new(FILE));
+        if names_plant != has_plant {
+            return Err(Error::SelfTest {
+                check: CHECK,
+                case,
+                found: vec![format!(
+                    "Cargo built {TARGET}; dep-info membership of {FILE} was {names_plant}, \
+                     expected {has_plant}"
+                )],
+            });
+        }
+
+        let (scanned, mut found) = crate_files(&workspace.root)?;
+        let compiled = BTreeMap::from([(TARGET.to_owned(), read)]);
+        found.extend(compare(inventory, &scanned, &compiled));
+        if found != expected {
+            return Err(failure(case, &found));
+        }
+        if has_plant {
+            let violations: Vec<_> = found.iter().map(ToString::to_string).collect();
+            report_caught(
+                output,
+                case,
+                &format!(
+                    "Cargo built {TARGET}; dep-info names {FILE}; exactly {} violations:\n  {}",
+                    found.len(),
+                    violations.join("\n  ")
+                ),
+            )?;
+        } else {
+            writeln!(output, "passed: {case} (Cargo built {TARGET})")
+                .map_err(Error::io("report check-os self-test"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Builds the fixture's library into its own target directory and reads
+/// the matching Cargo artifact's dep-info through the production reader.
+fn package_inputs(
+    pinned: &Pinned,
+    workspace: &Workspace,
+    target: &str,
+    case: &'static str,
+) -> Result<BTreeSet<PathBuf>, Error> {
+    let dir = &workspace.root;
+    match files_for(Some(pinned), workspace, dir, &dir.join("target"), target)? {
+        Built::Files(files) => Ok(files),
+        Built::Refused(error) => Err(Error::SelfTest {
+            check: CHECK,
+            case,
+            found: vec![format!("{target}: {error}")],
+        }),
+    }
 }
 
 /// The cases of `target_cases`, in `planting`'s fixture directory.
@@ -1045,11 +1123,13 @@ fn extra_cases(
         return Err(failure(ACCEPTED, &found));
     }
     let package = planting.scratch.join("package");
-    write_package(&package, planting.originals, &accepting)?;
+    let planted = write_package(
+        planting.context.pinned,
+        &package,
+        planting.originals,
+        &accepting,
+    )?;
     let manifest = package.join("Cargo.toml");
-    let planted = crate::metadata::load_in(Some(&manifest), &[], |command| {
-        pin::pin_cargo(command, planting.context.pinned);
-    })?;
     let run = gate::cargo_run(
         planting.context.pinned,
         planting.context.root,
@@ -1235,22 +1315,27 @@ fn first(found: &[Violation]) -> String {
     found.first().map_or_else(String::new, ToString::to_string)
 }
 
-/// Writes a package of its own at `dir`: the crate's sources and the
-/// planted build script, under a manifest that names it `ironafs-os`.
+/// Writes an isolated `ironafs-os` package with these sources and build
+/// script, and reads its Cargo metadata with the pinned compiler.
 fn write_package(
+    pinned: &Pinned,
     dir: &Path,
     originals: &BTreeMap<PathBuf, String>,
     script: &str,
-) -> Result<(), Error> {
+) -> Result<Workspace, Error> {
     for (path, text) in originals {
         fixture::write_file(&dir.join(path), text)?;
     }
     fixture::write_file(&dir.join(BUILD_SCRIPT), script)?;
+    let manifest = dir.join("Cargo.toml");
     fixture::write_file(
-        &dir.join("Cargo.toml"),
+        &manifest,
         "[package]\nname = \"ironafs-os\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
          build = \"build.rs\"\npublish = false\n\n[workspace]\n",
-    )
+    )?;
+    metadata::load_in(Some(&manifest), &[], |command| {
+        pin::pin_cargo(command, pinned);
+    })
 }
 
 /// The crate's `.rs` files, relative to its directory, with their text.
