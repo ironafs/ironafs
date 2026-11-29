@@ -9,7 +9,7 @@ It records three things:
 
 - **The rescan.** Eleven merges landed before #216 widened the consistency pass (`docs/workflow.md` §3a), and their review records name no pass, or describe one without naming its seat (#216's record, "Recording"). Each got one retrospective consistency seat. The seats reported 44 findings, which were verified at `6c2388c`.
 - **The briefs from #216's review.** Three issue briefs and one issue comment came out of the review that led to #216. Two briefs and the comment were filed; the third was dropped. Their reviews were kept outside the repository until this record.
-- **The rescan's issue briefs.** The verified findings were grouped into issue briefs, reviewed before filing (§3, step 3). See "The rescan's issue briefs" below.
+- **The rescan's issue briefs.** The verified findings were grouped into issue briefs, reviewed before filing (§3, step 3), and filed as #220 to #234. See "The rescan's issue briefs" below.
 
 ## The rescan seats
 
@@ -179,25 +179,25 @@ The verified findings were grouped into a parent issue and sub-issues, each a fo
 
 While checking the R37 ruling, the controller found N1: the hint for mixed and nested arrays differs from table 5.5, and comparing all thirteen rows found a second, the leading `+` (class P, G12). Two further class decisions were taken before review: G1 is class S, as #170 is for the same kind of defect in check-seams; R28 is its own issue (G10).
 
-The briefs, as reviewed in round 3 (v3):
+The briefs, as filed (see "Filing" below):
 
-| Id | Title | Class |
-|---|---|---|
-| Parent | Consistency rescan of merges with no recorded pass | S, the highest of its children |
-| G1 | xtask's Rust token readers agree on arrows, bracket matching and the `cfg(test)` gate | S |
-| G2 | check-bans reads clippy.toml lines through one reader and tests `{`/`}` build paths through one predicate | I |
-| G3 | check-abi and check-os share their target pairs, compiler setup, messages and row-file rules | I |
-| G4 | xtask self-tests share one failure constructor, and check-seams' tests share its fixture builders | I |
-| G5 | check-pure's test-support rule: assert its reason and citation, one allowed-name list, and testing.md 10.6 | I |
-| G6 | xtask cell: shared directory removal, a workspace-rooted pin file, kinds read once, derived fixtures and shared test helpers | I |
-| G6b | xtask cell: after a state write fails, memory, creation and teardown follow what was published | S |
-| G7 | generator label minimums: name the departures, test the duplicate guard and the public failure path | I |
-| G8a | ironafs-xdr: the cap, bound and message-size errors are built once, in error.rs | I |
-| G8b | ironafs-xdr: one profile-limit predicate for `decode` and `proven`, proved by cases that fail when it is weakened | S |
-| G9 | ironafs-xdr tests: the `test.sizing.shades` unit case, one byte-bound reader of the ledger, one caller-buffer postcondition, and the fixture's doc | I |
-| G10 | CI installs nextest from one pin | I |
-| G11 | error-message sweeps for ironafs-cache, ironafs-rx and ironafs-config | I |
-| G12 | Two configuration hint texts (mixed or nested array, and leading `+`) differ from config-syntax table 5.5 | P |
+| Id | Issue | Title | Class |
+|---|---|---|---|
+| Parent | #220 | Consistency rescan of merges with no recorded pass | S, the highest of its children |
+| G1 | #221 | xtask's Rust token readers agree on arrows, bracket matching and the `cfg(test)` gate | S |
+| G2 | #222 | check-bans reads clippy.toml lines through one reader and tests `{`/`}` build paths through one predicate | I |
+| G3 | #223 | check-abi and check-os share their target pairs, compiler setup, messages and row-file rules | I |
+| G4 | #224 | xtask self-tests share one failure constructor, and check-seams' tests share its fixture builders | I |
+| G5 | #225 | check-pure's test-support rule: assert its reason and citation, one allowed-name list, and testing.md 10.6 | I |
+| G6 | #226 | xtask cell: shared directory removal, a workspace-rooted pin file, kinds read once, derived fixtures and shared test helpers | I |
+| G6b | #227 | xtask cell: after a state write fails, memory, the saved state, creation and teardown agree with what was published | S |
+| G7 | #228 | generator label minimums: name the departures, test the duplicate guard and the public failure path | I |
+| G8a | #229 | ironafs-xdr: the cap, bound and message-size errors are built once, in error.rs | I |
+| G8b | #230 | ironafs-xdr: one profile-limit predicate for `decode` and `proven`, proved by cases that fail when it is weakened | S |
+| G9 | #231 | ironafs-xdr tests: the `test.sizing.shades` unit case, one byte-bound reader of the ledger, one caller-buffer postcondition, and the fixture's doc | I |
+| G10 | #232 | CI installs nextest from one pin | I |
+| G11 | #233 | error-message sweeps for ironafs-cache, ironafs-rx and ironafs-config | I |
+| G12 | #234 | Two configuration hint texts (mixed or nested array, and leading `+`) differ from config-syntax table 5.5 | P |
 
 Finding ids in the rounds below: GPT 1-25 are round 1's, V1-V13 round 2's and W1-W6 round 3's; Gemini 1-16 are round 1's, and v2-P*.* and v3-P*.* are rounds 2 and 3's, numbered by inlined part and finding.
 
@@ -206,6 +206,8 @@ Finding ids in the rounds below: GPT 1-25 are round 1's, V1-V13 round 2's and W1
 | 1, v1 `a282573f561c` | FAIL: 1 blocker, 22 majors, 2 minors | first attempt void (quota refusal, HTTP 429, no tokens); rerun after the reset on the same input: FAIL, 13 majors, 3 minors |
 | 2, fix round 1, v2 `0a40131e1e74` | FAIL: 0 blockers, 9 majors, 4 minors (V1-V13); of round 1's 25, 13 fixed and 12 partly; upheld all five partial refutations of Gemini findings at source | FAIL: 4 majors, 4 minors; the v2 fix diff split by draft into four inlined parts under the size cap, each with the round-1 findings and the author's dispositions |
 | 3, fix round 2, v3 `51527eb9dd5f` | FAIL: 0 blockers, 4 majors (W1 on G5, W2 on G6, W3 on G6b, W4 on G10), 2 minors (W5 on G11, W6 on the parent) | FAIL: 1 major (G6b, the same brief as W3), 1 minor (G8b); its second part passed |
+| 4, fix round 3 (owner-permitted, seven briefs), v4 `fce65a82b0fa` | FAIL: W1, W2, W4, W5 and W6 fixed, W3 partly; 2 new majors on G6b, 1 new minor on G11; only the seven permitted briefs had changed | FAIL: 1 major (G6b), 2 minors (G6, G11) |
+| 5, fix round 4 (owner-permitted, G6 only), v5 `a4ba3559184f` | not run: G6's one finding was Gemini's | PASS: G6, no findings |
 
 Quota headroom was not reported by either lane; Gemini's refusal reported a reset time only.
 
@@ -213,14 +215,36 @@ Quota headroom was not reported by either lane; Gemini's refusal reported a rese
 
 - **Rounds 2 and 3.** GPT ran in its round-1 session, resumed with each fix diff; Gemini ran fresh, inlined, each time with its own earlier findings and the author's dispositions. Every GPT and Gemini finding of rounds 2 and 3 was checked at source by the author and accepted; none was refuted.
 - **Convergence note, after round 3.** GPT: blockers 1, 0, 0; majors 22, 9, 4. Gemini: majors 13, 4, 1; minors 3, 4, 1. Open confirmed contract findings after round 3: GPT 6 (4 majors, 2 minors), Gemini 2. Introduced by the last fix: all eight round-3 findings (GPT W1-W6, Gemini v3-P1.1 and v3-P1.2) concern acceptance text added in fix round 2 (origin: introduced by fix round 2; kind: contract); none is a regression of an earlier fix. The kinds narrowed to one: acceptance evidence that could pass without exercising the changed path.
-- **Stop rule.** Two fix rounds are done. Seven briefs have a confirmed contract finding open: G5, G6, G6b and G10 a major each; G8b, G11 and the parent a minor each. The minors change acceptance meaning (not editorial), so fixing them is a fix round past the second too. None of the seven is filed; a fix round 3 for each needs the owner's permission for that brief. The seats' replacement texts for the three minors are drafted but not applied to the filing text.
-- **Converged with nothing open:** G1, G2, G3, G4, G7, G8a, G9, G12 and the three comments.
+- **Stop rule.** After round 3, two fix rounds were done. Seven briefs had a confirmed contract finding open: G5, G6, G6b and G10 a major each; G8b, G11 and the parent a minor each. The minors change acceptance meaning (not editorial), so fixing them was a fix round past the second too.
+- **Converged with nothing open after round 3:** G1, G2, G3, G4, G7, G8a, G9, G12 and the three comments.
 - **Origin and kind.** Round 1's findings are origin: pre-existing in v1; rounds 2 and 3's findings are origin: introduced by the preceding fix round. All are kind: contract except GPT 11 (correctness).
+
+### Fix rounds 3 and 4, and the G6b redesign
+
+- **Fix round 3.** The controller asked the owner to permit one round for the seven briefs, each applying only its seat's replacement text, the two seats verifying only that diff. Owner, 2026-11-28: "permit fix round 3 on rescan briefs G5, G6, G6b, G10, G8b, G11 and the parent". Applied as v4; the other briefs and the comments stayed byte-identical.
+- **Round 4.** G5, G8b, G10, G11 and the parent converged. Both seats flagged the same duplicated sentence in G11; it was merged with GPT's text as an editorial fix, meaning unchanged (v4 `58b11c5c3354`). Open: G6, one contract minor introduced by fix round 3 (the round-3 replacement dropped the unique comment that lets the exact-text assertion fail); G6b, two to three majors, partly introduced by fix round 3.
+- **The owner's decisions after round 4.** The controller recommended one round for G6 restoring only the dropped requirement, and a redesign of G6b as a properties-only class S brief, its injection and observation points left to its design review. Owner, 2026-11-28: "permit fix round 4 on rescan brief G6" and "redesign rescan brief G6b as recommended". Both were applied as v5 `a4ba3559184f`; nothing else changed.
+- **Round 5.** Gemini verified G6's fix: PASS, no findings. G6 converged.
+- **The G6b redesign, a new count.** G6b states the defect, five properties and the evidence that proves them, and makes the reviewed design its first criterion. The earlier findings on G6b (GPT 11, W3, round-4 findings 1 and 2; Gemini v3-P1.1 and v4-1) are carried as properties the design must meet, not as test steps.
+
+| G6b round, revision | `codex:gpt-6.2-sol` High, codex CLI, read-only, a fresh session from round 1, resumed after | `gemini:gemini-4-carbon-medium`, inlined with the cited source, no tools |
+|---|---|---|
+| 1, v5 `a4ba3559184f` | FAIL: 1 blocker (an abandoned intent could still authorize removing an image cached by digest), 4 majors, 2 minors | FAIL: 2 majors, 1 minor |
+| 2, fix round 1, v6 `f6fc7888beb9` | FAIL: 0 blockers, 2 majors (recovery from retained state not exercised; the caller's distinction of the two outcomes lost), 2 minors | PASS, no findings |
+| 3, fix round 2, v7 `ad8f4afc0d11` | PASS, no findings; every earlier finding fixed | PASS, no findings (a check of the round-2 diff) |
+
+Every G6b finding was checked at source by the controller and accepted; none was refuted. G6b converged after two fix rounds of its new count. Convergence: GPT blockers 1, 0, 0; majors 4, 2, 0. Gemini majors 2, 0, 0.
+
+The whole batch converged at v7. Quota headroom was not reported by either lane in rounds 4 and 5 or in G6b's count.
+
+### Filing
+
+Owner, 2026-11-28: "file the rescan batch at manifest 63c0c0f2ae19" (the SHA-256 prefix of the manifest of the 18 exact texts). The parent is #220 and its fourteen sub-issues are #221 to #234, filed in the order of the table above, each linked as a GitHub sub-issue of #220. The comments are on #218 (R28), #177 (R9's `run_dir`) and #99 (R34). The only change from the approved texts was the placeholders, filled with these numbers. Each issue was read back byte-identical, with its title, labels and milestone, and each comment byte-identical.
 
 ### Measures
 
-- **Review runs per brief:** six family reviews of each brief, three per family (GPT one run per round; Gemini one run in round 1 and, from round 2, one part per group of drafts), plus one void Gemini attempt (a quota refusal, no tokens).
-- **Acceptance defects found at pickup or in code review:** none yet. No brief of this batch is filed at this record's commit; each is measured when its issue is picked up.
+- **Review runs per brief filed:** G1, G2, G3, G4, G7, G8a, G9, G12 and the three comments, six family runs each (three per family). G5, G8b, G10, G11 and the parent, eight each (round 4 added one run per family). G6, nine (round 5 added one Gemini run). G6b, eight before the redesign and six in its new count, fourteen in all. One void Gemini attempt (a quota refusal, no tokens) is not counted.
+- **Acceptance defects found at pickup or in code review:** none yet; each issue is measured when it is picked up.
 
 ## Record review
 
@@ -233,7 +257,7 @@ Quota headroom was not reported by either lane; Gemini's refusal reported a rese
 
 Quota headroom was not reported. Round 2's nine minors (both positions of the judgement quoted in full; the judgement counted as run twice; a stale forward reference; origin and kind tags for the briefs' rounds; the count of findings the last fix introduced; one provenance for N1; R38's import against the R39 ruling; the round-3 minors classed as contract fixes needing the owner's permission; the uncalibrated note on the rulings read) were fixed in the commit after `92c4013`, under the stop rule, with no further round. The eighth corrected the controller: the briefs' round-3 minors change acceptance meaning, so applying them is a fix round past the second. The whole-change read's four findings were fixed in the commit after `861a8c6`. Every finding of these three reads is listed, with its origin and kind, in the appendix.
 
-## Appendix: findings of the #216 briefs' rounds and of this record's review
+## Appendix: findings of the #216 briefs' rounds, of the rescan briefs' later rounds and of this record's review
 
 One row per finding. Kinds follow `docs/workflow.md` §3, step 7. Origin is "pre-existing in v1" or "introduced by fix round N" of the batch the finding belongs to. "FR" is a fix round.
 
@@ -278,6 +302,33 @@ Ids: `GPT n` and `Gem n` are round 1's findings, `GPT v2-n` and `Gem v2-n` round
 | GPT v3-1 | 3 | GPT | major | contract | introduced by FR2 | Issue C | The zero-exit plants never required the step to fail. | upheld by the judgement seat; fixed in FR3 with the seat's text; round 4: fixed |
 | GPT v3-2 | 3 | GPT | major | contract | introduced by FR2 | #149 comment | The completeness fixtures accepted a count-only check. | upheld by the judgement seat; fixed in FR3 with the seat's text; round 4: fixed |
 | GPT v3-3 | 3 | GPT | minor | consistency between parts | introduced by FR2 | Issue C | The outcome promised both "always printed" and "when readable". | fixed in FR3; round 4: fixed |
+
+### The rescan's briefs, round 4 and G6b's new count
+
+Rounds 1 to 3 are tagged as a group in "The rescan's issue briefs". Ids: `GPT r4-n` and `Gemini v4-n` are round 4's, on v4; `GPT G6b r1-n` and `Gemini G6b-n` are G6b's new round 1, on v5; `GPT G6b r2-n` its round 2, on v6. Origin counts the batch's fix rounds for round 4, and G6b's new count for G6b's rounds (v5 is that count's v1).
+
+| Id | Round | Seat | Severity | Kind | Origin | Concerns | Summary | Disposition |
+|---|---|---|---|---|---|---|---|---|
+| GPT r4-1 | 4 | GPT | major | contract | introduced by FR3 | G6b | The merged criterion checked the attempted object's engine calls only for a failure before publication. | carried into the redesign as a property |
+| GPT r4-2 | 4 | GPT | major | consistency between parts | introduced by FR3 | G6b | There are three record sites; install's own site was not reached, and the pin command's teardown cannot show install's state. | carried into the redesign as a property |
+| GPT r4-3 | 4 | GPT | minor | consistency between parts | introduced by FR3 | G11 | Two sentences required the same four plants. | fixed (editorial, GPT's text) |
+| Gemini v4-1 | 4 | Gemini | major | contract | introduced by FR3 | G6b | The split criteria lost per-caller no-creation checks and the post-publication engine calls. | carried into the redesign as a property |
+| Gemini v4-2 | 4 | Gemini | minor | contract | introduced by FR3 | G6 | The round-3 replacement dropped the synthetic pin text's unique comment. | fixed in FR4 (Gemini's text); round 5: fixed |
+| Gemini v4-3 | 4 | Gemini | minor | consistency between parts | introduced by FR3 | G11 | The same duplicated sentence as GPT r4-3. | fixed (editorial) |
+| GPT G6b r1-1 | G6b 1 | GPT | blocker | contract | pre-existing in the redesign | Outcome 3 | An abandoned intent could still authorize removing an image cached by digest. | fixed in G6b FR1; partly, then fixed in G6b FR2 |
+| GPT G6b r1-2 | G6b 1 | GPT | major | contract | pre-existing in the redesign | Outcome 3, criterion 3 | No nonempty prior state and no witness of where the write failed. | fixed in G6b FR1 |
+| GPT G6b r1-3 | G6b 1 | GPT | major | contract | pre-existing in the redesign | Outcome 1 | The read-back of a successful record at the engine boundary was dropped. | fixed in G6b FR1 |
+| GPT G6b r1-4 | G6b 1 | GPT | major | consistency between parts | pre-existing in the redesign | Contracts, criterion 2 | Evidence could skip the pin command's teardown; red-first covered only the sites the design names. | fixed in G6b FR1 |
+| GPT G6b r1-5 | G6b 1 | GPT | major | contract | pre-existing in the redesign | Outcome 5 | "Or meet the same properties" left the other writers' contracts open. | fixed in G6b FR1 |
+| GPT G6b r1-6 | G6b 1 | GPT | minor | correctness | pre-existing in the redesign | Defect, Re-check | The rename's location and the cleanup error's branch were stated loosely. | fixed in G6b FR1 |
+| GPT G6b r1-7 | G6b 1 | GPT | minor | consistency between parts | pre-existing in the redesign | Criteria 6, 7 | "CI green" named no job or revision; the consistency passes were incomplete. | fixed in G6b FR1 |
+| Gemini G6b-1 | G6b 1 | Gemini | major | contract | pre-existing in the redesign | Outcome 3, criterion 3 | The success boundary, prior-object teardown and a nonempty prior state were lost. | fixed in G6b FR1 |
+| Gemini G6b-2 | G6b 1 | Gemini | major | contract | pre-existing in the redesign | Outcome 2, Files | Property 2 and the file list forced a distinct error and a layer. | fixed in G6b FR1 |
+| Gemini G6b-3 | G6b 1 | Gemini | minor | contract | pre-existing in the redesign | Criterion 2 | Red-first was scoped to the design's sites, and its prerequisites omitted the implementation. | fixed in G6b FR1 |
+| GPT G6b r2-1 | G6b 2 | GPT | major | contract | introduced by G6b FR1 | Criteria 1, 3 | Recovery from retained state was not exercised. | fixed in G6b FR2 |
+| GPT G6b r2-2 | G6b 2 | GPT | major | contract | introduced by G6b FR1 | Outcome 2, criterion 3 | The reworded property 2 no longer said the caller can tell the outcomes apart. | fixed in G6b FR2 |
+| GPT G6b r2-3 | G6b 2 | GPT | minor | contract | introduced by G6b FR1 | Outcome 3 | Prior removals read as guaranteed, not attempted and retained for retry. | fixed in G6b FR2 |
+| GPT G6b r2-4 | G6b 2 | GPT | minor | editorial | introduced by G6b FR1 | Revision header | The header named v6 but its history started at v5. | fixed in G6b FR2 |
 
 ### This record's review
 
