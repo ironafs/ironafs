@@ -9,9 +9,59 @@
 use alloc::format;
 
 use super::{Error, ErrorKind};
+use crate::Cap;
+
+const FIELD: Cap = Cap {
+    name: "test.note.body",
+    bound: Some(32),
+    bytes: 16,
+};
 
 const fn is_send_sync_static<T: Send + Sync + 'static>() {}
 const _: () = is_send_sync_static::<Error>();
+
+#[test]
+fn cap_exceeded_names_the_cap_and_its_byte_limit() {
+    let error = Error::cap_exceeded(&FIELD);
+    assert_eq!(error.kind(), ErrorKind::CapExceeded);
+    assert_eq!(error.name(), Some("test.note.body"));
+    assert_eq!(error.limit_value(), Some(16));
+    assert_eq!(error.offset(), None);
+    assert_eq!(error.extent(), None);
+}
+
+#[test]
+fn over_bound_names_the_field_and_its_declared_bound() {
+    let error = Error::over_bound(&FIELD);
+    assert_eq!(error.kind(), ErrorKind::LengthOverBound);
+    assert_eq!(error.name(), Some("test.note.body"));
+    assert_eq!(error.limit_value(), Some(32));
+    assert_eq!(error.offset(), None);
+    assert_eq!(error.extent(), None);
+}
+
+#[test]
+fn over_bound_without_a_declared_bound_uses_the_word_maximum() {
+    let error = Error::over_bound(&Cap {
+        bound: None,
+        ..FIELD
+    });
+    assert_eq!(error.kind(), ErrorKind::LengthOverBound);
+    assert_eq!(error.name(), Some("test.note.body"));
+    assert_eq!(error.limit_value(), Some(4_294_967_295));
+    assert_eq!(error.offset(), None);
+    assert_eq!(error.extent(), None);
+}
+
+#[test]
+fn message_too_large_names_the_message_and_its_cap() {
+    let error = Error::message_too_large("test.note", 128);
+    assert_eq!(error.kind(), ErrorKind::MessageTooLarge);
+    assert_eq!(error.name(), Some("test.note"));
+    assert_eq!(error.limit_value(), Some(128));
+    assert_eq!(error.offset(), None);
+    assert_eq!(error.extent(), None);
+}
 
 #[test]
 fn display_names_kind_field_limit_and_position() {
