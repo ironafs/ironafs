@@ -16,12 +16,14 @@ use super::{
 use crate::cell::Failure;
 
 /// A [`Run`] that records every step and replays scripted results by step
-/// name, in order. An unscripted step succeeds with no output, unless the
-/// fake is [strict](FakeRun::strict).
+/// name, in order. A step with no scripted result left is answered by its
+/// [responder](FakeRun::respond), if it has one; otherwise it succeeds
+/// with no output, unless the fake is [strict](FakeRun::strict).
 #[derive(Debug, Default)]
 pub(in crate::cell) struct FakeRun {
     pub(in crate::cell) steps: Vec<Step>,
     scripted: BTreeMap<&'static str, VecDeque<Ran>>,
+    responders: BTreeMap<&'static str, fn(&Step) -> Ran>,
     strict: bool,
 }
 
@@ -39,6 +41,12 @@ impl FakeRun {
     /// Queues `ran` as the result of the next step called `name`.
     pub(in crate::cell) fn script(&mut self, name: &'static str, ran: Ran) {
         self.scripted.entry(name).or_default().push_back(ran);
+    }
+
+    /// Answers every step called `name` that has no scripted result with
+    /// what `respond` makes of the step, such as of its input.
+    pub(in crate::cell) fn respond(&mut self, name: &'static str, respond: fn(&Step) -> Ran) {
+        self.responders.insert(name, respond);
     }
 
     /// Queues a successful result with no output for the next step of each
@@ -70,7 +78,9 @@ impl Run for FakeRun {
             .scripted
             .get_mut(step.name)
             .and_then(VecDeque::pop_front);
-        match scripted {
+        let answered =
+            scripted.or_else(|| self.responders.get(step.name).map(|respond| respond(step)));
+        match answered {
             Some(ran) => within_limit(step, ran),
             None if self.strict => panic!("unscripted step {}: {:?}", step.name, step.args),
             None => Ok(ok(b"")),
@@ -138,6 +148,20 @@ fn strict_fake_run_refuses_an_unscripted_step() {
     let _ = run.run(&Step::new("pull", ["pull"]));
 
     let _ = run.run(&Step::new("pull", ["pull"]));
+}
+
+#[test]
+fn fake_run_responds_once_the_script_is_used() {
+    let mut run = FakeRun::strict();
+    run.script("hash", ok(b"scripted"));
+    run.respond("hash", |step| ok(step.stdin.as_deref().unwrap_or_default()));
+    let step = Step {
+        stdin: Some(b"input".to_vec()),
+        ..Step::new("hash", ["exec"])
+    };
+
+    assert_eq!(run.run(&step), Ok(ok(b"scripted")));
+    assert_eq!(run.run(&step), Ok(ok(b"input")));
 }
 
 #[test]

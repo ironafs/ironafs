@@ -7,7 +7,6 @@
 //! scripted snapshot the other cell modules' tests prepare against.
 
 use std::ffi::OsString;
-use std::fmt::Write;
 use std::fs;
 use std::path::PathBuf;
 
@@ -19,12 +18,12 @@ use crate::cell::Failure;
 use crate::cell::ca::CaError;
 use crate::cell::definition::{Arch, Definition, Digest, parse};
 use crate::cell::index::IndexError;
-use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{FakeRun, failed, no_such_image, ok};
+use crate::cell::runtime::{Ran, Step};
 use crate::cell::state::{RunDir, State, Unknown, down, teardown};
 
 /// The steps [`prepare`] runs once the builder has started, in order.
-pub(in crate::cell) const TRUST_STEPS: [&str; 14] = [
+pub(in crate::cell) const TRUST_STEPS: [&str; 13] = [
     "write sources",
     "list sources",
     "apt-config dump",
@@ -35,15 +34,10 @@ pub(in crate::cell) const TRUST_STEPS: [&str; 14] = [
     "measure ca bundle",
     "apt-get update",
     "verify release",
-    "read release",
-    "copy index",
-    "measure index",
+    "measure release",
     "read index",
+    "measure index",
 ];
-
-/// The SHA-256 the scripted release lists for the scripted index, and the
-/// scripted measurement reports.
-const INDEX_SHA256: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
 /// Part of the pinned image's `apt-config dump`, as it prints it.
 pub(in crate::cell) const DUMP: &str = "APT \"\";
@@ -71,61 +65,102 @@ DPkg::Post-Invoke \"\";
 DPkg::Post-Invoke:: \"rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb /var/cache/apt/*.bin || true\";
 ";
 
-/// The MD5 a scripted index record lists for a package: synthetic, the
-/// first half of its SHA-256.
+/// The release text of the fixture snapshot, as `sqv` writes it: it lists
+/// the two fixture indexes below by their size and SHA-256.
+const RELEASE_TEXT: &[u8] = include_bytes!("../../../tests/fixtures/cell/release-trixie.txt");
+
+/// Another release, as validly signed for the same suite and listing the
+/// same indexes, that the pins do not name.
+const OTHER_RELEASE: &[u8] =
+    include_bytes!("../../../tests/fixtures/cell/release-trixie-other.txt");
+
+/// The fixture snapshot's `Packages` indexes: the pinned CA package and
+/// the committed closure, each record written out in the file. Each
+/// record's MD5 is synthetic, the first half of its SHA-256.
+pub(in crate::cell) const AMD64_PACKAGES: &str =
+    include_str!("../../../tests/fixtures/cell/packages-amd64.txt");
+pub(in crate::cell) const ARM64_PACKAGES: &str =
+    include_str!("../../../tests/fixtures/cell/packages-arm64.txt");
+
+/// The SHA-256 of the release fixture, which [`fixture_definition`] pins.
+const RELEASE_SHA256: &str = "1b9e889dd4a433f7f5cf184a8fe0fa03cc2e76c70c4527995b21e0827e00dc7d";
+
+/// The fixtures' SHA-256 digests, taken with `sha256sum` when they were
+/// written and not derived from anything in these tests, so a fixture
+/// changed by one byte measures as another file.
+const KNOWN: [(&[u8], &str); 4] = [
+    (RELEASE_TEXT, RELEASE_SHA256),
+    (
+        OTHER_RELEASE,
+        "59cac3033426cffd4a8be429562544be2f3865f80bc2a7c0a94a16d5f20461db",
+    ),
+    (
+        AMD64_PACKAGES.as_bytes(),
+        "c3ce56e1140bbce8212f9ccb869b05112cbb3c44d5a972b0d928829659775dc5",
+    ),
+    (
+        ARM64_PACKAGES.as_bytes(),
+        "0363e830e0123b7d6ccbaaebf770d4a01b0f679b85fd993172decc8321c31a5a",
+    ),
+];
+
+/// What `sha256sum` prints for input none of [`KNOWN`] is: a digest no
+/// fixture has.
+const UNKNOWN: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+/// The signers `sqv` reports for a verified release.
+const SIGNERS: &[u8] = b"04B54C3CDCA79751B16BC6B5225629DF75B188BD\n";
+
+/// `sha256sum` of the step's input, for the fixtures: the step's input
+/// is measured, not the test's expectation of it.
+pub(in crate::cell) fn sha256sum(step: &Step) -> Ran {
+    let input = step.stdin.as_deref().unwrap_or_default();
+    let digest = KNOWN
+        .iter()
+        .find(|(bytes, _)| *bytes == input)
+        .map_or(UNKNOWN, |(_, digest)| digest);
+    ok(format!("{digest}  -\n").as_bytes())
+}
+
+/// The fixture index for `arch`.
+pub(in crate::cell) fn packages(arch: Arch) -> &'static str {
+    match arch {
+        Arch::Amd64 => AMD64_PACKAGES,
+        Arch::Arm64 => ARM64_PACKAGES,
+    }
+}
+
+/// The committed pins, with the fixture snapshot's release pinned in place
+/// of the real snapshot's.
+pub(in crate::cell) fn fixture_definition() -> Definition {
+    let mut definition = parse(include_str!("../../../cell/pins.txt")).unwrap();
+    definition.snapshot.release = Digest::parse_hex(RELEASE_SHA256).unwrap();
+    definition
+}
+
+/// What the verify step returns for a release `sqv` verified: the release
+/// text on its output and the signers on its error stream.
+fn verified(release: &[u8]) -> Ran {
+    Ran {
+        stderr: SIGNERS.to_vec(),
+        ..ok(release)
+    }
+}
+
+/// The MD5 a fixture record lists for a package: synthetic, the first half
+/// of its SHA-256.
 pub(in crate::cell) fn md5_of(sha256: &str) -> &str {
     sha256.get(..32).unwrap()
 }
 
-/// A `Packages` index holding a record for each line of `print_uris`,
-/// `--print-uris` output with `SHA256:` hashes, and for the pinned CA
-/// package.
-pub(in crate::cell) fn packages_for(def: &Definition, print_uris: &str) -> String {
-    let mut text = format!(
-        "Package: {}\nVersion: {}\nArchitecture: all\nDescription: Common CA certificates\n \
-         Second line.\nFilename: {}\nSize: {}\nSHA256: {}\n",
-        def.ca.name, def.ca.version, def.ca.filename, def.ca.size, def.ca.sha256
-    );
-    for line in print_uris.lines() {
-        let fields: Vec<&str> = line.split(' ').collect();
-        let pool = fields[0]
-            .trim_matches('\'')
-            .split_once("/pool/")
-            .map(|(_, pool)| format!("pool/{}", pool.replace("%2b", "+")))
-            .unwrap();
-        let stem = fields[1].strip_suffix(".deb").unwrap();
-        let parts: Vec<&str> = stem.split('_').collect();
-        let sha256 = fields[3].strip_prefix("SHA256:").unwrap();
-        write!(
-            text,
-            "\nPackage: {}\nVersion: {}\nArchitecture: {}\nFilename: {pool}\nSize: {}\n\
-             MD5sum: {}\nSHA256: {sha256}\n",
-            parts[0],
-            parts[1].replace("%3a", ":"),
-            parts[2],
-            fields[2],
-            md5_of(sha256)
-        )
-        .unwrap();
-    }
-    text
-}
-
-/// The results [`prepare`]'s steps return, once the builder has started,
-/// for a clean run against a snapshot whose `arch` index is `packages`.
-pub(in crate::cell) fn trust_results(
-    def: &Definition,
-    arch: Arch,
-    packages: &str,
-) -> Vec<(&'static str, Ran)> {
+/// The scripted results of [`prepare`]'s steps once the builder has
+/// started, for a clean run against the fixture snapshot for `arch`. The
+/// measurements are not scripted: [`script_trust`] measures what the
+/// steps are given.
+pub(in crate::cell) fn trust_results(def: &Definition, arch: Arch) -> Vec<(&'static str, Ran)> {
     let members: String = def.ca.members.iter().fold(String::new(), |text, member| {
         text + "./usr/share/ca-certificates/" + member + "\n"
     });
-    let release = format!(
-        "Suite: stable\nCodename: trixie\nSHA256:\n {INDEX_SHA256} {} main/binary-{}/Packages\n",
-        packages.len(),
-        arch.debian()
-    );
     vec![
         ("write sources", ok(b"")),
         ("list sources", ok(b"cell.sources\n")),
@@ -162,55 +197,73 @@ pub(in crate::cell) fn trust_results(
             ok(b"Get:1 https://snapshot.debian.org/archive/debian/20261120T023438Z trixie InRelease [140 kB]\n\
                  Reading package lists...\n"),
         ),
-        (
-            "verify release",
-            ok(b"04B54C3CDCA79751B16BC6B5225629DF75B188BD\n"),
-        ),
-        ("read release", ok(release.as_bytes())),
-        ("copy index", ok(b"")),
-        (
-            "measure index",
-            ok(format!(
-                "{} {INDEX_SHA256}  /run/ironafs-cell-trust/Packages\n",
-                packages.len()
-            )
-            .as_bytes()),
-        ),
-        ("read index", ok(packages.as_bytes())),
+        ("verify release", verified(RELEASE_TEXT)),
+        ("read index", ok(packages(arch).as_bytes())),
     ]
 }
 
+/// Scripts `results` and measures the release and the index with
+/// [`sha256sum`].
+fn script_results(run: &mut FakeRun, results: Vec<(&'static str, Ran)>) {
+    for (name, ran) in results {
+        run.script(name, ran);
+    }
+    run.respond("measure release", sha256sum);
+    run.respond("measure index", sha256sum);
+}
+
 /// Scripts a clean run of [`prepare`]'s steps once the builder has
-/// started, against a snapshot whose `arch` index is `packages`.
-pub(in crate::cell) fn script_trust(
+/// started, against the fixture snapshot for `arch`.
+pub(in crate::cell) fn script_trust(run: &mut FakeRun, def: &Definition, arch: Arch) {
+    script_results(run, trust_results(def, arch));
+}
+
+/// A digest the synthetic release lists for a synthetic index.
+const SYNTHETIC: &str = "5555555555555555555555555555555555555555555555555555555555555555";
+
+/// Scripts a clean run against a synthetic snapshot whose `arch` index is
+/// `packages`, for a test whose subject is what the index holds: the
+/// release lists the index by a synthetic digest and the measurements are
+/// scripted to agree, so these runs never show the byte binding, which the
+/// fixture runs do.
+pub(in crate::cell) fn script_synthetic_trust(
     run: &mut FakeRun,
     def: &Definition,
     arch: Arch,
     packages: &str,
 ) {
-    for (name, ran) in trust_results(def, arch, packages) {
+    let release = format!(
+        "Suite: stable\nCodename: trixie\nSHA256:\n {SYNTHETIC} {} main/binary-{}/Packages\n",
+        packages.len(),
+        arch.debian()
+    );
+    for (name, ran) in trust_results(def, arch) {
+        let ran = match name {
+            "verify release" => verified(release.as_bytes()),
+            "read index" => ok(packages.as_bytes()),
+            _ => ran,
+        };
         run.script(name, ran);
     }
+    run.script(
+        "measure release",
+        ok(format!("{}  -\n", def.snapshot.release).as_bytes()),
+    );
+    run.script("measure index", ok(format!("{SYNTHETIC}  -\n").as_bytes()));
 }
 
-/// [`trust_results`] for the committed amd64 pins, with `name`'s result
-/// replaced by `ran`.
-fn trust_with(name: &str, ran: Ran) -> Vec<(&'static str, Ran)> {
-    let definition = committed();
-    let packages = packages_for(&definition, AMD64_URIS);
-    let mut results = trust_results(&definition, Arch::Amd64, &packages);
-    results
-        .iter_mut()
-        .find(|(step, _)| *step == name)
-        .unwrap()
-        .1 = ran;
+/// [`trust_results`] for amd64, with `name`'s result set to `ran`.
+fn trust_with(name: &'static str, ran: Ran) -> Vec<(&'static str, Ran)> {
+    let mut results = trust_results(&fixture_definition(), Arch::Amd64);
+    match results.iter_mut().find(|(step, _)| *step == name) {
+        Some(result) => result.1 = ran,
+        None => results.push((name, ran)),
+    }
     results
 }
-
-const AMD64_URIS: &str = include_str!("../../../tests/fixtures/cell/print-uris-amd64.txt");
 
 fn committed() -> Definition {
-    parse(include_str!("../../../cell/pins.txt")).unwrap()
+    fixture_definition()
 }
 
 #[test]
@@ -274,13 +327,7 @@ fn apt_update_clean_output_is_accepted() {
 
 /// Scripts a clean trust run against the committed amd64 pins.
 fn script_committed_trust(run: &mut FakeRun) {
-    let definition = committed();
-    script_trust(
-        run,
-        &definition,
-        Arch::Amd64,
-        &packages_for(&definition, AMD64_URIS),
-    );
+    script_trust(run, &fixture_definition(), Arch::Amd64);
 }
 
 /// The committed amd64 base image, by its platform digest.
@@ -393,27 +440,23 @@ fn warm_base_image_survives_a_successful_run() {
 
 #[test]
 fn warm_base_image_survives_a_builder_failure() {
-    let steps = trust_results(
-        &committed(),
-        Arch::Amd64,
-        &packages_for(&committed(), AMD64_URIS),
-    );
-    let failing_steps = ["start builder"]
-        .into_iter()
-        .chain(steps.iter().map(|(name, _)| *name));
-    for failing in failing_steps {
+    let steps = trust_results(&fixture_definition(), Arch::Amd64);
+    for failing in ["start builder"].into_iter().chain(TRUST_STEPS) {
         let (target, dir) = keyed_run_dir("warm-fail");
         let mut run = FakeRun::strict();
         run.script("inspect base image", present());
-        for (step, ran) in [("start builder", ok(b""))]
-            .into_iter()
-            .chain(steps.clone())
-        {
+        run.respond("measure release", sha256sum);
+        run.respond("measure index", sha256sum);
+        for step in ["start builder"].into_iter().chain(TRUST_STEPS) {
             if step == failing {
                 run.script(step, failed(100, b"E: failed\n"));
                 break;
             }
-            run.script(step, ran);
+            if let Some((_, ran)) = steps.iter().find(|(name, _)| *name == step) {
+                run.script(step, ran.clone());
+            } else if step == "start builder" {
+                run.script(step, ok(b""));
+            }
         }
         run.script("remove container", ok(b""));
 
@@ -717,9 +760,7 @@ fn prepare_with(name: &str, results: Vec<(&'static str, Ran)>) -> (FakeRun, Resu
     let mut run = FakeRun::default();
     run.script("inspect base image", present());
     run.script("start builder", ok(b""));
-    for (step, ran) in results {
-        run.script(step, ran);
-    }
+    script_results(&mut run, results);
     let prepared = prepare(
         &mut run,
         &committed(),
@@ -950,10 +991,12 @@ fn prepare_with_weakened_apt_config_stops_before_any_fetch() {
 
 #[test]
 fn prepare_fetches_the_pinned_ca_package_without_trusting_the_transport() {
-    let (run, prepared) = prepare_with("fetch-args", trust_with("read index", ok(b"")));
+    let (run, prepared) = prepare_with(
+        "fetch-args",
+        trust_results(&fixture_definition(), Arch::Amd64),
+    );
 
-    // The index read is empty, so the pinned package is not in it.
-    assert_eq!(prepared, Err(Failure::Ca(CaError::NotInIndex)));
+    assert_eq!(prepared, Ok(()));
     let fetch = run
         .steps
         .iter()
@@ -1040,7 +1083,10 @@ fn prepare_ca_members_other_than_pinned_are_refused_before_the_bundle() {
 #[test]
 fn prepare_builds_the_bundle_from_the_pinned_members_in_order() {
     let definition = committed();
-    let (run, _) = prepare_with("bundle-args", trust_with("read index", ok(b"")));
+    let (run, _) = prepare_with(
+        "bundle-args",
+        trust_results(&fixture_definition(), Arch::Amd64),
+    );
 
     let build = run
         .steps
@@ -1075,7 +1121,10 @@ fn prepare_bundle_with_other_digest_is_refused_before_the_update() {
 
 #[test]
 fn prepare_gives_the_bundle_to_apt_for_the_snapshot_host_only() {
-    let (run, _) = prepare_with("update-args", trust_with("read index", ok(b"")));
+    let (run, _) = prepare_with(
+        "update-args",
+        trust_results(&fixture_definition(), Arch::Amd64),
+    );
 
     let update = run
         .steps
@@ -1135,7 +1184,19 @@ fn check_apt_refuses_errors_and_notices_under_the_step_name() {
 
 #[test]
 fn prepare_release_without_a_signer_is_refused_before_reading_it() {
-    let (run, prepared) = prepare_with("no-signer", trust_with("verify release", ok(b"")));
+    let (run, prepared) = prepare_with("no-signer", trust_with("verify release", ok(RELEASE_TEXT)));
+
+    assert_eq!(prepared, Err(Failure::Index(IndexError::NoSigner)));
+    stopped_after(&run, "verify release");
+}
+
+#[test]
+fn prepare_release_with_a_diagnostic_beside_its_signers_is_refused() {
+    let ran = Ran {
+        stderr: [SIGNERS, b"warning: weak hash\n"].concat(),
+        ..ok(RELEASE_TEXT)
+    };
+    let (run, prepared) = prepare_with("signer-noise", trust_with("verify release", ran));
 
     assert_eq!(prepared, Err(Failure::Index(IndexError::NoSigner)));
     stopped_after(&run, "verify release");
@@ -1162,46 +1223,122 @@ fn prepare_release_sqv_refuses_is_a_failed_step() {
     stopped_after(&run, "verify release");
 }
 
-#[test]
-fn prepare_verifies_the_list_apt_wrote_into_a_private_output() {
-    let (run, _) = prepare_with("sqv-args", trust_with("read index", ok(b"")));
+/// The step called `name` that `run` ran.
+#[track_caller]
+fn step<'run>(run: &'run FakeRun, name: &str) -> &'run Step {
+    run.steps.iter().find(|step| step.name == name).unwrap()
+}
 
-    let verify = run
-        .steps
-        .iter()
-        .find(|step| step.name == "verify release")
-        .unwrap();
+#[test]
+fn prepare_reads_the_release_sqv_verified_and_the_index_once() {
+    let (run, prepared) = prepare_with(
+        "read-once",
+        trust_results(&fixture_definition(), Arch::Amd64),
+    );
+
+    assert_eq!(prepared, Ok(()));
+    let verify = step(&run, "verify release");
     assert_eq!(
         verify.args,
         os(&[
             "exec",
             BUILDER,
-            "sqv",
-            "--keyring",
+            "sh",
+            "-c",
+            super::VERIFY,
+            "sh",
             "/usr/share/keyrings/debian-archive-keyring.gpg",
-            "--message",
-            "--output",
-            "/run/ironafs-cell-trust/Release",
             "/var/lib/apt/lists/snapshot.debian.org_archive_debian_20261120T023438Z_dists_trixie_InRelease",
         ])
     );
-    let copy = run
-        .steps
-        .iter()
-        .find(|step| step.name == "copy index")
-        .unwrap();
+    assert_eq!(verify.limit, super::RELEASE_LIMIT);
+    // What is measured is the output of the verifying step and of the one
+    // read of the index, byte for byte.
     assert_eq!(
-        copy.args.last().unwrap(),
+        step(&run, "measure release").stdin.as_deref(),
+        Some(RELEASE_TEXT)
+    );
+    let read = step(&run, "read index");
+    assert_eq!(
+        read.args.last().unwrap(),
         "/var/lib/apt/lists/snapshot.debian.org_archive_debian_20261120T023438Z_dists_trixie_main_binary-amd64_Packages"
+    );
+    assert_eq!(read.limit, AMD64_PACKAGES.len());
+    assert_eq!(
+        step(&run, "measure index").stdin.as_deref(),
+        Some(AMD64_PACKAGES.as_bytes())
     );
 }
 
 #[test]
+fn verify_script_writes_the_release_into_a_fresh_private_directory() {
+    let verify = super::VERIFY;
+
+    assert!(verify.contains("dir=$(mktemp -d)\n"), "{verify}");
+    assert!(
+        verify.contains("sqv --keyring \"$1\" --message --output \"$dir/Release\" \"$2\" >&2\n"),
+        "{verify}"
+    );
+    assert!(verify.contains("cat -- \"$dir/Release\"\n"), "{verify}");
+}
+
+#[test]
+fn prepare_release_other_than_pinned_is_refused_before_it_is_read() {
+    // As validly signed, for the same suite, listing the same indexes, and
+    // so the same pinned CA package: only the pin tells it apart.
+    let (run, prepared) = prepare_with(
+        "other-release",
+        trust_with("verify release", verified(OTHER_RELEASE)),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::Index(IndexError::ReleaseNotPinned {
+            expected: Digest::parse_hex(RELEASE_SHA256).unwrap(),
+            found: Digest::parse_hex(
+                "59cac3033426cffd4a8be429562544be2f3865f80bc2a7c0a94a16d5f20461db"
+            )
+            .unwrap(),
+        }))
+    );
+    stopped_after(&run, "measure release");
+}
+
+#[test]
+fn prepare_release_changed_by_a_byte_is_refused() {
+    let mut release = RELEASE_TEXT.to_vec();
+    *release.last_mut().unwrap() ^= 1;
+    let (run, prepared) = prepare_with(
+        "release-byte",
+        trust_with("verify release", verified(&release)),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::Index(IndexError::ReleaseNotPinned {
+            expected: Digest::parse_hex(RELEASE_SHA256).unwrap(),
+            found: Digest::parse_hex(UNKNOWN).unwrap(),
+        }))
+    );
+    stopped_after(&run, "measure release");
+}
+
+/// [`trust_with`] `release` verified and measured as the pinned release,
+/// for a test of what a pinned release may hold.
+fn pinned_release(release: &str) -> Vec<(&'static str, Ran)> {
+    let mut results = trust_with("verify release", verified(release.as_bytes()));
+    results.push((
+        "measure release",
+        ok(format!("{RELEASE_SHA256}  -\n").as_bytes()),
+    ));
+    results
+}
+
+#[test]
 fn prepare_release_without_an_index_entry_is_refused() {
-    let release = "Suite: stable\nCodename: trixie\nSHA256:\n";
     let (run, prepared) = prepare_with(
         "no-entry",
-        trust_with("read release", ok(release.as_bytes())),
+        pinned_release("Suite: stable\nCodename: trixie\nSHA256:\n"),
     );
 
     assert_eq!(
@@ -1211,28 +1348,66 @@ fn prepare_release_without_an_index_entry_is_refused() {
             count: 0
         }))
     );
-    stopped_after(&run, "read release");
+    stopped_after(&run, "measure release");
 }
 
 #[test]
-fn prepare_index_other_than_signed_is_refused_before_reading_it() {
-    let definition = committed();
-    let packages = packages_for(&definition, AMD64_URIS);
-    let size = u64::try_from(packages.len()).unwrap();
-    let signed = Digest::parse_hex(INDEX_SHA256).unwrap();
-    for (found_size, found) in [(size + 1, signed), (size, Digest([7; 32]))] {
-        let measured = format!("{found_size} {found}  /run/ironafs-cell-trust/Packages\n");
-        let (run, prepared) = prepare_with(
-            "index-differs",
-            trust_with("measure index", ok(measured.as_bytes())),
-        );
+fn prepare_signed_index_size_over_the_hard_limit_is_refused_before_reading() {
+    let size = super::INDEX_LIMIT as u64 + 1;
+    let release = format!(
+        "Suite: stable\nCodename: trixie\nSHA256:\n {SYNTHETIC} {size} main/binary-amd64/Packages\n"
+    );
+    let (run, prepared) = prepare_with("index-too-large", pinned_release(&release));
+
+    assert_eq!(
+        prepared,
+        Err(Failure::Index(IndexError::TooLarge {
+            path: "main/binary-amd64/Packages".to_owned(),
+            size,
+            limit: super::INDEX_LIMIT as u64,
+        }))
+    );
+    stopped_after(&run, "measure release");
+}
+
+#[test]
+fn prepare_index_other_than_signed_is_refused_before_it_is_parsed() {
+    let signed =
+        Digest::parse_hex("c3ce56e1140bbce8212f9ccb869b05112cbb3c44d5a972b0d928829659775dc5")
+            .unwrap();
+    let size = AMD64_PACKAGES.len() as u64;
+    let mut changed = AMD64_PACKAGES.as_bytes().to_vec();
+    changed[0] ^= 0x20;
+    let shorter = AMD64_PACKAGES.get(..AMD64_PACKAGES.len() - 1).unwrap();
+    for (index, found) in [
+        (
+            changed.as_slice(),
+            (size, Digest::parse_hex(UNKNOWN).unwrap()),
+        ),
+        (
+            shorter.as_bytes(),
+            (size - 1, Digest::parse_hex(UNKNOWN).unwrap()),
+        ),
+        // Another index the same size, signed for the other architecture.
+        (
+            ARM64_PACKAGES.as_bytes(),
+            (
+                size,
+                Digest::parse_hex(
+                    "0363e830e0123b7d6ccbaaebf770d4a01b0f679b85fd993172decc8321c31a5a",
+                )
+                .unwrap(),
+            ),
+        ),
+    ] {
+        let (run, prepared) = prepare_with("index-differs", trust_with("read index", ok(index)));
 
         assert_eq!(
             prepared,
             Err(Failure::Index(IndexError::IndexMismatch {
                 path: "main/binary-amd64/Packages".to_owned(),
                 expected: (size, signed),
-                found: (found_size, found),
+                found,
             }))
         );
         stopped_after(&run, "measure index");
@@ -1240,16 +1415,65 @@ fn prepare_index_other_than_signed_is_refused_before_reading_it() {
 }
 
 #[test]
+fn prepare_index_longer_than_signed_is_stopped_at_its_size() {
+    let longer = format!("{AMD64_PACKAGES}\nPackage: planted\n");
+    let (run, prepared) = prepare_with(
+        "index-longer",
+        trust_with("read index", ok(longer.as_bytes())),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::OutputLimit {
+            step: "read index",
+            limit: AMD64_PACKAGES.len(),
+        })
+    );
+    stopped_after(&run, "read index");
+}
+
+#[test]
 fn prepare_index_without_the_pinned_ca_package_is_refused() {
-    let definition = committed();
-    let packages = packages_for(&definition, AMD64_URIS)
-        .replace(&format!("Size: {}\n", definition.ca.size), "Size: 1\n");
-    let mut results = trust_results(&definition, Arch::Amd64, &packages);
-    results.retain(|(name, _)| *name != "read index");
-    results.push(("read index", ok(packages.as_bytes())));
-    let (_, prepared) = prepare_with("ca-not-indexed", results);
+    let definition = fixture_definition();
+    let packages = AMD64_PACKAGES.replace(&format!("Size: {}\n", definition.ca.size), "Size: 1\n");
+    let (target, dir) = keyed_run_dir("ca-not-indexed");
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", present());
+    run.script("start builder", ok(b""));
+    script_synthetic_trust(&mut run, &definition, Arch::Amd64, &packages);
+
+    let prepared = prepare(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+        BUILDER,
+    );
 
     assert_eq!(prepared, Err(Failure::Ca(CaError::NotInIndex)));
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn parse_sha256sum_reads_the_digest_of_standard_input() {
+    assert_eq!(
+        super::parse_sha256sum("m", &format!("{RELEASE_SHA256}  -\n")),
+        Ok(Digest::parse_hex(RELEASE_SHA256).unwrap())
+    );
+    for text in [
+        "",
+        RELEASE_SHA256,
+        &format!("{RELEASE_SHA256}  /x\n"),
+        &format!("{RELEASE_SHA256}  -\n{RELEASE_SHA256}  -\n"),
+        "abc  -\n",
+    ] {
+        assert_eq!(
+            super::parse_sha256sum("m", text),
+            Err(Failure::UnexpectedOutput { step: "m", line: 1 }),
+            "{text:?}"
+        );
+    }
 }
 
 #[test]

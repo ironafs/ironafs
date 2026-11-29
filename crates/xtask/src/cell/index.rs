@@ -26,6 +26,10 @@ pub(crate) enum IndexError {
     /// The verified release text has a line that is not a field, or a
     /// malformed hash entry; the 1-based line.
     ReleaseMalformed { line: usize },
+    /// The verified release is not the one the pins name.
+    ReleaseNotPinned { expected: Digest, found: Digest },
+    /// The release lists an index larger than the cell reads.
+    TooLarge { path: String, size: u64, limit: u64 },
     /// The release is for another suite than the one pinned.
     WrongSuite {
         expected: String,
@@ -65,6 +69,15 @@ impl fmt::Display for IndexError {
                     "the verified release text is malformed at line {line}"
                 )
             }
+            Self::ReleaseNotPinned { expected, found } => write!(
+                formatter,
+                "the snapshot's verified release has SHA-256 {found}, but {expected} is pinned"
+            ),
+            Self::TooLarge { path, size, limit } => write!(
+                formatter,
+                "the signed release lists {path} as {size} bytes, more than the {limit} the \
+                 cell reads"
+            ),
             Self::WrongSuite { expected, found } => match found {
                 Some(found) => write!(
                     formatter,

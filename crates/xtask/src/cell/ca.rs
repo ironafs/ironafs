@@ -30,7 +30,7 @@ use super::runtime::{Run, Step, run_step};
 mod tests;
 
 /// The run-local directory, root-owned and readable by apt's `_apt` user,
-/// that holds the bundle and the copies of the index read from it.
+/// that holds the bundle.
 pub(crate) const TRUST_DIR: &str = "/run/ironafs-cell-trust";
 
 /// The bundle given to APT.

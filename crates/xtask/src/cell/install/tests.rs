@@ -11,9 +11,9 @@ use super::{
     parse_dpkg_query, sizes,
 };
 use crate::cell::Failure;
-use crate::cell::archive::tests::{TRUST_STEPS, packages_for, script_trust};
+use crate::cell::archive::tests::{AMD64_PACKAGES, TRUST_STEPS, fixture_definition, script_trust};
 use crate::cell::archive::{Measured, parse_measured, sources};
-use crate::cell::definition::{Arch, Definition, Digest, PackagePin, parse};
+use crate::cell::definition::{Arch, Definition, Digest, PackagePin};
 use crate::cell::index::{Index, parse_packages};
 use crate::cell::runtime::tests::{FakeRun, no_such_image, ok};
 use crate::cell::state::{RunDir, State};
@@ -21,10 +21,8 @@ use crate::cell::state::{RunDir, State};
 const BASE: &str = "base-files 13.8+deb13u1\ndebianutils 5.23.2\nlibc6 2.41-12\n";
 const OK: &str = include_str!("../../../tests/fixtures/cell/dpkg-query-ok.txt");
 const KDC_FILE: &str = "krb5-kdc_1.21.3-5+deb13u1_amd64.deb";
-const AMD64_URIS: &str = include_str!("../../../tests/fixtures/cell/print-uris-amd64.txt");
-
 fn committed() -> Definition {
-    parse(include_str!("../../../cell/pins.txt")).unwrap()
+    fixture_definition()
 }
 
 fn amd64(definition: &Definition) -> Vec<&PackagePin> {
@@ -35,14 +33,14 @@ fn amd64(definition: &Definition) -> Vec<&PackagePin> {
         .collect()
 }
 
-/// The committed amd64 pins' signed index.
-fn index(definition: &Definition) -> Index {
-    parse_packages(packages_for(definition, AMD64_URIS).as_bytes()).unwrap()
+/// The fixture snapshot's amd64 index.
+fn index() -> Index {
+    parse_packages(AMD64_PACKAGES.as_bytes()).unwrap()
 }
 
 /// The pins with the sizes the signed index lists.
 fn expected(definition: &Definition) -> Vec<(&PackagePin, u64)> {
-    sizes(&amd64(definition), &index(definition)).unwrap()
+    sizes(&amd64(definition), &index()).unwrap()
 }
 
 /// `MEASURE` output for the pins, as the builder container prints it.
@@ -95,7 +93,7 @@ fn sizes_pin_not_in_the_signed_index_is_reported() {
     kdc.sha256 = flip_first_digit(kdc.sha256);
 
     assert_eq!(
-        sizes(&amd64(&planted), &index(&definition)),
+        sizes(&amd64(&planted), &index()),
         Err(vec![InstallViolation::NotInIndex {
             file: KDC_FILE.to_owned()
         }])
@@ -284,12 +282,7 @@ fn run_dir(name: &str) -> (std::path::PathBuf, RunDir) {
 fn script_until_download(run: &mut FakeRun, definition: &Definition) {
     run.script("inspect base image", no_such_image());
     run.script_ok(&["pull image", "start builder"]);
-    script_trust(
-        run,
-        definition,
-        Arch::Amd64,
-        &packages_for(definition, AMD64_URIS),
-    );
+    script_trust(run, definition, Arch::Amd64);
     run.script("list base packages", ok(BASE.as_bytes()));
     run.script_ok(&["apt-get download"]);
 }
@@ -411,12 +404,7 @@ fn install_pin_not_in_the_signed_index_stops_before_download() {
     let mut run = FakeRun::strict();
     run.script("inspect base image", no_such_image());
     run.script_ok(&["pull image", "start builder"]);
-    script_trust(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &packages_for(&definition, AMD64_URIS),
-    );
+    script_trust(&mut run, &definition, Arch::Amd64);
 
     let result = install(&mut run, &planted, Arch::Amd64, &dir, &mut State::default());
 
@@ -426,7 +414,7 @@ fn install_pin_not_in_the_signed_index_stops_before_download() {
             file: "krb5-kdc_1.21.3-5+deb13u2_amd64.deb".to_owned()
         }]))
     );
-    assert_eq!(run.names().last(), Some(&"read index"));
+    assert_eq!(run.names().last(), Some(&"measure index"));
     assert_eq!(run.unused(), Vec::<&str>::new());
     fs::remove_dir_all(&target).unwrap();
 }

@@ -52,17 +52,36 @@ for path in \"$@\"; do
 done
 ";
 
-/// Decompresses the one index file apt wrote whose name starts with the
-/// argument into the trust directory, whatever compression apt kept it in.
-const COPY_INDEX: &str = "set -eu
-set -- \"$1\"*
-[ \"$#\" -eq 1 ]
-/usr/lib/apt/apt-helper cat-file \"$1\" > /run/ironafs-cell-trust/Packages
+/// Verifies the inline-signed release `$2` with `sqv` against the keyring
+/// `$1` and prints the release text it verified; `sqv`'s signers go to the
+/// error stream. `sqv` writes the text only to a file it creates itself,
+/// so it writes into a directory this step creates, private to root, and
+/// this step prints it from there and removes it: nothing else can reach
+/// the file between the check and the read.
+const VERIFY: &str = "set -eu
+dir=$(mktemp -d)
+trap 'rm -rf -- \"$dir\"' EXIT
+sqv --keyring \"$1\" --message --output \"$dir/Release\" \"$2\" >&2
+cat -- \"$dir/Release\"
 ";
 
-/// The verified release text `sqv` writes, and the copy of the index.
-const RELEASE: &str = "/run/ironafs-cell-trust/Release";
-const PACKAGES: &str = "/run/ironafs-cell-trust/Packages";
+/// Prints the one index file apt wrote whose name starts with the
+/// argument, decompressed from whatever compression apt kept it in.
+const READ_INDEX: &str = "set -eu
+set -- \"$1\"*
+[ \"$#\" -eq 1 ]
+exec /usr/lib/apt/apt-helper cat-file \"$1\"
+";
+
+/// Prints the SHA-256 of standard input.
+const SHA256SUM: &str = "sha256sum";
+
+/// The most bytes the verified release text may have.
+const RELEASE_LIMIT: usize = 4 << 20;
+
+/// The largest index the release may list: an index signed as larger is
+/// refused before it is read.
+const INDEX_LIMIT: usize = 256 << 20;
 
 /// Where apt keeps the lists it fetched.
 const LISTS: &str = "/var/lib/apt/lists";
@@ -409,17 +428,52 @@ pub(crate) fn list_file(def: &Definition, path: &str) -> String {
     format!("{LISTS}/{}", quoted.replace('/', "_"))
 }
 
-/// Verifies the release file apt fetched with `sqv` against the image's
-/// archive keyring, then checks the `Packages` index for `arch` apt wrote
-/// against the size and SHA-256 the verified release lists for it, and
-/// parses it.
+/// Reads `sha256sum` output for standard input: one `<sha256>  -` line.
 ///
 /// # Errors
 ///
-/// Returns [`Failure::Index`] if `sqv` names no signer, the release is for
-/// another suite or lists no single entry for the index, or the index
-/// differs from its entry or does not parse; and the first failed step
-/// otherwise.
+/// Returns [`Failure::UnexpectedOutput`] for anything else.
+fn parse_sha256sum(step: &'static str, text: &str) -> Result<Digest, Failure> {
+    text.strip_suffix("  -\n")
+        .filter(|digest| !digest.contains('\n'))
+        .and_then(Digest::parse_hex)
+        .ok_or(Failure::UnexpectedOutput { step, line: 1 })
+}
+
+/// The SHA-256 of `bytes`, taken in `container` with the step `step` from
+/// the bytes themselves, given on its standard input: what is measured is
+/// exactly what the caller holds, not a file read again.
+///
+/// # Errors
+///
+/// Returns the failed step, or [`Failure::UnexpectedOutput`].
+fn measure_bytes(
+    run: &mut impl Run,
+    step: &'static str,
+    container: &str,
+    bytes: &[u8],
+) -> Result<Digest, Failure> {
+    let measure = Step {
+        stdin: Some(bytes.to_vec()),
+        ..Step::new(step, ["exec", "-i", container, SHA256SUM])
+    };
+    parse_sha256sum(step, &run_step(run, &measure)?)
+}
+
+/// Verifies the release file apt fetched with `sqv` against the image's
+/// archive keyring, requires the verified text to be the release the pins
+/// name, then reads the `Packages` index for `arch` once, checks those
+/// bytes against the size and SHA-256 the release lists for it, and
+/// parses the same bytes.
+///
+/// # Errors
+///
+/// Returns [`Failure::Index`] if `sqv` names no signer or reports anything
+/// else, the release is not the pinned one, is for another suite or lists
+/// no single entry for the index, or one larger than [`INDEX_LIMIT`], or
+/// the index differs from its entry or does not parse;
+/// [`Failure::OutputLimit`] for a release or an index longer than allowed;
+/// and the first failed step otherwise.
 fn verified_index(
     run: &mut impl Run,
     def: &Definition,
@@ -427,45 +481,52 @@ fn verified_index(
     container: &str,
 ) -> Result<Index, Failure> {
     let suite = &def.snapshot.suite;
-    let release = list_file(def, &format!("dists/{suite}/InRelease"));
-    let signed = run_bytes(
-        run,
-        &Step::new(
+    let list = list_file(def, &format!("dists/{suite}/InRelease"));
+    let verify = Step {
+        limit: RELEASE_LIMIT,
+        ..Step::new(
             "verify release",
-            [
-                "exec",
-                container,
-                "sqv",
-                "--keyring",
-                KEYRING,
-                "--message",
-                "--output",
-                RELEASE,
-                &release,
-            ],
-        ),
-    )?;
-    index::signers(&signed).map_err(Failure::Index)?;
-    let text = run_bytes(
-        run,
-        &Step::new("read release", ["exec", container, "cat", RELEASE]),
-    )?;
+            ["exec", container, "sh", "-c", VERIFY, "sh", KEYRING, &list],
+        )
+    };
+    let verified = run.run(&verify)?;
+    require_success(&verify, &verified)?;
+    index::signers(&verified.stderr).map_err(Failure::Index)?;
+    let release = verified.stdout;
+    let found = measure_bytes(run, "measure release", container, &release)?;
+    if found != def.snapshot.release {
+        return Err(Failure::Index(IndexError::ReleaseNotPinned {
+            expected: def.snapshot.release,
+            found,
+        }));
+    }
     let path = format!(
         "{}/binary-{}/Packages",
         def.snapshot.component,
         arch.debian()
     );
-    let expected = index::release_entry(&text, suite, &path).map_err(Failure::Index)?;
+    let expected = index::release_entry(&release, suite, &path).map_err(Failure::Index)?;
+    let limit = usize::try_from(expected.0)
+        .ok()
+        .filter(|size| *size <= INDEX_LIMIT)
+        .ok_or_else(|| {
+            Failure::Index(IndexError::TooLarge {
+                path: path.clone(),
+                size: expected.0,
+                limit: INDEX_LIMIT as u64,
+            })
+        })?;
     let list = list_file(def, &format!("dists/{suite}/{path}"));
-    run_step(
-        run,
-        &Step::new(
-            "copy index",
-            ["exec", container, "sh", "-c", COPY_INDEX, "sh", &list],
-        ),
-    )?;
-    let measured = measure_one(run, "measure index", container, PACKAGES)?;
-    let found = (measured.size, measured.sha256);
+    let read = Step {
+        limit,
+        ..Step::new(
+            "read index",
+            ["exec", container, "sh", "-c", READ_INDEX, "sh", &list],
+        )
+    };
+    let bytes = run_bytes(run, &read)?;
+    let digest = measure_bytes(run, "measure index", container, &bytes)?;
+    let found = (u64::try_from(bytes.len()).unwrap_or(u64::MAX), digest);
     if found != expected {
         return Err(Failure::Index(IndexError::IndexMismatch {
             path,
@@ -473,10 +534,6 @@ fn verified_index(
             found,
         }));
     }
-    let bytes = run_bytes(
-        run,
-        &Step::new("read index", ["exec", container, "cat", PACKAGES]),
-    )?;
     index::parse_packages(&bytes).map_err(Failure::Index)
 }
 
@@ -510,10 +567,10 @@ fn platform_line(stdout: &[u8]) -> Option<&str> {
 /// In the container, every apt source but the cell's is removed and the
 /// image's apt configuration is checked; the run-local CA bundle is built
 /// ([`ca::build`]); apt updates through it, for the snapshot's host only;
-/// the release file is verified and the index checked against it; and the
-/// index must list the pinned CA package ([`ca::check_index`]). The bundle
-/// and the index copies stay in the container until the install removes
-/// them.
+/// the release file is verified and must be the pinned one, the index is
+/// checked against it; and the index must list the pinned CA package
+/// ([`ca::check_index`]). The bundle stays in the container until the
+/// install removes it.
 ///
 /// # Errors
 ///

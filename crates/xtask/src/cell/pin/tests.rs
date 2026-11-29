@@ -10,7 +10,10 @@ use super::{
     BindError, Printed, PrintedHash, Resolved, check_shared, parse_print_uris, pin, render, resolve,
 };
 use crate::cell::Failure;
-use crate::cell::archive::tests::{md5_of, packages_for, script_trust, trust_results};
+use crate::cell::archive::tests::{
+    AMD64_PACKAGES, fixture_definition, md5_of, packages, script_synthetic_trust, script_trust,
+    trust_results,
+};
 use crate::cell::definition::{Arch, Definition, Digest, hex_bytes, parse};
 use crate::cell::index::{Index, parse_packages};
 use crate::cell::runtime::Ran;
@@ -56,14 +59,13 @@ fn as_md5(text: &str, md5: impl Fn(usize) -> bool) -> String {
         })
 }
 
-/// Scripts a clean prepare of both builders, the amd64 index from the
-/// amd64 fixture and the arm64 index from the arm64 fixture, then the two
-/// print steps' results.
+/// Scripts a clean prepare of both builders against the fixture snapshot,
+/// then the two print steps' results.
 fn script_pin(run: &mut FakeRun, definition: &Definition, amd64: Ran, arm64: Ran) {
-    for (arch, uris, printed) in [(Arch::Amd64, AMD64, amd64), (Arch::Arm64, ARM64, arm64)] {
+    for (arch, printed) in [(Arch::Amd64, amd64), (Arch::Arm64, arm64)] {
         run.script("inspect base image", no_such_image());
         run.script_ok(&["pull image", "start builder"]);
-        script_trust(run, definition, arch, &packages_for(definition, uris));
+        script_trust(run, definition, arch);
         run.script("apt-get print uris", printed);
     }
 }
@@ -72,7 +74,7 @@ fn script_pin(run: &mut FakeRun, definition: &Definition, amd64: Ran, arm64: Ran
 /// fixtures' closure, printed as `amd64` and `arm64`, and renders the pin
 /// file.
 fn pin_once(name: &str, amd64: &str, arm64: &str) -> String {
-    let definition = parse(PINS).unwrap();
+    let definition = fixture_definition();
     let (target, dir) = run_dir(name);
     let mut run = FakeRun::strict();
     script_pin(
@@ -225,7 +227,7 @@ fn parse_print_uris_row_the_pin_file_would_refuse_reports_unexpected_output() {
 
 /// The committed amd64 pins' signed index.
 fn amd64_index() -> Index {
-    parse_packages(packages_for(&parse(PINS).unwrap(), AMD64).as_bytes()).unwrap()
+    parse_packages(AMD64_PACKAGES.as_bytes()).unwrap()
 }
 
 fn kdc_resolved() -> Resolved {
@@ -314,7 +316,7 @@ fn resolve_the_ca_package_is_refused_though_the_index_lists_it() {
 
 #[test]
 fn pin_closure_holding_the_ca_package_is_refused_before_rendering() {
-    let definition = parse(PINS).unwrap();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("bootstrap");
     let mut run = FakeRun::default();
     let with_ca = format!("{AMD64}{}", ca_row());
@@ -433,8 +435,7 @@ fn resolve_row_printed_twice_is_refused() {
 #[test]
 fn resolve_record_without_sha256_is_refused_whatever_the_md5() {
     let sha256 = "5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1";
-    let packages =
-        packages_for(&parse(PINS).unwrap(), AMD64).replace(&format!("SHA256: {sha256}\n"), "");
+    let packages = AMD64_PACKAGES.replace(&format!("SHA256: {sha256}\n"), "");
     let index = parse_packages(packages.as_bytes()).unwrap();
     let rows = kdc_row(
         &format!("SHA256:{sha256}"),
@@ -452,8 +453,7 @@ fn resolve_record_without_sha256_is_refused_whatever_the_md5() {
 #[test]
 fn resolve_md5_row_against_a_record_without_md5_is_refused() {
     let sha256 = "5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1";
-    let packages = packages_for(&parse(PINS).unwrap(), AMD64)
-        .replace(&format!("MD5sum: {}\n", md5_of(sha256)), "");
+    let packages = AMD64_PACKAGES.replace(&format!("MD5sum: {}\n", md5_of(sha256)), "");
     let index = parse_packages(packages.as_bytes()).unwrap();
     let rows = kdc_row(
         &format!("SHA256:{sha256}"),
@@ -517,7 +517,7 @@ fn check_shared_refuses_a_package_in_one_closure_or_unalike() {
 
 #[test]
 fn pin_resolves_an_architecture_independent_package_once_as_all() {
-    let definition = parse(PINS).unwrap();
+    let definition = fixture_definition();
     let sha256 = "c".repeat(64);
     let row = format!(
         "'{SNAPSHOT}/pool/main/k/krb5-config/krb5-config_2.7_all.deb' krb5-config_2.7_all.deb 2000 MD5Sum:{}\n",
@@ -534,11 +534,11 @@ fn pin_resolves_an_architecture_independent_package_once_as_all() {
     for (arch, uris) in [(Arch::Amd64, AMD64), (Arch::Arm64, ARM64)] {
         run.script("inspect base image", no_such_image());
         run.script_ok(&["pull image", "start builder"]);
-        script_trust(
+        script_synthetic_trust(
             &mut run,
             &definition,
             arch,
-            &(packages_for(&definition, uris) + &record),
+            &(packages(arch).to_owned() + &record),
         );
         run.script("apt-get print uris", ok(format!("{uris}{row}").as_bytes()));
     }
@@ -574,7 +574,7 @@ fn pin_resolves_an_architecture_independent_package_once_as_all() {
 
 #[test]
 fn pin_print_warning_on_stderr_is_refused_whatever_the_exit() {
-    let definition = parse(PINS).unwrap();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("stderr");
     let mut run = FakeRun::default();
     let mut warned = ok(AMD64.as_bytes());
@@ -596,7 +596,7 @@ fn pin_print_warning_on_stderr_is_refused_whatever_the_exit() {
 
 #[test]
 fn pin_print_failure_is_a_failed_step() {
-    let definition = parse(PINS).unwrap();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("print-fails");
     let mut run = FakeRun::default();
     script_pin(
@@ -619,7 +619,7 @@ fn pin_print_failure_is_a_failed_step() {
 
 #[test]
 fn pin_print_output_not_utf8_reports_its_line() {
-    let definition = parse(PINS).unwrap();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("not-utf8");
     let mut run = FakeRun::default();
     let output = [AMD64.as_bytes(), b"'\xff'\n"].concat();
@@ -661,12 +661,12 @@ fn pin_md5_rows_resolve_to_the_same_pins() {
 
 #[test]
 fn pin_checks_the_archive_signature_before_resolving() {
-    let definition = parse(PINS).unwrap();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("signature");
     let mut run = FakeRun::strict();
     run.script("inspect base image", no_such_image());
     run.script_ok(&["pull image", "start builder"]);
-    for (name, ran) in trust_results(&definition, Arch::Amd64, &packages_for(&definition, AMD64)) {
+    for (name, ran) in trust_results(&definition, Arch::Amd64) {
         if name == "apt-get update" {
             let mut update = ok(b"");
             update.stderr = b"W: GPG error: InRelease: NO_PUBKEY 0000000000000000\n".to_vec();
@@ -691,27 +691,17 @@ fn pin_checks_the_archive_signature_before_resolving() {
 
 #[test]
 fn pin_teardown_removes_its_builders_and_only_the_base_it_pulled() {
-    let definition = parse(PINS).unwrap();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("teardown");
     let mut run = FakeRun::strict();
     // The engine already holds the amd64 base, and not the arm64 one.
     run.script("inspect base image", ok(b"linux/amd64\n"));
     run.script_ok(&["start builder"]);
-    script_trust(
-        &mut run,
-        &definition,
-        Arch::Amd64,
-        &packages_for(&definition, AMD64),
-    );
+    script_trust(&mut run, &definition, Arch::Amd64);
     run.script("apt-get print uris", ok(AMD64.as_bytes()));
     run.script("inspect base image", no_such_image());
     run.script_ok(&["pull image", "start builder"]);
-    script_trust(
-        &mut run,
-        &definition,
-        Arch::Arm64,
-        &packages_for(&definition, ARM64),
-    );
+    script_trust(&mut run, &definition, Arch::Arm64);
     run.script("apt-get print uris", ok(ARM64.as_bytes()));
     run.script_ok(&["remove container", "remove container", "remove image"]);
     let mut state = State::default();
@@ -744,7 +734,7 @@ fn pin_teardown_removes_its_builders_and_only_the_base_it_pulled() {
 
 #[test]
 fn render_keeps_every_other_line_and_places_packages_once() {
-    let definition = parse(PINS).unwrap();
+    let definition = fixture_definition();
     let text = PINS.replace(
         "cell test.ironafs.invalid",
         "# a note\ncell test.ironafs.invalid",
@@ -757,7 +747,7 @@ fn render_keeps_every_other_line_and_places_packages_once() {
 
 #[test]
 fn render_with_no_package_lines_appends_them() {
-    let definition = parse(PINS).unwrap();
+    let definition = fixture_definition();
 
     assert_eq!(render(&without_packages(), &definition.packages), PINS);
 }
