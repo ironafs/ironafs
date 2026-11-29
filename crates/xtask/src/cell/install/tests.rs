@@ -1,23 +1,27 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests for the hash and version checks and the order of the install
-//! steps.
+//! Tests for the index, size, hash, removal and version checks and the
+//! order of the install steps.
 
 use std::fs;
 
 use super::{
-    InstallViolation, compare_hashes, compare_installed, install, parse_dpkg_query, parse_sha256sum,
+    InstallViolation, REMOVE_SOURCES, compare_downloads, compare_installed, install,
+    parse_dpkg_query, sizes,
 };
 use crate::cell::Failure;
-use crate::cell::archive::sources;
+use crate::cell::archive::tests::{TRUST_STEPS, packages_for, script_trust};
+use crate::cell::archive::{Measured, parse_measured, sources};
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin, parse};
+use crate::cell::index::{Index, parse_packages};
 use crate::cell::runtime::tests::{FakeRun, no_such_image, ok};
 use crate::cell::state::{RunDir, State};
 
 const BASE: &str = "base-files 13.8+deb13u1\ndebianutils 5.23.2\nlibc6 2.41-12\n";
 const OK: &str = include_str!("../../../tests/fixtures/cell/dpkg-query-ok.txt");
 const KDC_FILE: &str = "krb5-kdc_1.21.3-5+deb13u1_amd64.deb";
+const AMD64_URIS: &str = include_str!("../../../tests/fixtures/cell/print-uris-amd64.txt");
 
 fn committed() -> Definition {
     parse(include_str!("../../../cell/pins.txt")).unwrap()
@@ -31,11 +35,29 @@ fn amd64(definition: &Definition) -> Vec<&PackagePin> {
         .collect()
 }
 
-/// `sha256sum` output for the pins, as the builder container prints it.
-fn sha256sum_output(pins: &[&PackagePin]) -> String {
-    pins.iter().fold(String::new(), |text, pin| {
-        text + &format!("{}  /var/cache/cell/{}\n", pin.sha256, pin.local_file())
+/// The committed amd64 pins' signed index.
+fn index(definition: &Definition) -> Index {
+    parse_packages(packages_for(definition, AMD64_URIS).as_bytes()).unwrap()
+}
+
+/// The pins with the sizes the signed index lists.
+fn expected(definition: &Definition) -> Vec<(&PackagePin, u64)> {
+    sizes(&amd64(definition), &index(definition)).unwrap()
+}
+
+/// `MEASURE` output for the pins, as the builder container prints it.
+fn measure_output(expected: &[(&PackagePin, u64)]) -> String {
+    expected.iter().fold(String::new(), |text, (pin, size)| {
+        text + &format!(
+            "{size} {}  /var/cache/cell/{}\n",
+            pin.sha256,
+            pin.local_file()
+        )
     })
+}
+
+fn measured(expected: &[(&PackagePin, u64)]) -> Vec<Measured> {
+    parse_measured("measure packages", &measure_output(expected)).unwrap()
 }
 
 fn listing(text: &str) -> Vec<(String, String)> {
@@ -49,69 +71,99 @@ fn flip_first_digit(digest: Digest) -> Digest {
 }
 
 #[test]
-fn parse_sha256sum_reads_file_names() {
+fn sizes_reads_each_pin_from_the_signed_index() {
     let definition = committed();
-    let pins = amd64(&definition);
+    let expected = expected(&definition);
 
-    let measured = parse_sha256sum(&sha256sum_output(&pins)).unwrap();
-
-    assert_eq!(measured.len(), 7);
-    assert!(measured.contains(&(KDC_FILE.to_owned(), pins[1].sha256)));
-}
-
-#[test]
-fn parse_sha256sum_bad_line_reports_unexpected_output() {
-    assert_eq!(
-        parse_sha256sum("abc  /var/cache/cell/x.deb\n"),
-        Err(Failure::UnexpectedOutput {
-            step: "sha256sum",
-            line: 1
-        })
+    assert_eq!(expected.len(), 7);
+    assert!(
+        expected
+            .iter()
+            .any(|(pin, size)| pin.local_file() == KDC_FILE && *size == 190_828)
     );
 }
 
 #[test]
-fn compare_hashes_all_matching_is_clean() {
+fn sizes_pin_not_in_the_signed_index_is_reported() {
     let definition = committed();
-    let pins = amd64(&definition);
-    let measured = parse_sha256sum(&sha256sum_output(&pins)).unwrap();
+    let mut planted = definition.clone();
+    let kdc = planted
+        .packages
+        .iter_mut()
+        .find(|pin| pin.arch == Arch::Amd64 && pin.name == "krb5-kdc")
+        .unwrap();
+    kdc.sha256 = flip_first_digit(kdc.sha256);
 
-    assert_eq!(compare_hashes(&pins, &measured), vec![]);
+    assert_eq!(
+        sizes(&amd64(&planted), &index(&definition)),
+        Err(vec![InstallViolation::NotInIndex {
+            file: KDC_FILE.to_owned()
+        }])
+    );
 }
 
 #[test]
-fn compare_hashes_flipped_digit_reports_hash_mismatch() {
+fn compare_downloads_all_matching_is_clean() {
     let definition = committed();
-    let pins = amd64(&definition);
-    let mut measured = parse_sha256sum(&sha256sum_output(&pins)).unwrap();
+    let expected = expected(&definition);
+
+    assert_eq!(compare_downloads(&expected, &measured(&expected)), vec![]);
+}
+
+#[test]
+fn compare_downloads_flipped_digit_reports_hash_mismatch() {
+    let definition = committed();
+    let expected = expected(&definition);
+    let mut measured = measured(&expected);
     let kdc = measured
         .iter_mut()
-        .find(|(file, _)| file == KDC_FILE)
+        .find(|found| found.file == KDC_FILE)
         .unwrap();
-    kdc.1 = flip_first_digit(kdc.1);
+    kdc.sha256 = flip_first_digit(kdc.sha256);
 
-    let expected =
+    let pinned =
         Digest::parse_hex("5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1")
             .unwrap();
     assert_eq!(
-        compare_hashes(&pins, &measured),
+        compare_downloads(&expected, &measured),
         vec![InstallViolation::HashMismatch {
             file: KDC_FILE.to_owned(),
-            expected,
-            found: flip_first_digit(expected),
+            expected: pinned,
+            found: flip_first_digit(pinned),
         }]
     );
 }
 
 #[test]
-fn compare_hashes_missing_file_reports_not_downloaded() {
+fn compare_downloads_right_hash_wrong_size_reports_size_mismatch() {
     let definition = committed();
-    let pins = amd64(&definition);
-    let mut measured = parse_sha256sum(&sha256sum_output(&pins)).unwrap();
-    measured.retain(|(file, _)| file != KDC_FILE);
+    let expected = expected(&definition);
+    let mut measured = measured(&expected);
+    let kdc = measured
+        .iter_mut()
+        .find(|found| found.file == KDC_FILE)
+        .unwrap();
+    kdc.size += 1;
 
     assert_eq!(
-        compare_hashes(&pins, &measured),
+        compare_downloads(&expected, &measured),
+        vec![InstallViolation::SizeMismatch {
+            file: KDC_FILE.to_owned(),
+            expected: 190_828,
+            found: 190_829,
+        }]
+    );
+}
+
+#[test]
+fn compare_downloads_missing_file_reports_not_downloaded() {
+    let definition = committed();
+    let expected = expected(&definition);
+    let mut measured = measured(&expected);
+    measured.retain(|found| found.file != KDC_FILE);
+
+    assert_eq!(
+        compare_downloads(&expected, &measured),
         vec![InstallViolation::NotDownloaded {
             file: KDC_FILE.to_owned()
         }]
@@ -119,17 +171,18 @@ fn compare_hashes_missing_file_reports_not_downloaded() {
 }
 
 #[test]
-fn compare_hashes_extra_file_reports_unexpected() {
+fn compare_downloads_extra_file_reports_unexpected() {
     let definition = committed();
-    let pins = amd64(&definition);
-    let mut measured = parse_sha256sum(&sha256sum_output(&pins)).unwrap();
-    measured.push((
-        "libkrb5-3_1.21.3-5+deb13u1_amd64.deb".to_owned(),
-        Digest([7; 32]),
-    ));
+    let expected = expected(&definition);
+    let mut measured = measured(&expected);
+    measured.push(Measured {
+        file: "libkrb5-3_1.21.3-5+deb13u1_amd64.deb".to_owned(),
+        size: 1,
+        sha256: Digest([7; 32]),
+    });
 
     assert_eq!(
-        compare_hashes(&pins, &measured),
+        compare_downloads(&expected, &measured),
         vec![InstallViolation::Unexpected {
             file: "libkrb5-3_1.21.3-5+deb13u1_amd64.deb".to_owned()
         }]
@@ -226,22 +279,29 @@ fn run_dir(name: &str) -> (std::path::PathBuf, RunDir) {
     (target, dir)
 }
 
+/// Scripts the steps up to and including the download: a clean prepare
+/// against the committed amd64 pins' index, and the base listing.
+fn script_until_download(run: &mut FakeRun, definition: &Definition) {
+    run.script("inspect base image", no_such_image());
+    run.script_ok(&["pull image", "start builder"]);
+    script_trust(
+        run,
+        definition,
+        Arch::Amd64,
+        &packages_for(definition, AMD64_URIS),
+    );
+    run.script("list base packages", ok(BASE.as_bytes()));
+    run.script_ok(&["apt-get download"]);
+}
+
 /// A fake engine whose outputs make an amd64 install of the committed
 /// pins succeed.
 fn clean_engine(definition: &Definition) -> FakeRun {
     let mut run = FakeRun::strict();
-    run.script("inspect base image", no_such_image());
-    run.script_ok(&[
-        "pull image",
-        "start builder",
-        "write sources",
-        "apt-get update",
-    ]);
-    run.script("list base packages", ok(BASE.as_bytes()));
-    run.script_ok(&["apt-get download"]);
+    script_until_download(&mut run, definition);
     run.script(
-        "sha256sum",
-        ok(sha256sum_output(&amd64(definition)).as_bytes()),
+        "measure packages",
+        ok(measure_output(&expected(definition)).as_bytes()),
     );
     run.script_ok(&["remove sources", "dpkg -i"]);
     run.script("list installed packages", ok(OK.as_bytes()));
@@ -261,20 +321,20 @@ fn install_clean_run_commits_the_image_after_every_check() {
     assert_eq!(image, "ironafs-cell:r1");
     assert_eq!(
         run.names(),
-        vec![
-            "inspect base image",
-            "pull image",
-            "start builder",
-            "write sources",
-            "apt-get update",
-            "list base packages",
-            "apt-get download",
-            "sha256sum",
-            "remove sources",
-            "dpkg -i",
-            "list installed packages",
-            "commit image",
+        [
+            &["inspect base image", "pull image", "start builder"][..],
+            &TRUST_STEPS,
+            &[
+                "list base packages",
+                "apt-get download",
+                "measure packages",
+                "remove sources",
+                "dpkg -i",
+                "list installed packages",
+                "commit image",
+            ],
         ]
+        .concat()
     );
     assert_eq!(
         fs::read_to_string(dir.root.join("state.txt")).unwrap(),
@@ -318,6 +378,13 @@ fn install_passes_values_as_arguments_not_script_text() {
         .map(|arg| arg.to_str().unwrap())
         .collect();
     assert!(args.contains(&"krb5-kdc=1.21.3-5+deb13u1"));
+    // The download goes through the run-local bundle, for the snapshot's
+    // host only.
+    assert!(
+        args.contains(
+            &"Acquire::https::snapshot.debian.org::CaInfo=/run/ironafs-cell-trust/ca.pem"
+        )
+    );
     let write = run
         .steps
         .iter()
@@ -331,24 +398,50 @@ fn install_passes_values_as_arguments_not_script_text() {
 }
 
 #[test]
+fn install_pin_not_in_the_signed_index_stops_before_download() {
+    let definition = committed();
+    let mut planted = definition.clone();
+    let kdc = planted
+        .packages
+        .iter_mut()
+        .find(|pin| pin.arch == Arch::Amd64 && pin.name == "krb5-kdc")
+        .unwrap();
+    kdc.version = "1.21.3-5+deb13u2".to_owned();
+    let (target, dir) = run_dir("not-indexed");
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", no_such_image());
+    run.script_ok(&["pull image", "start builder"]);
+    script_trust(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &packages_for(&definition, AMD64_URIS),
+    );
+
+    let result = install(&mut run, &planted, Arch::Amd64, &dir, &mut State::default());
+
+    assert_eq!(
+        result,
+        Err(Failure::Install(vec![InstallViolation::NotInIndex {
+            file: "krb5-kdc_1.21.3-5+deb13u2_amd64.deb".to_owned()
+        }]))
+    );
+    assert_eq!(run.names().last(), Some(&"read index"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
 fn install_runs_hash_check_before_dpkg() {
     let definition = committed();
     let (target, dir) = run_dir("hash-first");
     let mut run = FakeRun::strict();
-    run.script("inspect base image", no_such_image());
-    run.script_ok(&[
-        "pull image",
-        "start builder",
-        "write sources",
-        "apt-get update",
-    ]);
-    run.script("list base packages", ok(BASE.as_bytes()));
-    run.script_ok(&["apt-get download"]);
-    let planted = sha256sum_output(&amd64(&definition)).replace(
+    script_until_download(&mut run, &definition);
+    let planted = measure_output(&expected(&definition)).replace(
         "5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1",
         "4533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1",
     );
-    run.script("sha256sum", ok(planted.as_bytes()));
+    run.script("measure packages", ok(planted.as_bytes()));
 
     let result = install(
         &mut run,
@@ -358,19 +451,127 @@ fn install_runs_hash_check_before_dpkg() {
         &mut State::default(),
     );
 
-    let expected =
+    let pinned =
         Digest::parse_hex("5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1")
             .unwrap();
     assert_eq!(
         result,
         Err(Failure::Install(vec![InstallViolation::HashMismatch {
             file: KDC_FILE.to_owned(),
-            expected,
-            found: flip_first_digit(expected),
+            expected: pinned,
+            found: flip_first_digit(pinned),
         }]))
     );
-    assert_eq!(run.names().last(), Some(&"sha256sum"));
+    assert_eq!(run.names().last(), Some(&"measure packages"));
     assert!(!run.names().contains(&"dpkg -i"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn install_right_hash_wrong_size_stops_before_dpkg() {
+    let definition = committed();
+    let (target, dir) = run_dir("size-first");
+    let mut run = FakeRun::strict();
+    script_until_download(&mut run, &definition);
+    let planted = measure_output(&expected(&definition)).replace(
+        &format!(
+            "190828 {}",
+            "5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1"
+        ),
+        &format!(
+            "190827 {}",
+            "5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1"
+        ),
+    );
+    run.script("measure packages", ok(planted.as_bytes()));
+
+    let result = install(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+    );
+
+    assert_eq!(
+        result,
+        Err(Failure::Install(vec![InstallViolation::SizeMismatch {
+            file: KDC_FILE.to_owned(),
+            expected: 190_828,
+            found: 190_827,
+        }]))
+    );
+    assert!(!run.names().contains(&"dpkg -i"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn install_removes_the_trust_data_with_the_sources() {
+    let definition = committed();
+    let (target, dir) = run_dir("removal-args");
+    let mut run = clean_engine(&definition);
+
+    install(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+    )
+    .unwrap();
+
+    let remove = run
+        .steps
+        .iter()
+        .find(|step| step.name == "remove sources")
+        .unwrap();
+    let args: Vec<&str> = remove
+        .args
+        .iter()
+        .map(|arg| arg.to_str().unwrap())
+        .collect();
+    assert_eq!(
+        args[args.len() - 3..],
+        [
+            "/etc/apt/sources.list.d/cell.sources",
+            "/run/ironafs-cell-trust",
+            "/var/cache/ironafs-cell-ca",
+        ]
+    );
+    assert!(REMOVE_SOURCES.contains("rm -rf /var/lib/apt/lists/*\n"));
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn install_trust_data_left_behind_stops_before_dpkg() {
+    let definition = committed();
+    let (target, dir) = run_dir("left-behind");
+    let mut run = FakeRun::strict();
+    script_until_download(&mut run, &definition);
+    run.script(
+        "measure packages",
+        ok(measure_output(&expected(&definition)).as_bytes()),
+    );
+    run.script("remove sources", ok(b"/run/ironafs-cell-trust\n"));
+
+    let result = install(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+    );
+
+    assert_eq!(
+        result,
+        Err(Failure::Install(vec![InstallViolation::LeftBehind {
+            path: "/run/ironafs-cell-trust".to_owned()
+        }]))
+    );
+    assert_eq!(run.names().last(), Some(&"remove sources"));
+    assert!(!run.names().contains(&"commit image"));
     assert_eq!(run.unused(), Vec::<&str>::new());
     fs::remove_dir_all(&target).unwrap();
 }
@@ -380,18 +581,10 @@ fn install_unpinned_package_stops_before_commit() {
     let definition = committed();
     let (target, dir) = run_dir("unpinned");
     let mut run = FakeRun::strict();
-    run.script("inspect base image", no_such_image());
-    run.script_ok(&[
-        "pull image",
-        "start builder",
-        "write sources",
-        "apt-get update",
-    ]);
-    run.script("list base packages", ok(BASE.as_bytes()));
-    run.script_ok(&["apt-get download"]);
+    script_until_download(&mut run, &definition);
     run.script(
-        "sha256sum",
-        ok(sha256sum_output(&amd64(&definition)).as_bytes()),
+        "measure packages",
+        ok(measure_output(&expected(&definition)).as_bytes()),
     );
     run.script_ok(&["remove sources", "dpkg -i"]);
     run.script(

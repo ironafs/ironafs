@@ -228,17 +228,22 @@ impl Arch {
 impl Digest {
     /// Reads exactly 64 lowercase hexadecimal digits.
     pub(crate) fn parse_hex(text: &str) -> Option<Self> {
-        let digits = text.as_bytes();
-        if digits.len() != 64 {
-            return None;
-        }
-        let mut bytes = [0; 32];
-        let (pairs, _) = digits.as_chunks::<2>();
-        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
-            *byte = (hex_digit(*high)? << 4) | hex_digit(*low)?;
-        }
-        Some(Self(bytes))
+        hex_bytes(text).map(Self)
     }
+}
+
+/// Reads exactly `2 * N` lowercase hexadecimal digits as `N` bytes.
+pub(crate) fn hex_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let digits = text.as_bytes();
+    if digits.len() != 2 * N {
+        return None;
+    }
+    let mut bytes = [0; N];
+    let (pairs, _) = digits.as_chunks::<2>();
+    for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+        *byte = (hex_digit(*high)? << 4) | hex_digit(*low)?;
+    }
+    Some(bytes)
 }
 
 fn hex_digit(digit: u8) -> Option<u8> {
@@ -268,6 +273,13 @@ impl Snapshot {
     pub(crate) fn url(&self) -> String {
         format!("{}/{}", self.base, self.timestamp)
     }
+
+    /// The archive's host: the authority of its `https` base. The pin
+    /// file's parser refuses a base that carries credentials.
+    pub(crate) fn host(&self) -> &str {
+        let rest = self.base.strip_prefix("https://").unwrap_or(&self.base);
+        rest.split('/').next().unwrap_or(rest)
+    }
 }
 
 impl PackagePin {
@@ -278,16 +290,21 @@ impl PackagePin {
     /// package's own, `all` for an architecture-independent package, which
     /// the pool file name carries.
     pub(crate) fn local_file(&self) -> String {
-        let deb_arch = self
-            .filename
+        format!(
+            "{}_{}_{}.deb",
+            self.name,
+            self.version.replace(':', "%3a"),
+            self.deb_arch()
+        )
+    }
+
+    /// The package's own architecture, as its pool file name carries it:
+    /// `all` for an architecture-independent package.
+    pub(crate) fn deb_arch(&self) -> &str {
+        self.filename
             .rsplit_once('_')
             .and_then(|(_, tail)| tail.strip_suffix(".deb"))
-            .unwrap_or_else(|| self.arch.debian());
-        format!(
-            "{}_{}_{deb_arch}.deb",
-            self.name,
-            self.version.replace(':', "%3a")
-        )
+            .unwrap_or_else(|| self.arch.debian())
     }
 }
 

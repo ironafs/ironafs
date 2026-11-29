@@ -10,7 +10,9 @@
 //! synthetic, under the reserved `.invalid` top-level domain.
 
 mod archive;
+mod ca;
 mod definition;
+mod index;
 #[cfg_attr(
     not(test),
     expect(
@@ -33,8 +35,11 @@ use crate::{Error, check, metadata};
 use runtime::{Engine, EngineRun};
 use state::{RunDir, State};
 
+use ca::CaError;
 use definition::DefinitionError;
+use index::IndexError;
 use install::InstallViolation;
+use pin::BindError;
 
 #[cfg(test)]
 mod tests;
@@ -56,6 +61,21 @@ pub(crate) enum Failure {
     /// apt's archive update reported an unsigned, unverified or stale
     /// archive; the line it reported.
     ArchiveNotVerified(String),
+    /// The builder has apt sources other than the cell's; every one listed.
+    OtherSources(Vec<String>),
+    /// The image's apt configuration weakens TLS or the signature check,
+    /// or moves the sources; the line of `apt-config dump` that does.
+    AptConfig(String),
+    /// The run-local CA data differs from the cell's pin.
+    Ca(CaError),
+    /// The snapshot's signed index does not authenticate what was asked
+    /// of it.
+    Index(IndexError),
+    /// A package apt would fetch is not bound to the signed index.
+    Bind(BindError),
+    /// A step whose error stream must stay empty printed on it; the first
+    /// line.
+    Stderr { step: &'static str, line: String },
     /// The engine already holds the base image's exact reference, but for
     /// another platform than the one pinned.
     WrongPlatform {
@@ -123,6 +143,20 @@ impl fmt::Display for Failure {
                 formatter,
                 "apt could not verify the snapshot archive's signature: {line}"
             ),
+            Self::OtherSources(sources) => write!(
+                formatter,
+                "the builder has apt sources other than the cell's: {sources:?}"
+            ),
+            Self::AptConfig(line) => write!(
+                formatter,
+                "the image's apt configuration weakens the archive's checks: {line}"
+            ),
+            Self::Ca(error) => write!(formatter, "{error}"),
+            Self::Index(error) => write!(formatter, "{error}"),
+            Self::Bind(error) => write!(formatter, "{error}"),
+            Self::Stderr { step, line } => {
+                write!(formatter, "step {step} printed on its error stream: {line}")
+            }
             Self::WrongPlatform {
                 image,
                 wanted,

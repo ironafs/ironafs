@@ -1,15 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests for resolving the package closure and writing it back into the
-//! pin file.
+//! Tests for reading the closure apt prints, binding it to the signed
+//! index, and writing it back into the pin file.
 
 use std::fs;
 
-use super::{Printed, parse_print_uris, pin, render};
+use super::{
+    BindError, Printed, PrintedHash, Resolved, check_shared, parse_print_uris, pin, render, resolve,
+};
 use crate::cell::Failure;
-use crate::cell::definition::{Digest, parse};
-use crate::cell::runtime::tests::{FakeRun, no_such_image, ok};
+use crate::cell::archive::tests::{md5_of, packages_for, script_trust, trust_results};
+use crate::cell::definition::{Arch, Definition, Digest, hex_bytes, parse};
+use crate::cell::index::{Index, parse_packages};
+use crate::cell::runtime::Ran;
+use crate::cell::runtime::tests::{FakeRun, failed, no_such_image, ok};
 use crate::cell::state::{RunDir, State, teardown};
 
 const PINS: &str = include_str!("../../../cell/pins.txt");
@@ -35,28 +40,47 @@ fn arm64_reversed() -> String {
         .fold(String::new(), |text, line| text + line + "\n")
 }
 
+/// The fixture's rows as apt 3 prints them, with `MD5Sum:` for each row
+/// `md5` picks, keeping the hash the scripted index lists for it.
+fn as_md5(text: &str, md5: impl Fn(usize) -> bool) -> String {
+    text.lines()
+        .enumerate()
+        .fold(String::new(), |text, (index, line)| {
+            let (head, sha256) = line.split_once(" SHA256:").unwrap();
+            let line = if md5(index) {
+                format!("{head} MD5Sum:{}", md5_of(sha256))
+            } else {
+                line.to_owned()
+            };
+            text + &line + "\n"
+        })
+}
+
+/// Scripts a clean prepare of both builders, the amd64 index from the
+/// amd64 fixture and the arm64 index from the arm64 fixture, then the two
+/// print steps' results.
+fn script_pin(run: &mut FakeRun, definition: &Definition, amd64: Ran, arm64: Ran) {
+    for (arch, uris, printed) in [(Arch::Amd64, AMD64, amd64), (Arch::Arm64, ARM64, arm64)] {
+        run.script("inspect base image", no_such_image());
+        run.script_ok(&["pull image", "start builder"]);
+        script_trust(run, definition, arch, &packages_for(definition, uris));
+        run.script("apt-get print uris", printed);
+    }
+}
+
 /// Pins the committed definition against an engine that resolves the
-/// fixtures' closure, and renders the pin file.
-fn pin_once(name: &str) -> String {
+/// fixtures' closure, printed as `amd64` and `arm64`, and renders the pin
+/// file.
+fn pin_once(name: &str, amd64: &str, arm64: &str) -> String {
     let definition = parse(PINS).unwrap();
     let (target, dir) = run_dir(name);
     let mut run = FakeRun::strict();
-    run.script("inspect base image", no_such_image());
-    run.script_ok(&[
-        "pull image",
-        "start builder",
-        "write sources",
-        "apt-get update",
-    ]);
-    run.script("inspect base image", no_such_image());
-    run.script_ok(&[
-        "pull image",
-        "start builder",
-        "write sources",
-        "apt-get update",
-    ]);
-    run.script("apt-get print uris", ok(AMD64.as_bytes()));
-    run.script("apt-get print uris", ok(arm64_reversed().as_bytes()));
+    script_pin(
+        &mut run,
+        &definition,
+        ok(amd64.as_bytes()),
+        ok(arm64.as_bytes()),
+    );
 
     let packages = pin(&mut run, &definition, &dir, &mut State::default()).unwrap();
 
@@ -86,7 +110,27 @@ fn parse_print_uris_decodes_epoch() {
             pool: "pool/main/k/krb5-config/krb5-config_2.7_all.deb".to_owned(),
             name: "krb5-config".to_owned(),
             version: "1:2.7".to_owned(),
-            sha256: Digest([0; 32]),
+            architecture: "all".to_owned(),
+            size: 2000,
+            hash: PrintedHash::Sha256(Digest([0; 32])),
+        }])
+    );
+}
+
+/// A row exactly as apt 3.0.4 printed it on the pinned arm64 image.
+const NATIVE_ROW: &str = "'https://snapshot.debian.org/archive/debian/20261120T023438Z/pool/main/f/fstrm/libfstrm0_0.6.1-1%2bb3_arm64.deb' libfstrm0_0.6.1-1+b3_arm64.deb 20956 MD5Sum:eac772008a909e28d945baecec81bef0";
+
+#[test]
+fn parse_print_uris_reads_the_native_md5_row() {
+    assert_eq!(
+        parse_print_uris(NATIVE_ROW, SNAPSHOT),
+        Ok(vec![Printed {
+            pool: "pool/main/f/fstrm/libfstrm0_0.6.1-1+b3_arm64.deb".to_owned(),
+            name: "libfstrm0".to_owned(),
+            version: "0.6.1-1+b3".to_owned(),
+            architecture: "arm64".to_owned(),
+            size: 20956,
+            hash: PrintedHash::Md5(hex_bytes("eac772008a909e28d945baecec81bef0").unwrap()),
         }])
     );
 }
@@ -101,6 +145,8 @@ fn parse_print_uris_decodes_the_quoted_url() {
         "pool/main/k/krb5/krb5-admin-server_1.21.3-5+deb13u1_amd64.deb"
     );
     assert_eq!(printed[0].version, "1.21.3-5+deb13u1");
+    assert_eq!(printed[0].architecture, "amd64");
+    assert_eq!(printed[0].size, 95188);
 }
 
 #[test]
@@ -117,22 +163,405 @@ fn parse_print_uris_url_outside_snapshot_reports_unexpected_output() {
 }
 
 #[test]
-fn parse_print_uris_other_hash_reports_unexpected_output() {
-    let other = AMD64.replacen("SHA256:", "SHA512:", 1);
+fn parse_print_uris_unexpected_row_reports_unexpected_output() {
+    let first = AMD64.lines().next().unwrap();
+    for row in [
+        // Another hash, or none.
+        first.replacen("SHA256:", "SHA512:", 1),
+        first.split(" SHA256:").next().unwrap().to_owned(),
+        first.replacen("SHA256:", "MD5Sum:", 1),
+        // A query, fragment, credentials or a dot segment in the URL.
+        first.replacen("_amd64.deb'", "_amd64.deb?x=1'", 1),
+        first.replacen("_amd64.deb'", "_amd64.deb#x'", 1),
+        first.replacen("/pool/main/k/", "/pool/main/k@x/", 1),
+        first.replacen("/pool/main/k/krb5/", "/pool/main/k/krb5/../krb5/", 1),
+        first.replacen("/pool/main/k/krb5/", "/pool/main/k/krb5/./", 1),
+        first.replacen("/pool/main/", "/dists/main/", 1),
+        // A local name that is not the pool file's.
+        first.replacen(" krb5-admin-server_", " krb5-kdc_", 1),
+        first.replacen("deb13u1_amd64.deb 95188", "deb13u1_arm64.deb 95188", 1),
+        first.replacen(" 95188 ", " big ", 1),
+    ] {
+        assert_eq!(
+            parse_print_uris(&row, SNAPSHOT),
+            Err(Failure::UnexpectedOutput {
+                step: "apt-get print uris",
+                line: 1
+            }),
+            "{row}"
+        );
+    }
+}
+
+/// The committed amd64 pins' signed index.
+fn amd64_index() -> Index {
+    parse_packages(packages_for(&parse(PINS).unwrap(), AMD64).as_bytes()).unwrap()
+}
+
+fn kdc_resolved() -> Resolved {
+    Resolved {
+        name: "krb5-kdc".to_owned(),
+        version: "1.21.3-5+deb13u1".to_owned(),
+        architecture: "amd64".to_owned(),
+        filename: "pool/main/k/krb5/krb5-kdc_1.21.3-5+deb13u1_amd64.deb".to_owned(),
+        size: 190_828,
+        sha256: Digest::parse_hex(
+            "5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1",
+        )
+        .unwrap(),
+    }
+}
+
+#[test]
+fn resolve_md5_row_takes_the_signed_index_sha256() {
+    let rows = parse_print_uris(&as_md5(AMD64, |_| true), SNAPSHOT).unwrap();
+
+    let resolved = resolve(&rows, &amd64_index(), Arch::Amd64).unwrap();
+
+    assert_eq!(resolved.len(), 7);
+    assert_eq!(resolved[1], kdc_resolved());
+}
+
+#[test]
+fn resolve_native_md5_row_takes_the_signed_index_sha256() {
+    let sha256 = "d".repeat(64);
+    let index = parse_packages(
+        format!(
+            "Package: libfstrm0\nVersion: 0.6.1-1+b3\nArchitecture: arm64\n\
+             Filename: pool/main/f/fstrm/libfstrm0_0.6.1-1+b3_arm64.deb\nSize: 20956\n\
+             MD5sum: eac772008a909e28d945baecec81bef0\nSHA256: {sha256}\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let rows = parse_print_uris(NATIVE_ROW, SNAPSHOT).unwrap();
+
+    let resolved = resolve(&rows, &index, Arch::Arm64).unwrap();
+
+    assert_eq!(resolved[0].sha256, Digest::parse_hex(&sha256).unwrap());
+    assert_eq!(resolved[0].size, 20956);
+}
+
+#[test]
+fn resolve_mixed_hash_rows_each_take_the_signed_index_sha256() {
+    let rows = parse_print_uris(&as_md5(AMD64, |index| index % 2 == 0), SNAPSHOT).unwrap();
+
+    let resolved = resolve(&rows, &amd64_index(), Arch::Amd64).unwrap();
+
+    let all_sha256 = resolve(
+        &parse_print_uris(AMD64, SNAPSHOT).unwrap(),
+        &amd64_index(),
+        Arch::Amd64,
+    )
+    .unwrap();
+    assert_eq!(resolved, all_sha256);
+}
+
+/// The kdc row of the amd64 fixture, with `from` replaced by `to`.
+fn kdc_row(from: &str, to: &str) -> Vec<Printed> {
+    let line = AMD64.lines().nth(1).unwrap().replacen(from, to, 1);
+    parse_print_uris(&line, SNAPSHOT).unwrap()
+}
+
+#[test]
+fn resolve_row_not_bound_to_one_signed_record_is_refused() {
+    let file = "krb5-kdc_1.21.3-5+deb13u1_amd64.deb".to_owned();
+    let index = amd64_index();
+    let sha256 = "5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1";
+    let cases = [
+        // Another version, absent from the index.
+        (
+            parse_print_uris(
+                &AMD64.lines().nth(1).unwrap().replace("deb13u1", "deb13u2"),
+                SNAPSHOT,
+            )
+            .unwrap(),
+            BindError::NoRecord {
+                file: "krb5-kdc_1.21.3-5+deb13u2_amd64.deb".to_owned(),
+            },
+        ),
+        // Another pool file name for the same package.
+        (
+            kdc_row("/pool/main/k/krb5/", "/pool/main/k/krb5-other/"),
+            BindError::RecordDiffers {
+                file: file.clone(),
+                field: "pool file name",
+            },
+        ),
+        // Another size.
+        (
+            kdc_row(" 190828 ", " 190829 "),
+            BindError::RecordDiffers {
+                file: file.clone(),
+                field: "size",
+            },
+        ),
+        // A printed SHA-256 other than the signed one.
+        (
+            kdc_row(sha256, &"e".repeat(64)),
+            BindError::HashDiffers {
+                file: file.clone(),
+                algorithm: "SHA-256",
+            },
+        ),
+        // A printed MD5 other than the signed one.
+        (
+            kdc_row(
+                &format!("SHA256:{sha256}"),
+                &format!("MD5Sum:{}", "e".repeat(32)),
+            ),
+            BindError::HashDiffers {
+                file: file.clone(),
+                algorithm: "MD5",
+            },
+        ),
+    ];
+
+    for (rows, expected) in cases {
+        let message = format!("{expected:?}");
+        assert_eq!(
+            resolve(&rows, &index, Arch::Amd64),
+            Err(Failure::Bind(expected)),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn resolve_row_for_another_architecture_is_refused() {
+    let rows = parse_print_uris(AMD64, SNAPSHOT).unwrap();
 
     assert_eq!(
-        parse_print_uris(&other, SNAPSHOT),
-        Err(Failure::UnexpectedOutput {
-            step: "apt-get print uris",
-            line: 1
-        })
+        resolve(&rows, &amd64_index(), Arch::Arm64),
+        Err(Failure::Bind(BindError::ForeignArchitecture {
+            file: "krb5-admin-server_1.21.3-5+deb13u1_amd64.deb".to_owned(),
+            architecture: "amd64".to_owned(),
+        }))
     );
 }
 
 #[test]
+fn resolve_row_printed_twice_is_refused() {
+    let line = AMD64.lines().nth(1).unwrap();
+    let rows = parse_print_uris(&format!("{line}\n{line}\n"), SNAPSHOT).unwrap();
+
+    assert_eq!(
+        resolve(&rows, &amd64_index(), Arch::Amd64),
+        Err(Failure::Bind(BindError::DuplicateRow {
+            file: "krb5-kdc_1.21.3-5+deb13u1_amd64.deb".to_owned()
+        }))
+    );
+}
+
+#[test]
+fn resolve_record_without_sha256_is_refused_whatever_the_md5() {
+    let sha256 = "5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1";
+    let packages =
+        packages_for(&parse(PINS).unwrap(), AMD64).replace(&format!("SHA256: {sha256}\n"), "");
+    let index = parse_packages(packages.as_bytes()).unwrap();
+    let rows = kdc_row(
+        &format!("SHA256:{sha256}"),
+        &format!("MD5Sum:{}", md5_of(sha256)),
+    );
+
+    assert_eq!(
+        resolve(&rows, &index, Arch::Amd64),
+        Err(Failure::Bind(BindError::MissingSha256 {
+            file: "krb5-kdc_1.21.3-5+deb13u1_amd64.deb".to_owned()
+        }))
+    );
+}
+
+#[test]
+fn resolve_md5_row_against_a_record_without_md5_is_refused() {
+    let sha256 = "5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1";
+    let packages = packages_for(&parse(PINS).unwrap(), AMD64)
+        .replace(&format!("MD5sum: {}\n", md5_of(sha256)), "");
+    let index = parse_packages(packages.as_bytes()).unwrap();
+    let rows = kdc_row(
+        &format!("SHA256:{sha256}"),
+        &format!("MD5Sum:{}", md5_of(sha256)),
+    );
+
+    assert_eq!(
+        resolve(&rows, &index, Arch::Amd64),
+        Err(Failure::Bind(BindError::HashDiffers {
+            file: "krb5-kdc_1.21.3-5+deb13u1_amd64.deb".to_owned(),
+            algorithm: "MD5",
+        }))
+    );
+}
+
+fn shared(sha256: Digest) -> Resolved {
+    Resolved {
+        name: "krb5-config".to_owned(),
+        version: "2.7".to_owned(),
+        architecture: "all".to_owned(),
+        filename: "pool/main/k/krb5-config/krb5-config_2.7_all.deb".to_owned(),
+        size: 2000,
+        sha256,
+    }
+}
+
+#[test]
+fn check_shared_accepts_a_package_in_both_closures_alike() {
+    let closures = [
+        (Arch::Amd64, vec![kdc_resolved(), shared(Digest([1; 32]))]),
+        (Arch::Arm64, vec![shared(Digest([1; 32]))]),
+    ];
+
+    assert_eq!(check_shared(&closures), Ok(()));
+}
+
+#[test]
+fn check_shared_refuses_a_package_in_one_closure_or_unalike() {
+    for closures in [
+        [
+            (Arch::Amd64, vec![shared(Digest([1; 32]))]),
+            (Arch::Arm64, vec![]),
+        ],
+        [
+            (Arch::Amd64, vec![]),
+            (Arch::Arm64, vec![shared(Digest([1; 32]))]),
+        ],
+        [
+            (Arch::Amd64, vec![shared(Digest([1; 32]))]),
+            (Arch::Arm64, vec![shared(Digest([2; 32]))]),
+        ],
+    ] {
+        assert_eq!(
+            check_shared(&closures),
+            Err(Failure::Bind(BindError::SharedDiffers {
+                package: "krb5-config".to_owned()
+            }))
+        );
+    }
+}
+
+#[test]
+fn pin_resolves_an_architecture_independent_package_once_as_all() {
+    let definition = parse(PINS).unwrap();
+    let sha256 = "c".repeat(64);
+    let row = format!(
+        "'{SNAPSHOT}/pool/main/k/krb5-config/krb5-config_2.7_all.deb' krb5-config_2.7_all.deb 2000 MD5Sum:{}\n",
+        md5_of(&sha256)
+    );
+    let record = format!(
+        "\nPackage: krb5-config\nVersion: 2.7\nArchitecture: all\n\
+         Filename: pool/main/k/krb5-config/krb5-config_2.7_all.deb\nSize: 2000\n\
+         MD5sum: {}\nSHA256: {sha256}\n",
+        md5_of(&sha256)
+    );
+    let (target, dir) = run_dir("shared");
+    let mut run = FakeRun::strict();
+    for (arch, uris) in [(Arch::Amd64, AMD64), (Arch::Arm64, ARM64)] {
+        run.script("inspect base image", no_such_image());
+        run.script_ok(&["pull image", "start builder"]);
+        script_trust(
+            &mut run,
+            &definition,
+            arch,
+            &(packages_for(&definition, uris) + &record),
+        );
+        run.script("apt-get print uris", ok(format!("{uris}{row}").as_bytes()));
+    }
+
+    let packages = pin(&mut run, &definition, &dir, &mut State::default()).unwrap();
+    let rendered = render(&without_packages(), &packages);
+
+    let line = format!(
+        "package all krb5-config 2.7 {sha256} pool/main/k/krb5-config/krb5-config_2.7_all.deb\n"
+    );
+    assert_eq!(
+        rendered
+            .lines()
+            .filter(|line| line.contains(" krb5-config "))
+            .count(),
+        1,
+        "{rendered}"
+    );
+    assert!(rendered.contains(&line), "{rendered}");
+    let reparsed = parse(&rendered).unwrap();
+    assert_eq!(
+        reparsed
+            .packages
+            .iter()
+            .filter(|pin| pin.name == "krb5-config")
+            .map(|pin| pin.arch)
+            .collect::<Vec<_>>(),
+        [Arch::Amd64, Arch::Arm64]
+    );
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn pin_print_warning_on_stderr_is_refused_whatever_the_exit() {
+    let definition = parse(PINS).unwrap();
+    let (target, dir) = run_dir("stderr");
+    let mut run = FakeRun::default();
+    let mut warned = ok(AMD64.as_bytes());
+    warned.stderr = b"W: Some packages could not be authenticated\n".to_vec();
+    script_pin(&mut run, &definition, warned, ok(ARM64.as_bytes()));
+
+    let result = pin(&mut run, &definition, &dir, &mut State::default());
+
+    assert_eq!(
+        result,
+        Err(Failure::Stderr {
+            step: "apt-get print uris",
+            line: "W: Some packages could not be authenticated".to_owned()
+        })
+    );
+    assert_eq!(run.names().last(), Some(&"apt-get print uris"));
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn pin_print_failure_is_a_failed_step() {
+    let definition = parse(PINS).unwrap();
+    let (target, dir) = run_dir("print-fails");
+    let mut run = FakeRun::default();
+    script_pin(
+        &mut run,
+        &definition,
+        failed(100, b"E: Unable to locate package\n"),
+        ok(ARM64.as_bytes()),
+    );
+
+    assert_eq!(
+        pin(&mut run, &definition, &dir, &mut State::default()),
+        Err(Failure::Step {
+            name: "apt-get print uris",
+            code: Some(100),
+            detail: "E: Unable to locate package".to_owned(),
+        })
+    );
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn pin_print_output_not_utf8_reports_its_line() {
+    let definition = parse(PINS).unwrap();
+    let (target, dir) = run_dir("not-utf8");
+    let mut run = FakeRun::default();
+    let output = [AMD64.as_bytes(), b"'\xff'\n"].concat();
+    script_pin(&mut run, &definition, ok(&output), ok(ARM64.as_bytes()));
+
+    assert_eq!(
+        pin(&mut run, &definition, &dir, &mut State::default()),
+        Err(Failure::UnexpectedOutput {
+            step: "apt-get print uris",
+            line: 8
+        })
+    );
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
 fn pin_output_is_sorted_and_stable() {
-    let first = pin_once("stable-1");
-    let second = pin_once("stable-2");
+    let first = pin_once("stable-1", AMD64, &arm64_reversed());
+    let second = pin_once("stable-2", AMD64, &arm64_reversed());
 
     assert_eq!(first, second);
     // The fixtures hold exactly the committed closure, so the committed
@@ -141,15 +570,34 @@ fn pin_output_is_sorted_and_stable() {
 }
 
 #[test]
+fn pin_md5_rows_resolve_to_the_same_pins() {
+    let md5 = pin_once("md5", &as_md5(AMD64, |_| true), &as_md5(ARM64, |_| true));
+    let mixed = pin_once(
+        "mixed",
+        &as_md5(AMD64, |index| index % 2 == 0),
+        &as_md5(ARM64, |index| index % 2 == 1),
+    );
+
+    assert_eq!(md5, PINS);
+    assert_eq!(mixed, PINS);
+}
+
+#[test]
 fn pin_checks_the_archive_signature_before_resolving() {
     let definition = parse(PINS).unwrap();
     let (target, dir) = run_dir("signature");
     let mut run = FakeRun::strict();
     run.script("inspect base image", no_such_image());
-    run.script_ok(&["pull image", "start builder", "write sources"]);
-    let mut update = ok(b"");
-    update.stderr = b"W: GPG error: InRelease: NO_PUBKEY 0000000000000000\n".to_vec();
-    run.script("apt-get update", update);
+    run.script_ok(&["pull image", "start builder"]);
+    for (name, ran) in trust_results(&definition, Arch::Amd64, &packages_for(&definition, AMD64)) {
+        if name == "apt-get update" {
+            let mut update = ok(b"");
+            update.stderr = b"W: GPG error: InRelease: NO_PUBKEY 0000000000000000\n".to_vec();
+            run.script(name, update);
+            break;
+        }
+        run.script(name, ran);
+    }
 
     let result = pin(&mut run, &definition, &dir, &mut State::default());
 
@@ -171,15 +619,22 @@ fn pin_teardown_removes_its_builders_and_only_the_base_it_pulled() {
     let mut run = FakeRun::strict();
     // The engine already holds the amd64 base, and not the arm64 one.
     run.script("inspect base image", ok(b"linux/amd64\n"));
-    run.script_ok(&["start builder", "write sources", "apt-get update"]);
+    run.script_ok(&["start builder"]);
+    script_trust(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &packages_for(&definition, AMD64),
+    );
     run.script("apt-get print uris", ok(AMD64.as_bytes()));
     run.script("inspect base image", no_such_image());
-    run.script_ok(&[
-        "pull image",
-        "start builder",
-        "write sources",
-        "apt-get update",
-    ]);
+    run.script_ok(&["pull image", "start builder"]);
+    script_trust(
+        &mut run,
+        &definition,
+        Arch::Arm64,
+        &packages_for(&definition, ARM64),
+    );
     run.script("apt-get print uris", ok(ARM64.as_bytes()));
     run.script_ok(&["remove container", "remove container", "remove image"]);
     let mut state = State::default();
