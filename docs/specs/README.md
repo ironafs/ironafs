@@ -564,9 +564,11 @@ names, with paths:
 6. **Invariant tests:** one named test per quoted ADR invariant.
 
 A specification of a format that only repository automation reads names
-the tests coding standards rule 15 asks for instead of this list: for an
-untrusted reader, property tests and a fuzz target seeded from its
-fixtures; otherwise, property tests or independent fixtures.
+the tests coding standards rule 15 asks for instead of this list. An
+untrusted reader gets property tests and a fuzz target seeded from its
+fixtures. A reader that rule 9, an ADR or a specification requires a fuzz
+target for also gets property tests and a target seeded from its fixtures.
+Other readers get property tests or independent fixtures.
 
 A `behaviour` specification names its acceptance cases instead: the
 start state, the events in order, and the result that must be seen. A

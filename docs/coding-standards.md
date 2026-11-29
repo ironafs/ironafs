@@ -43,8 +43,9 @@ number and is marked retired; new rules are appended.
      pull-request description. The cell's run-state file is not committed,
      and which image lines it holds depends on the engine's answer about
      which images it already held, so its reader is untrusted. The fields
-     `cargo metadata` reports for registry packages are registry data, so
-     a reader of them is untrusted.
+     `cargo metadata` reports for registry packages are registry data,
+     except the package names, versions and checksums a committed lock
+     file sets, so a reader of the rest of them is untrusted.
 
    No `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
    `unreachable!`, slice indexing or string slicing is reachable from
@@ -248,9 +249,10 @@ number and is marked retired; new rules are appended.
         target's doc comment names every parser, decoder or validator it
         covers.
       - A repository-automation target takes its tracked seeds from its
-        parser's accepted and rejected fixtures. Where the format names no
-        cap, set the target's input-length bound in `engine_limit`, which
-        `cargo xtask fuzz` uses. Give the reason in the target's doc comment.
+        parser's accepted and rejected fixtures. Set the target's input-length
+        bound in `engine_limit`, which `cargo xtask fuzz` uses. For a capped
+        format, `engine_limit` records the cap and returns the cap plus one
+        byte. Give the reason in the target's doc comment.
       - Rule 20 places the targets. Fuzzing needs nightly Rust and runs on
         Linux and macOS only.
       - Other parsers, decoders and validators get property tests or

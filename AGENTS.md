@@ -68,11 +68,13 @@ Spec first: a new phase starts with an ADR or spec, not code.
   requests, client configuration, and externally influenced fields in tool
   output or generated files, in `xtask` as much as in the client. No
   `unwrap`, `expect`, `panic` or indexing reachable from it, and its
-  parsers, decoders and validators get a fuzz target (rule 15). Repository
-  automation may trust only what its committed files set, what the operator
-  types at their own terminal, and what is computed from those alone. A
-  pull-request description, a tool's report of something it fetched and
-  registry data are never trusted. Tests may use them (`clippy.toml`).
+  parsers, decoders and validators get property tests and a fuzz target
+  (rule 15). Repository automation may trust only what its committed files
+  set, what the operator types at their own terminal, and what is computed
+  from those alone. A pull-request description and a tool's report of
+  something it fetched are never trusted. Registry data is not trusted
+  unless a committed lock file sets the field. Tests may use them
+  (`clippy.toml`).
 - **`unsafe`** is forbidden workspace-wide. A crate that needs it (FSKit, SSPI or
   other OS bindings) gets an ADR first, then named `// SAFETY:` sites.
 - **Reuse and neighbours.** New code reuses what exists and reads like the code

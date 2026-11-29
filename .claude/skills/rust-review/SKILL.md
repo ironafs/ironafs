@@ -18,10 +18,10 @@ Cite a rule number in any `#[expect(..., reason)]`.
    callbacks, XDR, local IPC, client configuration, data a foreign call
    wrote, and externally influenced fields in tool output or generated
    files, in `xtask` as much as in the client. Check each field's source
-   against rule 1's lists: one field from a pull-request description, a
-   tool's report of something it fetched or a registry makes the whole
-   reader untrusted. Tests may use them (`clippy.toml` allows them in tests
-   only).
+   against rule 1's lists. One field from a pull-request description, a
+   tool's report of something it fetched, or registry data that no
+   committed lock file sets makes the whole reader untrusted. Tests may
+   use them (`clippy.toml` allows them in tests only).
 2. **Arithmetic on untrusted offsets/lengths** (rule 2): checked operations
    and fallible conversions; saturation only where the format or algorithm
    defines clamping.
