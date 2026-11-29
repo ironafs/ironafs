@@ -135,12 +135,20 @@ onto a newer `main`. Pins: target base `f410fc4`, pull request head
 session read the whole substantive diff `f410fc4..bca242f` (35 files),
 capped once at its turn limit and resumed in the same session. Verdict:
 PASS, no blocker or major, four minors: findings 3 and 4 above (fixed in
-fix round 1 below), this record's #218 row omitting the two list and
+fix round 1 above), this record's #218 row omitting the two list and
 assertion changes (fixed in the table), and this section's absence (this
-section). Its verification of fix round 1 is pending.
+section). The same session then verified fix round 1 (`bca242f..36710db`,
+4 files): PASS, all four minors fixed, one new minor (this section said fix
+round 1 was below it; fixed here). After the fix the pins are pull request
+head `36710db`, candidate squash tree `edb9a1af`; the commit that records
+this verification changes only this file.
 
 ## Credit
 
-`Assisted-by: codex:gpt-6.2-sol` (all code of the five changes).
-`AI-Reviewed-by: glm:glm-5.4` for the five changes as reviewed on their
-individual branches. The reviews preceded PR #261's whole-change fixes.
+`Assisted-by: codex:gpt-6.2-sol` (all code of the five changes and of fix
+round 1's code fixes). `Assisted-by: claude-code:claude-opus-5-5` (this
+record, and fix round 1's record fixes).
+`AI-Reviewed-by: glm:glm-5.4` for every file: each change's last GLM verdict
+is a PASS on its final text, the whole-change read and its verification of
+fix round 1 passed, and after that only this record changed, to record the
+verification and fix its one minor.
