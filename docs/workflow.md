@@ -85,8 +85,8 @@ including red, green and pre-commit checks, runs in a disposable sandbox
 that mounts only the task worktree. Exclude credentials and private
 material from the sandbox environment and deny access to host home
 directories, credential files, credential services and Git configuration.
-Grant task-local loopback on ephemeral ports per run when a test named in
-the brief needs it. A check whose deciding test did not run is void. If
+Network access is limited to task-local loopback on ephemeral ports,
+granted per run when a test named in the brief needs it. A check whose deciding test did not run is void. If
 the controller cannot establish these limits, the dispatch waits. Only the
 redacted evidence the next patch needs goes back to the same GLM session
 (§4). Where coding standards rule 15 asks for red and green evidence, the
