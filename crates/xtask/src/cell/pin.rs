@@ -63,6 +63,9 @@ pub(crate) struct Resolved {
 pub(crate) enum BindError {
     /// apt printed the same package twice.
     DuplicateRow { file: String },
+    /// The closure holds the bootstrap's CA package, which is never
+    /// installed.
+    Bootstrap { file: String },
     /// The package is for an architecture other than `all` or the one
     /// being resolved.
     ForeignArchitecture { file: String, architecture: String },
@@ -88,6 +91,10 @@ impl fmt::Display for BindError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DuplicateRow { file } => write!(formatter, "apt printed {file} twice"),
+            Self::Bootstrap { file } => write!(
+                formatter,
+                "the closure holds {file}, the CA package the bootstrap reserves"
+            ),
             Self::ForeignArchitecture { file, architecture } => write!(
                 formatter,
                 "{file} is for architecture {architecture}, which is not being resolved"
@@ -196,16 +203,18 @@ fn printed(line: &str, base_url: &str) -> Option<Printed> {
 /// architecture, and must have the printed pool file name and size, a
 /// SHA-256, and the printed hash. The resolved size and SHA-256 are the
 /// record's. An MD5 only ever rejects: it never selects a record or
-/// authenticates a file.
+/// authenticates a file. The package named `reserved`, the bootstrap's CA
+/// package, may not be in the closure at all.
 ///
 /// # Errors
 ///
 /// Returns [`Failure::Bind`] for the first package that is printed twice,
-/// is for another architecture, or is not bound.
+/// is the reserved package or for another architecture, or is not bound.
 pub(crate) fn resolve(
     printed: &[Printed],
     index: &Index,
     arch: Arch,
+    reserved: &str,
 ) -> Result<Vec<Resolved>, Failure> {
     let mut resolved = Vec::new();
     for (position, row) in printed.iter().enumerate() {
@@ -216,6 +225,9 @@ pub(crate) fn resolve(
             .is_some_and(|before| before.iter().any(|other| other.name == row.name))
         {
             return Err(bind(BindError::DuplicateRow { file }));
+        }
+        if row.name == reserved {
+            return Err(bind(BindError::Bootstrap { file }));
         }
         if row.architecture != "all" && row.architecture != arch.debian() {
             return Err(bind(BindError::ForeignArchitecture {
@@ -348,7 +360,7 @@ pub(crate) fn pin(
         );
         let text = checked_output(run, &step)?;
         let printed = parse_print_uris(&text, &base_url)?;
-        closures.push((arch, resolve(&printed, &index, arch)?));
+        closures.push((arch, resolve(&printed, &index, arch, &def.ca.name)?));
     }
     check_shared(&closures)?;
     let mut packages: Vec<PackagePin> = closures

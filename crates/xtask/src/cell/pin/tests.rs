@@ -246,7 +246,7 @@ fn kdc_resolved() -> Resolved {
 fn resolve_md5_row_takes_the_signed_index_sha256() {
     let rows = parse_print_uris(&as_md5(AMD64, |_| true), SNAPSHOT).unwrap();
 
-    let resolved = resolve(&rows, &amd64_index(), Arch::Amd64).unwrap();
+    let resolved = resolve(&rows, &amd64_index(), Arch::Amd64, CA).unwrap();
 
     assert_eq!(resolved.len(), 7);
     assert_eq!(resolved[1], kdc_resolved());
@@ -266,7 +266,7 @@ fn resolve_native_md5_row_takes_the_signed_index_sha256() {
     .unwrap();
     let rows = parse_print_uris(NATIVE_ROW, SNAPSHOT).unwrap();
 
-    let resolved = resolve(&rows, &index, Arch::Arm64).unwrap();
+    let resolved = resolve(&rows, &index, Arch::Arm64, CA).unwrap();
 
     assert_eq!(resolved[0].sha256, Digest::parse_hex(&sha256).unwrap());
     assert_eq!(resolved[0].size, 20956);
@@ -276,15 +276,62 @@ fn resolve_native_md5_row_takes_the_signed_index_sha256() {
 fn resolve_mixed_hash_rows_each_take_the_signed_index_sha256() {
     let rows = parse_print_uris(&as_md5(AMD64, |index| index % 2 == 0), SNAPSHOT).unwrap();
 
-    let resolved = resolve(&rows, &amd64_index(), Arch::Amd64).unwrap();
+    let resolved = resolve(&rows, &amd64_index(), Arch::Amd64, CA).unwrap();
 
     let all_sha256 = resolve(
         &parse_print_uris(AMD64, SNAPSHOT).unwrap(),
         &amd64_index(),
         Arch::Amd64,
+        CA,
     )
     .unwrap();
     assert_eq!(resolved, all_sha256);
+}
+
+/// The bootstrap's CA package, which no closure may hold.
+const CA: &str = "ca-certificates";
+
+/// The pinned CA package, as apt prints it when a closure needs it.
+fn ca_row() -> String {
+    format!(
+        "'{SNAPSHOT}/pool/main/c/ca-certificates/ca-certificates_20250419_all.deb' \
+         ca-certificates_20250419_all.deb 161704 \
+         SHA256:ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184\n"
+    )
+}
+
+#[test]
+fn resolve_the_ca_package_is_refused_though_the_index_lists_it() {
+    let rows = parse_print_uris(&format!("{AMD64}{}", ca_row()), SNAPSHOT).unwrap();
+
+    assert_eq!(
+        resolve(&rows, &amd64_index(), Arch::Amd64, CA),
+        Err(Failure::Bind(BindError::Bootstrap {
+            file: "ca-certificates_20250419_all.deb".to_owned()
+        }))
+    );
+}
+
+#[test]
+fn pin_closure_holding_the_ca_package_is_refused_before_rendering() {
+    let definition = parse(PINS).unwrap();
+    let (target, dir) = run_dir("bootstrap");
+    let mut run = FakeRun::default();
+    let with_ca = format!("{AMD64}{}", ca_row());
+    script_pin(
+        &mut run,
+        &definition,
+        ok(with_ca.as_bytes()),
+        ok(ARM64.as_bytes()),
+    );
+
+    assert_eq!(
+        pin(&mut run, &definition, &dir, &mut State::default()),
+        Err(Failure::Bind(BindError::Bootstrap {
+            file: "ca-certificates_20250419_all.deb".to_owned()
+        }))
+    );
+    fs::remove_dir_all(&target).unwrap();
 }
 
 /// The kdc row of the amd64 fixture, with `from` replaced by `to`.
@@ -350,7 +397,7 @@ fn resolve_row_not_bound_to_one_signed_record_is_refused() {
     for (rows, expected) in cases {
         let message = format!("{expected:?}");
         assert_eq!(
-            resolve(&rows, &index, Arch::Amd64),
+            resolve(&rows, &index, Arch::Amd64, CA),
             Err(Failure::Bind(expected)),
             "{message}"
         );
@@ -362,7 +409,7 @@ fn resolve_row_for_another_architecture_is_refused() {
     let rows = parse_print_uris(AMD64, SNAPSHOT).unwrap();
 
     assert_eq!(
-        resolve(&rows, &amd64_index(), Arch::Arm64),
+        resolve(&rows, &amd64_index(), Arch::Arm64, CA),
         Err(Failure::Bind(BindError::ForeignArchitecture {
             file: "krb5-admin-server_1.21.3-5+deb13u1_amd64.deb".to_owned(),
             architecture: "amd64".to_owned(),
@@ -376,7 +423,7 @@ fn resolve_row_printed_twice_is_refused() {
     let rows = parse_print_uris(&format!("{line}\n{line}\n"), SNAPSHOT).unwrap();
 
     assert_eq!(
-        resolve(&rows, &amd64_index(), Arch::Amd64),
+        resolve(&rows, &amd64_index(), Arch::Amd64, CA),
         Err(Failure::Bind(BindError::DuplicateRow {
             file: "krb5-kdc_1.21.3-5+deb13u1_amd64.deb".to_owned()
         }))
@@ -395,7 +442,7 @@ fn resolve_record_without_sha256_is_refused_whatever_the_md5() {
     );
 
     assert_eq!(
-        resolve(&rows, &index, Arch::Amd64),
+        resolve(&rows, &index, Arch::Amd64, CA),
         Err(Failure::Bind(BindError::MissingSha256 {
             file: "krb5-kdc_1.21.3-5+deb13u1_amd64.deb".to_owned()
         }))
@@ -414,7 +461,7 @@ fn resolve_md5_row_against_a_record_without_md5_is_refused() {
     );
 
     assert_eq!(
-        resolve(&rows, &index, Arch::Amd64),
+        resolve(&rows, &index, Arch::Amd64, CA),
         Err(Failure::Bind(BindError::HashDiffers {
             file: "krb5-kdc_1.21.3-5+deb13u1_amd64.deb".to_owned(),
             algorithm: "MD5",
