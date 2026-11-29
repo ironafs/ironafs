@@ -347,10 +347,10 @@ fn read_compilation(
             }
             "--out-dir" => {
                 // The artifact and dep-info names derive from it, and the
-                // dep-info rule targets must be raw absolute paths (3.1,
-                // item 6): a relative one is refused before any is
-                // resolved. Rooted is absolute on Unix, where the check
-                // runs.
+                // dep-info file's rule targets must match them as raw
+                // absolute paths: a relative one is refused before any
+                // path is resolved. Rooted is absolute on Unix, where the
+                // check runs.
                 if !Path::new(value).has_root() {
                     return Err("the compilation's --out-dir is not absolute".to_owned());
                 }
