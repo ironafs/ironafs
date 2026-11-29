@@ -149,6 +149,7 @@ fn only_the_ca_fetch_turns_verification_off_and_for_the_snapshot_host_only() {
         archive::MEASURE,
         install::DOWNLOAD,
         install::REMOVE_SOURCES,
+        install::LEFT_BEHIND,
         install::INSTALL,
     ] {
         for setting in ["Verify-", "=false", "AllowInsecure", "trusted="] {

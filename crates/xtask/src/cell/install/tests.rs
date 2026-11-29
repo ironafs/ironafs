@@ -7,15 +7,17 @@
 use std::fs;
 
 use super::{
-    InstallViolation, REMOVE_SOURCES, compare_downloads, compare_installed, install,
-    parse_dpkg_query, sizes,
+    DOWNLOAD, INSTALL, InstallViolation, LEFT_BEHIND, PACKAGE_LIMIT, REMOVE_SOURCES,
+    compare_downloads, compare_installed, install, parse_dpkg_query, sizes,
 };
 use crate::cell::Failure;
 use crate::cell::archive::tests::{AMD64_PACKAGES, TRUST_STEPS, fixture_definition, script_trust};
+use crate::cell::archive::{MEASURE, STAGE};
 use crate::cell::archive::{Measured, parse_measured, sources};
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin};
 use crate::cell::index::{Index, parse_packages};
 use crate::cell::runtime::tests::{FakeRun, no_such_image, ok};
+use crate::cell::runtime::{Ran, Step};
 use crate::cell::state::{RunDir, State};
 
 const BASE: &str = "base-files 13.8+deb13u1\ndebianutils 5.23.2\nlibc6 2.41-12\n";
@@ -47,7 +49,7 @@ fn expected(definition: &Definition) -> Vec<(&PackagePin, u64)> {
 fn measure_output(expected: &[(&PackagePin, u64)]) -> String {
     expected.iter().fold(String::new(), |text, (pin, size)| {
         text + &format!(
-            "{size} {}  /var/cache/cell/{}\n",
+            "{size} {}  /run/ironafs-cell-packages/{}\n",
             pin.sha256,
             pin.local_file()
         )
@@ -277,14 +279,21 @@ fn run_dir(name: &str) -> (std::path::PathBuf, RunDir) {
     (target, dir)
 }
 
-/// Scripts the steps up to and including the download: a clean prepare
-/// against the committed amd64 pins' index, and the base listing.
-fn script_until_download(run: &mut FakeRun, definition: &Definition) {
+/// Scripts the steps up to the download, a clean prepare against the
+/// fixture snapshot's amd64 index and the base listing, and the download's
+/// result `download`.
+fn script_until_download_with(run: &mut FakeRun, definition: &Definition, download: Ran) {
     run.script("inspect base image", no_such_image());
     run.script_ok(&["pull image", "start builder"]);
     script_trust(run, definition, Arch::Amd64);
     run.script("list base packages", ok(BASE.as_bytes()));
-    run.script_ok(&["apt-get download"]);
+    run.script("apt-get download", download);
+}
+
+/// Scripts the steps up to and including a clean download and its staging.
+fn script_until_download(run: &mut FakeRun, definition: &Definition) {
+    script_until_download_with(run, definition, ok(b""));
+    run.script_ok(&["stage packages"]);
 }
 
 /// A fake engine whose outputs make an amd64 install of the committed
@@ -298,7 +307,7 @@ fn clean_engine(definition: &Definition) -> FakeRun {
     );
     run.script_ok(&["remove sources", "dpkg -i"]);
     run.script("list installed packages", ok(OK.as_bytes()));
-    run.script_ok(&["commit image"]);
+    run.script_ok(&["check removed", "commit image"]);
     run
 }
 
@@ -320,10 +329,12 @@ fn install_clean_run_commits_the_image_after_every_check() {
             &[
                 "list base packages",
                 "apt-get download",
+                "stage packages",
                 "measure packages",
                 "remove sources",
                 "dpkg -i",
                 "list installed packages",
+                "check removed",
                 "commit image",
             ],
         ]
@@ -521,15 +532,35 @@ fn install_removes_the_trust_data_with_the_sources() {
         .map(|arg| arg.to_str().unwrap())
         .collect();
     assert_eq!(
-        args[args.len() - 4..],
+        args[args.len() - 5..],
         [
             "/etc/apt/sources.list.d/cell.sources",
             "/run/ironafs-cell-trust",
             "/var/cache/ironafs-cell-ca",
             "/run/ironafs-cell-ca",
+            "/var/cache/cell",
         ]
     );
     assert!(REMOVE_SOURCES.contains("rm -rf /var/lib/apt/lists/*\n"));
+    // Immediately before the commit, everything the run brought in, and
+    // the staged packages, are checked gone again.
+    let check = step(&run, "check removed");
+    assert_eq!(
+        check.args[..5],
+        ["exec", "ironafs-cell-r1-builder", "sh", "-c", LEFT_BEHIND]
+    );
+    assert_eq!(
+        check.args[6..],
+        [
+            "/etc/apt/sources.list.d/cell.sources",
+            "/run/ironafs-cell-trust",
+            "/var/cache/ironafs-cell-ca",
+            "/run/ironafs-cell-ca",
+            "/var/cache/cell",
+            "/run/ironafs-cell-packages",
+        ]
+    );
+    assert!(LEFT_BEHIND.contains("for path in \"$@\" /var/lib/apt/lists/*; do"));
     fs::remove_dir_all(&target).unwrap();
 }
 
@@ -628,5 +659,244 @@ fn install_without_platform_pin_reports_missing_arch() {
         ]))
     );
     assert_eq!(run.steps.len(), 0);
+    fs::remove_dir_all(&target).unwrap();
+}
+
+/// The step called `name` that `run` ran.
+#[track_caller]
+fn step<'run>(run: &'run FakeRun, name: &str) -> &'run Step {
+    run.steps.iter().find(|step| step.name == name).unwrap()
+}
+
+#[test]
+fn sizes_record_with_another_pool_file_name_is_reported() {
+    let definition = committed();
+    let index = parse_packages(
+        AMD64_PACKAGES
+            .replace(
+                "Filename: pool/main/k/krb5/krb5-kdc_1.21.3-5+deb13u1_amd64.deb",
+                "Filename: pool/main/k/krb5/krb5-kdc_1.21.3-5+deb13u1_amd64.deb.planted",
+            )
+            .as_bytes(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        sizes(&amd64(&definition), &index),
+        Err(vec![InstallViolation::NotInIndex {
+            file: KDC_FILE.to_owned()
+        }])
+    );
+}
+
+#[test]
+fn sizes_signed_size_over_the_hard_limit_is_refused() {
+    let definition = committed();
+    let size = PACKAGE_LIMIT + 1;
+    let index = parse_packages(
+        AMD64_PACKAGES
+            .replace("Size: 190828\n", &format!("Size: {size}\n"))
+            .as_bytes(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        sizes(&amd64(&definition), &index),
+        Err(vec![InstallViolation::TooLarge {
+            file: KDC_FILE.to_owned(),
+            size,
+        }])
+    );
+}
+
+#[test]
+fn install_download_diagnostics_on_either_stream_are_refused_whatever_the_exit() {
+    for line in [
+        "W: Download is performed unsandboxed as root",
+        "E: Failed to fetch",
+        "N: Ignoring file",
+    ] {
+        for on_stderr in [false, true] {
+            let definition = committed();
+            let (target, dir) = run_dir("download-diagnostic");
+            let text = format!("Get:1 krb5-kdc\n{line}\n");
+            let ran = if on_stderr {
+                Ran {
+                    stderr: text.into_bytes(),
+                    ..ok(b"")
+                }
+            } else {
+                ok(text.as_bytes())
+            };
+            let mut run = FakeRun::strict();
+            script_until_download_with(&mut run, &definition, ran);
+
+            let result = install(
+                &mut run,
+                &definition,
+                Arch::Amd64,
+                &dir,
+                &mut State::default(),
+            );
+
+            assert_eq!(
+                result,
+                Err(Failure::ArchiveNotVerified(line.to_owned())),
+                "{line} on stderr: {on_stderr}"
+            );
+            assert_eq!(run.names().last(), Some(&"apt-get download"));
+            fs::remove_dir_all(&target).unwrap();
+        }
+    }
+}
+
+#[test]
+fn install_download_is_capped_at_the_largest_signed_size() {
+    let definition = committed();
+    let (target, dir) = run_dir("download-cap");
+    let mut run = clean_engine(&definition);
+
+    install(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+    )
+    .unwrap();
+
+    let largest = expected(&definition)
+        .iter()
+        .map(|(_, size)| *size)
+        .max()
+        .unwrap();
+    let download = step(&run, "apt-get download");
+    assert_eq!(
+        download.args[..6],
+        [
+            "exec",
+            "ironafs-cell-r1-builder",
+            "sh",
+            "-c",
+            DOWNLOAD,
+            "sh"
+        ]
+    );
+    assert_eq!(download.args[6], largest.to_string().as_str());
+    assert!(
+        DOWNLOAD.contains("prlimit --fsize=\"$limit\" apt-get download \"$@\"\n"),
+        "{DOWNLOAD}"
+    );
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn install_stages_the_downloads_and_installs_exactly_the_measured_files() {
+    let definition = committed();
+    let (target, dir) = run_dir("staged");
+    let mut run = clean_engine(&definition);
+
+    install(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        step(&run, "stage packages").args,
+        [
+            "exec",
+            "ironafs-cell-r1-builder",
+            "sh",
+            "-c",
+            STAGE,
+            "sh",
+            "/var/cache/cell",
+            "/run/ironafs-cell-packages",
+        ]
+    );
+    let measure = step(&run, "measure packages");
+    assert_eq!(
+        measure.args.last().unwrap().to_str().unwrap(),
+        format!("set -- /run/ironafs-cell-packages/*\n{MEASURE}")
+    );
+    let staged: Vec<std::ffi::OsString> = amd64(&definition)
+        .iter()
+        .map(|pin| format!("/run/ironafs-cell-packages/{}", pin.local_file()).into())
+        .collect();
+    let install_step = step(&run, "dpkg -i");
+    assert_eq!(
+        install_step.args[..6],
+        ["exec", "ironafs-cell-r1-builder", "sh", "-c", INSTALL, "sh"]
+    );
+    assert_eq!(install_step.args[6..], staged);
+    assert!(INSTALL.contains("dpkg -i -- \"$@\"\n"), "{INSTALL}");
+    assert!(!INSTALL.contains('*'), "{INSTALL}");
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn install_download_holding_a_link_is_refused_before_measuring() {
+    let definition = committed();
+    let (target, dir) = run_dir("download-link");
+    let mut run = FakeRun::strict();
+    script_until_download_with(&mut run, &definition, ok(b""));
+    run.script(
+        "stage packages",
+        ok(b"/var/cache/cell/krb5-kdc_1.21.3-5+deb13u1_amd64.deb\n"),
+    );
+
+    let result = install(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+    );
+
+    assert_eq!(
+        result,
+        Err(Failure::NotRegular(vec![
+            "/var/cache/cell/krb5-kdc_1.21.3-5+deb13u1_amd64.deb".to_owned()
+        ]))
+    );
+    assert_eq!(run.names().last(), Some(&"stage packages"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn install_trust_data_back_before_the_commit_stops_it() {
+    let definition = committed();
+    let (target, dir) = run_dir("back-before-commit");
+    let mut run = FakeRun::strict();
+    script_until_download(&mut run, &definition);
+    run.script(
+        "measure packages",
+        ok(measure_output(&expected(&definition)).as_bytes()),
+    );
+    run.script_ok(&["remove sources", "dpkg -i"]);
+    run.script("list installed packages", ok(OK.as_bytes()));
+    run.script("check removed", ok(b"/run/ironafs-cell-trust\n"));
+
+    let result = install(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+    );
+
+    assert_eq!(
+        result,
+        Err(Failure::Install(vec![InstallViolation::LeftBehind {
+            path: "/run/ironafs-cell-trust".to_owned()
+        }]))
+    );
+    assert!(!run.names().contains(&"commit image"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
     fs::remove_dir_all(&target).unwrap();
 }

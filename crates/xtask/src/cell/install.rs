@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::fmt;
 
 use super::Failure;
-use super::archive::{CELL_SOURCES, MEASURE, Measured, parse_measured, prepare};
+use super::archive::{CELL_SOURCES, MEASURE, Measured, check_apt, parse_measured, prepare, stage};
 use super::ca;
 use super::definition::{Arch, Definition, Digest, PackagePin};
 use super::index::Index;
@@ -40,6 +40,11 @@ pub(crate) enum InstallViolation {
     /// pool file name or SHA-256.
     NotInIndex {
         file: String,
+    },
+    /// The signed index lists the pin as larger than the cell downloads.
+    TooLarge {
+        file: String,
+        size: u64,
     },
     /// Something that can fetch, or the run-local trust data, is still in
     /// the builder after the sources were removed.
@@ -87,6 +92,11 @@ impl fmt::Display for InstallViolation {
                 formatter,
                 "the snapshot's signed index does not list {file} as pinned"
             ),
+            Self::TooLarge { file, size } => write!(
+                formatter,
+                "the signed index lists {file} as {size} bytes, more than the \
+                 {PACKAGE_LIMIT} the cell downloads"
+            ),
             Self::LeftBehind { path } => write!(
                 formatter,
                 "{path} is still in the builder after the sources were removed"
@@ -113,27 +123,46 @@ impl fmt::Display for InstallViolation {
     }
 }
 
-/// Downloads the packages named as `name=version` arguments, after the
-/// apt options that are the arguments before them.
+/// The largest package the cell downloads: a pin the signed index lists
+/// as larger is refused before any download.
+pub(crate) const PACKAGE_LIMIT: u64 = 256 << 20;
+
+/// Where apt downloads the packages, writable by `_apt`: nothing is read
+/// from it but the copy into [`PACKAGE_STAGE`].
+const DOWNLOADS: &str = "/var/cache/cell";
+
+/// The private, root-owned copy of the downloads, which is measured and
+/// installed.
+const PACKAGE_STAGE: &str = "/run/ironafs-cell-packages";
+
+/// Downloads the packages, `sh <script> <limit> <apt options>
+/// <name>=<version>...`: no file the download writes may grow past
+/// `limit` bytes.
 pub(super) const DOWNLOAD: &str = "set -eu
+limit=$1
+shift
 mkdir -p /var/cache/cell
 chown _apt /var/cache/cell
 cd /var/cache/cell
-apt-get download \"$@\"
+prlimit --fsize=\"$limit\" apt-get download \"$@\"
 ";
 
-/// The downloaded packages, as [`MEASURE`]'s arguments.
-const PACKAGES: &str = "set -- /var/cache/cell/*.deb\n";
+/// The staged packages, as [`MEASURE`]'s arguments.
+const PACKAGES: &str = "set -- /run/ironafs-cell-packages/*\n";
 
 /// Removes the apt lists and the paths given as arguments: the apt
-/// source and the run-local trust data, so nothing after the hash check
-/// can fetch and nothing of the bootstrap reaches the image. Then prints
-/// each of them, and each list, that is still there.
+/// source, the run-local trust data and the downloads, so nothing after
+/// the hash check can fetch and nothing of the bootstrap reaches the
+/// image. Then prints what is still there ([`LEFT_BEHIND`]).
 pub(super) const REMOVE_SOURCES: &str = "set -eu
 rm -rf /var/lib/apt/lists/*
 for path in \"$@\"; do
     rm -rf -- \"$path\"
 done
+";
+
+/// Prints each path given as an argument, and each apt list, that exists.
+pub(super) const LEFT_BEHIND: &str = "set -eu
 for path in \"$@\" /var/lib/apt/lists/*; do
     if [ -e \"$path\" ] || [ -L \"$path\" ]; then
         printf '%s\\n' \"$path\"
@@ -141,11 +170,11 @@ for path in \"$@\" /var/lib/apt/lists/*; do
 done
 ";
 
-/// Installs the checked packages offline: a package missing from the
-/// closure fails here.
+/// Installs the checked packages, the staged paths given as arguments,
+/// offline: a package missing from the closure fails here.
 pub(super) const INSTALL: &str = "set -eu
-dpkg -i /var/cache/cell/*.deb
-rm -rf /var/cache/cell
+dpkg -i -- \"$@\"
+rm -rf /run/ironafs-cell-packages
 ";
 
 /// The `dpkg-query` format: one `<package> <version>` line per package.
@@ -181,7 +210,9 @@ pub(crate) fn parse_dpkg_query(text: &str) -> Result<Vec<(String, String)>, Fail
 /// # Errors
 ///
 /// Returns [`InstallViolation::NotInIndex`] for every pin the index does
-/// not list with its pool file name and SHA-256.
+/// not list with its pool file name and SHA-256, and
+/// [`InstallViolation::TooLarge`] for every one it lists as larger than
+/// [`PACKAGE_LIMIT`].
 pub(crate) fn sizes<'pin>(
     pins: &[&'pin PackagePin],
     index: &Index,
@@ -193,7 +224,14 @@ pub(crate) fn sizes<'pin>(
             Some(record)
                 if record.filename == pin.filename && record.sha256 == Some(pin.sha256) =>
             {
-                sized.push((*pin, record.size));
+                if record.size > PACKAGE_LIMIT {
+                    violations.push(InstallViolation::TooLarge {
+                        file: pin.local_file(),
+                        size: record.size,
+                    });
+                } else {
+                    sized.push((*pin, record.size));
+                }
             }
             _ => violations.push(InstallViolation::NotInIndex {
                 file: pin.local_file(),
@@ -287,23 +325,58 @@ pub(crate) fn compare_installed(
     violations
 }
 
+/// Prints each path in `paths` that is still in `container`, and each apt
+/// list, with the step `step` ([`LEFT_BEHIND`]).
+///
+/// # Errors
+///
+/// Returns [`Failure::Install`] with a [`InstallViolation::LeftBehind`] for
+/// each, and the failed step otherwise.
+fn left_behind(
+    run: &mut impl Run,
+    step: &'static str,
+    container: &str,
+    script: &str,
+    paths: &[&str],
+) -> Result<(), Failure> {
+    let mut check = Step::new(step, ["exec", container, "sh", "-c", script, "sh"]);
+    check.args.extend(paths.iter().map(OsString::from));
+    let left = run_step(run, &check)?;
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(Failure::Install(
+            left.lines()
+                .map(|path| InstallViolation::LeftBehind {
+                    path: path.to_owned(),
+                })
+                .collect(),
+        ))
+    }
+}
+
 /// Installs `arch`'s pins into a builder container and commits it as the
 /// image `ironafs-cell:<run id>`, which it returns.
 ///
 /// [`prepare`] returns the snapshot's signed index, verified in code, and
 /// every pin must be listed in it. The packages are downloaded through
-/// apt, over the run-local CA bundle; then their sizes and SHA-256
-/// digests, taken from the bytes `dpkg` will install, are compared with
-/// the index's sizes and the pins. Only then are the sources, the lists
-/// and the run-local trust data removed, and checked gone, and the
-/// packages installed offline. The installed versions are compared with
-/// the pins before the image is committed. Every container and image is
-/// recorded in `state` before it is created.
+/// apt, over the run-local CA bundle, each no larger than the largest the
+/// index lists for them, and apt's output must report no warning; then
+/// they are copied into a directory private to root ([`stage`]), and the
+/// copies' sizes and SHA-256 digests are compared with the index's sizes
+/// and the pins. Only then are the sources, the lists, the run-local trust
+/// data and the downloads removed, and checked gone, and exactly the
+/// checked copies installed offline. The installed versions are compared
+/// with the pins, and everything removed is checked gone again,
+/// immediately before the image is committed. Every container and image
+/// is recorded in `state` before it is created.
 ///
 /// # Errors
 ///
 /// Returns [`Failure::Install`] listing every index, size, hash, removal
-/// or version violation, and the first failed step or check otherwise.
+/// or version violation, [`Failure::ArchiveNotVerified`] for a download
+/// that warns, [`Failure::NotRegular`] for a download that is a link or
+/// not a regular file, and the first failed step or check otherwise.
 pub(crate) fn install(
     run: &mut impl Run,
     def: &Definition,
@@ -325,10 +398,12 @@ pub(crate) fn install(
     ];
     let base = parse_dpkg_query(&run_step(run, &Step::new("list base packages", query))?)?;
 
+    let largest = expected.iter().map(|(_, size)| *size).max().unwrap_or(0);
     let mut download = Step::new(
         "apt-get download",
         ["exec", &container, "sh", "-c", DOWNLOAD, "sh"],
     );
+    download.args.push(largest.to_string().into());
     download
         .args
         .extend(ca::apt_options(def).into_iter().map(OsString::from));
@@ -336,7 +411,8 @@ pub(crate) fn install(
         pins.iter()
             .map(|pin| OsString::from(format!("{}={}", pin.name, pin.version))),
     );
-    run_step(run, &download)?;
+    check_apt("apt-get download", &run.run(&download)?)?;
+    stage(run, "stage packages", &container, DOWNLOADS, PACKAGE_STAGE)?;
     let script = format!("{PACKAGES}{MEASURE}");
     let measured = parse_measured(
         "measure packages",
@@ -353,37 +429,22 @@ pub(crate) fn install(
         return Err(Failure::Install(violations));
     }
 
-    let left = run_step(
-        run,
-        &Step::new(
-            "remove sources",
-            [
-                "exec",
-                &container,
-                "sh",
-                "-c",
-                REMOVE_SOURCES,
-                "sh",
-                CELL_SOURCES,
-                ca::TRUST_DIR,
-                ca::DOWNLOADS,
-                ca::STAGE,
-            ],
-        ),
-    )?;
-    if !left.is_empty() {
-        return Err(Failure::Install(
-            left.lines()
-                .map(|path| InstallViolation::LeftBehind {
-                    path: path.to_owned(),
-                })
-                .collect(),
-        ));
-    }
-    run_step(
-        run,
-        &Step::new("dpkg -i", ["exec", &container, "sh", "-c", INSTALL]),
-    )?;
+    let removed = [
+        CELL_SOURCES,
+        ca::TRUST_DIR,
+        ca::DOWNLOADS,
+        ca::STAGE,
+        DOWNLOADS,
+    ];
+    let remove = format!("{REMOVE_SOURCES}{LEFT_BEHIND}");
+    left_behind(run, "remove sources", &container, &remove, &removed)?;
+    let mut dpkg = Step::new("dpkg -i", ["exec", &container, "sh", "-c", INSTALL, "sh"]);
+    dpkg.args.extend(
+        expected
+            .iter()
+            .map(|(pin, _)| OsString::from(format!("{PACKAGE_STAGE}/{}", pin.local_file()))),
+    );
+    run_step(run, &dpkg)?;
     let after = parse_dpkg_query(&run_step(
         run,
         &Step::new("list installed packages", query),
@@ -393,6 +454,9 @@ pub(crate) fn install(
         return Err(Failure::Install(violations));
     }
 
+    let mut gone = removed.to_vec();
+    gone.push(PACKAGE_STAGE);
+    left_behind(run, "check removed", &container, LEFT_BEHIND, &gone)?;
     let image = format!("ironafs-cell:{}", dir.id);
     state.record(dir, Object::Image(image.clone()))?;
     run_step(
