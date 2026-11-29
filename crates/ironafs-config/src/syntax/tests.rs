@@ -991,31 +991,32 @@ fn parse_definitions_cap_refuses_table_over_it() {
     );
 }
 
+// Expected text is from table 5.5 of docs/specs/config-syntax.md, with each
+// Markdown code span written as its contents. The match has no wildcard arm,
+// so a new feature fails to compile until its hint is written here.
+fn specified_hint(feature: Feature) -> &'static str {
+    match feature {
+        Feature::LiteralString => "use a double-quoted string",
+        Feature::MultiLineString => "write the value on one line",
+        Feature::InlineTable => "use a [table] header",
+        Feature::ArrayOfTables => "use one table per item",
+        Feature::DottedKey => "put the key under its table's header",
+        Feature::Float => "write a whole number",
+        Feature::DateTime => "write the value as a string",
+        Feature::NonDecimalInteger => "write the number in decimal",
+        Feature::PlusSign => "write the number without +",
+        Feature::Escape(_) => "write the character itself",
+        Feature::MixedArray | Feature::NestedArray => "use one type per array",
+        Feature::EmptyKey => "give the key a name",
+        Feature::ByteOrderMark => "save the file as UTF-8 without a byte order mark",
+    }
+}
+
 #[test]
 fn feature_hints_match_specification() {
-    // Expected text is from table 5.5 of docs/specs/config-syntax.md,
-    // with each Markdown code span written as its contents.
-    let cases = [
-        (Feature::LiteralString, "use a double-quoted string"),
-        (Feature::MultiLineString, "write the value on one line"),
-        (Feature::InlineTable, "use a [table] header"),
-        (Feature::ArrayOfTables, "use one table per item"),
-        (Feature::DottedKey, "put the key under its table's header"),
-        (Feature::Float, "write a whole number"),
-        (Feature::DateTime, "write the value as a string"),
-        (Feature::NonDecimalInteger, "write the number in decimal"),
-        (Feature::PlusSign, "write the number without +"),
-        (Feature::Escape('n'), "write the character itself"),
-        (Feature::MixedArray, "use one type per array"),
-        (Feature::NestedArray, "use one type per array"),
-        (Feature::EmptyKey, "give the key a name"),
-        (
-            Feature::ByteOrderMark,
-            "save the file as UTF-8 without a byte order mark",
-        ),
-    ];
     let mut mismatches = String::new();
-    for (feature, expected) in cases {
+    for &feature in FEATURES {
+        let expected = specified_hint(feature);
         let actual = feature.hint();
         if actual != expected {
             writeln!(
