@@ -916,7 +916,8 @@ fn run_cases(
     let log = base.join("forwarding-runner.log");
     let runner = base.join("forwarding-runner.sh");
     // A runner that cannot write its record fails, so an empty record means
-    // it never ran.
+    // it never ran; the record starts empty.
+    crate::fixture::write_file(&log, "")?;
     crate::fixture::write_file(
         &runner,
         &format!(
@@ -950,7 +951,7 @@ fn run_cases(
         }
         let mut problems = Vec::new();
         let after = case.after;
-        if after.runner_not_run && fs::metadata(&log).is_ok_and(|log| log.len() > 0) {
+        if after.runner_not_run && runner_ran(&log)? {
             problems.push("the configured runner was executed".to_owned());
         }
         if after.lock_unchanged
@@ -975,8 +976,7 @@ fn run_cases(
                 ));
             }
         }
-        let private = copy.join("target").join("xtask-self-test");
-        if fs::read_dir(&private).is_ok_and(|mut entries| entries.next().is_some()) {
+        if left_behind(&copy.join("target").join("xtask-self-test"))? {
             problems.push("a stage's private directory was left behind".to_owned());
         }
         if !problems.is_empty() {
@@ -989,6 +989,49 @@ fn run_cases(
         say(format!("ended as planted: {}: {shown}", case.name))?;
     }
     Ok(())
+}
+
+/// Whether the forwarding runner left a record in `log`, which the run
+/// initialized empty: only a successful read that is empty shows it never
+/// ran.
+///
+/// # Errors
+///
+/// Returns MISSING if the log cannot be read.
+fn runner_ran(log: &Path) -> Result<bool, Error> {
+    let record = fs::read(log).map_err(|error| {
+        Error::Missing(format!(
+            "MISSING: {CHECK} --self-test: the forwarding runner's log {} cannot be read: {error}",
+            log.display()
+        ))
+    })?;
+    Ok(!record.is_empty())
+}
+
+/// Whether a stage's private directory, `private`, holds an entry: one
+/// that is not found, or that is read through and empty, holds none.
+///
+/// # Errors
+///
+/// Returns MISSING if the directory cannot be read through.
+fn left_behind(private: &Path) -> Result<bool, Error> {
+    let unreadable = |error: std::io::Error| {
+        Error::Missing(format!(
+            "MISSING: {CHECK} --self-test: {} cannot be read: {error}",
+            private.display()
+        ))
+    };
+    let entries = match fs::read_dir(private) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(unreadable(error)),
+    };
+    let mut found = false;
+    for entry in entries {
+        entry.map_err(unreadable)?;
+        found = true;
+    }
+    Ok(found)
 }
 
 /// The sentinel of the lock-redirect cases: a valid lock file of another
