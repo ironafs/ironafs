@@ -1334,10 +1334,10 @@ encoding is the simulator's specification's.
      message, and each service act is the loop's first act that the
      message required, so the time holds the loop's delay and nothing
      else.] The submission-to-service time is elapsed time on the awake
-     clock [OWN: the endpoint's own timers run on it (C37, point 1; 5.4,
-     point 3), and it excludes a suspend, so the time is the loop's delay
-     and not the host's]. How the two ends are sampled, and which
-     observations are unusable, is section 13, Q19's.
+     clock [OWN: the endpoint's own timers run on this clock (C37, point 1;
+     5.4, point 3). It excludes suspend time and includes awake time
+     while the loop is descheduled]. How the two ends are sampled, and
+     which observations are unusable, is section 13, Q19's.
    - **The bound.** W, the **wake bound**, is the maximum
      submission-to-service time permitted in the idle and
      sustained-receive production conformance workloads; their design and
@@ -1355,9 +1355,11 @@ encoding is the simulator's specification's.
      least M left. Nothing more follows from it: a boot-clock deadline
      can lose more than W while the awake clock advances W, and a later
      send attempt of the same call arbitrates again under point 4.
-   - **The verdict wait budget** [OWN, proposed: W is the wake's share
-     and M the arbitration's, and on the awake clock a suspend does not
-     eat the budget; a longer one would hide a stuck owner for longer].
+   - **The verdict wait budget** [OWN, proposed: W is the conformance
+     allowance for the owner's full service of the abandon wake. The
+     horizon adds the hand-off margin M as slack for the caller to observe
+     the verdict. The awake clock excludes suspend time, and a longer
+     horizon delays the fallback when the owner is stuck.]
      The caller's verdict horizon (point 4, "The caller's side") is on
      the awake clock,
      counted from a fresh sample taken after the wake is posted, with a
