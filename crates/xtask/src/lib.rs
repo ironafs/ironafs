@@ -10,6 +10,7 @@ mod capture;
 mod cell;
 mod check;
 mod deps;
+mod fault_gate;
 mod files;
 mod fixture;
 mod fuzz;
@@ -69,6 +70,9 @@ enum Error {
         check: &'static str,
         violations: Vec<String>,
     },
+    /// A check could not run and verified nothing (testing.md 7,
+    /// point 1): exit status 2. Its text is the `MISSING:` line.
+    Missing(String),
     /// A self-test case did not end as planted.
     SelfTest {
         check: &'static str,
@@ -100,7 +104,7 @@ impl Error {
 
     fn exit_code(&self) -> i32 {
         match self {
-            Self::Usage(_) => 2,
+            Self::Usage(_) | Self::Missing(_) => 2,
             Self::Failed { status, .. } => {
                 #[cfg(unix)]
                 {
@@ -142,6 +146,7 @@ impl fmt::Display for Error {
             }
             Self::Trailer(violation) => write!(formatter, "{violation}"),
             Self::Cell(failure) => write!(formatter, "cell: {failure}"),
+            Self::Missing(line) => write!(formatter, "{line}"),
             Self::Rules { check, violations } => {
                 write!(formatter, "{check} found {} violations:", violations.len())?;
                 violations
@@ -170,6 +175,7 @@ fn run_task(
         args::Task::Check => check::run(output),
         args::Task::CheckBans { self_test } => bans::run(self_test, output),
         args::Task::CheckDeps { self_test } => deps::run(self_test, output),
+        args::Task::CheckFault { self_test } => fault_gate::run(self_test, output),
         args::Task::CheckFuzzDeny { self_test } => fuzz_deny::run(self_test, output),
         args::Task::Fuzz { self_test } => fuzz::run(self_test, output),
         args::Task::CheckGrants { self_test } => grants::run(self_test, output),

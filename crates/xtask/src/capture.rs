@@ -303,8 +303,8 @@ fn forward_every(session: &Session, compiler: &OsStr, argv: &[OsString]) -> Resu
 pub(crate) enum Message {
     /// A `compiler-artifact`, whole.
     Artifact(Value),
-    /// A `compiler-message`: its diagnostic's level.
-    Compiler { level: Option<String> },
+    /// A `compiler-message`: its diagnostic's level, and the line whole.
+    Compiler { level: Option<String>, line: Value },
     /// A `build-finished`, with its `success` if it is a boolean.
     Finished(Option<bool>),
     /// A `build-script-executed`, by its reason alone: its payload is not
@@ -338,6 +338,7 @@ pub(crate) fn messages(stdout: &[u8]) -> Result<Vec<Message>, Error> {
                     .and_then(|message| message.get("level"))
                     .and_then(Value::as_str)
                     .map(str::to_owned),
+                line: message,
             },
             Some("compiler-artifact") => Message::Artifact(message),
             Some("build-script-executed") => Message::BuildScriptExecuted,

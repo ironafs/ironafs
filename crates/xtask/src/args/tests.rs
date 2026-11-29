@@ -199,6 +199,11 @@ fn parse_routes_check_abi_with_and_without_a_target() {
                 mode: super::Mode::Complete,
             },
         ),
+        (&["check-fault"][..], Task::CheckFault { self_test: false }),
+        (
+            &["check-fault", "--self-test"][..],
+            Task::CheckFault { self_test: true },
+        ),
         (&["check-wipe"][..], Task::CheckWipe { self_test: false }),
         (
             &["check-wipe", "--self-test"][..],
