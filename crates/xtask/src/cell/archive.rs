@@ -116,11 +116,12 @@ done
 /// error stream. `sqv` writes the text only to a file it creates itself,
 /// so it writes into a directory this step creates, private to root, and
 /// this step prints it from there and removes it: nothing else can reach
-/// the file between the check and the read.
+/// the file between the check and the read. No file `sqv` writes may grow
+/// past `$3` bytes.
 pub(super) const VERIFY: &str = "set -eu
 dir=$(mktemp -d)
 trap 'rm -rf -- \"$dir\"' EXIT
-sqv --keyring \"$1\" --message --output \"$dir/Release\" \"$2\" >&2
+prlimit --fsize=\"$3\" sqv --keyring \"$1\" --message --output \"$dir/Release\" \"$2\" >&2
 cat -- \"$dir/Release\"
 ";
 
@@ -551,11 +552,22 @@ fn verified_index(
 ) -> Result<Index, Failure> {
     let suite = &def.snapshot.suite;
     let list = list_file(def, &format!("dists/{suite}/InRelease"));
+    let release_limit = RELEASE_LIMIT.to_string();
     let verify = Step {
         limit: RELEASE_LIMIT,
         ..Step::new(
             "verify release",
-            ["exec", container, "sh", "-c", VERIFY, "sh", KEYRING, &list],
+            [
+                "exec",
+                container,
+                "sh",
+                "-c",
+                VERIFY,
+                "sh",
+                KEYRING,
+                &list,
+                &release_limit,
+            ],
         )
     };
     let verified = run.run(&verify)?;
@@ -717,7 +729,10 @@ pub(crate) fn prepare(
         &Step::new("apt-config dump", ["exec", container, "apt-config", "dump"]),
     )?)?;
     ca::build(run, def, container)?;
-    let mut update = Step::new(UPDATE, ["exec", container, "apt-get"]);
+    // No file the update writes may grow past the largest index the cell
+    // reads.
+    let fsize = format!("--fsize={INDEX_LIMIT}");
+    let mut update = Step::new(UPDATE, ["exec", container, "prlimit", &fsize, "apt-get"]);
     update
         .args
         .extend(ca::apt_options(def).into_iter().map(Into::into));

@@ -1206,6 +1206,8 @@ fn prepare_gives_the_bundle_to_apt_for_the_snapshot_host_only() {
         os(&[
             "exec",
             BUILDER,
+            "prlimit",
+            "--fsize=268435456",
             "apt-get",
             "-o",
             "Acquire::https::snapshot.debian.org::CaInfo=/run/ironafs-cell-trust/ca.pem",
@@ -1313,6 +1315,7 @@ fn prepare_reads_the_release_sqv_verified_and_the_index_once() {
             "sh",
             "/usr/share/keyrings/debian-archive-keyring.gpg",
             "/var/lib/apt/lists/snapshot.debian.org_archive_debian_20261120T023438Z_dists_trixie_InRelease",
+            "4194304",
         ])
     );
     assert_eq!(verify.limit, super::RELEASE_LIMIT);
@@ -1340,7 +1343,9 @@ fn verify_script_writes_the_release_into_a_fresh_private_directory() {
 
     assert!(verify.contains("dir=$(mktemp -d)\n"), "{verify}");
     assert!(
-        verify.contains("sqv --keyring \"$1\" --message --output \"$dir/Release\" \"$2\" >&2\n"),
+        verify.contains(
+            "prlimit --fsize=\"$3\" sqv --keyring \"$1\" --message --output \"$dir/Release\" \"$2\" >&2\n"
+        ),
         "{verify}"
     );
     assert!(verify.contains("cat -- \"$dir/Release\"\n"), "{verify}");
