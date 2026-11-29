@@ -6,8 +6,9 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::{Session, Stage, cargo_messages, forward, require_binary_stop};
+use super::{Stage, cargo_messages, require_binary_stop};
 use crate::Error;
+use crate::capture::{Session, forward};
 
 const TARGET: &str = "x86_64-unknown-linux-gnu";
 const MARKER: &str = "error: ironafs-wipe-stop-capture-1-0";
@@ -83,7 +84,7 @@ fn capture_preserves_argument_boundaries_and_cannot_replace_a_record() {
     let session = Session::create(
         &dir,
         Path::new("/compiler/bin/rustc"),
-        Stage::Library,
+        Stage::Library.name(),
         TARGET,
     )
     .unwrap();
@@ -98,7 +99,7 @@ fn capture_preserves_argument_boundaries_and_cannot_replace_a_record() {
     assert!(matches!(
         session.record(&[OsString::from("replacement")]),
         Err(Error::PathIo {
-            operation: "publish wipe capture",
+            operation: "publish capture",
             ..
         })
     ));
@@ -115,7 +116,7 @@ fn internal_wrapper_requires_a_scoped_capture_session() {
             [OsString::from("rustc")].into_iter(),
             &mut diagnostics
         ),
-        Err(Error::UnexpectedOutput("internal wipe capture session"))
+        Err(Error::UnexpectedOutput("internal capture session"))
     ));
     assert_eq!(diagnostics, [] as [u8; 0]);
 }

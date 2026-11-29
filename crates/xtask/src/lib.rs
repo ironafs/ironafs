@@ -6,6 +6,7 @@
 mod abi;
 mod args;
 mod bans;
+mod capture;
 mod cell;
 mod check;
 mod deps;
@@ -205,8 +206,8 @@ pub fn run(
     output: &mut impl Write,
     diagnostics: &mut impl Write,
 ) -> i32 {
-    let result = match std::env::var_os(wipe::capture::SESSION_ENV) {
-        Some(session) => wipe::capture::forward(Path::new(&session), arguments, diagnostics),
+    let result = match std::env::var_os(capture::SESSION_ENV) {
+        Some(session) => capture::forward(Path::new(&session), arguments, diagnostics),
         None => run_task(arguments, output).map(|()| 0),
     };
     match result {

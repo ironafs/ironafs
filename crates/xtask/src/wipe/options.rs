@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use super::HARNESS;
+use crate::capture::split_option;
 
 #[cfg(test)]
 mod tests;
@@ -308,20 +309,6 @@ fn once<T>(slot: &mut Option<T>, value: T) -> Result<(), &'static str> {
         return Err("duplicate rustc invocation identity argument");
     }
     Ok(())
-}
-
-fn split_option(word: &str) -> (&str, Option<&str>) {
-    if word.starts_with("--") {
-        return word
-            .split_once('=')
-            .map_or((word, None), |(key, value)| (key, Some(value)));
-    }
-    for key in ["-C", "-L", "-A", "-W", "-D", "-F"] {
-        if let Some(value) = word.strip_prefix(key) {
-            return (key, (!value.is_empty()).then_some(value));
-        }
-    }
-    (word, None)
 }
 
 impl Arguments {
