@@ -1,10 +1,54 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//! Cell name validation, canonicalisation and diagnostics.
+
 use alloc::format;
 use alloc::string::{String, ToString};
 
 use super::*;
+
+// A common offset keeps the metadata from distinguishing the fixed prose.
+macro_rules! variants {
+    ($($variant:ident $({ octet: $octet:literal })?,)*) => {
+        const ERRORS: &[CellNameError] = &[
+            $(CellNameError::$variant { offset: 0, $(octet: $octet)? },)*
+        ];
+        const _: fn(CellNameError) = |error| match error {
+            $(CellNameError::$variant { .. } => (),)*
+        };
+    };
+}
+
+variants! {
+    Empty,
+    TwoFinalDots,
+    TooLong,
+    EmptyLabel,
+    LabelTooLong,
+    Underscore,
+    NotAscii,
+    InvalidOctet { octet: b'!' },
+    HyphenAtLabelEdge,
+}
+
+crate::define_config_prose_assertion!();
+
+#[test]
+fn cell_name_error_messages_follow_prose_rules() {
+    for error in ERRORS {
+        assert_prose(&error.to_string(), error);
+    }
+}
+
+#[test]
+fn cell_name_error_messages_are_distinct() {
+    for (index, error) in ERRORS.iter().enumerate() {
+        for other in ERRORS.iter().skip(index + 1) {
+            assert_ne!(error.to_string(), other.to_string(), "{error:?} {other:?}");
+        }
+    }
+}
 
 #[track_caller]
 fn name(input: &str) -> String {

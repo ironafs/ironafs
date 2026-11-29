@@ -8,37 +8,80 @@ use alloc::string::ToString;
 
 use super::{DiskError, DiskOp};
 
+// Generate the sweep and the exhaustive match from the same rows.
+macro_rules! table {
+    (errors { $($error:ident => $message:literal,)* }
+     operations { $($op:ident => $io_message:literal,)* }) => {
+        const OPS: &[DiskOp] = &[$(DiskOp::$op),*];
+        const ALL: &[DiskError] = &[
+            $(DiskError::$error,)*
+            $(DiskError::Io { op: DiskOp::$op },)*
+        ];
+
+        fn expected_message(error: DiskError) -> &'static str {
+            match error {
+                $(DiskError::$error => $message,)*
+                $(DiskError::Io { op: DiskOp::$op } => $io_message,)*
+            }
+        }
+    };
+}
+
+table! {
+    errors {
+        NotFound => "not found",
+        Exists => "already exists",
+        NoSpace => "no space left",
+        TooLarge => "too large",
+        IsLink => "a path component is a link",
+        IsDir => "is a directory",
+        NotEmpty => "directory not empty",
+    }
+    operations {
+        Read => "read failed",
+        Create => "create failed",
+        Write => "write failed",
+        Sync => "sync failed",
+        CreateDir => "create-dir failed",
+        Rename => "rename failed",
+        SyncDir => "sync-dir failed",
+        Remove => "remove failed",
+        RemoveDir => "remove-dir failed",
+        List => "list failed",
+        Space => "space failed",
+    }
+}
+
 #[test]
 fn disk_error_messages_are_fixed() {
-    assert_eq!(DiskError::NotFound.to_string(), "not found");
-    assert_eq!(DiskError::NoSpace.to_string(), "no space left");
-    assert_eq!(DiskError::IsLink.to_string(), "a path component is a link");
-    assert_eq!(
-        DiskError::Io {
-            op: DiskOp::SyncDir
+    for &error in ALL {
+        assert_eq!(error.to_string(), expected_message(error), "{error:?}");
+    }
+}
+
+#[test]
+fn disk_error_messages_are_lowercase_without_a_trailing_period() {
+    for error in ALL {
+        let message = error.to_string();
+        assert!(!message.is_empty(), "{error:?}");
+        assert_eq!(message, message.to_lowercase(), "{error:?}");
+        assert!(!message.ends_with('.'), "{error:?}");
+    }
+}
+
+#[test]
+fn disk_error_messages_are_distinct() {
+    for (index, error) in ALL.iter().enumerate() {
+        for other in ALL.iter().skip(index + 1) {
+            assert_ne!(error.to_string(), other.to_string(), "{error:?} {other:?}");
         }
-        .to_string(),
-        "sync-dir failed"
-    );
+    }
 }
 
 #[test]
 fn disk_op_names_are_distinct() {
-    let ops = [
-        DiskOp::Read,
-        DiskOp::Create,
-        DiskOp::Write,
-        DiskOp::Sync,
-        DiskOp::CreateDir,
-        DiskOp::Rename,
-        DiskOp::SyncDir,
-        DiskOp::Remove,
-        DiskOp::RemoveDir,
-        DiskOp::List,
-        DiskOp::Space,
-    ];
-    let mut names: alloc::vec::Vec<&str> = ops.iter().map(|op| op.name()).collect();
+    let mut names: alloc::vec::Vec<&str> = OPS.iter().map(|op| op.name()).collect();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), ops.len());
+    assert_eq!(names.len(), OPS.len());
 }
