@@ -84,7 +84,7 @@ impl Tools {
     }
 
     /// Tools for a test that stops before running any.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn unused() -> Self {
         Self {
             pinned: Pinned {

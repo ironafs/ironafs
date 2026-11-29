@@ -585,6 +585,7 @@ fn unused(root: &std::path::Path) -> (crate::fault_gate::Context, crate::fault_g
 }
 
 /// The leaf the stage makes for this process, below `target`.
+#[cfg(unix)]
 fn leaf(target: &std::path::Path) -> PathBuf {
     target
         .join("xtask-self-test")
