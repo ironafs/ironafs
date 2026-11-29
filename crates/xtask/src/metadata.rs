@@ -343,7 +343,7 @@ pub(crate) fn parse_workspace(text: &str) -> Result<Workspace, Error> {
             Some(Value::String(_)) => None,
             Some(_) => return Err(unexpected()),
         };
-        let edges = node_edges(node, &find_package)?;
+        let edges = node_edges(node, &find_package, nodes)?;
         resolved.push(Package {
             id: id.to_owned(),
             name: string(package, "name")?.to_owned(),
@@ -382,6 +382,7 @@ struct Edges {
 fn node_edges<'a>(
     node: &Value,
     find_package: &impl Fn(&str) -> Result<&'a Value, Error>,
+    nodes: &[Value],
 ) -> Result<Edges, Error> {
     let mut edges = Edges {
         dependencies: Vec::new(),
@@ -391,7 +392,21 @@ fn node_edges<'a>(
     for dependency in array(node, "deps")? {
         let mut shipped = false;
         let mut build = false;
-        for kind in array(dependency, "dep_kinds")? {
+        let kinds = array(dependency, "dep_kinds")?;
+        // An edge of no kind, or to a package with no resolve node of its
+        // own, leaves the graph's closure unestablished.
+        if kinds.is_empty() {
+            return Err(Error::UnexpectedOutput(COMMAND));
+        }
+        let pkg = string(dependency, "pkg")?;
+        let resolved = nodes
+            .iter()
+            .filter(|found| string(found, "id").is_ok_and(|id| id == pkg))
+            .count();
+        if resolved != 1 {
+            return Err(Error::UnexpectedOutput(COMMAND));
+        }
+        for kind in kinds {
             match kind.get("kind") {
                 Some(Value::Null) => shipped = true,
                 Some(Value::String(kind)) if kind == "build" => {

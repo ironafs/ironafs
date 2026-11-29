@@ -102,7 +102,7 @@ fn host_path_finds_a_build_edge_to_the_disk() {
         },
     ]);
     assert_eq!(
-        host_path(&workspace, &id("ironafs-disk")),
+        host_path(&workspace, &id("ironafs-disk")).unwrap(),
         Some(vec!["x".to_owned(), "ironafs-disk".to_owned()])
     );
 }
@@ -123,7 +123,7 @@ fn host_path_finds_a_transitive_build_path() {
         },
     ]);
     assert_eq!(
-        host_path(&workspace, &id("ironafs-disk")),
+        host_path(&workspace, &id("ironafs-disk")).unwrap(),
         Some(vec![
             "x".to_owned(),
             "y".to_owned(),
@@ -143,7 +143,7 @@ fn host_path_finds_a_proc_macro_that_reaches_the_disk() {
         },
     ]);
     assert_eq!(
-        host_path(&workspace, &id("ironafs-disk")),
+        host_path(&workspace, &id("ironafs-disk")).unwrap(),
         Some(vec!["m".to_owned(), "ironafs-disk".to_owned()])
     );
 }
@@ -158,7 +158,7 @@ fn host_path_passes_a_development_edge_and_no_edge() {
             edges: &[("ironafs-disk", "dev")],
         },
     ]);
-    assert_eq!(host_path(&dev, &id("ironafs-disk")), None);
+    assert_eq!(host_path(&dev, &id("ironafs-disk")).unwrap(), None);
     let normal = graph(&[
         DISK,
         Node {
@@ -167,7 +167,7 @@ fn host_path_passes_a_development_edge_and_no_edge() {
             edges: &[("ironafs-disk", "normal")],
         },
     ]);
-    assert_eq!(host_path(&normal, &id("ironafs-disk")), None);
+    assert_eq!(host_path(&normal, &id("ironafs-disk")).unwrap(), None);
 }
 
 #[test]

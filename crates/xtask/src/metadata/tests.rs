@@ -227,6 +227,17 @@ fn parse_workspace_rejects_output_without_a_resolved_graph() {
             "{\"id\": \"path+file:///w/crates/ironafs-c#0.0.0\", \"deps\": []},",
             "",
         ),
+        // A dependency with no resolve node of its own: the graph's closure
+        // would be unestablished.
+        &METADATA.replace(
+            ",\n    {\"id\": \"registry+https://example.invalid#outside@1.0.0\", \"deps\": []}",
+            "",
+        ),
+        // An edge with no kind.
+        &METADATA.replace(
+            "\"dep_kinds\": [{\"kind\": \"build\", \"target\": null}]",
+            "\"dep_kinds\": []",
+        ),
         &METADATA.replace("\"source\": null", "\"source\": 1"),
         &METADATA.replace(
             "\"features\": {}, \"links\": null, \"manifest_path\": \"/w/crates/ironafs-c",

@@ -22,7 +22,13 @@ mod tests;
 ///
 /// Returns MISSING if a host path reaches the disk.
 pub(crate) fn stage(bound: &Bound) -> Result<Vec<String>, Refused> {
-    if let Some(path) = host_path(&bound.workspace, &bound.id) {
+    let found = host_path(&bound.workspace, &bound.id).map_err(|problem| {
+        Refused::missing(
+            Stage::Host,
+            format!("MISSING: the host stage cannot establish the graph's closure: {problem}"),
+        )
+    })?;
+    if let Some(path) = found {
         return Err(Refused::missing(
             Stage::Host,
             format!(
@@ -45,40 +51,40 @@ fn package<'a>(workspace: &'a Workspace, id: &str) -> Option<&'a Package> {
 /// A path to the package `disk` from a root of the host set, by package
 /// names: from a package's build edge on through normal and build edges,
 /// or from a proc-macro package, itself included. Development edges are
-/// not followed.
-pub(crate) fn host_path(workspace: &Workspace, disk: &str) -> Option<Vec<String>> {
-    // Each root: the path so far, and the package to walk from.
-    let mut roots: Vec<(Vec<String>, String)> = Vec::new();
+/// not followed. The walk beyond each root is `deps::reachable`'s.
+///
+/// # Errors
+///
+/// Returns the id of a root the graph holds no package for: the closure
+/// is then not established.
+pub(crate) fn host_path(workspace: &Workspace, disk: &str) -> Result<Option<Vec<String>>, String> {
+    // Each root: the names before it, and the package to walk from.
+    let mut roots: Vec<(Vec<String>, &str)> = Vec::new();
     for found in &workspace.packages {
         for target in &found.build_dependencies {
-            roots.push((vec![found.name.clone()], target.clone()));
+            roots.push((vec![found.name.clone()], target));
         }
         if found.target_kinds.iter().any(|kind| kind == "proc-macro") {
-            roots.push((Vec::new(), found.id.clone()));
+            roots.push((Vec::new(), &found.id));
         }
     }
-    for (prefix, start) in roots {
-        let mut frontier = vec![(start.clone(), prefix)];
-        let mut seen = vec![start];
-        let mut next = 0;
-        while let Some((id, mut path)) = frontier.get(next).cloned() {
-            next += 1;
-            let Some(current) = package(workspace, &id) else {
-                continue;
-            };
-            path.push(current.name.clone());
-            if id == disk {
-                return Some(path);
-            }
-            for dependency in &current.dependencies {
-                if !seen.contains(dependency) {
-                    seen.push(dependency.clone());
-                    frontier.push((dependency.clone(), path.clone()));
-                }
-            }
+    for (mut path, start) in roots {
+        let root =
+            package(workspace, start).ok_or_else(|| format!("the graph has no package {start}"))?;
+        path.push(root.name.clone());
+        if start == disk {
+            return Ok(Some(path));
+        }
+        if let Some((found, via)) = deps::reachable(workspace, start, &|_| true)
+            .into_iter()
+            .find(|(found, _)| found.id == disk)
+        {
+            path.extend(via);
+            path.push(found.name.clone());
+            return Ok(Some(path));
         }
     }
-    None
+    Ok(None)
 }
 
 /// The step-1 diagnostic lines: each binary target of each binary member,
