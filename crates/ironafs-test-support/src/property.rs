@@ -164,6 +164,12 @@ impl Property {
     /// a decimal or `0x`-prefixed hexadecimal `u64`, or if `generate`
     /// panics. Panics with the seed and label counts if all cases pass but
     /// a required generator label is below its minimum.
+    ///
+    /// A label shortfall is a failed coverage requirement with no failing
+    /// input to return as a [`Counterexample`].
+    /// [`Exhaustive::run`](crate::Exhaustive::run) returns
+    /// [`SweepFailure::TooLarge`](crate::SweepFailure::TooLarge) when it
+    /// refuses a domain that exceeds its bound.
     pub fn run<T, V: Verdict>(
         &self,
         mut generate: impl FnMut(&mut Source) -> T,
