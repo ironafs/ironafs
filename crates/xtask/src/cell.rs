@@ -56,6 +56,17 @@ pub(crate) enum Failure {
     /// apt's archive update reported an unsigned, unverified or stale
     /// archive; the line it reported.
     ArchiveNotVerified(String),
+    /// The engine already holds the base image's exact reference, but for
+    /// another platform than the one pinned.
+    WrongPlatform {
+        image: String,
+        wanted: String,
+        found: String,
+    },
+    /// A recorded image whose owner is not known: the run that recorded it
+    /// did not record whether the image was already there, so teardown
+    /// keeps it.
+    OwnerUnknown(String),
     /// The installed packages' bytes or versions differ from the pins.
     Install(Vec<InstallViolation>),
     /// A step's output could not be read; the step and the 1-based line.
@@ -111,6 +122,20 @@ impl fmt::Display for Failure {
             Self::ArchiveNotVerified(line) => write!(
                 formatter,
                 "apt could not verify the snapshot archive's signature: {line}"
+            ),
+            Self::WrongPlatform {
+                image,
+                wanted,
+                found,
+            } => write!(
+                formatter,
+                "the engine already holds {image} for platform {found:?}, not {wanted}"
+            ),
+            Self::OwnerUnknown(image) => write!(
+                formatter,
+                "image {image} was recorded without whether the run pulled it, so it was not \
+                 removed; remove it by hand if no one else uses it, then tear the run down \
+                 again forgetting images whose owner is unknown"
             ),
             Self::Install(violations) => {
                 write!(
