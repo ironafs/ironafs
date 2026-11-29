@@ -143,6 +143,13 @@ round 1 was below it; fixed here). After the fix the pins are pull request
 head `36710db`, candidate squash tree `edb9a1af`; the commit that records
 this verification changes only this file.
 
+Fix round 1's three `Error::self_test` calls are the replacement code the
+whole-change read proposed, so GLM's text is in them. DeepSeek
+`deepseek-flash`, which wrote none of the change, then reviewed
+`bca242f..36710db` on its own: PASS, no findings (same diagnostics and
+spans, no literal left outside the constructor). It also checked this
+section and the squash message: PASS.
+
 ## Credit
 
 `Assisted-by: codex:gpt-6.2-sol` (all code of the five changes and of fix
