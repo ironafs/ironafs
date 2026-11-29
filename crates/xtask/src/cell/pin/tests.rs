@@ -19,6 +19,7 @@ use crate::cell::index::{Index, parse_packages};
 use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{FakeRun, failed, no_such_image, ok};
 use crate::cell::state::{RunDir, State, teardown};
+use ironafs_test_support::{Property, Source};
 
 const PINS: &str = include_str!("../../../cell/pins.txt");
 const SNAPSHOT: &str = "https://snapshot.debian.org/archive/debian/20261120T023438Z";
@@ -750,4 +751,93 @@ fn render_with_no_package_lines_appends_them() {
     let definition = fixture_definition();
 
     assert_eq!(render(&without_packages(), &definition.packages), PINS);
+}
+
+/// A package row as apt's `--print-uris` prints it, and what it should
+/// read as: a name, an exact version with or without an epoch, an
+/// architecture, a size and a hash of either kind.
+fn printed_row(source: &mut Source) -> (String, Printed) {
+    let name = format!("lib{}-{}", source.u8(), source.pick(&["dev", "1", "x.y"]));
+    let epoch = if source.bool() {
+        format!("{}:", source.u8())
+    } else {
+        String::new()
+    };
+    let upstream = format!(
+        "{}.{}+deb{}u{}~{}",
+        source.u8(),
+        source.u16(),
+        source.u8(),
+        source.u8(),
+        source.u8()
+    );
+    let version = format!("{epoch}{upstream}");
+    let architecture = (*source.pick(&["all", "amd64", "arm64"])).to_owned();
+    let size = source.u64();
+    let bytes: Vec<u8> = (0..32).map(|_| source.u8()).collect();
+    let hash = if source.bool() {
+        PrintedHash::Sha256(Digest(bytes.clone().try_into().unwrap()))
+    } else {
+        PrintedHash::Md5(bytes[..16].try_into().unwrap())
+    };
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .fold(String::new(), |hex, byte| hex + &format!("{byte:02x}"))
+    };
+    let printed_hash = match hash {
+        PrintedHash::Sha256(digest) => format!("SHA256:{digest}"),
+        PrintedHash::Md5(md5) => format!("MD5Sum:{}", hex(&md5)),
+    };
+    let pool = format!("pool/main/l/{name}/{name}_{upstream}_{architecture}.deb");
+    let quoted = pool.replace('+', "%2b").replace('~', "%7e");
+    let file = format!("{name}_{}_{architecture}.deb", version.replace(':', "%3a"));
+    let row = format!("'{SNAPSHOT}/{quoted}' {file} {size} {printed_hash}\n");
+    (
+        row,
+        Printed {
+            pool,
+            name,
+            version,
+            architecture,
+            size,
+            hash,
+        },
+    )
+}
+
+#[test]
+fn parse_print_uris_reads_every_row_it_is_given() {
+    Property::new("parse_print_uris: well-formed rows are read exactly").check(
+        |source| source.vec_of(0..=5, printed_row),
+        |rows| {
+            let text = rows.iter().fold(String::new(), |text, (row, _)| text + row);
+            let expected: Vec<&Printed> = rows.iter().map(|(_, printed)| printed).collect();
+            let read = parse_print_uris(&text, SNAPSHOT).unwrap();
+            assert_eq!(read.iter().collect::<Vec<_>>(), expected);
+        },
+    );
+}
+
+#[test]
+fn parse_print_uris_any_text_gives_rows_or_a_refusal() {
+    Property::new("parse_print_uris: arbitrary text never panics").check(
+        |source| {
+            let (row, _) = printed_row(source);
+            let mut chars: Vec<char> = row.chars().collect();
+            for _ in 0..source.usize_in(0..=4) {
+                let at = source.usize_in(0..=chars.len() - 1);
+                chars[at] = *source.pick(&['%', '\'', ' ', '/', '_', ':', '.', '\n', 'é']);
+            }
+            chars.into_iter().collect::<String>() + &source.string(8)
+        },
+        |text| {
+            if let Err(failure) = parse_print_uris(text, SNAPSHOT) {
+                assert!(
+                    matches!(failure, Failure::UnexpectedOutput { .. }),
+                    "{failure:?}"
+                );
+            }
+        },
+    );
 }

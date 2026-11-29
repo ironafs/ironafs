@@ -21,6 +21,7 @@ use crate::cell::index::IndexError;
 use crate::cell::runtime::tests::{FakeRun, failed, no_such_image, ok};
 use crate::cell::runtime::{Ran, Step};
 use crate::cell::state::{RunDir, State, Unknown, down, teardown};
+use ironafs_test_support::{Property, Source};
 
 /// The steps [`prepare`] runs once the builder has started, in order.
 pub(in crate::cell) const TRUST_STEPS: [&str; 14] = [
@@ -1572,4 +1573,50 @@ fn parse_measured_bad_line_reports_unexpected_output() {
             "{line}"
         );
     }
+}
+
+/// A word of up to `max` letters and digits.
+fn word(source: &mut Source, max: usize) -> String {
+    source
+        .ascii_string(max)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect()
+}
+
+#[test]
+fn check_apt_refuses_a_diagnostic_on_either_stream_whatever_else_is_printed() {
+    Property::new("check_apt: a diagnostic on either stream is refused").check(
+        |source| {
+            let mut lines: Vec<String> = source.vec_of(0..=4, |source| {
+                format!(
+                    "Get:{} https://snapshot.invalid {}",
+                    source.u8(),
+                    word(source, 12)
+                )
+            });
+            let marker = *source.pick(&["W: ", "E: ", "N: ", "NO_PUBKEY", "BADSIG", "GPG error"]);
+            let line = format!("{}{marker}{}", source.pick(&["", "  "]), word(source, 8));
+            let at = source.usize_in(0..=lines.len());
+            lines.insert(at, line.clone());
+            (lines, line, source.bool())
+        },
+        |(lines, line, on_stderr)| {
+            let text = lines
+                .iter()
+                .fold(String::new(), |text, line| text + line + "\n");
+            let ran = if *on_stderr {
+                Ran {
+                    stderr: text.into_bytes(),
+                    ..ok(b"")
+                }
+            } else {
+                ok(text.as_bytes())
+            };
+            assert_eq!(
+                check_apt("apt-get download", &ran),
+                Err(Failure::ArchiveNotVerified(line.clone()))
+            );
+        },
+    );
 }
