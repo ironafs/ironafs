@@ -199,6 +199,46 @@ pub(crate) fn outside_configuration(fixture: &Path, root: &Path) -> Result<Vec<P
     Ok(found)
 }
 
+/// Whether `fixture` lies below `root`: each directory from `root` down
+/// to it is a directory and not a link, and its canonical path is a
+/// descendant of the root's, so the root's own configuration is the one
+/// Cargo reads at the fixture.
+///
+/// # Errors
+///
+/// Returns the path that is a link or not a directory, or that cannot be
+/// inspected.
+pub(crate) fn placed_below(fixture: &Path, root: &Path) -> Result<(), String> {
+    let relative = fixture
+        .strip_prefix(root)
+        .map_err(|_| format!("{} is not below {}", fixture.display(), root.display()))?;
+    let mut step = root.to_path_buf();
+    for part in relative.components() {
+        step.push(part);
+        let kind = fs::symlink_metadata(&step)
+            .map_err(|error| format!("{} cannot be inspected: {error}", step.display()))?;
+        if kind.file_type().is_symlink() {
+            return Err(format!("{} is a link", step.display()));
+        }
+        if !kind.is_dir() {
+            return Err(format!("{} is not a directory", step.display()));
+        }
+    }
+    let canonical = |path: &Path| {
+        fs::canonicalize(path)
+            .map_err(|error| format!("{} cannot be resolved: {error}", path.display()))
+    };
+    if canonical(fixture)?.starts_with(canonical(root)?) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} resolves outside {}",
+            fixture.display(),
+            root.display()
+        ))
+    }
+}
+
 fn runs(
     context: &Context,
     root: &Path,
@@ -211,6 +251,12 @@ fn runs(
     fs::create_dir_all(&fixture)
         .map_err(Error::path_io("create the release fixture", &fixture))
         .map_err(tools)?;
+    placed_below(&fixture, root).map_err(|problem| {
+        Refused::missing(
+            Stage::Release,
+            format!("MISSING: the fixture is not below the repository root: {problem}"),
+        )
+    })?;
     let fixture = crate::wipe::capture::canonical(&fixture).map_err(tools)?;
     let root = crate::wipe::capture::canonical(root).map_err(tools)?;
     let outside = outside_configuration(&fixture, &root).map_err(|problem| {

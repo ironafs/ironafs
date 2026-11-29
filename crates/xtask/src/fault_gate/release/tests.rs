@@ -539,3 +539,23 @@ fn fixture_metadata_that_cannot_run_is_missing_and_a_failed_run_is_refused() {
         super::read_metadata_output(Ok(unreadable), fixture).is_err_and(|refused| refused.missing)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn placed_below_refuses_a_fixture_behind_a_linked_target_directory() {
+    let base = crate::fixture::fresh_dir(&std::env::temp_dir(), "fault-placed").unwrap();
+    std::fs::create_dir_all(&base).unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
+    let root = base.join("root");
+    let fixture = root.join("target/xtask-self-test/check-fault-release-1/fixture");
+    std::fs::create_dir_all(&fixture).unwrap();
+    super::placed_below(&fixture, &root).unwrap();
+    crate::fixture::remove_dir(&root.join("target")).unwrap();
+    let elsewhere = base.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("xtask-self-test/check-fault-release-1/fixture"))
+        .unwrap();
+    std::os::unix::fs::symlink(&elsewhere, root.join("target")).unwrap();
+    let found = super::placed_below(&fixture, &root).unwrap_err();
+    assert!(found.contains("is a link"), "{found}");
+    crate::fixture::remove_dir(&base).unwrap();
+}

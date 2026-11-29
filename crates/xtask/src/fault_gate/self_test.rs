@@ -25,6 +25,9 @@ use super::witness::Build;
 use super::{CHECK, Context, Options, Refused, Stage, held, judge};
 use crate::{Command, Error};
 
+#[cfg(test)]
+mod tests;
+
 /// What a case must end in.
 #[derive(Clone, Copy, Debug)]
 enum Expected {
@@ -687,9 +690,7 @@ pub(crate) fn run(context: &Context, root: &Path, output: &mut impl Write) -> Re
         });
     }
     say("passed as planted: the clean package passed every stage".to_owned())?;
-    let base = crate::fixture::fresh_dir(&std::env::temp_dir(), CHECK)?;
-    fs::create_dir_all(&base).map_err(Error::path_io("create the self-test directory", &base))?;
-    let base = crate::wipe::capture::canonical(&base)?;
+    let base = private_base(&crate::wipe::capture::canonical(&std::env::temp_dir())?)?;
     let result = run_cases(context, root, &base, &mut say);
     let removed = crate::fixture::remove_dir(&base);
     result?;
@@ -697,6 +698,84 @@ pub(crate) fn run(context: &Context, root: &Path, output: &mut impl Write) -> Re
     say(format!(
         "{CHECK} --self-test: the clean package passed and every planted case ended as planted"
     ))
+}
+
+/// The self-test's private directory, `<temporary>/xtask-self-test/
+/// check-fault-<pid>`, the only place its copies are made. Its parent must
+/// be a directory, not a link, owned by this user and writable by no one
+/// else; the directory itself is created new, never reused, and, on Unix,
+/// with mode 0700, so no other user can own or replace it.
+///
+/// # Errors
+///
+/// Returns MISSING if the parent is a link, another user's or writable by
+/// others, or the directory already exists; an error if it cannot be made.
+fn private_base(temporary: &Path) -> Result<PathBuf, Error> {
+    let parent = temporary.join("xtask-self-test");
+    let refuse = |problem: String| {
+        Error::Missing(format!(
+            "MISSING: {CHECK} --self-test: {}: {problem}",
+            parent.display()
+        ))
+    };
+    match fs::symlink_metadata(&parent) {
+        Ok(kind) if kind.file_type().is_symlink() => return Err(refuse("is a link".to_owned())),
+        Ok(kind) if !kind.is_dir() => return Err(refuse("is not a directory".to_owned())),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            new_dir(&parent).map_err(|error| refuse(format!("cannot be created: {error}")))?;
+        }
+        Err(error) => return Err(refuse(format!("cannot be inspected: {error}"))),
+    }
+    let base = parent.join(format!("{CHECK}-{}", std::process::id()));
+    new_dir(&base).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            refuse(format!("{} already exists", base.display()))
+        } else {
+            refuse(format!("{} cannot be created: {error}", base.display()))
+        }
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // The new directory is this user's own: its owner is the one the
+        // parent must have.
+        let own = fs::symlink_metadata(&base)
+            .map_err(|error| refuse(format!("cannot be inspected: {error}")))?
+            .uid();
+        let kind = fs::symlink_metadata(&parent)
+            .map_err(|error| refuse(format!("cannot be inspected: {error}")))?;
+        if let Some(problem) = owner_problem(kind.uid(), own, kind.mode()) {
+            let _ = fs::remove_dir(&base);
+            return Err(refuse(problem));
+        }
+    }
+    crate::wipe::capture::canonical(&base)
+}
+
+/// Creates `dir`, which must not exist, with mode 0700 on Unix.
+fn new_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let mut builder = fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(dir)
+    }
+    #[cfg(not(unix))]
+    fs::DirBuilder::new().create(dir)
+}
+
+/// Why a parent of owner `uid` and permission bits `mode` cannot hold a
+/// directory of the user `own`, if it cannot.
+#[cfg(any(unix, test))]
+fn owner_problem(uid: u32, own: u32, mode: u32) -> Option<String> {
+    if uid != own {
+        Some(format!("is owned by uid {uid}, not this user's {own}"))
+    } else if mode & 0o022 != 0 {
+        Some("others can write to it".to_owned())
+    } else {
+        None
+    }
 }
 
 fn run_cases(
