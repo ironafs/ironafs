@@ -25,7 +25,7 @@ mod tests;
 pub(crate) type Cfg = BTreeSet<(String, Option<String>)>;
 
 /// A cfg predicate.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Expression {
     All(Vec<Expression>),
     Any(Vec<Expression>),
@@ -198,7 +198,7 @@ pub(crate) fn musl_keys(
     Ok(keys)
 }
 
-fn print_cfg(
+pub(crate) fn print_cfg(
     pinned: &Pinned,
     root: &std::path::Path,
     target: &str,
@@ -223,7 +223,7 @@ fn print(
 
 /// Reads one predicate at `at`; `cfg(...)` reads as an `all` of its
 /// contents. Returns it and the index after it.
-fn read(tokens: &[Token], at: usize) -> Result<(Expression, usize), String> {
+pub(crate) fn read(tokens: &[Token], at: usize) -> Result<(Expression, usize), String> {
     let name = ident(tokens.get(at)).ok_or("a cfg predicate that is not a name")?;
     let line = tokens.get(at).map_or(0, |token| token.line);
     if punct(tokens.get(at + 1)) == Some('=') {

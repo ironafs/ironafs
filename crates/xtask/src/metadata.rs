@@ -83,6 +83,8 @@ pub(crate) struct Target {
     pub(crate) kinds: Vec<String>,
     pub(crate) root: PathBuf,
     pub(crate) required_features: Vec<String>,
+    /// Whether Cargo enables this target in the default test suite.
+    pub(crate) test: bool,
 }
 
 impl Member {
@@ -253,11 +255,15 @@ impl Targets {
                 None => Vec::new(),
                 Some(_) => strings(array(target, "required-features")?)?,
             };
+            let Some(Value::Bool(test)) = target.get("test") else {
+                return Err(Error::UnexpectedOutput(COMMAND));
+            };
             targets.sources.push(Target {
                 name: string(target, "name")?.to_owned(),
                 kinds: kinds.iter().map(|kind| (*kind).to_owned()).collect(),
                 root: source.clone(),
                 required_features,
+                test: *test,
             });
             for kind in kinds {
                 match kind {

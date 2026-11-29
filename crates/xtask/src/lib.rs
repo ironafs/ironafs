@@ -15,6 +15,7 @@ mod fuzz;
 mod fuzz_deny;
 mod grants;
 mod hooks;
+mod ignored;
 mod json;
 mod metadata;
 mod os;
@@ -173,6 +174,7 @@ fn run_task(
         args::Task::Fuzz { self_test } => fuzz::run(self_test, output),
         args::Task::CheckGrants { self_test } => grants::run(self_test, output),
         args::Task::CheckPure { self_test } => pure::run(self_test, output),
+        args::Task::CheckIgnored { self_test } => ignored::run(self_test, output),
         args::Task::CheckOs { self_test } => os::run(self_test, output),
         args::Task::CheckAbi {
             self_test,

@@ -22,23 +22,23 @@ const METADATA: &str = r#"{
                        "target": null},
                       {"name": "ironafs-d", "kind": null, "rename": null, "optional": true,
                        "features": [], "target": "cfg(windows)"}],
-     "targets": [{"kind": ["lib"], "name": "lib", "src_path": "/w/crates/ironafs-a/src/lib.rs", "edition": "2024"}]},
+     "targets": [{"kind": ["lib"], "test": true, "name": "lib", "src_path": "/w/crates/ironafs-a/src/lib.rs", "edition": "2024"}]},
     {"name": "ironafs-b", "id": "path+file:///w/crates/ironafs-b#0.0.0",
      "features": {"std": [], "default": ["std"]}, "links": null, "manifest_path": "/w/crates/ironafs-b/Cargo.toml",
      "dependencies": [{"name": "outside", "kind": null, "rename": null, "optional": false, "features": [],
                        "target": null}],
-     "targets": [{"kind": ["lib"], "name": "lib", "src_path": "/w/crates/ironafs-b/src/lib.rs", "edition": "2024"}]},
+     "targets": [{"kind": ["lib"], "test": true, "name": "lib", "src_path": "/w/crates/ironafs-b/src/lib.rs", "edition": "2024"}]},
     {"name": "ironafs-c", "id": "path+file:///w/crates/ironafs-c#0.0.0",
      "features": {}, "links": null, "manifest_path": "/w/crates/ironafs-c/Cargo.toml", "dependencies": [],
-     "targets": [{"kind": ["bin"], "name": "bin", "src_path": "/w/crates/ironafs-c/src/main.rs", "edition": "2024"}]},
+     "targets": [{"kind": ["bin"], "test": true, "name": "bin", "src_path": "/w/crates/ironafs-c/src/main.rs", "edition": "2024"}]},
     {"name": "ironafs-d", "id": "path+file:///w/crates/ironafs-d#0.0.0",
      "features": {}, "links": "native", "manifest_path": "/w/crates/ironafs-d/Cargo.toml", "dependencies": [],
-     "targets": [{"kind": ["lib"], "name": "lib", "src_path": "/w/crates/ironafs-d/src/lib.rs", "edition": "2024"},
-                 {"kind": ["custom-build"], "name": "custom-build", "src_path": "/w/crates/ironafs-d/build.rs", "edition": "2018"}]},
+     "targets": [{"kind": ["lib"], "test": true, "name": "lib", "src_path": "/w/crates/ironafs-d/src/lib.rs", "edition": "2024"},
+                 {"kind": ["custom-build"], "test": false, "name": "custom-build", "src_path": "/w/crates/ironafs-d/build.rs", "edition": "2018"}]},
     {"name": "outside", "id": "registry+https://example.invalid#outside@1.0.0",
      "source": "registry+https://example.invalid", "manifest_path": "/r/outside/Cargo.toml", "dependencies": [],
      "features": {}, "links": null,
-     "targets": [{"kind": ["proc-macro"], "name": "outside", "src_path": "/r/outside/src/lib.rs"}]}
+     "targets": [{"kind": ["proc-macro"], "test": true, "name": "outside", "src_path": "/r/outside/src/lib.rs"}]}
   ],
   "workspace_members": [
     "path+file:///w/crates/ironafs-a#0.0.0",
@@ -111,6 +111,7 @@ fn member(name: &str, lib: Option<&str>, target_kinds: &[&str]) -> Member {
                     kinds: vec![kind.into()],
                     root: PathBuf::from(format!("/w/crates/{name}/{file}")),
                     required_features: Vec::new(),
+                    test: kind != "custom-build",
                 }
             })
             .collect(),

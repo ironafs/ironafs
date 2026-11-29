@@ -97,6 +97,49 @@ jobs:
         run: cargo --locked xtask check-os
       - name: Prove the site inventory catches planted changes
         run: cargo --locked xtask check-os --self-test
+      - name: Check ignored tests have reachable CI coverage
+        run: |
+          status=0
+          cargo --locked xtask check-ignored > check-ignored.log || status=$?
+          cat check-ignored.log
+          test "$status" -eq 0
+          grep -Eq '^check-ignored: [1-9][0-9]* ignored tests covered by [1-9][0-9]* selecting steps and [0-9]+ child roles?$' check-ignored.log
+      - name: Prove the ignored-test check catches planted failures
+        run: |
+          status=0
+          cargo --locked xtask check-ignored --self-test > check-ignored-self-test.log || status=$?
+          cat check-ignored-self-test.log
+          test "$status" -eq 0
+          count=0
+          for plant in \
+            'stale union member and unselected test' \
+            'filter matches nothing' \
+            'exclusion removes the only candidate' \
+            'always-false matrix guard' \
+            'wrong-target matrix guard' \
+            'unsupported selection' \
+            'unsupported conditional ignore' \
+            'child reason without the fixed form' \
+            'missing child parent' \
+            'unselected child parent' \
+            'missing module input' \
+            'empty inventory and selections' \
+            'child launch removed' \
+            'child role retargeted' \
+            'stale union member with complete coverage' \
+            'missing workflow input' \
+            'same exact name in a second wrong-package invocation' \
+            'command behind a false shell guard' \
+            'unsupported matrix condition' \
+            'child launch behind a dead branch' \
+            'selector printed by a here-document' \
+            'unresolved shell guard' \
+            'command-local build target' \
+            'comment and wrong test binary'; do
+            grep -Fxq "caught: $plant" check-ignored-self-test.log
+            count=$((count + 1))
+          done
+          test "$(grep -c '^caught: ' check-ignored-self-test.log)" -eq "$count"
 
   test:
     name: test

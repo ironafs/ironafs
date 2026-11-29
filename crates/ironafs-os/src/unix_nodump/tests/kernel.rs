@@ -37,7 +37,11 @@ const SET_ID_TEST_ID: u32 = 59_421;
 
 /// The entry test a child runs; it does nothing without a role.
 #[test]
-#[ignore = "run only as a child of the dump-control tests, which select its role"]
+#[ignore = "run only as a child of unix_nodump::tests::kernel::disable_dumps_reads_back_not_dumpable_and_zeroes_both_core_limits, \
+            unix_nodump::tests::kernel::an_exec_resets_the_attribute_to_dumpable_and_disable_dumps_restores_it, \
+            unix_nodump::tests::kernel::an_exec_as_another_user_resets_the_attribute_and_disable_dumps_restores_it, \
+            unix_nodump::tests::kernel::a_set_id_exec_resets_the_attribute_to_suid_dumpable_and_disable_dumps_restores_it, \
+            unix_nodump::tests::kernel::disable_dumps_leaves_no_image_where_an_unprotected_child_leaves_its_marker"]
 fn child() {
     let Some(role) = role() else {
         return;

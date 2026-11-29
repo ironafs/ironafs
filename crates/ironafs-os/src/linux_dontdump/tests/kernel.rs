@@ -23,7 +23,7 @@ const CONTROL: u8 = 22;
 
 /// The entry test a child runs; it does nothing without a role.
 #[test]
-#[ignore = "run only as a child of the dump-exclusion test, which selects its role"]
+#[ignore = "run only as a child of linux_dontdump::tests::kernel::dump_of_an_unprotected_child_holds_its_control_marker_and_not_its_secret_buffer"]
 fn child() {
     let Some(role) = role() else {
         return;

@@ -46,6 +46,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         crate::pure::run(self_test, output)?;
         crate::seams::run(self_test, output)?;
         crate::os::run(self_test, output)?;
+        crate::ignored::run(self_test, output)?;
     }
     // check-abi proves the host's own foreign declarations against its C
     // headers; on a host with none it has nothing to prove (and would fail

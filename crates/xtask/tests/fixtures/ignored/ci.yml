@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: fixture
+on: [push, pull_request]
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Ordinary suite
+        run: cargo nextest run --workspace
+      - name: Marker union
+        run: |
+          markers="cases::marker_a
+          cases::marker_b"
+          filter=$(printf 'test(=%s) | ' $markers)
+          cargo nextest run -p sample --run-ignored only -E "${filter% | }"
+      - name: Privileged union
+        run: |
+          privileged="cases::privileged_a
+          cases::privileged_b"
+          filter=$(printf 'test(=%s) | ' $privileged)
+          cargo nextest run -p sample --run-ignored only -E "${filter% | }"
+  matrix:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            withheld: single
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Single
+        if: ${{ !contains(matrix.withheld, 'single') }}
+        run: |
+          test=cases::single
+          cargo nextest run -p sample --target "$TARGET" --run-ignored only -E "test(=$test)"
+      - name: Sandbox
+        run: |
+          binary=$(cargo test -p sample --lib --target "$TARGET" --locked --no-run --message-format json \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              item = json.loads(line)
+              if item.get("reason") == "compiler-artifact" and item.get("executable") and item.get("profile", {}).get("test"):
+                  print(item["executable"])')
+          sudo systemd-run --quiet --wait --pipe --collect -p RestrictAddressFamilies='~AF_INET6' \
+            "$binary" --ignored --exact cases::ports::sandbox_case
+      - name: Prefix
+        run: |
+          CHECK_PATH=/tmp/fixture \
+            cargo nextest run -p sample --test it --target "$TARGET" \
+            --run-ignored only -E 'test(/^fs::/)'
+          # cargo nextest run -p sample --test it --run-ignored only -E 'test(=fs::size)'
+      - name: Difference
+        run: |
+          for value in 0 1; do
+            sudo env "TARGET=$TARGET" "VALUE=$value" unshare --net -- sh -c '
+              sysctl -q -w net.ipv6.bindv6only="$VALUE" && ip link set lo up &&
+              cargo nextest run -p sample --target "$TARGET" --run-ignored all \
+                -E "test(/^cases::ports::/) - test(/sandbox/)"'
+          done
