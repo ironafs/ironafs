@@ -66,6 +66,7 @@ fn workspace(root: &Path) -> Workspace {
             name: "ironafs-xdr".into(),
             id: "path+file:///w/crates/ironafs-xdr#0.0.0".into(),
             dir: root.join("crates/ironafs-xdr"),
+            manifest_path: PathBuf::new(),
             lib_root: Some(root.join("crates/ironafs-xdr/src/lib.rs")),
             targets: Vec::new(),
             target_kinds: vec!["lib".into()],

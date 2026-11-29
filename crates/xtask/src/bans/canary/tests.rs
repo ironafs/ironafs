@@ -275,6 +275,7 @@ fn package(id: &str, dependencies: &[&str]) -> Package {
         member: true,
         dependencies: dependencies.iter().map(|id| (*id).to_owned()).collect(),
         dev_dependencies: Vec::new(),
+        build_dependencies: Vec::new(),
         target_kinds: vec!["lib".to_owned()],
         links: None,
         features: Vec::new(),
@@ -296,6 +297,7 @@ fn depended_on_reports_a_package_that_depends_on_the_canary() {
     // A development dependency is an edge too.
     let dev = Package {
         dev_dependencies: vec![CANARY.to_owned()],
+        build_dependencies: Vec::new(),
         ..package(OTHER, &[])
     };
     assert_eq!(

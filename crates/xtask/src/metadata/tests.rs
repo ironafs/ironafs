@@ -77,6 +77,7 @@ fn package(name: &str, path: bool, member: bool, dependencies: &[&str]) -> Packa
         member,
         dependencies: dependencies.iter().map(|name| id(name)).collect(),
         dev_dependencies: Vec::new(),
+        build_dependencies: Vec::new(),
         target_kinds: vec!["lib".into()],
         links: None,
         features: Vec::new(),
@@ -97,6 +98,7 @@ fn member(name: &str, lib: Option<&str>, target_kinds: &[&str]) -> Member {
         name: name.into(),
         id: id(name),
         dir: PathBuf::from(format!("/w/crates/{name}")),
+        manifest_path: PathBuf::from(format!("/w/crates/{name}/Cargo.toml")),
         lib_root: lib.map(|file| PathBuf::from(format!("/w/crates/{name}/{file}"))),
         targets: target_kinds
             .iter()
@@ -173,6 +175,7 @@ fn parse_workspace_follows_package_ids_and_keeps_development_edges_apart() {
             packages: vec![
                 Package {
                     dev_dependencies: vec![id("ironafs-c")],
+                    build_dependencies: vec![id("outside")],
                     declarations: a_declarations(),
                     ..package(
                         "ironafs-a",
