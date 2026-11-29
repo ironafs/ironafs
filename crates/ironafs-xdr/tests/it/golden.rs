@@ -15,7 +15,7 @@ use ironafs_xdr::{
 };
 
 use crate::support::heap::Owned;
-use crate::support::{encoded, hex};
+use crate::support::{assert_empty_in_place, encoded, hex};
 use crate::types::{
     BLOB, Blob, ENTRY, Entry, FIVE, FLAG, Five, Flag, INTS, Ints, LABEL, Label, NOTE, Note, PAIR,
     Pair, SHADE, SHADED, Shade, Shaded,
@@ -289,8 +289,7 @@ fn shaded_refuses_default_with_an_explicit_discriminant() {
         for mut out in buffers {
             let before = (out.as_ptr(), out.capacity());
             check(encode_into(value, &mut out).unwrap_err());
-            assert_eq!(out, []);
-            assert_eq!((out.as_ptr(), out.capacity()), before);
+            assert_empty_in_place(&out, before);
         }
     }
 
