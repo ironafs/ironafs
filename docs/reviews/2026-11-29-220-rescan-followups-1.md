@@ -58,13 +58,15 @@ benchmark of planted defects that adopted it
    that makes the reader accept, the diagnostic changed from
    `test.ledger: requests over the memory budget: ()` to the new text (exit
    100 both times); restored, the seven `roundtrip::ledger_` cases pass.
-2. **#225, minor** (`kind: contract`): the 10.6 status table's
+2. **#225, minor** (`origin: pre-existing in the implementation`, `kind:
+   contract`): the 10.6 status table's
    "Pull-request workflow check" row credited CI's pull-request trigger,
    and the "Seam conformance bodies" row the early census, as implemented
    parts of checks they are not part of. Fixed in `4214909`: both
    Implemented cells read "—"; the census stays under "Seam and ban
    census".
-3. **#225, controller** (`kind: correctness`): the "Release-build check of
+3. **#225, controller** (`origin: pre-existing in the implementation`,
+   `kind: correctness`): the "Release-build check of
    the fault feature" row said no supplier had been filed, but
    [#238](https://github.com/ironafs/ironafs/issues/238) is that check.
    Fixed in `4214909`. The controller checked the issue list: no issue
@@ -100,10 +102,23 @@ EXECUTED by each implementer on its branch (macOS arm64, offline, Rust
   self-test; `cargo xtask check-pure` (84 triples) and `--self-test` (42
   plants, 5 controls) exit 0 restored.
 
-EXECUTED by the controller: each issue's package tests on its committed
-branch; on the merged branch, `cargo nextest run --workspace --retries 0
---no-tests fail --locked` and, after #231's withdrawal, `cargo xtask check`
-(results in the pull request). CI runs on the pull request.
+EXECUTED by the controller on 2026-11-29, macOS arm64, Rust 1.100.0: each
+issue's package tests on its committed branch (all passed); at `ab9cf39`,
+`cargo nextest run --workspace --retries 0 --no-tests fail --locked`, exit
+0, 1,268 passed; at `368031c`, after #231's withdrawal, `cargo xtask check`,
+exit 0 (1,260 workspace tests). CI runs on the pull request.
+
+## Whole-change read
+
+A fresh GLM `glm-5.4` (high) session read the whole substantive diff
+`97f2ef5..368031c` (candidate squash tree `88692f89`), capped once at its
+turn limit and resumed in the same session: PASS, no blocker or major, two
+minors in this record (findings 2 and 3 lacked `origin:`; the controller's
+evidence paragraph named no revision, machine or result), fixed in the
+following commit and not re-read, as editorial minors (`docs/workflow.md`
+§3, step 7). It confirmed every `ironafs-xdr` file equals `main`, the merges
+needed no resolution, and the record's commits, files and findings match
+the history.
 
 ## Credit
 
