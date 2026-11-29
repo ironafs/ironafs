@@ -1332,9 +1332,14 @@ encoding is the simulator's specification's.
      [OWN: publication is the first instant the loop could serve the
      message, and each service act is the loop's first act that the
      message required, so the time holds the loop's delay and nothing
-     else.] How the two ends are sampled is section 13, Q19's.
-   - **The bound.** Every message's submission-to-service time is at most
-     W, the **wake bound**, a configuration value, proposed 10 ms [OWN: a
+     else.] The submission-to-service time is elapsed time on the awake
+     clock. How the two ends are sampled, and which observations are
+     unusable, is section 13, Q19's.
+   - **The bound.** W, the **wake bound**, is the maximum
+     submission-to-service time permitted in the idle and
+     sustained-receive production conformance workloads; their design and
+     the pass evidence are section 13, Q19's. W is a configuration value,
+     proposed 10 ms [OWN: a
      fifth of the proposed hand-off margin, by the next bullet]. It is a
      production bound: under the simulator host time is not in the model.
    - **W is at most M,** the hand-off margin (point 4; proposed 50 ms)
