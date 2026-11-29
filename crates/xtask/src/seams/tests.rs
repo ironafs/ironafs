@@ -6,9 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{
-    Sampling, SourceFile, Violation, check, fixtures, renamed_dependencies, self_test, source_file,
-};
+use super::{Sampling, SourceFile, Violation, check, fixtures, renamed_dependencies, self_test};
 use crate::metadata::Member;
 
 const SAMPLING: &[Sampling] = &[Sampling {
@@ -312,8 +310,7 @@ fn deadline_check_refuses_a_from_other_than_the_parameter() {
 #[test]
 fn deadline_check_covers_ironafs_time_outside_the_two_definitions() {
     let definitions = "impl Deadline {\n    pub fn boot_after(now: &Stamp, from: &Stamp, d: Duration) -> Result<Self, DeadlineError> { todo() }\n    pub fn awake_after(now: &Stamp, from: &Stamp, d: Duration) -> Result<Self, DeadlineError> { todo() }\n}\n";
-    let time =
-        |source: &str| source_file("ironafs-time", "src/wait.rs", true, false, source).unwrap();
+    let time = |source: &str| pure_file("ironafs-time", "src/wait.rs", source);
     assert_eq!(check(&[time(definitions)], SAMPLING), []);
     let helper = format!(
         "{definitions}pub fn deadline(now: &Stamp, from: &Stamp, d: Duration) -> Result<Deadline, DeadlineError> {{ Deadline::boot_after(now, from, d) }}\n"

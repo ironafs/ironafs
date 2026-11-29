@@ -6,6 +6,11 @@
 use super::{SourceFile, Violation, source_file};
 
 /// Reads the core crate's default sampling module.
+///
+/// The checker recognizes the sampling function only when the file's crate
+/// matches its `SAMPLING` entry. The unit tests keep `core-crate`
+/// (`core_crate::time::deadline_after`) and the self-test keeps `planted-core`
+/// (`planted_core::time::deadline_after`) to match their respective entries.
 pub(super) fn core(krate: &str, source: &str) -> Result<SourceFile, Violation> {
     core_at(krate, "src/time.rs", source)
 }
