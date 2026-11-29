@@ -123,6 +123,15 @@ const PLANTS: &[Case] = &[
         expect: &["no selected parent for sample/lib:sample::cases::child"],
     },
     Case {
+        name: "feature-gated child parent",
+        source: Some((
+            "#[test]\nfn parent()",
+            "#[cfg(feature = \"std\")]\n#[test]\nfn parent()",
+        )),
+        workflow: None,
+        expect: &["sample/lib:sample::cases::parent: unresolved test cfg or required features"],
+    },
+    Case {
         name: "missing module input",
         source: Some(("", "")),
         workflow: None,
@@ -146,6 +155,12 @@ const PLANTS: &[Case] = &[
     Case {
         name: "child role retargeted",
         source: Some(("command(ENTRY, \"launch\")", "command(ENTRY, \"missing\")")),
+        workflow: None,
+        expect: &["no matching launch for sample/lib:sample::cases::child"],
+    },
+    Case {
+        name: "child role only in a match guard",
+        source: Some(("\"launch\" => {}", "_ if role != \"launch\" => {}")),
         workflow: None,
         expect: &["no matching launch for sample/lib:sample::cases::child"],
     },
@@ -179,6 +194,33 @@ const PLANTS: &[Case] = &[
         workflow: Some((
             "cargo nextest run -p sample --target \"$TARGET\" --run-ignored only -E \"test(=$test)\"",
             "false && cargo nextest run -p sample --target \"$TARGET\" --run-ignored only -E \"test(=$test)\"",
+        )),
+        expect: &["unselected ignored test sample/lib:sample::cases::single"],
+    },
+    Case {
+        name: "literal loop inside a shell conditional",
+        source: None,
+        workflow: Some((
+            "cargo nextest run -p sample --target \"$TARGET\" --run-ignored only -E \"test(=$test)\"",
+            "if false; then\n            for x in 1 2; do :; done\n            cargo nextest run -p sample --target \"$TARGET\" --run-ignored only -E \"test(=$test)\"\n          fi",
+        )),
+        expect: &["unsupported shell control flow for test selection"],
+    },
+    Case {
+        name: "literal loop inside an unproved loop",
+        source: None,
+        workflow: Some((
+            "cargo nextest run -p sample --target \"$TARGET\" --run-ignored only -E \"test(=$test)\"",
+            "for outer in $(printf ''); do\n            for x in 1 2; do :; done\n            cargo nextest run -p sample --target \"$TARGET\" --run-ignored only -E \"test(=$test)\"\n          done",
+        )),
+        expect: &["unsupported shell control flow for test selection"],
+    },
+    Case {
+        name: "command after a brace group exits",
+        source: None,
+        workflow: Some((
+            "cargo nextest run -p sample --target \"$TARGET\" --run-ignored only -E \"test(=$test)\"",
+            "{ exit 1; }\n          cargo nextest run -p sample --target \"$TARGET\" --run-ignored only -E \"test(=$test)\"",
         )),
         expect: &["unselected ignored test sample/lib:sample::cases::single"],
     },
@@ -231,6 +273,18 @@ const PLANTS: &[Case] = &[
         ],
     },
     Case {
+        name: "exported build target",
+        source: None,
+        workflow: Some((
+            "cargo nextest run -p sample --target \"$TARGET\" --run-ignored only -E \"test(=$test)\"",
+            "export CARGO_BUILD_TARGET=x86_64-unknown-linux-musl\n          cargo nextest run -p sample --run-ignored only -E \"test(=$test)\"",
+        )),
+        expect: &[
+            "unresolved exact selector cases::single",
+            "unselected ignored test sample/lib:sample::cases::single",
+        ],
+    },
+    Case {
         name: "comment and wrong test binary",
         source: None,
         workflow: Some(("--test it --target", "--lib --target")),
@@ -264,11 +318,20 @@ fn plant(input: &str, edit: Option<(&str, &str)>) -> String {
 fn fixture(case: Option<&Case>) -> fixture::Fixture {
     let mut fixture = fixture::Fixture::default();
     fixture.add_crate("sample", &[]);
+    fixture.manifest_tail(
+        "sample",
+        "[features]\nstd = []\n\n[[bin]]\nname = \"gated\"\npath = \"src/bin/gated/main.rs\"\nrequired-features = [\"std\"]\n",
+    );
+    fixture.file(
+        "sample",
+        "src/bin/gated/main.rs",
+        Some("fn main() {}\n#[test] fn requires_std() {}\n"),
+    );
     fixture.file(
         "sample",
         "src/lib.rs",
         Some(&format!(
-            "#[cfg(all(test, target_os = \"linux\", not(miri)))]\nmod cases;\n{HARNESS}"
+            "#[cfg(all(test, target_os = \"linux\", not(miri)))]\nmod cases;\n{HARNESS}\n#[cfg(feature = \"std\")]\n#[test] fn feature_gated() {{}}\n"
         )),
     );
     let edit = case.and_then(|case| case.source);

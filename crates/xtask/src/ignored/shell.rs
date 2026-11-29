@@ -78,6 +78,13 @@ enum After {
     And,
     Or,
     Pipe,
+    Background,
+}
+
+enum Loop {
+    Literal,
+    Unproved,
+    Conditional,
 }
 
 #[derive(Debug)]
@@ -96,11 +103,17 @@ pub(super) fn invocations(script: &str, env: &Env) -> Result<Vec<Invocation>, St
     let mut binary = None;
     let mut after = After::End;
     let mut branch = 0_usize;
+    let mut loops = Vec::new();
     let mut unproved_loop = 0_usize;
     let mut live = true;
     let mut and_reachable = Some(true);
-    for Statement { words, after: next } in statements(script)? {
-        let previous = std::mem::replace(&mut after, next);
+    let mut statements = statements(script)?.into_iter().peekable();
+    while let Some(Statement { words, after: next }) = statements.next() {
+        let previous = after;
+        after = match next {
+            After::Background => After::End,
+            next => next,
+        };
         if words.iter().any(|word| word.starts_with("<<")) {
             return Err("unsupported shell here-document".to_owned());
         }
@@ -110,27 +123,23 @@ pub(super) fn invocations(script: &str, env: &Env) -> Result<Vec<Invocation>, St
         }
         let reachable = previous != After::And || and_reachable == Some(true);
         and_reachable = None;
-        let mut args = words.as_slice();
+        let persist_assignments = branch == 0 && previous == After::End;
         let mut local = env.clone();
-        while let Some((word, rest)) = args.split_first() {
-            let Some((name, value)) = assignment(word) else {
-                break;
-            };
-            if name == "binary" && rest.is_empty() && branch == 0 && previous == After::End {
-                binary = executable(value, &local)?;
-            }
-            local.insert(name.to_owned(), value.to_owned());
-            args = rest;
-        }
+        let args = assignments(&words, &mut local, persist_assignments, &mut binary)?;
         let Some((program, rest)) = args.split_first() else {
-            if branch == 0 && previous == After::End {
+            if persist_assignments {
                 env = local;
             }
             continue;
         };
         match program.as_str() {
-            "if" | "case" | "while" | "until" | "function" => {
+            "if" | "case" | "function" => {
                 branch += 1;
+                continue;
+            }
+            "while" | "until" => {
+                branch += 1;
+                loops.push(Loop::Conditional);
                 continue;
             }
             "fi" | "esac" => {
@@ -138,20 +147,36 @@ pub(super) fn invocations(script: &str, env: &Env) -> Result<Vec<Invocation>, St
                 continue;
             }
             "for" => {
-                if !literal_loop(rest) {
+                loops.push(if literal_loop(rest) {
+                    Loop::Literal
+                } else {
                     unproved_loop += 1;
-                }
+                    Loop::Unproved
+                });
                 continue;
             }
             "done" => {
-                if unproved_loop > 0 {
-                    unproved_loop -= 1;
-                } else {
-                    branch = branch.saturating_sub(1);
+                match loops.pop() {
+                    Some(Loop::Unproved) => unproved_loop -= 1,
+                    Some(Loop::Conditional) => branch = branch.saturating_sub(1),
+                    Some(Loop::Literal) | None => (),
                 }
                 continue;
             }
             "exit" | "return" if branch == 0 && previous == After::End => {
+                live = false;
+                continue;
+            }
+            "{" if branch == 0
+                && unproved_loop == 0
+                && previous == After::End
+                && next == After::End
+                && matches!(rest.first().map(String::as_str), Some("exit" | "return"))
+                && statements.peek().is_some_and(|close| {
+                    close.words == ["}"]
+                        && matches!(close.after, After::End | After::And | After::Or)
+                }) =>
+            {
                 live = false;
                 continue;
             }
@@ -555,6 +580,32 @@ fn libtest(args: &[String], binary: Option<&Invocation>) -> Result<Invocation, S
     Ok(invocation)
 }
 
+fn assignments<'a>(
+    words: &'a [String],
+    env: &mut Env,
+    persist: bool,
+    binary: &mut Option<Invocation>,
+) -> Result<&'a [String], String> {
+    let (export, mut args) = match words {
+        [program, rest @ ..] if program == "export" => (true, rest),
+        args => (false, args),
+    };
+    while let Some((word, rest)) = args.split_first() {
+        let Some((name, value)) = assignment(word) else {
+            if export {
+                return Err("unsupported shell export for test selection".to_owned());
+            }
+            break;
+        };
+        if name == "binary" && rest.is_empty() && persist {
+            *binary = executable(value, env)?;
+        }
+        env.insert(name.to_owned(), value.to_owned());
+        args = rest;
+    }
+    Ok(args)
+}
+
 fn assignment(word: &str) -> Option<(&str, &str)> {
     let (name, value) = word.split_once('=')?;
     if name
@@ -670,6 +721,7 @@ fn statements(script: &str) -> Result<Vec<Statement>, String> {
                 }
                 let after = match ch {
                     '&' if chars.next_if_eq(&'&').is_some() => After::And,
+                    '&' => After::Background,
                     '|' if chars.next_if_eq(&'|').is_some() => After::Or,
                     '|' => After::Pipe,
                     _ => After::End,

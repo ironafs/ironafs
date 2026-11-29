@@ -69,6 +69,12 @@ fn harness_imports(tokens: &[Token]) -> BTreeSet<String> {
 }
 
 fn child_roles<'a>(body: &'a [Token], imports: &BTreeSet<String>) -> Vec<&'a str> {
+    enum Arm {
+        Pattern,
+        Guard,
+        Body,
+    }
+
     let statements = statements(body);
     let Some((binding, following)) = statements.split_first() else {
         return Vec::new();
@@ -108,11 +114,20 @@ fn child_roles<'a>(body: &'a [Token], imports: &BTreeSet<String>) -> Vec<&'a str
     };
     let arms = body.get(7..close).unwrap_or_default();
     let mut roles = Vec::new();
+    let mut arm = Arm::Pattern;
     let mut at = 0;
+    let arrow = |at| punct(arms.get(at)) == Some('=') && punct(arms.get(at + 1)) == Some('>');
     while let Some(token) = arms.get(at) {
-        if let Some(role) = literal(Some(token))
-            && (punct(arms.get(at + 1)) == Some('|')
-                || (punct(arms.get(at + 1)) == Some('=') && punct(arms.get(at + 2)) == Some('>')))
+        if arrow(at) {
+            arm = Arm::Body;
+        } else if matches!(arm, Arm::Body) && matches!(punct(Some(token)), Some(',' | '{')) {
+            // A block body can end an arm without a comma.
+            arm = Arm::Pattern;
+        } else if matches!(arm, Arm::Pattern) && ident(Some(token)) == Some("if") {
+            arm = Arm::Guard;
+        } else if matches!(arm, Arm::Pattern)
+            && let Some(role) = literal(Some(token))
+            && (punct(arms.get(at + 1)) == Some('|') || arrow(at + 1))
         {
             roles.push(role);
         }

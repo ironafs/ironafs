@@ -122,19 +122,25 @@ jobs:
             'child reason without the fixed form' \
             'missing child parent' \
             'unselected child parent' \
+            'feature-gated child parent' \
             'missing module input' \
             'empty inventory and selections' \
             'child launch removed' \
             'child role retargeted' \
+            'child role only in a match guard' \
             'stale union member with complete coverage' \
             'missing workflow input' \
             'same exact name in a second wrong-package invocation' \
             'command behind a false shell guard' \
+            'literal loop inside a shell conditional' \
+            'literal loop inside an unproved loop' \
+            'command after a brace group exits' \
             'unsupported matrix condition' \
             'child launch behind a dead branch' \
             'selector printed by a here-document' \
             'unresolved shell guard' \
             'command-local build target' \
+            'exported build target' \
             'comment and wrong test binary'; do
             grep -Fxq "caught: $plant" check-ignored-self-test.log
             count=$((count + 1))

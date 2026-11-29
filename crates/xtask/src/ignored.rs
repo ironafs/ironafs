@@ -87,10 +87,31 @@ impl<'a> Direct<'a> {
             routes: vec![Routes::new(); inventory.tests.len()],
             ..Self::default()
         };
+        let mut parents = BTreeSet::new();
+        for test in &inventory.tests {
+            if let Some(names) = test
+                .ignored
+                .as_deref()
+                .and_then(|reason| reason.strip_prefix(CHILD_PREFIX))
+            {
+                parents.extend(
+                    parent_names(names).split(", ").filter_map(|name| {
+                        find_parent(test, name, inventory).map(|(index, _)| index)
+                    }),
+                );
+            }
+        }
         let mut filters = BTreeMap::new();
         let mut exact = BTreeMap::new();
         for selection in selections {
-            evidence.select(inventory, selection, cfgs, &mut filters, &mut exact);
+            evidence.select(
+                inventory,
+                selection,
+                cfgs,
+                &parents,
+                &mut filters,
+                &mut exact,
+            );
         }
         for ((site, ordinal), matches) in filters {
             if !matches {
@@ -116,6 +137,7 @@ impl<'a> Direct<'a> {
         inventory: &'a Inventory,
         selection: &'a Selection,
         cfgs: &BTreeMap<String, Cfg>,
+        parents: &BTreeSet<usize>,
         filters: &mut BTreeMap<InvocationKey<'a>, bool>,
         exact: &mut BTreeMap<(InvocationKey<'a>, &'a str), bool>,
     ) {
@@ -137,19 +159,19 @@ impl<'a> Direct<'a> {
                 exact.entry((key, name)).or_insert(false);
             }
         }
-        for (test, routes) in inventory.tests.iter().zip(&mut self.routes) {
+        for (index, (test, routes)) in inventory.tests.iter().zip(&mut self.routes).enumerate() {
             if !selected(invocation, test) {
                 continue;
             }
             match available(test, cfg) {
-                Ok(false) => continue,
-                Err(why) => {
+                Err(why) if test.ignored.is_some() || parents.contains(&index) => {
                     let violation = format!("{site}: {}: {why}", test.id);
                     if !self.violations.contains(&violation) {
                         self.violations.push(violation);
                     }
                     continue;
                 }
+                Ok(false) | Err(_) => continue,
                 Ok(true) => (),
             }
             if let Some(found) = filters.get_mut(&key) {
@@ -294,13 +316,7 @@ fn show_targets(targets: &BTreeSet<&str>) -> String {
     )
 }
 
-fn child_routes(
-    test: &Test,
-    parents: &str,
-    inventory: &Inventory,
-    direct: &[Routes<'_>],
-    cfgs: &BTreeMap<String, Cfg>,
-) -> Result<Vec<String>, Vec<String>> {
+fn parent_names(parents: &str) -> String {
     // Rust uses a backslash followed by a line break to continue a string.
     // The token reader preserves the spelling; only that escape is needed
     // by the fixed annotation.
@@ -310,25 +326,43 @@ fn child_routes(
     for segment in segments {
         parents.push_str(segment.trim_start());
     }
+    parents
+}
+
+fn find_parent<'a>(
+    child: &Test,
+    name: &str,
+    inventory: &'a Inventory,
+) -> Option<(usize, &'a Test)> {
+    inventory.tests.iter().enumerate().find(|(_, parent)| {
+        parent.id.package == child.id.package
+            && parent.id.kind == child.id.kind
+            && parent.id.binary == child.id.binary
+            && parent.id.name == name
+    })
+}
+
+fn child_routes(
+    test: &Test,
+    parents: &str,
+    inventory: &Inventory,
+    direct: &[Routes<'_>],
+    cfgs: &BTreeMap<String, Cfg>,
+) -> Result<Vec<String>, Vec<String>> {
     let mut had_selected = false;
     let mut found = Vec::new();
     let mut problems = Vec::new();
-    for name in parents.split(", ") {
+    for name in parent_names(parents).split(", ") {
         if !shell::test_name(name) {
             problems.push(format!("{}: unsupported child reason", test.id));
             continue;
         }
-        let Some((parent, routes)) = inventory.tests.iter().zip(direct).find(|(parent, _)| {
-            parent.id.package == test.id.package
-                && parent.id.kind == test.id.kind
-                && parent.id.binary == test.id.binary
-                && parent.id.name == name
-        }) else {
+        let Some((index, parent)) = find_parent(test, name, inventory) else {
             problems.push(format!("{}: missing child parent {name}", test.id));
             continue;
         };
         let mut compatible = Routes::new();
-        for (site, targets) in routes {
+        for (site, targets) in direct.get(index).into_iter().flatten() {
             for target in targets {
                 let Some(cfg) = cfgs.get(*target) else {
                     continue;
