@@ -2798,21 +2798,26 @@ real platforms.
   point 5), under this page's issue; its code carries into the simulator.
   If it cannot, C3's trigger fires and C3 reopens before the rest is
   written. Tracked in issue #71.
-- **Q12. Coding standards rule 18** still describes async code, which C3
-  forbids; ADR 0004's Consequences say it is reworded for threads,
-  deadlines and cancel tokens. Proposed text, class S:
-  "18. **Threads, deadlines and cancellation.** No async code (C3).
-  Threads are spawned only by the thin drivers and `ironafsd` (C39, point
-  1), never by the core. Operation code waits only through `Clock::wait`,
-  on a `Deadline`, with a `Cancel`. `Disk` calls take neither, and a
-  request stuck behind one is completed at its deadline by its owner on
-  the ingress side. Drivers' own readiness waits and joins follow their
-  crate's design. No core lock is held at a yield point of the seams
-  specification. Network and IPC I/O has a timeout. Shutdown is a
-  `Cancel` given to every loop, then a join, and core code never relies
-  on `Drop` for I/O." Blocks: nothing on this page; rule 18 is reworded
-  before the first core loop is written. Tracked in issue #71 until its
-  own class S issue is filed.
+- **Q12. Coding standards rule 18. Settled** (issue #200). Rule 18,
+  "Threads, deadlines and cancellation"
+  ([coding standards](../coding-standards.md), rule 18), now says what
+  this question proposed: operation code in ordinary blocking style
+  against the seams, with standard-library threads and no async runtime
+  (C3); threads spawned in production only by `ironafsd` and the thin
+  drivers, the core never spawning or sleeping (C39, point 1; O45, point
+  5); the core's blocking points those of section 3, point 2, with
+  `Clock::wait`, `Rpc::call` and `Rpc::accept` taking a deadline and a
+  cancel token and `Disk` calls taking neither; a request whose worker is
+  held in a `Disk` call or an `Rpc` wait completed at its deadline by its
+  ingress-side owner (5.7, point 4); drivers' readiness waits and joins
+  following their crate's design; no core lock held at a yield point
+  (5.3, 5.6); a timeout on network and IPC I/O; shutdown as a `Cancel`
+  given to every loop, then a join by its spawner; and no reliance on
+  `Drop` for I/O. It says "no async runtime" where the proposal said "no
+  async code", and rule 14 still describes assertion helpers written as
+  `async fn`; neither lets async code into the core, since C3, point 3,
+  and rule 18's first sentence require ordinary blocking style [OWN].
+  Blocks: nothing.
 - **Q14. Waking the production `rx` loop** (5.4, point 9). A loop over the
   standard library alone can own both sockets non-blocking and sample
   them on a bounded interval (C30, point 2); a readiness wait over the
