@@ -5,6 +5,7 @@
 //! workspace's own seeded generator and shrinker.
 
 use std::fmt::Debug;
+use std::panic::{UnwindSafe, catch_unwind};
 
 use ironafs_test_support::{Property, Source};
 use ironafs_xdr::{
@@ -12,8 +13,9 @@ use ironafs_xdr::{
     decode, encode, encode_into, encoded_len,
 };
 
+use crate::decode_invariants::assert_ledger_byte_bounds;
 use crate::support::heap::{Append, Gather, Owned};
-use crate::support::{self, hex, sealed_bytes, size, traced};
+use crate::support::{self, assert_empty_in_place, hex, sealed_bytes, size, traced};
 use crate::types::{
     BLOB, Blob, DEEP, Deep, ENTRY, EVERY, Entry, Every, FIVE, Five, INTS, Ints, LABEL, Label,
     NAMES, NOTE, Names, Note, PAIR, Pair, SHADE, SHADED, SOLOS, Sealed, Shade, Shaded, Solos, TAGS,
@@ -24,14 +26,6 @@ use crate::types::{
 trait Tested: for<'a> Decode<'a> + Encode + MessageType + PartialEq + Debug {}
 
 impl<T: for<'a> Decode<'a> + Encode + MessageType + PartialEq + Debug> Tested for T {}
-
-/// The heap ratio and reservation ratio of `T`.
-fn ratios<T: Tested>() -> (u64, u64) {
-    (
-        <T as Decode<'static>>::HEAP_RATIO.unwrap(),
-        <T as Decode<'static>>::RESERVATIONS.unwrap(),
-    )
-}
 
 /// How an input is made from a valid encoding.
 #[derive(Debug)]
@@ -77,20 +71,88 @@ fn mutate(mut bytes: Vec<u8>, mutation: &Mutation) -> Vec<u8> {
 #[track_caller]
 fn check_ledger<T: Tested>(message: &Message, length: usize, accepted: bool, seen: &[Reservation]) {
     assert_eq!(*message, T::MESSAGE, "the row is the type's own");
-    let (heap_ratio, reservations) = ratios::<T>();
+    assert_ledger_byte_bounds(message, length, T::HEAP_RATIO, accepted, seen);
+    let reservations = T::RESERVATIONS.unwrap();
     let length = u64::try_from(length).unwrap();
-    let total: u64 = seen.iter().map(|reservation| reservation.bytes).sum();
-    assert!(total <= message.budget, "requested {total} over budget");
-    if accepted {
-        assert!(
-            total <= heap_ratio * length,
-            "requested {total} over r × {length}"
-        );
-    }
     let count = u64::try_from(seen.len()).unwrap();
     assert!(
         count <= reservations * length / 4,
         "{count} reservations over q × {length} ÷ 4"
+    );
+}
+
+const LEDGER_CONTROL: Message = Message {
+    name: "test.ledger",
+    cap: 16,
+    budget: 12,
+};
+
+fn request(bytes: u64) -> Reservation {
+    Reservation {
+        bytes,
+        name: "test.ledger.item",
+    }
+}
+
+#[track_caller]
+fn assert_ledger_panic(check: impl FnOnce() + UnwindSafe, expected: &str) {
+    let panic = catch_unwind(check).expect_err(expected);
+    assert_eq!(
+        panic.downcast_ref::<String>().map(String::as_str),
+        Some(expected)
+    );
+}
+
+#[test]
+fn ledger_accepts_bytes_at_both_bounds() {
+    let seen = [request(4), request(8)];
+    assert_ledger_byte_bounds(&LEDGER_CONTROL, 6, Some(2), true, &seen);
+    assert_ledger_byte_bounds(&LEDGER_CONTROL, 4, Some(2), false, &seen);
+}
+
+#[test]
+fn ledger_refuses_accepted_input_over_the_heap_ratio() {
+    assert_ledger_panic(
+        || assert_ledger_byte_bounds(&LEDGER_CONTROL, 4, Some(2), true, &[request(9)]),
+        "test.ledger: requests over r × L on an accepted input",
+    );
+}
+
+#[test]
+fn ledger_allows_rejected_input_over_the_heap_ratio() {
+    assert_ledger_byte_bounds(&LEDGER_CONTROL, 4, Some(2), false, &[request(9)]);
+}
+
+#[test]
+fn ledger_refuses_accepted_input_over_budget() {
+    assert_ledger_panic(
+        || assert_ledger_byte_bounds(&LEDGER_CONTROL, 8, Some(2), true, &[request(13)]),
+        "test.ledger: requests over the memory budget",
+    );
+}
+
+#[test]
+fn ledger_refuses_rejected_input_over_budget() {
+    assert_ledger_panic(
+        || assert_ledger_byte_bounds(&LEDGER_CONTROL, 8, Some(2), false, &[request(13)]),
+        "test.ledger: requests over the memory budget",
+    );
+}
+
+#[test]
+fn ledger_refuses_total_overflow() {
+    let seen = [request(u64::MAX), request(1)];
+    assert_ledger_panic(
+        || assert_ledger_byte_bounds(&LEDGER_CONTROL, 4, Some(2), false, &seen),
+        "test.ledger: requests over the memory budget",
+    );
+}
+
+#[test]
+fn ledger_refuses_heap_bound_overflow() {
+    assert_ledger_panic(
+        || assert_ledger_byte_bounds(&LEDGER_CONTROL, 2, Some(u64::MAX), true, &[]),
+        "test.ledger: requests over r × L on an accepted input",
     );
 }
 
@@ -293,8 +355,7 @@ fn encoder_refuses_what_decoder_rejects() {
     let mut out = vec![0xaa; 32];
     let before = (out.as_ptr(), out.capacity());
     assert_eq!(encode_into(&over_bound, &mut out), Err(refused));
-    assert_eq!(out, []);
-    assert_eq!((out.as_ptr(), out.capacity()), before);
+    assert_empty_in_place(&out, before);
     let mut bytes = hex("00000021");
     bytes.append_all([0; 36]);
     let rejected = decode::<Note>(&bytes).unwrap_err();
