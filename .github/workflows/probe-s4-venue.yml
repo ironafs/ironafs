@@ -71,6 +71,17 @@ jobs:
             if [ -e "$f" ] || [ -L "$f" ]; then printf 'FOUND (target/.cargo): %s\n' "$f"; status=1; fi
           done
           if [ -L "$root/target" ]; then printf 'LINK: %s\n' "$root/target"; status=1; fi
+          # The directories check-fault creates below target/ and the
+          # temporary directory (its self-test and private stages).
+          mkdir -p "$root/target/xtask-self-test" "$tmp_real/xtask-self-test"
+          for d in "$root/target/xtask-self-test" "$tmp_real/xtask-self-test"; do
+            if [ -L "$d" ]; then printf 'LINK: %s\n' "$d"; status=1; fi
+            for f in "$d/.cargo/config" "$d/.cargo/config.toml"; do
+              if [ -e "$f" ] || [ -L "$f" ]; then printf 'FOUND (created dir): %s\n' "$f"; status=1; fi
+            done
+            case $d in *[[:space:]]*) printf 'WHITESPACE: %s\n' "$d"; status=1;; esac
+            printf 'created directory (physical): %s\n' "$(cd "$d" && pwd -P)"
+          done
           [ -d "$root/target" ] || { printf 'MISSING: %s\n' "$root/target"; status=1; }
           check_configs "temporary-directory ancestor" < <(ancestors "$tmp_real")
           case $root in *[[:space:]]*) printf 'WHITESPACE: repository path\n'; status=1;; esac
