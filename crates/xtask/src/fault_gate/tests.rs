@@ -167,3 +167,117 @@ fn a_stop_is_missing_with_exit_2_or_refused_with_exit_1() {
         "check-fault found 1 violations:\n  text stage: changed"
     );
 }
+
+/// A build directory holding a test executable and its dep-info file at
+/// the compilation's outputs, and the compilation; a workspace root holds
+/// the disk's four source files of build A.
+fn build_dir(case: &str) -> (std::path::PathBuf, super::witness::Compilation) {
+    let base =
+        crate::fixture::fresh_dir(&std::env::temp_dir(), &format!("fault-outputs-{case}")).unwrap();
+    std::fs::create_dir_all(&base).unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
+    let out = base.join("build/out");
+    let compilation = super::witness::Compilation {
+        cwd: base.join("root"),
+        out_dir: out.clone(),
+        extra_filename: "-1".to_owned(),
+        cfgs: Vec::new(),
+        settings: Vec::new(),
+    };
+    let (executable, dep_info) = super::witness::outputs(&compilation);
+    let sources = super::Build::A.sources();
+    let listed: Vec<String> = sources
+        .iter()
+        .map(|file| format!("{}/{file}", held::DIR))
+        .collect();
+    for file in &listed {
+        crate::fixture::write_file(&base.join("root").join(file), "").unwrap();
+    }
+    let field = listed.join(" ");
+    let mut text = format!(
+        "{}: {field}\n\n{}: {field}\n\n",
+        dep_info.display(),
+        executable.display()
+    );
+    for file in &listed {
+        text.push_str(file);
+        text.push_str(":\n");
+    }
+    crate::fixture::write_file(&executable, "").unwrap();
+    crate::fixture::write_file(&dep_info, &text).unwrap();
+    (base, compilation)
+}
+
+fn expect(base: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    (base.join("build"), base.join("root").join(held::DIR))
+}
+
+#[test]
+fn outputs_and_dep_info_pass_in_the_build_directory() {
+    let (base, compilation) = build_dir("pass");
+    let (build, member) = expect(&base);
+    let expect = super::Expect {
+        package_id: "x",
+        member_dir: &member,
+        build_dir: &build,
+    };
+    super::outputs_in_build_dir(&expect, &compilation).unwrap();
+    super::dep_info(&expect, &compilation, super::Build::A).unwrap();
+    crate::fixture::remove_dir(&base).unwrap();
+}
+
+#[test]
+fn outputs_refuse_an_executable_outside_the_build_directory_or_a_second_dep_info() {
+    let (base, compilation) = build_dir("outside");
+    let (_, member) = expect(&base);
+    let elsewhere = base.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let outside = super::Expect {
+        package_id: "x",
+        member_dir: &member,
+        build_dir: &elsewhere,
+    };
+    assert_eq!(
+        super::outputs_in_build_dir(&outside, &compilation).unwrap_err(),
+        "the executable is outside this build's build directory"
+    );
+    let (build, _) = expect(&base);
+    let (_, dep_info) = super::witness::outputs(&compilation);
+    crate::fixture::write_file(&build.join("again").join(dep_info.file_name().unwrap()), "")
+        .unwrap();
+    let inside = super::Expect {
+        package_id: "x",
+        member_dir: &member,
+        build_dir: &build,
+    };
+    assert_eq!(
+        super::outputs_in_build_dir(&inside, &compilation).unwrap_err(),
+        "2 files in this build's build directory are named as the dep-info file"
+    );
+    crate::fixture::remove_dir(&base).unwrap();
+}
+
+#[test]
+fn dep_info_refuses_a_missing_file_and_entry_in_build_a() {
+    let (base, compilation) = build_dir("missing");
+    let (build, member) = expect(&base);
+    let expect = super::Expect {
+        package_id: "x",
+        member_dir: &member,
+        build_dir: &build,
+    };
+    let (_, dep_info) = super::witness::outputs(&compilation);
+    let text = std::fs::read_to_string(&dep_info).unwrap();
+    let entry = format!("{}/{}", held::DIR, held::ENTRY);
+    std::fs::write(&dep_info, format!("{text}{entry}:\n")).unwrap();
+    assert_eq!(
+        super::dep_info(&expect, &compilation, super::Build::A).unwrap_err(),
+        "entry.rs is a source input of build A"
+    );
+    std::fs::remove_file(&dep_info).unwrap();
+    assert_eq!(
+        super::dep_info(&expect, &compilation, super::Build::A).unwrap_err(),
+        "the dep-info file cannot be read"
+    );
+    crate::fixture::remove_dir(&base).unwrap();
+}
