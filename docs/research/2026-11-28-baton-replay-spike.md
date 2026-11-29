@@ -3,10 +3,11 @@
 
 # Spike: a two-task baton scheduler and two-process replay
 
-**This is a spike.** It ships nothing and no IronAFS crate holds its code
-([specs README](../specs/README.md), "Status": "Code that implements a
-`draft` specification does not merge, except a spike that says so and is
-not shipped"). It answers the first part of the seams and scheduling
+**This is a spike.** It ships nothing and no IronAFS crate holds its code.
+Its code is not in the repository; if it is ever merged, it is under the
+draft-specification exception ([specs README](../specs/README.md),
+"Status": "Code that implements a `draft` specification does not merge,
+except a spike that says so and is not shipped"). It answers the first part of the seams and scheduling
 specification's section 13, Q11, and does not close it (section 5 below).
 Labels follow this directory's [README](README.md). Section and point
 numbers without a document name are those of
@@ -51,21 +52,25 @@ at commit `d665f3a`. Nothing else.
 - **Trace:** text lines in a fixed form (a version line with the seed,
   each decision, each task event, a terminal event), written to standard
   output at the end. No time, address, thread id or host value enters it.
-- **Strict replay** (5.6, point 11): reads the decision records from a
-  trace, feeds the logged indices, compares each decision's enabled list
-  with the record, treats a decision past the end of the log or records
-  left unused as a divergence, and compares the replayed trace with the
-  original byte for byte.
+- **A replay command,** narrower than 5.6, point 11's strict replay: it
+  reads the decision records from a trace, feeds the logged indices,
+  compares each decision's enabled list with the record during the run,
+  treats a decision past the end of the log or records left unused as a
+  divergence, and compares the replayed trace with the original byte for
+  byte at the end only, not after every step.
 - **Control:** a flag that writes the process id into one task event, so
   the two-process comparison is shown to catch a host value.
 - **Tests:** an integration test that runs every case as a child process
   of the built binary.
 
-Source SHA-256: `main.rs`
-`4223731f77b97a60044d3a008dbabc6126cd7bd58ef67d2bd39520334a44b580`, the
-test `d87a4fa0b8462d32dc55769d05f7e48744901be29e9d3ac1f6c3598f0bfdd73c`,
-`Cargo.lock` `589359debfec8c2dab3b6c1c72f77b76e5d839d6d249818dff97c1c23c3087e9`.
-The source is to be committed with this record if it is kept.
+Source SHA-256, the evidence this record keeps: `main.rs`
+`4223731f77b97a60044d3a008dbabc6126cd7bd58ef67d2bd39520334a44b580` and
+the test `d87a4fa0b8462d32dc55769d05f7e48744901be29e9d3ac1f6c3598f0bfdd73c`.
+The manifest names the two crates by path, with no revision. MISSING:
+the lockfile is not kept with this record (its SHA-256 was
+`589359debfec8c2dab3b6c1c72f77b76e5d839d6d249818dff97c1c23c3087e9`), and
+no check recorded that the path dependencies' checkout was at
+`d665f3a` when the spike was built.
 
 ## 3. Results
 
@@ -75,8 +80,9 @@ repository's pin), target `aarch64-apple-darwin`, release and dev
 profiles, repository revision `d665f3a`.
 
 1. **Seed sweep** (`spike71 sweep 256`, in one process, so not evidence
-   of determinism): 126 seeds fail, 130 pass. First failing: 0, 6, 7, 8;
-   first passing: 1, 2, 3, 4. Both orders of the race are reached.
+   of determinism): 126 lost-update outcomes and 130 successful outcomes.
+   First failing seeds: 0, 6, 7, 8; first passing: 1, 2, 3, 4. The sweep
+   counts outcomes only, not interleavings.
 2. **Two-process replay of the failing seed.** `spike71 run 0`, run twice
    as separate processes: both exit 1, both traces end
    `end FAIL lost-update cell=1`, `cmp` finds them identical, SHA-256
@@ -110,7 +116,7 @@ profiles, repository revision `d665f3a`.
    gave the same bytes for seed 0.
 4. **A different seed passes.** `spike71 run 1` exits 0 and ends
    `end ok cell=2`.
-5. **Strict replay.** `spike71 replay` of seed 0's trace exits 1 and
+5. **The replay command.** `spike71 replay` of seed 0's trace exits 1 and
    prints the original bytes exactly. The same trace with its last
    decision record removed is refused as a divergence (exit 3).
 6. **The control is caught.** Two processes of
@@ -118,15 +124,20 @@ profiles, repository revision `d665f3a`.
 7. **Tests.** `cargo test` and `cargo test --release`: 4 passed, 0
    failed (`failing_seed_reproduces_byte_identically_in_two_processes`,
    `a_different_seed_passes`,
-   `strict_replay_of_the_failing_trace_matches`,
+   `strict_replay_of_the_failing_trace_matches`, which runs the replay
+   command, not strict replay,
    `planted_host_read_breaks_two_process_replay`). The test finds its
    failing and passing seeds by running the binary, so it does not
    hard-code the seed stream.
 
-**Finding:** on this target and toolchain, a thread-per-task baton
-scheduler with a seeded choice reproduces a planted failing schedule
-byte for byte in separate processes. C3's trigger does not fire on this
-evidence.
+**Finding** (EXECUTED, items 2 to 6): on this target and toolchain, a
+thread-per-task baton scheduler with a seeded choice gave the same trace
+bytes in separate processes for one seed, a planted lost update
+included (a cross-process determinism check); and the replay command
+reproduced that trace from its decision log, with the narrower checks
+of section 2. This is not strict replay as 5.6, point 11, defines it.
+C3's trigger is about the M2a simulator, and this spike leaves it
+untested.
 
 ## 4. What carries into the simulator
 
@@ -139,32 +150,39 @@ INFERRED from the results:
   per decision, a one-entry draw included, keeps the stream aligned with
   the decision log. The modulo draw has a bias the simulator may replace;
   the replay claim does not depend on it.
-- Logging the whole enabled list per decision is what lets strict replay
-  stop at the first differing decision rather than at the end.
+- Logging the whole enabled list per decision is what lets a replay stop
+  at the first differing decision rather than at the end.
 - The two-process comparison needs its control: without one, a passing
   comparison does not show that a host value would have been caught.
 
 ## 5. What the spike does not show (MISSING)
 
-Q11 stays open until these are met, under a reviewed seams contract or a
-spike that lands as one:
+Q11 stays open. These are met under a reviewed seams contract, or by a
+spike merged under the draft-specification exception, one that says it
+is a spike and is not shipped:
 
 - **No seam in the loop.** The operation calls no `Clock`, `Rpc` or
   `Disk`, and no yield point of 5.6, point 3: its yields are explicit.
   Virtual time, step cost, deadlines and the mandatory deadline timers
   (5.6, points 6 and 7) are not exercised.
-- **The full hand-off cases of 10.5, point 6** are not planted: a grant
+- **The hand-off cases of 10.5, point 6** are not planted: a grant
   before the gate is possible but not forced, there are no spurious
-  notifications, no lost-wake case, no panic in a task, no watchdog.
+  notifications, no lost-wake case, no task ending during shutdown, no
+  panic in a task, no watchdog, and no race between a task and a world
+  event.
+- **The replay plants of 10.5, point 5** are not run, except a log one
+  record short: no changed chosen entry, no changed unchosen entry with
+  the same length and choice, no changed reply byte, no log with one
+  record extra, and no seam error carrying an operating-system message.
 - **No fairness rule, no world events, no crash or restart** (5.6,
   points 6 and 8).
 - **The trace is text, not the canonical encoding** of 5.6, point 11(c),
   and there is no error vocabulary. No golden fixture is committed.
-- **Strict replay compares the trace at the end,** not after every step;
-  a divergence exits the process without tearing tasks down.
+- **The replay command compares the trace at the end,** not after every
+  step; a divergence exits the process without tearing tasks down.
 - **One target only** (`aarch64-apple-darwin`). Replay is claimed per
   target triple (section 13, Q7); the other targets are not run.
-- **No race witness** (5.6, point 6): the two orders are counted over the
-  sweep, not read from a named critical window.
+- **No race witness** (5.6, point 6): the sweep counts outcomes, and no
+  order is read from a named critical window.
 - The Rust panic and unwinding behaviour the simulator relies on
   (section 13, Q16) is not tested: no task panics.

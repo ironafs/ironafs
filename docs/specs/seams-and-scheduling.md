@@ -14,10 +14,7 @@ point 2 (the call-site check now covering
 `ironafs-time`, which `cfg(test)` code it leaves out, the sampling
 function found by its full path, the exact fresh-sample form and its
 `Clock` parameter test, the second net's two configuration files, and
-which plants are judged by line), and section 9's plants. Amended
-for #71's remaining items: 5.4, point 9's wake bound, and section 13's
-Q11 (the first spike's record), Q12 (settled by coding standards rule
-18) and Q14.
+which plants are judged by line), and section 9's plants.
 
 Kind: behaviour (interface shapes and orderings, no byte layout). Class:
 S. Every operation, the cache's durable writes and the simulator's gate
@@ -1321,75 +1318,95 @@ encoding is the simulator's specification's.
    bound on an idle loop and under sustained receive load.
    - **What is bounded.** The **submission-to-service time** of one
      ingress message: a submission on the status, data or store lane, or
-     an abandon wake, close or shutdown on the control lane (point 8). It
-     runs from the moment the `Queue::push` that admitted the message
-     returns, so the message is visible to the loop, to the moment the
-     `rx` loop first serves it: pops it and, for a submission, makes
-     point 4's first arbitration of it; for a control message, acts on
-     it. Both moments are `Clock::sample`s on the awake clock, on which
-     the endpoint's own timers run (C37, point 1). A pair of samples
-     whose episode counts differ (5.3, point 2) is excluded from the
-     bound and counted: a suspend between push and service is the
-     host's, not the loop's.
-   - **The bound.** Every message's submission-to-service time is at
-     most W, the **wake bound**: a configuration value, proposed 10 ms
-     [OWN], on an idle loop and under sustained receive load alike, and
-     whatever the endpoint's next timer is.
-   - **Where it comes from** [OWN: each follows from a decision on this
-     page or in ADR 0004]:
-     - **W is at most M, the hand-off margin** (point 4; proposed 50 ms).
-       A call admitted with more than M + W left on its deadline's clock
-       then reaches its first arbitration with at least M left, so the
-       margin decides whether it is handed, never the loop's delay in
-       seeing it: no call is settled `NotSent(Deadline)` only because
-       the loop had not looked. The proposed W is a fifth of M, so a
-       call needs at most 1.2 M at admission for that to hold. If M is
-       changed by its measurement, W stays at or below it.
-     - **The verdict horizon is at least W + M.** The caller's verdict
-       wait (point 4, "The caller's side") is served through an abandon
-       wake on the control lane, one ingress message, then one hold of
-       the guard, which M is sized far above. So a loop that meets W
-       answers before the horizon, and the event for an owner that is
-       stuck is left to a defect.
-     - **Nothing in the core can delay the loop.** The `rx` thread takes
-       no core lock (C30, point 2), and the guard and send lock are held
-       only for one clock sample and one non-blocking send (point 4).
-       What can hold the loop past W is its own reading of the sockets,
-       which is why the mechanism is the `ironafs-net` design's.
-   - **What a measurement shows.** Against the production `rx` thread,
-     through the `Rpc` conformance body (5.9, point 4), on each platform
-     the design claims, for each candidate mechanism:
-     - two conditions: an idle loop (no datagrams arriving, no timer due
-       before the measurement ends), and sustained receive load (synthetic
-       datagrams offered faster than the loop drains them, so its sockets
-       are never empty during the measurement, including datagrams for no
-       live call);
-     - in each, at least 10 000 ingress messages (proposed), on every
-       lane, at seeded gaps;
-     - the report gives, per condition, the maximum and the 99.9th
-       percentile of the submission-to-service time, the count of excluded
-       pairs, the datagrams read and dropped, and, on the idle loop, the
-       loop's CPU time and wake-ups per second;
-     - the bound holds when the maximum is at most W. A maximum over W
-       fails the mechanism on that platform, not W; W changes only by an
-       amendment of this point.
-   - **Under the simulator** no host time passes between push and
-     service: the push raises the `rx` task's signal without a yield
-     (point 7), and fairness serves the enabled task within k + m counted
-     decisions (5.6, point 6). W is a production bound only.
+     an abandon wake, close or shutdown on the control lane (point 8)
+     [OWN: these are every message the loop must see before its next
+     timer]. It starts when the message is published on its lane: a
+     sample the submitter takes immediately before the `Queue::push`
+     that publishes it, counted only if the push succeeds, so the start
+     is never after the publication and time the message spends queued
+     is inside the measure, even if the loop takes it before the push
+     returns. It finishes:
+     - for a submission, when the owner's first arbitration of it (point
+       4) completes;
+     - for an abandon wake, when the owner publishes the call's verdict,
+       or observes a verdict already published;
+     - for a close or shutdown, when the owner's settlement action for it
+       begins.
+
+     Both are `Clock::sample`s on the awake clock, on which the
+     endpoint's own timers run (C37, point 1). A pair counts only if both
+     samples are valid and carry the same episode count (5.3, point 2);
+     an unavailable sample and an episode change (a detected suspend, a
+     regression, a failed read or a wall jump) are excluded and reported
+     separately [OWN: the bound is on the loop's delay, which a clock
+     fault or a suspend between the samples does not measure]. A message
+     admitted and never served by the end of the measurement is a
+     failure, never an exclusion.
+   - **The bound.** Every counted pair's submission-to-service time is at
+     most W, the **wake bound**: a production conformance limit under the
+     workloads below, and a configuration value, proposed 10 ms [OWN: a
+     fifth of the proposed hand-off margin, by the next bullet].
+   - **What it gives the margin** [OWN]. W is at most M, the hand-off
+     margin (point 4; proposed 50 ms), as a cap. The result it gives is
+     narrow: if at least M + W remains on the deadline's clock when a
+     submission is published, and no more than W elapses **on the
+     deadline's clock** before its first arbitration's `pre` sample, that
+     arbitration has at least M left. Nothing more follows from it: a
+     boot-clock deadline can lose more than W while the awake clock
+     advances W, and a later send attempt of the same call arbitrates
+     again under point 4.
+   - **The verdict wait budget** [OWN, proposed]. The caller's verdict
+     horizon (point 4, "The caller's side") is on the awake clock,
+     counted from a fresh sample taken after the wake is posted, with a
+     proposed budget of W + M. It is a budget, not a proof: preemption
+     (point 4), contention on the guard or the send lock, and a verdict
+     published at or after the horizon (5.3, point 4) can each exceed it,
+     and then the caller returns `NoReply` and the event is logged, as
+     point 4 says.
+   - **What a measurement shows** (production only). Against the
+     production `rx` thread, through the `Rpc` conformance body (5.9,
+     point 4), on each platform the design claims, for each candidate
+     mechanism [OWN: the conditions are the two ends the bound must hold
+     between, with the loop's own work in each; the counts are proposed]:
+     - **an idle loop:** no datagrams arriving, and no endpoint timer due
+       during the measurement, so the wake path alone is measured;
+     - **a loaded loop:** synthetic datagrams offered faster than the
+       loop drains them, including datagrams for no live call, with
+       evidence that the condition held for the whole measurement from
+       counts the loop itself keeps (each drain ended at the drain bound,
+       not at an empty socket); ingress messages published in bursts
+       while the loop is still serving earlier ones, so they queue; and
+       endpoint timers falling due during the measurement;
+     - in each condition, at least 10 000 counted pairs on every lane
+       (proposed); a lane with fewer fails the measurement;
+     - the report gives, per lane and condition, the maximum and the
+       99.9th percentile, the unavailable samples, the episode changes
+       and the messages never served; per condition, the datagrams the
+       loop read and the datagrams the loop dropped, as the loop counts
+       them; and, on the idle loop, the loop's CPU time and wake-ups per
+       second. Kernel receive-buffer drop counts are not required: whether
+       they can be read is MISSING ([rx.md](rx.md), section 13, Q6);
+     - every counted pair over W is a failure of the mechanism on that
+       platform, not of W; W changes only by an amendment of this point.
+   - **Under the simulator** host time is not in the model: the push
+     raises the `rx` task's signal without a yield (point 7), and k + m
+     counted decisions bound when a continuously enabled task is
+     dispatched (5.6, point 6). W does not apply there.
    - **What the `ironafs-net` design decides** (section 13, Q14): the
-     mechanism, either sampling the non-blocking sockets on an interval
-     short enough that the interval plus one bounded drain fits W, or a
-     readiness wait over the sockets and a loopback wake socket, which
-     needs an `ironafs-os` site added by ADR 0005's amendment rule before
-     it is called; the bounded drain itself (the most datagrams the loop
-     reads before it looks at the ingress again, and why that fits W
-     under load); and the measurements above. What the design assumes
-     about each operating system's UDP sockets (whether a receive error
-     can stop the loop, how ICMP and asynchronous errors are reported,
-     how the IPv6 socket is made IPv6-only) is MISSING until
-     [rx.md](rx.md), section 13, Q6, registers it from each system's own
-     documentation; a measurement does not stand in for it.
+     mechanism, from two proposed candidates, each over the sockets as
+     that design sets them up: sampling the non-blocking sockets on an
+     interval short enough that the interval plus one bounded drain fits
+     W, or a readiness wait over the sockets and a loopback wake socket,
+     which needs an `ironafs-os` site added by ADR 0005's amendment rule
+     before it is called; the bounded drain itself (the most datagrams
+     the loop reads before it looks at the ingress again, and why that
+     fits W under load); and the measurements above. What the design
+     assumes about each operating system's UDP sockets (whether a
+     receive error can stop the loop, how ICMP and asynchronous errors
+     are reported, how the IPv6 socket is made IPv6-only, whether kernel
+     drop counts can be read) is MISSING until [rx.md](rx.md), section
+     13, Q6, registers it from each system's own documentation; a
+     measurement does not stand in for it.
 
 ### 5.5 The `Disk` interface
 
@@ -2253,7 +2270,8 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    and any change to it or to what enables it, is class S.
 4. **What the bodies check, at least:** for `Disk`, the cases of 10.5,
    point 1; for `Rpc`, the call lifecycle of 10.5, point 2, admission per
-   lane, a reply over its cap, the wake bound of 5.4, point 9, and
+   lane, a reply over its cap, the wake bound of 5.4, point 9 (against
+   the production `rx` thread only), and
    shutdown with the call table and every connection full; for `Clock`,
    the wait protocol of 5.3, points 3 and 4, and the counts, episodes and
    doubt latch of 5.3, point 2; for
@@ -2873,15 +2891,16 @@ real platforms.
   planted failing schedule, which must reproduce from its seed (10.5,
   point 5), under this page's issue; its code carries into the simulator.
   If it cannot, C3's trigger fires and C3 reopens before the rest is
-  written. A first spike ran outside the repository and ships nothing
-  ([research note](../research/2026-11-28-baton-replay-spike.md)): two
-  task threads under 5.6, point 4's hand-off protocol, a seeded choice, a
-  planted lost-update schedule, reproduced byte for byte in separate
-  processes on one target, with strict replay and a host-value control.
-  C3's trigger did not fire. It does not close this question: no seam or
-  yield point of 5.6, point 3, no virtual time, none of 10.5, point 6's
-  planted hand-off cases, no canonical encoding, one target (the note's
-  section 5). Tracked in issue #71.
+  written. A first spike, outside the repository and unshipped, is
+  recorded in a [research note](../research/2026-11-28-baton-replay-spike.md).
+  EXECUTED on one target: two separate processes of one seed gave the
+  same trace bytes, a planted lost update included; and a replay command
+  checked each decision's enabled list during the run and compared the
+  trace bytes at the end. That is not this page's strict replay, which
+  compares every step's events, and none of 10.5, points 5 and 6's
+  named plants was run (the note's section 5). The spike leaves C3's
+  trigger, which is about the M2a simulator, untested. This question
+  stays open. Tracked in issue #71.
 - **Q12. Coding standards rule 18. Settled** (issue #200). Rule 18,
   "Threads, deadlines and cancellation"
   ([coding standards](../coding-standards.md), rule 18), now says what
@@ -2898,27 +2917,31 @@ real platforms.
   (5.3, 5.6); a timeout on network and IPC I/O; shutdown as a `Cancel`
   given to every loop, then a join by its spawner; and no reliance on
   `Drop` for I/O. It says "no async runtime" where the proposal said "no
-  async code", and rule 14 still describes assertion helpers written as
+  async code", and rule 15 still describes assertion helpers written as
   `async fn`; neither lets async code into the core, since C3, point 3,
   and rule 18's first sentence require ordinary blocking style [OWN].
-  Blocks: nothing.
+  ADR 0004, part 1, Consequences, point 5 ("Rule 18 is written for async
+  code") still describes the old standard: an editorial staleness, since
+  C3 and the current rule 18 settle the design. Blocks: nothing.
 - **Q14. Waking the production `rx` loop** (5.4, point 9). The bound is
   stated: 5.4, point 9's wake bound W on the submission-to-service time,
-  at most the hand-off margin, with the verdict horizon at least W plus
-  the margin, and what a measurement must show. Still open, for the
-  `ironafs-net` design: the mechanism. A loop over the standard library
-  alone can own both sockets non-blocking and sample them on a bounded
-  interval (C30, point 2); a readiness wait over the sockets and a
-  loopback wake socket needs one more `ironafs-os` site. The design
-  measures both against W on an idle loop and under sustained receive
-  load. If the readiness wait wins, its design covers a wake send that
-  fails, "would block" after a ready report, bounded draining so receive
-  traffic cannot starve submissions, interrupted waits with the deadline
-  recomputed, and the Windows poll flags and errors. The same design
-  lists the send errors that settle `NotSent(Unreachable)` (5.4, point
-  2). Its assumptions about UDP sockets wait for [rx.md](rx.md), section
-  13, Q6. Blocks: the production `rx` loop. Tracked in issue #71 until
-  `ironafs-net`'s issue is filed.
+  capped at the hand-off margin, a proposed verdict wait budget of W
+  plus the margin, and what a production measurement must show. Still
+  open, for the `ironafs-net` design: the mechanism, from two proposed
+  candidates over the sockets as that design sets them up. A loop over
+  the standard library alone can own both sockets non-blocking and
+  sample them on a bounded interval (C30, point 2); a readiness wait
+  over the sockets and a loopback wake socket needs one more
+  `ironafs-os` site. The design measures both against W on an idle loop
+  and under sustained receive load. If the readiness wait wins, its
+  design covers a wake send that fails, "would block" after a ready
+  report, bounded draining so receive traffic cannot starve
+  submissions, interrupted waits with the deadline recomputed, and the
+  Windows poll flags and errors. The same design lists the send errors
+  that settle `NotSent(Unreachable)` (5.4, point 2). Its assumptions
+  about UDP sockets, kernel drop counts included, wait for
+  [rx.md](rx.md), section 13, Q6. Blocks: the production `rx` loop.
+  Tracked in issue #71 until `ironafs-net`'s issue is filed.
 - **Q15. Golden trace fixtures.** Exact trace bytes per seed (5.6, point
   11), capped at 256 KiB per seed. If the first run shows a seed over the
   cap, that seed falls back to a 64-bit FNV-1a hash of the whole trace
