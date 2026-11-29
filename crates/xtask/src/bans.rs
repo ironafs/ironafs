@@ -81,7 +81,7 @@
 //! own rules (`ironafs-client` names no clock at all) are in `check-deps`,
 //! and the pure crates cannot name the standard library (`check-pure`).
 
-mod canary;
+pub(crate) mod canary;
 mod cargo_env;
 mod self_test;
 
