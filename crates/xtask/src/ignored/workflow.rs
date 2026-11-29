@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::shell::{self, Invocation};
+use super::shell::{self, Env, Invocation};
 
 type Values<'a> = BTreeMap<&'a str, &'a str>;
 
@@ -149,10 +149,7 @@ pub(super) fn selections(text: &str) -> Result<Vec<Selection>, String> {
     Ok(selections)
 }
 
-fn environment(
-    scopes: [&Fields<'_>; 3],
-    row: &Values<'_>,
-) -> Result<BTreeMap<String, String>, String> {
+fn environment(scopes: [&Fields<'_>; 3], row: &Values<'_>) -> Result<Env, String> {
     let mut env = BTreeMap::new();
     for scope in scopes {
         let defaults = scope
@@ -181,14 +178,9 @@ fn environment(
             for (name, value) in mapping(*field)? {
                 match name {
                     "TARGET" | "CARGO_BUILD_TARGET" => {
-                        env.insert(name.to_owned(), expand(value.value, row)?.to_owned());
+                        env.insert(name.to_owned(), Some(expand(value.value, row)?.to_owned()));
                     }
-                    "RUSTFLAGS"
-                    | "CARGO_ENCODED_RUSTFLAGS"
-                    | "RUSTC"
-                    | "RUSTC_WRAPPER"
-                    | "NEXTEST_PROFILE"
-                    | "NEXTEST_FILTER_EXPR" => {
+                    name if shell::unsupported_selection_env(name) => {
                         return Err(format!(
                             "unsupported test-selection environment variable {name}"
                         ));

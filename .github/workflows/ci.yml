@@ -141,6 +141,8 @@ jobs:
             'unresolved shell guard' \
             'command-local build target' \
             'exported build target' \
+            'bare export of a selector variable' \
+            'bare export of the implicit build target' \
             'comment and wrong test binary'; do
             grep -Fxq "caught: $plant" check-ignored-self-test.log
             count=$((count + 1))

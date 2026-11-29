@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use std::iter::Peekable;
 use std::str::Chars;
 
-type Env = BTreeMap<String, String>;
+/// A bare export leaves a name present with an unproved value.
+pub(super) type Env = BTreeMap<String, Option<String>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -124,8 +125,7 @@ pub(super) fn invocations(script: &str, env: &Env) -> Result<Vec<Invocation>, St
         let reachable = previous != After::And || and_reachable == Some(true);
         and_reachable = None;
         let persist_assignments = branch == 0 && previous == After::End;
-        let mut local = env.clone();
-        let args = assignments(&words, &mut local, persist_assignments, &mut binary)?;
+        let (args, local) = assignments(&words, &mut env, persist_assignments, &mut binary)?;
         let Some((program, rest)) = args.split_first() else {
             if persist_assignments {
                 env = local;
@@ -303,7 +303,7 @@ fn namespace(args: &[String], env: &Env) -> Result<Vec<Invocation>, String> {
             if let Some((name, value)) = assignment(unquote(word))
                 && matches!(name, "TARGET" | "CARGO_BUILD_TARGET")
             {
-                forwarded.insert(name.to_owned(), expand(value, env)?);
+                forwarded.insert(name.to_owned(), Some(expand(value, env)?));
             }
         }
         return invocations(unquote(script), &forwarded);
@@ -356,6 +356,12 @@ fn nextest_args(args: &[String], env: &Env) -> Result<Invocation, String> {
 }
 
 fn cargo_args(args: &[String], env: &Env) -> Result<(Invocation, Vec<String>), String> {
+    if env
+        .iter()
+        .any(|(name, value)| value.is_none() && unsupported_selection_env(name))
+    {
+        return Err("unsupported shell export for test selection".to_owned());
+    }
     let mut invocation = Invocation {
         target: None,
         packages: Vec::new(),
@@ -423,10 +429,11 @@ fn cargo_args(args: &[String], env: &Env) -> Result<(Invocation, Vec<String>), S
         invocation.binaries.push(Binary::All);
     }
     if invocation.target.is_none() {
-        invocation.target = env
-            .get("CARGO_BUILD_TARGET")
-            .map(|target| expand(target, env))
-            .transpose()?;
+        invocation.target = match env.get("CARGO_BUILD_TARGET") {
+            Some(Some(target)) => Some(expand(target, env)?),
+            Some(None) => return Err("unsupported shell export for test selection".to_owned()),
+            None => None,
+        };
     }
     Ok((invocation, other))
 }
@@ -585,41 +592,62 @@ fn assignments<'a>(
     env: &mut Env,
     persist: bool,
     binary: &mut Option<Invocation>,
-) -> Result<&'a [String], String> {
+) -> Result<(&'a [String], Env), String> {
+    let mut local = env.clone();
     let (export, mut args) = match words {
         [program, rest @ ..] if program == "export" => (true, rest),
         args => (false, args),
     };
     while let Some((word, rest)) = args.split_first() {
-        let Some((name, value)) = assignment(word) else {
-            if export {
+        if let Some((name, value)) = assignment(word) {
+            if name == "binary" && rest.is_empty() && persist {
+                *binary = executable(value, &local)?;
+            }
+            local.insert(name.to_owned(), Some(value.to_owned()));
+        } else if export {
+            if !variable_name(word) {
                 return Err("unsupported shell export for test selection".to_owned());
             }
+            if word == "binary" {
+                *binary = None;
+            }
+            // A conditional export can still affect a later selection.
+            if !persist {
+                env.insert(word.to_owned(), None);
+            }
+            local.insert(word.to_owned(), None);
+        } else {
             break;
-        };
-        if name == "binary" && rest.is_empty() && persist {
-            *binary = executable(value, env)?;
         }
-        env.insert(name.to_owned(), value.to_owned());
         args = rest;
     }
-    Ok(args)
+    Ok((args, local))
 }
 
 fn assignment(word: &str) -> Option<(&str, &str)> {
     let (name, value) = word.split_once('=')?;
-    if name
-        .chars()
+    variable_name(name).then_some((name, value))
+}
+
+fn variable_name(name: &str) -> bool {
+    name.chars()
         .next()
         .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    {
-        Some((name, value))
-    } else {
-        None
-    }
+}
+
+pub(super) fn unsupported_selection_env(name: &str) -> bool {
+    matches!(
+        name,
+        "RUSTFLAGS"
+            | "CARGO_ENCODED_RUSTFLAGS"
+            | "RUSTC"
+            | "RUSTC_WRAPPER"
+            | "NEXTEST_PROFILE"
+            | "NEXTEST_FILTER_EXPR"
+    )
 }
 
 fn unquote(word: &str) -> &str {
@@ -631,6 +659,11 @@ fn unquote(word: &str) -> &str {
 
 fn expand(word: &str, env: &Env) -> Result<String, String> {
     let unresolved = || format!("unresolved shell word {word}");
+    let get = |key| {
+        env.get(key)
+            .and_then(Option::as_deref)
+            .ok_or_else(unresolved)
+    };
     if word.starts_with('\'') && word.ends_with('\'') {
         return Ok(unquote(word).to_owned());
     }
@@ -639,12 +672,12 @@ fn expand(word: &str, env: &Env) -> Result<String, String> {
         .strip_prefix("${")
         .and_then(|s| s.strip_suffix("% | }"))
     {
-        let command = env.get(key).ok_or_else(unresolved)?;
+        let command = get(key)?;
         let list = command
             .strip_prefix("$(printf 'test(=%s) | ' $")
             .and_then(|s| s.strip_suffix(')'))
             .ok_or_else(unresolved)?;
-        let list = env.get(list).ok_or_else(unresolved)?;
+        let list = get(list)?;
         if !list.starts_with('"') || !list.ends_with('"') {
             return Err(unresolved());
         }
@@ -662,7 +695,7 @@ fn expand(word: &str, env: &Env) -> Result<String, String> {
             .strip_prefix('{')
             .and_then(|k| k.strip_suffix('}'))
             .unwrap_or(key);
-        let value = unquote(env.get(key).ok_or_else(unresolved)?);
+        let value = unquote(get(key)?);
         if value.contains(['$', '\\', '\x60']) {
             return Err(unresolved());
         }
@@ -672,7 +705,7 @@ fn expand(word: &str, env: &Env) -> Result<String, String> {
         .strip_prefix("test(=$")
         .and_then(|s| s.strip_suffix(')'))
     {
-        let name = unquote(env.get(key).ok_or_else(unresolved)?);
+        let name = unquote(get(key)?);
         if !test_name(name) {
             return Err(unresolved());
         }

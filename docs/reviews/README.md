@@ -97,6 +97,7 @@ the evidence that refutes it.
 | [2026-11-29-229-xdr-shared-errors](2026-11-29-229-xdr-shared-errors.md) | Issue #229: the XDR cap, bound and message-size errors built once, in `error.rs` |
 | [2026-11-29-233-error-message-sweeps](2026-11-29-233-error-message-sweeps.md) | Issue #233: error-message sweeps for `ironafs-cache`, `ironafs-rx` and `ironafs-config` |
 | [2026-11-29-234-config-hints](2026-11-29-234-config-hints.md) | Issue #234: two configuration hints read as config-syntax table 5.5 states them |
+| [2026-11-29-217-check-ignored](2026-11-29-217-check-ignored.md) | Issue #217: `cargo xtask check-ignored` proves ignored tests have reachable CI selections or verified child roles |
 
 ADRs carry their review records in their own Review sections
 ([docs/adr/](../adr/README.md)).

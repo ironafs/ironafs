@@ -285,6 +285,24 @@ const PLANTS: &[Case] = &[
         ],
     },
     Case {
+        name: "bare export of a selector variable",
+        source: None,
+        workflow: Some((
+            "test=cases::single\n          cargo ",
+            "test=cases::single\n          export test\n          cargo ",
+        )),
+        expect: &["unresolved shell word \"test(=$test)\""],
+    },
+    Case {
+        name: "bare export of the implicit build target",
+        source: None,
+        workflow: Some((
+            "cargo nextest run -p sample --target \"$TARGET\" --run-ignored only -E \"test(=$test)\"",
+            "true && export CARGO_BUILD_TARGET\n          cargo nextest run -p sample --run-ignored only -E \"test(=$test)\"",
+        )),
+        expect: &["unsupported shell export for test selection"],
+    },
+    Case {
         name: "comment and wrong test binary",
         source: None,
         workflow: Some(("--test it --target", "--lib --target")),

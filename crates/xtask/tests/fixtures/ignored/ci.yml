@@ -37,6 +37,8 @@ jobs:
       - name: Single
         if: ${{ !contains(matrix.withheld, 'single') }}
         run: |
+          FIXTURE_NOTE=ready
+          export FIXTURE_NOTE
           test=cases::single
           cargo nextest run -p sample --target "$TARGET" --run-ignored only -E "test(=$test)"
       - name: Sandbox
