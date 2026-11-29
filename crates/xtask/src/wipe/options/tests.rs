@@ -167,6 +167,12 @@ fn refuses_explicit_output_paths_that_can_force_a_single_unit() {
             "explicit rustc output file can change the codegen-unit count"
         );
     }
+    // A `-o` consumed as an option's value is that option's to judge: as a
+    // cfg value it is a cfg, in both the split and the attached form.
+    for option in [&["--cfg", "-o"][..], &["--cfg=-o"]] {
+        let found = invocation_as("ironafs_os", TARGET, true, option);
+        assert!(found.is_ok(), "{found:?}");
+    }
 }
 
 #[test]

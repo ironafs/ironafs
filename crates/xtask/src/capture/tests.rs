@@ -3,7 +3,7 @@
 
 //! The shared transport's typing of Cargo's lines and rustc's option forms.
 
-use super::{Message, messages, split_option};
+use super::{Message, explicit_output, messages, response_file, split_option};
 use crate::Error;
 
 #[test]
@@ -49,6 +49,18 @@ fn split_option_reads_attached_and_split_forms_alike() {
         ("-L", Some("dependency=/d"))
     );
     assert_eq!(split_option("src/lib.rs"), ("src/lib.rs", None));
+}
+
+#[test]
+fn forbidden_words_are_read_alike_by_both_readers() {
+    for word in ["-o", "-o/b/out"] {
+        assert!(explicit_output(word));
+    }
+    for word in ["--out-dir", "--out-dir=/b", "-C", "/b/-o"] {
+        assert!(!explicit_output(word));
+    }
+    assert!(response_file("@/b/args"));
+    assert!(!response_file("-C"));
 }
 
 #[test]

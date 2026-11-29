@@ -180,8 +180,14 @@ fn compilation_refuses_each_missing_or_forbidden_option() {
             format!("{clean} -C @/b/args"),
             "the compilation uses a response file",
         ),
+        // Stricter than check-wipe's reader: a `-o` word consumed as an
+        // option's value is refused too.
         (
             format!("{clean} --cfg -o"),
+            "the compilation names an explicit output",
+        ),
+        (
+            format!("{clean} -o/b/out"),
             "the compilation names an explicit output",
         ),
         (

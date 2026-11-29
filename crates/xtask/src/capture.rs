@@ -461,3 +461,14 @@ pub(crate) fn split_option(word: &str) -> (&str, Option<&str>) {
     }
     (word, None)
 }
+
+/// Whether a rustc word names a response file, `@<path>`: neither reader
+/// of recorded rustc argv expands one.
+pub(crate) fn response_file(word: &str) -> bool {
+    word.starts_with('@')
+}
+
+/// Whether a rustc word names an explicit output, `-o` or `-o<path>`.
+pub(crate) fn explicit_output(word: &str) -> bool {
+    word.starts_with("-o")
+}

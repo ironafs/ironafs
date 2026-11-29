@@ -299,12 +299,14 @@ fn read_compilation(
     let mut test = false;
     let mut cfgs = Vec::new();
     let mut settings = Vec::new();
-    // Every raw word, values included, before any is consumed as a value.
+    // Every raw word, values included, before any is consumed as a value:
+    // a stricter scope than check-wipe's reader, which judges an explicit
+    // output only where an option stands.
     for word in argv {
-        if word.starts_with('@') {
+        if capture::response_file(word) {
             return Err("the compilation uses a response file".to_owned());
         }
-        if word == "-o" || word.starts_with("-o") && !word.starts_with("--") {
+        if capture::explicit_output(word) {
             return Err("the compilation names an explicit output".to_owned());
         }
     }
