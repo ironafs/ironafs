@@ -65,7 +65,11 @@ seat, its family, its pin (`gpt-6.2-sol` or `gpt-6.2-astra`) and its effort
 are the same either way, read from the lane's own log, and the review
 record names the route. Trailers credit both routes as `codex`, and
 either counts as the OpenAI lane wherever a rule names it (embargoed work
-included). Code is written only through the codex CLI.
+included). GPT code is written only through the codex CLI. GLM also
+writes code (owner, 2026-11-29): its headless Claude Code lane runs with
+a write allowlist in the task's own worktree, where it may edit files and
+run the build, test, lint and format commands, and nothing else (no git,
+no network beyond its endpoint, `--permission-mode dontAsk`).
 
 | Role | Who | How |
 |---|---|---|
@@ -73,6 +77,7 @@ included). Code is written only through the codex CLI.
 | **Implementer** | Claude Code subagents, Opus 5.5 | Dispatched by the controller, one task at a time, with a written brief, test first. The default from M2a: the designs are Claude-written, so Claude implementing keeps one author family and leaves GLM and GPT free for the required and security seats. |
 | **Implementer for extra capacity** | codex CLI, `gpt-6.2-sol` | `codex exec` with a written brief, on a task separate from Claude's; `medium` effort for mechanical I/P work, `high` for S and R. Its seats exclude OpenAI and the design's family. |
 | **Implementer when codex is out of quota** | agy CLI (Gemini) | Same brief; a session allowlist that denies git. Brief paths must sit inside `--add-dir`. |
+| **Implementer for extra capacity (GLM)** | GLM (`glm-5.4`, high), through headless Claude Code on Z.ai's endpoint with a write allowlist | Same brief, on a task separate from the others', test first; class I and P work until a recorded calibration on IronAFS supports S and R. The controller reviews its report and commits its result. Its seats exclude Zhipu: GPT read-only is its first reviewer. |
 | **First reviewer of implemented code** | GLM (`glm-review`) | Headless Claude Code on Z.ai's endpoint, read-only. The model and effort come from §2, "Model routing". |
 | **Second family when the class needs two** | GPT read-only, Gemini Carbon via agy (`gemini-review`), DeepSeek (`deepseek-review`) or a Claude seat, whichever wrote none of the change and is not already the first reviewer | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
 | **Design, rulings, research, refutations on work codex did not write** | GPT read-only: `codex exec -s read-only -m gpt-6.2-sol - < brief.md`; `-m gpt-6.2-astra -c model_reasoning_effort=xhigh` for the strongest row (§2, "Model routing"); either may run through `openai_lane.py` on the API credit (above) | GLM second when a second view is needed, at the model and effort for that seat in §2, "Model routing". |
@@ -106,7 +111,7 @@ fixes that another family wrote in, as long as none of that family's text
 is in the change; such a family may hold a required seat, and the review
 record says what its earlier part was. Outside contributors' declared
 tools count. Most code is written by Claude Code subagents the controller
-dispatches; codex adds capacity on separate tasks.
+dispatches; codex and GLM add capacity on separate tasks.
 
 **First reviewer, by author.** The table is an order of preference. Skip any
 family that wrote the design or the code. Each row's own order comes first;
@@ -118,6 +123,7 @@ seat.
 |---|---|
 | codex (OpenAI) | GLM |
 | agy (Google) | GLM |
+| GLM (Zhipu) | GPT read-only, or a Claude seat |
 | Claude | GLM, or GPT read-only |
 | outside contributor | GLM, or GPT read-only if the contributor declared GLM |
 | the owner, with no model writing | GLM, or GPT read-only |
@@ -242,7 +248,7 @@ every other model pin in this file, `AI.md` and the skills.
 |---|---|---|---|---|---|
 | **Light:** optional helpers | `gpt-6.2-sol`, medium | Haiku (`claude-haiku-5-5`) | `gemini-3.8-flash-medium` | `glm-5.3-flash` | `deepseek-flash`, default |
 | **Light:** research gathering | `gpt-6.2-sol`, medium | Sonnet (`claude-sonnet-5-5`) | `gemini-4-argon-medium` | `glm-5.4`, high | `deepseek-flash`, default |
-| Class I and P implementation (`high` where it is not mechanical) | `gpt-6.2-sol`, medium (extra capacity) | Opus (`claude-opus-5-5`), the default implementer | `gemini-4-carbon-medium` (when codex is out of quota) | — | — |
+| Class I and P implementation (`high` where it is not mechanical) | `gpt-6.2-sol`, medium (extra capacity) | Opus (`claude-opus-5-5`), the default implementer | `gemini-4-carbon-medium` (when codex is out of quota) | `glm-5.4`, high (extra capacity) | — |
 | Class I and P required reviews, P contracts, refutations and verifications on I and P work, research synthesis that is not load-bearing | `gpt-6.2-sol`, high | Opus (`claude-opus-5-5`) | `gemini-4-carbon-medium` | `glm-5.4`, high | `deepseek-flash`, default |
 | Class S and R implementation | `gpt-6.2-sol`, high (extra capacity) | Opus (`claude-opus-5-5`), the default implementer | `gemini-4-carbon-high` (when codex is out of quota) | — | — |
 | Ordinary class S and R reviews, S design review before code, refutations on S and R work, reproduction, the consistency pass | `gpt-6.2-sol`, xhigh | Opus (`claude-opus-5-5`) | `gemini-4-carbon-high` | `glm-5.4`, high | `deepseek-flash`, default |
