@@ -1,9 +1,9 @@
 <!-- SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com> -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-# Consistency rescan follow-ups, batch 1: #222, #225, #228 and #231
+# Consistency rescan follow-ups, batch 1: #222, #225 and #228
 
-Class I. Four sub-issues of [#220](https://github.com/ironafs/ironafs/issues/220),
+Class I. Three sub-issues of [#220](https://github.com/ironafs/ironafs/issues/220),
 each implemented on its own branch from `97f2ef5` and reviewed on its own
 range, then merged into one branch to land as one pull request (the
 two-active-pull-request limit, `docs/workflow.md` §6):
@@ -17,6 +17,17 @@ two-active-pull-request limit, `docs/workflow.md` §6):
 
 The branches touch disjoint files. They were merged at `b7b292b` and the
 two fix rounds at `ab9cf39`; neither merge needed a resolution.
+
+**#231 is withdrawn from this change.** Its unit case includes the
+`shaded` fixture into `ironafs-xdr`'s library source through `#[path]`
+(`src/encode/tests/fixtures.rs`), which `cargo xtask check-pure` refuses in a
+pure crate. That is the arrangement #231's adopted ruling prescribes, and
+the ruling says a contradiction with a governing requirement is raised as a
+design issue, not worked around. Neither the implementer, the review seat
+nor the controller ran `cargo xtask check` before the bundle was opened; the
+next implementer's run found it. A later commit on this branch restores
+every `ironafs-xdr` file to `97f2ef5`. #231's commits and review stay on
+its own branch and in the table above, for the design issue.
 
 ## Seats
 
@@ -77,7 +88,7 @@ EXECUTED by each implementer on its branch (macOS arm64, offline, Rust
 - **#228:** the duplicate-label unit case failed with the guard removed,
   and the public shortfall report case failed with enforcement bypassed
   (exit 100 each); both passed restored, the second under two seeds.
-- **#231:** the nested `test.sizing.shades` case reported `CapExceeded` on
+- **#231 (withdrawn, see above):** the nested `test.sizing.shades` case reported `CapExceeded` on
   `test.sizing.shades.items` under a charge-first plant and
   `DefaultArmMismatch` on `test.shaded.tone` restored; the seven ledger
   controls and the four caller-buffer sites each failed their plant and
@@ -90,12 +101,12 @@ EXECUTED by each implementer on its branch (macOS arm64, offline, Rust
   plants, 5 controls) exit 0 restored.
 
 EXECUTED by the controller: each issue's package tests on its committed
-branch; and on the merged branch at `ab9cf39`, `cargo nextest run
---workspace --retries 0 --no-tests fail --locked`, 1,268 passed. CI runs on
-the pull request.
+branch; on the merged branch, `cargo nextest run --workspace --retries 0
+--no-tests fail --locked` and, after #231's withdrawal, `cargo xtask check`
+(results in the pull request). CI runs on the pull request.
 
 ## Credit
 
 `Assisted-by: codex:gpt-6.2-sol` (all code and text of the four changes).
-`AI-Reviewed-by: glm:glm-5.4` for every file: each change's last GLM verdict
-is a PASS on its final text, and nothing else changed after it.
+`AI-Reviewed-by: glm:glm-5.4` for every file: each landing change's last
+GLM verdict is a PASS on its final text, and nothing else changed after it.

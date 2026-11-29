@@ -1,10 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The `shade` and `shaded` fixtures for the encoder unit tests, the
-//! integration suite and the fuzz target (XDR profile, section 10).
-//! Each includer binds `xdr` in the parent so `super::xdr` resolves to the
-//! crate under test from inside the crate and from the external targets.
+//! The `shade` and `shaded` fixtures shared by the golden, sizing and
+//! fuzz tests (XDR profile, section 10).
 
 use super::xdr::{
     Classified, Decode, Decoder, Encode, Encoder, Error, Message, MessageType, Sizer,
