@@ -32,6 +32,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironafs-disk"
+version = "0.0.0"
+
+[[package]]
 name = "ironafs-fuse"
 version = "0.0.0"
 dependencies = [

@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# ADR 0004, C4, point 3: the one home of the Cargo feature `fault`, in its
+# gate-only phase: no dependency of any kind and no build script. Its text
+# is held by `cargo xtask check-fault`, which refuses any other.
+[package]
+name = "ironafs-disk"
+description = "IronAFS's Disk driver over std::fs; in its first phase, only the fault feature and its gate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Off by default: no `default` key.
+[features]
+fault = []
+
+[lints]
+workspace = true
