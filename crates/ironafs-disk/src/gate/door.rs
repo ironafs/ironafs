@@ -12,7 +12,7 @@ use super::{Fired, Site};
 /// The one gate.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "gate-only phase: no site until #99")
+    expect(dead_code, reason = "gate-only phase: no fault site yet")
 )]
 #[must_use]
 pub(crate) fn check(site: Site) -> Option<Fired> {

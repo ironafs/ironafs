@@ -208,7 +208,7 @@ fn a_stop_is_missing_with_exit_2_or_refused_with_exit_1() {
     assert_eq!(
         windows.to_string(),
         "MISSING: check-fault is not supported on Windows: no native control of the dep-info \
-         receipt (Q20)"
+         receipt (#243)"
     );
     let missing = Refused::missing(Stage::Host, "MISSING: a host path").into_error();
     assert_eq!(missing.exit_code(), 2);

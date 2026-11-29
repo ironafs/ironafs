@@ -59,14 +59,14 @@ mod tests;
 
 #[cfg_attr(
     not(test),
-    expect(unused_imports, reason = "gate-only phase: no site until #99")
+    expect(unused_imports, reason = "gate-only phase: no fault site yet")
 )]
 pub(crate) use door::check;
 
 /// A place in the driver where a fault or crash point may act.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "gate-only phase: no site until #99")
+    expect(dead_code, reason = "gate-only phase: no fault site yet")
 )]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Site {
@@ -78,7 +78,7 @@ pub(crate) enum Site {
 /// What an armed entry point makes a site do.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "gate-only phase: no site until #99")
+    expect(dead_code, reason = "gate-only phase: no fault site yet")
 )]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fired {
@@ -103,7 +103,7 @@ use super::{Fired, Site};
 /// The one gate.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "gate-only phase: no site until #99")
+    expect(dead_code, reason = "gate-only phase: no fault site yet")
 )]
 #[must_use]
 pub(crate) fn check(site: Site) -> Option<Fired> {
@@ -140,7 +140,7 @@ compile_error!(
 /// Dispatches a site to its entry point.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "gate-only phase: no site until #99")
+    expect(dead_code, reason = "gate-only phase: no fault site yet")
 )]
 pub(super) fn fire(site: Site) -> Option<Fired> {
     match site {

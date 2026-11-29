@@ -73,7 +73,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     if cfg!(windows) {
         writeln!(
             output,
-            "skipped check-fault: not supported on Windows (Q20); CI runs it on Linux"
+            "skipped check-fault: not supported on Windows (#243); CI runs it on Linux"
         )
         .map_err(Error::io("report skipped check"))?;
     } else {

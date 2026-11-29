@@ -75,7 +75,7 @@ pub(crate) const NEXTEST_RELEASE: &str = "0.9.151";
 /// The line of a Windows host, where the dep-info receipt has no native
 /// control.
 pub(crate) const WINDOWS_MISSING: &str = "MISSING: check-fault is not supported on Windows: no \
-                                           native control of the dep-info receipt (Q20)";
+                                           native control of the dep-info receipt (#243)";
 
 /// The disk's package name.
 const DISK: &str = "ironafs-disk";

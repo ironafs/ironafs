@@ -18,7 +18,7 @@ compile_error!(
 /// Dispatches a site to its entry point.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "gate-only phase: no site until #99")
+    expect(dead_code, reason = "gate-only phase: no fault site yet")
 )]
 pub(super) fn fire(site: Site) -> Option<Fired> {
     match site {

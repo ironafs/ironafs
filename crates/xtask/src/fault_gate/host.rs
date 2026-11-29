@@ -33,7 +33,7 @@ pub(crate) fn stage(bound: &Bound) -> Result<Vec<String>, Refused> {
             Stage::Host,
             format!(
                 "MISSING: a host path to ironafs-disk exists ({}); host-unit evidence is not \
-                 designed (Q24)",
+                 designed",
                 path.join(" → ")
             ),
         ));
