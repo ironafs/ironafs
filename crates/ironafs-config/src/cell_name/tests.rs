@@ -28,7 +28,7 @@ variants! {
     LabelTooLong,
     Underscore,
     NotAscii,
-    InvalidOctet { octet: b'!' },
+    InvalidOctet { octet: b'*' },
     HyphenAtLabelEdge,
 }
 
