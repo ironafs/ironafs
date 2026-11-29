@@ -715,19 +715,7 @@ fn run_cases(
     base: &Path,
     say: &mut impl FnMut(String) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let log = base.join("forwarding-runner.log");
-    let runner = base.join("forwarding-runner.sh");
-    // A runner that cannot write its record fails, so an empty record means
-    // it never ran; the record starts empty.
-    crate::fixture::write_file(&log, "")?;
-    crate::fixture::write_file(
-        &runner,
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}' || exit 97\nexec \"$@\"\n",
-            log.display()
-        ),
-    )?;
-    super::executable(&runner)?;
+    let log = forwarding_runner(base)?;
     let sentinel = base.join("sentinel").join("Cargo.lock");
     crate::fixture::write_file(&sentinel, SENTINEL)?;
     crate::fixture::write_file(
@@ -791,6 +779,27 @@ fn run_cases(
         say(format!("ended as planted: {}: {shown}", case.name))?;
     }
     Ok(())
+}
+
+/// Writes the forwarding runner, `forwarding-runner.sh` in `base`, and
+/// its record, which starts empty; returns the record's path. The runner
+/// names its record from its own path, `"$0.log"`, so no path is quoted
+/// into the script. A runner that cannot write its record fails, so an
+/// empty record means it never ran.
+///
+/// # Errors
+///
+/// Returns an error if either cannot be written.
+fn forwarding_runner(base: &Path) -> Result<PathBuf, Error> {
+    let runner = base.join("forwarding-runner.sh");
+    let log = base.join("forwarding-runner.sh.log");
+    crate::fixture::write_file(&log, "")?;
+    crate::fixture::write_file(
+        &runner,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.log\" || exit 97\nexec \"$@\"\n",
+    )?;
+    super::executable(&runner)?;
+    Ok(log)
 }
 
 /// Whether the forwarding runner left a record in `log`, which the run

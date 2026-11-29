@@ -4,6 +4,8 @@
 //! What the self-test credits after a case: the runner's record and a
 //! stage's cleanup, only from reads.
 
+#[cfg(unix)]
+use super::forwarding_runner;
 use super::{left_behind, runner_ran};
 
 /// A fresh directory of this test's own, on every host.
@@ -47,4 +49,21 @@ fn cleanup_is_credited_only_when_absent_or_read_empty() {
         Err(crate::Error::Missing(_))
     ));
     crate::fixture::remove_dir(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn the_forwarding_runner_records_and_forwards_from_any_directory() {
+    let dir = scratch("runner").join("it's here");
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = forwarding_runner(&dir).unwrap();
+    assert!(!runner_ran(&log).unwrap());
+    let status = crate::Command::new(dir.join("forwarding-runner.sh"))
+        .args(["test", "-d", "/"])
+        .status()
+        .unwrap();
+    assert!(status.success(), "{status}");
+    assert!(runner_ran(&log).unwrap());
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "test -d /\n");
+    crate::fixture::remove_dir(dir.parent().unwrap()).unwrap();
 }
