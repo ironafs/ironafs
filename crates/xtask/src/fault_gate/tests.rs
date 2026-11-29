@@ -6,7 +6,10 @@
 
 use std::path::Path;
 
-use super::{NEXTEST_RELEASE, Refused, Stage, WINDOWS_MISSING, held, nextest_release_problem};
+use super::{
+    NEXTEST_RELEASE, Refused, Stage, WINDOWS_MISSING, checkout_root, held, nextest_release_problem,
+    tools_missing,
+};
 use crate::Error;
 use crate::bans::canary::differences;
 
@@ -102,6 +105,41 @@ fn ci_pin_problem(workflow: &str) -> Option<String> {
             "ci.yml's Install cargo-nextest download URL does not name {NEXTEST_RELEASE}"
         )),
     }
+}
+
+#[test]
+fn a_tool_that_cannot_be_resolved_is_this_check_s_missing() {
+    let pin = Error::Rules {
+        check: "check-wipe",
+        violations: vec!["the canonical Cargo and rustc releases differ".to_owned()],
+    };
+    let Error::Missing(line) = tools_missing(pin) else {
+        panic!("a pin mismatch is not MISSING");
+    };
+    assert_eq!(
+        line,
+        "MISSING: check-fault: the pinned tools cannot be used: the canonical Cargo and rustc \
+         releases differ"
+    );
+    let unreadable = Error::UnexpectedOutput("pinned rustc release");
+    assert!(matches!(
+        tools_missing(unreadable),
+        Error::Missing(line) if line.starts_with("MISSING: check-fault: the pinned tools cannot be resolved")
+    ));
+    let nextest = Error::Missing("MISSING: check-fault: no cargo-nextest on PATH".to_owned());
+    assert!(matches!(
+        tools_missing(nextest),
+        Error::Missing(line) if line == "MISSING: check-fault: no cargo-nextest on PATH"
+    ));
+}
+
+#[test]
+fn the_checkout_root_is_the_workspace_s_found_without_cargo() {
+    let root = checkout_root().unwrap();
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(manifest.lines().any(|line| line == "[workspace]"));
+    let own = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
+    assert_eq!(own, root.join("crates").join("xtask"));
 }
 
 #[test]

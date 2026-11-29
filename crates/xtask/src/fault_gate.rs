@@ -230,21 +230,48 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         Error::Missing(_) | Error::Rules { .. } | Error::SelfTest { .. } => error,
         error => Error::Missing(format!("MISSING: {CHECK}: cannot run: {error}")),
     };
-    let workspace = metadata::load_in(None, &[], |command| {
-        pin::without_wrappers(command);
-        command.arg("--offline");
-    })
-    .map_err(cannot_run)?;
-    let context = Context::resolve(&workspace.root).map_err(cannot_run)?;
+    let root = checkout_root().map_err(cannot_run)?;
+    let context = Context::resolve(&root).map_err(tools_missing)?;
     if self_test {
-        return self_test::run(&context, &workspace.root, output).map_err(cannot_run);
+        return self_test::run(&context, &root, output).map_err(cannot_run);
     }
-    let report =
-        judge(&context, &workspace.root, &Options::production()).map_err(Refused::into_error)?;
+    let report = judge(&context, &root, &Options::production()).map_err(Refused::into_error)?;
     for line in report {
         writeln!(output, "{line}").map_err(Error::io("report check-fault"))?;
     }
     Ok(())
+}
+
+/// The checkout this xtask was built from, the directory two above its
+/// own manifest's, found without reading any member's manifest: the text
+/// stage compares the package before the pinned `cargo metadata` run
+/// resolves the workspace.
+///
+/// # Errors
+///
+/// Returns an error if the directory cannot be resolved.
+fn checkout_root() -> Result<PathBuf, Error> {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir
+        .parent()
+        .and_then(Path::parent)
+        .ok_or(Error::UnexpectedOutput("the xtask manifest directory"))?;
+    canonical(root)
+}
+
+/// A failure to resolve the pinned tools, as this check's MISSING: no
+/// stage ran. The shared resolver refuses in check-wipe's name.
+fn tools_missing(error: Error) -> Error {
+    match error {
+        Error::Missing(_) => error,
+        Error::Rules { violations, .. } => Error::Missing(format!(
+            "MISSING: {CHECK}: the pinned tools cannot be used: {}",
+            violations.join("; ")
+        )),
+        error => Error::Missing(format!(
+            "MISSING: {CHECK}: the pinned tools cannot be resolved: {error}"
+        )),
+    }
 }
 
 impl Context {
