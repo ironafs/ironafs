@@ -24,8 +24,8 @@ fires ("the M2a simulator cannot replay a failing schedule from its seed").
 ## 2. What was built
 
 A throwaway binary crate outside the repository, depending by path on
-`ironafs-time` (the `Rng` trait) and `ironafs-test-support` (`SeededRng`)
-at commit `d665f3a`. Nothing else.
+`ironafs-time` (the `Rng` trait) and `ironafs-test-support` (`SeededRng`).
+Nothing else.
 
 - **Tasks.** Two task threads, spawned with a stated stack size
   (256 KiB), ids 0 and 1 assigned before each spawn (5.6, points 1 and 4).
@@ -69,15 +69,16 @@ the test `d87a4fa0b8462d32dc55769d05f7e48744901be29e9d3ac1f6c3598f0bfdd73c`.
 The manifest names the two crates by path, with no revision. MISSING:
 the lockfile is not kept with this record (its SHA-256 was
 `589359debfec8c2dab3b6c1c72f77b76e5d839d6d249818dff97c1c23c3087e9`), and
-no check recorded that the path dependencies' checkout was at
-`d665f3a` when the spike was built.
+no check recorded which revision the path dependencies' checkout was at
+when the spike was built (section 3 gives the reported build base).
 
 ## 3. Results
 
 EXECUTED on 2026-11-28, arm64 macOS 27.2.1, toolchain `rustc 1.100.0
 (0ef1bc386 2026-11-09)`, `cargo 1.100.0 (3acc79c0c 2026-11-05)` (the
 repository's pin), target `aarch64-apple-darwin`, release and dev
-profiles, repository revision `d665f3a`.
+profiles. Reported build base: `d665f3a`, as reported, with the
+dependency checkout's verification MISSING (section 2).
 
 1. **Seed sweep** (`spike71 sweep 256`, in one process, so not evidence
    of determinism): 126 lost-update outcomes and 130 successful outcomes.
@@ -171,7 +172,9 @@ is a spike and is not shipped:
   panic in a task, no watchdog, and no race between a task and a world
   event.
 - **The replay plants of 10.5, point 5** are not run, except a log one
-  record short: no changed chosen entry, no changed unchosen entry with
+  record short (rejected) and a host-value control (the process id, run
+  out of the tree, where no lint applies, so the case of a host read
+  past the lint is not run either): no changed chosen entry, no changed unchosen entry with
   the same length and choice, no changed reply byte, no log with one
   record extra, and no seam error carrying an operating-system message.
 - **No fairness rule, no world events, no crash or restart** (5.6,

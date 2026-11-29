@@ -1321,11 +1321,10 @@ encoding is the simulator's specification's.
      an abandon wake, close or shutdown on the control lane (point 8)
      [OWN: these are every message the loop must see before its next
      timer]. It starts when the message is published on its lane: a
-     sample the submitter takes immediately before the `Queue::push`
-     that publishes it, counted only if the push succeeds, so the start
-     is never after the publication and time the message spends queued
-     is inside the measure, even if the loop takes it before the push
-     returns. It finishes:
+     sample taken inside the queue's critical section that makes the
+     message visible to the loop, counted only if the push succeeds, so
+     the start is neither before a preemption that delays publication
+     nor after the loop can take the message. It finishes:
      - for a submission, when the owner's first arbitration of it (point
        4) completes;
      - for an abandon wake, when the owner publishes the call's verdict,
@@ -1333,21 +1332,30 @@ encoding is the simulator's specification's.
      - for a close or shutdown, when the owner's settlement action for it
        begins.
 
+     [OWN: the start is the first instant the loop could serve the
+     message, and each finish is the loop's first act that the message
+     required, so the measure holds the loop's delay and nothing else.]
+
      Both are `Clock::sample`s on the awake clock, on which the
      endpoint's own timers run (C37, point 1). A pair counts only if both
      samples are valid and carry the same episode count (5.3, point 2);
      an unavailable sample and an episode change (a detected suspend, a
      regression, a failed read or a wall jump) are excluded and reported
      separately [OWN: the bound is on the loop's delay, which a clock
-     fault or a suspend between the samples does not measure]. A message
-     admitted and never served by the end of the measurement is a
-     failure, never an exclusion.
+     fault or a suspend between the samples does not measure]. A
+     measurement stops admitting messages first, and keeps its workload
+     and its observation running until every admitted message is served
+     or has had its full W; one still unserved then is a failure, never
+     an exclusion.
    - **The bound.** Every counted pair's submission-to-service time is at
      most W, the **wake bound**: a production conformance limit under the
      workloads below, and a configuration value, proposed 10 ms [OWN: a
      fifth of the proposed hand-off margin, by the next bullet].
    - **What it gives the margin** [OWN]. W is at most M, the hand-off
-     margin (point 4; proposed 50 ms), as a cap. The result it gives is
+     margin (point 4; proposed 50 ms), as a cap [OWN: so the loop's
+     share, W, of the M + W a call needs at publication for the result
+     below is never more than the margin's; at the proposed values M + W
+     is 1.2 M]. The result it gives is
      narrow: if at least M + W remains on the deadline's clock when a
      submission is published, and no more than W elapses **on the
      deadline's clock** before its first arbitration's `pre` sample, that
@@ -1362,7 +1370,10 @@ encoding is the simulator's specification's.
      (point 4), contention on the guard or the send lock, and a verdict
      published at or after the horizon (5.3, point 4) can each exceed it,
      and then the caller returns `NoReply` and the event is logged, as
-     point 4 says.
+     point 4 says. If the fresh sample after the wake fails, so no
+     horizon can be built (5.3, point 2), or the verdict wait ends
+     `ClockFailed`, the caller takes the same fenced `NoReply` fallback at
+     once and records the clock failure.
    - **What a measurement shows** (production only). Against the
      production `rx` thread, through the `Rpc` conformance body (5.9,
      point 4), on each platform the design claims, for each candidate
@@ -1371,12 +1382,14 @@ encoding is the simulator's specification's.
      - **an idle loop:** no datagrams arriving, and no endpoint timer due
        during the measurement, so the wake path alone is measured;
      - **a loaded loop:** synthetic datagrams offered faster than the
-       loop drains them, including datagrams for no live call, with
-       evidence that the condition held for the whole measurement from
-       counts the loop itself keeps (each drain ended at the drain bound,
-       not at an empty socket); ingress messages published in bursts
-       while the loop is still serving earlier ones, so they queue; and
-       endpoint timers falling due during the measurement;
+       loop drains them, including datagrams for no live call. The load
+       held if the loop's own count of drains that ended at the drain
+       bound, not at an empty socket, is nonzero in every window of the
+       measurement (consecutive windows of 1 s, proposed); a window with
+       none fails the measurement. The loaded loop also has ingress
+       messages published in bursts while the loop is still serving
+       earlier ones, so they queue, and endpoint timers falling due
+       during the measurement;
      - in each condition, at least 10 000 counted pairs on every lane
        (proposed); a lane with fewer fails the measurement;
      - the report gives, per lane and condition, the maximum and the
@@ -2897,8 +2910,11 @@ real platforms.
   same trace bytes, a planted lost update included; and a replay command
   checked each decision's enabled list during the run and compared the
   trace bytes at the end. That is not this page's strict replay, which
-  compares every step's events, and none of 10.5, points 5 and 6's
-  named plants was run (the note's section 5). The spike leaves C3's
+  compares every step's events. Of 10.5, point 5's plants, the spike
+  rejected a log one record short and ran a process-identifier control
+  out of the tree, where no lint applies; the other replay plants and
+  every hand-off plant of point 6, the case of a host read past the lint
+  included, are MISSING (the note's section 5). The spike leaves C3's
   trigger, which is about the M2a simulator, untested. This question
   stays open. Tracked in issue #71.
 - **Q12. Coding standards rule 18. Settled** (issue #200). Rule 18,
