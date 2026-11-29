@@ -560,30 +560,6 @@ fn placed_below_refuses_a_fixture_behind_a_linked_target_directory() {
     crate::fixture::remove_dir(&base).unwrap();
 }
 
-/// A context and a binding for a stage that must stop before it runs a
-/// tool or reads a file of the package.
-#[cfg(unix)]
-fn unused(root: &std::path::Path) -> (crate::fault_gate::Context, crate::fault_gate::Bound) {
-    let context = crate::fault_gate::Context {
-        tools: crate::wipe::capture::Tools::unused(),
-        host: String::new(),
-        nextest: PathBuf::new(),
-        inherited: Vec::new(),
-    };
-    let bound = crate::fault_gate::Bound {
-        id: String::new(),
-        dir: PathBuf::new(),
-        files: Vec::new(),
-        workspace: crate::metadata::Workspace {
-            root: root.to_path_buf(),
-            target_dir: root.join("target"),
-            members: Vec::new(),
-            packages: Vec::new(),
-        },
-    };
-    (context, bound)
-}
-
 /// The leaf the stage makes for this process, below `target`.
 #[cfg(unix)]
 fn leaf(target: &std::path::Path) -> PathBuf {
@@ -615,7 +591,7 @@ fn the_stage_changes_nothing_behind_a_linked_parent() {
         crate::fixture::write_file(&kept, "kept\n").unwrap();
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&points, &link).unwrap();
-        let (context, bound) = unused(&root);
+        let (context, bound) = crate::fault_gate::tests::unused(&root);
         let refused = super::stage(&context, &root, &bound, &[]).unwrap_err();
         assert!(refused.missing, "{refused:?}");
         assert!(
@@ -645,7 +621,7 @@ fn the_stage_keeps_a_leaf_it_did_not_make() {
     let root = std::fs::canonicalize(&base).unwrap();
     let kept = leaf(&root.join("target")).join("kept");
     crate::fixture::write_file(&kept, "kept\n").unwrap();
-    let (context, bound) = unused(&root);
+    let (context, bound) = crate::fault_gate::tests::unused(&root);
     let refused = super::stage(&context, &root, &bound, &[]).unwrap_err();
     assert!(refused.missing, "{refused:?}");
     assert!(

@@ -694,3 +694,87 @@ fn dep_info_that_cannot_be_read_is_missing_and_one_absent_is_refused() {
     ));
     crate::fixture::remove_dir(&base).unwrap();
 }
+
+/// A context and a binding for a stage that must stop before it runs a
+/// tool or reads a file of the package.
+#[cfg(unix)]
+pub(super) fn unused(
+    root: &std::path::Path,
+) -> (crate::fault_gate::Context, crate::fault_gate::Bound) {
+    let context = crate::fault_gate::Context {
+        tools: crate::wipe::capture::Tools::unused(),
+        host: String::new(),
+        nextest: std::path::PathBuf::new(),
+        inherited: Vec::new(),
+    };
+    let bound = crate::fault_gate::Bound {
+        id: String::new(),
+        dir: std::path::PathBuf::new(),
+        files: Vec::new(),
+        workspace: crate::metadata::Workspace {
+            root: root.to_path_buf(),
+            target_dir: root.join("target"),
+            members: Vec::new(),
+            packages: Vec::new(),
+        },
+    };
+    (context, bound)
+}
+
+/// The leaf the witness stage makes for this process, below `target`.
+#[cfg(unix)]
+fn witness_leaf(target: &Path) -> std::path::PathBuf {
+    target
+        .join("xtask-self-test")
+        .join(format!("check-fault-witness-{}", std::process::id()))
+}
+
+#[cfg(unix)]
+#[test]
+fn the_witness_stage_changes_nothing_behind_a_linked_parent() {
+    let base = crate::fixture::fresh_dir(&std::env::temp_dir(), "fault-witness-link").unwrap();
+    std::fs::create_dir_all(&base).unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
+    let root = base.join("root");
+    let elsewhere = base.join("elsewhere");
+    // A link at `target`, then a real `target` with a link at
+    // `target/xtask-self-test`: the external tree holds the leaf's name.
+    for (link, points) in [
+        (root.join("target"), elsewhere.clone()),
+        (
+            root.join("target").join("xtask-self-test"),
+            elsewhere.join("xtask-self-test"),
+        ),
+    ] {
+        crate::fixture::remove_dir(&root).unwrap();
+        crate::fixture::remove_dir(&elsewhere).unwrap();
+        let kept = witness_leaf(&elsewhere).join("kept");
+        crate::fixture::write_file(&kept, "kept\n").unwrap();
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&points, &link).unwrap();
+        let (context, bound) = unused(&root);
+        let refused =
+            super::witness_stage(&context, &root, &bound, &super::Options::production(), &[])
+                .unwrap_err();
+        assert!(refused.missing, "{refused:?}");
+        assert!(
+            refused
+                .problems
+                .iter()
+                .any(|problem| problem.contains("is a link")),
+            "{refused:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "kept\n");
+        assert_eq!(
+            std::fs::read_dir(witness_leaf(&elsewhere)).unwrap().count(),
+            1
+        );
+        assert_eq!(
+            std::fs::read_dir(elsewhere.join("xtask-self-test"))
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+    crate::fixture::remove_dir(&base).unwrap();
+}

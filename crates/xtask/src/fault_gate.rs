@@ -59,6 +59,7 @@ use witness::{Build, Expect};
 mod depinfo;
 mod held;
 mod host;
+mod private_dir;
 mod release;
 mod self_test;
 mod witness;
@@ -550,13 +551,27 @@ fn witness_stage(
     options: &Options,
     inherited: &[(OsString, OsString)],
 ) -> Result<Vec<String>, Refused> {
-    let target_dir = root.join("target");
-    let private = crate::fixture::fresh_dir(&target_dir, "check-fault-witness")
-        .map_err(|e| Refused::error(Stage::Tools, &e))?;
-    let result = witness_runs(context, root, bound, options, inherited, &private);
-    let removed = crate::fixture::remove_dir(&private);
+    let private = private_dir::make(
+        root,
+        &["target", "xtask-self-test"],
+        &format!("check-fault-witness-{}", std::process::id()),
+        private_dir::Parent::Protected,
+    )
+    .map_err(|problem| {
+        Refused::missing(
+            Stage::Tools,
+            format!("MISSING: the witness stage's private directory cannot be used: {problem}"),
+        )
+    })?;
+    let result = witness_runs(context, root, bound, options, inherited, private.path());
+    let removed = private.remove();
     let report = result?;
-    removed.map_err(|e| Refused::error(Stage::Tools, &e))?;
+    removed.map_err(|problem| {
+        Refused::missing(
+            Stage::Tools,
+            format!("MISSING: the witness stage's private directory cannot be removed: {problem}"),
+        )
+    })?;
     Ok(report)
 }
 
@@ -569,9 +584,6 @@ fn witness_runs(
     private: &Path,
 ) -> Result<Vec<String>, Refused> {
     let tools_error = |e: Error| Refused::error(Stage::Tools, &e);
-    fs::create_dir_all(private)
-        .map_err(Error::path_io("create check-fault directory", private))
-        .map_err(tools_error)?;
     let private = canonical(private).map_err(tools_error)?;
     let nextest_toml = private.join("nextest.toml");
     let runner = private.join("runner.sh");
