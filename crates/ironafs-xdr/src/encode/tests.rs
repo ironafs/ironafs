@@ -180,6 +180,7 @@ fn assert_error(error: &Error, kind: ErrorKind, name: Option<&str>, limit: Optio
     assert_eq!(error.name(), name, "{error}");
     assert_eq!(error.limit_value(), limit, "{error}");
     assert_eq!(error.offset(), None, "{error}");
+    assert_eq!(error.extent(), None, "{error}");
 }
 
 #[test]
@@ -354,7 +355,7 @@ fn value_writing_short_of_its_size_fails() {
         }
     }
     let error = encode_with(&MESSAGE, &Short8).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::MessageTooLarge);
+    assert_error(&error, ErrorKind::MessageTooLarge, Some("test.m"), Some(32));
 }
 
 #[test]
@@ -1202,7 +1203,10 @@ fn message_cap_does_not_mask_a_later_bound() {
         ignore_error: false,
     };
     assert_eq!(super::encoded_len(&empty), Ok(28));
-    assert_sizing_refusal(&empty, super::too_large(&Bound::MESSAGE));
+    let error = Error::new(ErrorKind::MessageTooLarge)
+        .named("test.sizing.bound")
+        .limit(16);
+    assert_sizing_refusal(&empty, error);
 }
 
 /// A component whose visit must be skipped once an error is latched.
@@ -1307,7 +1311,10 @@ fn overflow_does_not_mask_a_later_array_cap() {
     assert_layout_refusal(&Overflow(&[1]), error);
     let empty = Overflow(&[]);
     assert_eq!(super::encoded_len(&empty), Err(INVALID_VISIT));
-    assert_sizing_refusal(&empty, super::too_large(&Overflow::MESSAGE));
+    let error = Error::new(ErrorKind::MessageTooLarge)
+        .named("test.sizing.overflow")
+        .limit(16);
+    assert_sizing_refusal(&empty, error);
 }
 
 #[test]
@@ -1355,7 +1362,10 @@ fn leaf_report_refusal_precedes_the_array_and_later_bound() {
 
     let leaf_error = Opaque(HyperReport(Err(SOURCE)));
     assert_eq!(super::encoded_len(&leaf_error), Err(SOURCE));
-    assert_sizing_refusal(&leaf_error, super::too_large(&Opaque::MESSAGE));
+    let message_error = Error::new(ErrorKind::MessageTooLarge)
+        .named("test.sizing.opaque")
+        .limit(16);
+    assert_sizing_refusal(&leaf_error, message_error);
     let cap_error = Error::new(ErrorKind::CapExceeded)
         .named("test.sizing.opaque.items")
         .limit(4);
@@ -1384,7 +1394,7 @@ fn assert_sizing_reserve_write(
 }
 
 #[track_caller]
-fn assert_word_report<T: Encode + MessageType>(value: &T, bytes: u64) {
+fn assert_word_report<T: Encode + MessageType>(value: &T, bytes: u64, sizing_error: Error) {
     let length = if bytes == 1 {
         Err(INVALID_VISIT)
     } else {
@@ -1406,7 +1416,7 @@ fn assert_word_report<T: Encode + MessageType>(value: &T, bytes: u64) {
         assert_eq!(out.as_slice(), []);
         assert_wipes(wipes, [0, 4]);
     } else {
-        assert_sizing_refusal(value, super::too_large(&T::MESSAGE));
+        assert_sizing_refusal(value, sizing_error);
     }
 }
 
@@ -1425,13 +1435,16 @@ fn handwritten_leaf_and_wrapper_share_sizing_and_write_error_rules() {
         }
     }
 
+    let sizing_error = Error::new(ErrorKind::MessageTooLarge)
+        .named("test.sizing.write")
+        .limit(16);
     for bytes in [4, 1, HUGE] {
         let wrapper = Wrapper(WordReport {
             bytes,
             write_result: Err(SOURCE),
         });
-        assert_word_report(&wrapper.0, bytes);
-        assert_word_report(&wrapper, bytes);
+        assert_word_report(&wrapper.0, bytes, sizing_error);
+        assert_word_report(&wrapper, bytes, sizing_error);
     }
 }
 
@@ -1468,7 +1481,10 @@ fn full_cap_stack_refuses_and_restores_each_scope() {
     assert_eq!(super::encoded_len(&Stack(super::DEPTH_MAX)), Ok(68));
     let full = Stack(super::DEPTH_MAX + 1);
     assert_eq!(super::encoded_len(&full), Err(INVALID_VISIT));
-    assert_sizing_refusal(&full, super::too_large(&Stack::MESSAGE));
+    let error = Error::new(ErrorKind::MessageTooLarge)
+        .named("test.sizing.stack")
+        .limit(128);
+    assert_sizing_refusal(&full, error);
 }
 
 #[test]
@@ -1529,7 +1545,10 @@ fn caught_sizing_unwind_restores_depth_and_latches_refusal() {
     }
 
     assert_eq!(super::encoded_len(&Interrupted), Err(INVALID_VISIT));
-    assert_sizing_refusal(&Interrupted, super::too_large(&Interrupted::MESSAGE));
+    let error = Error::new(ErrorKind::MessageTooLarge)
+        .named("test.sizing.interrupted")
+        .limit(16);
+    assert_sizing_refusal(&Interrupted, error);
 }
 
 #[test]
@@ -1612,10 +1631,16 @@ fn arrays_require_each_element_to_charge_positive_whole_units() {
     ] {
         let variable = Width([element]);
         assert_eq!(super::encoded_len(&variable), Err(INVALID_VISIT));
-        assert_sizing_refusal(&variable, super::too_large(&Width::MESSAGE));
+        let error = Error::new(ErrorKind::MessageTooLarge)
+            .named("test.sizing.width")
+            .limit(16);
+        assert_sizing_refusal(&variable, error);
         let fixed = FixedWidth(variable.0);
         assert_eq!(super::encoded_len(&fixed), Err(INVALID_VISIT));
-        assert_sizing_refusal(&fixed, super::too_large(&FixedWidth::MESSAGE));
+        let error = Error::new(ErrorKind::MessageTooLarge)
+            .named("test.sizing.fixed_width")
+            .limit(16);
+        assert_sizing_refusal(&fixed, error);
     }
 
     for result in [Ok(()), Err(SOURCE)] {
