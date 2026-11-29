@@ -9,7 +9,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 
-use super::{Engine, EngineRun, Ran, Run, Step, require_success, with_input};
+use super::{
+    Engine, EngineRun, OUTPUT_LIMIT, Ran, Run, Step, checked_output, read_capped, require_success,
+    run_bytes, run_step, with_input,
+};
 use crate::cell::Failure;
 
 /// A [`Run`] that records every step and replays scripted results by step
@@ -68,11 +71,23 @@ impl Run for FakeRun {
             .get_mut(step.name)
             .and_then(VecDeque::pop_front);
         match scripted {
-            Some(ran) => Ok(ran),
+            Some(ran) => within_limit(step, ran),
             None if self.strict => panic!("unscripted step {}: {:?}", step.name, step.args),
             None => Ok(ok(b"")),
         }
     }
+}
+
+/// Refuses a scripted result whose output on either stream is longer than
+/// the step's limit, as the real engine does ([`Run::run`]).
+fn within_limit(step: &Step, ran: Ran) -> Result<Ran, Failure> {
+    if ran.stdout.len() > step.limit || ran.stderr.len() > step.limit {
+        return Err(Failure::OutputLimit {
+            step: step.name,
+            limit: step.limit,
+        });
+    }
+    Ok(ran)
 }
 
 /// A successful result with `stdout`.
@@ -295,4 +310,121 @@ fn failed_input_write_fails_a_step_that_exited_zero() {
 #[test]
 fn written_input_leaves_the_result_unchanged() {
     assert_eq!(with_input(ok(b"done\n"), Ok(())), ok(b"done\n"));
+}
+
+#[test]
+fn run_bytes_returns_the_output_as_printed() {
+    let mut run = FakeRun::strict();
+    run.script("read", ok(b"\xff\xfe not text\n"));
+
+    assert_eq!(
+        run_bytes(&mut run, &Step::new("read", ["exec"])),
+        Ok(b"\xff\xfe not text\n".to_vec())
+    );
+}
+
+#[test]
+fn run_step_is_run_bytes_read_as_text() {
+    let mut run = FakeRun::strict();
+    run.script("read", ok(b"line\n"));
+    run.script("read", failed(2, b"E: broken\n"));
+    let step = Step::new("read", ["exec"]);
+
+    assert_eq!(run_step(&mut run, &step), Ok("line\n".to_owned()));
+    assert_eq!(
+        run_step(&mut run, &step),
+        Err(Failure::Step {
+            name: "read",
+            code: Some(2),
+            detail: "E: broken".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn checked_output_refuses_any_error_output_whatever_the_exit() {
+    let mut run = FakeRun::strict();
+    run.script(
+        "probe",
+        Ran {
+            stderr: b"W: first\nsecond\n".to_vec(),
+            ..ok(b"Dir \"/\";\n")
+        },
+    );
+
+    assert_eq!(
+        checked_output(&mut run, &Step::new("probe", ["exec"])),
+        Err(Failure::Stderr {
+            step: "probe",
+            line: "W: first".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn output_over_the_step_limit_is_refused() {
+    let step = Step {
+        limit: 4,
+        ..Step::new("read", ["exec"])
+    };
+    for ran in [
+        ok(b"12345"),
+        Ran {
+            stderr: b"12345".to_vec(),
+            ..ok(b"")
+        },
+    ] {
+        let mut run = FakeRun::strict();
+        run.script("read", ran);
+
+        assert_eq!(
+            run.run(&step),
+            Err(Failure::OutputLimit {
+                step: "read",
+                limit: 4
+            })
+        );
+    }
+    let mut run = FakeRun::strict();
+    run.script("read", ok(b"1234"));
+    assert_eq!(run.run(&step), Ok(ok(b"1234")));
+}
+
+#[test]
+fn step_new_has_the_default_output_limit() {
+    assert_eq!(Step::new("run", ["run"]).limit, OUTPUT_LIMIT);
+}
+
+/// A reader that never ends, as a hostile step's output.
+struct Endless;
+
+impl std::io::Read for Endless {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        buf.fill(b'x');
+        Ok(buf.len())
+    }
+}
+
+#[test]
+fn read_capped_stops_an_endless_stream_past_the_limit() {
+    let stopped = std::cell::Cell::new(false);
+
+    let read = read_capped(Some(Endless), 1000, || stopped.set(true)).unwrap();
+
+    assert_eq!(read, None);
+    assert!(stopped.get());
+}
+
+#[test]
+fn read_capped_keeps_output_up_to_the_limit() {
+    let stopped = std::cell::Cell::new(false);
+
+    let read = read_capped(Some(&b"0123456789"[..]), 10, || stopped.set(true)).unwrap();
+
+    assert_eq!(read, Some(b"0123456789".to_vec()));
+    assert!(!stopped.get());
+    assert_eq!(
+        read_capped(None::<&[u8]>, 10, || {}).unwrap(),
+        Some(Vec::new())
+    );
 }

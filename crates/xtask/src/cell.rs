@@ -89,6 +89,8 @@ pub(crate) enum Failure {
     OwnerUnknown(String),
     /// The installed packages' bytes or versions differ from the pins.
     Install(Vec<InstallViolation>),
+    /// A step printed more than its limit on one of its streams.
+    OutputLimit { step: &'static str, limit: usize },
     /// A step's output could not be read; the step and the 1-based line.
     UnexpectedOutput { step: &'static str, line: usize },
     /// The run directory already exists or already holds keys.
@@ -180,6 +182,9 @@ impl fmt::Display for Failure {
                 violations
                     .iter()
                     .try_for_each(|violation| write!(formatter, "\n  {violation}"))
+            }
+            Self::OutputLimit { step, limit } => {
+                write!(formatter, "step {step} printed more than {limit} bytes")
             }
             Self::UnexpectedOutput { step, line } => {
                 write!(formatter, "step {step} printed an unexpected line {line}")

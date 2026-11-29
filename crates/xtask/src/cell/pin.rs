@@ -13,7 +13,7 @@ use super::Failure;
 use super::archive::prepare;
 use super::definition::{Arch, Definition, Digest, PackagePin, REQUIRED, hex_bytes};
 use super::index::Index;
-use super::runtime::{Run, Step, require_success};
+use super::runtime::{Run, Step, checked_output};
 use super::state::{RunDir, State};
 
 #[cfg(test)]
@@ -365,33 +365,6 @@ pub(crate) fn pin(
         .collect();
     packages.sort_by(|left, right| (left.arch, &left.name).cmp(&(right.arch, &right.name)));
     Ok(packages)
-}
-
-/// Runs `step` and requires it to succeed with nothing on its error stream
-/// and UTF-8 on its output; returns the output.
-///
-/// # Errors
-///
-/// Returns the failed step, [`Failure::Stderr`] with the first line of
-/// any error output, and [`Failure::UnexpectedOutput`] naming the line
-/// where output that is not UTF-8 starts.
-fn checked_output(run: &mut impl Run, step: &Step) -> Result<String, Failure> {
-    let ran = run.run(step)?;
-    require_success(step, &ran)?;
-    if !ran.stderr.is_empty() {
-        let stderr = String::from_utf8_lossy(&ran.stderr);
-        return Err(Failure::Stderr {
-            step: step.name,
-            line: stderr.lines().next().unwrap_or_default().to_owned(),
-        });
-    }
-    String::from_utf8(ran.stdout).map_err(|error| {
-        let valid = error.as_bytes().get(..error.utf8_error().valid_up_to());
-        Failure::UnexpectedOutput {
-            step: step.name,
-            line: valid.map_or(1, |valid| valid.split(|byte| *byte == b'\n').count()),
-        }
-    })
 }
 
 /// Writes `packages` into the pin file `text`: every `package` line is

@@ -6,9 +6,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::thread;
 
 use super::Failure;
@@ -19,6 +20,10 @@ pub(crate) const ENGINE_VARIABLE: &str = "IRONAFS_CELL_ENGINE";
 
 /// How many lines of a failed step's error output are reported.
 const DETAIL_LINES: usize = 20;
+
+/// The most bytes a step may print on either stream, unless it sets its
+/// own [`Step::limit`].
+pub(crate) const OUTPUT_LIMIT: usize = 16 << 20;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -40,6 +45,10 @@ pub(crate) struct Step {
     pub(crate) stdin: Option<Vec<u8>>,
     /// A step that handles key material: its output is never reported.
     pub(crate) secret: bool,
+    /// The most bytes the step may print on each of its streams. A step
+    /// that prints more is stopped, and fails with
+    /// [`Failure::OutputLimit`].
+    pub(crate) limit: usize,
 }
 
 /// What a step returned.
@@ -57,8 +66,10 @@ pub(crate) trait Run {
     ///
     /// # Errors
     ///
-    /// Returns a failure if the step cannot be started; a step that runs
-    /// and fails is a [`Ran`] without `success`.
+    /// Returns a failure if the step cannot be started, and
+    /// [`Failure::OutputLimit`] if it prints more than its
+    /// [`Step::limit`] on either stream; a step that runs and fails is a
+    /// [`Ran`] without `success`.
     fn run(&mut self, step: &Step) -> Result<Ran, Failure>;
 }
 
@@ -113,6 +124,7 @@ impl Step {
             args: args.into_iter().map(OsString::from).collect(),
             stdin: None,
             secret: false,
+            limit: OUTPUT_LIMIT,
         }
     }
 }
@@ -188,25 +200,62 @@ impl Run for EngineRun {
                 }
             })?;
         let pipe = child.stdin.take();
-        // The input is written from its own thread, so a step that fills
-        // its output pipe before reading all its input cannot deadlock.
-        let (written, output) = thread::scope(|scope| {
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let child = Mutex::new(child);
+        // A stream past the step's limit ends the engine at once, so the
+        // rest of it is never read or held.
+        let end = || {
+            if let Ok(mut child) = child.lock() {
+                let _ = child.kill();
+            }
+        };
+        // The input and each output stream have their own thread, so a
+        // step that fills one pipe before reading all its input cannot
+        // deadlock.
+        let (written, out, err) = thread::scope(|scope| {
             let writer = scope.spawn(|| match (pipe, step.stdin.as_deref()) {
                 (Some(mut pipe), Some(input)) => pipe.write_all(input),
                 _ => Ok(()),
             });
-            let output = child.wait_with_output();
-            (writer.join(), output)
+            let out = scope.spawn(|| read_capped(stdout, step.limit, end));
+            let err = scope.spawn(|| read_capped(stderr, step.limit, end));
+            (writer.join(), out.join(), err.join())
         });
-        let output = output.map_err(Failure::io(
-            "wait for the container engine",
-            Path::new(program),
-        ))?;
+        let read = |joined: thread::Result<io::Result<Option<Vec<u8>>>>| match joined {
+            Ok(Ok(Some(bytes))) => Ok(bytes),
+            Ok(Ok(None)) => Err(Failure::OutputLimit {
+                step: step.name,
+                limit: step.limit,
+            }),
+            Ok(Err(error)) => Err(Failure::io(
+                "read the container engine's output",
+                Path::new(program),
+            )(error)),
+            Err(_) => Err(Failure::Io {
+                operation: "read the container engine's output",
+                path: PathBuf::from(program),
+                error: "the reader thread panicked".to_owned(),
+            }),
+        };
+        let (stdout, stderr) = (read(out), read(err));
+        let status = child
+            .into_inner()
+            .map_err(|_| Failure::Io {
+                operation: "wait for the container engine",
+                path: PathBuf::from(program),
+                error: "a reader thread panicked holding the engine".to_owned(),
+            })?
+            .wait()
+            .map_err(Failure::io(
+                "wait for the container engine",
+                Path::new(program),
+            ))?;
         let ran = Ran {
-            success: output.status.success(),
-            code: output.status.code(),
-            stdout: output.stdout,
-            stderr: output.stderr,
+            success: status.success(),
+            code: status.code(),
+            stdout: stdout?,
+            stderr: stderr?,
         };
         Ok(with_input(
             ran,
@@ -257,13 +306,76 @@ pub(crate) fn require_success(step: &Step, ran: &Ran) -> Result<(), Failure> {
     })
 }
 
-/// Runs `step` and requires it to succeed; returns its standard output.
+/// Runs `step` and requires it to succeed; returns its standard output as
+/// bytes, as the step printed them.
 ///
 /// # Errors
 ///
 /// Returns the failure to start the step, or [`Failure::Step`].
-pub(crate) fn run_step(run: &mut impl Run, step: &Step) -> Result<String, Failure> {
+pub(crate) fn run_bytes(run: &mut impl Run, step: &Step) -> Result<Vec<u8>, Failure> {
     let ran = run.run(step)?;
     require_success(step, &ran)?;
-    Ok(String::from_utf8_lossy(&ran.stdout).into_owned())
+    Ok(ran.stdout)
+}
+
+/// Runs `step` and requires it to succeed; returns its standard output,
+/// read as text ([`run_bytes`]).
+///
+/// # Errors
+///
+/// As [`run_bytes`].
+pub(crate) fn run_step(run: &mut impl Run, step: &Step) -> Result<String, Failure> {
+    Ok(String::from_utf8_lossy(&run_bytes(run, step)?).into_owned())
+}
+
+/// Runs `step` and requires it to succeed with nothing on its error stream
+/// and UTF-8 on its output; returns the output.
+///
+/// # Errors
+///
+/// Returns the failed step, [`Failure::Stderr`] with the first line of
+/// any error output, and [`Failure::UnexpectedOutput`] naming the line
+/// where output that is not UTF-8 starts.
+pub(crate) fn checked_output(run: &mut impl Run, step: &Step) -> Result<String, Failure> {
+    let ran = run.run(step)?;
+    require_success(step, &ran)?;
+    if !ran.stderr.is_empty() {
+        let stderr = String::from_utf8_lossy(&ran.stderr);
+        return Err(Failure::Stderr {
+            step: step.name,
+            line: stderr.lines().next().unwrap_or_default().to_owned(),
+        });
+    }
+    String::from_utf8(ran.stdout).map_err(|error| {
+        let valid = error.as_bytes().get(..error.utf8_error().valid_up_to());
+        Failure::UnexpectedOutput {
+            step: step.name,
+            line: valid.map_or(1, |valid| valid.split(|byte| *byte == b'\n').count()),
+        }
+    })
+}
+
+/// Reads `reader` to its end, keeping at most `limit` bytes: at the first
+/// byte past the limit it calls `stop`, which ends the process writing
+/// it, and returns `None`. An absent reader reads as empty.
+///
+/// # Errors
+///
+/// Returns the read's error.
+pub(crate) fn read_capped(
+    reader: Option<impl Read>,
+    limit: usize,
+    stop: impl FnOnce(),
+) -> io::Result<Option<Vec<u8>>> {
+    let Some(reader) = reader else {
+        return Ok(Some(Vec::new()));
+    };
+    let mut bytes = Vec::new();
+    let wanted = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    reader.take(wanted).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        stop();
+        return Ok(None);
+    }
+    Ok(Some(bytes))
 }

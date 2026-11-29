@@ -12,7 +12,7 @@ use super::Failure;
 use super::ca;
 use super::definition::{Arch, Definition, DefinitionError, Digest};
 use super::index::{self, Index, IndexError};
-use super::runtime::{Ran, Run, Step, require_success, run_step};
+use super::runtime::{Ran, Run, Step, require_success, run_bytes, run_step};
 use super::state::{Object, RunDir, State, image_absent};
 
 #[cfg(test)]
@@ -355,14 +355,6 @@ pub(crate) fn list_file(def: &Definition, path: &str) -> String {
     let bare = url.strip_prefix("https://").unwrap_or(&url);
     let quoted = bare.replace('_', "%5f").replace('~', "%7e");
     format!("{LISTS}/{}", quoted.replace('/', "_"))
-}
-
-/// Runs `step` and requires it to succeed; returns its standard output as
-/// bytes, as the step printed them.
-fn run_bytes(run: &mut impl Run, step: &Step) -> Result<Vec<u8>, Failure> {
-    let ran = run.run(step)?;
-    require_success(step, &ran)?;
-    Ok(ran.stdout)
 }
 
 /// Verifies the release file apt fetched with `sqv` against the image's
