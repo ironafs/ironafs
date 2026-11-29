@@ -21,11 +21,12 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{Bound, Context, DISK, Refused, Stage, first_error, held};
+use super::{Bound, Context, DISK, Refused, Stage, held};
 use crate::capture::{self, Message};
 use crate::json::Value;
 use crate::metadata;
 use crate::os::pin;
+use crate::pure::first_error;
 use crate::{Command, Error};
 
 #[cfg(test)]

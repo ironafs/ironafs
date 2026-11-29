@@ -50,6 +50,7 @@ use std::path::{Path, PathBuf};
 use crate::capture::{self, Session};
 use crate::metadata::{self, Workspace};
 use crate::os::pin;
+use crate::pure::first_error;
 use crate::wipe::capture::{Tools, canonical};
 use crate::{Command, Error};
 
@@ -400,16 +401,6 @@ fn workspace_metadata(
     let text =
         String::from_utf8(output.stdout).map_err(|_| Error::UnexpectedOutput("cargo metadata"))?;
     metadata::parse_workspace(&text)
-}
-
-/// Cargo's first error line in `stderr`, or its last line.
-pub(crate) fn first_error(stderr: &[u8]) -> String {
-    let text = String::from_utf8_lossy(stderr);
-    text.lines()
-        .find(|line| line.starts_with("error"))
-        .or_else(|| text.lines().last())
-        .unwrap_or("no output")
-        .to_owned()
 }
 
 /// Stage 1: the package is the six held files, read without following a

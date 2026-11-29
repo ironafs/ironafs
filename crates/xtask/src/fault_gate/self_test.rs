@@ -713,7 +713,7 @@ fn generate_lock(
             check: CHECK,
             violations: vec![format!(
                 "the copy's lock file could not be generated: {}",
-                super::first_error(&output.stderr)
+                crate::pure::first_error(&output.stderr)
             )],
         });
     }
