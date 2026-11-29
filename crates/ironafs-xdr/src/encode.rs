@@ -378,29 +378,23 @@ impl Drop for Output<'_> {
     }
 }
 
-/// `MessageTooLarge` naming `message`.
-fn too_large(message: &Message) -> Error {
-    Error::new(ErrorKind::MessageTooLarge)
-        .named(message.name)
-        .limit(u64::from(message.cap))
-}
-
 /// Sizes `value` and admits it against the message cap and platform size.
 fn size_within_cap<T: Encode + ?Sized>(
     message: &Message,
     value: &T,
 ) -> Result<(u64, usize), Error> {
+    let too_large = || Error::message_too_large(message.name, message.cap);
     let size = encoded_len(value).map_err(|error| {
         if error.kind() == ErrorKind::MessageTooLarge {
-            too_large(message)
+            too_large()
         } else {
             error
         }
     })?;
     if size > u64::from(message.cap) {
-        return Err(too_large(message));
+        return Err(too_large());
     }
-    let length = usize::try_from(size).map_err(|_| too_large(message))?;
+    let length = usize::try_from(size).map_err(|_| too_large())?;
     Ok((size, length))
 }
 
@@ -583,13 +577,17 @@ impl Sizer {
         let active = || self.caps.iter().take(self.depth.get()).rev();
         for frame in active().filter_map(Cell::get) {
             if frame.remaining < bytes {
-                return self.check(Err(cap_exceeded(&frame.cap)));
+                return self.check(Err(Error::cap_exceeded(&frame.cap)));
             }
         }
         for slot in active() {
             if let Some(mut frame) = slot.get() {
-                frame.remaining =
-                    self.check(frame.remaining.checked_sub(bytes).ok_or_else(sum_overflow))?;
+                frame.remaining = self.check(
+                    frame
+                        .remaining
+                        .checked_sub(bytes)
+                        .ok_or_else(|| Error::cap_exceeded(&frame.cap)),
+                )?;
                 slot.set(Some(frame));
             }
         }
@@ -697,7 +695,7 @@ fn fixed_opaque_len(n: usize) -> Result<u64, Error> {
 fn opaque_word_length(cap: &Cap, n: usize) -> Result<u32, Error> {
     let length = bounded_word_length(cap, n)?;
     if length > cap.bytes {
-        return Err(cap_exceeded(cap));
+        return Err(Error::cap_exceeded(cap));
     }
     Ok(length)
 }
@@ -939,7 +937,7 @@ impl<T: Encode + ?Sized> Encoder<'_, T> {
         self.put_fixed_array(elements)?;
         let written = before.saturating_sub(*self.remaining);
         if written > u64::from(cap.bytes) {
-            return Err(cap_exceeded(cap));
+            return Err(Error::cap_exceeded(cap));
         }
         Ok(())
     }
@@ -993,9 +991,7 @@ impl<T: Encode + ?Sized> Encoder<'_, T> {
     /// The error for a value that writes more, or fewer, bytes than its
     /// computed size: a fault in its `Encode` implementation.
     fn overrun(&self) -> Error {
-        Error::new(ErrorKind::MessageTooLarge)
-            .named(self.message)
-            .limit(u64::from(self.cap))
+        Error::message_too_large(self.message, self.cap)
     }
 }
 
@@ -1017,22 +1013,9 @@ fn bounded_word_length(cap: &Cap, n: usize) -> Result<u32, Error> {
         .and_then(|bound| usize::try_from(bound).ok())
         .is_some_and(|bound| n > bound)
     {
-        return Err(over_bound(cap));
+        return Err(Error::over_bound(cap));
     }
     word_length(cap, n)
-}
-
-fn over_bound(cap: &Cap) -> Error {
-    let bound = cap.bound.map_or(u64::from(u32::MAX), u64::from);
-    Error::new(ErrorKind::LengthOverBound)
-        .named(cap.name)
-        .limit(bound)
-}
-
-fn cap_exceeded(cap: &Cap) -> Error {
-    Error::new(ErrorKind::CapExceeded)
-        .named(cap.name)
-        .limit(u64::from(cap.bytes))
 }
 
 fn sum_overflow() -> Error {

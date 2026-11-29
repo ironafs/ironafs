@@ -94,6 +94,7 @@ the evidence that refutes it.
 | [2026-11-28-reuse-consistency-scope](2026-11-28-reuse-consistency-scope.md) | The consistency pass's scope, sibling readers, fix-round evidence and the whole-change read before landing |
 | [2026-11-28-consistency-rescan](2026-11-28-consistency-rescan.md) | The consistency rescan of eleven merges, its 44 findings, and the issue briefs from it and from #216's review |
 | [2026-11-28-47-cell-image-ownership](2026-11-28-47-cell-image-ownership.md) | Issue #47: the test cell removes only base images the run pulled |
+| [2026-11-29-229-xdr-shared-errors](2026-11-29-229-xdr-shared-errors.md) | Issue #229: the XDR cap, bound and message-size errors built once, in `error.rs` |
 
 ADRs carry their review records in their own Review sections
 ([docs/adr/](../adr/README.md)).
