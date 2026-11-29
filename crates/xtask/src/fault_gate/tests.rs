@@ -42,9 +42,33 @@ const CURL_ARGUMENTS: &[&str] = &[
     "--range",
 ];
 
-/// Why `ci.yml`'s nextest install step does not name `NEXTEST_RELEASE`
-/// in both its archive assignment and its download URL, each on a line the
-/// shell runs, if it does not; a missing step is a problem too.
+/// The `curl` options without an argument the install step may write.
+/// Any other option, `--url` among them, is not the supported form.
+const CURL_FLAGS: &[&str] = &[
+    "-f",
+    "--fail",
+    "-s",
+    "--silent",
+    "-S",
+    "--show-error",
+    "-L",
+    "--location",
+];
+
+/// Whether a shell word runs a downloader: `curl` or `wget`, by name or
+/// path, also as the start of a command substitution.
+fn downloader(word: &str) -> bool {
+    let word = word.trim_start_matches(['$', '(', '`']);
+    ["curl", "wget"]
+        .iter()
+        .any(|name| word == *name || word.ends_with(&format!("/{name}")))
+}
+
+/// Why `ci.yml`'s nextest install step is not in its supported form, if
+/// it is not: exactly one archive assignment, naming `NEXTEST_RELEASE`,
+/// and exactly one download command, a `curl` with known options only and
+/// the pinned URL as its one positional operand, each on a line the shell
+/// runs. A missing step is a problem too.
 fn ci_pin_problem(workflow: &str) -> Option<String> {
     let mut lines = workflow.lines();
     if lines
@@ -58,53 +82,76 @@ fn ci_pin_problem(workflow: &str) -> Option<String> {
         .map(str::trim_start)
         .filter(|line| !line.starts_with('#'))
         .collect();
-    let archive = format!("archive=cargo-nextest-{NEXTEST_RELEASE}-");
-    let url = format!("/releases/download/cargo-nextest-{NEXTEST_RELEASE}/");
-    let assigned = step.iter().any(|line| line.starts_with(&archive));
-    // The download URL is the one positional operand of an active `curl`
-    // command: its line, and the lines it continues onto with a trailing
-    // backslash, read as words up to an inline comment, with the options
-    // and their arguments consumed.
-    let expected = format!("https://github.com/nextest-rs/nextest{url}$archive");
-    let fetched = step.iter().enumerate().any(|(at, line)| {
-        if !line.starts_with("curl ") {
-            return false;
+    // Each command the shell runs: its line, and the lines it continues
+    // onto with a trailing backslash, read as words up to an inline
+    // comment.
+    let mut commands: Vec<Vec<&str>> = Vec::new();
+    let mut continues = false;
+    for line in step {
+        let words = line
+            .split_whitespace()
+            .take_while(|word| !word.starts_with('#'))
+            .filter(|word| *word != "\\");
+        if continues && let Some(command) = commands.last_mut() {
+            command.extend(words);
+        } else {
+            commands.push(words.collect());
         }
-        let words: Vec<&str> = step
-            .iter()
-            .skip(at)
-            .scan(true, |continues, line| {
-                let this = (*continues).then_some(*line);
-                *continues = line.trim_end().ends_with('\\');
-                this
-            })
-            .flat_map(|line| {
-                line.split_whitespace()
-                    .take_while(|word| !word.starts_with('#'))
-            })
-            .skip(1)
-            .filter(|word| *word != "\\")
-            .collect();
-        let mut positional = Vec::new();
-        let mut words = words.into_iter();
-        while let Some(word) = words.next() {
-            if CURL_ARGUMENTS.contains(&word) {
-                words.next();
-            } else if !word.starts_with('-') {
-                positional.push(word.trim_matches('"'));
-            }
-        }
-        positional == [expected.as_str()]
-    });
-    match (assigned, fetched) {
-        (true, true) => None,
-        (false, _) => Some(format!(
-            "ci.yml's Install cargo-nextest archive does not name {NEXTEST_RELEASE}"
-        )),
-        (_, false) => Some(format!(
-            "ci.yml's Install cargo-nextest download URL does not name {NEXTEST_RELEASE}"
-        )),
+        continues = line.trim_end().ends_with('\\');
     }
+    let archive = format!("archive=cargo-nextest-{NEXTEST_RELEASE}-");
+    let assignments: Vec<&Vec<&str>> = commands
+        .iter()
+        .filter(|command| command.first().is_some_and(|word| word.starts_with("archive=")))
+        .collect();
+    match assignments.as_slice() {
+        [command] if command.first().is_some_and(|word| word.starts_with(&archive)) => {}
+        [_] => {
+            return Some(format!(
+                "ci.yml's Install cargo-nextest archive does not name {NEXTEST_RELEASE}"
+            ));
+        }
+        found => {
+            return Some(format!(
+                "ci.yml's Install cargo-nextest has {} archive assignments, not one",
+                found.len()
+            ));
+        }
+    }
+    let downloads: Vec<&Vec<&str>> = commands
+        .iter()
+        .filter(|command| command.iter().any(|word| downloader(word)))
+        .collect();
+    let [download] = downloads.as_slice() else {
+        return Some(format!(
+            "ci.yml's Install cargo-nextest has {} download URL commands, not one",
+            downloads.len()
+        ));
+    };
+    let Some((&"curl", words)) = download.split_first() else {
+        return Some(
+            "ci.yml's Install cargo-nextest download URL command is not a curl command".to_owned(),
+        );
+    };
+    let mut positional = Vec::new();
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        if CURL_ARGUMENTS.contains(word) {
+            words.next();
+        } else if word.starts_with('-') && !CURL_FLAGS.contains(word) {
+            return Some(format!(
+                "ci.yml's Install cargo-nextest download URL command has the unknown curl \
+                 option {word}"
+            ));
+        } else if !word.starts_with('-') {
+            positional.push(word.trim_matches('"'));
+        }
+    }
+    let url = format!("/releases/download/cargo-nextest-{NEXTEST_RELEASE}/");
+    let expected = format!("https://github.com/nextest-rs/nextest{url}$archive");
+    (positional != [expected.as_str()]).then(|| {
+        format!("ci.yml's Install cargo-nextest download URL does not name {NEXTEST_RELEASE}")
+    })
 }
 
 #[test]
@@ -233,6 +280,48 @@ fn ci_pin_fails_when_either_side_names_another_release() {
         .replacen("curl ", &format!("curl --referer {pinned} "), 1);
     assert!(referer.contains("--referer"));
     assert!(ci_pin_problem(&referer).unwrap().contains("download URL"));
+    let mut overwritten = step.clone();
+    overwritten.insert_str(
+        overwritten.find("      - name: Next").unwrap(),
+        "          curl --output \"$archive\" \"https://example.invalid/$archive\"\n",
+    );
+    assert!(
+        ci_pin_problem(&overwritten)
+            .unwrap()
+            .contains("2 download URL commands, not one")
+    );
+    let mut fetched = step.clone();
+    fetched.insert_str(
+        fetched.find("      - name: Next").unwrap(),
+        "          wget -O \"$archive\" \"https://example.invalid/$archive\"\n",
+    );
+    assert!(
+        ci_pin_problem(&fetched)
+            .unwrap()
+            .contains("2 download URL commands, not one")
+    );
+    let by_url = step.replacen("curl ", "curl --url https://example.invalid/x ", 1);
+    assert!(
+        ci_pin_problem(&by_url)
+            .unwrap()
+            .contains("unknown curl option --url")
+    );
+    let unknown = step.replacen("curl ", "curl --config /tmp/x ", 1);
+    assert!(
+        ci_pin_problem(&unknown)
+            .unwrap()
+            .contains("unknown curl option --config")
+    );
+    let reassigned = step.replacen(
+        "          curl ",
+        "          archive=cargo-nextest-0.9.1-x86_64-unknown-linux-gnu.tar.gz\n          curl ",
+        1,
+    );
+    assert!(
+        ci_pin_problem(&reassigned)
+            .unwrap()
+            .contains("2 archive assignments, not one")
+    );
     let continued_commented = continued.replacen("          curl ", "          # curl ", 1);
     assert!(ci_pin_problem(&continued_commented).is_some());
     assert!(
