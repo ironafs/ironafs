@@ -21,7 +21,7 @@
 use std::fmt;
 
 use super::Failure;
-use super::archive::{self, check_apt, measure_one};
+use super::archive::{self, check_apt, measure_one, measure_staged};
 use super::definition::{CaPin, Definition, Digest};
 use super::index::Index;
 use super::runtime::{Run, Step, run_step};
@@ -44,8 +44,8 @@ pub(crate) const DOWNLOADS: &str = "/var/cache/ironafs-cell-ca";
 /// the download reads.
 pub(crate) const STAGE: &str = "/run/ironafs-cell-ca";
 
-/// The staged CA package.
-const PACKAGE: &str = "/run/ironafs-cell-ca/ca.deb";
+/// The staged CA package's name, the one file its directory may hold.
+const PACKAGE_FILE: &str = "ca.deb";
 
 /// The package's directory of certificate files, as `tar` lists it.
 const MEMBER_PREFIX: &str = "./usr/share/ca-certificates/";
@@ -60,7 +60,7 @@ url=$2
 sha256=$3
 size=$4
 rm -rf /var/cache/ironafs-cell-ca
-mkdir -p /var/cache/ironafs-cell-ca
+mkdir /var/cache/ironafs-cell-ca
 chown _apt /var/cache/ironafs-cell-ca
 prlimit --fsize=\"$size\" /usr/lib/apt/apt-helper \\
     -o \"Acquire::https::$host::Verify-Peer=false\" \\
@@ -102,6 +102,9 @@ pub(crate) enum CaError {
         missing: Vec<String>,
         extra: Vec<String>,
     },
+    /// The private copy of the download holds files other than the
+    /// package; every staged file listed.
+    Staged { files: Vec<String> },
     /// The bundle's SHA-256 differs from the pin.
     Bundle { expected: Digest, found: Digest },
     /// The snapshot's signed index does not list the pinned package with
@@ -122,6 +125,10 @@ impl fmt::Display for CaError {
                 formatter,
                 "the CA package's certificate files differ from the pins: missing {missing:?}, \
                  not pinned {extra:?}"
+            ),
+            Self::Staged { files } => write!(
+                formatter,
+                "the CA download holds other files than the package: {files:?}"
             ),
             Self::Bundle { expected, found } => write!(
                 formatter,
@@ -212,8 +219,8 @@ pub(crate) fn apt_options(def: &Definition) -> Vec<String> {
 
 /// Builds the bundle in `container`: downloads the pinned CA package from
 /// the snapshot, no larger than its pinned size, copies it into a private
-/// directory ([`archive::stage`]), checks the copy's size and SHA-256
-/// before anything reads it, checks its certificate files against the
+/// directory ([`archive::stage`]), requires the copy to be the package
+/// alone and checks its size and SHA-256 before anything reads it, checks its certificate files against the
 /// pins, concatenates them, and checks the bundle's SHA-256.
 ///
 /// # Errors
@@ -235,7 +242,15 @@ pub(crate) fn build(run: &mut impl Run, def: &Definition, container: &str) -> Re
     ))?;
     check_apt("fetch ca package", &ran)?;
     archive::stage(run, "stage ca package", container, DOWNLOADS, STAGE)?;
-    let package = measure_one(run, "measure ca package", container, PACKAGE)?;
+    let staged = measure_staged(run, "measure ca package", container, STAGE)?;
+    let package = match staged.as_slice() {
+        [package] if package.file == PACKAGE_FILE => package,
+        _ => {
+            return Err(Failure::Ca(CaError::Staged {
+                files: staged.into_iter().map(|measured| measured.file).collect(),
+            }));
+        }
+    };
     if (package.size, package.sha256) != (pin.size, pin.sha256) {
         return Err(Failure::Ca(CaError::Package {
             expected: (pin.size, pin.sha256),

@@ -45,13 +45,29 @@ ls -A sources.list.d
 
 /// Copies every entry of the directory `$1` into `$2`, created fresh and
 /// private to root, and prints each entry that is a symbolic link or not a
-/// regular file. Entries are checked before anything is copied, and the
-/// copies again where they lie, which no one but root can change, so a
-/// download directory apt's `_apt` user can write is never read from
-/// after it is checked. Prints nothing if every entry is a regular file.
+/// regular file. First, `$1` must be a directory, and neither it, nor the
+/// directory `$2` is made in, nor any directory above either, may be a
+/// symbolic link: one that is is printed and nothing is copied. Entries
+/// are checked before anything is copied, and the copies again where they
+/// lie, which no one but root can change, so a download directory apt's
+/// `_apt` user can write is never read from after it is checked. Prints
+/// nothing if every entry is a regular file.
 pub(super) const STAGE: &str = "set -eu
 from=$1
 to=$2
+for dir in \"$from\" \"$(dirname -- \"$to\")\"; do
+    while [ \"$dir\" != / ]; do
+        if [ -L \"$dir\" ]; then
+            printf '%s\\n' \"$dir\"
+            exit 0
+        fi
+        dir=$(dirname -- \"$dir\")
+    done
+done
+if [ ! -d \"$from\" ]; then
+    printf '%s\\n' \"$from\"
+    exit 0
+fi
 rm -rf -- \"$to\"
 mkdir -m 0700 -- \"$to\"
 refused=0
@@ -80,8 +96,9 @@ done
 ///
 /// # Errors
 ///
-/// Returns [`Failure::NotRegular`] naming every entry that is a link or
-/// not a regular file, and the failed step otherwise.
+/// Returns [`Failure::NotRegular`] naming a linked or missing directory,
+/// or every entry that is a link or not a regular file, and the failed
+/// step otherwise.
 pub(crate) fn stage(
     run: &mut impl Run,
     step: &'static str,
@@ -100,6 +117,39 @@ pub(crate) fn stage(
             refused.lines().map(str::to_owned).collect(),
         ))
     }
+}
+
+/// Sets the positional arguments to every entry of the directory `$1`,
+/// hidden or not, for [`MEASURE`]: what is measured is everything staged.
+pub(crate) const LIST_STAGED: &str = "set -eu
+dir=$1
+set --
+for path in \"$dir\"/* \"$dir\"/.[!.]* \"$dir\"/..?*; do
+    [ -e \"$path\" ] || [ -L \"$path\" ] || continue
+    set -- \"$@\" \"$path\"
+done
+";
+
+/// Measures every entry of the staged directory `dir` in `container`,
+/// hidden or not, with the step `step`.
+///
+/// # Errors
+///
+/// Returns the failed step, or [`Failure::UnexpectedOutput`].
+pub(crate) fn measure_staged(
+    run: &mut impl Run,
+    step: &'static str,
+    container: &str,
+    dir: &str,
+) -> Result<Vec<Measured>, Failure> {
+    let script = format!("{LIST_STAGED}{MEASURE}");
+    parse_measured(
+        step,
+        &run_step(
+            run,
+            &Step::new(step, ["exec", container, "sh", "-c", &script, "sh", dir]),
+        )?,
+    )
 }
 
 /// Prints, for each path argument, `<size> <sha256>  <path>`.

@@ -12,7 +12,7 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::archive::tests::{AMD64_PACKAGES, TRUST_STEPS, fixture_definition, script_trust};
-use crate::cell::archive::{MEASURE, Measured, STAGE, parse_measured, sources};
+use crate::cell::archive::{LIST_STAGED, MEASURE, Measured, STAGE, parse_measured, sources};
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin};
 use crate::cell::index::{Index, parse_packages};
 use crate::cell::runtime::Ran;
@@ -780,6 +780,12 @@ fn install_download_is_capped_at_the_largest_signed_size() {
         DOWNLOAD.contains("prlimit --fsize=\"$limit\" apt-get download \"$@\"\n"),
         "{DOWNLOAD}"
     );
+    // A fresh directory each time, never one the image left behind.
+    assert!(
+        DOWNLOAD.contains("rm -rf /var/cache/cell\nmkdir /var/cache/cell\n"),
+        "{DOWNLOAD}"
+    );
+    assert!(!DOWNLOAD.contains("mkdir -p"), "{DOWNLOAD}");
     fs::remove_dir_all(&target).unwrap();
 }
 
@@ -813,8 +819,16 @@ fn install_stages_the_downloads_and_installs_exactly_the_measured_files() {
     );
     let measure = run.step("measure packages");
     assert_eq!(
-        measure.args.last().unwrap().to_str().unwrap(),
-        format!("set -- /run/ironafs-cell-packages/*\n{MEASURE}")
+        measure.args,
+        [
+            "exec",
+            "ironafs-cell-r1-builder",
+            "sh",
+            "-c",
+            &format!("{LIST_STAGED}{MEASURE}"),
+            "sh",
+            "/run/ironafs-cell-packages",
+        ]
     );
     let staged: Vec<std::ffi::OsString> = amd64(&definition)
         .iter()
@@ -891,5 +905,34 @@ fn install_trust_data_back_before_the_commit_stops_it() {
     );
     assert!(!run.names().contains(&"commit image"));
     assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn install_hidden_staged_file_is_measured_and_refused() {
+    let definition = committed();
+    let (target, dir) = run_dir("hidden-staged");
+    let mut run = FakeRun::strict();
+    script_until_download(&mut run, &definition);
+    let measured = measure_output(&expected(&definition))
+        + "4 5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1  \
+           /run/ironafs-cell-packages/.planted.deb\n";
+    run.script("measure packages", ok(measured.as_bytes()));
+
+    let result = install(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+    );
+
+    assert_eq!(
+        result,
+        Err(Failure::Install(vec![InstallViolation::Unexpected {
+            file: ".planted.deb".to_owned()
+        }]))
+    );
+    assert!(!run.names().contains(&"dpkg -i"));
     fs::remove_dir_all(&target).unwrap();
 }

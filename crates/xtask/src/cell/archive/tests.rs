@@ -1041,9 +1041,73 @@ fn prepare_fetches_the_pinned_ca_package_without_trusting_the_transport() {
         ])
     );
     assert_eq!(
-        run.step("measure ca package").args.last().unwrap(),
-        "/run/ironafs-cell-ca/ca.deb"
+        run.step("measure ca package").args,
+        os(&[
+            "exec",
+            BUILDER,
+            "sh",
+            "-c",
+            &format!("{}{}", super::LIST_STAGED, super::MEASURE),
+            "sh",
+            "/run/ironafs-cell-ca",
+        ])
     );
+}
+
+#[test]
+fn prepare_staged_ca_download_holding_another_file_is_refused() {
+    let definition = fixture_definition();
+    let measured = format!(
+        "{} {}  /run/ironafs-cell-ca/ca.deb\n1 {}  /run/ironafs-cell-ca/.planted\n",
+        definition.ca.size, definition.ca.sha256, definition.ca.sha256
+    );
+    let (run, prepared) = prepare_with(
+        "ca-extra",
+        trust_with("measure ca package", ok(measured.as_bytes())),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::Ca(CaError::Staged {
+            files: vec!["ca.deb".to_owned(), ".planted".to_owned()]
+        }))
+    );
+    stopped_after(&run, "measure ca package");
+}
+
+#[test]
+fn list_staged_names_every_entry_hidden_or_not() {
+    let list = super::LIST_STAGED;
+
+    assert!(
+        list.contains("for path in \"$dir\"/* \"$dir\"/.[!.]* \"$dir\"/..?*; do\n"),
+        "{list}"
+    );
+    assert!(list.contains("set -- \"$@\" \"$path\"\n"), "{list}");
+}
+
+#[test]
+fn stage_script_refuses_a_linked_or_missing_directory() {
+    let stage = super::STAGE;
+
+    // Every directory on the way to the download and to the copy is
+    // checked for a link before anything is removed or created.
+    assert!(
+        stage.contains(
+            "for dir in \"$from\" \"$(dirname -- \"$to\")\"; do\n    \
+             while [ \"$dir\" != / ]; do\n        \
+             if [ -L \"$dir\" ]; then\n"
+        ),
+        "{stage}"
+    );
+    assert!(
+        stage.contains(
+            "if [ ! -d \"$from\" ]; then\n    printf '%s\\n' \"$from\"\n    exit 0\nfi\n"
+        ),
+        "{stage}"
+    );
+    let checks = stage.find("while [ \"$dir\" != / ]").unwrap();
+    assert!(checks < stage.find("rm -rf -- \"$to\"").unwrap(), "{stage}");
 }
 
 #[test]

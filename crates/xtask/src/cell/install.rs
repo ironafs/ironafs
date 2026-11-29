@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::fmt;
 
 use super::Failure;
-use super::archive::{CELL_SOURCES, MEASURE, Measured, check_apt, parse_measured, prepare, stage};
+use super::archive::{CELL_SOURCES, Measured, check_apt, measure_staged, prepare, stage};
 use super::ca;
 use super::definition::{Arch, Definition, Digest, PackagePin};
 use super::index::Index;
@@ -141,14 +141,12 @@ const PACKAGE_STAGE: &str = "/run/ironafs-cell-packages";
 pub(super) const DOWNLOAD: &str = "set -eu
 limit=$1
 shift
-mkdir -p /var/cache/cell
+rm -rf /var/cache/cell
+mkdir /var/cache/cell
 chown _apt /var/cache/cell
 cd /var/cache/cell
 prlimit --fsize=\"$limit\" apt-get download \"$@\"
 ";
-
-/// The staged packages, as [`MEASURE`]'s arguments.
-const PACKAGES: &str = "set -- /run/ironafs-cell-packages/*\n";
 
 /// Removes the apt lists and the paths given as arguments: the apt
 /// source, the run-local trust data and the downloads, so nothing after
@@ -413,17 +411,7 @@ pub(crate) fn install(
     );
     check_apt("apt-get download", &run.run(&download)?)?;
     stage(run, "stage packages", &container, DOWNLOADS, PACKAGE_STAGE)?;
-    let script = format!("{PACKAGES}{MEASURE}");
-    let measured = parse_measured(
-        "measure packages",
-        &run_step(
-            run,
-            &Step::new(
-                "measure packages",
-                ["exec", &container, "sh", "-c", &script],
-            ),
-        )?,
-    )?;
+    let measured = measure_staged(run, "measure packages", &container, PACKAGE_STAGE)?;
     let violations = compare_downloads(&expected, &measured);
     if !violations.is_empty() {
         return Err(Failure::Install(violations));

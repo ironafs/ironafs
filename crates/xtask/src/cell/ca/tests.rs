@@ -168,4 +168,10 @@ fn fetch_is_capped_at_the_pinned_size_and_read_only_from_its_staged_copy() {
         assert!(script.contains("/run/ironafs-cell-ca/ca.deb"), "{script}");
         assert!(!script.contains(DOWNLOADS), "{script}");
     }
+    // A fresh download directory, never one the image left behind.
+    assert!(
+        FETCH.contains("rm -rf /var/cache/ironafs-cell-ca\nmkdir /var/cache/ironafs-cell-ca\n"),
+        "{FETCH}"
+    );
+    assert!(!FETCH.contains("mkdir -p"), "{FETCH}");
 }
