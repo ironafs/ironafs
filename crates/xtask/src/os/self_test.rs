@@ -498,11 +498,8 @@ pub(super) fn run(
         "caught: a crate root guard without its vendor and pointer-width predicates".to_owned(),
     )?;
 
-    let guard = guard_of(&lib).map_err(|error| Error::SelfTest {
-        check: CHECK,
-        case: "the crate root's guard",
-        found: vec![error],
-    })?;
+    let guard = guard_of(&lib)
+        .map_err(|error| Error::self_test(CHECK, "the crate root's guard", vec![error]))?;
     let (guard_clean, unlisted) = guard_violations(&guard, cfgs, ALLOWLIST);
     if !guard_clean.is_empty() {
         return Err(failure("the crate root's guard, unplanted", &guard_clean));
@@ -629,11 +626,7 @@ fn paired_write_case(
     if caught {
         Ok(())
     } else {
-        Err(Error::SelfTest {
-            check: CHECK,
-            case: CASE,
-            found: problems,
-        })
+        Err(Error::self_test(CHECK, CASE, problems))
     }
 }
 
@@ -695,11 +688,7 @@ fn paired_case(
     if caught {
         Ok(())
     } else {
-        Err(Error::SelfTest {
-            check: CHECK,
-            case: CASE,
-            found: problems,
-        })
+        Err(Error::self_test(CHECK, CASE, problems))
     }
 }
 
@@ -719,11 +708,11 @@ fn allowlist_case(lib: &str, cfgs: &BTreeMap<String, Cfg>) -> Result<(), Error> 
         weakened = weakened.replace(predicate, "");
     }
     if weakened == lib {
-        return Err(Error::SelfTest {
-            check: CHECK,
-            case: CASE,
-            found: vec!["the crate root has none of the predicates to remove".to_owned()],
-        });
+        return Err(Error::self_test(
+            CHECK,
+            CASE,
+            vec!["the crate root has none of the predicates to remove".to_owned()],
+        ));
     }
     check_guard_span(&weakened, 0..97, CASE)?;
     let found = guard_found(&weakened, cfgs, CASE)?;
@@ -765,11 +754,7 @@ fn guard_found(
     cfgs: &BTreeMap<String, Cfg>,
     case: &'static str,
 ) -> Result<Vec<Violation>, Error> {
-    let guard = guard_of(lib).map_err(|error| Error::SelfTest {
-        check: CHECK,
-        case,
-        found: vec![error],
-    })?;
+    let guard = guard_of(lib).map_err(|error| Error::self_test(CHECK, case, vec![error]))?;
     Ok(guard_violations(&guard, cfgs, ALLOWLIST).0)
 }
 
@@ -1102,11 +1087,11 @@ fn extra_cases(
 ) -> Result<(), Error> {
     const ACCEPTED: &str = "a gate whose code accepts one cfg-equal extra triple";
     const LISTED: &str = "a gate list naming one cfg-equal extra triple, while its code refuses it";
-    let extra = unlisted.first().ok_or(Error::SelfTest {
-        check: CHECK,
-        case: ACCEPTED,
-        found: vec!["no target has the cfg set of a listed one to plant".to_owned()],
-    })?;
+    let extra = unlisted.first().ok_or(Error::self_test(
+        CHECK,
+        ACCEPTED,
+        vec!["no target has the cfg set of a listed one to plant".to_owned()],
+    ))?;
 
     let accepting = plant(
         &planting.script,
@@ -1144,15 +1129,15 @@ fn extra_cases(
     // for it, and the check must refuse the result.
     let problem = gate::cargo_problem(&run, extra);
     let Some(problem) = problem.filter(|_| run.script_accepted) else {
-        return Err(Error::SelfTest {
-            check: CHECK,
-            case: ACCEPTED,
-            found: vec![format!(
+        return Err(Error::self_test(
+            CHECK,
+            ACCEPTED,
+            vec![format!(
                 "Cargo did not report the planted script run to success for {extra}, or the \
                  check accepted the result: {}",
                 crate::pure::first_error(run.stderr.as_bytes())
             )],
-        });
+        ));
     };
     report_caught(
         output,
@@ -1210,11 +1195,7 @@ fn widened_case(planting: &Planting<'_>, output: &mut impl Write) -> Result<(), 
 fn crate_attribute_case(planting: &Planting<'_>, output: &mut impl Write) -> Result<(), Error> {
     const CASE: &str = "a crate-level attribute that removes the crate and its guard";
     const ATTRIBUTE: &str = "#![cfg_attr(not(target_pointer_width = \"128\"), cfg(any()))]\n";
-    let fail = |found: String| Error::SelfTest {
-        check: CHECK,
-        case: CASE,
-        found: vec![found],
-    };
+    let fail = |found: String| Error::self_test(CHECK, CASE, vec![found]);
     let guard_at = planting
         .lib
         .find("#[cfg(not(all(")
@@ -1265,11 +1246,11 @@ fn compile_probe(
     let end = lib
         .find(END)
         .and_then(|start| lib.get(start..)?.find(");").map(|close| start + close + 2))
-        .ok_or(Error::SelfTest {
-            check: CHECK,
-            case: "a crate-level attribute that removes the crate and its guard",
-            found: vec!["the crate root has no compile_error! call".to_owned()],
-        })?;
+        .ok_or(Error::self_test(
+            CHECK,
+            "a crate-level attribute that removes the crate and its guard",
+            vec!["the crate root has no compile_error! call".to_owned()],
+        ))?;
     let dir = planting.scratch.join(name);
     let source = dir.join("lib.rs");
     fixture::write_file(
@@ -1303,11 +1284,11 @@ fn plant(text: &str, from: &str, to: &str, case: &'static str) -> Result<String,
     if text.matches(from).count() == 1 {
         Ok(text.replacen(from, to, 1))
     } else {
-        Err(Error::SelfTest {
-            check: CHECK,
+        Err(Error::self_test(
+            CHECK,
             case,
-            found: vec![format!("the text to replace is not there once: {from:?}")],
-        })
+            vec![format!("the text to replace is not there once: {from:?}")],
+        ))
     }
 }
 
@@ -1381,22 +1362,20 @@ fn check_edited(
         let text = texts
             .get_mut(&path)
             .filter(|text| text.contains(edit.from))
-            .ok_or(Error::SelfTest {
-                check: CHECK,
-                case: edit.file,
-                found: vec![format!(
+            .ok_or(Error::self_test(
+                CHECK,
+                edit.file,
+                vec![format!(
                     "the text to plant over is not in the file: {}",
                     edit.from
                 )],
-            })?;
+            ))?;
         *text = text.replacen(edit.from, edit.to, 1);
     }
     let mut files = Vec::new();
     for (path, text) in texts {
-        let tokens = tokens_with_strings(&text).map_err(|error| Error::SelfTest {
-            check: CHECK,
-            case: "reading a planted file",
-            found: vec![error.to_string()],
+        let tokens = tokens_with_strings(&text).map_err(|error| {
+            Error::self_test(CHECK, "reading a planted file", vec![error.to_string()])
         })?;
         let place = scan::place_of(&path);
         files.push(CrateFile {
@@ -1467,9 +1446,5 @@ fn outside_in(dir: &Path) -> Result<usize, Error> {
 }
 
 fn failure(case: &'static str, found: &[Violation]) -> Error {
-    Error::SelfTest {
-        check: CHECK,
-        case,
-        found: found.iter().map(ToString::to_string).collect(),
-    }
+    Error::self_test(CHECK, case, found.iter().map(ToString::to_string).collect())
 }
