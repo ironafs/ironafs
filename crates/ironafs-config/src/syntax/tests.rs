@@ -991,6 +991,71 @@ fn parse_definitions_cap_refuses_table_over_it() {
     );
 }
 
+// Expected text is from table 5.5 of docs/specs/config-syntax.md, with each
+// Markdown code span written as its contents. The match has no wildcard arm,
+// so a new feature fails to compile until its hint is written here.
+fn specified_hint(feature: Feature) -> &'static str {
+    match feature {
+        Feature::LiteralString => "use a double-quoted string",
+        Feature::MultiLineString => "write the value on one line",
+        Feature::InlineTable => "use a [table] header",
+        Feature::ArrayOfTables => "use one table per item",
+        Feature::DottedKey => "put the key under its table's header",
+        Feature::Float => "write a whole number",
+        Feature::DateTime => "write the value as a string",
+        Feature::NonDecimalInteger => "write the number in decimal",
+        Feature::PlusSign => "write the number without +",
+        Feature::Escape(_) => "write the character itself",
+        Feature::MixedArray | Feature::NestedArray => "use one type per array",
+        Feature::EmptyKey => "give the key a name",
+        Feature::ByteOrderMark => "save the file as UTF-8 without a byte order mark",
+    }
+}
+
+#[test]
+fn feature_hints_match_specification() {
+    let mut mismatches = String::new();
+    for &feature in FEATURES {
+        let expected = specified_hint(feature);
+        let actual = feature.hint();
+        if actual != expected {
+            writeln!(
+                mismatches,
+                "{feature:?}: expected {expected:?}, got {actual:?}"
+            )
+            .unwrap();
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches}");
+}
+
+#[test]
+fn error_message_for_plus_sign_gives_hint() {
+    let error = parse(b"a = +1").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "line 1, column 5: a '+' sign is not supported; write the number without +"
+    );
+}
+
+#[test]
+fn error_message_for_mixed_array_gives_hint() {
+    let error = parse(b"a = [1, \"x\"]").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "line 1, column 9: arrays of mixed types are not supported; use one type per array"
+    );
+}
+
+#[test]
+fn error_message_for_nested_array_gives_hint() {
+    let error = parse(b"a = [[1]]").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "line 1, column 6: nested arrays are not supported; use one type per array"
+    );
+}
+
 #[test]
 fn error_message_names_position_and_hint() {
     let error = parse(b"a = 1.5").unwrap_err();
