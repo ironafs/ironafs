@@ -153,6 +153,27 @@ fn compilation_refuses_two_compilations() {
 }
 
 #[test]
+fn compilation_refuses_a_relative_output_directory() {
+    // Its derived artifact and dep-info names would be relative, and so
+    // could match relative rule targets that resolve inside the build
+    // directory.
+    let relative = compiling("").replace(
+        "--out-dir /b/aarch64-apple-darwin",
+        "--out-dir b/aarch64-apple-darwin",
+    );
+    assert_ne!(relative, compiling(""));
+    assert_eq!(
+        compiled("relative", &relative).unwrap_err(),
+        "the compilation's --out-dir is not absolute"
+    );
+    let attached = relative.replace("--out-dir b/", "--out-dir=b/");
+    assert_eq!(
+        compiled("relative-attached", &attached).unwrap_err(),
+        "the compilation's --out-dir is not absolute"
+    );
+}
+
+#[test]
 fn compilation_refuses_each_missing_or_forbidden_option() {
     let clean = compiling("");
     for (text, problem) in [
