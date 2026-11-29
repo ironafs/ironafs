@@ -12,10 +12,17 @@ number and is marked retired; new rules are appended.
 
 ## MUST
 
-1. **No panics on untrusted input.** Fileserver replies, callbacks, XDR, local
-   IPC requests and configuration files are untrusted. No `unwrap`, `expect`,
-   `panic!`, `todo!`, `unimplemented!`, `unreachable!`, slice indexing or
-   string slicing is reachable from them; the workspace lints deny these, and
+1. **No panics on untrusted input.** Input is untrusted when a party outside
+   the consumer's trust boundary can supply or influence data it interprets
+   in supported use. This includes fileserver replies, callbacks, XDR, local
+   IPC requests, client configuration, and externally influenced fields in
+   tool output or generated files. Apply this test at each input path,
+   including paths through a pinned tool, a signed source or an intermediate
+   file. Repository automation may treat checkout files, operator input and
+   local tool output as trusted where the relevant fields are controlled
+   within the same trust boundary. No `unwrap`, `expect`, `panic!`, `todo!`,
+   `unimplemented!`, `unreachable!`, slice indexing or string slicing is
+   reachable from untrusted input; the workspace lints deny these, and
    `dbg!`. Tests may use `unwrap`, `expect`, `panic!` and indexing
    (`clippy.toml`).
 
@@ -73,11 +80,14 @@ number and is marked retired; new rules are appended.
    The limits of the crates used for this are written down where they are
    used.
 
-9. **Wire and on-disk formats** follow the `wire-format` skill: caps before
-   allocation, an encoder that refuses what the decoder rejects, checksums
-   over the bytes received, and for every format a spec, a fuzz target, golden
-   vectors, and round-trip tests where an encoder exists (independent fixtures
-   and invariant checks otherwise).
+9. **Wire formats and persistent state formats** follow the `wire-format`
+   skill. This includes on-disk formats used for runtime, recovery or
+   operational state, including formats IronAFS writes itself. Check caps
+   before allocating and compute checksums over the bytes received. Each
+   format has a spec, a fuzz target and golden vectors. Where an encoder
+   exists, it refuses what the decoder rejects and has round-trip tests.
+   Read-only formats have independent fixtures and invariant checks. Rule 15
+   covers source and build formats read for repository automation.
 
 10. **Structure follows ownership, not size.**
     - A module holds one subject. An item belongs to the subject whose
@@ -201,12 +211,18 @@ number and is marked retired; new rules are appended.
       - Synchronous assertion helpers carry `#[track_caller]`. The attribute
         has no effect on an `async fn`, so async helpers assert at the call
         site or pass the location explicitly.
-    - **Parsers and decoders** get property tests and a fuzz target (rule
-      20 places it; fuzzing needs nightly Rust and runs on Linux and macOS
-      only). Round
-      trips are tested where an encoder exists (the `wire-format` skill).
-      Read-only parsers are tested against independent fixtures and their own
-      invariants.
+    - **Parsers and decoders** of untrusted input (rule 1) get property
+      tests and a fuzz target, including when they are repository
+      automation. The same requirement applies to decoders for which rule 9,
+      an ADR or a specification requires a fuzz target. A target may cover
+      several decoders if it exercises each required input path and checks
+      its invariants. Rule 20 places the targets. Fuzzing needs nightly Rust
+      and runs on Linux and macOS only. Other parsers and decoders get
+      property tests or independent fixtures covering accepted and rejected
+      inputs and the relevant invariants. Test round trips wherever an
+      encoder exists (the `wire-format` skill). Read-only parsers with a
+      required fuzz target also get independent fixtures and invariant
+      checks.
     - **Deterministic, always.**
       - No real time or sleeps: use the clock seam (rule 7).
       - Random inputs come from a seed that is printed on failure.
