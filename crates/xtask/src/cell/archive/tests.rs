@@ -23,11 +23,12 @@ use crate::cell::runtime::{Ran, Step};
 use crate::cell::state::{RunDir, State, Unknown, down, teardown};
 
 /// The steps [`prepare`] runs once the builder has started, in order.
-pub(in crate::cell) const TRUST_STEPS: [&str; 13] = [
+pub(in crate::cell) const TRUST_STEPS: [&str; 14] = [
     "write sources",
     "list sources",
     "apt-config dump",
     "fetch ca package",
+    "stage ca package",
     "measure ca package",
     "list ca members",
     "build ca bundle",
@@ -174,7 +175,7 @@ pub(in crate::cell) fn trust_results(def: &Definition, arch: Arch) -> Vec<(&'sta
         (
             "measure ca package",
             ok(format!(
-                "{} {}  /var/cache/ironafs-cell-ca/ca.deb\n",
+                "{} {}  /run/ironafs-cell-ca/ca.deb\n",
                 def.ca.size, def.ca.sha256
             )
             .as_bytes()),
@@ -188,6 +189,7 @@ pub(in crate::cell) fn trust_results(def: &Definition, arch: Arch) -> Vec<(&'sta
             .as_bytes()),
         ),
         ("build ca bundle", ok(b"")),
+        ("stage ca package", ok(b"")),
         (
             "measure ca bundle",
             ok(format!("224449 {}  /run/ironafs-cell-trust/ca.pem\n", def.ca.bundle).as_bytes()),
@@ -1003,14 +1005,69 @@ fn prepare_fetches_the_pinned_ca_package_without_trusting_the_transport() {
         .find(|step| step.name == "fetch ca package")
         .unwrap();
     assert_eq!(
-        fetch.args[fetch.args.len() - 3..],
+        fetch.args[fetch.args.len() - 4..],
         os(&[
             "snapshot.debian.org",
             "https://snapshot.debian.org/archive/debian/20261120T023438Z/pool/main/c/\
              ca-certificates/ca-certificates_20250419_all.deb",
             "ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184",
+            "161704",
         ])
     );
+    assert_eq!(
+        step(&run, "stage ca package").args,
+        os(&[
+            "exec",
+            BUILDER,
+            "sh",
+            "-c",
+            super::STAGE,
+            "sh",
+            "/var/cache/ironafs-cell-ca",
+            "/run/ironafs-cell-ca",
+        ])
+    );
+    assert_eq!(
+        step(&run, "measure ca package").args.last().unwrap(),
+        "/run/ironafs-cell-ca/ca.deb"
+    );
+}
+
+#[test]
+fn prepare_ca_download_holding_a_link_or_special_file_is_refused_before_measuring() {
+    let (run, prepared) = prepare_with(
+        "ca-link",
+        trust_with(
+            "stage ca package",
+            ok(b"/var/cache/ironafs-cell-ca/ca.deb\n"),
+        ),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::NotRegular(vec![
+            "/var/cache/ironafs-cell-ca/ca.deb".to_owned()
+        ]))
+    );
+    stopped_after(&run, "stage ca package");
+}
+
+#[test]
+fn stage_script_copies_into_a_fresh_private_directory_and_checks_the_copies() {
+    let stage = super::STAGE;
+
+    assert!(
+        stage.contains("rm -rf -- \"$to\"\nmkdir -m 0700 -- \"$to\"\n"),
+        "{stage}"
+    );
+    assert!(stage.contains("cp -P -- \"$path\" \"$to\"/\n"), "{stage}");
+    assert!(
+        stage.contains("if [ -L \"$path\" ] || [ ! -f \"$path\" ]; then"),
+        "{stage}"
+    );
+    // The copies are checked in the private directory, where nothing but
+    // root can change them.
+    assert!(stage.contains("for path in \"$to\"/*"), "{stage}");
 }
 
 #[test]
@@ -1036,7 +1093,7 @@ fn prepare_ca_package_other_than_pinned_is_refused_before_extraction() {
         (definition.ca.size + 1, definition.ca.sha256),
         (definition.ca.size, other),
     ] {
-        let measured = format!("{size} {sha256}  /var/cache/ironafs-cell-ca/ca.deb\n");
+        let measured = format!("{size} {sha256}  /run/ironafs-cell-ca/ca.deb\n");
         let (run, prepared) = prepare_with(
             "ca-package",
             trust_with("measure ca package", ok(measured.as_bytes())),

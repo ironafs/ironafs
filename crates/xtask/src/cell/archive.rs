@@ -27,7 +27,7 @@ pub(crate) const CELL_SOURCES: &str = "/etc/apt/sources.list.d/cell.sources";
 
 /// Removes every apt source the image has, writes the cell's from standard
 /// input, and stops packages from starting services while they install.
-const WRITE_SOURCES: &str = "set -eu
+pub(super) const WRITE_SOURCES: &str = "set -eu
 rm -rf /etc/apt/sources.list /etc/apt/sources.list.d
 mkdir /etc/apt/sources.list.d
 cat > /etc/apt/sources.list.d/cell.sources
@@ -37,11 +37,70 @@ chmod 0755 /usr/sbin/policy-rc.d
 
 /// Lists the apt sources: `sources.list` if it exists, then every entry of
 /// `sources.list.d`.
-const LIST_SOURCES: &str = "set -eu
+pub(super) const LIST_SOURCES: &str = "set -eu
 cd /etc/apt
 if [ -e sources.list ] || [ -L sources.list ]; then echo sources.list; fi
 ls -A sources.list.d
 ";
+
+/// Copies every entry of the directory `$1` into `$2`, created fresh and
+/// private to root, and prints each entry that is a symbolic link or not a
+/// regular file. Entries are checked before anything is copied, and the
+/// copies again where they lie, which no one but root can change, so a
+/// download directory apt's `_apt` user can write is never read from
+/// after it is checked. Prints nothing if every entry is a regular file.
+pub(super) const STAGE: &str = "set -eu
+from=$1
+to=$2
+rm -rf -- \"$to\"
+mkdir -m 0700 -- \"$to\"
+refused=0
+for path in \"$from\"/* \"$from\"/.[!.]* \"$from\"/..?*; do
+    [ -e \"$path\" ] || [ -L \"$path\" ] || continue
+    if [ -L \"$path\" ] || [ ! -f \"$path\" ]; then
+        printf '%s\\n' \"$path\"
+        refused=1
+    fi
+done
+[ \"$refused\" -eq 0 ] || exit 0
+for path in \"$from\"/* \"$from\"/.[!.]* \"$from\"/..?*; do
+    [ -e \"$path\" ] || [ -L \"$path\" ] || continue
+    cp -P -- \"$path\" \"$to\"/
+done
+for path in \"$to\"/* \"$to\"/.[!.]* \"$to\"/..?*; do
+    [ -e \"$path\" ] || [ -L \"$path\" ] || continue
+    if [ -L \"$path\" ] || [ ! -f \"$path\" ]; then
+        printf '%s\\n' \"$path\"
+    fi
+done
+";
+
+/// Copies the download directory `from` into the fresh private directory
+/// `to` in `container`, with the step `step` ([`STAGE`]).
+///
+/// # Errors
+///
+/// Returns [`Failure::NotRegular`] naming every entry that is a link or
+/// not a regular file, and the failed step otherwise.
+pub(crate) fn stage(
+    run: &mut impl Run,
+    step: &'static str,
+    container: &str,
+    from: &str,
+    to: &str,
+) -> Result<(), Failure> {
+    let refused = run_step(
+        run,
+        &Step::new(step, ["exec", container, "sh", "-c", STAGE, "sh", from, to]),
+    )?;
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(Failure::NotRegular(
+            refused.lines().map(str::to_owned).collect(),
+        ))
+    }
+}
 
 /// Prints, for each path argument, `<size> <sha256>  <path>`.
 pub(crate) const MEASURE: &str = "set -eu
@@ -58,7 +117,7 @@ done
 /// so it writes into a directory this step creates, private to root, and
 /// this step prints it from there and removes it: nothing else can reach
 /// the file between the check and the read.
-const VERIFY: &str = "set -eu
+pub(super) const VERIFY: &str = "set -eu
 dir=$(mktemp -d)
 trap 'rm -rf -- \"$dir\"' EXIT
 sqv --keyring \"$1\" --message --output \"$dir/Release\" \"$2\" >&2
@@ -67,7 +126,7 @@ cat -- \"$dir/Release\"
 
 /// Prints the one index file apt wrote whose name starts with the
 /// argument, decompressed from whatever compression apt kept it in.
-const READ_INDEX: &str = "set -eu
+pub(super) const READ_INDEX: &str = "set -eu
 set -- \"$1\"*
 [ \"$#\" -eq 1 ]
 exec /usr/lib/apt/apt-helper cat-file \"$1\"

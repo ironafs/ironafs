@@ -521,11 +521,12 @@ fn install_removes_the_trust_data_with_the_sources() {
         .map(|arg| arg.to_str().unwrap())
         .collect();
     assert_eq!(
-        args[args.len() - 3..],
+        args[args.len() - 4..],
         [
             "/etc/apt/sources.list.d/cell.sources",
             "/run/ironafs-cell-trust",
             "/var/cache/ironafs-cell-ca",
+            "/run/ironafs-cell-ca",
         ]
     );
     assert!(REMOVE_SOURCES.contains("rm -rf /var/lib/apt/lists/*\n"));

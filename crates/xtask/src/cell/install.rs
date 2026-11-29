@@ -115,7 +115,7 @@ impl fmt::Display for InstallViolation {
 
 /// Downloads the packages named as `name=version` arguments, after the
 /// apt options that are the arguments before them.
-const DOWNLOAD: &str = "set -eu
+pub(super) const DOWNLOAD: &str = "set -eu
 mkdir -p /var/cache/cell
 chown _apt /var/cache/cell
 cd /var/cache/cell
@@ -129,7 +129,7 @@ const PACKAGES: &str = "set -- /var/cache/cell/*.deb\n";
 /// source and the run-local trust data, so nothing after the hash check
 /// can fetch and nothing of the bootstrap reaches the image. Then prints
 /// each of them, and each list, that is still there.
-const REMOVE_SOURCES: &str = "set -eu
+pub(super) const REMOVE_SOURCES: &str = "set -eu
 rm -rf /var/lib/apt/lists/*
 for path in \"$@\"; do
     rm -rf -- \"$path\"
@@ -143,7 +143,7 @@ done
 
 /// Installs the checked packages offline: a package missing from the
 /// closure fails here.
-const INSTALL: &str = "set -eu
+pub(super) const INSTALL: &str = "set -eu
 dpkg -i /var/cache/cell/*.deb
 rm -rf /var/cache/cell
 ";
@@ -366,6 +366,7 @@ pub(crate) fn install(
                 "sh",
                 CELL_SOURCES,
                 ca::TRUST_DIR,
+                ca::DOWNLOADS,
                 ca::STAGE,
             ],
         ),

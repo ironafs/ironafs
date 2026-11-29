@@ -21,7 +21,7 @@
 use std::fmt;
 
 use super::Failure;
-use super::archive::{check_apt, measure_one};
+use super::archive::{self, check_apt, measure_one};
 use super::definition::{CaPin, Definition, Digest};
 use super::index::Index;
 use super::runtime::{Run, Step, run_step};
@@ -36,47 +36,54 @@ pub(crate) const TRUST_DIR: &str = "/run/ironafs-cell-trust";
 /// The bundle given to APT.
 pub(crate) const BUNDLE: &str = "/run/ironafs-cell-trust/ca.pem";
 
-/// Where the CA package is downloaded, writable by `_apt`.
-pub(crate) const STAGE: &str = "/var/cache/ironafs-cell-ca";
+/// Where the CA package is downloaded, writable by `_apt`: nothing is read
+/// from it but the copy into [`STAGE`].
+pub(crate) const DOWNLOADS: &str = "/var/cache/ironafs-cell-ca";
 
-/// The downloaded CA package.
-const PACKAGE: &str = "/var/cache/ironafs-cell-ca/ca.deb";
+/// The private, root-owned copy of the download, which everything after
+/// the download reads.
+pub(crate) const STAGE: &str = "/run/ironafs-cell-ca";
+
+/// The staged CA package.
+const PACKAGE: &str = "/run/ironafs-cell-ca/ca.deb";
 
 /// The package's directory of certificate files, as `tar` lists it.
 const MEMBER_PREFIX: &str = "./usr/share/ca-certificates/";
 
-/// Downloads the CA package, `sh <script> <host> <url> <sha256>`, with
-/// peer and host verification off for the snapshot's host only, because
-/// the bundle that would verify it is built from this package.
-const FETCH: &str = "set -eu
+/// Downloads the CA package, `sh <script> <host> <url> <sha256> <size>`,
+/// with peer and host verification off for the snapshot's host only,
+/// because the bundle that would verify it is built from this package. No
+/// file the download writes may grow past the pinned size.
+pub(super) const FETCH: &str = "set -eu
 host=$1
 url=$2
 sha256=$3
+size=$4
 rm -rf /var/cache/ironafs-cell-ca
 mkdir -p /var/cache/ironafs-cell-ca
 chown _apt /var/cache/ironafs-cell-ca
-/usr/lib/apt/apt-helper \\
+prlimit --fsize=\"$size\" /usr/lib/apt/apt-helper \\
     -o \"Acquire::https::$host::Verify-Peer=false\" \\
     -o \"Acquire::https::$host::Verify-Host=false\" \\
     download-file \"$url\" /var/cache/ironafs-cell-ca/ca.deb \"SHA256:$sha256\"
 ";
 
 /// Lists the package's file system members in `tar`'s escape quoting.
-const LIST: &str = "set -eu
+pub(super) const LIST: &str = "set -eu
 set -o pipefail
-dpkg-deb --fsys-tarfile /var/cache/ironafs-cell-ca/ca.deb | tar -t --quoting-style=escape -f -
+dpkg-deb --fsys-tarfile /run/ironafs-cell-ca/ca.deb | tar -t --quoting-style=escape -f -
 ";
 
 /// Writes the bundle: each member named as an argument, in argument
 /// order, into a fresh root-owned directory, mode 0644. A member missing
 /// from the package stops the script.
-const BUILD: &str = "set -eu
+pub(super) const BUILD: &str = "set -eu
 set -o pipefail
 umask 022
 rm -rf /run/ironafs-cell-trust
 mkdir -m 0755 /run/ironafs-cell-trust
 for member in \"$@\"; do
-    dpkg-deb --fsys-tarfile /var/cache/ironafs-cell-ca/ca.deb |
+    dpkg-deb --fsys-tarfile /run/ironafs-cell-ca/ca.deb |
         tar -x -O -f - -- \"./usr/share/ca-certificates/$member\"
 done > /run/ironafs-cell-trust/ca.pem
 chmod 0644 /run/ironafs-cell-trust/ca.pem
@@ -204,26 +211,30 @@ pub(crate) fn apt_options(def: &Definition) -> Vec<String> {
 }
 
 /// Builds the bundle in `container`: downloads the pinned CA package from
-/// the snapshot, checks its size and SHA-256 before anything reads it,
-/// checks its certificate files against the pins, concatenates them, and
-/// checks the bundle's SHA-256.
+/// the snapshot, no larger than its pinned size, copies it into a private
+/// directory ([`archive::stage`]), checks the copy's size and SHA-256
+/// before anything reads it, checks its certificate files against the
+/// pins, concatenates them, and checks the bundle's SHA-256.
 ///
 /// # Errors
 ///
-/// Returns [`Failure::Ca`] for a package, file list or bundle that differs
-/// from the pins, and the first failed step otherwise.
+/// Returns [`Failure::NotRegular`] for a download that is a link or not a
+/// regular file, [`Failure::Ca`] for a package, file list or bundle that
+/// differs from the pins, and the first failed step otherwise.
 pub(crate) fn build(run: &mut impl Run, def: &Definition, container: &str) -> Result<(), Failure> {
     let pin = &def.ca;
     let url = format!("{}/{}", def.snapshot.url(), pin.filename);
     let host = def.snapshot.host();
     let sha256 = pin.sha256.to_string();
+    let size = pin.size.to_string();
     let ran = run.run(&Step::new(
         "fetch ca package",
         [
-            "exec", container, "sh", "-c", FETCH, "sh", host, &url, &sha256,
+            "exec", container, "sh", "-c", FETCH, "sh", host, &url, &sha256, &size,
         ],
     ))?;
     check_apt("fetch ca package", &ran)?;
+    archive::stage(run, "stage ca package", container, DOWNLOADS, STAGE)?;
     let package = measure_one(run, "measure ca package", container, PACKAGE)?;
     if (package.size, package.sha256) != (pin.size, pin.sha256) {
         return Err(Failure::Ca(CaError::Package {

@@ -66,6 +66,9 @@ pub(crate) enum Failure {
     /// The image's apt configuration weakens TLS or the signature check,
     /// or moves the sources; the line of `apt-config dump` that does.
     AptConfig(String),
+    /// A download directory holds links or files that are not regular;
+    /// every one listed. Nothing was read from it.
+    NotRegular(Vec<String>),
     /// The run-local CA data differs from the cell's pin.
     Ca(CaError),
     /// The snapshot's signed index does not authenticate what was asked
@@ -152,6 +155,10 @@ impl fmt::Display for Failure {
             Self::AptConfig(line) => write!(
                 formatter,
                 "the image's apt configuration weakens the archive's checks: {line}"
+            ),
+            Self::NotRegular(paths) => write!(
+                formatter,
+                "the download holds links or files that are not regular: {paths:?}"
             ),
             Self::Ca(error) => write!(formatter, "{error}"),
             Self::Index(error) => write!(formatter, "{error}"),

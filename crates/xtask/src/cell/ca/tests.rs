@@ -4,9 +4,13 @@
 //! Tests for reading the CA package's certificate files, comparing them
 //! and the package's index record with the pin, and scoping the bundle.
 
-use super::{BUILD, CaError, FETCH, apt_options, check_index, compare_members, listed_members};
+use super::{
+    BUILD, CaError, DOWNLOADS, FETCH, LIST, apt_options, check_index, compare_members,
+    listed_members,
+};
 use crate::cell::definition::{CaPin, Digest, parse};
 use crate::cell::index::parse_packages;
+use crate::cell::{archive, install};
 
 fn pin() -> CaPin {
     parse(include_str!("../../../cell/pins.txt")).unwrap().ca
@@ -121,12 +125,46 @@ fn apt_options_scope_the_bundle_to_the_snapshot_host() {
 
 #[test]
 fn scripts_never_install_the_package_or_generate_a_bundle() {
-    for script in [FETCH, BUILD] {
+    for script in [FETCH, LIST, BUILD] {
         assert!(!script.contains("dpkg -i"), "{script}");
         assert!(!script.contains("update-ca-certificates"), "{script}");
     }
-    // Only the CA package's own fetch turns verification off, for the
-    // snapshot's host only.
-    assert!(FETCH.contains("\"Acquire::https::$host::Verify-Peer=false\""));
     assert!(BUILD.contains("chmod 0644 /run/ironafs-cell-trust/ca.pem"));
+}
+
+#[test]
+fn only_the_ca_fetch_turns_verification_off_and_for_the_snapshot_host_only() {
+    assert!(FETCH.contains("-o \"Acquire::https::$host::Verify-Peer=false\""));
+    assert!(FETCH.contains("-o \"Acquire::https::$host::Verify-Host=false\""));
+    assert_eq!(FETCH.matches("=false").count(), 2, "{FETCH}");
+    assert!(!FETCH.contains("Acquire::https::Verify-"), "{FETCH}");
+    for script in [
+        LIST,
+        BUILD,
+        archive::STAGE,
+        archive::VERIFY,
+        archive::READ_INDEX,
+        archive::WRITE_SOURCES,
+        archive::LIST_SOURCES,
+        archive::MEASURE,
+        install::DOWNLOAD,
+        install::REMOVE_SOURCES,
+        install::INSTALL,
+    ] {
+        for setting in ["Verify-", "=false", "AllowInsecure", "trusted="] {
+            assert!(!script.contains(setting), "{setting} in {script}");
+        }
+    }
+}
+
+#[test]
+fn fetch_is_capped_at_the_pinned_size_and_read_only_from_its_staged_copy() {
+    assert!(
+        FETCH.contains("prlimit --fsize=\"$size\" /usr/lib/apt/apt-helper"),
+        "{FETCH}"
+    );
+    for script in [LIST, BUILD] {
+        assert!(script.contains("/run/ironafs-cell-ca/ca.deb"), "{script}");
+        assert!(!script.contains(DOWNLOADS), "{script}");
+    }
 }
