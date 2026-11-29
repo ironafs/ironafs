@@ -8,9 +8,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{Object, RunDir, State, down, teardown};
+use super::{Object, RunDir, State, Unknown, down, teardown};
 use crate::cell::Failure;
-use crate::cell::runtime::tests::{FakeRun, failed};
+use crate::cell::runtime::tests::{FakeRun, failed, ok};
 
 /// A fresh target directory for one test, private to its process.
 fn target(name: &str) -> PathBuf {
@@ -141,9 +141,12 @@ fn down_twice_second_is_noop() {
     let _ = recorded(&target, four_objects());
     let mut run = FakeRun::default();
 
-    assert_eq!(down(&mut run, &target), Ok(Some("r1".to_owned())));
+    assert_eq!(
+        down(&mut run, &target, Unknown::Keep),
+        Ok(Some("r1".to_owned()))
+    );
     assert_eq!(run.steps.len(), 4);
-    assert_eq!(down(&mut run, &target), Ok(None));
+    assert_eq!(down(&mut run, &target, Unknown::Keep), Ok(None));
     assert_eq!(run.steps.len(), 4);
     fs::remove_dir_all(&target).unwrap();
 }
@@ -153,7 +156,7 @@ fn down_with_no_run_is_noop() {
     let target = target("down-none");
     let mut run = FakeRun::default();
 
-    assert_eq!(down(&mut run, &target), Ok(None));
+    assert_eq!(down(&mut run, &target, Unknown::Keep), Ok(None));
     assert_eq!(run.steps.len(), 0);
 }
 
@@ -268,5 +271,174 @@ fn run_dir_create_removes_its_directory_when_the_marker_fails() {
 
     assert!(matches!(result, Err(Failure::Io { .. })));
     assert!(!target.join("xtask-cell").join("r1").exists());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+const BASE: &str = "docker.io/library/debian@sha256:\
+                    bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99";
+
+#[test]
+fn state_load_reads_a_pulled_base_image_as_owned() {
+    let target = target("pulled-row");
+    let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
+    fs::write(dir.root.join("state.txt"), format!("pulled {BASE}\n")).unwrap();
+
+    assert_eq!(
+        State::load(&dir).unwrap(),
+        State {
+            objects: vec![Object::Pulled(BASE.to_owned())]
+        }
+    );
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn state_load_reads_an_older_digest_image_row_as_owner_unknown() {
+    let target = target("legacy-rows");
+    let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
+    // A state file from before ownership was recorded: the base image's
+    // row cannot say whether the run pulled it; the derived image's
+    // run-specific tag can.
+    fs::write(
+        dir.root.join("state.txt"),
+        format!("image {BASE}\ncontainer ironafs-cell-r1-builder\nimage ironafs-cell:r1\n"),
+    )
+    .unwrap();
+
+    assert_eq!(
+        State::load(&dir).unwrap(),
+        State {
+            objects: vec![
+                Object::OwnerUnknown(BASE.to_owned()),
+                Object::Container("ironafs-cell-r1-builder".to_owned()),
+                Object::Image("ironafs-cell:r1".to_owned()),
+            ]
+        }
+    );
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn teardown_keeps_and_reports_an_image_whose_owner_is_unknown() {
+    let target = target("legacy-teardown");
+    let (dir, _) = recorded(&target, Vec::new());
+    fs::write(
+        dir.root.join("state.txt"),
+        format!("image {BASE}\ncontainer c\nimage ironafs-cell:r1\n"),
+    )
+    .unwrap();
+    let mut run = FakeRun::strict();
+    run.script("remove container", ok(b""));
+    run.script("remove image", ok(b""));
+
+    let result = teardown(&mut run, &dir, &State::load(&dir).unwrap());
+
+    assert_eq!(
+        result,
+        Err(Failure::Teardown(vec![Failure::OwnerUnknown(
+            BASE.to_owned()
+        )]))
+    );
+    // Everything else is removed and the keys go; the base image is never
+    // named to the engine, and stays recorded as it was.
+    assert_eq!(
+        args(&run),
+        vec![os(&["rm", "-f", "c"]), os(&["rmi", "ironafs-cell:r1"])]
+    );
+    assert!(!dir.root.join("keys").exists());
+    assert_eq!(
+        fs::read_to_string(dir.root.join("state.txt")).unwrap(),
+        format!("image {BASE}\n")
+    );
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn teardown_removes_a_derived_image_before_the_base_it_was_made_from() {
+    let target = target("image-order");
+    let mut run = FakeRun::default();
+    let (dir, state) = recorded(
+        &target,
+        vec![
+            Object::Pulled(BASE.to_owned()),
+            Object::Container("c".to_owned()),
+            Object::Image("ironafs-cell:r1".to_owned()),
+        ],
+    );
+
+    teardown(&mut run, &dir, &state).unwrap();
+
+    assert_eq!(
+        args(&run),
+        vec![
+            os(&["rm", "-f", "c"]),
+            os(&["rmi", "ironafs-cell:r1"]),
+            os(&["rmi", BASE]),
+        ]
+    );
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn record_that_cannot_be_written_records_nothing() {
+    let target = target("record-fails");
+    let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
+    let mut state = State::default();
+    state
+        .record(&dir, Object::Container("c".to_owned()))
+        .unwrap();
+    fs::remove_dir_all(&dir.root).unwrap();
+
+    let result = state.record(&dir, Object::Pulled(BASE.to_owned()));
+
+    assert!(matches!(result, Err(Failure::Io { .. })), "{result:?}");
+    assert_eq!(
+        state,
+        State {
+            objects: vec![Object::Container("c".to_owned())]
+        }
+    );
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn down_forgets_an_image_of_unknown_owner_only_when_told() {
+    let target = target("legacy-forget");
+    let (dir, _) = recorded(&target, Vec::new());
+    fs::write(
+        dir.root.join("state.txt"),
+        format!("image {BASE}\ncontainer c\n"),
+    )
+    .unwrap();
+    let mut run = FakeRun::strict();
+    run.script("remove container", ok(b""));
+
+    assert_eq!(
+        down(&mut run, &target, Unknown::Keep),
+        Err(Failure::Teardown(vec![Failure::OwnerUnknown(
+            BASE.to_owned()
+        )]))
+    );
+    assert!(dir.root.exists());
+    // Kept, the row is reported again, and the directory still stays.
+    assert_eq!(
+        down(&mut run, &target, Unknown::Keep),
+        Err(Failure::Teardown(vec![Failure::OwnerUnknown(
+            BASE.to_owned()
+        )]))
+    );
+    assert!(dir.root.exists());
+
+    // Once the operator says it is dealt with, the run directory goes,
+    // and the digest is never named to the engine.
+    assert_eq!(
+        down(&mut run, &target, Unknown::Forget),
+        Ok(Some("r1".to_owned()))
+    );
+    assert!(!dir.root.exists());
+    assert_eq!(args(&run), vec![os(&["rm", "-f", "c"])]);
+    assert_eq!(down(&mut run, &target, Unknown::Forget), Ok(None));
+    assert_eq!(run.unused(), Vec::<&str>::new());
     fs::remove_dir_all(&target).unwrap();
 }

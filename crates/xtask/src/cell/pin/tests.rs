@@ -9,8 +9,8 @@ use std::fs;
 use super::{Printed, parse_print_uris, pin, render};
 use crate::cell::Failure;
 use crate::cell::definition::{Digest, parse};
-use crate::cell::runtime::tests::{FakeRun, ok};
-use crate::cell::state::{RunDir, State};
+use crate::cell::runtime::tests::{FakeRun, no_such_image, ok};
+use crate::cell::state::{RunDir, State, teardown};
 
 const PINS: &str = include_str!("../../../cell/pins.txt");
 const SNAPSHOT: &str = "https://snapshot.debian.org/archive/debian/20261120T023438Z";
@@ -40,11 +40,27 @@ fn arm64_reversed() -> String {
 fn pin_once(name: &str) -> String {
     let definition = parse(PINS).unwrap();
     let (target, dir) = run_dir(name);
-    let mut run = FakeRun::default();
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", no_such_image());
+    run.script_ok(&[
+        "pull image",
+        "start builder",
+        "write sources",
+        "apt-get update",
+    ]);
+    run.script("inspect base image", no_such_image());
+    run.script_ok(&[
+        "pull image",
+        "start builder",
+        "write sources",
+        "apt-get update",
+    ]);
     run.script("apt-get print uris", ok(AMD64.as_bytes()));
     run.script("apt-get print uris", ok(arm64_reversed().as_bytes()));
 
     let packages = pin(&mut run, &definition, &dir, &mut State::default()).unwrap();
+
+    assert_eq!(run.unused(), Vec::<&str>::new());
 
     fs::remove_dir_all(&target).unwrap();
     render(&without_packages(), &packages)
@@ -128,7 +144,9 @@ fn pin_output_is_sorted_and_stable() {
 fn pin_checks_the_archive_signature_before_resolving() {
     let definition = parse(PINS).unwrap();
     let (target, dir) = run_dir("signature");
-    let mut run = FakeRun::default();
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", no_such_image());
+    run.script_ok(&["pull image", "start builder", "write sources"]);
     let mut update = ok(b"");
     update.stderr = b"W: GPG error: InRelease: NO_PUBKEY 0000000000000000\n".to_vec();
     run.script("apt-get update", update);
@@ -142,6 +160,53 @@ fn pin_checks_the_archive_signature_before_resolving() {
         ))
     );
     assert!(!run.names().contains(&"apt-get print uris"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn pin_teardown_removes_its_builders_and_only_the_base_it_pulled() {
+    let definition = parse(PINS).unwrap();
+    let (target, dir) = run_dir("teardown");
+    let mut run = FakeRun::strict();
+    // The engine already holds the amd64 base, and not the arm64 one.
+    run.script("inspect base image", ok(b"linux/amd64\n"));
+    run.script_ok(&["start builder", "write sources", "apt-get update"]);
+    run.script("apt-get print uris", ok(AMD64.as_bytes()));
+    run.script("inspect base image", no_such_image());
+    run.script_ok(&[
+        "pull image",
+        "start builder",
+        "write sources",
+        "apt-get update",
+    ]);
+    run.script("apt-get print uris", ok(ARM64.as_bytes()));
+    run.script_ok(&["remove container", "remove container", "remove image"]);
+    let mut state = State::default();
+
+    pin(&mut run, &definition, &dir, &mut state).unwrap();
+    teardown(&mut run, &dir, &State::load(&dir).unwrap()).unwrap();
+
+    let removals: Vec<Vec<&str>> = run
+        .steps
+        .iter()
+        .filter(|step| step.name.starts_with("remove "))
+        .map(|step| step.args.iter().map(|arg| arg.to_str().unwrap()).collect())
+        .collect();
+    assert_eq!(
+        removals,
+        [
+            vec!["rm", "-f", "ironafs-cell-r1-pin-arm64"],
+            vec!["rm", "-f", "ironafs-cell-r1-pin-amd64"],
+            vec![
+                "rmi",
+                "docker.io/library/debian@sha256:\
+                 e529717ccc8118a0b9d38525f2b4e78cf150dbe470ad60d733c7c0023cabc3b0"
+            ],
+        ]
+    );
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    assert!(!dir.root.exists());
     fs::remove_dir_all(&target).unwrap();
 }
 
