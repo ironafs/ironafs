@@ -66,6 +66,8 @@ DPkg::Pre-Install-Pkgs \"\";
 DPkg::Pre-Install-Pkgs:: \"/usr/sbin/dpkg-preconfigure --apt || true\";
 DPkg::Post-Invoke \"\";
 DPkg::Post-Invoke:: \"rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb /var/cache/apt/*.bin || true\";
+Binary::apt::APT::Color \"1\";
+Binary::apt::DPkg::Lock::Timeout \"120\";
 ";
 
 /// The release text of the fixture snapshot, as `sqv` writes it: it lists
@@ -903,6 +905,15 @@ fn check_apt_config_refuses_weakened_tls_or_signatures() {
         "DPkg::Pre-Invoke:: \"/tmp/hook\";",
         "dpkg::post-invoke:: \"/tmp/hook\";",
         "DPkg::Pre-Install-Pkgs:: \"/tmp/hook\";",
+        // A root, or a directory setting one tool reads in place of the
+        // base ones.
+        "RootDir \"/tmp/root/\";",
+        "rootdir \"/\";",
+        "Binary::apt-get::RootDir \"/tmp/root/\";",
+        "Binary::apt-get::Dir::State::lists \"/tmp/lists/\";",
+        "Binary::apt::Dir \"/tmp/\";",
+        "binary::apt-get::dir::etc::sourceparts \"sources.list.d\";",
+        "Binary::apt-helper::Dir::Cache::archives \"archives/\";",
     ] {
         assert_eq!(
             check_apt_config(&format!("{DUMP}{line}\n")),

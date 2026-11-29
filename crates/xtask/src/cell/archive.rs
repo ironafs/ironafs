@@ -353,7 +353,8 @@ fn is_hook(key: &str) -> bool {
 /// Refuses an image apt configuration, `apt-config dump` output, that sets
 /// a proxy or TLS material, turns peer or host verification off, accepts
 /// an unsigned or weakly signed archive, moves the sources, the lists or
-/// the downloads, or runs a hook command the pinned image does not.
+/// the downloads, sets a root or one tool's own directories, or runs a
+/// hook command the pinned image does not.
 ///
 /// # Errors
 ///
@@ -384,11 +385,20 @@ pub(crate) fn check_apt_config(dump: &str) -> Result<(), Failure> {
                 moved |= value != *default;
             }
         }
+        // A root, or a directory setting one tool reads in place of the
+        // base one, moves what the base settings name.
+        let scoped = lower
+            .strip_prefix("binary::")
+            .and_then(|rest| rest.split_once("::"))
+            .map(|(_, key)| key);
+        let rooted = |key: &str| key == "rootdir" || key == "dir" || key.starts_with("dir::");
+        let overridden = lower == "rootdir" || scoped.is_some_and(rooted);
         let hook = is_hook(entry) && !value.is_empty() && !IMAGE_HOOKS.contains(&(entry, value));
         let refused = FORBIDDEN_KEYS.iter().any(|word| lower.contains(word))
             || (MUST_BE_TRUE.contains(&last) && !truthy)
             || (MUST_BE_FALSE.contains(&last) && !falsy)
             || moved
+            || overridden
             || hook;
         if refused {
             return Err(Failure::AptConfig(line.to_owned()));
