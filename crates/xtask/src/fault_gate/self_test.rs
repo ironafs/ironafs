@@ -690,7 +690,16 @@ pub(crate) fn run(context: &Context, root: &Path, output: &mut impl Write) -> Re
         });
     }
     say("passed as planted: the clean package passed every stage".to_owned())?;
-    let base = private_base(&crate::wipe::capture::canonical(&std::env::temp_dir())?)?;
+    let temporary = crate::wipe::capture::canonical(&std::env::temp_dir())?;
+    #[cfg(unix)]
+    let base = {
+        let probes = root.join("target").join("xtask-self-test");
+        fs::create_dir_all(&probes)
+            .map_err(Error::path_io("create the uid probe directory", &probes))?;
+        private_base(&temporary, process_uid(&probes)?)?
+    };
+    #[cfg(not(unix))]
+    let base = private_base(&temporary)?;
     let result = run_cases(context, root, &base, &mut say);
     let removed = crate::fixture::remove_dir(&base);
     result?;
@@ -700,17 +709,132 @@ pub(crate) fn run(context: &Context, root: &Path, output: &mut impl Write) -> Re
     ))
 }
 
-/// The self-test's private directory, `<temporary>/xtask-self-test/
-/// check-fault-<pid>`, the only place its copies are made. Its parent must
-/// be a directory, not a link, owned by this user and writable by no one
-/// else; the directory itself is created new, never reused, and, on Unix,
-/// with mode 0700, so no other user can own or replace it.
+/// A directory or file as its open handle reports it.
+#[cfg(any(unix, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Inspected {
+    dir: bool,
+    uid: u32,
+    mode: u32,
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(unix)]
+impl Inspected {
+    /// What the open handle `file` reports, not what a path names now.
+    fn of(file: &fs::File) -> std::io::Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata()?;
+        Ok(Self {
+            dir: metadata.is_dir(),
+            uid: metadata.uid(),
+            mode: metadata.mode(),
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+        })
+    }
+
+    /// Opens `path` and reads it from its handle.
+    fn open(path: &Path) -> std::io::Result<Self> {
+        Self::of(&fs::File::open(path)?)
+    }
+}
+
+/// Why a parent, as its handle reports it, cannot hold this user's
+/// private directory, if it cannot: it is not a directory, another user
+/// owns it, or group or others can write to it.
+#[cfg(any(unix, test))]
+fn parent_problem(parent: &Inspected, own: u32) -> Option<String> {
+    if !parent.dir {
+        Some("is not a directory".to_owned())
+    } else if parent.uid != own {
+        Some(format!(
+            "is owned by uid {}, not this user's {own}",
+            parent.uid
+        ))
+    } else if parent.mode & 0o022 != 0 {
+        Some("group or others can write to it".to_owned())
+    } else {
+        None
+    }
+}
+
+/// Why the private directory, as its handle reports it after creation,
+/// is not the one this run made, if it is not: a directory owned by this
+/// user with mode 0700, whose canonical parent is the parent that was
+/// checked.
+#[cfg(any(unix, test))]
+fn base_problem(
+    base: &Inspected,
+    checked: &Inspected,
+    canonical_parent: &Inspected,
+    own: u32,
+) -> Option<String> {
+    if !base.dir {
+        Some("the private directory is not a directory".to_owned())
+    } else if base.uid != own {
+        Some(format!(
+            "the private directory is owned by uid {}, not this user's {own}",
+            base.uid
+        ))
+    } else if base.mode & 0o777 != 0o700 {
+        Some(format!(
+            "the private directory has mode {:04o}, not 0700",
+            base.mode & 0o777
+        ))
+    } else if (canonical_parent.dev, canonical_parent.ino) != (checked.dev, checked.ino) {
+        Some("the private directory's parent is not the parent that was checked".to_owned())
+    } else {
+        None
+    }
+}
+
+/// This process's user id: the owner, read from its open handle, of a
+/// file this run creates new in `dir` and then removes. No path lookup a
+/// second user could redirect stands between the creation and the read.
 ///
 /// # Errors
 ///
-/// Returns MISSING if the parent is a link, another user's or writable by
-/// others, or the directory already exists; an error if it cannot be made.
-fn private_base(temporary: &Path) -> Result<PathBuf, Error> {
+/// Returns MISSING if the file cannot be created or read.
+#[cfg(unix)]
+fn process_uid(dir: &Path) -> Result<u32, Error> {
+    use std::os::unix::fs::MetadataExt;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = dir.join(format!(".{CHECK}-uid-{}-{number}", std::process::id()));
+    let missing = |error: std::io::Error| {
+        Error::Missing(format!(
+            "MISSING: {CHECK} --self-test: this process's user cannot be read at {}: {error}",
+            path.display()
+        ))
+    };
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(missing)?;
+    let uid = file.metadata().map(|metadata| metadata.uid());
+    drop(file);
+    let removed = fs::remove_file(&path);
+    let uid = uid.map_err(missing)?;
+    removed.map_err(missing)?;
+    Ok(uid)
+}
+
+/// The self-test's private directory, `<temporary>/xtask-self-test/
+/// check-fault-<pid>`, the only place its copies are made. Before it is
+/// made, its parent, read from an open handle, must be a directory owned
+/// by `own`, this process's user, and writable by no one else; it is
+/// created new, never reused, with mode 0700; and after it is made, its
+/// own handle must show a directory of `own` with mode 0700 whose
+/// canonical parent is the parent that was checked.
+///
+/// # Errors
+///
+/// Returns MISSING for each refusal, and if the directory already exists.
+#[cfg(unix)]
+fn private_base(temporary: &Path, own: u32) -> Result<PathBuf, Error> {
     let parent = temporary.join("xtask-self-test");
     let refuse = |problem: String| {
         Error::Missing(format!(
@@ -720,12 +844,16 @@ fn private_base(temporary: &Path) -> Result<PathBuf, Error> {
     };
     match fs::symlink_metadata(&parent) {
         Ok(kind) if kind.file_type().is_symlink() => return Err(refuse("is a link".to_owned())),
-        Ok(kind) if !kind.is_dir() => return Err(refuse("is not a directory".to_owned())),
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             new_dir(&parent).map_err(|error| refuse(format!("cannot be created: {error}")))?;
         }
         Err(error) => return Err(refuse(format!("cannot be inspected: {error}"))),
+    }
+    let checked =
+        Inspected::open(&parent).map_err(|error| refuse(format!("cannot be opened: {error}")))?;
+    if let Some(problem) = parent_problem(&checked, own) {
+        return Err(refuse(problem));
     }
     let base = parent.join(format!("{CHECK}-{}", std::process::id()));
     new_dir(&base).map_err(|error| {
@@ -735,47 +863,48 @@ fn private_base(temporary: &Path) -> Result<PathBuf, Error> {
             refuse(format!("{} cannot be created: {error}", base.display()))
         }
     })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        // The new directory is this user's own: its owner is the one the
-        // parent must have.
-        let own = fs::symlink_metadata(&base)
-            .map_err(|error| refuse(format!("cannot be inspected: {error}")))?
-            .uid();
-        let kind = fs::symlink_metadata(&parent)
-            .map_err(|error| refuse(format!("cannot be inspected: {error}")))?;
-        if let Some(problem) = owner_problem(kind.uid(), own, kind.mode()) {
-            let _ = fs::remove_dir(&base);
-            return Err(refuse(problem));
-        }
+    let opened = fs::File::open(&base)
+        .and_then(|file| Inspected::of(&file))
+        .map_err(|error| refuse(format!("{} cannot be opened: {error}", base.display())))?;
+    let canonical = fs::canonicalize(&base)
+        .map_err(|error| refuse(format!("{} cannot be resolved: {error}", base.display())))?;
+    let canonical_parent = canonical
+        .parent()
+        .ok_or_else(|| refuse(format!("{} has no parent", canonical.display())))
+        .and_then(|dir| {
+            Inspected::open(dir).map_err(|error| refuse(format!("cannot be opened: {error}")))
+        })?;
+    if let Some(problem) = base_problem(&opened, &checked, &canonical_parent, own) {
+        return Err(refuse(problem));
     }
-    crate::wipe::capture::canonical(&base)
+    Ok(canonical)
 }
 
-/// Creates `dir`, which must not exist, with mode 0700 on Unix.
+/// Creates `dir`, which must not exist, with mode 0700.
+#[cfg(unix)]
 fn new_dir(dir: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        let mut builder = fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(dir)
-    }
-    #[cfg(not(unix))]
-    fs::DirBuilder::new().create(dir)
+    let mut builder = fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
 }
 
-/// Why a parent of owner `uid` and permission bits `mode` cannot hold a
-/// directory of the user `own`, if it cannot.
-#[cfg(any(unix, test))]
-fn owner_problem(uid: u32, own: u32, mode: u32) -> Option<String> {
-    if uid != own {
-        Some(format!("is owned by uid {uid}, not this user's {own}"))
-    } else if mode & 0o022 != 0 {
-        Some("others can write to it".to_owned())
-    } else {
-        None
+/// The self-test's private directory off Unix, where the check does not
+/// run: created new, never reused.
+///
+/// # Errors
+///
+/// Returns an error if it cannot be created.
+#[cfg(not(unix))]
+fn private_base(temporary: &Path) -> Result<PathBuf, Error> {
+    let base = temporary
+        .join("xtask-self-test")
+        .join(format!("{CHECK}-{}", std::process::id()));
+    if let Some(parent) = base.parent() {
+        fs::create_dir_all(parent)
+            .map_err(Error::path_io("create the self-test directory", parent))?;
     }
+    fs::create_dir(&base).map_err(Error::path_io("create the self-test directory", &base))?;
+    crate::wipe::capture::canonical(&base)
 }
 
 fn run_cases(

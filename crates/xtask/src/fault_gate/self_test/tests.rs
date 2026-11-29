@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The self-test's private directory: made by this user alone, or refused.
+//! The self-test's private directory: made by this user alone, checked
+//! from handles, or refused.
 
-use super::owner_problem;
+use super::{Inspected, base_problem, parent_problem};
 #[cfg(unix)]
-use super::private_base;
+use super::{private_base, process_uid};
 
 /// A fresh temporary directory of this test's own, to stand for the host's.
 #[cfg(unix)]
@@ -16,12 +17,105 @@ fn temporary(case: &str) -> std::path::PathBuf {
     std::fs::canonicalize(dir).unwrap()
 }
 
+const OWN: u32 = 501;
+
+fn dir(uid: u32, mode: u32, dev: u64, ino: u64) -> Inspected {
+    Inspected {
+        dir: true,
+        uid,
+        mode,
+        dev,
+        ino,
+    }
+}
+
+#[test]
+fn parent_problem_refuses_a_foreign_owner_a_writable_parent_and_a_file() {
+    assert_eq!(parent_problem(&dir(OWN, 0o40755, 1, 2), OWN), None);
+    assert_eq!(parent_problem(&dir(OWN, 0o40700, 1, 2), OWN), None);
+    assert!(
+        parent_problem(&dir(0, 0o40755, 1, 2), OWN)
+            .unwrap()
+            .contains("owned by uid 0")
+    );
+    assert!(
+        parent_problem(&dir(OWN, 0o40775, 1, 2), OWN)
+            .unwrap()
+            .contains("group or others can write")
+    );
+    assert!(
+        parent_problem(&dir(OWN, 0o40757, 1, 2), OWN)
+            .unwrap()
+            .contains("group or others can write")
+    );
+    let file = Inspected {
+        dir: false,
+        ..dir(OWN, 0o100_644, 1, 2)
+    };
+    assert!(
+        parent_problem(&file, OWN)
+            .unwrap()
+            .contains("not a directory")
+    );
+}
+
+#[test]
+fn base_problem_refuses_a_base_replaced_after_its_creation() {
+    let parent = dir(OWN, 0o40755, 1, 2);
+    let base = dir(OWN, 0o40700, 1, 3);
+    assert_eq!(base_problem(&base, &parent, &parent, OWN), None);
+    // Another user's directory put in its place.
+    assert!(
+        base_problem(&dir(1000, 0o40700, 1, 3), &parent, &parent, OWN)
+            .unwrap()
+            .contains("owned by uid 1000")
+    );
+    // One of this user's, but not made private.
+    assert!(
+        base_problem(&dir(OWN, 0o40755, 1, 3), &parent, &parent, OWN)
+            .unwrap()
+            .contains("mode 0755")
+    );
+    // A file, or a link resolved to one.
+    let file = Inspected {
+        dir: false,
+        ..dir(OWN, 0o100_700, 1, 3)
+    };
+    assert!(
+        base_problem(&file, &parent, &parent, OWN)
+            .unwrap()
+            .contains("not a directory")
+    );
+    // Moved under another parent: its canonical parent is not the one
+    // that was checked.
+    let other = dir(OWN, 0o40755, 1, 9);
+    assert!(
+        base_problem(&base, &parent, &other, OWN)
+            .unwrap()
+            .contains("not the parent that was checked")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn process_uid_is_the_owner_of_a_file_this_run_creates() {
+    use std::os::unix::fs::MetadataExt;
+    let temporary = temporary("uid");
+    let own = process_uid(&temporary).unwrap();
+    let made = temporary.join("made");
+    std::fs::write(&made, "").unwrap();
+    assert_eq!(std::fs::metadata(&made).unwrap().uid(), own);
+    assert_eq!(std::fs::read_dir(&temporary).unwrap().count(), 1);
+    crate::fixture::remove_dir(&temporary).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn private_base_is_made_by_this_user_alone_with_mode_0700() {
     use std::os::unix::fs::PermissionsExt;
     let temporary = temporary("made");
-    let base = private_base(&temporary).unwrap();
+    let own = process_uid(&temporary).unwrap();
+    let base = private_base(&temporary, own).unwrap();
     let mode = std::fs::metadata(&base).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o700);
     assert!(base.starts_with(temporary.join("xtask-self-test")));
@@ -32,10 +126,11 @@ fn private_base_is_made_by_this_user_alone_with_mode_0700() {
 #[test]
 fn private_base_refuses_one_that_already_exists() {
     let temporary = temporary("exists");
-    let base = private_base(&temporary).unwrap();
+    let own = process_uid(&temporary).unwrap();
+    let base = private_base(&temporary, own).unwrap();
     std::fs::write(base.join("planted"), "").unwrap();
     assert!(
-        private_base(&temporary)
+        private_base(&temporary, own)
             .unwrap_err()
             .to_string()
             .contains("already exists")
@@ -46,37 +141,37 @@ fn private_base_refuses_one_that_already_exists() {
 
 #[cfg(unix)]
 #[test]
-fn private_base_refuses_a_parent_that_is_a_link() {
+fn private_base_refuses_a_parent_that_is_a_link_or_others_can_write() {
+    use std::os::unix::fs::PermissionsExt;
     let temporary = temporary("link");
+    let own = process_uid(&temporary).unwrap();
     let elsewhere = temporary.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
     std::os::unix::fs::symlink(&elsewhere, temporary.join("xtask-self-test")).unwrap();
     assert!(
-        private_base(&temporary)
+        private_base(&temporary, own)
             .unwrap_err()
             .to_string()
             .contains("is a link")
     );
+    std::fs::remove_file(temporary.join("xtask-self-test")).unwrap();
+    std::fs::create_dir(temporary.join("xtask-self-test")).unwrap();
+    std::fs::set_permissions(
+        temporary.join("xtask-self-test"),
+        std::fs::Permissions::from_mode(0o775),
+    )
+    .unwrap();
+    assert!(
+        private_base(&temporary, own)
+            .unwrap_err()
+            .to_string()
+            .contains("group or others can write")
+    );
+    assert_eq!(
+        std::fs::read_dir(temporary.join("xtask-self-test"))
+            .unwrap()
+            .count(),
+        0
+    );
     crate::fixture::remove_dir(&temporary).unwrap();
-}
-
-#[test]
-fn owner_problem_refuses_another_owner_and_a_parent_others_can_write() {
-    assert_eq!(owner_problem(501, 501, 0o700), None);
-    assert_eq!(owner_problem(501, 501, 0o755), None);
-    assert!(
-        owner_problem(0, 501, 0o755)
-            .unwrap()
-            .contains("owned by uid 0")
-    );
-    assert!(
-        owner_problem(501, 501, 0o777)
-            .unwrap()
-            .contains("others can write")
-    );
-    assert!(
-        owner_problem(501, 501, 0o775)
-            .unwrap()
-            .contains("others can write")
-    );
 }
