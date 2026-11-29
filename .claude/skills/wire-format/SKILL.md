@@ -50,8 +50,9 @@ are under rule 15 instead.
 3. **A fuzz target** for the decoder, in the top-level `fuzz/` crate
    (coding standards rule 20). Fuzzing needs nightly Rust and runs on Linux
    and macOS. A format only repository automation reads is rule 15's
-   instead: it has a fuzz target only when its input is untrusted (rule 1),
-   seeded from its fixtures.
+   instead: it has a fuzz target when its input is untrusted (rule 1) or
+   when rule 9, an ADR or a specification requires one, seeded from its
+   fixtures.
 4. **A reject corpus:** inputs that must fail, each with the reason.
 5. **Golden vectors with independent expected bytes**, derived from the spec,
    or from captures reduced to what the test needs, with synthetic identities

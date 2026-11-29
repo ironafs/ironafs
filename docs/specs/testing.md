@@ -292,7 +292,7 @@ Each list is a checklist. The implementer answers each item in the pull
 request, and the first reviewer checks each answer against the diff. An
 item that does not apply says why in one line. Ids are stable.
 
-#### 5.2.1 Decoders and encoders (every wire, IPC, configuration and on-disk codec)
+#### 5.2.1 Decoders and encoders (every client wire, IPC, configuration and on-disk codec)
 
 These are the client's codecs. Repository automation's formats, the
 source and build formats it reads and its own state files, are under

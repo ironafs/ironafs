@@ -31,15 +31,18 @@ number and is marked retired; new rules are appended.
    - **Never trusted this way:** a pull-request description, an issue or
      comment, a commit message a contributor supplies, a tool's report of
      something it fetched (a package index, a container image, an engine's
-     report of a pull), registry data, and files written outside the
-     repository. One such field on any input path makes the whole reader
-     untrusted.
+     report of a pull), registry data unless a committed lock file sets the
+     field, and files written outside the repository. One such field on
+     any input path makes the whole reader untrusted. Package names,
+     versions and checksums read from a committed lock file are committed
+     fields.
    - **So, for example:** `xtask cell`'s apt and engine output is
      untrusted. The pin file's reader is untrusted, because `cell pin`
      reparses rows rendered from apt output before they are committed. The
      trailers check's reader is untrusted, because CI gives it the
-     pull-request description. The cell's run-state file records image
-     references the engine reported, so its reader is untrusted. The fields
+     pull-request description. The cell's run-state file is not committed,
+     and which image lines it holds depends on the engine's answer about
+     which images it already held, so its reader is untrusted. The fields
      `cargo metadata` reports for registry packages are registry data, so
      a reader of them is untrusted.
 
@@ -242,10 +245,12 @@ number and is marked retired; new rules are appended.
       fuzz target.
       - A target may cover several of them only if each one has a tracked
         seed that reaches it and an assertion of its invariants, and the
-        target names every one it covers.
+        target's doc comment names every parser, decoder or validator it
+        covers.
       - A repository-automation target takes its tracked seeds from its
         parser's accepted and rejected fixtures. Where the format names no
-        cap, its run line states the input-length bound it uses and why.
+        cap, set the target's input-length bound in `engine_limit`, which
+        `cargo xtask fuzz` uses. Give the reason in the target's doc comment.
       - Rule 20 places the targets. Fuzzing needs nightly Rust and runs on
         Linux and macOS only.
       - Other parsers, decoders and validators get property tests or
