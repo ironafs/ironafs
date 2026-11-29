@@ -29,8 +29,10 @@ fn ci_pin_problem(workflow: &str) -> Option<String> {
     let archive = format!("archive=cargo-nextest-{NEXTEST_RELEASE}-");
     let url = format!("/releases/download/cargo-nextest-{NEXTEST_RELEASE}/");
     let assigned = step.iter().any(|line| line.starts_with(&archive));
-    // The URL is an operand of an active `curl` command: on its line, or
-    // on the lines it continues onto with a trailing backslash.
+    // The download URL is the operand of an active `curl` command: its
+    // line, and the lines it continues onto with a trailing backslash,
+    // read as words up to an inline comment.
+    let expected = format!("https://github.com/nextest-rs/nextest{url}$archive");
     let fetched = step.iter().enumerate().any(|(at, line)| {
         line.starts_with("curl ")
             && step
@@ -41,7 +43,11 @@ fn ci_pin_problem(workflow: &str) -> Option<String> {
                     *continues = line.trim_end().ends_with('\\');
                     this
                 })
-                .any(|line| line.contains(&url))
+                .flat_map(|line| {
+                    line.split_whitespace()
+                        .take_while(|word| !word.starts_with('#'))
+                })
+                .any(|word| word.trim_matches('"') == expected)
     });
     match (assigned, fetched) {
         (true, true) => None,
@@ -126,6 +132,13 @@ fn ci_pin_fails_when_either_side_names_another_release() {
     let continued = step.replacen("curl \"https", "curl \\\n          \"https", 1);
     assert_ne!(continued, step);
     assert_eq!(ci_pin_problem(&continued), None);
+    let drifted = step.replacen(
+        &format!("download/cargo-nextest-{NEXTEST_RELEASE}/$archive\""),
+        &format!("download/cargo-nextest-0.9.1/$archive\" # /releases/download/cargo-nextest-{NEXTEST_RELEASE}/"),
+        1,
+    );
+    assert_ne!(drifted, step);
+    assert!(ci_pin_problem(&drifted).unwrap().contains("download URL"));
     let continued_commented = continued.replacen("          curl ", "          # curl ", 1);
     assert!(ci_pin_problem(&continued_commented).is_some());
     assert!(
@@ -291,7 +304,9 @@ fn outputs_refuse_an_executable_outside_the_build_directory_or_a_second_dep_info
         build_dir: &elsewhere,
     };
     assert_eq!(
-        super::outputs_in_build_dir(&outside, &compilation).unwrap_err(),
+        super::outputs_in_build_dir(&outside, &compilation)
+            .unwrap_err()
+            .unwrap(),
         "the executable is outside this build's build directory"
     );
     let (build, _) = expect(&base);
@@ -304,7 +319,9 @@ fn outputs_refuse_an_executable_outside_the_build_directory_or_a_second_dep_info
         build_dir: &build,
     };
     assert_eq!(
-        super::outputs_in_build_dir(&inside, &compilation).unwrap_err(),
+        super::outputs_in_build_dir(&inside, &compilation)
+            .unwrap_err()
+            .unwrap(),
         "2 files in this build's build directory are named as the dep-info file"
     );
     crate::fixture::remove_dir(&base).unwrap();
@@ -325,20 +342,26 @@ fn dep_info_refuses_a_missing_file_and_entry_in_build_a() {
     // An empty rule alone, in neither prerequisite list: the closed reader
     // refuses it, and no entry.rs diagnostic is drawn from it.
     std::fs::write(&dep_info, format!("{text}{entry}:\n")).unwrap();
-    let found = super::dep_info(&expect, &compilation, super::Build::A).unwrap_err();
+    let found = super::dep_info(&expect, &compilation, super::Build::A)
+        .unwrap_err()
+        .unwrap();
     assert!(found.contains("unexpected line"), "{found}");
     // In both lists, as rustc writes a build that compiled it: build A's
     // diagnostic, from the validated lists.
     let listed = text.replacen(".rs\n", &format!(".rs {entry}\n"), 2);
     std::fs::write(&dep_info, format!("{listed}{entry}:\n")).unwrap();
     assert_eq!(
-        super::dep_info(&expect, &compilation, super::Build::A).unwrap_err(),
+        super::dep_info(&expect, &compilation, super::Build::A)
+            .unwrap_err()
+            .unwrap(),
         "entry.rs is a source input of build A"
     );
     std::fs::remove_file(&dep_info).unwrap();
     assert_eq!(
-        super::dep_info(&expect, &compilation, super::Build::A).unwrap_err(),
-        "the dep-info file cannot be read"
+        super::dep_info(&expect, &compilation, super::Build::A)
+            .unwrap_err()
+            .unwrap(),
+        "the dep-info file does not exist"
     );
     crate::fixture::remove_dir(&base).unwrap();
 }
@@ -356,7 +379,9 @@ fn outputs_refuse_an_executable_that_is_not_a_regular_file() {
         build_dir: &build,
     };
     assert_eq!(
-        super::outputs_in_build_dir(&expect, &compilation).unwrap_err(),
+        super::outputs_in_build_dir(&expect, &compilation)
+            .unwrap_err()
+            .unwrap(),
         "the executable is not a regular file"
     );
     crate::fixture::remove_dir(&base).unwrap();
@@ -378,11 +403,11 @@ fn outputs_refuse_a_build_directory_they_cannot_inventory() {
     };
     let found = super::outputs_in_build_dir(&expect, &compilation);
     std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(
-        found
-            .unwrap_err()
-            .starts_with("the build directory cannot be inventoried")
-    );
+    // Unable to inspect: MISSING, not a refusal.
+    assert!(matches!(
+        found,
+        Err(Err(Error::Missing(line))) if line.contains("the build directory cannot be inventoried")
+    ));
     crate::fixture::remove_dir(&base).unwrap();
 }
 
@@ -453,5 +478,29 @@ fn bind_refuses_a_manifest_other_than_the_inventoried_directory_s() {
             .unwrap_err()
             .contains("not the inventoried directory's Cargo.toml")
     );
+    crate::fixture::remove_dir(&base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn dep_info_that_cannot_be_read_is_missing_and_one_absent_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let (base, compilation) = build_dir("dep-info-closed");
+    let (build, member) = expect(&base);
+    let expect = super::Expect {
+        package_id: "x",
+        member_dir: &member,
+        build_dir: &build,
+    };
+    let (_, dep_info) = super::witness::outputs(&compilation);
+    std::fs::set_permissions(&dep_info, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let found = super::dep_info(&expect, &compilation, super::Build::A);
+    std::fs::set_permissions(&dep_info, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(matches!(found, Err(Err(Error::Missing(_)))), "{found:?}");
+    std::fs::remove_file(&dep_info).unwrap();
+    assert!(matches!(
+        super::dep_info(&expect, &compilation, super::Build::A),
+        Err(Ok(problem)) if problem == "the dep-info file does not exist"
+    ));
     crate::fixture::remove_dir(&base).unwrap();
 }

@@ -183,7 +183,13 @@ pub(crate) fn outside_configuration(fixture: &Path, root: &Path) -> Result<Vec<P
             let path = dir.join(".cargo").join(name);
             match fs::symlink_metadata(&path) {
                 Ok(_) => found.push(path),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                // Cargo's discovery reads a `.cargo` that is a file as no
+                // configuration.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) => {}
                 Err(error) => {
                     return Err(format!("{} cannot be inspected: {error}", path.display()));
                 }
@@ -226,8 +232,7 @@ fn runs(
     write_fixture(&root, &fixture, bound).map_err(tools)?;
     let private = crate::wipe::capture::canonical(private).map_err(tools)?;
     let environment = Environment::new(&private, inherited).map_err(tools)?;
-    let identities = identities(context, &fixture, &environment)
-        .map_err(|problem| Refused::new(Stage::Release, problem))?;
+    let identities = identities(context, &fixture, &environment)?;
     let (Some(line), Some(message)) = (guard_line(), guard_message()) else {
         return Err(Refused::new(
             Stage::Release,
@@ -330,25 +335,47 @@ fn identities(
     context: &Context,
     fixture: &Path,
     environment: &Environment,
-) -> Result<Identities, String> {
+) -> Result<Identities, Refused> {
     let mut command = Command::new(&context.tools.cargo);
     command
         .current_dir(fixture)
         .args([METADATA, "--locked", "--offline", "--format-version", "1"]);
     environment.apply(&mut command, context);
-    let output = command
-        .output()
-        .map_err(|error| format!("cannot run cargo metadata in the fixture: {error}"))?;
+    read_metadata_output(command.output(), fixture)
+}
+
+/// The fixture's identities from the `cargo metadata` run's outcome. A run
+/// that cannot be launched, or output that cannot be read as metadata, is
+/// MISSING; a run Cargo refused (as under a lock-file redirect) is the
+/// stage's refusal.
+///
+/// # Errors
+///
+/// Returns the stop.
+pub(crate) fn read_metadata_output(
+    output: std::io::Result<std::process::Output>,
+    fixture: &Path,
+) -> Result<Identities, Refused> {
+    let missing = |problem: String| Refused::missing(Stage::Release, format!("MISSING: {problem}"));
+    let output = output.map_err(|error| {
+        missing(format!(
+            "cargo metadata cannot be run in the fixture: {error}"
+        ))
+    })?;
     if !output.status.success() {
-        return Err(format!(
-            "cargo metadata in the fixture failed: {}",
-            first_error(&output.stderr)
+        return Err(Refused::new(
+            Stage::Release,
+            format!(
+                "cargo metadata in the fixture failed: {}",
+                first_error(&output.stderr)
+            ),
         ));
     }
     let text = String::from_utf8(output.stdout)
-        .map_err(|_| "cargo metadata in the fixture wrote non-UTF-8 output".to_owned())?;
-    let workspace = metadata::parse_workspace(&text).map_err(|error| error.to_string())?;
-    read_identities(&workspace, fixture)
+        .map_err(|_| missing("cargo metadata in the fixture wrote non-UTF-8 output".to_owned()))?;
+    let workspace = metadata::parse_workspace(&text)
+        .map_err(|error| missing(format!("the fixture's metadata cannot be read: {error}")))?;
+    read_identities(&workspace, fixture).map_err(|problem| Refused::new(Stage::Release, problem))
 }
 
 /// The fixture's identities from its metadata: its workspace members are
@@ -657,6 +684,16 @@ fn malformed(level: Option<&str>) -> String {
     )
 }
 
+/// A JSON value as the diagnostic quotes it: a string quoted, anything
+/// else named by its type.
+fn shown(value: &Value) -> String {
+    match value {
+        Value::String(text) => format!("{text:?}"),
+        Value::Array(_) => "an array with an item that is not a string".to_owned(),
+        _ => "a value of another type".to_owned(),
+    }
+}
+
 /// The diagnostic of a red that succeeded: the red, its success, and the
 /// disk artifact's fields as Cargo reported them, with no cause named.
 fn succeeded(name: &str, messages: &[Message], identities: &Identities) -> String {
@@ -666,15 +703,15 @@ fn succeeded(name: &str, messages: &[Message], identities: &Identities) -> Strin
         }
         _ => None,
     });
-    let features: Option<Vec<String>> = disk
-        .and_then(|artifact| artifact.get("features"))
-        .and_then(Value::as_array)
-        .and_then(|features| {
+    let field = disk.and_then(|artifact| artifact.get("features"));
+    let features: Option<Option<Vec<String>>> = field.map(|field| {
+        field.as_array().and_then(|features| {
             features
                 .iter()
                 .map(|feature| feature.as_str().map(str::to_owned))
                 .collect()
-        });
+        })
+    });
     let debug_assertions = match disk
         .and_then(|artifact| artifact.get("profile"))
         .and_then(|profile| profile.get("debug_assertions"))
@@ -684,11 +721,16 @@ fn succeeded(name: &str, messages: &[Message], identities: &Identities) -> Strin
     };
     let observed = match features {
         None => "Cargo reported no features field for ironafs-disk".to_owned(),
-        Some(features) if features.iter().any(|feature| feature == "fault") => format!(
+        Some(None) => format!(
+            "Cargo reported a features field for ironafs-disk that is not an array of \
+             strings: {}",
+            field.map_or_else(String::new, shown)
+        ),
+        Some(Some(features)) if features.iter().any(|feature| feature == "fault") => format!(
             "Cargo reported features {features:?} and profile.debug_assertions \
              {debug_assertions} for ironafs-disk"
         ),
-        Some(features) => {
+        Some(Some(features)) => {
             format!("Cargo reported no fault feature for ironafs-disk (features: {features:?})")
         }
     };

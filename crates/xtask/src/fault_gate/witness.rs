@@ -515,8 +515,9 @@ fn in_order(lines: &[&str], at: usize) -> bool {
         ([starting], [summary]) => {
             lines.get(*starting) == Some(&"Starting 1 test across 1 binary")
                 && lines.get(*summary).is_some_and(|line| {
-                    line.starts_with("Summary [")
-                        && line.ends_with("] 1 test run: 1 passed, 0 skipped")
+                    line.strip_prefix("Summary [")
+                        .and_then(|rest| rest.strip_suffix("s] 1 test run: 1 passed, 0 skipped"))
+                        .is_some_and(is_duration)
                 })
                 && *starting < at
                 && at < *summary
@@ -539,19 +540,21 @@ fn is_separator(line: &str) -> bool {
 fn is_pass_line(line: &str, name: &str) -> bool {
     line.strip_prefix("PASS [")
         .and_then(|rest| rest.split_once("s] (1/1) ironafs-disk "))
-        .is_some_and(|(time, test)| {
-            test == name
-                && time
-                    .trim_start()
-                    .split_once('.')
-                    .is_some_and(|(whole, fraction)| {
-                        !whole.is_empty()
-                            && !fraction.is_empty()
-                            && whole
-                                .bytes()
-                                .chain(fraction.bytes())
-                                .all(|b| b.is_ascii_digit())
-                    })
+        .is_some_and(|(time, test)| test == name && is_duration(time))
+}
+
+/// Whether `time` is the reporter's bracketed duration, its seconds
+/// padded with spaces on the left: `<digits>.<digits>`.
+fn is_duration(time: &str) -> bool {
+    time.trim_start()
+        .split_once('.')
+        .is_some_and(|(whole, fraction)| {
+            !whole.is_empty()
+                && !fraction.is_empty()
+                && whole
+                    .bytes()
+                    .chain(fraction.bytes())
+                    .all(|b| b.is_ascii_digit())
         })
 }
 

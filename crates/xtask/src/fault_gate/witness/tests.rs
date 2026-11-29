@@ -571,6 +571,10 @@ fn run_receipt_refuses_contradictory_or_malformed_reporter_lines() {
             clean.replace("PASS [   0.011s]", "PASS [ soon ]"),
             "PASS line is not",
         ),
+        (
+            clean.replace("Summary [   0.011s]", "Summary [garbage]"),
+            "one summary of 1 passed",
+        ),
     ] {
         let found = receipt(&stderr, Some(0)).unwrap_err();
         assert!(found.contains(problem), "{problem}: {found}");

@@ -477,3 +477,65 @@ fn outside_configuration_is_an_error_where_an_ancestor_cannot_be_inspected() {
     assert!(found.unwrap_err().contains("cannot be inspected"));
     crate::fixture::remove_dir(&base).unwrap();
 }
+
+#[test]
+fn red_that_succeeds_tells_a_malformed_features_field_from_a_missing_one() {
+    let found = identities("red-features-malformed");
+    let (line, message) = the_guard();
+    let disk = disk_artifact(r#""fault""#, false, false);
+    let recorded = output(0, &[disk, cli_artifact(), SUCCEEDED.to_owned()]);
+    assert_eq!(
+        red(&recorded, Run::Selection, &found, line, &message).unwrap_err(),
+        "the Cargo-selection red succeeded where the guard's error was required; Cargo \
+         reported a features field for ironafs-disk that is not an array of strings: \"fault\""
+    );
+    finish(&found);
+}
+
+#[test]
+fn outside_configuration_reads_a_file_named_cargo_as_no_configuration() {
+    let base = crate::fixture::fresh_dir(&std::env::temp_dir(), "fault-ancestors-file").unwrap();
+    let root = base.join("root");
+    std::fs::create_dir_all(root.join("target/fixture")).unwrap();
+    crate::fixture::write_file(&base.join(".cargo"), "not a directory\n").unwrap();
+    let found = outside_configuration(&root.join("target/fixture"), &root)
+        .unwrap()
+        .into_iter()
+        .filter(|path| path.starts_with(&base))
+        .count();
+    assert_eq!(found, 0);
+    crate::fixture::remove_dir(&base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn fixture_metadata_that_cannot_run_is_missing_and_a_failed_run_is_refused() {
+    use std::os::unix::process::ExitStatusExt;
+    let fixture = std::path::Path::new("/f");
+    let launch = super::read_metadata_output(
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+        fixture,
+    );
+    assert!(launch.is_err_and(|refused| refused.missing));
+    let failed = std::process::Output {
+        status: std::process::ExitStatus::from_raw(101 << 8),
+        stdout: Vec::new(),
+        stderr: b"error: cannot update the lock file\n".to_vec(),
+    };
+    let refused = super::read_metadata_output(Ok(failed), fixture).unwrap_err();
+    assert!(!refused.missing);
+    assert!(
+        refused
+            .problems
+            .iter()
+            .any(|problem| problem.contains("cargo metadata in the fixture failed"))
+    );
+    let unreadable = std::process::Output {
+        status: std::process::ExitStatus::from_raw(0),
+        stdout: b"not json".to_vec(),
+        stderr: Vec::new(),
+    };
+    assert!(
+        super::read_metadata_output(Ok(unreadable), fixture).is_err_and(|refused| refused.missing)
+    );
+}

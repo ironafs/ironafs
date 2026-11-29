@@ -700,38 +700,58 @@ fn witness_build(
         build_dir: &build_dir,
     };
     witness::artifact(&artifact, build, &expect, &compilation).map_err(Ok)?;
-    outputs_in_build_dir(&expect, &compilation).map_err(Ok)?;
-    dep_info(&expect, &compilation, build).map_err(Ok)?;
+    outputs_in_build_dir(&expect, &compilation)?;
+    dep_info(&expect, &compilation, build)?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     witness::run_receipt(&stderr, output.status.code(), build, runner, &context.host)
         .map_err(Ok)?;
     Ok(compilation.settings)
 }
 
+/// A witness file check's stop: `Ok` a refusal, `Err` a check that could
+/// not inspect (MISSING) or run.
+type Stop = Result<String, Error>;
+
+/// A file that could not be inspected: MISSING, unless it does not exist,
+/// which is `absent`'s refusal.
+fn inspected(error: &std::io::Error, absent: String, what: &str) -> Stop {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        Ok(absent)
+    } else {
+        Err(Error::Missing(format!(
+            "MISSING: {CHECK}: {what} cannot be inspected: {error}"
+        )))
+    }
+}
+
 /// The executable and the dep-info file are each a regular file inside
 /// the build directory, canonical, and the only files of their names
-/// there; a directory or entry that cannot be read refuses.
+/// there; a directory or entry that cannot be read is MISSING.
 fn outputs_in_build_dir(
     expect: &Expect<'_>,
     compilation: &witness::Compilation,
-) -> Result<(), String> {
+) -> Result<(), Stop> {
     let (executable, dep_info) = witness::outputs(compilation);
     for (what, path) in [("executable", &executable), ("dep-info file", &dep_info)] {
-        let resolved = fs::canonicalize(path).map_err(|_| format!("the {what} does not exist"))?;
+        let resolved = fs::canonicalize(path)
+            .map_err(|error| inspected(&error, format!("the {what} does not exist"), what))?;
         if !resolved.starts_with(expect.build_dir) {
-            return Err(format!(
+            return Err(Ok(format!(
                 "the {what} is outside this build's build directory"
-            ));
+            )));
         }
-        if !fs::symlink_metadata(&resolved).is_ok_and(|kind| kind.is_file()) {
-            return Err(format!("the {what} is not a regular file"));
+        let kind = fs::symlink_metadata(&resolved)
+            .map_err(|error| inspected(&error, format!("the {what} does not exist"), what))?;
+        if !kind.is_file() {
+            return Err(Ok(format!("the {what} is not a regular file")));
         }
         let name = path.file_name().unwrap_or_default();
-        let count = files_named(expect.build_dir, name)?;
+        let count = files_named(expect.build_dir, name)
+            .map_err(|problem| Err(Error::Missing(format!("MISSING: {CHECK}: {problem}"))))?;
         if count != 1 {
-            return Err(format!(
+            return Err(Ok(format!(
                 "{count} files in this build's build directory are named as the {what}"
-            ));
+            )));
         }
     }
     Ok(())
@@ -772,12 +792,17 @@ fn dep_info(
     expect: &Expect<'_>,
     compilation: &witness::Compilation,
     build: Build,
-) -> Result<(), String> {
+) -> Result<(), Stop> {
     let (executable, path) = witness::outputs(compilation);
-    let text =
-        fs::read_to_string(&path).map_err(|_| "the dep-info file cannot be read".to_owned())?;
+    let text = fs::read_to_string(&path).map_err(|error| {
+        inspected(
+            &error,
+            "the dep-info file does not exist".to_owned(),
+            "the dep-info file",
+        )
+    })?;
     let (Some(d), Some(exe)) = (path.to_str(), executable.to_str()) else {
-        return Err("the dep-info targets are not UTF-8".to_owned());
+        return Err(Ok("the dep-info targets are not UTF-8".to_owned()));
     };
     let expected = |sources: Vec<&str>| -> Vec<String> {
         sources
@@ -800,23 +825,40 @@ fn dep_info(
             };
             let other = expected(other.sources());
             let other: Vec<&str> = other.iter().map(String::as_str).collect();
-            return Err(match depinfo::read(&text, [d, exe], &other) {
+            return Err(Ok(match depinfo::read(&text, [d, exe], &other) {
                 Ok(_) if build == Build::C => {
                     "entry.rs is not a source input of build C".to_owned()
                 }
                 Ok(_) => format!("entry.rs is a source input of build {}", build.name()),
                 Err(_) => problem,
-            });
+            }));
         }
     };
     for prerequisite in prerequisites {
-        let resolved = fs::canonicalize(compilation.cwd.join(&prerequisite)).ok();
-        let relative = prerequisite.strip_prefix(&format!("{}/", held::DIR));
-        let wanted = relative.and_then(|file| fs::canonicalize(expect.member_dir.join(file)).ok());
-        if resolved.is_none() || resolved != wanted {
-            return Err(format!(
+        let not_the_member = || {
+            Ok(format!(
                 "the dep-info prerequisite {prerequisite} is not the bound member's file"
-            ));
+            ))
+        };
+        let resolved = fs::canonicalize(compilation.cwd.join(&prerequisite)).map_err(|error| {
+            inspected(
+                &error,
+                not_the_member().unwrap_or_default(),
+                "a prerequisite",
+            )
+        })?;
+        let relative = prerequisite
+            .strip_prefix(&format!("{}/", held::DIR))
+            .ok_or_else(not_the_member)?;
+        let wanted = fs::canonicalize(expect.member_dir.join(relative)).map_err(|error| {
+            inspected(
+                &error,
+                not_the_member().unwrap_or_default(),
+                "a member file",
+            )
+        })?;
+        if resolved != wanted {
+            return Err(not_the_member());
         }
     }
     Ok(())

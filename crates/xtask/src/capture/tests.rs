@@ -50,3 +50,14 @@ fn split_option_reads_attached_and_split_forms_alike() {
     );
     assert_eq!(split_option("src/lib.rs"), ("src/lib.rs", None));
 }
+
+#[test]
+fn a_session_s_policy_matches_its_place_by_value() {
+    use std::path::Path;
+    let fault_place = Path::new("/p/A/build/capture-1-0");
+    let wipe_place = Path::new("/p/library/build/capture-1-0");
+    assert!(super::policy_fits_place(super::EVERY, fault_place));
+    assert!(super::policy_fits_place("library", wipe_place));
+    assert!(!super::policy_fits_place(super::EVERY, wipe_place));
+    assert!(!super::policy_fits_place("library", fault_place));
+}

@@ -97,6 +97,12 @@ fn words_of(policy: &str) -> &'static Words {
     }
 }
 
+/// Whether `policy` is the one a session at `dir` may hold: its words, by
+/// value, are those of its place.
+pub(crate) fn policy_fits_place(policy: &str, dir: &Path) -> bool {
+    words_of(policy).check == words_at(dir).check
+}
+
 /// The words of the session at `dir`, before its policy is read: check-
 /// fault's builds A, B and C hold theirs at `<A|B|C>/build/`, and any other
 /// place is check-wipe's.
@@ -199,7 +205,7 @@ impl Session {
         let policy = fields.next().ok_or(invalid_session())?;
         let target = fields.next().ok_or(invalid_session())?;
         if fields.next().is_some()
-            || !std::ptr::eq(words_of(policy), words)
+            || !policy_fits_place(policy, dir)
             || !rustc.is_absolute()
             || std::env::var_os("RUSTC").as_deref() != Some(rustc.as_os_str())
             || rustc.file_name()
