@@ -96,7 +96,9 @@ fn request(bytes: u64) -> Reservation {
 
 #[track_caller]
 fn assert_ledger_panic(check: impl FnOnce() + UnwindSafe, expected: &str) {
-    let panic = catch_unwind(check).expect_err(expected);
+    let Err(panic) = catch_unwind(check) else {
+        panic!("the reader accepted the ledger (expected {expected:?})");
+    };
     assert_eq!(
         panic.downcast_ref::<String>().map(String::as_str),
         Some(expected)
