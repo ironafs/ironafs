@@ -4,9 +4,10 @@
 //! Tests for reading the signers, the verified release text and the
 //! `Packages` index.
 
-use super::{IndexError, Record, parse_packages, release_entry, signers};
-use crate::cell::definition::Digest;
 use ironafs_test_support::{Property, Source};
+
+use super::{IndexError, Record, parse_packages, release_entry, signers};
+use crate::cell::definition::{Digest, hex_bytes};
 
 const PACKAGES_SHA256: &str = "f97011263173eaccb1a215a28a6ec7ba1f6e5cebd8bb68e8fa0475b1d4021161";
 
@@ -342,8 +343,7 @@ fn records_and_text(source: &mut Source) -> (Vec<Record>, String) {
             architecture,
             size: source.u64(),
             sha256: source.option_of(|source| Digest::parse_hex(&hex(source, 32)).unwrap()),
-            md5: source
-                .option_of(|source| crate::cell::definition::hex_bytes(&hex(source, 16)).unwrap()),
+            md5: source.option_of(|source| hex_bytes(&hex(source, 16)).unwrap()),
         });
     }
     let text = records.iter().fold(String::new(), |text, record| {

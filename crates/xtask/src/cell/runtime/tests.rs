@@ -62,6 +62,12 @@ impl FakeRun {
         self.steps.iter().map(|step| step.name).collect()
     }
 
+    /// The first step called `name` that ran.
+    #[track_caller]
+    pub(in crate::cell) fn step(&self, name: &str) -> &Step {
+        self.steps.iter().find(|step| step.name == name).unwrap()
+    }
+
     /// The names of scripted results no step has taken yet.
     pub(in crate::cell) fn unused(&self) -> Vec<&'static str> {
         self.scripted

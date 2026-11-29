@@ -12,12 +12,11 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::archive::tests::{AMD64_PACKAGES, TRUST_STEPS, fixture_definition, script_trust};
-use crate::cell::archive::{MEASURE, STAGE};
-use crate::cell::archive::{Measured, parse_measured, sources};
+use crate::cell::archive::{MEASURE, Measured, STAGE, parse_measured, sources};
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin};
 use crate::cell::index::{Index, parse_packages};
+use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{FakeRun, no_such_image, ok};
-use crate::cell::runtime::{Ran, Step};
 use crate::cell::state::{RunDir, State};
 
 const BASE: &str = "base-files 13.8+deb13u1\ndebianutils 5.23.2\nlibc6 2.41-12\n";
@@ -544,7 +543,7 @@ fn install_removes_the_trust_data_with_the_sources() {
     assert!(REMOVE_SOURCES.contains("rm -rf /var/lib/apt/lists/*\n"));
     // Immediately before the commit, everything the run brought in, and
     // the staged packages, are checked gone again.
-    let check = step(&run, "check removed");
+    let check = run.step("check removed");
     assert_eq!(
         check.args[..5],
         ["exec", "ironafs-cell-r1-builder", "sh", "-c", LEFT_BEHIND]
@@ -662,12 +661,6 @@ fn install_without_platform_pin_reports_missing_arch() {
     fs::remove_dir_all(&target).unwrap();
 }
 
-/// The step called `name` that `run` ran.
-#[track_caller]
-fn step<'run>(run: &'run FakeRun, name: &str) -> &'run Step {
-    run.steps.iter().find(|step| step.name == name).unwrap()
-}
-
 #[test]
 fn sizes_record_with_another_pool_file_name_is_reported() {
     let definition = committed();
@@ -770,7 +763,7 @@ fn install_download_is_capped_at_the_largest_signed_size() {
         .map(|(_, size)| *size)
         .max()
         .unwrap();
-    let download = step(&run, "apt-get download");
+    let download = run.step("apt-get download");
     assert_eq!(
         download.args[..6],
         [
@@ -806,7 +799,7 @@ fn install_stages_the_downloads_and_installs_exactly_the_measured_files() {
     .unwrap();
 
     assert_eq!(
-        step(&run, "stage packages").args,
+        run.step("stage packages").args,
         [
             "exec",
             "ironafs-cell-r1-builder",
@@ -818,7 +811,7 @@ fn install_stages_the_downloads_and_installs_exactly_the_measured_files() {
             "/run/ironafs-cell-packages",
         ]
     );
-    let measure = step(&run, "measure packages");
+    let measure = run.step("measure packages");
     assert_eq!(
         measure.args.last().unwrap().to_str().unwrap(),
         format!("set -- /run/ironafs-cell-packages/*\n{MEASURE}")
@@ -827,7 +820,7 @@ fn install_stages_the_downloads_and_installs_exactly_the_measured_files() {
         .iter()
         .map(|pin| format!("/run/ironafs-cell-packages/{}", pin.local_file()).into())
         .collect();
-    let install_step = step(&run, "dpkg -i");
+    let install_step = run.step("dpkg -i");
     assert_eq!(
         install_step.args[..6],
         ["exec", "ironafs-cell-r1-builder", "sh", "-c", INSTALL, "sh"]

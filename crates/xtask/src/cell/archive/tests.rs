@@ -10,6 +10,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 
+use ironafs_test_support::{Property, Source};
+
 use super::{
     Measured, check_apt, check_apt_config, check_apt_update, check_sources, list_file,
     parse_measured, prepare, sources,
@@ -21,7 +23,6 @@ use crate::cell::index::IndexError;
 use crate::cell::runtime::tests::{FakeRun, failed, no_such_image, ok};
 use crate::cell::runtime::{Ran, Step};
 use crate::cell::state::{RunDir, State, Unknown, down, teardown};
-use ironafs_test_support::{Property, Source};
 
 /// The steps [`prepare`] runs once the builder has started, in order.
 pub(in crate::cell) const TRUST_STEPS: [&str; 14] = [
@@ -1016,7 +1017,7 @@ fn prepare_fetches_the_pinned_ca_package_without_trusting_the_transport() {
         ])
     );
     assert_eq!(
-        step(&run, "stage ca package").args,
+        run.step("stage ca package").args,
         os(&[
             "exec",
             BUILDER,
@@ -1029,7 +1030,7 @@ fn prepare_fetches_the_pinned_ca_package_without_trusting_the_transport() {
         ])
     );
     assert_eq!(
-        step(&run, "measure ca package").args.last().unwrap(),
+        run.step("measure ca package").args.last().unwrap(),
         "/run/ironafs-cell-ca/ca.deb"
     );
 }
@@ -1281,12 +1282,6 @@ fn prepare_release_sqv_refuses_is_a_failed_step() {
     stopped_after(&run, "verify release");
 }
 
-/// The step called `name` that `run` ran.
-#[track_caller]
-fn step<'run>(run: &'run FakeRun, name: &str) -> &'run Step {
-    run.steps.iter().find(|step| step.name == name).unwrap()
-}
-
 #[test]
 fn prepare_reads_the_release_sqv_verified_and_the_index_once() {
     let (run, prepared) = prepare_with(
@@ -1295,7 +1290,7 @@ fn prepare_reads_the_release_sqv_verified_and_the_index_once() {
     );
 
     assert_eq!(prepared, Ok(()));
-    let verify = step(&run, "verify release");
+    let verify = run.step("verify release");
     assert_eq!(
         verify.args,
         os(&[
@@ -1313,17 +1308,17 @@ fn prepare_reads_the_release_sqv_verified_and_the_index_once() {
     // What is measured is the output of the verifying step and of the one
     // read of the index, byte for byte.
     assert_eq!(
-        step(&run, "measure release").stdin.as_deref(),
+        run.step("measure release").stdin.as_deref(),
         Some(RELEASE_TEXT)
     );
-    let read = step(&run, "read index");
+    let read = run.step("read index");
     assert_eq!(
         read.args.last().unwrap(),
         "/var/lib/apt/lists/snapshot.debian.org_archive_debian_20261120T023438Z_dists_trixie_main_binary-amd64_Packages"
     );
     assert_eq!(read.limit, AMD64_PACKAGES.len());
     assert_eq!(
-        step(&run, "measure index").stdin.as_deref(),
+        run.step("measure index").stdin.as_deref(),
         Some(AMD64_PACKAGES.as_bytes())
     );
 }

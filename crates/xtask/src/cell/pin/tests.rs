@@ -6,6 +6,8 @@
 
 use std::fs;
 
+use ironafs_test_support::{Property, Source};
+
 use super::{
     BindError, Printed, PrintedHash, Resolved, check_shared, parse_print_uris, pin, render, resolve,
 };
@@ -19,7 +21,6 @@ use crate::cell::index::{Index, parse_packages};
 use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{FakeRun, failed, no_such_image, ok};
 use crate::cell::state::{RunDir, State, teardown};
-use ironafs_test_support::{Property, Source};
 
 const PINS: &str = include_str!("../../../cell/pins.txt");
 const SNAPSHOT: &str = "https://snapshot.debian.org/archive/debian/20261120T023438Z";
