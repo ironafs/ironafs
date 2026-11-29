@@ -101,7 +101,7 @@ The findings' full text is the seats' own; this table gives where each goes. `G1
 | R42 | `c6c0bf9` | minor | correctness | `crates/ironafs-xdr/src/encode.rs:592` | partly: error kind only | G8a |
 | R43 | `c6c0bf9` | minor | other | `crates/ironafs-xdr/src/lib.rs:143`; `crates/ironafs-xdr/src/encode.rs` | partly; no action | none |
 | R44 | `c6c0bf9` | minor | consistency between parts | `crates/ironafs-xdr/tests/it/golden.rs:262-265`; `crates/ironafs-xdr/tests/it/roundtrip.rs:294-297` | confirmed, present | G9 |
-| N1 | (controller) | minor | contract | `crates/ironafs-config/src/syntax/error.rs:252`; `docs/specs/config-syntax.md:293` | found while checking the R37 ruling, before drafting: the mixed and nested array hint differs from the specification's table 5.5 | G12 |
+| N1 | (controller) | minor | contract | `crates/ironafs-config/src/syntax/error.rs:250, 252`; `docs/specs/config-syntax.md:291, 293` | found while checking the R37 ruling, before drafting: two hints differ from the specification's table 5.5 (mixed or nested array, and the leading `+`; the second found when the drafts compared all thirteen rows) | G12 |
 
 ## The briefs from #216's review
 
@@ -129,7 +129,7 @@ Each finding of these rounds is listed, with its origin and kind, in the appendi
 
 After round 3 (fix round 2):
 
-- GPT majors fell 8, 6, 2; Gemini's findings 9, 6, 0; blockers 2, 0.
+- GPT blockers fell 2, 0, 0 and majors 8, 6, 2; Gemini blockers 1, 0, 0 and majors 8, 5, 0 (findings 9, 6, 0).
 - The two remaining majors were one seat's tail. Issue C's zero-exit plants never required the step to fail. The #149 comment's completeness fixtures accepted a count-only check: the seat built such a comparator and showed it passed all three fixtures. Fix round 2's new text introduced both; the controller confirmed both at source. The minor was Issue C's "always printed" against "when readable".
 - The kinds narrowed: from wrong facts and missing pins (round 1) to evidence that cannot fail (round 3).
 - Open confirmed correctness or contract findings per seat were not counted by kind at the time; by severity, GPT's open findings after rounds 1, 2 and 3 were 11, 6 and 3, and Gemini's 9, 6 and 0. After round 4 (fix round 3): GPT PASS with no findings, so none open; Gemini was not rerun, its last round having passed.
@@ -177,7 +177,7 @@ The verified findings were grouped into a parent issue and sub-issues, each a fo
 - **Group 8's class.** Split: G8a, the error constructors and R42's error kind, class I; G8b, the profile-limit predicate that keeps a decoded type within the depth and inline limits, class S.
 - **R39.** The specification row stays as written; the observer-driven unit case it names is added (class I), using the one `shaded` fixture through its parent alias. So R38's suggested direct import is not applied; only R38's module-doc fix stands (G9).
 
-While checking the R37 ruling, the controller found N1: the hint for mixed and nested arrays differs from table 5.5 (class P, G12). Two further class decisions were taken before review: G1 is class S, as #170 is for the same kind of defect in check-seams; R28 is its own issue (G10).
+While checking the R37 ruling, the controller found N1: the hint for mixed and nested arrays differs from table 5.5, and comparing all thirteen rows found a second, the leading `+` (class P, G12). Two further class decisions were taken before review: G1 is class S, as #170 is for the same kind of defect in check-seams; R28 is its own issue (G10).
 
 The briefs, as reviewed in round 3 (v3):
 
@@ -227,8 +227,9 @@ Quota headroom was not reported by either lane; Gemini's refusal reported a rese
 | Round, record commit | Seat | Verdict |
 |---|---|---|
 | 1, `a44b1da` | `glm:glm-5.4` High, review of `6c2388c..a44b1da` with read-only repository tools in a tracked-only clone, given the seats' gate lines, the verification, the 44 findings and the #216 rounds as evidence; uncalibrated on IronAFS for this role; gate passed | FAIL: 2 majors (the judgement seat's tier; no origin or kind tags), 12 minors |
-| 2, `92c4013` (fixes `53a7784` and the briefs section `92c4013`) | the same seat, its session resumed, the same lane sentinel | PASS: the 14 findings fixed; 9 minors on the new text |
-| Whole-change read (`docs/workflow.md` §3, step 8), `861a8c6` | `glm:glm-5.4` High, a fresh session, review of `6c2388c..861a8c6` with read-only repository tools in a tracked-only clone; uncalibrated on IronAFS for this role; gate passed | FAIL: 1 major (no per-finding tags for the #216 briefs' rounds and this record's review), 3 minors |
+| 2, `92c4013` (fixes `53a7784` and the briefs section `92c4013`) | the same seat, its session resumed, the same lane sentinel | PASS: 12 of the 14 findings fixed; Rec 1-2 and Rec 1-10 partly (completed after Rec 2-1, and by WC 1); 9 minors on the new text |
+| Whole-change read (`docs/workflow.md` §3, step 8), `861a8c6` | `glm:glm-5.4` High, a fresh session, review of `6c2388c..861a8c6`: target base `6c2388c`, head `861a8c6`, candidate squash tree `fc66357c38a2cd455583760c93a6020d5c33b59b`; files read `docs/reviews/2026-11-28-consistency-rescan.md` and `docs/reviews/README.md` with read-only repository tools in a tracked-only clone; uncalibrated on IronAFS for this role; gate passed | FAIL: 1 major (no per-finding tags for the #216 briefs' rounds and this record's review), 3 minors |
+| Whole-change read, verification, `4f55490` | the same seat, its session resumed, the same lane sentinel; it read the fix diff `861a8c6..4f55490` | PASS: all four findings fixed; 5 minors (WC v-1 to WC v-5: the convergence note's blocker counts, round 2's count of fixed findings, N1's scope against G12's title, this row's pins, WC 3's origin), fixed in the commit after `4f55490` under the stop rule. The read carries forward to the landed tree because every change after `861a8c6` is a fix verified at the finding seat's pin in the same session (`docs/workflow.md` §3, step 8), plus that commit's record-only minor fixes |
 
 Quota headroom was not reported. Round 2's nine minors (both positions of the judgement quoted in full; the judgement counted as run twice; a stale forward reference; origin and kind tags for the briefs' rounds; the count of findings the last fix introduced; one provenance for N1; R38's import against the R39 ruling; the round-3 minors classed as contract fixes needing the owner's permission; the uncalibrated note on the rulings read) were fixed in the commit after `92c4013`, under the stop rule, with no further round. The eighth corrected the controller: the briefs' round-3 minors change acceptance meaning, so applying them is a fix round past the second. The whole-change read's four findings were fixed in the commit after `861a8c6`. Every finding of these three reads is listed, with its origin and kind, in the appendix.
 
@@ -309,7 +310,7 @@ Ids: `Rec 1-n` are round 1's findings, on `a44b1da`, and `Rec 2-n` round 2's, on
 | Rec 2-9 | 2 | GLM | minor | contract | introduced by fix round 1 | Rescan briefs, rulings read | The rulings read's verdict carried no "uncalibrated on IronAFS" note. | fixed in `861a8c6` |
 | WC 1 | whole-change read | GLM | major | contract | pre-existing in v1 (Rec 1-2 fixed only the 44 findings) | #216 briefs and Record review | These rounds' findings appeared only as counts, with no origin or kind tags. | fixed in the commit after `861a8c6`: this appendix |
 | WC 2 | whole-change read | GLM | minor | consistency between parts | introduced by fix round 1 | Rescan briefs | The briefs were never listed, and the round finding ids had no legend. | fixed in the commit after `861a8c6` |
-| WC 3 | whole-change read | GLM | minor | contract | introduced by fix round 1 | Judgement and rulings read | No quota headroom note for the two judgement runs or the rulings read. | fixed in the commit after `861a8c6` |
+| WC 3 | whole-change read | GLM | minor | contract | pre-existing in v1 (judgement); introduced by fix round 1 (rulings read) | Judgement and rulings read | No quota headroom note for the two judgement runs or the rulings read. | fixed in the commit after `861a8c6` |
 | WC 4 | whole-change read | GLM | minor | contract | pre-existing in v1 | Verification | The verification agent's effort was not given. | fixed in the commit after `861a8c6` |
 
 This record was written by `claude-code:claude-opus-5-5` for the maintainer.
