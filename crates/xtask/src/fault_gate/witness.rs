@@ -299,14 +299,17 @@ fn read_compilation(
     let mut test = false;
     let mut cfgs = Vec::new();
     let mut settings = Vec::new();
-    let mut words = argv.iter().map(String::as_str);
-    while let Some(word) = words.next() {
+    // Every raw word, values included, before any is consumed as a value.
+    for word in argv {
         if word.starts_with('@') {
             return Err("the compilation uses a response file".to_owned());
         }
         if word == "-o" || word.starts_with("-o") && !word.starts_with("--") {
             return Err("the compilation names an explicit output".to_owned());
         }
+    }
+    let mut words = argv.iter().map(String::as_str);
+    while let Some(word) = words.next() {
         if word == "-" || !word.starts_with('-') {
             if source.replace(word).is_some() {
                 return Err("the compilation has two sources".to_owned());
@@ -492,6 +495,66 @@ pub(crate) fn same_settings(a: &[String], b: &[String], c: &[String]) -> Result<
     Ok(())
 }
 
+/// Whether nextest reported one `Starting 1 test across 1 binary`
+/// before the `PASS` line at `at`, and one summary of 1 passed, 0
+/// skipped after it.
+fn in_order(lines: &[&str], at: usize) -> bool {
+    let starting: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("Starting"))
+        .map(|(index, _)| index)
+        .collect();
+    let summaries: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("Summary"))
+        .map(|(index, _)| index)
+        .collect();
+    match (starting.as_slice(), summaries.as_slice()) {
+        ([starting], [summary]) => {
+            lines.get(*starting) == Some(&"Starting 1 test across 1 binary")
+                && lines.get(*summary).is_some_and(|line| {
+                    line.starts_with("Summary [")
+                        && line.ends_with("] 1 test run: 1 passed, 0 skipped")
+                })
+                && *starting < at
+                && at < *summary
+        }
+        _ => false,
+    }
+}
+
+/// The pinned reporter's header of a test's captured standard output.
+const STDOUT_HEADER: &str = "stdout ───";
+
+/// Whether `line` is a line of the reporter's separator.
+fn is_separator(line: &str) -> bool {
+    !line.is_empty() && line.chars().all(|character| character == '─')
+}
+
+/// Whether `line` is the pinned reporter's `PASS` line for `name`:
+/// `PASS [<seconds>s] (1/1) ironafs-disk <name>`, the seconds padded with
+/// spaces on the left.
+fn is_pass_line(line: &str, name: &str) -> bool {
+    line.strip_prefix("PASS [")
+        .and_then(|rest| rest.split_once("s] (1/1) ironafs-disk "))
+        .is_some_and(|(time, test)| {
+            test == name
+                && time
+                    .trim_start()
+                    .split_once('.')
+                    .is_some_and(|(whole, fraction)| {
+                        !whole.is_empty()
+                            && !fraction.is_empty()
+                            && whole
+                                .bytes()
+                                .chain(fraction.bytes())
+                                .all(|b| b.is_ascii_digit())
+                    })
+        })
+}
+
 /// The libtest result line's form: `<t>` as libtest prints it.
 fn finished_in(line: &str) -> bool {
     line.strip_prefix(
@@ -546,7 +609,6 @@ pub(crate) fn run_receipt(
         ));
     }
     let name = format!("gate::tests::{}", build.test());
-    let pass = format!(") ironafs-disk {name}");
     let passes: Vec<usize> = lines
         .iter()
         .enumerate()
@@ -559,22 +621,23 @@ pub(crate) fn run_receipt(
             passes.len()
         ));
     };
-    if !lines.get(*at).is_some_and(|line| line.ends_with(&pass)) {
+    if !lines.get(*at).is_some_and(|line| is_pass_line(line, &name)) {
         return Err(format!(
-            "nextest's PASS line is not for ironafs-disk {name}"
+            "nextest's PASS line is not `PASS [<time>s] (1/1) ironafs-disk {name}`"
         ));
     }
+    let header = lines.get(at + 1).copied();
     let block: Vec<&str> = lines
         .iter()
-        .skip(at + 1)
-        .take_while(|line| !line.starts_with('─') && !line.starts_with("Summary"))
+        .skip(at + 2)
+        .take_while(|line| !is_separator(line) && !line.starts_with("Summary"))
         .copied()
         .filter(|line| !line.is_empty())
         .collect();
     let ran = format!("test {name} ... ok");
-    let libtest_result = match block.as_slice() {
-        [stdout, running, test, result]
-            if stdout.starts_with("stdout") && *running == "running 1 test" && *test == ran =>
+    let libtest_result = match (header, block.as_slice()) {
+        (Some(STDOUT_HEADER), [running, test, result])
+            if *running == "running 1 test" && *test == ran =>
         {
             *result
         }
@@ -590,21 +653,13 @@ pub(crate) fn run_receipt(
             "libtest's result line for {name} is not one passed and none filtered out"
         ));
     }
-    let starting = lines
-        .iter()
-        .position(|line| *line == "Starting 1 test across 1 binary");
-    let summary = lines.iter().position(|line| {
-        line.starts_with("Summary [") && line.ends_with("] 1 test run: 1 passed, 0 skipped")
-    });
-    match (starting, summary) {
-        (Some(starting), Some(summary)) if starting < *at && *at < summary => {}
-        _ => {
-            return Err(
-                "nextest did not report starting 1 test across 1 binary and a summary of 1 \
-                 passed, 0 skipped"
-                    .to_owned(),
-            );
-        }
+    let ordered = in_order(&lines, *at);
+    if !ordered {
+        return Err(
+            "nextest did not report starting 1 test across 1 binary and, after it, one summary \
+             of 1 passed, 0 skipped"
+                .to_owned(),
+        );
     }
     if status != Some(0) {
         return Err(format!("nextest exited with {status:?}, not 0"));

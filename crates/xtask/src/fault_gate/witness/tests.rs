@@ -177,6 +177,14 @@ fn compilation_refuses_each_missing_or_forbidden_option() {
             "the compilation names an explicit output",
         ),
         (
+            format!("{clean} -C @/b/args"),
+            "the compilation uses a response file",
+        ),
+        (
+            format!("{clean} --cfg -o"),
+            "the compilation names an explicit output",
+        ),
+        (
             clean.replace("--emit=dep-info,link", "--emit=link"),
             "the compilation does not emit exactly dep-info,link",
         ),
@@ -473,7 +481,7 @@ fn run_receipt_refuses_each_other_report() {
         ),
         (
             report(&held, "check_without_fault_fires_nothing", &full, SUMMARY),
-            "PASS line is not for",
+            "PASS line is not",
         ),
         (
             report(&held, test, &other_count, SUMMARY),
@@ -485,11 +493,11 @@ fn run_receipt_refuses_each_other_report() {
         ),
         (
             report(&held, test, &full, "2 tests run: 2 passed, 0 skipped"),
-            "a summary of 1 passed",
+            "one summary of 1 passed",
         ),
         (
             report(&held, test, &full, "1 test run: 1 passed, 1 skipped"),
-            "a summary of 1 passed",
+            "one summary of 1 passed",
         ),
     ] {
         let found = receipt(&stderr, Some(0)).unwrap_err();
@@ -528,4 +536,43 @@ fn run_receipt_refuses_a_nonzero_exit() {
             .unwrap_err()
             .contains("not 0")
     );
+}
+
+#[test]
+fn run_receipt_refuses_contradictory_or_malformed_reporter_lines() {
+    let test = Build::C.test();
+    let target = held_runner("target");
+    let host = held_runner("host");
+    let held = [target.as_str(), host.as_str()];
+    let lines = block(test);
+    let full: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let clean = report(&held, test, &full, SUMMARY);
+    for (stderr, problem) in [
+        (
+            clean.replace(
+                "    Starting 1 test across 1 binary\n",
+                "    Starting 1 test across 1 binary\n    Starting 2 tests across 1 binary\n",
+            ),
+            "starting 1 test across 1 binary and",
+        ),
+        (
+            format!("{clean}     Summary [   0.011s] 2 tests run: 1 passed, 1 failed\n"),
+            "one summary of 1 passed",
+        ),
+        (
+            clean.replace("stdout ───", "stdoutx"),
+            "no captured libtest result",
+        ),
+        (
+            clean.replace("(1/1) ironafs-disk", "(1/2) ironafs-disk"),
+            "PASS line is not",
+        ),
+        (
+            clean.replace("PASS [   0.011s]", "PASS [ soon ]"),
+            "PASS line is not",
+        ),
+    ] {
+        let found = receipt(&stderr, Some(0)).unwrap_err();
+        assert!(found.contains(problem), "{problem}: {found}");
+    }
 }
