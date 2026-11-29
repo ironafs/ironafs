@@ -48,15 +48,27 @@ const INDEX_SHA256: &str = "1111111111111111111111111111111111111111111111111111
 /// Part of the pinned image's `apt-config dump`, as it prints it.
 pub(in crate::cell) const DUMP: &str = "APT \"\";
 APT::Architecture \"arm64\";
+APT::Update \"\";
+APT::Update::Post-Invoke \"\";
+APT::Update::Post-Invoke:: \"rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb /var/cache/apt/*.bin || true\";
 Dir \"/\";
+Dir::State \"var/lib/apt\";
+Dir::State::lists \"lists/\";
+Dir::Cache \"var/cache/apt\";
+Dir::Cache::archives \"archives/\";
+Dir::Cache::pkgcache \"\";
 Dir::Etc \"etc/apt\";
 Dir::Etc::sourcelist \"sources.list\";
 Dir::Etc::sourceparts \"sources.list.d\";
 Acquire::AllowInsecureRepositories \"0\";
+Acquire::AllowWeakRepositories \"0\";
 Acquire::AllowDowngradeToInsecureRepositories \"0\";
 Acquire::Snapshots::URI::Host::deb.debian.org \"https://snapshot.debian.org/archive/@PATH@/@SNAPSHOTID@/\";
 Acquire::GzipIndexes \"true\";
-DPkg::Post-Invoke:: \"rm -f /var/cache/apt/archives/*.deb || true\";
+DPkg::Pre-Install-Pkgs \"\";
+DPkg::Pre-Install-Pkgs:: \"/usr/sbin/dpkg-preconfigure --apt || true\";
+DPkg::Post-Invoke \"\";
+DPkg::Post-Invoke:: \"rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb /var/cache/apt/*.bin || true\";
 ";
 
 /// The MD5 a scripted index record lists for a package: synthetic, the
@@ -821,6 +833,31 @@ fn check_apt_config_refuses_weakened_tls_or_signatures() {
         "APT::Get::AllowUnauthenticated \"true\";",
         "Dir::Etc::sourceparts \"/tmp/sources\";",
         "Dir::Etc::sourcelist \"/tmp/sources.list\";",
+        "Acquire::https::CaPath \"/etc/ssl/certs\";",
+        "Acquire::https::CrlFile \"/tmp/crl.pem\";",
+        "Acquire::https::IssuerCert \"/tmp/issuer.pem\";",
+        "Acquire::https::SslKey \"/tmp/client.key\";",
+        "Acquire::https::SslForceVersion \"TLSv1\";",
+        "Acquire::AllowDowngradeToInsecureRepositories \"1\";",
+        "Acquire::AllowWeakRepositories \"yes\";",
+        "Dir \"/tmp/root/\";",
+        "Dir::Etc \"tmp/apt\";",
+        "Dir::State \"tmp/state\";",
+        "Dir::State::lists \"/tmp/lists/\";",
+        "Dir::Cache \"tmp/cache\";",
+        "Dir::Cache::archives \"/tmp/archives/\";",
+        // apt's keys are not case-sensitive.
+        "dir::etc::sourceparts \"/tmp/sources\";",
+        "DIR::STATE::LISTS \"/tmp/lists/\";",
+        // Paths are: this is another directory.
+        "Dir::State::lists \"LISTS/\";",
+        // A hook the pinned image does not have, or another command in
+        // one it has.
+        "APT::Update::Pre-Invoke:: \"/tmp/hook\";",
+        "APT::Update::Post-Invoke-Success:: \"/tmp/hook\";",
+        "DPkg::Pre-Invoke:: \"/tmp/hook\";",
+        "dpkg::post-invoke:: \"/tmp/hook\";",
+        "DPkg::Pre-Install-Pkgs:: \"/tmp/hook\";",
     ] {
         assert_eq!(
             check_apt_config(&format!("{DUMP}{line}\n")),
@@ -828,6 +865,50 @@ fn check_apt_config_refuses_weakened_tls_or_signatures() {
             "{line}"
         );
     }
+}
+
+#[test]
+fn check_apt_config_refuses_a_dump_without_a_directory_setting() {
+    assert_eq!(
+        check_apt_config(""),
+        Err(Failure::AptConfig("Dir is not set".to_owned()))
+    );
+    let without_lists = DUMP.replace("Dir::State::lists \"lists/\";\n", "");
+    assert_eq!(
+        check_apt_config(&without_lists),
+        Err(Failure::AptConfig(
+            "Dir::State::lists is not set".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn check_apt_config_reads_keys_without_regard_to_case() {
+    let dump = DUMP
+        .replace("Dir::State::lists ", "dir::state::LISTS ")
+        .replace("DPkg::Post-Invoke:: ", "dpkg::post-invoke:: ");
+
+    assert_eq!(check_apt_config(&dump), Ok(()));
+}
+
+#[test]
+fn prepare_config_probe_printing_on_stderr_stops_before_any_fetch() {
+    let ran = Ran {
+        stderr: b"W: Unable to read /etc/apt/apt.conf.d/x - open (13: Permission denied)\n"
+            .to_vec(),
+        ..ok(DUMP.as_bytes())
+    };
+    let (run, prepared) = prepare_with("config-stderr", trust_with("apt-config dump", ran));
+
+    assert_eq!(
+        prepared,
+        Err(Failure::Stderr {
+            step: "apt-config dump",
+            line: "W: Unable to read /etc/apt/apt.conf.d/x - open (13: Permission denied)"
+                .to_owned()
+        })
+    );
+    stopped_after(&run, "apt-config dump");
 }
 
 #[test]

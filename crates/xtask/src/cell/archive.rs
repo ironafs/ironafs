@@ -12,7 +12,7 @@ use super::Failure;
 use super::ca;
 use super::definition::{Arch, Definition, DefinitionError, Digest};
 use super::index::{self, Index, IndexError};
-use super::runtime::{Ran, Run, Step, require_success, run_bytes, run_step};
+use super::runtime::{Ran, Run, Step, checked_output, require_success, run_bytes, run_step};
 use super::state::{Object, RunDir, State, image_absent};
 
 #[cfg(test)]
@@ -229,24 +229,61 @@ const MUST_BE_FALSE: &[&str] = &[
     "allowunauthenticated",
 ];
 
-/// apt directory settings that must keep their defaults, so the sources
-/// [`LIST_SOURCES`] lists are the ones apt reads.
+/// apt directory settings that must be set and keep their defaults, so the
+/// sources [`LIST_SOURCES`] lists are the ones apt reads and the lists and
+/// downloads are where the install removes them from. apt matches its keys
+/// without regard to case; the values are paths, matched exactly.
 const DIRECTORIES: &[(&str, &str)] = &[
     ("Dir", "/"),
+    ("Dir::State", "var/lib/apt"),
+    ("Dir::State::lists", "lists/"),
+    ("Dir::Cache", "var/cache/apt"),
+    ("Dir::Cache::archives", "archives/"),
     ("Dir::Etc", "etc/apt"),
     ("Dir::Etc::sourcelist", "sources.list"),
     ("Dir::Etc::sourceparts", "sources.list.d"),
 ];
 
+/// The commands apt runs as hooks that the pinned image sets, exactly: its
+/// cache cleaning after an update and after dpkg runs, and debconf's
+/// preconfiguration. Any other hook command is refused.
+const IMAGE_HOOKS: &[(&str, &str)] = &[
+    (
+        "apt::update::post-invoke",
+        "rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb \
+         /var/cache/apt/*.bin || true",
+    ),
+    (
+        "dpkg::post-invoke",
+        "rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb \
+         /var/cache/apt/*.bin || true",
+    ),
+    (
+        "dpkg::pre-install-pkgs",
+        "/usr/sbin/dpkg-preconfigure --apt || true",
+    ),
+];
+
+/// Whether the key, in lowercase and without the `::` of a list entry,
+/// names a hook: a command apt runs before or after an update or a dpkg
+/// run.
+fn is_hook(key: &str) -> bool {
+    let last = key.rsplit("::").next().unwrap_or(key);
+    last.contains("invoke") || last == "pre-install-pkgs"
+}
+
 /// Refuses an image apt configuration, `apt-config dump` output, that sets
 /// a proxy or TLS material, turns peer or host verification off, accepts
-/// an unsigned or weakly signed archive, or moves the sources.
+/// an unsigned or weakly signed archive, moves the sources, the lists or
+/// the downloads, or runs a hook command the pinned image does not.
 ///
 /// # Errors
 ///
-/// Returns [`Failure::AptConfig`] naming the first such line, and
+/// Returns [`Failure::AptConfig`] naming the first such line, or a
+/// directory setting the dump does not hold, and
 /// [`Failure::UnexpectedOutput`] for a line that is not `<key> "<value>";`.
 pub(crate) fn check_apt_config(dump: &str) -> Result<(), Failure> {
+    let mut directories = vec![false; DIRECTORIES.len()];
     for (index, line) in dump.lines().enumerate() {
         let (key, value) = line
             .strip_suffix("\";")
@@ -257,21 +294,36 @@ pub(crate) fn check_apt_config(dump: &str) -> Result<(), Failure> {
                 line: index + 1,
             })?;
         let lower = key.to_ascii_lowercase();
-        let last = lower.rsplit("::").next().unwrap_or(&lower);
-        let value = value.to_ascii_lowercase();
-        let truthy = ["1", "true", "yes", "on"].contains(&value.as_str());
-        let falsy = ["0", "false", "no", "off"].contains(&value.as_str());
+        let entry = lower.strip_suffix("::").unwrap_or(&lower);
+        let last = entry.rsplit("::").next().unwrap_or(entry);
+        let flag = value.to_ascii_lowercase();
+        let truthy = ["1", "true", "yes", "on"].contains(&flag.as_str());
+        let falsy = ["0", "false", "no", "off"].contains(&flag.as_str());
+        let mut moved = false;
+        for ((name, default), seen) in DIRECTORIES.iter().zip(&mut directories) {
+            if lower == name.to_ascii_lowercase() {
+                *seen = true;
+                moved |= value != *default;
+            }
+        }
+        let hook = is_hook(entry) && !value.is_empty() && !IMAGE_HOOKS.contains(&(entry, value));
         let refused = FORBIDDEN_KEYS.iter().any(|word| lower.contains(word))
             || (MUST_BE_TRUE.contains(&last) && !truthy)
             || (MUST_BE_FALSE.contains(&last) && !falsy)
-            || DIRECTORIES
-                .iter()
-                .any(|(name, default)| key == *name && value != *default);
+            || moved
+            || hook;
         if refused {
             return Err(Failure::AptConfig(line.to_owned()));
         }
     }
-    Ok(())
+    match DIRECTORIES
+        .iter()
+        .zip(&directories)
+        .find(|(_, seen)| !**seen)
+    {
+        Some(((name, _), _)) => Err(Failure::AptConfig(format!("{name} is not set"))),
+        None => Ok(()),
+    }
 }
 
 /// One file's size and SHA-256, as [`MEASURE`] printed them.
@@ -534,7 +586,7 @@ pub(crate) fn prepare(
             ["exec", container, "sh", "-c", LIST_SOURCES],
         ),
     )?)?;
-    check_apt_config(&run_step(
+    check_apt_config(&checked_output(
         run,
         &Step::new("apt-config dump", ["exec", container, "apt-config", "dump"]),
     )?)?;
