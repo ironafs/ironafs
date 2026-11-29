@@ -60,11 +60,15 @@ verification covered the fixes in `e4eece3`, including the new
 `platform_line` function and `Unknown` type. The patch reuses the existing
 runner and state file. Both inspect and image removal use `image_absent`,
 which delegates to `has_marker`. The five changed test modules are archive,
-install, pin, runtime and state. The implementer's inventory (`cell.rs`:
-`Failure`; `cell/archive.rs`: `Presence`, `base_presence`, `prepare`,
-`platform_line`; `cell/state.rs`: `Object` and its methods, `State::record`,
-`State::load`, `teardown`, `down`, `Unknown`; the five test modules) and the
-reviewer's agree site by site.
+install, pin, runtime and state. The controller's inventory, from
+`git diff d665f3a..e4eece3`: `cell.rs` (`Failure`'s two new variants);
+`cell/archive.rs` (`Presence`, `base_presence`, `platform_line`, `prepare`);
+`cell/state.rs` (`NO_SUCH_IMAGE`, `image_absent`, `has_marker`, `Object`
+and its `pass`, `name`, `parse`, `removal`, `remove`, `State::record`,
+`State::load`, `teardown`, `Unknown`, `down`); and the test helpers
+`FakeRun::strict`, `script_ok`, `unused` and `no_such_image`. It agrees
+site by site with the sites the reviewer's consistency pass and
+verification read.
 
 ## Evidence
 
@@ -72,8 +76,8 @@ reviewer's agree site by site.
   `e4eece3`): `cargo fmt --all --check`, workspace Clippy with warnings
   denied, `cargo nextest run --workspace --retries 0 --no-tests fail` (1,231
   passed), `cargo test --doc --workspace`, `reuse lint` and
-  `cargo xtask check`, each exit 0. CI on this pull request is the
-  independent run.
+  `cargo xtask check`, each exit 0. An independent CI result for this patch is not
+  recorded here.
 - **Reported by the implementer**, red before green: 10 of 16 ownership tests
   failed against the old code, with a `remove image` step in the warm-cache
   case. Four state tests failed with the old behaviour restored. The forget
@@ -84,4 +88,4 @@ reviewer's agree site by site.
   removal by digest across aliases), and cold and warm runs on a dedicated
   engine, stay owed under #47.
 
-Written by claude-code:claude-opus-5-5 for the maintainer.
+Written by claude-code:claude-opus-5-5 for the maintainer, with wording from codex:gpt-6.2-sol.
