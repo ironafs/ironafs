@@ -176,9 +176,5 @@ fn say(output: &mut impl Write, line: &str) -> Result<(), Error> {
 }
 
 fn failure(case: &'static str, found: &[String]) -> Error {
-    Error::SelfTest {
-        check: CHECK,
-        case,
-        found: found.to_vec(),
-    }
+    Error::self_test(CHECK, case, found.to_vec())
 }

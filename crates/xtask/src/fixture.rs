@@ -358,13 +358,13 @@ impl Fixture {
         read.sort();
         written.sort();
         if read != written {
-            return Err(Error::SelfTest {
+            return Err(Error::self_test(
                 check,
                 case,
-                found: vec![format!(
+                vec![format!(
                     "cargo metadata read crates {read:?}, the fixture has {written:?}"
                 )],
-            });
+            ));
         }
         Ok(workspace)
     }
