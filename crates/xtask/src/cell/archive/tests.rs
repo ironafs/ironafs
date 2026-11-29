@@ -12,7 +12,7 @@ use crate::cell::Failure;
 use crate::cell::definition::{Arch, parse};
 use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{FakeRun, failed, no_such_image, ok};
-use crate::cell::state::{RunDir, State, down, teardown};
+use crate::cell::state::{RunDir, State, Unknown, down, teardown};
 
 #[test]
 fn sources_has_signed_by_and_no_trusted() {
@@ -439,7 +439,60 @@ fn failed_base_removal_is_reported_after_the_rest_and_retried() {
         ]
     );
     assert!(!dir.root.exists());
-    assert_eq!(down(&mut run, &target), Ok(None));
+    assert_eq!(down(&mut run, &target, Unknown::Keep), Ok(None));
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn base_image_answer_other_than_one_platform_line_is_refused() {
+    for answer in [
+        "",
+        "\n",
+        "linux/amd64\n\n",
+        "linux/amd64\r\n",
+        "linux/amd64\nlinux/amd64\n",
+        "linux",
+        "linux/",
+        "/amd64",
+        "linux/amd64/v8",
+        "Linux/AMD64",
+        " linux/amd64",
+    ] {
+        let (target, dir) = keyed_run_dir("answer-shape");
+        let mut run = FakeRun::strict();
+        run.script("inspect base image", ok(answer.as_bytes()));
+
+        let (prepared, torn_down) = prepare_then_teardown_from_disk(&mut run, &dir);
+
+        assert_eq!(
+            prepared,
+            Err(Failure::UnexpectedOutput {
+                step: "inspect base image",
+                line: 1,
+            }),
+            "{answer:?}"
+        );
+        assert_eq!(torn_down, Ok(()));
+        assert_eq!(run.names(), ["inspect base image"], "{answer:?}");
+        fs::remove_dir_all(&target).unwrap();
+    }
+}
+
+#[test]
+fn base_image_answer_without_a_final_newline_is_read() {
+    let (target, dir) = keyed_run_dir("no-newline");
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", ok(b"linux/amd64"));
+    run.script("start builder", ok(b""));
+    run.script("write sources", ok(b""));
+    run.script("apt-get update", ok(b""));
+    run.script("remove container", ok(b""));
+
+    let (prepared, torn_down) = prepare_then_teardown_from_disk(&mut run, &dir);
+
+    assert_eq!(prepared, Ok(()));
+    assert_eq!(torn_down, Ok(()));
     assert_eq!(run.unused(), Vec::<&str>::new());
     fs::remove_dir_all(&target).unwrap();
 }

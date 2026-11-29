@@ -134,7 +134,8 @@ impl fmt::Display for Failure {
             Self::OwnerUnknown(image) => write!(
                 formatter,
                 "image {image} was recorded without whether the run pulled it, so it was not \
-                 removed; remove it by hand if no one else uses it, then run teardown again"
+                 removed; remove it by hand if no one else uses it, then tear the run down \
+                 again forgetting images whose owner is unknown"
             ),
             Self::Install(violations) => {
                 write!(

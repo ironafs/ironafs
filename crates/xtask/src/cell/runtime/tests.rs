@@ -38,6 +38,14 @@ impl FakeRun {
         self.scripted.entry(name).or_default().push_back(ran);
     }
 
+    /// Queues a successful result with no output for the next step of each
+    /// of `names`.
+    pub(in crate::cell) fn script_ok(&mut self, names: &[&'static str]) {
+        for name in names {
+            self.script(name, ok(b""));
+        }
+    }
+
     /// The names of the steps run, in order.
     pub(in crate::cell) fn names(&self) -> Vec<&'static str> {
         self.steps.iter().map(|step| step.name).collect()

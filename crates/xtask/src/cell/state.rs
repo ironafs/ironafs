@@ -60,7 +60,10 @@ const STATE_FILE: &str = "state.txt";
 pub(crate) const KEYS: &str = "keys";
 
 /// Markers in a failed image step's error output that say the engine has
-/// no such image. Docker and Podman word it differently.
+/// no such image. Docker and Podman word it differently. These words are
+/// assumed from the engines' usual messages, not yet observed on a venue
+/// for both `image inspect` and `rmi`; a failure without them is never
+/// read as absent.
 const NO_SUCH_IMAGE: &[&str] = &["no such image", "image not known"];
 
 /// Whether `stderr` from a failed image step says the engine has no such
@@ -351,6 +354,24 @@ pub(crate) fn teardown(run: &mut impl Run, dir: &RunDir, state: &State) -> Resul
     }
 }
 
+/// What [`down`] does with a recorded image whose owner is unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "TODO(#47): `cell down` takes the operator's word for it"
+    )
+)]
+pub(crate) enum Unknown {
+    /// Keep it recorded and report it, so the run directory stays.
+    Keep,
+    /// The operator has dealt with it, by removing it by hand or by
+    /// deciding to keep it: its record is dropped, the image is still never
+    /// named to the engine, and the run directory can go.
+    Forget,
+}
+
 /// Tears down the latest run, if one remains.
 ///
 /// # Errors
@@ -360,11 +381,20 @@ pub(crate) fn teardown(run: &mut impl Run, dir: &RunDir, state: &State) -> Resul
     not(test),
     expect(dead_code, reason = "TODO(#47): `cell down` tears down the latest run")
 )]
-pub(crate) fn down(run: &mut impl Run, target_dir: &Path) -> Result<Option<String>, Failure> {
+pub(crate) fn down(
+    run: &mut impl Run,
+    target_dir: &Path,
+    unknown: Unknown,
+) -> Result<Option<String>, Failure> {
     let Some(dir) = RunDir::latest(target_dir)? else {
         return Ok(None);
     };
-    let state = State::load(&dir)?;
+    let mut state = State::load(&dir)?;
+    if unknown == Unknown::Forget {
+        state
+            .objects
+            .retain(|object| !matches!(object, Object::OwnerUnknown(_)));
+    }
     teardown(run, &dir, &state)?;
     Ok(Some(dir.id))
 }

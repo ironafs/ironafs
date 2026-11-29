@@ -55,11 +55,20 @@ enum Presence {
 /// taken as absent; any other failure is reported, and the run takes no
 /// ownership of the image.
 ///
+/// The engine facts this rests on are assumed, not yet observed on a
+/// venue for Docker or Podman: that `image inspect` by this reference
+/// finds an image pulled by it; that the `{{.Os}}` and `{{.Architecture}}`
+/// fields hold the platform's two parts; that a held image prints exactly
+/// one `<os>/<arch>` line, and nothing else, and exits zero; and that a
+/// missing one exits non-zero with the words [`image_absent`] looks for.
+/// Any other answer stops the run.
+///
 /// # Errors
 ///
 /// Returns [`Failure::Step`] if the engine's answer is neither,
 /// [`Failure::WrongPlatform`] for a held image of another platform, and
-/// [`Failure::UnexpectedOutput`] for an answer that is not one line.
+/// [`Failure::UnexpectedOutput`] for an answer that is not exactly one
+/// `<os>/<arch>` line of lowercase letters and digits.
 fn base_presence(run: &mut impl Run, image: &str, platform: &str) -> Result<Presence, Failure> {
     let step = Step::new(
         "inspect base image",
@@ -76,9 +85,7 @@ fn base_presence(run: &mut impl Run, image: &str, platform: &str) -> Result<Pres
         return Ok(Presence::Absent);
     }
     require_success(&step, &ran)?;
-    let stdout = String::from_utf8_lossy(&ran.stdout);
-    let mut lines = stdout.lines();
-    let (Some(found), None) = (lines.next(), lines.next()) else {
+    let Some(found) = platform_line(&ran.stdout) else {
         return Err(Failure::UnexpectedOutput {
             step: step.name,
             line: 1,
@@ -125,6 +132,22 @@ pub(crate) fn check_apt_update(ran: &Ran) -> Result<(), Failure> {
         Some(line) => Err(Failure::ArchiveNotVerified(line.to_owned())),
         None => Ok(()),
     }
+}
+
+/// Reads `<os>/<arch>`, each part one or more lowercase ASCII letters or
+/// digits, from output that holds that one line and nothing else, with or
+/// without a final newline.
+fn platform_line(stdout: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(stdout).ok()?;
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    let (os, arch) = line.split_once('/')?;
+    let part = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    };
+    (part(os) && part(arch)).then_some(line)
 }
 
 /// Starts a builder container from the pinned platform image, with the
