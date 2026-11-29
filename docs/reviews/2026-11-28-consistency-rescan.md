@@ -37,7 +37,7 @@ Two findings were rated major (R20, R30) and 42 minor. A seat's PASS with findin
 
 ## Verification at `6c2388c`
 
-A Claude verification agent (`claude-code:claude-opus-5-5`, read-only, in a clone holding tracked files only) checked every finding at `6c2388c`. The controller checked five of its decisions at source (R1, R2, R10, R28, R30); all five agreed.
+A Claude verification agent (`claude-code:claude-opus-5-5` at default effort, read-only, in a clone holding tracked files only) checked every finding at `6c2388c`. The controller checked five of its decisions at source (R1, R2, R10, R28, R30); all five agreed.
 
 - **Confirmed, still present:** 28 (R2-R7, R9-R15, R17-R19, R21-R24, R26, R28, R31, R32, R36, R38, R39, R44).
 - **Partly:** 13 (R8, R16, R20, R25, R27, R29, R33, R34, R35, R37, R40, R42, R43). Notably:
@@ -123,7 +123,7 @@ The review seat was `codex:gpt-6.2-sol` at High (codex CLI, read-only sandbox, a
 | 3, fix round 2, v3 `299daba7c2cf` (diff only) | FAIL: 5 of 6 fixed; 2 majors, 1 minor | PASS, no findings |
 | 4, fix round 3, v4 `0332a1de72b2` (diff only) | PASS, no findings (same session, resumed) | not run |
 
-Every finding was checked at source and accepted (the draft's own round notes record this for rounds 1 and 2; the round-3 majors are below). Fix round 2 used the reviewers' replacement text where they gave it.
+Each finding of these rounds is listed, with its origin and kind, in the appendix. Every finding was checked at source and accepted (the draft's own round notes record this for rounds 1 and 2; the round-3 majors are below). Fix round 2 used the reviewers' replacement text where they gave it.
 
 ### Convergence and the owner's permission
 
@@ -153,6 +153,8 @@ The two positions, as the seat received them (anonymised; neither family named):
 | 1 | `glm:glm-5.4` at **High**, research mode, read-only, a tracked-only snapshot of `6c2388c`; gate passed | A for each, deciding facts at `docs/workflow.md:319-320`, `:352-355` and `:537-551` |
 | 2 | `glm:glm-5.4` at **max**, the same brief and snapshot; gate passed, sentinel equal to the run's check code; uncalibrated on IronAFS for this role | A for each. Deciding facts: `docs/workflow.md:172`, `:300-306`, `:316-322`, `:378-390`, `:537-551` (completeness by identity at `:544-545`); `docs/coding-standards.md:180-186`, `:236-239`, `:243`; for finding 1, the capture steps of `.github/workflows/ci.yml`. Its fixes match the texts applied in fix round 3 |
 
+Quota headroom was not reported for either judgement run.
+
 - **Controller error, run 1.** The judgement seat is in the strongest row of `docs/workflow.md` §2, "Model routing", whose GLM pin is `glm-5.4` max, and "a seat in the strongest row never runs on a lower tier". Run 1 was dispatched at High; this record's review found it. Run 2 repeated the judgement at max on the same anonymised brief after #217, #218 and the #149 comment were filed. It upholds both findings, so the filed texts stand as ruled; nothing filed changes.
 - **Controller's check of run 2's premises:** `docs/workflow.md:172` ("Disagreements are settled on evidence, never by counting") and `:544-545` ("check completeness by identity (these files, these tests), not by count") read at `6c2388c`, both as the ruling states. The round-3 majors themselves were confirmed at source before the first run.
 
@@ -169,13 +171,35 @@ Owner, 2026-11-28: "approve issues B and C and the #149 comment at 0332a1de". Ea
 
 ## The rescan's issue briefs
 
-The verified findings were grouped into a parent issue and sub-issues, each a four-part brief, written by `claude-code:claude-opus-5-5`. Before drafting, the controller settled three points by research and a refute-first read (`codex:gpt-6.2-sol` at High, codex CLI, read-only, tracked-only snapshot of `6c2388c`, uncalibrated on IronAFS for this role; it agreed with each class decision and sharpened the acceptance texts of rulings 1 and 2, all accepted):
+The verified findings were grouped into a parent issue and sub-issues, each a four-part brief, written by `claude-code:claude-opus-5-5`. Before drafting, the controller settled three points by research and a refute-first read (`codex:gpt-6.2-sol` at High, codex CLI, read-only, tracked-only snapshot of `6c2388c`, uncalibrated on IronAFS for this role; quota headroom not reported; it agreed with each class decision and sharpened the acceptance texts of rulings 1 and 2, all accepted):
 
 - **R37(a).** Coding standards rule 4 ("Display messages are lowercase, with no trailing period") is read as sentence-style lowercase: established acronyms and the `U+XXXX` notation keep their spelling. Evidence: the reviewed config-syntax specification prescribes the hint "save the file as UTF-8 without a byte order mark" (`docs/specs/config-syntax.md:295`); the Rust API Guidelines' C-GOOD-ERR and the standard library's own messages ("invalid IPv4 address syntax", "invalid utf-8 sequence ..."). R37(a) is not a defect; R37(b), the missing sweep, stands.
 - **Group 8's class.** Split: G8a, the error constructors and R42's error kind, class I; G8b, the profile-limit predicate that keeps a decoded type within the depth and inline limits, class S.
 - **R39.** The specification row stays as written; the observer-driven unit case it names is added (class I), using the one `shaded` fixture through its parent alias. So R38's suggested direct import is not applied; only R38's module-doc fix stands (G9).
 
 While checking the R37 ruling, the controller found N1: the hint for mixed and nested arrays differs from table 5.5 (class P, G12). Two further class decisions were taken before review: G1 is class S, as #170 is for the same kind of defect in check-seams; R28 is its own issue (G10).
+
+The briefs, as reviewed in round 3 (v3):
+
+| Id | Title | Class |
+|---|---|---|
+| Parent | Consistency rescan of merges with no recorded pass | S, the highest of its children |
+| G1 | xtask's Rust token readers agree on arrows, bracket matching and the `cfg(test)` gate | S |
+| G2 | check-bans reads clippy.toml lines through one reader and tests `{`/`}` build paths through one predicate | I |
+| G3 | check-abi and check-os share their target pairs, compiler setup, messages and row-file rules | I |
+| G4 | xtask self-tests share one failure constructor, and check-seams' tests share its fixture builders | I |
+| G5 | check-pure's test-support rule: assert its reason and citation, one allowed-name list, and testing.md 10.6 | I |
+| G6 | xtask cell: shared directory removal, a workspace-rooted pin file, kinds read once, derived fixtures and shared test helpers | I |
+| G6b | xtask cell: after a state write fails, memory, creation and teardown follow what was published | S |
+| G7 | generator label minimums: name the departures, test the duplicate guard and the public failure path | I |
+| G8a | ironafs-xdr: the cap, bound and message-size errors are built once, in error.rs | I |
+| G8b | ironafs-xdr: one profile-limit predicate for `decode` and `proven`, proved by cases that fail when it is weakened | S |
+| G9 | ironafs-xdr tests: the `test.sizing.shades` unit case, one byte-bound reader of the ledger, one caller-buffer postcondition, and the fixture's doc | I |
+| G10 | CI installs nextest from one pin | I |
+| G11 | error-message sweeps for ironafs-cache, ironafs-rx and ironafs-config | I |
+| G12 | Two configuration hint texts (mixed or nested array, and leading `+`) differ from config-syntax table 5.5 | P |
+
+Finding ids in the rounds below: GPT 1-25 are round 1's, V1-V13 round 2's and W1-W6 round 3's; Gemini 1-16 are round 1's, and v2-P*.* and v3-P*.* are rounds 2 and 3's, numbered by inlined part and finding.
 
 | Round, revision (SHA-256 prefix) | Review: `codex:gpt-6.2-sol` High, codex CLI, read-only; uncalibrated on IronAFS | Focused pass: `gemini:gemini-4-carbon-medium`, inlined, no tools; uncalibrated on IronAFS |
 |---|---|---|
@@ -204,7 +228,88 @@ Quota headroom was not reported by either lane; Gemini's refusal reported a rese
 |---|---|---|
 | 1, `a44b1da` | `glm:glm-5.4` High, review of `6c2388c..a44b1da` with read-only repository tools in a tracked-only clone, given the seats' gate lines, the verification, the 44 findings and the #216 rounds as evidence; uncalibrated on IronAFS for this role; gate passed | FAIL: 2 majors (the judgement seat's tier; no origin or kind tags), 12 minors |
 | 2, `92c4013` (fixes `53a7784` and the briefs section `92c4013`) | the same seat, its session resumed, the same lane sentinel | PASS: the 14 findings fixed; 9 minors on the new text |
+| Whole-change read (`docs/workflow.md` §3, step 8), `861a8c6` | `glm:glm-5.4` High, a fresh session, review of `6c2388c..861a8c6` with read-only repository tools in a tracked-only clone; uncalibrated on IronAFS for this role; gate passed | FAIL: 1 major (no per-finding tags for the #216 briefs' rounds and this record's review), 3 minors |
 
-Quota headroom was not reported. Round 2's nine minors (both positions of the judgement quoted in full; the judgement counted as run twice; a stale forward reference; origin and kind tags for the briefs' rounds; the count of findings the last fix introduced; one provenance for N1; R38's import against the R39 ruling; the round-3 minors classed as contract fixes needing the owner's permission; the uncalibrated note on the rulings read) were fixed in the commit after `92c4013`, under the stop rule, with no further round. The eighth corrected the controller: the briefs' round-3 minors change acceptance meaning, so applying them is a fix round past the second.
+Quota headroom was not reported. Round 2's nine minors (both positions of the judgement quoted in full; the judgement counted as run twice; a stale forward reference; origin and kind tags for the briefs' rounds; the count of findings the last fix introduced; one provenance for N1; R38's import against the R39 ruling; the round-3 minors classed as contract fixes needing the owner's permission; the uncalibrated note on the rulings read) were fixed in the commit after `92c4013`, under the stop rule, with no further round. The eighth corrected the controller: the briefs' round-3 minors change acceptance meaning, so applying them is a fix round past the second. The whole-change read's four findings were fixed in the commit after `861a8c6`. Every finding of these three reads is listed, with its origin and kind, in the appendix.
+
+## Appendix: findings of the #216 briefs' rounds and of this record's review
+
+One row per finding. Kinds follow `docs/workflow.md` §3, step 7. Origin is "pre-existing in v1" or "introduced by fix round N" of the batch the finding belongs to. "FR" is a fix round.
+
+### The briefs from #216's review
+
+Ids: `GPT n` and `Gem n` are round 1's findings, `GPT v2-n` and `Gem v2-n` round 2's, and `GPT v3-n` round 3's, numbered as each seat numbered them. Gemini's round 3 and GPT's round 4 had no findings.
+
+| Id | Round | Seat | Severity | Kind | Origin | Concerns | Summary | Disposition |
+|---|---|---|---|---|---|---|---|---|
+| GPT 1 | 1 | GPT | major | contract | pre-existing in v1 | all three briefs | The bodies lacked the opening lines, a source re-check, per-criterion prerequisites, and Issue A's handling of a contradiction found at re-check. | fixed in FR1; round 2: fixed |
+| GPT 2 | 1 | GPT | minor | correctness | pre-existing in v1 | Issue C | Issue C was labelled `area:ops`; CI belongs to `area:process`. | fixed in FR1; round 2: fixed |
+| GPT 3 | 1 | GPT | major | correctness | pre-existing in v1 | Issue A | Issue A misdescribed the current skills and step 8, and cited a historical count the repository does not support. | fixed in FR1; round 2: fixed |
+| GPT 4 | 1 | GPT | blocker | contract | pre-existing in v1 | Issue A | Issue A's acceptance compared the change with a record that did not exist yet, by hashes that change on rewrapping. | fixed in FR1; round 2: fixed |
+| GPT 5 | 1 | GPT | major | contract | pre-existing in v1 | Issue A | Issue A left round counting, the fresh read's seat and revision, and the stop rule to the implementer. | partly fixed in FR1 (round 2: partly, GPT v2-1); fixed in FR2 |
+| GPT 6 | 1 | GPT | major | missing mechanism | pre-existing in v1 | Issue B | Issue B's selection contract omitted the selector forms and facts the checker needs to route the 13 ignored tests. | partly fixed in FR1 (round 2: partly, GPT v2-3); fixed in FR2 |
+| GPT 7 | 1 | GPT | blocker | contract | pre-existing in v1 | Issue B | Issue B's self-test could pass on an empty census, and missed the unreachable-guard and stale-name cases. | partly fixed in FR1 (round 2: partly, GPT v2-3); fixed in FR2 |
+| GPT 8 | 1 | GPT | major | correctness | pre-existing in v1 | Issue C | Issue C miscounted the log-capture steps and misjudged the `tee` risk under the workflow's Bash. | fixed in FR1; round 2: fixed |
+| GPT 9 | 1 | GPT | major | correctness | pre-existing in v1 | Issue C | Issue C miscounted the differences between the two native test lists, and its nonzero plant could not show a lost log assertion. | partly fixed in FR1 (round 2: partly, GPT v2-4); fixed in FR2 and FR3 |
+| GPT 10 | 1 | GPT | major | contract | pre-existing in v1 | #149 comment | The scope and completeness rules risked changing #149's report-only contract and left out the separate fuzz crate. | partly fixed in FR1 (round 2: partly, GPT v2-5); fixed in FR2 |
+| GPT 11 | 1 | GPT | major | correctness | pre-existing in v1 | #149 comment | The baseline cases had no stated identities or denominator, and the matching rules could not find some of them. | partly fixed in FR1 (round 2: partly, GPT v2-6); fixed in FR2 |
+| Gem 1 | 1 | Gemini | major | correctness | pre-existing in v1 | Issue C | Issue C's title and counts covered too few of the log-checked steps and forms. | fixed in FR1 |
+| Gem 2 | 1 | Gemini | major | correctness | pre-existing in v1 | Issue C | The two native test lists differ in five entries, not four. | fixed in FR1 |
+| Gem 3 | 1 | Gemini | major | contract | pre-existing in v1 | Issue C | The acceptance missed steps left unrewritten, lost log checks, and tests deleted to align the lists. | fixed in FR1 |
+| Gem 4 | 1 | Gemini | blocker | missing mechanism | pre-existing in v1 | Issue B | The child-role reasons on main name no parent test, and the brief kept the files holding them out of scope. | fixed in FR1 |
+| Gem 5 | 1 | Gemini | major | contract | pre-existing in v1 | Issue B | The self-test had no plants for never-true guards, loose child reasons or filter subtraction. | fixed in FR1 |
+| Gem 6 | 1 | Gemini | major | contract | pre-existing in v1 | Issue B | The check could pass while verifying nothing: unrestricted selector values, other attribute forms, an empty census. | fixed in FR1 |
+| Gem 7 | 1 | Gemini | major | contract | pre-existing in v1 | Issue A | The comparison referred to an absent record and raw hashes, and the search and verdict criteria were too weak. | fixed in FR1 |
+| Gem 8 | 1 | Gemini | major | contract | pre-existing in v1 | #149 comment | Scope, floor and cap, and the fuzz crate had no acceptance evidence. | fixed in FR1 |
+| Gem 9 | 1 | Gemini | major | correctness | pre-existing in v1 | #149 comment | Five function cases were called six, and reduced fixtures could bypass the cap. | fixed in FR1; its reduced-fixture part re-raised as Gem v2-5 |
+| GPT v2-1 | 2 | GPT | major | contract | introduced by FR1 | Issue A | The stop rule read "no open blocker or major", which differs from "a round produces none". | fixed in FR2; round 3: fixed |
+| GPT v2-2 | 2 | GPT | major | contract | introduced by FR1 | Issue B | The baseline run could not pass on the unannotated baseline under the new contract. | fixed in FR2; round 3: fixed |
+| GPT v2-3 | 2 | GPT | major | missing mechanism | introduced by FR1 | Issue B | A child whose launch was removed could still be credited, and a stale exact name could hide in a live union. | fixed in FR2; round 3: fixed |
+| GPT v2-4 | 2 | GPT | major | contract | introduced by FR1 | Issue C | The outcome misstated how the native test list is used, and one plant removing all evidence could miss a single dropped assertion. | partly fixed in FR2 (round 3: partly, GPT v3-1 and v3-3); fixed in FR3 |
+| GPT v2-5 | 2 | GPT | major | contract | introduced by FR1 | #149 comment | The fixtures could pass without exercising the completeness gate, and the blocker was set per criterion. | fixed in FR2; round 3: fixed, with a new gap (GPT v3-2) |
+| GPT v2-6 | 2 | GPT | major | consistency between parts | introduced by FR1 | #149 comment | The renamed-type fixture needed a match rule item 2 did not give, and one commit of the `BIDI_CONTROLS` fix was missing. | fixed in FR2; round 3: fixed |
+| Gem v2-1 | 2 | Gemini | major | contract | introduced by FR1 | Issue B | The baseline run could not pass on the three prose child reasons. | fixed in FR2; round 3: PASS |
+| Gem v2-2 | 2 | Gemini | major | contract | introduced by FR1 | Issue B | The summary-line assertion and the record of each child's launch had no acceptance evidence. | fixed in FR2; round 3: PASS |
+| Gem v2-3 | 2 | Gemini | major | contract | introduced by FR1 | Issue C | The named statvfs and UDP6 assertions and both jobs' lists were unchecked, and "every earlier assertion kept" conflicted with replacing the count checks. | fixed in FR2; round 3: PASS |
+| Gem v2-4 | 2 | Gemini | major | consistency between parts | introduced by FR1 | #149 comment | The renamed-type fixture required a match the stated matchers do not make. | fixed in FR2; round 3: PASS |
+| Gem v2-5 | 2 | Gemini | major | contract | introduced by FR1; its reduced-fixture part pre-existing in v1 | #149 comment | No fixture required a crate outside the workspace members, and reduced fixtures could trim the bodies that set similarity. | fixed in FR2; round 3: PASS |
+| Gem v2-6 | 2 | Gemini | minor | contract | introduced by FR1 | Issue A | The review criterion asked for no open blocker or major, not the full stop rule. | fixed in FR2; round 3: PASS |
+| GPT v3-1 | 3 | GPT | major | contract | introduced by FR2 | Issue C | The zero-exit plants never required the step to fail. | upheld by the judgement seat; fixed in FR3 with the seat's text; round 4: fixed |
+| GPT v3-2 | 3 | GPT | major | contract | introduced by FR2 | #149 comment | The completeness fixtures accepted a count-only check. | upheld by the judgement seat; fixed in FR3 with the seat's text; round 4: fixed |
+| GPT v3-3 | 3 | GPT | minor | consistency between parts | introduced by FR2 | Issue C | The outcome promised both "always printed" and "when readable". | fixed in FR3; round 4: fixed |
+
+### This record's review
+
+Ids: `Rec 1-n` are round 1's findings, on `a44b1da`, and `Rec 2-n` round 2's, on `53a7784` and `92c4013`; `WC n` are the whole-change read's, on `6c2388c..861a8c6`. Origin counts this record's own fix rounds: v1 is `a44b1da`; fix round 1 is `53a7784` with `92c4013`, which also added the section on the rescan's issue briefs; fix round 2 is `861a8c6`. Findings on that new section are tagged as introduced by fix round 1, the round in which it was first reviewed.
+
+| Id | Round | Seat | Severity | Kind | Origin | Concerns | Summary | Disposition |
+|---|---|---|---|---|---|---|---|---|
+| Rec 1-1 | 1 | GLM | major | contract | pre-existing in v1 | Judgement | The judgement seat ran at High, below its strongest-row pin. | fixed in `53a7784`: run 2 at max, and the error recorded |
+| Rec 1-2 | 1 | GLM | major | contract | pre-existing in v1 | Every finding | No finding carried an origin or kind tag. | fixed in `53a7784` for the 44 findings; completed for the other batches by WC 1 |
+| Rec 1-3 | 1 | GLM | minor | contract | pre-existing in v1 | #216 briefs, Rounds | No quota headroom note. | fixed in `53a7784` |
+| Rec 1-4 | 1 | GLM | minor | correctness | pre-existing in v1 | The rescan seats | The stated turn cap contradicted three runs' turn counts. | fixed in `53a7784` |
+| Rec 1-5 | 1 | GLM | minor | correctness | pre-existing in v1 | Verification | One line reference for the R30 fix was off by one. | fixed in `53a7784` |
+| Rec 1-6 | 1 | GLM | minor | correctness | pre-existing in v1 | Every finding | The locations of R20, R35 and R40 were cut off. | fixed in `53a7784` |
+| Rec 1-7 | 1 | GLM | minor | consistency between parts | pre-existing in v1 | Every finding | R34's destination named no issue. | fixed in `53a7784` |
+| Rec 1-8 | 1 | GLM | minor | contract | pre-existing in v1 | #216 briefs, convergence | The note gave no open correctness or contract counts, and no update after round 4. | fixed in `53a7784` |
+| Rec 1-9 | 1 | GLM | minor | contract | pre-existing in v1 | #216 briefs, Rounds and Judgement | The verdicts carried no "uncalibrated on IronAFS" note. | fixed in `53a7784` |
+| Rec 1-10 | 1 | GLM | minor | contract | pre-existing in v1 | Judgement | Neither position nor the controller's check of the premises was given. | partly fixed in `53a7784`; position B quoted after Rec 2-1 |
+| Rec 1-11 | 1 | GLM | minor | correctness | pre-existing in v1 | #216 briefs, Rounds | "Every finding was checked at source" was stronger than the evidence shown. | fixed in `53a7784` |
+| Rec 1-12 | 1 | GLM | minor | correctness | pre-existing in v1 | Verification | R5 was said to be stale for #38 too, but the benchmark harness is still unwritten. | fixed in `53a7784` |
+| Rec 1-13 | 1 | GLM | minor | consistency between parts | pre-existing in v1 | Introduction and index | A placeholder stood for the unwritten section on the rescan's briefs. | fixed: the section was written in `92c4013` |
+| Rec 1-14 | 1 | GLM | minor | consistency between parts | pre-existing in v1 | Every finding | G8a and G8b fell outside the stated range G1 to G11. | fixed in `53a7784` |
+| Rec 2-1 | 2 | GLM | minor | contract | introduced by fix round 1 | Judgement | Position B was described but not quoted. | fixed in `861a8c6` |
+| Rec 2-2 | 2 | GLM | minor | correctness | introduced by fix round 1 | #216 briefs, Measures | The judgement was counted once, though it ran twice. | fixed in `861a8c6` |
+| Rec 2-3 | 2 | GLM | minor | correctness | introduced by fix round 1 | Introduction | A stale forward reference to a section already written. | fixed in `861a8c6` |
+| Rec 2-4 | 2 | GLM | minor | contract | introduced by fix round 1 | Rescan briefs, rounds | The round-2 and round-3 findings carried no origin or kind tags. | fixed in `861a8c6` |
+| Rec 2-5 | 2 | GLM | minor | contract | introduced by fix round 1 | Rescan briefs, convergence | "Few" stood where the count of findings the last fix introduced was required. | fixed in `861a8c6` |
+| Rec 2-6 | 2 | GLM | minor | consistency between parts | introduced by fix round 1 | N1 | N1 had two different provenances. | fixed in `861a8c6` |
+| Rec 2-7 | 2 | GLM | minor | consistency between parts | introduced by fix round 1 | G9 | R38's direct import and the R39 ruling pulled opposite ways on the fixture's alias. | fixed in `861a8c6` |
+| Rec 2-8 | 2 | GLM | minor | contract | introduced by fix round 1 | Rescan briefs, stop rule | The round-3 minors were applied without saying whether they change acceptance meaning. | fixed in `861a8c6`: they do, so they wait for the owner's permission |
+| Rec 2-9 | 2 | GLM | minor | contract | introduced by fix round 1 | Rescan briefs, rulings read | The rulings read's verdict carried no "uncalibrated on IronAFS" note. | fixed in `861a8c6` |
+| WC 1 | whole-change read | GLM | major | contract | pre-existing in v1 (Rec 1-2 fixed only the 44 findings) | #216 briefs and Record review | These rounds' findings appeared only as counts, with no origin or kind tags. | fixed in the commit after `861a8c6`: this appendix |
+| WC 2 | whole-change read | GLM | minor | consistency between parts | introduced by fix round 1 | Rescan briefs | The briefs were never listed, and the round finding ids had no legend. | fixed in the commit after `861a8c6` |
+| WC 3 | whole-change read | GLM | minor | contract | introduced by fix round 1 | Judgement and rulings read | No quota headroom note for the two judgement runs or the rulings read. | fixed in the commit after `861a8c6` |
+| WC 4 | whole-change read | GLM | minor | contract | pre-existing in v1 | Verification | The verification agent's effort was not given. | fixed in the commit after `861a8c6` |
 
 This record was written by `claude-code:claude-opus-5-5` for the maintainer.
