@@ -317,9 +317,7 @@ fn run<'a, 'h, T>(
         secret,
     };
     if u64::try_from(input.len()).map_or(true, |length| length > u64::from(message.cap)) {
-        let error = Error::new(ErrorKind::MessageTooLarge)
-            .named(message.name)
-            .limit(u64::from(message.cap));
+        let error = Error::message_too_large(message.name, message.cap);
         return Err(decoder.locate(error, 0, Some(input.len())));
     }
     // A handwritten secret decoder can pass on an error from a decode of
@@ -749,18 +747,11 @@ impl<'a> Decoder<'a, '_> {
     }
 
     fn over_bound(&self, cap: &'static Cap, at: usize) -> Error {
-        let bound = cap.bound.map_or(u64::from(u32::MAX), u64::from);
-        let error = Error::new(ErrorKind::LengthOverBound)
-            .named(cap.name)
-            .limit(bound);
-        self.locate(error, at, None)
+        self.locate(Error::over_bound(cap), at, None)
     }
 
     fn cap_exceeded(&self, cap: &'static Cap, at: usize) -> Error {
-        let error = Error::new(ErrorKind::CapExceeded)
-            .named(cap.name)
-            .limit(u64::from(cap.bytes));
-        self.locate(error, at, None)
+        self.locate(Error::cap_exceeded(cap), at, None)
     }
 
     fn truncated(&self, at: usize) -> Error {
