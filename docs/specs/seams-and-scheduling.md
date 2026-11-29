@@ -1313,9 +1313,10 @@ encoding is the simulator's specification's.
 9. **Waking the production loop.** A submission must reach an `rx`
    thread blocked in a socket read within a stated bound, not only at the
    next timer. The mechanism, and how one thread reads one socket per
-   address family (C30, point 2), are the `ironafs-net` design's, chosen
-   by measurement (section 13, Q14). The conformance body measures the
-   bound on an idle loop and under sustained receive load.
+   address family (C30, point 2), are the `ironafs-net` design's
+   (section 13, Q14), chosen by measurement (section 13, Q19). The
+   conformance body measures the bound on an idle loop and under
+   sustained receive load.
    - **What is bounded.** The **submission-to-service time** of one
      ingress message: a submission on the status, data or store lane, or
      an abandon wake, close or shutdown on the control lane (point 8)
@@ -1333,8 +1334,10 @@ encoding is the simulator's specification's.
      message, and each service act is the loop's first act that the
      message required, so the time holds the loop's delay and nothing
      else.] The submission-to-service time is elapsed time on the awake
-     clock. How the two ends are sampled, and which observations are
-     unusable, is section 13, Q19's.
+     clock [OWN: the endpoint's own timers run on it (C37, point 1; 5.4,
+     point 3), and it excludes a suspend, so the time is the loop's delay
+     and not the host's]. How the two ends are sampled, and which
+     observations are unusable, is section 13, Q19's.
    - **The bound.** W, the **wake bound**, is the maximum
      submission-to-service time permitted in the idle and
      sustained-receive production conformance workloads; their design and
@@ -1352,8 +1355,11 @@ encoding is the simulator's specification's.
      least M left. Nothing more follows from it: a boot-clock deadline
      can lose more than W while the awake clock advances W, and a later
      send attempt of the same call arbitrates again under point 4.
-   - **The verdict wait budget** [OWN, proposed]. The caller's verdict
-     horizon (point 4, "The caller's side") is on the awake clock,
+   - **The verdict wait budget** [OWN, proposed: W is the wake's share
+     and M the arbitration's, and on the awake clock a suspend does not
+     eat the budget; a longer one would hide a stuck owner for longer].
+     The caller's verdict horizon (point 4, "The caller's side") is on
+     the awake clock,
      counted from a fresh sample taken after the wake is posted, with a
      proposed budget of W + M. It is a budget, not a proof: preemption
      (point 4), contention on the guard or the send lock, and a verdict
@@ -2945,8 +2951,10 @@ real platforms.
   journal's specification issue is filed.
 - **Q19. Measuring the wake bound** (5.4, point 9). Open, for the
   production-loop issue (`ironafs-net`'s, not yet filed). It must
-  settle: how the two ends of the submission-to-service time are
-  sampled without breaking 5.2, point 5's contract for the internal
+  settle: the design of the two workloads (no endpoint timer due during
+  the idle measurement; endpoint timers falling due during the
+  sustained-receive one); how the two ends of the submission-to-service
+  time are sampled without breaking 5.2, point 5's contract for the internal
   mutex of each `ironafs-sync` primitive (held only to read or write its
   flags and storage); how a measurement shows that sustained receive
   load held, from counts the loop keeps (kernel drop counts wait for
