@@ -13,14 +13,26 @@ use super::{Engine, EngineRun, Ran, Run, Step, require_success, with_input};
 use crate::cell::Failure;
 
 /// A [`Run`] that records every step and replays scripted results by step
-/// name, in order. An unscripted step succeeds with no output.
+/// name, in order. An unscripted step succeeds with no output, unless the
+/// fake is [strict](FakeRun::strict).
 #[derive(Debug, Default)]
 pub(in crate::cell) struct FakeRun {
     pub(in crate::cell) steps: Vec<Step>,
     scripted: BTreeMap<&'static str, VecDeque<Ran>>,
+    strict: bool,
 }
 
 impl FakeRun {
+    /// A fake in which every step must be scripted: an unscripted step
+    /// fails the test, so no step's default success can hide a missing
+    /// expectation.
+    pub(in crate::cell) fn strict() -> Self {
+        Self {
+            strict: true,
+            ..Self::default()
+        }
+    }
+
     /// Queues `ran` as the result of the next step called `name`.
     pub(in crate::cell) fn script(&mut self, name: &'static str, ran: Ran) {
         self.scripted.entry(name).or_default().push_back(ran);
@@ -30,16 +42,28 @@ impl FakeRun {
     pub(in crate::cell) fn names(&self) -> Vec<&'static str> {
         self.steps.iter().map(|step| step.name).collect()
     }
+
+    /// The names of scripted results no step has taken yet.
+    pub(in crate::cell) fn unused(&self) -> Vec<&'static str> {
+        self.scripted
+            .iter()
+            .flat_map(|(name, queue)| queue.iter().map(|_| *name))
+            .collect()
+    }
 }
 
 impl Run for FakeRun {
     fn run(&mut self, step: &Step) -> Result<Ran, Failure> {
         self.steps.push(step.clone());
-        Ok(self
+        let scripted = self
             .scripted
             .get_mut(step.name)
-            .and_then(VecDeque::pop_front)
-            .unwrap_or_else(|| ok(b"")))
+            .and_then(VecDeque::pop_front);
+        match scripted {
+            Some(ran) => Ok(ran),
+            None if self.strict => panic!("unscripted step {}: {:?}", step.name, step.args),
+            None => Ok(ok(b"")),
+        }
     }
 }
 
@@ -61,6 +85,39 @@ pub(in crate::cell) fn failed(code: i32, stderr: &[u8]) -> Ran {
         stdout: Vec::new(),
         stderr: stderr.to_vec(),
     }
+}
+
+#[test]
+fn fake_run_replays_scripted_results_in_order() {
+    let mut run = FakeRun::strict();
+    run.script("pull", ok(b"first"));
+    run.script("pull", failed(1, b"second"));
+
+    assert_eq!(run.unused(), ["pull", "pull"]);
+    assert_eq!(run.run(&Step::new("pull", ["pull"])), Ok(ok(b"first")));
+    assert_eq!(
+        run.run(&Step::new("pull", ["pull"])),
+        Ok(failed(1, b"second"))
+    );
+    assert_eq!(run.unused(), Vec::<&str>::new());
+}
+
+#[test]
+#[should_panic(expected = "unscripted step pull")]
+fn strict_fake_run_refuses_an_unscripted_step() {
+    let mut run = FakeRun::strict();
+    run.script("pull", ok(b""));
+    let _ = run.run(&Step::new("pull", ["pull"]));
+
+    let _ = run.run(&Step::new("pull", ["pull"]));
+}
+
+#[test]
+fn lenient_fake_run_lets_an_unscripted_step_succeed() {
+    assert_eq!(
+        FakeRun::default().run(&Step::new("pull", ["pull"])),
+        Ok(ok(b""))
+    );
 }
 
 #[test]
