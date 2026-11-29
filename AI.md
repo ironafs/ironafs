@@ -94,14 +94,14 @@ more independent reviewers it needs. When in doubt, the higher class wins.
 
 No model family reviews its own family's work. A required review always
 comes from a family that did not write the change: any of its text or code,
-or the design it was built from. Having reviewed an earlier draft, or
+or a contract or design it implements. Having reviewed an earlier draft, or
 gathered research it draws on without its text entering the change, does
 not make a family an author (`docs/workflow.md` §2).
 
 | Class | Usually written by | Required reviews before merge | Other checks |
 |---|---|---|---|
 | **E** | Claude or the owner | none; the owner re-reads it | links resolve |
-| **I** | Claude | one other family: GLM or GPT for Claude's or the owner's own work; GLM for codex's or agy's; GPT or Claude for GLM's; in each case a family that wrote none of the change, its contract or its design (`docs/workflow.md` §2) | tests and lints pass |
+| **I** | Claude | one other family: the first eligible reviewer under `docs/workflow.md` §2, including its fallback order (GLM or GPT for Claude's or the owner's own work; GLM for codex's or agy's; GPT or Claude for GLM's) | tests and lints pass |
 | **P** | Claude | as I, and the written contract (what users will see) is reviewed before any code | contract first |
 | **S** | Claude, from a design | the design is reviewed before code; the code by the first reviewer for its author (GLM, or GPT for Claude's work), plus a second family (Gemini, DeepSeek, GPT or Claude, whichever did not write it) when tokens, the wire or cache coherency are involved; a security review by GPT, Claude, GLM or Gemini, whichever wrote neither the design nor the code | a test that reproduces the failure |
 | **R** | as S | as S | the owner's decision |

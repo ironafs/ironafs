@@ -65,26 +65,34 @@ seat, its family, its pin (`gpt-6.2-sol` or `gpt-6.2-astra`) and its effort
 are the same either way, read from the lane's own log, and the review
 record names the route. Trailers credit both routes as `codex`, and
 either counts as the OpenAI lane wherever a rule names it (embargoed work
-included). GPT code is written only through the codex CLI. GLM also
-writes code (owner, 2026-11-29), as a patch only. Its lane has only the
-Read, Grep and Glob tools under `--permission-mode dontAsk`: no shell, no
-edit tools and no web access, so it runs nothing and writes nothing. Its
-final answer is the complete unified diff against the brief's base, with
-its path inventory and any departure report. A run whose answer has no
-diff, does not apply cleanly to that base, or touches a path outside the
-brief's file list is void, not a pass. Before applying a patch, the
-controller verifies its base, paths and contents against the brief. It
-applies an accepted patch unchanged in an isolated task worktree, checks
-the resulting diff (new files included) against GLM's inventory, and
-runs this section's author self-check commands (step 4) on it. Those
-checks run with the credentials removed from the environment and no
-network beyond localhost; if the controller cannot establish that, the
-dispatch waits. Only the redacted evidence the next patch needs goes
-back to the same GLM session (§4). Where coding standards rule 15 asks
-for red and green evidence, the first patch is the failing test and its
-red run is recorded before the fix; other changes give the evidence §3
-asks for. The controller never edits a GLM patch: a needed change goes
-back to GLM as a finding, and further fix rounds follow §3, step 7.
+included). GPT code is written only through the codex CLI. GLM also writes
+code (owner, 2026-11-29), as a patch only. The patch-only lane uses only
+Read, Grep and Glob under `--permission-mode dontAsk`, confined to the
+approved task snapshot and excluding credentials and private material. It
+has no shell, edit tools or web access, so it runs nothing and writes
+nothing. Its final answer is the complete unified diff against the brief's
+base, with its path inventory and any departure report. A run whose answer
+has no diff, no path inventory, an inventory that does not match the
+applied diff, a diff that does not apply cleanly to that base, or a path
+outside the brief's file list is void, not a pass. Before applying a
+patch, the controller verifies its base, paths and contents against the
+brief. It applies an accepted patch unchanged in an isolated task worktree
+and checks the resulting diff (new files included) against GLM's
+inventory. The controller runs the author self-check commands of step 4 in
+§3. Every controller check that can execute patched code, including red,
+green and pre-commit checks, runs in a disposable sandbox (a container or
+virtual machine that mounts only the task worktree, with no host home
+directory, credential files, credential services or git configuration).
+Network access is limited to task-local loopback, except for a test the
+brief names as needing more, which is granted it per run; a check whose
+deciding test did not run is void, not a pass. If the controller cannot
+establish these limits, the dispatch waits. Only the redacted evidence the
+next patch needs goes back to the same GLM session (§4). Where coding
+standards rule 15 asks for red and green evidence, the first patch is the
+failing test and its red run is recorded before the fix; other changes
+give the evidence §3 asks for. The controller never edits a GLM patch: a
+needed change goes back to GLM as a finding, and further fix rounds follow
+§3, step 7.
 
 | Role | Who | How |
 |---|---|---|
@@ -92,7 +100,7 @@ back to GLM as a finding, and further fix rounds follow §3, step 7.
 | **Implementer** | Claude Code subagents, Opus 5.5 | Dispatched by the controller, one task at a time, with a written brief, test first. The default from M2a: the designs are Claude-written, so Claude implementing keeps one author family and leaves GLM and GPT free for the required and security seats. |
 | **Implementer for extra capacity** | codex CLI, `gpt-6.2-sol` | `codex exec` with a written brief, on a task separate from Claude's; `medium` effort for mechanical I/P work, `high` for S and R. Its seats exclude OpenAI and the design's family. |
 | **Implementer when codex is out of quota** | agy CLI (Gemini) | Same brief; a session allowlist that denies git. Brief paths must sit inside `--add-dir`. |
-| **Implementer for extra capacity (GLM)** | GLM (`glm-5.4`, high), read-only, returning patches (above) | Same brief, on a task separate from the others'. Class I and P implementation only. Before dispatching GLM for S or R, record the owner's approval for that class, a passing IronAFS implementation calibration for the patch lane, model and effort (its cases, the pass threshold set before the run, and a result that meets it), and the approved pin in the "Class S and R implementation" row of "Model routing". The controller commits the applied patches. A task goes to GLM only when Zhipu held none of its pre-code contract or design seats. Select every required seat under "Seats by class". |
+| **Implementer for extra capacity (GLM)** | GLM (`glm-5.4`, high), read-only, returning patches (above) | Same brief, on a task separate from the others'. Class I and P implementation; before dispatching GLM for S or R, record the owner's approval for that class, a passing IronAFS implementation calibration for the patch lane, model and effort (its cases, the pass threshold set before the run, and a result that meets it), and the approved pin in the "Class S and R implementation" row of "Model routing". The controller commits the applied patches. A task goes to GLM only when Zhipu held none of its pre-code contract or design seats. Select every required seat under "Seats by class". |
 | **First reviewer of implemented code** | GLM (`glm-review`) | Headless Claude Code on Z.ai's endpoint, read-only. The model and effort come from §2, "Model routing". |
 | **Second family when the class needs two** | GPT read-only, Gemini Carbon via agy (`gemini-review`), DeepSeek (`deepseek-review`) or a Claude seat, whichever wrote none of the change and is not already the first reviewer | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
 | **Design, rulings, research, refutations on work codex did not write** | GPT read-only: `codex exec -s read-only -m gpt-6.2-sol - < brief.md`; `-m gpt-6.2-astra -c model_reasoning_effort=xhigh` for the strongest row (§2, "Model routing"); either may run through `openai_lane.py` on the API credit (above) | GLM second when a second view is needed, at the model and effort for that seat in §2, "Model routing". |
@@ -117,10 +125,10 @@ refuted, if at all, by a family that neither wrote the change nor raised it.
 ### Seats by class
 
 **Rule:** every required seat comes from a family that did not write the
-change. A family *wrote* a change if it wrote any of its text or code,
-including fixes it wrote into it; a family that wrote a design is also an
-author of the code built from it. Drafting the commit message, a brief or
-the review record does not count. Nor does having reviewed an earlier
+change. A family *wrote* a change if it wrote any retained text or code,
+including fixes, or wrote a contract or design the change implements,
+even when that contract or design is outside the diff. Drafting a brief,
+commit message or review record alone does not count. Nor does having reviewed an earlier
 draft, gathered or synthesised research the change draws on, or proposed
 fixes that another family wrote in, as long as none of that family's text
 is in the change; such a family may hold a required seat, and the review
