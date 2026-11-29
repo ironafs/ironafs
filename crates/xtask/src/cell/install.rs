@@ -149,9 +149,10 @@ prlimit --fsize=\"$limit\" apt-get download \"$@\"
 ";
 
 /// Removes the apt lists and the paths given as arguments: the apt
-/// source, the run-local trust data and the downloads, so nothing after
-/// the hash check can fetch and nothing of the bootstrap reaches the
-/// image. Then prints what is still there ([`LEFT_BEHIND`]).
+/// source, the run-local trust data and the downloads, so apt has no
+/// source to fetch from after the hash check and nothing of the
+/// bootstrap reaches the image. Then prints what is still there
+/// ([`LEFT_BEHIND`]).
 pub(super) const REMOVE_SOURCES: &str = "set -eu
 rm -rf /var/lib/apt/lists/*
 for path in \"$@\"; do
