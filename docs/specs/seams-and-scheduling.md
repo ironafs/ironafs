@@ -14,7 +14,10 @@ point 2 (the call-site check now covering
 `ironafs-time`, which `cfg(test)` code it leaves out, the sampling
 function found by its full path, the exact fresh-sample form and its
 `Clock` parameter test, the second net's two configuration files, and
-which plants are judged by line), and section 9's plants.
+which plants are judged by line), and section 9's plants. Amended
+for #71's remaining items: 5.4, point 9's wake bound, and section 13's
+Q11 (the first spike's record), Q12 (settled by coding standards rule
+18) and Q14.
 
 Kind: behaviour (interface shapes and orderings, no byte layout). Class:
 S. Every operation, the cache's durable writes and the simulator's gate
@@ -2870,7 +2873,15 @@ real platforms.
   planted failing schedule, which must reproduce from its seed (10.5,
   point 5), under this page's issue; its code carries into the simulator.
   If it cannot, C3's trigger fires and C3 reopens before the rest is
-  written. Tracked in issue #71.
+  written. A first spike ran outside the repository and ships nothing
+  ([research note](../research/2026-11-28-baton-replay-spike.md)): two
+  task threads under 5.6, point 4's hand-off protocol, a seeded choice, a
+  planted lost-update schedule, reproduced byte for byte in separate
+  processes on one target, with strict replay and a host-value control.
+  C3's trigger did not fire. It does not close this question: no seam or
+  yield point of 5.6, point 3, no virtual time, none of 10.5, point 6's
+  planted hand-off cases, no canonical encoding, one target (the note's
+  section 5). Tracked in issue #71.
 - **Q12. Coding standards rule 18. Settled** (issue #200). Rule 18,
   "Threads, deadlines and cancellation"
   ([coding standards](../coding-standards.md), rule 18), now says what
