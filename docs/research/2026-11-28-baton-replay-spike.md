@@ -171,12 +171,13 @@ is a spike and is not shipped:
   notifications, no lost-wake case, no task ending during shutdown, no
   panic in a task, no watchdog, and no race between a task and a world
   event.
-- **The replay plants of 10.5, point 5** are not run, except a log one
-  record short (rejected) and a host-value control (the process id, run
-  out of the tree, where no lint applies, so the case of a host read
-  past the lint is not run either): no changed chosen entry, no changed unchosen entry with
-  the same length and choice, no changed reply byte, no log with one
-  record extra, and no seam error carrying an operating-system message.
+- **The replay plants of 10.5, point 5:** the one that ran is a log one
+  record short, which the spike rejected. Not run: a changed chosen
+  entry, a changed unchosen entry with the same length and choice, a
+  changed reply byte, a log with one record extra, a seam error carrying
+  an operating-system message, and a host read past the lint. Separately,
+  a host-value control ran (the process id, out of the tree, where no
+  lint applies); it is not that plant.
 - **No fairness rule, no world events, no crash or restart** (5.6,
   points 6 and 8).
 - **The trace is text, not the canonical encoding** of 5.6, point 11(c),
