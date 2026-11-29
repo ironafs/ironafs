@@ -213,6 +213,9 @@ fn parse_empty_text_reports_every_missing_entry() {
             DefinitionError::Missing("image"),
             DefinitionError::Missing("snapshot"),
             DefinitionError::Missing("cell"),
+            DefinitionError::Missing("ca-package"),
+            DefinitionError::Missing("ca-bundle"),
+            DefinitionError::Missing("ca-member"),
             DefinitionError::MissingArch { arch: "amd64" },
             DefinitionError::MissingArch { arch: "arm64" },
         ]
@@ -307,6 +310,155 @@ fn local_file_quotes_the_epoch_and_keeps_the_deb_arch() {
     };
 
     assert_eq!(pin.local_file(), "krb5-config_1%3a2.7_all.deb");
+}
+
+#[test]
+fn parse_committed_pins_reads_the_ca_pin() {
+    let definition = parse(&committed()).unwrap();
+    let ca = &definition.ca;
+
+    assert_eq!(ca.name, "ca-certificates");
+    assert_eq!(ca.version, "20250419");
+    assert_eq!(ca.size, 161_704);
+    assert_eq!(
+        ca.sha256.to_string(),
+        "ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184"
+    );
+    assert_eq!(
+        ca.filename,
+        "pool/main/c/ca-certificates/ca-certificates_20250419_all.deb"
+    );
+    assert_eq!(
+        ca.bundle.to_string(),
+        "714d457d580922dbf1d0be8bd35ba236a842b50b0072ae791582a19adef772a5"
+    );
+    assert_eq!(ca.members.len(), 150);
+    assert_eq!(ca.members.first().unwrap(), "mozilla/ACCVRAIZ1.crt");
+    assert!(ca.members.is_sorted());
+}
+
+#[test]
+fn parse_ca_members_out_of_order_are_sorted() {
+    let text = format!("{}ca-member mozilla/0_First.crt\n", committed());
+
+    let definition = parse(&text).unwrap();
+
+    assert_eq!(
+        definition.ca.members.first().unwrap(),
+        "mozilla/0_First.crt"
+    );
+    assert!(definition.ca.members.is_sorted());
+}
+
+#[test]
+fn parse_ca_member_twice_reports_duplicate() {
+    let text = format!("{}ca-member mozilla/ACCVRAIZ1.crt\n", committed());
+
+    assert_eq!(
+        errors(&text),
+        vec![DefinitionError::Duplicate {
+            line: text.lines().count(),
+            what: "ca-member mozilla/ACCVRAIZ1.crt".into()
+        }]
+    );
+}
+
+#[test]
+fn parse_ca_member_outside_its_directory_reports_malformed() {
+    for member in [
+        "../ssl/x.crt",
+        "mozilla/../x.crt",
+        "/etc/x.crt",
+        "mozilla//x.crt",
+        "mozilla/x.pem",
+        "mozilla/x y.crt",
+        "mozilla/x.crt extra",
+    ] {
+        let text = format!("{}ca-member {member}\n", committed());
+
+        assert_eq!(
+            errors(&text),
+            vec![DefinitionError::Malformed {
+                line: text.lines().count()
+            }],
+            "{member}"
+        );
+    }
+}
+
+#[test]
+fn parse_ca_package_not_architecture_independent_reports_malformed() {
+    let text = committed().replace(
+        "ca-certificates_20250419_all.deb",
+        "ca-certificates_20250419_amd64.deb",
+    );
+
+    assert_eq!(
+        errors(&text),
+        vec![DefinitionError::Malformed {
+            line: line_of(&text, "ca-package ")
+        }]
+    );
+}
+
+#[test]
+fn parse_ca_package_bad_size_or_digest_is_refused() {
+    let zero = committed().replace(" 20250419 161704 ", " 20250419 0 ");
+    let short = committed().replace(
+        "ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184",
+        "ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c18",
+    );
+    let bundle = committed().replace("ca-bundle 714d457d", "ca-bundle 714D457D");
+
+    assert_eq!(
+        errors(&zero),
+        vec![DefinitionError::Malformed {
+            line: line_of(&zero, "ca-package ")
+        }]
+    );
+    assert_eq!(
+        errors(&short),
+        vec![DefinitionError::BadDigest {
+            line: line_of(&short, "ca-package ")
+        }]
+    );
+    assert_eq!(
+        errors(&bundle),
+        vec![DefinitionError::BadDigest {
+            line: line_of(&bundle, "ca-bundle ")
+        }]
+    );
+}
+
+#[test]
+fn parse_ca_package_twice_reports_duplicate() {
+    let line = committed()
+        .lines()
+        .find(|line| line.starts_with("ca-package "))
+        .unwrap()
+        .to_owned();
+    let text = format!("{}{line}\n", committed());
+
+    assert_eq!(
+        errors(&text),
+        vec![DefinitionError::Duplicate {
+            line: text.lines().count(),
+            what: "ca-package".into()
+        }]
+    );
+}
+
+#[test]
+fn parse_ca_version_floating_reports_floating() {
+    let text = committed().replace(" 20250419 161704 ", " 2025* 161704 ");
+
+    assert_eq!(
+        errors(&text),
+        vec![DefinitionError::FloatingVersion {
+            line: line_of(&text, "ca-package "),
+            name: "ca-certificates".into()
+        }]
+    );
 }
 
 fn committed() -> String {

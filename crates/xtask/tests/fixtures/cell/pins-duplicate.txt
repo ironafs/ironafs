@@ -21,3 +21,6 @@ package arm64 openafs-client 1.8.13.2-1 a6a0df4020df511d6891ea97b59d842a9ae2048e
 package arm64 openafs-dbserver 1.8.13.2-1 181f8241bd566cd53f150cfb4113a093b5f61ef9dc47fbd6f2a080516def8066 pool/main/o/openafs/openafs-dbserver_1.8.13.2-1_arm64.deb
 package arm64 openafs-fileserver 1.8.13.2-1 9f018f74a63bbf27b803e7915d652e7f737c144fe5c2cdc2903a72dfbc4a0799 pool/main/o/openafs/openafs-fileserver_1.8.13.2-1_arm64.deb
 package arm64 openafs-krb5 1.8.13.2-1 33b51575db439d58fdf4f63c3bf7bc79ea4b15b75d85ce7cafa77aa560133211 pool/main/o/openafs/openafs-krb5_1.8.13.2-1_arm64.deb
+ca-package ca-certificates 20250419 161704 ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184 pool/main/c/ca-certificates/ca-certificates_20250419_all.deb
+ca-bundle 714d457d580922dbf1d0be8bd35ba236a842b50b0072ae791582a19adef772a5
+ca-member mozilla/ACCVRAIZ1.crt

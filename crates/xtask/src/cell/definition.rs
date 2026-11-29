@@ -32,6 +32,27 @@ pub(crate) struct Definition {
     pub(crate) snapshot: Snapshot,
     pub(crate) packages: Vec<PackagePin>,
     pub(crate) cell: CellNames,
+    pub(crate) ca: CaPin,
+}
+
+/// The CA data APT trusts for the snapshot's host: the package it is built
+/// from, pinned here independently of the snapshot's index, and the bundle
+/// built from the package's certificate files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CaPin {
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) size: u64,
+    pub(crate) sha256: Digest,
+    /// The file's path in the archive's pool; an architecture-independent
+    /// package, so one pin serves every architecture.
+    pub(crate) filename: String,
+    /// The SHA-256 of the bundle.
+    pub(crate) bundle: Digest,
+    /// The certificate files, as paths under `usr/share/ca-certificates/`
+    /// in the form `tar` lists them with its escape quoting, sorted in byte
+    /// order: the bundle concatenates them in this order.
+    pub(crate) members: Vec<String>,
 }
 
 /// The base image: its repository and tag, the digest of its multi-platform
@@ -295,6 +316,18 @@ pub(crate) fn parse(text: &str) -> Result<Definition, Vec<DefinitionError>> {
 /// whatever it holds: the sources text is generated, never configured.
 const INSECURE: &[&str] = &["trusted=yes", "allow-insecure=yes", "allow-weak=yes"];
 
+/// Every entry a pin file may hold.
+const KEYS: [&str; 8] = [
+    "image",
+    "image-platform",
+    "snapshot",
+    "cell",
+    "package",
+    "ca-package",
+    "ca-bundle",
+    "ca-member",
+];
+
 /// Characters that make a version a pattern rather than one build.
 const FLOATING: &[char] = &['*', '?', '[', '>', '<', '=', ' '];
 
@@ -310,6 +343,9 @@ struct Parser {
     platform_lines: Vec<Arch>,
     snapshot: Option<Snapshot>,
     cell: Option<CellNames>,
+    ca_package: Option<(String, String, u64, Digest, String)>,
+    ca_bundle: Option<Digest>,
+    ca_members: Vec<String>,
     packages: Vec<PackagePin>,
     /// Packages named by a refused line, so the required check does not
     /// report them again.
@@ -332,11 +368,13 @@ impl Parser {
             ["package", arch, name, version, digest, filename] => {
                 self.package(line, arch, name, version, digest, filename)
             }
+            ["ca-package", name, version, size, digest, filename] => {
+                self.ca_package(line, name, version, size, digest, filename)
+            }
+            ["ca-bundle", digest] => self.ca_bundle(line, digest),
+            ["ca-member", member] => self.ca_member(line, member),
             [key, ..] => {
-                if let Some(known) = ["image", "image-platform", "snapshot", "cell", "package"]
-                    .into_iter()
-                    .find(|known| known == key)
-                {
+                if let Some(known) = KEYS.into_iter().find(|known| known == key) {
                     self.seen.push(known);
                     Err(DefinitionError::Malformed { line })
                 } else {
@@ -481,12 +519,7 @@ impl Parser {
         } else {
             vec![Arch::from_debian(arch).ok_or(DefinitionError::Malformed { line })?]
         };
-        let name_ok = name.len() >= 2
-            && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-            && is_word(name, |c| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c)
-            });
-        if !name_ok {
+        if !is_package_name(name) {
             return Err(DefinitionError::Malformed { line });
         }
         let result = Self::package_fields(line, &arches, name, version, digest, filename);
@@ -518,6 +551,83 @@ impl Parser {
                 sha256,
                 filename: filename.to_owned(),
             }));
+        Ok(())
+    }
+
+    fn ca_package(
+        &mut self,
+        line: usize,
+        name: &str,
+        version: &str,
+        size: &str,
+        digest: &str,
+        filename: &str,
+    ) -> Result<(), DefinitionError> {
+        self.seen.push("ca-package");
+        if !is_package_name(name) {
+            return Err(DefinitionError::Malformed { line });
+        }
+        let sha256 = Self::package_fields(line, &[], name, version, digest, filename)?;
+        let size = size
+            .parse::<u64>()
+            .ok()
+            .filter(|size| *size > 0)
+            .ok_or(DefinitionError::Malformed { line })?;
+        // One architecture-independent package serves every architecture.
+        if !filename.ends_with("_all.deb") {
+            return Err(DefinitionError::Malformed { line });
+        }
+        if self.ca_package.is_some() {
+            return Err(DefinitionError::Duplicate {
+                line,
+                what: "ca-package".to_owned(),
+            });
+        }
+        self.ca_package = Some((
+            name.to_owned(),
+            version.to_owned(),
+            size,
+            sha256,
+            filename.to_owned(),
+        ));
+        Ok(())
+    }
+
+    fn ca_bundle(&mut self, line: usize, digest: &str) -> Result<(), DefinitionError> {
+        self.seen.push("ca-bundle");
+        let digest = Digest::parse_hex(digest).ok_or(DefinitionError::BadDigest { line })?;
+        if self.ca_bundle.is_some() {
+            return Err(DefinitionError::Duplicate {
+                line,
+                what: "ca-bundle".to_owned(),
+            });
+        }
+        self.ca_bundle = Some(digest);
+        Ok(())
+    }
+
+    /// A certificate file: a relative path of plain segments ending
+    /// `.crt`, in `tar`'s escape quoting, so a byte outside printable ASCII
+    /// is written as a backslash and three octal digits.
+    fn ca_member(&mut self, line: usize, member: &str) -> Result<(), DefinitionError> {
+        self.seen.push("ca-member");
+        let member_ok = member.strip_suffix(".crt").is_some()
+            && is_word(member, |c| {
+                c.is_ascii_alphanumeric() || "/._=+-\\".contains(c)
+            })
+            && !member
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..");
+        if !member_ok {
+            return Err(DefinitionError::Malformed { line });
+        }
+        if self.ca_members.iter().any(|seen| seen == member) {
+            return Err(DefinitionError::Duplicate {
+                line,
+                what: format!("ca-member {member}"),
+            });
+        }
+        self.ca_members.push(member.to_owned());
         Ok(())
     }
 
@@ -575,7 +685,14 @@ impl Parser {
     }
 
     fn finish(mut self) -> Result<Definition, Vec<DefinitionError>> {
-        for key in ["image", "snapshot", "cell"] {
+        for key in [
+            "image",
+            "snapshot",
+            "cell",
+            "ca-package",
+            "ca-bundle",
+            "ca-member",
+        ] {
             if !self.seen.contains(&key) {
                 self.errors.push(DefinitionError::Missing(key));
             }
@@ -610,25 +727,52 @@ impl Parser {
                 }
             }
         }
-        match (self.image, self.snapshot, self.cell) {
-            (Some((repository, tag, index)), Some(snapshot), Some(cell))
-                if self.errors.is_empty() =>
-            {
-                Ok(Definition {
-                    image: ImagePin {
-                        repository,
-                        tag,
-                        index,
-                        platforms: self.platforms,
-                    },
-                    snapshot,
-                    packages: self.packages,
-                    cell,
-                })
-            }
+        self.ca_members.sort();
+        match (
+            self.image,
+            self.snapshot,
+            self.cell,
+            self.ca_package,
+            self.ca_bundle,
+        ) {
+            (
+                Some((repository, tag, index)),
+                Some(snapshot),
+                Some(cell),
+                Some((name, version, size, sha256, filename)),
+                Some(bundle),
+            ) if self.errors.is_empty() => Ok(Definition {
+                image: ImagePin {
+                    repository,
+                    tag,
+                    index,
+                    platforms: self.platforms,
+                },
+                snapshot,
+                packages: self.packages,
+                cell,
+                ca: CaPin {
+                    name,
+                    version,
+                    size,
+                    sha256,
+                    filename,
+                    bundle,
+                    members: self.ca_members,
+                },
+            }),
             _ => Err(self.errors),
         }
     }
+}
+
+/// Whether `name` is a Debian package name.
+fn is_package_name(name: &str) -> bool {
+    name.len() >= 2
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && is_word(name, |c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c)
+        })
 }
 
 /// Whether `word` is non-empty and every character passes `allowed`.
