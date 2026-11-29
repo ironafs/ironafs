@@ -55,20 +55,58 @@ const CURL_FLAGS: &[&str] = &[
     "--location",
 ];
 
+/// The commands of the supported install step, in order, each by its
+/// head: the program it runs, or the variable it assigns.
+const INSTALL_STEP: &[&str] = &[
+    "download_dir=",
+    "cd",
+    "archive=",
+    "curl",
+    "printf",
+    "tar",
+    "cargo_bin=",
+    "install",
+    "install",
+];
+
+/// A shell word without the quotes and command-substitution marks around
+/// it.
+fn unquoted(word: &str) -> &str {
+    word.trim_start_matches(['$', '(', '`', '"', '\''])
+        .trim_end_matches([')', '`', '"', '\'', ';'])
+}
+
 /// Whether a shell word runs a downloader: `curl` or `wget`, by name or
-/// path, also as the start of a command substitution.
+/// path, quoted or not, also as the start of a command substitution.
 fn downloader(word: &str) -> bool {
-    let word = word.trim_start_matches(['$', '(', '`']);
+    let word = unquoted(word);
     ["curl", "wget"]
         .iter()
         .any(|name| word == *name || word.ends_with(&format!("/{name}")))
 }
 
+/// A command's head: `name=` for an assignment, otherwise its first word
+/// unquoted.
+fn head(command: &[&str]) -> String {
+    let Some(first) = command.first() else {
+        return String::new();
+    };
+    match first.split_once('=') {
+        Some((name, _))
+            if !name.is_empty() && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric()) =>
+        {
+            format!("{name}=")
+        }
+        _ => unquoted(first).to_owned(),
+    }
+}
+
 /// Why `ci.yml`'s nextest install step is not in its supported form, if
-/// it is not: exactly one archive assignment, naming `NEXTEST_RELEASE`,
-/// and exactly one download command, a `curl` with known options only and
-/// the pinned URL as its one positional operand, each on a line the shell
-/// runs. A missing step is a problem too.
+/// it is not: the commands of [`INSTALL_STEP`], in order, and no other,
+/// each on a line the shell runs; so exactly one archive assignment,
+/// naming `NEXTEST_RELEASE`, and exactly one download command, a `curl`
+/// with known options only, its one output `"$archive"`, and the pinned
+/// URL as its one positional operand. A missing step is a problem too.
 fn ci_pin_problem(workflow: &str) -> Option<String> {
     let mut lines = workflow.lines();
     if lines
@@ -76,6 +114,15 @@ fn ci_pin_problem(workflow: &str) -> Option<String> {
         .is_none()
     {
         return Some("ci.yml has no Install cargo-nextest step".to_owned());
+    }
+    // The step's script: the lines of its `run: |` block, up to the next
+    // step.
+    if lines
+        .by_ref()
+        .take_while(|line| !line.trim_start().starts_with("- name:"))
+        .all(|line| line.trim() != "run: |")
+    {
+        return Some("ci.yml's Install cargo-nextest has no run: | block".to_owned());
     }
     let step: Vec<&str> = lines
         .take_while(|line| !line.trim_start().starts_with("- name:"))
@@ -100,19 +147,15 @@ fn ci_pin_problem(workflow: &str) -> Option<String> {
         continues = line.trim_end().ends_with('\\');
     }
     let archive = format!("archive=cargo-nextest-{NEXTEST_RELEASE}-");
-    let assignments: Vec<&Vec<&str>> = commands
+    // Every word that assigns the archive, whatever runs it.
+    let assignments: Vec<&str> = commands
         .iter()
-        .filter(|command| {
-            command
-                .first()
-                .is_some_and(|word| word.starts_with("archive="))
-        })
+        .flatten()
+        .map(|word| unquoted(word))
+        .filter(|word| word.starts_with("archive="))
         .collect();
     match assignments.as_slice() {
-        [command]
-            if command
-                .first()
-                .is_some_and(|word| word.starts_with(&archive)) => {}
+        [word] if word.starts_with(&archive) => {}
         [_] => {
             return Some(format!(
                 "ci.yml's Install cargo-nextest archive does not name {NEXTEST_RELEASE}"
@@ -135,16 +178,34 @@ fn ci_pin_problem(workflow: &str) -> Option<String> {
             downloads.len()
         ));
     };
+    let heads: Vec<String> = commands.iter().map(|command| head(command)).collect();
+    if heads != INSTALL_STEP {
+        return Some(format!(
+            "ci.yml's Install cargo-nextest runs {heads:?}, not the supported commands \
+             {INSTALL_STEP:?}"
+        ));
+    }
+    curl_problem(download)
+}
+
+/// Why the one download command is not the supported `curl`, if it is
+/// not: known options only, its one output `"$archive"`, and the pinned
+/// URL as its one positional operand.
+fn curl_problem(download: &[&str]) -> Option<String> {
     let Some((&"curl", words)) = download.split_first() else {
         return Some(
             "ci.yml's Install cargo-nextest download URL command is not a curl command".to_owned(),
         );
     };
     let mut positional = Vec::new();
+    let mut outputs = Vec::new();
     let mut words = words.iter();
     while let Some(word) = words.next() {
         if CURL_ARGUMENTS.contains(word) {
-            words.next();
+            let argument = words.next();
+            if ["-o", "--output"].contains(word) {
+                outputs.push(argument.copied().unwrap_or_default());
+            }
         } else if word.starts_with('-') && !CURL_FLAGS.contains(word) {
             return Some(format!(
                 "ci.yml's Install cargo-nextest download URL command has the unknown curl \
@@ -153,6 +214,11 @@ fn ci_pin_problem(workflow: &str) -> Option<String> {
         } else if !word.starts_with('-') {
             positional.push(word.trim_matches('"'));
         }
+    }
+    if outputs != ["\"$archive\""] {
+        return Some(format!(
+            "ci.yml's Install cargo-nextest download writes {outputs:?}, not one \"$archive\""
+        ));
     }
     let url = format!("/releases/download/cargo-nextest-{NEXTEST_RELEASE}/");
     let expected = format!("https://github.com/nextest-rs/nextest{url}$archive");
@@ -235,14 +301,25 @@ fn ci_installs_the_pinned_nextest_in_its_archive_and_its_url() {
     assert_eq!(ci_pin_problem(&workflow), None);
 }
 
+/// The supported install step, as `ci.yml` writes it, then the next
+/// step's name.
+fn install_step() -> String {
+    format!(
+        "      - name: Install cargo-nextest\n        run: |\n          \
+         download_dir=$(mktemp -d)\n          cd \"$download_dir\" || exit\n          \
+         archive=cargo-nextest-{NEXTEST_RELEASE}-x86_64-unknown-linux-gnu.tar.gz\n          curl \
+         --fail --silent --show-error --location --output \"$archive\" \\\n            \
+         \"https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-{NEXTEST_RELEASE}/$archive\"\n          \
+         printf '%s  %s\\n' 00 \"$archive\" | sha256sum -c -\n          \
+         tar -xzf \"$archive\"\n          cargo_bin=\"${{CARGO_HOME:-$HOME/.cargo}}/bin\"\n          \
+         install -d \"$cargo_bin\"\n          \
+         install -m 0755 cargo-nextest \"$cargo_bin/cargo-nextest\"\n      - name: Next\n"
+    )
+}
+
 #[test]
 fn ci_pin_fails_when_either_side_names_another_release() {
-    let step = format!(
-        "      - name: Install cargo-nextest\n        run: |\n          \
-         archive=cargo-nextest-{NEXTEST_RELEASE}-x86_64-unknown-linux-gnu.tar.gz\n          curl \
-         \"https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-{NEXTEST_RELEASE}/$archive\"\n      \
-         - name: Next\n"
-    );
+    let step = install_step();
     assert_eq!(ci_pin_problem(&step), None);
     let archive = step.replacen(
         &format!("archive=cargo-nextest-{NEXTEST_RELEASE}"),
@@ -256,6 +333,8 @@ fn ci_pin_fails_when_either_side_names_another_release() {
         1,
     );
     assert!(ci_pin_problem(&url).unwrap().contains("download URL"));
+    let unrun = step.replace("run: |", "run: echo");
+    assert!(ci_pin_problem(&unrun).unwrap().contains("no run: | block"));
     let missing = step.replace("Install cargo-nextest", "Install a test runner");
     assert!(
         ci_pin_problem(&missing)
@@ -265,7 +344,7 @@ fn ci_pin_fails_when_either_side_names_another_release() {
     let commented = step.replacen("          archive=", "          # archive=", 1);
     assert!(ci_pin_problem(&commented).unwrap().contains("archive"));
     let commented_url = step.replacen("          curl ", "          # curl ", 1);
-    let continued = step.replacen("curl \"https", "curl \\\n          \"https", 1);
+    let continued = step.replacen(" \\\n            \"https", " \"https", 1);
     assert_ne!(continued, step);
     assert_eq!(ci_pin_problem(&continued), None);
     let drifted = step.replacen(
@@ -335,6 +414,57 @@ fn ci_pin_fails_when_either_side_names_another_release() {
         ci_pin_problem(&commented_url)
             .unwrap()
             .contains("download URL")
+    );
+}
+
+#[test]
+fn ci_pin_requires_the_supported_commands_and_one_download_to_the_archive() {
+    let step = install_step();
+    let before = |text: &str, line: &str| {
+        let mut planted = step.clone();
+        planted.insert_str(planted.find(text).unwrap(), line);
+        planted
+    };
+    let quoted = before(
+        "          printf ",
+        "          \"/usr/bin/curl\" --output \"$archive\" \"https://example.invalid/$archive\"\n",
+    );
+    assert!(
+        ci_pin_problem(&quoted)
+            .unwrap()
+            .contains("2 download URL commands, not one")
+    );
+    let exported = before(
+        "          curl ",
+        "          export archive=cargo-nextest-0.9.1-x86_64-unknown-linux-gnu.tar.gz\n",
+    );
+    assert!(
+        ci_pin_problem(&exported)
+            .unwrap()
+            .contains("2 archive assignments, not one")
+    );
+    let only_exported = step.replacen("          archive=", "          export archive=", 1);
+    assert!(
+        ci_pin_problem(&only_exported)
+            .unwrap()
+            .contains("not the supported commands")
+    );
+    for line in [
+        "          rm -f \"$archive\"\n",
+        "          url=https://example.invalid\n",
+    ] {
+        assert!(
+            ci_pin_problem(&before("          printf ", line))
+                .unwrap()
+                .contains("not the supported commands"),
+            "{line}"
+        );
+    }
+    let elsewhere = step.replacen("--output \"$archive\"", "--output \"other\"", 1);
+    assert!(
+        ci_pin_problem(&elsewhere)
+            .unwrap()
+            .contains("download writes")
     );
 }
 
