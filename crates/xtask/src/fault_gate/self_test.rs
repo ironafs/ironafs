@@ -73,8 +73,28 @@ struct Case {
     /// A configuration file written in the directory above the copy,
     /// after the lock file.
     ancestor: Option<String>,
+    /// The environment the copy's lock generation inherits, if not the
+    /// context's: it is built from empty, so none of it but `PATH` may
+    /// reach the lock.
+    lock_inherited: Option<Vec<(OsString, OsString)>>,
     options: Options,
     expected: Expected,
+    /// What else the case requires once it ended as planted.
+    after: After,
+}
+
+/// What a case requires beyond its stop or pass.
+#[derive(Clone, Copy, Debug, Default)]
+struct After {
+    /// The forwarding runner left no record: it was never executed.
+    runner_not_run: bool,
+    /// The copy's lock file is byte-identical after the judge.
+    lock_unchanged: bool,
+    /// The release stage made exactly these runs before it stopped.
+    runs: Option<&'static [&'static str]>,
+    /// The sentinel lock file is byte-identical, and the copy's lock lists
+    /// only the copy's own package.
+    sentinel_unchanged: bool,
 }
 
 impl Case {
@@ -92,8 +112,10 @@ impl Case {
             members: Vec::new(),
             configuration: Vec::new(),
             ancestor: None,
+            lock_inherited: None,
             options: Options::production(),
             expected,
+            after: After::default(),
         })
     }
 
@@ -135,6 +157,29 @@ impl Case {
         self
     }
 
+    fn ancestor(mut self, text: &str) -> Self {
+        self.ancestor = Some(text.to_owned());
+        self
+    }
+
+    /// The judge's whole run inherits `environment`.
+    fn inherited(mut self, environment: Vec<(OsString, OsString)>) -> Self {
+        self.options.inherited = Some(environment);
+        self
+    }
+
+    /// The copy-making and the release stage alone inherit `environment`.
+    fn lock_and_release_inherited(mut self, environment: Vec<(OsString, OsString)>) -> Self {
+        self.lock_inherited = Some(environment.clone());
+        self.options.release_inherited = Some(environment);
+        self
+    }
+
+    fn after(mut self, after: After) -> Self {
+        self.after = after;
+        self
+    }
+
     fn release_only(mut self) -> Self {
         self.options.release_only = true;
         self
@@ -160,8 +205,8 @@ filter = \"all()\"
 run-wrapper = \"fake\"
 ";
 
-/// The guard of the held `entry.rs`, with its comment, as plant 9
-/// removes it.
+/// The guard of the held `entry.rs`, with its comment, as the guard-removal
+/// case removes it.
 const GUARD: &str = "// No shipped build compiles `fault` (ADR 0004, C4, point 3): a build
 // without debug assertions, such as the release profile's, that selects
 // `fault` by any route fails here.
@@ -185,12 +230,17 @@ fn member_manifest(name: &str, tail: &str) -> String {
     )
 }
 
-/// Every planted case, in the order of the design's list.
+/// Every planted case, each named by what it plants.
 #[expect(
     clippy::too_many_lines,
     reason = "rule 13: one list of the plants, each named in place"
 )]
-fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
+fn cases(
+    root: &Path,
+    base: &Path,
+    host: &str,
+    inherited: &[(OsString, OsString)],
+) -> Result<Vec<Case>, Error> {
     let ungated = |name, expected| {
         Case::new(name, root, expected)?
             .edit(
@@ -208,11 +258,11 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
     let runner = runner.display();
     let mut cases = vec![
         ungated(
-            "1: an ungated module, at the text stage",
+            "an ungated module, at the text stage",
             refused(Stage::Text, &["src/gate/door.rs is not the text check-fault holds"]),
         )?,
         ungated(
-            "1: an ungated module, at build A's dep-info receipt",
+            "an ungated module, at build A's dep-info receipt",
             refused(
                 Stage::Witness(Build::A),
                 &["entry.rs is a source input of build A"],
@@ -220,7 +270,7 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
         )?
         .skip_text(),
         Case::new(
-            "2: a bypass from the tests",
+            "a bypass from the tests",
             root,
             refused(Stage::Witness(Build::C), &["E0603", "(`entry`)"]),
         )?
@@ -233,7 +283,7 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
         )?
         .skip_text(),
         Case::new(
-            "3: a bypass from the root",
+            "a bypass from the root",
             root,
             refused(Stage::Witness(Build::C), &["E0603", "(`door`)"]),
         )?
@@ -245,7 +295,7 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
         )?
         .skip_text(),
         Case::new(
-            "4: a second caller inside door",
+            "a second caller inside door",
             root,
             refused(Stage::Text, &["src/gate/door.rs is not the text check-fault holds"]),
         )?
@@ -256,13 +306,13 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
              second(site: Site) -> Option<Fired> {\n    entry::fire(site)\n}\n",
         )?,
         Case::new(
-            "5 to 7: the release stage's green and two reds on the clean copy",
+            "the release stage's green and two reds on the clean copy",
             root,
             Expected::Pass,
         )?
         .release_only(),
         Case::new(
-            "9: the guard removed",
+            "the guard removed",
             root,
             refused(
                 Stage::Release,
@@ -278,7 +328,7 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
         )?
         .skip_text(),
         Case::new(
-            "10: debug-assertions in the root's [profile.release]",
+            "debug-assertions in the root's [profile.release]",
             root,
             refused(
                 Stage::Release,
@@ -290,7 +340,7 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
             "[profile.release]\ndebug-assertions = true\n",
         )?,
         Case::new(
-            "11: a package override in the root manifest",
+            "a package override in the root manifest",
             root,
             refused(Stage::Release, &["the Cargo-selection red succeeded"]),
         )?
@@ -299,7 +349,7 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
             "[profile.release.package.ironafs-disk]\ndebug-assertions = true\n\n[profile.release]\n",
         )?,
         Case::new(
-            "12: the package override as a dotted key in [profile.release]",
+            "the package override as a dotted key in [profile.release]",
             root,
             refused(Stage::Release, &["the Cargo-selection red succeeded"]),
         )?
@@ -308,7 +358,7 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
             "[profile.release]\npackage.ironafs-disk.debug-assertions = true\n",
         )?,
         Case::new(
-            "13: a package override in the copy's .cargo/config.toml",
+            "a package override in the copy's .cargo/config.toml",
             root,
             refused(Stage::Release, &["the Cargo-selection red succeeded"]),
         )?
@@ -317,7 +367,7 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
             "[profile.release.package.ironafs-disk]\ndebug-assertions = true\n",
         ),
         Case::new(
-            "14: a member with a build dependency on the disk",
+            "a member with a build dependency on the disk",
             root,
             missing(
                 Stage::Host,
@@ -335,7 +385,7 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
         .member(&format!("crates/{HOST_PLANT}/src/lib.rs"), "")
         .member(&format!("crates/{HOST_PLANT}/build.rs"), "fn main() {}\n"),
         Case::new(
-            "14b: a transitive host path",
+            "a transitive host path",
             root,
             missing(
                 Stage::Host,
@@ -364,35 +414,51 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
         )
         .member(&format!("crates/{HELPER}/src/lib.rs"), ""),
         Case::new(
-            "15: a forwarding runner for the host triple, excluded",
+            "a forwarding runner for the host triple, excluded",
             root,
             Expected::Pass,
         )?
         .configuration(
             ".cargo/config.toml",
             &format!("[target.{host}]\nrunner = \"{runner}\"\n"),
-        ),
+        )
+        .after(After {
+            runner_not_run: true,
+            ..After::default()
+        }),
         Case::new(
-            "15: a forwarding runner for cfg(unix), excluded",
+            "a forwarding runner for cfg(unix), excluded",
             root,
             Expected::Pass,
         )?
         .configuration(
             ".cargo/config.toml",
             &format!("[target.'cfg(unix)']\nrunner = \"{runner}\"\n"),
-        ),
+        )
+        .after(After {
+            runner_not_run: true,
+            ..After::default()
+        }),
         Case::new(
-            "15: a forwarding runner as an array",
+            "a forwarding runner as an array",
             root,
             refused(
                 Stage::Witness(Build::A),
-                &["Cargo's stream ended without build-finished"],
+                &[
+                    "Cargo's stream ended without build-finished",
+                    "nextest exited Some(102), 0 compilations recorded",
+                    "failed to merge key `target`",
+                ],
             ),
         )?
         .configuration(
             ".cargo/config.toml",
             &format!("[target.{host}]\nrunner = [\"{runner}\"]\n"),
-        ),
+        )
+        .after(After {
+            runner_not_run: true,
+            ..After::default()
+        }),
         Case {
             options: Options {
                 nextest_toml: TRUE_WRAPPER.replacen(
@@ -403,7 +469,7 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
                 ..Options::production()
             },
             ..Case::new(
-                "16: a run wrapper of /usr/bin/true in the held nextest file",
+                "a run wrapper of /usr/bin/true in the held nextest file",
                 root,
                 refused(
                     Stage::Witness(Build::A),
@@ -412,13 +478,13 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
             )?
         },
         Case::new(
-            "17: the same run wrapper in the copy's .config/nextest.toml, not read",
+            "the same run wrapper in the copy's .config/nextest.toml, not read",
             root,
             Expected::Pass,
         )?
         .configuration(".config/nextest.toml", TRUE_WRAPPER),
         Case::new(
-            "18: a hanging witness",
+            "a hanging witness",
             root,
             refused(Stage::Witness(Build::C), &["build C's witness timed out"]),
         )?
@@ -430,7 +496,7 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
         )?
         .skip_text(),
         Case::new(
-            "19: a legacy .cargo/config beside .cargo/config.toml",
+            "a legacy .cargo/config beside .cargo/config.toml",
             root,
             refused(Stage::Release, &["the Cargo-selection red succeeded"]),
         )?
@@ -438,9 +504,13 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
         .configuration(
             ".cargo/config",
             "[profile.release]\ndebug-assertions = true\n",
-        ),
+        )
+        .after(After {
+            runs: Some(&["green", "Cargo-selection red"]),
+            ..After::default()
+        }),
         Case::new(
-            "21: an optional include",
+            "an optional include",
             root,
             refused(Stage::Release, &["the Cargo-selection red succeeded"]),
         )?
@@ -453,7 +523,7 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
             "[profile.release]\ndebug-assertions = true\n",
         ),
         Case::new(
-            "22: an escaped rustflags key",
+            "an escaped rustflags key",
             root,
             refused(
                 Stage::Release,
@@ -467,52 +537,83 @@ fn cases(root: &Path, base: &Path, host: &str) -> Result<Vec<Case>, Error> {
             "[build]\n\"r\\u0075stflags\" = [\"-C\", \"debug-assertions\"]\n",
         ),
         Case::new(
-            "24: an ancestor's configuration",
+            "an ancestor's configuration",
             root,
             missing(
                 Stage::Release,
                 &["a Cargo configuration file outside the commit applies to the fixture"],
             ),
-        )?,
+        )?
+        .ancestor("[profile.release]\ndebug-assertions = false\n"),
         Case::new(
-            "25: a configured nextest alias, not run",
+            "a configured nextest alias, not run",
             root,
             Expected::Pass,
         )?
         .configuration(".cargo/config.toml", "[alias]\nnextest = \"version\"\n"),
         Case::new(
-            "26: a lock-file redirect",
+            "a lock-file redirect",
             root,
             refused(Stage::Release, &["cargo metadata in the fixture failed"]),
         )?
         .configuration(
             ".cargo/config.toml",
             "[resolver]\nlockfile-path = \"Cargo.lock\"\n",
-        ),
+        )
+        .after(After {
+            lock_unchanged: true,
+            ..After::default()
+        }),
     ];
-    if let Some(case) = cases.iter_mut().find(|case| case.name.starts_with("24:")) {
-        case.ancestor = Some("[profile.release]\ndebug-assertions = false\n".to_owned());
-    }
-    let mut inherited_false = Case::new(
-        "23: a committed true under an inherited false",
-        root,
-        refused(Stage::Release, &["the Cargo-selection red succeeded"]),
-    )?
-    .edit_manifest(
-        "[profile.release]\n",
-        "[profile.release]\ndebug-assertions = true\n",
-    )?;
-    let mut environment: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let mut environment = inherited.to_vec();
     environment.push((
         "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS".into(),
         "false".into(),
     ));
-    inherited_false.options.inherited = Some(environment);
-    let at = cases
-        .iter()
-        .position(|case| case.name.starts_with("24:"))
-        .unwrap_or(cases.len());
-    cases.insert(at, inherited_false);
+    cases.push(
+        Case::new(
+            "a committed true under an inherited false",
+            root,
+            refused(Stage::Release, &["the Cargo-selection red succeeded"]),
+        )?
+        .edit_manifest(
+            "[profile.release]\n",
+            "[profile.release]\ndebug-assertions = true\n",
+        )?
+        .inherited(environment),
+    );
+    let sentinel = base.join("sentinel").join("Cargo.lock");
+    let home = base.join("redirecting-cargo-home");
+    let sentinel_os = sentinel.as_os_str().to_owned();
+    let home_os = home.as_os_str().to_owned();
+    for (name, variable, value) in [
+        (
+            "an inherited CARGO_RESOLVER_LOCKFILE_PATH",
+            "CARGO_RESOLVER_LOCKFILE_PATH",
+            sentinel_os,
+        ),
+        (
+            "an inherited CARGO_HOME with a lockfile-path",
+            "CARGO_HOME",
+            home_os,
+        ),
+    ] {
+        let mut environment: Vec<(OsString, OsString)> = inherited
+            .iter()
+            .filter(|(key, _)| key != variable)
+            .cloned()
+            .collect();
+        environment.push((variable.into(), value));
+        cases.push(
+            Case::new(name, root, Expected::Pass)?
+                .release_only()
+                .lock_and_release_inherited(environment)
+                .after(After {
+                    sentinel_unchanged: true,
+                    ..After::default()
+                }),
+        );
+    }
     Ok(cases)
 }
 
@@ -582,10 +683,10 @@ pub(crate) fn run(context: &Context, root: &Path, output: &mut impl Write) -> Re
         return Err(if refused.missing {
             refused.into_error()
         } else {
-            failure("8: the clean package", found(&Err(refused)))
+            failure("the clean package", found(&Err(refused)))
         });
     }
-    say("passed as planted: 8: the clean package passed every stage".to_owned())?;
+    say("passed as planted: the clean package passed every stage".to_owned())?;
     let base = crate::fixture::fresh_dir(&std::env::temp_dir(), CHECK)?;
     fs::create_dir_all(&base).map_err(Error::path_io("create the self-test directory", &base))?;
     let base = crate::wipe::capture::canonical(&base)?;
@@ -606,37 +707,65 @@ fn run_cases(
 ) -> Result<(), Error> {
     let log = base.join("forwarding-runner.log");
     let runner = base.join("forwarding-runner.sh");
+    // A runner that cannot write its record fails, so an empty record means
+    // it never ran.
     crate::fixture::write_file(
         &runner,
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec \"$@\"\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}' || exit 97\nexec \"$@\"\n",
             log.display()
         ),
     )?;
     super::executable(&runner)?;
-    for (index, case) in cases(root, base, &context.host)?.into_iter().enumerate() {
+    let sentinel = base.join("sentinel").join("Cargo.lock");
+    crate::fixture::write_file(&sentinel, SENTINEL)?;
+    crate::fixture::write_file(
+        &base.join("redirecting-cargo-home").join("config.toml"),
+        &format!("[resolver]\nlockfile-path = \"{}\"\n", sentinel.display()),
+    )?;
+    for (index, case) in cases(root, base, &context.host, &context.inherited)?
+        .into_iter()
+        .enumerate()
+    {
         let dir = base.join(format!("case-{index}"));
         let copy = make_copy(context, &case, &dir)?;
-        let lock = fs::read(copy.join("Cargo.lock"))
-            .map_err(Error::path_io("read the copy's lock file", &copy))?;
+        let Ok(lock) = fs::read(copy.join("Cargo.lock")) else {
+            let mut problems = vec!["the copy's lock generation wrote no Cargo.lock".to_owned()];
+            if fs::read_to_string(&sentinel).ok().as_deref() != Some(SENTINEL) {
+                problems.push("the sentinel lock file changed".to_owned());
+            }
+            return Err(failure(case.name, problems));
+        };
         let result = judge(context, &copy, &case.options);
         if !ended_as_planted(case.expected, &result) {
             return Err(failure(case.name, found(&result)));
         }
         let mut problems = Vec::new();
-        if case.name.starts_with("15:") && fs::metadata(&log).is_ok_and(|log| log.len() > 0) {
+        let after = case.after;
+        if after.runner_not_run && fs::metadata(&log).is_ok_and(|log| log.len() > 0) {
             problems.push("the configured runner was executed".to_owned());
         }
-        if case.name.starts_with("26:")
+        if after.lock_unchanged
             && fs::read(copy.join("Cargo.lock")).ok().as_deref() != Some(lock.as_slice())
         {
             problems.push("the copy's lock file changed".to_owned());
         }
-        if let Err(refused) = &result
-            && case.name.starts_with("19:")
-            && refused.runs != ["green", "Cargo-selection red"]
+        if let (Some(runs), Err(refused)) = (after.runs, &result)
+            && refused.runs != runs
         {
             problems.push(format!("the stage made the runs {:?}", refused.runs));
+        }
+        if after.sentinel_unchanged {
+            if fs::read_to_string(&sentinel).ok().as_deref() != Some(SENTINEL) {
+                problems.push("the sentinel lock file changed".to_owned());
+            }
+            let own = fs::read_to_string(copy.join("Cargo.lock")).unwrap_or_default();
+            if lock_packages(&own) != ["ironafs-disk"] {
+                problems.push(format!(
+                    "the copy's lock file lists {:?}, not the copy's own package",
+                    lock_packages(&own)
+                ));
+            }
         }
         let private = copy.join("target").join("xtask-self-test");
         if fs::read_dir(&private).is_ok_and(|mut entries| entries.next().is_some()) {
@@ -651,8 +780,14 @@ fn run_cases(
         };
         say(format!("ended as planted: {}: {shown}", case.name))?;
     }
-    lock_redirects(context, root, base, say)
+    Ok(())
 }
+
+/// The sentinel of the lock-redirect cases: a valid lock file of another
+/// graph.
+const SENTINEL: &str = "# This file is automatically @generated by Cargo.\n# It is not intended \
+                        for manual editing.\nversion = 4\n\n[[package]]\nname = \"sentinel\"\n\
+                        version = \"0.0.0\"\n";
 
 /// Makes the copy of `case` in `dir`, in the design's order, and returns
 /// its root.
@@ -672,14 +807,20 @@ fn make_copy(context: &Context, case: &Case, dir: &Path) -> Result<PathBuf, Erro
     }
     let copy = crate::wipe::capture::canonical(&copy)?;
     // (b) The ancestry check.
-    if let Some(path) = release::outside_configuration(&copy, Path::new("")).first() {
+    let outside = release::outside_configuration(&copy, Path::new("")).map_err(|problem| {
+        Error::Missing(format!(
+            "MISSING: {CHECK} --self-test: the copy's ancestors cannot be inspected: {problem}"
+        ))
+    })?;
+    if let Some(path) = outside.first() {
         return Err(Error::Missing(format!(
             "MISSING: {CHECK} --self-test: a Cargo configuration file applies to the copy: {}",
             path.display()
         )));
     }
     // (c) The lock file, generated in the environment built from empty.
-    generate_lock(context, &copy, &dir.join("private"), &context.inherited)?;
+    let inherited = case.lock_inherited.as_deref().unwrap_or(&context.inherited);
+    generate_lock(context, &copy, &dir.join("private"), inherited)?;
     // (d) Only then the configuration.
     for (file, text) in &case.configuration {
         crate::fixture::write_file(&copy.join(file), text)?;
@@ -726,87 +867,4 @@ fn lock_packages(text: &str) -> Vec<&str> {
         .filter_map(|line| line.strip_prefix("name = \""))
         .filter_map(|name| name.strip_suffix('"'))
         .collect()
-}
-
-/// Plant 27: an inherited lock-file redirect, by the variable and by a
-/// Cargo home's configuration, each naming a valid, mismatched sentinel
-/// outside the copy, delivered only to the copy-making and the release
-/// stage. The sentinel must stay byte-identical, the copy's lock must
-/// resolve its own packages, and the release stage must pass.
-fn lock_redirects(
-    context: &Context,
-    root: &Path,
-    base: &Path,
-    say: &mut impl FnMut(String) -> Result<(), Error>,
-) -> Result<(), Error> {
-    // Cargo takes a redirect only to a file named `Cargo.lock`: a
-    // sentinel of another name would refuse the redirect, not resist it.
-    let sentinel = base.join("sentinel").join("Cargo.lock");
-    let sentinel_text = "# This file is automatically @generated by Cargo.\n# It is not intended \
-                         for manual editing.\nversion = 4\n\n[[package]]\nname = \"sentinel\"\n\
-                         version = \"0.0.0\"\n";
-    crate::fixture::write_file(&sentinel, sentinel_text)?;
-    let home = base.join("redirecting-cargo-home");
-    crate::fixture::write_file(
-        &home.join("config.toml"),
-        &format!("[resolver]\nlockfile-path = \"{}\"\n", sentinel.display()),
-    )?;
-    let redirects: [(&'static str, &str, &Path); 2] = [
-        (
-            "27a: an inherited CARGO_RESOLVER_LOCKFILE_PATH",
-            "CARGO_RESOLVER_LOCKFILE_PATH",
-            &sentinel,
-        ),
-        (
-            "27b: an inherited CARGO_HOME with a lockfile-path",
-            "CARGO_HOME",
-            &home,
-        ),
-    ];
-    for (index, (name, variable, value)) in redirects.into_iter().enumerate() {
-        let mut inherited: Vec<(OsString, OsString)> = context
-            .inherited
-            .iter()
-            .filter(|(key, _)| key != variable)
-            .cloned()
-            .collect();
-        inherited.push((variable.into(), value.as_os_str().to_owned()));
-        let dir = base.join(format!("redirect-{index}"));
-        let case = Case::new(name, root, Expected::Pass)?;
-        let copy = dir.join("copy");
-        crate::fixture::write_file(&copy.join("Cargo.toml"), &case.manifest)?;
-        for (file, text) in &case.disk {
-            crate::fixture::write_file(&copy.join(held::DIR).join(file), text)?;
-        }
-        let copy = crate::wipe::capture::canonical(&copy)?;
-        generate_lock(context, &copy, &dir.join("private"), &inherited)?;
-        let options = Options {
-            release_only: true,
-            release_inherited: Some(inherited),
-            ..Options::production()
-        };
-        let result = judge(context, &copy, &options);
-        let mut problems = Vec::new();
-        if result.is_err() {
-            problems.extend(found(&result));
-        }
-        if fs::read_to_string(&sentinel).ok().as_deref() != Some(sentinel_text) {
-            problems.push("the sentinel lock file changed".to_owned());
-        }
-        let lock = fs::read_to_string(copy.join("Cargo.lock")).unwrap_or_default();
-        if lock_packages(&lock) != ["ironafs-disk"] {
-            problems.push(format!(
-                "the copy's lock file lists {:?}, not the copy's own package",
-                lock_packages(&lock)
-            ));
-        }
-        if !problems.is_empty() {
-            return Err(failure(name, problems));
-        }
-        say(format!(
-            "ended as planted: {name}: the sentinel unchanged, the copy's lock its own, the \
-             release stage passed"
-        ))?;
-    }
-    Ok(())
 }

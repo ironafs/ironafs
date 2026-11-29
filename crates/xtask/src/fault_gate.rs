@@ -137,7 +137,9 @@ impl Refused {
                 problems: violations.clone(),
                 ..Self::new(stage, String::new())
             },
-            error => Self::new(stage, error.to_string()),
+            // A tool or input the stage needs could not be run or read:
+            // it verified nothing.
+            error => Self::missing(stage, error.to_string()),
         }
     }
 
@@ -224,13 +226,18 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     if cfg!(windows) {
         return Err(Error::Missing(WINDOWS_MISSING.to_owned()));
     }
+    let cannot_run = |error: Error| match error {
+        Error::Missing(_) | Error::Rules { .. } | Error::SelfTest { .. } => error,
+        error => Error::Missing(format!("MISSING: {CHECK}: cannot run: {error}")),
+    };
     let workspace = metadata::load_in(None, &[], |command| {
         pin::without_wrappers(command);
         command.arg("--offline");
-    })?;
-    let context = Context::resolve(&workspace.root)?;
+    })
+    .map_err(cannot_run)?;
+    let context = Context::resolve(&workspace.root).map_err(cannot_run)?;
     if self_test {
-        return self_test::run(&context, &workspace.root, output);
+        return self_test::run(&context, &workspace.root, output).map_err(cannot_run);
     }
     let report =
         judge(&context, &workspace.root, &Options::production()).map_err(Refused::into_error)?;
@@ -292,18 +299,30 @@ fn resolve_nextest(
     let mut command = Command::new(&nextest);
     command.current_dir(root).args(["nextest", "--version"]);
     witness_environment(&mut command, tools, inherited);
-    let output = command
-        .output()
-        .map_err(Error::io("run cargo-nextest --version"))?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    nextest_release_problem(&text, &nextest).map_or(Ok(nextest), |problem| {
-        Err(Error::Missing(format!("MISSING: {CHECK}: {problem}")))
-    })
+    let output = command.output().map_err(|error| {
+        Error::Missing(format!(
+            "MISSING: {CHECK}: {} nextest --version cannot be run: {error}",
+            nextest.display()
+        ))
+    })?;
+    nextest_release_problem(output.status.success(), &output.stdout, &nextest)
+        .map_or(Ok(nextest), |problem| {
+            Err(Error::Missing(format!("MISSING: {CHECK}: {problem}")))
+        })
 }
 
-/// Why nextest's `--version` output is not the pinned release, if it is
-/// not.
-pub(crate) fn nextest_release_problem(version: &str, path: &Path) -> Option<String> {
+/// Why nextest's `--version` run is not the pinned release, if it is not:
+/// it must succeed and write UTF-8 with the pinned `release:` line.
+pub(crate) fn nextest_release_problem(success: bool, stdout: &[u8], path: &Path) -> Option<String> {
+    if !success {
+        return Some(format!("{} nextest --version failed", path.display()));
+    }
+    let Ok(version) = std::str::from_utf8(stdout) else {
+        return Some(format!(
+            "{} nextest --version wrote output that is not UTF-8",
+            path.display()
+        ));
+    };
     match pin::release(version) {
         Some(release) if release == NEXTEST_RELEASE => None,
         Some(release) => Some(format!(
@@ -474,9 +493,14 @@ pub(crate) fn bind(workspace: &Workspace, dir: &Path) -> Result<String, String> 
             held::DIR
         ));
     }
-    if member.manifest_path != member.dir.join("Cargo.toml") {
+    // Cargo's manifest path against the directory the inventory read, not
+    // against the member's directory, which the reader derives from it.
+    let manifest = inventoried
+        .as_ref()
+        .and_then(|dir| fs::canonicalize(dir.join("Cargo.toml")).ok());
+    if manifest.is_none() || fs::canonicalize(&member.manifest_path).ok() != manifest {
         return Err(format!(
-            "the member's manifest is {}, not its directory's Cargo.toml",
+            "the member's manifest is {}, not the inventoried directory's Cargo.toml",
             member.manifest_path.display()
         ));
     }
@@ -648,18 +672,26 @@ fn witness_build(
         .output()
         .map_err(Error::io("run cargo-nextest"))
         .map_err(Err)?;
+    let records = session.records().map_err(Err)?;
     let artifact = witness::stream(&output.stdout).map_err(|problem| {
         if output.status.success() {
             Ok(problem)
         } else {
+            let compilations = records
+                .iter()
+                .filter(|record| {
+                    record
+                        .split_first()
+                        .is_none_or(|(_, argv)| !witness::is_probe(argv, &context.host))
+                })
+                .count();
             Ok(format!(
-                "{problem} (nextest exited {:?}: {})",
+                "{problem} (nextest exited {:?}, {compilations} compilations recorded: {})",
                 output.status.code(),
                 first_error(&output.stderr)
             ))
         }
     })?;
-    let records = session.records().map_err(Err)?;
     let lib_source = bound.dir.join(held::LIB);
     let compilation = witness::compilation(&records, &context.host, &lib_source).map_err(Ok)?;
     let expect = Expect {
@@ -676,8 +708,9 @@ fn witness_build(
     Ok(compilation.settings)
 }
 
-/// The executable and the dep-info file each lie inside the build
-/// directory, canonical, and are the only files of their names there.
+/// The executable and the dep-info file are each a regular file inside
+/// the build directory, canonical, and the only files of their names
+/// there; a directory or entry that cannot be read refuses.
 fn outputs_in_build_dir(
     expect: &Expect<'_>,
     compilation: &witness::Compilation,
@@ -690,8 +723,11 @@ fn outputs_in_build_dir(
                 "the {what} is outside this build's build directory"
             ));
         }
+        if !fs::symlink_metadata(&resolved).is_ok_and(|kind| kind.is_file()) {
+            return Err(format!("the {what} is not a regular file"));
+        }
         let name = path.file_name().unwrap_or_default();
-        let count = files_named(expect.build_dir, name);
+        let count = files_named(expect.build_dir, name)?;
         if count != 1 {
             return Err(format!(
                 "{count} files in this build's build directory are named as the {what}"
@@ -702,23 +738,32 @@ fn outputs_in_build_dir(
 }
 
 /// How many files below `dir`, links not followed, are named `name`.
-fn files_named(dir: &Path, name: &std::ffi::OsStr) -> usize {
+///
+/// # Errors
+///
+/// Returns which directory or entry could not be read.
+fn files_named(dir: &Path, name: &std::ffi::OsStr) -> Result<usize, String> {
+    let unreadable = |path: &Path| {
+        format!(
+            "the build directory cannot be inventoried at {}",
+            path.display()
+        )
+    };
     let mut count = 0;
     let mut pending = vec![dir.to_path_buf()];
     while let Some(next) = pending.pop() {
-        let Ok(entries) = fs::read_dir(&next) else {
-            continue;
-        };
-        for entry in entries.flatten() {
+        for entry in fs::read_dir(&next).map_err(|_| unreadable(&next))? {
+            let entry = entry.map_err(|_| unreadable(&next))?;
             let path = entry.path();
-            match fs::symlink_metadata(&path) {
-                Ok(kind) if kind.is_dir() => pending.push(path),
-                Ok(_) if entry.file_name() == name => count += 1,
-                _ => {}
+            let kind = fs::symlink_metadata(&path).map_err(|_| unreadable(&path))?;
+            if kind.is_dir() {
+                pending.push(path);
+            } else if entry.file_name() == name {
+                count += 1;
             }
         }
     }
-    count
+    Ok(count)
 }
 
 /// Item 6: the dep-info file, read by the closed reader; its resolved
@@ -731,27 +776,39 @@ fn dep_info(
     let (executable, path) = witness::outputs(compilation);
     let text =
         fs::read_to_string(&path).map_err(|_| "the dep-info file cannot be read".to_owned())?;
-    let entry = format!("{}/{}", held::DIR, held::ENTRY);
-    let listed = text.contains(&format!("{entry}:"));
-    if build != Build::C && listed {
-        return Err(format!(
-            "entry.rs is a source input of build {}",
-            build.name()
-        ));
-    }
-    if build == Build::C && !listed {
-        return Err("entry.rs is not a source input of build C".to_owned());
-    }
-    let expected: Vec<String> = build
-        .sources()
-        .iter()
-        .map(|file| format!("{}/{file}", held::DIR))
-        .collect();
-    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
     let (Some(d), Some(exe)) = (path.to_str(), executable.to_str()) else {
         return Err("the dep-info targets are not UTF-8".to_owned());
     };
-    let prerequisites = depinfo::read(&text, [d, exe], &expected)?;
+    let expected = |sources: Vec<&str>| -> Vec<String> {
+        sources
+            .iter()
+            .map(|file| format!("{}/{file}", held::DIR))
+            .collect()
+    };
+    let wanted = expected(build.sources());
+    let wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
+    let prerequisites = match depinfo::read(&text, [d, exe], &wanted) {
+        Ok(prerequisites) => prerequisites,
+        Err(problem) => {
+            // The other side's file set, validated by the same reader: if the
+            // file reads as that build's, `entry.rs`'s presence or absence is
+            // the difference, named from the validated lists.
+            let other = if build == Build::C {
+                Build::A
+            } else {
+                Build::C
+            };
+            let other = expected(other.sources());
+            let other: Vec<&str> = other.iter().map(String::as_str).collect();
+            return Err(match depinfo::read(&text, [d, exe], &other) {
+                Ok(_) if build == Build::C => {
+                    "entry.rs is not a source input of build C".to_owned()
+                }
+                Ok(_) => format!("entry.rs is a source input of build {}", build.name()),
+                Err(_) => problem,
+            });
+        }
+    };
     for prerequisite in prerequisites {
         let resolved = fs::canonicalize(compilation.cwd.join(&prerequisite)).ok();
         let relative = prerequisite.strip_prefix(&format!("{}/", held::DIR));

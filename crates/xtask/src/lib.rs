@@ -195,6 +195,16 @@ fn run_task(
     }
 }
 
+/// The line the command line writes for `error`: a MISSING line as it is
+/// specified, since it already names its check, and any other error after
+/// the `xtask: ` prefix.
+fn diagnostic(error: &Error) -> String {
+    match error {
+        Error::Missing(line) => line.clone(),
+        error => format!("xtask: {error}"),
+    }
+}
+
 /// Runs the selected task and returns its process exit status.
 ///
 /// Pass arguments after the executable name. Usage errors return 2 and write
@@ -219,7 +229,7 @@ pub fn run(
     match result {
         Ok(status) => status,
         Err(error) => {
-            let _ = writeln!(diagnostics, "xtask: {error}");
+            let _ = writeln!(diagnostics, "{}", diagnostic(&error));
             error.exit_code()
         }
     }

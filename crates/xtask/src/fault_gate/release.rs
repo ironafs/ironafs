@@ -168,8 +168,12 @@ pub(crate) fn stage(
 
 /// Each `.cargo/config` and `.cargo/config.toml` in `fixture` or a
 /// directory above it, up to the filesystem root, other than in `root`'s
-/// own `.cargo`.
-pub(crate) fn outside_configuration(fixture: &Path, root: &Path) -> Vec<PathBuf> {
+/// own `.cargo`. Only a file that is not found is absent.
+///
+/// # Errors
+///
+/// Returns the path whose presence cannot be inspected.
+pub(crate) fn outside_configuration(fixture: &Path, root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
     for dir in fixture.ancestors() {
         if dir == root {
@@ -177,12 +181,16 @@ pub(crate) fn outside_configuration(fixture: &Path, root: &Path) -> Vec<PathBuf>
         }
         for name in ["config", "config.toml"] {
             let path = dir.join(".cargo").join(name);
-            if fs::symlink_metadata(&path).is_ok() {
-                found.push(path);
+            match fs::symlink_metadata(&path) {
+                Ok(_) => found.push(path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!("{} cannot be inspected: {error}", path.display()));
+                }
             }
         }
     }
-    found
+    Ok(found)
 }
 
 fn runs(
@@ -199,7 +207,13 @@ fn runs(
         .map_err(tools)?;
     let fixture = crate::wipe::capture::canonical(&fixture).map_err(tools)?;
     let root = crate::wipe::capture::canonical(root).map_err(tools)?;
-    if let Some(path) = outside_configuration(&fixture, &root).first() {
+    let outside = outside_configuration(&fixture, &root).map_err(|problem| {
+        Refused::missing(
+            Stage::Release,
+            format!("MISSING: the fixture's ancestors cannot be inspected: {problem}"),
+        )
+    })?;
+    if let Some(path) = outside.first() {
         return Err(Refused::missing(
             Stage::Release,
             format!(
@@ -480,14 +494,16 @@ pub(crate) fn green(output: &Output, identities: &Identities) -> Result<(), Stri
             Message::Artifact(_) => {
                 return Err("the green built a package outside the fixture".to_owned());
             }
-            Message::Compiler { level, .. }
-                if matches!(level.as_deref(), Some("warning" | "note" | "help")) => {}
-            Message::Compiler { line, .. } => {
-                return Err(format!(
-                    "the green reported an error: {}",
-                    super::witness::error_text(line)
-                ));
-            }
+            Message::Compiler { level, line } => match level_of(level.as_deref()) {
+                Level::Admitted => {}
+                Level::Error => {
+                    return Err(format!(
+                        "the green reported an error: {}",
+                        super::witness::error_text(line)
+                    ));
+                }
+                Level::Malformed => return Err(malformed(level.as_deref())),
+            },
             _ => return Err("the green reported a message of another reason".to_owned()),
         }
     }
@@ -501,8 +517,13 @@ pub(crate) fn green(output: &Output, identities: &Identities) -> Result<(), Stri
     {
         return Err("the green's disk artifact is not a fresh lib with features []".to_owned());
     }
-    if kinds(cli) != Some(vec!["bin"]) || !fresh(cli) {
-        return Err("the green's afs artifact is not a fresh bin".to_owned());
+    let named_afs = cli
+        .get("target")
+        .and_then(|target| target.get("name"))
+        .and_then(Value::as_str)
+        == Some("afs");
+    if kinds(cli) != Some(vec!["bin"]) || !named_afs || !fresh(cli) {
+        return Err("the green's afs artifact is not a fresh bin named afs".to_owned());
     }
     Ok(())
 }
@@ -532,17 +553,18 @@ pub(crate) fn red(
     if output.status != Some(101) {
         return Err(format!("the {name} exited {:?}, not 101", output.status));
     }
-    let errors: Vec<&Value> = messages
-        .iter()
-        .filter_map(|found| match found {
-            Message::Compiler { level, line }
-                if !matches!(level.as_deref(), Some("warning" | "note" | "help")) =>
-            {
-                Some(line)
-            }
-            _ => None,
-        })
-        .collect();
+    let mut errors: Vec<&Value> = Vec::new();
+    for found in &messages {
+        match found {
+            Message::Compiler { level, line } => match level_of(level.as_deref()) {
+                Level::Admitted => {}
+                Level::Error => errors.push(line),
+                Level::Malformed => return Err(malformed(level.as_deref())),
+            },
+            Message::Artifact(_) => {}
+            _ => return Err(format!("the {name} reported a message of another reason")),
+        }
+    }
     let [error] = errors.as_slice() else {
         return Err(format!(
             "the {name} reported {} errors, not the guard's alone",
@@ -572,7 +594,23 @@ pub(crate) fn red(
             super::witness::error_text(error)
         ));
     }
-    let span = super::witness::primary_span(error);
+    let primary: Vec<&Value> = error
+        .get("message")
+        .and_then(|diagnostic| diagnostic.get("spans"))
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |spans| {
+            spans
+                .iter()
+                .filter(|span| span.get("is_primary") == Some(&Value::Bool(true)))
+                .collect()
+        });
+    let [span] = primary.as_slice() else {
+        return Err(format!(
+            "the {name}'s guard error has not exactly one primary span: {}",
+            super::witness::error_text(error)
+        ));
+    };
+    let span = Some(*span);
     let file = span
         .and_then(|span| span.get("file_name"))
         .and_then(Value::as_str);
@@ -595,6 +633,30 @@ pub(crate) fn red(
     Ok(())
 }
 
+/// How a compiler message's level is read: a diagnostic Cargo may report
+/// beside a build, an error, or a level that is absent or of another
+/// name.
+enum Level {
+    Admitted,
+    Error,
+    Malformed,
+}
+
+fn level_of(level: Option<&str>) -> Level {
+    match level {
+        Some("warning" | "note" | "help" | "failure-note") => Level::Admitted,
+        Some("error") => Level::Error,
+        _ => Level::Malformed,
+    }
+}
+
+fn malformed(level: Option<&str>) -> String {
+    format!(
+        "Cargo reported a compiler message whose level is not warning, note, help or error: \
+         {level:?}"
+    )
+}
+
 /// The diagnostic of a red that succeeded: the red, its success, and the
 /// disk artifact's fields as Cargo reported them, with no cause named.
 fn succeeded(name: &str, messages: &[Message], identities: &Identities) -> String {
@@ -604,14 +666,13 @@ fn succeeded(name: &str, messages: &[Message], identities: &Identities) -> Strin
         }
         _ => None,
     });
-    let features: Vec<String> = disk
+    let features: Option<Vec<String>> = disk
         .and_then(|artifact| artifact.get("features"))
         .and_then(Value::as_array)
-        .map_or_else(Vec::new, |features| {
+        .and_then(|features| {
             features
                 .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
+                .map(|feature| feature.as_str().map(str::to_owned))
                 .collect()
         });
     let debug_assertions = match disk
@@ -621,13 +682,15 @@ fn succeeded(name: &str, messages: &[Message], identities: &Identities) -> Strin
         Some(Value::Bool(value)) => value.to_string(),
         _ => "not reported".to_owned(),
     };
-    let observed = if features.iter().any(|feature| feature == "fault") {
-        format!(
+    let observed = match features {
+        None => "Cargo reported no features field for ironafs-disk".to_owned(),
+        Some(features) if features.iter().any(|feature| feature == "fault") => format!(
             "Cargo reported features {features:?} and profile.debug_assertions \
              {debug_assertions} for ironafs-disk"
-        )
-    } else {
-        format!("Cargo reported no fault feature for ironafs-disk (features: {features:?})")
+        ),
+        Some(features) => {
+            format!("Cargo reported no fault feature for ironafs-disk (features: {features:?})")
+        }
     };
     format!("the {name} succeeded where the guard's error was required; {observed}")
 }

@@ -259,6 +259,7 @@ fn outside_configuration_finds_an_ancestor_s_file_and_not_the_root_s() {
     std::fs::create_dir_all(&fixture).unwrap();
     crate::fixture::write_file(&root.join(".cargo/config.toml"), "").unwrap();
     let ancestors_clean = outside_configuration(&fixture, &root)
+        .unwrap()
         .into_iter()
         .filter(|path| path.starts_with(&base))
         .collect::<Vec<PathBuf>>();
@@ -266,6 +267,7 @@ fn outside_configuration_finds_an_ancestor_s_file_and_not_the_root_s() {
     crate::fixture::write_file(&base.join(".cargo/config.toml"), "").unwrap();
     crate::fixture::write_file(&root.join("target/.cargo/config"), "").unwrap();
     let found: Vec<PathBuf> = outside_configuration(&fixture, &root)
+        .unwrap()
         .into_iter()
         .filter(|path| path.starts_with(&base))
         .collect();
@@ -404,4 +406,74 @@ fn held_lock_text_with_an_unused_third_entry_is_accepted_unwritten() {
         held::FIXTURE_LOCK
     );
     assert_eq!(locked_metadata("third", &lock), (true, lock.clone()));
+}
+
+#[test]
+fn green_refuses_a_bin_artifact_not_named_afs() {
+    let found = identities("green-not-afs");
+    let other = cli_artifact().replace(r#""name":"afs""#, r#""name":"other""#);
+    let lines = [
+        disk_artifact("[]", false, false),
+        other,
+        SUCCEEDED.to_owned(),
+    ];
+    assert!(
+        green(&output(0, &lines), &found)
+            .unwrap_err()
+            .contains("not a fresh bin named afs")
+    );
+    finish(&found);
+}
+
+#[test]
+fn red_refuses_a_malformed_level_an_unknown_record_and_an_ambiguous_span() {
+    let found = identities("red-malformed");
+    let (line, message) = the_guard();
+    let guard = guard_error(DISK, line, &message);
+    let no_level = guard.replace(r#""level":"error","#, "");
+    let unknown = r#"{"reason":"something-new"}"#.to_owned();
+    let two_spans = guard.replace(
+        r#""spans":[{"#,
+        r#""spans":[{"is_primary":true,"file_name":"crates/ironafs-disk/src/lib.rs","line_start":1,"column_start":1},{"#,
+    );
+    for (lines, problem) in [
+        (vec![no_level], "a compiler message whose level is not"),
+        (vec![guard.clone(), unknown], "a message of another reason"),
+        (vec![two_spans], "not exactly one primary span"),
+    ] {
+        let mut lines = lines;
+        lines.push(FAILED.to_owned());
+        let problem_found =
+            red(&output(101, &lines), Run::Selection, &found, line, &message).unwrap_err();
+        assert!(problem_found.contains(problem), "{problem_found}");
+    }
+    finish(&found);
+}
+
+#[test]
+fn red_that_succeeds_tells_a_missing_features_field_from_an_empty_one() {
+    let found = identities("red-features-missing");
+    let (line, message) = the_guard();
+    let disk = disk_artifact("[]", false, false).replace(r#""features":[],"#, "");
+    let recorded = output(0, &[disk, cli_artifact(), SUCCEEDED.to_owned()]);
+    assert_eq!(
+        red(&recorded, Run::Selection, &found, line, &message).unwrap_err(),
+        "the Cargo-selection red succeeded where the guard's error was required; Cargo \
+         reported no features field for ironafs-disk"
+    );
+    finish(&found);
+}
+
+#[cfg(unix)]
+#[test]
+fn outside_configuration_is_an_error_where_an_ancestor_cannot_be_inspected() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = crate::fixture::fresh_dir(&std::env::temp_dir(), "fault-ancestors-closed").unwrap();
+    let closed = base.join("closed");
+    std::fs::create_dir_all(&closed).unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let found = outside_configuration(&closed.join("root/target/fixture"), &closed.join("root"));
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(found.unwrap_err().contains("cannot be inspected"));
+    crate::fixture::remove_dir(&base).unwrap();
 }
