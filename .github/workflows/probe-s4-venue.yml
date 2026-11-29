@@ -1,0 +1,83 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Temporary probe for #156 (S4): the hosted-runner venue facts its design
+# requires before coding. Existence and path tests only; no file is read.
+# Runs on a push to this branch only and is never merged.
+
+name: probe-s4-venue
+
+on:
+  push:
+    branches: [probe-s4-venue]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  venue:
+    name: venue (test job's runner)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust (as the test job)
+        run: |
+          rustup toolchain install --profile minimal --no-self-update --no-update
+          rustc --version
+          cargo --version
+      - name: Build xtask, so target/ exists as the test job leaves it
+        run: cargo build --locked -p xtask
+      - name: Venue facts
+        run: |
+          set -u
+          status=0
+          root=$(pwd -P)
+          tmp=${TMPDIR:-/tmp}
+          tmp_real=$(cd "$tmp" && pwd -P)
+          printf 'runner image: %s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          printf 'repository root (physical): %s\n' "$root"
+          printf 'TMPDIR set: %s\n' "${TMPDIR+yes}"
+          printf 'temporary directory (physical): %s\n' "$tmp_real"
+          # The repository's own .cargo/config.toml is not an ancestor's; the
+          # temporary directory itself is an ancestor of the copies made in it.
+          ancestors() {
+            local d=$1
+            while :; do
+              printf '%s\n' "$d"
+              [ "$d" = / ] && break
+              d=$(dirname "$d")
+            done
+          }
+          check_configs() {
+            local label=$1 d
+            while IFS= read -r d; do
+              for f in "$d/.cargo/config" "$d/.cargo/config.toml"; do
+                if [ -e "$f" ] || [ -L "$f" ]; then
+                  printf 'FOUND (%s): %s\n' "$label" "$f"; status=1
+                fi
+              done
+            done
+          }
+          check_configs "repository ancestor" < <(ancestors "$(dirname "$root")")
+          for f in "$root/target/.cargo/config" "$root/target/.cargo/config.toml"; do
+            if [ -e "$f" ] || [ -L "$f" ]; then printf 'FOUND (target/.cargo): %s\n' "$f"; status=1; fi
+          done
+          if [ -L "$root/target" ]; then printf 'LINK: %s\n' "$root/target"; status=1; fi
+          [ -d "$root/target" ] || { printf 'MISSING: %s\n' "$root/target"; status=1; }
+          check_configs "temporary-directory ancestor" < <(ancestors "$tmp_real")
+          case $root in *[[:space:]]*) printf 'WHITESPACE: repository path\n'; status=1;; esac
+          case $tmp_real in *[[:space:]]*) printf 'WHITESPACE: temporary directory\n'; status=1;; esac
+          if [ "$status" = 0 ]; then
+            printf 'RESULT: none of the four conditions found\n'
+          else
+            printf 'RESULT: a condition was found (see above)\n'
+          fi
+          exit "$status"
