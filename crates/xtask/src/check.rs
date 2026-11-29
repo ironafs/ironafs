@@ -67,6 +67,19 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     crate::fuzz::run(true, output)?;
     crate::wipe::run(false, output)?;
     crate::wipe::run(true, output)?;
+    // check-fault's dep-info receipt has no native Windows control, so on
+    // a Windows host it can only report MISSING; the aggregate says so and
+    // grants nothing. A nextest other than the pinned release fails here.
+    if cfg!(windows) {
+        writeln!(
+            output,
+            "skipped check-fault: not supported on Windows (Q20); CI runs it on Linux"
+        )
+        .map_err(Error::io("report skipped check"))?;
+    } else {
+        crate::fault_gate::run(false, output)?;
+        crate::fault_gate::run(true, output)?;
+    }
 
     check_reuse_result(
         Command::new("reuse").arg("lint").status(),
