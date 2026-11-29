@@ -102,10 +102,17 @@ fn ci_pin_problem(workflow: &str) -> Option<String> {
     let archive = format!("archive=cargo-nextest-{NEXTEST_RELEASE}-");
     let assignments: Vec<&Vec<&str>> = commands
         .iter()
-        .filter(|command| command.first().is_some_and(|word| word.starts_with("archive=")))
+        .filter(|command| {
+            command
+                .first()
+                .is_some_and(|word| word.starts_with("archive="))
+        })
         .collect();
     match assignments.as_slice() {
-        [command] if command.first().is_some_and(|word| word.starts_with(&archive)) => {}
+        [command]
+            if command
+                .first()
+                .is_some_and(|word| word.starts_with(&archive)) => {}
         [_] => {
             return Some(format!(
                 "ci.yml's Install cargo-nextest archive does not name {NEXTEST_RELEASE}"

@@ -19,6 +19,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::{Bound, Context, DISK, Refused, Stage, held};
@@ -153,17 +154,74 @@ pub(crate) fn stage(
     bound: &Bound,
     inherited: &[(OsString, OsString)],
 ) -> Result<Vec<String>, Refused> {
-    let tools = |error: Error| Refused::error(Stage::Release, &error);
-    let target = root.join("target");
-    fs::create_dir_all(&target)
-        .map_err(Error::path_io("create the target directory", &target))
-        .map_err(tools)?;
-    let private = crate::fixture::fresh_dir(&target, "check-fault-release").map_err(tools)?;
+    let private = private_dir(root)?;
     let result = runs(context, root, bound, inherited, &private);
-    let removed = crate::fixture::remove_dir(&private);
+    let removed = remove_private(&private, root);
     let report = result?;
-    removed.map_err(tools)?;
+    removed?;
     Ok(report)
+}
+
+/// The stop of a private directory that cannot be made or used below the
+/// root.
+fn unusable(problem: &str) -> Refused {
+    Refused::missing(
+        Stage::Release,
+        format!("MISSING: the release stage's private directory cannot be used: {problem}"),
+    )
+}
+
+/// The stage's private directory, `target/xtask-self-test/
+/// check-fault-release-<pid>` below `root`, made before the stage writes
+/// anything else. Each directory on the way is checked before anything is
+/// made in it: one that exists must be a directory and not a link, one
+/// that does not is made alone. The leaf is made new, never reused, so
+/// the stage removes only a directory this run made.
+///
+/// # Errors
+///
+/// Returns MISSING for a link, a file, an existing leaf, or a directory
+/// that cannot be inspected or made.
+fn private_dir(root: &Path) -> Result<PathBuf, Refused> {
+    let mut dir = root.to_path_buf();
+    for part in ["target", "xtask-self-test"] {
+        dir.push(part);
+        if fs::symlink_metadata(&dir).is_err_and(|error| error.kind() == ErrorKind::NotFound) {
+            match fs::create_dir(&dir) {
+                Err(error) if error.kind() != ErrorKind::AlreadyExists => {
+                    return Err(unusable(&format!(
+                        "{} cannot be created: {error}",
+                        dir.display()
+                    )));
+                }
+                _ => {}
+            }
+        }
+        placed_below(&dir, root).map_err(|problem| unusable(&problem))?;
+    }
+    let leaf = dir.join(format!("check-fault-release-{}", std::process::id()));
+    fs::create_dir(&leaf).map_err(|error| {
+        unusable(&if error.kind() == ErrorKind::AlreadyExists {
+            format!("{} already exists: it is not this run's", leaf.display())
+        } else {
+            format!("{} cannot be created: {error}", leaf.display())
+        })
+    })?;
+    placed_below(&leaf, root).map_err(|problem| unusable(&problem))?;
+    Ok(leaf)
+}
+
+/// Removes the stage's private directory `leaf`, which this run made,
+/// once each directory from `root` to it is still a directory and not a
+/// link.
+///
+/// # Errors
+///
+/// Returns MISSING if it is no longer below the root, which leaves it in
+/// place, or if it cannot be removed.
+fn remove_private(leaf: &Path, root: &Path) -> Result<(), Refused> {
+    placed_below(leaf, root).map_err(|problem| unusable(&problem))?;
+    crate::fixture::remove_dir(leaf).map_err(|error| Refused::error(Stage::Release, &error))
 }
 
 /// Each `.cargo/config` and `.cargo/config.toml` in `fixture` or a
@@ -248,7 +306,7 @@ fn runs(
 ) -> Result<Vec<String>, Refused> {
     let tools = |error: Error| Refused::error(Stage::Release, &error);
     let fixture = private.join("fixture");
-    fs::create_dir_all(&fixture)
+    fs::create_dir(&fixture)
         .map_err(Error::path_io("create the release fixture", &fixture))
         .map_err(tools)?;
     placed_below(&fixture, root).map_err(|problem| {

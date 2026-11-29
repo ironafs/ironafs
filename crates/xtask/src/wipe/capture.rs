@@ -83,6 +83,19 @@ impl Tools {
         })
     }
 
+    /// Tools for a test that stops before running any.
+    #[cfg(test)]
+    pub(crate) fn unused() -> Self {
+        Self {
+            pinned: Pinned {
+                rustc: PathBuf::new(),
+            },
+            cargo: PathBuf::new(),
+            wrapper: PathBuf::new(),
+            verified_compiler: false,
+        }
+    }
+
     /// A fresh target and intermediate build directory for this Cargo command.
     pub(super) fn build(
         &self,

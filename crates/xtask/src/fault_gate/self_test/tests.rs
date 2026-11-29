@@ -178,8 +178,8 @@ fn private_base_refuses_a_parent_that_is_a_link_or_others_can_write() {
 
 /// A fresh directory of this test's own, on every host.
 fn scratch(case: &str) -> std::path::PathBuf {
-    let dir = crate::fixture::fresh_dir(&std::env::temp_dir(), &format!("fault-after-{case}"))
-        .unwrap();
+    let dir =
+        crate::fixture::fresh_dir(&std::env::temp_dir(), &format!("fault-after-{case}")).unwrap();
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -212,6 +212,9 @@ fn cleanup_is_credited_only_when_absent_or_read_empty() {
     crate::fixture::remove_dir(&private).unwrap();
     // A file where the directory should be cannot be read as one.
     std::fs::write(&private, "").unwrap();
-    assert!(matches!(left_behind(&private), Err(crate::Error::Missing(_))));
+    assert!(matches!(
+        left_behind(&private),
+        Err(crate::Error::Missing(_))
+    ));
     crate::fixture::remove_dir(&dir).unwrap();
 }
