@@ -317,22 +317,46 @@ pub(crate) fn check_apt(name: &'static str, ran: &Ran) -> Result<(), Failure> {
     }
 }
 
-/// Refuses apt sources other than the cell's: `listing` is what
+/// The name [`LIST_SOURCES`] lists the cell's one source by.
+pub(crate) const CELL_SOURCE: &str = "cell.sources";
+
+/// Refuses an apt source set other than `expected`: `listing` is what
 /// [`LIST_SOURCES`] printed.
 ///
 /// # Errors
 ///
 /// Returns [`Failure::OtherSources`] naming every listed source, unless
-/// the listing is exactly the cell's one source.
-pub(crate) fn check_sources(listing: &str) -> Result<(), Failure> {
+/// the listing is exactly `expected`, in order.
+pub(crate) fn check_sources(listing: &str, expected: &[&str]) -> Result<(), Failure> {
     let listed: Vec<&str> = listing.lines().collect();
-    if listed == ["cell.sources"] {
+    if listed == expected {
         Ok(())
     } else {
         Err(Failure::OtherSources(
             listed.into_iter().map(str::to_owned).collect(),
         ))
     }
+}
+
+/// Lists the apt sources in `container` with the step `step`
+/// ([`LIST_SOURCES`]) and refuses any set other than `expected`.
+///
+/// # Errors
+///
+/// As [`check_sources`], and the failed step otherwise.
+pub(crate) fn require_sources(
+    run: &mut impl Run,
+    step: &'static str,
+    container: &str,
+    expected: &[&str],
+) -> Result<(), Failure> {
+    check_sources(
+        &run_step(
+            run,
+            &Step::new(step, ["exec", container, "sh", "-c", LIST_SOURCES]),
+        )?,
+        expected,
+    )
 }
 
 /// apt configuration keys, in lowercase, that must not be set at all: a
@@ -767,13 +791,7 @@ pub(crate) fn prepare(
             )
         },
     )?;
-    check_sources(&run_step(
-        run,
-        &Step::new(
-            "list sources",
-            ["exec", container, "sh", "-c", LIST_SOURCES],
-        ),
-    )?)?;
+    require_sources(run, "list sources", container, &[CELL_SOURCE])?;
     check_apt_config(&checked_output(
         run,
         &Step::new("apt-config dump", ["exec", container, "apt-config", "dump"]),

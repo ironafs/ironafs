@@ -10,7 +10,9 @@ use std::ffi::OsString;
 use std::fmt;
 
 use super::Failure;
-use super::archive::{CELL_SOURCES, Measured, check_apt, measure_staged, prepare, stage};
+use super::archive::{
+    CELL_SOURCES, Measured, check_apt, measure_staged, prepare, require_sources, stage,
+};
 use super::ca;
 use super::definition::{Arch, Definition, Digest, PackagePin};
 use super::index::Index;
@@ -148,26 +150,43 @@ cd /var/cache/cell
 prlimit --fsize=\"$limit\" apt-get download \"$@\"
 ";
 
-/// Removes the apt lists and the paths given as arguments: the apt
-/// source, the run-local trust data and the downloads, so apt has no
-/// source to fetch from after the hash check and nothing of the
-/// bootstrap reaches the image. Then prints what is still there
+/// Every entry of apt's lists directory, hidden or not, as the shell
+/// globs [`REMOVE_SOURCES`] and [`LEFT_BEHIND`] both expand: a pattern
+/// that matches nothing stays as written, names no file, and is skipped.
+macro_rules! lists_entries {
+    () => {
+        "/var/lib/apt/lists/* /var/lib/apt/lists/.[!.]* /var/lib/apt/lists/..?*"
+    };
+}
+
+/// Removes every apt list, hidden or not, and the paths given as
+/// arguments: the apt source, the run-local trust data and the downloads,
+/// so apt has no source to fetch from after the hash check and nothing of
+/// the bootstrap reaches the image. Then prints what is still there
 /// ([`LEFT_BEHIND`]).
-pub(super) const REMOVE_SOURCES: &str = "set -eu
-rm -rf /var/lib/apt/lists/*
-for path in \"$@\"; do
+pub(super) const REMOVE_SOURCES: &str = concat!(
+    "set -eu
+for path in \"$@\" ",
+    lists_entries!(),
+    "; do
     rm -rf -- \"$path\"
 done
-";
+"
+);
 
-/// Prints each path given as an argument, and each apt list, that exists.
-pub(super) const LEFT_BEHIND: &str = "set -eu
-for path in \"$@\" /var/lib/apt/lists/*; do
+/// Prints each path given as an argument, and each apt list, hidden or
+/// not, that exists.
+pub(super) const LEFT_BEHIND: &str = concat!(
+    "set -eu
+for path in \"$@\" ",
+    lists_entries!(),
+    "; do
     if [ -e \"$path\" ] || [ -L \"$path\" ]; then
         printf '%s\\n' \"$path\"
     fi
 done
-";
+"
+);
 
 /// Installs the checked packages, the staged paths given as arguments,
 /// offline: a package missing from the closure fails here.
@@ -364,18 +383,21 @@ fn left_behind(
 /// they are copied into a directory private to root ([`stage`]), and the
 /// copies' sizes and SHA-256 digests are compared with the index's sizes
 /// and the pins. Only then are the sources, the lists, the run-local trust
-/// data and the downloads removed, and checked gone, and exactly the
-/// checked copies installed offline. The installed versions are compared
-/// with the pins, and everything removed is checked gone again,
+/// data and the downloads removed, and checked gone, with no apt source
+/// left at all, and exactly the checked copies installed offline. The
+/// installed versions are compared with the pins, and everything removed
+/// is checked gone again, and the apt source set checked empty again,
 /// immediately before the image is committed. Every container and image
 /// is recorded in `state` before it is created.
 ///
 /// # Errors
 ///
 /// Returns [`Failure::Install`] listing every index, size, hash, removal
-/// or version violation, [`Failure::ArchiveNotVerified`] for a download
-/// that warns, [`Failure::NotRegular`] for a download that is a link or
-/// not a regular file, and the first failed step or check otherwise.
+/// or version violation, [`Failure::OtherSources`] for an apt source
+/// present after the removal or before the commit,
+/// [`Failure::ArchiveNotVerified`] for a download that warns,
+/// [`Failure::NotRegular`] for a download that is a link or not a regular
+/// file, and the first failed step or check otherwise.
 pub(crate) fn install(
     run: &mut impl Run,
     def: &Definition,
@@ -427,6 +449,7 @@ pub(crate) fn install(
     ];
     let remove = format!("{REMOVE_SOURCES}{LEFT_BEHIND}");
     left_behind(run, "remove sources", &container, &remove, &removed)?;
+    require_sources(run, "list sources after removal", &container, &[])?;
     let mut dpkg = Step::new("dpkg -i", ["exec", &container, "sh", "-c", INSTALL, "sh"]);
     dpkg.args.extend(
         expected
@@ -446,6 +469,7 @@ pub(crate) fn install(
     let mut gone = removed.to_vec();
     gone.push(PACKAGE_STAGE);
     left_behind(run, "check removed", &container, LEFT_BEHIND, &gone)?;
+    require_sources(run, "list sources before commit", &container, &[])?;
     let image = format!("ironafs-cell:{}", dir.id);
     state.record(dir, Object::Image(image.clone()))?;
     run_step(

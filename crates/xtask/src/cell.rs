@@ -61,7 +61,9 @@ pub(crate) enum Failure {
     /// apt's archive update reported an unsigned, unverified or stale
     /// archive; the line it reported.
     ArchiveNotVerified(String),
-    /// The builder has apt sources other than the cell's; every one listed.
+    /// The builder has apt sources other than the cell's before the
+    /// download, or any at all after the sources were removed; every one
+    /// listed.
     OtherSources(Vec<String>),
     /// The image's apt configuration weakens TLS or the signature check,
     /// or moves the sources; the line of `apt-config dump` that does.
@@ -150,7 +152,7 @@ impl fmt::Display for Failure {
             ),
             Self::OtherSources(sources) => write!(
                 formatter,
-                "the builder has apt sources other than the cell's: {sources:?}"
+                "the builder has apt sources it must not have at this step: {sources:?}"
             ),
             Self::AptConfig(line) => write!(
                 formatter,

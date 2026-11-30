@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use ironafs_test_support::{Property, Source};
 
 use super::{
-    Measured, check_apt, check_apt_config, check_apt_update, check_sources, list_file,
+    CELL_SOURCE, Measured, check_apt, check_apt_config, check_apt_update, check_sources, list_file,
     parse_measured, prepare, sources,
 };
 use crate::cell::Failure;
@@ -828,7 +828,7 @@ fn write_sources_removes_every_other_source() {
 
 #[test]
 fn check_sources_accepts_only_the_cell_source() {
-    assert_eq!(check_sources("cell.sources\n"), Ok(()));
+    assert_eq!(check_sources("cell.sources\n", &[CELL_SOURCE]), Ok(()));
     for listing in [
         "",
         "cell.sources\ndebian.sources\n",
@@ -836,7 +836,21 @@ fn check_sources_accepts_only_the_cell_source() {
         "other.list\n",
     ] {
         assert_eq!(
-            check_sources(listing),
+            check_sources(listing, &[CELL_SOURCE]),
+            Err(Failure::OtherSources(
+                listing.lines().map(str::to_owned).collect()
+            )),
+            "{listing:?}"
+        );
+    }
+}
+
+#[test]
+fn check_sources_with_none_expected_refuses_any_source() {
+    assert_eq!(check_sources("", &[]), Ok(()));
+    for listing in ["cell.sources\n", "sources.list\n", ".hidden.list\n"] {
+        assert_eq!(
+            check_sources(listing, &[]),
             Err(Failure::OtherSources(
                 listing.lines().map(str::to_owned).collect()
             )),

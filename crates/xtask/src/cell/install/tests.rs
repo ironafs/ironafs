@@ -12,7 +12,9 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::archive::tests::{AMD64_PACKAGES, TRUST_STEPS, fixture_definition, script_trust};
-use crate::cell::archive::{LIST_STAGED, MEASURE, Measured, STAGE, parse_measured, sources};
+use crate::cell::archive::{
+    LIST_SOURCES, LIST_STAGED, MEASURE, Measured, STAGE, parse_measured, sources,
+};
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin};
 use crate::cell::index::{Index, parse_packages};
 use crate::cell::runtime::Ran;
@@ -304,9 +306,13 @@ fn clean_engine(definition: &Definition) -> FakeRun {
         "measure packages",
         ok(measure_output(&expected(definition)).as_bytes()),
     );
-    run.script_ok(&["remove sources", "dpkg -i"]);
+    run.script_ok(&["remove sources", "list sources after removal", "dpkg -i"]);
     run.script("list installed packages", ok(OK.as_bytes()));
-    run.script_ok(&["check removed", "commit image"]);
+    run.script_ok(&[
+        "check removed",
+        "list sources before commit",
+        "commit image",
+    ]);
     run
 }
 
@@ -331,9 +337,11 @@ fn install_clean_run_commits_the_image_after_every_check() {
                 "stage packages",
                 "measure packages",
                 "remove sources",
+                "list sources after removal",
                 "dpkg -i",
                 "list installed packages",
                 "check removed",
+                "list sources before commit",
                 "commit image",
             ],
         ]
@@ -528,7 +536,11 @@ fn install_removes_the_trust_data_with_the_sources() {
             "/var/cache/cell",
         ]
     );
-    assert!(REMOVE_SOURCES.contains("rm -rf /var/lib/apt/lists/*\n"));
+    // The lists, hidden or not, are removed and checked by one
+    // enumeration (`remove_sources_removes_hidden_lists_too`).
+    let lists = "/var/lib/apt/lists/* /var/lib/apt/lists/.[!.]* /var/lib/apt/lists/..?*";
+    assert!(REMOVE_SOURCES.contains(lists), "{REMOVE_SOURCES}");
+    assert!(LEFT_BEHIND.contains(lists), "{LEFT_BEHIND}");
     // Immediately before the commit, everything the run brought in, and
     // the staged packages, are checked gone again.
     let check = run.step("check removed");
@@ -547,7 +559,14 @@ fn install_removes_the_trust_data_with_the_sources() {
             "/run/ironafs-cell-packages",
         ]
     );
-    assert!(LEFT_BEHIND.contains("for path in \"$@\" /var/lib/apt/lists/*; do"));
+    // No source is left before dpkg runs, and none came back before the
+    // commit.
+    for step in ["list sources after removal", "list sources before commit"] {
+        assert_eq!(
+            run.step(step).args,
+            ["exec", "ironafs-cell-r1-builder", "sh", "-c", LIST_SOURCES]
+        );
+    }
     fs::remove_dir_all(&target).unwrap();
 }
 
@@ -593,7 +612,7 @@ fn install_unpinned_package_stops_before_commit() {
         "measure packages",
         ok(measure_output(&expected(&definition)).as_bytes()),
     );
-    run.script_ok(&["remove sources", "dpkg -i"]);
+    run.script_ok(&["remove sources", "list sources after removal", "dpkg -i"]);
     run.script(
         "list installed packages",
         ok(include_bytes!(
@@ -873,7 +892,7 @@ fn install_trust_data_back_before_the_commit_stops_it() {
         "measure packages",
         ok(measure_output(&expected(&definition)).as_bytes()),
     );
-    run.script_ok(&["remove sources", "dpkg -i"]);
+    run.script_ok(&["remove sources", "list sources after removal", "dpkg -i"]);
     run.script("list installed packages", ok(OK.as_bytes()));
     run.script("check removed", ok(b"/run/ironafs-cell-trust\n"));
 
@@ -922,5 +941,129 @@ fn install_hidden_staged_file_is_measured_and_refused() {
         }]))
     );
     assert!(!run.names().contains(&"dpkg -i"));
+    fs::remove_dir_all(&target).unwrap();
+}
+
+/// Runs `script` with `sh`, its apt lists directory moved to `lists`, with
+/// `args` as its positional arguments, and returns what it printed.
+fn run_with_lists(script: &str, lists: &std::path::Path, args: &[&str]) -> String {
+    let script = script.replace("/var/lib/apt/lists", lists.to_str().unwrap());
+    let ran = crate::Command::new("sh")
+        .args(["-c", &script, "sh"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    String::from_utf8(ran.stdout).unwrap()
+}
+
+/// A fresh apt lists directory for one shell test, holding `entries`.
+fn lists_dir(name: &str, entries: &[&str]) -> std::path::PathBuf {
+    let lists = std::env::temp_dir().join(format!(
+        "ironafs-xtask-cell-lists-{name}-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&lists);
+    fs::create_dir(&lists).unwrap();
+    for entry in entries {
+        fs::write(lists.join(entry), b"planted").unwrap();
+    }
+    lists
+}
+
+#[test]
+fn remove_sources_removes_hidden_lists_too() {
+    let lists = lists_dir(
+        "remove",
+        &["visible_Packages", ".hidden_Packages", "..dotted"],
+    );
+    let remove = format!("{REMOVE_SOURCES}{LEFT_BEHIND}");
+
+    let left = run_with_lists(&remove, &lists, &[]);
+
+    assert_eq!(left, "");
+    assert_eq!(fs::read_dir(&lists).unwrap().count(), 0);
+    fs::remove_dir_all(&lists).unwrap();
+}
+
+#[test]
+fn left_behind_reports_a_hidden_list() {
+    let lists = lists_dir("left", &[".hidden_Packages", "..dotted"]);
+
+    let left = run_with_lists(LEFT_BEHIND, &lists, &[]);
+
+    let lists = lists.to_str().unwrap().to_owned();
+    assert_eq!(
+        left,
+        format!("{lists}/.hidden_Packages\n{lists}/..dotted\n")
+    );
+    fs::remove_dir_all(&lists).unwrap();
+}
+
+#[test]
+fn install_source_present_after_removal_stops_before_dpkg() {
+    let definition = committed();
+    let (target, dir) = run_dir("source-before-dpkg");
+    let mut run = FakeRun::strict();
+    script_until_download(&mut run, &definition);
+    run.script(
+        "measure packages",
+        ok(measure_output(&expected(&definition)).as_bytes()),
+    );
+    run.script_ok(&["remove sources"]);
+    run.script("list sources after removal", ok(b".extra.list\n"));
+
+    let result = install(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+    );
+
+    assert_eq!(
+        result,
+        Err(Failure::OtherSources(vec![".extra.list".to_owned()]))
+    );
+    assert!(!run.names().contains(&"dpkg -i"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn install_source_restored_by_a_package_stops_the_commit() {
+    let definition = committed();
+    let (target, dir) = run_dir("source-before-commit");
+    let mut run = FakeRun::strict();
+    script_until_download(&mut run, &definition);
+    run.script(
+        "measure packages",
+        ok(measure_output(&expected(&definition)).as_bytes()),
+    );
+    run.script_ok(&["remove sources", "list sources after removal", "dpkg -i"]);
+    run.script("list installed packages", ok(OK.as_bytes()));
+    run.script_ok(&["check removed"]);
+    run.script(
+        "list sources before commit",
+        ok(b"sources.list\ndebian.sources\n"),
+    );
+
+    let result = install(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+    );
+
+    assert_eq!(
+        result,
+        Err(Failure::OtherSources(vec![
+            "sources.list".to_owned(),
+            "debian.sources".to_owned()
+        ]))
+    );
+    assert!(!run.names().contains(&"commit image"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
     fs::remove_dir_all(&target).unwrap();
 }
