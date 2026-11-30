@@ -216,6 +216,33 @@ recorded in the blocker's row.
   defects in the trust and fuzz rules, both residues of the initial
   change or fix round 1, not of the last fix round.
 
+### Verification of fix round 4, and the stop
+
+The whole-change read's session (codex `gpt-6.2-sol`, xhigh, resumed)
+verified fix round 4 (`6109524..4749aef`): FAIL. Four findings FIXED
+(the testing guide, the earlier credit lines, the skills, the XDR target
+comment); four PARTLY (the gate condition for a checker built from the
+pull request's checkout with configuration from elsewhere; the
+cell-name follow-up still without an issue; the run-state major closed
+without a step 7 route; the lock-file example still trusting a field
+compared after parsing); two new majors (rule 15 asks a trusted reader
+to name its checkout, which a reader of operator-typed or computed
+fields cannot do; the trust contract changed, so §3 step 8 needs a fresh
+whole-change read); two new minors (round 4's request and
+recommendation missing, and its convergence count; the Credit section's
+account of whose wording remains).
+
+Each round closed what it was given and opened points in the text it
+wrote, the case §3 step 7's stop rule names.
+
+- **The controller's request and recommendation:** stop patch rounds;
+  leave the pull request a draft until Gemini, which wrote none of the
+  change, is available again (about 2026-12-03), then have Gemini read
+  the whole change fresh as the independent seat and fix its findings,
+  with this verification's open points, in one batch.
+- **The owner's answer, verbatim, 2026-11-29:** "standards: stop rounds,
+  Gemini reads it when back".
+
 ## Follow-ups
 
 - #TBD. Fuzz the test cell's remote-output readers, its apt-derived pin
