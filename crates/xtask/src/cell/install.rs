@@ -156,43 +156,67 @@ cd /var/cache/cell
 prlimit --fsize=\"$limit\" apt-get download \"$@\"
 ";
 
-/// Every entry of apt's lists directory, hidden or not, as the shell
-/// globs [`REMOVE_SOURCES`] and [`LEFT_BEHIND`] both expand: a pattern
-/// that matches nothing stays as written, names no file, and is skipped.
+/// The line that names apt's lists directory, `$lists`, which every
+/// script that removes or checks the lists starts with: the scripts read
+/// the directory from the variable, quoted, and never splice a path into
+/// their text.
+macro_rules! set_lists {
+    () => {
+        "lists=/var/lib/apt/lists\n"
+    };
+}
+
+/// [`set_lists!`]'s line.
+pub(super) const SET_LISTS: &str = set_lists!();
+
+/// Every entry of the lists directory `$lists`, hidden or not, as the
+/// shell globs it for [`REMOVE_SOURCES`] and [`LEFT_BEHIND`] alike: a
+/// pattern that matches nothing stays as written, names no file, and is
+/// skipped.
 macro_rules! lists_entries {
     () => {
-        "/var/lib/apt/lists/* /var/lib/apt/lists/.[!.]* /var/lib/apt/lists/..?*"
+        "\"$lists\"/* \"$lists\"/.[!.]* \"$lists\"/..?*"
+    };
+}
+
+/// Prints each path given as an argument, and each apt list, hidden or
+/// not, that exists.
+macro_rules! left_behind {
+    () => {
+        concat!(
+            "set -eu
+for path in \"$@\" ",
+            lists_entries!(),
+            "; do
+    if [ -e \"$path\" ] || [ -L \"$path\" ]; then
+        printf '%s\\n' \"$path\"
+    fi
+done
+"
+        )
     };
 }
 
 /// Removes every apt list, hidden or not, and the paths given as
 /// arguments: the apt source, the run-local trust data and the downloads,
 /// so apt has no source to fetch from after the hash check and nothing of
-/// the bootstrap reaches the image. Then prints what is still there
-/// ([`LEFT_BEHIND`]).
+/// the bootstrap reaches the image. Then prints what is still there, as
+/// [`LEFT_BEHIND`] does.
 pub(super) const REMOVE_SOURCES: &str = concat!(
+    set_lists!(),
     "set -eu
 for path in \"$@\" ",
     lists_entries!(),
     "; do
     rm -rf -- \"$path\"
 done
-"
+",
+    left_behind!()
 );
 
 /// Prints each path given as an argument, and each apt list, hidden or
 /// not, that exists.
-pub(super) const LEFT_BEHIND: &str = concat!(
-    "set -eu
-for path in \"$@\" ",
-    lists_entries!(),
-    "; do
-    if [ -e \"$path\" ] || [ -L \"$path\" ]; then
-        printf '%s\\n' \"$path\"
-    fi
-done
-"
-);
+pub(super) const LEFT_BEHIND: &str = concat!(set_lists!(), left_behind!());
 
 /// Installs the checked packages, the staged paths given as arguments,
 /// with `dpkg` alone, which fetches nothing: a package missing from the
@@ -455,8 +479,7 @@ pub(crate) fn install(
         ca::STAGE,
         DOWNLOADS,
     ];
-    let remove = format!("{REMOVE_SOURCES}{LEFT_BEHIND}");
-    left_behind(run, "remove sources", &container, &remove, &removed)?;
+    left_behind(run, "remove sources", &container, REMOVE_SOURCES, &removed)?;
     require_sources(run, "list sources after removal", &container, &[])?;
     let mut dpkg = Step::new("dpkg -i", ["exec", &container, "sh", "-c", INSTALL, "sh"]);
     dpkg.args.extend(

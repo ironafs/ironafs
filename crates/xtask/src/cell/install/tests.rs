@@ -7,11 +7,13 @@
 use std::fs;
 
 use super::{
-    DOWNLOAD, INSTALL, InstallViolation, LEFT_BEHIND, PACKAGE_LIMIT, REMOVE_SOURCES,
+    DOWNLOAD, INSTALL, InstallViolation, LEFT_BEHIND, PACKAGE_LIMIT, REMOVE_SOURCES, SET_LISTS,
     compare_downloads, compare_installed, install, parse_dpkg_query, sizes,
 };
 use crate::cell::Failure;
 use crate::cell::archive::tests::{AMD64_PACKAGES, TRUST_STEPS, fixture_definition, script_trust};
+#[cfg(unix)]
+use crate::cell::archive::tests::{run_script, scratch_with};
 use crate::cell::archive::{
     LIST_SOURCES, LIST_STAGED, MEASURE, Measured, STAGE, parse_measured, sources,
 };
@@ -537,10 +539,15 @@ fn install_removes_the_trust_data_with_the_sources() {
         ]
     );
     // The lists, hidden or not, are removed and checked by one
-    // enumeration (`remove_sources_removes_hidden_lists_too`).
-    let lists = "/var/lib/apt/lists/* /var/lib/apt/lists/.[!.]* /var/lib/apt/lists/..?*";
-    assert!(REMOVE_SOURCES.contains(lists), "{REMOVE_SOURCES}");
-    assert!(LEFT_BEHIND.contains(lists), "{LEFT_BEHIND}");
+    // enumeration of the directory each script names once
+    // (`remove_sources_removes_hidden_lists_too`).
+    assert_eq!(SET_LISTS, "lists=/var/lib/apt/lists\n");
+    let lists = r#""$lists"/* "$lists"/.[!.]* "$lists"/..?*"#;
+    for script in [REMOVE_SOURCES, LEFT_BEHIND] {
+        assert!(script.starts_with(SET_LISTS), "{script}");
+        assert_eq!(script.matches("lists=").count(), 1, "{script}");
+        assert!(script.contains(lists), "{script}");
+    }
     // Immediately before the commit, everything the run brought in, and
     // the staged packages, are checked gone again.
     let check = run.step("check removed");
@@ -944,60 +951,39 @@ fn install_hidden_staged_file_is_measured_and_refused() {
     fs::remove_dir_all(&target).unwrap();
 }
 
-/// Runs `script` with `sh`, its apt lists directory moved to `lists`, with
-/// `args` as its positional arguments, and returns what it printed.
-fn run_with_lists(script: &str, lists: &std::path::Path, args: &[&str]) -> String {
-    let script = script.replace("/var/lib/apt/lists", lists.to_str().unwrap());
-    let ran = crate::Command::new("sh")
-        .args(["-c", &script, "sh"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(ran.status.success(), "{ran:?}");
-    String::from_utf8(ran.stdout).unwrap()
-}
-
-/// A fresh apt lists directory for one shell test, holding `entries`.
-fn lists_dir(name: &str, entries: &[&str]) -> std::path::PathBuf {
-    let lists = std::env::temp_dir().join(format!(
-        "ironafs-xtask-cell-lists-{name}-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&lists);
-    fs::create_dir(&lists).unwrap();
-    for entry in entries {
-        fs::write(lists.join(entry), b"planted").unwrap();
-    }
-    lists
-}
-
+#[cfg(unix)]
 #[test]
 fn remove_sources_removes_hidden_lists_too() {
-    let lists = lists_dir(
-        "remove",
-        &["visible_Packages", ".hidden_Packages", "..dotted"],
-    );
-    let remove = format!("{REMOVE_SOURCES}{LEFT_BEHIND}");
+    let (root, lists) = scratch_with("remove-lists", "lists");
+    for entry in ["visible_Packages", ".hidden_Packages", "..dotted"] {
+        fs::write(lists.join(entry), b"planted").unwrap();
+    }
 
-    let left = run_with_lists(&remove, &lists, &[]);
+    let ran = run_script(REMOVE_SOURCES, SET_LISTS, &lists, &[], &root);
 
-    assert_eq!(left, "");
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(String::from_utf8(ran.stdout).unwrap(), "");
     assert_eq!(fs::read_dir(&lists).unwrap().count(), 0);
-    fs::remove_dir_all(&lists).unwrap();
+    fs::remove_dir_all(&root).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn left_behind_reports_a_hidden_list() {
-    let lists = lists_dir("left", &[".hidden_Packages", "..dotted"]);
+    let (root, lists) = scratch_with("left-lists", "lists");
+    for entry in [".hidden_Packages", "..dotted"] {
+        fs::write(lists.join(entry), b"planted").unwrap();
+    }
 
-    let left = run_with_lists(LEFT_BEHIND, &lists, &[]);
+    let ran = run_script(LEFT_BEHIND, SET_LISTS, &lists, &[], &root);
 
+    assert!(ran.status.success(), "{ran:?}");
     let lists = lists.to_str().unwrap().to_owned();
     assert_eq!(
-        left,
+        String::from_utf8(ran.stdout).unwrap(),
         format!("{lists}/.hidden_Packages\n{lists}/..dotted\n")
     );
-    fs::remove_dir_all(&lists).unwrap();
+    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

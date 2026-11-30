@@ -8,6 +8,8 @@
 
 use std::ffi::OsString;
 use std::fs;
+#[cfg(unix)]
+use std::path::Path;
 use std::path::PathBuf;
 
 use ironafs_test_support::{Property, Source};
@@ -1996,4 +1998,49 @@ fn parse_measured_refuses_a_line_that_is_not_a_measurement() {
             );
         },
     );
+}
+
+/// A fresh scratch directory for one shell test, named for `test` and this
+/// process, with an empty subdirectory `child` under a parent whose name
+/// holds a space, so a script that split a path on spaces would miss it.
+/// Both are returned: the root first.
+///
+/// Only on Unix: see [`run_script`].
+#[cfg(unix)]
+pub(in crate::cell) fn scratch_with(test: &str, child: &str) -> (PathBuf, PathBuf) {
+    let root = crate::fixture::fresh_dir(&std::env::temp_dir(), &format!("cell-{test}")).unwrap();
+    fs::create_dir_all(root.parent().unwrap()).unwrap();
+    // A plain create: a directory already there is an error, not reused.
+    fs::create_dir(&root).unwrap();
+    let dir = root.join("with space").join(child);
+    fs::create_dir_all(&dir).unwrap();
+    (root, dir)
+}
+
+/// Runs `script`, a builder script that starts with the line `set`
+/// (`<name>=<path>`), with the host's `sh` in `cwd`: the line is left off
+/// and `dir` is given as the variable `<name>` in the environment, so the
+/// script reads it quoted, as it reads its own path, and the rest of its
+/// text runs as written. `args` are its positional arguments.
+///
+/// Only on Unix: these tests run the scripts with the host's `sh`, which a
+/// Windows host need not have; the scripts themselves only ever run in a
+/// Linux builder.
+#[cfg(unix)]
+pub(in crate::cell) fn run_script(
+    script: &str,
+    set: &str,
+    dir: &Path,
+    args: &[&str],
+    cwd: &Path,
+) -> std::process::Output {
+    let body = script.strip_prefix(set).unwrap();
+    let (name, _) = set.split_once('=').unwrap();
+    crate::Command::new("sh")
+        .args(["-c", body, "sh"])
+        .args(args)
+        .env(name, dir)
+        .current_dir(cwd)
+        .output()
+        .unwrap()
 }
