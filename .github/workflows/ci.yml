@@ -153,19 +153,6 @@ jobs:
             "cargo-nextest $NEXTEST_VERSION"|"cargo-nextest $NEXTEST_VERSION "*) ;;
             *) printf 'expected cargo-nextest %s\n' "$NEXTEST_VERSION" >&2; exit 1 ;;
           esac
-          # TEMPORARY plant 3 probe (#232's evidence): the nextest each cargo resolves.
-          cd "$GITHUB_WORKSPACE"
-          for probe_cargo in cargo "$cargo_bin/cargo"; do
-            if ! command -v "$probe_cargo" >/dev/null 2>&1; then
-              printf 'PROBE %s: not found\n' "$probe_cargo"
-              continue
-            fi
-            probe_path=$("$probe_cargo" --list --verbose | awk '$1 == "nextest" { print $NF }')
-            printf 'PROBE %s: nextest at %s\n' "$probe_cargo" "$probe_path"
-            test "$probe_path" -ef "$cargo_bin/cargo-nextest"
-            printf 'PROBE %s: same file as the installed one\n' "$probe_cargo"
-            printf 'PROBE %s: %s\n' "$probe_cargo" "$("$probe_cargo" nextest --version | head -n 1)"
-          done
       - name: Prove mem-wipe's stores survive the release profile, x86_64 and aarch64 Linux
         # Each glibc target must report passed: a MISSING line exits 0 but
         # proves nothing. The musl targets are proved in their os-linux lanes.
