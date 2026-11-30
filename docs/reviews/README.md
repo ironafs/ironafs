@@ -103,6 +103,7 @@ the evidence that refutes it.
 | [2026-11-29-220-rescan-followups-2](2026-11-29-220-rescan-followups-2.md) | Issues #223, #224, #218, #160 and part of #231: the second batch of #220's consistency rescan follow-ups |
 | [2026-11-29-47-apt-trust](2026-11-29-47-apt-trust.md) | Issue #47: the test cell verifies the snapshot's signed index and bootstraps APT trust from a pinned CA package |
 | [2026-11-29-per-account-identities-briefs](2026-11-29-per-account-identities-briefs.md) | Issue briefs: separate AFS identities for one local account on Linux (the tracking issue and its stage A) |
+| [2026-11-30-265-readme-refresh](2026-11-30-265-readme-refresh.md) | PR #265: the README describes what is on `main` (part of #174) |
 
 ADRs carry their review records in their own Review sections
 ([docs/adr/](../adr/README.md)).
