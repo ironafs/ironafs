@@ -17,7 +17,7 @@ commit that updates this record) answers it. A further fresh read, at
 change (2026-11-29, "workflow change: split as recommended"): fix round 10
 (`da808ce` and the commit that updates this record) keeps the seat and
 role rules and removes the patch-and-sandbox protocol, which moves to the
-patch protocol issue (#TBD). A fresh read at `fd9953c` passed with eight
+patch protocol issue (#282). A fresh read at `fd9953c` passed with eight
 minors; fix round 11 (`6431711` and the commit that updates this record)
 fixes seven of them and leaves the eighth, the unfilled issue number,
 open until that issue is filed. Under the stop rule no further review
@@ -30,7 +30,7 @@ This section describes the change as it now stands, after fix round 11.
 - `docs/workflow.md` §2 says GLM may implement code (owner, 2026-11-29),
   but implements nothing until a separate change sets out how its code is
   received, checked and run. That change is tracked in the patch protocol
-  issue (#TBD). Until it lands, no implementation task goes to GLM, its
+  issue (#282). Until it lands, no implementation task goes to GLM, its
   implementation role row is marked "not yet in use", and "Model routing"
   gives GLM no implementation pin.
 - `docs/workflow.md` §2 counts retained writing and any implemented
@@ -70,8 +70,8 @@ hooks' handling, the rule 15 red-then-green sequence for patches, and a
 major in that protocol, and the sandbox it describes does not exist yet.
 Fix round 10 removes all of it, and the review-lanes skill's loopback
 grant that came with it. The protocol's findings stay below as history
-and are to become inputs to the patch protocol issue (#TBD), which is not
-filed yet. The protocol's last text, at `7f2dd6c`, was in `docs/workflow.md`
+and are inputs to the patch protocol issue (#282), filed on 2026-11-30.
+The protocol's last text, at `7f2dd6c`, was in `docs/workflow.md`
 §2 and §5 and in the review-lanes skill.
 
 ## Seats and verdicts
@@ -647,9 +647,9 @@ acceptance evidence for each fix is the corrected text named below.
 4. **Minor, GLM.** The patch protocol issue is "#TBD" in `docs/workflow.md`
    §2, `AI.md`, ADR 0002's correction and this record, so the gate and the
    home of the split-out findings point at an unnamed issue. Origin: fix
-   round 10. Kind: consistency between parts. Open: the placeholder stays
-   until the issue is filed, and the controller then fills the number
-   everywhere it appears. The change does not merge with it unfilled.
+   round 10. Kind: consistency between parts. Closed: the issue was filed
+   as #282 on 2026-11-30, and the controller filled its number in
+   everywhere the placeholder stood.
 5. **Minor, GLM.** §2 said "Model routing" gives GLM no implementation
    pin, while the strongest row, which names promoted implementation,
    has a GLM pin. Origin: fix round 10. Kind: consistency between parts.
@@ -880,7 +880,7 @@ comes before the pull request is marked ready.
 
 ## The patch protocol issue's brief
 
-This change points to "the patch protocol issue (#TBD)". Its brief went
+This change points to "the patch protocol issue (#282)". Its brief went
 past two fix rounds, so under `docs/workflow.md` §3 step 3 it is filed
 only once this record holds its reviews, two counts, its convergence notes
 and permissions. This section records them. All reviews ran on
@@ -945,13 +945,17 @@ how the calibration is carried. Then they closed.
   helpers, not seats, and are not counted; with them there were 10 runs.
   One brief is filed, so the count is 8 per brief.
 - **Acceptance defects found later, at pickup or in code review: none
-  yet.** The brief is not filed.
+  yet.** The brief was filed as #282 on 2026-11-30 and is not yet
+  picked up.
 
 ### Filing order
 
 This change is opened as a draft pull request. The issue is filed citing
 that pull request's number. The issue's number then replaces "#TBD" in
-this change before it merges.
+this change before it merges. Done: this change is #280, and the issue
+was filed as #282 on 2026-11-30, with the owner's approval of its exact
+text (SHA-256 prefix `ed86cc039df8937b`); its body read back from GitHub
+is identical.
 
 ## Unverified
 
@@ -965,8 +969,6 @@ this change before it merges.
 - GLM's read at `fd9953c` covers the candidate through fix round 11 only
   because round 11 fixes that seat's own minors; no seat read round 11's
   text itself.
-- The patch protocol issue is not filed, so its number is still "#TBD"
-  (finding 4 of the read at `fd9953c`, open).
 - No GLM implementation launcher, patch handoff or sandbox exists, and
   none was run. That is why the protocol was split out.
 - The author of fix round 7 did not see the `glm-5.3` read's output. Its

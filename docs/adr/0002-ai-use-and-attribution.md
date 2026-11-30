@@ -519,7 +519,7 @@ usage-billed. The list of ids is unchanged.
 
 Correction, 2026-11-29, changing no decision: GLM may also write code
 (owner, 2026-11-29), but only after a separate change sets out how its
-code is received, checked and run (the patch protocol issue, #TBD;
+code is received, checked and run (the patch protocol issue, #282;
 `docs/workflow.md` §2). The Context's
 roles line is the roles at acceptance; `docs/workflow.md` §2 gives the
 current assignments. The `glm` agent id covers both of GLM's roles.

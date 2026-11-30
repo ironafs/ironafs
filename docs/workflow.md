@@ -68,7 +68,7 @@ either counts as the OpenAI lane wherever a rule names it (embargoed work
 included). GPT code is written only through the codex CLI. GLM may also
 implement code (owner, 2026-11-29), but it implements nothing until a
 separate change sets out how its code is received, checked and run. That
-change is tracked in the patch protocol issue (#TBD). Until it lands, no
+change is tracked in the patch protocol issue (#282). Until it lands, no
 implementation task goes to GLM: its cells in the implementation rows of
 "Model routing" below show "—", and the GLM pin in the strongest row does
 not cover promoted implementation.
@@ -79,7 +79,7 @@ not cover promoted implementation.
 | **Implementer** | Claude Code subagents, Opus 5.5 | Dispatched by the controller, one task at a time, with a written brief, test first. The default from M2a: the designs are Claude-written, so Claude implementing keeps one author family and leaves GLM and GPT free for the required and security seats. |
 | **Implementer for extra capacity** | codex CLI, `gpt-6.2-sol` | `codex exec` with a written brief, on a task separate from Claude's; `medium` effort for mechanical I/P work, `high` for S and R. Its seats are chosen under "Seats by class", which excludes OpenAI and every other family that wrote any of the change. |
 | **Implementer when codex is out of quota** | agy CLI (Gemini) | Same brief; a session allowlist that denies git. Brief paths must sit inside `--add-dir`. |
-| **Implementer (GLM), not yet in use** | GLM | No task goes to GLM until the patch protocol issue (#TBD) lands its change (above). When one does, its required seats follow "Seats by class", which skips Zhipu, and it goes to GLM only if Zhipu held none of its pre-code contract or design seats. |
+| **Implementer (GLM), not yet in use** | GLM | No task goes to GLM until the patch protocol issue (#282) lands its change (above). When one does, its required seats follow "Seats by class", which skips Zhipu, and it goes to GLM only if Zhipu held none of its pre-code contract or design seats. |
 | **First reviewer of implemented code** | GLM (`glm-review`), for code it did not write | Headless Claude Code on Z.ai's endpoint, read-only. The model and effort come from §2, "Model routing". This is the default; the seat for any change follows "First reviewer, by author" under "Seats by class", which skips GLM when Zhipu wrote any of the change. |
 | **Second family when the class needs two** | GPT read-only, Gemini Carbon via agy (`gemini-review`), DeepSeek (`deepseek-review`) or a Claude seat, whichever wrote none of the change and is not already the first reviewer | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
 | **Design, rulings, research, refutations on work codex did not write** | GPT read-only: `codex exec -s read-only -m gpt-6.2-sol - < brief.md`; `-m gpt-6.2-astra -c model_reasoning_effort=xhigh` for the strongest row (§2, "Model routing"); either may run through `openai_lane.py` on the API credit (above) | GLM second when a second view is needed and Zhipu wrote none of the work, at the model and effort for that seat in §2, "Model routing". |
@@ -114,7 +114,7 @@ is in the change; such a family may hold a required seat, and the review
 record says what its earlier part was. Outside contributors' declared
 tools count. Most code is written by Claude Code subagents the controller
 dispatches; codex adds capacity on separate tasks, and GLM may once the
-patch protocol issue (#TBD) lands.
+patch protocol issue (#282) lands.
 
 **First reviewer, by author.** The table is an order of preference. Skip every
 family that wrote any part of the change under the rule above. Each row's own order comes first;

@@ -67,7 +67,7 @@ the defaults above change, this table changes in the same commit.
 | Implementer | Anthropic | `claude-code` (subagents the controller dispatches) |
 | Implementer for extra capacity | OpenAI | `codex` |
 | Implementer when codex is out of quota | Google | `agy` |
-| Implementer, not yet in use (the patch protocol issue, #TBD, comes first) | Zhipu | `glm` |
+| Implementer, not yet in use (the patch protocol issue, #282, comes first) | Zhipu | `glm` |
 | Design, research, rulings (read-only) | OpenAI | `codex` |
 | First reviewer of implemented code it did not write | Zhipu | `glm` |
 | Second review family where the class needs two | OpenAI, Google, DeepSeek or Anthropic, whichever wrote none of the change and is not already the first reviewer | `codex` (read-only), `gemini`, `deepseek`, `claude-code` |
@@ -119,7 +119,7 @@ its exact commit message, and nothing lands without their approval.
 | GPT-6.2 Sol (OpenAI, via codex; read-only seats also via the API) | | yes (extra capacity, separate tasks; codex CLI only) | yes, read-only | yes, read-only, never codex's own work | no: Astra takes GPT's security seats |
 | GPT-6.2 Astra (OpenAI, via codex; read-only seats also via the API) | | after two recorded failures on the same defect | the strongest seats: judgements, class R designs, architecture ADRs, load-bearing research synthesis | judgements | yes, the default GPT security seat |
 | Gemini 4 Carbon (Google, via agy) | | when codex is out of quota | | yes, second family | yes, at `gemini-4-carbon-medium`, when its family wrote none of the change under `docs/workflow.md` §2 ([record](docs/reviews/2026-11-22-gemini-security-seat.md)) |
-| GLM (Zhipu) | | not yet: only after the patch protocol issue (#TBD) lands its change | second view | yes, first reviewer | yes, when its family wrote none of the change under `docs/workflow.md` §2 |
+| GLM (Zhipu) | | not yet: only after the patch protocol issue (#282) lands its change | second view | yes, first reviewer | yes, when its family wrote none of the change under `docs/workflow.md` §2 |
 | DeepSeek V4.1 Flash (DeepSeek) | | | research | yes, second family, off-peak (paid) | |
 
 When two seats disagree and the evidence does not settle it, a third
