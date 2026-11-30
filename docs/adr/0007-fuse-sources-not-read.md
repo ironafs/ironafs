@@ -355,7 +355,7 @@ seat ruled that a superseding decision is needed, and the owner decided
 (2026-11-30) that this ADR partly supersedes N31, point 2. Resolved by
 decision 3.
 
-### The supersession sweep, as proposed
+### The supersession sweep at the proposal
 
 The sweep of `docs/adr/README.md`, "Changing a decision", run on `main` at
 `8c0cbad`. Superseded rules: R1, the barred list; R2, the facts-source
@@ -470,8 +470,8 @@ group:
 - **A3,** `docs/specs/xdr.md`, line 98 (the name codec, ADR 0004, L24 and
   L25): a citation of decisions decision 3 does not touch. Unchanged.
 - **A4,** `docs/adr/README.md`'s index row for ADR 0004: its status column
-  gains "partly superseded by 0007 (N31, point 2)" at acceptance
-  (criterion 3, PROPOSED).
+  gained "partly superseded by 0007 (N31, point 2)" at acceptance
+  (`81514f7`, 2026-11-30).
 - **A5, by exclusion:** every hit in none of A1 to A4, B or C names ADR
   0004 or a part of it and does not cite or restate N31, point 2.
   Unchanged.
@@ -588,19 +588,10 @@ proposal:
     header edition registered, or an observation of LSEEK on that
     kernel.
 
-**What criterion 3 still owes.** After the owner accepts this ADR's text
-and the dated acceptance edits are on the head, issue #279's criterion 3
-repeats the sweep on that head: the searches, with the widened keys
-above and the N31 and ADR 0004 keys, over every tracked file; the full-file discovery read of the list
-above and of every changed or added path; a full read, INSPECTED, of
-every file of the inventory, historical records included, so that each
-disposition rests on a full read; the libfuse uses with their lines; and
-the per-actor check. Its searches include the N31 and ADR 0004 keys
-above, and its per-actor check covers decision 3. Issue #279 places those full reads there (criterion
-3: "the inventory, with each file read in full, INSPECTED"), on the
-inspected head after acceptance; this proposal's record (criterion 1)
-says what was read and by whom, and the full read of the historical
-records is not done for it.
+**Criterion 3.** The full reads this proposal's record did not do,
+historical records included, were done on the inspected revision after
+acceptance: "Pre-landing sweep (criterion 3)", at the end of this
+section.
 
 **Inventory.** Put there by: S, a hit of the first search run (at
 `8c0cbad`, Rust files left out) on the passage concerned, or for
@@ -612,8 +603,8 @@ R1 to R4 as above; NR, a "not read" note; NC, a "contains no code from"
 statement; SA, the similarity audit; P, a pointer to ADR 0001.
 
 *Active instructions and descriptions, changed in this pull request.*
-Each edit is in the file's own voice. PROPOSED until the review rounds
-close.
+Each edit is in the file's own voice. Accepted with this ADR on
+2026-11-30.
 
 | File | Put there by | What it states or points to | Disposition |
 |---|---|---|---|
@@ -626,7 +617,7 @@ close.
 | `docs/specs/fuse-codec.md` | S, K, D | NR: section 12; section 13, Q1 and Q4 | Annotated: the two sources are never read for it (ADR 0007). Q1 names what settles the entry-type values, and Q4 the observation of a refused INIT (decision 1, point 7) |
 | `docs/specs/vfs-contract.md` | S, K, D | NR: section 12 | Annotated: the two sources are never read for it (ADR 0007) |
 | `docs/research/README.md` | S, K, D | R1, R2, R4, P | Updated: no note reads the two sources or names their files, functions or internal identifiers; FUSE questions are measured |
-| `docs/adr/README.md` | S, K, D | R1, NC, P: the firm rule's wording; ADR 0001's index row | Updated: the firm rule names ADRs 0001 and 0007; a row for 0007, `proposed`. ADR 0001's index title is unchanged: it describes ADR 0001's own content, which is not rewritten; the row's status column changes at acceptance (criterion 3, PROPOSED) |
+| `docs/adr/README.md` | S, K, D | R1, NC, P: the firm rule's wording; ADR 0001's index row | Updated: the firm rule names ADRs 0001 and 0007; a row for 0007, accepted 2026-11-30. ADR 0001's index title is unchanged: it describes ADR 0001's own content, which is not rewritten; the status columns of the rows for 0001 and 0004 changed at acceptance (`81514f7`) |
 | `docs/adr/0002-ai-use-and-attribution.md` | S, K, D | R3, R4, P: "Provenance of AI output", the brief rule | Annotated: one sentence after the brief rule points to ADR 0007; a correction entry in its Review section. Its decision is unchanged |
 | `.claude/skills/review-lanes/SKILL.md` | S, K, D | R1, R3, SA, P: brief template, item 7 | Updated: no seat is given, sent to or reads the two sources, and no brief names their files, functions or internal identifiers; a FUSE brief names the two categories, which names nothing inside them; no audit against them |
 | `.claude/skills/rust-review/SKILL.md` | S, K, D | R1, P: item 5, and the opening pointer | Updated: item 5, nothing from the two sources, which are not read either; the opening names ADR 0007. Item 18's "never C Rx, ADR 0001" is linking, unchanged |
@@ -646,10 +637,10 @@ a record of what was read for one document.
 
 | File | Put there by | What it states or points to | Disposition, with reason |
 |---|---|---|---|
-| `docs/adr/0001-licence-and-dont-copy.md` | S, K, D | R1 to R4, SA, NC: the superseded ADR | Annotated by its status line at acceptance (property 6; criterion 3, PROPOSED). Its text is not rewritten |
+| `docs/adr/0001-licence-and-dont-copy.md` | S, K, D | R1 to R4, SA, NC: the superseded ADR | Annotated by its status line at acceptance (property 6; `81514f7`, 2026-11-30). Its text is not otherwise rewritten |
 | `docs/adr/0004-architecture-1-core.md` | S, D | R2, R4, P: C6; libfuse material | Unchanged: C6, point 3's route is for rxkad (AFS source); C6, points 1 and 2, point to ADR 0001 as a whole. The libfuse uses rest on allowed sources ("libfuse material in live use", below) |
 | `docs/adr/0004-architecture-2-os-layers.md` | S, D | P (distribution, test tools), L19, point 1 (SMB); libfuse material | Unchanged: the pointers are to unchanged parts; L19 concerns SMB implementations. The libfuse uses rest on allowed sources ("libfuse material in live use", below); line 2039 is a rejected alternative, rule 21 |
-| `docs/adr/0004-architecture-4-negotiation.md` | S, D | R2, R4, NR, P: N25, point 5; N31 | Partly superseded: N31, point 2, by decision 3; its text is not rewritten, and ADR 0004's status line and index row say so at acceptance (criterion 3, PROPOSED). N25, point 5, concerns observation of AFS servers: unchanged |
+| `docs/adr/0004-architecture-4-negotiation.md` | S, D | R2, R4, NR, P: N25, point 5; N31 | Partly superseded: N31, point 2, by decision 3. Annotated at acceptance: its status line and a one-line note at N31 (`a3b665a`), with ADR 0004's overview status line and index row (`81514f7`); N31's own text is not rewritten. N25, point 5, concerns observation of AFS servers: unchanged |
 | `docs/adr/0005-ironafs-os.md` | S, D | P: System Libraries, "Out of scope" (the kernel is not linked), "Releases"; "not read for this ADR" about documents | Unchanged: unchanged parts of ADR 0001; the platform classification stays whole (decision 1, point 3) |
 | `docs/adr/0006-rx-unprotected-packets.md` | D; S* only | R2: facts-only citation of the Rx draft | Unchanged: a citation practice for an AFS document, no rule about these sources |
 | `docs/adr/template.md` | D | "the don't-copy rule" as an example of a Firm decision | Unchanged: it names the rule's class, not its content; `docs/adr/README.md`'s wording, which it points to, is updated |
@@ -802,3 +793,138 @@ every other interface-definition file stays barred (decision 3).
     Decision 3 does not apply: Dependabot takes no wire fact from any
     header or document, and its updates change no specification's
     sources. No change.
+
+### Pre-landing sweep (criterion 3)
+
+**The inspected revision** is `cbfe22d`: the accepted text (`ec4ce49`),
+the dated acceptance edits (`81514f7`, `a3b665a`), and one fix of a
+stale sentence in ADR 0004's correction entry (`cbfe22d`). The diff from
+`cbfe22d` to the commit that adds this record changes only this Review
+section and the per-line hit list
+[docs/reviews/2026-11-30-adr-0007-n31-sweep-hits.md](../reviews/2026-11-30-adr-0007-n31-sweep-hits.md),
+which is part of this record (EXECUTED by the author before committing:
+`git diff --stat cbfe22d`, two files; every changed line of this file
+lies after the "Review" heading).
+
+**Searches.** EXECUTED by the maintainer's session on the development
+machine, over every tracked file, `git grep -n -i -F -e '<key>' <rev>`
+for 43 keys: the first run's 26, the five widened keys (`don't-copy`,
+`were read`, `implementation's source`, `ADR 0007`, `libfuse`), `0007`,
+the nine N31 keys, `ADR 0004` and `0004`. Run at `a3b665a`
+(2026-11-30T18:33:36Z) and at `cbfe22d` (2026-11-30T19:11:20Z); the two
+runs differ only by the stale line `cbfe22d` removed (`ADR 0007` 59 and
+58 lines, `0007` 185 and 184). Lines (files) at `cbfe22d`: `AF_RXRPC` 22
+(9); `kafs` 21 (9); `AuriStor` 45 (21); `don't copy` 21 (13);
+`don't-copy` 25 (15); `dont-copy` 26 (21); `Facts, not expression` 5
+(2); `other implementations and observed behaviour` 1 (1); `source in
+prompts` 3 (2); `model's prompt` 6 (5); `in a prompt` 3 (1); `Specs from
+source` 3 (2); `specification from source` 4 (1); `specifications from
+source` 2 (1); `from source` 16 (7); `not read` 152 (68); `was read` 68
+(42); `were read` 37 (29); `implementation's source` 45 (29); `ADR 0001`
+200 (58); `0001` 271 (80); `ADR 0007` 58 (30); `0007` 184 (38);
+`contains no code` 6 (4); `no code from` 13 (10); `ported` 912 (193);
+`translated` 17 (10); `clean-room` 26 (14); `clean room` 9 (5);
+`similarity audit` 16 (4); `IPL` 290 (66); `libfuse` 99 (26); `N31` 125
+(19); `interface-definition` 19 (11); `interface definition` 43 (26);
+`type definition` 10 (7); `generated definition` 19 (11);
+`implementation history` 13 (10); `allowlisted specification passage`
+12 (10); `Evidence for any wire fact` 4 (3); `black-box fixture` 20
+(12); `ADR 0004` 1,019 (148); `0004` 1,185 (164). The output is kept with
+the maintainer's records. The per-line hit list of `ADR 0004` and
+`0004` was regenerated at `cbfe22d` (EXECUTED by the author at
+2026-11-30T19:14:16Z; its commands are in it): `ADR 0004`, 1,019 lines
+(A1 32, A2 1, A3 1, A5 813, C 172); `0004`, 1,185 lines (A1 35, A2 1, A3
+1, A4 1, A5 856, B 24, C 267). Every line is in exactly one group, and
+no A5 line contains "N31".
+
+**Read in full.** INSPECTED, every line to the last, of 336 files: every
+file with a search hit (316), every path changed since `8c0cbad` (33),
+and the 89 files of the discovery list. The readers, given only their
+slice and the exclusion of the barred sources:
+
+- GLM 5.4, high effort, through the GLM lane, 14 slices, 217 files, each
+  run passing the lane's gate (served model `glm-5.4`), at `a3b665a`;
+- Claude Sonnet subagents of the maintainer's session, 13 slices, 119
+  files, at `a3b665a`;
+- `docs/adr/0004-architecture.md` read again in full at `cbfe22d` by a
+  Claude Sonnet subagent, for the one changed line.
+
+Each report lists every file with the last line read, checked by the
+maintainer's session against the files' line counts, and every hit with
+whether it is consistent with this ADR. No report shows content from the
+barred sources. The reports are kept with the maintainer's records.
+
+**Inventory, on full reads.** Every file of the inventory above,
+historical records included, now rests on a full read. Its dispositions
+stand, except for what acceptance did:
+
+- ADR 0001: annotated by its status line (`81514f7`), no other change.
+- ADR 0004: the overview's status line names this ADR (`81514f7`); its
+  correction entry is dated and its stale sentence fixed (`cbfe22d`);
+  part 4's status line and a one-line note at N31 (`a3b665a`).
+- ADR 0002: its correction entry is dated (`81514f7`).
+- `docs/adr/README.md`: the rows for 0001, 0004 and 0007 (`81514f7`).
+- `docs/reviews/2026-11-30-adr-0007-n31-sweep-hits.md`, new: part of
+  this record; `docs/reviews/README.md`: its index row. Both are
+  historical records.
+
+The readers marked no inconsistent hit in a file outside the inventory.
+Their hits in the files under "Other search hits", and in the Rust files
+of the all-file runs, are matches in another sense, as recorded above.
+
+**libfuse material in live use,** at `cbfe22d`. Each rests on an allowed
+source (decision 1, point 2), so none carries a measurement gap and none
+needs a blocker link. The lines that cite libfuse or a claim record row
+sourced from it (DES-023, DES-024, DES-026, DES-029 to DES-032 from its
+public header files; DES-035 from the mount.fuse3(8) man page; DRV-065,
+DRV-066, DRV-069 and DRV-070 from its published API documentation;
+DRV-072 from its published README): ADR 0004, part 1, lines 20 to 22,
+570, 624, 905, 1059, 1061, 1063 and 2086; part 2, lines 17, 39, 41, 46,
+48, 52, 53, 57, 58, 60, 73, 77, 81, 257, 280, 303, 325, 328, 345, 348,
+376, 377, 412, 2032 and 2034; part 3, line 843; part 4, lines 91, 93,
+1489, 1502 and 1803; `docs/specs/fuse-codec.md`, lines 404 and 778. Every
+other mention of libfuse in an active file states this ADR's rule (the
+barred implementation files, or the allowed public headers and
+documentation), or says IronAFS contains no code from it. The research
+notes' mentions are historical: package versions, and the mount.fuse3(8)
+man page.
+
+**What the readers marked, and how each is resolved.**
+
+1. This ADR's sweep record still said "proposed" and "PROPOSED" after
+   acceptance: corrected in this commit (the sweep heading, group A4,
+   "Criterion 3", the changed-files table's lead, and the rows for
+   `docs/adr/README.md`, ADR 0001 and ADR 0004, part 4).
+2. The 2026-11-18 platform-support research note names, among the
+   sources it read, a file of a vendor kernel's FUSE implementation
+   (line 359). A historical record that predates the rule: not
+   rewritten. Its place in the inventory and the status of the two
+   claims that use facts from that kernel (PLT-031 and PLT-M10) stand as
+   recorded above; a full read confirms it.
+3. ADR 0004's overview, lines 823 to 827: the evidence of the
+   2026-11-21 amendment summarises N31 without decision 3. A dated
+   Review entry: not rewritten. The overview's and part 4's status lines
+   and the note at N31 carry the change.
+4. Cross-references checked: part 1's status line need not name this
+   ADR, because part 1 holds no N31; the ADR 0004 decisions that the
+   seams specification, the coding standards and ADR 0006 cite are not
+   N31; the claim ids part 1 cites for FUSE behaviour are those of the
+   libfuse list above, or the kernel's UAPI header (DES-022).
+5. A reader found `docs/reviews/README.md`, line 106, absent from the
+   hit list made at `eeb5c52`, before that line existed: the list
+   regenerated at `cbfe22d` holds it, in group C.
+6. Readers could not confirm from historical records alone whether an
+   interface header they cite is registered: registration is what
+   decision 3 requires before use, and the one unregistered edition in
+   live use is recorded under PLT-031 and PLT-M10 above.
+
+**Per actor,** at `cbfe22d`, for decisions 1 to 3: the table under "Per
+actor" above holds. Every instruction it names was read in full, and
+each was marked consistent with this ADR: `AGENTS.md`, `CONTRIBUTING.md`,
+`AI.md`, the pull request and design-question templates, the
+`review-lanes`, `rust-review`, `phase-lifecycle`, `land-change` and
+`wire-format` skills, `docs/specs/README.md` and
+`docs/research/README.md`. The bots' configuration
+(`.github/workflows/ci.yml`, `.github/dependabot.yml`) is unchanged
+since `8c0cbad` and was read in full; the dispositions above stand.
+
