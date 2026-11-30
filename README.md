@@ -30,10 +30,10 @@ Website: <https://www.ironafs.org>
 
 The AFS clients in wide use run in the kernel. OpenAFS and AuriStor ship
 their own kernel components: a module on Linux, a kernel extension on
-macOS, a driver on Windows. Linux also has kAFS, an AFS client built into
-the kernel itself, for Linux only. (OpenAFS also includes an experimental,
-read-only FUSE client.) Kernel code from outside the operating system is
-getting harder to ship:
+macOS, a driver on Windows. Linux also has kafs, an AFS client built into
+the kernel itself, for Linux only. (OpenAFS also includes a FUSE client,
+which Debian packages as experimental and read-only.) Kernel code from
+outside the operating system is getting harder to ship:
 
 - **On macOS,** third-party kernel extensions need Reduced Security on Apple
   silicon, set by the user in Recovery. Apple's user-space alternative for
@@ -71,9 +71,9 @@ and [AFS clients without kernel code](docs/research/2026-11-18-driverless-afs-cl
   differences matter most:
   - **No PAGs, for now.** On Linux and macOS a local account has one AFS
     identity per cell: a second login, a batch job or an admin token
-    replaces the account's token. On Windows each logon session has its
-    own tokens. Separate identities for one account on Linux, without
-    kernel code, are being researched.
+    replaces the account's token. On Windows each logon session is planned
+    to have its own tokens. Separate identities for one account on Linux,
+    without kernel code, are being researched.
   - **Nothing in AFS gains local privileges.** Set-uid and set-gid bits
     and device files in a cell grant nothing on the local machine.
 - **Share as much as possible.** One core does everything that is not
@@ -93,8 +93,8 @@ and [AFS clients without kernel code](docs/research/2026-11-18-driverless-afs-cl
   be less safe: mainstream cryptography, and each operating system's own
   interfaces. Today the workspace has no third-party crate at all. Testing
   adds one exception, the fuzzing engine's binding (`libfuzzer-sys`, pinned
-  in the separate `fuzz/` crate). Every dependency is a recorded decision by
-  the maintainer. The reasons are
+  in the separate `fuzz/` crate, with the nine crates it brings). Every
+  dependency is a recorded decision by the maintainer. The reasons are
   supply-chain security and code anyone can audit (rule 21 of the
   [coding standards](docs/coding-standards.md)).
 
@@ -254,8 +254,8 @@ your own sign-off, and answer for the change
   code, tests and layout.
 - [docs/specs/](docs/specs/README.md): the specifications the code is
   written from, with their sources.
-- [docs/reviews/](docs/reviews/README.md): how each change was reviewed,
-  finding by finding.
+- [docs/reviews/](docs/reviews/README.md): which models reviewed each
+  change, what they found and what was done.
 - [docs/research/](docs/research/): the research the decisions rest on.
 
 The rules and the specifications come first, on purpose. A filesystem
@@ -271,8 +271,7 @@ cargo run --bin afs
 
 Today this builds a placeholder `afs` binary that prints its version.
 Development uses the exact toolchain pinned in `rust-toolchain.toml`
-(1.100.0). `rust-version` in `Cargo.toml` (1.100) is the minimum. A lower
-minimum is set only once CI tests it.
+(1.100.0). `rust-version` in `Cargo.toml` (1.100) is the minimum.
 
 Run `cargo xtask check` for the local checks (install
 [cargo-nextest](https://nexte.st/) first).
