@@ -320,9 +320,9 @@ pub(super) fn run(
 }
 
 fn failure(case: &'static str, found: Option<&Violation>) -> Error {
-    Error::SelfTest {
-        check: CHECK,
+    Error::self_test(
+        CHECK,
         case,
-        found: found.map(ToString::to_string).into_iter().collect(),
-    }
+        found.map(ToString::to_string).into_iter().collect(),
+    )
 }

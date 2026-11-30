@@ -14,14 +14,18 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::{CHECK, Sampling, SourceFile, Violation, check, renamed_dependencies, source_file};
+use super::{
+    CHECK, Sampling, SourceFile, Violation, check, fixtures, renamed_dependencies, source_file,
+};
 use crate::Error;
 use crate::metadata::Member;
 use crate::rust_source::TokenKind;
 
+const CORE_CRATE: &str = "planted-core";
+
 /// The sampling function the plants use.
 const SAMPLING: &[Sampling] = &[Sampling {
-    krate: "planted-core",
+    krate: CORE_CRATE,
     path: "planted_core::time::deadline_after",
 }];
 
@@ -71,11 +75,11 @@ const PURE_RX: &str = "pub enum Failure { Clock(u8), Rng }\nimpl Failure { pub f
 type Fixture = Vec<Result<SourceFile, Violation>>;
 
 fn core(source: &str) -> Fixture {
-    core_at("src/time.rs", source)
+    vec![fixtures::core(CORE_CRATE, source)]
 }
 
 fn core_at(path: &str, source: &str) -> Fixture {
-    vec![source_file("planted-core", path, false, false, source)]
+    vec![fixtures::core_at(CORE_CRATE, path, source)]
 }
 
 /// The library of check-bans' canary: its constructor lines, taken from
@@ -90,7 +94,7 @@ fn canary_in(krate: &str) -> Fixture {
 }
 
 fn pure(krate: &str, path: &str, source: &str) -> Fixture {
-    vec![source_file(krate, path, true, path == "src/lib.rs", source)]
+    vec![fixtures::pure(krate, path, source)]
 }
 
 /// The production `Rng`'s shape (5.2, point 3): its import and its impl.
@@ -134,13 +138,8 @@ struct Case {
     at: Option<&'static str>,
 }
 
-/// The time crate's error enum, as a pure crate's plants see it.
 fn time_error_enum() -> Fixture {
-    pure(
-        "ironafs-time",
-        "src/wait.rs",
-        "pub enum DeadlineError { Clock(u8), Overflow }\n",
-    )
+    vec![fixtures::time_error_enum()]
 }
 
 const CASES: &[Case] = &[
@@ -1067,9 +1066,5 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
 }
 
 fn failure(case: &'static str, found: &[Violation]) -> Error {
-    Error::SelfTest {
-        check: CHECK,
-        case,
-        found: found.iter().map(ToString::to_string).collect(),
-    }
+    Error::self_test(CHECK, case, found.iter().map(ToString::to_string).collect())
 }

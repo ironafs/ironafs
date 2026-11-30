@@ -841,11 +841,11 @@ type Tamper = fn(&[Built]) -> Result<(), Error>;
 /// crate cargo reported, so that build shows nothing it read.
 fn remove_first_dep_info(reported: &[Built]) -> Result<(), Error> {
     let Some(found) = reported.iter().find(|found| found.triple.name == TOP) else {
-        return Err(Error::SelfTest {
-            check: CHECK,
-            case: "a run whose dependency-info file is gone",
-            found: vec![format!("cargo reported no library of {TOP}")],
-        });
+        return Err(Error::self_test(
+            CHECK,
+            "a run whose dependency-info file is gone",
+            vec![format!("cargo reported no library of {TOP}")],
+        ));
     };
     std::fs::remove_file(&found.dep_info).map_err(Error::path_io(
         "remove dependency-info file",
@@ -1024,11 +1024,7 @@ fn say(output: &mut impl Write, line: &str) -> Result<(), Error> {
 }
 
 fn failure(case: &'static str, found: &[Violation]) -> Error {
-    Error::SelfTest {
-        check: CHECK,
-        case,
-        found: found.iter().map(ToString::to_string).collect(),
-    }
+    Error::self_test(CHECK, case, found.iter().map(ToString::to_string).collect())
 }
 
 /// The sysroot and targets every fixture is built with.

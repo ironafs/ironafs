@@ -91,6 +91,12 @@ pub(crate) const ALLOWLIST: &[&str] = &[
     "aarch64-pc-windows-msvc",
 ];
 
+/// Each musl target and the glibc target of its architecture.
+const MUSL_GNU: [(&str, &str); 2] = [
+    ("x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu"),
+    ("aarch64-unknown-linux-musl", "aarch64-unknown-linux-gnu"),
+];
+
 /// The text of the crate root's guard, which a build for a target whose
 /// cfg set differs from every listed one's reports where the gate is not
 /// run.
@@ -284,9 +290,14 @@ fn expected_for(row: &Row, target: &str) -> Vec<String> {
 
 /// Whether `file` (relative to the crate) is in `module`: `src/<module>.rs`
 /// or under `src/<module>/`.
-fn in_module(file: &Path, module: &str) -> bool {
-    let src = Path::new("src");
-    file == src.join(format!("{module}.rs")) || file.starts_with(src.join(module))
+pub(crate) fn in_module(file: &Path, module: &str) -> bool {
+    file == Path::new("src").join(format!("{module}.rs")) || in_module_directory(file, module)
+}
+
+/// Whether `file` (relative to the crate) is under `src/<module>/`, the
+/// scope of the row's ABI declarations.
+pub(crate) fn in_module_directory(file: &Path, module: &str) -> bool {
+    file.starts_with(Path::new("src").join(module))
 }
 
 /// Compares the crate's files with the copy, for each target in
@@ -1083,7 +1094,7 @@ pub(crate) fn musl_key_uses(path: &Path, text: &str, keys: &BTreeSet<String>) ->
         return Vec::new();
     };
     let allowlist = if path == Path::new("src/lib.rs") {
-        scan::allowlist_range(&tokens)
+        allowlist::allowlist_range(&tokens)
     } else {
         None
     };
@@ -1129,15 +1140,12 @@ pub(crate) fn crate_member(workspace: &Workspace) -> Result<&metadata::Member, E
 /// Returns the violations found, or why the check could not run.
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
     let workspace = metadata::load(None, &[])?;
-    let crate_dir = crate_dir(&workspace)?;
-    let registered = workspace
-        .members
-        .iter()
-        .find(|member| member.name == CRATE)
-        .and_then(|member| member.build_script.as_deref());
+    let member = crate_member(&workspace)?;
+    let crate_dir = &member.dir;
+    let registered = member.build_script.as_deref();
     // Nothing below compiles or runs the script before it is known to be
     // the crate's own `build.rs`, and the compiler before it is the pin.
-    if let Some(problem) = build_script_problem(registered, &crate_dir) {
+    if let Some(problem) = build_script_problem(registered, crate_dir) {
         return Err(rules(&[Violation::Target {
             target: "the build script's gate".to_owned(),
             what: problem,
@@ -1155,9 +1163,9 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     let build_dir = workspace.target_dir.join(PINNED_BUILD_DIR);
     let cfgs = allowlist::target_cfgs(&pinned, &workspace.root)?;
     let (mut violations, unlisted) = target_violations(&pinned, &workspace, &build_dir, &cfgs)?;
-    let (compiled, found) = compiled_files(&pinned, &workspace, &crate_dir, &build_dir)?;
+    let (compiled, found) = compiled_files(&pinned, &workspace, crate_dir, &build_dir)?;
     violations.extend(found);
-    let inventory = match read_inventory(&workspace.root, &crate_dir)? {
+    let inventory = match read_inventory(&workspace.root, crate_dir)? {
         Ok(inventory) => inventory,
         Err(problems) => {
             violations.extend(problems);
@@ -1173,7 +1181,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
                 pinned: &pinned,
                 root: &workspace.root,
                 target_dir: &workspace.target_dir,
-                crate_dir: &crate_dir,
+                crate_dir,
                 cfgs: &cfgs,
             },
             &inventory,
@@ -1181,10 +1189,10 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
             output,
         );
     }
-    violations.extend(outside_violations(&workspace.root, &crate_dir)?);
+    violations.extend(outside_violations(&workspace.root, crate_dir)?);
     let keys = allowlist::musl_keys(&pinned, &workspace.root)?;
-    violations.extend(musl_key_violations(&crate_dir, &keys)?);
-    let (files, unreadable) = crate_files(&crate_dir)?;
+    violations.extend(musl_key_violations(crate_dir, &keys)?);
+    let (files, unreadable) = crate_files(crate_dir)?;
     violations.extend(unreadable);
     violations.extend(compare(&inventory, &files, &compiled));
     if !violations.is_empty() {
