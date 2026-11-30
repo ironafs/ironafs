@@ -5,8 +5,9 @@
 
 Status: proposed (2026-11-30). Raised in issue #279. Class P, with the
 owner's decision. Proposes to partly supersede
-[ADR 0001](0001-licence-and-dont-copy.md): the parts named under "What it
-supersedes". Everything else in ADR 0001 stands.
+[ADR 0001](0001-licence-and-dont-copy.md) and
+[ADR 0004](0004-architecture.md) (N31, point 2): the parts named under
+"What it supersedes". Everything else in ADR 0001 and ADR 0004 stands.
 
 ## Context
 
@@ -61,6 +62,16 @@ file named, unless it says otherwise.
   source out of a prompt does not stop a model reproducing what it has
   memorised (ADR 0001, Context). Facts are kept apart from expression for
   that reason (ADR 0001, "Facts, not expression" and "AI models").
+- **ADR 0004, N31 (Firm), "Evidence for any wire fact",** point 2: a wire
+  fact is "never from implementation history, interface-definition files,
+  generated definitions, or live-cell captures holding credentials or
+  private data" (`docs/adr/0004-architecture-4-negotiation.md`). The
+  point has no qualifier. `docs/specs/README.md`, rule 14, applies it to
+  every wire fact, and register row E54 applies it to a published draft's
+  type-definition sections. Since 2026-11-21 the FUSE codec has taken its
+  layouts from E70, E71 and E74, which the register calls interface
+  definitions the kernel publishes to user space: a tension with N31's
+  wording on `main` before this proposal. Decision 3 resolves it.
 - **ADR 0001's decisions carry no mark,** so they count as firm, and a
   firm decision changes only by a superseding ADR (`docs/adr/README.md`,
   "Firm and working decisions"). Naming a further body of source in the
@@ -162,7 +173,37 @@ allowed source or an observation (`docs/specs/README.md`, "Sources and
 provenance", rule 5), which a review seat checks without reading the
 barred code. This ADR proposes no other FUSE-layer assurance.
 
+### 3. The kernel's UAPI headers are a route for FUSE wire facts
+
+**Firm** (it changes a Firm decision, ADR 0004, N31).
+
+1. ADR 0004, N31, point 2, does not bar the interface headers an
+   operating system publishes to user space, once the register of
+   editions records them: today E70, E71 and E74. They are DOCUMENTATION
+   (`docs/specs/README.md`, "Sources and provenance", rule 2), and their
+   allowlisted passages are allowlisted specification passages under
+   N31, point 1.
+2. The rest of N31, point 2, stands: AFS and Rx interface definitions,
+   the type-definition sections of published AFS and Rx drafts (register
+   row E54's exclusion), generated definitions, implementation history
+   and live-cell captures are never a route for a wire fact. N31's points
+   1 and 3 are unchanged.
+3. The macOS SDK headers of register row E63 stay "not a source of wire
+   facts", as that row says.
+
+Why: the owner's decision of 2026-11-30. Decision 1, point 2, names the
+UAPI headers as an allowed source of FUSE facts, and the FUSE codec has
+used them for its layouts since 2026-11-21; N31, point 2, read as
+written, bars them. A Firm decision changes only by a superseding ADR
+(`docs/adr/README.md`), so this ADR states the change rather than reading
+a qualifier into N31.
+
 ### What it supersedes
+
+In ADR 0004, part 4, N31, point 2, to the extent decision 3, point 1,
+says: it no longer bars the operating-system interface headers the
+register records. Everything else in N31 stands (decision 3, points 2
+and 3).
 
 In ADR 0001, as they apply to the kernel's FUSE implementation and
 libfuse's implementation files:
@@ -216,14 +257,10 @@ libfuse's implementation files:
 - **C6** (Firm) keeps its meaning. Its point 3 names ADR 0001's
   specification-from-source session as the only route for rxkad's
   behaviour; that is AFS source, which this ADR does not touch.
-- **N31** (Firm) keeps its meaning. Its point 2 bars interface-definition
-  files as a route for a wire fact; `docs/specs/README.md`, "Sources and
-  provenance", rule 3, reads those as the interface definitions of an AFS
-  or Rx implementation, and classes an operating system's published
-  headers as DOCUMENTATION (rule 2). The kernel's UAPI headers, registered
-  with their allowlisted passages (E70, E71, E74), stay a source of FUSE
-  facts, as decision 1, point 2, says, and that guide now says so beside
-  N31's two restatements.
+- **N31** (Firm): point 2 is partly superseded by decision 3, and the
+  rest stands. `docs/specs/README.md` says so beside its two restatements
+  of N31 (rules 3 and 14). ADR 0004's status line and its index row say
+  so at acceptance.
 - **The constraint on sources** (overview, constraint 5) and, in part 3,
   the project rules of the Context and O22, point 8, point to this ADR
   beside ADR 0001, as a correction that changes no decision of ADR 0004.
@@ -253,6 +290,8 @@ libfuse's implementation files:
 - The statements that IronAFS "contains no code from" other
   implementations (`README.md`, `LICENSING.md`, `docs/provenance.md`) also
   name the kernel's FUSE implementation and libfuse.
+- The FUSE codec's layouts from E70, E71 and E74 rest on decision 3. AFS
+  and Rx wire facts keep N31 as it was.
 - No new seat, tool or check. A mechanical check of this rule is not
   proposed: a brief that names an internal identifier could only be
   caught by a list of those identifiers, and making that list would need
@@ -276,17 +315,31 @@ libfuse's implementation files:
   relies on.
 - **A similarity audit against the kernel's FUSE implementation.** Not
   taken: it needs the code that decision 1 bars (decision 2).
+- **Read N31, point 2, as covering only AFS and Rx interface
+  definitions,** without superseding it. Not taken: N31 states no such
+  limit, register row E54 applies the point beyond any implementation's
+  files, and a Firm decision changes only by a superseding ADR.
 - **Rest the rule on the code's licence.** Not taken: the licence is NOT
   INSPECTED, and ADR 0001's reasons hold whatever it is.
 
 ## Review
 
 This ADR is proposed. Its review rounds (issue #279, criterion 2), the
-dated acceptance edits (ADR 0001's status line, this ADR's status, and
-the index row's "partly superseded by 0007"; criterion 3) and the
+dated acceptance edits (this ADR's status; ADR 0001's status line and
+its index row, "partly superseded by 0007"; ADR 0004's status line and
+its index row, "partly superseded by 0007 (N31, point 2)"; criterion 3) and the
 supersession sweep repeated before landing, on the head that carries
 those edits (criterion 3), come later and are recorded here. The index
 row for this ADR says `proposed` until then.
+
+**Found while proposing.** On `main` at `8c0cbad`, the FUSE codec's use
+of E70, E71 and E74 for its layouts (since 2026-11-21) conflicts with the
+wording of ADR 0004, N31, point 2, and with `docs/specs/README.md`, rule
+14, which applies it to every wire fact. The first round of this proposal
+read a qualifier into N31; review rejected that reading, the judgement
+seat ruled that a superseding decision is needed, and the owner decided
+(2026-11-30) that this ADR partly supersedes N31, point 2. Resolved by
+decision 3.
 
 ### The supersession sweep, as proposed
 
@@ -321,8 +374,10 @@ key:
   26 keys and five more: `don't-copy`, `were read`, `implementation's
   source`, `ADR 0007` and `libfuse`. The new keys hit no file outside
   this inventory except in another sense (`crates/xtask/cell/pins.txt`,
-  `crates/xtask/src/cell/definition.rs`, `crates/ironafs-fuse/src/request.rs`:
-  "were read" of image digests or bytes) or in historical records.
+  `crates/xtask/src/cell/definition.rs`, `crates/ironafs-fuse/src/request.rs`
+  and `crates/xtask/src/abi/self_test.rs`: "were read" of image digests,
+  bytes or C declarations) or in historical records. They also hit the
+  passages the first run missed (below).
 
 The output of each run is held for the pre-landing record (criterion 3).
 The keys `ported`, `IPL` and `0001` also match inside other words and
@@ -365,7 +420,9 @@ proposal:
   0002 and 0004 excepted, below), `docs/specs/README.md` with every row
   of its register, `README.md`, ADR 0001, `docs/adr/template.md`,
   `crates/xtask/src/cell.rs`, the two commit-message fixtures under
-  `crates/xtask/tests/fixtures/trailers/`, and the five data files the
+  `crates/xtask/tests/fixtures/trailers/`, the eleven fixtures under
+  `crates/ironafs-xdr/tests/fixtures/reject/` that the searches hit, and
+  the five data files the
   discovery pass left out: `crates/ironafs-os/sites.json`,
   `crates/ironafs-xdr/tests/refusal-cases.txt`,
   `crates/xtask/cell/pins.txt`, `LICENSE` (byte for byte
@@ -378,12 +435,27 @@ proposal:
   `docs/specs/fuse-codec.md` (sections 1 to 4 and 11 to 14),
   `docs/specs/vfs-contract.md` (section 12), and the other
   specifications in the inventory.
+- Read in full by the discovery readers, and at each hit by the author:
+  the files under "Other search hits" outside `docs/reviews/` and
+  `docs/research/` (`.github/workflows/ci.yml`, `SECURITY.md`,
+  `Cargo.toml`, the three `clippy.toml` files,
+  `crates/ironafs-os/Cargo.toml`, `rust-toolchain.toml`).
 - Read at each hit only, with no full read by anyone for this proposal:
-  the historical records (`docs/reviews/`, the notes in `docs/research/`)
-  and the files under "Other search hits". Their disposition does not
-  depend on their content: a historical record is never rewritten, and a
-  hit inside another word states no rule. A paraphrase in them is not
-  excluded by this record.
+  the historical records (`docs/reviews/` and the notes in
+  `docs/research/`, about 1.8 MB). Their disposition, historical and not
+  rewritten, does not depend on their content; what they say is not
+  checked by this record, and a paraphrase in them is not excluded. One
+  is known to cite a barred source: `docs/research/2026-11-18-platform-support.md`,
+  line 359, lists among the sources it read a file of a vendor kernel's
+  FUSE implementation (its section A4 is RELAYED from that kernel's
+  source). It predates this rule and is not rewritten. ADR 0004, part 2,
+  Context, point 9, uses facts on that kernel through claim record rows
+  PLT-031 and PLT-M10, whose stated source is that kernel's UAPI header,
+  an allowed kind of source (decision 1, point 2) not yet in the register
+  of editions; the RHEL 7.9 FUSE level they bear on is settled by
+  assumption A1's measurement (ADR 0004, overview: a RHEL 7.9 guest
+  passing the common smoke test, with the negotiated FUSE flags
+  recorded).
 
 **What criterion 3 still owes.** After the owner accepts this ADR's text
 and the dated acceptance edits are on the head, issue #279's criterion 3
@@ -392,12 +464,18 @@ above, over every tracked file; the full-file discovery read of the list
 above and of every changed or added path; a full read, INSPECTED, of
 every file of the inventory, historical records included, so that each
 disposition rests on a full read; the libfuse uses with their lines; and
-the per-actor check.
+the per-actor check. Issue #279 places those full reads there (criterion
+3: "the inventory, with each file read in full, INSPECTED"), on the
+inspected head after acceptance; this proposal's record (criterion 1)
+says what was read and by whom, and the full read of the historical
+records is not done for it.
 
-**Inventory.** Put there by: S, a search hit on the passage concerned;
-S*, search hits on other passages only (another sense, or inside other
-words), so the passage concerned was missed by the searches; K, property
-7's list of known restatements in issue #279; D, the discovery pass. Rules:
+**Inventory.** Put there by: S, a hit of the first search run (at
+`8c0cbad`, Rust files left out) on the passage concerned, or for
+`crates/xtask/src/cell.rs` of the second; S*, first-run hits on other
+passages only (another sense, or inside other words), so the first run
+missed the passage concerned; K, property 7's list of known restatements
+in issue #279; D, the discovery pass. Rules:
 R1 to R4 as above; NR, a "not read" note; NC, a "contains no code from"
 statement; SA, the similarity audit; P, a pointer to ADR 0001.
 
@@ -412,7 +490,7 @@ close.
 | `AI.md` | S, K, D | R1, P: the owner's provenance check | Updated: nothing from the two sources goes in, and they were not read for the change |
 | `.github/pull_request_template.md` | S, K, D | R1, P: the contributor's statement | Updated: the statement covers the two sources |
 | `.github/ISSUE_TEMPLATE/design.yml` | S, K, D | R1, R3, P | Updated: do not quote or name the two sources' internals |
-| `docs/specs/README.md` | S, K, D | R1 to R4, NR, P: "Sources and provenance" (heading, opening, rule 3, rule 14), register rows E62 and E70, published conformance corpora, point 1 | Updated: heading and opening name ADR 0007; rule 3 gains a bullet; rule 3's and rule 14's restatements of ADR 0004, N31, point 2, say which interface-definition files they mean and that the registered UAPI headers stay a FUSE source; rows E62 and E70 point to ADR 0007; the corpora's "Nothing from" list gains the two sources. The other register rows (read in full) hold only exclusions of AFS material and retrieval notes |
+| `docs/specs/README.md` | S, K, D | R1 to R4, NR, P: "Sources and provenance" (heading, opening, rule 3, rule 14), register rows E62 and E70, published conformance corpora, point 1 | Updated: heading and opening name ADR 0007; rule 3 gains a bullet; rule 3's and rule 14's restatements of ADR 0004, N31, point 2, say that decision 3 partly supersedes it for the registered operating-system interface headers, with E54's exclusion kept express; rows E62 and E70 point to ADR 0007; the corpora's "Nothing from" list gains the two sources. The other register rows (read in full) hold only exclusions of AFS material and retrieval notes |
 | `docs/specs/fuse-codec.md` | S, K, D | NR: section 12; section 13, Q1 and Q4 | Annotated: the two sources are never read for it (ADR 0007). Q1 names what settles the entry-type values, and Q4 the observation of a refused INIT (decision 1, point 7) |
 | `docs/specs/vfs-contract.md` | S, K, D | NR: section 12 | Annotated: the two sources are never read for it (ADR 0007) |
 | `docs/research/README.md` | S, K, D | R1, R2, R4, P | Updated: no note reads the two sources or names their files, functions or internal identifiers; FUSE questions are measured |
@@ -438,7 +516,7 @@ a record of what was read for one document.
 | `docs/adr/0001-licence-and-dont-copy.md` | S, K, D | R1 to R4, SA, NC: the superseded ADR | Annotated by its status line at acceptance (property 6; criterion 3, PROPOSED). Its text is not rewritten |
 | `docs/adr/0004-architecture-1-core.md` | S, D | R2, R4, P: C6; libfuse material | Unchanged: C6, point 3's route is for rxkad (AFS source); C6, points 1 and 2, point to ADR 0001 as a whole. The libfuse uses rest on allowed sources ("libfuse material in live use", below) |
 | `docs/adr/0004-architecture-2-os-layers.md` | S, D | P (distribution, test tools), L19, point 1 (SMB); libfuse material | Unchanged: the pointers are to unchanged parts; L19 concerns SMB implementations. The libfuse uses rest on allowed sources ("libfuse material in live use", below); line 2039 is a rejected alternative, rule 21 |
-| `docs/adr/0004-architecture-4-negotiation.md` | S, D | R2, R4, NR, P: N25, point 5; N31 | Unchanged: N25, point 5, concerns observation of AFS servers; N31's reading for the UAPI headers is recorded under "How this relates to ADR 0004", and `docs/specs/README.md` states it beside N31's restatements |
+| `docs/adr/0004-architecture-4-negotiation.md` | S, D | R2, R4, NR, P: N25, point 5; N31 | Partly superseded: N31, point 2, by decision 3; its text is not rewritten, and ADR 0004's status line and index row say so at acceptance (criterion 3, PROPOSED). N25, point 5, concerns observation of AFS servers: unchanged |
 | `docs/adr/0005-ironafs-os.md` | S, D | P: System Libraries, "Out of scope" (the kernel is not linked), "Releases"; "not read for this ADR" about documents | Unchanged: unchanged parts of ADR 0001; the platform classification stays whole (decision 1, point 3) |
 | `docs/adr/0006-rx-unprotected-packets.md` | D; S* only | R2: facts-only citation of the Rx draft | Unchanged: a citation practice for an AFS document, no rule about these sources |
 | `docs/adr/template.md` | D | "the don't-copy rule" as an example of a Firm decision | Unchanged: it names the rule's class, not its content; `docs/adr/README.md`'s wording, which it points to, is updated |
@@ -459,7 +537,10 @@ sense searched for: `docs/research/2026-11-18-driverless-afs-clients.md`,
 `2026-11-18-licence-options.md`, `2026-11-19-macos-options.md`,
 `2026-11-19-windows-cloud-files.md`,
 `2026-11-19-windows-unc-without-a-driver.md`,
-`2026-11-20-kernel-code-and-user-space.md` (all in `docs/research/`);
+`2026-11-20-kernel-code-and-user-space.md`, and
+`2026-11-18-platform-support.md`, whose search hits are inside other
+words but which cites a barred source ("Read by the author", above) (all
+in `docs/research/`);
 and in `docs/reviews/`: `2026-11-18-first-public-tree.md`,
 `2026-11-19-research-refute-check.md`, `2026-11-20-adr-0004-claims.md`,
 `2026-11-20-kernel-code-research.md`, `2026-11-20-pre-public-tidy.md`,
@@ -489,8 +570,7 @@ or in another sense: `.github/workflows/ci.yml`, `SECURITY.md`,
 `crates/ironafs-xdr/clippy.toml` (the names in `doc-valid-idents`),
 `crates/ironafs-os/Cargo.toml`, `rust-toolchain.toml`, the eleven
 fixtures under `crates/ironafs-xdr/tests/fixtures/reject/` (hex values),
-`docs/research/2026-11-18-platform-support.md`,
-`2026-11-18-project-layout-and-tests.md` and
+`docs/research/2026-11-18-project-layout-and-tests.md` and
 `2026-11-28-baton-replay-spike.md` (in `docs/research/`), and the
 `docs/reviews/` records whose only hits are "supported", "reported" and
 the like: the other 46 files with a hit there. No decision needed beyond
@@ -499,16 +579,18 @@ this one; none states or points to a superseded rule.
 **Missed by the first searches, found by the discovery pass.** For each,
 the first run's keys either did not hit the file or hit it only on other
 passages (S* above). Each is a sign the search keys need widening; the
-third run added the keys named, and the pre-landing sweep keeps them:
+third run (at `76e1709`) added the keys named and hit the passage in
+each, except `TRADEMARKS.md`; the pre-landing sweep keeps those keys:
 `docs/adr/template.md` (no hit; "don't-copy", hyphenated);
 `docs/specs/template.md` (no hit; "implementation's source");
 `local-ipc.md`, `local-ipc-resources.md`, `local-ipc-windows.md` and
 `seams-and-scheduling.md` in `docs/specs/` (hits on other passages only;
-"implementation's source", "were read"); `TRADEMARKS.md` (no hit; a
+"implementation's source", and for the source notes of the first three
+also "were read"); `TRADEMARKS.md` (no hit; a
 pointer to the README's Licence section, which no key names); and
 `docs/adr/0006-rx-unprotected-packets.md` (hits on other passages only,
-"ported" inside other words; its facts-only citation, "for facts only",
-is not a key). Also, the first run left out Rust source files (above).
+"ported" inside other words; its facts-only citation is hit by "were
+read", line 57). Also, the first run left out Rust source files (above).
 
 **libfuse material in live use.** Every use found rests on an allowed
 source (decision 1, point 2), so none carries a measurement gap and none
@@ -560,9 +642,16 @@ D, no similarity audit (decision 2).
     and `gcc` in AlmaLinux 8 containers pinned by digest, builds the
     workspace and its pinned dependencies, and runs
     the tests on the runner's own kernel. Its checks read IronAFS's tree.
-    None of it fetches, reads or briefs the kernel's FUSE implementation
-    or libfuse's implementation files: rules C, N, P and S are not at
-    stake, and A and D are not CI's to apply. No change.
+    The fuzz job also installs the toolchain the fuzz crate pins and runs
+    `cargo install --locked --version =0.13.2 cargo-fuzz`, which fetches
+    and compiles cargo-fuzz and its locked dependencies from crates.io,
+    and the fuzz crate builds `libfuzzer-sys` and the crates it brings.
+    Those dependency sets were not inspected for this record (NOT
+    INSPECTED); they are compiled, not read for IronAFS work, and both
+    tools are fuzzing tools, not FUSE code. On what was inspected, nothing
+    CI does fetches, reads or briefs the kernel's FUSE implementation or
+    libfuse's implementation files: rules C, N, P and S are not at stake,
+    and A and D are not CI's to apply. No change.
   - Dependabot proposes version updates of the existing Cargo
     dependencies and GitHub actions, each a pull request under the
     unchanged dependency policy. The workspace has no third-party crate;
