@@ -473,8 +473,10 @@ group:
 - **A5, every other citation or link:** "ADR 0004" followed by a decision
   id other than N31 (including a citation wrapped so that "0004" opens
   the next line), a link to an ADR 0004 file, the part files' titles,
-  ADR 0006's quotation of ADR 0004's status line, and ADR 0004's own
-  Review record of an earlier sweep key: in code comments, manifests,
+  ADR 0006's quotation of ADR 0004's status line, ADR 0004's own
+  Review record of an earlier sweep key, and general references to
+  ADR 0004 as a whole (a description of its structure, a heading that
+  names it): in code comments, manifests,
   CI comments, specifications, skills, the workflow and ADRs 0004 to
   0006. None cites N31, point 2. Unchanged.
 - **B, not references (the key inside a number):** seed values in
