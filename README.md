@@ -1,20 +1,30 @@
 <!-- SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com> -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://www.ironafs.org/brand/ironafs-logo-on-dark.svg">
+  <img alt="IronAFS" src="https://www.ironafs.org/brand/ironafs-logo-on-light.svg" width="420">
+</picture>
+
 # IronAFS™
 
-[![Project status: Concept, minimal or no implementation yet](https://www.repostatus.org/badges/latest/concept.svg)](https://www.repostatus.org/#concept)
+[![Project status: WIP, initial development, no stable release yet](https://www.repostatus.org/badges/latest/wip.svg)](https://www.repostatus.org/#wip)
 [![Licence: GPL-3.0-or-later](https://img.shields.io/badge/licence-GPL--3.0--or--later-blue)](LICENSING.md)
 [![Built with AI models from five families](https://img.shields.io/badge/AI--assisted-5%20model%20families-informational)](AI.md)
 
 A modern AFS client, written in Rust, with one shared core for every
 operating system and no kernel code of its own.
 
+Website: <https://www.ironafs.org>
+
 > [!IMPORTANT]
-> **Design phase: not ready for use.** There is no working client and no
-> release yet. This repository holds the decisions, the rules and the plan.
-> Progress is tracked in the
-> [milestones](https://github.com/ironafs/ironafs/milestones).
+> **Early development: not ready for use.** There is no working client and
+> no release yet. This repository holds the decisions, the rules, the draft
+> specifications and the first crates ([below](#what-is-here-today)). The
+> current work is the
+> [M2a milestone](https://github.com/ironafs/ironafs/milestone/3), the core
+> and Linux, read-only; all of the
+> [milestones](https://github.com/ironafs/ironafs/milestones) show the plan.
 
 ## Why
 
@@ -63,13 +73,18 @@ and [AFS clients without kernel code](docs/research/2026-11-18-driverless-afs-cl
   Windows' own SMB client. Other systems with FUSE, or a similar interface,
   can follow.
 - **Safe by construction.** Everything that parses data from the network is
-  safe Rust, with no `unsafe` and no panics on bad input.
+  safe Rust, with no `unsafe` and no panics on bad input. The only `unsafe`
+  in the tree is in one crate, `ironafs-os`, the operating-system bindings:
+  each site is on a closed list and checked against it
+  ([ADR 0005](docs/adr/0005-ironafs-os.md)).
 - **Few dependencies, all of them readable.** IronAFS writes its own protocol
   code (Rx, XDR, the FUSE wire protocol) and its own plumbing. In shipped
   code, third-party crates are used only where writing them ourselves would
   be less safe: mainstream cryptography, and each operating system's own
-  interfaces. Testing adds one planned exception, the fuzzing engine. Every
-  dependency is a recorded decision by the maintainer. The reasons are
+  interfaces. Today the workspace has no third-party crate at all. Testing
+  adds one exception, the fuzzing engine's binding (`libfuzzer-sys`, pinned
+  in the separate `fuzz/` crate). Every dependency is a recorded decision by
+  the maintainer. The reasons are
   supply-chain security and code anyone can audit (rule 21 of the
   [coding standards](docs/coding-standards.md)).
 
@@ -93,9 +108,9 @@ uses too:
      (Linux)         (macOS)          (Windows)
 ```
 
-This is the intended shape, not code that exists. The architecture is
-decided in [ADR 0004](docs/adr/0004-architecture.md), accepted on
-2026-11-20.
+This is the intended shape; the crates that exist so far are listed
+[below](#what-is-here-today). The architecture is decided in
+[ADR 0004](docs/adr/0004-architecture.md), accepted on 2026-11-20.
 
 **Windows, planned:** an online path through Windows' own SMB client to an
 SMB 3.1.1 server of IronAFS's own on the local machine, as `\\afs` where
@@ -137,10 +152,53 @@ O50). A plan, with no dates:
 6. M6: rxgk and other security work.
 7. M7: proposed later work.
 
+## What is here today
+
+The specifications the code is written from are in
+[docs/specs/](docs/specs/README.md). All of them are drafts: each one's
+status line says so.
+
+The client crates, under `crates/`, and what each holds now:
+
+- `ironafs-xdr`: the XDR codec, with a size cap on every variable-length
+  item, one memory budget per message, and a strict decoder.
+- `ironafs-fuse`: the Linux layer's own codec for the FUSE protocol. It
+  decodes each request from the kernel and encodes the replies; it does no
+  I/O.
+- `ironafs-os`: the operating-system bindings, the few calls that need
+  `unsafe`, behind safe interfaces. It builds only for x86_64 and aarch64
+  Linux (glibc and musl), aarch64 macOS and x86_64 and aarch64 Windows.
+- `ironafs-config`: the parser for IronAFS's strict subset of TOML, and the
+  canonical cell name.
+- `ironafs-crypto`: the cryptography interface, and the random generator
+  built only from the entropy source it is given.
+- `ironafs-time`: the clock and randomness interfaces and the 64-bit time
+  types. Interfaces and types only.
+- `ironafs-vfs`: the names and errors of the contract between the core and
+  the platform layers.
+- `ironafs-rx`: the `Rpc` interface only, so far; Rx itself comes with its
+  specification.
+- `ironafs-cache`: the cache's `Disk` interface and its types. Interface
+  only, so far.
+- `ironafs-cli`: the `afs` command line, a placeholder that prints its
+  version.
+
+Tools for building and testing it, not part of the client:
+
+- `xtask`: the repository's automation (`cargo xtask check` and the checks
+  it runs).
+- `ironafs-test-support`: the seeded generators, clocks and random bytes
+  the tests use.
+- `ironafs-bans-canary`: planted calls to every banned item, which prove
+  the lint bans fire.
+- `fuzz/`: the fuzz targets, outside the workspace, on their own nightly
+  toolchain.
+
 ## Compatibility
 
 IronAFS is being designed to speak the AFS-3 protocol family (Rx, with its
-security classes) and to work with existing AFS cells. Nothing is tested yet.
+security classes) and to work with existing AFS cells. No build of IronAFS has been tested
+against a server yet.
 OpenAFS servers are the first test target. Other AFS-3 servers, AuriStor
 included, are a goal, and each is listed as supported only once it is tested.
 
@@ -155,8 +213,8 @@ reviews a change needs ([docs/workflow.md](docs/workflow.md)).
 | Family | Models | Role |
 |---|---|---|
 | Anthropic | Claude Opus 5.5; Claude Mythos 5.2 for security reviews, judgements and architecture decisions | Plans, routes and checks the work; writes the code; reviews others' work |
-| OpenAI | GPT-6.2 Sol (through codex) | Reviews, design and research; extra coding capacity |
-| Zhipu | GLM 5.3 | First reviewer of the code |
+| OpenAI | GPT-6.2 Sol (through codex); GPT-6.2 Astra for security reviews, judgements and architecture decisions | Reviews, design and research; extra coding capacity |
+| Zhipu | GLM 5.4 | First reviewer of the code |
 | Google | Gemini 4 Carbon | Second-family reviews |
 | DeepSeek | DeepSeek V4.1 Flash | Second-family reviews |
 
@@ -164,8 +222,9 @@ Model versions change; [AI.md](AI.md) always has the current list.
 
 **The human stays in charge.** Every commit that lands on `main` is shown to
 the maintainer with its exact message, and made only after their approval.
-Every commit on `main` says in its trailers which models wrote it and which
-reviewed it.
+Every commit on `main` ends with trailers that give its class, which models
+wrote it (or `none`), which reviewed it (every class but editorial fixes)
+and the maintainer's sign-off.
 Every decision carries its full review history, findings included.
 [AI.md](AI.md) explains how to read it all.
 
@@ -183,11 +242,14 @@ your own sign-off, and answer for the change
   reviewed.
 - [docs/coding-standards.md](docs/coding-standards.md): the rules for Rust
   code, tests and layout.
+- [docs/specs/](docs/specs/README.md): the specifications the code is
+  written from, with their sources.
+- [docs/reviews/](docs/reviews/README.md): how each change was reviewed,
+  finding by finding.
 - [docs/research/](docs/research/): the research the decisions rest on.
 
-There is more process here than code, on purpose. A filesystem client parses
-untrusted network data and handles users' credentials, so the rules come
-first. To contribute, [CONTRIBUTING.md](CONTRIBUTING.md) is all you need to
+The rules and the specifications come first, on purpose. A filesystem
+client parses untrusted network data and handles users' credentials. To contribute, [CONTRIBUTING.md](CONTRIBUTING.md) is all you need to
 read.
 
 ## Building
@@ -206,7 +268,10 @@ Run `cargo xtask check` for the local checks (install
 [cargo-nextest](https://nexte.st/) first).
 [CONTRIBUTING.md](CONTRIBUTING.md) explains the optional git hooks and how
 to run each check on its own. CI runs the tests on Linux, and Clippy for
-Linux, Windows and macOS.
+Linux, Windows and macOS. `ironafs-os` refuses to build on any other target
+(see [above](#what-is-here-today)). The fuzz targets in `fuzz/` use their
+own pinned nightly toolchain; `cargo xtask fuzz` replays their tracked
+seeds.
 
 ## Contributing
 
