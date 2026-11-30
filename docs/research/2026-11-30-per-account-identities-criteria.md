@@ -1749,8 +1749,8 @@ obligations follow, and they fall due at different times.
     deferral issue exists on either choice, and D's M3 qualification
     work links to it. With N1
     declined, what B owes for `purge_failed` is the core's handling of
-    a valid report, on B's venue; the purge failure itself on a
-    claimed kernel is D's.
+    a valid report, on B's venue; the purge failure itself on each
+    claimed row's kernel is D's.
   - **N2 (DF6), N8 (DF10): the evidence returns to A.** These are
     evidence-1 questions and no experiment of B consumes them.
     Declining one means the evidence is gathered into the research note
@@ -1836,7 +1836,7 @@ judgement seat from a third family ruled each finding at its source.
 A fourth fix round followed on the findings it upheld and on the
 passing seat's minors. Both seats then failed it, on thirteen findings
 and on one major and four minors, several in text the fourth round had
-added; a fifth fix round followed on all of them. A sixth and last
+added; a fifth fix round followed on all of them. A sixth
 round followed, scoped by the owner to the findings then open, as a
 refutation seat from a third family ruled them. The strongest seat
 then returned eight blockers, most of them in text the sixth round
