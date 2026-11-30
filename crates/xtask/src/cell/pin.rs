@@ -13,7 +13,8 @@ use std::fmt;
 use super::Failure;
 use super::archive::prepare;
 use super::definition::{
-    Arch, Definition, Digest, PackagePin, REQUIRED, hex_bytes, is_package_name, pool_arch,
+    Arch, Definition, Digest, PackagePin, REQUIRED, architecture_independent, hex_bytes,
+    is_package_name, pool_arch,
 };
 use super::index::{Index, Unbound};
 use super::runtime::{Run, Step, checked_output};
@@ -285,6 +286,16 @@ pub(crate) fn resolve(
 /// Requires every architecture-independent package to be in each
 /// closure, as the same build: `closures` holds each architecture's.
 ///
+/// A package is architecture-independent when its pool file name says so
+/// ([`architecture_independent`]), the test [`render`] applies. On every
+/// row [`resolve`] produces, that agrees with the row's `architecture`
+/// field being `all`: the print-URIs reader requires the printed
+/// architecture to be the one the pool file name carries ([`pool_arch`]),
+/// `resolve` requires the record's pool file name to be the row's
+/// ([`Index::pool_file`]), and the index is looked up by the printed
+/// architecture under a key built from the record's own, which
+/// [`Resolved`] keeps.
+///
 /// # Errors
 ///
 /// Returns [`Failure::Bind`] naming the first that is not.
@@ -292,7 +303,7 @@ pub(crate) fn check_shared(closures: &[(Arch, Vec<Resolved>)]) -> Result<(), Fai
     for (_, closure) in closures {
         for shared in closure
             .iter()
-            .filter(|resolved| resolved.architecture == "all")
+            .filter(|resolved| architecture_independent(&resolved.filename))
         {
             let everywhere = closures.iter().all(|(_, other)| other.contains(shared));
             if !everywhere {
@@ -396,11 +407,13 @@ pub(crate) fn pin(
 /// with a `\n` ending: a `\r\n` ending becomes `\n`, and a last line
 /// without an ending gets one. The same inputs give the same bytes.
 ///
-/// An architecture-independent build pinned alike for every architecture
-/// is written once, as `all`; the pin file's reader expands it again.
+/// An architecture-independent build ([`architecture_independent`])
+/// pinned alike for every architecture is written once, as `all`; the pin
+/// file's reader expands it again. One pinned for some architectures only,
+/// or not alike, is written once per architecture it is pinned for.
 pub(crate) fn render(text: &str, packages: &[PackagePin]) -> String {
     let shared = |pin: &PackagePin| {
-        pin.filename.ends_with("_all.deb")
+        architecture_independent(&pin.filename)
             && Arch::ALL.iter().all(|arch| {
                 packages.iter().any(|other| {
                     other.arch == *arch

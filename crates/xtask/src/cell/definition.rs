@@ -317,10 +317,7 @@ impl PackagePin {
     /// The package's own architecture, as its pool file name carries it:
     /// `all` for an architecture-independent package.
     pub(crate) fn deb_arch(&self) -> &str {
-        self.filename
-            .rsplit_once('_')
-            .and_then(|(_, tail)| tail.strip_suffix(".deb"))
-            .unwrap_or_else(|| self.arch.debian())
+        file_arch(&self.filename).unwrap_or_else(|| self.arch.debian())
     }
 }
 
@@ -881,6 +878,23 @@ pub(crate) fn pool_arch<'file>(
     };
     let upstream = version.split_once(':').map_or(version, |(_, rest)| rest);
     (stem_name == name && stem_version == upstream && !stem_arch.is_empty()).then_some(stem_arch)
+}
+
+/// The architecture field of a pool file name, the text between its last
+/// `_` and its `.deb` suffix: `all` for an architecture-independent build.
+/// `None` for a name without both.
+fn file_arch(filename: &str) -> Option<&str> {
+    filename
+        .rsplit_once('_')
+        .and_then(|(_, tail)| tail.strip_suffix(".deb"))
+}
+
+/// Whether `filename`, a pool file name, is that of an
+/// architecture-independent build: its architecture field is `all`. The
+/// pin writer decides "architecture-independent" with it alone, both when
+/// it checks the architectures' closures and when it writes the pins.
+pub(crate) fn architecture_independent(filename: &str) -> bool {
+    file_arch(filename) == Some("all")
 }
 
 /// Whether `name` is a Debian package name.
