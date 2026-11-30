@@ -426,10 +426,15 @@ fn left_behind(
 /// with `dpkg`. The installed names and versions are compared with the
 /// pins ([`compare_installed`]). Then, immediately before the image is
 /// committed, the running builder is checked again: everything removed is
-/// gone, apt's configuration still passes the check [`prepare`] makes, so
-/// it still reads its sources from the default paths with the checks the
-/// cell's own source relies on (its `Signed-By` pinned keyring and
-/// verification left on), and no apt source is listed there. These checks
+/// gone, apt's configuration still passes the check [`prepare`] makes, and
+/// no apt source is listed there. That configuration check reads only the
+/// settings `archive::check_apt_config` names: the source, list and
+/// download directories at their defaults, no root or one tool's own
+/// directories, peer and host verification not turned off, no unsigned or
+/// weakly signed archive accepted, no proxy or TLS material, and no hook
+/// beyond the image's own. It does not read where apt finds its signature
+/// verifier, its methods or `dpkg` (the `Dir::Bin` settings), so it does
+/// not establish that signature verification is intact. These checks
 /// observe the live builder, not the committed image, and do not inspect
 /// trust material such as keyrings at their existing paths. Every
 /// container and image is recorded in `state` before it is created.
