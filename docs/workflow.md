@@ -69,8 +69,9 @@ included). GPT code is written only through the codex CLI. GLM may also
 implement code (owner, 2026-11-29), but it implements nothing until a
 separate change sets out how its code is received, checked and run. That
 change is tracked in the patch protocol issue (#TBD). Until it lands, no
-implementation task goes to GLM, and "Model routing" below gives GLM no
-implementation pin.
+implementation task goes to GLM: its cells in the implementation rows of
+"Model routing" below show "—", and the GLM pin in the strongest row does
+not cover promoted implementation.
 
 | Role | Who | How |
 |---|---|---|
