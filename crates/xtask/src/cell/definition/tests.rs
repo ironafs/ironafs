@@ -675,6 +675,14 @@ fn exact_version_refuses_an_epoch_that_is_not_a_number_or_has_no_version() {
 }
 
 #[test]
+fn exact_version_refuses_an_empty_debian_revision() {
+    assert!(super::exact_version("1.2-1"));
+    for version in ["1.2-", "1:1.2-", "1.2--"] {
+        assert!(!super::exact_version(version), "{version}");
+    }
+}
+
+#[test]
 fn pool_arch_refuses_a_version_whose_epoch_is_not_a_number() {
     let file = "pool/main/k/krb5/krb5-kdc_1.21.3_amd64.deb";
 

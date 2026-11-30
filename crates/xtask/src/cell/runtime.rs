@@ -8,7 +8,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use std::thread;
 
@@ -185,7 +185,7 @@ impl EngineRun {
 impl Run for EngineRun {
     fn run(&mut self, step: &Step) -> Result<Ran, Failure> {
         let program = self.engine.program();
-        let mut child = self
+        let child = self
             .command(step)
             .stdin(if step.stdin.is_some() {
                 Stdio::piped()
@@ -202,72 +202,85 @@ impl Run for EngineRun {
                     Failure::io("start the container engine", Path::new(program))(error)
                 }
             })?;
-        let pipe = child.stdin.take();
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let child = Mutex::new(child);
-        // A stream past the step's limit ends the engine at once, so the
-        // rest of it is never read or held.
-        let end = || {
-            if let Ok(mut child) = child.lock() {
-                let _ = child.kill();
-            }
-        };
-        // The input and each output stream have their own thread, so a
-        // step that fills one pipe before reading all its input cannot
-        // deadlock.
-        let (written, out, err) = thread::scope(|scope| {
-            let writer = scope.spawn(|| match (pipe, step.stdin.as_deref()) {
-                (Some(mut pipe), Some(input)) => pipe.write_all(input),
-                _ => Ok(()),
-            });
-            let out = scope.spawn(|| read_capped(stdout, step.limit, end));
-            let err = scope.spawn(|| read_capped(stderr, step.limit, end));
-            (writer.join(), out.join(), err.join())
-        });
-        let read = |joined: thread::Result<io::Result<Option<Vec<u8>>>>| match joined {
-            Ok(Ok(Some(bytes))) => Ok(bytes),
-            Ok(Ok(None)) => Err(Failure::OutputLimit {
-                step: step.name,
-                limit: step.limit,
-            }),
-            Ok(Err(error)) => Err(Failure::io(
-                "read the container engine's output",
-                Path::new(program),
-            )(error)),
-            Err(_) => Err(Failure::Io {
-                operation: "read the container engine's output",
-                path: PathBuf::from(program),
-                error: "the reader thread panicked".to_owned(),
-            }),
-        };
-        let (stdout, stderr) = (read(out), read(err));
-        let status = child
-            .into_inner()
-            .map_err(|_| Failure::Io {
-                operation: "wait for the container engine",
-                path: PathBuf::from(program),
-                error: "a reader thread panicked holding the engine".to_owned(),
-            })?
-            .wait()
-            .map_err(Failure::io(
-                "wait for the container engine",
-                Path::new(program),
-            ))?;
-        let ran = Ran {
-            success: status.success(),
-            code: status.code(),
-            stdout: stdout?,
-            stderr: stderr?,
-        };
-        Ok(with_input(
-            ran,
-            match written {
-                Ok(result) => result.map_err(|error| error.to_string()),
-                Err(_) => Err("the writer thread panicked".to_owned()),
-            },
-        ))
+        collect(child, step, program)
     }
+}
+
+/// Feeds a started engine `child` the input of `step` and reads both of
+/// its output streams, each capped at the step's limit, then waits for
+/// it. `program` names the engine in errors.
+///
+/// # Errors
+///
+/// Returns [`Failure::OutputLimit`] if either stream passes the step's
+/// limit, and [`Failure::Io`] if a stream cannot be read or the child
+/// waited for.
+pub(crate) fn collect(mut child: Child, step: &Step, program: &str) -> Result<Ran, Failure> {
+    let pipe = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let child = Mutex::new(child);
+    // A stream past the step's limit ends the engine at once, so the
+    // rest of it is never read or held.
+    let end = || {
+        if let Ok(mut child) = child.lock() {
+            let _ = child.kill();
+        }
+    };
+    // The input and each output stream have their own thread, so a
+    // step that fills one pipe before reading all its input cannot
+    // deadlock.
+    let (written, out, err) = thread::scope(|scope| {
+        let writer = scope.spawn(|| match (pipe, step.stdin.as_deref()) {
+            (Some(mut pipe), Some(input)) => pipe.write_all(input),
+            _ => Ok(()),
+        });
+        let out = scope.spawn(|| read_capped(stdout, step.limit, end));
+        let err = scope.spawn(|| read_capped(stderr, step.limit, end));
+        (writer.join(), out.join(), err.join())
+    });
+    let read = |joined: thread::Result<io::Result<Option<Vec<u8>>>>| match joined {
+        Ok(Ok(Some(bytes))) => Ok(bytes),
+        Ok(Ok(None)) => Err(Failure::OutputLimit {
+            step: step.name,
+            limit: step.limit,
+        }),
+        Ok(Err(error)) => Err(Failure::io(
+            "read the container engine's output",
+            Path::new(program),
+        )(error)),
+        Err(_) => Err(Failure::Io {
+            operation: "read the container engine's output",
+            path: PathBuf::from(program),
+            error: "the reader thread panicked".to_owned(),
+        }),
+    };
+    let (stdout, stderr) = (read(out), read(err));
+    let status = child
+        .into_inner()
+        .map_err(|_| Failure::Io {
+            operation: "wait for the container engine",
+            path: PathBuf::from(program),
+            error: "a reader thread panicked holding the engine".to_owned(),
+        })?
+        .wait()
+        .map_err(Failure::io(
+            "wait for the container engine",
+            Path::new(program),
+        ))?;
+    let ran = Ran {
+        success: status.success(),
+        code: status.code(),
+        stdout: stdout?,
+        stderr: stderr?,
+    };
+    Ok(with_input(
+        ran,
+        match written {
+            Ok(result) => result.map_err(|error| error.to_string()),
+            Err(_) => Err("the writer thread panicked".to_owned()),
+        },
+    ))
 }
 
 /// Folds the result of writing a step's input into what the step returned.

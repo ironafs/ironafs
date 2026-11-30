@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 
+#[cfg(unix)]
+use super::collect;
 use super::{
     Engine, EngineRun, OUTPUT_LIMIT, Ran, Run, Step, checked_output, read_capped, require_success,
     run_bytes, run_step, with_input,
@@ -442,6 +444,53 @@ fn output_over_the_step_limit_is_refused() {
     let mut run = FakeRun::strict();
     run.script("read", ok(b"1234"));
     assert_eq!(run.run(&step), Ok(ok(b"1234")));
+}
+
+/// Runs `script` under the host's `sh` as a started engine would be, and
+/// collects it for a step whose output limit is 16 bytes.
+#[cfg(unix)]
+fn collect_sh(script: &str) -> Result<Ran, Failure> {
+    let child = crate::Command::new("sh")
+        .args(["-c", script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let step = Step {
+        limit: 16,
+        ..Step::new("print", ["exec"])
+    };
+    collect(child, &step, "sh")
+}
+
+#[cfg(unix)]
+#[test]
+fn collect_output_over_the_limit_on_either_stream_is_refused() {
+    for script in ["printf '%040d' 0", "printf '%040d' 0 >&2"] {
+        assert_eq!(
+            collect_sh(script),
+            Err(Failure::OutputLimit {
+                step: "print",
+                limit: 16
+            }),
+            "{script}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn collect_output_up_to_the_limit_on_both_streams_is_kept() {
+    assert_eq!(
+        collect_sh("printf '%016d' 1; printf '%016d' 2 >&2"),
+        Ok(Ran {
+            success: true,
+            code: Some(0),
+            stdout: b"0000000000000001".to_vec(),
+            stderr: b"0000000000000002".to_vec(),
+        })
+    );
 }
 
 #[test]

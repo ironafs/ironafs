@@ -833,8 +833,10 @@ fn tar_escapes_ok(name: &str) -> bool {
 }
 
 /// Whether `version` is one exact Debian version: an optional epoch of
-/// digits and a colon, then a version starting with a digit, of the
-/// characters Debian allows, so with none that make a pattern.
+/// digits and a colon, then a version starting with a digit and not
+/// ending in a hyphen, which would leave the Debian revision after it
+/// empty, of the characters Debian allows, so with none that make a
+/// pattern.
 pub(crate) fn exact_version(version: &str) -> bool {
     let upstream = match version.split_once(':') {
         Some((epoch, rest)) if is_word(epoch, |c| c.is_ascii_digit()) => rest,
@@ -842,6 +844,7 @@ pub(crate) fn exact_version(version: &str) -> bool {
         None => version,
     };
     upstream.starts_with(|c: char| c.is_ascii_digit())
+        && !upstream.ends_with('-')
         && is_word(version, |c| {
             c.is_ascii_alphanumeric() || ".+~:-".contains(c)
         })
