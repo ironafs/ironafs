@@ -38,21 +38,20 @@ outside the operating system is getting harder to ship:
 - **On macOS,** third-party kernel extensions need Reduced Security on Apple
   silicon, set by the user in Recovery. Apple's user-space alternative for
   file systems is FSKit.
-- **On Linux,** the kernel keeps no stable interface for modules, some
-  symbols are only for GPL-tagged modules, and on Debian, for example,
-  Secure Boot blocks unsigned modules built outside the kernel tree. FUSE
-  lets a file system run in user space instead. For per-user correctness,
-  IronAFS starts with FUSE's entry and attribute caching off and uses
-  neither passthrough nor the writeback cache. The kernel then asks
-  IronAFS again for every lookup and attribute read, so IronAFS expects
-  metadata-heavy work to be slower than with those results cached in the
-  kernel, until measured.
+- **On Linux,** the kernel keeps no stable interface for modules, some symbols
+  are only for GPL-tagged modules, and on Debian, for example, Secure Boot
+  blocks unsigned modules built outside the kernel tree. FUSE lets a file
+  system run in user space instead. For per-user correctness, IronAFS's FUSE
+  layer is designed to start with entry and attribute caching off and uses
+  neither passthrough nor the writeback cache. The kernel then asks IronAFS
+  again for every lookup and attribute read, so IronAFS expects metadata-heavy
+  work to be slower than with those results cached in the kernel, until
+  measured.
 - **On Windows,** new kernel drivers must, with some exceptions, be signed
-  through Microsoft. Windows 11 24H2 and later, and Windows Server 2025,
-  are removing default trust in older cross-signed drivers, apart from an
-  allow list. IronAFS plans a small SMB server of its own on the
-  local machine instead, reached through Windows' own SMB client (see
-  below).
+  through Microsoft. Windows 11 24H2 and later, and Windows Server 2025, are
+  removing default trust in older cross-signed drivers, apart from an allow
+  list. IronAFS plans a small SMB server of its own on the local machine
+  instead, reached through Windows' own SMB client (see below).
 
 All three systems offer a way to expose files without third-party kernel
 code: FUSE and FSKit as supported filesystem interfaces, and on Windows, if
@@ -69,11 +68,16 @@ and [AFS clients without kernel code](docs/research/2026-11-18-driverless-afs-cl
   cells; then add what a client written today can. Where IronAFS will
   differ, [ADR 0004](docs/adr/0004-architecture.md) says so. Two
   differences matter most:
-  - **No PAGs, for now.** On Linux and macOS a local account has one AFS
-    identity per cell: a second login, a batch job or an admin token
-    replaces the account's token. On Windows each logon session is planned
-    to have its own tokens. Separate identities for one account on Linux,
-    without kernel code, are being researched.
+  - **One AFS identity per account, for now.** As designed (ADR 0004,
+    C41), a local account on Linux and macOS holds one AFS identity per
+    cell: installing a token for another identity in the same cell, from a
+    second login, a batch job or an administrator's second identity,
+    replaces it for every process of that account. On Windows each logon
+    is planned to be its own context; the elevated and limited processes
+    of one sign-in share it. Whether Linux can offer separate identities
+    within one account, close to AFS process authentication groups (PAGs)
+    or better and without kernel code, as an optional feature that is off
+    by default, is being researched.
   - **Nothing in AFS gains local privileges.** Set-uid and set-gid bits
     and device files in a cell grant nothing on the local machine.
 - **Share as much as possible.** One core does everything that is not
@@ -155,7 +159,8 @@ O50). A plan, with no dates:
 
 1. M2a: the core and Linux, read-only and unauthenticated; a small Windows
    SMB identity spike runs beside it.
-2. M2b: rxkad, the security class existing cells use, with `aklog`.
+2. M2b: rxkad, the security class existing cells use, with `aklog`, once
+   a specification route for rxkad that meets ADR 0001 exists.
 3. M3: writes and locks on Linux.
 4. M4: macOS.
 5. M5: Windows.
@@ -165,31 +170,32 @@ O50). A plan, with no dates:
 ## What is here today
 
 The specifications the code is written from are in
-[docs/specs/](docs/specs/README.md). All of them are drafts: each one's
-status line says so.
+[docs/specs/](docs/specs/README.md). Each one's status line still says
+`draft`, including those whose code has landed; how a specification's
+status is promoted is not yet settled.
 
 The client crates, under `crates/`, and what each holds now:
 
-- `ironafs-xdr`: the XDR codec, with a size cap on every variable-length
-  item, one memory budget per message, and a strict decoder.
+- `ironafs-xdr`: the XDR codec, with a size cap on every variable-length item,
+  one memory budget per message, and a strict decoder.
 - `ironafs-fuse`: the Linux layer's own codec for the FUSE protocol. It
-  decodes each request from the kernel and encodes the replies; it does no
-  I/O.
+  decodes the requests it handles and encodes the replies; it does no I/O.
 - `ironafs-os`: the operating-system bindings, the few calls that need
   `unsafe`, behind safe interfaces. It builds only for x86_64 and aarch64
-  Linux (glibc and musl), aarch64 macOS and x86_64 and aarch64 Windows.
+  Linux (glibc and musl), aarch64 macOS and x86_64 and aarch64 Windows (MSVC),
+  each by its exact Rust target.
 - `ironafs-config`: the parser for IronAFS's strict subset of TOML, and the
   canonical cell name.
-- `ironafs-crypto`: the cryptography interface, and the random generator
-  built only from the entropy source it is given.
+- `ironafs-crypto`: the cryptography interface, and the random generator built
+  only from the entropy source it is given.
 - `ironafs-time`: the clock and randomness interfaces and the 64-bit time
   types. Interfaces and types only.
-- `ironafs-vfs`: the names and errors of the contract between the core and
-  the platform layers.
+- `ironafs-vfs`: the names and errors of the contract between the core and the
+  platform layers.
 - `ironafs-rx`: the `Rpc` interface only, so far; Rx itself comes with its
   specification.
-- `ironafs-cache`: the cache's `Disk` interface and its types. Interface
-  only, so far.
+- `ironafs-cache`: the cache's `Disk` interface and its types. Interface only,
+  so far.
 - `ironafs-cli`: the `afs` command line, a placeholder that prints its
   version.
 
@@ -207,18 +213,21 @@ Tools for building and testing it, not part of the client:
 ## Compatibility
 
 IronAFS is being designed to speak the AFS-3 protocol family (Rx, with its
-security classes) and to work with existing AFS cells. No build of IronAFS has been tested
-against a server yet.
-OpenAFS servers are the first test target. Other AFS-3 servers, AuriStor
-included, are a goal, and each is listed as supported only once it is tested.
+security classes) and to work with existing AFS cells. No build of IronAFS has
+been tested against a server yet. The first target is the maintained OpenAFS
+1.8 line ([ADR 0004, part 3](docs/adr/0004-architecture-3-operations.md), O39,
+which also names what is excluded). Other AFS-3 servers, AuriStor included,
+are a goal, and each is listed as supported only once it passes the
+interoperability suite.
 
 ## How IronAFS is built
 
 One person builds IronAFS with AI models from **five families**. Each has a
-fixed role, and **no required review is ever done by the family that wrote
-the change**: models from other families review it, and they tend to miss
-different things. The more a mistake could cost, the more independent
-reviews a change needs ([docs/workflow.md](docs/workflow.md)).
+main role (the table; [AI.md](AI.md) has the others), and **no required review
+is ever done by the family that wrote the change**: models from other families
+review it, and they tend to miss different things. The more a mistake could
+cost, the more independent reviews a change needs
+([docs/workflow.md](docs/workflow.md)).
 
 | Family | Models | Role |
 |---|---|---|
@@ -233,13 +242,13 @@ Model versions change; [AI.md](AI.md) always has the current list.
 **The human stays in charge.** Every commit that lands on `main` is shown to
 the maintainer with its exact message, and made only after their approval.
 Every commit on `main` ends with trailers that give its class, which models
-wrote it (or `none`), which reviewed it (every class but editorial fixes)
-and the maintainer's sign-off.
-Every decision carries its full review history, findings included.
-[AI.md](AI.md) explains how to read it all.
+wrote it (or `none`), which reviewed it (required for every class but
+editorial fixes) and the maintainer's sign-off. Every decision carries its
+full review history, findings included. [AI.md](AI.md) explains how to read it
+all.
 
 **Contributors may use AI too.** Disclose it in the commit trailers, write
-your own sign-off, and answer for the change
+your own sign-off in the pull request description, and answer for the change
 ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## Where to start reading
@@ -280,7 +289,7 @@ to run each check on its own. CI runs the tests on Linux, and Clippy for
 Linux, Windows and macOS. `ironafs-os` refuses to build on any other target
 (see [above](#what-is-here-today)). The fuzz targets in `fuzz/` use their
 own pinned nightly toolchain; `cargo xtask fuzz` replays their tracked
-seeds.
+seeds (it needs `cargo-fuzz`, and runs on Linux and macOS only).
 
 ## Contributing
 
