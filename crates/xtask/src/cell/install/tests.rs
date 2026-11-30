@@ -12,7 +12,7 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::archive::tests::{
-    AMD64_PACKAGES, DUMP, TRUST_STEPS, fixture_definition, script_trust,
+    AMD64_PACKAGES, DUMP, TRUST_STEPS, amd64_index, fixture_definition, script_trust,
 };
 #[cfg(unix)]
 use crate::cell::archive::tests::{run_script, scratch_with};
@@ -20,7 +20,7 @@ use crate::cell::archive::{
     LIST_SOURCES, LIST_STAGED, MEASURE, Measured, STAGE, parse_measured, sources,
 };
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin};
-use crate::cell::index::{Index, parse_packages};
+use crate::cell::index::parse_packages;
 use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{FakeRun, no_such_image, ok};
 use crate::cell::state::{RunDir, State};
@@ -28,9 +28,6 @@ use crate::cell::state::{RunDir, State};
 const BASE: &str = "base-files 13.8+deb13u1\ndebianutils 5.23.2\nlibc6 2.41-12\n";
 const OK: &str = include_str!("../../../tests/fixtures/cell/dpkg-query-ok.txt");
 const KDC_FILE: &str = "krb5-kdc_1.21.3-5+deb13u1_amd64.deb";
-fn committed() -> Definition {
-    fixture_definition()
-}
 
 fn amd64(definition: &Definition) -> Vec<&PackagePin> {
     definition
@@ -40,14 +37,9 @@ fn amd64(definition: &Definition) -> Vec<&PackagePin> {
         .collect()
 }
 
-/// The fixture snapshot's amd64 index.
-fn index() -> Index {
-    parse_packages(AMD64_PACKAGES.as_bytes()).unwrap()
-}
-
 /// The pins with the sizes the signed index lists.
 fn expected(definition: &Definition) -> Vec<(&PackagePin, u64)> {
-    sizes(&amd64(definition), &index()).unwrap()
+    sizes(&amd64(definition), &amd64_index()).unwrap()
 }
 
 /// `MEASURE` output for the pins, as the builder container prints it.
@@ -77,7 +69,7 @@ fn flip_first_digit(digest: Digest) -> Digest {
 
 #[test]
 fn sizes_reads_each_pin_from_the_signed_index() {
-    let definition = committed();
+    let definition = fixture_definition();
     let expected = expected(&definition);
 
     assert_eq!(expected.len(), 7);
@@ -90,7 +82,7 @@ fn sizes_reads_each_pin_from_the_signed_index() {
 
 #[test]
 fn sizes_pin_not_in_the_signed_index_is_reported() {
-    let definition = committed();
+    let definition = fixture_definition();
     let mut planted = definition.clone();
     let kdc = planted
         .packages
@@ -100,7 +92,7 @@ fn sizes_pin_not_in_the_signed_index_is_reported() {
     kdc.sha256 = flip_first_digit(kdc.sha256);
 
     assert_eq!(
-        sizes(&amd64(&planted), &index()),
+        sizes(&amd64(&planted), &amd64_index()),
         Err(vec![InstallViolation::NotInIndex {
             file: KDC_FILE.to_owned()
         }])
@@ -109,7 +101,7 @@ fn sizes_pin_not_in_the_signed_index_is_reported() {
 
 #[test]
 fn compare_downloads_all_matching_is_clean() {
-    let definition = committed();
+    let definition = fixture_definition();
     let expected = expected(&definition);
 
     assert_eq!(compare_downloads(&expected, &measured(&expected)), vec![]);
@@ -117,7 +109,7 @@ fn compare_downloads_all_matching_is_clean() {
 
 #[test]
 fn compare_downloads_flipped_digit_reports_hash_mismatch() {
-    let definition = committed();
+    let definition = fixture_definition();
     let expected = expected(&definition);
     let mut measured = measured(&expected);
     let kdc = measured
@@ -141,7 +133,7 @@ fn compare_downloads_flipped_digit_reports_hash_mismatch() {
 
 #[test]
 fn compare_downloads_right_hash_wrong_size_reports_size_mismatch() {
-    let definition = committed();
+    let definition = fixture_definition();
     let expected = expected(&definition);
     let mut measured = measured(&expected);
     let kdc = measured
@@ -162,7 +154,7 @@ fn compare_downloads_right_hash_wrong_size_reports_size_mismatch() {
 
 #[test]
 fn compare_downloads_missing_file_reports_not_downloaded() {
-    let definition = committed();
+    let definition = fixture_definition();
     let expected = expected(&definition);
     let mut measured = measured(&expected);
     measured.retain(|found| found.file != KDC_FILE);
@@ -177,7 +169,7 @@ fn compare_downloads_missing_file_reports_not_downloaded() {
 
 #[test]
 fn compare_downloads_extra_file_reports_unexpected() {
-    let definition = committed();
+    let definition = fixture_definition();
     let expected = expected(&definition);
     let mut measured = measured(&expected);
     measured.push(Measured {
@@ -196,7 +188,7 @@ fn compare_downloads_extra_file_reports_unexpected() {
 
 #[test]
 fn compare_installed_ok_fixture_is_clean() {
-    let definition = committed();
+    let definition = fixture_definition();
 
     assert_eq!(
         compare_installed(&amd64(&definition), &listing(BASE), &listing(OK)),
@@ -206,7 +198,7 @@ fn compare_installed_ok_fixture_is_clean() {
 
 #[test]
 fn compare_installed_extra_package_reports_unpinned() {
-    let definition = committed();
+    let definition = fixture_definition();
     let after = listing(include_str!(
         "../../../tests/fixtures/cell/dpkg-query-extra.txt"
     ));
@@ -222,7 +214,7 @@ fn compare_installed_extra_package_reports_unpinned() {
 
 #[test]
 fn compare_installed_changed_base_package_reports_unpinned() {
-    let definition = committed();
+    let definition = fixture_definition();
     let after = listing(&OK.replace("libc6 2.41-12", "libc6 2.41-13"));
 
     assert_eq!(
@@ -236,7 +228,7 @@ fn compare_installed_changed_base_package_reports_unpinned() {
 
 #[test]
 fn compare_installed_other_version_reports_version_mismatch() {
-    let definition = committed();
+    let definition = fixture_definition();
     let after = listing(&OK.replace("krb5-kdc 1.21.3-5+deb13u1", "krb5-kdc 1.21.3-6"));
 
     assert_eq!(
@@ -251,7 +243,7 @@ fn compare_installed_other_version_reports_version_mismatch() {
 
 #[test]
 fn compare_installed_absent_pin_reports_not_installed() {
-    let definition = committed();
+    let definition = fixture_definition();
     let after = listing(&OK.replace("krb5-kdc 1.21.3-5+deb13u1\n", ""));
 
     assert_eq!(
@@ -320,7 +312,7 @@ fn clean_engine(definition: &Definition) -> FakeRun {
 
 #[test]
 fn install_clean_run_commits_the_image_after_every_check() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("clean");
     let mut run = clean_engine(&definition);
     let mut state = State::default();
@@ -368,7 +360,7 @@ fn install_clean_run_commits_the_image_after_every_check() {
 
 #[test]
 fn install_passes_values_as_arguments_not_script_text() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("arguments");
     let mut run = clean_engine(&definition);
 
@@ -405,7 +397,7 @@ fn install_passes_values_as_arguments_not_script_text() {
 
 #[test]
 fn install_pin_not_in_the_signed_index_stops_before_download() {
-    let definition = committed();
+    let definition = fixture_definition();
     let mut planted = definition.clone();
     let kdc = planted
         .packages
@@ -434,7 +426,7 @@ fn install_pin_not_in_the_signed_index_stops_before_download() {
 
 #[test]
 fn install_runs_hash_check_before_dpkg() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("hash-first");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
@@ -471,7 +463,7 @@ fn install_runs_hash_check_before_dpkg() {
 
 #[test]
 fn install_right_hash_wrong_size_stops_before_dpkg() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("size-first");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
@@ -510,7 +502,7 @@ fn install_right_hash_wrong_size_stops_before_dpkg() {
 
 #[test]
 fn install_removes_the_trust_data_with_the_sources() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("removal-args");
     let mut run = clean_engine(&definition);
 
@@ -580,7 +572,7 @@ fn install_removes_the_trust_data_with_the_sources() {
 
 #[test]
 fn install_trust_data_left_behind_stops_before_dpkg() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("left-behind");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
@@ -612,7 +604,7 @@ fn install_trust_data_left_behind_stops_before_dpkg() {
 
 #[test]
 fn install_unpinned_package_stops_before_commit() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("unpinned");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
@@ -650,7 +642,7 @@ fn install_unpinned_package_stops_before_commit() {
 
 #[test]
 fn install_without_platform_pin_reports_missing_arch() {
-    let mut definition = committed();
+    let mut definition = fixture_definition();
     definition
         .image
         .platforms
@@ -678,7 +670,7 @@ fn install_without_platform_pin_reports_missing_arch() {
 
 #[test]
 fn sizes_record_with_another_pool_file_name_is_reported() {
-    let definition = committed();
+    let definition = fixture_definition();
     let index = parse_packages(
         AMD64_PACKAGES
             .replace(
@@ -699,7 +691,7 @@ fn sizes_record_with_another_pool_file_name_is_reported() {
 
 #[test]
 fn sizes_signed_size_over_the_hard_limit_is_refused() {
-    let definition = committed();
+    let definition = fixture_definition();
     let size = PACKAGE_LIMIT + 1;
     let index = parse_packages(
         AMD64_PACKAGES
@@ -725,7 +717,7 @@ fn install_download_diagnostics_on_either_stream_are_refused_whatever_the_exit()
         "N: Ignoring file",
     ] {
         for on_stderr in [false, true] {
-            let definition = committed();
+            let definition = fixture_definition();
             let (target, dir) = run_dir("download-diagnostic");
             let text = format!("Get:1 krb5-kdc\n{line}\n");
             let ran = if on_stderr {
@@ -760,7 +752,7 @@ fn install_download_diagnostics_on_either_stream_are_refused_whatever_the_exit()
 
 #[test]
 fn install_download_is_capped_at_the_largest_signed_size() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("download-cap");
     let mut run = clean_engine(&definition);
 
@@ -806,7 +798,7 @@ fn install_download_is_capped_at_the_largest_signed_size() {
 
 #[test]
 fn install_stages_the_downloads_and_installs_exactly_the_measured_files() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("staged");
     let mut run = clean_engine(&definition);
 
@@ -862,7 +854,7 @@ fn install_stages_the_downloads_and_installs_exactly_the_measured_files() {
 
 #[test]
 fn install_download_holding_a_link_is_refused_before_measuring() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("download-link");
     let mut run = FakeRun::strict();
     script_until_download_with(&mut run, &definition, ok(b""));
@@ -892,7 +884,7 @@ fn install_download_holding_a_link_is_refused_before_measuring() {
 
 #[test]
 fn install_trust_data_back_before_the_commit_stops_it() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("back-before-commit");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
@@ -925,7 +917,7 @@ fn install_trust_data_back_before_the_commit_stops_it() {
 
 #[test]
 fn install_hidden_staged_file_is_measured_and_refused() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("hidden-staged");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
@@ -989,7 +981,7 @@ fn left_behind_reports_a_hidden_list() {
 
 #[test]
 fn install_source_present_after_removal_stops_before_dpkg() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("source-before-dpkg");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
@@ -1019,7 +1011,7 @@ fn install_source_present_after_removal_stops_before_dpkg() {
 
 #[test]
 fn install_source_restored_by_a_package_stops_the_commit() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("source-before-commit");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
@@ -1081,7 +1073,7 @@ fn install_package_configuration_that_moves_or_weakens_apt_stops_the_commit() {
         "Acquire::https::Verify-Peer \"false\";",
         "Acquire::AllowInsecureRepositories \"true\";",
     ] {
-        let definition = committed();
+        let definition = fixture_definition();
         let (target, dir) = run_dir("config-after-install");
         let mut run = FakeRun::strict();
         script_until_config_after_install(&mut run, &definition, &format!("{DUMP}{line}\n"));
@@ -1104,7 +1096,7 @@ fn install_package_configuration_that_moves_or_weakens_apt_stops_the_commit() {
 
 #[test]
 fn install_checks_the_configuration_again_before_the_last_source_check() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("config-order");
     let mut run = clean_engine(&definition);
 
@@ -1130,7 +1122,7 @@ fn install_checks_the_configuration_again_before_the_last_source_check() {
 
 #[test]
 fn install_unreadable_configuration_after_the_install_names_that_step() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = run_dir("config-after-unreadable");
     let mut run = FakeRun::strict();
     script_until_config_after_install(&mut run, &definition, &format!("{DUMP}not a setting\n"));

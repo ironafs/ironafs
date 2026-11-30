@@ -21,8 +21,8 @@ use super::{
 use crate::cell::Failure;
 use crate::cell::ca::CaError;
 use crate::cell::definition::{Arch, Definition, Digest, parse};
-use crate::cell::index::IndexError;
 use crate::cell::index::tests::any_case;
+use crate::cell::index::{Index, IndexError, parse_packages};
 use crate::cell::runtime::tests::{FakeRun, failed, no_such_image, ok};
 use crate::cell::runtime::{Ran, Step};
 use crate::cell::state::{RunDir, State, Unknown, down, teardown};
@@ -136,6 +136,11 @@ pub(in crate::cell) fn packages(arch: Arch) -> &'static str {
         Arch::Amd64 => AMD64_PACKAGES,
         Arch::Arm64 => ARM64_PACKAGES,
     }
+}
+
+/// The fixture snapshot's amd64 index, parsed.
+pub(in crate::cell) fn amd64_index() -> Index {
+    parse_packages(AMD64_PACKAGES.as_bytes()).unwrap()
 }
 
 /// The committed pins, with the fixture snapshot's release pinned in place
@@ -271,10 +276,6 @@ fn trust_with(name: &'static str, ran: Ran) -> Vec<(&'static str, Ran)> {
     results
 }
 
-fn committed() -> Definition {
-    fixture_definition()
-}
-
 #[test]
 fn sources_has_signed_by_and_no_trusted() {
     let definition = parse(include_str!("../../../cell/pins.txt")).unwrap();
@@ -368,7 +369,7 @@ fn prepare_then_teardown_from_disk(
     run: &mut FakeRun,
     dir: &RunDir,
 ) -> (Result<(), Failure>, Result<(), Failure>) {
-    let definition = committed();
+    let definition = fixture_definition();
     let prepared = prepare(
         run,
         &definition,
@@ -772,7 +773,7 @@ fn prepare_with(name: &str, results: Vec<(&'static str, Ran)>) -> (FakeRun, Resu
     script_results(&mut run, results);
     let prepared = prepare(
         &mut run,
-        &committed(),
+        &fixture_definition(),
         Arch::Amd64,
         &dir,
         &mut State::default(),
@@ -791,7 +792,7 @@ fn stopped_after(run: &FakeRun, last: &str) {
 
 #[test]
 fn prepare_returns_the_verified_index() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (target, dir) = keyed_run_dir("index");
     let mut run = FakeRun::strict();
     run.script("inspect base image", present());
@@ -1286,7 +1287,7 @@ fn prepare_ca_fetch_warning_is_refused() {
 
 #[test]
 fn prepare_ca_package_other_than_pinned_is_refused_before_extraction() {
-    let definition = committed();
+    let definition = fixture_definition();
     let other = Digest([7; 32]);
     for (size, sha256) in [
         (definition.ca.size + 1, definition.ca.sha256),
@@ -1311,7 +1312,7 @@ fn prepare_ca_package_other_than_pinned_is_refused_before_extraction() {
 
 #[test]
 fn prepare_ca_members_other_than_pinned_are_refused_before_the_bundle() {
-    let definition = committed();
+    let definition = fixture_definition();
     let listing: String = definition
         .ca
         .members
@@ -1338,7 +1339,7 @@ fn prepare_ca_members_other_than_pinned_are_refused_before_the_bundle() {
 
 #[test]
 fn prepare_builds_the_bundle_from_the_pinned_members_in_order() {
-    let definition = committed();
+    let definition = fixture_definition();
     let (run, _) = prepare_with(
         "bundle-args",
         trust_results(&fixture_definition(), Arch::Amd64),
@@ -1351,7 +1352,7 @@ fn prepare_builds_the_bundle_from_the_pinned_members_in_order() {
 
 #[test]
 fn prepare_bundle_with_other_digest_is_refused_before_the_update() {
-    let definition = committed();
+    let definition = fixture_definition();
     let measured = format!(
         "224449 {}  /run/ironafs-cell-trust/ca.pem\n",
         Digest([7; 32])
@@ -1726,7 +1727,7 @@ fn parse_sha256sum_reads_the_digest_of_standard_input() {
 #[test]
 fn list_file_names_the_list_as_apt_does() {
     assert_eq!(
-        list_file(&committed(), "dists/trixie/InRelease"),
+        list_file(&fixture_definition(), "dists/trixie/InRelease"),
         "/var/lib/apt/lists/snapshot.debian.org_archive_debian_20261120T023438Z_dists_trixie_InRelease"
     );
 }

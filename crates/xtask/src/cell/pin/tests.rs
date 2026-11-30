@@ -13,11 +13,11 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::archive::tests::{
-    AMD64_PACKAGES, fixture_definition, md5_of, packages, script_synthetic_trust, script_trust,
-    trust_results,
+    AMD64_PACKAGES, amd64_index, fixture_definition, md5_of, packages, script_synthetic_trust,
+    script_trust, trust_results,
 };
 use crate::cell::definition::{Arch, Definition, Digest, hex_bytes, parse};
-use crate::cell::index::{Index, parse_packages};
+use crate::cell::index::parse_packages;
 use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{FakeRun, failed, no_such_image, ok};
 use crate::cell::state::{RunDir, State, teardown};
@@ -225,11 +225,6 @@ fn parse_print_uris_row_the_pin_file_would_refuse_reports_unexpected_output() {
             "{row}"
         );
     }
-}
-
-/// The committed amd64 pins' signed index.
-fn amd64_index() -> Index {
-    parse_packages(AMD64_PACKAGES.as_bytes()).unwrap()
 }
 
 fn kdc_resolved() -> Resolved {
