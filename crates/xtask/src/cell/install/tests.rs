@@ -370,11 +370,7 @@ fn install_passes_values_as_arguments_not_script_text() {
     )
     .unwrap();
 
-    let download = run
-        .steps
-        .iter()
-        .find(|step| step.name == "apt-get download")
-        .unwrap();
+    let download = run.step("apt-get download");
     let args: Vec<&str> = download
         .args
         .iter()
@@ -388,11 +384,7 @@ fn install_passes_values_as_arguments_not_script_text() {
             &"Acquire::https::snapshot.debian.org::CaInfo=/run/ironafs-cell-trust/ca.pem"
         )
     );
-    let write = run
-        .steps
-        .iter()
-        .find(|step| step.name == "write sources")
-        .unwrap();
+    let write = run.step("write sources");
     assert_eq!(
         write.stdin.as_deref(),
         Some(sources(&definition).as_bytes())
@@ -520,11 +512,7 @@ fn install_removes_the_trust_data_with_the_sources() {
     )
     .unwrap();
 
-    let remove = run
-        .steps
-        .iter()
-        .find(|step| step.name == "remove sources")
-        .unwrap();
+    let remove = run.step("remove sources");
     let args: Vec<&str> = remove
         .args
         .iter()

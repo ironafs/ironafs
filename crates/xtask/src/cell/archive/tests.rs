@@ -1012,11 +1012,7 @@ fn prepare_fetches_the_pinned_ca_package_without_trusting_the_transport() {
     );
 
     assert_eq!(prepared, Ok(()));
-    let fetch = run
-        .steps
-        .iter()
-        .find(|step| step.name == "fetch ca package")
-        .unwrap();
+    let fetch = run.step("fetch ca package");
     assert_eq!(
         fetch.args[fetch.args.len() - 4..],
         os(&[
@@ -1222,11 +1218,7 @@ fn prepare_builds_the_bundle_from_the_pinned_members_in_order() {
         trust_results(&fixture_definition(), Arch::Amd64),
     );
 
-    let build = run
-        .steps
-        .iter()
-        .find(|step| step.name == "build ca bundle")
-        .unwrap();
+    let build = run.step("build ca bundle");
     let members: Vec<OsString> = definition.ca.members.iter().map(OsString::from).collect();
     assert_eq!(build.args[build.args.len() - members.len()..], members);
 }
@@ -1260,11 +1252,7 @@ fn prepare_gives_the_bundle_to_apt_for_the_snapshot_host_only() {
         trust_results(&fixture_definition(), Arch::Amd64),
     );
 
-    let update = run
-        .steps
-        .iter()
-        .find(|step| step.name == "apt-get update")
-        .unwrap();
+    let update = run.step("apt-get update");
     assert_eq!(
         update.args,
         os(&[
