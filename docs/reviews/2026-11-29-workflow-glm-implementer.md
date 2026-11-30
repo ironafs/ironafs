@@ -860,6 +860,22 @@ step 8's pin refresh applies. The review credit is:
 AI-Reviewed-by: glm:glm-5.4
 ```
 
+### Third merge of main, `8c0cbad`
+
+`06bfc0b` merges `main` at `8c0cbad` (#232, #273, #265, and the two
+documentation fixes `eaab3eb` and `662019d`). Two files conflicted and
+kept both sides: `docs/reviews/README.md` (three rows, in file-name
+order) and `README.md`'s model table, where #265 rewrote the "How
+IronAFS is built" section and added Astra to the OpenAI row, and this
+change adds the Anthropic, Zhipu and Google rows' GLM implementer
+wording. `cargo xtask check` on `06bfc0b` passed 1,275 tests, exit 0.
+Contract re-check (step 8): `main`'s changes touch none of
+`docs/workflow.md`, `AI.md`, ADR 0002 or the review-lanes skill; #265's
+`README.md` text keeps the rule that no required review is done by the
+family that wrote the change. The resolved `README.md` table is the one
+substantive change since the read at `fd9953c`; a scoped GLM check of it
+comes before the pull request is marked ready.
+
 ## The patch protocol issue's brief
 
 This change points to "the patch protocol issue (#TBD)". Its brief went
