@@ -1365,14 +1365,17 @@ encoding is the simulator's specification's.
      caller takes once the wake is posted. It is built like every other
      deadline (5.3, point 2): its `from` is the request's recorded
      arrival, and its duration is the awake time from that arrival to the
-     caller's sample, plus W + M. The deadline therefore ends where the
+     caller's sample, plus W + M. The caller's sample is its own
+     `sample()` call, taken before it calls the sampling function and
+     separate from the `now` that function takes. The deadline therefore ends where the
      budget says, and its latch carries every doubt count since the
      arrival [OWN: 5.3, point 2, admits no other `from`; counting from
      the arrival without the elapsed time would give a horizon that could
      already be past when the wake is posted]. A caller's sample older
      than the arrival on the awake clock, or a duration that overflows, is
      a clock failure. It is a budget, not a proof: preemption
-     (point 4), contention on the guard or the send lock, and a verdict
+     (point 4), including a caller descheduled between its sample and the
+     wait, contention on the guard or the send lock, and a verdict
      published at or after the horizon (5.3, point 4) can each exceed it,
      and then the caller returns `NoReply` and the event is logged, as
      point 4 says. If the caller's sample after the wake fails, or the
