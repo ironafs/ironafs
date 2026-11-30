@@ -69,7 +69,7 @@ the defaults above change, this table changes in the same commit.
 | Implementer when codex is out of quota | Google | `agy` |
 | Implementer for extra capacity, class I and P | Zhipu | `glm` |
 | Design, research, rulings (read-only) | OpenAI | `codex` |
-| First reviewer of implemented code | Zhipu | `glm` |
+| First reviewer of implemented code it did not write | Zhipu | `glm` |
 | Second review family where the class needs two | OpenAI, Google, DeepSeek or Anthropic, whichever wrote none of the change and is not already the first reviewer | `codex` (read-only), `gemini`, `deepseek`, `claude-code` |
 | Claude review seats (never the only reviewer of Claude's work) | Anthropic | `claude-code` |
 
