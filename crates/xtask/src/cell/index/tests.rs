@@ -312,9 +312,10 @@ fn hex(source: &mut Source, count: usize) -> String {
     })
 }
 
-/// A field name in a case `source` picks: the index's names are matched
-/// without regard to case.
-fn any_case(source: &mut Source, name: &str) -> String {
+/// `name` with each letter in a case `source` picks: the index's field
+/// names, and apt's configuration keys, are matched without regard to
+/// case.
+pub(in crate::cell) fn any_case(source: &mut Source, name: &str) -> String {
     name.chars()
         .map(|c| {
             if source.bool() {

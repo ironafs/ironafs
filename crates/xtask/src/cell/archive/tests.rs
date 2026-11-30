@@ -22,6 +22,7 @@ use crate::cell::Failure;
 use crate::cell::ca::CaError;
 use crate::cell::definition::{Arch, Definition, Digest, parse};
 use crate::cell::index::IndexError;
+use crate::cell::index::tests::any_case;
 use crate::cell::runtime::tests::{FakeRun, failed, no_such_image, ok};
 use crate::cell::runtime::{Ran, Step};
 use crate::cell::state::{RunDir, State, Unknown, down, teardown};
@@ -1763,20 +1764,6 @@ fn check_apt_refuses_a_diagnostic_on_either_stream_whatever_else_is_printed() {
             );
         },
     );
-}
-
-/// `name` with each letter in a case `source` picks: apt matches its keys
-/// without regard to case.
-fn any_case(source: &mut Source, name: &str) -> String {
-    name.chars()
-        .map(|c| {
-            if source.bool() {
-                c.to_ascii_uppercase()
-            } else {
-                c.to_ascii_lowercase()
-            }
-        })
-        .collect()
 }
 
 /// `lines` in an order `source` picks.

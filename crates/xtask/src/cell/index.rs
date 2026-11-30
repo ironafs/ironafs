@@ -16,7 +16,7 @@ use std::fmt;
 use super::definition::{Digest, hex_bytes};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// One way the signed index does not authenticate what was asked of it.
 #[derive(Debug, PartialEq, Eq)]
