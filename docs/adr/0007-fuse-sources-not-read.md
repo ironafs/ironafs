@@ -180,9 +180,10 @@ barred code. This ADR proposes no other FUSE-layer assurance.
 
 1. ADR 0004, N31, point 2, does not bar one class of files: the interface
    headers an operating system publishes to user space, each once the
-   register of editions records it. The class is open: a header of that
-   kind becomes a member when it is registered. Its members at this
-   writing are rows E70, E71 and E74. They are DOCUMENTATION
+   register of editions records it with allowlisted passages and does not
+   record it as "not a source of wire facts" (as row E63 does, point 3).
+   The class is open: a header of that kind becomes a member when it is
+   so registered. Its members at this writing are rows E70, E71 and E74. They are DOCUMENTATION
    (`docs/specs/README.md`, "Sources and provenance", rule 2), and their
    allowlisted passages are allowlisted specification passages under
    N31, point 1.
@@ -209,7 +210,7 @@ a qualifier into N31.
 
 In ADR 0004, part 4, N31, point 2, to the extent decision 3, point 1,
 says: it no longer bars the operating-system interface headers the
-register records. Everything else in N31 stands (decision 3, points 2
+register records as point 1 describes (E63's headers stay outside). Everything else in N31 stands (decision 3, points 2
 and 3).
 
 In ADR 0001, as they apply to the kernel's FUSE implementation and
@@ -450,30 +451,52 @@ criterion 3 owes cover them.
 at 2026-11-30T17:45:13Z on the development machine, `git grep -n -i -F
 -e 'ADR 0004' bda05088e814` and `git grep -n -i -F -e '0004'
 bda05088e814` (this proposal's round-3 head, every tracked file): 1,005
-lines in 147 files, and 1,103 lines in 163 files. Outside
-`docs/reviews/`, the notes in `docs/research/` and this ADR, each hit was
-checked by a script for N31, "interface definition", "type definition",
-"generated definition", "header" or "wire fact" within three lines.
-Dispositions:
+lines in 147 files, and 1,103 lines in 163 files. Each hit falls in one
+group:
 
-- The hits with such text near them are the N31 hits above (the seven
-  annotated quotations, the restatements in `docs/specs/README.md`, and
+- **A1, near N31 or interface-definition text:** the N31 hits above (the
+  seven annotated quotations; the restatements in `docs/specs/README.md`;
   "taken from an interface definition ... (ADR 0004, N31, point 2)" in
   `callbacks.md` and `vl-fs-read.md`), with the dispositions given there;
-  the index rows of `docs/specs/README.md` that list N31 among what a
-  specification implements: unchanged, since each still implements N31
-  as decision 3 leaves it for AFS and Rx; and citations of other ADR 0004
-  decisions that only sit near such text (L2, L42, C8, C13, C27, C28,
-  C33, C46, N5, N41, N45, O12, O40, O47 and the claim record's rows):
-  unchanged.
-- Every other hit cites an ADR 0004 decision other than N31, point 2, or
-  links to ADR 0004's files, in code comments, manifests, fixtures,
-  specifications, skills, workflow and ADRs 0005 and 0006: decision 3
-  changes nothing they cite. Unchanged.
-- `docs/adr/README.md`'s index row for ADR 0004: its status column gains
-  "partly superseded by 0007 (N31, point 2)" at acceptance (criterion 3,
-  PROPOSED).
-- Historical records: not rewritten.
+  the index rows of `docs/specs/README.md` and the source rows of the
+  specifications that list N31 among what they implement or cite:
+  unchanged, since each still holds for AFS and Rx as decision 3 leaves
+  N31.
+- **A2,** `docs/adr/README.md`, line 47 ("From ADR 0004 on, each numbered
+  decision is marked"): a general reference to when marking began.
+  Unchanged.
+- **A3,** `docs/specs/xdr.md`, line 98 (the name codec, ADR 0004, L24 and
+  L25): a citation of decisions decision 3 does not touch. Unchanged.
+- **A4,** `docs/adr/README.md`'s index row for ADR 0004: its status column
+  gains "partly superseded by 0007 (N31, point 2)" at acceptance
+  (criterion 3, PROPOSED).
+- **A5, every other citation or link:** "ADR 0004" followed by a decision
+  id other than N31 (including a citation wrapped so that "0004" opens
+  the next line), a link to an ADR 0004 file, the part files' titles,
+  ADR 0006's quotation of ADR 0004's status line, and ADR 0004's own
+  Review record of an earlier sweep key: in code comments, manifests,
+  CI comments, specifications, skills, the workflow and ADRs 0004 to
+  0006. None cites N31, point 2. Unchanged.
+- **B, not references (the key inside a number):** seed values in
+  `crates/ironafs-test-support/src/property/tests.rs` (lines 128, 129,
+  159, 383, 384); the compile-fail code `E0004` in
+  `crates/ironafs-vfs/src/error.rs`, line 13; hex inputs in seven reject
+  fixtures under `crates/ironafs-xdr/tests/fixtures/reject/` (`r01a`,
+  `r05`, `r05b`, `r10`, `r11`, `r16`, `r17`) and in
+  `crates/ironafs-xdr/tests/it/golden.rs`, `reject.rs` and `roundtrip.rs`;
+  hex values in the tables of `docs/specs/local-ipc.md` (line 1562),
+  `rx.md` (line 1620) and `xdr.md` (lines 1380 and 1385); and a SHA-256
+  digest in register row E7 of `docs/specs/README.md`. No decision needed.
+- **C,** `docs/reviews/`, the notes in `docs/research/`, and this ADR:
+  historical records not rewritten, and this ADR's own text.
+
+EXECUTED by the author at 2026-11-30 on the development machine, a
+script that assigns each line of both searches to these groups by path,
+line and pattern, run at `d325e13` (the round-4 head, which adds this
+ADR's own lines to group C): both keys' lines fell in exactly one group
+each, none in none. Counts at `d325e13`: `ADR 0004`, 1,015 lines (A1 31,
+A2 1, A3 1, A5 814, C 168); `0004`, 1,113 lines (A1 34, A2 1, A3 1, A4
+1, A5 857, B 24, C 195).
 
 **Discovery pass.** INSPECTED at `8c0cbad`, on 2026-11-30, by Claude
 Code subagents on the Sonnet tier, dispatched by the maintainer's
@@ -553,12 +576,14 @@ proposal:
   record rows whose stated source is that kernel's UAPI header, an
   allowed kind of source (decision 1, point 2) that the register of
   editions does not yet record:
-  - PLT-031, that the kernel declares protocol minor 23: pending.
-    Assumption A1's check (ADR 0004, overview: a RHEL 7.9 guest passing
-    the common smoke test, with the negotiated FUSE flags recorded)
-    records the flags, not the minor. The claim needs that header edition
-    registered with an allowlisted passage, or the minor the kernel
-    offers in INIT recorded on that kernel;
+  - PLT-031, that the kernel's header declares protocol minor 23 and
+    defines the writeback-cache flag: pending. Assumption A1's check (ADR
+    0004, overview: a RHEL 7.9 guest passing the common smoke test, with
+    the negotiated FUSE flags recorded) records the flags, not the minor.
+    What the header declares is established by registering that header
+    edition with an allowlisted passage. What the running kernel offers,
+    a separate runtime claim, is established by recording the minor and
+    flags it sends in INIT on that kernel;
   - PLT-M10, corrected form, that the kernel carries LSEEK from 7.24:
     A1's check as stated does not establish it. It still needs that
     header edition registered, or an observation of LSEEK on that
@@ -612,7 +637,7 @@ close.
 | `README.md` | S, K, D | NC, R1, P: the Licence section | Updated: the statement names the kernel's FUSE implementation and libfuse. The order-of-work pointer (line 164) is rxkad's specification route, AFS source, unchanged |
 | `LICENSING.md` | S, K, D | NC, R1, R2, P | Updated, as `README.md`; the dependency pointer (line 72) is unchanged |
 | `docs/provenance.md` | S, K, D | NC, R1, P | Updated, as `README.md` |
-| `docs/specs/callbacks.md`, `directory-format.md`, `keepalive-and-server-time.md`, `rx.md`, `vl-fs-read.md`, `wire-time.md`, `xdr.md` (all in `docs/specs/`) | S, D | the quotation of ADR 0004, N31, points 1 and 2 (or 1 to 3); R1, R2, R4, NR, P: a "Don't copy" source row, "What was not used" | Annotated: the quotation's heading says point 2 is partly superseded by decision 3, for headers the specification does not use. The quotation's body, the source rows and "What was not used" are unchanged: each records what was read for an AFS, Rx or XDR specification and stays true |
+| `docs/specs/callbacks.md`, `directory-format.md`, `keepalive-and-server-time.md`, `rx.md`, `vl-fs-read.md`, `wire-time.md`, `xdr.md` (all in `docs/specs/`) | S, D | the quotation of ADR 0004, N31, points 1 and 2 (or 1 to 3); R1, R2, R4, NR, P: citations of C6, a "Don't copy" source row, and a not-read statement in section 12 (headed "What was not used" in `callbacks.md`, `keepalive-and-server-time.md`, `vl-fs-read.md` and `wire-time.md`; a closing paragraph in `directory-format.md`, `rx.md` and `xdr.md`) | Annotated: the quotation's heading says point 2 is partly superseded by decision 3, for headers the specification does not use. The quotation's body, the source rows and the not-read statements are unchanged: each records what was read for an AFS, Rx or XDR specification and stays true |
 | `docs/adr/0004-architecture.md` | S, D | R1, R2, P: constraint 5 ("never from another implementation's code"); anti-goals; the clean-room rule as a Firm class; Review entries | Annotated: constraint 5 names ADR 0007; a correction entry in its Review section, changing no decision. The anti-goal ("from another AFS implementation") is AFS source, unchanged; the Firm class names the rule, not its content; Review entries: historical |
 | `docs/adr/0004-architecture-3-operations.md` | S, D | R1, R2, R4, P: Context, "Project rules that bind this part"; O15; O22, point 8; O45; O48; O50 | Annotated: the Context's project rule and O22, point 8, name ADR 0007 beside ADR 0001. O15, O45 and O48 (published material, observed behaviour, nothing from another implementation's source) stay true; O50's rxkad route is AFS source; unchanged |
 
@@ -636,7 +661,8 @@ a record of what was read for one document.
 | `.gitignore` | S, D | P: raw test material | Unchanged: "Test tools and test data" |
 | `deny.toml`, `fuzz/deny.toml`, `.claude/skills/add-dependency/SKILL.md` | S, D | P: the dependency policy | Unchanged: "Dependencies" |
 | `crates/xtask/src/cell.rs` | S (the all-file runs only) | P: "Test tools and test data" (line 9) | Unchanged: an unchanged part. Read in full by the author |
-| `docs/specs/dns-client.md`, `volume-incarnation.md` (both in `docs/specs/`) | S, D | R1, R2, R4, NR, P: quotations of ADR 0004, C6 and N31; a "Don't copy" source row; "What was not used" | Unchanged: each is an AFS, Rx or DNS specification's record of what was read for it, and the decisions it keeps; none concerns FUSE, and each statement stays true |
+| `docs/specs/dns-client.md` | S, D | R2, R4, NR, P: a quotation of ADR 0004, C6, point 1; a "Don't copy" source row; a not-read statement in section 12 (no N31 quotation) | Unchanged: a DNS specification's record of what was read for it, and the decisions it keeps; none concerns FUSE, and each statement stays true |
+| `docs/specs/volume-incarnation.md` | S, D | R2, R4, NR, P: a quotation of ADR 0004, C6, point 3; a "Don't copy" source row; "What was not used" (no N31 quotation) | Unchanged: as `dns-client.md`, for an AFS specification |
 | `docs/specs/testing.md` | S, D | P, NR: corpora and synthetic inputs; its source list | Unchanged: "Test tools and test data" and "Third-party material"; a record of what was read |
 | `docs/specs/local-ipc.md`, `local-ipc-resources.md`, `local-ipc-windows.md`, `seams-and-scheduling.md`, `config-schema.md` (all in `docs/specs/`) | D; S* only | NR: "no other implementation's source" was read or used; config-schema's source list | Unchanged: records of what was read for each; none concerns FUSE |
 | `crates/xtask/tests/fixtures/trailers/41c3ab1.txt`, `ce1cb25.txt` | S | NC, P: copies of commit messages | Unchanged: test fixtures that hold historical commit messages. Read in full by the author |
@@ -773,5 +799,7 @@ every other interface-definition file stays barred (decision 3).
     them libfuse. A new dependency is the owner's decision with the
     `add-dependency` checklist, whose hand check of bundled C would read
     the bundled files: a crate that bundled libfuse's implementation
-    files could not be checked without the reading decision 1 bars. No
-    change.
+    files could not be checked without the reading decision 1 bars.
+    Decision 3 does not apply: Dependabot takes no wire fact from any
+    header or document, and its updates change no specification's
+    sources. No change.

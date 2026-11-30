@@ -223,7 +223,9 @@ Every specification ends with a Sources section. The rules come from
      generated definitions, by any route (ADR 0004, N31, point 2). ADR
      0007, decision 3, partly supersedes that point for one class of
      file: an interface header an operating system publishes to user
-     space, once registered here (E70, E71 and E74 at this writing), is
+     space, once registered here with allowlisted passages and not
+     recorded as "not a source of wire facts" (as row E63 is; E70, E71
+     and E74 at this writing), is
      DOCUMENTATION (rule 2), and its allowlisted passages are a route for
      FUSE wire facts. Every other interface-definition file stays barred,
      AFS and Rx interface definitions among them, and so do the
@@ -334,8 +336,8 @@ Every specification ends with a Sources section. The rules come from
     - Implementation history, interface-definition files, generated
       definitions, and live-cell captures holding credentials or private
       data are never a route (N31, point 2), except the registered
-      operating-system interface headers of rule 3 (ADR 0007, decision
-      3), whose allowlisted passages are allowlisted passages under this
+      operating-system interface headers of rule 3, E63's excluded (ADR
+      0007, decision 3), whose allowlisted passages are allowlisted passages under this
       rule.
 
 ## Labelling claims
