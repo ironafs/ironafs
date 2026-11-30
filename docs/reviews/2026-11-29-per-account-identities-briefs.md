@@ -172,7 +172,7 @@ Rows F14, F21 and F25 of the findings map came from: A's partly fixed selector p
 
 - The per-seat series of open correctness or contract findings (`docs/workflow.md` §3 step 7) was not computed before any permission request in either phase; the counts given to the owner were the lanes' blocker and major counts and the kinds. The series above was computed from the appendices for this record.
 - Phase 1 revision 9 applied two one-line fixes after fix round 7 (A8 found the new site setting's supplier not marked MISSING, re-rating G6.15; and the no-go record route) without a recorded permission and without verification by any seat. Round 8 and the split superseded that text; G6.15 is deferred to the split's row F18.
-- For phase 1 fix rounds 4 to 7 and split fix rounds 3 to 6, the controller's convergence note file was updated only after the requests; the counts and recommendations were given to the owner in the session before each.
+- For phase 1 fix rounds 4 to 7 and split fix rounds 3 to 6, the owner was asked without the updated convergence note that `docs/workflow.md` §3 step 7 requires: the controller's note file was updated only after each request. The required check of the updated note before each of these eight rounds is not recorded anywhere: the controller's notes show none, so this record treats it as not done. What the owner was given in the session before each round, the seats' blocker and major counts and a recommendation, is listed above.
 - Phase 1 round counts in the controller's note differ from the lane output at round 2 (the note says twelve majors for A, the output lists eleven) and record D's effort as "default" (the lane log says high). This record uses the lane output.
 
 ## Appendix A: phase 1 findings
