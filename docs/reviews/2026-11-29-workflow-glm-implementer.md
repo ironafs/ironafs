@@ -910,7 +910,8 @@ contradiction; this round fixes the rest. It changes only this record.
 The same seat verified the round (`472d3ed..5ebda4c`): PASS, all seven
 fixed, with four new minors in this record (the filed body's hash
 matched no listed revision; the filing facts were missing from
-"Unverified"; the paragraph under "Pins" still said every change after
+"Unverified"; the paragraph on the read at `fd9953c` under "Seats and
+verdicts" still said every change after
 `fd9953c` was a fix of that read's own minors; the seat table lacked the
 two checks). They are fixed after it; by the stop rule, no verification
 follows a round of minors only.
