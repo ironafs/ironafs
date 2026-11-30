@@ -637,8 +637,15 @@ Rules:
 ## 5. Where things run
 
 - Edit and build on the development machine (macOS) (toolchain pinned in `rust-toolchain.toml`).
-  Code from a change GLM wrote code for runs only in the sandbox §2 sets
-  for it.
+  When the controller or a seat runs code from a change GLM wrote code
+  for, it does so only in the sandbox §2 sets for it. CI's run of a pull
+  request's tests is neither: it runs on GitHub's hosted runners, which are
+  disposable and hold none of the maintainer's credentials or private
+  material, with a read-only token and no secrets
+  (`.github/workflows/ci.yml`). That keeps the code away from what the
+  sandbox protects, though the runners' network is not limited to
+  loopback. Once the change lands, its code is reviewed code like any
+  other.
 - Linux FUSE: a container or Linux VM. macOS FSKit: a macOS 27 machine or
   VM on Apple silicon (ADR 0004, L8). Windows (the SMB layer; Cloud Files
   later): Windows 10 and Windows 11 virtual machines. The release venues
