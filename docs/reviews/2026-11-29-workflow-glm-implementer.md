@@ -860,6 +860,81 @@ step 8's pin refresh applies. The review credit is:
 AI-Reviewed-by: glm:glm-5.4
 ```
 
+## The patch protocol issue's brief
+
+This change points to "the patch protocol issue (#TBD)". Its brief went
+past two fix rounds, so under `docs/workflow.md` §3 step 3 it is filed
+only once this record holds its reviews, two counts, its convergence notes
+and permissions. This section records them. All reviews ran on
+2026-11-29 and 2026-11-30. Each revision is pinned by its sha256 prefix.
+
+### Authors
+
+Claude Code (Opus 5.5) wrote every revision. GLM and DeepSeek wrote none
+of it, and were the two non-author families.
+
+### Revisions and reviews
+
+- **v1 and v2.** Written in the controller's earlier session. DeepSeek
+  (`deepseek-flash`) reviewed v1 with findings, then verified v2.
+- **v3.** DeepSeek's verification failed, with one major and minors. The
+  major: criterion 7's trailer search could not prove that no GLM task
+  ran. GLM (`glm-5.4`) made the focused pass on v3. It failed, with two
+  majors and nine minors. M1: stage A wrote and ran class S probes before
+  any design review. M2: criterion 1's set of approaches was open.
+- **Fix round 3, v4 (`584a373eea38`).** A `glm-5.3` fact-check passed; it
+  is a helper, not a seat. GLM's `glm-5.4` verification failed, with one
+  new major and four minors. N1: approach A1's other host was unnamed.
+  DeepSeek's verification failed, with one new major and six minors: property
+  9 named a calibration issue that no criterion evidenced.
+- **Fix round 4, v5 (`5009a60b50fd`).** A `glm-5.3` fact-check passed.
+  GLM's `glm-5.4` verification passed, with four minors:
+  - X1: A1 named one of four CI runner images;
+  - X2: the pickup promised a pull request number that no pull request had
+    yet;
+  - X3: "none holds yet" was false for properties 5 and 10;
+  - X4: A5's macOS claim was not labelled.
+
+  DeepSeek's verification passed, with three minors: criterion 8's
+  "marked" pin; the pickup's evidence and timing; A5's claim, not
+  verified.
+- **Fix round 5, v6 (`0206d5656a1d`).** Minors only. It fixes all seven.
+  Under the stop rule (only minors: fix, record, stop), the rounds
+  stopped, and no seat verified v6.
+
+### Owner permissions
+
+Each fix round past the second had the owner's permission for this brief
+alone:
+
+- “permit fix round 3 on the patch protocol issue draft”
+- “permit fix round 4 on the patch protocol issue draft”
+- “permit fix round 5 on the patch protocol issue draft (minors only)”
+
+### Convergence
+
+DeepSeek's majors went from 1 (v3) to 1 new (v4) to 0 (v5). GLM's went
+from 2 (v3) to 1 new (v4) to 0 (v5). Each round's majors came from the
+previous fix. Their kind narrowed to scoping: what stage A measures, and
+how the calibration is carried. Then they closed.
+
+### Two counts
+
+- **Review runs per brief filed: 8.** Counted are the runs of the two
+  non-author seats. DeepSeek made 5: its first review of v1, and its
+  verifications of v2, v3, v4 and v5. GLM made 3: its focused pass on v3,
+  and its verifications of v4 and v5. The two `glm-5.3` fact-checks are
+  helpers, not seats, and are not counted; with them there were 10 runs.
+  One brief is filed, so the count is 8 per brief.
+- **Acceptance defects found later, at pickup or in code review: none
+  yet.** The brief is not filed.
+
+### Filing order
+
+This change is opened as a draft pull request. The issue is filed citing
+that pull request's number. The issue's number then replaces "#TBD" in
+this change before it merges.
+
 ## Unverified
 
 - The briefs corroborate permission for fix rounds 3–5. The dated
