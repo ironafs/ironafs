@@ -812,10 +812,12 @@ impl Parser {
     }
 }
 
-/// Whether every backslash in `name` starts an escape GNU `tar`'s escape
-/// quoting writes: `\\` for a backslash, `\a`, `\b`, `\f`, `\n`, `\r`,
-/// `\t` or `\v` for those control characters, or three octal digits for
-/// any other byte outside printable ASCII.
+/// Whether every backslash in `name` starts an escape of the forms GNU
+/// `tar`'s escape quoting writes: `\\` for a backslash, `\a`, `\b`, `\f`,
+/// `\n`, `\r`, `\t` or `\v` for those control characters, or three octal
+/// digits. It does not require the octal form only for bytes outside
+/// printable ASCII, as tar writes it, so a name such as `\101` for `A`
+/// passes here and fails later against the package's member list.
 fn tar_escapes_ok(name: &str) -> bool {
     let mut rest = name.as_bytes();
     while let Some(at) = rest.iter().position(|byte| *byte == b'\\') {
