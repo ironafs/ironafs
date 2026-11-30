@@ -56,7 +56,7 @@ This section describes the change as it now stands, after fix round 11.
   eligibility.
 - `README.md` lists Claude as writing most of the code, GLM 5.4 as first
   reviewer of others' code that may write code once a later change
-  settles how its code is checked, and agy as the implementation fallback
+  settles how its code is received, checked and run, and agy as the implementation fallback
   when codex is out of quota.
 - ADR 0002 adds a dated correction: GLM may write code once the patch
   protocol change lands; its Context describes roles at acceptance, §2
