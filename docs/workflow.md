@@ -70,40 +70,61 @@ code (owner, 2026-11-29), as a patch only. The patch-only lane uses only
 Read, Grep and Glob under `--permission-mode dontAsk`, confined to a
 snapshot of the task's current base that the controller prepares for each
 patch, with credentials and private material left out. It has no shell,
-edit tools or web access, so it runs nothing and writes nothing. A task's
-first base is the brief's base commit. Each patch is complete on its own
-against the task's current base: GLM's final answer is that unified diff,
-with its path inventory and any departure report. When the controller
-accepts a patch, it commits it on the task branch, and that commit is the
-current base for the task's next patch; a void or discarded patch leaves
-the base where it was. A run whose answer has no diff, no path inventory,
-an inventory that does not match the applied diff, a diff that does not
-apply cleanly to the current base, or a path outside the brief's file list
-is void, not a pass. Before applying a patch, the controller verifies its
-base, paths and contents against the brief and the current base. It
-applies the patch unchanged in an isolated task worktree at the current
-base, checks the resulting diff (new files included) against GLM's
-inventory, and accepts it only if they match; a mismatch voids the run and
-the applied patch is discarded. The controller runs the author self-check
-commands of step 4 in §3. Any run of code from a change GLM wrote code
-for, by the controller or by any seat, happens in a disposable sandbox
-that mounts only the task worktree: the controller's red, green and
-pre-commit checks, a seat's reproduction, and any other run reported as
-EXECUTED (§3c). Exclude credentials and private material from the sandbox
-environment and deny access to host home directories, credential files,
-credential services and Git configuration. Network access is limited to
-task-local loopback on ephemeral ports, granted per run when a test named
-in the brief needs it. A check whose deciding test did not run is void.
-If the controller cannot confine the lane's reads as above, the dispatch
-waits; if a run cannot be held to these limits, that run waits. Only the
-redacted evidence the next patch needs goes back to the same GLM session
-(§4). Where coding standards rule 15 asks for red and green evidence, the
-failing test comes in a patch of its own: the controller commits it and
-records the red run at that commit, and the fix comes in a later patch
-against that base, with the green run recorded at the commit that applies
-it. Other changes give the evidence §3 asks for. The controller never
-edits a GLM patch: a needed change goes back to GLM as a finding, and
-further fix rounds follow §3, step 7.
+edit tools or web access, so it runs nothing and writes nothing.
+
+A task's first base is the brief's base commit. Each patch is complete on
+its own against the task's current base: GLM's final answer is that
+unified diff, with its path inventory and any departure report. A run
+whose answer has no diff, no path inventory, an inventory that does not
+match the applied diff, a diff that does not apply cleanly to the current
+base, or a path outside the brief's file list is void, not a pass. Before
+applying a patch, the controller verifies its base, paths and contents
+against the brief and the current base. It applies the patch unchanged in
+an isolated task worktree at the current base and checks the resulting
+diff (new files included) against GLM's inventory; a mismatch voids the
+run and the applied patch is discarded. In the sandbox below, it then
+runs the author self-check commands of step 4 in §3 and the checks the
+`land-change` skill asks of every branch commit (`cargo fmt --check` and
+`cargo clippy --all-targets`, with `--target` for each OS when a `cfg` is
+touched). A patch that fails one of them is not accepted: it is discarded,
+and the failure goes back to GLM as a finding. Accepting a patch means
+committing it on the task branch. That commit is the current base for the
+task's next patch; a void or discarded patch leaves the base where it was.
+
+Any run of code from a change GLM wrote code for, by the controller or by
+any seat, happens in a disposable sandbox that mounts only the task
+worktree: the controller's red, green and pre-commit checks, a seat's
+reproduction, and any other run reported as EXECUTED (§3c). Exclude
+credentials and private material from the sandbox environment and deny
+access to host home directories, credential files, credential services
+and Git configuration. Network access is limited to task-local loopback
+on ephemeral ports, granted per run when a test named in the brief needs
+it. A check whose deciding test did not run is void. The managed Git
+hooks count as such runs, since both build and run the task's own
+workspace code on the host: `commit-msg` runs `cargo xtask trailers
+commit` and `pre-push` runs `cargo xtask check`. On a task branch that
+holds GLM-written code, the controller therefore commits and pushes with
+`--no-verify`, and runs those two commands in the sandbox instead: the
+trailer check on each commit message before the commit, and `cargo xtask
+check` before each push, recording both results. If the controller cannot
+confine the lane's reads as above, the dispatch waits; if a run cannot be
+held to these limits, that run waits, and so does any commit or push that
+needs it.
+
+Only the redacted evidence the next patch needs goes back to the same GLM
+session (§4). Where coding standards rule 15 asks for red and green
+evidence, the failing test comes in a patch of its own. The controller
+runs that test in the sandbox before accepting the patch, and accepts it
+only if the red run is valid (the named test fails on its intended
+assertion, §3, step 7); otherwise the patch is discarded and goes back to
+GLM as a finding, and the base does not move. The accepted commit carries
+the recorded red run, and the fix comes in a later patch against that
+base, with the green run recorded at the commit that applies it. At the
+failing-test commit, the sandboxed `cargo xtask check` before a push stops
+at that test, as the red run requires; the full check passes at the fix's
+commit before it is pushed. Other changes give the evidence §3 asks for.
+The controller never edits a GLM patch: a needed change goes back to GLM
+as a finding, and further fix rounds follow §3, step 7.
 
 | Role | Who | How |
 |---|---|---|
@@ -111,10 +132,10 @@ further fix rounds follow §3, step 7.
 | **Implementer** | Claude Code subagents, Opus 5.5 | Dispatched by the controller, one task at a time, with a written brief, test first. The default from M2a: the designs are Claude-written, so Claude implementing keeps one author family and leaves GLM and GPT free for the required and security seats. |
 | **Implementer for extra capacity** | codex CLI, `gpt-6.2-sol` | `codex exec` with a written brief, on a task separate from Claude's; `medium` effort for mechanical I/P work, `high` for S and R. Its seats are chosen under "Seats by class", which excludes OpenAI and every other family that wrote any of the change. |
 | **Implementer when codex is out of quota** | agy CLI (Gemini) | Same brief; a session allowlist that denies git. Brief paths must sit inside `--add-dir`. |
-| **Implementer for extra capacity (GLM)** | GLM (`glm-5.4`, high), read-only, returning patches (above) | Same brief, on a task separate from the others'. Class I and P implementation; before dispatching GLM for S or R, record the owner's approval for that class, a passing IronAFS implementation calibration for the patch lane, model and effort (its cases, the pass threshold set before the run, and a result that meets it), and an approved GLM pin written into the "Class S and R implementation" row of "Model routing" (its GLM cell is empty until then, and GLM takes no S or R task while it is). The controller commits each accepted patch, which becomes the base of the next (above). A task goes to GLM only when Zhipu held none of its pre-code contract or design seats. Select every required seat under "Seats by class". |
+| **Implementer for extra capacity (GLM)** | GLM (`glm-5.4`, high), read-only, returning patches (above) | Same brief, on a task separate from the others'. Class I and P implementation; before dispatching GLM for S or R, record the owner's approval for that class, a passing IronAFS implementation calibration for the patch lane, model and effort (its cases, the pass threshold set before the run, and a result that meets it), and an approved GLM pin written into the "Class S and R implementation" row of "Model routing" (its GLM cell shows "—" until then, and GLM takes no S or R task while it does). The controller commits each accepted patch, which becomes the base of the next (above). A task goes to GLM only when Zhipu held none of its pre-code contract or design seats. Select every required seat under "Seats by class". |
 | **First reviewer of implemented code** | GLM (`glm-review`), for code it did not write | Headless Claude Code on Z.ai's endpoint, read-only. The model and effort come from §2, "Model routing". This is the default; the seat for any change follows "First reviewer, by author" under "Seats by class", which skips GLM when Zhipu wrote any of the change. |
 | **Second family when the class needs two** | GPT read-only, Gemini Carbon via agy (`gemini-review`), DeepSeek (`deepseek-review`) or a Claude seat, whichever wrote none of the change and is not already the first reviewer | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
-| **Design, rulings, research, refutations on work codex did not write** | GPT read-only: `codex exec -s read-only -m gpt-6.2-sol - < brief.md`; `-m gpt-6.2-astra -c model_reasoning_effort=xhigh` for the strongest row (§2, "Model routing"); either may run through `openai_lane.py` on the API credit (above) | GLM second when a second view is needed, at the model and effort for that seat in §2, "Model routing". |
+| **Design, rulings, research, refutations on work codex did not write** | GPT read-only: `codex exec -s read-only -m gpt-6.2-sol - < brief.md`; `-m gpt-6.2-astra -c model_reasoning_effort=xhigh` for the strongest row (§2, "Model routing"); either may run through `openai_lane.py` on the API credit (above) | GLM second when a second view is needed and Zhipu wrote none of the work, at the model and effort for that seat in §2, "Model routing". |
 | **Claude seats** (review, reproduction, hard judgement, security) | Claude Code subagents: Opus by default; Mythos 5.2 (`claude-mythos-5-2`, Claude Code's `fable` alias) for the strongest row of §2's "Model routing", including every Claude security review | Never a required seat on Claude-written work. |
 
 **A family never reviews its own work.** Codex is OpenAI-family, so a GPT
@@ -638,7 +659,9 @@ Rules:
 
 - Edit and build on the development machine (macOS) (toolchain pinned in `rust-toolchain.toml`).
   When the controller or a seat runs code from a change GLM wrote code
-  for, it does so only in the sandbox §2 sets for it. CI's run of a pull
+  for, it does so only in the sandbox §2 sets for it. That includes the
+  managed Git hooks, which the controller skips on such a branch and runs
+  in the sandbox instead (§2). CI's run of a pull
   request's tests is neither: it runs on GitHub's hosted runners, which are
   disposable and hold none of the maintainer's credentials or private
   material, with a read-only token and no secrets
