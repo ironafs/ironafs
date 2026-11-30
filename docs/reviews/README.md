@@ -101,6 +101,7 @@ the evidence that refutes it.
 | [2026-11-29-234-config-hints](2026-11-29-234-config-hints.md) | Issue #234: two configuration hints read as config-syntax table 5.5 states them |
 | [2026-11-29-220-rescan-followups-1](2026-11-29-220-rescan-followups-1.md) | Issues #222, #225 and #228: the first batch of #220's consistency rescan follow-ups |
 | [2026-11-29-220-rescan-followups-2](2026-11-29-220-rescan-followups-2.md) | Issues #223, #224, #218, #160 and part of #231: the second batch of #220's consistency rescan follow-ups |
+| [2026-11-29-per-account-identities-briefs](2026-11-29-per-account-identities-briefs.md) | Issue briefs: separate AFS identities for one local account on Linux (the tracking issue and its stage A) |
 
 ADRs carry their review records in their own Review sections
 ([docs/adr/](../adr/README.md)).
