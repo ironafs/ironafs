@@ -297,12 +297,12 @@ These are the client's codecs. Repository automation's formats, the
 source and build formats it reads and its own state files, are under
 coding standards rule 15, not this section. Whether a field there is
 trusted follows rule 1: only files committed to the checkout the
-automation is built from are. A check that gates a pull request, if it
-is built from anything but that pull request's own checkout, reads the
-pull request's files as untrusted. A reader of untrusted input, and a
-reader of trusted input that rule 9, an ADR or a specification requires a
-fuzz target for, has property tests and a fuzz target seeded from its
-fixtures (5.1, point 6). Only a reader that is neither has property tests
+automation is built from are. A check that gates a pull request reads
+the pull request's files as untrusted unless its code and its
+configuration both come from that pull request's own checkout. A
+reader of untrusted input, and a reader of trusted input that rule 9, an
+ADR or a specification requires a fuzz target for, has property tests
+and a fuzz target seeded from its fixtures (5.1, point 6). Only a reader that is neither has property tests
 or independent fixtures alone.
 
 - **D1 Golden vectors** from the specification, derived by hand or from a

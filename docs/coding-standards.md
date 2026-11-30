@@ -47,24 +47,30 @@ number and is marked retired; new rules are appended.
    - **Never trusted this way:** a pull-request description, an issue or
      comment, a commit message a contributor supplies, a tool's report of
      something it fetched (a package index, a container image, an engine's
-     report of a pull), registry data unless a committed lock file sets the
-     field, and files written outside the repository. One such field on
-     any input path makes the whole reader untrusted. Package names,
-     versions and checksums read from a committed lock file are committed
-     fields.
+     report of a pull), registry data unless the reader takes the field
+     from a committed lock file, and files written outside the
+     repository. One such field on any input path makes the whole reader
+     untrusted. Package names, versions and checksums read from a
+     committed lock file are committed fields.
    - **So, for example:** `xtask cell`'s apt and engine output is
      untrusted. The pin file's reader is untrusted, because `cell pin`
      reparses rows rendered from apt output before they are committed. The
      trailers check's reader is untrusted, because CI gives it the
      pull-request description. The cell's run-state file is not committed,
      and which image lines it holds depends on the engine's answer about
-     which images it already held, so its reader is untrusted. A name,
-     version or checksum in a tool's report, `cargo metadata`'s for one,
-     counts as set by the committed lock file only when the tool is held to
-     that file (cargo's `--locked`, which refuses any resolution that would
-     change it) or the reader checks the value against the file's own entry.
-     Every other field `cargo metadata` reports for a registry package is
-     registry data, so a reader of those fields is untrusted.
+     which images it already held, so its reader is untrusted. The reader
+     of `cargo metadata`'s report is untrusted too, with `--locked` or
+     without it. The report also carries what each registry package's own
+     manifest declares, its dependencies, features, targets and `links`
+     among them, and no committed lock file holds those fields.
+     `--locked` only makes cargo stop when the lock file is missing or
+     resolution would change it (cargo's documentation of the option): it
+     holds which packages and versions resolve, not what their manifests
+     say. Comparing a reported value with the lock file after parsing does
+     not make the report trusted either, since the parser has already read
+     every byte of it. A package's name, version or checksum is a committed
+     field only when the reader takes it from the committed lock file
+     itself.
 
    No `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
    `unreachable!`, slice indexing or string slicing is reachable from
@@ -278,10 +284,17 @@ number and is marked retired; new rules are appended.
         with no fuzz target required, get property tests or independent
         fixtures covering accepted and rejected inputs and the relevant
         invariants. A repository-automation reader with no fuzz target says
-        in its doc comment which fields it reads, which checkout they are
-        committed to, and why rule 1 lets it trust them: for a check that
-        gates a change, that the check is built from the checkout it reads
-        (rule 1's gate condition).
+        in its doc comment which fields it reads and which of rule 1's
+        trusted sources each comes from: a file committed to the checkout
+        the automation is built from, the operator's own terminal, or a
+        computation from such fields alone. A check that gates a change
+        and reads that change's files also says that its code and its
+        configuration both come from the change's own checkout (rule 1's
+        gate condition). A check built from the change's checkout but
+        configured from anywhere else (a workflow file, a settings file or
+        arguments that the change does not commit) does not meet that
+        condition: it reads the change's files as untrusted input, and its
+        readers of them get property tests and a fuzz target as above.
       - Test round trips wherever an encoder exists (the `wire-format`
         skill). Read-only parsers with a required fuzz target also get
         independent fixtures and invariant checks.

@@ -74,11 +74,13 @@ Spec first: a new phase starts with an ADR or spec, not code.
   terminal, and what is computed from those alone. Files committed to any
   other checkout are untrusted to it: a pull request's head is never
   trusted by a checker built from `main` or elsewhere, and a check that
-  gates a change trusts that change's files only when it is built from the
-  same checkout. A pull-request description and a tool's report of
-  something it fetched are never trusted. Registry data is not trusted
-  unless a committed lock file sets the field. Tests may use them
-  (`clippy.toml`).
+  gates a change trusts that change's files only when its code and its
+  configuration both come from that change's checkout; one configured from
+  elsewhere reads them as untrusted. A pull-request description and a
+  tool's report of something it fetched are never trusted, and nor is
+  `cargo metadata`'s report, `--locked` or not, since it carries registry
+  manifests' fields. Registry data is not trusted unless the reader takes
+  it from a committed lock file. Tests may use them (`clippy.toml`).
 - **`unsafe`** is forbidden workspace-wide. A crate that needs it (FSKit, SSPI or
   other OS bindings) gets an ADR first, then named `// SAFETY:` sites.
 - **Reuse and neighbours.** New code reuses what exists and reads like the code

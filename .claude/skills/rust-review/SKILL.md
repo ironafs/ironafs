@@ -21,11 +21,13 @@ Cite a rule number in any `#[expect(..., reason)]`.
    against rule 1's lists. Automation trusts only files committed to the
    checkout it is built from: a pull request's head read by a checker
    built elsewhere is untrusted, and a check that gates a change trusts its
-   files only when it is built from that same checkout (rule 1's trust unit
-   and gate condition). One field from a pull-request description, a
-   tool's report of something it fetched, or registry data that no
-   committed lock file sets makes the whole reader untrusted. Tests may
-   use them (`clippy.toml` allows them in tests only).
+   files only when its code and its configuration both come from that
+   change's checkout; one configured from elsewhere reads them as
+   untrusted (rule 1's trust unit and gate condition). One field from a
+   pull-request description, a tool's report of something it fetched,
+   `cargo metadata`'s report (`--locked` or not), or registry data not
+   read from a committed lock file makes the whole reader untrusted.
+   Tests may use them (`clippy.toml` allows them in tests only).
 2. **Arithmetic on untrusted offsets/lengths** (rule 2): checked operations
    and fallible conversions; saturation only where the format or algorithm
    defines clamping.
@@ -67,8 +69,11 @@ Cite a rule number in any `#[expect(..., reason)]`.
     on trusted input, has property tests and a fuzz target, and a shared
     target's doc comment names each reader it covers; a
     repository-automation reader without a target says in its doc comment
-    which fields it reads, which checkout holds them and why rule 1 lets it
-    trust them; the most specific assertion, no `#[should_panic]`;
+    which fields it reads and which of rule 1's trusted sources each comes
+    from (its own checkout's committed files, the operator's terminal, or a
+    computation from those), and a gate also says its code and
+    configuration both come from the checkout it reads; the most
+    specific assertion, no `#[should_panic]`;
     deterministic; evidence lists the expected tests, the result, the exit
     status, the revision and the machine.
 13. **Lint inheritance**: every crate's `Cargo.toml` has
