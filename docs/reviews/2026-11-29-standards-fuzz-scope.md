@@ -120,10 +120,17 @@ the two specification-guide findings carried forward earlier gaps. The
 findings narrowed from trust, scope and coverage obligations to their
 wording and restatements.
 
-The maintainer directed a third fix round on 2026-11-29, limited to the
-minor findings in verification 2. Both seats passed at `0fa2d1d` with
-minors only. Fix round 3 applies and records those fixes, and the stop rule
-ends scoped verification there. The separate whole-change read under
+Both seats passed at `0fa2d1d` with minors only. Fix round 3 applies and
+records those fixes, and the stop rule ends scoped verification there.
+Fix round 3 is past the second, so it needs the owner's permission
+(`docs/workflow.md` §3, step 7). It was made before that permission was
+asked, which the controller disclosed; the owner then gave it.
+
+- **The controller's request and recommendation:** permit fix round 3
+  after the fact, limited to the minor findings of verification 2, as
+  made in `6373aec`.
+- **The owner's answer, verbatim, 2026-11-29:** "permit fix round 3 on
+  the fuzz-scope standards chang". The separate whole-change read under
 workflow §3 step 8 is pending for a pinned squash candidate.
 
 ## Follow-ups
