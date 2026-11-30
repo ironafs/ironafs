@@ -19,6 +19,11 @@ defaults:
   run:
     shell: bash
 
+env:
+  NEXTEST_VERSION: '0.9.151'
+  NEXTEST_SHA256_X86_64: '1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4'
+  NEXTEST_SHA256_AARCH64: '3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd'
+
 jobs:
   lint:
     name: lint
@@ -118,18 +123,36 @@ jobs:
           cargo clippy --all-targets --workspace --locked --target aarch64-unknown-linux-gnu
           cargo clippy --all-targets --workspace --locked --target x86_64-pc-windows-msvc
           cargo clippy --all-targets --workspace --locked --target aarch64-apple-darwin
-      - name: Install cargo-nextest
+      - &install-nextest
+        name: Install cargo-nextest
         run: |
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64) archive_sha256=${NEXTEST_SHA256_X86_64:-} ;;
+            aarch64) archive_sha256=${NEXTEST_SHA256_AARCH64:-} ;;
+            *) archive_sha256= ;;
+          esac
+          if [[ -z "${NEXTEST_VERSION:-}" || -z "$archive_sha256" ]]; then
+            printf 'missing cargo-nextest pin for %s\n' "$arch" >&2
+            exit 1
+          fi
+          archive="cargo-nextest-$NEXTEST_VERSION-$arch-unknown-linux-gnu.tar.gz"
           download_dir=$(mktemp -d)
           cd "$download_dir" || exit
-          archive=cargo-nextest-0.9.151-x86_64-unknown-linux-gnu.tar.gz
           curl --fail --silent --show-error --location --output "$archive" \
-            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.151/$archive"
-          printf '%s  %s\n' 1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4 "$archive" | sha256sum -c -
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/$archive"
+          printf '%s  %s\n' "$archive_sha256" "$archive" | sha256sum -c -
+          printf 'cargo-nextest archive: %s (SHA-256 %s)\n' "$archive" "$archive_sha256"
           tar -xzf "$archive"
           cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
           install -d "$cargo_bin"
           install -m 0755 cargo-nextest "$cargo_bin/cargo-nextest"
+          version=$("$cargo_bin/cargo-nextest" --version)
+          printf 'cargo-nextest path: %s\n%s\n' "$cargo_bin/cargo-nextest" "$version"
+          case "${version%%$'\n'*}" in
+            "cargo-nextest $NEXTEST_VERSION"|"cargo-nextest $NEXTEST_VERSION "*) ;;
+            *) printf 'expected cargo-nextest %s\n' "$NEXTEST_VERSION" >&2; exit 1 ;;
+          esac
       - name: Prove mem-wipe's stores survive the release profile, x86_64 and aarch64 Linux
         # Each glibc target must report passed: a MISSING line exits 0 but
         # proves nothing. The musl targets are proved in their os-linux lanes.
@@ -231,42 +254,26 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
-            nextest: cargo-nextest-0.9.151-x86_64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-24.04
-            nextest: cargo-nextest-0.9.151-x86_64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4
             cc: musl-gcc
             withheld: linux-fdpass
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
-            nextest: cargo-nextest-0.9.151-aarch64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
-            nextest: cargo-nextest-0.9.151-aarch64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd
             cc: musl-gcc
             withheld: linux-fdpass
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-26.04
-            nextest: cargo-nextest-0.9.151-x86_64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-26.04
-            nextest: cargo-nextest-0.9.151-x86_64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4
             cc: musl-gcc
             withheld: linux-fdpass
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-26.04-arm
-            nextest: cargo-nextest-0.9.151-aarch64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-26.04-arm
-            nextest: cargo-nextest-0.9.151-aarch64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd
             cc: musl-gcc
             withheld: linux-fdpass
     runs-on: ${{ matrix.runner }}
@@ -310,20 +317,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends musl-tools
           musl-gcc --version
-      - name: Install cargo-nextest
-        env:
-          ARCHIVE: ${{ matrix.nextest }}
-          ARCHIVE_SHA256: ${{ matrix.nextest_sha256 }}
-        run: |
-          download_dir=$(mktemp -d)
-          cd "$download_dir" || exit
-          curl --fail --silent --show-error --location --output "$ARCHIVE" \
-            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.151/$ARCHIVE"
-          printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" | sha256sum -c -
-          tar -xzf "$ARCHIVE"
-          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
-          install -d "$cargo_bin"
-          install -m 0755 cargo-nextest "$cargo_bin/cargo-nextest"
+      - *install-nextest
       - name: Run ironafs-os's tests on the target, real system calls included
         run: |
           status=0
@@ -494,14 +488,10 @@ jobs:
             arch: x86_64
             runner: ubuntu-24.04
             image: docker.io/library/almalinux:8@sha256:974135fa35c47f8406ae9f81e8479fe0c372bdd64244a48770848466ceb694ce
-            nextest: cargo-nextest-0.9.151-x86_64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4
           - target: aarch64-unknown-linux-gnu
             arch: aarch64
             runner: ubuntu-24.04-arm
             image: docker.io/library/almalinux:8@sha256:34a85f19e05e28243249d45dd3842621741a43b110865ca80575c9b4e083cc29
-            nextest: cargo-nextest-0.9.151-aarch64-unknown-linux-gnu.tar.gz
-            nextest_sha256: 3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
@@ -555,22 +545,9 @@ jobs:
           host=$("$HOME/.cargo/bin/rustc" -vV | sed -n 's/^host: //p')
           echo "rustc host: $host"
           test "$host" = "$TARGET"
-      - name: Install cargo-nextest
-        # The release binaries need glibc 2.27 at most (their symbol
-        # versions), so they run on glibc 2.28.
-        env:
-          ARCHIVE: ${{ matrix.nextest }}
-          ARCHIVE_SHA256: ${{ matrix.nextest_sha256 }}
-        run: |
-          download_dir=$(mktemp -d)
-          cd "$download_dir" || exit
-          curl --fail --silent --show-error --location --output "$ARCHIVE" \
-            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.151/$ARCHIVE"
-          printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" | sha256sum -c -
-          tar -xzf "$ARCHIVE"
-          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
-          install -d "$cargo_bin"
-          install -m 0755 cargo-nextest "$cargo_bin/cargo-nextest"
+      # The release binaries need glibc 2.27 at most (their symbol
+      # versions), so they run on glibc 2.28.
+      - *install-nextest
       - name: Run ironafs-os's tests on glibc 2.28, real system calls included
         # The log is printed before the status is tested, so a failure shows
         # its cause.

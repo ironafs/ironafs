@@ -1047,8 +1047,8 @@ in `crates/ironafs-config/tests/it/`.
 
 | Id | Kind | Source, version or date, locator | Used in |
 |---|---|---|---|
-| ADR | DECISION | ADR 0004, C12, C27, C33, C34, L34, N3, N8, N27, O17, O18, O19, O31, and O50, points 1 and 3 (on `main`: M2a has the configuration parser, M2b the floor keys; Linux policy in M2a only as #53 amends O50, not on `main`) | throughout |
-| AMD | DECISION | Issue #53, point 4 (C34, point 2; owner's decision, 2026-11-20), not on `main` at this draft | 5.2.3 |
+| ADR | DECISION | ADR 0004, C12, C27, C33, C34, L34, N3, N8, N27, O17, O18, O19, O31, and O50, points 1 and 3 (M2a has the configuration parser and Linux policy; M2b has the floor keys) | throughout |
+| AMD | DECISION | ADR 0004, C34, point 2 | 5.2.3 |
 | DEC-1 | DECISION | Issue #93, its owner's decisions of 2026-11-20 and its outcome | 1, 5.2, 5.4 |
 | SYN | SPECIFICATION | [config-syntax.md](config-syntax.md) (draft, 2026-11-21) | throughout |
 | DNS | SPECIFICATION | The DNS client specification, issue #60 (draft), 5.2, 5.6.3 and 5.6.4 | 5.2.2, 5.2.4 |
