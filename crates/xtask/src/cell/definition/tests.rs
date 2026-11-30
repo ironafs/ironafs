@@ -105,6 +105,21 @@ fn parse_url_with_query_reports_credentials() {
 }
 
 #[test]
+fn parse_non_https_url_with_userinfo_reports_credentials() {
+    let text = committed().replace(
+        "snapshot https://snapshot.debian.org/archive/debian ",
+        "snapshot ftp://user@host/x ",
+    );
+
+    assert_eq!(
+        errors(&text),
+        vec![DefinitionError::CredentialsInUrl {
+            line: line_of(&text, "snapshot ")
+        }]
+    );
+}
+
+#[test]
 fn parse_trusted_yes_reports_insecure_option() {
     assert_eq!(
         errors(include_str!(
