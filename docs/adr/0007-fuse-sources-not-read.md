@@ -928,3 +928,76 @@ each was marked consistent with this ADR: `AGENTS.md`, `CONTRIBUTING.md`,
 (`.github/workflows/ci.yml`, `.github/dependabot.yml`) is unchanged
 since `8c0cbad` and was read in full; the dispositions above stand.
 
+### No reading of barred source (criterion 4)
+
+INSPECTED by the maintainer's session: each lane's run record and
+transcript, and its own session. EXECUTED by the maintainer's session on
+the development machine, 2026-11-30: a pattern scan of every transcript
+for file names of the barred sources and for web-tool calls. This
+record names the barred sources by category only.
+
+**Sessions and lanes that worked on issue #279:**
+
+- the controller: the maintainer's Claude Code session
+  (`claude-opus-5-5`), across two sessions on 2026-11-29 and 2026-11-30;
+- the issue brief, before filing: GPT-6.2 Sol, high, through the codex
+  CLI, 7 runs (the review and verifications v1 to v7); GLM 5.4, high,
+  through the GLM lane, 4 runs (the review and the verifications of v3,
+  v4 and v8);
+- the proposal, its fix rounds and its records: one Claude Opus 5.5
+  subagent, the author;
+- the discovery pass: 7 Claude Sonnet subagent readers, and 4 more that
+  read slice 4 again (the keyword scan of the first slice-4 reader was
+  voided);
+- the review seats: GLM 5.4, high, 6 runs (the review and verifications
+  1 to 5); GPT-6.2 Sol, high, through the codex CLI, 8 runs (the review
+  and verifications 1 to 7); DeepSeek Flash, max, 1 judgement run (on
+  N31);
+- the pre-landing sweep: 13 Claude Sonnet subagent readers and 14 GLM
+  5.4 high reader runs at `a3b665a`, and 1 Claude Sonnet reader at
+  `cbfe22d`.
+
+**Each channel, checked:**
+
+1. **Files opened.** Every lane read only tracked files, in a frozen
+   clone or the worktree, and the briefs and reports written for it. No
+   lane opened a file of the barred sources.
+2. **Web.** No lane of the proposal, review or sweep stages made a web
+   call: no transcript holds a web-tool call, and every brief forbade
+   search. One lane of the brief stage did: GPT verification v4 searched
+   the web for libfuse's public API documentation, and reported that the
+   results showed indexed excerpts of libfuse's implementation files,
+   which it had not asked for and did not open or quote. It was logged
+   privately on 2026-11-30, and the owner ruled the same day that it
+   counts under this criterion, recorded with its containment.
+3. **Material supplied in briefs.** Every written brief carried the
+   exclusion and named register row E70. One short follow-up message to
+   the author (asking for part 4's status line) carried the two opening
+   lines on credentials but not the exclusion; the author had the
+   exclusion from its earlier briefs in the same session.
+4. **Context loaded into every Claude session.** The maintainer's
+   private session notes, loaded into each Claude Code session and
+   subagent, named three files of the kernel's FUSE implementation, in
+   an entry about an earlier exposure logged in register row E70's
+   context. Names only, no content. Removed on 2026-11-30: the notes now
+   name the category only.
+5. **Tool results.** Lanes that read the tracked historical records saw
+   the names of files of the kernel's FUSE implementation that two of
+   them cite: the 2026-11-18 platform-support research note (as a
+   vendor kernel's source it read) and the ADR 0004 claim record. Names
+   only, from IronAFS's own tracked text.
+6. **Model output.** No verdict or answer of any seat names a file of
+   the barred sources. One Sonnet sweep reader's private report quoted a
+   file name of the kernel's FUSE implementation from that research
+   note. In three GLM runs, the model's private reasoning named file
+   names of both barred sources from its own knowledge while checking
+   that the diff names none; none reached its output.
+
+No content of the kernel's FUSE implementation or of libfuse's
+implementation files reached any session or lane by any channel, except
+the unopened search-result excerpts of item 2.
+
+**Result: FAIL** on item 2, counted by the owner's ruling, and reported
+to the owner. Items 3 to 6 are names, not content; they are reported to
+the owner, for acceptance, alongside it.
+
