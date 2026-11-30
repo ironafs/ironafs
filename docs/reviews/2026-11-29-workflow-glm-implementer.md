@@ -161,7 +161,15 @@ stale too.
 
 The fresh read after fix round 9 pinned the target base `e4cb3d5` and the
 head `7f2dd6c`, whose tree is `2e36c5abf86e78632bbaa2d3f32e5e19e54c8d10`.
-Its files read are to be filled in by the controller from the lane's log.
+Its files read, from the lane's answer: `docs/workflow.md`, this record,
+`AI.md`, `README.md` (lines 140-170), `AGENTS.md`, `CONTRIBUTING.md`, the
+review-lanes, land-change and rust-review skills, ADR 0002 (lines 100-140
+and 500-525), ADR 0003 (lines 1-80 and 105-149), `docs/coding-standards.md`
+(rule 15), `crates/xtask/src/hooks.rs`, `crates/xtask/src/check.rs`,
+`crates/xtask/src/trailers.rs` (lines 60-99), `crates/xtask/Cargo.toml`,
+`.github/workflows/ci.yml` (lines 1-60 and 240-285, with permission,
+runner and secret sweeps), four calibration records, and the diffs
+`e4cb3d5..7f2dd6c`, `508ecb7`, `6bbba35`, `da9620c` and the merge spans.
 Verdict: FAIL, 0 blockers, 1 major, 7 minors. Fix round 10 changed every
 substantive file after it, so these pins are stale as well.
 
@@ -782,8 +790,6 @@ AI-Reviewed-by: glm:glm-5.4
 - No GLM implementation launcher, patch handoff or sandbox exists, and
   none was run. That is why the protocol was split out; the patch protocol
   issue is blocked by building and measuring the sandbox.
-- The files read by the fresh read at `7f2dd6c` are not in the material
-  given to the author of fix round 10.
 - The author of fix round 7 did not see the `glm-5.3` read's output. Its
   head (`f89cfbe`, the parent of `06cf2df`) and its four findings are
   taken from the controller's brief and from `06cf2df` itself.
