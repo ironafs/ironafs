@@ -3,11 +3,12 @@
 
 # 0007: The don't-copy rule for FUSE: the kernel's implementation is not read
 
-Status: proposed (2026-11-30). Raised in issue #279. Class P, with the
-owner's decision. Proposes to partly supersede
-[ADR 0001](0001-licence-and-dont-copy.md) and
+Status: accepted (2026-11-30), by the owner, after the review rounds
+recorded below. Raised in issue #279. Class P, with the owner's decision.
+Partly supersedes [ADR 0001](0001-licence-and-dont-copy.md) and
 [ADR 0004](0004-architecture.md) (N31, point 2): the parts named under
-"What it supersedes". Everything else in ADR 0001 and ADR 0004 stands.
+"What it supersedes", 2026-11-30. Everything else in ADR 0001 and ADR
+0004 stands.
 
 ## Context
 
@@ -335,13 +336,14 @@ libfuse's implementation files:
 
 ## Review
 
-This ADR is proposed. Its review rounds (issue #279, criterion 2), the
-dated acceptance edits (this ADR's status; ADR 0001's status line and
-its index row, "partly superseded by 0007"; ADR 0004's status line and
-its index row, "partly superseded by 0007 (N31, point 2)"; criterion 3) and the
-supersession sweep repeated before landing, on the head that carries
-those edits (criterion 3), come later and are recorded here. The index
-row for this ADR says `proposed` until then.
+The owner accepted this ADR's text on 2026-11-30, at SHA-256
+`3b0916468352` (head `ec4ce49`). The dated acceptance edits (this ADR's
+status; ADR 0001's status line and its index row, "partly superseded by
+0007"; ADR 0004's status line and its index row, "partly superseded by
+0007 (N31, point 2)") are made in the commit that follows that head.
+The review rounds (issue #279, criterion 2) and the supersession sweep
+repeated before landing, on the head that carries those edits (criterion
+3), are recorded here.
 
 **Found while proposing.** On `main` at `8c0cbad`, the FUSE codec's use
 of E70 and E71 for its layouts and of E74 for names and numbers (since

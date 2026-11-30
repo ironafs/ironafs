@@ -6,7 +6,9 @@
 Status: accepted (2026-11-20), by the owner, after the review rounds
 recorded below. Raised in issue #20. Amended 2026-11-20 (#32),
 2026-11-21 (#101, #53) and 2026-11-27 (#213). Partly superseded by [ADR 0006](0006-rx-unprotected-packets.md)
-(C30, C31, C32 and O23, as its "What it supersedes" states), 2026-11-21.
+(C30, C31, C32 and O23, as its "What it supersedes" states), 2026-11-21,
+and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
+"What it supersedes" states), 2026-11-30.
 
 ## Context
 
@@ -1102,7 +1104,7 @@ The full record, with every finding and its disposition, is
       their agents alike through `check-deps` in `cargo xtask check`
       and CI, and a bot's pull request, such as a dependency update,
       meets the same check in CI.
-- **Correction, with ADR 0007 (#279):** constraint 5, and in part 3 the
+- **Correction, 2026-11-30, with ADR 0007 (#279):** constraint 5, and in part 3 the
   Context's "Project rules that bind this part" and O22, point 8, point
   to ADR 0007 beside ADR 0001, which it partly supersedes: the Linux
   kernel's FUSE implementation and libfuse's implementation files are not

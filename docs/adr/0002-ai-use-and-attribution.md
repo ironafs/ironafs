@@ -519,7 +519,7 @@ route (`docs/workflow.md` §2, owner's ruling of 2026-11-23). The `codex`
 agent-id row says so, and owner decision 2 says some lanes, not one, are
 usage-billed. The list of ids is unchanged.
 
-Correction, with ADR 0007 (#279), changing no decision of this ADR: one
+Correction, 2026-11-30, with ADR 0007 (#279), changing no decision of this ADR: one
 sentence after the brief rule in "Provenance of AI output" points to
 ADR 0007, which extends that rule to the Linux kernel's FUSE
 implementation and libfuse's implementation files.
