@@ -370,7 +370,7 @@ there is marked INFERRED.
 | Per-job credentials in HTCondor | By job universe. Vanilla, container and parallel jobs: a Kerberos cache in the job's scratch directory, its location set for the job, and an AFS token, both kept refreshed on the execution side. Local jobs: a token and a cache file whose location is not set for the job. Scheduler-universe jobs: a token, and no access to the Kerberos credential at all. The page says nothing of PAGs or PAM, and does not say what the token is attached to. One site that runs HTCondor says its service keeps Kerberos tickets and AFS tokens current for jobs | INSPECTED, [HTCondor manual][htcondor]; [CERN batch documentation][cern-batch] (its own service). Whether a job's token sits in a PAG, a session keyring or under the uid is NOT VERIFIED; silence is not evidence that no PAG is used |
 | Per-job credentials in Slurm, at two sites | Slurm documents no AFS support of its own (INFERRED from absence on its pages). One site's slides: a third-party helper forwards Kerberos credentials to the job, a token still needs `aklog` on every node, and the site patched the helper to run it. Another site's guide gives each job its own Kerberos cache and runs the Kerberos and token steps in the job. Neither says whether a PAG is made | INSPECTED for each site's own practice, [ENEA workshop slides, 2024][enea], [PSI Slurm guide, 2022][psi-slurm]; [Slurm related software][slurm-related]. PAG use at either site is NOT VERIFIED |
 | A background job that outlives logout | A site wraps the job in `pagsh` so logout does not take its tokens; sites document `k5start`, `krenew` and local wrappers for long jobs | INSPECTED, [UMD physics, 2006][umd], [MIT CSAIL long-running jobs][csail-long], [Pittsburgh CS][pitt], [Edinburgh Informatics][edinburgh] |
-| A service with its own identity | Three sources, kept apart. *One site's web-service guide* gives two strategies and says that "both methods are currently in use for different services" there, recommending the second slightly: one runs `k5start` and the server from boot-time scripts, both outside any PAG, the server using the PAG-free token `k5start` obtains; the other (a) has the service's start script use `pagsh` as its shell and run `k5start` inside it: here `pagsh` makes the PAG, and `k5start` only obtains and renews. *The same site's automated-authentication page* gives a different launch, (b): `k5start` alone is pointed at a keytab and runs the application, isolating it itself; only this route depends on how `k5start` was built (§1.3). That page does not say who runs it. *A second site's page* is a procedure that has a daemon get its own PAG before it starts. The effects the pages give: for (a), that a restart by a logged-in user does not run the service with that user's tokens; for the second site's procedure, that without its own PAG the daemon shares a token with every PAG-less process of its uid | INSPECTED for the first site's report of its own use of the two web-service strategies, (a) among them, [Stanford UIT][stanford-web]. INSPECTED as published procedures only for (b), [Stanford UIT, automated authentication][stanford-srvtabs], and for the second site, [CMU SCS, daemons][cmu-daemons]: who runs them, and whether they are deployed, is NOT VERIFIED. RELAYED for the effects on tokens, same pages |
+| A service with its own identity | Three sources, kept apart. *One site's web-service guide* gives two strategies and says that "both methods are currently in use for different services" there, recommending the second slightly: one runs `k5start` and the server from boot-time scripts, both outside any PAG, the server using the PAG-free token `k5start` obtains; the other (a) has the service's start script use `pagsh` as its shell and run `k5start` inside it: here `pagsh` makes the PAG, and `k5start` only obtains and renews. *The same site's automated-authentication page* gives a different launch, (b): `k5start` alone is pointed at a keytab and runs the application, isolating it itself; only this route depends on how `k5start` was built (§1.3). That page does not say who runs it. *A second site's page* is a procedure that has a daemon get its own PAG before it starts. The effects the pages give: for (a), that a restart by a logged-in user does not run the service with that user's tokens; for the second site, in its Fedora instructions, that if the daemon is not given its own PAG before it starts, all processes without a PAG that have the daemon's uid share the same token; that is the case of a daemon running outside every PAG, and the page does not describe a daemon started inside an existing PAG | INSPECTED for the first site's report of its own use of the two web-service strategies, (a) among them, [Stanford UIT][stanford-web]. INSPECTED as published procedures only for (b), [Stanford UIT, automated authentication][stanford-srvtabs], and for the second site, [CMU SCS, daemons][cmu-daemons]: who runs them, and whether they are deployed, is NOT VERIFIED. RELAYED for the effects on tokens, same pages |
 | Scheduled jobs | One site says cron cannot act as the user towards the filesystem and gives a keytab with `k5start` as the way. Another says only that cron jobs that touch AFS need another mechanism | INSPECTED, [Dartmouth RC][dartmouth], [Edinburgh Informatics][edinburgh] |
 | A service acting for several users | A maintainer says such a service keeps the users' tokens itself and installs the right one before each operation, because a PAG holds one token per cell. A web-server module is described as switching AFS users per request | RELAYED, [openafs-info, 2016-11-17][altman-2016], [openafs-info, 2017-07-11][edgecombe-2017]. One gatherer found no documentation of this at all. NOT VERIFIED beyond the posts |
 | Containers each with their own tokens | A 2015 thread reports tokens shared across containers, with the view that they should not be if the container is the boundary | RELAYED, [openafs-info, 2015][info-2015] |
@@ -735,9 +735,12 @@ request arrives.
   1 keeps tokens in the daemon, so a keyring would hold at most a marker
   of a scope. If another process of the uid can link or read that marker,
   it can present it (INFERRED). Whether it can depends, per route, on the
-  marker's own mask, on the masks of the keyrings on any search path to
-  it, on possession and on security policy, as above; none of these was
-  gathered (NOT VERIFIED).
+  marker's own mask, on write permission on the destination keyring for
+  a link, on the masks of the keyrings on any search path to it, on
+  possession and on security policy, as above; none of these was
+  gathered (NOT VERIFIED). Operating on a keyring or a key by serial
+  number is not joining the keyring: it does not make it the caller's
+  session keyring.
 - **What a daemon can learn.** No operation takes a pid and returns that
   process's keyring; the special keyring ids refer to the caller (INSPECTED
   for the scoping, [kernel keys documentation][kdoc-keys]; INFERRED for the
@@ -979,8 +982,10 @@ still allows.
       ptrace capability in the target's user namespace;
     - it is denied if the target is not dumpable, unless the caller has
       that capability;
-    - security modules are then asked. The capability module, which is
-      always invoked, denies unless the caller and target are in the same
+    - security modules are then asked, for a request that was neither
+      allowed at the first step nor denied at the two before this one.
+      The capability module, which is always invoked at this step,
+      denies unless the caller and target are in the same
       user namespace and the caller's effective capabilities are a
       superset of the target's permitted ones, or the caller has the
       ptrace capability in the target's user namespace. Any other enabled
@@ -1054,7 +1059,10 @@ still allows.
       a follower can hold it some other way was not found (NOT
       VERIFIED).
 
-    Other security modules are asked in every case.
+    Other security modules are asked only where the request reaches the
+    security-module step of the sequence: not within one thread group,
+    where access is allowed first, and not where an earlier step has
+    already denied.
 
   Refusing entry to the namespace would not close this route.
 - **Using the FUSE path so reached: FUSE's own rule still applies.**
@@ -1341,7 +1349,7 @@ subsection.
 | Header uid, gid, pid | Fields in every header; not filled, zero or invalid on some requests; how often they name a caller is unverified | Not applicable: one uid | Not applicable | pid reuse; thread ids; zero values | Any FUSE |
 | Header extensions | A security context (the label for the object being created) and one group, on creates only | — | — | — | Flags offered by the kernel: v5.17, v6.3 |
 | `/proc` by pid | By lookup; general guidance documented, per-file rules for another uid open | Can hide (not dumpable; `hidepid` host-wide) | — | Exit and reuse before the first open; a held descriptor or pidfd is safe afterwards | pidfd: Linux 5.3; per thread: 6.9 |
-| Session keyring | No lookup by pid exists; the request-key upcall names the caller's keyrings on the control path only | Yes: a process can replace its own | Named: by search permission. Unnamed: not by name; by serial number as far as each operation's check on the key's own mask, and on a destination keyring's for a link, and security policy allow; masks and policy unverified. Parent's: under conditions | Destroyed with last process; serial unique only for the key's lifetime | Linux 2.6.10 |
+| Session keyring | No lookup by pid exists; the request-key upcall names the caller's keyrings on the control path only | Yes: a process can replace its own | Joining: a named one by search permission; an unnamed one not by name. Parent's: under conditions. Separate from joining, and not making the caller a member: operating on the keyring or a key in it by serial number, as far as each operation's check on that object's own mask, write permission on the destination keyring for a link, and security policy allow; masks and policy unverified | Destroyed with last process; serial unique only for the key's lifetime | Linux 2.6.10 |
 | POSIX session | By `/proc` or `getsid` | Yes, unless a process-group leader; a leader only through a child | No call to join | The id is a pid | POSIX |
 | Audit session id | By `/proc`; access rule open | No write interface documented; indirect change through the login uid unverified | No write interface documented | 32-bit serial; wrap, and inheritance by children, undocumented | Auditing in the kernel and PAM |
 | logind session scope / cgroup | By `/proc`; by logind's bus call, which takes a pid; or by libsystemd's calls, which take a pid, a pidfd or a connected socket (the socket form not for authorisation); cgroup namespaces change the view | A new command can be launched outside it; moving a running process depends on file permissions, unmeasured | By write access to the destination and the common ancestor: unmeasured for session scopes | Scope can outlive the login; user services are outside; threads can differ in a threaded subtree | cgroup v2 (4.5); systemd |
@@ -1865,8 +1873,10 @@ alone (INSPECTED for O23's rule and rows; the consequence INFERRED).
   the conditions in §2.3, §2.4 and §2.6. Whether leaving matters depends
   on what a process outside every scope gets, which is #275's P3 and P5.
   A keyring's marker may be linkable or readable by another process of
-  the uid, depending on the marker's own mask, the masks of the keyrings
-  searched, possession and security policy, all unverified (§2.3). A
+  the uid, depending on the marker's own mask, write permission on the
+  destination keyring for a link, the masks of the keyrings searched,
+  possession and security policy, all unverified (§2.3); that is
+  operating on it by serial number, not joining the keyring. A
   cgroup move by another
   process is allowed wherever file permissions allow it (§2.6).
 - Audit session id: needs auditing and a PAM stack; the login uid follows
