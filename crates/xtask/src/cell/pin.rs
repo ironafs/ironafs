@@ -12,8 +12,7 @@ use std::fmt;
 use super::Failure;
 use super::archive::prepare;
 use super::definition::{
-    Arch, Definition, Digest, PackagePin, REQUIRED, exact_version, hex_bytes, is_package_name,
-    pool_arch,
+    Arch, Definition, Digest, PackagePin, REQUIRED, hex_bytes, is_package_name, pool_arch,
 };
 use super::index::Index;
 use super::runtime::{Run, Step, checked_output};
@@ -182,9 +181,9 @@ fn printed(line: &str, base_url: &str) -> Option<Printed> {
     };
     // The same package identity and pool path the pin file's reader
     // accepts, so a row bound here reads back.
-    let identity_ok = is_package_name(name)
-        && exact_version(version)
-        && pool_arch(&pool, name, version) == Some(architecture);
+    // `pool_arch` checks the version is exact.
+    let identity_ok =
+        is_package_name(name) && pool_arch(&pool, name, version) == Some(architecture);
     if !identity_ok {
         return None;
     }

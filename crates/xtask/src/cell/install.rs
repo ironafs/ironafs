@@ -307,8 +307,9 @@ pub(crate) fn sizes<'pin>(
 
 /// Compares the downloaded files with the pins: every pinned file must be
 /// present once, with its pinned digest and the size the signed index
-/// lists, and nothing else may be. Every violation is reported, a wrong
-/// digest and a wrong size of the same file both.
+/// lists, and nothing else may be. Every violation is reported: a wrong
+/// digest and a wrong size of the same file both, and those of each
+/// measurement of a file measured more than once.
 pub(crate) fn compare_downloads(
     expected: &[(&PackagePin, u64)],
     measured: &[Measured],
@@ -316,27 +317,30 @@ pub(crate) fn compare_downloads(
     let mut violations = Vec::new();
     for (pin, size) in expected {
         let file = pin.local_file();
-        let mut found = measured.iter().filter(|measured| measured.file == file);
-        let Some(first) = found.next() else {
-            violations.push(InstallViolation::NotDownloaded { file });
-            continue;
-        };
-        if found.next().is_some() {
-            violations.push(InstallViolation::Repeated { file: file.clone() });
+        let rows: Vec<&Measured> = measured
+            .iter()
+            .filter(|measured| measured.file == file)
+            .collect();
+        match rows.as_slice() {
+            [] => violations.push(InstallViolation::NotDownloaded { file: file.clone() }),
+            [_] => {}
+            _ => violations.push(InstallViolation::Repeated { file: file.clone() }),
         }
-        if first.sha256 != pin.sha256 {
-            violations.push(InstallViolation::HashMismatch {
-                file: file.clone(),
-                expected: pin.sha256,
-                found: first.sha256,
-            });
-        }
-        if first.size != *size {
-            violations.push(InstallViolation::SizeMismatch {
-                file,
-                expected: *size,
-                found: first.size,
-            });
+        for found in rows {
+            if found.sha256 != pin.sha256 {
+                violations.push(InstallViolation::HashMismatch {
+                    file: file.clone(),
+                    expected: pin.sha256,
+                    found: found.sha256,
+                });
+            }
+            if found.size != *size {
+                violations.push(InstallViolation::SizeMismatch {
+                    file: file.clone(),
+                    expected: *size,
+                    found: found.size,
+                });
+            }
         }
     }
     for measured in measured {

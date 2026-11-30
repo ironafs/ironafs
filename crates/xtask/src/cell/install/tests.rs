@@ -204,7 +204,7 @@ fn compare_downloads_wrong_hash_and_wrong_size_reports_both() {
 }
 
 #[test]
-fn compare_downloads_pinned_file_measured_twice_is_reported() {
+fn compare_downloads_pinned_file_measured_twice_reports_the_repeat_and_each_wrong_row() {
     let definition = fixture_definition();
     let expected = expected(&definition);
     let mut measured = measured(&expected);
@@ -219,9 +219,16 @@ fn compare_downloads_pinned_file_measured_twice_is_reported() {
 
     assert_eq!(
         compare_downloads(&expected, &measured),
-        vec![InstallViolation::Repeated {
-            file: KDC_FILE.to_owned()
-        }]
+        vec![
+            InstallViolation::Repeated {
+                file: KDC_FILE.to_owned()
+            },
+            InstallViolation::SizeMismatch {
+                file: KDC_FILE.to_owned(),
+                expected: 190_828,
+                found: 1,
+            },
+        ]
     );
 }
 

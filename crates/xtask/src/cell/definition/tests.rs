@@ -395,13 +395,13 @@ fn parse_ca_member_with_a_malformed_escape_reports_malformed() {
     let accepted = format!("{}ca-member mozilla/F\\305\\221.crt\n", committed());
     assert!(parse(&accepted).is_ok());
     for member in [
-        // A backslash is only ever the start of three octal digits for one
-        // byte: tar writes no other escape for these names.
+        // A backslash starts only an escape tar's escape quoting writes:
+        // a backslash, a control letter, or three octal digits for a byte.
         "mozilla/x\\.crt",
         "mozilla/x\\30.crt",
         "mozilla/x\\38a.crt",
         "mozilla/x\\400.crt",
-        "mozilla/x\\\\101.crt",
+        "mozilla/x\\q.crt",
     ] {
         let text = format!("{}ca-member {member}\n", committed());
 
@@ -410,6 +410,28 @@ fn parse_ca_member_with_a_malformed_escape_reports_malformed() {
             vec![DefinitionError::Malformed {
                 line: text.lines().count()
             }],
+            "{member}"
+        );
+    }
+}
+
+#[test]
+fn parse_ca_member_with_every_escape_tar_writes_is_accepted() {
+    // GNU tar's escape quoting writes a backslash in a name as two, and
+    // these control characters as a backslash and a letter.
+    for member in [
+        "mozilla/a\\\\b.crt",
+        "mozilla/x\\\\101.crt",
+        "mozilla/a\\a\\b\\f\\n\\r\\t\\vb.crt",
+    ] {
+        let text = format!("{}ca-member {member}\n", committed());
+
+        assert!(
+            parse(&text).is_ok_and(|definition| definition
+                .ca
+                .members
+                .iter()
+                .any(|listed| listed == member)),
             "{member}"
         );
     }

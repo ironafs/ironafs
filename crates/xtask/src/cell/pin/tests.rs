@@ -76,6 +76,7 @@ fn script_pin(run: &mut FakeRun, definition: &Definition, amd64: Ran, arm64: Ran
 /// Pins the committed definition against an engine that resolves the
 /// fixtures' closure, printed as `amd64` and `arm64`, and renders the pin
 /// file.
+#[track_caller]
 fn pin_once(name: &str, amd64: &str, arm64: &str) -> String {
     let definition = fixture_definition();
     let (target, dir) = run_dir(name);

@@ -659,21 +659,14 @@ impl Parser {
     }
 
     /// A certificate file: a relative path of plain segments ending
-    /// `.crt`, in `tar`'s escape quoting, so a byte outside printable ASCII
-    /// is written as a backslash and three octal digits. A backslash
-    /// starts nothing else.
+    /// `.crt`, in GNU `tar`'s escape quoting ([`tar_escapes_ok`]).
     fn ca_member(&mut self, line: usize, member: &str) -> Result<(), DefinitionError> {
         self.seen.push("ca-member");
         let member_ok = member.strip_suffix(".crt").is_some()
             && is_word(member, |c| {
                 c.is_ascii_alphanumeric() || "/._=+-\\".contains(c)
             })
-            && member.split('\\').skip(1).all(|after| {
-                matches!(
-                    after.as_bytes(),
-                    [b'0'..=b'3', b'0'..=b'7', b'0'..=b'7', ..]
-                )
-            })
+            && tar_escapes_ok(member)
             && !member
                 .split('/')
                 .any(|part| part.is_empty() || part == "." || part == "..");
@@ -817,6 +810,24 @@ impl Parser {
             _ => Err(self.errors),
         }
     }
+}
+
+/// Whether every backslash in `name` starts an escape GNU `tar`'s escape
+/// quoting writes: `\\` for a backslash, `\a`, `\b`, `\f`, `\n`, `\r`,
+/// `\t` or `\v` for those control characters, or three octal digits for
+/// any other byte outside printable ASCII.
+fn tar_escapes_ok(name: &str) -> bool {
+    let mut rest = name.as_bytes();
+    while let Some(at) = rest.iter().position(|byte| *byte == b'\\') {
+        let after = rest.get(at + 1..).unwrap_or_default();
+        let length = match after {
+            [b'\\' | b'a' | b'b' | b'f' | b'n' | b'r' | b't' | b'v', ..] => 1,
+            [b'0'..=b'3', b'0'..=b'7', b'0'..=b'7', ..] => 3,
+            _ => return false,
+        };
+        rest = after.get(length..).unwrap_or_default();
+    }
+    true
 }
 
 /// Whether `version` is one exact Debian version: an optional epoch of
