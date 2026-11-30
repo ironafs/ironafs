@@ -3,11 +3,13 @@
 
 # Review record for the scope of fuzzing in the coding standards
 
-Class P. Branch `standards-fuzz-scope`, first based on `f410fc4`; `c211a60`
-merged `main`, so the base is now `e4cb3d5`. The initial change is
-`5640397`. Fix rounds 1, 2 and 3 are `029445c`, `0fa2d1d` and `6373aec`.
-Fix round 4, the commit after `6109524`, answers the whole-change read
-made at that head.
+Class P. Branch `standards-fuzz-scope`, first based on `f410fc4`. Two
+merges of `main` moved the base: `c211a60` merged `e4cb3d5`, and
+`8d22c8c` merged `15e3f40`, so the base is now `15e3f40`. The initial
+change is `5640397`. Fix rounds 1, 2 and 3 are `029445c`, `0fa2d1d` and
+`6373aec`. Fix round 4 is `4749aef`; it answers the whole-change read
+made at `6109524`, and `b0cdabd` records that round's verification. Fix
+round 5 is the commits after `8d22c8c`.
 
 ## What the change does
 
@@ -19,11 +21,13 @@ made at that head.
   Another checkout's files, a pull request's head read by a checker built
   elsewhere among them, are untrusted, and a check that gates a change
   trusts that change's files only when it is built from the same checkout.
-  One externally influenced field makes the reader untrusted. A committed
-  lock file sets its package names, versions and checksums, and a tool's
-  report of one of them counts only when the tool is held to the lock file
-  or the reader checks the value against it. Other registry fields reported
-  by `cargo metadata` remain untrusted.
+  If any of a gating check's code or configuration comes from outside the
+  change, the change's files are untrusted to it. One externally
+  influenced field makes the reader untrusted. A package's name, version
+  and checksum are committed fields when the reader takes them from the
+  committed lock file itself. The reader of `cargo metadata`'s report is
+  untrusted, with `--locked` or without it, because the report carries
+  fields of registry packages' own manifests.
 - Rule 9 covers wire formats and the shipped client's persistent state
   formats. Those formats have a specification, golden vectors and a fuzz
   target, plus round-trip tests where there is an encoder or independent
@@ -33,7 +37,9 @@ made at that head.
   decoders and validators and wherever rule 9, an ADR or a specification
   requires a target. Other readers get property tests or independent
   fixtures. A repository automation reader without a target documents the
-  fields it reads and why it can trust them. A shared target documents each
+  fields it reads and which of rule 1's trusted sources each comes from,
+  and a gating check also documents that its code and configuration come
+  from the checkout it reads. A shared target documents each
   parser, decoder or validator it covers, with a tracked seed that reaches
   each one and an assertion of its invariants. Automation targets take
   their seeds from accepted and rejected fixtures. `engine_limit` supplies
@@ -146,19 +152,20 @@ asked, which the controller disclosed; the owner then gave it.
 ### The run-state major as a single seat's tail
 
 After verification 1, DeepSeek's run-state finding was one seat's only
-major, with no blocker, so §3 step 7 routes it to the judgement seat or,
-through the refutation seat, into specification items. Neither was run.
-The controller confirmed the finding at source (`base_presence`, above)
-before fix round 2, and no seat or author disputed that it held. The
-judgement seat's question, whether the major holds, therefore had one
-answer already, and step 7 sends a major that holds to a fix scoped to it
-and verified at its seat's pin. Fix round 2 (`0fa2d1d`) made that fix,
-together with that round's minors, inside the two permitted fix rounds.
-Verification 2 checked only `029445c..0fa2d1d`, at DeepSeek's pin and at
-GLM's, and both passed it with no finding on run state. The finding is
-closed as fixed and verified. This record names the reading: an
-uncontested major confirmed at source was treated as holding without a
-ruling.
+major, with no blocker. §3 step 7 sends such a tail to the judgement
+seat, or through the refutation seat into specification items. Neither
+ran. The controller confirmed the finding at source (`base_presence`,
+above) and had it fixed in fix round 2 (`0fa2d1d`) with that round's
+minors; verification 2 checked `029445c..0fa2d1d` at DeepSeek's pin and
+at GLM's, and neither seat found anything on run state.
+
+**This is recorded as a departure from §3 step 7, the single-seat-tail
+route.** Step 7 has no route that closes a tail on the controller's own
+confirmation without a ruling, and this record claims none. The finding
+is fixed and verified at its seat's pin, but the ruling that step 7
+requires before such a fix was never made. The departure is the
+controller's; the owner has not ruled on it, and it is put to the owner
+with the merge.
 
 ### Whole-change read at `6109524`
 
@@ -202,6 +209,12 @@ recorded in the blocker's row.
 
 ### Fix round 4
 
+- **The controller's request and recommendation:** not kept. Neither this
+  record, the branch's commits nor the controller's notes of the owner's
+  answers hold their text; the notes hold only the owner's answer below.
+  This is a gap in the record. What the answer shows is that the request
+  asked for the read's blocker to go to a DeepSeek judgement seat under
+  the owner's departure (below), and for a fix round 4 after the ruling.
 - **The owner's answer, verbatim, 2026-11-29:** "standards: judgement seat
   now by DeepSeek under the exception, then fix round 4".
 - The round fixes the read's findings as ruled and listed above, in
@@ -210,11 +223,13 @@ recorded in the blocker's row.
   behaviour changes. Its verification is the codex session's read of fix
   round 4's diff under the owner's departure.
 - **Convergence, updated.** The whole-change read found 1 blocker (ruled a
-  major), 4 majors and 3 minors. Two majors and two minors concern this
-  record, the cell-name coverage and the XDR comment, not what the rules
-  decide; the ruled blocker and one major are contract and consistency
-  defects in the trust and fuzz rules, both residues of the initial
-  change or fix round 1, not of the last fix round.
+  major), 4 majors and 3 minors. Three majors and one minor concern this
+  record (the run-state route and the credit lines), the cell-name
+  coverage and the XDR comment, not what the rules decide. The ruled
+  blocker, the testing-guide major and two minors (the lock-file example
+  and the skills) are contract and consistency defects in the rules'
+  text, residues of the initial change and of fix rounds 1 to 3, not of
+  the last fix round.
 
 ### Verification of fix round 4, and the stop
 
@@ -243,6 +258,57 @@ wrote, the case §3 step 7's stop rule names.
 - **The owner's answer, verbatim, 2026-11-29:** "standards: stop rounds,
   Gemini reads it when back".
 
+### Fix round 5
+
+Gemini was not expected back soon, so the owner unparked the change under
+the same departure from §2 (Credit, below).
+
+- **The controller's request:** fix the eight open points of fix round
+  4's verification in one batch, in Claude Code's own words, with no
+  reviewer's wording; then a fresh codex `gpt-6.2-sol` session at xhigh
+  reads the whole change under the departure; a major disputed after
+  that read goes to a DeepSeek judgement seat under the same departure;
+  stop rule: minors only are fixed, recorded, and the rounds stop, and a
+  new blocker or major goes back to the owner.
+- **The recommendation:** make this round now rather than wait for
+  Gemini, followed by the fresh whole-change read.
+- **The owner's answer, verbatim, 2026-11-30:** "permit fix round 5 on
+  #267 under the exception: codex fresh whole-change read".
+- **Merge of `main`.** `8d22c8c` merged `15e3f40` before the round. Its
+  one conflict was this directory's index (`docs/reviews/README.md`): both
+  sides added rows, and every row is kept. `docs/specs/testing.md` merged
+  without conflict (`main` changed only §5.1's sentence on ADR 0004 C4).
+  The step 3 re-check on the merged tree: `main` changed `docs/workflow.md`
+  §2 (a family that wrote any retained text, contract or design is an
+  author; GLM's role as implementer), ADR 0002, `AI.md` and the
+  `review-lanes` skill, none of which this change edits. The new authorship
+  wording agrees with the Credit section's reading that retained
+  reviewers' wording makes a family an author. `cargo xtask check` passed
+  on `8d22c8c` (exit 0; 1,457 tests).
+
+| Point from the verification of fix round 4 | Origin and kind | Disposition and acceptance evidence |
+|---|---|---|
+| 1, partly: a gate built from the change's checkout with configuration from elsewhere | Fix round 4, consistency between parts | Fixed. Rule 15's item for readers without a target says such a check reads the change's files as untrusted input and gets property tests and a fuzz target. `AGENTS.md`, the `rust-review` skill and testing §5.2.1 say a gate trusts the change's files only when its code and its configuration both come from the change's checkout. Rule 1's gate condition already said so. |
+| 3, partly: the cell-name follow-up still `#TBD` | Pre-existing gap, other (conformance of code this change does not edit) | The issue's brief is drafted. It is filed, with the owner's approval of its text, before this change lands, and its number then replaces `#TBD` in Follow-ups. |
+| 4, partly: the run-state major closed without a step 7 route | Fix round 3's record, other (review record) | Recorded as a named departure from §3 step 7 (the run-state section above); the record no longer claims an exception the rule lacks. |
+| 6, partly: lock-file provenance | Fix round 2's lock-file exception, wording of fix rounds 3 and 4, contract | Fixed. Rule 1's example makes the reader of `cargo metadata`'s report untrusted with `--locked` or without it, and a name, version or checksum committed only when read from the lock file itself; a comparison after parsing earns no trust. Rule 1's "Never trusted" list, `AGENTS.md` and the `rust-review` skill say the same. Sources: cargo's documentation of `--locked` (`cargo help metadata`, cargo 1.100.0: cargo stops when the lock file is missing or resolution would change it); `crates/xtask/src/metadata.rs`, whose `command` passes `--locked` for this repository and whose `parse_workspace` reads, for every resolved package, registry packages included, the dependencies its manifest declares (`declared`: names, renames, features), its `links` and its feature map. |
+| New major: trusted fields without a checkout | Fix round 4, contract | Fixed. Rule 15's item asks the doc comment for the source of each field among rule 1's three trusted sources (the automation's own checkout, the operator's terminal, a computation from those), so a reader of typed or computed fields can meet it; only a gate also names its checkout. The `rust-review` skill states the same. |
+| New major: the whole-change read is owed | Fix round 4, other (merge gate) | No rule text changes. A fresh codex `gpt-6.2-sol` session at xhigh reads the whole change (§3 step 8) after this round, under the owner's departure, with these eight points as a named item of its brief. Until it passes, the merge gate stays open. |
+| New minor: round 4's request, recommendation and count | Fix round 4's record, other (review record) | Fixed. Fix round 4's section names the missing request and recommendation as a gap, and its count reads three majors and one minor for the record, cell-name and XDR points. |
+| New minor: the account of whose wording remains | Fix round 4's record, other (credit) | Fixed in the Credit section. |
+
+- **Convergence.** GLM's last verdict, at `0fa2d1d`, was PASS with 3
+  minors (majors 6, 0, 0); DeepSeek's, at `0fa2d1d`, PASS with 2 minors
+  (blockers 1, 0, 0; majors 5, 1, 0); neither has read since. The codex
+  seat found, at its whole-change read, 1 blocker (ruled a major), 4
+  majors and 3 minors; at its verification of fix round 4, 0 blockers, 5
+  majors (3 partly fixed and 2 new) and 3 minors (1 partly fixed and 2
+  new). All four new findings were introduced by fix round 4; the four
+  partly fixed points were residues it did not finish. The kinds have
+  narrowed from what the trust rule decides to the conditions of its
+  restatements and to the record. Fix round 5 introduces no new rule and
+  no new mechanism.
+
 ## Follow-ups
 
 - #TBD. Fuzz the test cell's remote-output readers, its apt-derived pin
@@ -255,16 +321,27 @@ wrote, the case §3 step 7's stop rule names.
   a target of its own, or `ironafs-config_syntax` extended with tracked
   seeds that reach it and an assertion of its invariants; and
   `docs/specs/config-syntax.md` §9 and §10 brought to name the target.
+  The issue's brief is drafted; the issue is filed, with the owner's
+  approval of its text, before this change lands, and `#TBD` stays here
+  until then.
 - #TBD. The owner decides the one-line scope edit at `CLAUDE.md:17` for the
   `wire-format` skill.
 
 ## Credit
 
-Every fix round wrote in replacement text the reviewers gave, so GLM and
-DeepSeek both have retained text in the change (the `029445c` trailers
-credit them for it), as do Claude Code (the change and fix round 1) and
-codex (fix rounds 2 and 3). Under `docs/workflow.md` §2, a family with
-retained text cannot hold a required seat. No family that wrote none of
+Whose wording remains in the change:
+
+- **GLM and DeepSeek:** the replacement wording they gave in the first
+  review, which fix round 1 (`029445c`) wrote in; that commit's trailers
+  credit them. Later rounds rewrote parts of it, but not all.
+- **codex:** wording its refute-first attack supplied for rules 1, 9 and
+  15, which the initial change (`5640397`) took in, and fix rounds 2 and
+  3 (`0fa2d1d`, `6373aec`), which codex wrote.
+- **Claude Code:** the initial change, fix round 1, and fix rounds 4 and
+  5, which it wrote in its own words, with no reviewer's wording.
+
+Under `docs/workflow.md` §2, a family with retained text cannot hold a
+required seat. No family that wrote none of
 the change has reviewed it yet, and none is available until Gemini is
 back (about 2026-12-03).
 
@@ -301,10 +378,11 @@ Assisted-by: deepseek:deepseek-flash
 ```
 
 No `AI-Reviewed-by` line is proposed yet. GLM's and DeepSeek's last
-verdicts are at `0fa2d1d`; fix rounds 3 and 4 changed the text since,
+verdicts are at `0fa2d1d`; fix rounds 3 to 5 changed the text since,
 partly in reply to the other seat's findings, so neither verdict covers
-the final tree under ADR 0002. Credit waits on the codex session's
-verification of fix round 4 under the owner's departure, and the line it
-earns, if any, is added with that result.
+the final tree under ADR 0002. The codex session's verification of fix
+round 4 failed. Credit waits on the fresh whole-change read after fix
+round 5, under the owner's departure, and the line it earns, if any, is
+added with that result.
 
 Written by codex:gpt-6.2-sol for the maintainer, with edits from claude-code:claude-opus-5-5.
