@@ -28,10 +28,12 @@ Website: <https://www.ironafs.org>
 
 ## Why
 
-The widely deployed AFS clients depend on kernel components: a kernel module
-on Linux, a kernel extension on macOS, a driver on Windows. (OpenAFS also
-includes an experimental FUSE-based client.) Kernel code is getting harder
-to ship everywhere.
+The AFS clients in wide use run in the kernel. OpenAFS and AuriStor ship
+their own kernel components: a module on Linux, a kernel extension on
+macOS, a driver on Windows. Linux also has kAFS, an AFS client built into
+the kernel itself, for Linux only. (OpenAFS also includes an experimental,
+read-only FUSE client.) Kernel code from outside the operating system is
+getting harder to ship:
 
 - **On macOS,** third-party kernel extensions need Reduced Security on Apple
   silicon, set by the user in Recovery. Apple's user-space alternative for
@@ -55,7 +57,8 @@ to ship everywhere.
 All three systems offer a way to expose files without third-party kernel
 code: FUSE and FSKit as supported filesystem interfaces, and on Windows, if
 the gate passes, Windows' own SMB client talking to a local server. IronAFS
-is a client built for that world. The sources are in two research notes:
+is a client built for that world: one core for all three, in safe Rust,
+outside the kernel. The sources are in two research notes:
 [kernel code against user space](docs/research/2026-11-20-kernel-code-and-user-space.md)
 and [AFS clients without kernel code](docs/research/2026-11-18-driverless-afs-clients.md).
 
@@ -64,8 +67,15 @@ and [AFS clients without kernel code](docs/research/2026-11-18-driverless-afs-cl
 - **Do what users of an AFS client rely on.** `/afs`, tokens and `aklog`,
   the `fs` commands, mount points, ACLs and volume access, against existing
   cells; then add what a client written today can. Where IronAFS will
-  differ (no PAGs; programs in AFS never gain set-uid privileges),
-  [ADR 0004](docs/adr/0004-architecture.md) says so.
+  differ, [ADR 0004](docs/adr/0004-architecture.md) says so. Two
+  differences matter most:
+  - **No PAGs, for now.** On Linux and macOS a local account has one AFS
+    identity per cell: a second login, a batch job or an admin token
+    replaces the account's token. On Windows each logon session has its
+    own tokens. Separate identities for one account on Linux, without
+    kernel code, are being researched.
+  - **Nothing in AFS gains local privileges.** Set-uid and set-gid bits
+    and device files in a cell grant nothing on the local machine.
 - **Share as much as possible.** One core does everything that is not
   operating-system specific; each platform adds only a thin layer.
 - **No kernel code of our own.** FUSE on Linux, FSKit on macOS, and on
