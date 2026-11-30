@@ -437,13 +437,17 @@ headroom.
 - **Whole-change read.** H1, the review rounds were not recorded: this
   subsection. H2, the candidate comparison was not recorded: "Candidate
   comparison", below. H3, criterion 4's run inventory and the follow-up
-  without the exclusion: corrected below; the owner's disposition of
-  its result is pending. H4, the two historical records that name
-  barred files, and the decision 1 text about them: pending the owner's
-  approval of exact wording. H5, ADR 0004's PLT-031 and PLT-M10: moved
-  to a follow-up, not changed here. H6, row E74's build metadata:
-  pending. H7, rule 3's scope and the `AGENTS.md` and `CONTRIBUTING.md`
-  summaries: fixed in this round.
+  without the exclusion: corrected below, and the owner accepted the
+  FAIL as recorded (below). H4, the historical records that name barred
+  files: closed by edit A (below). H5, ADR 0004's PLT-031 and PLT-M10:
+  moved to a follow-up issue, [follow-up issue], not changed here; a
+  refutation seat (DeepSeek Flash, max, uncalibrated on IronAFS) ruled
+  that the move STANDS, since this ADR's decisions hold however the
+  follow-up settles the two claims, with one condition: the follow-up
+  keeps the split between what a registered header declares and what a
+  running kernel offers. H6, row E74's build metadata: closed by edits B
+  and C (below). H7, rule 3's scope and the `AGENTS.md` and
+  `CONTRIBUTING.md` summaries: fixed in this round.
 
 **Convergence.** Majors per round, GPT and GLM: 7 and 1 at review; 2 and
 none after round 1; 2 and none after round 2; 1 and 2 after round 3; 1
@@ -466,7 +470,26 @@ three points of substance (H4 to H6).
   ruling;
 - the text: "Accept ADR 0007's text (Recommended)", at SHA-256
   `3b0916468352`;
-- after the whole-change read: "Fix round + 2 text edits (Recommended)".
+- after the whole-change read: "Fix round + 2 text edits (Recommended)";
+- the three text edits below: "Approve A, B and C (Recommended)";
+- criterion 4: "Accept the FAIL as recorded (Recommended)".
+
+**Text edits after acceptance.** The owner accepted the text at SHA-256
+`3b0916468352`, then approved, on 2026-11-30, the exact wording of three
+edits, made in `bc1a394`:
+
+- A, decision 1, point 5: records written before this ADR was accepted
+  (`docs/reviews/`, `docs/research/` notes, earlier ADRs' Review
+  sections) are not rewritten where they name a barred file, and new
+  text does not repeat or quote the name;
+- B, decision 1, point 2: the allowed source is the kernel's UAPI tree as
+  registered, its headers and the build manifests in that tree that say
+  which headers an architecture uses;
+- C, decision 3, point 1: the class includes the manifests published
+  with those headers.
+
+This file's SHA-256 at `bc1a394`:
+`2f83de12b79048ea85fa5d0fdd2d2fdf35f2c0be2b25e214ae1113ff7473b5d5`.
 
 **Credit.** No required seat's last verdict covers the candidate tree
 yet: GLM's last PASS covers `b83fb8d`, and GPT's last full verdict, the
@@ -1161,5 +1184,6 @@ the unopened search-result excerpts of item 2.
 **Result: FAIL** on item 2, counted by the owner's ruling, and reported
 to the owner. Item 4 is a lapse in a brief, and items 5 to 7 are names,
 not content; they are reported to the owner, for acceptance, alongside
-it.
+it. On 2026-11-30 the owner accepted the FAIL as recorded, with its
+containment: "Accept the FAIL as recorded (Recommended)".
 
