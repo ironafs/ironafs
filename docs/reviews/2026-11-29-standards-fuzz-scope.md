@@ -10,8 +10,9 @@ change is `5640397`. Fix rounds 1, 2 and 3 are `029445c`, `0fa2d1d` and
 `6373aec`. Fix round 4 is `4749aef`; it answers the whole-change read
 made at `6109524`, and `b0cdabd` records that round's verification. Fix
 round 5 is `b2d602b`, `081caf5` and `804bc35`, after `8d22c8c`. Fix
-round 6, a redesign of the restatements (below), is the commits after
-`804bc35`.
+round 6, a redesign of the restatements (below), is `0f7614b` and
+`5e08f8f`. Fix round 7, the last and narrow round, is the commits after
+`5e08f8f`.
 
 ## What the change does
 
@@ -25,12 +26,12 @@ round 6, a redesign of the restatements (below), is the commits after
   trusts that change's files only when it is built from the same checkout.
   If any of a gating check's code or configuration comes from outside the
   change, the change's files are untrusted to it. A committed copy of
-  data from an untrusted source keeps that source's trust, with one
-  exception: a package's name, version and checksum read from the
-  committed lock file are committed fields. One externally influenced
-  field makes the reader untrusted. The reader of `cargo metadata`'s
-  report is untrusted, with `--locked` or without it, because the report
-  carries fields of registry packages' own manifests.
+  data from an untrusted source keeps that source's trust; a lock file's
+  names, versions and checksums of registry packages are such a copy, of
+  registry data. One externally influenced field makes the reader
+  untrusted. The reader of `cargo metadata`'s report is untrusted, with
+  `--locked` or without it, because the report carries fields of
+  registry packages' own manifests.
 - Rule 9 covers wire formats and the shipped client's persistent state
   formats. Those formats have a specification, golden vectors and a fuzz
   target, plus round-trip tests where there is an encoder or independent
@@ -48,10 +49,11 @@ round 6, a redesign of the restatements (below), is the commits after
   their seeds from accepted and rejected fixtures. `engine_limit` supplies
   the input bound, using the cap plus one byte for a capped format, and the
   target documents the reason.
-- The agent instructions, the review and format skills, and the
-  specification and testing guides point to rules 1, 9 and 15 by number
-  and state only their own duty; none restates the trust rule. The
-  testing guide's checklist in §5.2.1 covers client codecs only.
+- The agent instructions and the review and format skills point to
+  rules 1, 9 and 15 by number and state only their own duty; none
+  restates the trust rule. The specification and testing guides are
+  left as `main` has them: which of their duties apply to repository
+  automation's readers is the [testing automation issue]'s (Follow-ups).
 
 ## Decision on 2026-11-29
 
@@ -81,6 +83,7 @@ round 1, and verification 2 covers fix round 2.
 | Judgement seat on the read's blocker, by the owner's departure | `deepseek`, fresh session | `deepseek-flash`, max | the blocker at `6109524` | C, a narrower point, major |
 | Verification of fix round 4, by the owner's departure | `codex`, the read's session resumed | `gpt-6.2-sol`, xhigh | `6109524..4749aef` | FAIL, 5 majors, 3 minors |
 | Whole-change read (§3 step 8), by the owner's departure | `codex`, fresh session | `gpt-6.2-sol`, xhigh | base `15e3f40`, head `804bc35`, tree `9adb6522` | FAIL, 1 blocker, 4 majors, 2 minors |
+| Whole-change read (§3 step 8) and scoped verification of fix rounds 5 and 6, by the owner's departure | `codex`, fresh session | `gpt-6.2-sol`, xhigh | base `15e3f40`, head `5e08f8f`, tree `b7a7c073`; fix rounds `8d22c8c..804bc35` and `804bc35..5e08f8f` | FAIL, 1 blocker, 3 majors, 3 minors |
 
 ## Findings and dispositions
 
@@ -208,7 +211,15 @@ pull request itself; and say the same in rule 1, rule 15, `AGENTS.md`, the
 `rust-review` skill and the testing guide. It also found that CI today
 builds the checker from the pull request's own checkout and runs it with a
 read-only token (`.github/workflows/ci.yml`), so a contributor gains
-nothing from planting input for it. Fix round 4 follows the ruling as
+nothing from planting input for it. That account of the checkout is not
+exact, and fix round 7 corrects it here: the workflow runs on
+`pull_request` (`.github/workflows/ci.yml:6-8`) and its jobs use
+`actions/checkout` with no `ref` (for example `:35-37`, the lint job,
+which runs `xtask check-seams` at `:92-93`), so CI checks out the merge
+commit GitHub makes of the pull request's head and its base, not the
+head alone. The checker and the files it reads come from that one merged
+tree. No rule text rests on the account: fix round 6 removed the one
+example that used it (`check-seams`). Fix round 4 follows the ruling as
 recorded in the blocker's row.
 
 ### Fix round 4
@@ -434,6 +445,127 @@ checked at `804bc35`:
   to the owner, with the recommendation to land rules 1 and 15 alone and
   move the restatements' pointers to a change of their own.
 
+### Whole-change read at `5e08f8f`
+
+A fresh codex session (`gpt-6.2-sol`, xhigh), holding the independent
+seat under the owner's departure (Credit, below), read the full diff
+from `15e3f40` to `5e08f8f` (tree `b7a7c073`) and, as the scoped
+verification of fix rounds 5 and 6, their own ranges
+(`8d22c8c..804bc35` and `804bc35..5e08f8f`) with the acceptance evidence
+in this record's tables. FAIL: 1 blocker, 3 majors, 3 minors. Of the
+points still open from the read at `804bc35`, it found seven fixed,
+four partly fixed and one, the run-state route, not fixed. Its findings
+and their dispositions are in the next section.
+
+### Fix round 7
+
+- **The controller's request:** permit a seventh fix round, kept
+  narrow: remove the lock-file exception rather than defend it; take
+  the testing and specification guides back to `main`'s text and move
+  their open questions to an issue of their own; account for the VFS
+  name validator's fuzz coverage; fix the three minors; and record the
+  order in which fix rounds 5 and 6 were verified as a named departure.
+- **The recommendation:** this round, then the same codex session's
+  scoped verification of this round's diff only. Minors after it are
+  fixed and recorded, and the rounds stop. The convergence below was
+  put with it.
+- **The owner's answer, verbatim, 2026-11-30:** "permit fix round 7 on
+  #267: narrow as recommended, and accept the sequencing departure".
+- **The sequencing departure.** §3 step 7 has a fix round's
+  verification finish before the next fix round starts. Fix round 6
+  started before fix round 5 had a scoped verification of its own; the
+  read at `5e08f8f` verified both together. This is a departure from
+  §3 step 7's order, named here, and the owner accepted it on
+  2026-11-30 in the answer above ("and accept the sequencing
+  departure").
+- **What the round changes.** Rule 1 loses the lock-file exception and
+  says a lock file's registry fields are a committed copy of registry
+  data (`docs/coding-standards.md:30-37`); the "Never trusted" list
+  names registry data without exception (`:50-55`); the pin example
+  states only what `cell pin` does (`:56-60`); the `cargo metadata`
+  example no longer leans on the lock file (`:64-69`). The testing and
+  specification guides and the D9 review record's link are restored to
+  `main`'s text (`git checkout 15e3f40` of `docs/specs/testing.md`,
+  `docs/specs/README.md` and `docs/reviews/2026-11-26-59-d9-boundary-seeds.md`).
+  This record's summary, judgement section, Follow-ups and Credit are
+  brought into line. No runtime behaviour changes; the acceptance
+  evidence is the corrected text and the sources in the table below.
+  The round adds no mechanism.
+
+**Source checks.**
+
+- *No reader parses a lock file.* At `5e08f8f`, a search of `crates/`,
+  `fuzz/fuzz_targets/` and `.github/` for `Cargo.lock`, `lockfile` and
+  `lock_file` finds nothing; the only matches in the tree are the lock
+  files themselves and the `add-dependency` skill's instructions to a
+  person. The exception governed no code, so removing it changes the
+  classification of no reader.
+- *The pin rows.* `pin_command` renders the rows with `pin::render` and
+  parses the rendered text with `definition::parse` before returning it
+  (`crates/xtask/src/cell.rs:297-298`). The rows come from `pin::pin`:
+  apt's `--print-uris` output, read by `parse_print_uris`, bound by
+  `pin::resolve` to the signed index, whose record supplies the size and
+  SHA-256 (`crates/xtask/src/cell/pin.rs:247-280`). That parse alone
+  makes the reader untrusted. Nothing in the code says where the rows
+  now committed in `crates/xtask/cell/pins.txt` came from, so rule 1 no
+  longer says.
+- *CI's checkout.* See the corrected paragraph under "Judgement on the
+  read's blocker": `pull_request` (`.github/workflows/ci.yml:6-8`),
+  `actions/checkout` with no `ref` (`:35-37`), so the merge commit, not
+  the head alone.
+- *The VFS name validator.* FUSE LOOKUP's body reaches `decode_name`,
+  which hands the bytes before the NUL to `linux::decode`
+  (`crates/ironafs-fuse/src/request.rs:734-740`), which is `Name::new`
+  (`crates/ironafs-vfs/src/name/linux.rs:22-24`). The property tests in
+  `crates/ironafs-vfs/tests/it/name.rs` check it against an independent
+  predicate. `docs/specs/vfs-contract.md` §10.2, point 1 and §10.4
+  require a target of its own on `linux::decode`, asserting no panic and
+  that an accepted name's bytes are the input and pass every rule of
+  §5.2, point 2. #248, filed 2026-11-29 and found by
+  `gh issue list --search vfs_name_linux`, is that target,
+  `ironafs-vfs_name_linux`, with boundary seeds at 255 and 256 bytes and
+  assertions shared with its stable replay. #247's FUSE codec target
+  asserts only that a decoded LOOKUP name is the input's bytes before
+  the NUL, not the validator's refusals, so sharing it would not meet
+  §10.4; the specification settles the choice for a target of its own.
+  No new issue is drafted; the follow-up maps to #248.
+
+| Finding or still-partly point at `5e08f8f` | Origin and kind | Disposition and acceptance evidence |
+|---|---|---|
+| Blocker: fix round 6 began before fix round 5's scoped verification | Fix round 6's sequencing, other (merge gate) | Settled by the owner's acceptance of the departure (above). No text change can make the order other than it was. |
+| Major: the lock-file exception admits registry-influenced fields as trusted | Fix round 2 (`0fa2d1d`), restated in fix round 6 (`0f7614b`), contract | Fixed by removal. `docs/coding-standards.md:35-37` (a lock file's registry fields are registry data), `:50-55` (registry data never trusted, no exception), `:64-69` (the `cargo metadata` example drops its lock-file comparison). Source check above: no reader parses a lock file. |
+| Major: the VFS name validator's reaching seed and invariant assertion are not accounted for | Pre-existing gap, made a rule 15 requirement by this change, other (conformance of code this change does not edit) | Mapped to #248 (source check above); Follow-ups names it. |
+| Major: testing §5.4 imposes a seed at the cap and D9 on automation targets | Fix round 1's §5.2.1 scope paragraph, rewritten in fix round 6, contract | Fixed by restoring `docs/specs/testing.md` to `main`'s text, so this change no longer sends automation formats anywhere from the guide; the question goes to the [testing automation issue] (Follow-ups). |
+| Minor: the specification guide's pointer drops item 6's traceability duty | Fix round 6 (`0f7614b`), contract | Fixed by restoring `docs/specs/README.md` to `main`'s text; the pointer is gone. The traceability question is criterion 3 of the [testing automation issue]. |
+| Minor: the pin example says the committed rows came from apt output | Fix round 6 (`0f7614b`), contract | Fixed: `docs/coding-standards.md:56-60` states only that `cell pin` renders rows from apt's package list with SHA-256 from the signed index and parses them with the reader before anything is committed (source check above). |
+| Minor: the record says CI builds the checker from the pull request's own checkout | Fix round 4's record, other (review record) | Fixed in the judgement section's corrected paragraph (source check above). |
+| Still partly: the run-state major's step 7 route | Fix round 3's record, other (review record) | Unchanged: a departure the owner has not ruled on; it goes in the merge packet. |
+| Still partly: the fresh whole-change read | Fix round 4, other (merge gate) | The read at `5e08f8f` ran and failed; this round's scoped verification follows (Next). |
+| Still partly: round 4's request, recommendation and count | Fix round 4's record, other (review record) | Unchanged: the count is right, and the request and recommendation cannot be recovered; recorded as a gap. |
+
+The other points the read listed as fixed stay as their earlier rows
+record them. The disposition at fix round 6 that kept the lock-file
+exception ("as the rule stated it since fix round 2") is superseded by
+this round.
+
+- **Convergence.** Codex's counts, the only seat reading since
+  `0fa2d1d`: whole-change read at `6109524`, 1 blocker (ruled a major),
+  4 majors, 3 minors; verification of fix round 4, 0, 5, 3; read at
+  `804bc35`, 1, 4, 2; read at `5e08f8f`, 1, 3, 3. Majors are falling,
+  from 5 to 4 to 3. Of the read at `5e08f8f`'s seven findings, two
+  minors were introduced by fix round 6's rewording (the specification
+  guide's pointer and the pin example); the blocker is the round order;
+  the majors are an exception kept since fix round 2, a pre-existing
+  coverage gap and a guide paragraph from fix round 1. The kinds have
+  narrowed from what the trust rule decides to one exception and the
+  guides' scope. This round removes text and moves the guides' question
+  out, and adds no rule.
+- **Next.** The same codex session verifies this round's diff only
+  (`5e08f8f` to the head), with this table as its acceptance evidence.
+  Minors after it are fixed and recorded, and the rounds stop. A blocker
+  or major goes back to the owner. The two follow-up issues' texts go to
+  the owner for approval before this change lands (Follow-ups).
+
 ## Follow-ups
 
 Coverage that rule 15 asks for and the code does not yet have is each
@@ -462,6 +594,21 @@ tests as well as a fuzz target, or the reader already has property tests.
   on #245 for the text: #245's reviewed diff rewrites fuse-codec §10.4
   and §13 Q5 to name `ironafs-fuse_codec` and its bound. This change
   does not edit it.
+- #248. The Linux VFS name validator, `Name::new` through
+  `linux::decode`, which FUSE LOOKUP reaches. It has property tests
+  (`crates/ironafs-vfs/tests/it/name.rs`); #248 adds the target of its
+  own that `docs/specs/vfs-contract.md` §10.4 requires,
+  `ironafs-vfs_name_linux`, with boundary seeds and shared assertions.
+  Filed 2026-11-29. Fix round 7 asked for a new issue here, to be
+  listed as "[vfs name fuzz issue]"; the search before drafting found
+  #248, so none is drafted.
+- [testing automation issue]. Which duties of the testing guide
+  (§5.1 point 6, §5.2.1, §5.4's fuzz row) and of the specification
+  guide's list apply to repository automation's readers and targets,
+  including the evidence a target of an uncapped format can give and
+  the ADR-invariant traceability duty. Blocked by this change and #245.
+  It is filed, with the owner's approval of its text, before this change
+  lands, and its number then replaces the placeholder.
 - Owner. The one-line scope edit at `CLAUDE.md:17` for the `wire-format`
   skill is the owner's to make.
 
@@ -475,10 +622,10 @@ Whose wording remains in the change:
 - **codex:** wording its refute-first attack supplied for rules 1, 9 and
   15, which the initial change (`5640397`) took in, and fix rounds 2 and
   3 (`0fa2d1d`, `6373aec`), which codex wrote.
-- **Claude Code:** the initial change, and fix rounds 4, 5 and 6, which
-  it wrote in its own words, with no reviewer's wording; and fix round 1,
-  which wrote in GLM's and DeepSeek's replacement wording (above) beside
-  its own.
+- **Claude Code:** the initial change, and fix rounds 4, 5, 6 and 7,
+  which it wrote in its own words, with no reviewer's wording; and fix
+  round 1, which wrote in GLM's and DeepSeek's replacement wording
+  (above) beside its own.
 
 Under `docs/workflow.md` §2, a family with retained text cannot hold a
 required seat. No family that wrote none of
@@ -521,9 +668,9 @@ No `AI-Reviewed-by` line is proposed yet. GLM's and DeepSeek's last
 verdicts are at `0fa2d1d`; fix rounds 3 to 5 changed the text since,
 partly in reply to the other seat's findings, so neither verdict covers
 the final tree under ADR 0002. The codex session's verification of fix
-round 4 failed, and so did the fresh whole-change read at `804bc35`.
-Credit waits on the fresh whole-change read after fix round 6, under the
-owner's departure, and the line it earns, if any, is added with that
-result.
+round 4 failed, and so did the fresh whole-change reads at `804bc35`
+and `5e08f8f`. Credit waits on that session's scoped verification of fix
+round 7, under the owner's departure, and the line it earns, if any, is
+added with that result.
 
 Written by codex:gpt-6.2-sol for the maintainer, with edits from claude-code:claude-opus-5-5.
