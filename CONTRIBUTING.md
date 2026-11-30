@@ -86,9 +86,10 @@ agents follow.
   don't read them for any IronAFS work, and don't name their files,
   functions or internal identifiers in an issue, a review, a prompt or any
   other IronAFS text. FUSE facts come from the
-  kernel's UAPI headers and documentation, the man pages, libfuse's public
-  headers and documentation, and what you observe; a question those leave
-  open is measured.
+  kernel's UAPI headers once registered in `docs/specs/README.md`, its
+  documentation, the man pages, libfuse's public headers and
+  documentation, and what you observe; a question those leave open is
+  measured, or recorded as an open question naming the measurement.
 
   Say so in your pull request, and mention any familiarity that helps
   reviewers. If you are under an NDA or employment duty covering non-public

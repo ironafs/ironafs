@@ -227,7 +227,7 @@ Every specification ends with a Sources section. The rules come from
      recorded as "not a source of wire facts" (as row E63 is; E70, E71
      and E74 at this writing), is
      DOCUMENTATION (rule 2), and its allowlisted passages are a route for
-     FUSE wire facts. Every other interface-definition file stays barred,
+     a wire fact, as rule 14 says. Every other interface-definition file stays barred,
      AFS and Rx interface definitions among them, and so do the
      type-definition sections of published AFS and Rx drafts (row E54).
 4. **Observed behaviour is recorded,** so that someone else can repeat it:

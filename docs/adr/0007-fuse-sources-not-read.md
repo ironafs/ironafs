@@ -345,6 +345,127 @@ The review rounds (issue #279, criterion 2) and the supersession sweep
 repeated before landing, on the head that carries those edits (criterion
 3), are recorded here.
 
+### Review rounds
+
+Class P (`docs/workflow.md` §1). The author is Claude (one Claude Opus
+5.5 subagent), so the required seats are GLM, the first reviewer for
+Claude's work, and GPT read-only, the family that did not write the
+contract. Both ran on the standard tier for class P reviews (§2, "Model
+routing"): GLM 5.4, high, through the GLM lane; GPT-6.2 Sol, high,
+through the codex CLI. The judgement seat ran on the strongest row:
+DeepSeek Flash, max. Every run passed its did-it-run check (served model
+and effort read from the lane's log, check code and end marker echoed).
+GLM 5.4 at high is calibrated on IronAFS for document review
+([record](../reviews/2026-11-27-48-glm54-document-calibration.md));
+GPT-6.2 Sol at high and DeepSeek Flash at max are not, and their
+verdicts below carry "uncalibrated on IronAFS". No lane reported quota
+headroom.
+
+| Round | Seat, served model, effort, route | Range | Verdict (blockers, majors, minors) |
+|---|---|---|---|
+| Review | GLM, `glm-5.4`, high, GLM lane | `8c0cbad..76e1709` | FAIL (0, 1, 2) |
+| Review | codex, `gpt-6.2-sol`, high, codex CLI | `8c0cbad..76e1709` | FAIL (0, 7, 1), uncalibrated on IronAFS |
+| Fix round 1, verification | GLM, as above | `76e1709..3f013ce` | PASS (0, 0, 3) |
+| Fix round 1, verification | codex, as above | `76e1709..3f013ce` | FAIL (0, 2, 2), uncalibrated on IronAFS |
+| Judgement (N31) | deepseek, `deepseek-flash`, max | at `3f013ce` | ruling A, uncalibrated on IronAFS |
+| Fix round 2, verification | GLM | `3f013ce..40328ba` | PASS (0, 0, 6) |
+| Fix round 2, verification | codex | `3f013ce..40328ba` | FAIL (0, 2, 3), uncalibrated on IronAFS |
+| Fix round 3, verification | GLM | `40328ba..bda0508` | FAIL (0, 2, 3) |
+| Fix round 3, verification | codex | `40328ba..bda0508` | FAIL (0, 1, 2), uncalibrated on IronAFS |
+| Fix round 4 (record only), verification | GLM | `bda0508..d325e13` | PASS (0, 0, 2) |
+| Fix round 4 (record only), verification | codex | `bda0508..d325e13` | FAIL (0, 1, 3), uncalibrated on IronAFS |
+| Fix round 5 (record only), verification | GLM | `d325e13..b83fb8d` | PASS (0, 0, 2; both fixed in round 5) |
+| Fix round 5 (record only), verification | codex | `d325e13..b83fb8d` | FAIL (0, 1, 0), uncalibrated on IronAFS |
+| Scoped check of group A5's clause | codex | `b83fb8d..eeb5c52` | FAIL (0, 3, 0), uncalibrated on IronAFS |
+| Scoped check of the per-line hit list | codex | `eeb5c52..ec4ce49` | PASS (0, 0, 0), uncalibrated on IronAFS |
+| Whole-change read, fresh session | codex | `15e3f40..5a07493`, tree `81558efa` | FAIL (1, 5, 1), uncalibrated on IronAFS |
+
+**Findings and their dispositions,** by round:
+
+- **Review.** GLM: the read record overclaimed full reads and did not
+  name the discovery readers (major); the per-actor sentence named a
+  skill that states no rule, and the register rows were not read in
+  full (minors). GPT: the guide's interface-definition rule against the
+  UAPI allowance; the discovery record's gaps (excluded data files, the
+  reader unnamed); ADR 0004's broad source instructions not pointed to
+  this ADR; the brief template's naming rule; the provenance checks in
+  `AI.md` and `rust-review`; the FUSE codec's Q1 and Q4 without a named
+  measurement; the per-actor trace and the bots' claim (majors); the
+  search commands and the discovery-only list (minor). All fixed in
+  round 1, except the interface-definition finding, whose first fix
+  read a qualifier into N31 and was reopened below.
+- **Fix round 1.** GLM: three introduced minors (the historical-records
+  sentence and the platform-support note; an incidental hit left
+  unnamed; two readings of N31, point 2), all fixed in round 2. GPT:
+  the round narrowed Firm N31 by reading (major), sent to the judgement
+  seat; the read record still deferred full reads (major), recorded as
+  owed by criterion 3 and done there; the cargo-fuzz step missing from
+  the bots' trace, and the search marker (minors), fixed.
+- **Judgement.** Ruling A: N31, point 2, has no qualifier, so allowing
+  the UAPI headers needs a superseding decision. The owner then decided
+  to supersede it: decision 3.
+- **Fix round 2.** GLM: six minors, three already fixed and three
+  introduced (the correction sentence about ADR 0004, the reject
+  fixtures' reader, E54's attribution), fixed in round 3. GPT: decision
+  3 dropped N31's capture qualifier and left other interface definitions
+  implicit (major), and no search for N31 or ADR 0004's number (major),
+  fixed in round 3; three minors (read categories, E74's role, A1's
+  wording), fixed in round 3.
+- **Fix round 3.** GLM: the seven annotated specifications recorded as
+  unchanged and read in full (major), and no search for ADR 0004's
+  number (major), fixed in round 4; three minors (E63 against the open
+  class, a pointer, A1's wording), fixed in round 4. GPT: the ADR 0004
+  number search (major), fixed in round 4; two minors (PLT-031, the
+  seven specifications' read scope), fixed in round 4.
+- **Fix round 4.** GLM: two minors (the catch-all disposition of the
+  `0004` hits; two inventory rows against the files' content), fixed in
+  round 5. GPT: the hit groups did not cover every hit (major); three
+  minors (Dependabot and decision 3; E63's membership test; PLT-031's
+  two claims), fixed in round 5.
+- **Fix round 5.** GLM: its two minors were confirmed fixed. GPT: group
+  A5 did not name general references to ADR 0004 (major). One line was
+  added and checked (FAIL: three more kinds of hit unnamed); by the
+  owner's decision, group A5 became a rule by exclusion, backed by the
+  per-line hit list, which the next check passed.
+- **Whole-change read.** H1, the review rounds were not recorded: this
+  subsection. H2, the candidate comparison was not recorded: "Candidate
+  comparison", below. H3, criterion 4's run inventory and the follow-up
+  without the exclusion: corrected below; the owner's disposition of
+  its result is pending. H4, the two historical records that name
+  barred files, and the decision 1 text about them: pending the owner's
+  approval of exact wording. H5, ADR 0004's PLT-031 and PLT-M10: moved
+  to a follow-up, not changed here. H6, row E74's build metadata:
+  pending. H7, rule 3's scope and the `AGENTS.md` and `CONTRIBUTING.md`
+  summaries: fixed in this round.
+
+**Convergence.** Majors per round, GPT and GLM: 7 and 1 at review; 2 and
+none after round 1; 2 and none after round 2; 1 and 2 after round 3; 1
+and none after round 4; 1 and none after round 5, a description of the
+hit groups that converged once the per-line list replaced it. The kinds
+narrowed from rules and decisions (rounds 1 to 3) to the record's
+description of its own searches (rounds 4 and 5). The whole-change read
+then found gaps in the record of the review and of the candidate, and
+three points of substance (H4 to H6).
+
+**The owner's permissions and decisions,** verbatim, all 2026-11-30:
+
+- fix round 3: "Permit round 3, scoped (Recommended)";
+- decision 3's list: "Open: any registered OS header (Recommended)";
+- fix round 4: "Permit round 4, record-only (Recommended)";
+- fix round 5: "Opus, record-only (Recommended)";
+- group A5: "One-line fix + GPT check (Recommended)", then "Rule +
+  per-line list (Recommended)";
+- N31: "Supersede N31 point 2 (Recommended)", after the judgement seat's
+  ruling;
+- the text: "Accept ADR 0007's text (Recommended)", at SHA-256
+  `3b0916468352`;
+- after the whole-change read: "Fix round + 2 text edits (Recommended)".
+
+**Credit.** No required seat's last verdict covers the candidate tree
+yet: GLM's last PASS covers `b83fb8d`, and GPT's last full verdict, the
+whole-change read, is a FAIL. The verification of this fix round decides
+which seats `AI-Reviewed-by` may name (ADR 0002).
+
 **Found while proposing.** On `main` at `8c0cbad`, the FUSE codec's use
 of E70 and E71 for its layouts and of E74 for names and numbers (since
 2026-11-21) conflicts with the
@@ -928,6 +1049,37 @@ each was marked consistent with this ADR: `AGENTS.md`, `CONTRIBUTING.md`,
 (`.github/workflows/ci.yml`, `.github/dependabot.yml`) is unchanged
 since `8c0cbad` and was read in full; the dispositions above stand.
 
+### Candidate comparison
+
+`main` was merged into the branch as `5a07493`, after the inspected
+revision `cbfe22d`. The merge had one conflict, ADR 0002's correction
+entries, resolved by keeping both, in date order (2026-11-29, then
+2026-11-30). EXECUTED by the author: `git diff --stat
+cbfe22d 5a07493`, 45 paths: this ADR, ADR 0002, the per-line hit list
+and `docs/reviews/README.md`, and from `main` #280 (`docs/workflow.md`,
+`AI.md`, `README.md`, the `review-lanes` skill and its review record)
+and #47 (the test cell under `crates/xtask/`, its fixtures,
+`Cargo.lock`, `REUSE.toml` and its review record).
+
+- **Read in full.** INSPECTED at `5a07493`, every line to the last, by
+  four Claude Sonnet subagent readers, the 45 paths in four slices. Every
+  hit they found is consistent with this ADR; the text merged from
+  `main` states no rule about the two barred sources, N31 or the
+  audit.
+- **Searches.** EXECUTED by the maintainer's session at `5a07493`
+  (2026-11-30T19:19:46Z to 19:19:47Z), the same 43 keys over every
+  tracked file. Against `cbfe22d`, the added lines are this ADR's own
+  records and the paths merged from `main`; every file with a new hit is
+  one of the 45 paths read in full.
+- **Contracts re-checked** (`docs/workflow.md` §3, step 8). INSPECTED by
+  the author: the diff `cbfe22d..5a07493` of `docs/workflow.md`,
+  `AI.md`, `README.md` and the `review-lanes` skill (#280) changes who
+  may implement and how a family counts as an author; brief template
+  item 7, the source rules and the seats this ADR relies on are
+  unchanged. #47 changes the test cell's package pins and APT trust, adds
+  a dev-dependency on IronAFS's own `ironafs-test-support`, and fetches
+  no kernel or libfuse source. No contract this ADR relies on changes.
+
 ### No reading of barred source (criterion 4)
 
 INSPECTED by the maintainer's session: each lane's run record and
@@ -941,7 +1093,7 @@ record names the barred sources by category only.
 - the controller: the maintainer's Claude Code session
   (`claude-opus-5-5`), across two sessions on 2026-11-29 and 2026-11-30;
 - the issue brief, before filing: GPT-6.2 Sol, high, through the codex
-  CLI, 7 runs (the review and verifications v1 to v7); GLM 5.4, high,
+  CLI, 7 runs (the review and six verifications); GLM 5.4, high,
   through the GLM lane, 4 runs (the review and the verifications of v3,
   v4 and v8);
 - the proposal, its fix rounds and its records: one Claude Opus 5.5
@@ -971,22 +1123,24 @@ record names the barred sources by category only.
    privately on 2026-11-30, and the owner ruled the same day that it
    counts under this criterion, recorded with its containment.
 3. **Material supplied in briefs.** Every written brief carried the
-   exclusion and named register row E70. One short follow-up message to
-   the author (asking for part 4's status line) carried the two opening
-   lines on credentials but not the exclusion; the author had the
-   exclusion from its earlier briefs in the same session.
-4. **Context loaded into every Claude session.** The maintainer's
+   exclusion and named register row E70.
+4. **A follow-up without the exclusion,** a lapse in what was supplied:
+   one short follow-up message to the author (asking for part 4's status
+   line) carried the two opening lines on credentials but not the
+   exclusion. The author had the exclusion from its earlier briefs in
+   the same session. No content reached the author through it.
+5. **Context loaded into every Claude session.** The maintainer's
    private session notes, loaded into each Claude Code session and
    subagent, named three files of the kernel's FUSE implementation, in
    an entry about an earlier exposure logged in register row E70's
    context. Names only, no content. Removed on 2026-11-30: the notes now
    name the category only.
-5. **Tool results.** Lanes that read the tracked historical records saw
+6. **Tool results.** Lanes that read the tracked historical records saw
    the names of files of the kernel's FUSE implementation that two of
    them cite: the 2026-11-18 platform-support research note (as a
    vendor kernel's source it read) and the ADR 0004 claim record. Names
    only, from IronAFS's own tracked text.
-6. **Model output.** No verdict or answer of any seat names a file of
+7. **Model output.** No verdict or answer of any seat names a file of
    the barred sources. One Sonnet sweep reader's private report quoted a
    file name of the kernel's FUSE implementation from that research
    note. In three GLM runs, the model's private reasoning named file
@@ -998,6 +1152,7 @@ implementation files reached any session or lane by any channel, except
 the unopened search-result excerpts of item 2.
 
 **Result: FAIL** on item 2, counted by the owner's ruling, and reported
-to the owner. Items 3 to 6 are names, not content; they are reported to
-the owner, for acceptance, alongside it.
+to the owner. Item 4 is a lapse in a brief, and items 5 to 7 are names,
+not content; they are reported to the owner, for acceptance, alongside
+it.
 
