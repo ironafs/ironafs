@@ -260,8 +260,12 @@ wrote, the case §3 step 7's stop rule names.
 
 ### Fix round 5
 
-Gemini was not expected back soon, so the owner unparked the change under
-the same departure from §2 (Credit, below).
+The controller first recommended waiting for Gemini (about 2026-12-03),
+the only family with no text in the change. The owner answered that
+Gemini will be out for some time and that the change should not wait,
+"maybe we make an exception too, just because multiple ones worked on it
+does not mean it cannot find or review it", and unparked it under the
+same departure from §2 (Credit, below).
 
 - **The controller's request:** fix the eight open points of fix round
   4's verification in one batch, in Claude Code's own words, with no
@@ -270,8 +274,14 @@ the same departure from §2 (Credit, below).
   that read goes to a DeepSeek judgement seat under the same departure;
   stop rule: minors only are fixed, recorded, and the rounds stop, and a
   new blocker or major goes back to the owner.
-- **The recommendation:** make this round now rather than wait for
-  Gemini, followed by the fresh whole-change read.
+- **The recommendation:** one more round, then a fresh independent
+  read; codex holds the independent seat, as the owner chose for the
+  departure on 2026-11-29 and as the family that found these points; if
+  the read passes, `AI-Reviewed-by: codex:gpt-6.2-sol`, with the
+  departure in this record. The convergence before asking: the read at
+  round 4's verification found four points partly fixed, two new majors
+  and two new minors, all in text fix round 4 wrote (the stop rule's
+  case), so a further round is permitted only as the owner's exception.
 - **The owner's answer, verbatim, 2026-11-30:** "permit fix round 5 on
   #267 under the exception: codex fresh whole-change read".
 - **Merge of `main`.** `8d22c8c` merged `15e3f40` before the round. Its
