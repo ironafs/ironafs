@@ -222,9 +222,9 @@ fn is_config(violation: &Violation, file: &str, line: usize, word: &str) -> bool
         if found == Path::new(file) && *at == line && *named == word)
 }
 
-/// A planted case: what it plants, and what it must produce. Each
-/// predicate must match at least one violation, and each violation at
-/// least one predicate.
+/// A planted case: what it plants, and what it must produce. One
+/// predicate expects one violation. Otherwise, each predicate must
+/// match at least one violation, and each violation at least one predicate.
 struct Case {
     name: &'static str,
     plant: fn(&mut Fixture),
@@ -252,7 +252,17 @@ const CASES: &[Case] = &[
                 Some("use ironafs_test_support::SeededClock;\n"),
             );
         },
-        expect: &[|found| is_source_in(found, TOP_TESTS, 1, "ironafs_test_support::SeededClock")],
+        expect: &[|found| {
+            is_source_in(found, TOP_TESTS, 1, "ironafs_test_support::SeededClock")
+                && matches!(found, Violation::Source { reason, .. }
+                    if *reason == "a pure crate's library source may use only Property and Source \
+                                   from ironafs-test-support")
+                && found.to_string()
+                    == "crates/ironafs-xdr/src/tests.rs:1: names ironafs_test_support::SeededClock: \
+                        a pure crate's library source may use only Property and Source from \
+                        ironafs-test-support (testing.md §5.1)"
+                        .replace('/', std::path::MAIN_SEPARATOR_STR)
+        }],
     },
     Case {
         name: "extern crate std in a pure crate",
@@ -744,6 +754,9 @@ const CASES: &[Case] = &[
 
 /// Whether the violations are what the case planted.
 fn as_planted(case: &Case, found: &[Violation]) -> bool {
+    if let [expect] = case.expect {
+        return matches!(found, [violation] if expect(violation));
+    }
     case.expect.iter().all(|expect| found.iter().any(expect))
         && found
             .iter()
@@ -828,11 +841,11 @@ type Tamper = fn(&[Built]) -> Result<(), Error>;
 /// crate cargo reported, so that build shows nothing it read.
 fn remove_first_dep_info(reported: &[Built]) -> Result<(), Error> {
     let Some(found) = reported.iter().find(|found| found.triple.name == TOP) else {
-        return Err(Error::SelfTest {
-            check: CHECK,
-            case: "a run whose dependency-info file is gone",
-            found: vec![format!("cargo reported no library of {TOP}")],
-        });
+        return Err(Error::self_test(
+            CHECK,
+            "a run whose dependency-info file is gone",
+            vec![format!("cargo reported no library of {TOP}")],
+        ));
     };
     std::fs::remove_file(&found.dep_info).map_err(Error::path_io(
         "remove dependency-info file",
@@ -1011,11 +1024,7 @@ fn say(output: &mut impl Write, line: &str) -> Result<(), Error> {
 }
 
 fn failure(case: &'static str, found: &[Violation]) -> Error {
-    Error::SelfTest {
-        check: CHECK,
-        case,
-        found: found.iter().map(ToString::to_string).collect(),
-    }
+    Error::self_test(CHECK, case, found.iter().map(ToString::to_string).collect())
 }
 
 /// The sysroot and targets every fixture is built with.

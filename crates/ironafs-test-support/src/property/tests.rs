@@ -88,6 +88,20 @@ fn cases_zero_panics_with_message() {
 }
 
 #[test]
+fn require_label_duplicate_panics_with_message() {
+    let payload = panic::catch_unwind(|| {
+        Property::new("duplicate label")
+            .require_label("x", 1)
+            .require_label("x", 2)
+    })
+    .expect_err("requiring the same generator label twice succeeded");
+    assert_eq!(
+        payload.downcast_ref::<String>().map(String::as_str),
+        Some("duplicate required generator label \"x\"")
+    );
+}
+
+#[test]
 fn property_label_below_minimum_fails() {
     let property = Property::new("generator reach")
         .cases(1)

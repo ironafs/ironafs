@@ -163,9 +163,12 @@ impl Source {
 
     /// Marks a generator branch as reached in this case. A property counts
     /// each declared label at most once per generated case. Marks leave
-    /// draws and their recording intact. A replay, byte-driven run or
-    /// exhaustive sweep ignores marks, as does a source outside a
-    /// property that requires labels.
+    /// draws and their recording intact.
+    ///
+    /// Generator reach checks that normal property generation exercises the
+    /// cases the property claims to test (`docs/specs/testing.md` §5.4,
+    /// point 2). Replays, shrinking, byte-driven runs and exhaustive sweeps
+    /// ignore marks, as does a source outside a property that requires labels.
     pub fn mark_label(&mut self, label: &'static str) {
         if let Some(labels) = &mut self.reached_labels
             && !labels.contains(&label)

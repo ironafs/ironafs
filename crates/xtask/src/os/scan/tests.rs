@@ -277,6 +277,19 @@ fn scan_allows_target_env_only_in_the_crate_root_allowlist() {
 }
 
 #[test]
+fn scan_reports_the_core_shadowing_rule_at_the_item() {
+    assert_eq!(
+        read("\nmod core {}", false).problems,
+        [super::Problem {
+            line: 2,
+            what: "an item, import or generic parameter named `core`, under which \
+                   `core::...` in this crate could name something other than the \
+                   core crate (ADR 0005, point 6.7)",
+        }]
+    );
+}
+
+#[test]
 fn scan_reads_the_crate_root_s_glibc_only_gates_and_no_other_target_env() {
     let gates = "#[cfg(any(test, all(target_os = \"linux\", target_env = \"gnu\")))]\nmod checks;\n\
                  #[cfg(all(target_os = \"linux\", target_env = \"gnu\"))]\nmod linux_fdpass;\n\
