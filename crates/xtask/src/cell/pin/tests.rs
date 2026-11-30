@@ -18,6 +18,7 @@ use crate::cell::archive::tests::{
 };
 use crate::cell::definition::{Arch, Definition, Digest, hex_bytes, parse};
 use crate::cell::index::parse_packages;
+use crate::cell::index::tests::any_digest;
 use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{FakeRun, failed, no_such_image, ok};
 use crate::cell::state::{RunDir, State, teardown};
@@ -774,13 +775,13 @@ fn printed_row(source: &mut Source) -> (String, Printed) {
         source.mark_label("an architecture-independent package");
     }
     let size = source.u64();
-    let bytes: Vec<u8> = (0..32).map(|_| source.u8()).collect();
+    let digest = any_digest(source);
     let hash = if source.bool() {
         source.mark_label("a SHA-256 row");
-        PrintedHash::Sha256(Digest(bytes.clone().try_into().unwrap()))
+        PrintedHash::Sha256(digest)
     } else {
         source.mark_label("an MD5 row");
-        PrintedHash::Md5(bytes[..16].try_into().unwrap())
+        PrintedHash::Md5(digest.0[..16].try_into().unwrap())
     };
     let hex = |bytes: &[u8]| {
         bytes
