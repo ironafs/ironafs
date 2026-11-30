@@ -1360,15 +1360,23 @@ encoding is the simulator's specification's.
      horizon adds the hand-off margin M as slack for the caller to observe
      the verdict. The awake clock excludes suspend time, and a longer
      horizon delays the fallback when the owner is stuck.]
-     The caller's verdict horizon (point 4, "The caller's side") is on
-     the awake clock,
-     counted from a fresh sample taken after the wake is posted, with a
-     proposed budget of W + M. It is a budget, not a proof: preemption
+     The caller's verdict horizon (point 4, "The caller's side") is a
+     deadline on the awake clock that ends W + M after a sample the
+     caller takes once the wake is posted. It is built like every other
+     deadline (5.3, point 2): its `from` is the request's recorded
+     arrival, and its duration is the awake time from that arrival to the
+     caller's sample, plus W + M. The deadline therefore ends where the
+     budget says, and its latch carries every doubt count since the
+     arrival [OWN: 5.3, point 2, admits no other `from`; counting from
+     the arrival without the elapsed time would give a horizon that could
+     already be past when the wake is posted]. A caller's sample older
+     than the arrival on the awake clock, or a duration that overflows, is
+     a clock failure. It is a budget, not a proof: preemption
      (point 4), contention on the guard or the send lock, and a verdict
      published at or after the horizon (5.3, point 4) can each exceed it,
      and then the caller returns `NoReply` and the event is logged, as
-     point 4 says. If the fresh sample after the wake fails, so no
-     horizon can be built (5.3, point 2), or the verdict wait ends
+     point 4 says. If the caller's sample after the wake fails, or the
+     horizon cannot be built (5.3, point 2), or the verdict wait ends
      `ClockFailed`, the caller takes the same fenced `NoReply` fallback at
      once and records the clock failure.
 
@@ -2778,10 +2786,10 @@ This page's own triggers:
 
 | Id | Kind | Source, version or date, locator | Used in |
 |---|---|---|---|
-| S1 | DECISION | ADR 0004 (accepted 2026-11-20, with its amendments to 2026-11-21), [part 1](../adr/0004-architecture-1-core.md): C3, C4, C9, C16, C24, C26 to C32, C37 to C39, C46 | all |
+| S1 | DECISION | ADR 0004 (accepted 2026-11-20, with its amendments to 2026-11-21), [part 1](../adr/0004-architecture-1-core.md): C3, C4, C9, C16, C24, C26 to C32, C37 to C39, C46; Consequences, point 5 | all |
 | S2 | DECISION | ADR 0004, [part 3](../adr/0004-architecture-3-operations.md): O41, O45, O47, O48, O50 | 1, 5.4, 5.5, 5.6, 8, 11 |
 | S3 | DECISION | ADR 0004, [part 4](../adr/0004-architecture-4-negotiation.md): N7, N32 | 1, 5.4, 5.5, 9 |
-| S4 | DECISION | [Coding standards](../coding-standards.md), rules 3, 7 and 18 | 1, 5.4, 5.6, 9, 13 |
+| S4 | DECISION | [Coding standards](../coding-standards.md), rules 3, 7, 15 and 18 | 1, 5.4, 5.6, 9, 13 |
 | S5 | DECISION | Issue #71: the scheduling model and the store path's late hand-off, decided by the owner; issue #79: the M2a disk faults, decided by the owner | 1, 5.4, 5.5, 5.6 |
 | S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; the overload record's ordering; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |
 | S7 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md) (accepted 2026-11-21), decision 2: the closed list of `ironafs-os` sites | 1, 5.2, 11, 13 |
@@ -2864,9 +2872,9 @@ real platforms.
   compares every step's events. The one plant of 10.5, point 5, that ran
   is a log one record short, which the spike rejected. Separately, it ran
   a process-identifier control out of the tree, where no lint applies.
-  The other replay plants and every hand-off plant of point 6, the case
-  of a host read past the lint included, are MISSING (the note's section
-  5). The spike leaves C3's
+  Every other replay plant of point 5, a host read past the lint among
+  them, and every hand-off plant of point 6 are MISSING (the note's
+  section 5). The spike leaves C3's
   trigger, which is about the M2a simulator, untested. This question
   stays open. Tracked in issue #71.
 - **Q12. Coding standards rule 18. Settled** (issue #200). Rule 18,
@@ -2951,11 +2959,14 @@ real platforms.
   specification. Blocks: the first durable record's layout. Tracked in
   issue #61 (the generation record) for M2a, and in issue #71 until the
   journal's specification issue is filed.
-- **Q19. Measuring the wake bound** (5.4, point 9). Open, for the
-  production-loop issue (`ironafs-net`'s, not yet filed). It must
+- **Q19. Measuring the wake bound** (5.4, point 9). Open. Issue #263
+  (part of #71) holds it; the `ironafs-net` production-loop issue, not
+  yet filed, uses its protocol to choose Q14's mechanism. It must
   settle: the design of the two workloads (no endpoint timer due during
   the idle measurement; endpoint timers falling due during the
-  sustained-receive one); how the two ends of the submission-to-service
+  sustained-receive one; in both, every kind of message 5.4, point 9,
+  bounds, abandon wakes among them, since W is also the allowance for
+  an abandon wake's service); how the two ends of the submission-to-service
   time are sampled without breaking 5.2, point 5's contract for the internal
   mutex of each `ironafs-sync` primitive (held only to read or write its
   flags and storage); how a measurement shows that sustained receive
@@ -2963,8 +2974,8 @@ real platforms.
   [rx.md](rx.md), section 13, Q6); and the pass rule, including samples
   a clock fault or an episode makes unusable and messages still
   unserved when a measurement ends. Blocks: the conformance body's wake
-  bound case (5.9, point 4). Tracked in issue #71 until that issue is
-  filed.
+  bound case (5.9, point 4), which is #156's, so #156 waits on #263.
+  Tracked in issue #263.
 
 ## 14. Review
 
