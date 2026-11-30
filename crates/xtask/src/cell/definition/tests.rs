@@ -643,7 +643,13 @@ fn added(source: &mut Source) -> Added {
     let listed: Vec<String> = (0..count)
         .map(|position| {
             let directory = *source.pick(&["mozilla/", "mozilla/extra/", ""]);
+            if directory.is_empty() {
+                source.mark_label("a member at the top");
+            }
             let name = *source.pick(&["Root", "F\\305\\221", "A_B=C+D-E.F"]);
+            if name.contains('\\') {
+                source.mark_label("an escaped byte");
+            }
             format!("{directory}{name}{position}.crt")
         })
         .collect();
@@ -668,11 +674,18 @@ fn added(source: &mut Source) -> Added {
         format!("ca-bundle {}", ca.bundle),
     ];
     lines.extend(listed.iter().map(|member| format!("ca-member {member}")));
-    for _ in 0..source.usize_in(0..=3) {
+    let blanks = source.usize_in(0..=3);
+    if blanks > 0 {
+        source.mark_label("blank or comment lines");
+    }
+    for _ in 0..blanks {
         let at = source.usize_in(0..=lines.len());
         lines.insert(at, (*source.pick(&["", "# a comment", "   "])).to_owned());
     }
     let turn = source.usize_in(0..=lines.len() - 1);
+    if turn > 0 {
+        source.mark_label("entries in a rotated order");
+    }
     lines.rotate_left(turn);
     let kept = without_lines(&without_lines(&committed(), "snapshot-release "), "ca-");
     let text = lines.iter().fold(kept, |text, line| text + line + "\n");
@@ -686,19 +699,39 @@ fn added(source: &mut Source) -> Added {
 
 #[test]
 fn parse_reads_back_the_release_and_ca_entries_it_is_given() {
-    Property::new("parse: the release and CA entries are read back exactly").check(
-        added,
-        |added| {
+    Property::new("parse: the release and CA entries are read back exactly")
+        .require_label("a member at the top", 64)
+        .require_label("an escaped byte", 64)
+        .require_label("blank or comment lines", 64)
+        .require_label("entries in a rotated order", 64)
+        .check(added, |added| {
             let definition = parse(&added.text).unwrap();
             assert_eq!(definition.snapshot.release, added.release);
             assert_eq!(definition.ca, added.ca);
-        },
-    );
+        });
 }
+
+/// The ways [`parse_refuses_a_bad_repeated_or_missing_release_or_ca_entry`]
+/// spoils a pin file, in the order its generator picks them.
+const PIN_REFUSALS: [&str; 8] = [
+    "a bad member path",
+    "a member repeated",
+    "a bad CA package size",
+    "a CA package for one architecture",
+    "the CA package repeated",
+    "a bad digest",
+    "a digest entry repeated",
+    "an entry missing",
+];
 
 #[test]
 fn parse_refuses_a_bad_repeated_or_missing_release_or_ca_entry() {
-    Property::new("parse: a bad, repeated or missing release or CA entry is refused").check(
+    let mut property =
+        Property::new("parse: a bad, repeated or missing release or CA entry is refused");
+    for label in PIN_REFUSALS {
+        property = property.require_label(label, 10);
+    }
+    property.check(
         |source| {
             let added = added(source);
             let word: String = source
@@ -713,9 +746,9 @@ fn parse_refuses_a_bad_repeated_or_missing_release_or_ca_entry() {
                     ca.name, ca.version, ca.sha256
                 )
             };
-            let (line, expected): (String, fn(usize, &str) -> DefinitionError) = match source
-                .usize_in(0..=7)
-            {
+            let kind = source.usize_in(0..=7);
+            source.mark_label(PIN_REFUSALS[kind]);
+            let (line, expected): (String, fn(usize, &str) -> DefinitionError) = match kind {
                 0 => {
                     let member = match source.usize_in(0..=5) {
                         0 => format!("../{word}.crt"),
@@ -790,19 +823,30 @@ fn parse_refuses_a_bad_repeated_or_missing_release_or_ca_entry() {
 
 #[test]
 fn parse_any_change_to_a_pin_file_gives_an_answer_not_a_panic() {
-    Property::new("parse: arbitrary changes to a pin file never panic").check(
-        |source| {
-            let mut text: Vec<char> = added(source).text.chars().collect();
-            for _ in 0..source.usize_in(1..=6) {
-                let at = source.usize_in(0..=text.len() - 1);
-                text[at] = *source.pick(&[' ', '/', '.', '*', '\u{e9}', '\n', '0', 'x']);
-            }
-            text.into_iter().collect::<String>()
-        },
-        |text| {
-            if let Err(errors) = parse(text) {
-                assert_ne!(errors, vec![]);
-            }
-        },
-    );
+    Property::new("parse: arbitrary changes to a pin file never panic")
+        .require_label("several changes", 64)
+        .require_label("a line split", 32)
+        .check(
+            |source| {
+                let mut text: Vec<char> = added(source).text.chars().collect();
+                let changes = source.usize_in(1..=6);
+                if changes > 1 {
+                    source.mark_label("several changes");
+                }
+                for _ in 0..changes {
+                    let at = source.usize_in(0..=text.len() - 1);
+                    let replacement = *source.pick(&[' ', '/', '.', '*', '\u{e9}', '\n', '0', 'x']);
+                    if replacement == '\n' {
+                        source.mark_label("a line split");
+                    }
+                    text[at] = replacement;
+                }
+                text.into_iter().collect::<String>()
+            },
+            |text| {
+                if let Err(errors) = parse(text) {
+                    assert_ne!(errors, vec![]);
+                }
+            },
+        );
 }

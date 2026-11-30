@@ -1775,39 +1775,53 @@ fn word(source: &mut Source, max: usize) -> String {
 
 #[test]
 fn check_apt_refuses_a_diagnostic_on_either_stream_whatever_else_is_printed() {
-    Property::new("check_apt: a diagnostic on either stream is refused").check(
-        |source| {
-            let mut lines: Vec<String> = source.vec_of(0..=4, |source| {
-                format!(
-                    "Get:{} https://snapshot.invalid {}",
-                    source.u8(),
-                    word(source, 12)
-                )
-            });
-            let marker = *source.pick(&["W: ", "E: ", "N: ", "NO_PUBKEY", "BADSIG", "GPG error"]);
-            let line = format!("{}{marker}{}", source.pick(&["", "  "]), word(source, 8));
-            let at = source.usize_in(0..=lines.len());
-            lines.insert(at, line.clone());
-            (lines, line, source.bool())
-        },
-        |(lines, line, on_stderr)| {
-            let text = lines
-                .iter()
-                .fold(String::new(), |text, line| text + line + "\n");
-            let ran = if *on_stderr {
-                Ran {
-                    stderr: text.into_bytes(),
-                    ..ok(b"")
+    Property::new("check_apt: a diagnostic on either stream is refused")
+        .require_label("on standard error", 64)
+        .require_label("on standard output", 64)
+        .require_label("among other lines", 64)
+        .check(
+            |source| {
+                let mut lines: Vec<String> = source.vec_of(0..=4, |source| {
+                    format!(
+                        "Get:{} https://snapshot.invalid {}",
+                        source.u8(),
+                        word(source, 12)
+                    )
+                });
+                let marker =
+                    *source.pick(&["W: ", "E: ", "N: ", "NO_PUBKEY", "BADSIG", "GPG error"]);
+                let line = format!("{}{marker}{}", source.pick(&["", "  "]), word(source, 8));
+                if !lines.is_empty() {
+                    source.mark_label("among other lines");
                 }
-            } else {
-                ok(text.as_bytes())
-            };
-            assert_eq!(
-                check_apt("apt-get download", &ran),
-                Err(Failure::ArchiveNotVerified(line.clone()))
-            );
-        },
-    );
+                let at = source.usize_in(0..=lines.len());
+                lines.insert(at, line.clone());
+                let on_stderr = source.bool();
+                source.mark_label(if on_stderr {
+                    "on standard error"
+                } else {
+                    "on standard output"
+                });
+                (lines, line, on_stderr)
+            },
+            |(lines, line, on_stderr)| {
+                let text = lines
+                    .iter()
+                    .fold(String::new(), |text, line| text + line + "\n");
+                let ran = if *on_stderr {
+                    Ran {
+                        stderr: text.into_bytes(),
+                        ..ok(b"")
+                    }
+                } else {
+                    ok(text.as_bytes())
+                };
+                assert_eq!(
+                    check_apt("apt-get download", &ran),
+                    Err(Failure::ArchiveNotVerified(line.clone()))
+                );
+            },
+        );
 }
 
 /// `lines` in an order `source` picks.
@@ -1856,6 +1870,7 @@ fn accepted_dump(source: &mut Source) -> Vec<String> {
         ),
     ] {
         if source.bool() {
+            source.mark_label("an image hook");
             lines.push(format!("{} \"{value}\";", any_case(source, key)));
         }
     }
@@ -1864,6 +1879,7 @@ fn accepted_dump(source: &mut Source) -> Vec<String> {
         "Acquire::https::snapshot.debian.org::Verify-Host",
     ] {
         if source.bool() {
+            source.mark_label("verification set on");
             let flag = *source.pick(&["1", "true", "yes", "on"]);
             let value = any_case(source, flag);
             lines.push(format!("{} \"{value}\";", any_case(source, key)));
@@ -1876,6 +1892,7 @@ fn accepted_dump(source: &mut Source) -> Vec<String> {
         "APT::Get::AllowUnauthenticated",
     ] {
         if source.bool() {
+            source.mark_label("insecure archives set off");
             let flag = *source.pick(&["0", "false", "no", "off"]);
             let value = any_case(source, flag);
             lines.push(format!("{} \"{value}\";", any_case(source, key)));
@@ -1890,6 +1907,7 @@ fn accepted_dump(source: &mut Source) -> Vec<String> {
             "Binary::apt::DPkg::Lock::Timeout",
             "Dir::Cache::pkgcache",
         ]);
+        source.mark_label("a setting the check does not read");
         lines.push(format!("{key} \"{}\";", word(source, 8)));
     }
     shuffled(source, lines)
@@ -1903,15 +1921,17 @@ fn dump_text(lines: &[String]) -> String {
 
 #[test]
 fn check_apt_config_accepts_a_dump_that_keeps_every_check() {
-    Property::new("check_apt_config: a dump that keeps every check is accepted").check(
-        accepted_dump,
-        |lines| {
+    Property::new("check_apt_config: a dump that keeps every check is accepted")
+        .require_label("an image hook", 64)
+        .require_label("verification set on", 64)
+        .require_label("insecure archives set off", 64)
+        .require_label("a setting the check does not read", 64)
+        .check(accepted_dump, |lines| {
             assert_eq!(
                 check_apt_config("apt-config dump", &dump_text(lines)),
                 Ok(())
             );
-        },
-    );
+        });
 }
 
 /// A dump with one setting that weakens a check, or one line that is not a
@@ -1921,6 +1941,7 @@ fn refused_dump(source: &mut Source) -> (Vec<String>, Failure) {
     let value = word(source, 8);
     let line = match source.usize_in(0..=7) {
         0 => {
+            source.mark_label("a proxy or TLS material");
             let key = *source.pick(&[
                 "Acquire::http::Proxy",
                 "Acquire::https::Proxy::snapshot.debian.org",
@@ -1935,6 +1956,7 @@ fn refused_dump(source: &mut Source) -> (Vec<String>, Failure) {
             format!("{} \"{value}\";", any_case(source, key))
         }
         1 => {
+            source.mark_label("verification off");
             let key = *source.pick(&[
                 "Acquire::https::Verify-Peer",
                 "Acquire::https::snapshot.debian.org::Verify-Host",
@@ -1943,6 +1965,7 @@ fn refused_dump(source: &mut Source) -> (Vec<String>, Failure) {
             format!("{} \"{flag}\";", any_case(source, key))
         }
         2 => {
+            source.mark_label("insecure archives on");
             let key = *source.pick(&[
                 "Acquire::AllowInsecureRepositories",
                 "Acquire::AllowWeakRepositories",
@@ -1953,10 +1976,12 @@ fn refused_dump(source: &mut Source) -> (Vec<String>, Failure) {
             format!("{} \"{flag}\";", any_case(source, key))
         }
         3 => {
+            source.mark_label("a directory moved");
             let (key, default) = *source.pick(&DEFAULT_DIRECTORIES);
             format!("{} \"{default}x{value}\";", any_case(source, key))
         }
         4 => {
+            source.mark_label("a root or a tool's directory");
             let key = *source.pick(&[
                 "RootDir",
                 "Binary::apt-get::RootDir",
@@ -1967,6 +1992,7 @@ fn refused_dump(source: &mut Source) -> (Vec<String>, Failure) {
             format!("{} \"/{value}\";", any_case(source, key))
         }
         5 => {
+            source.mark_label("a hook the image lacks");
             let key = *source.pick(&[
                 "APT::Update::Pre-Invoke::",
                 "APT::Update::Post-Invoke::",
@@ -1981,6 +2007,7 @@ fn refused_dump(source: &mut Source) -> (Vec<String>, Failure) {
             format!("{} \"/tmp/{value}\";", any_case(source, key))
         }
         6 => {
+            source.mark_label("an unreadable line");
             let at = source.usize_in(0..=lines.len());
             let bad = (*source.pick(&[
                 "not a setting",
@@ -2000,6 +2027,7 @@ fn refused_dump(source: &mut Source) -> (Vec<String>, Failure) {
             );
         }
         _ => {
+            source.mark_label("a directory setting missing");
             let (key, _) = *source.pick(&DEFAULT_DIRECTORIES);
             let prefix = format!("{} \"", key.to_ascii_lowercase());
             lines.retain(|line| !line.to_ascii_lowercase().starts_with(&prefix));
@@ -2013,48 +2041,74 @@ fn refused_dump(source: &mut Source) -> (Vec<String>, Failure) {
 
 #[test]
 fn check_apt_config_refuses_a_dump_that_weakens_a_check() {
-    Property::new("check_apt_config: a weakened, unreadable or incomplete dump is refused").check(
-        refused_dump,
-        |(lines, refusal)| {
+    Property::new("check_apt_config: a weakened, unreadable or incomplete dump is refused")
+        .require_label("a proxy or TLS material", 10)
+        .require_label("verification off", 10)
+        .require_label("insecure archives on", 10)
+        .require_label("a directory moved", 10)
+        .require_label("a root or a tool's directory", 10)
+        .require_label("a hook the image lacks", 10)
+        .require_label("an unreadable line", 10)
+        .require_label("a directory setting missing", 10)
+        .check(refused_dump, |(lines, refusal)| {
             assert_eq!(
                 check_apt_config("apt-config dump", &dump_text(lines)).as_ref(),
                 Err(refusal)
             );
-        },
-    );
+        });
 }
 
 #[test]
 fn check_apt_config_any_text_gives_an_answer_not_a_panic() {
-    Property::new("check_apt_config: arbitrary text never panics").check(
-        |source| {
-            let mut text = dump_text(&accepted_dump(source)).into_bytes();
-            for _ in 0..source.usize_in(0..=4) {
-                let at = source.usize_in(0..=text.len() - 1);
-                text[at] = *source.pick(&[b'\n', b' ', b'"', b';', b':', 0xff, b'x']);
-            }
-            text.extend(source.bytes(0..=16));
-            String::from_utf8_lossy(&text).into_owned()
-        },
-        |text| match check_apt_config("apt-config dump", text) {
-            Ok(()) | Err(Failure::AptConfig(_)) => {}
-            Err(Failure::UnexpectedOutput { step, .. }) => assert_eq!(step, "apt-config dump"),
-            Err(other) => panic!("{other:?}"),
-        },
-    );
+    Property::new("check_apt_config: arbitrary text never panics")
+        .require_label("bytes changed", 64)
+        .require_label("bytes added", 64)
+        .check(
+            |source| {
+                let mut text = dump_text(&accepted_dump(source)).into_bytes();
+                let changes = source.usize_in(0..=4);
+                if changes > 0 {
+                    source.mark_label("bytes changed");
+                }
+                for _ in 0..changes {
+                    let at = source.usize_in(0..=text.len() - 1);
+                    text[at] = *source.pick(&[b'\n', b' ', b'"', b';', b':', 0xff, b'x']);
+                }
+                let added = source.bytes(0..=16);
+                if !added.is_empty() {
+                    source.mark_label("bytes added");
+                }
+                text.extend(added);
+                String::from_utf8_lossy(&text).into_owned()
+            },
+            |text| match check_apt_config("apt-config dump", text) {
+                Ok(()) | Err(Failure::AptConfig(_)) => {}
+                Err(Failure::UnexpectedOutput { step, .. }) => assert_eq!(step, "apt-config dump"),
+                Err(other) => panic!("{other:?}"),
+            },
+        );
 }
 
 /// Measurements of distinct files, and the `MEASURE` output that prints
 /// them.
 fn measurements(source: &mut Source) -> (Vec<Measured>, Vec<String>) {
     let count = source.usize_in(1..=6);
+    if count > 1 {
+        source.mark_label("several files");
+    }
     let mut measured = Vec::new();
     let mut lines = Vec::new();
     for position in 0..count {
         let directory = *source.pick(&["/run/ironafs-cell-packages/", "/run/ironafs-cell-ca/", ""]);
+        if directory.is_empty() {
+            source.mark_label("a bare file name");
+        }
+        let hidden = *source.pick(&["", "."]);
+        if !hidden.is_empty() {
+            source.mark_label("a hidden file");
+        }
         let file = format!(
-            "{}{position}{}",
-            source.pick(&["", "."]),
+            "{hidden}{position}{}",
             source.pick(&["_1.2-3_amd64.deb", ".deb", "%3a", "+x~y"])
         );
         let size = source.u64();
@@ -2067,23 +2121,45 @@ fn measurements(source: &mut Source) -> (Vec<Measured>, Vec<String>) {
 
 #[test]
 fn parse_measured_reads_back_every_measurement() {
-    Property::new("parse_measured: every printed measurement is read back exactly").check(
-        measurements,
-        |(measured, lines)| {
+    Property::new("parse_measured: every printed measurement is read back exactly")
+        .require_label("several files", 64)
+        .require_label("a bare file name", 64)
+        .require_label("a hidden file", 64)
+        .check(measurements, |(measured, lines)| {
             assert_eq!(parse_measured("m", &dump_text(lines)), Ok(measured.clone()));
-        },
-    );
+        });
 }
+
+/// The ways [`parse_measured_refuses_a_line_that_is_not_a_measurement`]
+/// spoils a line, in the order its generator picks them.
+const MEASURED_REFUSALS: [&str; 6] = [
+    "a size that is not a number",
+    "a negative size",
+    "a short digest",
+    "a digest that is not hexadecimal",
+    "one space before the path",
+    "no file name",
+];
 
 #[test]
 fn parse_measured_refuses_a_line_that_is_not_a_measurement() {
-    Property::new("parse_measured: a line that is not a measurement is refused").check(
+    let mut property = Property::new("parse_measured: a line that is not a measurement is refused")
+        .require_label("after a good line", 64);
+    for label in MEASURED_REFUSALS {
+        property = property.require_label(label, 10);
+    }
+    property.check(
         |source| {
             let (_, mut lines) = measurements(source);
             let at = source.usize_in(0..=lines.len() - 1);
+            if at > 0 {
+                source.mark_label("after a good line");
+            }
             let (size, rest) = lines[at].split_once(' ').unwrap();
             let (digest, path) = rest.split_once("  ").unwrap();
-            lines[at] = match source.usize_in(0..=5) {
+            let kind = source.usize_in(0..=5);
+            source.mark_label(MEASURED_REFUSALS[kind]);
+            lines[at] = match kind {
                 0 => format!("x{size} {digest}  {path}"),
                 1 => format!("-1 {digest}  {path}"),
                 2 => format!("{size} {}  {path}", digest.get(1..).unwrap()),
@@ -2100,6 +2176,148 @@ fn parse_measured_refuses_a_line_that_is_not_a_measurement() {
                     step: "m",
                     line: *line
                 })
+            );
+        },
+    );
+}
+
+/// Distinct source names, in an order `source` picks, as
+/// [`super::LIST_SOURCES`] prints them.
+fn source_names(source: &mut Source) -> Vec<String> {
+    let pool = [
+        "cell.sources",
+        "sources.list",
+        ".hidden.list",
+        "debian.sources",
+        "extra.list",
+    ];
+    let mut names: Vec<String> = pool
+        .iter()
+        .filter(|_| source.bool())
+        .map(|name| (*name).to_owned())
+        .collect();
+    let turn = source.usize_in(0..=names.len().saturating_sub(1));
+    names.rotate_left(turn);
+    if names.is_empty() {
+        source.mark_label("no source");
+    }
+    if names.len() > 1 {
+        source.mark_label("several sources");
+    }
+    if names.iter().any(|name| name.starts_with('.')) {
+        source.mark_label("a hidden source");
+    }
+    names
+}
+
+#[test]
+fn check_sources_accepts_exactly_the_expected_listing() {
+    Property::new("check_sources: the expected listing is accepted")
+        .require_label("no source", 2)
+        .require_label("several sources", 64)
+        .require_label("a hidden source", 64)
+        .check(source_names, |names| {
+            let expected: Vec<&str> = names.iter().map(String::as_str).collect();
+            assert_eq!(check_sources(&dump_text(names), &expected), Ok(()));
+        });
+}
+
+#[test]
+fn check_sources_refuses_a_listing_other_than_expected() {
+    Property::new("check_sources: an added, missing or reordered source is refused")
+        .require_label("a source added", 32)
+        .require_label("a source missing", 32)
+        .require_label("sources reordered", 32)
+        .check(
+            |source| {
+                let expected = source_names(source);
+                let mut listed = expected.clone();
+                let kind = source.usize_in(0..=2);
+                if kind == 1 && !listed.is_empty() {
+                    source.mark_label("a source missing");
+                    let at = source.usize_in(0..=listed.len() - 1);
+                    listed.remove(at);
+                } else if kind == 2 && listed.len() > 1 {
+                    source.mark_label("sources reordered");
+                    listed.swap(0, 1);
+                } else {
+                    source.mark_label("a source added");
+                    let at = source.usize_in(0..=listed.len());
+                    listed.insert(at, "planted.sources".to_owned());
+                }
+                (expected, listed)
+            },
+            |(expected, listed)| {
+                let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+                assert_eq!(
+                    check_sources(&dump_text(listed), &expected),
+                    Err(Failure::OtherSources(listed.clone()))
+                );
+            },
+        );
+}
+
+#[test]
+fn parse_sha256sum_reads_back_every_digest() {
+    Property::new("parse_sha256sum: the digest of standard input is read back exactly")
+        .require_label("starting with a letter", 32)
+        .require_label("starting with a digit", 32)
+        .check(
+            |source| {
+                let digest = Digest(std::array::from_fn(|_| source.u8()));
+                let first = digest.to_string().starts_with(|c: char| c.is_ascii_digit());
+                source.mark_label(if first {
+                    "starting with a digit"
+                } else {
+                    "starting with a letter"
+                });
+                digest
+            },
+            |digest| {
+                assert_eq!(
+                    super::parse_sha256sum("m", &format!("{digest}  -\n")),
+                    Ok(*digest)
+                );
+            },
+        );
+}
+
+/// The ways [`parse_sha256sum_refuses_any_other_output`] spoils the output,
+/// in the order its generator picks them.
+const SHA256SUM_REFUSALS: [&str; 6] = [
+    "no final newline",
+    "a file name in place of the input",
+    "a second line",
+    "a short digest",
+    "an uppercase digest",
+    "no output",
+];
+
+#[test]
+fn parse_sha256sum_refuses_any_other_output() {
+    let mut property =
+        Property::new("parse_sha256sum: output other than one digest line is refused");
+    for label in SHA256SUM_REFUSALS {
+        property = property.require_label(label, 10);
+    }
+    property.check(
+        |source| {
+            let digest = Digest(std::array::from_fn(|_| source.u8())).to_string();
+            let kind = source.usize_in(0..=5);
+            source.mark_label(SHA256SUM_REFUSALS[kind]);
+            match kind {
+                0 => format!("{digest}  -"),
+                1 => format!("{digest}  /run/x\n"),
+                2 => format!("{digest}  -\n{digest}  -\n"),
+                3 => format!("{}  -\n", digest.get(1..).unwrap()),
+                4 => format!("A{}  -\n", digest.get(1..).unwrap()),
+                _ => String::new(),
+            }
+        },
+        |text| {
+            assert_eq!(
+                super::parse_sha256sum("m", text),
+                Err(Failure::UnexpectedOutput { step: "m", line: 1 })
             );
         },
     );

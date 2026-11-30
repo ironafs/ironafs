@@ -185,7 +185,15 @@ fn members(source: &mut Source) -> Vec<String> {
     (0..count)
         .map(|position| {
             let directory = *source.pick(&["mozilla/", "mozilla/extra/", ""]);
+            source.mark_label(match directory {
+                "" => "a member at the top",
+                "mozilla/" => "a member in a directory",
+                _ => "a member in a subdirectory",
+            });
             let escape = *source.pick(&["", "\\305\\221", "_=+-."]);
+            if escape.starts_with('\\') {
+                source.mark_label("an escaped byte");
+            }
             format!("{directory}C{position}{escape}.crt")
         })
         .collect()
@@ -206,7 +214,11 @@ fn listing(source: &mut Source, members: &[String]) -> String {
         "./usr/share/doc/ca-certificates/examples/Local_Root_CA.crt",
         "./etc/ssl/certs/ca.crt",
     ];
-    for _ in 0..source.usize_in(0..=6) {
+    let others_count = source.usize_in(0..=6);
+    if others_count > 0 {
+        source.mark_label("other entries in the listing");
+    }
+    for _ in 0..others_count {
         let at = source.usize_in(0..=lines.len());
         lines.insert(at, (*source.pick(&others)).to_owned());
     }
@@ -220,6 +232,9 @@ fn listing(source: &mut Source, members: &[String]) -> String {
 fn pinned_and_listed(source: &mut Source) -> (CaPin, Vec<String>, String) {
     let mut listed = members(source);
     let turn = source.usize_in(0..=listed.len() - 1);
+    if turn > 0 {
+        source.mark_label("listed in a rotated order");
+    }
     listed.rotate_left(turn);
     let text = listing(source, &listed);
     let mut sorted = listed.clone();
@@ -236,52 +251,61 @@ fn pinned_and_listed(source: &mut Source) -> (CaPin, Vec<String>, String) {
 
 #[test]
 fn listed_members_reads_back_every_listed_certificate_file() {
-    Property::new("listed_members: the certificate files are read back in order").check(
-        pinned_and_listed,
-        |(pin, listed, text)| {
+    Property::new("listed_members: the certificate files are read back in order")
+        .require_label("a member at the top", 64)
+        .require_label("a member in a directory", 64)
+        .require_label("a member in a subdirectory", 64)
+        .require_label("an escaped byte", 64)
+        .require_label("other entries in the listing", 64)
+        .require_label("listed in a rotated order", 64)
+        .check(pinned_and_listed, |(pin, listed, text)| {
             assert_eq!(&listed_members(text), listed);
             assert_eq!(compare_members(pin, &listed_members(text)), Ok(()));
-        },
-    );
+        });
 }
 
 #[test]
 fn compare_members_refuses_a_missing_extra_or_repeated_file() {
-    Property::new("compare_members: a missing, unpinned or repeated file is refused").check(
-        |source| {
-            let (pin, mut listed, _) = pinned_and_listed(source);
-            let kind = source.usize_in(0..=2);
-            let at = source.usize_in(0..=listed.len() - 1);
-            let expected = match kind {
-                0 => CaError::Members {
-                    missing: vec![listed.remove(at)],
-                    extra: vec![],
-                },
-                1 => {
-                    let unpinned = "mozilla/Unpinned.crt".to_owned();
-                    listed.insert(at, unpinned.clone());
-                    CaError::Members {
-                        missing: vec![],
-                        extra: vec![unpinned],
+    Property::new("compare_members: a missing, unpinned or repeated file is refused")
+        .require_label("a file missing", 32)
+        .require_label("a file not pinned", 32)
+        .require_label("a file repeated", 32)
+        .check(
+            |source| {
+                let (pin, mut listed, _) = pinned_and_listed(source);
+                let kind = source.usize_in(0..=2);
+                source.mark_label(["a file missing", "a file not pinned", "a file repeated"][kind]);
+                let at = source.usize_in(0..=listed.len() - 1);
+                let expected = match kind {
+                    0 => CaError::Members {
+                        missing: vec![listed.remove(at)],
+                        extra: vec![],
+                    },
+                    1 => {
+                        let unpinned = "mozilla/Unpinned.crt".to_owned();
+                        listed.insert(at, unpinned.clone());
+                        CaError::Members {
+                            missing: vec![],
+                            extra: vec![unpinned],
+                        }
                     }
-                }
-                _ => {
-                    let repeated = listed[at].clone();
-                    listed.push(repeated.clone());
-                    CaError::Members {
-                        missing: vec![],
-                        extra: vec![repeated],
+                    _ => {
+                        let repeated = listed[at].clone();
+                        listed.push(repeated.clone());
+                        CaError::Members {
+                            missing: vec![],
+                            extra: vec![repeated],
+                        }
                     }
-                }
-            };
-            let text = listing(source, &listed);
-            (pin, text, expected)
-        },
-        |(pin, text, expected)| {
-            assert_eq!(
-                compare_members(pin, &listed_members(text)).as_ref(),
-                Err(expected)
-            );
-        },
-    );
+                };
+                let text = listing(source, &listed);
+                (pin, text, expected)
+            },
+            |(pin, text, expected)| {
+                assert_eq!(
+                    compare_members(pin, &listed_members(text)).as_ref(),
+                    Err(expected)
+                );
+            },
+        );
 }

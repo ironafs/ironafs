@@ -332,6 +332,11 @@ pub(in crate::cell) fn any_case(source: &mut Source, name: &str) -> String {
 /// with fields the reader does not read, some of them continued.
 fn records_and_text(source: &mut Source) -> (Vec<Record>, String) {
     let count = source.usize_in(0..=6);
+    source.mark_label(match count {
+        0 => "no record",
+        1 => "one record",
+        _ => "several records",
+    });
     let mut records: Vec<Record> = Vec::new();
     for position in 0..count {
         let package = format!("pkg{position}-{}", source.u8());
@@ -346,6 +351,12 @@ fn records_and_text(source: &mut Source) -> (Vec<Record>, String) {
             sha256: source.option_of(|source| Digest::parse_hex(&hex(source, 32)).unwrap()),
             md5: source.option_of(|source| hex_bytes(&hex(source, 16)).unwrap()),
         });
+    }
+    if records.iter().any(|record| record.sha256.is_none()) {
+        source.mark_label("a record without SHA-256");
+    }
+    if records.iter().any(|record| record.md5.is_none()) {
+        source.mark_label("a record without MD5");
     }
     let text = records.iter().fold(String::new(), |text, record| {
         let mut fields = vec![
@@ -373,6 +384,9 @@ fn records_and_text(source: &mut Source) -> (Vec<Record>, String) {
         }
         // A seeded rotation puts the fields in another order.
         let turn = source.usize_in(0..=fields.len() - 1);
+        if turn > 0 {
+            source.mark_label("fields in a rotated order");
+        }
         fields.rotate_left(turn);
         let body = fields.iter().fold(String::new(), |body, (name, value)| {
             body + name + ": " + value + "\n"
@@ -388,9 +402,13 @@ fn records_and_text(source: &mut Source) -> (Vec<Record>, String) {
 
 #[test]
 fn parse_packages_reads_back_every_record_it_is_given() {
-    Property::new("parse_packages: every listed record is read back exactly").check(
-        records_and_text,
-        |(records, text)| {
+    Property::new("parse_packages: every listed record is read back exactly")
+        .require_label("no record", 10)
+        .require_label("several records", 64)
+        .require_label("a record without SHA-256", 64)
+        .require_label("a record without MD5", 64)
+        .require_label("fields in a rotated order", 64)
+        .check(records_and_text, |(records, text)| {
             let index = parse_packages(text.as_bytes()).unwrap();
             for record in records {
                 assert_eq!(
@@ -398,64 +416,77 @@ fn parse_packages_reads_back_every_record_it_is_given() {
                     Some(record)
                 );
             }
-        },
-    );
+        });
 }
 
 #[test]
 fn parse_packages_refuses_a_key_listed_twice() {
-    Property::new("parse_packages: a repeated key is refused").check(
-        |source| {
-            let (mut records, text) = records_and_text(source);
-            records.truncate(1);
-            (records, text)
-        },
-        |(records, text)| {
-            let Some(first) = records.first() else {
-                return;
-            };
-            let first_text = text.split("\n\n").next().unwrap();
-            let twice = format!("{text}\n\n{first_text}\n");
-            assert_eq!(
-                parse_packages(twice.as_bytes()),
-                Err(IndexError::DuplicateRecord {
-                    package: first.package.clone(),
-                    version: first.version.clone(),
-                    architecture: first.architecture.clone(),
-                })
-            );
-        },
-    );
+    Property::new("parse_packages: a repeated key is refused")
+        .require_label("a record to repeat", 128)
+        .check(
+            |source| {
+                let (mut records, text) = records_and_text(source);
+                records.truncate(1);
+                if !records.is_empty() {
+                    source.mark_label("a record to repeat");
+                }
+                (records, text)
+            },
+            |(records, text)| {
+                let Some(first) = records.first() else {
+                    return;
+                };
+                let first_text = text.split("\n\n").next().unwrap();
+                let twice = format!("{text}\n\n{first_text}\n");
+                assert_eq!(
+                    parse_packages(twice.as_bytes()),
+                    Err(IndexError::DuplicateRecord {
+                        package: first.package.clone(),
+                        version: first.version.clone(),
+                        architecture: first.architecture.clone(),
+                    })
+                );
+            },
+        );
 }
 
 #[test]
 fn parse_packages_any_bytes_give_an_index_or_a_refusal() {
-    Property::new("parse_packages: arbitrary bytes never panic").check(
-        |source| {
-            let (_, text) = records_and_text(source);
-            let mut bytes = text.into_bytes();
-            for _ in 0..source.usize_in(0..=4) {
-                if bytes.is_empty() {
-                    break;
+    Property::new("parse_packages: arbitrary bytes never panic")
+        .require_label("bytes changed", 64)
+        .require_label("bytes added", 64)
+        .check(
+            |source| {
+                let (_, text) = records_and_text(source);
+                let mut bytes = text.into_bytes();
+                for _ in 0..source.usize_in(0..=4) {
+                    if bytes.is_empty() {
+                        break;
+                    }
+                    source.mark_label("bytes changed");
+                    let at = source.usize_in(0..=bytes.len() - 1);
+                    bytes[at] = *source.pick(&[b'\n', b' ', b'\t', b':', b'#', 0xff, b'x']);
                 }
-                let at = source.usize_in(0..=bytes.len() - 1);
-                bytes[at] = *source.pick(&[b'\n', b' ', b'\t', b':', b'#', 0xff, b'x']);
-            }
-            bytes.extend(source.bytes(0..=16));
-            bytes
-        },
-        |bytes| {
-            if let Err(error) = parse_packages(bytes) {
-                assert!(
-                    matches!(
-                        error,
-                        IndexError::PackagesMalformed { .. } | IndexError::DuplicateRecord { .. }
-                    ),
-                    "{error:?}"
-                );
-            }
-        },
-    );
+                let added = source.bytes(0..=16);
+                if !added.is_empty() {
+                    source.mark_label("bytes added");
+                }
+                bytes.extend(added);
+                bytes
+            },
+            |bytes| {
+                if let Err(error) = parse_packages(bytes) {
+                    assert!(
+                        matches!(
+                            error,
+                            IndexError::PackagesMalformed { .. }
+                                | IndexError::DuplicateRecord { .. }
+                        ),
+                        "{error:?}"
+                    );
+                }
+            },
+        );
 }
 
 /// A release text listing `entries` under `SHA256:`, after an MD5 list of
@@ -479,15 +510,21 @@ fn release_text(entries: &[(u64, Digest, String)]) -> String {
 /// Release entries with distinct paths.
 fn entries(source: &mut Source) -> Vec<(u64, Digest, String)> {
     let count = source.usize_in(1..=6);
+    if count > 1 {
+        source.mark_label("several entries");
+    }
     (0..count)
         .map(|position| {
+            let size = source.u64();
+            let digest = Digest::parse_hex(&hex(source, 32)).unwrap();
+            let compression = *source.pick(&["", ".xz", ".gz"]);
+            if !compression.is_empty() {
+                source.mark_label("a compressed index");
+            }
             (
-                source.u64(),
-                Digest::parse_hex(&hex(source, 32)).unwrap(),
-                format!(
-                    "main/binary-{position}/Packages{}",
-                    source.pick(&["", ".xz", ".gz"])
-                ),
+                size,
+                digest,
+                format!("main/binary-{position}/Packages{compression}"),
             )
         })
         .collect()
@@ -495,27 +532,35 @@ fn entries(source: &mut Source) -> Vec<(u64, Digest, String)> {
 
 #[test]
 fn release_entry_finds_exactly_the_entry_for_the_path() {
-    Property::new("release_entry: the one entry for a path is found").check(
-        |source| {
-            let entries = entries(source);
-            let wanted = source.usize_in(0..=entries.len() - 1);
-            (entries, wanted)
-        },
-        |(entries, wanted)| {
-            let (size, digest, path) = &entries[*wanted];
-            assert_eq!(
-                release_entry(release_text(entries).as_bytes(), "trixie", path),
-                Ok((*size, *digest))
-            );
-        },
-    );
+    Property::new("release_entry: the one entry for a path is found")
+        .require_label("several entries", 64)
+        .require_label("a compressed index", 64)
+        .require_label("an entry after the first", 64)
+        .check(
+            |source| {
+                let entries = entries(source);
+                let wanted = source.usize_in(0..=entries.len() - 1);
+                if wanted > 0 {
+                    source.mark_label("an entry after the first");
+                }
+                (entries, wanted)
+            },
+            |(entries, wanted)| {
+                let (size, digest, path) = &entries[*wanted];
+                assert_eq!(
+                    release_entry(release_text(entries).as_bytes(), "trixie", path),
+                    Ok((*size, *digest))
+                );
+            },
+        );
 }
 
 #[test]
 fn release_entry_refuses_a_path_listed_twice_or_another_suite() {
-    Property::new("release_entry: a repeated path or another suite is refused").check(
-        entries,
-        |entries| {
+    Property::new("release_entry: a repeated path or another suite is refused")
+        .require_label("several entries", 64)
+        .require_label("a compressed index", 64)
+        .check(entries, |entries| {
             let (_, _, path) = &entries[0];
             let mut twice = entries.clone();
             twice.push(entries[0].clone());
@@ -533,25 +578,30 @@ fn release_entry_refuses_a_path_listed_twice_or_another_suite() {
                     found: Some("stable".to_owned())
                 })
             );
-        },
-    );
+        });
 }
 
 #[test]
 fn release_entry_any_bytes_give_an_entry_or_a_refusal() {
-    Property::new("release_entry: arbitrary bytes never panic").check(
-        |source| {
-            let mut bytes = release_text(&entries(source)).into_bytes();
-            for _ in 0..source.usize_in(0..=4) {
-                let at = source.usize_in(0..=bytes.len() - 1);
-                bytes[at] = *source.pick(&[b'\n', b' ', b':', b'z', 0xff]);
-            }
-            bytes
-        },
-        |bytes| {
-            let _ = release_entry(bytes, "trixie", "main/binary-0/Packages");
-        },
-    );
+    Property::new("release_entry: arbitrary bytes never panic")
+        .require_label("bytes changed", 64)
+        .check(
+            |source| {
+                let mut bytes = release_text(&entries(source)).into_bytes();
+                let changes = source.usize_in(0..=4);
+                if changes > 0 {
+                    source.mark_label("bytes changed");
+                }
+                for _ in 0..changes {
+                    let at = source.usize_in(0..=bytes.len() - 1);
+                    bytes[at] = *source.pick(&[b'\n', b' ', b':', b'z', 0xff]);
+                }
+                bytes
+            },
+            |bytes| {
+                let _ = release_entry(bytes, "trixie", "main/binary-0/Packages");
+            },
+        );
 }
 
 /// `count` signer fingerprints as `sqv` prints them.
@@ -564,31 +614,43 @@ fn fingerprints(source: &mut Source) -> Vec<String> {
 
 #[test]
 fn signers_reads_every_fingerprint_and_refuses_any_other_line() {
-    Property::new("signers: fingerprints are read, any other line refused").check(
-        |source| {
-            let fingerprints = fingerprints(source);
-            let at = source.usize_in(0..=fingerprints.len());
-            let other = (*source.pick(&[
-                "",
-                "warning: weak hash",
-                "04B54C3CDCA79751B16BC6B5225629DF75B188B",
-                "04b54c3cdca79751b16bc6b5225629df75b188bd",
-                "04B54C3CDCA79751B16BC6B5225629DF75B188BD ",
-            ]))
-            .to_owned();
-            (fingerprints, at, other)
-        },
-        |(fingerprints, at, other)| {
-            let text = fingerprints
-                .iter()
-                .fold(String::new(), |text, line| text + line + "\n");
-            assert_eq!(signers(text.as_bytes()), Ok(fingerprints.clone()));
-            let mut lines = fingerprints.clone();
-            lines.insert(*at, other.clone());
-            let text = lines
-                .iter()
-                .fold(String::new(), |text, line| text + line + "\n");
-            assert_eq!(signers(text.as_bytes()), Err(IndexError::NoSigner));
-        },
-    );
+    Property::new("signers: fingerprints are read, any other line refused")
+        .require_label("several signers", 64)
+        .require_label("the other line first", 32)
+        .require_label("the other line last", 32)
+        .check(
+            |source| {
+                let fingerprints = fingerprints(source);
+                if fingerprints.len() > 1 {
+                    source.mark_label("several signers");
+                }
+                let at = source.usize_in(0..=fingerprints.len());
+                if at == 0 {
+                    source.mark_label("the other line first");
+                } else if at == fingerprints.len() {
+                    source.mark_label("the other line last");
+                }
+                let other = (*source.pick(&[
+                    "",
+                    "warning: weak hash",
+                    "04B54C3CDCA79751B16BC6B5225629DF75B188B",
+                    "04b54c3cdca79751b16bc6b5225629df75b188bd",
+                    "04B54C3CDCA79751B16BC6B5225629DF75B188BD ",
+                ]))
+                .to_owned();
+                (fingerprints, at, other)
+            },
+            |(fingerprints, at, other)| {
+                let text = fingerprints
+                    .iter()
+                    .fold(String::new(), |text, line| text + line + "\n");
+                assert_eq!(signers(text.as_bytes()), Ok(fingerprints.clone()));
+                let mut lines = fingerprints.clone();
+                lines.insert(*at, other.clone());
+                let text = lines
+                    .iter()
+                    .fold(String::new(), |text, line| text + line + "\n");
+                assert_eq!(signers(text.as_bytes()), Err(IndexError::NoSigner));
+            },
+        );
 }
