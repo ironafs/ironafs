@@ -166,7 +166,9 @@ macro_rules! set_lists {
     };
 }
 
-/// [`set_lists!`]'s line.
+/// [`set_lists!`]'s line, for the tests that run the list scripts
+/// elsewhere.
+#[cfg(test)]
 pub(super) const SET_LISTS: &str = set_lists!();
 
 /// Every entry of the lists directory `$lists`, hidden or not, as the

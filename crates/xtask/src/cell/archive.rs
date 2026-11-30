@@ -38,19 +38,29 @@ chmod 0755 /usr/sbin/policy-rc.d
 /// The line that names apt's configuration directory, `$etc`, which
 /// [`LIST_SOURCES`] starts with: the script reads the directory from the
 /// variable, quoted.
-pub(super) const SET_ETC: &str = "etc=/etc/apt\n";
+macro_rules! set_etc {
+    () => {
+        "etc=/etc/apt\n"
+    };
+}
+
+/// [`set_etc!`]'s line, for the tests that run [`LIST_SOURCES`] elsewhere.
+#[cfg(test)]
+pub(super) const SET_ETC: &str = set_etc!();
 
 /// Lists the apt sources: `sources.list` if it exists, then every entry,
 /// hidden or not, of the directory `sources.list.d`. No `sources.list.d`
 /// at all holds no source and lists nothing; one that is there but cannot
 /// be listed as a directory, such as a link to nowhere or a file, fails
 /// the script.
-pub(super) const LIST_SOURCES: &str = "etc=/etc/apt
-set -eu
+pub(super) const LIST_SOURCES: &str = concat!(
+    set_etc!(),
+    "set -eu
 cd -- \"$etc\"
 if [ -e sources.list ] || [ -L sources.list ]; then echo sources.list; fi
 if [ -e sources.list.d ] || [ -L sources.list.d ]; then ls -A sources.list.d/; fi
-";
+"
+);
 
 /// Copies every entry of the directory `$1` into `$2`, created fresh and
 /// private to root, and prints each entry that is a symbolic link or not a
