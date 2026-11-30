@@ -1901,8 +1901,9 @@ majors in the text that round had added and one residual, and a
 fourth security fix round followed on those five. Two were confirmed
 fixed and three majors remained, all in IC8.1 and its neighbours; a
 fifth security fix round followed on those three. Two majors
-remained, and a sixth security fix round followed on those two. Its
-verification is owed.
+remained, and a sixth security fix round followed on those two. The
+security seat's verification of it passed at `3ee34de` with no
+findings: both were confirmed fixed and nothing new was found.
 
 #276's acceptance evidence 2 also requires the security review on the
 strongest row, by a family whose text remains in none of A's
