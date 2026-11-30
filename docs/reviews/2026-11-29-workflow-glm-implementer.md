@@ -7,8 +7,10 @@ Class P. Branch `workflow-glm-implementer`. The initial review was on
 `97f2ef5..e5f67ee`, and scoped verifications ran through `96b1e64`. The
 branch merged main at `a8e69a0`, with `f410fc4` as the new base. Fix round
 6 is `06cf2df`. GLM's whole-change read (§3, step 8) ran at `06cf2df`, and
-fix round 7 (`6bbba35` and the commit that updates this record) answers
-it. GLM's verification of fix round 7 is pending.
+fix round 7 (`6bbba35`, `1fcfeb5`) answers it. GLM verified round 7 in
+the same session; fix round 8 (`da9620c` and the commit that updates this
+record) answers that verification. A fresh GLM whole-change read at the
+round 8 pins is pending.
 
 ## What changed
 
@@ -26,7 +28,8 @@ it. GLM's verification of fix round 7 is pending.
   required red and green checks, commits accepted patches, and sends back
   only the redacted evidence needed for a fix. A check whose deciding test
   did not run is void. Any run of the code of a change GLM wrote code for,
-  by the controller or by a seat, is sandboxed (§2, with a pointer in §5).
+  by the controller or by a seat, is sandboxed (§2). §5 repeats that
+  scope and says why CI's runs on GitHub's hosted runners are outside it.
   S or R implementation needs class-specific owner
   approval, a passing IronAFS implementation calibration with a preset
   threshold, and an approved routing pin. The GLM S/R cell is empty.
@@ -123,13 +126,34 @@ are tracked individually below.
 | Whole-change read, not counted | GLM | `glm-5.3` (not the pin) | `f410fc4..f89cfbe` | four minors |
 | Fix round 6 | (no scoped verification; covered by the next row) | | `f89cfbe..06cf2df` | |
 | Whole-change read (step 8) | GLM | `glm-5.4`, high | `f410fc4..06cf2df` | FAIL (0/4/4) |
-| Verification 7 | GLM, same session as the read | `glm-5.4`, high | `06cf2df` to the round 7 head | pending |
+| Verification 7 | GLM, same session as the read | `glm-5.4`, high | `06cf2df..1fcfeb5` | FAIL (0/1/3); the eight round 7 findings and round 6's four fixes all held |
+| Verification 8, and the fresh whole-change read (step 8) | GLM, fresh session | `glm-5.4`, high | `f410fc4` to the round 8 head | pending |
 
-GLM's `glm-5.4` read pinned the target base `f410fc4` (the merge base
-with `main`, and `main`'s head), the head `06cf2df`, and the candidate
-squash tree `627bdac2d5ce438a0e1310ea5476561a6f3c33bb`. That is the tree
-of `06cf2df`, since the base is `main`'s head. GLM is the one family with
-no text in the change.
+GLM's `glm-5.4` read at `06cf2df` pinned the target base `f410fc4` (the
+merge base with `main`, and `main`'s head), the head `06cf2df`, and the
+candidate squash tree `627bdac2d5ce438a0e1310ea5476561a6f3c33bb`. That is
+the tree of `06cf2df`, since the base is `main`'s head. It read the whole
+diff `f410fc4..06cf2df`, which covers these files:
+
+- `.claude/skills/review-lanes/SKILL.md`
+- `AI.md`
+- `README.md`
+- `docs/adr/0002-ai-use-and-attribution.md`
+- `docs/reviews/2026-11-29-workflow-glm-implementer.md`
+- `docs/reviews/README.md`
+- `docs/workflow.md`
+
+Those pins are stale for the candidate: fix rounds 7 and 8 changed
+substantive text in `docs/workflow.md` and `AI.md` after `06cf2df`. The
+fresh read's pins, to be filled in by the controller when it runs:
+
+- target base: pending;
+- head: pending;
+- candidate squash tree: pending;
+- files read: pending;
+- verdict: pending.
+
+GLM is the one family with no text in the change.
 
 ## Findings and dispositions
 
@@ -397,6 +421,45 @@ GLM's verification in the same session.
   row's. The "Pins" paragraph above says so and gives the consequence:
   the DeepSeek verdicts are not counted as conclusive runs at the pin.
 
+### Verification 7 (`glm-5.4`, same session), and fix round 8
+
+GLM found all eight round 7 findings fixed and round 6's four fixes still
+correct, and raised the findings below. Fix round 8 is `da9620c` (§5) and
+the record commit that follows it, written in the author's own words. The
+acceptance evidence for each is the corrected text named below; the fresh
+whole-change read checks it.
+
+- **Major, GLM. N1.** The record planned the credit on a verification in
+  the read's own session, but step 8 asks for a fresh whole-change read
+  when the substantive diff changes and for new pins when the head moves.
+  Round 7 changed `docs/workflow.md` and `AI.md`, so the read's pins at
+  `06cf2df` no longer describe the candidate, and the Unverified section
+  still listed the fresh read as missing. Origin: fix round 7, in the
+  record. Kind: other (record and merge gate). Fixed in the rounds table,
+  the pins list above and the Credit and Unverified sections: verification
+  7 is recorded as holding for its twelve checks but not covering the
+  final tree, and credit and step 8 both wait on a fresh GLM session's
+  read at new pins, left as placeholders.
+- **Minor, GLM. N2.** §5's new sentence said all code from a change GLM
+  wrote code for runs only in the sandbox, which CI does not do and which
+  is wider than §2's rule. Origin: fix round 7. Kind: consistency between
+  parts. `da9620c` limits the sentence to runs by the controller or a
+  seat, as §2 does, and states CI's facts from `.github/workflows/ci.yml`:
+  `pull_request` runs on GitHub's hosted runners, top-level permissions
+  empty and each job `contents: read`, and no secrets referenced. The
+  author judged that this meets the rule's purpose, which is keeping the
+  code from the maintainer's host, credentials and private material, and
+  says that the runners' network is not loopback-only. Code that has
+  landed is treated as reviewed code.
+- **Minor, GLM. N3.** The step 8 read's entry gave pins and a verdict but
+  not the files read. Origin: fix round 7, in the record. Kind: other
+  (record). The seven files of `git diff --name-only f410fc4 06cf2df` are
+  now listed under the rounds table.
+- **Minor, GLM. N4.** The rounds 6 and 7 permission entry gave the request
+  and the answer, but not the recommendation or the convergence check made
+  before asking. Origin: fix round 7, in the record. Kind: other (record).
+  The entry now has both, and round 8 has its own entry below.
+
 ## Convergence and owner permissions
 
 In review order from the initial review through verification 5, GPT's
@@ -424,9 +487,24 @@ For rounds 6 and 7 the controller asked the owner to permit round 6
 retroactively, disclosing that `06cf2df` had been made without asking,
 and to permit round 7 for the `glm-5.4` read's findings, with each fix
 written in the author's own words so that GLM stays the independent seat,
-and GLM verifying in the same session. The owner's answer, 2026-11-29:
+and GLM verifying in the same session. The controller recommended both:
+round 6 retroactively, and round 7 for the read's eight findings. Its
+check before asking: the `glm-5.4` read found 4 majors on a change whose
+earlier seats had converged, and GLM was the only family without text in
+the change. The owner's answer, 2026-11-29:
 
 - “permit fix rounds 6 and 7 on the GLM-implementer workflow change”
+
+For round 8 the controller asked the owner to permit a fix round for
+GLM's four findings on round 7, written in the author's own words, and
+recommended it, followed by a fresh `glm-5.4` session doing step 8's
+whole-change read at the new pins, which also verifies the round. Its
+check before asking: GLM's read at `06cf2df` found 4 majors and 4 minors;
+its same-session verification found all eight fixed and round 6's four
+fixes still correct, with one new major, a process point about the
+record, and three minors. The owner's answer, 2026-11-29:
+
+- “permit fix round 8 on the GLM-implementer workflow change”
 
 Convergence after the `glm-5.4` read: GLM, the one counted seat on this
 tree, reported 0 blockers, 4 majors and 4 minors. Two majors (M3, M4) and
@@ -436,6 +514,11 @@ earlier seats did not raise. The kinds moved from authorship and routing
 to the patch sequence, the sandbox's scope and the record's accounting.
 Earlier rounds' counts are in the convergence note above; DeepSeek's are
 information only (see "Pins").
+
+Convergence after verification 7: GLM's majors went from 4 to 1, and its
+minors from 4 to 3. All four findings came from fix round 7; the major
+and two minors concern the record, and one minor (N2) is a §5 sentence.
+No finding concerned the patch sequence or the sandbox rule themselves.
 
 The change itself follows the owner's earlier answer to a question about
 GLM's spare capacity, 2026-11-29: "Also implement" (GLM may implement on
@@ -474,9 +557,12 @@ the candidate tree under ADR 0002. Both families also have retained text
 in the change, so neither can hold the required independent seat, and the
 DeepSeek runs were off-pin (see "Pins").
 
-The credit waits on GLM's verification of fix round 7, at `glm-5.4`,
-high, in the same session as its whole-change read. If that verification
-passes on the final tree, the line is:
+GLM's same-session verification of fix round 7 found its eight fixes and
+round 6's four fixes correct, but it was made at `1fcfeb5`, before round 8
+changed `docs/workflow.md`, and in the session of the earlier read, so it
+does not cover the final tree. The credit, and step 8, wait on a fresh
+GLM session's whole-change read at `glm-5.4`, high, at the pins of the
+final candidate. If that read passes on the final tree, the line is:
 
 ```text
 AI-Reviewed-by: glm:glm-5.4
@@ -489,22 +575,24 @@ AI-Reviewed-by: glm:glm-5.4
   the pre-round convergence checks, and a judgement on the single-seat
   tail before fix round 5 are absent from the supplied lane files.
 - The supplied lanes establish scoped verification through `96b1e64`.
-  They do not establish a separate class P contract review, a final
-  independent required review, or the fresh whole-change read required by
-  step 8. The merge comparison checks file identity.
+  They do not establish a separate class P contract review. The merge
+  comparison checks file identity.
+- GLM's `glm-5.4` read at `06cf2df` and its verification of round 7 were
+  made before round 8. The fresh whole-change read at the final pins,
+  which step 8 needs and which is also the final independent required
+  review, has not run yet.
 - No lane ran the GLM implementation launcher, patch handoff or sandbox.
   Read boundaries, credential isolation, task-local network enforcement,
   tool-mode support, patch output limits, the patch sequence that fix
   round 7 defines, and execution of checks that need Git metadata remain
-  unverified.
+  unverified. Dispatches outside this change are outside the evidence.
 - The author of fix round 7 did not see the `glm-5.3` read's output. Its
   head (`f89cfbe`, the parent of `06cf2df`) and its four findings are
   taken from the controller's brief and from `06cf2df` itself.
-  Dispatches outside this change are outside the evidence.
 - The DeepSeek seat left policy questions about the inactive S/R pin,
   shorthand role and authorship summaries, and pre-existing embargo and
   second-family wording as uncertain. It also left hypothetical future
   tests needing more than loopback as uncertain. None was a final finding.
 
 Written by codex:gpt-6.2-sol for the maintainer, and updated for fix
-rounds 6 and 7 by claude-code:claude-opus-5-5.
+rounds 6 to 8 by claude-code:claude-opus-5-5.
