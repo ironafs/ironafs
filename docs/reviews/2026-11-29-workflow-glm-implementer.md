@@ -874,9 +874,32 @@ codex is out of quota). `cargo xtask check` on `06bfc0b` passed 1,275 tests, exi
 Contract re-check (step 8): `main`'s changes touch none of
 `docs/workflow.md`, `AI.md`, ADR 0002 or the review-lanes skill; #265's
 `README.md` text keeps the rule that no required review is done by the
-family that wrote the change. The resolved `README.md` table is the one
-substantive change since the read at `fd9953c`; a scoped GLM check of it
-comes before the pull request is marked ready.
+family that wrote the change. Since the read at `fd9953c`, two changes reached this change's own
+text: fix round 11 (`6431711`), which changed `README.md` and
+`docs/workflow.md` to fix that read's own minors and is covered only as
+that seat's recorded fixes (above), and the resolved `README.md` table of
+this merge. A scoped GLM check of the merge and the new sections of this
+record comes before the pull request is marked ready.
+
+### Record-only fix round after the merge's check
+
+GLM (`glm-5.4`, high) checked the third merge and this record's new
+sections at `472d3ed`: PASS, nothing of the change lost and `README.md`
+consistent with `docs/workflow.md`, `AI.md` and ADR 0002, with seven
+minors, all in this record: v1 to v3 of the protocol brief had no sha256
+prefix; "One brief is filed" contradicted "not filed"; the convergence
+note's claim that each round's majors came from the previous fix was
+unsupported for v3, and DeepSeek's v1 and v2 counts were missing; the
+permissions had no dates, requests or recommendations; "the one
+substantive change since `fd9953c`" left out fix round 11; the first
+review and the focused pass read different revisions without saying so;
+and the brief's facts had no source and no "Unverified" entry. The change
+was past its fix rounds, so this round needed the owner's permission. The
+controller asked for it with the seven minors and recommended one batch
+for all of them, verified by the same seat on the round's diff; the
+owner answered "permit a record-only fix round on #280" (2026-11-30).
+Commit `f2e4a2a`, which filled in #282, already removed the "not filed"
+contradiction; this round fixes the rest. It changes only this record.
 
 ## The patch protocol issue's brief
 
@@ -893,11 +916,19 @@ of it, and were the two non-author families.
 
 ### Revisions and reviews
 
-- **v1 and v2.** Written in the controller's earlier session. DeepSeek
-  (`deepseek-flash`) reviewed v1 with findings, then verified v2.
-- **v3.** DeepSeek's verification failed, with one major and minors. The
+- **v1 (`11a3ee0b99bd`) and v2 (`aad20b7b59a3`).** Written in the
+  controller's earlier session. DeepSeek (`deepseek-flash`) reviewed v1:
+  FAIL, one blocker, three majors and six minors. Its verification of v2
+  failed: one new blocker (criterion 3 asked for the exposure property 5
+  forbids) and eight new minors, with two of its earlier majors only
+  partly fixed.
+- **v3 (`59d9096de9fe`).** DeepSeek's verification failed, with one major and minors. The
   major: criterion 7's trailer search could not prove that no GLM task
-  ran. GLM (`glm-5.4`) made the focused pass on v3. It failed, with two
+  ran. GLM (`glm-5.4`) made the focused pass on v3. Step 3 asks for the
+  focused pass on the same revision as the first review; here the first
+  review read v1 and the focused pass read v3, so the two seats read the
+  same revision only from v3 on (a named departure: the second seat was
+  added after two DeepSeek rounds, not at the first review). It failed, with two
   majors and nine minors. M1: stage A wrote and ran class S probes before
   any design review. M2: criterion 1's set of approaches was open.
 - **Fix round 3, v4 (`584a373eea38`).** A `glm-5.3` fact-check passed; it
@@ -923,18 +954,26 @@ of it, and were the two non-author families.
 ### Owner permissions
 
 Each fix round past the second had the owner's permission for this brief
-alone:
+alone, given in the maintainer's chat:
 
-- “permit fix round 3 on the patch protocol issue draft”
-- “permit fix round 4 on the patch protocol issue draft”
-- “permit fix round 5 on the patch protocol issue draft (minors only)”
+- 2026-11-29: “permit fix round 3 on the patch protocol issue draft”
+- 2026-11-29: “permit fix round 4 on the patch protocol issue draft”
+- 2026-11-30: “permit fix round 5 on the patch protocol issue draft (minors only)”
+
+The controller's requests and recommendations for these rounds were not
+kept, so this record gives only the answers and their dates (a named gap
+against §3 step 7, which asks for all four).
 
 ### Convergence
 
-DeepSeek's majors went from 1 (v3) to 1 new (v4) to 0 (v5). GLM's went
-from 2 (v3) to 1 new (v4) to 0 (v5). Each round's majors came from the
-previous fix. Their kind narrowed to scoping: what stage A measures, and
-how the calibration is carried. Then they closed.
+DeepSeek's blockers and majors went from 1 and 3 (v1) to 1 new blocker
+and 2 partly fixed majors (v2), 1 major (v3), 1 new major (v4) and 0 (v5).
+GLM's majors went from 2 (v3, its first pass) to 1 new (v4) to 0 (v5).
+The majors at v4 were new findings after fix round 3; DeepSeek's major at
+v3 is the remainder of its v1 major on the same criterion, and GLM's at
+v3 are first-pass findings, not introduced by a fix. Their kind narrowed
+to scoping: what stage A measures, and how the calibration is carried.
+Then they closed.
 
 ### Two counts
 
@@ -943,7 +982,7 @@ how the calibration is carried. Then they closed.
   verifications of v2, v3, v4 and v5. GLM made 3: its focused pass on v3,
   and its verifications of v4 and v5. The two `glm-5.3` fact-checks are
   helpers, not seats, and are not counted; with them there were 10 runs.
-  One brief is filed, so the count is 8 per brief.
+  One brief, filed as #282, so the count is 8 per brief.
 - **Acceptance defects found later, at pickup or in code review: none
   yet.** The brief was filed as #282 on 2026-11-30 and is not yet
   picked up.
@@ -959,6 +998,9 @@ is identical.
 
 ## Unverified
 
+- The revisions, verdicts, counts and permissions in "The patch protocol
+  issue's brief" come from the controller's lane records and draft files,
+  which are not in the repository, so they cannot be checked from it.
 - The briefs corroborate permission for fix rounds 3–5. The dated
   owner messages themselves, the controller's requests and recommendations,
   the pre-round convergence checks, and a judgement on the single-seat
