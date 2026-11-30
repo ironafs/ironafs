@@ -445,11 +445,10 @@ fn is_hook(key: &str) -> bool {
 }
 
 /// Refuses an image apt configuration, `apt-config dump` output printed by
-/// the step `step`, that sets
-/// a proxy or TLS material, turns peer or host verification off, accepts
-/// an unsigned or weakly signed archive, moves the sources, the lists or
-/// the downloads, sets a root or one tool's own directories, or runs a
-/// hook command the pinned image does not.
+/// the step `step`, that sets a proxy or TLS material, turns peer or host
+/// verification off, accepts an unsigned or weakly signed archive, moves
+/// the sources, the lists or the downloads, sets a root or one tool's own
+/// directories, or runs a hook command the pinned image does not.
 ///
 /// # Errors
 ///
