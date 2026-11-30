@@ -15,9 +15,10 @@
 #   ca-member <path under usr/share/ca-certificates/, as tar escapes it>
 #
 # Every version is exact and every package is pinned by the SHA-256 the
-# snapshot's signed index lists for it. The package lines are the closure
-# `cargo xtask cell pin` resolves; it rewrites them and keeps every other
-# line.
+# snapshot's signed index lists for it. The package lines here are a
+# partial set, not the closure: `cargo xtask cell pin` resolves the full
+# closure and rewrites them, keeping every other line, and whether that
+# generated closure is committed is an open decision.
 #
 # snapshot-release is the SHA-256 of the snapshot's release text, as sqv
 # writes it once it has verified the signed InRelease against the image's

@@ -21,6 +21,9 @@ pub(crate) const ENGINE_VARIABLE: &str = "IRONAFS_CELL_ENGINE";
 /// How many lines of a failed step's error output are reported.
 const DETAIL_LINES: usize = 20;
 
+/// What is reported in place of a secret step's output.
+const WITHHELD: &str = "(output withheld: secret step)";
+
 /// The most bytes a step may print on either stream, unless it sets its
 /// own [`Step::limit`].
 pub(crate) const OUTPUT_LIMIT: usize = 16 << 20;
@@ -290,7 +293,7 @@ pub(crate) fn require_success(step: &Step, ran: &Ran) -> Result<(), Failure> {
         return Ok(());
     }
     let detail = if step.secret {
-        "(output withheld: secret step)".to_owned()
+        WITHHELD.to_owned()
     } else {
         let stderr = String::from_utf8_lossy(&ran.stderr);
         let lines: Vec<&str> = stderr.lines().collect();
@@ -334,16 +337,22 @@ pub(crate) fn run_step(run: &mut impl Run, step: &Step) -> Result<String, Failur
 /// # Errors
 ///
 /// Returns the failed step, [`Failure::Stderr`] with the first line of
-/// any error output, and [`Failure::UnexpectedOutput`] naming the line
-/// where output that is not UTF-8 starts.
+/// any error output, or none of it for a secret step, and
+/// [`Failure::UnexpectedOutput`] naming the line where output that is not
+/// UTF-8 starts.
 pub(crate) fn checked_output(run: &mut impl Run, step: &Step) -> Result<String, Failure> {
     let ran = run.run(step)?;
     require_success(step, &ran)?;
     if !ran.stderr.is_empty() {
-        let stderr = String::from_utf8_lossy(&ran.stderr);
+        let line = if step.secret {
+            WITHHELD.to_owned()
+        } else {
+            let stderr = String::from_utf8_lossy(&ran.stderr);
+            stderr.lines().next().unwrap_or_default().to_owned()
+        };
         return Err(Failure::Stderr {
             step: step.name,
-            line: stderr.lines().next().unwrap_or_default().to_owned(),
+            line,
         });
     }
     String::from_utf8(ran.stdout).map_err(|error| {

@@ -571,7 +571,7 @@ fn pin_resolves_an_architecture_independent_package_once_as_all() {
 }
 
 #[test]
-fn pin_print_warning_on_stderr_is_refused_whatever_the_exit() {
+fn pin_print_warning_on_stderr_with_a_zero_exit_is_refused() {
     let definition = fixture_definition();
     let (target, dir) = run_dir("stderr");
     let mut run = FakeRun::default();
@@ -678,9 +678,10 @@ fn pin_checks_the_archive_signature_before_resolving() {
 
     assert_eq!(
         result,
-        Err(Failure::ArchiveNotVerified(
-            "W: GPG error: InRelease: NO_PUBKEY 0000000000000000".to_owned()
-        ))
+        Err(Failure::AptReported {
+            step: "apt-get update",
+            line: "W: GPG error: InRelease: NO_PUBKEY 0000000000000000".to_owned()
+        })
     );
     assert!(!run.names().contains(&"apt-get print uris"));
     assert_eq!(run.unused(), Vec::<&str>::new());

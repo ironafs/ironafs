@@ -83,7 +83,8 @@ const OTHER_RELEASE: &[u8] =
     include_bytes!("../../../tests/fixtures/cell/release-trixie-other.txt");
 
 /// The fixture snapshot's `Packages` indexes: the pinned CA package and
-/// the committed closure, each record written out in the file. Each
+/// the packages the pin file lists, a partial set rather than the
+/// resolved closure, each record written out in the file. Each
 /// record's MD5 is synthetic, the first half of its SHA-256.
 pub(in crate::cell) const AMD64_PACKAGES: &str =
     include_str!("../../../tests/fixtures/cell/packages-amd64.txt");
@@ -334,11 +335,12 @@ fn apt_update_output_with_gpg_error_is_refused() {
 
     assert_eq!(
         check_apt_update(&ran),
-        Err(Failure::ArchiveNotVerified(
-            "  The following signatures couldn't be verified because the public key is not \
-             available: NO_PUBKEY 0000000000000000"
+        Err(Failure::AptReported {
+            step: "apt-get update",
+            line: "  The following signatures couldn't be verified because the public key is not \
+                   available: NO_PUBKEY 0000000000000000"
                 .to_owned()
-        ))
+        })
     );
 }
 
@@ -348,7 +350,10 @@ fn apt_update_warning_on_stdout_is_refused() {
 
     assert_eq!(
         check_apt_update(&ran),
-        Err(Failure::ArchiveNotVerified("W: some warning".to_owned()))
+        Err(Failure::AptReported {
+            step: "apt-get update",
+            line: "W: some warning".to_owned()
+        })
     );
 }
 
@@ -1037,10 +1042,30 @@ fn check_apt_config_refuses_weakened_tls_or_signatures() {
     ] {
         assert_eq!(
             check_apt_config("apt-config dump", &format!("{DUMP}{line}\n")),
-            Err(Failure::AptConfig(line.to_owned())),
+            Err(Failure::AptConfig(key_of(line))),
             "{line}"
         );
     }
+}
+
+/// The key of an `apt-config dump` line, which a refusal names.
+pub(in crate::cell) fn key_of(line: &str) -> String {
+    line.split_once(" \"").unwrap().0.to_owned()
+}
+
+#[test]
+fn check_apt_config_refusal_names_the_key_never_its_value() {
+    // A proxy URL may carry a user and a password: the refusal is shown
+    // in the command's output, so it names the setting, not what it holds.
+    let line = "Acquire::http::Proxy \"http://cell-user:planted-password@proxy.invalid:3128\";";
+
+    let shown = check_apt_config("apt-config dump", &format!("{DUMP}{line}\n"))
+        .unwrap_err()
+        .to_string();
+
+    assert!(!shown.contains("planted-password"), "{shown}");
+    assert!(!shown.contains("proxy.invalid"), "{shown}");
+    assert!(shown.contains("Acquire::http::Proxy"), "{shown}");
 }
 
 #[test]
@@ -1063,7 +1088,7 @@ fn check_apt_config_refuses_named_children_of_hook_lists() {
     ] {
         assert_eq!(
             check_apt_config("apt-config dump", &format!("{DUMP}{line}\n")),
-            Err(Failure::AptConfig(line.to_owned())),
+            Err(Failure::AptConfig(key_of(line))),
             "{line}"
         );
     }
@@ -1143,9 +1168,7 @@ fn prepare_with_weakened_apt_config_stops_before_any_fetch() {
 
     assert_eq!(
         prepared,
-        Err(Failure::AptConfig(
-            "Acquire::https::Verify-Peer \"false\";".to_owned()
-        ))
+        Err(Failure::AptConfig("Acquire::https::Verify-Peer".to_owned()))
     );
     stopped_after(&run, "apt-config dump");
 }
@@ -1315,9 +1338,10 @@ fn prepare_ca_fetch_warning_is_refused() {
 
     assert_eq!(
         prepared,
-        Err(Failure::ArchiveNotVerified(
-            "W: Download is performed unsandboxed as root".to_owned()
-        ))
+        Err(Failure::AptReported {
+            step: "fetch ca package",
+            line: "W: Download is performed unsandboxed as root".to_owned()
+        })
     );
     stopped_after(&run, "fetch ca package");
 }
@@ -1444,9 +1468,26 @@ fn apt_update_certificate_failure_is_refused() {
 
     assert!(matches!(
         check_apt_update(&ran),
-        Err(Failure::ArchiveNotVerified(line))
+        Err(Failure::AptReported { step: "apt-get update", line })
             if line.starts_with("W: Failed to fetch") && line.contains("certificate verify failed")
     ));
+}
+
+#[test]
+fn check_apt_zero_exit_warning_names_its_step_not_a_signature_failure() {
+    let shown = check_apt(
+        "fetch ca package",
+        &ok(b"W: Download is performed unsandboxed as root\n"),
+    )
+    .unwrap_err()
+    .to_string();
+
+    assert!(shown.contains("fetch ca package"), "{shown}");
+    assert!(!shown.contains("signature"), "{shown}");
+    assert!(
+        shown.contains("W: Download is performed unsandboxed as root"),
+        "{shown}"
+    );
 }
 
 #[test]
@@ -1456,9 +1497,10 @@ fn check_apt_refuses_errors_and_notices_under_the_step_name() {
             "fetch ca package",
             &ok(b"N: Repository changed its Label\n")
         ),
-        Err(Failure::ArchiveNotVerified(
-            "N: Repository changed its Label".to_owned()
-        ))
+        Err(Failure::AptReported {
+            step: "fetch ca package",
+            line: "N: Repository changed its Label".to_owned()
+        })
     );
     assert_eq!(
         check_apt("fetch ca package", &failed(100, b"E: Failed to fetch\n")),
@@ -1856,7 +1898,10 @@ fn check_apt_refuses_a_diagnostic_on_either_stream_whatever_else_is_printed() {
                 };
                 assert_eq!(
                     check_apt("apt-get download", &ran),
-                    Err(Failure::ArchiveNotVerified(line.clone()))
+                    Err(Failure::AptReported {
+                        step: "apt-get download",
+                        line: line.clone()
+                    })
                 );
             },
         );
@@ -2074,7 +2119,7 @@ fn refused_dump(source: &mut Source) -> (Vec<String>, Failure) {
     };
     let at = source.usize_in(0..=lines.len());
     lines.insert(at, line.clone());
-    (lines, Failure::AptConfig(line))
+    (lines, Failure::AptConfig(key_of(&line)))
 }
 
 #[test]

@@ -12,7 +12,7 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::archive::tests::{
-    AMD64_PACKAGES, DUMP, TRUST_STEPS, amd64_index, fixture_definition, script_trust,
+    AMD64_PACKAGES, DUMP, TRUST_STEPS, amd64_index, fixture_definition, key_of, script_trust,
 };
 #[cfg(unix)]
 use crate::cell::archive::tests::{run_script, scratch_with};
@@ -37,9 +37,31 @@ fn amd64(definition: &Definition) -> Vec<&PackagePin> {
         .collect()
 }
 
-/// The pins with the sizes the signed index lists.
+/// The sizes the fixture's amd64 index lists for the pinned packages,
+/// written out here rather than read with `sizes`, so the doubles do not
+/// measure with the function under test.
+const AMD64_SIZES: [(&str, u64); 7] = [
+    ("krb5-admin-server", 95_188),
+    ("krb5-kdc", 190_828),
+    ("krb5-user", 120_080),
+    ("openafs-client", 1_877_300),
+    ("openafs-dbserver", 570_428),
+    ("openafs-fileserver", 1_315_716),
+    ("openafs-krb5", 329_792),
+];
+
+/// The amd64 pins with the sizes the signed index lists ([`AMD64_SIZES`]).
 fn expected(definition: &Definition) -> Vec<(&PackagePin, u64)> {
-    sizes(&amd64(definition), &amd64_index()).unwrap()
+    amd64(definition)
+        .into_iter()
+        .map(|pin| {
+            let (_, size) = AMD64_SIZES
+                .iter()
+                .find(|(name, _)| *name == pin.name)
+                .unwrap();
+            (pin, *size)
+        })
+        .collect()
 }
 
 /// `MEASURE` output for the pins, as the builder container prints it.
@@ -70,13 +92,10 @@ fn flip_first_digit(digest: Digest) -> Digest {
 #[test]
 fn sizes_reads_each_pin_from_the_signed_index() {
     let definition = fixture_definition();
-    let expected = expected(&definition);
 
-    assert_eq!(expected.len(), 7);
-    assert!(
-        expected
-            .iter()
-            .any(|(pin, size)| pin.local_file() == KDC_FILE && *size == 190_828)
+    assert_eq!(
+        sizes(&amd64(&definition), &amd64_index()),
+        Ok(expected(&definition))
     );
 }
 
@@ -148,6 +167,60 @@ fn compare_downloads_right_hash_wrong_size_reports_size_mismatch() {
             file: KDC_FILE.to_owned(),
             expected: 190_828,
             found: 190_829,
+        }]
+    );
+}
+
+#[test]
+fn compare_downloads_wrong_hash_and_wrong_size_reports_both() {
+    let definition = fixture_definition();
+    let expected = expected(&definition);
+    let mut measured = measured(&expected);
+    let kdc = measured
+        .iter_mut()
+        .find(|found| found.file == KDC_FILE)
+        .unwrap();
+    kdc.sha256 = flip_first_digit(kdc.sha256);
+    kdc.size += 1;
+
+    let pinned =
+        Digest::parse_hex("5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1")
+            .unwrap();
+    assert_eq!(
+        compare_downloads(&expected, &measured),
+        vec![
+            InstallViolation::HashMismatch {
+                file: KDC_FILE.to_owned(),
+                expected: pinned,
+                found: flip_first_digit(pinned),
+            },
+            InstallViolation::SizeMismatch {
+                file: KDC_FILE.to_owned(),
+                expected: 190_828,
+                found: 190_829,
+            },
+        ]
+    );
+}
+
+#[test]
+fn compare_downloads_pinned_file_measured_twice_is_reported() {
+    let definition = fixture_definition();
+    let expected = expected(&definition);
+    let mut measured = measured(&expected);
+    let kdc = measured
+        .iter()
+        .find(|found| found.file == KDC_FILE)
+        .unwrap()
+        .clone();
+    // The second measurement is the one that is wrong: the first alone
+    // matches the pin.
+    measured.push(Measured { size: 1, ..kdc });
+
+    assert_eq!(
+        compare_downloads(&expected, &measured),
+        vec![InstallViolation::Repeated {
+            file: KDC_FILE.to_owned()
         }]
     );
 }
@@ -741,7 +814,10 @@ fn install_download_diagnostics_on_either_stream_are_refused_whatever_the_exit()
 
             assert_eq!(
                 result,
-                Err(Failure::ArchiveNotVerified(line.to_owned())),
+                Err(Failure::AptReported {
+                    step: "apt-get download",
+                    line: line.to_owned()
+                }),
                 "{line} on stderr: {on_stderr}"
             );
             assert_eq!(run.names().last(), Some(&"apt-get download"));
@@ -1086,7 +1162,7 @@ fn install_package_configuration_that_moves_or_weakens_apt_stops_the_commit() {
             &mut State::default(),
         );
 
-        assert_eq!(result, Err(Failure::AptConfig(line.to_owned())), "{line}");
+        assert_eq!(result, Err(Failure::AptConfig(key_of(line))), "{line}");
         assert_eq!(run.names().last(), Some(&"apt-config dump after install"));
         assert!(!run.names().contains(&"commit image"));
         assert_eq!(run.unused(), Vec::<&str>::new());

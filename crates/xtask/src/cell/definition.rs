@@ -660,12 +660,19 @@ impl Parser {
 
     /// A certificate file: a relative path of plain segments ending
     /// `.crt`, in `tar`'s escape quoting, so a byte outside printable ASCII
-    /// is written as a backslash and three octal digits.
+    /// is written as a backslash and three octal digits. A backslash
+    /// starts nothing else.
     fn ca_member(&mut self, line: usize, member: &str) -> Result<(), DefinitionError> {
         self.seen.push("ca-member");
         let member_ok = member.strip_suffix(".crt").is_some()
             && is_word(member, |c| {
                 c.is_ascii_alphanumeric() || "/._=+-\\".contains(c)
+            })
+            && member.split('\\').skip(1).all(|after| {
+                matches!(
+                    after.as_bytes(),
+                    [b'0'..=b'3', b'0'..=b'7', b'0'..=b'7', ..]
+                )
             })
             && !member
                 .split('/')
@@ -812,10 +819,16 @@ impl Parser {
     }
 }
 
-/// Whether `version` is one exact Debian version: starting with a digit,
-/// of the characters Debian allows, so with none that make a pattern.
+/// Whether `version` is one exact Debian version: an optional epoch of
+/// digits and a colon, then a version starting with a digit, of the
+/// characters Debian allows, so with none that make a pattern.
 pub(crate) fn exact_version(version: &str) -> bool {
-    version.starts_with(|c: char| c.is_ascii_digit())
+    let upstream = match version.split_once(':') {
+        Some((epoch, rest)) if is_word(epoch, |c| c.is_ascii_digit()) => rest,
+        Some(_) => return false,
+        None => version,
+    };
+    upstream.starts_with(|c: char| c.is_ascii_digit())
         && is_word(version, |c| {
             c.is_ascii_alphanumeric() || ".+~:-".contains(c)
         })
@@ -825,7 +838,7 @@ pub(crate) fn exact_version(version: &str) -> bool {
 /// if `filename` is a path under `pool/` of plain segments of the
 /// characters a pool path holds, whose file is
 /// `<name>_<version>_<architecture>.deb` with the version's epoch left
-/// out; `None` otherwise. The pin file's reader and the resolver that
+/// out, and `version` is exact ([`exact_version`]); `None` otherwise. The pin file's reader and the resolver that
 /// writes it both read pool file names with it, so a row the resolver
 /// binds is one the reader accepts.
 pub(crate) fn pool_arch<'file>(
@@ -833,6 +846,9 @@ pub(crate) fn pool_arch<'file>(
     name: &str,
     version: &str,
 ) -> Option<&'file str> {
+    if !exact_version(version) {
+        return None;
+    }
     let path = filename.strip_prefix("pool/")?;
     let plain = is_word(path, |c| c.is_ascii_alphanumeric() || "/._+~-".contains(c))
         && !path

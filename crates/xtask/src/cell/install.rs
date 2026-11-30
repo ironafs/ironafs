@@ -46,6 +46,11 @@ pub(crate) enum InstallViolation {
     NotDownloaded {
         file: String,
     },
+    /// The staged files were measured with a pinned file name more than
+    /// once.
+    Repeated {
+        file: String,
+    },
     /// The signed index lists no record for the pin, or one with another
     /// pool file name or SHA-256.
     NotInIndex {
@@ -98,6 +103,7 @@ impl fmt::Display for InstallViolation {
                 "{file} is {found} bytes, but the signed index lists {expected}"
             ),
             Self::NotDownloaded { file } => write!(formatter, "{file} was not downloaded"),
+            Self::Repeated { file } => write!(formatter, "{file} was measured more than once"),
             Self::NotInIndex { file } => write!(
                 formatter,
                 "the snapshot's signed index does not list {file} as pinned"
@@ -300,8 +306,9 @@ pub(crate) fn sizes<'pin>(
 }
 
 /// Compares the downloaded files with the pins: every pinned file must be
-/// present with its pinned digest and the size the signed index lists,
-/// and nothing else may be.
+/// present once, with its pinned digest and the size the signed index
+/// lists, and nothing else may be. Every violation is reported, a wrong
+/// digest and a wrong size of the same file both.
 pub(crate) fn compare_downloads(
     expected: &[(&PackagePin, u64)],
     measured: &[Measured],
@@ -309,23 +316,27 @@ pub(crate) fn compare_downloads(
     let mut violations = Vec::new();
     for (pin, size) in expected {
         let file = pin.local_file();
-        match measured.iter().find(|measured| measured.file == file) {
-            None => violations.push(InstallViolation::NotDownloaded { file }),
-            Some(found) if found.sha256 != pin.sha256 => {
-                violations.push(InstallViolation::HashMismatch {
-                    file,
-                    expected: pin.sha256,
-                    found: found.sha256,
-                });
-            }
-            Some(found) if found.size != *size => {
-                violations.push(InstallViolation::SizeMismatch {
-                    file,
-                    expected: *size,
-                    found: found.size,
-                });
-            }
-            Some(_) => {}
+        let mut found = measured.iter().filter(|measured| measured.file == file);
+        let Some(first) = found.next() else {
+            violations.push(InstallViolation::NotDownloaded { file });
+            continue;
+        };
+        if found.next().is_some() {
+            violations.push(InstallViolation::Repeated { file: file.clone() });
+        }
+        if first.sha256 != pin.sha256 {
+            violations.push(InstallViolation::HashMismatch {
+                file: file.clone(),
+                expected: pin.sha256,
+                found: first.sha256,
+            });
+        }
+        if first.size != *size {
+            violations.push(InstallViolation::SizeMismatch {
+                file,
+                expected: *size,
+                found: first.size,
+            });
         }
     }
     for measured in measured {
@@ -432,13 +443,14 @@ fn left_behind(
 /// download directories at their defaults, no root or one tool's own
 /// directories, peer and host verification not turned off, none of the
 /// options that let apt accept an unsigned, insecure or weakly signed
-/// archive turned on, no proxy or TLS material, and no hook beyond the
-/// image's own. It reads settings, not what apt accepts. It does not read
-/// where apt finds its signature verifier, its methods or `dpkg` (the
-/// top-level `Dir::Bin` settings), so it does not establish that
-/// signature verification is intact. These checks
-/// observe the live builder, not the committed image, and do not inspect
-/// trust material such as keyrings at their existing paths. Every
+/// archive turned on, no proxy or TLS material, and, under the keys it
+/// recognizes as hooks, no hook command beyond the image's own. It reads
+/// settings, not what apt accepts. It does not read where apt finds its
+/// signature verifier, its methods or `dpkg` (the top-level `Dir::Bin`
+/// settings), so it does not establish that signature verification is
+/// intact. These checks observe the live builder, not the committed
+/// image, and do not inspect trust material such as keyrings at their
+/// existing paths. Every
 /// container and image is recorded in `state` before it is created.
 ///
 /// # Errors
@@ -447,7 +459,7 @@ fn left_behind(
 /// or version violation, [`Failure::OtherSources`] for an apt source
 /// present after the removal or before the commit, [`Failure::AptConfig`]
 /// for a configuration the install changed,
-/// [`Failure::ArchiveNotVerified`] for a download that warns,
+/// [`Failure::AptReported`] for a download that warns,
 /// [`Failure::NotRegular`] for a download that is a link or not a regular
 /// file, and the first failed step or check otherwise.
 pub(crate) fn install(

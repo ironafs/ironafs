@@ -58,15 +58,18 @@ pub(crate) enum Failure {
         /// The end of the step's error output, unless the step is secret.
         detail: String,
     },
-    /// apt's archive update reported an unsigned, unverified or stale
-    /// archive; the line it reported.
-    ArchiveNotVerified(String),
+    /// An apt step reported an unverified source, an error, a warning or a
+    /// notice, even with a zero exit status: the step, and the first line
+    /// it reported.
+    AptReported { step: &'static str, line: String },
     /// The builder has apt sources other than the cell's before the
     /// download, or any at all after the sources were removed; every one
     /// listed.
     OtherSources(Vec<String>),
     /// The image's apt configuration weakens TLS or the signature check,
-    /// or moves the sources; the line of `apt-config dump` that does.
+    /// or moves the sources: the key of the line of `apt-config dump` that
+    /// does, never its value, which may hold a credential; or the
+    /// directory setting the dump does not hold.
     AptConfig(String),
     /// A download directory holds links or files that are not regular;
     /// every one listed. Nothing was read from it.
@@ -146,9 +149,10 @@ impl fmt::Display for Failure {
                 }?;
                 write!(formatter, ":\n{detail}")
             }
-            Self::ArchiveNotVerified(line) => write!(
+            Self::AptReported { step, line } => write!(
                 formatter,
-                "apt could not verify the snapshot archive's signature: {line}"
+                "step {step} reported an unverified source, an error, a warning or a notice: \
+                 {line}"
             ),
             Self::OtherSources(sources) => write!(
                 formatter,

@@ -327,8 +327,9 @@ fn percent_decode(text: &str) -> Option<String> {
 ///
 /// # Errors
 ///
-/// Returns the first failed step or check. Output on the print step's
-/// error stream is [`Failure::Stderr`], whatever its exit status.
+/// Returns the first failed step or check. A print step that exits
+/// nonzero is [`Failure::Step`]; output on the error stream of one that
+/// exits zero is [`Failure::Stderr`].
 pub(crate) fn pin(
     run: &mut impl Run,
     def: &Definition,

@@ -391,6 +391,31 @@ fn parse_ca_member_outside_its_directory_reports_malformed() {
 }
 
 #[test]
+fn parse_ca_member_with_a_malformed_escape_reports_malformed() {
+    let accepted = format!("{}ca-member mozilla/F\\305\\221.crt\n", committed());
+    assert!(parse(&accepted).is_ok());
+    for member in [
+        // A backslash is only ever the start of three octal digits for one
+        // byte: tar writes no other escape for these names.
+        "mozilla/x\\.crt",
+        "mozilla/x\\30.crt",
+        "mozilla/x\\38a.crt",
+        "mozilla/x\\400.crt",
+        "mozilla/x\\\\101.crt",
+    ] {
+        let text = format!("{}ca-member {member}\n", committed());
+
+        assert_eq!(
+            errors(&text),
+            vec![DefinitionError::Malformed {
+                line: text.lines().count()
+            }],
+            "{member}"
+        );
+    }
+}
+
+#[test]
 fn parse_ca_package_not_architecture_independent_reports_malformed() {
     let text = committed().replace(
         "ca-certificates_20250419_all.deb",
@@ -617,6 +642,37 @@ fn exact_version_refuses_patterns_and_other_characters() {
     for version in ["", "1.*", "a1", ">=1", "1 2", "1/2", "1_2"] {
         assert!(!super::exact_version(version), "{version}");
     }
+}
+
+#[test]
+fn exact_version_refuses_an_epoch_that_is_not_a_number_or_has_no_version() {
+    assert!(super::exact_version("12:1.0"));
+    for version in ["1x:1.0", "1.0:1.0", "1-1:1.0", "1:", "1:a1", "1::1"] {
+        assert!(!super::exact_version(version), "{version}");
+    }
+}
+
+#[test]
+fn pool_arch_refuses_a_version_whose_epoch_is_not_a_number() {
+    let file = "pool/main/k/krb5/krb5-kdc_1.21.3_amd64.deb";
+
+    assert_eq!(super::pool_arch(file, "krb5-kdc", "1x:1.21.3"), None);
+    assert_eq!(super::pool_arch(file, "krb5-kdc", "x:1.21.3"), None);
+}
+
+#[test]
+fn parse_ca_package_with_a_malformed_epoch_reports_malformed() {
+    let text = committed().replace(
+        "ca-package ca-certificates 20250419 ",
+        "ca-package ca-certificates 1x:20250419 ",
+    );
+    let line = text
+        .lines()
+        .position(|line| line.starts_with("ca-package"))
+        .unwrap()
+        + 1;
+
+    assert_eq!(errors(&text), vec![DefinitionError::Malformed { line }]);
 }
 
 /// The entries the CA bootstrap added to the pin file, as `source` picks

@@ -126,6 +126,16 @@ fn release_malformed_line_is_refused() {
     );
 }
 
+#[test]
+fn release_continuation_before_any_field_is_refused() {
+    let orphan = format!(" continued\n{}", release());
+
+    assert_eq!(
+        release_entry(orphan.as_bytes(), "trixie", "main/binary-arm64/Packages"),
+        Err(IndexError::ReleaseMalformed { line: 1 })
+    );
+}
+
 const CA_RECORD: &str = "Package: ca-certificates\n\
 Version: 20250419\n\
 Installed-Size: 390\n\
@@ -275,6 +285,24 @@ fn parse_packages_malformed_records_are_refused() {
             "{prefix}"
         );
     }
+}
+
+#[test]
+fn parse_packages_continuation_before_a_records_first_field_is_refused() {
+    // At the start of the index, and at the start of the second record.
+    let first = format!(" continued\n{}", two_records());
+    let second = format!("{CA_RECORD}\n continued\n{KDC_RECORD}");
+
+    assert_eq!(
+        parse_packages(first.as_bytes()),
+        Err(IndexError::PackagesMalformed { line: 1 })
+    );
+    assert_eq!(
+        parse_packages(second.as_bytes()),
+        Err(IndexError::PackagesMalformed {
+            line: CA_RECORD.lines().count() + 2
+        })
+    );
 }
 
 #[test]

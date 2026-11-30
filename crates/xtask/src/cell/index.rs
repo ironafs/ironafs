@@ -184,8 +184,9 @@ pub(crate) fn signers(stdout: &[u8]) -> Result<Vec<String>, IndexError> {
 ///
 /// # Errors
 ///
-/// Returns [`IndexError::ReleaseMalformed`] for text that is not UTF-8 or
-/// a line that is not a field or a well-formed hash entry,
+/// Returns [`IndexError::ReleaseMalformed`] for text that is not UTF-8, a
+/// line that is not a field or a well-formed hash entry, or a continuation
+/// line before the first field,
 /// [`IndexError::WrongSuite`] for another suite, and
 /// [`IndexError::ReleaseEntry`] unless exactly one entry names `path`.
 pub(crate) fn release_entry(
@@ -197,9 +198,13 @@ pub(crate) fn release_entry(
     let mut names = Vec::new();
     let mut entries = Vec::new();
     let mut in_sha256 = false;
+    let mut field_read = false;
     for (index, line) in text.lines().enumerate() {
         let number = index + 1;
         if let Some(entry) = line.strip_prefix(' ') {
+            if !field_read {
+                return Err(IndexError::ReleaseMalformed { line: number });
+            }
             if in_sha256 {
                 let parsed =
                     hash_entry(entry).ok_or(IndexError::ReleaseMalformed { line: number })?;
@@ -212,6 +217,7 @@ pub(crate) fn release_entry(
             .filter(|(name, _)| is_field_name(name.as_bytes()))
             .ok_or(IndexError::ReleaseMalformed { line: number })?;
         let value = value.trim();
+        field_read = true;
         in_sha256 = name.eq_ignore_ascii_case("SHA256");
         if name.eq_ignore_ascii_case("Codename") || name.eq_ignore_ascii_case("Suite") {
             names.push(value.to_owned());
@@ -313,7 +319,8 @@ impl Fields {
 /// Parses a `Packages` index, already checked against the signed release.
 ///
 /// Records are separated by empty lines. A field line is `<name>: <value>`
-/// and a line starting with a space or tab continues the field before it.
+/// and a line starting with a space or tab continues the field before it;
+/// a record cannot start with one.
 /// Field names are matched without regard to case. Only the fields
 /// [`Record`] holds are read; each of those must appear at most once in a
 /// record, on one line, as one word.
@@ -321,7 +328,8 @@ impl Fields {
 /// # Errors
 ///
 /// Returns [`IndexError::PackagesMalformed`] naming the line of a field
-/// that is not well formed, or of a record missing a required field or
+/// that is not well formed, of a continuation line with no field before it
+/// in its record, or of a record missing a required field or
 /// holding a malformed one, and [`IndexError::DuplicateRecord`] for a
 /// package, version and architecture listed twice.
 pub(crate) fn parse_packages(bytes: &[u8]) -> Result<Index, IndexError> {
@@ -329,8 +337,9 @@ pub(crate) fn parse_packages(bytes: &[u8]) -> Result<Index, IndexError> {
     let mut fields = Fields::default();
     let mut start = None;
     // Whether the last field line read was one of the record's own, which
-    // may not continue.
+    // may not continue, and whether the record has a field line yet.
     let mut held = false;
+    let mut field_read = false;
     for (offset, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
         let number = offset + 1;
         if line.is_empty() {
@@ -338,6 +347,7 @@ pub(crate) fn parse_packages(bytes: &[u8]) -> Result<Index, IndexError> {
                 finish_record(&mut index, std::mem::take(&mut fields), first)?;
             }
             held = false;
+            field_read = false;
             continue;
         }
         start.get_or_insert(number);
@@ -345,7 +355,7 @@ pub(crate) fn parse_packages(bytes: &[u8]) -> Result<Index, IndexError> {
             .first()
             .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
         {
-            if held {
+            if held || !field_read {
                 return Err(IndexError::PackagesMalformed { line: number });
             }
             continue;
@@ -360,6 +370,7 @@ pub(crate) fn parse_packages(bytes: &[u8]) -> Result<Index, IndexError> {
             return Err(malformed);
         }
         held = false;
+        field_read = true;
         if let Some(slot) = fields.slot(name) {
             let value = rest
                 .get(1..)

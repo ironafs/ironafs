@@ -372,7 +372,7 @@ fn run_step_is_run_bytes_read_as_text() {
 }
 
 #[test]
-fn checked_output_refuses_any_error_output_whatever_the_exit() {
+fn checked_output_refuses_error_output_with_a_zero_exit() {
     let mut run = FakeRun::strict();
     run.script(
         "probe",
@@ -387,6 +387,30 @@ fn checked_output_refuses_any_error_output_whatever_the_exit() {
         Err(Failure::Stderr {
             step: "probe",
             line: "W: first".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn checked_output_secret_step_withholds_its_error_output() {
+    let mut run = FakeRun::strict();
+    run.script(
+        "ktadd",
+        Ran {
+            stderr: b"KEY=abcd\n".to_vec(),
+            ..ok(b"")
+        },
+    );
+    let step = Step {
+        secret: true,
+        ..Step::new("ktadd", ["exec"])
+    };
+
+    assert_eq!(
+        checked_output(&mut run, &step),
+        Err(Failure::Stderr {
+            step: "ktadd",
+            line: "(output withheld: secret step)".to_owned(),
         })
     );
 }

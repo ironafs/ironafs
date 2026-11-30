@@ -3,8 +3,9 @@
 
 //! The pinned archive as the only apt source of a builder container: the
 //! sources text is generated, never configured; the image's apt
-//! configuration is checked for anything that weakens TLS or the
-//! signature check; APT reaches the snapshot's host through the run-local
+//! configuration is checked for the settings [`check_apt_config`] reads
+//! that would weaken TLS or the signature check, which are not all the
+//! settings apt reads; APT reaches the snapshot's host through the run-local
 //! CA bundle; and the signed index is verified in code, with `sqv` and the
 //! image's archive keyring, before any package is looked up in it.
 
@@ -321,7 +322,7 @@ pub(crate) fn check_apt_update(ran: &Ran) -> Result<(), Failure> {
 /// # Errors
 ///
 /// Returns [`Failure::Step`] for a failed step and
-/// [`Failure::ArchiveNotVerified`] naming the first such line.
+/// [`Failure::AptReported`] naming the step and the first such line.
 pub(crate) fn check_apt(name: &'static str, ran: &Ran) -> Result<(), Failure> {
     require_success(&Step::new(name, []), ran)?;
     let stdout = String::from_utf8_lossy(&ran.stdout);
@@ -331,7 +332,10 @@ pub(crate) fn check_apt(name: &'static str, ran: &Ran) -> Result<(), Failure> {
         .chain(stderr.lines())
         .find(|line| UNVERIFIED.iter().any(|marker| line.contains(marker)))
     {
-        Some(line) => Err(Failure::ArchiveNotVerified(line.to_owned())),
+        Some(line) => Err(Failure::AptReported {
+            step: name,
+            line: line.to_owned(),
+        }),
         None => Ok(()),
     }
 }
@@ -449,12 +453,15 @@ fn is_hook(key: &str) -> bool {
 /// the step `step`, that sets a proxy or TLS material, turns peer or host
 /// verification off, accepts an unsigned or weakly signed archive, moves
 /// the sources, the lists or the downloads, sets a root or one tool's own
-/// directories, or runs a hook command the pinned image does not.
+/// directories, or runs, under a key [`is_hook`] recognizes as a hook, a
+/// command the pinned image does not. It reads only these settings, not
+/// what apt accepts: a hook under a key [`is_hook`] does not recognize,
+/// or a setting not named here, passes.
 ///
 /// # Errors
 ///
-/// Returns [`Failure::AptConfig`] naming the first such line, or a
-/// directory setting the dump does not hold, and
+/// Returns [`Failure::AptConfig`] naming the key of the first such line,
+/// never its value, or a directory setting the dump does not hold, and
 /// [`Failure::UnexpectedOutput`] naming `step` for a line that is not
 /// `<key> "<value>";`.
 pub(crate) fn check_apt_config(step: &'static str, dump: &str) -> Result<(), Failure> {
@@ -497,7 +504,7 @@ pub(crate) fn check_apt_config(step: &'static str, dump: &str) -> Result<(), Fai
             || overridden
             || hook;
         if refused {
-            return Err(Failure::AptConfig(line.to_owned()));
+            return Err(Failure::AptConfig(key.to_owned()));
         }
     }
     match DIRECTORIES
