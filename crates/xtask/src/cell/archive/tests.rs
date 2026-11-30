@@ -1697,3 +1697,303 @@ fn check_apt_refuses_a_diagnostic_on_either_stream_whatever_else_is_printed() {
         },
     );
 }
+
+/// `name` with each letter in a case `source` picks: apt matches its keys
+/// without regard to case.
+fn any_case(source: &mut Source, name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if source.bool() {
+                c.to_ascii_uppercase()
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
+        .collect()
+}
+
+/// `lines` in an order `source` picks.
+fn shuffled(source: &mut Source, mut lines: Vec<String>) -> Vec<String> {
+    for at in (1..lines.len()).rev() {
+        let other = source.usize_in(0..=at);
+        lines.swap(at, other);
+    }
+    lines
+}
+
+/// The directory settings apt must keep, with their defaults, as the
+/// pinned image's dump holds them.
+const DEFAULT_DIRECTORIES: [(&str, &str); 8] = [
+    ("Dir", "/"),
+    ("Dir::State", "var/lib/apt"),
+    ("Dir::State::lists", "lists/"),
+    ("Dir::Cache", "var/cache/apt"),
+    ("Dir::Cache::archives", "archives/"),
+    ("Dir::Etc", "etc/apt"),
+    ("Dir::Etc::sourcelist", "sources.list"),
+    ("Dir::Etc::sourceparts", "sources.list.d"),
+];
+
+/// The image's cache cleaning hook command.
+const CLEAN: &str = "rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb \
+                     /var/cache/apt/*.bin || true";
+
+/// An accepted dump: every directory setting at its default, the image's
+/// hooks, verification left on, insecure archives refused, and settings
+/// the check does not read, with keys in any case and lines in any order.
+fn accepted_dump(source: &mut Source) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for (key, value) in DEFAULT_DIRECTORIES {
+        lines.push(format!("{} \"{value}\";", any_case(source, key)));
+    }
+    for (key, value) in [
+        ("APT::Update::Post-Invoke", ""),
+        ("APT::Update::Post-Invoke::", CLEAN),
+        ("DPkg::Post-Invoke", ""),
+        ("DPkg::Post-Invoke::", CLEAN),
+        ("DPkg::Pre-Install-Pkgs", ""),
+        (
+            "DPkg::Pre-Install-Pkgs::",
+            "/usr/sbin/dpkg-preconfigure --apt || true",
+        ),
+    ] {
+        if source.bool() {
+            lines.push(format!("{} \"{value}\";", any_case(source, key)));
+        }
+    }
+    for key in [
+        "Acquire::https::Verify-Peer",
+        "Acquire::https::snapshot.debian.org::Verify-Host",
+    ] {
+        if source.bool() {
+            let flag = *source.pick(&["1", "true", "yes", "on"]);
+            let value = any_case(source, flag);
+            lines.push(format!("{} \"{value}\";", any_case(source, key)));
+        }
+    }
+    for key in [
+        "Acquire::AllowInsecureRepositories",
+        "Acquire::AllowWeakRepositories",
+        "Acquire::AllowDowngradeToInsecureRepositories",
+        "APT::Get::AllowUnauthenticated",
+    ] {
+        if source.bool() {
+            let flag = *source.pick(&["0", "false", "no", "off"]);
+            let value = any_case(source, flag);
+            lines.push(format!("{} \"{value}\";", any_case(source, key)));
+        }
+    }
+    for _ in 0..source.usize_in(0..=4) {
+        let key = *source.pick(&[
+            "APT::Architecture",
+            "Acquire::GzipIndexes",
+            "Acquire::Retries",
+            "Binary::apt::APT::Color",
+            "Binary::apt::DPkg::Lock::Timeout",
+            "Dir::Cache::pkgcache",
+        ]);
+        lines.push(format!("{key} \"{}\";", word(source, 8)));
+    }
+    shuffled(source, lines)
+}
+
+fn dump_text(lines: &[String]) -> String {
+    lines
+        .iter()
+        .fold(String::new(), |text, line| text + line + "\n")
+}
+
+#[test]
+fn check_apt_config_accepts_a_dump_that_keeps_every_check() {
+    Property::new("check_apt_config: a dump that keeps every check is accepted").check(
+        accepted_dump,
+        |lines| {
+            assert_eq!(check_apt_config(&dump_text(lines)), Ok(()));
+        },
+    );
+}
+
+/// A dump with one setting that weakens a check, or one line that is not a
+/// setting, or a directory setting missing, and the refusal it must get.
+fn refused_dump(source: &mut Source) -> (Vec<String>, Failure) {
+    let mut lines = accepted_dump(source);
+    let value = word(source, 8);
+    let line = match source.usize_in(0..=7) {
+        0 => {
+            let key = *source.pick(&[
+                "Acquire::http::Proxy",
+                "Acquire::https::Proxy::snapshot.debian.org",
+                "Acquire::https::CaInfo",
+                "Acquire::https::CaPath",
+                "Acquire::https::CrlFile",
+                "Acquire::https::IssuerCert",
+                "Acquire::https::SslCert",
+                "Acquire::https::SslKey",
+                "Acquire::https::SslForceVersion",
+            ]);
+            format!("{} \"{value}\";", any_case(source, key))
+        }
+        1 => {
+            let key = *source.pick(&[
+                "Acquire::https::Verify-Peer",
+                "Acquire::https::snapshot.debian.org::Verify-Host",
+            ]);
+            let flag = *source.pick(&["0", "false", "no", "off", "", "maybe"]);
+            format!("{} \"{flag}\";", any_case(source, key))
+        }
+        2 => {
+            let key = *source.pick(&[
+                "Acquire::AllowInsecureRepositories",
+                "Acquire::AllowWeakRepositories",
+                "Acquire::AllowDowngradeToInsecureRepositories",
+                "APT::Get::AllowUnauthenticated",
+            ]);
+            let flag = *source.pick(&["1", "true", "yes", "on", "", "maybe"]);
+            format!("{} \"{flag}\";", any_case(source, key))
+        }
+        3 => {
+            let (key, default) = *source.pick(&DEFAULT_DIRECTORIES);
+            format!("{} \"{default}x{value}\";", any_case(source, key))
+        }
+        4 => {
+            let key = *source.pick(&[
+                "RootDir",
+                "Binary::apt-get::RootDir",
+                "Binary::apt::Dir",
+                "Binary::apt-get::Dir::State::lists",
+                "Binary::apt-helper::Dir::Cache::archives",
+            ]);
+            format!("{} \"/{value}\";", any_case(source, key))
+        }
+        5 => {
+            let key = *source.pick(&[
+                "APT::Update::Pre-Invoke::",
+                "APT::Update::Post-Invoke::",
+                "APT::Update::Post-Invoke-Success::",
+                "DPkg::Pre-Invoke::",
+                "DPkg::Post-Invoke::",
+                "DPkg::Pre-Install-Pkgs::",
+            ]);
+            format!("{} \"/tmp/{value}\";", any_case(source, key))
+        }
+        6 => {
+            let at = source.usize_in(0..=lines.len());
+            let bad = (*source.pick(&[
+                "not a setting",
+                "Dir \"/\"",
+                "Dir /;",
+                "Two words \"x\";",
+                " \"x\";",
+            ]))
+            .to_owned();
+            lines.insert(at, bad);
+            return (
+                lines,
+                Failure::UnexpectedOutput {
+                    step: "apt-config dump",
+                    line: at + 1,
+                },
+            );
+        }
+        _ => {
+            let (key, _) = *source.pick(&DEFAULT_DIRECTORIES);
+            let prefix = format!("{} \"", key.to_ascii_lowercase());
+            lines.retain(|line| !line.to_ascii_lowercase().starts_with(&prefix));
+            return (lines, Failure::AptConfig(format!("{key} is not set")));
+        }
+    };
+    let at = source.usize_in(0..=lines.len());
+    lines.insert(at, line.clone());
+    (lines, Failure::AptConfig(line))
+}
+
+#[test]
+fn check_apt_config_refuses_a_dump_that_weakens_a_check() {
+    Property::new("check_apt_config: a weakened, unreadable or incomplete dump is refused").check(
+        refused_dump,
+        |(lines, refusal)| {
+            assert_eq!(check_apt_config(&dump_text(lines)).as_ref(), Err(refusal));
+        },
+    );
+}
+
+#[test]
+fn check_apt_config_any_text_gives_an_answer_not_a_panic() {
+    Property::new("check_apt_config: arbitrary text never panics").check(
+        |source| {
+            let mut text = dump_text(&accepted_dump(source)).into_bytes();
+            for _ in 0..source.usize_in(0..=4) {
+                let at = source.usize_in(0..=text.len() - 1);
+                text[at] = *source.pick(&[b'\n', b' ', b'"', b';', b':', 0xff, b'x']);
+            }
+            text.extend(source.bytes(0..=16));
+            String::from_utf8_lossy(&text).into_owned()
+        },
+        |text| match check_apt_config(text) {
+            Ok(()) | Err(Failure::AptConfig(_)) => {}
+            Err(Failure::UnexpectedOutput { step, .. }) => assert_eq!(step, "apt-config dump"),
+            Err(other) => panic!("{other:?}"),
+        },
+    );
+}
+
+/// Measurements of distinct files, and the `MEASURE` output that prints
+/// them.
+fn measurements(source: &mut Source) -> (Vec<Measured>, Vec<String>) {
+    let count = source.usize_in(1..=6);
+    let mut measured = Vec::new();
+    let mut lines = Vec::new();
+    for position in 0..count {
+        let directory = *source.pick(&["/run/ironafs-cell-packages/", "/run/ironafs-cell-ca/", ""]);
+        let file = format!(
+            "{}{position}{}",
+            source.pick(&["", "."]),
+            source.pick(&["_1.2-3_amd64.deb", ".deb", "%3a", "+x~y"])
+        );
+        let size = source.u64();
+        let sha256 = Digest(std::array::from_fn(|_| source.u8()));
+        lines.push(format!("{size} {sha256}  {directory}{file}"));
+        measured.push(Measured { file, size, sha256 });
+    }
+    (measured, lines)
+}
+
+#[test]
+fn parse_measured_reads_back_every_measurement() {
+    Property::new("parse_measured: every printed measurement is read back exactly").check(
+        measurements,
+        |(measured, lines)| {
+            assert_eq!(parse_measured("m", &dump_text(lines)), Ok(measured.clone()));
+        },
+    );
+}
+
+#[test]
+fn parse_measured_refuses_a_line_that_is_not_a_measurement() {
+    Property::new("parse_measured: a line that is not a measurement is refused").check(
+        |source| {
+            let (_, mut lines) = measurements(source);
+            let at = source.usize_in(0..=lines.len() - 1);
+            let (size, rest) = lines[at].split_once(' ').unwrap();
+            let (digest, path) = rest.split_once("  ").unwrap();
+            lines[at] = match source.usize_in(0..=5) {
+                0 => format!("x{size} {digest}  {path}"),
+                1 => format!("-1 {digest}  {path}"),
+                2 => format!("{size} {}  {path}", digest.get(1..).unwrap()),
+                3 => format!("{size} g{}  {path}", digest.get(1..).unwrap()),
+                4 => format!("{size} {digest} {path}"),
+                _ => format!("{size} {digest}  /run/ironafs-cell-packages/"),
+            };
+            (lines, at + 1)
+        },
+        |(lines, line)| {
+            assert_eq!(
+                parse_measured("m", &dump_text(lines)),
+                Err(Failure::UnexpectedOutput {
+                    step: "m",
+                    line: *line
+                })
+            );
+        },
+    );
+}

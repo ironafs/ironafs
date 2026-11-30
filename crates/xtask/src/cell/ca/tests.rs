@@ -8,6 +8,8 @@ use super::{
     BUILD, CaError, DOWNLOADS, FETCH, LIST, apt_options, check_index, compare_members,
     listed_members,
 };
+use ironafs_test_support::{Property, Source};
+
 use crate::cell::definition::{CaPin, Digest, parse};
 use crate::cell::index::parse_packages;
 use crate::cell::{archive, install};
@@ -174,4 +176,112 @@ fn fetch_is_capped_at_the_pinned_size_and_read_only_from_its_staged_copy() {
         "{FETCH}"
     );
     assert!(!FETCH.contains("mkdir -p"), "{FETCH}");
+}
+
+/// Distinct certificate file names, as `tar` lists them with its escape
+/// quoting: some in a subdirectory, some with an escaped byte.
+fn members(source: &mut Source) -> Vec<String> {
+    let count = source.usize_in(1..=8);
+    (0..count)
+        .map(|position| {
+            let directory = *source.pick(&["mozilla/", "mozilla/extra/", ""]);
+            let escape = *source.pick(&["", "\\305\\221", "_=+-."]);
+            format!("{directory}C{position}{escape}.crt")
+        })
+        .collect()
+}
+
+/// A package listing that names `members` under the certificate directory
+/// in the given order, among directories and files elsewhere.
+fn listing(source: &mut Source, members: &[String]) -> String {
+    let mut lines: Vec<String> = members
+        .iter()
+        .map(|member| format!("./usr/share/ca-certificates/{member}"))
+        .collect();
+    let others = [
+        "./",
+        "./usr/share/ca-certificates/",
+        "./usr/share/ca-certificates/mozilla/",
+        "./usr/sbin/update-ca-certificates",
+        "./usr/share/doc/ca-certificates/examples/Local_Root_CA.crt",
+        "./etc/ssl/certs/ca.crt",
+    ];
+    for _ in 0..source.usize_in(0..=6) {
+        let at = source.usize_in(0..=lines.len());
+        lines.insert(at, (*source.pick(&others)).to_owned());
+    }
+    lines
+        .iter()
+        .fold(String::new(), |text, line| text + line + "\n")
+}
+
+/// The pinned members, in byte order as the pin file holds them, and a
+/// listing that names them in a seeded order.
+fn pinned_and_listed(source: &mut Source) -> (CaPin, Vec<String>, String) {
+    let mut listed = members(source);
+    let turn = source.usize_in(0..=listed.len() - 1);
+    listed.rotate_left(turn);
+    let text = listing(source, &listed);
+    let mut sorted = listed.clone();
+    sorted.sort();
+    (
+        CaPin {
+            members: sorted,
+            ..pin()
+        },
+        listed,
+        text,
+    )
+}
+
+#[test]
+fn listed_members_reads_back_every_listed_certificate_file() {
+    Property::new("listed_members: the certificate files are read back in order").check(
+        pinned_and_listed,
+        |(pin, listed, text)| {
+            assert_eq!(&listed_members(text), listed);
+            assert_eq!(compare_members(pin, &listed_members(text)), Ok(()));
+        },
+    );
+}
+
+#[test]
+fn compare_members_refuses_a_missing_extra_or_repeated_file() {
+    Property::new("compare_members: a missing, unpinned or repeated file is refused").check(
+        |source| {
+            let (pin, mut listed, _) = pinned_and_listed(source);
+            let kind = source.usize_in(0..=2);
+            let at = source.usize_in(0..=listed.len() - 1);
+            let expected = match kind {
+                0 => CaError::Members {
+                    missing: vec![listed.remove(at)],
+                    extra: vec![],
+                },
+                1 => {
+                    let unpinned = "mozilla/Unpinned.crt".to_owned();
+                    listed.insert(at, unpinned.clone());
+                    CaError::Members {
+                        missing: vec![],
+                        extra: vec![unpinned],
+                    }
+                }
+                _ => {
+                    let repeated = listed[at].clone();
+                    listed.push(repeated.clone());
+                    CaError::Members {
+                        missing: vec![],
+                        extra: vec![repeated],
+                    }
+                }
+            };
+            let text = listing(source, &listed);
+            (pin, text, expected)
+        },
+        |(pin, text, expected)| {
+            assert_eq!(
+                compare_members(pin, &listed_members(text)).as_ref(),
+                Err(expected)
+            );
+        },
+    );
 }

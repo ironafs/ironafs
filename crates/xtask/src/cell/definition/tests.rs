@@ -3,7 +3,9 @@
 
 //! Tests for the pin file grammar and its refusals.
 
-use super::{Arch, DefinitionError, Digest, PackagePin, parse};
+use ironafs_test_support::{Property, Source};
+
+use super::{Arch, CaPin, DefinitionError, Digest, PackagePin, parse};
 
 const FILESERVER: &str = "openafs-fileserver";
 
@@ -614,4 +616,193 @@ fn exact_version_refuses_patterns_and_other_characters() {
     for version in ["", "1.*", "a1", ">=1", "1 2", "1/2", "1_2"] {
         assert!(!super::exact_version(version), "{version}");
     }
+}
+
+/// A digest of bytes `source` picks.
+fn any_digest(source: &mut Source) -> Digest {
+    Digest(std::array::from_fn(|_| source.u8()))
+}
+
+/// The entries the CA bootstrap added to the pin file, as `source` picks
+/// them: the snapshot's release, the CA package, the bundle and the
+/// distinct certificate files.
+#[derive(Debug)]
+struct Added {
+    release: Digest,
+    ca: CaPin,
+    /// The `ca-member` lines' order in the file.
+    listed: Vec<String>,
+    /// The pin file: the committed one with these entries in place of its
+    /// own, in an order `source` picks.
+    text: String,
+}
+
+fn added(source: &mut Source) -> Added {
+    let version = format!("{}.{}", source.u16(), source.u8());
+    let count = source.usize_in(1..=6);
+    let listed: Vec<String> = (0..count)
+        .map(|position| {
+            let directory = *source.pick(&["mozilla/", "mozilla/extra/", ""]);
+            let name = *source.pick(&["Root", "F\\305\\221", "A_B=C+D-E.F"]);
+            format!("{directory}{name}{position}.crt")
+        })
+        .collect();
+    let mut members = listed.clone();
+    members.sort();
+    let ca = CaPin {
+        name: "ca-certificates".to_owned(),
+        filename: format!("pool/main/c/ca-certificates/ca-certificates_{version}_all.deb"),
+        version,
+        size: source.u64_in(1..=u64::MAX),
+        sha256: any_digest(source),
+        bundle: any_digest(source),
+        members,
+    };
+    let release = any_digest(source);
+    let mut lines = vec![
+        format!("snapshot-release {release}"),
+        format!(
+            "ca-package {} {} {} {} {}",
+            ca.name, ca.version, ca.size, ca.sha256, ca.filename
+        ),
+        format!("ca-bundle {}", ca.bundle),
+    ];
+    lines.extend(listed.iter().map(|member| format!("ca-member {member}")));
+    for _ in 0..source.usize_in(0..=3) {
+        let at = source.usize_in(0..=lines.len());
+        lines.insert(at, (*source.pick(&["", "# a comment", "   "])).to_owned());
+    }
+    let turn = source.usize_in(0..=lines.len() - 1);
+    lines.rotate_left(turn);
+    let kept = without_lines(&without_lines(&committed(), "snapshot-release "), "ca-");
+    let text = lines.iter().fold(kept, |text, line| text + line + "\n");
+    Added {
+        release,
+        ca,
+        listed,
+        text,
+    }
+}
+
+#[test]
+fn parse_reads_back_the_release_and_ca_entries_it_is_given() {
+    Property::new("parse: the release and CA entries are read back exactly").check(
+        added,
+        |added| {
+            let definition = parse(&added.text).unwrap();
+            assert_eq!(definition.snapshot.release, added.release);
+            assert_eq!(definition.ca, added.ca);
+        },
+    );
+}
+
+#[test]
+fn parse_refuses_a_bad_repeated_or_missing_release_or_ca_entry() {
+    Property::new("parse: a bad, repeated or missing release or CA entry is refused").check(
+        |source| {
+            let added = added(source);
+            let word: String = source
+                .ascii_string(6)
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .collect();
+            let ca = &added.ca;
+            let package = |size: &str, filename: &str| {
+                format!(
+                    "ca-package {} {} {size} {} {filename}",
+                    ca.name, ca.version, ca.sha256
+                )
+            };
+            let (line, expected): (String, fn(usize, &str) -> DefinitionError) = match source
+                .usize_in(0..=7)
+            {
+                0 => {
+                    let member = match source.usize_in(0..=5) {
+                        0 => format!("../{word}.crt"),
+                        1 => format!("mozilla//{word}.crt"),
+                        2 => format!("/{word}.crt"),
+                        3 => format!("mozilla/{word}.pem"),
+                        4 => format!("mozilla/{word}*.crt"),
+                        _ => format!("mozilla/./{word}.crt"),
+                    };
+                    (format!("ca-member {member}"), |line, _| {
+                        DefinitionError::Malformed { line }
+                    })
+                }
+                1 => {
+                    let member = source.pick(&added.listed).clone();
+                    (format!("ca-member {member}"), |line, text| {
+                        DefinitionError::Duplicate {
+                            line,
+                            what: text.to_owned(),
+                        }
+                    })
+                }
+                2 => {
+                    let size = *source.pick(&["0", "x", "-1", "18446744073709551616"]);
+                    (package(size, &ca.filename), |line, _| {
+                        DefinitionError::Malformed { line }
+                    })
+                }
+                3 => {
+                    let filename = ca.filename.replace("_all.deb", "_amd64.deb");
+                    (package(&ca.size.to_string(), &filename), |line, _| {
+                        DefinitionError::Malformed { line }
+                    })
+                }
+                4 => (package(&ca.size.to_string(), &ca.filename), |line, _| {
+                    DefinitionError::Duplicate {
+                        line,
+                        what: "ca-package".to_owned(),
+                    }
+                }),
+                5 => {
+                    let key = *source.pick(&["ca-bundle", "snapshot-release"]);
+                    let digest = any_digest(source).to_string();
+                    let short = digest.get(1..).unwrap().to_owned();
+                    (format!("{key} {short}"), |line, _| {
+                        DefinitionError::BadDigest { line }
+                    })
+                }
+                6 => {
+                    let key = *source.pick(&["ca-bundle", "snapshot-release"]);
+                    (format!("{key} {}", any_digest(source)), |line, text| {
+                        DefinitionError::Duplicate {
+                            line,
+                            what: text.split(' ').next().unwrap().to_owned(),
+                        }
+                    })
+                }
+                _ => {
+                    let key =
+                        *source.pick(&["snapshot-release", "ca-package", "ca-bundle", "ca-member"]);
+                    let text = without_lines(&added.text, &format!("{key} "));
+                    return (text, vec![DefinitionError::Missing(key)]);
+                }
+            };
+            let text = format!("{}{line}\n", added.text);
+            let number = text.lines().count();
+            (text, vec![expected(number, &line)])
+        },
+        |(text, expected)| assert_eq!(&errors(text), expected),
+    );
+}
+
+#[test]
+fn parse_any_change_to_a_pin_file_gives_an_answer_not_a_panic() {
+    Property::new("parse: arbitrary changes to a pin file never panic").check(
+        |source| {
+            let mut text: Vec<char> = added(source).text.chars().collect();
+            for _ in 0..source.usize_in(1..=6) {
+                let at = source.usize_in(0..=text.len() - 1);
+                text[at] = *source.pick(&[' ', '/', '.', '*', '\u{e9}', '\n', '0', 'x']);
+            }
+            text.into_iter().collect::<String>()
+        },
+        |text| {
+            if let Err(errors) = parse(text) {
+                assert_ne!(errors, vec![]);
+            }
+        },
+    );
 }
