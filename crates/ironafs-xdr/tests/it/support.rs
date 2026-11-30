@@ -69,6 +69,17 @@ pub(crate) fn encoded<T: Encode + MessageType + ?Sized>(value: &T) -> Result<Vec
     Ok(out)
 }
 
+/// Checks the caller's buffer after an encode error or unwind.
+///
+/// # Panics
+///
+/// Panics if the buffer holds bytes or its address or capacity changed.
+#[track_caller]
+pub(crate) fn assert_empty_in_place(out: &Vec<u8>, before: (*const u8, usize)) {
+    assert!(out.is_empty(), "caller buffer must end empty");
+    assert_eq!((out.as_ptr(), out.capacity()), before);
+}
+
 /// Encodes a `sealed` value: `encode` refuses a secret-bearing message.
 pub(crate) fn sealed_bytes(sealed: &Sealed<'_>) -> Vec<u8> {
     encoded(sealed).unwrap()
