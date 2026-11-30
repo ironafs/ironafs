@@ -135,6 +135,15 @@ pub(crate) struct Record {
     pub(crate) md5: Option<[u8; 16]>,
 }
 
+/// Why the index holds no record of a pool file ([`Index::pool_file`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unbound {
+    /// No record for the package, version and architecture.
+    NoRecord,
+    /// The record for them has another pool file name.
+    OtherPoolFile,
+}
+
 /// A `Packages` index, verified against the signed release before it was
 /// read, keyed by package, version and architecture.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -150,6 +159,33 @@ impl Index {
             version.to_owned(),
             architecture.to_owned(),
         ))
+    }
+
+    /// The record for exactly this package, version and architecture,
+    /// whose pool file name is `filename`. Every caller that binds a pin
+    /// or a printed row to the index looks it up here, then applies its
+    /// own size and digest checks to the record.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Unbound::NoRecord`] if the index has no record for the
+    /// package, version and architecture, and [`Unbound::OtherPoolFile`]
+    /// if it has one with another pool file name.
+    pub(crate) fn pool_file(
+        &self,
+        package: &str,
+        version: &str,
+        architecture: &str,
+        filename: &str,
+    ) -> Result<&Record, Unbound> {
+        let record = self
+            .get(package, version, architecture)
+            .ok_or(Unbound::NoRecord)?;
+        if record.filename == filename {
+            Ok(record)
+        } else {
+            Err(Unbound::OtherPoolFile)
+        }
     }
 }
 

@@ -280,10 +280,8 @@ pub(crate) fn sizes<'pin>(
     let mut sized = Vec::new();
     let mut violations = Vec::new();
     for pin in pins {
-        match index.get(&pin.name, &pin.version, pin.deb_arch()) {
-            Some(record)
-                if record.filename == pin.filename && record.sha256 == Some(pin.sha256) =>
-            {
+        match index.pool_file(&pin.name, &pin.version, pin.deb_arch(), &pin.filename) {
+            Ok(record) if record.sha256 == Some(pin.sha256) => {
                 if record.size > PACKAGE_LIMIT {
                     violations.push(InstallViolation::TooLarge {
                         file: pin.local_file(),

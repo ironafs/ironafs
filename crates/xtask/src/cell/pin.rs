@@ -15,7 +15,7 @@ use super::archive::prepare;
 use super::definition::{
     Arch, Definition, Digest, PackagePin, REQUIRED, hex_bytes, is_package_name, pool_arch,
 };
-use super::index::Index;
+use super::index::{Index, Unbound};
 use super::runtime::{Run, Step, checked_output};
 use super::state::{RunDir, State};
 
@@ -244,15 +244,16 @@ pub(crate) fn resolve(
                 architecture: row.architecture.clone(),
             }));
         }
-        let Some(record) = index.get(&row.name, &row.version, &row.architecture) else {
-            return Err(bind(BindError::NoRecord { file }));
+        let record = match index.pool_file(&row.name, &row.version, &row.architecture, &row.pool) {
+            Ok(record) => record,
+            Err(Unbound::NoRecord) => return Err(bind(BindError::NoRecord { file })),
+            Err(Unbound::OtherPoolFile) => {
+                return Err(bind(BindError::RecordDiffers {
+                    file,
+                    field: "pool file name",
+                }));
+            }
         };
-        if record.filename != row.pool {
-            return Err(bind(BindError::RecordDiffers {
-                file,
-                field: "pool file name",
-            }));
-        }
         if record.size != row.size {
             return Err(bind(BindError::RecordDiffers {
                 file,
