@@ -162,10 +162,15 @@ and 3, and Claude Code wrote the change.
 
 - **The owner's answer, verbatim, 2026-11-29:** "Well, so many hands had
   a hand in it, we should make an exception..."
-- **Applied as:** a fresh DeepSeek `deepseek-flash` session, at high,
-  reads the whole change as §3 step 8's whole-change read and holds the
-  independent seat by this departure. No family that wrote none of the
-  change has reviewed it. The whole-change read of §3
+- **The owner's choice of seat, verbatim, 2026-11-29:** "We can use
+  codex, is it an S class, can we use sol 6.2?" The change is class P,
+  whose GPT pin is `gpt-6.2-sol` at high (§2); the read runs at xhigh,
+  above the pin, because the change decides what counts as untrusted
+  input.
+- **Applied as:** a fresh codex `gpt-6.2-sol` session at xhigh, not the
+  session that wrote fix rounds 2 and 3, reads the whole change as §3
+  step 8's whole-change read and holds the independent seat by this
+  departure. No family that wrote none of the change has reviewed it. The whole-change read of §3
 step 8, owed because the change went through three fix rounds, is the
 same review.
 
