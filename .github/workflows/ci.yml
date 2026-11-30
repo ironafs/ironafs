@@ -21,6 +21,7 @@ defaults:
 
 env:
   NEXTEST_VERSION: '0.9.151'
+  NEXTEST_SHA256_X86_64: 1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4
   NEXTEST_SHA256_AARCH64: 3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd
 
 jobs:
@@ -125,13 +126,6 @@ jobs:
       - &install-nextest
         name: Install cargo-nextest
         run: |
-          curl() {
-            if [[ "$(uname -m)" == x86_64 ]]; then
-              printf 'PLANT: curl reached on x86_64\n' >&2
-              exit 99
-            fi
-            command curl "$@"
-          }
           arch=$(uname -m)
           case "$arch" in
             x86_64) archive_sha256=${NEXTEST_SHA256_X86_64:-} ;;
