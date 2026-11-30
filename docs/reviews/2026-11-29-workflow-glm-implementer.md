@@ -21,7 +21,12 @@ patch protocol issue (#282). A fresh read at `fd9953c` passed with eight
 minors; fix round 11 (`6431711` and the commit that updates this record)
 fixes seven of them and leaves the eighth, the unfilled issue number,
 open until that issue is filed. Under the stop rule no further review
-round follows.
+round followed. The branch then merged main a third time, at `8c0cbad`
+(`06bfc0b`); GLM's scoped check of that merge and of this record's new
+sections passed with seven record minors; the patch protocol issue was
+filed as #282 and its number filled in (`f2e4a2a`); and a record-only fix
+round, with the owner's permission, fixed the seven (`5ebda4c`), verified
+by the same seat, whose four new minors were then fixed (`da229f0`).
 
 ## What changed
 
@@ -858,7 +863,10 @@ does not cover the final tree. The fresh reads at `0112369` and
 
 GLM's fresh read at `fd9953c` passed at `glm-5.4`, high, a calibrated pin,
 and GLM has no text in the change. Every change after it is a recorded
-fix of that seat's own minor findings (fix round 11), so under ADR 0002,
+fix of that seat's own minor findings (fix round 11, and the fixes after
+the record-only round's verification) or a change the same seat verified
+(the third merge's `README.md` table and this record's new sections, at
+`472d3ed`, and the record-only round, at `5ebda4c`), so under ADR 0002,
 as amended by ADR 0003, its verdict covers the candidate tree, and it is
 also step 8's whole-change read. If the target base or head moves again,
 step 8's pin refresh applies. The review credit is:
