@@ -118,8 +118,10 @@ question from the implementation.
    researching or auditing IronAFS code, specifications or documents.
 5. **Models.** The barred sources are never in a prompt, and their files,
    functions and internal identifiers are never named in a brief. A lane
-   with web access is not sent to them. No IronAFS text names them
-   either.
+   with web access is not sent to them. No IronAFS text names their
+   files, functions or internal identifiers either. Naming the two
+   excluded categories, as this ADR and a brief's exclusion do, names
+   nothing inside them.
 6. **No specification from source.** ADR 0001's specification-from-source
    procedure is never used on the barred sources, by any session.
 7. **What the allowed sources leave open is measured.** A behaviour the
@@ -214,6 +216,17 @@ libfuse's implementation files:
 - **C6** (Firm) keeps its meaning. Its point 3 names ADR 0001's
   specification-from-source session as the only route for rxkad's
   behaviour; that is AFS source, which this ADR does not touch.
+- **N31** (Firm) keeps its meaning. Its point 2 bars interface-definition
+  files as a route for a wire fact; `docs/specs/README.md`, "Sources and
+  provenance", rule 3, reads those as the interface definitions of an AFS
+  or Rx implementation, and classes an operating system's published
+  headers as DOCUMENTATION (rule 2). The kernel's UAPI headers, registered
+  with their allowlisted passages (E70, E71, E74), stay a source of FUSE
+  facts, as decision 1, point 2, says, and that guide now says so beside
+  N31's two restatements.
+- **The constraint on sources** (overview, constraint 5) and, in part 3,
+  the project rules of the Context and O22, point 8, point to this ADR
+  beside ADR 0001, as a correction that changes no decision of ADR 0004.
 
 ## Consequences
 
@@ -221,13 +234,16 @@ libfuse's implementation files:
   `CONTRIBUTING.md`, `AI.md`, the pull request and design-question
   templates, the `review-lanes`, `rust-review`, `phase-lifecycle`,
   `land-change` and `wire-format` skills, `docs/specs/README.md`,
-  `docs/research/README.md` and `docs/adr/README.md`. Register row E70's
+  `docs/research/README.md`, `docs/adr/README.md`, and ADRs 0002 and
+  0004 at the points that state the source rule. Register row E70's
   note and the FUSE codec's source list now point to it. The Review
   section lists every file and its disposition.
 - A FUSE question the published interface does not answer costs a
   measurement on a Linux venue (`docs/workflow.md` §5), not a lookup. The
-  FUSE codec's open questions are already written that way
-  (`docs/specs/fuse-codec.md`, section 13, Q1 to Q4).
+  FUSE codec's open questions Q1 to Q4 (`docs/specs/fuse-codec.md`,
+  section 13) each name the observation that would settle them; Q1's
+  entry-type values and Q4's answer to a refused INIT gain theirs in this
+  change.
 - Where a measurement gates work, the measurement issue is linked as a
   blocker of the first work that depends on it (`docs/workflow.md` §3,
   step 3).
@@ -280,53 +296,108 @@ list; R3, no source in prompts; R4, specifications from source. Also
 searched: the "not read" notes, the "contains no code from" statements,
 the similarity audit, and pointers to ADR 0001.
 
-**Searches.** EXECUTED by the maintainer's session at `8c0cbad`, in its
-worktree of this branch, at 2026-11-30T14:32:47Z: `git grep -n -i -F -e
-'<key>'` for each key: `AF_RXRPC`, `kafs`, `AuriStor`, `don't copy`,
-`dont-copy`, `Facts, not expression`, `other implementations and
-observed behaviour`, `source in prompts`, `model's prompt`, `in a
-prompt`, `Specs from source`, `specification from source`,
-`specifications from source`, `from source`, `not read`, `was read`,
-`ADR 0001`, `0001`, `contains no code`, `no code from`, `ported`,
-`translated`, `clean-room`, `clean room`, `similarity audit`, `IPL`.
-Result: 154 files with a hit, the output held for the pre-landing record
-(criterion 3). The search left out Rust source files: re-run by the author
-at 2026-11-30T14:42Z over every tracked file at `8c0cbad`, 20 of the 26
-keys gave the same lines, and the other six (`not read`, `was read`,
-`ADR 0001`, `0001`, `ported`, `IPL`) added lines in Rust files only. Of
-those, one points to ADR 0001 (`crates/xtask/src/cell.rs`, line 9, "Test
-tools and test data"); the rest use the words in another sense. That
-file is in the inventory below. The keys `ported`, `IPL` and `0001` also
-match inside other words and numbers ("supported", "multiple", hex
-values); a file whose only hits are of that kind is listed under "Other
-search hits".
+**Searches.** Three runs, each `git grep -n -i -F -e '<key>'`, once per
+key:
 
-**Discovery pass.** INSPECTED at `8c0cbad`: a read in full of every
-tracked text file other than source code, fixtures and historical records,
-in seven slices (the fourth redone in four parts): 89 files, each with its
-hits. The files: `.cargo/config.toml`, `.claude/settings.json`, the six
-skills under `.claude/skills/`, `.config/nextest.toml`, `.editorconfig`,
+- EXECUTED by the maintainer's session at `8c0cbad`, in its worktree of
+  this branch, at 2026-11-30T14:32:47Z, with the path scope `-- .
+  ':!*.rs'` (Rust source files left out), for the keys `AF_RXRPC`,
+  `kafs`, `AuriStor`, `don't copy`, `dont-copy`, `Facts, not
+  expression`, `other implementations and observed behaviour`, `source
+  in prompts`, `model's prompt`, `in a prompt`, `Specs from source`,
+  `specification from source`, `specifications from source`, `from
+  source`, `not read`, `was read`, `ADR 0001`, `0001`, `contains no
+  code`, `no code from`, `ported`, `translated`, `clean-room`, `clean
+  room`, `similarity audit`, `IPL`. Result: 154 files with a hit.
+- EXECUTED by the author at 2026-11-30T14:42Z on the same development
+  machine, `git grep -n -i -F -e '<key>' 8c0cbad` for the same 26 keys,
+  over every tracked file. 20 keys gave the same lines; the other six
+  (`not read`, `was read`, `ADR 0001`, `0001`, `ported`, `IPL`) added
+  lines in Rust files only. Of those, one points to ADR 0001
+  (`crates/xtask/src/cell.rs`, line 9, "Test tools and test data"); the
+  rest use the words in another sense.
+- EXECUTED by the maintainer's session at `76e1709` (this proposal's
+  first head) at 2026-11-30T14:53:57Z, over all tracked files, with the
+  26 keys and five more: `don't-copy`, `were read`, `implementation's
+  source`, `ADR 0007` and `libfuse`. The new keys hit no file outside
+  this inventory except in another sense (`crates/xtask/cell/pins.txt`,
+  `crates/xtask/src/cell/definition.rs`, `crates/ironafs-fuse/src/request.rs`:
+  "were read" of image digests or bytes) or in historical records.
+
+The output of each run is held for the pre-landing record (criterion 3).
+The keys `ported`, `IPL` and `0001` also match inside other words and
+numbers ("supported", "multiple", hex values); a file whose only hits are
+of that kind is listed under "Other search hits".
+
+**Discovery pass.** INSPECTED at `8c0cbad`, on 2026-11-30, by Claude
+Code subagents on the Sonnet tier, dispatched by the maintainer's
+session: seven readers, one per size-balanced slice of a list of 89
+files. The slice-4 reader scanned seven of its twelve files by keyword
+instead of reading them; its report was voided, and that slice was read
+again in full by four further readers, each recording the last line it
+read of every file. Every report states that its files were read to the
+end and lists each file's hits. The list was built from `git ls-files` at
+`8c0cbad`, leaving out Rust source, `Cargo.lock`, images and binaries,
+shell and Python scripts, fixture and corpus directories,
+`docs/reviews/`, the notes in `docs/research/` (its `README.md` kept),
+`LICENSES/`, and these data files: `fuzz/seeds/**`,
+`crates/ironafs-os/sites.json`, `crates/ironafs-xdr/tests/refusal-cases.txt`,
+`crates/xtask/cell/pins.txt` and `LICENSE`. The 89 files:
+`.cargo/config.toml`, `.claude/settings.json`, the six skills under
+`.claude/skills/`, `.config/nextest.toml`, `.editorconfig`,
 `.gitattributes`, `.github/CODEOWNERS`, the four files in
-`.github/ISSUE_TEMPLATE/`,
-`.github/dependabot.yml`, `.github/pull_request_template.md`,
-`.github/workflows/ci.yml`, `.gitignore`, `AGENTS.md`, `AI.md`,
-`CLAUDE.md`, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `Cargo.toml`,
-`LICENSING.md`, `README.md`, `REUSE.toml`, `SECURITY.md`,
-`TRADEMARKS.md`, `clippy.toml`, the fifteen `Cargo.toml` and `clippy.toml`
-files under `crates/`, `deny.toml`, `docs/README.md`, every file in
-`docs/adr/`, `docs/coding-standards.md`, `docs/provenance.md`,
-`docs/research/README.md`, every file in `docs/specs/`,
-`docs/workflow.md`, `fuzz/Cargo.toml`, `fuzz/deny.toml`,
+`.github/ISSUE_TEMPLATE/`, `.github/dependabot.yml`,
+`.github/pull_request_template.md`, `.github/workflows/ci.yml`,
+`.gitignore`, `AGENTS.md`, `AI.md`, `CLAUDE.md`, `CODE_OF_CONDUCT.md`,
+`CONTRIBUTING.md`, `Cargo.toml`, `LICENSING.md`, `README.md`,
+`REUSE.toml`, `SECURITY.md`, `TRADEMARKS.md`, `clippy.toml`, the fifteen
+`Cargo.toml` and `clippy.toml` files under `crates/`, `deny.toml`,
+`docs/README.md`, every file in `docs/adr/`, `docs/coding-standards.md`,
+`docs/provenance.md`, `docs/research/README.md`, every file in
+`docs/specs/`, `docs/workflow.md`, `fuzz/Cargo.toml`, `fuzz/deny.toml`,
 `fuzz/rust-toolchain.toml` and `rust-toolchain.toml`.
 
-**Read by the author.** INSPECTED at `8c0cbad`, read in full: every file
-this change edits, `README.md`, ADR 0001 and `docs/adr/template.md`. Read at
-each hit and its section, with the discovery pass's full read: every
-other file of the inventory. `docs/specs/README.md`: read in full except
-the register rows, of which E61, E62 and E70 to E74 were read.
+**Read by the author.** INSPECTED at `8c0cbad`, by the author of this
+proposal:
 
-**Inventory.** Put there by: S, a search hit (its keys); K, property 7's
-list of known restatements in issue #279; D, the discovery pass. Rules:
+- Read in full: every file this change edits (the specifications
+  `docs/specs/fuse-codec.md` and `docs/specs/vfs-contract.md` and ADRs
+  0002 and 0004 excepted, below), `docs/specs/README.md` with every row
+  of its register, `README.md`, ADR 0001, `docs/adr/template.md`,
+  `crates/xtask/src/cell.rs`, the two commit-message fixtures under
+  `crates/xtask/tests/fixtures/trailers/`, and the five data files the
+  discovery pass left out: `crates/ironafs-os/sites.json`,
+  `crates/ironafs-xdr/tests/refusal-cases.txt`,
+  `crates/xtask/cell/pins.txt`, `LICENSE` (byte for byte
+  `LICENSES/GPL-3.0-or-later.txt`, the licence text) and the 30 seeds
+  under `fuzz/seeds/` (as bytes). None of the data files states or points
+  to a superseded rule; `pins.txt` pins the OpenAFS packages the test
+  cell runs, under "Test tools and test data", unchanged.
+- Read at each hit and its section only, with the discovery pass's full
+  read behind them: ADRs 0002, 0004 (all five files), 0005 and 0006,
+  `docs/specs/fuse-codec.md` (sections 1 to 4 and 11 to 14),
+  `docs/specs/vfs-contract.md` (section 12), and the other
+  specifications in the inventory.
+- Read at each hit only, with no full read by anyone for this proposal:
+  the historical records (`docs/reviews/`, the notes in `docs/research/`)
+  and the files under "Other search hits". Their disposition does not
+  depend on their content: a historical record is never rewritten, and a
+  hit inside another word states no rule. A paraphrase in them is not
+  excluded by this record.
+
+**What criterion 3 still owes.** After the owner accepts this ADR's text
+and the dated acceptance edits are on the head, issue #279's criterion 3
+repeats the sweep on that head: the searches, with the widened keys
+above, over every tracked file; the full-file discovery read of the list
+above and of every changed or added path; a full read, INSPECTED, of
+every file of the inventory, historical records included, so that each
+disposition rests on a full read; the libfuse uses with their lines; and
+the per-actor check.
+
+**Inventory.** Put there by: S, a search hit on the passage concerned;
+S*, search hits on other passages only (another sense, or inside other
+words), so the passage concerned was missed by the searches; K, property
+7's list of known restatements in issue #279; D, the discovery pass. Rules:
 R1 to R4 as above; NR, a "not read" note; NC, a "contains no code from"
 statement; SA, the similarity audit; P, a pointer to ADR 0001.
 
@@ -337,24 +408,26 @@ close.
 | File | Put there by | What it states or points to | Disposition |
 |---|---|---|---|
 | `AGENTS.md` | S, K, D | R1, R2, R3, P: "Don't copy" and the "Start here" pointer | Updated: the "Don't copy" rule gains the two sources, the no-read rule, the allowed sources and measurement; "Start here" points to ADR 0007 too |
-| `CONTRIBUTING.md` | S, K, D | R1, R2, R3, P: "Don't copy" | Updated: the stricter rule for the two sources; people who know the kernel's FUSE code stay welcome |
-| `AI.md` | S, K, D | R1, P: the owner's provenance check | Updated: the check covers the two sources |
+| `CONTRIBUTING.md` | S, K, D | R1, R2, R3, P: "Don't copy" | Updated: the stricter rule for the two sources, with their files, functions and internal identifiers named in no IronAFS text; people who know the kernel's FUSE code stay welcome |
+| `AI.md` | S, K, D | R1, P: the owner's provenance check | Updated: nothing from the two sources goes in, and they were not read for the change |
 | `.github/pull_request_template.md` | S, K, D | R1, P: the contributor's statement | Updated: the statement covers the two sources |
 | `.github/ISSUE_TEMPLATE/design.yml` | S, K, D | R1, R3, P | Updated: do not quote or name the two sources' internals |
-| `docs/specs/README.md` | S, K, D | R1 to R4, NR, P: "Sources and provenance" (heading, opening, rule 3), register rows E62 and E70, published conformance corpora, point 1 | Updated: heading and opening name ADR 0007; rule 3 gains a bullet; rows E62 and E70 point to ADR 0007; the corpora's "Nothing from" list gains the two sources |
-| `docs/specs/fuse-codec.md` | S, K, D | NR: section 12 | Annotated: the two sources are never read for it (ADR 0007), and open questions are measured |
+| `docs/specs/README.md` | S, K, D | R1 to R4, NR, P: "Sources and provenance" (heading, opening, rule 3, rule 14), register rows E62 and E70, published conformance corpora, point 1 | Updated: heading and opening name ADR 0007; rule 3 gains a bullet; rule 3's and rule 14's restatements of ADR 0004, N31, point 2, say which interface-definition files they mean and that the registered UAPI headers stay a FUSE source; rows E62 and E70 point to ADR 0007; the corpora's "Nothing from" list gains the two sources. The other register rows (read in full) hold only exclusions of AFS material and retrieval notes |
+| `docs/specs/fuse-codec.md` | S, K, D | NR: section 12; section 13, Q1 and Q4 | Annotated: the two sources are never read for it (ADR 0007). Q1 names what settles the entry-type values, and Q4 the observation of a refused INIT (decision 1, point 7) |
 | `docs/specs/vfs-contract.md` | S, K, D | NR: section 12 | Annotated: the two sources are never read for it (ADR 0007) |
-| `docs/research/README.md` | S, K, D | R1, R2, R4, P | Updated: no note reads or names the two sources; FUSE questions are measured |
+| `docs/research/README.md` | S, K, D | R1, R2, R4, P | Updated: no note reads the two sources or names their files, functions or internal identifiers; FUSE questions are measured |
 | `docs/adr/README.md` | S, K, D | R1, NC, P: the firm rule's wording; ADR 0001's index row | Updated: the firm rule names ADRs 0001 and 0007; a row for 0007, `proposed`. ADR 0001's index title is unchanged: it describes ADR 0001's own content, which is not rewritten; the row's status column changes at acceptance (criterion 3, PROPOSED) |
 | `docs/adr/0002-ai-use-and-attribution.md` | S, K, D | R3, R4, P: "Provenance of AI output", the brief rule | Annotated: one sentence after the brief rule points to ADR 0007; a correction entry in its Review section. Its decision is unchanged |
-| `.claude/skills/review-lanes/SKILL.md` | S, K, D | R1, R3, SA, P: brief template, item 7 | Updated: briefs never include, name or send a lane to the two sources; a FUSE brief states the exclusion; no audit against them |
-| `.claude/skills/rust-review/SKILL.md` | S, K, D | R1, P: item 5, and the opening pointer | Updated: item 5 covers the two sources; the opening names ADR 0007. Item 18's "never C Rx, ADR 0001" is linking, unchanged |
+| `.claude/skills/review-lanes/SKILL.md` | S, K, D | R1, R3, SA, P: brief template, item 7 | Updated: no seat is given, sent to or reads the two sources, and no brief names their files, functions or internal identifiers; a FUSE brief names the two categories, which names nothing inside them; no audit against them |
+| `.claude/skills/rust-review/SKILL.md` | S, K, D | R1, P: item 5, and the opening pointer | Updated: item 5, nothing from the two sources, which are not read either; the opening names ADR 0007. Item 18's "never C Rx, ADR 0001" is linking, unchanged |
 | `.claude/skills/phase-lifecycle/SKILL.md` | S, K, D | R2, R4, P: research | Updated: research never reads the two sources; FUSE questions are measured |
 | `.claude/skills/land-change/SKILL.md` | S, D | R1, P: the contributor's statement | Updated, as the pull request template |
 | `.claude/skills/wire-format/SKILL.md` | S, D | R2, P: the spec's sources | Annotated: "ADRs 0001 and 0007". Its test-data pointer (line 53) is "Test tools and test data", unchanged |
 | `README.md` | S, K, D | NC, R1, P: the Licence section | Updated: the statement names the kernel's FUSE implementation and libfuse. The order-of-work pointer (line 164) is rxkad's specification route, AFS source, unchanged |
 | `LICENSING.md` | S, K, D | NC, R1, R2, P | Updated, as `README.md`; the dependency pointer (line 72) is unchanged |
 | `docs/provenance.md` | S, K, D | NC, R1, P | Updated, as `README.md` |
+| `docs/adr/0004-architecture.md` | S, D | R1, R2, P: constraint 5 ("never from another implementation's code"); anti-goals; the clean-room rule as a Firm class; Review entries | Annotated: constraint 5 names ADR 0007; a correction entry in its Review section, changing no decision. The anti-goal ("from another AFS implementation") is AFS source, unchanged; the Firm class names the rule, not its content; Review entries: historical |
+| `docs/adr/0004-architecture-3-operations.md` | S, D | R1, R2, R4, P: Context, "Project rules that bind this part"; O15; O22, point 8; O45; O48; O50 | Annotated: the Context's project rule and O22, point 8, name ADR 0007 beside ADR 0001. O15, O45 and O48 (published material, observed behaviour, nothing from another implementation's source) stay true; O50's rxkad route is AFS source; unchanged |
 
 *Not changed.* Each states or points to a part of ADR 0001 this ADR
 leaves unchanged, states the rule in terms that stay true under it, or is
@@ -363,13 +436,11 @@ a record of what was read for one document.
 | File | Put there by | What it states or points to | Disposition, with reason |
 |---|---|---|---|
 | `docs/adr/0001-licence-and-dont-copy.md` | S, K, D | R1 to R4, SA, NC: the superseded ADR | Annotated by its status line at acceptance (property 6; criterion 3, PROPOSED). Its text is not rewritten |
-| `docs/adr/0004-architecture.md` | S, D | R1, R2, P: anti-goals, constraint 5, the clean-room rule as a Firm class; Review entries | Unchanged: it states the rule for AFS implementations, or in general terms ("never from another implementation's code") that stay true; its pointers reach ADR 0001, whose status line names ADR 0007 at acceptance. Review entries: historical |
 | `docs/adr/0004-architecture-1-core.md` | S, D | R2, R4, P: C6; libfuse material | Unchanged: C6, point 3's route is for rxkad (AFS source); C6, points 1 and 2, point to ADR 0001 as a whole. The libfuse uses rest on allowed sources ("libfuse material in live use", below) |
 | `docs/adr/0004-architecture-2-os-layers.md` | S, D | P (distribution, test tools), L19, point 1 (SMB); libfuse material | Unchanged: the pointers are to unchanged parts; L19 concerns SMB implementations. The libfuse uses rest on allowed sources ("libfuse material in live use", below); line 2039 is a rejected alternative, rule 21 |
-| `docs/adr/0004-architecture-3-operations.md` | S, D | R1, R2, R4, P: Context, O15, O22, point 8, O45, O48, O50 | Unchanged: "ADR 0001's rule" and the test-data and rxkad pointers reach ADR 0001; none states a closed list of barred sources |
-| `docs/adr/0004-architecture-4-negotiation.md` | S, D | R2, R4, NR, P: N25, point 5; N31 | Unchanged: both concern AFS sources and observation of AFS servers |
+| `docs/adr/0004-architecture-4-negotiation.md` | S, D | R2, R4, NR, P: N25, point 5; N31 | Unchanged: N25, point 5, concerns observation of AFS servers; N31's reading for the UAPI headers is recorded under "How this relates to ADR 0004", and `docs/specs/README.md` states it beside N31's restatements |
 | `docs/adr/0005-ironafs-os.md` | S, D | P: System Libraries, "Out of scope" (the kernel is not linked), "Releases"; "not read for this ADR" about documents | Unchanged: unchanged parts of ADR 0001; the platform classification stays whole (decision 1, point 3) |
-| `docs/adr/0006-rx-unprotected-packets.md` | D | R2: facts-only citation of the Rx draft | Unchanged: a citation practice for an AFS document, no rule about these sources |
+| `docs/adr/0006-rx-unprotected-packets.md` | D; S* only | R2: facts-only citation of the Rx draft | Unchanged: a citation practice for an AFS document, no rule about these sources |
 | `docs/adr/template.md` | D | "the don't-copy rule" as an example of a Firm decision | Unchanged: it names the rule's class, not its content; `docs/adr/README.md`'s wording, which it points to, is updated |
 | `docs/specs/template.md` | D | "No other implementation's source" (sources section) | Unchanged: true and general, and it points to `docs/specs/README.md`, "Sources and provenance", which is updated |
 | `TRADEMARKS.md` | D | a pointer to `README.md`'s Licence section | Unchanged: the section it points to is updated |
@@ -377,11 +448,11 @@ a record of what was read for one document.
 | `docs/coding-standards.md` | S, D | P: fixtures "reduced under ADR 0001" | Unchanged: "Test tools and test data" |
 | `.gitignore` | S, D | P: raw test material | Unchanged: "Test tools and test data" |
 | `deny.toml`, `fuzz/deny.toml`, `.claude/skills/add-dependency/SKILL.md` | S, D | P: the dependency policy | Unchanged: "Dependencies" |
-| `crates/xtask/src/cell.rs` | S (author's re-run only) | P: "Test tools and test data" (line 9) | Unchanged: an unchanged part |
+| `crates/xtask/src/cell.rs` | S (the all-file runs only) | P: "Test tools and test data" (line 9) | Unchanged: an unchanged part. Read in full by the author |
 | `docs/specs/callbacks.md`, `keepalive-and-server-time.md`, `directory-format.md`, `dns-client.md`, `rx.md`, `wire-time.md`, `vl-fs-read.md`, `volume-incarnation.md`, `xdr.md` (all in `docs/specs/`) | S, D | R1, R2, R4, NR, P: quotations of ADR 0004, C6 and N31; a "Don't copy" source row; "What was not used" | Unchanged: each is an AFS, Rx or DNS specification's record of what was read for it, and the decisions it keeps; none concerns FUSE, and each statement stays true |
 | `docs/specs/testing.md` | S, D | P, NR: corpora and synthetic inputs; its source list | Unchanged: "Test tools and test data" and "Third-party material"; a record of what was read |
-| `docs/specs/local-ipc.md`, `local-ipc-resources.md`, `local-ipc-windows.md`, `seams-and-scheduling.md`, `config-schema.md` (all in `docs/specs/`) | D (search hits on other lines only) | NR: "no other implementation's source" was read or used; config-schema's source list | Unchanged: records of what was read for each; none concerns FUSE |
-| `crates/xtask/tests/fixtures/trailers/41c3ab1.txt`, `ce1cb25.txt` | S | NC, P: copies of commit messages | Unchanged: test fixtures that hold historical commit messages |
+| `docs/specs/local-ipc.md`, `local-ipc-resources.md`, `local-ipc-windows.md`, `seams-and-scheduling.md`, `config-schema.md` (all in `docs/specs/`) | D; S* only | NR: "no other implementation's source" was read or used; config-schema's source list | Unchanged: records of what was read for each; none concerns FUSE |
+| `crates/xtask/tests/fixtures/trailers/41c3ab1.txt`, `ce1cb25.txt` | S | NC, P: copies of commit messages | Unchanged: test fixtures that hold historical commit messages. Read in full by the author |
 
 *Historical records,* never rewritten. Search hits with a match in the
 sense searched for: `docs/research/2026-11-18-driverless-afs-clients.md`,
@@ -425,14 +496,19 @@ fixtures under `crates/ironafs-xdr/tests/fixtures/reject/` (hex values),
 the like: the other 46 files with a hit there. No decision needed beyond
 this one; none states or points to a superseded rule.
 
-**Found by the discovery pass and by no search.** Each is a sign the
-search keys need widening, and the pre-landing sweep adds the keys named:
-`docs/adr/template.md` and the hyphenated "don't-copy"; `docs/specs/template.md`,
+**Missed by the first searches, found by the discovery pass.** For each,
+the first run's keys either did not hit the file or hit it only on other
+passages (S* above). Each is a sign the search keys need widening; the
+third run added the keys named, and the pre-landing sweep keeps them:
+`docs/adr/template.md` (no hit; "don't-copy", hyphenated);
+`docs/specs/template.md` (no hit; "implementation's source");
 `local-ipc.md`, `local-ipc-resources.md`, `local-ipc-windows.md` and
-`seams-and-scheduling.md` ("implementation's source", "were read", "is
-used"); `TRADEMARKS.md` (a pointer to the README's Licence section, which
-no key names); `docs/adr/0006-rx-unprotected-packets.md` ("for facts
-only"). Also, the searches left out Rust source files (above).
+`seams-and-scheduling.md` in `docs/specs/` (hits on other passages only;
+"implementation's source", "were read"); `TRADEMARKS.md` (no hit; a
+pointer to the README's Licence section, which no key names); and
+`docs/adr/0006-rx-unprotected-packets.md` (hits on other passages only,
+"ported" inside other words; its facts-only citation, "for facts only",
+is not a key). Also, the first run left out Rust source files (above).
 
 **libfuse material in live use.** Every use found rests on an allowed
 source (decision 1, point 2), so none carries a measurement gap and none
@@ -448,21 +524,51 @@ DRV-066, DRV-069, DRV-070 (published API documentation) and DRV-072
 are historical. The pre-landing sweep checks this list again (criterion
 3).
 
-**Per actor.** For each changed rule (R1 to R4 for the two sources, and
-decision 2):
+**Per actor.** For each changed rule, the instruction that carries it to
+each actor, at this proposal's head. The rules: C, not copied, ported,
+translated or generated from (decision 1, point 3); N, not read for any
+IronAFS work (point 4); A, the allowed sources and measurement (points 2
+and 7); P, never in a prompt, and no file, function or internal
+identifier named (point 5); S, no specification from source (point 6);
+D, no similarity audit (decision 2).
 
-- **The maintainer's session** reads `AGENTS.md` (through `CLAUDE.md`), the
-  skills, `docs/specs/README.md` and `docs/research/README.md`: each
-  states the new rule. Its briefs follow the `review-lanes` template, which
-  now carries the exclusion. Its private instructions are not tracked and
-  NOT INSPECTED here; `AI.md` says the rules they carry out are the public
+| Rule | The maintainer's session | Contributors and their agents |
+|---|---|---|
+| C | `AGENTS.md`; `rust-review`, item 5; the owner's check in `AI.md` | `AGENTS.md`; `CONTRIBUTING.md`; the pull request template and `land-change` (the statement); `rust-review`, item 5 |
+| N | `AGENTS.md`; `review-lanes`, brief template item 7 (every seat); `phase-lifecycle` (research) | `AGENTS.md`; `CONTRIBUTING.md`; the pull request template and `land-change` (the statement) |
+| A | `AGENTS.md`; `docs/specs/README.md`, rules 3 and 14; `phase-lifecycle`; `docs/research/README.md`; `wire-format` | the same files, and the design-question form's "Sources" field |
+| P | `AGENTS.md`; `review-lanes`, item 7 | `AGENTS.md`; `CONTRIBUTING.md`; the design-question form |
+| S | `docs/specs/README.md`, rule 3; `phase-lifecycle` | the same |
+| D | `review-lanes`, item 7; `docs/specs/README.md`, rule 3 | `docs/specs/README.md`, rule 3; audits are the maintainer's seats |
+
+- **The maintainer's session** loads `AGENTS.md` through `CLAUDE.md`. Of
+  the six skills, `review-lanes`, `rust-review`, `phase-lifecycle`,
+  `land-change` and `wire-format` state or point to the rule;
+  `add-dependency` concerns the dependency policy, which is unchanged,
+  and needs none. Its private instructions are not tracked and NOT
+  INSPECTED here; `AI.md` says the rules they carry out are the public
   ones.
-- **Contributors and their agents** read `AGENTS.md`, `CONTRIBUTING.md`,
-  the pull request and design-question templates and the `land-change`,
-  `rust-review`, `phase-lifecycle` and `wire-format` skills: each states
-  or points to the new rule. The statement a contributor makes in a pull
-  request covers the two sources.
-- **Bots:** Dependabot proposes dependency updates under the unchanged
-  dependency policy (`.github/dependabot.yml`), and CI runs the checks
-  (`.github/workflows/ci.yml`); neither reads, fetches or briefs any
-  source, and no `xtask` check implements the barred list. No change.
+- **Contributors' agents** follow `AGENTS.md` (Claude Code through
+  `CLAUDE.md`, `CONTRIBUTING.md` says) and the same skills, except
+  `review-lanes`, which is the maintainer's.
+- **Bots,** INSPECTED in `.github/workflows/ci.yml` and
+  `.github/dependabot.yml` at `8c0cbad`:
+  - CI checks out IronAFS's own repository (`actions/checkout`, pinned by
+    commit), downloads two tools as pinned release binaries checked by
+    SHA-256 (`cargo-deny`, `cargo-nextest`), installs the Rust toolchain
+    with rustup, installs `musl-tools` from the runner's package archive
+    and `gcc` in AlmaLinux 8 containers pinned by digest, builds the
+    workspace and its pinned dependencies, and runs
+    the tests on the runner's own kernel. Its checks read IronAFS's tree.
+    None of it fetches, reads or briefs the kernel's FUSE implementation
+    or libfuse's implementation files: rules C, N, P and S are not at
+    stake, and A and D are not CI's to apply. No change.
+  - Dependabot proposes version updates of the existing Cargo
+    dependencies and GitHub actions, each a pull request under the
+    unchanged dependency policy. The workspace has no third-party crate;
+    the fuzz crate pins `libfuzzer-sys` and the crates it brings, none of
+    them libfuse. A new dependency is the owner's decision with the
+    `add-dependency` checklist, whose hand check of bundled C would read
+    the bundled files: a crate that bundled libfuse's implementation
+    files could not be checked without the reading decision 1 bars. No
+    change.

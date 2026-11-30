@@ -796,7 +796,10 @@ None yet. Section 13 lists what is to be observed.
   negotiated minor must be decoded and answered, or refused per operation,
   before the Linux layer ships (5.4, point 10); STATX is done. READDIR's reply records need the
   directory-entry type values, which no registered source gives yet (the
-  uapi headers do not define them); the notifications, the extended
+  uapi headers do not define them). They are settled by registering an
+  allowed source that gives them (ADR 0007, decision 1, point 2), or by
+  observation: a READDIR reply that carries each candidate value, and the
+  entry type a program on the mount then reads back. The notifications, the extended
   attribute, sync and seek requests, the requests that change a volume, and
   the reserved operations follow. They block the Linux layer's read path
   (M2a-30), not this part. The kernel's answer to a notification for an
@@ -813,7 +816,9 @@ None yet. Section 13 lists what is to be observed.
   (M2a-30): a reply written to it, and the device's answer.
 - **Q4. A refused INIT.** No registered source says what the kernel does
   with an error reply to INIT. The layer aborts the connection after
-  sending it (M2a-30), so the outcome does not depend on the answer.
+  sending it (M2a-30), so the outcome does not depend on the answer. To
+  be observed at the first mount (M2a-30): an error reply written to
+  INIT, and what the device write and the mount then return.
 - **Q5. Fuzzing.** The fuzz target waits on the fuzz crate (issue #45).
 - **Q6. Register rows.** E73 and E72 overlap rows E62 and E63 of
   vfs-contract's register entries; when both land, the duplicates are

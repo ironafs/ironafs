@@ -87,7 +87,10 @@ Each of these is a failure even if the client otherwise works:
    limits apply to all of it (coding standards rules 1 to 3).
 5. **Sources.** IronAFS is written from published specifications and
    observed behaviour, never from another implementation's code
-   (ADR 0001). The available documents are uneven:
+   (ADR 0001). The Linux kernel's FUSE implementation and libfuse's
+   implementation files are not read at all
+   ([ADR 0007](0007-fuse-sources-not-read.md)). The available documents
+   are uneven:
    - the community Rx specification draft describes Rx but no security
      class `[DRV-084]`;
    - rxgk rests on two expired Internet-Drafts `[DRV-085]` `[DRV-086]`. The
@@ -1099,3 +1102,8 @@ The full record, with every finding and its disposition, is
       their agents alike through `check-deps` in `cargo xtask check`
       and CI, and a bot's pull request, such as a dependency update,
       meets the same check in CI.
+- **Correction, with ADR 0007 (#279):** constraint 5, and in part 3 the
+  Context's "Project rules that bind this part" and O22, point 8, point
+  to ADR 0007 beside ADR 0001, which it partly supersedes: the Linux
+  kernel's FUSE implementation and libfuse's implementation files are not
+  read. No decision of this ADR changed.

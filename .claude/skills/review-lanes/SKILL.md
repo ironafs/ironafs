@@ -148,9 +148,11 @@ and for implementer and fix-round briefs. A seat's brief then gives:
    include OpenAFS, AuriStor or kernel AFS/Rx source, or name their files, functions or internal
    identifiers (ADR 0001, "AI models"). The Linux kernel's FUSE
    implementation and libfuse's implementation files are never included,
-   named, fetched or read, by any seat (ADR 0007): a brief for FUSE work
-   states that exclusion and the allowed sources, and tells a lane with web
-   access not to fetch them. The protocol-milestone similarity
+   fetched or read, by any seat, and none of their files, functions or
+   internal identifiers is named (ADR 0007). A brief for FUSE work names
+   the two excluded categories as such, which names nothing inside them,
+   states the allowed sources, and tells a lane with web access not to
+   fetch them. The protocol-milestone similarity
    audit is a separate seat, run outside the repository; none runs against
    those two (ADR 0007, decision 2).
 8. **The check code goes last**, after the inlined artefact or file list, with

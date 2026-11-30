@@ -27,8 +27,8 @@ Cite a rule number in any `#[expect(..., reason)]`.
 5. **SPDX header** present and in the form of `LICENSING.md`, "File
    headers": `GPL-3.0-or-later`. Nothing from OpenAFS,
    AuriStor or kernel AFS/Rx source (ADR 0001's don't-copy rule), and
-   nothing read from the kernel's FUSE implementation or libfuse's
-   implementation files (ADR 0007); permissive
+   nothing from the kernel's FUSE implementation or libfuse's
+   implementation files, which are not read either (ADR 0007); permissive
    third-party material keeps its notices and gets a `docs/provenance.md` row
    in the same commit.
 6. **Structure** (rules 10–12): each new item sits with the subject whose

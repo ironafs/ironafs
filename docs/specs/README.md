@@ -220,7 +220,12 @@ Every specification ends with a Sources section. The rules come from
      stays an open question that names the measurement that would settle
      it. No similarity audit runs against them (ADR 0007, decision 2).
    - A wire fact is never taken from interface-definition files or
-     generated definitions, by any route (ADR 0004, N31, point 2).
+     generated definitions, by any route (ADR 0004, N31, point 2). These
+     are the interface definitions of an AFS or Rx implementation, as
+     above. An operating system's published headers are DOCUMENTATION
+     (rule 2): the kernel's UAPI headers, registered with their
+     allowlisted passages (E70, E71, E74), are a source of FUSE facts
+     (ADR 0007, decision 1, point 2).
 4. **Observed behaviour is recorded,** so that someone else can repeat it:
    - what was done, and what was seen;
    - the venue: the kind of peer and its released version, the client's
@@ -326,7 +331,10 @@ Every specification ends with a Sources section. The rules come from
       allowlisted passage or such a fixture confirms it.
     - Implementation history, interface-definition files, generated
       definitions, and live-cell captures holding credentials or private
-      data are never a route (N31, point 2).
+      data are never a route (N31, point 2). Interface-definition files
+      are those of rule 3; a registered UAPI header's allowlisted
+      passages are an allowlisted passage under this rule (ADR 0007,
+      decision 1, point 2).
 
 ## Labelling claims
 

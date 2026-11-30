@@ -83,8 +83,9 @@ agents follow.
 
   The Linux kernel's FUSE implementation and libfuse's implementation files
   (all of libfuse but its public headers and documentation) go further:
-  don't read them for any IronAFS work, and don't name their files or
-  functions in an issue, a review or a prompt. FUSE facts come from the
+  don't read them for any IronAFS work, and don't name their files,
+  functions or internal identifiers in an issue, a review, a prompt or any
+  other IronAFS text. FUSE facts come from the
   kernel's UAPI headers and documentation, the man pages, libfuse's public
   headers and documentation, and what you observe; a question those leave
   open is measured.
