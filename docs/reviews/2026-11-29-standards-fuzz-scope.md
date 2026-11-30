@@ -9,7 +9,9 @@ merges of `main` moved the base: `c211a60` merged `e4cb3d5`, and
 change is `5640397`. Fix rounds 1, 2 and 3 are `029445c`, `0fa2d1d` and
 `6373aec`. Fix round 4 is `4749aef`; it answers the whole-change read
 made at `6109524`, and `b0cdabd` records that round's verification. Fix
-round 5 is the commits after `8d22c8c`.
+round 5 is `b2d602b`, `081caf5` and `804bc35`, after `8d22c8c`. Fix
+round 6, a redesign of the restatements (below), is the commits after
+`804bc35`.
 
 ## What the change does
 
@@ -22,12 +24,13 @@ round 5 is the commits after `8d22c8c`.
   elsewhere among them, are untrusted, and a check that gates a change
   trusts that change's files only when it is built from the same checkout.
   If any of a gating check's code or configuration comes from outside the
-  change, the change's files are untrusted to it. One externally
-  influenced field makes the reader untrusted. A package's name, version
-  and checksum are committed fields when the reader takes them from the
-  committed lock file itself. The reader of `cargo metadata`'s report is
-  untrusted, with `--locked` or without it, because the report carries
-  fields of registry packages' own manifests.
+  change, the change's files are untrusted to it. A committed copy of
+  data from an untrusted source keeps that source's trust, with one
+  exception: a package's name, version and checksum read from the
+  committed lock file are committed fields. One externally influenced
+  field makes the reader untrusted. The reader of `cargo metadata`'s
+  report is untrusted, with `--locked` or without it, because the report
+  carries fields of registry packages' own manifests.
 - Rule 9 covers wire formats and the shipped client's persistent state
   formats. Those formats have a specification, golden vectors and a fuzz
   target, plus round-trip tests where there is an encoder or independent
@@ -45,11 +48,10 @@ round 5 is the commits after `8d22c8c`.
   their seeds from accepted and rejected fixtures. `engine_limit` supplies
   the input bound, using the cap plus one byte for a capped format, and the
   target documents the reason.
-- The agent instructions, review and format skills, and specification and
-  testing guides carry the scope into their checks. The testing guide's D9
-  checklist covers client codecs. The specification guide states the test
-  and seed requirements for untrusted readers and readers with an explicit
-  fuzz obligation.
+- The agent instructions, the review and format skills, and the
+  specification and testing guides point to rules 1, 9 and 15 by number
+  and state only their own duty; none restates the trust rule. The
+  testing guide's checklist in §5.2.1 covers client codecs only.
 
 ## Decision on 2026-11-29
 
@@ -77,6 +79,8 @@ round 1, and verification 2 covers fix round 2.
 | 3, verification 2 | `deepseek` | `deepseek-flash`, max (uncalibrated on IronAFS) | `029445c..0fa2d1d` | PASS, 2 minors |
 | Whole-change read (§3 step 8), independent seat by the owner's departure | `codex`, fresh session | `gpt-6.2-sol`, xhigh | base `e4cb3d5`, head `6109524`, tree `bc32ad7e` | FAIL, 1 blocker, 4 majors, 3 minors |
 | Judgement seat on the read's blocker, by the owner's departure | `deepseek`, fresh session | `deepseek-flash`, max | the blocker at `6109524` | C, a narrower point, major |
+| Verification of fix round 4, by the owner's departure | `codex`, the read's session resumed | `gpt-6.2-sol`, xhigh | `6109524..4749aef` | FAIL, 5 majors, 3 minors |
+| Whole-change read (§3 step 8), by the owner's departure | `codex`, fresh session | `gpt-6.2-sol`, xhigh | base `15e3f40`, head `804bc35`, tree `9adb6522` | FAIL, 1 blocker, 4 majors, 2 minors |
 
 ## Findings and dispositions
 
@@ -247,8 +251,9 @@ whole-change read); two new minors (round 4's request and
 recommendation missing, and its convergence count; the Credit section's
 account of whose wording remains).
 
-Each round closed what it was given and opened points in the text it
-wrote, the case §3 step 7's stop rule names.
+Fix round 4 fully closed four of the eight findings it was given and
+left four partly fixed, and it opened new points in the text it wrote,
+the case §3 step 7's stop rule names.
 
 - **The controller's request and recommendation:** stop patch rounds;
   leave the pull request a draft until Gemini, which wrote none of the
@@ -287,7 +292,9 @@ same departure from §2 (Credit, below).
 - **Merge of `main`.** `8d22c8c` merged `15e3f40` before the round. Its
   one conflict was this directory's index (`docs/reviews/README.md`): both
   sides added rows, and every row is kept. `docs/specs/testing.md` merged
-  without conflict (`main` changed only §5.1's sentence on ADR 0004 C4).
+  without conflict: `main` changed only the sentence on ADR 0004 C4 in
+  §1's list of the owner's decisions (point 1, which refers to §5.1,
+  point 1), not §5.1 itself.
   The step 3 re-check on the merged tree: `main` changed `docs/workflow.md`
   §2 (a family that wrote any retained text, contract or design is an
   author; GLM's role as implementer), ADR 0002, `AI.md` and the
@@ -319,23 +326,144 @@ same departure from §2 (Credit, below).
   restatements and to the record. Fix round 5 introduces no new rule and
   no new mechanism.
 
+### Whole-change read at `804bc35`
+
+A fresh codex session (`gpt-6.2-sol`, xhigh), holding the independent
+seat under the owner's departure (Credit, below), read the full diff
+from `15e3f40` to `804bc35` (tree `9adb6522`): the ten files of the
+change, with the `xtask` readers and tests it cites. FAIL: 1 blocker, 4
+majors, 2 minors, and of fix round 4's eight open points, 2 fixed and 6
+partly fixed.
+
+### Fix round 6
+
+- **The controller's request:** permit a sixth fix round as a redesign
+  of the restatements, not another patch. The read's findings, the six
+  points still partly fixed and the convergence below were put with it.
+- **The recommendation:** one rewrite. The other documents stop
+  restating rule 1's trust rule and point to rules 1 and 15, stating
+  only their own duty; rule 1's two worked examples (`check-seams` and
+  the lock file) stay only if each statement is checked against the
+  code; rule 1 settles a committed copy of external data by its origin;
+  coverage gaps go to their issues; the record names the next fresh read
+  as the scoped verification of fix rounds 5 and 6. After this round,
+  the next fresh codex read runs under the owner's departure; minors are
+  fixed, recorded, and the rounds stop; a blocker or major goes back to
+  the owner, with the recommendation to land rules 1 and 15 alone and
+  move the restatements to a change of their own.
+- **The convergence before asking:** none. Each round fixed what it was
+  given and opened points in the text it wrote, in the restatements, the
+  worked examples and this record.
+- **The owner's answer, verbatim, 2026-11-30:** "permit fix round 6 on
+  #267 as a redesign: point, don't restate".
+- **Count.** The owner names it fix round 6. §3 step 7 starts a new count
+  for a redesign; this record keeps the owner's numbering, and the
+  round's permission is the owner's answer above either way.
+- **What the round changes** (`0f7614b`): rule 1 gains its copy rule and
+  loses the `check-seams` example (`docs/coding-standards.md:30-37`,
+  `:43-49`); rule 15's item for readers without a target points to rule
+  1's gate condition instead of restating it (`:282-289`); `AGENTS.md:65-68`,
+  the `rust-review` skill (items 1, 10 and 12, `SKILL.md:14-18`, `:42-43`,
+  `:49-56`), the `wire-format` skill (`SKILL.md:3`, `:9-11`, and its fuzz
+  item without the automation case), testing §5.1 point 6 and §5.2.1
+  (`docs/specs/testing.md:270-274`, `:296-298`) and the specification
+  guide (`docs/specs/README.md:566-568`) each name the rule and state
+  only their own duty. No runtime behaviour changes. Acceptance evidence
+  is the corrected text and the sources below. Dispositions recorded
+  under earlier rounds describe the text those rounds left; where they
+  cite a restatement this round removed, this round's text replaces it.
+  On the round's tree, `cargo xtask check` exited 0 with 1,457 tests
+  passed, and `reuse lint` and `cargo fmt --all --check` exited 0
+  (2026-11-30, the maintainer's macOS machine).
+- **Its scoped verification.** §3 step 7 requires each fix round's own
+  scoped verification, with its acceptance evidence, before the change
+  merges; the owner's permission for fix round 5 named only the fresh
+  read, and no scoped verification of fix round 5 ran. The next fresh
+  codex read, under the owner's departure, is also the scoped
+  verification of fix rounds 5 and 6: its brief pins fix round 5
+  (`8d22c8c..804bc35`) and fix round 6 (`804bc35` to the head), and
+  gives each fix's acceptance evidence from this record's two tables.
+
+**Source checks of rule 1's worked examples.** Each statement kept was
+checked at `804bc35`:
+
+| Example | Statement | Source |
+|---|---|---|
+| `check-seams` | its source reader is within its trust unit because CI builds `xtask` from the pull request's checkout | Removed. `seams::run` loads the workspace from `cargo metadata` (`crates/xtask/src/seams.rs:1699`), and `workspace_files` walks the root and member directories that report names (`:1544-1600`). Rule 1 classes that report as untrusted, so the example contradicted the rule it illustrated. Whether that reader needs a target is #271's question (the metadata reader) and the re-check of each checker under the rules once they land. |
+| Pin file | `cell pin` passes rows rendered from apt output to the pin reader before they are committed | `crates/xtask/src/cell.rs:298-299`: `pin::render` then `definition::parse` on the rendered text. |
+| Trailers | CI gives the reader the pull-request description | `.github/workflows/ci.yml:667-672` sets `PR_BODY` from the event's body; `crates/xtask/src/trailers.rs:64` reads it. |
+| Run state | whether the file records a pulled image depends on the engine's answer | `crates/xtask/src/cell/archive.rs:811-812`: `state.record(..., Object::Pulled(..))` only when `base_presence` answers `Absent` (`:264-293`). |
+| `cargo metadata` | the default command passes `--locked` | `crates/xtask/src/metadata.rs:143-156` (`--locked` when no manifest is given). |
+| `cargo metadata` | the reader takes registry manifests' dependencies, features, targets and `links` | `parse_workspace` reads, for every resolved node, registry packages included, `target_kinds`, `links`, `feature_map` and `declared` (`crates/xtask/src/metadata.rs:326-351`). |
+| `cargo metadata` | `--locked` stops cargo only when the lock file is missing or resolution would change it | `cargo help metadata`, cargo 1.100.0, the `--locked` option. |
+| Lock file | (the exception: names, versions and checksums read from the committed lock file) | No reader in this repository parses `Cargo.lock` at `804bc35` (no match under `crates/` or `fuzz/`), so the exception governs no code today. It is kept as the rule stated it since fix round 2. |
+
+| Finding or point | Origin and kind | Disposition and acceptance evidence |
+|---|---|---|
+| Read: blocker, fix round 5 has no recorded scoped verification | Fix round 5's record, other (merge gate) | Fixed in the record: the next fresh read is also the scoped verification of fix rounds 5 and 6, with pins and acceptance evidence (above). The merge gate stays open until it passes. |
+| Read: major, a committed copy of external data fits both rule 1's committed-file clause and its never-trusted list | Fix round 4 (`4749aef`, the trust unit's last sentence), contract | Fixed. Rule 1's committed-copy item (`docs/coding-standards.md:30-37`): a committed field is trusted when its committer wrote it or computed it from trusted fields; a field copied from an untrusted source keeps that source's trust; the lock file is the one named exception. The never-trusted list adds a committed copy of any of its items (`:50-56`). The trust unit's clause "whatever produced them first" is gone. |
+| Read: major, the `check-seams` example infers trust from where CI builds the checker | Fix round 4 (`4749aef`), contract | Fixed by removal; source checks above. |
+| Read: major, three summaries trust only committed files | Fix round 4 (`4749aef`), left by fix round 5, consistency between parts | Fixed by removal: the `rust-review` skill's Panics item, testing §5.2.1 and the specification guide no longer state the trusted sources; each points to rule 1 (`SKILL.md:14-18`, `docs/specs/testing.md:296-298`, `docs/specs/README.md:566-568`). |
+| Read: major, the coverage follow-ups are incomplete | Pre-existing gaps, made rule 15 requirements by this change, other (conformance of code this change does not edit) | Fixed in Follow-ups: each reader maps to its filed issue (#268, #270, #271, #286, #247), and each issue asks for property tests as well as a target, or the reader has them already (`CellName::new`, the FUSE codec). The FUSE codec spec's stale line is #245's rewrite of fuse-codec §10.4, which #247 relies on. No comment amending an issue is needed. |
+| Read: minor, the agent checklists leave coverage requirements implicit | Fix rounds 1 to 5, consistency between parts | Fixed by pointing: `AGENTS.md:65-68` and the `rust-review` skill's tests item (`SKILL.md:49-56`) send the reader to rule 15 for every coverage duty, the rule 9, ADR and specification case and a shared target's seeds and assertions included, instead of listing some of them. `CLAUDE.md:17` stays the owner's edit (Follow-ups). |
+| Read: minor, the record overstates closure and mislocates the base change | Fix round 5's record, other (review record) | Fixed: "Fix round 4 fully closed four of the eight findings it was given and left four partly fixed" (verification of fix round 4); the merge entry puts `main`'s change in §1's list of the owner's decisions, point 1, at `docs/specs/testing.md:121`, which refers to §5.1, point 1. |
+| Point 3, partly: the cell-name issue still `#TBD` | Pre-existing gap, other | Fixed: #286, filed 2026-11-30 (Follow-ups). |
+| Point 4, partly: the run-state major's step 7 route | Fix round 3's record, other (review record) | No text can close it: the route was not taken, and the record says so as a departure. It is the owner's to rule on, and goes in the merge packet. |
+| Point, partly: trusted fields without a checkout | Fix round 4, consistency between parts | Fixed by removing the three restrictive summaries (the read's third major, above); rule 1's trust unit and rule 15 are the only statements of the trusted sources. |
+| Point, partly: the fresh whole-change read | Fix round 4, other (merge gate) | The read at `804bc35` ran and failed. The next fresh read follows this round (above). |
+| Point, partly: round 4's request, recommendation and count | Fix round 4's record, other (review record) | The count is fixed (Fix round 4). The request and recommendation were never kept and cannot be recovered; the record names this as a gap in step 7's record. |
+| Point, partly: retained wording and credit | Fix round 5's record, other (credit) | Fixed in Credit: fix round 1 is listed as the round that wrote in GLM's and DeepSeek's wording, apart from the rounds Claude Code wrote in its own words. |
+
+- **Convergence.** Codex is the only seat reading since `0fa2d1d`. Its
+  counts: at the whole-change read of `6109524`, 1 blocker (ruled a
+  major), 4 majors, 3 minors; at the verification of fix round 4, 0
+  blockers, 5 majors, 3 minors; at the whole-change read of `804bc35`,
+  1 blocker, 4 majors, 2 minors, with 6 points still partly fixed. The
+  blocker was in fix round 5's record, and three of the majors in text
+  fix round 4 wrote (the trust unit's last sentence, the `check-seams`
+  example, the three summaries); the fourth major, the coverage
+  follow-ups, was a pre-existing gap. The counts are not falling, and the kinds have moved
+  from the rules to their restatements and the record. Fix round 6
+  therefore removes text rather than adding it: the restatements are
+  replaced by pointers, one example is removed and the rest are checked
+  at source, and the one rule-text addition, the committed-copy item,
+  answers the read's major directly. It adds no mechanism.
+- **Next.** The next fresh codex read, under the owner's departure,
+  covers the whole change and verifies fix rounds 5 and 6. Minors are
+  fixed and recorded, and the rounds stop. A blocker or major goes back
+  to the owner, with the recommendation to land rules 1 and 15 alone and
+  move the restatements' pointers to a change of their own.
+
 ## Follow-ups
 
-- #TBD. Fuzz the test cell's remote-output readers, its apt-derived pin
-  reparse and its run-state reader, following up #47.
-- #TBD. Fuzz the trailers reader's PR-body path.
-- #TBD. Fuzz the `cargo metadata` reader, including
-  `metadata::parse_workspace` and `json::parse`.
-- #TBD. Fuzz the canonical cell-name validator, `CellName::new`, which
-  rule 15 requires since it takes untrusted octets. The decision needed:
-  a target of its own, or `ironafs-config_syntax` extended with tracked
-  seeds that reach it and an assertion of its invariants; and
-  `docs/specs/config-syntax.md` §9 and §10 brought to name the target.
-  The issue's brief is drafted; the issue is filed, with the owner's
-  approval of its text, before this change lands, and `#TBD` stays here
-  until then.
-- #TBD. The owner decides the one-line scope edit at `CLAUDE.md:17` for the
-  `wire-format` skill.
+Coverage that rule 15 asks for and the code does not yet have is each
+issue's to deliver, not this change's. Each issue below asks for property
+tests as well as a fuzz target, or the reader already has property tests.
+
+- #268. The test cell's readers of externally influenced input: its
+  remote-output readers, the apt-derived pin reparse and the run-state
+  reader, following up #47. Its outcome asks for deterministic
+  properties and a fuzz path for each reader in scope.
+- #270. The trailers reader's pull-request description path. Its outcome
+  asks for deterministic properties and tracked seed replay.
+- #271. The `cargo metadata` and JSON readers,
+  `metadata::parse_workspace` and `json::parse`. Its outcome asks for
+  deterministic properties and tracked seed replay.
+- #286. The canonical cell-name validator, `CellName::new`, which reads
+  untrusted octets. It has property tests (`tests/it/cell_name.rs`); the
+  issue adds a target of its own, `ironafs-config_cell_name`, and brings
+  `docs/specs/config-syntax.md` §9 and §10.4 to name it. Filed
+  2026-11-30.
+- #247. The FUSE codec target, `ironafs-fuse_codec`, which ADR 0004
+  O47.3 and `docs/specs/fuse-codec.md` §10.4 require. The codec has
+  property tests (`tests/it/decode.rs`, fuse-codec §10.2). §10.4 still
+  says the target is added when the fuzz crate lands (issue #45), which
+  has landed. That line belongs to the target #247 adds, and #247 relies
+  on #245 for the text: #245's reviewed diff rewrites fuse-codec §10.4
+  and §13 Q5 to name `ironafs-fuse_codec` and its bound. This change
+  does not edit it.
+- Owner. The one-line scope edit at `CLAUDE.md:17` for the `wire-format`
+  skill is the owner's to make.
 
 ## Credit
 
@@ -347,8 +475,10 @@ Whose wording remains in the change:
 - **codex:** wording its refute-first attack supplied for rules 1, 9 and
   15, which the initial change (`5640397`) took in, and fix rounds 2 and
   3 (`0fa2d1d`, `6373aec`), which codex wrote.
-- **Claude Code:** the initial change, fix round 1, and fix rounds 4 and
-  5, which it wrote in its own words, with no reviewer's wording.
+- **Claude Code:** the initial change, and fix rounds 4, 5 and 6, which
+  it wrote in its own words, with no reviewer's wording; and fix round 1,
+  which wrote in GLM's and DeepSeek's replacement wording (above) beside
+  its own.
 
 Under `docs/workflow.md` §2, a family with retained text cannot hold a
 required seat. No family that wrote none of
@@ -391,8 +521,9 @@ No `AI-Reviewed-by` line is proposed yet. GLM's and DeepSeek's last
 verdicts are at `0fa2d1d`; fix rounds 3 to 5 changed the text since,
 partly in reply to the other seat's findings, so neither verdict covers
 the final tree under ADR 0002. The codex session's verification of fix
-round 4 failed. Credit waits on the fresh whole-change read after fix
-round 5, under the owner's departure, and the line it earns, if any, is
-added with that result.
+round 4 failed, and so did the fresh whole-change read at `804bc35`.
+Credit waits on the fresh whole-change read after fix round 6, under the
+owner's departure, and the line it earns, if any, is added with that
+result.
 
 Written by codex:gpt-6.2-sol for the maintainer, with edits from claude-code:claude-opus-5-5.

@@ -52,7 +52,8 @@ Cite a rule number in any `#[expect(..., reason)]`.
     named for the behaviour; from the contract, with the right kind of red
     evidence; each parser, decoder or validator has the tests, fuzz target,
     seeds and doc comments rule 15 asks of it, checked against rule 15's
-    text; the most specific assertion, no `#[should_panic]`; deterministic; evidence lists the expected tests, the result, the exit
+    text; the most specific assertion, no `#[should_panic]`;
+    deterministic; evidence lists the expected tests, the result, the exit
     status, the revision and the machine.
 13. **Lint inheritance**: every crate's `Cargo.toml` has
     `[lints] workspace = true`.
