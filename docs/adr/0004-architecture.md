@@ -1110,4 +1110,4 @@ The full record, with every finding and its disposition, is
   kernel's FUSE implementation and libfuse's implementation files are not
   read. The correction changes no decision of this ADR. Separately, ADR
   0007, decision 3, partly supersedes N31, point 2 (part 4); this ADR's
-  status line says so when ADR 0007 is accepted.
+  status line and part 4's say so.
