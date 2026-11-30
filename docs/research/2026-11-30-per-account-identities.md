@@ -14,9 +14,12 @@
 - Method, as `docs/workflow.md` §2 sets out for research:
   - two model families that write none of this note gathered a dossier from
     public documentation on 2026-11-29 and 2026-11-30. The first two topics
-    (PAGs today; Linux mechanisms) were gathered twice, independently;
+    (PAGs today; Linux mechanisms) were gathered twice, independently. A
+    later gathering covered `pam_exec`, the PAM module interface and peer
+    credentials on a local socket;
   - a third family formed this view from the dossier and the repository,
-    with no web access;
+    with no web access. After the first refute-first read it revised the
+    note, and re-read at its source each fact it changed or added;
   - the controller checks each deciding fact at its source, and a family
     that wrote none of it reads the note refute-first. "Checked", at the
     end, records both.
@@ -28,11 +31,12 @@
   register, row E70). Every statement here about another AFS client comes
   from its public documentation.
 - Labels as in the [research index](README.md):
-  - **INSPECTED:** a gatherer read it in the cited primary source (a man
-    page, kernel or project documentation, a public header, a vendor's or a
-    site's own published guidance);
-  - **RELAYED:** read only in a mailing-list post, a forum thread or an
-    issue thread;
+  - **INSPECTED:** read in the cited primary source, which states it (a
+    man page, kernel or project documentation, a public header, a vendor's
+    page about its own product, a site's page about its own practice);
+  - **RELAYED:** read only in a secondary source: a mailing-list post, a
+    forum thread, an issue thread, or a site's account of how a client it
+    did not write works inside;
   - **INFERRED:** a conclusion drawn from labelled facts, or from the
     absence of something on the pages read;
   - **NOT VERIFIED:** stated, but not checked, or looked for and not found.
@@ -43,9 +47,9 @@
   - the kernel pages were read as rendered for a 7.4 release candidate, the
     FUSE header at the `master` branch (protocol 7.47) and libfuse's
     headers at `master`. The specifications register reads the FUSE header
-    at tag v7.3 (protocol 7.46, row E70). Nothing below depends on a
-    difference between the two, but a deciding fact is re-read at the
-    registered edition.
+    at tag v7.3 (protocol 7.46, row E70). The header's extension flags and
+    the extension length field were re-read at that tag and at six earlier
+    tags (§2.11); the other header facts were read at `master` only.
 - Nothing was mounted or run. There is no MEASURED or EXECUTED claim in
   this note.
 
@@ -57,31 +61,52 @@ INFERRED from the sections below. These are findings, not a choice.
   in wide use keep it in kernel state: group-list entries, a kernel
   keyring, or (for the in-kernel client) the session keyring itself (§1).
   The filesystem code in the kernel reads that state for the calling
-  process directly. A FUSE daemon cannot: the request tells it a uid, a gid
-  and a pid, and nothing else about the caller (§2.1).
+  process directly. A FUSE daemon cannot: the request has fields for a
+  uid, a gid and a pid, and nothing else about the caller, and on some
+  requests those fields do not name a caller (§2.1).
 - **No mechanism found is both carried with the request and unforgeable
   within one uid.** Every per-session or per-job grouping the kernel keeps
   (session keyring, session id, audit session id, cgroup, namespaces) must
   be looked up after the request arrives, keyed by the pid, or must be
   arranged beforehand so that the request arrives on a distinguishable
   channel (a separate mount). The first kind inherits pid reuse and exit
-  races (§2.2). The second kind moves the question to who may enter the
-  place the mount is visible in (§2.7).
-- **Groupings differ in who can change them.** A process can leave a
-  session keyring, a POSIX session or (through its user manager) a systemd
-  scope at will. None of these can be forced onto an unrelated process by
-  another unprivileged process. The audit session id is the one grouping a
-  process cannot rewrite once set (§2.5). Leaving is therefore cheap almost
-  everywhere; entering someone else's group is not. Whether that is enough
-  depends on the adversary, which the criteria document names.
-- **PAGs themselves do not confine a hostile process of the same account,
-  and are not uniform.** They can be lost by accident (`setgroups`, a
-  default `sudo`), login integration for them is deprecated on one major
-  distribution family, and they do not reach `systemd --user` services
-  (§1.5). Sites still rely on them for a small set of behaviours (§1.4).
-- **Batch systems split two ways.** Some create a PAG per job; others give
-  each job its own Kerberos cache and run the token step inside the job,
-  with no PAG (§1.4, §3.4).
+  races (§2.2). The second kind is not closed by refusing entry to a
+  namespace: by documentation, another process of the account can reach a
+  scope's mount view through `/proc/<pid>/root` without entering anything,
+  and can enter a namespace the account itself made (§2.7).
+- **Groupings differ in who can change them, and each has conditions.**
+  - A process can give itself a new session keyring. A process that is
+    not a process-group leader can start a new POSIX session; a leader
+    must fork first, and then it is the child that leaves (§2.3, §2.4).
+  - A process can be started in a new systemd scope through its user
+    manager. Whether a running process can be moved, by itself or by
+    another process of the account, turns on write access to cgroup files
+    that was not measured; and threads of one process can sit in different
+    cgroups inside a threaded subtree (§2.6).
+  - The audit session id has no documented write interface. The login uid
+    it goes with can be rewritten by a process with an audit capability
+    unless the host makes it immutable. Whether a new session id can be
+    obtained indirectly, and whether ids wrap, is not documented (§2.5).
+  - No interface read lets one unprivileged process put an unrelated
+    process into a keyring or a POSIX session. For cgroups the documented
+    rule allows a move wherever the file permissions do (§2.6).
+- **What a PAG withstands from a hostile process of the same account on
+  current Linux clients is NOT VERIFIED.** Project and site documentation
+  claim that a PAG limits tokens to its own processes and that no process
+  can be moved into one (§1.1). Nothing gathered says what debugging
+  interfaces allow against a member, and Linux's own rules for one uid
+  vary with host policy (§1.1). ADR 0004 O23 is Firm and has no row for a
+  hostile process of the same account; it says that changing who is in
+  scope needs a superseding ADR.
+- **PAGs are not uniform.** Three representations were found, login
+  integration for them is deprecated in one distribution family's own
+  module, and they are reported not to reach `systemd --user` services
+  (§1.2, §1.5). Sites still rely on them for a small set of behaviours
+  (§1.4).
+- **Batch integrations are documented case by case.** LSF and Grid Engine
+  document a PAG per job. HTCondor documents a per-job Kerberos cache and
+  an AFS token, differently for each job universe, and does not say where
+  the token is kept (§1.4, §3.4).
 - **macOS:** FSKit's caller context has user and group ids only. Apple's
   audit session id has login-session semantics, but no page read shows it
   reaching a filesystem extension (§6).
@@ -94,18 +119,44 @@ client (kafs) with its `kafs-client` tools.
 ### 1.1 What a PAG is
 
 - A PAG is an identifier the client's cache manager uses to find a set of
-  tokens, in place of the local uid. It comes from a counter, so it is
-  unique on the machine (INSPECTED, [OpenAFS Administration Guide,
-  "Identifying AFS Tokens by PAG"][adminguide-pag]; [pagsh(1)][pagsh];
-  AuriStorFS says the same in its own [pagsh(1)][yfs-pagsh]).
+  tokens, in place of the local uid, and it is unique on the machine
+  (INSPECTED, [OpenAFS Administration Guide, "Identifying AFS Tokens by
+  PAG"][adminguide-pag]; [pagsh(1)][pagsh]; [AuriStorFS
+  pagsh(1)][yfs-pagsh]). OpenAFS's guide says the cache manager allocates
+  it from a counter (INSPECTED, [Administration Guide][adminguide-pag]);
+  AuriStorFS's page says only that it is unique.
 - Tokens obtained inside a PAG belong to the PAG. Child processes inherit
   the PAG and share its tokens (INSPECTED, [pagsh(1)][pagsh];
   [Administration Guide][adminguide-pag]).
 - The documented reasons for PAGs: local root can take any uid and so use
   tokens kept by uid; without a PAG all sessions of one uid share one token
-  set; and a daemon run by root is otherwise anonymous to AFS (INSPECTED,
-  [Administration Guide][adminguide-pag]; [pagsh(1)][pagsh]; [CMU SCS, "AFS
-  Cache Manager and Authentication"][cmu-cache]).
+  set; and, "in many environments" in the man page's words, daemons that
+  run under identities such as root are otherwise anonymous to AFS
+  (INSPECTED, [Administration Guide][adminguide-pag]; [pagsh(1)][pagsh];
+  RELAYED for the shared token set, [CMU SCS, "AFS Cache Manager and
+  Authentication"][cmu-cache]).
+- **Claims about what a PAG keeps apart.** These are what the sources
+  say, not a check of what current Linux clients do:
+  - the PAM module's man page says a PAG limits a user's tokens to the
+    processes in that PAG (INSPECTED, [pam_afs_session(5)][pam-afs-man]);
+  - a site says tokens in a PAG are usable only by processes inside it,
+    and are not shared in either direction with processes outside
+    (RELAYED, [Stanford UIT][stanford-web]);
+  - a site says that a daemon started without its own PAG shares one
+    token with every other PAG-less process of its uid, and may so get
+    access it should not have (RELAYED, [CMU SCS, daemons][cmu-daemons]);
+  - a maintainer calls it an explicit security property that no user,
+    root included, can switch a process into a PAG (RELAYED, [openafs-info,
+    2016-11-17][altman-2016]).
+- **What was not found.** No page read says what a process of the same
+  uid can do to a PAG member through debugging interfaces (NOT VERIFIED;
+  #275's F31). Linux's own rule for one uid varies with host policy: with
+  the Yama module at its classic setting a process may attach to any
+  dumpable process of its uid, and with its restricted setting only to its
+  descendants or to a process that named it (INSPECTED, [kernel Yama
+  documentation][kdoc-yama]). So whether a PAG confines a hostile process
+  of the same account on a current Linux client is NOT VERIFIED either
+  way.
 - A long-standing maintainer's description: a PAG is a group of processes
   that share one authentication context; the number and its place in the
   group list are details of one implementation (RELAYED, [openafs-info,
@@ -121,27 +172,45 @@ client (kafs) with its `kafs-client` tools.
 - **OpenAFS, as its man page describes it:** a PAG takes two of the slots
   the kernel uses for a process's groups, and `pagsh` fails when none are
   free (INSPECTED, [pagsh(1)][pagsh]). A site describes it as a temporary
-  high-numbered group (INSPECTED, [Stanford UIT, 2023-04-12][stanford-web]).
+  high-numbered group (RELAYED, [Stanford UIT, 2023-04-12][stanford-web]).
+  The man page is generic across operating systems and says the slot
+  limit "is not a problem with most operating systems", which offer at
+  least 16 slots.
 - **OpenAFS on Linux also uses kernel keyrings.** The PAM module's README
   says the module creates a keyring to stand for the PAG and hold the
   tokens (INSPECTED, [pam-afs-session README, 2.6][pam-afs-readme]). The
-  project's release notes list keyring fixes for PAGs on Linux (INSPECTED,
-  [OpenAFS NEWS][openafs-news]; a documentation file kept in the project's
-  repository, first part read only). Which representation is the default on
-  current Linux is NOT VERIFIED: one gatherer found nothing that states it,
-  and the other found only the two-slot description.
+  project's release notes, in their Linux entries (INSPECTED, [OpenAFS
+  NEWS][openafs-news]; a documentation file kept in the project's
+  repository):
+  - under 1.4.2: group-based PAG support "is still enabled when
+    possible";
+  - under 1.4.12: a way to find out whether Linux uses "one group, two
+    group, or only keyring based PAGs";
+  - under 1.5.68 (2009-12-08): "for sufficiently new kernels, use only
+    keyring-based PAGs, and disable group PAGs entirely";
+  - later entries fix keyring handling for PAGs on particular kernels.
+
+  So the two-slot description in the man page is not the whole of Linux
+  behaviour, and has not been since 2009 on kernels that release calls
+  sufficiently new. Which kernels those are, and what a current package
+  does by default, is NOT VERIFIED: the notes do not say.
 - **AuriStorFS:** its PAM module documents the PAG as built on Linux
   keyrings (INSPECTED, [AuriStorFS pam_afs_session(7)][yfs-pam]). Its
   maintainer says the group entries are not needed on Linux because the
   cache manager tracks PAGs with keyrings (RELAYED, [openafs-info,
   2016-11-17][altman-2016]). How its `pagsh` makes a PAG is not documented
   on the pages read (NOT VERIFIED).
-- **kafs has no PAG.** A process holds a key for a cell in a keyring,
-  normally its session keyring, and file operations by a possessor of the
-  key use it (INSPECTED, [kernel AFS documentation][kdoc-afs];
-  [kafs(7)][kafs7]; [aklog-kafs(1)][aklog-kafs]). The kstart tools make a
-  new session keyring for kafs where they would make a PAG for the other
-  clients (INSPECTED, [k5start(1)][k5start]; [kstart README][kstart-readme]).
+- **kafs documents no PAG.** Its pages never use the term (INFERRED from
+  absence, [kernel AFS documentation][kdoc-afs]; [kafs(7)][kafs7]). A
+  process holds a key for a cell in a keyring. `aklog-kafs` puts it in a
+  session keyring if it finds one, and otherwise falls back to the uid's
+  session keyring, which every process of the uid without a session
+  keyring of its own shares (INSPECTED for the fallback,
+  [aklog-kafs(1)][aklog-kafs]; INFERRED for the sharing). The kernel page
+  shows the key in a session keyring by example, not in prose. The kstart
+  tools make a new session keyring for kafs where they would make a PAG
+  for the other clients, under the build conditions in §1.3 (INSPECTED,
+  [k5start(1)][k5start]; [kstart README][kstart-readme]).
   A 2024 documentation patch says kafs offers PAG-like and token functions
   through keyring operations and other interfaces of its own (RELAYED,
   [linux-afs, 2024-07-06][altman-2024]).
@@ -158,51 +227,84 @@ client (kafs) with its `kafs-client` tools.
   [aklog(1)][aklog]). `klog` is documented as obsolete (INSPECTED,
   [klog(1)][klog]). AuriStorFS's `aklog` page lists no such option
   (INFERRED from absence, [AuriStorFS aklog(1)][yfs-aklog]).
-- At login, `pam_afs_session` makes a new PAG at session open unless
-  `nopag` is set, then runs an external `aklog`. A failure to make the PAG
-  fails the module; a failure to get tokens is a warning. `notokens` gives
-  a PAG with no tokens (INSPECTED, [pam_afs_session(5)][pam-afs-man];
-  [AuriStorFS pam_afs_session(7)][yfs-pam]). The upstream package says it
-  is orphaned (INSPECTED, [pam-afs-session project page][pam-afs-page]).
-- For kafs: `pam_keyinit` makes a session keyring at login, `aklog-kafs`
-  puts the key there, and `keyctl session` runs a command in a new session
-  keyring (INSPECTED, [pam_keyinit(8)][pam-keyinit];
-  [aklog-kafs(1)][aklog-kafs]; [keyctl(1)][keyctl1]). That these are the
-  kafs counterparts of `pagsh` is INFERRED; no kafs page read says so.
-- `k5start` and `krenew` make a PAG, or a session keyring for kafs, before
-  running a command, and keep tickets and tokens renewed (INSPECTED,
-  [k5start(1)][k5start]; [krenew(1)][krenew]).
+- At login, a PAM module. The two documented ones are described
+  separately; both provide session functions and a `pam_setcred` path that
+  does the same work, with a placeholder authentication function that
+  always succeeds:
+  - **`pam_afs_session` (upstream, as packaged by Debian).** It always
+    makes a new PAG at session open unless `nopag` is set. It then tries
+    to get tokens, directly if it was built with Heimdal's AFS library and
+    otherwise by running an external `aklog`; by default it tries only
+    when a Kerberos cache is named in the PAM environment. A failure to
+    make the PAG fails the module; a failure to get tokens is logged.
+    `notokens` gives a PAG with no tokens. At session close it deletes the
+    tokens only if the open obtained them and AFS is still running, unless
+    told to keep them (INSPECTED, [pam_afs_session(5)][pam-afs-man]). The
+    upstream package says it is orphaned (INSPECTED, [pam-afs-session
+    project page][pam-afs-page]).
+  - **AuriStorFS's `pam_afs_session`.** Its page gives the same rules for
+    the PAG, for the Kerberos-cache condition and for deletion at close,
+    and names only an external `aklog` (INSPECTED, [AuriStorFS
+    pam_afs_session(7)][yfs-pam]).
+- For kafs: `pam_keyinit` gives a login a session keyring where it had
+  only the uid's default one (§2.3), `aklog-kafs` puts the key in a
+  session keyring or falls back as in §1.2, and `keyctl session` runs a
+  command in a new session keyring (INSPECTED,
+  [pam_keyinit(8)][pam-keyinit]; [aklog-kafs(1)][aklog-kafs];
+  [keyctl(1)][keyctl1]). That these are the kafs counterparts of `pagsh`
+  is INFERRED; no kafs page read says so.
+- `k5start` and `krenew` keep tickets and tokens renewed for a command,
+  and can isolate its AFS credentials, under conditions (INSPECTED,
+  [k5start(1)][k5start]; [krenew(1)][krenew]; [kstart
+  README][kstart-readme]):
+  - a new PAG only if the tool was built with PAG support, which the
+    build does not enable by default, and AFS is available; `krenew`
+    states this for the case where tokens are requested;
+  - otherwise a new session keyring only if kafs is available and the
+    tool was built with the keyring library;
+  - otherwise `k5start` runs the command with no isolation, and its page
+    warns that this may also change the invoking process's credentials.
 
 **Behaviours.**
 
 | Behaviour | What is documented | Label and source |
 |---|---|---|
 | Inheritance | Children inherit the PAG (OpenAFS, AuriStorFS). A session keyring is inherited across fork and kept across exec | INSPECTED, [pagsh(1)][pagsh], [AuriStorFS pagsh(1)][yfs-pagsh], [session-keyring(7)][session-keyring] |
-| Set-uid programs | A set-uid program run inside a PAG can use the PAG's token. A session keyring is kept across a set-uid exec | INSPECTED, [CMU SCS][cmu-cache], [session-keyring(7)][session-keyring], [kernel keys documentation][kdoc-keys] |
-| One per process | A process is in one PAG at a time | INSPECTED, [Stanford UIT][stanford-web] |
+| Set-uid programs | A site says a set-uid program can use the token of the PAG it inherited. A session keyring is kept across a set-uid exec | RELAYED, [CMU SCS][cmu-cache]; INSPECTED, [session-keyring(7)][session-keyring], [kernel keys documentation][kdoc-keys] |
+| One per process | A site says a process is in one PAG at a time | RELAYED, [Stanford UIT][stanford-web] |
 | One token per cell | A PAG holds one token per cell, and tokens for many cells. A second identity in the same cell needs a second PAG, or the new token replaces the old | INSPECTED, [Administration Guide][adminguide-pag], [OpenAFS User Guide][userguide-20], [klog(1)][klog] |
 | No switching | Nothing, root included, can move an existing process into another PAG; a PAG is entered when it is made | RELAYED, [openafs-info, 2016-11-17][altman-2016] |
 | `tokens`, `unlog` | AuriStorFS documents that inside a PAG `tokens` shows only the PAG's tokens and `unlog` discards only those. The OpenAFS pages for the two commands do not mention PAGs | INSPECTED, [AuriStorFS tokens(1)][yfs-tokens], [AuriStorFS unlog(1)][yfs-unlog]; INFERRED from absence, [tokens(1)][tokens], [unlog(1)][unlog] |
-| Logout | The PAM module deletes the session's tokens at close unless `retain_after_close`. The User Guide says logging out does not by itself destroy tokens. The difference is the PAM configuration | INSPECTED, [pam_afs_session(5)][pam-afs-man], [User Guide][userguide-33] |
+| Logout | The PAM module deletes the session's tokens at close only if its own open obtained them and AFS is still running, and not when `retain_after_close` is set. The User Guide says logging out does not by itself destroy tokens. The difference is the PAM configuration | INSPECTED, [pam_afs_session(5)][pam-afs-man], [User Guide][userguide-33] |
 | End of life | OpenAFS: a PAG expires two hours after its tokens expire or are discarded. AuriStorFS: the kernel module cleans up when the PAG's last process exits. kafs: a session keyring goes when its last process exits, and PAM may revoke it at logout | INSPECTED, [Administration Guide][adminguide-pag], [AuriStorFS pam_afs_session(7)][yfs-pam], [session-keyring(7)][session-keyring] |
 | Token lifetime | Never longer than the Kerberos ticket it came from; sites publish 10, 18 and 25 hours | INSPECTED, [User Guide][userguide-20], [MIT CSAIL][csail-afs], [Edinburgh Informatics][edinburgh], [CMU SCS][cmu-auth] |
 
 **`su` and `sudo`.** There is no single documented behaviour.
 
-- A group-list PAG can be lost when a process sets its group list and no
-  room is left to put the PAG back (RELAYED, [openafs-info,
-  2005-04-04][hutzelman-2005]).
+- **Losing a group-list PAG: not on Linux, by the one source.** A 2005
+  post by a maintainer says that on systems where the group list is a
+  fixed-size array, a process that sets its group list loses its PAG when
+  no room is left to put it back. The same post says this does not happen
+  on Linux 2.6, where the list is sized as needed and the PAG entries are
+  added to whatever was set, and that PAGs were expected to move to the
+  session keyring, out of reach of any change to the group list (RELAYED,
+  [openafs-info, 2005-04-04][hutzelman-2005]). A 2016 post says the
+  group entries are not required on Linux (RELAYED, [openafs-info,
+  2016-11-17][altman-2016]).
 - `sudo` by default sets the group list to the target user's groups, and
   the option that keeps the caller's list is off by default (INSPECTED,
-  [sudoers manual][sudoers]). That this drops a group-list PAG is INFERRED.
+  [sudoers manual][sudoers]). Whether that drops a PAG on any current
+  Linux client is NOT VERIFIED; the two posts above say the group list is
+  not what holds it there.
 - A 2002 post reports that a `sudo` which prompted for a password made a
   new PAG without tokens, and one that did not prompt kept the old PAG
   (RELAYED, [openafs-devel, 2002-03-27][atkins-2002]).
-- A session keyring survives a set-uid exec, and `pam_keyinit` is
-  documented as not for use by `su`, so that keys reach the new context
-  (INSPECTED, [session-keyring(7)][session-keyring];
-  [pam_keyinit(8)][pam-keyinit]). That a keyring-kept PAG or a kafs key
-  therefore survives `su` is INFERRED.
+- A session keyring survives a set-uid exec, and `pam_keyinit`'s page
+  says it should generally not be invoked by programs like `su`, so that
+  the keys reach the new context (INSPECTED,
+  [session-keyring(7)][session-keyring]; [pam_keyinit(8)][pam-keyinit]).
+  That a keyring-kept PAG or a kafs key therefore survives `su` is
+  INFERRED.
 - A site's procedure for an administrator's identity says not to use
   `sudo` for it (INSPECTED, [OpenDev system-config, AFS][opendev]).
 - Current OpenAFS behaviour across `sudo`, as project or site
@@ -215,13 +317,14 @@ there is marked INFERRED.
 
 | Reliance | Evidence | Label |
 |---|---|---|
-| Each login of one account is kept apart | The PAM module isolates each login in its own PAG; a site says each login is in a separate PAG; a site says sessions of one user can hold different token sets | INSPECTED, [pam-afs-session README][pam-afs-readme], [Stanford UIT][stanford-web], [CMU SCS][cmu-cache] |
+| Each login of one account is kept apart | The PAM module isolates each login in its own PAG; a site says that on its systems each login is in a separate PAG; a site says sessions of one user can hold different token sets | INSPECTED, [pam-afs-session README][pam-afs-readme], [Stanford UIT][stanford-web] (its own practice); RELAYED, [CMU SCS][cmu-cache] |
 | An administrator's second identity for the same cell | A site's procedure: `pagsh`, a private Kerberos cache, the administrative principal, `aklog`; then `unlog`, destroy the cache and leave. Another site says caches and PAGs let a user work with different identities at once. A 2009 post describes a wrapper that does the same | INSPECTED, [OpenDev][opendev], [MPCDF][mpcdf]; RELAYED, [openafs-info, 2009-02-13][info-2009]. One gatherer found no site page stating this and marked it INFERRED from the one-token rule; the other found the pages cited here. Both are kept: the reliance is INSPECTED at two sites |
-| Per-job credentials in a batch system, with a PAG | LSF creates a separate PAG for a job and its helper processes, and runs `aklog` after each ticket renewal. Grid Engine runs the job and its shepherd inside `pagsh` when configured to | INSPECTED, [IBM Spectrum LSF 10.1.0][lsf-afs], [sge_conf(5)][sge-conf] |
-| Per-job credentials, without a PAG | HTCondor gives a job a copy of the user's Kerberos cache in its sandbox and keeps the cache and an AFS token refreshed; its page does not mention PAGs. A Slurm site recipe gives each job its own cache and runs the Kerberos and token steps in the job. Slurm has no AFS support of its own; a third-party helper forwards Kerberos credentials, and `aklog` must still run on each node | INSPECTED, [HTCondor manual][htcondor], [CERN batch documentation][cern-batch], [PSI Slurm guide, 2022][psi-slurm], [Slurm related software][slurm-related], [ENEA workshop slides, 2024][enea]. Where HTCondor keeps the job's token (a PAG, a session or the uid) is NOT VERIFIED |
+| Per-job credentials in a batch system, with a documented PAG | LSF creates a separate PAG for a job and its helper processes, and runs `aklog` after each ticket renewal. Grid Engine runs the job and its shepherd inside `pagsh` when configured to | INSPECTED, [IBM Spectrum LSF 10.1.0][lsf-afs], [sge_conf(5)][sge-conf] |
+| Per-job credentials in HTCondor | By job universe. Vanilla, container and parallel jobs: a Kerberos cache in the job's scratch directory, its location set for the job, and an AFS token, both kept refreshed on the execution side. Local jobs: a token and a cache file whose location is not set for the job. Scheduler-universe jobs: a token, and no access to the Kerberos credential at all. The page says nothing of PAGs or PAM, and does not say what the token is attached to. One site that runs HTCondor says its service keeps Kerberos tickets and AFS tokens current for jobs | INSPECTED, [HTCondor manual][htcondor]; [CERN batch documentation][cern-batch] (its own service). Whether a job's token sits in a PAG, a session keyring or under the uid is NOT VERIFIED; silence is not evidence that no PAG is used |
+| Per-job credentials in Slurm, at two sites | Slurm documents no AFS support of its own (INFERRED from absence on its pages). One site's slides: a third-party helper forwards Kerberos credentials to the job, a token still needs `aklog` on every node, and the site patched the helper to run it. Another site's guide gives each job its own Kerberos cache and runs the Kerberos and token steps in the job. Neither says whether a PAG is made | INSPECTED for each site's own practice, [ENEA workshop slides, 2024][enea], [PSI Slurm guide, 2022][psi-slurm]; [Slurm related software][slurm-related]. PAG use at either site is NOT VERIFIED |
 | A background job that outlives logout | A site wraps the job in `pagsh` so logout does not take its tokens; sites document `k5start`, `krenew` and local wrappers for long jobs | INSPECTED, [UMD physics, 2006][umd], [MIT CSAIL long-running jobs][csail-long], [Pittsburgh CS][pitt], [Edinburgh Informatics][edinburgh] |
-| A service with its own identity | Sites start the service and `k5start` inside `pagsh`, so the service does not share tokens with other processes of its uid, and a restart by a logged-in user does not run it with that user's tokens | INSPECTED, [Stanford UIT][stanford-web], [Stanford UIT, automated authentication][stanford-srvtabs], [CMU SCS, daemons][cmu-daemons] |
-| Scheduled jobs | Sites say cron jobs cannot use the user's tokens and need a keytab with `k5start` | INSPECTED, [Dartmouth RC][dartmouth], [Edinburgh Informatics][edinburgh] |
+| A service with its own identity | Sites start the service and `k5start` inside `pagsh`, so the service does not share tokens with other processes of its uid, and a restart by a logged-in user does not run it with that user's tokens. This relies on a `k5start` built as in §1.3 | INSPECTED, [Stanford UIT][stanford-web], [Stanford UIT, automated authentication][stanford-srvtabs], [CMU SCS, daemons][cmu-daemons] |
+| Scheduled jobs | One site says cron cannot act as the user towards the filesystem and gives a keytab with `k5start` as the way. Another says only that cron jobs that touch AFS need another mechanism | INSPECTED, [Dartmouth RC][dartmouth], [Edinburgh Informatics][edinburgh] |
 | A service acting for several users | A maintainer says such a service keeps the users' tokens itself and installs the right one before each operation, because a PAG holds one token per cell. A web-server module is described as switching AFS users per request | RELAYED, [openafs-info, 2016-11-17][altman-2016], [openafs-info, 2017-07-11][edgecombe-2017]. One gatherer found no documentation of this at all. NOT VERIFIED beyond the posts |
 | Containers each with their own tokens | A 2015 thread reports tokens shared across containers, with the view that they should not be if the container is the boundary | RELAYED, [openafs-info, 2015][info-2015] |
 
@@ -231,10 +334,13 @@ thread describes a site's own changes (RELAYED, [OpenPBS community,
 
 ### 1.5 Limits that projects and sites document
 
-- **Scarce slots.** A group-list PAG uses two group slots, and `pagsh`
-  fails when none are free (INSPECTED, [pagsh(1)][pagsh]). AuriStorFS says
-  PAG support can be capped by local resources (INSPECTED, [AuriStorFS
-  pagsh(1)][yfs-pagsh]).
+- **Scarce slots, on some systems.** A group-list PAG uses two group
+  slots, and `pagsh` fails when none are free; the same page says most
+  operating systems offer at least 16 and that this is not a problem there
+  (INSPECTED, [pagsh(1)][pagsh]). AuriStorFS says that on some operating
+  systems PAG support is limited by local resources (INSPECTED,
+  [AuriStorFS pagsh(1)][yfs-pagsh]). For Linux, §1.3's posts say the group
+  list no longer limits it.
 - **`-setpag` is unreliable on Linux** (INSPECTED, [aklog(1)][aklog];
   [klog.krb5(1)][klog-krb5]).
 - **`pam_keyinit` can remove the PAG's keyring.** The AFS module must run
@@ -248,11 +354,16 @@ thread describes a site's own changes (RELAYED, [OpenPBS community,
   cannot be made as a side effect of a graphical login, and advises turning
   PAG creation off for the display manager (RELAYED, [openafs-info,
   2022-08-28][altman-2022]).
-- **Deprecated login integration.** The Red Hat `pam_krb5` module could
-  make a PAG and get tokens; it is deprecated, and the SSSD migration guide
-  lists its AFS features, a PAG-only module and that package's `pagsh` as
+- **Deprecated login integration, in one module.** The Red Hat `pam_krb5`
+  module could make a PAG and get tokens; it is deprecated, and the SSSD
+  migration guide says SSSD does not handle that module's AFS features and
+  lists its AFS options, a PAG-only module and that package's `pagsh` as
   having no replacement (INSPECTED, [pam_krb5(8)][pam-krb5]; [SSSD,
-  "Migrating from pam_krb5"][sssd-migration]).
+  "Migrating from pam_krb5"][sssd-migration]). That is a statement about
+  what SSSD replaces. It is not a statement about what a distribution
+  packages: Fedora's catalogue lists `pam_afs_session` as a package for
+  its current releases (INSPECTED, [Fedora package
+  catalogue][fedora-pam-afs]).
 - **No PAGs on macOS.** The PAM module's default there is `nopag`
   (INSPECTED, [pam_afs_session(5)][pam-afs-man]).
 - **Persistent sessions lose tokens.** Users of `screen` lost access after
@@ -263,8 +374,10 @@ thread describes a site's own changes (RELAYED, [OpenPBS community,
   scheduler so that `aklog` runs before the job's output files on AFS are
   made, and needed the token in the step daemon too (INSPECTED, [ENEA
   slides][enea]; RELAYED, [Auks issue 15][auks-15]).
-- **Key-based ssh logins get no tokens** (INSPECTED, [Edinburgh
-  Informatics][edinburgh]).
+- **At one site, key-based ssh logins get no tokens.** The page describes
+  that site's own login setup (INSPECTED, [Edinburgh
+  Informatics][edinburgh]). Whether it holds elsewhere depends on the
+  site's login configuration (INFERRED).
 
 ## 2. Candidate Linux mechanisms
 
@@ -293,9 +406,10 @@ and reuse, and the version it needs. None is chosen here.
 - **Which uid.** Whether the header's uid and gid are the real, effective
   or filesystem ids is not stated on the pages read (NOT VERIFIED). A
   process may set its filesystem uid only to one of its own real,
-  effective, saved or current filesystem uids (INSPECTED,
-  [setfsuid(2)][setfsuid]). That an ordinary process cannot make the header
-  show a uid it does not hold is INFERRED.
+  effective, saved or current filesystem uids, unless it is privileged, in
+  which case it may set any (INSPECTED, [setfsuid(2)][setfsuid]). That a
+  process without that privilege cannot make the header show a uid it does
+  not hold is INFERRED.
 
 **When the fields do not identify a caller.**
 
@@ -315,36 +429,47 @@ and reuse, and the version it needs. None is chosen here.
 of ADR 0004 says every request carries the caller's uid, gid and pid (row
 DES-022, [claim record](../reviews/2026-11-20-adr-0004-claims.md)). The
 [driverless-clients note](2026-11-18-driverless-afs-clients.md) says FUSE
-passes them with most requests and that the ids can be zero. Both read
-correctly against the primary sources, at different levels (INFERRED from
-the facts above):
+passes them with most requests and that the ids can be zero. Set against
+the primary sources:
 
-- as a statement about the layout, DES-022 holds: the three fields are in
-  the header of every request;
-- as a statement about meaning, the fields name the caller only where the
-  request has one that the kernel can express to the daemon. Requests the
-  kernel issues for its own reasons (writepage is the documented case),
-  callers in a namespace the daemon's cannot express, and idmapped mounts
-  without a mapping carry zero or an invalid value instead.
+- the three fields are in the header of every request (INSPECTED, [FUSE
+  protocol header][fuse-h]). Read as a statement about the layout, DES-022
+  holds;
+- DES-022's wording goes further: it says the values are the caller's.
+  libfuse documents requests where they are not filled (writepage), and
+  arrangements where they may be zero (INSPECTED, above). So DES-022 as
+  worded does not match its sources, and this note flags the discrepancy.
+  Whether the record is corrected is the controller's call, not this
+  note's;
+- how often the values name a caller is not stated by any source read
+  (NOT VERIFIED). "Most requests" in the driverless note is not something
+  the header or libfuse says;
+- a zero uid in the header is therefore not by itself evidence that root
+  is calling (INFERRED).
 
-So "the fields are present in every request; their values identify the
-caller on most" is the reading this note uses. A zero uid in the header is
-therefore not by itself evidence that root is calling. ADR 0004 already
-treats reads and writes that arrive without a caller through the handle
-(C13). The two repository texts need no change of substance; the driverless
-note's "ids can be zero" matches libfuse's wording for all three fields.
+Field presence and caller attribution are different facts. ADR 0004 C13
+gives reads and writes that arrive without a caller the authority of the
+handle they use. That is a rule about handle authority; it does not say
+that a request whose header names no caller is authorised as some caller's
+operation, and C41 rests on DES-022 for the caller's uid and gid (C41
+point 2). The driverless note's "ids can be zero" matches libfuse's
+wording for all three fields.
 
 **The extensions.**
 
 | Extension | What it carries | When | Label and source |
 |---|---|---|---|
-| Security context (init flag, protocol 7.36) | The caller's security label or labels | On create, mkdir, symlink and mknod only | INSPECTED, [FUSE protocol header][fuse-h] |
-| Supplementary group (init flag, protocol 7.38) | One group, the one that matches the parent directory, in a structure that could hold a list | On create, mkdir, symlink and mknod | INSPECTED, [FUSE protocol header][fuse-h] |
-| Extension length field (7.38) | The size of whatever extensions follow | In the header | INSPECTED, [FUSE protocol header][fuse-h] |
-| Idmapped mounts (7.41) | Changes what the header's uid and gid mean | When the daemon enables it | INSPECTED, [FUSE protocol header][fuse-h] |
+| Security context (init flag; protocol 7.36, kernel v5.17) | A security context. The header does not say whose. The kernel's hook documentation describes computing a context for a file that is being created, before its inode exists, which points to the new object's label and not the caller's | On create, mkdir, symlink and mknod only | INSPECTED for the flag and its four operations, [FUSE protocol header][fuse-h]; INFERRED for whose label, from [kernel LSM hook documentation][kdoc-lsm] |
+| Supplementary group (init flag; kernel v6.3, protocol 7.38) | One group, the one that matches the parent directory, in a structure that could hold a list | On create, mkdir, symlink and mknod | INSPECTED, [FUSE protocol header][fuse-h] |
+| Extension length field (kernel v6.3, protocol 7.38) | The size of whatever extensions follow | In the header | INSPECTED, [FUSE protocol header][fuse-h] |
+| Idmapped mounts (protocol 7.41, kernel v6.12) | Changes what the header's uid and gid mean | When the daemon enables it | INSPECTED, [FUSE protocol header][fuse-h] |
 
 - Both are opt-in at initialisation. That the kernel sends them only after
   the daemon asks is INFERRED from their being init flags.
+- If the security context is the new object's label, it is not the
+  kernel's statement of the caller's security domain. Any relation between
+  it and the caller's scope would need separate evidence (INFERRED; NOT
+  VERIFIED either way).
 - Which requests, if any, carry a full group list in the groups extension
   is NOT VERIFIED: the header names the type and the structure only, and
   the flag's comment says a single group.
@@ -352,8 +477,18 @@ note's "ids can be zero" matches libfuse's wording for all three fields.
   the caller's groups from `/proc` by thread id (INSPECTED,
   [fuse.h][libfuse-fuse-h]; [fuse_lowlevel.h][fuse-lowlevel-h]). ADR 0004's
   claim record has the same fact (DRV-065).
-- The kernel releases that match protocols 7.36, 7.38 and 7.41 were not
-  found in permitted sources (NOT VERIFIED).
+- **Kernel releases, from the header at release tags** (INSPECTED, [FUSE
+  protocol header][fuse-h] at each tag named):
+  - the security-context flag is absent at v5.16 (protocol 7.35) and
+    present at v5.17 (7.36);
+  - v6.2 already declares protocol 7.38 but has neither the
+    supplementary-group flag nor the extension length field; v6.3, also
+    7.38, has both. So the protocol minor alone does not tell a daemon
+    whether the kernel has them: the init flags the kernel offers do;
+  - the idmapped-mount flag is absent at v6.11 (7.40) and present at
+    v6.12 (7.41);
+  - the registered edition, v7.3 (7.46), has all three flags and the
+    length field.
 - No extension carries a session, a keyring or a cgroup. Neither carries
   anything on a lookup, an open or a read (INFERRED from the table).
 - IronAFS's codec declines both extensions and idmapped mounts today
@@ -366,6 +501,16 @@ note's "ids can be zero" matches libfuse's wording for all three fields.
   lifts that, and is root's to give unless the host's FUSE configuration
   lets users (INSPECTED, [kernel FUSE documentation][kdoc-fuse];
   [mount.fuse3(8)][mount-fuse3]).
+- **A connection is not a mount.** The kernel page defines the connection
+  between daemon and kernel as lasting until the daemon dies or the
+  filesystem is unmounted, and says a lazy unmount does not break it: it
+  lasts until the last reference is released (INSPECTED, [kernel FUSE
+  documentation][kdoc-fuse]). A new mount namespace starts with a copy of
+  its parent's mount list (INSPECTED, [mount_namespaces(7)][mount-ns]). So
+  a mount seen in a second namespace, or bound at a second path, is
+  another view of the same connection, not a new one; and a view can
+  disappear from a path while open files still hold the connection
+  (INFERRED).
 - The kernel decides whether another process may use an unprivileged mount
   by a test like the one for ptrace (INSPECTED, [kernel FUSE
   documentation][kdoc-fuse]). Every ordinary process of the owner's uid
@@ -374,15 +519,28 @@ note's "ids can be zero" matches libfuse's wording for all three fields.
 - `allow_other` reaches only users in the mount's user namespace or a
   descendant (INSPECTED, [kernel FUSE documentation][kdoc-fuse]).
 - Permission checks are the daemon's unless the mount asks the kernel to
-  check modes first (INSPECTED, [fuse_lowlevel.h][fuse-lowlevel-h];
-  [fuse(4)][fuse4]).
+  check modes first with `default_permissions`; the mount manual adds that
+  a filesystem can also turn the kernel's checks on by negotiating ACL
+  support at initialisation (INSPECTED, [fuse_lowlevel.h][fuse-lowlevel-h];
+  [fuse(4)][fuse4]; [mount.fuse3(8)][mount-fuse3]).
 - libfuse's README records a kernel caching issue it calls known and
   unfixed: without the kernel's own permission checks, the result of the
   first check on a directory entry is cached and reused (INSPECTED as a
   project statement, [libfuse README][libfuse-readme]; not checked against
-  the kernel). The kernel's caches sit above the daemon and are keyed
-  without any notion of a scope (INFERRED). #275's finding F10 is this
-  question.
+  the kernel). The README names two workarounds: the kernel's own checks,
+  or turning off caching of directory-entry attributes altogether.
+- In cached mode the kernel may satisfy a read from the page cache; in
+  direct-I/O mode the page cache is bypassed for reads and writes
+  (INSPECTED, [kernel FUSE I/O documentation][kdoc-fuse-io]). A read
+  served from a kernel cache does not reach the daemon, so no check of the
+  daemon's applies to it (INFERRED).
+- The kernel's caches sit above the daemon and are keyed without any
+  notion of a scope (INFERRED). ADR 0004 L5 already starts the Linux layer
+  with entry and attribute timeouts at zero and direct I/O on every open,
+  for the two-user case; C18 point 3 keeps one deliberate exception, an
+  open handle passed on by its opener, whose operations run in the
+  opener's context. How those rules meet two scopes of one account is
+  #275's finding F10 and belongs to the criteria.
 
 ### 2.2 Looking the caller up by pid: `/proc` and pidfd
 
@@ -394,13 +552,26 @@ request arrives.
   group id, the four uids and gids, the group list and the ids in each pid
   namespace (INSPECTED, [proc_pid_stat(5)][proc-stat];
   [proc_pid_status(5)][proc-status]).
-- **Who may read.** Many `/proc` files are gated by the ptrace access
-  check: the target's real, effective and saved ids must match the
-  reader's, or the reader needs a capability; a target that is not dumpable
-  is refused (INSPECTED, [ptrace(2)][ptrace]). Some fields of `stat` read
-  as zero when the check fails (INSPECTED, [proc_pid_stat(5)][proc-stat]).
-  The rule for `status`, `loginuid` and `sessionid` is not stated on the
-  pages read (NOT VERIFIED).
+- **Who may read: the general guidance.** The kernel's `/proc` page says
+  a process reads its own entries with no extra permission, and that to
+  read another process's read-only information the reader needs either
+  the ptrace capability with a read-mode ptrace check, or the
+  performance-monitoring capability (INSPECTED, [kernel /proc
+  documentation][kdoc-proc]). The page gives memory maps and the
+  environment as examples; it does not list every file.
+- **The ptrace check itself.** The target's real, effective and saved
+  user ids must match the reader's user id, and its three group ids the
+  reader's group id, or the reader needs the ptrace capability in the
+  target's user namespace; a target that is not dumpable is refused
+  without that capability; then the host's security modules are asked
+  (INSPECTED, [ptrace(2)][ptrace]).
+- **Per file.** In `stat` the fields that read as zero when the check
+  fails are marked one by one. The process group, the session and the
+  start time are not among them (INSPECTED,
+  [proc_pid_stat(5)][proc-stat]). So one file's rule must not be assumed
+  for another: the rule for `status`, `cgroup`, `loginuid` and `sessionid`
+  is not stated on their pages (NOT VERIFIED), and how the general
+  guidance applies to each on a tier-1 host needs a measurement.
 - **A daemon under its own account** is not the same uid as its callers.
   What it can read of them without a capability is therefore the open
   point above, and a host may hide other users' processes altogether with
@@ -422,6 +593,14 @@ request arrives.
   takes a number, and the page promises no protection against reuse except
   for a caller's own unreaped child (INSPECTED, [pidfd_open(2)][pidfd-open];
   the conclusion INFERRED).
+- **Opening by number against holding a descriptor.** The kernel page
+  separates the two. An open descriptor for `/proc/<pid>` or a file under
+  it does not stop the pid being reused, but operations on it never act on
+  a later process that got the same number; they usually fail with a "no
+  such process" error (INSPECTED, [kernel /proc documentation][kdoc-proc]).
+  So the reuse race is in the first open by number, as with a pidfd; later
+  reads through a descriptor already held are not exposed to it
+  (INFERRED).
 - **Threads.** If the header's pid is a thread id, finding the process
   needs a `/proc` read while that thread lives. A per-thread pidfd exists
   from Linux 6.9 (INSPECTED, [pidfd_open(2)][pidfd-open];
@@ -437,56 +616,95 @@ request arrives.
 - **What they are.** Each process has a session keyring. It is inherited
   across fork and kept across exec, including a set-uid exec (INSPECTED,
   [kernel keys documentation][kdoc-keys]; [session-keyring(7)][session-keyring]).
-  `pam_keyinit` gives a login a new one, with the stated aim of keeping
-  keys of one session from another session of the same user (INSPECTED,
-  [pam_keyinit(8)][pam-keyinit]). The keyring interface dates from Linux
-  2.6.10 (INSPECTED, [keyctl(2)][keyctl2]).
-- **Leaving.** Any process can replace its own session keyring with a new
-  empty one; no capability is mentioned (INSPECTED for the operation,
-  [KEYCTL_JOIN_SESSION_KEYRING][keyctl-join]; INFERRED for "no privilege").
-- **Joining.** A named keyring can be joined by a process with search
-  permission on it. An anonymous one cannot be joined by name (INSPECTED,
-  [keyctl(1)][keyctl1]). A process can replace its parent's session
-  keyring, under conditions: same ids, a single-threaded parent that is
-  not set-id (INSPECTED, [KEYCTL_SESSION_TO_PARENT][keyctl-parent], since
-  2.6.32). There is no way to push a keyring onto an unrelated process
-  (INFERRED from the operation list, [keyctl(2)][keyctl2]).
-- **Reading by another process of the uid.** Access is by permission mask:
-  possessor, user, group, other. New keys get all user permissions
-  (INSPECTED, [kernel keys documentation][kdoc-keys];
-  [keyrings(7)][keyrings]). One gatherer concludes that a same-uid process
-  that learns a key's serial number can use the user rights, so keyrings
-  group processes but do not hide keys within a uid (INFERRED). The other
-  says this turns on the mask of the keyring `pam_keyinit` makes, which it
-  could not find (NOT VERIFIED). Both are kept. It matters only to a design
-  that stores a secret in the keyring, which C42 point 1 already rules on
-  for tokens.
+  The keyring interface dates from Linux 2.6.10 (INSPECTED,
+  [keyctl(2)][keyctl2]).
+- **Creation at login.** `pam_keyinit` acts only when the process's
+  session keyring is the uid's default one: it then makes a new session
+  keyring and links the user's keyring into it, so that keys common to the
+  user stay reachable. With `force` it replaces the session keyring
+  whatever it was. Its page says it is meant for login processes and
+  should generally not be invoked by programs like `su` (INSPECTED,
+  [pam_keyinit(8)][pam-keyinit]). The page states no aim of keeping one
+  session's keys from another session of the same user; whether the new
+  keyring does that is the permission question below.
+- **Replacing one's own.** Any process can replace its own session
+  keyring with a new empty one; no capability is mentioned (INSPECTED for
+  the operation, [KEYCTL_JOIN_SESSION_KEYRING][keyctl-join]; INFERRED for
+  "no privilege").
+- **Joining by name.** A named keyring can be joined by a process with
+  search permission on it. A keyring made without a name cannot be joined
+  by name (INSPECTED, [KEYCTL_JOIN_SESSION_KEYRING][keyctl-join];
+  [keyctl(1)][keyctl1]).
+- **Reassigning the parent's.** A process can replace its parent's
+  session keyring with its own, under conditions: the keyring must grant
+  the caller link permission; the parent must be single-threaded, have the
+  same effective ownership, and not be set-uid or set-gid; the owners of
+  both session keyrings must match the caller's effective uid; and the
+  change takes effect when the parent next returns to user space
+  (INSPECTED, [KEYCTL_SESSION_TO_PARENT][keyctl-parent], since 2.6.32).
+  No operation read pushes a keyring onto an unrelated process (INFERRED
+  from the operation list, [keyctl(2)][keyctl2]).
+- **Access by another process of the uid.** Joining by name is one route;
+  it is not the only one. Access to a key or keyring is by permission
+  mask, in four sets: possessor, user, group, other. A process that knows
+  a serial number can use whatever the user set grants a process of the
+  owning uid, including linking it into a keyring of its own, which gives
+  possession. The kernel page says of the key-creation operation that new
+  keys get all user permissions; that is a statement about that operation,
+  not about the keyring a login module makes (INSPECTED, [kernel keys
+  documentation][kdoc-keys]; [keyrings(7)][keyrings]; the consequence
+  INFERRED). The mask of the session keyring `pam_keyinit` makes, and of
+  one made by joining with no name, was not found (NOT VERIFIED). One
+  gatherer concludes keyrings group processes but do not hide keys within
+  a uid; the other leaves it on that mask. Both are kept.
+- **Why the mask matters even with no secret in the keyring.** C42 point
+  1 keeps tokens in the daemon, so a keyring would hold at most a marker
+  of a scope. If another process of the uid can link or read that marker,
+  it can present it (INFERRED). Whether it can is the unverified mask
+  above.
 - **What a daemon can learn.** No operation takes a pid and returns that
   process's keyring; the special keyring ids refer to the caller (INSPECTED
   for the scoping, [kernel keys documentation][kdoc-keys]; INFERRED for the
   absence, both gatherers). A FUSE daemon therefore cannot ask which
   session keyring a requester has (INFERRED).
-- **The one kernel path that names the requester's keyrings** is the
-  request-key upcall: the kernel starts a helper and gives it the ids of
-  the calling process's keyrings (INSPECTED, [request_key(2)][request-key];
-  [kernel request-key documentation][kdoc-request-key]). It is triggered by
-  a kernel filesystem or service asking for a key. A FUSE daemon has no
-  such trigger of its own (INFERRED). What the helper runs as is not stated
-  (NOT VERIFIED).
+- **The one kernel path that names a requester's keyrings** is the
+  request-key upcall. It starts in one of two ways: a kernel service asks
+  for a key, or a user-space process calls `request_key` itself, misses,
+  and supplied callout information. The kernel then runs a helper program
+  and passes it the filesystem uid and gid of the caller and the ids of
+  the caller's thread, process and session keyrings; the helper's key
+  searches use the uid, gid, groups and security information of the
+  requesting process (INSPECTED, [request_key(2)][request-key]; [kernel
+  request-key documentation][kdoc-request-key]). What account the helper
+  process itself runs under is not stated on those pages (NOT VERIFIED).
+- **What that route can and cannot establish.** A process could use the
+  second trigger to register itself: the helper would learn, from the
+  kernel, the keyrings of the process that made the call (INFERRED). That
+  is a control-path fact about the registering process at that moment. It
+  does not bind a later FUSE request to it: the request still arrives with
+  a uid, a gid and a pid, and the daemon has no trigger of its own for the
+  upcall on the filesystem path (INFERRED).
 - **Lifetime.** A session keyring is destroyed when its last process exits
-  (INSPECTED, [session-keyring(7)][session-keyring]). Whether a serial
-  number can then be reused was not gathered (NOT VERIFIED; #275's F7).
+  (INSPECTED, [session-keyring(7)][session-keyring]). A key's serial number
+  is unique for the lifetime of that key (INSPECTED, [kernel keys
+  documentation][kdoc-keys]). Nothing read promises more, so a serial
+  number may be issued again after the key is gone (INFERRED; #275's F7).
 - **`systemd --user`.** User-manager processes are reported not to share
   the login's session keyring (RELAYED, [openafs-info,
   2022-08-28][altman-2022]).
 
 ### 2.4 POSIX sessions and process groups
 
-- Any process that is not a group leader can start a new session with
-  `setsid`; no privilege is needed (INSPECTED, [setsid(2)][setsid]).
+- A process that is not a process-group leader can start a new session
+  with `setsid`; no privilege is needed. A process-group leader cannot:
+  the call fails for it (INSPECTED, [setsid(2)][setsid]). A leader can
+  fork, and the child, which is not a leader, can then start a new
+  session; that moves the child, not the leader (INSPECTED for the child's
+  inherited session and the rule, same page; the consequence INFERRED).
 - No call makes a process a member of an existing session (INFERRED from
-  [setsid(2)][setsid] and [setpgid(2)][setpgid]). So a session can be left
-  at will and cannot be entered from outside.
+  [setsid(2)][setsid] and [setpgid(2)][setpgid]). So a session cannot be
+  entered from outside, and can be left by any process that is not a
+  group leader or through a child.
 - The session id is a pid, the leader's. It is readable from `/proc` and
   with `getsid`, which Linux does not refuse across sessions (INSPECTED,
   [proc_pid_stat(5)][proc-stat]; [getsid(2)][getsid]). Being a pid, it can
@@ -506,24 +724,38 @@ request arrives.
 - The value is inherited by child processes (INSPECTED,
   [audit_setloginuid(3)][audit-setloginuid]; the other gatherer found only
   indirect evidence and marked inheritance INFERRED).
-- **Who can change it.** The kernel's ABI file says: while unset, no
-  permission is needed to set it; once set, changing it needs an audit
-  capability; a host can make it immutable once set (INSPECTED, [kernel
-  ABI, procfs-audit_loginuid][kabi-loginuid], read from a mirror of the
-  kernel's `Documentation/ABI`; [auditctl(8)][auditctl]). So a process
-  started outside any PAM entry point can set an arbitrary login uid once
-  (INFERRED).
-- **The session id.** `/proc/<pid>/sessionid` is read-only and is assigned
-  by the kernel, serially, with each new login (INSPECTED, [kernel
-  ABI][kabi-loginuid]). That children inherit it is not stated there (NOT
-  VERIFIED). A process cannot write it (INSPECTED, same file). Whether an
-  unprivileged process can cause itself to get a fresh one by setting an
-  unset login uid is INFERRED as possible and NOT VERIFIED.
-- systemd-logind reuses the audit session id as its session id when
-  auditing is on (INSPECTED, [systemd-logind.service(8)][logind]).
-- It tracks the login across `su` and `sudo` (INSPECTED, [audit login
-  lifecycle specification][audit-spec]). So an administrator's `su` to a
-  second role stays in the first login's audit session (INFERRED).
+- **Who can change the login uid.** The kernel's ABI file says the
+  `loginuid` file is written to set it and read to get it; while it is
+  unset, no permission is needed to set it; once set, writing it needs the
+  audit-control capability in the initial user namespace; and a host
+  feature makes it unwritable once set (INSPECTED, [kernel ABI,
+  procfs-audit_loginuid][kabi-loginuid], from kernel.org's copy of
+  `Documentation/ABI`; [auditctl(8)][auditctl] for the option that turns
+  the feature on). So on a host without that feature a privileged process
+  can rewrite it, and a process started outside any PAM entry point can
+  set an arbitrary login uid once (INFERRED).
+- **The session id.** The same file says `/proc/<pid>/sessionid` is read
+  to get the audit session id, an unsigned 32-bit number, and that it is
+  set automatically and assigned serially with each new login (INSPECTED,
+  [kernel ABI][kabi-loginuid]). It documents no write to that file. That
+  the file is read-only, and that a process cannot change its session id
+  directly, are INFERRED from that silence. Left open by the file, each
+  NOT VERIFIED:
+  - whether children inherit the id;
+  - whether writing the login uid, where that is allowed, gives the
+    process a new session id (an indirect reassignment);
+  - what happens when the 32-bit counter wraps, and so whether an id is
+    unique for the life of the boot.
+- systemd-logind reuses the audit session id as its session id only if
+  auditing is available and an audit session id is already set for the
+  session; otherwise it uses a counter of its own (INSPECTED,
+  [systemd-logind.service(8)][logind]).
+- The audit specification says the login uid is used to track what the
+  user does whatever account they later `su` or `sudo` to (INSPECTED,
+  [audit login lifecycle specification][audit-spec]). That sentence is
+  about the login uid. That the session id likewise stays the same across
+  `su`, so that an administrator's `su` to a second role stays in the
+  first login's audit session, is INFERRED.
 - Limits: it needs auditing in the kernel and a PAM stack that sets it; in
   a user namespace the PAM module may do nothing (INSPECTED,
   [pam_loginuid(8)][pam-loginuid]). Batch jobs started by a scheduler
@@ -533,14 +765,23 @@ request arrives.
 ### 2.6 cgroups, systemd scopes and logind sessions
 
 - **Membership.** In cgroup v2 a process is in exactly one cgroup, all its
-  threads with it; a child starts in its parent's cgroup (INSPECTED, [kernel
-  cgroup v2 documentation][kdoc-cgroup]). cgroup v2 has been official since
-  Linux 4.5 (INSPECTED, [cgroups(7)][cgroups7]).
-- **Moving.** A process is moved by writing its pid to the destination's
-  membership file. That needs write access to the destination's file and
-  to the common ancestor's. A delegate may arrange processes inside its
-  subtree and cannot move them in from, or out to, elsewhere (INSPECTED,
-  [kernel cgroup v2 documentation][kdoc-cgroup]).
+  threads with it, and a child starts in its parent's cgroup. The same
+  page describes an exception: inside a threaded subtree the threads of
+  one process can be put in different cgroups (INSPECTED, [kernel cgroup
+  v2 documentation][kdoc-cgroup]). So a thread's cgroup is not always its
+  process's, which matters if the header's pid is a thread id (INFERRED;
+  §2.1). cgroup v2 has been official since Linux 4.5 (INSPECTED,
+  [cgroups(7)][cgroups7]).
+- **Migration.** A process is moved by writing its pid to the
+  destination's membership file. For a writer that is not root, the page
+  requires write access to that file and to the membership file of the
+  common ancestor of source and destination. Under those two conditions a
+  delegate "may migrate processes around freely" inside the delegated
+  subtree, and cannot pull a process in from outside or push one out
+  (INSPECTED, [kernel cgroup v2 documentation][kdoc-cgroup]). The rule is
+  stated for "a target process": the writer need not be the process that
+  is moved. So one unprivileged process can move another wherever both
+  file permissions allow it (INFERRED from the rule's wording).
 - **Login sessions.** `pam_systemd` registers a login with logind and
   makes a scope for it under the user's slice. logind makes one slice per
   user and one scope per concurrent session (INSPECTED,
@@ -548,27 +789,55 @@ request arrives.
   session id is given once per boot (INSPECTED, [pam_systemd(8)][pam-systemd]).
 - **Scopes.** A scope groups processes that something else started; it has
   no main process and lives while it has one (INSPECTED,
-  [systemd.scope(5)][systemd-scope]). `systemd-run --scope` makes one, also
-  through the user's own manager with `--user` (INSPECTED,
-  [systemd-run(1)][systemd-run], since systemd 206).
-- **The user manager is shared.** One user manager serves all of a user's
-  sessions (INSPECTED, [systemd-logind.service(8)][logind]). Lingering
-  keeps it after logout (INSPECTED, [loginctl(1)][loginctl]). So user
-  services, timers and anything started through the user's manager sit
-  outside every login's scope (INFERRED; #275's F4 and P5).
-- **Leaving and entering.** A process can ask its user manager for a new
-  scope and so leave the login's scope (INFERRED from
-  [systemd-run(1)][systemd-run] and delegation). Whether a user can move a
-  process of theirs from one login scope into another turns on write access
-  to the common ancestor, which for two session scopes is the user's slice
-  (INSPECTED for the rule, [kernel cgroup v2 documentation][kdoc-cgroup]);
-  who owns those files on a tier-1 host is NOT VERIFIED and needs a
-  measurement. No systemd page read says whether scopes are or are not a
-  security boundary within one user (NOT VERIFIED; one gatherer infers
-  they are not).
-- **What a daemon can learn.** `/proc/<pid>/cgroup` by pid, with §2.2's
+  [systemd.scope(5)][systemd-scope]). `systemd-run --scope` makes one and
+  runs a command in it, also through the user's own manager with `--user`
+  (INSPECTED, [systemd-run(1)][systemd-run], since systemd 206). That is a
+  launch: the page describes starting a new command in a new scope, not
+  moving a process that is already running.
+- **The user manager.** logind starts one per-user service manager for
+  each logged-in user, as an instance of a system service (INSPECTED,
+  [systemd-logind.service(8)][logind]). The page does not say in words
+  that it is shared by the user's sessions; that follows from there being
+  one per user (INFERRED). Lingering keeps it after logout (INSPECTED,
+  [loginctl(1)][loginctl]). So user services, timers and anything started
+  through the user's manager sit outside every login's scope (INFERRED;
+  #275's F4 and P5).
+- **Not every session has a user manager.** `pam_systemd` documents
+  session classes. Several, added in systemd 256 and 258, do not pull in
+  the user's manager, so that none may be running; one skips registering
+  the session with logind at all, with no scope made. Sessions with no
+  terminal or display known at registration, such as cron's, default to a
+  background class (INSPECTED, [pam_systemd(8)][pam-systemd]).
+- **Launch, migration and what is open.** Three different things:
+  - a new command can be started in a new scope through the user manager,
+    and so outside the login's scope (INSPECTED,
+    [systemd-run(1)][systemd-run]);
+  - whether a running process can move itself, or be moved by another
+    process of the account, between two login scopes turns on write
+    access to the destination's membership file and to the common
+    ancestor's, which for two session scopes is the user's slice
+    (INSPECTED for the rule, [kernel cgroup v2
+    documentation][kdoc-cgroup]). Who owns those files for logind's
+    session scopes on a tier-1 host is NOT VERIFIED and needs a
+    measurement;
+  - no systemd page read says whether scopes are or are not a security
+    boundary within one user (NOT VERIFIED; one gatherer infers they are
+    not).
+- **What a daemon can learn, by pid.** `/proc/<pid>/cgroup`, with §2.2's
   limits; a cgroup namespace changes what that file shows (INSPECTED,
   [cgroup_namespaces(7)][cgroup-ns], since Linux 4.6).
+- **What a daemon can learn, from logind and libsystemd.** logind's bus
+  interface has a call that returns the session of a pid. libsystemd has
+  the same lookup by pid, a form that takes a pidfd (added in systemd
+  253) and is documented as free of the pid-recycling race because the
+  descriptor pins the process for the call, and forms that take a
+  connected socket and report on its peer. The page says the socket forms
+  are subject to races and are not to be used for authorisation
+  (INSPECTED, [logind bus interface][logind-bus];
+  [sd_pid_get_session(3)][sd-pid]). The pidfd form removes the race inside
+  the lookup. It does not remove the race in getting a pidfd from a
+  number (§2.2), nor a membership that changes after the lookup
+  (INFERRED).
 - **Lifetime.** When a session ends its scope may be abandoned, not
   killed, depending on logind's configuration (INSPECTED,
   [logind.conf(5)][logind-conf]). Processes can outlive the login in its
@@ -578,11 +847,14 @@ request arrives.
   and one vendor says `pam_systemd` conflicts with its own cgroup handling
   (INSPECTED, [IBM Spectrum LSF, PAM configuration][lsf-pam]).
 
-### 2.7 Namespaces, and a mount per scope
+### 2.7 Namespaces, and a connection per scope
 
 A different shape: instead of asking who the caller is, arrange that each
-scope reaches the daemon through its own FUSE mount, so the mount the
-request arrives on names the scope.
+scope reaches the daemon through its own FUSE connection, so the
+connection the request arrives on names the scope. Three things have to
+be kept apart for this shape: who can enter the namespace, who can reach
+the mount by a path without entering, and what an already-open descriptor
+still allows.
 
 - **Mount namespaces** give each namespace its own list of mounts; a child
   namespace starts with a copy of its parent's (INSPECTED,
@@ -591,37 +863,93 @@ request arrives on names the scope.
   first making a user namespace (INSPECTED, [unshare(2)][unshare2];
   [user_namespaces(7)][user-ns], unprivileged since Linux 3.8). Inside it
   the process's ids are remapped, and only its own uid can be mapped
-  without privilege (INSPECTED, [user_namespaces(7)][user-ns]). Whether a
-  distribution restricts unprivileged user namespaces is not in the man
-  page (NOT VERIFIED).
-- **Entering one** needs a capability over the target's user namespace
-  (INSPECTED, [setns(2)][setns]). An unprivileged process cannot enter a
-  mount namespace made by root. For one made inside the same user's own
-  user namespace, whether another process of that uid can enter is NOT
-  VERIFIED and is the deciding question for this shape.
+  without privilege (INSPECTED, [user_namespaces(7)][user-ns]).
+- **A distribution can restrict that, apart from the kernel version.**
+  Ubuntu 24.04, a tier-1 row of ADR 0004 L37, restricts unprivileged user
+  namespaces through AppArmor: its release notes say an unprivileged,
+  unconfined program may still create one but is denied the use of any
+  capability inside it, unless a profile allows it or the administrator
+  turns the restriction off (INSPECTED, [Ubuntu 24.04 release
+  notes][ubuntu-2404]). An unprivileged wrapper that makes a user
+  namespace in order to mount would be stopped there by default
+  (INFERRED). The other tier-1 rows were not checked (NOT VERIFIED).
+- **Entering a mount namespace: the rule.** The caller needs two
+  capabilities in its own user namespace and the administrative
+  capability in the user namespace that owns the target mount namespace
+  (INSPECTED, [setns(2)][setns]). So an unprivileged process cannot enter
+  a mount namespace owned by the initial user namespace, such as one root
+  made (INFERRED).
+- **Entering one that the account made: permitted, by documentation.**
+  - When a user namespace is created, the kernel records the creator's
+    effective uid as its owner. A process in the parent user namespace
+    whose effective uid is that owner has all capabilities in the
+    namespace. A single-threaded process with the administrative
+    capability in a user namespace can join it, and then holds a full set
+    of capabilities there (INSPECTED, [user_namespaces(7)][user-ns]).
+  - The handles used to join are links under `/proc/<pid>/ns`, gated by a
+    read-mode ptrace check (INSPECTED, [namespaces(7)][namespaces]). A
+    dumpable target of the same uid and gid passes the id part of that
+    check (INSPECTED, [ptrace(2)][ptrace]).
+  - So another process of the account, outside the scope, can join the
+    scope's user namespace and then its mount namespace in two steps
+    (INFERRED from the three rules; not run). The conditions it depends
+    on: the target is dumpable, which a process that changed an effective
+    id is not until it says otherwise (INSPECTED,
+    [user_namespaces(7)][user-ns]); the joiner is single-threaded; the
+    host's `/proc` is not hidden from it; and no security module refuses.
+    How those conditions fall on a tier-1 host is NOT VERIFIED.
+- **Reaching the mount without entering anything.** `/proc/<pid>/root`
+  gives the same view of the filesystem as the process itself has,
+  namespaces and its own set of mounts included. Following it is gated by
+  the same read-mode ptrace check (INSPECTED,
+  [proc_pid_root(5)][proc-root]). So a process of the account outside the
+  scope can open paths under a member's root, and its requests then
+  arrive on the scope's connection with the account's uid (INFERRED, with
+  the same conditions as above). Refusing entry to the namespace would not
+  close this.
+- **What a descriptor already allows.** An open file or directory on the
+  scope's mount stays usable after it is passed to another process, and
+  the connection outlives a lazy unmount while references remain (§2.1;
+  INFERRED). ADR 0004 C18 point 3 already treats a passed handle as a
+  deliberate delegation.
+- **An existing login module makes a private mount namespace.**
+  Linux-PAM's `pam_namespace` separates a session's mount namespace from
+  its parent's and sets up per-instance directories in it, an instance
+  being chosen by user name or, with SELinux, by security context; an
+  administrator's script is run as root when an instance directory is set
+  up (INSPECTED, [pam_namespace(8)][pam-namespace];
+  [namespace.conf(5)][namespace-conf]). It runs with the login program's
+  privilege, so it needs no user namespace, and the namespace it makes is
+  owned by the initial user namespace: the account cannot enter it by
+  the owner rule above (INFERRED). The `/proc/<pid>/root` route still
+  applies. Whether a FUSE mount can be set up from its script, who could
+  reach it and how it is torn down were not found (NOT VERIFIED).
 - **Propagation.** On systemd hosts mounts are shared by default, so a
   mount made in a new namespace is private only if propagation was made
   private first; `unshare(1)` does that by default (INSPECTED,
   [mount_namespaces(7)][mount-ns]; [unshare(1)][unshare1]).
 - **Who can make the FUSE mount.** An unprivileged user mounts through
-  `fusermount3`, a privileged helper, on a mount point they can write to
-  (INSPECTED, [kernel FUSE documentation][kdoc-fuse];
-  [fusermount3(1)][fusermount3]; [mount.fuse3(8)][mount-fuse3]). The pages
-  disagree on how the helper is installed, set-uid root or set-gid to a
-  `fuse` group; both gatherers report it and neither resolved it. That the
-  helper mounts into the caller's namespace is INFERRED by one gatherer and
-  NOT VERIFIED by the other.
+  `fusermount3`, a helper installed set-uid root. It allows the mount only
+  where the user has write access to the mount point and the mount point
+  is not a sticky directory (INSPECTED, [kernel FUSE
+  documentation][kdoc-fuse]; [fusermount3(1)][fusermount3]). The gatherers
+  also reported an installation set-gid to a `fuse` group; neither page
+  says so and no distribution was named for it, so it is not kept as a
+  fact (NOT VERIFIED). That the helper mounts into the caller's namespace
+  is INFERRED by one gatherer and NOT VERIFIED by the other.
 - **FUSE inside a user namespace.** A project man page dates it to Linux
   4.18 (INSPECTED, [fuse-overlayfs(1)][fuse-overlayfs]). The kernel's FUSE
   page presupposes it. `user_namespaces(7)`'s list of filesystems mountable
   there does not name FUSE (INSPECTED, [user_namespaces(7)][user-ns]). NOT
   VERIFIED from kernel documentation.
 - **What the daemon would see.** Requests from inside a pid or user
-  namespace may show zero ids (§2.1). A per-scope mount would then identify
-  the scope by the connection, while the uid in the header may no longer
-  identify the account (INFERRED). C8 point 1 mints a caller from the
-  header's uid, so this is where a per-mount design meets a Firm decision;
-  the criteria document traces it (#275's F13 and F24).
+  namespace may show zero ids (§2.1). A per-scope connection would then
+  identify the scope, while the uid in the header may no longer identify
+  the account (INFERRED). A bind mount or a copied view of an existing
+  mount is the same connection and identifies nothing new (§2.1). C8 point
+  1 mints a caller from the header's uid, so this is where a per-mount
+  design meets a Firm decision; the criteria document traces it (#275's
+  F13 and F24).
 - **The path.** A scope's processes need the mount at `/afs`. Covering the
   host's `/afs` inside a namespace is a mount operation there (INFERRED).
   ADR 0004's L3 and L7 decide how `/afs` is mounted today; the trace
@@ -629,9 +957,9 @@ request arrives on names the scope.
 - **Inherited by children; not left by accident.** A child starts in its
   parent's namespaces, and a namespace lives while a process is in it
   (INSPECTED, [namespaces(7)][namespaces]). Leaving one means entering
-  another, which needs the capabilities above (INFERRED from
-  [setns(2)][setns]). Programs that enter the host's namespaces, such as a
-  container runtime's helper, need privilege to do so (INFERRED).
+  another under the rules above, or making a new one (INFERRED from
+  [setns(2)][setns]). Entering the host's own mount namespace needs
+  capabilities in the initial user namespace (INFERRED).
 - **systemd can do the same for a unit:** a private mount namespace, a
   private user namespace, a restricted `/proc` (INSPECTED,
   [systemd.exec(5)][systemd-exec]). Whether those options apply to scope
@@ -655,9 +983,27 @@ The oldest PAG representation. For a FUSE daemon:
 ADR 0004 rejected "PAGs emulated from process or group information" on
 these grounds. Nothing gathered contradicts that (INFERRED).
 
+**A security module's process label** is another marker the kernel keeps
+per process and a login can set. It was not gathered as a cluster; two
+pages were read:
+
+- `pam_selinux` sets, at session open, the security context for the next
+  program the login runs (INSPECTED, [pam_selinux(8)][pam-selinux]);
+- a process's current label is in `/proc/<pid>/attr/current`. Exec is the
+  preferred point for a change of label, and a process can change its own
+  current label only where the policy authorises it (INSPECTED,
+  [proc_pid_attr(5)][proc-attr]);
+- so who can change it is a matter of the host's policy, not of the uid;
+  it reaches a daemon only by a `/proc` read by pid, with §2.2's limits,
+  or as the new object's label on creates (§2.1) (INFERRED);
+- whether any tier-1 row runs such a module enforcing by default, and
+  whether its policy gives two logins of one account different labels,
+  was not gathered (NOT VERIFIED). A label names a policy domain; nothing
+  read says it names a login.
+
 ### 2.9 A connection the process opens itself
 
-Not gathered as a cluster, so only what the repository already holds:
+What the repository already holds:
 
 - on the control endpoint the daemon takes the caller from the socket's
   peer credentials, fixed when the connection is made (INSPECTED, ADR 0004
@@ -665,13 +1011,49 @@ Not gathered as a cluster, so only what the repository already holds:
 - a token is bound to the context the operating system attests for the
   connection that delivered it (INSPECTED, ADR 0004 C40 point 4).
 
-A peer credential names a process at connection time, with no pid lookup
-race for that instant (INFERRED). It does not by itself tie later
-filesystem requests to that process: those still arrive with a uid, a gid
-and a pid. Primary-source facts for the peer-credential and
-descriptor-passing interfaces, including whether a process reference can be
-received with them and from which kernel, were not in the dossier (NOT
-VERIFIED here; ADR 0005 rows 13 and 14 hold what is decided).
+What the socket interfaces document (ADR 0005 rows 13 and 14 hold what is
+decided for IronAFS's own use of them):
+
+- **Connection-time evidence.** The peer-credentials option returns the
+  peer's pid, uid and gid as they were when the connection was made, or
+  the socket pair created. It works on connected stream sockets and on
+  socket pairs (INSPECTED, [unix(7)][unix7]). The page does not say
+  whether the ids are real or effective and gives no kernel version (NOT
+  VERIFIED). The values are a snapshot: they name whoever connected, not
+  whoever holds the socket later (INFERRED).
+- **Message-time evidence.** With the pass-credentials option each
+  received message carries the sender's pid, uid and gid, by default the
+  real ids. A sender may supply its own values, which the kernel checks:
+  an unprivileged sender may give only its own pid and one of its real,
+  effective or saved ids; a privileged one may give others (INSPECTED,
+  [unix(7)][unix7]; credentials on messages since Linux 2.2).
+- **Descriptors travel.** A connected socket, like any descriptor, can be
+  passed to another process over a socket (INSPECTED, [unix(7)][unix7]).
+  So a retained or transferred connection carries the authority it was
+  given at connection time to whoever holds it (INFERRED).
+- **A process reference instead of a number.** The kernel's public socket
+  header defines an option that returns a pidfd for the peer, and one that
+  passes a pidfd with each message, at tag v6.5; neither is in the header
+  at v6.4 (INSPECTED, [socket header at v6.5][sock-h-65], [at
+  v6.4][sock-h-64]). The released man page read does not describe them;
+  their semantics were read only in a documentation patch still under
+  review, which says the option returns a pidfd for the process the
+  peer-credentials option reports (RELAYED, [linux-man,
+  2026-10-21][linux-man-peerpidfd]). A pidfd so obtained has no reuse
+  race in its acquisition, unlike one opened from a number (INFERRED).
+- **Beside a supervised launch.** A parent can open a pidfd for a child
+  it has not yet reaped, and `pidfd_open` documents that as the one case
+  free of the reuse race (INSPECTED, [pidfd_open(2)][pidfd-open]). Both
+  routes give the daemon, or a launcher, a stable reference to one process
+  at registration (INFERRED).
+
+What none of this binds. A peer credential or a pidfd names a process at
+registration. A filesystem request still arrives with a uid, a gid and a
+pid number. Matching that number to a registered process is the lookup of
+§2.2: the number may be a thread id, may be expressed in another pid
+namespace, and may belong to a process that has exited since. A pidfd
+held from registration can tell the daemon that its process has exited;
+it cannot tell it which process sent a queued request (INFERRED).
 
 ### 2.10 Side by side
 
@@ -680,15 +1062,17 @@ subsection.
 
 | Mechanism | Reaches the daemon | A process of the uid can leave it | Can be forced onto, or entered by, another process of the uid | Races and reuse | Needs |
 |---|---|---|---|---|---|
-| Header uid, gid, pid | In every header; names the caller on most requests | Not applicable: one uid | Not applicable | pid reuse; thread ids; zero values | Any FUSE |
-| Header extensions | Label and one group, on creates only | — | — | — | Protocol 7.36, 7.38 |
-| `/proc` by pid | By lookup; access rules for another uid open | Can hide (not dumpable; `hidepid` host-wide) | — | Exit and reuse before the lookup; pidfd fixes only what follows | pidfd: Linux 5.3; per thread: 6.9 |
-| Session keyring | No lookup by pid exists | Yes, at will | Named: by search permission. Anonymous: no. Parent only, under conditions | Destroyed with last process; serial reuse not gathered | Linux 2.6.10 |
-| POSIX session | By `/proc` or `getsid` | Yes, at will | No call to join | The id is a pid | POSIX |
-| Audit session id | By `/proc`; access rule open | Not once set; while unset, open | Not writable | Per boot counter; inheritance by children unsourced | Auditing in the kernel and PAM |
-| logind session scope / cgroup | By `/proc`; cgroup namespaces change the view | Yes, through the user manager | By write access to the common ancestor: unmeasured | Scope can outlive the login; user services are outside | cgroup v2 (4.5); systemd |
-| Mount per namespace | By which mount the request arrives on | Needs the capability to enter another | Needs a capability over the target's user namespace: same-uid case unverified | Header ids may read zero | User namespaces 3.8; FUSE there 4.18 (one source) |
+| Header uid, gid, pid | Fields in every header; not filled, zero or invalid on some requests; how often they name a caller is unverified | Not applicable: one uid | Not applicable | pid reuse; thread ids; zero values | Any FUSE |
+| Header extensions | A security context (whose label is inferred: the new object's) and one group, on creates only | — | — | — | Flags offered by the kernel: v5.17, v6.3 |
+| `/proc` by pid | By lookup; general guidance documented, per-file rules for another uid open | Can hide (not dumpable; `hidepid` host-wide) | — | Exit and reuse before the first open; a held descriptor or pidfd is safe afterwards | pidfd: Linux 5.3; per thread: 6.9 |
+| Session keyring | No lookup by pid exists; the request-key upcall names the caller's keyrings on the control path only | Yes: a process can replace its own | Named: by search permission. Unnamed: not by name; by serial number as far as the permission mask allows, mask unverified. Parent's: under conditions | Destroyed with last process; serial unique only for the key's lifetime | Linux 2.6.10 |
+| POSIX session | By `/proc` or `getsid` | Yes, unless a process-group leader; a leader only through a child | No call to join | The id is a pid | POSIX |
+| Audit session id | By `/proc`; access rule open | No write interface documented; indirect change through the login uid unverified | No write interface documented | 32-bit serial; wrap, and inheritance by children, undocumented | Auditing in the kernel and PAM |
+| logind session scope / cgroup | By `/proc`, or logind's lookup by pid or pidfd; cgroup namespaces change the view | A new command can be launched outside it; moving a running process depends on file permissions, unmeasured | By write access to the destination and the common ancestor: unmeasured for session scopes | Scope can outlive the login; user services are outside; threads can differ in a threaded subtree | cgroup v2 (4.5); systemd |
+| Connection per namespace | By which connection the request arrives on | By entering or making another namespace | Entry: permitted by documentation for a namespace the account made. Without entry: through `/proc/<pid>/root`. Both need a dumpable target and a visible `/proc` | Header ids may read zero; a copied or bound view is the same connection | User namespaces 3.8, and no distribution restriction; FUSE there 4.18 (one source) |
 | Group list | No (one group on creates) | By `setgroups`, with privilege | Needs privilege | — | — |
+| Security-module label | By `/proc`; the new object's label on creates | Only as policy allows | Only as policy allows | Not gathered | An enforcing module; tier-1 defaults not gathered |
+| Peer credentials, pidfd of the peer | On a connection the process opens, not on a filesystem request | Not applicable | The socket can be passed on | Snapshot at connection; none for the pidfd | Peer pidfd: Linux 6.5 |
 
 ### 2.11 Version floors gathered
 
@@ -696,16 +1080,31 @@ INSPECTED at the pages cited above unless marked. keyctl 2.6.10; session
 keyring to parent 2.6.32; mount namespaces 2.4.19; pid namespaces 2.6.24
 ([clone(2)][clone]); unprivileged user namespaces 3.8; `hidepid` 3.3;
 cgroup v2 4.5; cgroup namespaces 4.6; pidfd signalling 5.1; `pidfd_open`
-5.3; per-thread pidfd 6.9; `systemd-run --scope` systemd 206. FUSE in a
-user namespace: 4.18, one project man page. FUSE protocol 7.36, 7.38 and
-7.41: kernel releases NOT VERIFIED. The tier-1 Linux rows are ADR 0004's
-L37; which kernel and systemd each ships was not gathered.
+5.3; per-thread pidfd 6.9; `systemd-run --scope` systemd 206; libsystemd's
+lookups by pidfd, systemd 253; credentials on socket messages 2.2; the
+peer-pidfd socket options, first in the public header at v6.5. FUSE in a
+user namespace: 4.18, one project man page.
+
+FUSE features, by the first release tag whose header has them, with the
+protocol minor that header declares. The two are recorded separately
+because they do not move together (§2.1):
+
+| Feature | First tag with it | Minor declared there | Tag before, and its minor |
+|---|---|---|---|
+| Security-context flag | v5.17 | 7.36 | v5.16, 7.35 |
+| Supplementary-group flag; extension length field | v6.3 | 7.38 | v6.2, also 7.38, has neither |
+| Idmapped-mount flag | v6.12 | 7.41 | v6.11, 7.40 |
+
+Each pair of tags is two consecutive releases. The tier-1 Linux rows are
+ADR 0004's L37; which kernel and systemd each ships was not gathered. A
+distribution's own limits, such as Ubuntu 24.04's on unprivileged user
+namespaces (§2.7), are separate from these floors.
 
 ## 3. Login-integration routes (P10)
 
 P10 of #275 names four kinds of route. The dossier gathered the system
-facts each rests on. It did not gather the security history of PAM
-modules, or `pam_exec`'s own page; those are open points below.
+facts each rests on, and a later gathering added `pam_exec`'s page, the
+PAM module interface and the advisories it could find.
 
 ### 3.1 What the login paths offer
 
@@ -715,17 +1114,40 @@ modules, or `pam_exec`'s own page; those are open points below.
   [sshd_config(5)][sshd-config]). `sudo` opens a PAM session and sets
   credentials for the target user by default (INSPECTED, [sudoers
   manual][sudoers]). `su` uses PAM for authentication, account and session
-  (INSPECTED, [su(1)][su]). No non-PAM hook for a session's credentials is
-  documented on those pages (INFERRED).
+  (INSPECTED, [su(1)][su]). Those pages document no hook outside PAM that
+  another program could attach a session's credential step to (INFERRED).
+  One of them does document a token step built into the login program
+  itself: sshd has an option, off by default, to try to get an AFS token
+  before it touches the user's home directory when AFS is active and the
+  user has a Kerberos ticket (INSPECTED, [sshd_config(5)][sshd-config]).
 - **The modules already in a typical session stack** each make one of
   §2's groupings: `pam_keyinit` (session keyring), `pam_loginuid` (audit
-  login uid), `pam_systemd` (logind session and scope). Each provides the
-  session type only (INSPECTED, [pam_keyinit(8)][pam-keyinit];
-  [pam_loginuid(8)][pam-loginuid]; [pam_systemd(8)][pam-systemd]).
+  login uid), `pam_systemd` (logind session and scope) (INSPECTED,
+  [pam_keyinit(8)][pam-keyinit]; [pam_loginuid(8)][pam-loginuid];
+  [pam_systemd(8)][pam-systemd]). `pam_keyinit`'s page is not consistent
+  about its types: its description says it provides an auth component,
+  limited to `pam_setcred`, as well as a session one, and its module-types
+  section says only session.
 - **`su` and `sudo` are treated differently by those modules.**
-  `pam_keyinit` and `pam_loginuid` are documented as not for them
-  (INSPECTED, same pages). On systemd hosts `su --login` does not make a
-  real session (INSPECTED, [su(1)][su]).
+  `pam_keyinit`'s page says it should generally not be invoked by programs
+  like `su`; it does not name `sudo`. `pam_loginuid`'s says not to use it
+  for applications like `sudo` or `su`. `su`'s own page says that on
+  systemd hosts `su` does not create a real session from PAM's point of
+  view (INSPECTED, same pages; [su(1)][su]).
+- **Which process runs a session module, and as whom.** A PAM module is
+  the PAM library loads for the application, as the configuration file
+  directs; the application that opens a session should be sufficiently
+  privileged (INSPECTED, [pam_open_session(3)][pam-open-session];
+  [Linux-PAM administrators' guide, overview][pam-sag]). That a session module
+  therefore runs inside the login program, with its privilege, is
+  INFERRED. Whether the program has already changed to the user at that
+  point is not stated by the man pages and differs by program: a 2020
+  post says `sudo`, sshd and cron make all PAM calls in the parent and
+  fork the user's process as a child, and that systemd's own PAM support
+  does the reverse; a 2006 post describes an sshd of that time opening
+  the session in different processes for root and other users (RELAYED,
+  [systemd-devel, 2020-10-16][sd-devel-2020]; [openssh-unix-dev,
+  2006-04-27][openssh-2006]).
 - **Environment does not survive.** `sudo` resets the environment to a
   short list by default; `su --login` clears it; user services get the
   user manager's environment, not the login shell's (INSPECTED, [sudoers
@@ -744,12 +1166,53 @@ modules, or `pam_exec`'s own page; those are open points below.
 
 | Route | Facts gathered | Not gathered |
 |---|---|---|
-| IronAFS's program run by `pam_exec` | O36 point 3 already documents this route for sites (INSPECTED, ADR 0004). PAM session modules run inside the login program, before it changes to the user (INFERRED from the pages in §3.1) | `pam_exec`'s page: what the command runs as, what it is given, how failure and timeouts are handled. NOT VERIFIED here |
-| A small PAM module in Rust, handing the session to an unprivileged agent | A PAM module is code loaded into the login program (sshd, `sudo`, `su`, the display manager), which runs privileged at that point (INFERRED from §3.1). #275 states the research claim that a Rust module still needs `unsafe` at the PAM interface; nothing gathered confirms or refutes it (NOT VERIFIED) | The PAM module interface itself; advisories for PAM modules of this kind; the dump state of the hosting process (#275's F17) |
-| Following logind's session events from a per-user service, no code in the login path | logind signals when a user or session appears and ends, and documents lingering (INSPECTED, ADR 0004 C41 "Why", citing logind's bus interface). The session's scope and leader exist once `pam_systemd` has run (INSPECTED, [pam_systemd(8)][pam-systemd]). The per-user service is in the user manager, outside every session scope, and shared by the user's sessions (INSPECTED, [systemd-logind.service(8)][logind]) | Whether an unprivileged listener learns of a session before that session's first process can touch `/afs`: INFERRED that it does not, since nothing blocks the login on a listener. NOT VERIFIED. This is #275's F1 |
+| IronAFS's program run by `pam_exec` | O36 point 3 already documents this route for sites (INSPECTED, ADR 0004). The module's documented behaviour is listed under this table | No time limit on the command is documented on the page read; the command's group ids; how its exit status maps to a PAM result beyond "failed" (NOT VERIFIED) |
+| A small PAM module in Rust, handing the session to an unprivileged agent | A PAM module is code loaded into the login program (sshd, `sudo`, `su`, the display manager) (§3.1). O36 point 3 is a Working decision that says no PAM module is written, because it would need C and `unsafe`; a new module would be a reconsideration of that decision, which is the ADR process's to make and not this note's. #275 states the research claim that a Rust module still needs `unsafe` at the PAM interface; nothing gathered confirms or refutes it (NOT VERIFIED) | Advisories for PAM modules of this kind beyond the two under this table; the dump state of the hosting process (#275's F17) |
+| Following logind's session events from a per-user service, no code in the login path | logind signals when a user or session appears and ends, and documents lingering (INSPECTED, ADR 0004 C41 "Why", citing logind's bus interface). The session's scope and leader exist once `pam_systemd` has run (INSPECTED, [pam_systemd(8)][pam-systemd]). The per-user service is in the user manager, outside every session scope (INFERRED, §2.6). Some session classes start no user manager, and one registers no session, so on those the listener may not be running or may be told nothing (INSPECTED, [pam_systemd(8)][pam-systemd]; the consequence INFERRED). logind's lookups of a session by pid, pidfd or socket peer are in §2.6, with the warning that the socket form is not for authorisation | Whether an unprivileged listener learns of a session before that session's first process can touch `/afs`: INFERRED that it does not, since nothing blocks the login on a listener. NOT VERIFIED. This is #275's F1 |
 | Batch schedulers' own hooks | §3.4 | — |
 
-Two existing routes outside the four, for comparison:
+**`pam_exec`, as documented** (INSPECTED, [pam_exec(8)][pam-exec], unless
+marked):
+
+- it runs an external command, for any module type; a call to set
+  credentials does not run it;
+- **identity.** By default the command runs with the real uid of the
+  calling process; with `seteuid`, with its effective uid. For a login
+  program whose real uid is root, that is root (INFERRED). So the command
+  does not by default run as the user who is logging in. C42 requires that
+  `aklog` run as the user; a command started this way would have to change
+  identity itself to meet that (INFERRED);
+- **what it is given.** The PAM environment list, plus the remote host,
+  remote user, service, terminal, user name and module type as variables.
+  The page warns that the user can have control over the environment. The
+  user name is the name PAM was asked about. It is an assertion passed in
+  a variable, not the operating system's attestation of a caller, so by
+  itself it does not meet C40 point 2 (INFERRED);
+- **failure.** A failed command makes the module return a system error.
+  What that does to the login is not the module's to say: the control
+  field of its line in the stack decides whether a failure fails the
+  stack, ends it at once or is ignored (INSPECTED,
+  [pam.conf(5)][pam-conf]). So "the hook failed" and "the login failed"
+  are different events, and the same hook can behave differently on two
+  stacks (INFERRED);
+- the command is a separate process, so it cannot change the login
+  program's own keyring, namespace or credentials; only its side effects
+  reach the session (INFERRED).
+
+**Advisories found** (INSPECTED): an untrusted-search-path flaw in a
+session module that let local users gain privilege through the
+environment ([Debian tracker, CVE-2011-3628][cve-2011-3628]); Linux-PAM
+1.6.0 fixed a stack overflow in `pam_exec` on binary output from the
+command ([Linux-PAM 1.6.0 release notes][pam-160]). A keyword search of
+one vulnerability database for `pam_exec` returned nothing, which does not
+show there is none (NOT VERIFIED).
+
+Routes outside the four, for comparison:
+
+- **`pam_namespace`**, a stock module that gives a session a private
+  mount namespace (§2.7).
+- **A token step built into the login program**, as sshd's option is
+  (§3.1).
 
 - **A wrapper the user runs**, as `pagsh`, `keyctl session`, `k5start` and
   `systemd-run --scope` are (§1.3, §2.6). No code in the login path; the
@@ -759,60 +1222,75 @@ Two existing routes outside the four, for comparison:
 
 ### 3.3 Failure behaviour of the existing module
 
-`pam_afs_session` fails the session if the PAG cannot be made, and only
-warns if tokens cannot be had (INSPECTED, [pam_afs_session(5)][pam-afs-man]).
-That is the one documented precedent for P10's question of what a login
-does when its scope cannot be made. What a login does when a session
-module blocks was not gathered (NOT VERIFIED).
+`pam_afs_session` returns failure if the PAG cannot be made, and only
+logs it if tokens cannot be had (INSPECTED,
+[pam_afs_session(5)][pam-afs-man]). Whether the module's failure fails the
+login depends on the control field of its line in the stack (INSPECTED,
+[pam.conf(5)][pam-conf]); the module's own synopsis shows it as `required`
+for sessions and `optional` for auth. That is the one documented precedent
+for P10's question of what a login does when its scope cannot be made.
+What a login does when a session module blocks was not gathered (NOT
+VERIFIED).
 
 ### 3.4 Batch schedulers
 
-There is no common pattern.
+There is no common pattern. Each row is what that scheduler's own pages
+document; where a page is silent on PAGs or PAM, that is silence, not
+evidence that neither is used.
 
 | Scheduler | Hook, and what it runs as | Credential route documented | Label and source |
 |---|---|---|---|
-| Slurm | `Prolog` on the node as the daemon's user, normally root. `TaskProlog` as the job's user, and it can set variables for the task. Plugin hooks run in the job's user context just before the task starts, and one runs before privileges are dropped | None of its own. A third-party helper forwards Kerberos credentials; sites run `aklog` in the job | INSPECTED, [Slurm prolog and epilog guide][slurm-prolog], [Slurm SPANK][slurm-spank], [Slurm related software][slurm-related], [ENEA slides][enea] |
-| HTCondor | The submit side stores the user's credential; a per-machine monitor running as root refreshes it; the starter copies a cache into the job's sandbox and sets its location for the job | Per-job Kerberos cache and an AFS token; no PAM | INSPECTED, [HTCondor manual][htcondor] |
+| Slurm | `Prolog` on the node as the daemon's user, normally root. `TaskProlog` as the job's user, and it can set variables for the task. Plugin hooks run in the job's user context just before the task starts, and one runs before privileges are dropped | None documented for AFS on the pages read (INFERRED from absence). A third-party helper forwards Kerberos credentials; one site's slides show `aklog` run on each node through a patched helper | INSPECTED, [Slurm prolog and epilog guide][slurm-prolog], [Slurm SPANK][slurm-spank], [Slurm related software][slurm-related]; one site's practice, [ENEA slides][enea] |
+| HTCondor | The submit side stores the user's credential; a per-machine monitor refreshes it; the starter places a cache in the job's scratch directory. What the job is given differs by job universe (§1.4) | A Kerberos cache for some universes and an AFS token for all three groups described. Where the token is attached, and whether PAM or a PAG is involved, is not stated (NOT VERIFIED) | INSPECTED, [HTCondor manual][htcondor] |
 | LSF | Either PAM limits with the job outside the PAM session, or a PAM session that the job's helper is started into | A PAG per job; `aklog` after each renewal | INSPECTED, [IBM Spectrum LSF, PAM configuration][lsf-pam], [IBM Spectrum LSF, AFS][lsf-afs] |
 | Grid Engine | A configured command the job and its shepherd run inside | `pagsh` as that command; token set and extend commands | INSPECTED, [sge_conf(5)][sge-conf] |
-| PBS Professional | Prologue and epilogue run as root and are not part of the job's session; hooks replace them | None found. What a hook runs as is NOT VERIFIED | INSPECTED, [PBS Professional Administrator's Guide][pbs-admin] |
+| PBS Professional | Two things. Legacy prologue and epilogue scripts run as root and are not part of the job's session. Hooks run as the administrator by default, or as the job's owner when set to; running as the owner can be set only for the prologue, epilogue and pre-termination hook events on the execution host, and several other events state that they run as the administrator. A hook has an alarm, a time limit | No AFS credential route found | INSPECTED, [PBS Professional Administrator's Guide][pbs-admin], [PBS Professional Hooks Guide 2022.1][pbs-hooks] |
 
 - A scheduler's job is already a kernel grouping on most systems: a cgroup
   the scheduler made, a session, sometimes a PAM session (INFERRED from
   the rows above and §2.6).
-- The token step must run in the job's own context, and the scheduler's
-  own daemons may need the token too, for output files (INSPECTED, [ENEA
+- At one Slurm site the token step had to run where the job's processes
+  could use the result, and the scheduler's own step daemon needed the
+  token too, for output files (INSPECTED for that site, [ENEA
   slides][enea]; RELAYED, [Auks issue 15][auks-15]).
-- Hooks that run as root are privileged code per job (P13 of #275);
-  hooks that run as the user are inside the job and can be skipped by
-  nothing but the scheduler (INFERRED).
+- Hooks that run as root are privileged code per job (P13 of #275). A
+  hook that runs under the job owner's uid is not thereby a member of the
+  job: no page read says that such a hook shares the job's session,
+  cgroup, keyring or PAG (NOT VERIFIED for each scheduler).
 
 ## 4. What other filesystems with per-user credentials do
 
 | Filesystem | How a request is tied to a credential | Label and source |
 |---|---|---|
-| NFS with Kerberos (kernel client) | Per uid. A daemon finds the user's Kerberos cache by a file name built from the uid, in fixed directories; uid 0 uses the machine's credential. No per-session notion is documented | INSPECTED, [nfs(5)][nfs5], [rpc.gssd(8)][rpc-gssd] |
+| NFS with Kerberos (kernel client) | Per uid. A daemon finds the user's Kerberos cache by a file name built from the uid, in fixed directories. By default uid 0 uses the machine's credential; an option of the daemon makes uid 0 get a user credential instead. No per-session notion is documented | INSPECTED, [nfs(5)][nfs5], [rpc.gssd(8)][rpc-gssd] |
 | CIFS `multiuser` (kernel client) | Per uid, on one mount. The upcall helper looks in the calling process's environment for the Kerberos cache location, never for uid 0. NTLM credentials are kept in the user's session keyring | INSPECTED, [mount.cifs(8)][mount-cifs], [cifs.upcall(8)][cifs-upcall], [cifscreds(1)][cifscreds] |
 | Lustre with Kerberos (kernel client) | Per user, through a request-key upcall on each node | INSPECTED, [Lustre wiki][lustre]; that it is keyed by uid and not by session is INFERRED |
 | CephFS | Per client key, not per local user | INSPECTED, [CephFS client authentication][ceph-auth] |
-| EOS (FUSE) | Per calling process, with a tool that binds the current Linux session to a credential file, so one user can hold several identities. A process whose session is not bound is refused, or mapped to `nobody`. The tool does not check that the file is valid | INSPECTED, [EOS FUSE client documentation][eos-fuse], [EOS fusex README][eos-readme]. How the daemon finds the caller's binding is NOT VERIFIED (the papers that describe it could not be read) |
+| EOS (FUSE) | What the user sees: a tool binds "the current linux session" to one credential file, and the page says one user can so use several identities. A process whose session is not bound to a valid credential file is refused, or mapped to `nobody` where so configured. The tool checks only that the file exists and has owner-only permissions; the mount does the authentication. Binding a bound session replaces its binding. A user can show and remove bindings for the current session or for all of the user's sessions, so one session of a user can unbind another | INSPECTED, [EOS FUSE client documentation][eos-fuse], [EOS fusex README][eos-readme]. What "session" is in kernel terms, and how the daemon finds a caller's binding (by pid or otherwise), is NOT VERIFIED: the page does not say, and the papers that describe it could not be read |
 | CernVM-FS (FUSE) | The daemon passes the caller's uid, gid and pid to a helper process, which returns a decision and may return a credential. Decisions are cached for the session that contains the calling pid | INSPECTED, [CernVM-FS client plug-ins][cvmfs] |
 | XRootD's FUSE client | One identity for the mount by default; per-caller identity only with a shared-key scheme | INSPECTED, [xrootdfs(1)][xrootdfs] |
-| sshfs, rclone mount (FUSE) | One identity for the whole mount | INSPECTED, [sshfs(1)][sshfs], [rclone mount][rclone] |
-| OpenAFS's and AuriStorFS's FUSE variants | Both list an experimental FUSE build of the cache manager. The pages say nothing about PAGs there | INSPECTED, [AuriStorFS afsd(8)][yfs-afsd]; NOT VERIFIED for PAG handling |
+| sshfs, rclone mount (FUSE) | One identity for the whole mount | INSPECTED, [sshfs(1)][sshfs]. For rclone INFERRED: its page has an option to let other users in and nothing about per-caller credentials, [rclone mount][rclone] |
+| OpenAFS's and AuriStorFS's FUSE variants | Each client's own man page describes an experimental variant of its start-up program that runs a FUSE-based cache manager; OpenAFS's says it needs a build-time switch. The pages say nothing about PAGs there | INSPECTED, [OpenAFS afsd(8)][afsd], [AuriStorFS afsd(8)][yfs-afsd]; NOT VERIFIED for PAG handling |
 
 What this shows (INFERRED):
 
-- kernel clients that want per-user credentials stop at the uid, or use
-  the request-key upcall, which a FUSE daemon does not have (§2.3);
-- the two FUSE filesystems that go below the uid both do it by looking the
-  caller's pid up after the request (EOS, CernVM-FS), with a POSIX session
-  as the unit, and one of them documents that its binding is not checked.
-  Neither page claims this resists a hostile process of the same uid;
+- the kernel clients in the table that want per-user credentials stop at
+  the uid, or use the request-key upcall. A FUSE daemon cannot trigger
+  that upcall for a filesystem request; a process can trigger it for
+  itself, which is a registration route and not a per-request one (§2.3);
+- of the FUSE filesystems in the table, two go below the uid. CernVM-FS
+  documents how: the daemon hands the caller's pid to a helper and caches
+  the answer for the session that contains it. EOS documents a per-session
+  binding from the user's side only; its mechanism is not established
+  here, so it is not counted as a second instance of lookup by pid.
+  Neither page claims to resist a hostile process of the same uid, and
+  EOS's lets one session of a user unbind another;
 - reading the caller's environment for a credential location is done by
   one kernel helper and avoided for root. C40 point 5 already rules that
   the daemon never reads a user's credential cache;
-- most FUSE filesystems do not attempt per-caller credentials at all.
+- three of the FUSE filesystems in the table (XRootD's by default, sshfs,
+  rclone) use one identity per mount. This is a statement about the
+  filesystems and versions read, not about FUSE filesystems in general.
 
 Kerberos caches, for the "which credentials does a scope hold" half of the
 question (P11 of #275): the cache is chosen by an environment variable,
@@ -823,7 +1301,7 @@ cache][mit-ccache]; [sssd-kcm(8)][sssd-kcm]). The administrator's-identity
 procedures in §1.4 all set a private cache location for the second
 identity (INSPECTED, [OpenDev][opendev]).
 
-## 5. How sites would deploy an optional feature
+## 5. How sites switch such features on today
 
 **How PAGs are switched on today.**
 
@@ -849,8 +1327,10 @@ identity (INSPECTED, [OpenDev][opendev]).
   in Grid Engine, a feature macro in HTCondor (INSPECTED, [IBM Spectrum
   LSF][lsf-afs]; [sge_conf(5)][sge-conf]; [HTCondor manual][htcondor]).
 - A published site guide installs the client and has users authenticate
-  by hand, with no PAG and no PAM step (INSPECTED, [CERN ABP computing
-  guide][cern-abp]). Sites differ on whether they use PAGs at all.
+  by hand with the Kerberos and token commands; its recipe has no PAG step
+  and no PAM step (INSPECTED, [CERN ABP computing guide][cern-abp]). A
+  step missing from a recipe does not show what the host does: whether
+  those hosts use a PAG or PAM is NOT VERIFIED.
 
 **What the host already configures.**
 
@@ -859,42 +1339,50 @@ identity (INSPECTED, [OpenDev][opendev]).
   [mount.fuse3(8)][mount-fuse3]).
 - systemd offers templated units (one instance per name) and socket units
   that start an instance per connection (INSPECTED,
-  [systemd.unit(5)][systemd-unit]; [systemd.socket(5)][systemd-socket]). Of
-  five filesystem packages looked at on one Debian release, none ships a
-  socket unit; one FUSE client ships a per-mount template (INSPECTED,
-  [Ceph, mount using FUSE][ceph-fuse]; INFERRED from the packages' file
-  lists).
+  [systemd.unit(5)][systemd-unit]; [systemd.socket(5)][systemd-socket]).
+  One FUSE client documents a per-mount template unit (INSPECTED, [Ceph,
+  mount using FUSE][ceph-fuse]). A gatherer reported that none of five
+  filesystem packages on one Debian release ships a socket unit; the file
+  lists are not cited here, so that is NOT VERIFIED.
 - A user service cannot change its identity (INSPECTED,
   [systemd.exec(5)][systemd-exec]).
 
 **Distribution shape.**
 
-- The existing clients' packaging differs across the Debian, Red Hat and
-  SUSE families: unit and init script and a configuration directory on
-  Debian; a unit and a `sysconfig` file on the RPM side, from a third-party
-  repository; kernel-module packages tied to a kernel release on SUSE
-  (INSPECTED, [Debian file list, openafs-client][deb-openafs]; [OpenAFS
-  wiki, RPM installation][openafs-rpm]; [openSUSE pagsh(1)][suse-pagsh];
-  the comparison INFERRED). That the Red Hat family's own repositories do
-  not ship the client is INFERRED from the instruction to get it elsewhere.
-- On the Red Hat family the PAM route for PAGs has no supported
-  replacement (§1.5). A site there that wants per-login separation today
-  has no packaged module for it (INFERRED).
+- The existing clients' packaging, where a page was read: on Debian, a
+  unit, an init script and a configuration directory (INSPECTED, [Debian
+  file list, openafs-client][deb-openafs]); on the RPM side, a unit and a
+  `sysconfig` file from a third-party repository (INSPECTED, [OpenAFS
+  wiki, RPM installation][openafs-rpm]). That the Red Hat family's own
+  repositories do not ship the client is INFERRED from the instruction to
+  get it elsewhere. For SUSE only a command's man page was read, which
+  says nothing about how the kernel module is packaged (NOT VERIFIED).
+- Login integration on the Red Hat family, as two separate facts: the
+  `pam_krb5` route to a PAG has no replacement in SSSD (§1.5); and
+  Fedora's catalogue lists a `pam_afs_session` package (§1.5). Whether
+  Red Hat Enterprise Linux or its rebuilds ship a PAM module that makes a
+  PAG was not checked (NOT VERIFIED).
 
-**What this means for an optional, off-by-default feature (INFERRED).**
+**What the pages show about how these are switched on.** Observations
+only; what an IronAFS feature should require is for the criteria document.
 
-- Sites are used to enabling PAG behaviour per entry point (this PAM
-  service, this scheduler), not per host. #275's P14 asks for a per-host
-  administrator policy. The two are compatible only if the per-host policy
-  is the gate and the entry points are what it gates.
-- Where login integration is a PAM entry, sites enable and disable it with
-  the distribution's own tool, and an upgrade must not re-enable it.
-- A display-manager login is the documented hard case for anything tied
-  to the login's own process tree, because the user manager is outside it.
-- A second identity for an administrator is, in every published procedure
-  found, a deliberate act by the user (run a wrapper, authenticate, leave).
-  Per-job credentials are set up by the scheduler. Neither needs every
-  login on the host to be scoped.
+- The PAG controls found are per entry point (a PAM service, a wrapper, a
+  scheduler setting), and no per-host switch was found (above). #275's P14
+  asks for a per-host administrator policy. How a per-host policy and
+  per-entry-point enabling would relate is an open question for the
+  criteria; the pages read neither require nor exclude any arrangement.
+- Where login integration is a PAM entry on Debian and Ubuntu, sites
+  enable and disable it with the distribution's own tool (above). What
+  that tool does to an administrator's choice on a package upgrade was not
+  gathered (NOT VERIFIED).
+- A maintainer reports that a graphical login's user manager is outside
+  the login's own keyring (§1.5, RELAYED). That is the one login path for
+  which a limit of this kind was found reported.
+- In the published procedures found, an administrator's second identity
+  is a deliberate act by the user (run a wrapper, authenticate, leave),
+  and per-job credentials are set up by the scheduler (§1.4). No page
+  found describes a site that scopes every login in order to get either;
+  none says a site does not (NOT VERIFIED either way).
 
 ## 6. The macOS finding
 
@@ -910,13 +1398,28 @@ identity (INSPECTED, [OpenDev][opendev]).
   context arrives with macOS 27.
 - Apple's audit session id is the value with login-session semantics: it
   is given at login, inherited, and generally does not change for a
-  process's life (RELAYED, Apple Developer Forums, answers by Apple's
-  support engineers, [thread 769767][apple-769767]; [thread
-  849029][apple-849029]). The older security-session id now sits on it
-  (RELAYED, [thread 132875][apple-132875]).
+  process's life, though an Apple engineer adds that it can (RELAYED,
+  Apple Developer Forums, answers by Apple's support engineers, [thread
+  769767][apple-769767]; [thread 849029][apple-849029]). The older
+  security-session id now sits on it (RELAYED, [thread
+  132875][apple-132875]).
+- The same thread, all RELAYED ([thread 849029][apple-849029]):
+  - audit tokens are said to have built-in protection against pid reuse,
+    and the engineer advises using interfaces that take an audit token;
+  - session ids are 32-bit and the system "tries to avoid" reusing them,
+    with nothing said to prevent it outright;
+  - security sessions are called more of an implementation detail than an
+    interface, and the audit interface they belong to is deprecated;
+  - a control-path route is proposed: a per-login `launchd` agent learns
+    its own audit session id and passes it to a controlling daemon, and
+    the system ends the agent at logout;
+  - a participant then asks how the daemon could tell that agent from
+    another process of the same uid running the same signed code. The
+    thread has no answer to that.
 - A listener on an XPC connection can read the connecting process's audit
   session id (INSPECTED, [Apple, auditSessionIdentifier][apple-asid], since
-  macOS 10.8). That is a control-path fact: it applies to a process that
+  macOS 10.8; read from the page's data file, since the page itself is
+  drawn by script). That is a control-path fact: it applies to a process that
   connects to the daemon, not to a filesystem request (INFERRED).
 - A process can put itself in a new security session, containing only
   itself; it cannot be done to another process (INSPECTED, [Apple,
@@ -930,39 +1433,55 @@ identity (INSPECTED, [OpenDev][opendev]).
 - There are no PAGs on macOS in the existing clients' login module (§1.5).
 
 So on macOS the operating system has a per-login marker, and the control
-path could see it, but the filesystem path today cannot (INFERRED). #275
+path could see it, but the filesystem path today cannot (INFERRED). The
+control-path route has the same open question as on Linux: telling the
+intended process from another of the same uid. #275
 puts macOS out of scope for this reason; a route found later is an M4
 follow-up there.
 
-## 7. How this note reads O48 point 4 beside C41 point 3
+## 7. O48 point 4 beside C41 point 3: what the texts say
 
 ADR 0004 O48 point 4 lists, as an acceptance case on every operating
 system, "two AFS identities of one account, as two contexts (C18, point
-2)". C41 point 3 says that on Linux and macOS two logins of one account
-cannot hold different AFS identities for one cell: the later token
-replaces the earlier.
+2)". It does not say whether the two identities are held one after the
+other or at once, nor whether they are in one cell.
 
-This note reads the two together as follows (INFERRED from the ADR's
-text; INSPECTED for each quoted rule):
+What the other decisions establish (INSPECTED for each rule):
 
-- C40 point 3 makes the AFS identity part of a context's key. So when one
-  account installs a token for identity B in a cell where it held identity
-  A, B's context is a different context from A's, though the uid is the
-  same.
-- C18 point 2 names "two AFS identities of one account" as separate
-  contexts, without the "where the operating system can tell them apart"
-  qualifier it puts on two sessions. The separation is for privacy: nothing
-  A's context cached may be served to B's.
-- Under C41 point 3 on Linux those two contexts exist one after the other,
-  never side by side: installing B replaces A's token.
-- So on Linux today the O48 case is the **sequential** one: identity A,
-  then identity B, same uid and cell, and no cache entry, grant or handle
-  of A's is reused under B (C14 covers the handles). It is not a case of
-  two identities in use at once.
+- C41 point 3: on Linux and macOS two logins of one account cannot hold
+  different AFS identities "for the same cell"; the later token replaces
+  the earlier. The rule is about one cell.
+- C40 point 3: the cell and the AFS identity are part of a context's key.
+  So identity A and identity B of one account are different contexts,
+  whether they are in one cell or two.
+- N36: identity is (namespace, issuer, name), and two names from
+  different issuers never alias.
+- C18 point 2: "two AFS identities of one account" are separate contexts,
+  without the "where the operating system can tell them apart" qualifier
+  it puts on two sessions; nothing private crosses contexts. C18 point 3
+  keeps one exception, a handle its opener passed on.
 
-The simultaneous case is what #275 asks about. Whether O48's bullet should
-say which it means on Linux is for the criteria document's trace row; this
-note does not decide it.
+What follows, and what does not (INFERRED):
+
+- Across two cells, one account on Linux today can hold identity A in one
+  cell and identity B in the other. Those are two contexts in use at the
+  same time, under the rules as they stand.
+- Within one cell and one uid, C41 point 3 means the two contexts exist
+  one after the other on Linux today: installing B replaces A's token. A
+  test of that order (A, then B, with no cache entry, grant or handle of
+  A's reused under B) is one possible reading of the O48 case for that
+  situation.
+- The ADR text does not say which of these O48 point 4 means, or whether
+  it means both. This note does not choose. The simultaneous case within
+  one cell is what #275 asks about; the authoritative reading of O48
+  belongs to the criteria document's trace or to the ADR process.
+
+On the adversary: ADR 0004 O23, the threat model, is Firm and says that
+changing who is in scope needs a superseding ADR. Its table has rows for
+another local user and for a malicious local IPC client, and none for a
+hostile process of the same account. So whether such a process is in
+scope for this feature is not something a criteria document can settle
+alone (INSPECTED for O23's rule and rows; the consequence INFERRED).
 
 ## Counter-evidence and open points
 
@@ -982,7 +1501,8 @@ note does not decide it.
   one, unverified by the other (§2.7).
 - The group-list form of OpenAFS PAGs: one treats two slots as the
   documented form; the other found keyring statements too and marks the
-  current default unverified (§1.2).
+  current default unverified. The release notes read since say keyring-only
+  on sufficiently new kernels (§1.2).
 - A Slurm site's guide: one gatherer read a page of that site that runs
   the Kerberos and token steps per job; the other read a later page of the
   same site that covers Kerberos for another filesystem and does not
@@ -991,84 +1511,120 @@ note does not decide it.
 **Where sources disagree.**
 
 - The header's pid: process id or thread id (§2.1).
-- How `fusermount3` is installed: set-uid root or set-gid `fuse` (§2.7).
 - FUSE in a user namespace: a project man page and the kernel's FUSE page
   against the man page's list that omits it (§2.7).
 - The kernel's AFS page describes an old token tool and old ticket types;
   the `kafs-client` pages describe the current tools. The kernel text looks
   stale (INFERRED).
-- `pam_keyinit` says it keeps one session's keys from another's; the
-  keyring permission model allows access by uid. They agree only if the
-  keyring it makes withholds user rights (§2.3).
+- The PAM module's page says a PAG limits tokens to its own processes;
+  a 2005 maintainer's post describes a way a process on older systems
+  could drop its PAG. They are about different things (who can get in,
+  who can get out) and different platforms (§1.1, §1.3).
+- DES-022 says the header's ids are the caller's on every request;
+  libfuse documents requests where they are not (§2.1).
 - PAG clean-up: two hours after the tokens, at the last process's exit, at
   PAM session close. Three statements, possibly about three layers (§1.3).
 
-**Evidence against "PAGs are a clear target to match".**
+**Evidence on "PAGs are a clear target to match", both ways.**
 
-- PAGs can be lost without the user meaning to (§1.3), do not reach user
-  services (§1.5), and their login integration is deprecated on one
-  distribution family (§1.5). A feature that only matches PAGs inherits
-  these as expectations sites may or may not want.
-- Half of the batch integrations found use no PAG (§1.4). Per-job
-  credentials there mean a per-job Kerberos cache and a token step in the
-  job. Under one-identity-per-account those jobs' tokens still replace each
-  other when they differ (C41 point 3); when every job of an account uses
-  the same identity, nothing is replaced. How often sites run one account's
-  jobs under different AFS identities was not found (NOT VERIFIED).
-- No source found claims that a PAG protects one process from a hostile
-  process of the same uid. The documented purposes are against root taking
-  a uid, and against sessions of one uid sharing by accident (§1.1). What
-  the same uid can do to a PAG member through debugging interfaces was not
-  gathered for the existing clients (NOT VERIFIED; #275's F31).
+- Against: they are reported not to reach user services, and one
+  module's login integration for them is deprecated (§1.5); there are
+  three representations (§1.2). That a PAG can be lost without the user
+  meaning to is documented only for systems with a fixed-size group list,
+  and its source says it does not apply on Linux (§1.3); for current
+  Linux clients it is NOT VERIFIED.
+- For: project and site documentation and a maintainer claim that a PAG
+  limits tokens to its own processes and that a process cannot be moved
+  into one (§1.1). The documented purposes are: root taking a uid;
+  sessions of one uid sharing by accident; a daemon without its own PAG
+  sharing a token with other processes of its uid; and no entry into an
+  existing PAG.
+- Open: what the same uid can do to a PAG member through debugging
+  interfaces was not gathered for the existing clients (NOT VERIFIED;
+  #275's F31). So this note does not say that PAGs confine a hostile
+  process of the same account, and does not say that they fail to.
+- Batch: LSF and Grid Engine document a PAG per job. HTCondor's manual
+  and the two Slurm sites' pages do not say whether a PAG is used
+  (§1.4). No count of integrations that use no PAG can be drawn from
+  that. Under one-identity-per-account, jobs of one account whose tokens
+  differ in one cell replace each other's (C41 point 3); how often sites
+  run one account's jobs under different AFS identities was not found
+  (NOT VERIFIED).
 
 **Evidence against each candidate, in one place.**
 
 - Anything looked up by pid: the reuse race is in the first step and a
   pidfd does not remove it (§2.2); a daemon under its own account may not
-  be allowed the read at all (§2.2).
-- Session keyring, POSIX session, systemd scope: a process leaves each at
-  will (§2.3, §2.4, §2.6). Whether leaving matters depends on what a
-  process outside every scope gets, which is #275's P3 and P5.
-- Audit session id: needs auditing and a PAM stack; follows `su`; batch
-  jobs have the scheduler's (§2.5).
-- A mount per scope: the header may stop naming the account (§2.1, §2.7);
-  entry by another process of the uid is unverified; kernel caches above
-  the daemon are per mount, which may help F10 or not, unmeasured.
+  be allowed the read at all (§2.2); a thread's cgroup can differ from
+  its process's (§2.6).
+- Session keyring, POSIX session, systemd scope: each can be left, under
+  the conditions in §2.3, §2.4 and §2.6. Whether leaving matters depends
+  on what a process outside every scope gets, which is #275's P3 and P5.
+  A keyring's marker may be linkable by another process of the uid,
+  depending on an unverified mask (§2.3). A cgroup move by another
+  process is allowed wherever file permissions allow it (§2.6).
+- Audit session id: needs auditing and a PAM stack; the login uid follows
+  `su`; batch jobs have the scheduler's; wrap and indirect change are
+  undocumented (§2.5).
+- A connection per scope: the header may stop naming the account (§2.1,
+  §2.7); by documentation, another process of the uid can reach the
+  scope's mount through `/proc/<pid>/root` and can enter a namespace the
+  account made (§2.7); a copied or bound view is not a new connection,
+  and a connection outlives a lazy unmount (§2.1); a tier-1 distribution
+  restricts unprivileged user namespaces (§2.7). Kernel caches above the
+  daemon are per mount, which may help F10 or not, unmeasured.
+- Peer credentials and a peer pidfd: they name a process at registration
+  and bind no later filesystem request (§2.9).
 
 **Open points: what was looked for and not found.**
 
 1. Which kernel value the header's pid is, and its form across pid
    namespaces.
 2. Which of uid, gid and pid read zero in which namespace arrangement.
-3. Which requests carry the groups extension, and the kernel releases for
-   protocols 7.36, 7.38 and 7.41.
+3. Which requests carry the groups extension; whose label the security
+   context is, from a source that says so in words; how often the
+   header's ids name a caller.
 4. The access rule for another uid reading `/proc/<pid>/status`, `cgroup`,
-   `loginuid` and `sessionid`.
+   `loginuid` and `sessionid`, file by file.
 5. Whether `pidfd_open` has a permission check the man page omits.
-6. The permission mask of the session keyring `pam_keyinit` makes; reuse of
-   keyring serial numbers.
-7. Inheritance of the audit session id; whether an unprivileged process
-   can obtain a fresh one.
-8. Who owns the cgroup files that would let a user move a process between
-   two of their login scopes on a tier-1 host.
-9. Whether a process can enter a mount namespace that another process of
-   its uid made in that process's own user namespace.
-10. Distribution limits on unprivileged user namespaces on the tier-1 rows.
-11. `pam_exec`'s behaviour, the PAM module interface, and advisories for
-    session modules; what a blocked session module does to a login.
-12. Peer-credential and descriptor-passing facts for the control path
-    (§2.9).
-13. How EOS finds a caller's bound credential; where HTCondor keeps a job's
-    token.
-14. Current behaviour of the existing clients' PAGs across `sudo`, and
-    which PAG form OpenAFS uses by default on current Linux.
-15. Any Apple reference page for creating or joining an audit session.
+6. The permission mask of the session keyring `pam_keyinit` makes, and of
+   an unnamed one; what account the request-key helper runs under.
+7. Inheritance of the audit session id; whether writing the login uid
+   gives a new one; what happens when the counter wraps.
+8. Who owns the cgroup files that would let a process be moved between
+   two login scopes of one user on a tier-1 host.
+9. For a namespace the account made: whether entry and the
+   `/proc/<pid>/root` route work as the documentation implies on a tier-1
+   host, and what a non-dumpable member, a hidden `/proc` or a security
+   module changes. Documentation says both are permitted (§2.7); only the
+   conditions are open.
+10. Limits on unprivileged user namespaces on the tier-1 rows other than
+    Ubuntu 24.04.
+11. Which process runs a session module in each current login program,
+    and whether it has changed to the user by then; a time limit on a
+    `pam_exec` command; what a blocked session module does to a login.
+12. Whether the peer-credentials ids are real or effective; the released
+    documentation of the peer-pidfd options.
+13. How EOS finds a caller's bound credential and what its "session" is;
+    where HTCondor keeps a job's token; whether a scheduler hook that runs
+    as the job's owner shares the job's grouping.
+14. Current behaviour of the existing clients' PAGs across `sudo`; which
+    kernels count as "sufficiently new" for keyring-only PAGs; what a
+    same-uid process can do to a PAG member.
+15. Any Apple reference page for creating or joining an audit session;
+    how a daemon tells a per-login agent from another process of its uid.
 16. Kernel and systemd versions of the tier-1 rows (L37), to set against
-    §2.11.
+    §2.11; whether any tier-1 row enforces a security module whose labels
+    differ between two logins of one account.
+17. Whether a FUSE mount can be set up from `pam_namespace`'s script, and
+    its teardown.
+18. What ADR 0004 O48 point 4 means on Linux (§7), and whether O23's
+    scope is to change (§7). These are not research questions; they are
+    listed so that they are not taken as settled here.
 
-Points 1, 2, 4, 5, 8 and 9 are measurable on a disposable Linux machine
-with no IronAFS code beyond a test mount, or none. They are candidates for
-the experiment plan; this note does not order them.
+Points 1, 2, 4, 5, 6 (the masks), 8 and 9 are measurable on a disposable
+Linux machine with no IronAFS code beyond a test mount, or none. They are
+candidates for the experiment plan; this note does not order them.
 
 ## Sources
 
@@ -1094,7 +1650,9 @@ are marked "undated".
 - kstart 4.3: [README][kstart-readme]; [k5start(1)][k5start];
   [krenew(1)][krenew]
 - Other PAM: [pam_krb5(8)][pam-krb5]; [SSSD migration
-  guide][sssd-migration]
+  guide][sssd-migration]; [Fedora package catalogue,
+  pam_afs_session][fedora-pam-afs]
+- OpenAFS: [afsd(8)][afsd]
 
 **Sites and schedulers.**
 
@@ -1111,7 +1669,8 @@ are marked "undated".
   PAM][lsf-pam]; [sge_conf(5)][sge-conf]; [HTCondor manual][htcondor];
   [Slurm related software][slurm-related]; [Slurm prolog and
   epilog][slurm-prolog]; [Slurm SPANK][slurm-spank]; [PBS Professional
-  Administrator's Guide][pbs-admin]
+  Administrator's Guide][pbs-admin]; [PBS Professional Hooks Guide
+  2022.1][pbs-hooks]
 
 **Mailing lists, forums and issue threads (RELAYED).**
 
@@ -1122,18 +1681,27 @@ are marked "undated".
   2016-11-17][altman-2016]; [openafs-info, 2017-07-11][edgecombe-2017];
   [openafs-info, 2022-08-28][altman-2022]; [openafs-info,
   2023-06-07][altman-2023]; [linux-afs, 2024-07-06][altman-2024]; [Auks
-  issue 15][auks-15]; [OpenPBS community][openpbs]
+  issue 15][auks-15]; [OpenPBS community][openpbs]; [systemd-devel,
+  2020-10-16][sd-devel-2020]; [openssh-unix-dev, 2006-04-27][openssh-2006];
+  [linux-man, 2026-10-21][linux-man-peerpidfd] (a documentation patch
+  under review)
 - Apple Developer Forums: [132875][apple-132875]; [695146][apple-695146];
   [769767][apple-769767]; [849029][apple-849029]
 
 **Linux: kernel documentation and public headers.**
 
 - [FUSE protocol header][fuse-h] (`include/uapi/linux/fuse.h`, `master`,
-  protocol 7.47); [kernel FUSE documentation][kdoc-fuse]; [kernel keys
+  protocol 7.47; also read at tags v5.16, v5.17, v6.2, v6.3, v6.11, v6.12
+  and v7.3, at the same path under each tag); socket header
+  (`include/uapi/asm-generic/socket.h`) [at v6.5][sock-h-65] and [at
+  v6.4][sock-h-64]; [kernel FUSE documentation][kdoc-fuse]; [kernel FUSE
+  I/O documentation][kdoc-fuse-io]; [kernel keys
   documentation][kdoc-keys]; [kernel request-key
   documentation][kdoc-request-key]; [kernel cgroup v2
-  documentation][kdoc-cgroup]; [kernel ABI,
-  procfs-audit_loginuid][kabi-loginuid] (read from a mirror)
+  documentation][kdoc-cgroup]; [kernel /proc documentation][kdoc-proc];
+  [kernel Yama documentation][kdoc-yama]; [kernel LSM hook
+  documentation][kdoc-lsm]; [kernel ABI,
+  procfs-audit_loginuid][kabi-loginuid]
 - libfuse (`master`, public headers and documentation only):
   [fuse_lowlevel.h][fuse-lowlevel-h]; [fuse.h][libfuse-fuse-h];
   [README][libfuse-readme]; [README.service-mount][libfuse-service];
@@ -1153,7 +1721,15 @@ are marked "undated".
   [proc_pid(5)][proc-pid]; [proc_pid_stat(5)][proc-stat];
   [proc_pid_status(5)][proc-status]; [proc_pid_environ(5)][proc-environ];
   [pidfd_open(2)][pidfd-open]; [pidfd_send_signal(2)][pidfd-signal];
-  [clone(2)][clone]
+  [clone(2)][clone]; [proc_pid_root(5)][proc-root];
+  [proc_pid_attr(5)][proc-attr]; [unix(7)][unix7]
+- PAM: [pam_exec(8)][pam-exec]; [pam.conf(5)][pam-conf];
+  [pam_open_session(3)][pam-open-session]; [Linux-PAM administrators'
+  guide, overview][pam-sag]; [pam_namespace(8)][pam-namespace];
+  [namespace.conf(5)][namespace-conf]; [pam_selinux(8)][pam-selinux];
+  [Linux-PAM 1.6.0 release notes][pam-160]; [Debian tracker,
+  CVE-2011-3628][cve-2011-3628]
+- Distribution: [Ubuntu 24.04 release notes][ubuntu-2404]
 - Audit: [pam_loginuid(8)][pam-loginuid];
   [audit_setloginuid(3)][audit-setloginuid]; [auditctl(8)][auditctl];
   [audit login lifecycle specification][audit-spec]
@@ -1166,7 +1742,8 @@ are marked "undated".
   [loginctl(1)][loginctl]; [systemd.scope(5)][systemd-scope];
   [systemd-run(1)][systemd-run]; [systemd.exec(5)][systemd-exec];
   [systemd.unit(5)][systemd-unit]; [systemd.socket(5)][systemd-socket];
-  [environment.d(5)][environment-d]
+  [environment.d(5)][environment-d]; [logind bus interface][logind-bus];
+  [sd_pid_get_session(3)][sd-pid]
 - Login programs: [sshd_config(5)][sshd-config]; [ssh(1)][ssh];
   [sudoers manual][sudoers]; [su(1)][su];
   [pam-auth-update(8)][pam-auth-update]
@@ -1190,8 +1767,8 @@ are marked "undated".
   [SessionCreate][apple-sessioncreate];
   [JoinExistingSession][apple-join]
 
-**In this repository.** ADR 0004 (C8, C13, C15, C18, C40 to C43, O23, O36,
-O48) and its [claim record](../reviews/2026-11-20-adr-0004-claims.md);
+**In this repository.** ADR 0004 (C8, C13, C15, C18, C40 to C43, L5, L37,
+N36, O23, O36, O48) and its [claim record](../reviews/2026-11-20-adr-0004-claims.md);
 [fuse-codec.md](../specs/fuse-codec.md); [local-ipc.md](../specs/local-ipc.md);
 the [driverless-clients note](2026-11-18-driverless-afs-clients.md); the
 [macOS options note](2026-11-19-macos-options.md).
@@ -1199,10 +1776,11 @@ the [driverless-clients note](2026-11-18-driverless-afs-clients.md); the
 ## Checked
 
 Gathered by two families (DeepSeek and Zhipu GLM); the view written by a
-third (Anthropic Claude) from the dossier, without web access. The
-controller's check of each deciding fact at its source, and the
-refute-first read by a family that wrote none of this, are recorded here
-when done; until then no decision rests on this note.
+third (Anthropic Claude) from the dossier, without web access, and revised
+by it after a first refute-first read, with the changed facts re-read at
+their sources. The controller's check of each deciding fact at its source,
+and the refute-first read by a family that wrote none of this, are
+recorded here when done; until then no decision rests on this note.
 
 [adminguide-pag]: https://docs.openafs.org/AdminGuide/HDRWQ63.html
 [userguide-20]: https://docs.openafs.org/UserGuide/HDRWQ20.html
@@ -1280,7 +1858,7 @@ when done; until then no decision rests on this note.
 [kdoc-keys]: https://docs.kernel.org/security/keys/core.html
 [kdoc-request-key]: https://docs.kernel.org/security/keys/request-key.html
 [kdoc-cgroup]: https://docs.kernel.org/admin-guide/cgroup-v2.html
-[kabi-loginuid]: https://git.zx2c4.com/linux-rng/plain/Documentation/ABI/stable/procfs-audit_loginuid
+[kabi-loginuid]: https://www.kernel.org/doc/Documentation/ABI/stable/procfs-audit_loginuid
 [fuse-lowlevel-h]: https://raw.githubusercontent.com/libfuse/libfuse/master/include/fuse_lowlevel.h
 [libfuse-fuse-h]: https://raw.githubusercontent.com/libfuse/libfuse/master/include/fuse.h
 [libfuse-readme]: https://raw.githubusercontent.com/libfuse/libfuse/master/README.md
@@ -1360,6 +1938,33 @@ when done; until then no decision rests on this note.
 [suse-pagsh]: https://manpages.opensuse.org/Leap-15.6/openafs-client/pagsh.1.en.html
 [apple-fskit]: https://developer.apple.com/tutorials/data/documentation/fskit.json
 [apple-fscontext]: https://developer.apple.com/tutorials/data/documentation/fskit/fscontext.json
-[apple-asid]: https://developer.apple.com/documentation/foundation/nsxpcconnection/auditsessionidentifier
+[apple-asid]: https://developer.apple.com/tutorials/data/documentation/foundation/nsxpcconnection/auditsessionidentifier.json
 [apple-sessioncreate]: https://developer.apple.com/documentation/security/sessioncreate(_:_:).md
 [apple-join]: https://developer.apple.com/documentation/bundleresources/information-property-list/xpcservice/joinexistingsession
+[kdoc-yama]: https://docs.kernel.org/admin-guide/LSM/Yama.html
+[kdoc-proc]: https://docs.kernel.org/filesystems/proc.html
+[kdoc-fuse-io]: https://docs.kernel.org/filesystems/fuse/fuse-io.html
+[kdoc-lsm]: https://docs.kernel.org/security/lsm-development.html
+[sock-h-65]: https://raw.githubusercontent.com/torvalds/linux/v6.5/include/uapi/asm-generic/socket.h
+[sock-h-64]: https://raw.githubusercontent.com/torvalds/linux/v6.4/include/uapi/asm-generic/socket.h
+[proc-root]: https://man7.org/linux/man-pages/man5/proc_pid_root.5.html
+[proc-attr]: https://man7.org/linux/man-pages/man5/proc_pid_attr.5.html
+[unix7]: https://man7.org/linux/man-pages/man7/unix.7.html
+[pam-exec]: https://man7.org/linux/man-pages/man8/pam_exec.8.html
+[pam-conf]: https://man7.org/linux/man-pages/man5/pam.conf.5.html
+[pam-open-session]: https://man7.org/linux/man-pages/man3/pam_open_session.3.html
+[pam-sag]: https://www.chiark.greenend.org.uk/doc/libpam-doc/html/sag-overview.html
+[pam-namespace]: https://man7.org/linux/man-pages/man8/pam_namespace.8.html
+[namespace-conf]: https://man7.org/linux/man-pages/man5/namespace.conf.5.html
+[pam-selinux]: https://man7.org/linux/man-pages/man8/pam_selinux.8.html
+[pam-160]: https://github.com/linux-pam/linux-pam/releases/tag/v1.6.0
+[cve-2011-3628]: https://security-tracker.debian.org/tracker/CVE-2011-3628
+[ubuntu-2404]: https://documentation.ubuntu.com/release-notes/24.04/
+[logind-bus]: https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html
+[sd-pid]: https://www.freedesktop.org/software/systemd/man/latest/sd_pid_get_session.html
+[fedora-pam-afs]: https://packages.fedoraproject.org/pkgs/pam_afs_session/
+[afsd]: https://docs.openafs.org/Reference/8/afsd.html
+[pbs-hooks]: https://help.altair.com/2022.1.0/PBS%20Professional/PBSHooks2022.1.pdf
+[sd-devel-2020]: https://www.mail-archive.com/systemd-devel@lists.freedesktop.org/msg44937.html
+[openssh-2006]: https://marc.info/?l=openssh-unix-dev&m=114641802324464&w=4
+[linux-man-peerpidfd]: https://marc.info/?l=linux-man&m=179261771504321&w=2
