@@ -154,6 +154,7 @@ jobs:
             *) printf 'expected cargo-nextest %s\n' "$NEXTEST_VERSION" >&2; exit 1 ;;
           esac
           # TEMPORARY plant 3 probe (#232's evidence): the nextest each cargo resolves.
+          cd "$GITHUB_WORKSPACE"
           for probe_cargo in cargo "$cargo_bin/cargo"; do
             if ! command -v "$probe_cargo" >/dev/null 2>&1; then
               printf 'PROBE %s: not found\n' "$probe_cargo"
