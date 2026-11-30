@@ -461,7 +461,8 @@ fn is_hook(key: &str) -> bool {
 /// # Errors
 ///
 /// Returns [`Failure::AptConfig`] naming the key of the first such line,
-/// never its value, or a directory setting the dump does not hold, and
+/// never its value, [`Failure::AptUnset`] for a directory setting the dump
+/// does not hold, and
 /// [`Failure::UnexpectedOutput`] naming `step` for a line that is not
 /// `<key> "<value>";`.
 pub(crate) fn check_apt_config(step: &'static str, dump: &str) -> Result<(), Failure> {
@@ -512,7 +513,7 @@ pub(crate) fn check_apt_config(step: &'static str, dump: &str) -> Result<(), Fai
         .zip(&directories)
         .find(|(_, seen)| !**seen)
     {
-        Some(((name, _), _)) => Err(Failure::AptConfig(format!("{name} is not set"))),
+        Some(((name, _), _)) => Err(Failure::AptUnset(name)),
         None => Ok(()),
     }
 }

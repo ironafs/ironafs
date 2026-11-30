@@ -61,7 +61,8 @@ impl fmt::Display for IndexError {
         match self {
             Self::NoSigner => write!(
                 formatter,
-                "sqv named no signer of the snapshot's release file"
+                "sqv printed no signer of the snapshot's release file, or a line that is not a \
+                 signer's fingerprint"
             ),
             Self::ReleaseMalformed { line } => {
                 write!(
@@ -184,9 +185,11 @@ pub(crate) fn signers(stdout: &[u8]) -> Result<Vec<String>, IndexError> {
 ///
 /// # Errors
 ///
-/// Returns [`IndexError::ReleaseMalformed`] for text that is not UTF-8, a
-/// line that is not a field or a well-formed hash entry, or a continuation
-/// line before the first field,
+/// Returns [`IndexError::ReleaseMalformed`] naming the line where text that
+/// is not UTF-8 starts, a line that is not a field or a well-formed hash
+/// entry, a continuation line before the first field, or a `SHA256:` field
+/// with a value on its own line, whose entries belong on the lines after
+/// it,
 /// [`IndexError::WrongSuite`] for another suite, and
 /// [`IndexError::ReleaseEntry`] unless exactly one entry names `path`.
 pub(crate) fn release_entry(
@@ -194,14 +197,21 @@ pub(crate) fn release_entry(
     suite: &str,
     path: &str,
 ) -> Result<(u64, Digest), IndexError> {
-    let text = std::str::from_utf8(text).map_err(|_| IndexError::ReleaseMalformed { line: 1 })?;
+    let text = std::str::from_utf8(text).map_err(|error| {
+        let valid = text.get(..error.valid_up_to()).unwrap_or_default();
+        IndexError::ReleaseMalformed {
+            line: valid.split(|byte| *byte == b'\n').count(),
+        }
+    })?;
     let mut names = Vec::new();
     let mut entries = Vec::new();
     let mut in_sha256 = false;
     let mut field_read = false;
     for (index, line) in text.lines().enumerate() {
         let number = index + 1;
-        if let Some(entry) = line.strip_prefix(' ') {
+        // A line starting with a space or tab continues the field before
+        // it, as in `parse_packages`.
+        if let Some(entry) = line.strip_prefix([' ', '\t']) {
             if !field_read {
                 return Err(IndexError::ReleaseMalformed { line: number });
             }
@@ -219,6 +229,9 @@ pub(crate) fn release_entry(
         let value = value.trim();
         field_read = true;
         in_sha256 = name.eq_ignore_ascii_case("SHA256");
+        if in_sha256 && !value.is_empty() {
+            return Err(IndexError::ReleaseMalformed { line: number });
+        }
         if name.eq_ignore_ascii_case("Codename") || name.eq_ignore_ascii_case("Suite") {
             names.push(value.to_owned());
         }

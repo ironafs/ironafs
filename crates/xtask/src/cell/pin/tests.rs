@@ -426,8 +426,26 @@ fn resolve_row_printed_twice_is_refused() {
     assert_eq!(
         resolve(&rows, &amd64_index(), Arch::Amd64, CA),
         Err(Failure::Bind(BindError::DuplicateRow {
+            package: "krb5-kdc".to_owned(),
             file: "krb5-kdc_1.21.3-5+deb13u1_amd64.deb".to_owned()
         }))
+    );
+}
+
+#[test]
+fn resolve_second_row_for_a_printed_package_names_the_package_and_that_row() {
+    let line = AMD64.lines().nth(1).unwrap();
+    let other = line
+        .replace("1.21.3-5%2bdeb13u1", "1.21.3-6")
+        .replace("1.21.3-5+deb13u1", "1.21.3-6");
+    let rows = parse_print_uris(&format!("{line}\n{other}\n"), SNAPSHOT).unwrap();
+
+    assert_eq!(
+        resolve(&rows, &amd64_index(), Arch::Amd64, CA)
+            .unwrap_err()
+            .to_string(),
+        "apt printed package krb5-kdc a second time, in the row for \
+         krb5-kdc_1.21.3-6_amd64.deb"
     );
 }
 
@@ -750,6 +768,20 @@ fn render_with_no_package_lines_appends_them() {
     let definition = fixture_definition();
 
     assert_eq!(render(&without_packages(), &definition.packages), PINS);
+}
+
+#[test]
+fn render_writes_every_line_it_keeps_with_a_newline_ending() {
+    let definition = fixture_definition();
+    let crlf = without_packages().replace('\n', "\r\n");
+    let terminated = format!("{}# last\n", without_packages());
+    let unterminated = format!("{}# last", without_packages());
+
+    assert_eq!(render(&crlf, &definition.packages), PINS);
+    assert_eq!(
+        render(&unterminated, &definition.packages),
+        render(&terminated, &definition.packages)
+    );
 }
 
 /// A package row as apt's `--print-uris` prints it, and what it should

@@ -56,3 +56,11 @@ fn teardown_failure_names_no_command_that_does_not_exist() {
          directory:\n  step remove container failed with exit code 1:\n"
     );
 }
+
+#[test]
+fn missing_cell_source_is_reported_as_missing() {
+    assert_eq!(
+        Failure::OtherSources(vec![]).to_string(),
+        "the builder lists no apt source, though the cell's own is required at this step"
+    );
+}

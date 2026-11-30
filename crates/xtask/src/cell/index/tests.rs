@@ -136,6 +136,51 @@ fn release_continuation_before_any_field_is_refused() {
     );
 }
 
+#[test]
+fn release_entry_reads_tab_indented_continuations() {
+    let tabbed = release().replace("\n ", "\n\t");
+
+    assert_eq!(
+        release_entry(tabbed.as_bytes(), "trixie", "main/binary-arm64/Packages"),
+        Ok((56_162_922, digest(PACKAGES_SHA256)))
+    );
+}
+
+#[test]
+fn release_inline_text_after_sha256_is_refused() {
+    let inline = release().replace("SHA256:\n", "SHA256: junk\n");
+
+    assert_eq!(
+        release_entry(inline.as_bytes(), "trixie", "main/binary-arm64/Packages"),
+        Err(IndexError::ReleaseMalformed { line: 6 })
+    );
+}
+
+#[test]
+fn release_not_utf8_is_refused_at_its_line() {
+    let text = release();
+    let mut bytes = text.clone().into_bytes();
+    bytes[text.find("Codename").unwrap()] = 0xff;
+
+    assert_eq!(
+        release_entry(&bytes, "trixie", "main/binary-arm64/Packages"),
+        Err(IndexError::ReleaseMalformed { line: 3 })
+    );
+}
+
+#[test]
+fn signers_refusal_names_a_line_that_is_not_a_fingerprint() {
+    let shown = signers(b"04B54C3CDCA79751B16BC6B5225629DF75B188BD\nGood signature\n")
+        .unwrap_err()
+        .to_string();
+
+    assert_eq!(
+        shown,
+        "sqv printed no signer of the snapshot's release file, or a line that is not a \
+         signer's fingerprint"
+    );
+}
+
 const CA_RECORD: &str = "Package: ca-certificates\n\
 Version: 20250419\n\
 Installed-Size: 390\n\
@@ -325,12 +370,7 @@ fn parse_packages_reads_bytes_that_are_not_utf8_outside_its_fields() {
 
 #[test]
 fn parse_packages_empty_index_has_no_records() {
-    assert_eq!(
-        parse_packages(b"")
-            .unwrap()
-            .get("ca-certificates", "20250419", "all"),
-        None
-    );
+    assert_eq!(parse_packages(b"").unwrap().records.len(), 0);
 }
 
 /// Hexadecimal digits of `count` bytes drawn from `source`.
@@ -437,12 +477,14 @@ fn records_and_text(source: &mut Source) -> (Vec<Record>, String) {
 fn parse_packages_reads_back_every_record_it_is_given() {
     Property::new("parse_packages: every listed record is read back exactly")
         .require_label("no record", 10)
+        .require_label("one record", 10)
         .require_label("several records", 64)
         .require_label("a record without SHA-256", 64)
         .require_label("a record without MD5", 64)
         .require_label("fields in a rotated order", 64)
         .check(records_and_text, |(records, text)| {
             let index = parse_packages(text.as_bytes()).unwrap();
+            assert_eq!(index.records.len(), records.len());
             for record in records {
                 assert_eq!(
                     index.get(&record.package, &record.version, &record.architecture),

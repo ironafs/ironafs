@@ -48,9 +48,12 @@ pub(crate) struct Step {
     pub(crate) stdin: Option<Vec<u8>>,
     /// A step that handles key material: its output is never reported.
     pub(crate) secret: bool,
-    /// The most bytes the step may print on each of its streams. A step
-    /// that prints more is stopped, and fails with
-    /// [`Failure::OutputLimit`].
+    /// The most bytes the step may print on each of its streams. At the
+    /// first byte past it on either stream the engine process is killed,
+    /// no more of that stream is kept, and the step fails with
+    /// [`Failure::OutputLimit`] once both streams end. Only the engine
+    /// process itself is killed: a process it started that keeps a stream
+    /// open keeps the step waiting until that process ends.
     pub(crate) limit: usize,
 }
 
@@ -220,8 +223,10 @@ pub(crate) fn collect(mut child: Child, step: &Step, program: &str) -> Result<Ra
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let child = Mutex::new(child);
-    // A stream past the step's limit ends the engine at once, so the
-    // rest of it is never read or held.
+    // A stream past the step's limit kills the engine process at once, and
+    // no more of that stream is held. The threads are then joined, so a
+    // process the engine started that keeps either stream open delays the
+    // result until it ends.
     let end = || {
         if let Ok(mut child) = child.lock() {
             let _ = child.kill();

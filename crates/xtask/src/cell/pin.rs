@@ -3,8 +3,9 @@
 
 //! `cargo xtask cell pin`: resolves the required packages' closure in the
 //! pinned image against the pinned snapshot, binds every package apt would
-//! fetch to the snapshot's signed index, and writes the closure into the
-//! pin file as exact versions and the index's SHA-256 digests.
+//! fetch to the snapshot's signed index, and writes the pin file with the
+//! closure as exact versions and the index's SHA-256 digests to its output
+//! stream; the committed pin file is not changed.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -57,11 +58,14 @@ pub(crate) struct Resolved {
 }
 
 /// One way a printed package is not bound to exactly one record of the
-/// signed index; `file` is the name apt printed for it.
+/// signed index; `file` is `<name>_<version>_<architecture>.deb` built
+/// from the row's decoded fields, with an epoch's colon written as `:`
+/// where apt prints `%3a`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum BindError {
-    /// apt printed the same package twice.
-    DuplicateRow { file: String },
+    /// apt printed a second row for a package it already printed, by name,
+    /// whatever its version; `file` is the second row's.
+    DuplicateRow { package: String, file: String },
     /// The closure holds the bootstrap's CA package, which is never
     /// installed.
     Bootstrap { file: String },
@@ -89,7 +93,10 @@ pub(crate) enum BindError {
 impl fmt::Display for BindError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::DuplicateRow { file } => write!(formatter, "apt printed {file} twice"),
+            Self::DuplicateRow { package, file } => write!(
+                formatter,
+                "apt printed package {package} a second time, in the row for {file}"
+            ),
             Self::Bootstrap { file } => write!(
                 formatter,
                 "the closure holds {file}, the CA package the bootstrap reserves"
@@ -223,7 +230,10 @@ pub(crate) fn resolve(
             .get(..position)
             .is_some_and(|before| before.iter().any(|other| other.name == row.name))
         {
-            return Err(bind(BindError::DuplicateRow { file }));
+            return Err(bind(BindError::DuplicateRow {
+                package: row.name.clone(),
+                file,
+            }));
         }
         if row.name == reserved {
             return Err(bind(BindError::Bootstrap { file }));
@@ -381,8 +391,9 @@ pub(crate) fn pin(
 
 /// Writes `packages` into the pin file `text`: every `package` line is
 /// replaced by the new ones, sorted, at the place of the first, or at the
-/// end if there was none. Every other line is kept as it was. The same
-/// inputs give the same bytes.
+/// end if there was none. Every other line keeps its text, and is written
+/// with a `\n` ending: a `\r\n` ending becomes `\n`, and a last line
+/// without an ending gets one. The same inputs give the same bytes.
 ///
 /// An architecture-independent build pinned alike for every architecture
 /// is written once, as `all`; the pin file's reader expands it again.

@@ -102,8 +102,8 @@ pub(crate) enum CaError {
         missing: Vec<String>,
         extra: Vec<String>,
     },
-    /// The private copy of the download holds files other than the
-    /// package; every staged file listed.
+    /// The private copy of the download holds no file, or files other than
+    /// the package alone; every staged file listed.
     Staged { files: Vec<String> },
     /// The bundle's SHA-256 differs from the pin.
     Bundle { expected: Digest, found: Digest },
@@ -126,9 +126,14 @@ impl fmt::Display for CaError {
                 "the CA package's certificate files differ from the pins: missing {missing:?}, \
                  not pinned {extra:?}"
             ),
+            Self::Staged { files } if files.is_empty() => write!(
+                formatter,
+                "the private copy of the CA download holds no file"
+            ),
             Self::Staged { files } => write!(
                 formatter,
-                "the CA download holds other files than the package: {files:?}"
+                "the private copy of the CA download holds {files:?}, not the one file \
+                 {PACKAGE_FILE}"
             ),
             Self::Bundle { expected, found } => write!(
                 formatter,

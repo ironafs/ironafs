@@ -74,6 +74,21 @@ fn record(pin: &CaPin, filename: &str, size: u64, sha256: Digest, architecture: 
 }
 
 #[test]
+fn staged_refusal_says_whether_the_copy_was_empty_or_held_other_files() {
+    assert_eq!(
+        CaError::Staged { files: vec![] }.to_string(),
+        "the private copy of the CA download holds no file"
+    );
+    assert_eq!(
+        CaError::Staged {
+            files: vec!["other.deb".to_owned()]
+        }
+        .to_string(),
+        "the private copy of the CA download holds [\"other.deb\"], not the one file ca.deb"
+    );
+}
+
+#[test]
 fn check_index_accepts_the_pinned_record() {
     let pin = pin();
     let index = parse_packages(record(&pin, &pin.filename, pin.size, pin.sha256, "all").as_bytes())

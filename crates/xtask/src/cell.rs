@@ -63,14 +63,16 @@ pub(crate) enum Failure {
     /// it reported.
     AptReported { step: &'static str, line: String },
     /// The builder has apt sources other than the cell's before the
-    /// download, or any at all after the sources were removed; every one
-    /// listed.
+    /// download, or none, or any at all after the sources were removed;
+    /// every one listed.
     OtherSources(Vec<String>),
     /// The image's apt configuration weakens TLS or the signature check,
     /// or moves the sources: the key of the line of `apt-config dump` that
-    /// does, never its value, which may hold a credential; or the
-    /// directory setting the dump does not hold.
+    /// does, never its value, which may hold a credential.
     AptConfig(String),
+    /// The image's apt configuration does not set a directory the cell
+    /// requires at its default; the setting.
+    AptUnset(&'static str),
     /// A download directory holds links or files that are not regular;
     /// every one listed. Nothing was read from it.
     NotRegular(Vec<String>),
@@ -131,6 +133,10 @@ impl Failure {
 }
 
 impl fmt::Display for Failure {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per failure, so one place shows how each is reported"
+    )]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Definition(errors) => {
@@ -154,6 +160,10 @@ impl fmt::Display for Failure {
                 "step {step} reported an unverified source, an error, a warning or a notice: \
                  {line}"
             ),
+            Self::OtherSources(sources) if sources.is_empty() => write!(
+                formatter,
+                "the builder lists no apt source, though the cell's own is required at this step"
+            ),
             Self::OtherSources(sources) => write!(
                 formatter,
                 "the builder has apt sources it must not have at this step: {sources:?}"
@@ -161,6 +171,11 @@ impl fmt::Display for Failure {
             Self::AptConfig(line) => write!(
                 formatter,
                 "the image's apt configuration weakens the archive's checks: {line}"
+            ),
+            Self::AptUnset(name) => write!(
+                formatter,
+                "the image's apt configuration does not set {name}, which the cell requires at \
+                 its default"
             ),
             Self::NotRegular(paths) => write!(
                 formatter,

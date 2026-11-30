@@ -1098,14 +1098,22 @@ fn check_apt_config_refuses_named_children_of_hook_lists() {
 fn check_apt_config_refuses_a_dump_without_a_directory_setting() {
     assert_eq!(
         check_apt_config("apt-config dump", ""),
-        Err(Failure::AptConfig("Dir is not set".to_owned()))
+        Err(Failure::AptUnset("Dir"))
     );
     let without_lists = DUMP.replace("Dir::State::lists \"lists/\";\n", "");
     assert_eq!(
         check_apt_config("apt-config dump", &without_lists),
-        Err(Failure::AptConfig(
-            "Dir::State::lists is not set".to_owned()
-        ))
+        Err(Failure::AptUnset("Dir::State::lists"))
+    );
+}
+
+#[test]
+fn check_apt_config_unset_directory_is_reported_as_unset() {
+    assert_eq!(
+        check_apt_config("apt-config dump", "")
+            .unwrap_err()
+            .to_string(),
+        "the image's apt configuration does not set Dir, which the cell requires at its default"
     );
 }
 
@@ -2114,7 +2122,7 @@ fn refused_dump(source: &mut Source) -> (Vec<String>, Failure) {
             let (key, _) = *source.pick(&DEFAULT_DIRECTORIES);
             let prefix = format!("{} \"", key.to_ascii_lowercase());
             lines.retain(|line| !line.to_ascii_lowercase().starts_with(&prefix));
-            return (lines, Failure::AptConfig(format!("{key} is not set")));
+            return (lines, Failure::AptUnset(key));
         }
     };
     let at = source.usize_in(0..=lines.len());
@@ -2165,7 +2173,7 @@ fn check_apt_config_any_text_gives_an_answer_not_a_panic() {
                 String::from_utf8_lossy(&text).into_owned()
             },
             |text| match check_apt_config("apt-config dump", text) {
-                Ok(()) | Err(Failure::AptConfig(_)) => {}
+                Ok(()) | Err(Failure::AptConfig(_) | Failure::AptUnset(_)) => {}
                 Err(Failure::UnexpectedOutput { step, .. }) => assert_eq!(step, "apt-config dump"),
                 Err(other) => panic!("{other:?}"),
             },
