@@ -96,11 +96,14 @@ the evidence that refutes it.
 | [2026-11-28-47-cell-image-ownership](2026-11-28-47-cell-image-ownership.md) | Issue #47: the test cell removes only base images the run pulled |
 | [2026-11-28-m2a-71-c1-wake-bound](2026-11-28-m2a-71-c1-wake-bound.md) | Issue #71: seams Q12 settled by rule 18, the production `rx` loop's wake bound (5.4, point 9; its measurement to Q19), and the Q11 baton replay spike |
 | [2026-11-29-229-xdr-shared-errors](2026-11-29-229-xdr-shared-errors.md) | Issue #229: the XDR cap, bound and message-size errors built once, in `error.rs` |
+| [2026-11-29-232-nextest-pin](2026-11-29-232-nextest-pin.md) | Issue #232: CI installs nextest from one pin through one shared step |
 | [2026-11-29-233-error-message-sweeps](2026-11-29-233-error-message-sweeps.md) | Issue #233: error-message sweeps for `ironafs-cache`, `ironafs-rx` and `ironafs-config` |
 | [2026-11-29-234-config-hints](2026-11-29-234-config-hints.md) | Issue #234: two configuration hints read as config-syntax table 5.5 states them |
 | [2026-11-29-220-rescan-followups-1](2026-11-29-220-rescan-followups-1.md) | Issues #222, #225 and #228: the first batch of #220's consistency rescan follow-ups |
 | [2026-11-29-220-rescan-followups-2](2026-11-29-220-rescan-followups-2.md) | Issues #223, #224, #218, #160 and part of #231: the second batch of #220's consistency rescan follow-ups |
+| [2026-11-29-per-account-identities-briefs](2026-11-29-per-account-identities-briefs.md) | Issue briefs: separate AFS identities for one local account on Linux (the tracking issue and its stage A) |
 | [2026-11-29-workflow-glm-implementer](2026-11-29-workflow-glm-implementer.md) | Class P workflow change: seat and role rules for GLM-written code; GLM implements nothing until its patch protocol lands |
+| [2026-11-30-265-readme-refresh](2026-11-30-265-readme-refresh.md) | PR #265: the README describes what is on `main` (part of #174) |
 
 ADRs carry their review records in their own Review sections
 ([docs/adr/](../adr/README.md)).

@@ -1498,9 +1498,8 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   becomes "every OS request completes within its deadline, or, where a
   host suspend crosses the deadline, at the first instant the host runs
   after it" (the request then completes with the deadline's error of
-  5.8, point 4). **Settled for this page:** both amendments are to be
-  folded into the ADR 0004 Working amendments of issue #53. Blocks:
-  freezing 5.8, points 2 and 10, until #53 lands; nothing else.
+  5.8, point 4). Both amendments are tracked in issue #240. Blocks:
+  freezing 5.8, points 2 and 10, until #240 lands; nothing else.
 - **Q2. The request deadline's value.** 60 seconds by default, 1 to 3,600
   configurable (5.8, point 3). **Recommendation:** keep it as proposed and
   measure at the M2a acceptance runs against the test cell; the
@@ -1525,9 +1524,9 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   adds `NotADirectory`, `IsADirectory`, `NotEmpty`, `NoAttribute`,
   `TooSmall`, `PastEnd` and `Protocol`. If the review reads the list as
   closed, adding them is a Working amendment of C46, point 1.
-  **Recommendation:** name them in issue #53's amendments with Q1's, so
-  the ADR's list and the crate's agree, and have the local IPC
-  specification (issue #62) number them.
+  **Recommendation:** name them in C46, point 1, so the ADR's list and
+  the crate's agree, and have the local IPC specification (issue #62)
+  number them.
 - **Q6. Platform limits to register.** Linux's `NAME_MAX` (255) and its
   extended-attribute value limit, and whether every Windows name of 255
   UTF-16 units fits 255 bytes after L25's mapping, are UNVERIFIED here.
@@ -1540,8 +1539,7 @@ entry (5.10, point 4) is to be observed with the FUSE codec (issue #92).
   including subscription. This page applies that check to every handle
   operation (5.5, point 5).
   **Settled for this page:** adding "seek to data or hole" and the
-  reserved handle operations to C7, point 3 (Working) is to be folded
-  into issue #53's amendments with Q1's.
+  reserved handle operations to C7, point 3, needs a Working amendment.
 - **Q8. Mapping rows chosen here.** Every non-ADR row of 5.12, point 2's
   table is [OWN]. **Recommendation:** the FUSE codec's review (issue #92)
   re-checks the Linux column against each operation's documented errors;
