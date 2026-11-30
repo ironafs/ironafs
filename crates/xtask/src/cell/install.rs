@@ -10,7 +10,8 @@
 //! The install is not isolated from the network: removing the sources
 //! leaves apt nothing to fetch from, but the packages' maintainer scripts
 //! run with the builder's network. Isolating the install is not done
-//! yet.
+//! yet. The checks before the commit read the running builder, not the
+//! committed image.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -203,8 +204,8 @@ done
 /// Removes every apt list, hidden or not, and the paths given as
 /// arguments: the apt source, the run-local trust data and the downloads,
 /// so apt has no source to fetch from after the hash check and nothing of
-/// the bootstrap reaches the image. Then prints what is still there, as
-/// [`LEFT_BEHIND`] does.
+/// the bootstrap is left in the running builder. Then prints what is
+/// still there, as [`LEFT_BEHIND`] does.
 pub(super) const REMOVE_SOURCES: &str = concat!(
     set_lists!(),
     "set -eu
@@ -340,9 +341,11 @@ pub(crate) fn compare_downloads(
     violations
 }
 
-/// Compares the packages installed with the pins: every pin is installed
-/// at its version, and every package new or changed since `base` is
-/// pinned.
+/// Compares the package names and versions `dpkg-query` lists with the
+/// pins: each pin's name is listed with its version, and each name and
+/// version that is new or changed since `base` belongs to a pin. It reads
+/// no architecture or installation status, and checks only the first row
+/// listed for each pin's name.
 pub(crate) fn compare_installed(
     pins: &[&PackagePin],
     base: &[(String, String)],
@@ -419,13 +422,17 @@ fn left_behind(
 /// copies' sizes and SHA-256 digests are compared with the index's sizes
 /// and the pins. Only then are the sources, the lists, the run-local trust
 /// data and the downloads removed, and checked gone, with no apt source
-/// left at all, and exactly the checked copies installed with `dpkg`. The
-/// installed versions are compared with the pins, and everything removed
-/// is checked gone again, apt's configuration is checked again as
-/// [`prepare`] checks it, so no package moved the sources or weakened a
-/// check, and the apt source set is checked empty again, immediately
-/// before the image is committed. Every container and image
-/// is recorded in `state` before it is created.
+/// listed at the default paths, and exactly the checked copies installed
+/// with `dpkg`. The installed names and versions are compared with the
+/// pins ([`compare_installed`]). Then, immediately before the image is
+/// committed, the running builder is checked again: everything removed is
+/// gone, apt's configuration still passes the check [`prepare`] makes, so
+/// it still reads its sources from the default paths with the checks the
+/// cell's own source relies on (its `Signed-By` pinned keyring and
+/// verification left on), and no apt source is listed there. These checks
+/// observe the live builder, not the committed image, and do not inspect
+/// trust material such as keyrings at their existing paths. Every
+/// container and image is recorded in `state` before it is created.
 ///
 /// # Errors
 ///
@@ -506,8 +513,9 @@ pub(crate) fn install(
     let mut gone = removed.to_vec();
     gone.push(PACKAGE_STAGE);
     left_behind(run, "check removed", &container, LEFT_BEHIND, &gone)?;
-    // A package may have changed apt's configuration: the sources are
-    // checked where apt reads them, with its checks still on.
+    // A package may have changed apt's configuration: check that it still
+    // reads its sources from the default paths, with the checks the cell's
+    // source relies on, before listing those paths.
     require_apt_config(run, "apt-config dump after install", &container)?;
     require_sources(run, "list sources before commit", &container, &[])?;
     let image = format!("ironafs-cell:{}", dir.id);
