@@ -104,8 +104,9 @@ question from the implementation.
      not a public header file or its documentation. Its tests, examples
      and the source of its mount helper are implementation files.
 2. **The allowed sources for FUSE facts** (the published interface):
-   - the kernel's UAPI headers, as the register of editions records them
-     (E70, E71, E74); a new edition is registered as a new row before it
+   - the kernel's UAPI tree, as the register of editions records it
+     (E70, E71, E74): its headers, and the build manifests in that tree
+     that say which headers an architecture uses; a new edition is registered as a new row before it
      is used;
    - the kernel's `Documentation/` tree (E62, E72);
    - the man pages, such as fuse(4) (E61, E73) and mount.fuse3(8);
@@ -134,7 +135,11 @@ question from the implementation.
    with web access is not sent to them. No IronAFS text names their
    files, functions or internal identifiers either. Naming the two
    excluded categories, as this ADR and a brief's exclusion do, names
-   nothing inside them.
+   nothing inside them. Records written before this ADR was accepted (the
+   review records in `docs/reviews/`, the research notes in
+   `docs/research/`, and the Review sections of earlier ADRs) are not
+   rewritten; where one names such a file, it stays as written, and new
+   text does not repeat or quote the name.
 6. **No specification from source.** ADR 0001's specification-from-source
    procedure is never used on the barred sources, by any session.
 7. **What the allowed sources leave open is measured.** A behaviour the
@@ -180,7 +185,9 @@ barred code. This ADR proposes no other FUSE-layer assurance.
 **Firm** (it changes a Firm decision, ADR 0004, N31).
 
 1. ADR 0004, N31, point 2, does not bar one class of files: the interface
-   headers an operating system publishes to user space, each once the
+   headers an operating system publishes to user space, and the
+   manifests published with them that say which of them an architecture
+   uses, each once the
    register of editions records it with allowlisted passages and does not
    record it as "not a source of wire facts" (as row E63 does, point 3).
    The class is open: a header of that kind becomes a member when it is
