@@ -73,10 +73,12 @@ and [AFS clients without kernel code](docs/research/2026-11-18-driverless-afs-cl
     second login, a batch job or an administrator's second identity,
     replaces it for every process of that account. On Windows each logon
     is planned to be its own context; the elevated and limited processes
-    of one sign-in share it. Whether Linux can offer separate identities
-    within one account, close to AFS process authentication groups (PAGs)
-    or better and without kernel code, as an optional feature that is off
-    by default, is being researched.
+    of one sign-in share it. Separate identities within one account on
+    Linux, close to AFS process authentication groups (PAGs) or better,
+    without kernel code and as an optional feature that is off by default,
+    are planned work for M2b: research, then experiments that try it on
+    Linux, then a design decision
+    ([#275](https://github.com/ironafs/ironafs/issues/275)).
   - **Nothing in AFS gains local privileges.** Set-uid and set-gid bits
     and device files in a cell grant nothing on the local machine.
 - **Share as much as possible.** One core does everything that is not
