@@ -35,12 +35,21 @@ printf '#!/bin/sh\\nexit 101\\n' > /usr/sbin/policy-rc.d
 chmod 0755 /usr/sbin/policy-rc.d
 ";
 
-/// Lists the apt sources: `sources.list` if it exists, then every entry of
-/// `sources.list.d`.
-pub(super) const LIST_SOURCES: &str = "set -eu
-cd /etc/apt
+/// The line that names apt's configuration directory, `$etc`, which
+/// [`LIST_SOURCES`] starts with: the script reads the directory from the
+/// variable, quoted.
+pub(super) const SET_ETC: &str = "etc=/etc/apt\n";
+
+/// Lists the apt sources: `sources.list` if it exists, then every entry,
+/// hidden or not, of the directory `sources.list.d`. No `sources.list.d`
+/// at all holds no source and lists nothing; one that is there but cannot
+/// be listed as a directory, such as a link to nowhere or a file, fails
+/// the script.
+pub(super) const LIST_SOURCES: &str = "etc=/etc/apt
+set -eu
+cd -- \"$etc\"
 if [ -e sources.list ] || [ -L sources.list ]; then echo sources.list; fi
-ls -A sources.list.d
+if [ -e sources.list.d ] || [ -L sources.list.d ]; then ls -A sources.list.d/; fi
 ";
 
 /// Copies every entry of the directory `$1` into `$2`, created fresh and

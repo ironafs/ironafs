@@ -825,7 +825,72 @@ fn write_sources_removes_every_other_source() {
     assert!(
         super::WRITE_SOURCES.contains("rm -rf /etc/apt/sources.list /etc/apt/sources.list.d\n")
     );
-    assert!(super::LIST_SOURCES.contains("ls -A sources.list.d"));
+    assert!(super::LIST_SOURCES.contains("ls -A sources.list.d/"));
+}
+
+/// Runs [`LIST_SOURCES`] with `sh` against a fresh configuration
+/// directory that `plant` fills, and returns its result.
+#[cfg(unix)]
+fn list_sources_in(test: &str, plant: fn(&Path)) -> std::process::Output {
+    let (root, etc) = scratch_with(test, "apt");
+    plant(&etc);
+    let ran = run_script(super::LIST_SOURCES, super::SET_ETC, &etc, &[], &root);
+    fs::remove_dir_all(&root).unwrap();
+    ran
+}
+
+#[cfg(unix)]
+#[test]
+fn list_sources_without_a_parts_directory_lists_nothing_there() {
+    let ran = list_sources_in("sources-no-parts", |_| {});
+
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(String::from_utf8(ran.stdout).unwrap(), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn list_sources_lists_the_list_file_and_every_part_hidden_or_not() {
+    let ran = list_sources_in("sources-parts", |etc| {
+        fs::write(etc.join("sources.list"), b"deb x").unwrap();
+        fs::create_dir(etc.join("sources.list.d")).unwrap();
+        fs::write(etc.join("sources.list.d").join(".hidden.list"), b"deb x").unwrap();
+    });
+
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(
+        String::from_utf8(ran.stdout).unwrap(),
+        "sources.list\n.hidden.list\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn list_sources_parts_directory_that_cannot_be_listed_fails() {
+    // A link to nowhere: there is something at the path, and `ls` cannot
+    // list it, whoever runs the test.
+    let ran = list_sources_in("sources-dangling", |etc| {
+        std::os::unix::fs::symlink(etc.join("missing"), etc.join("sources.list.d")).unwrap();
+    });
+
+    assert!(!ran.status.success(), "{ran:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn list_sources_parts_path_that_is_a_file_fails() {
+    let ran = list_sources_in("sources-file", |etc| {
+        fs::write(etc.join("sources.list.d"), b"deb x").unwrap();
+    });
+
+    assert!(!ran.status.success(), "{ran:?}");
+}
+
+#[test]
+fn list_sources_names_its_directory_once() {
+    assert_eq!(super::SET_ETC, "etc=/etc/apt\n");
+    assert!(super::LIST_SOURCES.starts_with(super::SET_ETC));
+    assert_eq!(super::LIST_SOURCES.matches("/etc/apt").count(), 1);
 }
 
 #[test]
