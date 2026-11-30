@@ -781,7 +781,10 @@ None in the codec; the mount's are M2a-30's.
 
 No FUSE library's source and no part of the kernel's FUSE implementation
 was read; the uapi headers are read as interface definitions, the way the
-kernel publishes them to user space.
+kernel publishes them to user space. Neither the kernel's FUSE
+implementation nor libfuse's implementation files are ever read for this
+specification ([ADR 0007](../adr/0007-fuse-sources-not-read.md)); a
+question the sources above leave open is measured (section 13).
 
 ### 12.1 Observed behaviour
 

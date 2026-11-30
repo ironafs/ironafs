@@ -1474,7 +1474,9 @@ acknowledgement deadline (5.10, point 8) fires on a healthy layer.
 | E65 | SPECIFICATION | [MS-SMB2] 2.2.30, "SMB2 CANCEL Request", page updated 2026-03-06; register row E65 | 5.8 |
 | OWN | OWN | IronAFS's own design: the caps, the table's size, the request deadline, the claim, the submission step, the drain, the fence retry count, the acknowledgement rules, the Mint check, the error table's OWN rows | as labelled |
 
-No other implementation's source was read for this page. No AFS or Rx
+No other implementation's source was read for this page. The Linux
+kernel's FUSE implementation and libfuse's implementation files are never
+read for it ([ADR 0007](../adr/0007-fuse-sources-not-read.md)). No AFS or Rx
 document is cited: the contract faces the operating systems, not the
 servers.
 

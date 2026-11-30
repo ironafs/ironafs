@@ -87,7 +87,9 @@ not apply to the scaffold.
 - The contributor writes their own `Signed-off-by:` line in the description.
   The agent never writes it; if it is missing, ask them to add it.
 - State that the code was written from the contributor's own understanding
-  and the specs, with nothing ported or translated (ADR 0001).
+  and the specs, with nothing ported or translated (ADR 0001), and that the
+  Linux kernel's FUSE implementation and libfuse's implementation files
+  were not read for it (ADR 0007).
 - For class P, S or R, the design or contract is discussed first, in an issue
   or a spec-only draft PR (`CONTRIBUTING.md`), before code is written.
 - Present the branch, the title and the description to the contributor. Push

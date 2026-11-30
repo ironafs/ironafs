@@ -6,7 +6,8 @@ description: Use for the Rust house rules, and for every change in the consisten
 # Rust house-rules review
 
 Walk-through order for a change. The rules, with their numbers, are in
-`docs/coding-standards.md`; ADR 0001 and `docs/workflow.md` §3a–3c apply too.
+`docs/coding-standards.md`; ADRs 0001 and 0007 and `docs/workflow.md` §3a–3c
+apply too.
 Cite a rule number in any `#[expect(..., reason)]`.
 
 ## Every change
@@ -25,7 +26,9 @@ Cite a rule number in any `#[expect(..., reason)]`.
    no trailing period.
 5. **SPDX header** present and in the form of `LICENSING.md`, "File
    headers": `GPL-3.0-or-later`. Nothing from OpenAFS,
-   AuriStor or kernel AFS/Rx source (ADR 0001's don't-copy rule); permissive
+   AuriStor or kernel AFS/Rx source (ADR 0001's don't-copy rule), and
+   nothing read from the kernel's FUSE implementation or libfuse's
+   implementation files (ADR 0007); permissive
    third-party material keeps its notices and gets a `docs/provenance.md` row
    in the same commit.
 6. **Structure** (rules 10–12): each new item sits with the subject whose

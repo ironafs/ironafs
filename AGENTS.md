@@ -20,8 +20,8 @@ extensions or drivers of its own.
 - `docs/coding-standards.md`: the numbered rules for Rust code, including
   the workspace and test layout (rules 15 and 20).
 - `docs/adr/README.md`: the decisions. Read ADR 0001 (licence and "don't
-  copy") before writing any code, and ADR 0002 (AI attribution) before any
-  commit.
+  copy") and ADR 0007 (the kernel's FUSE implementation is not read) before
+  writing any code, and ADR 0002 (AI attribution) before any commit.
 - `AI.md`: how AI is used here, and how commits credit it.
 - `CONTRIBUTING.md`: how a change gets in.
 
@@ -51,12 +51,19 @@ Spec first: a new phase starts with an ADR or spec, not code.
 - **Licence.** IronAFS's own material is `GPL-3.0-or-later`, with an SPDX header
   (or a `REUSE.toml` entry) in every file. Third-party material keeps its own
   licence (ADR 0001).
-- **Don't copy** (ADR 0001).
+- **Don't copy** (ADR 0001, ADR 0007).
   - No code from OpenAFS, AuriStor, or the Linux kernel's AF_RXRPC or kafs:
     nothing copied, ported or translated, and nothing generated from their
     files.
-  - Never put their source, or their file and function names, into a model's
-    prompt.
+  - The Linux kernel's FUSE implementation and libfuse's implementation
+    files (all of libfuse but its public headers and documentation) are
+    not read at all, for any IronAFS work, and nothing is copied, ported,
+    translated or generated from them. FUSE facts come from the kernel's
+    UAPI headers and `Documentation/` tree, the man pages, libfuse's public
+    headers and documentation, and observed behaviour. What these leave
+    open is measured.
+  - Never put any of this source, or its file, function or internal
+    identifier names, into a model's prompt.
   - Work from published specifications, observed behaviour and `docs/specs/` (planned).
   - Permissive third-party material keeps its notices and gets a
     `docs/provenance.md` row in the same commit.

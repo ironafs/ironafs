@@ -23,10 +23,13 @@ phase's milestone description (`docs/workflow.md` §6).
   behaviour) before relying on it.
 - Write the result into one dated file in `docs/research/`, marking each claim
   with its evidence (`docs/workflow.md` §3c).
-- ADR 0001 applies. Published specifications and measured behaviour are
-  valid inputs for protocol code. Notes made from reading another
-  implementation's source are background only: facts that can only come from
-  source go through ADR 0001's separate spec step.
+- ADR 0001 applies, with ADR 0007. Published specifications and measured
+  behaviour are valid inputs for protocol code. Notes made from reading
+  another implementation's source are background only: facts that can only
+  come from source go through ADR 0001's separate spec step. The Linux
+  kernel's FUSE implementation and libfuse's implementation files are never
+  read, and that step is never used on them: a FUSE question the published
+  interface leaves open is measured (ADR 0007).
 
 ## 3. Design
 
