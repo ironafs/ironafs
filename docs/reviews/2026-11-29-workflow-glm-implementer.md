@@ -134,6 +134,8 @@ are tracked individually below.
 | Verification 9, and a fresh whole-change read (step 8) | GLM, fresh session | `glm-5.4`, high | `e4cb3d5..7f2dd6c` | FAIL (0/1/7) | calibrated |
 | Verification 10, and a fresh whole-change read (step 8) | GLM, fresh session | `glm-5.4`, high | `e4cb3d5..fd9953c` | PASS (0/0/8) | calibrated |
 | Fix round 11 | (no review round: the stop rule; the fixes are recorded fixes of that read's own minors) | | `fd9953c` to the round 11 head | | |
+| Scoped check of the third merge and the record's new sections | GLM, fresh session | `glm-5.4`, high | `8c0cbad..472d3ed`, with the merge `06bfc0b` | PASS (0/0/7) | calibrated |
+| Verification of the record-only fix round | GLM, same session | `glm-5.4`, high | `472d3ed..5ebda4c` | PASS (0/0/4) | calibrated |
 
 GLM's `glm-5.4` read at `06cf2df` pinned the target base `f410fc4` (the
 merge base with `main`, and `main`'s head), the head `06cf2df`, and the
@@ -188,11 +190,16 @@ branch's fix commits and their permission wording; the trees of
 merges of main; `.github/workflows/ci.yml`; and the calibration records
 in `docs/reviews/`. Verdict: PASS, 0 blockers, 0 majors, 8 minors.
 
-Fix round 11 changed `docs/workflow.md` and `README.md` after it. Every
-change after `fd9953c` is a recorded fix of that read's own minor
-findings, so the read still covers the candidate (§3, step 8, and ADR
-0002 as amended by ADR 0003); the record says so here instead of running
-another read.
+Fix round 11 changed `docs/workflow.md` and `README.md` after it, as
+recorded fixes of that read's own minor findings. The third merge of
+`main` then changed `README.md`'s model table; GLM's scoped check of
+that merge and of this record's new sections at `472d3ed` passed with
+seven minors, all in this record, and the record-only fix round that
+fixed them was verified by the same seat (PASS, four minors, fixed and
+recorded below). So every change after `fd9953c` is either a recorded
+fix of GLM's own minor findings or verified by GLM, and its verdicts
+still cover the candidate (§3, step 8, and ADR 0002 as amended by ADR
+0003), without another whole-change read.
 
 Of the families that hold seats on this change, GLM is the only one with
 no text in it. Google has no text in it either, but it has held no seat.
@@ -900,6 +907,13 @@ for all of them, verified by the same seat on the round's diff; the
 owner answered "permit a record-only fix round on #280" (2026-11-30).
 Commit `f2e4a2a`, which filled in #282, already removed the "not filed"
 contradiction; this round fixes the rest. It changes only this record.
+The same seat verified the round (`472d3ed..5ebda4c`): PASS, all seven
+fixed, with four new minors in this record (the filed body's hash
+matched no listed revision; the filing facts were missing from
+"Unverified"; the paragraph under "Pins" still said every change after
+`fd9953c` was a fix of that read's own minors; the seat table lacked the
+two checks). They are fixed after it; by the stop rule, no verification
+follows a round of minors only.
 
 ## The patch protocol issue's brief
 
@@ -994,13 +1008,18 @@ that pull request's number. The issue's number then replaces "#TBD" in
 this change before it merges. Done: this change is #280, and the issue
 was filed as #282 on 2026-11-30, with the owner's approval of its exact
 text (SHA-256 prefix `ed86cc039df8937b`); its body read back from GitHub
-is identical.
+is identical. The filed body is v7 (`a614dc2d5a3b`) without its title and
+labels lines; v7 differs from v6, the last reviewed revision, only by
+naming this pull request, #280, in its Pickup paragraph, which no seat
+read again.
 
 ## Unverified
 
 - The revisions, verdicts, counts and permissions in "The patch protocol
-  issue's brief" come from the controller's lane records and draft files,
-  which are not in the repository, so they cannot be checked from it.
+  issue's brief", and its filing (the owner's approval of the exact text,
+  the hash and the read-back), come from the controller's lane records,
+  draft files and chat, which are not in the repository, so they cannot
+  be checked from it; the issue itself, #282, can be read on GitHub.
 - The briefs corroborate permission for fix rounds 3–5. The dated
   owner messages themselves, the controller's requests and recommendations,
   the pre-round convergence checks, and a judgement on the single-seat
