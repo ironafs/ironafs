@@ -1,7 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com> -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-# Review record: GLM as a patch-only implementer
+# Review record: seat and role rules for GLM-written code
 
 Class P. Branch `workflow-glm-implementer`. The initial review was on
 `97f2ef5..e5f67ee`, and scoped verifications ran through `96b1e64`. The
@@ -12,74 +12,63 @@ the same session; fix round 8 (`da9620c` and the commit that updates this
 record) answers that verification. The branch then merged main again at
 `0112369`, with `e4cb3d5` as the new base. A fresh GLM whole-change read at
 `0112369` found one major and nine minors; fix round 9 (`508ecb7` and the
-commit that updates this record) answers it. The next fresh whole-change
-read is pending.
+commit that updates this record) answers it. A further fresh read, at
+`7f2dd6c`, found one major and seven minors. The owner then split the
+change (2026-11-29, "workflow change: split as recommended"): fix round 10
+(`da808ce` and the commit that updates this record) keeps the seat and
+role rules and removes the patch-and-sandbox protocol, which moves to the
+patch protocol issue (#TBD). The next fresh whole-change read is pending.
 
 ## What changed
 
-- `docs/workflow.md` §2 adds `glm-5.4` at high effort for separate class I
-  and P implementation tasks. GLM returns a complete unified diff, path
-  inventory and any departure report. Read, Grep and Glob are confined to
-  a snapshot of the task's current base, which the controller prepares
-  for each patch. The lane has no shell, edit tools or web access. The
-  first base is the brief's; each accepted patch is committed and becomes
-  the base of the next, so a rule 15 failing test is a patch of its own,
-  red at its commit and green at the fix's.
-  The controller checks the base, paths and contents, applies the patch
-  unchanged, and accepts it only if its inventory matches. Missing or
-  invalid outputs void the run. The controller runs the self-check and any
-  required red and green checks, commits accepted patches, and sends back
-  only the redacted evidence needed for a fix. A check whose deciding test
-  did not run is void. Any run of the code of a change GLM wrote code for,
-  by the controller or by a seat, is sandboxed (§2). A patch is accepted,
-  that is committed, only after its format, Clippy and self-check runs
-  pass in the sandbox, and a failing-test patch only after a valid red
-  run. On a branch holding GLM-written code the controller skips the
-  managed Git hooks and runs their commands in the sandbox. §5 repeats
-  that scope and says why CI's runs on GitHub's hosted runners are
-  outside it.
-  S or R implementation needs class-specific owner
-  approval, a passing IronAFS implementation calibration with a preset
-  threshold, and an approved routing pin. The GLM S/R cell is empty.
+This section describes the change as it now stands, after fix round 10.
+
+- `docs/workflow.md` §2 says GLM may implement code (owner, 2026-11-29),
+  but implements nothing until a separate change sets out how its code is
+  received, checked and run. That change is tracked in the patch protocol
+  issue (#TBD). Until it lands, no implementation task goes to GLM, its
+  implementation role row is marked "not yet in use", and "Model routing"
+  gives GLM no implementation pin.
 - `docs/workflow.md` §2 counts retained writing and any implemented
-  contract or design when selecting reviewers, even outside the diff.
-  GLM can implement only if Zhipu held none of the pre-code seats. The
-  first-reviewer order for GLM starts with GPT read-only, then a Claude
-  seat, subject to the common authorship filter and fallback. Security
-  seats use that same authorship rule. Their eligibility is checked when
+  contract or design when selecting reviewers, even outside the diff. A
+  task may go to GLM, once that is allowed, only if Zhipu held none of its
+  pre-code seats. "First reviewer, by author" has a GLM row (GPT
+  read-only, then a Claude seat), subject to the common authorship filter
+  and fallback. Security seats use the same authorship rule, checked when
   a contract or design is assigned and again if the authors change. The
-  codex implementer row and the GLM first-reviewer row send seat choice
-  to "Seats by class"; the first-reviewer row names GLM as the default
-  for code it did not write.
-- `AI.md` adds the Zhipu implementer role and explains the patch-only
-  scope. It counts contract authors and points the class I and S rows to
-  the first eligible reviewer under §2. The class S row and model table
-  use §2 for security-seat eligibility.
-- `README.md` lists Claude as writing most of the code, GLM 5.4 as an
-  I/P patch implementer and reviewer, and agy as the implementation
-  fallback when codex is out of quota.
-- ADR 0002 adds a dated correction. Its Context describes roles at
-  acceptance, §2 gives the current assignments, and `glm` covers both
-  roles.
-- `.claude/skills/review-lanes/SKILL.md` counts contract authors, applies
-  the same authorship rule to security reviews, and limits per-run
-  implementer network grants to loopback on ephemeral ports.
+  codex implementer row and the GLM first-reviewer row send seat choice to
+  "Seats by class"; the first-reviewer row names GLM as the default for
+  code it did not write, and the design and rulings row offers GLM as a
+  second view only on work Zhipu did not write.
+- `AI.md` adds the Zhipu implementer role as not yet in use, qualifies
+  GLM's first-reviewer role, counts retained text and contract authors,
+  and points the class I and S rows to the first eligible reviewer under
+  §2. The class S row and model table use §2 for security-seat
+  eligibility.
+- `README.md` lists Claude as writing most of the code, GLM 5.4 as first
+  reviewer of others' code that may write code once a later change
+  settles how its code is checked, and agy as the implementation fallback
+  when codex is out of quota.
+- ADR 0002 adds a dated correction: GLM may write code once the patch
+  protocol change lands; its Context describes roles at acceptance, §2
+  gives the current assignments, and `glm` covers both roles.
+- `.claude/skills/review-lanes/SKILL.md` counts retained text and
+  contract authors, and applies the same authorship rule to security
+  reviews.
+- `docs/reviews/README.md` indexes this record.
 
-## Dispatch gate
+## The split
 
-The rule is in `docs/workflow.md` §2 as of `508ecb7`. It has two
-conditions, which gate different steps:
-
-- GLM is dispatched only once its reads can be confined to the snapshot
-  of the task's current base. Otherwise the dispatch waits.
-- No run of the patched code, by the controller or by a seat, happens
-  outside the sandbox and its limits. A run that cannot be held to them
-  waits, and so does any commit or push that needs it. Since a patch is
-  accepted only after sandboxed format, Clippy and self-check runs, and
-  committed and pushed only with the managed hooks' commands run in the
-  sandbox, no GLM patch can be accepted before the sandbox exists.
-
-This change is policy text. It dispatches nothing to GLM.
+Fix rounds 1 to 9 also built a patch-only lane for GLM: patch bases and
+acceptance, a sandbox for every run of GLM-written code, the managed Git
+hooks' handling, the rule 15 red-then-green sequence for patches, and a
+§5 sentence on where such code runs. Each round's read left at least one
+major in that protocol, and the sandbox it describes does not exist yet.
+Fix round 10 removes all of it, and the review-lanes skill's loopback
+grant that came with it. The protocol's findings stay below as history
+and become inputs to the patch protocol issue, which is blocked by
+building and measuring the sandbox. Its last text is `docs/workflow.md`
+§2 at `7f2dd6c`.
 
 ## Seats and verdicts
 
@@ -136,9 +125,10 @@ are tracked individually below.
 | Whole-change read, not counted | GLM | `glm-5.3` (not the pin) | `f410fc4..f89cfbe` | four minors | not counted (off pin) |
 | Fix round 6 | (no scoped verification; covered by the next row) | | `f89cfbe..06cf2df` | | |
 | Whole-change read (step 8) | GLM | `glm-5.4`, high | `f410fc4..06cf2df` | FAIL (0/4/4) | calibrated |
-| Verification 7 | GLM, same session as the read | `glm-5.4`, high | `06cf2df..1fcfeb5` | FAIL (0/1/3); the eight round 7 findings and round 6's four fixes all held | calibrated |
+| Verification 7 | GLM, same session as the read | `glm-5.4`, high | `06cf2df..1fcfeb5` | FAIL (0/1/3); the eight round 7 fixes and round 6's four fixes were confirmed | calibrated |
 | Verification 8, and a fresh whole-change read (step 8) | GLM, fresh session | `glm-5.4`, high | `e4cb3d5..0112369` | FAIL (0/1/9) | calibrated |
-| Verification 9, and the next fresh whole-change read (step 8) | GLM, fresh session | `glm-5.4`, high | `e4cb3d5` to the round 9 head | pending | calibrated |
+| Verification 9, and a fresh whole-change read (step 8) | GLM, fresh session | `glm-5.4`, high | `e4cb3d5..7f2dd6c` | FAIL (0/1/7) | calibrated |
+| Verification 10, and the next fresh whole-change read (step 8) | GLM, fresh session | `glm-5.4`, high | `e4cb3d5` to the round 10 head | pending | calibrated |
 
 GLM's `glm-5.4` read at `06cf2df` pinned the target base `f410fc4` (the
 merge base with `main`, and `main`'s head), the head `06cf2df`, and the
@@ -167,8 +157,16 @@ of the change's diff, and also `AGENTS.md`, `CONTRIBUTING.md`, the
 0 blockers, 1 major, 9 minors.
 
 Fix round 9 changed `docs/workflow.md` after `0112369`, so those pins are
-stale too. The next fresh read's pins, to be filled in by the controller
-when it runs:
+stale too.
+
+The fresh read after fix round 9 pinned the target base `e4cb3d5` and the
+head `7f2dd6c`, whose tree is `2e36c5abf86e78632bbaa2d3f32e5e19e54c8d10`.
+Its files read are to be filled in by the controller from the lane's log.
+Verdict: FAIL, 0 blockers, 1 major, 7 minors. Fix round 10 changed every
+substantive file after it, so these pins are stale as well.
+
+The next fresh read's pins, to be filled in by the controller when it
+runs:
 
 - target base: pending;
 - head: pending;
@@ -555,6 +553,53 @@ corrected text named below; the next fresh read checks it.
     the table shows "—". Origin: fix round 6. Kind: consistency between
     parts. `508ecb7` says the cell shows "—".
 
+Fix round 10 removed the text that fixes 1, 2, 6, 7 and 10 changed (the
+split), along with the §5 CI sentence that fix 3 re-checked. Fixes 3, 4,
+5, 8 and 9 stay. The protocol findings are inputs to the patch
+protocol issue.
+
+### Fresh whole-change read at `7f2dd6c`, and fix round 10 (the split)
+
+The owner's decision and the controller's request are under "Convergence
+and owner permissions". Fix round 10 is `da808ce` (workflow and
+summaries) and the record commit that follows it, in the author's own
+words. For the protocol findings the disposition is the split: their text
+left the change, and they are inputs to the patch protocol issue. The
+acceptance evidence for the rest is the corrected text named below.
+
+- **Major, GLM.** A failing-test patch could not pass step 4's author
+  self-check, which expects the tests to pass, so the red-then-green
+  sequence could not be produced as written. Origin: fix rounds 7 and 9.
+  Kind: contract. Disposition: removed with the protocol; input to the
+  issue.
+- **Minor, GLM.** The first patch's commit runs the `commit-msg` hook
+  before the branch "holds GLM code", so the hook rule missed it. Origin:
+  fix round 9. Kind: contract. Removed with the protocol; input to the
+  issue.
+- **Minor, GLM.** It was unclear whether resubmissions before any review
+  count as fix rounds. Origin: fix round 1's patch handoff. Kind:
+  contract. Removed with the protocol; input to the issue.
+- **Minor, GLM.** The red-run sequence gave no compiling-stub baseline for
+  a new API, which rule 15 allows. Origin: fix round 7. Kind: contract.
+  Removed with the protocol; input to the issue.
+- **Minor, GLM.** A check that cannot run in the sandbox was not told
+  apart from a failing patch. Origin: fix round 9. Kind: contract.
+  Removed with the protocol; input to the issue.
+- **Minor, GLM.** "What changed" still called the GLM S and R cell
+  "empty". Origin: fix round 7, in the record. Kind: other (record).
+  "What changed" is rewritten for the split and no longer describes that
+  cell, whose GLM implementation pins are both "—".
+- **Minor, GLM.** The verification 7 row said the round 7 findings
+  "held", where it meant the fixes were confirmed. Origin: fix round 8,
+  in the record. Kind: other (record). The row now says the fixes were
+  confirmed.
+- **Minor, GLM.** `AI.md`, `README.md` and ADR 0002's correction did not
+  mention the class S and R path. Origin: fix rounds 3 and 7. Kind:
+  consistency between parts. With the split, the S and R gate leaves the
+  change too (it is property 8 of the issue), and the summaries now say
+  GLM implements nothing until the patch protocol change lands, which
+  agrees with §2.
+
 ## Convergence and owner permissions
 
 In review order from the initial review through verification 5, GPT's
@@ -618,6 +663,20 @@ sequence works. The owner's answer, 2026-11-29:
 
 - “permit fix round 9 on the GLM-implementer workflow change”
 
+For round 10 the controller asked the owner to decide on a split, and
+recommended one. Its check: after the fresh read at `7f2dd6c` (1 major
+and 7 minors), the seat and role rules had converged, while the
+patch-and-sandbox protocol had left at least one major after every round
+and describes a sandbox that does not exist yet. It recommended that the
+seat and role rules land, and that the protocol become a change of its
+own. The owner's answer, 2026-11-29:
+
+- “workflow change: split as recommended”
+
+The owner's decision covers this round. It is the split the controller
+named in its round 9 request, made as a fix round of this change, so the
+change keeps its count.
+
 Convergence after the `glm-5.4` read: GLM, the one counted seat on this
 tree, reported 0 blockers, 4 majors and 4 minors. Two majors (M3, M4) and
 one minor (m4) concern the record, and arose from it or from fix round 6.
@@ -638,6 +697,12 @@ rule's scope that earlier rounds left open, and three of the minors (6,
 7, 10) came from fix rounds 6 and 7's own text. Five minors concern the
 record. The kind has narrowed to the edges of the patch protocol: what
 counts as a run, and when a patch is accepted.
+
+Convergence after the fresh read at `7f2dd6c`: majors stayed at 1 and
+minors fell from 9 to 7. The major and five minors concern the protocol;
+two minors concern the record and one the summaries. No finding since
+round 6 has concerned the seat and role rules. Fix round 10 splits the
+protocol out; the next fresh read checks what remains.
 
 The change itself follows the owner's earlier answer to a question about
 GLM's spare capacity, 2026-11-29: "Also implement" (GLM may implement on
@@ -668,32 +733,32 @@ its eight jobs, and no secret referenced.
 
 ## Credit
 
-Claude Code wrote the change and led the fixes. The branch trailers also
-credit GPT and DeepSeek for fix text. That credit is supported by the
-diff and the lane output. For example, GPT's replacement authorship
-definition from verification 2 remains in `docs/workflow.md`. DeepSeek's
-two replacement network sentences from verification 4 remain in the
-workflow and review-lanes skill.
+Claude Code wrote the change and led the fixes. GPT's replacement
+authorship definition from verification 2 remains in `docs/workflow.md`,
+so GPT keeps its `Assisted-by` line. DeepSeek's retained text was its two
+network sentences from verification 4, in the sandbox paragraph and the
+review-lanes skill; fix round 10 removed both, so DeepSeek has no retained
+text and no `Assisted-by` line (ADR 0002). The branch commits that carried
+its trailer stay as they are.
 
 ```text
 Assisted-by: claude-code:claude-opus-5-5
 Assisted-by: codex:gpt-6.2-sol
-Assisted-by: deepseek:deepseek-flash
 ```
 
 No review credit applies to this tree yet. GPT's and DeepSeek's last
-passes covered `96b1e64`. Fix rounds 6 to 9 changed substantive text in
+passes covered `96b1e64`. Fix rounds 6 to 10 changed substantive text in
 `docs/workflow.md`, `AI.md` and the review-lanes skill after it, and
 those changes were not verified by either seat, so neither verdict covers
 the candidate tree under ADR 0002. Both families also have retained text
-in the change, so neither can hold the required independent seat, and the
-DeepSeek runs were off-pin (see "Pins").
+in the change at those passes, so neither could hold the required
+independent seat, and the DeepSeek runs were off-pin (see "Pins").
 
 GLM's same-session verification of fix round 7 found its eight fixes and
 round 6's four fixes correct, but it was made at `1fcfeb5`, before round 8
 changed `docs/workflow.md`, and in the session of the earlier read, so it
-does not cover the final tree. The fresh read at `0112369` failed, and
-round 9 changed `docs/workflow.md` after it. The credit, and step 8, wait
+does not cover the final tree. The fresh reads at `0112369` and
+`7f2dd6c` failed, and rounds 9 and 10 changed the change after them. The credit, and step 8, wait
 on the next fresh GLM session's whole-change read at `glm-5.4`, high, at
 the pins of the final candidate. If that read passes on the final tree, the line is:
 
@@ -710,16 +775,15 @@ AI-Reviewed-by: glm:glm-5.4
 - The supplied lanes establish scoped verification through `96b1e64`.
   They do not establish a separate class P contract review. The merge
   comparison checks file identity.
-- GLM's reads at `06cf2df` and `0112369`, and its verification of round
-  7, were all made before round 9. The fresh whole-change read at the
+- GLM's reads at `06cf2df`, `0112369` and `7f2dd6c`, and its
+  verification of round 7, were all made before round 10. The fresh whole-change read at the
   final pins, which step 8 needs and which is also the final independent
   required review, has not run yet.
-- No lane ran the GLM implementation launcher, patch handoff or sandbox.
-  Read boundaries, credential isolation, task-local network enforcement,
-  tool-mode support, patch output limits, the patch sequence that fix
-  rounds 7 and 9 define, running the managed hooks' commands in the
-  sandbox, and execution of checks that need Git metadata remain
-  unverified. Dispatches outside this change are outside the evidence.
+- No GLM implementation launcher, patch handoff or sandbox exists, and
+  none was run. That is why the protocol was split out; the patch protocol
+  issue is blocked by building and measuring the sandbox.
+- The files read by the fresh read at `7f2dd6c` are not in the material
+  given to the author of fix round 10.
 - The author of fix round 7 did not see the `glm-5.3` read's output. Its
   head (`f89cfbe`, the parent of `06cf2df`) and its four findings are
   taken from the controller's brief and from `06cf2df` itself.
@@ -729,4 +793,4 @@ AI-Reviewed-by: glm:glm-5.4
   tests needing more than loopback as uncertain. None was a final finding.
 
 Written by codex:gpt-6.2-sol for the maintainer, and updated for fix
-rounds 6 to 9 by claude-code:claude-opus-5-5.
+rounds 6 to 10 by claude-code:claude-opus-5-5.
