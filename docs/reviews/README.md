@@ -94,10 +94,12 @@ the evidence that refutes it.
 | [2026-11-28-reuse-consistency-scope](2026-11-28-reuse-consistency-scope.md) | The consistency pass's scope, sibling readers, fix-round evidence and the whole-change read before landing |
 | [2026-11-28-consistency-rescan](2026-11-28-consistency-rescan.md) | The consistency rescan of eleven merges, its 44 findings, and the issue briefs from it and from #216's review |
 | [2026-11-28-47-cell-image-ownership](2026-11-28-47-cell-image-ownership.md) | Issue #47: the test cell removes only base images the run pulled |
+| [2026-11-28-m2a-71-c1-wake-bound](2026-11-28-m2a-71-c1-wake-bound.md) | Issue #71: seams Q12 settled by rule 18, the production `rx` loop's wake bound (5.4, point 9; its measurement to Q19), and the Q11 baton replay spike |
 | [2026-11-29-229-xdr-shared-errors](2026-11-29-229-xdr-shared-errors.md) | Issue #229: the XDR cap, bound and message-size errors built once, in `error.rs` |
 | [2026-11-29-233-error-message-sweeps](2026-11-29-233-error-message-sweeps.md) | Issue #233: error-message sweeps for `ironafs-cache`, `ironafs-rx` and `ironafs-config` |
 | [2026-11-29-234-config-hints](2026-11-29-234-config-hints.md) | Issue #234: two configuration hints read as config-syntax table 5.5 states them |
 | [2026-11-29-220-rescan-followups-1](2026-11-29-220-rescan-followups-1.md) | Issues #222, #225 and #228: the first batch of #220's consistency rescan follow-ups |
+| [2026-11-29-220-rescan-followups-2](2026-11-29-220-rescan-followups-2.md) | Issues #223, #224, #218, #160 and part of #231: the second batch of #220's consistency rescan follow-ups |
 | [2026-11-29-workflow-glm-implementer](2026-11-29-workflow-glm-implementer.md) | Class P workflow change allowing GLM to implement as patches, with a sandbox gate and independent review |
 
 ADRs carry their review records in their own Review sections

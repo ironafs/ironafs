@@ -609,9 +609,5 @@ fn cargo_configs(
 }
 
 fn failure(case: &'static str, found: &[Found]) -> Error {
-    Error::SelfTest {
-        check: CHECK,
-        case,
-        found: found.iter().map(ToString::to_string).collect(),
-    }
+    Error::self_test(CHECK, case, found.iter().map(ToString::to_string).collect())
 }

@@ -3,7 +3,7 @@
 
 //! Tests for the target-allowlist evaluator.
 
-use super::{Cfg, accepts, guard, parse_cfg};
+use super::{CRATE_ROOT_GUARD_SPAN, Cfg, accepts, allowlist_range, guard, parse_cfg};
 use crate::rust_source::tokens_with_strings;
 
 fn cfg(lines: &str) -> Cfg {
@@ -37,10 +37,35 @@ fn guard_reads_the_allowlist_and_accepts_only_matching_cfg_sets() {
 }
 
 #[test]
+fn guard_range_covers_the_crate_root_attribute() {
+    let tokens = tokens_with_strings(include_str!("../../../../ironafs-os/src/lib.rs")).unwrap();
+    assert_eq!(allowlist_range(&tokens), Some(CRATE_ROOT_GUARD_SPAN));
+}
+
+#[test]
 fn guard_refuses_a_root_with_no_allowlist_or_an_unknown_predicate() {
-    assert!(guard(&tokens_with_strings("fn main() {}").unwrap()).is_err());
+    for (source, expected) in [
+        ("fn main() {}", "the crate root has no compile_error!"),
+        (
+            "compile_error!(\"no\");",
+            "no attribute stands directly before compile_error!",
+        ),
+        (
+            "#[cfg(any())] compile_error!(\"no\");",
+            "the attribute is not #[cfg(not(...))]",
+        ),
+    ] {
+        let tokens = tokens_with_strings(source).unwrap();
+        assert_eq!(guard(&tokens).unwrap_err(), expected);
+        assert_eq!(allowlist_range(&tokens), None);
+    }
     let odd = ROOT.replace("any(target_env", "one_of(target_env");
-    assert!(guard(&tokens_with_strings(&odd).unwrap()).is_err());
+    let tokens = tokens_with_strings(&odd).unwrap();
+    assert_eq!(
+        guard(&tokens).unwrap_err(),
+        "line 1: `one_of(...)` is not all, any or not"
+    );
+    assert_eq!(allowlist_range(&tokens), Some(0..47));
 }
 
 #[test]

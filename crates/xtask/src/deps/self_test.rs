@@ -2090,15 +2090,15 @@ fn run_named(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
             .map(|found| found.id.as_str())
             .collect();
         let [id] = candidates.as_slice() else {
-            return Err(Error::SelfTest {
-                check: CHECK,
-                case: name,
-                found: vec![format!(
+            return Err(Error::self_test(
+                CHECK,
+                name,
+                vec![format!(
                     "{} non-members named {} from that place, not one",
                     candidates.len(),
                     named.name
                 )],
-            });
+            ));
         };
         let (found, _) = check(&workspace, &fixture_third_party(), &[])?;
         let exact = found.iter().all(
@@ -2146,14 +2146,14 @@ fn run_inactive(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
                 && !from.dev_dependencies.contains(&member.id)
         });
         if !unresolved {
-            return Err(Error::SelfTest {
-                check: CHECK,
-                case: name,
-                found: vec![format!(
+            return Err(Error::self_test(
+                CHECK,
+                name,
+                vec![format!(
                     "{} does not declare {} with no edge to it",
                     inactive.from, inactive.to
                 )],
-            });
+            ));
         }
         let (found, _) = check(&workspace, &fixture_third_party(), &[])?;
         match found.first() {
@@ -2277,11 +2277,7 @@ fn clean_scanned_files() -> Vec<PathBuf> {
 }
 
 fn failure(case: &'static str, found: &[Violation]) -> Error {
-    Error::SelfTest {
-        check: CHECK,
-        case,
-        found: found.iter().map(ToString::to_string).collect(),
-    }
+    Error::self_test(CHECK, case, found.iter().map(ToString::to_string).collect())
 }
 
 /// Writes a fixture, reads it back through `cargo metadata`, confirms every

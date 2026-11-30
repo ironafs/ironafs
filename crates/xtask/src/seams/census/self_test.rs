@@ -120,11 +120,7 @@ fn plants(dir: &Path) -> Result<(), Error> {
 }
 
 fn failure(case: &'static str, output: &str) -> Error {
-    Error::SelfTest {
-        check: CHECK,
-        case,
-        found: output.lines().map(str::to_owned).collect(),
-    }
+    Error::self_test(CHECK, case, output.lines().map(str::to_owned).collect())
 }
 
 pub(in crate::seams) fn census_output(workspace: &Workspace) -> Result<String, Error> {
