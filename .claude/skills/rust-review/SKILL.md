@@ -18,7 +18,11 @@ Cite a rule number in any `#[expect(..., reason)]`.
    callbacks, XDR, local IPC, client configuration, data a foreign call
    wrote, and externally influenced fields in tool output or generated
    files, in `xtask` as much as in the client. Check each field's source
-   against rule 1's lists. One field from a pull-request description, a
+   against rule 1's lists. Automation trusts only files committed to the
+   checkout it is built from: a pull request's head read by a checker
+   built elsewhere is untrusted, and a check that gates a change trusts its
+   files only when it is built from that same checkout (rule 1's trust unit
+   and gate condition). One field from a pull-request description, a
    tool's report of something it fetched, or registry data that no
    committed lock file sets makes the whole reader untrusted. Tests may
    use them (`clippy.toml` allows them in tests only).
@@ -58,10 +62,14 @@ Cite a rule number in any `#[expect(..., reason)]`.
     no `foo/mod.rs`; integration tests in one `tests/it/` binary starting
     with `#![cfg(test)]`; versions only in `[workspace.dependencies]`;
     named for the behaviour; from the contract, with the right kind of red
-    evidence; a parser, decoder or validator of untrusted input has property
-    tests and a fuzz target, and a repository-automation reader without one
-    says in its doc comment why rule 1 lets it trust its input; the most
-    specific assertion, no `#[should_panic]`; deterministic; evidence lists the expected tests, the result, the exit
+    evidence; a parser, decoder or validator of untrusted input, or one
+    that rule 9, an ADR or a specification requires a fuzz target for even
+    on trusted input, has property tests and a fuzz target, and a shared
+    target's doc comment names each reader it covers; a
+    repository-automation reader without a target says in its doc comment
+    which fields it reads, which checkout holds them and why rule 1 lets it
+    trust them; the most specific assertion, no `#[should_panic]`;
+    deterministic; evidence lists the expected tests, the result, the exit
     status, the revision and the machine.
 13. **Lint inheritance**: every crate's `Cargo.toml` has
     `[lints] workspace = true`.

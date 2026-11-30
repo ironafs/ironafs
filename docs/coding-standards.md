@@ -22,12 +22,28 @@ number and is marked retired; new rules are appended.
    through a pinned tool, a signed source or an intermediate file: pinning
    or signing fixes which party supplied a field, never that the party is
    inside the boundary.
-   - **Repository automation** may trust a field only when a file committed
-     to its own checkout sets it, the operator types it at their own
-     terminal, or this repository's code or a local tool computes it from
-     such fields alone. Committed files include source, manifests and lock
-     files; a committed file is the source of its fields, whatever produced
-     them first.
+   - **Repository automation's trust unit is the checkout its own code is
+     built from.** It may trust a field only when a file committed to that
+     same checkout sets it, the operator types it at their own terminal, or
+     this repository's code or a local tool computes it from such fields
+     alone. Committed files include source, manifests and lock files; a
+     committed file is the source of its fields, whatever produced them
+     first.
+   - **Another checkout's files are untrusted.** Automation built from one
+     checkout that reads files committed to another treats every field of
+     them as untrusted input. A pull request's head is never a trusted
+     checkout for automation built elsewhere: from `main`, from another
+     branch, or from the operator's own checkout.
+   - **The gate condition.** A check whose verdict decides whether a change
+     lands may trust that change's committed files only when the check is
+     built from the same checkout, so that whoever can change the input can
+     change the check as well and gains nothing from bad input. If any
+     part of the check, its code or its configuration, comes from outside
+     the change, the change's files are untrusted to it, and its readers of
+     them fall under rule 15's untrusted case. CI today builds `xtask` from
+     the pull request's own checkout, so `xtask check-seams` and its
+     neighbours read source within their trust unit; a workflow that ran a
+     trusted copy of a checker against a pull request's files would not.
    - **Never trusted this way:** a pull-request description, an issue or
      comment, a commit message a contributor supplies, a tool's report of
      something it fetched (a package index, a container image, an engine's
@@ -42,10 +58,13 @@ number and is marked retired; new rules are appended.
      trailers check's reader is untrusted, because CI gives it the
      pull-request description. The cell's run-state file is not committed,
      and which image lines it holds depends on the engine's answer about
-     which images it already held, so its reader is untrusted. The fields
-     `cargo metadata` reports for registry packages are registry data,
-     except the package names, versions and checksums a committed lock
-     file sets, so a reader of the rest of them is untrusted.
+     which images it already held, so its reader is untrusted. A name,
+     version or checksum in a tool's report, `cargo metadata`'s for one,
+     counts as set by the committed lock file only when the tool is held to
+     that file (cargo's `--locked`, which refuses any resolution that would
+     change it) or the reader checks the value against the file's own entry.
+     Every other field `cargo metadata` reports for a registry package is
+     registry data, so a reader of those fields is untrusted.
 
    No `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
    `unreachable!`, slice indexing or string slicing is reachable from
@@ -255,11 +274,14 @@ number and is marked retired; new rules are appended.
         byte. Give the reason in the target's doc comment.
       - Rule 20 places the targets. Fuzzing needs nightly Rust and runs on
         Linux and macOS only.
-      - Other parsers, decoders and validators get property tests or
-        independent fixtures covering accepted and rejected inputs and the
-        relevant invariants. A repository-automation reader with no fuzz
-        target says in its doc comment which fields it reads and why rule 1
-        lets it trust them.
+      - Other parsers, decoders and validators, those of trusted input
+        with no fuzz target required, get property tests or independent
+        fixtures covering accepted and rejected inputs and the relevant
+        invariants. A repository-automation reader with no fuzz target says
+        in its doc comment which fields it reads, which checkout they are
+        committed to, and why rule 1 lets it trust them: for a check that
+        gates a change, that the check is built from the checkout it reads
+        (rule 1's gate condition).
       - Test round trips wherever an encoder exists (the `wire-format`
         skill). Read-only parsers with a required fuzz target also get
         independent fixtures and invariant checks.

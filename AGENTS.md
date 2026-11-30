@@ -69,9 +69,13 @@ Spec first: a new phase starts with an ADR or spec, not code.
   output or generated files, in `xtask` as much as in the client. No
   `unwrap`, `expect`, `panic` or indexing reachable from it, and its
   parsers, decoders and validators get property tests and a fuzz target
-  (rule 15). Repository automation may trust only what its committed files
-  set, what the operator types at their own terminal, and what is computed
-  from those alone. A pull-request description and a tool's report of
+  (rule 15). Repository automation may trust only what is committed to the
+  checkout its own code is built from, what the operator types at their own
+  terminal, and what is computed from those alone. Files committed to any
+  other checkout are untrusted to it: a pull request's head is never
+  trusted by a checker built from `main` or elsewhere, and a check that
+  gates a change trusts that change's files only when it is built from the
+  same checkout. A pull-request description and a tool's report of
   something it fetched are never trusted. Registry data is not trusted
   unless a committed lock file sets the field. Tests may use them
   (`clippy.toml`).
