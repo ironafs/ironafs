@@ -221,12 +221,13 @@ Every specification ends with a Sources section. The rules come from
      it. No similarity audit runs against them (ADR 0007, decision 2).
    - A wire fact is never taken from interface-definition files or
      generated definitions, by any route (ADR 0004, N31, point 2). ADR
-     0007, decision 3, partly supersedes that point for one kind of
-     file: the interface headers an operating system publishes to user
-     space, once registered here (E70, E71, E74), are DOCUMENTATION
-     (rule 2), and their allowlisted passages are a route for FUSE wire
-     facts. AFS and Rx interface definitions, and the type-definition
-     sections of published AFS and Rx drafts (row E54), stay barred.
+     0007, decision 3, partly supersedes that point for one class of
+     file: an interface header an operating system publishes to user
+     space, once registered here (E70, E71 and E74 at this writing), is
+     DOCUMENTATION (rule 2), and its allowlisted passages are a route for
+     FUSE wire facts. Every other interface-definition file stays barred,
+     AFS and Rx interface definitions among them, and so do the
+     type-definition sections of published AFS and Rx drafts (row E54).
 4. **Observed behaviour is recorded,** so that someone else can repeat it:
    - what was done, and what was seen;
    - the venue: the kind of peer and its released version, the client's

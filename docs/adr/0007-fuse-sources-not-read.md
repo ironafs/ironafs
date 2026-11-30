@@ -69,9 +69,10 @@ file named, unless it says otherwise.
   point has no qualifier. `docs/specs/README.md`, rule 14, applies it to
   every wire fact, and register row E54 applies it to a published draft's
   type-definition sections. Since 2026-11-21 the FUSE codec has taken its
-  layouts from E70, E71 and E74, which the register calls interface
-  definitions the kernel publishes to user space: a tension with N31's
-  wording on `main` before this proposal. Decision 3 resolves it.
+  layouts from E70 and E71, and names and numbers from E74 (with which
+  errno headers each architecture uses); the register calls those
+  headers interface definitions the kernel publishes to user space: a
+  tension with N31's wording on `main` before this proposal. Decision 3 resolves it.
 - **ADR 0001's decisions carry no mark,** so they count as firm, and a
   firm decision changes only by a superseding ADR (`docs/adr/README.md`,
   "Firm and working decisions"). Naming a further body of source in the
@@ -177,23 +178,28 @@ barred code. This ADR proposes no other FUSE-layer assurance.
 
 **Firm** (it changes a Firm decision, ADR 0004, N31).
 
-1. ADR 0004, N31, point 2, does not bar the interface headers an
-   operating system publishes to user space, once the register of
-   editions records them: today E70, E71 and E74. They are DOCUMENTATION
+1. ADR 0004, N31, point 2, does not bar one class of files: the interface
+   headers an operating system publishes to user space, each once the
+   register of editions records it. The class is open: a header of that
+   kind becomes a member when it is registered. Its members at this
+   writing are rows E70, E71 and E74. They are DOCUMENTATION
    (`docs/specs/README.md`, "Sources and provenance", rule 2), and their
    allowlisted passages are allowlisted specification passages under
    N31, point 1.
-2. The rest of N31, point 2, stands: AFS and Rx interface definitions,
-   the type-definition sections of published AFS and Rx drafts (register
-   row E54's exclusion), generated definitions, implementation history
-   and live-cell captures are never a route for a wire fact. N31's points
-   1 and 3 are unchanged.
+2. Every other part of N31, point 2, stands as written: implementation
+   history, every interface-definition file outside that class (AFS and
+   Rx interface definitions among them, and the type-definition sections
+   of published AFS and Rx drafts, as register row E54 excludes them),
+   generated definitions, and live-cell captures holding credentials or
+   private data are never a route for a wire fact. N31's points 1 and 3
+   are unchanged.
 3. The macOS SDK headers of register row E63 stay "not a source of wire
    facts", as that row says.
 
 Why: the owner's decision of 2026-11-30. Decision 1, point 2, names the
 UAPI headers as an allowed source of FUSE facts, and the FUSE codec has
-used them for its layouts since 2026-11-21; N31, point 2, read as
+used them since 2026-11-21 (layouts from E70 and E71, names and numbers
+from E74); N31, point 2, read as
 written, bars them. A Firm decision changes only by a superseding ADR
 (`docs/adr/README.md`), so this ADR states the change rather than reading
 a qualifier into N31.
@@ -263,7 +269,9 @@ libfuse's implementation files:
   so at acceptance.
 - **The constraint on sources** (overview, constraint 5) and, in part 3,
   the project rules of the Context and O22, point 8, point to this ADR
-  beside ADR 0001, as a correction that changes no decision of ADR 0004.
+  beside ADR 0001. Those pointers are a correction that changes no
+  decision of ADR 0004; decision 3 separately supersedes N31, point 2,
+  as ADR 0004's overview records.
 
 ## Consequences
 
@@ -290,7 +298,8 @@ libfuse's implementation files:
 - The statements that IronAFS "contains no code from" other
   implementations (`README.md`, `LICENSING.md`, `docs/provenance.md`) also
   name the kernel's FUSE implementation and libfuse.
-- The FUSE codec's layouts from E70, E71 and E74 rest on decision 3. AFS
+- The FUSE codec's layouts from E70 and E71, and its names and numbers
+  from E74, rest on decision 3. AFS
   and Rx wire facts keep N31 as it was.
 - No new seat, tool or check. A mechanical check of this rule is not
   proposed: a brief that names an internal identifier could only be
@@ -333,7 +342,8 @@ those edits (criterion 3), come later and are recorded here. The index
 row for this ADR says `proposed` until then.
 
 **Found while proposing.** On `main` at `8c0cbad`, the FUSE codec's use
-of E70, E71 and E74 for its layouts (since 2026-11-21) conflicts with the
+of E70 and E71 for its layouts and of E74 for names and numbers (since
+2026-11-21) conflicts with the
 wording of ADR 0004, N31, point 2, and with `docs/specs/README.md`, rule
 14, which applies it to every wire fact. The first round of this proposal
 read a qualifier into N31; review rejected that reading, the judgement
@@ -383,6 +393,57 @@ The output of each run is held for the pre-landing record (criterion 3).
 The keys `ported`, `IPL` and `0001` also match inside other words and
 numbers ("supported", "multiple", hex values); a file whose only hits are
 of that kind is listed under "Other search hits".
+
+**The N31 searches,** for decision 3. EXECUTED by the author at
+2026-11-30T17:13:43Z on the development machine, `git grep -n -i -F -e
+'<key>' 40328ba2b45b` (this proposal's round-2 head, every tracked file),
+for the keys `N31`, `interface-definition`, `interface definition`,
+`type definition`, `generated definition`, `implementation history`,
+`allowlisted specification passage`, `Evidence for any wire fact` and
+`black-box fixture`. Each hit outside `docs/reviews/`, the notes in
+`docs/research/` and this ADR, with its disposition:
+
+- `docs/specs/README.md`: rule 3's and rule 14's restatements of N31,
+  point 2: updated (decision 3, E54 kept express in rule 3). Its other
+  hits (N31, point 3, the capture rule, rule 14's routes, the register's
+  exclusions, rows E3, E8 and E54 among them) restate parts decision 3
+  leaves as they are: unchanged.
+- `docs/specs/callbacks.md`, `directory-format.md`,
+  `keepalive-and-server-time.md`, `rx.md`, `vl-fs-read.md`, `wire-time.md`
+  and `xdr.md`: each quotes N31, points 1 and 2 (or 1 to 3) word for
+  word. Annotated in the heading of each quotation: point 2 is partly
+  superseded by decision 3, for headers the specification does not use.
+  Their other hits (sources rows, "What was not used", invariant rows,
+  "qualified under N31") concern AFS and Rx sources: unchanged.
+- ADR 0004, part 4 (N31 itself, the part's scope, N25): partly
+  superseded, status line at acceptance (above). Overview (assumption A9's
+  settlement through N31, point 3, the decision index, the M2a amendment's
+  evidence note, the correction entry) and part 3 (four uses of
+  "qualified under N31", all for a fileserver's time): AFS wire facts,
+  unchanged.
+- `docs/specs/fuse-codec.md`, line 783 ("read as interface
+  definitions"), and the code comments in `crates/ironafs-fuse/src/init.rs`
+  and `opcode.rs` ("the kernel's interface definition"): describe the
+  registered UAPI headers, which decision 3 admits: unchanged.
+- Another sense (IronAFS's own interface definitions, the GPL's text, a
+  list of formats): ADR 0001, line 249; `.claude/skills/wire-format/SKILL.md`;
+  `docs/workflow.md`; `docs/specs/xdr.md`, section 3 and Q4;
+  `LICENSE` and `LICENSES/GPL-3.0-or-later.txt`: unchanged.
+- "Not read" records of AFS and Rx sources in `docs/specs/local-ipc.md`,
+  `local-ipc-windows.md` and `volume-incarnation.md`: unchanged.
+  `docs/specs/template.md`, line 134, restates N31, point 1's two routes,
+  which decision 3 does not change, and points to the sources rules,
+  which are updated: unchanged.
+- Historical: `docs/reviews/2026-11-20-adr-0004-review.md`,
+  `2026-11-20-adr-0004-claims.md`, `2026-11-21-adr-0005-review.md`,
+  `2026-11-21-m2a-01-xdr-spec.md`, `2026-11-21-m2a-55-rx.md`,
+  `2026-11-21-m2a-56-directory-format.md`, `2026-11-21-m2a-65-vl-fs-read.md`,
+  `2026-11-21-m2a-66-callbacks.md`, `2026-11-21-m2a-78-incarnation.md`
+  and `2026-11-21-m2a-81-keepalive.md`: not rewritten.
+
+Each file with a hit above was read at its hits by the author, and in
+full by the discovery readers where it is on their list; the full reads
+criterion 3 owes cover them.
 
 **Discovery pass.** INSPECTED at `8c0cbad`, on 2026-11-30, by Claude
 Code subagents on the Sonnet tier, dispatched by the maintainer's
@@ -436,26 +497,34 @@ proposal:
   `docs/specs/vfs-contract.md` (section 12), and the other
   specifications in the inventory.
 - Read in full by the discovery readers, and at each hit by the author:
-  the files under "Other search hits" outside `docs/reviews/` and
-  `docs/research/` (`.github/workflows/ci.yml`, `SECURITY.md`,
-  `Cargo.toml`, the three `clippy.toml` files,
-  `crates/ironafs-os/Cargo.toml`, `rust-toolchain.toml`).
+  `.github/workflows/ci.yml`, `SECURITY.md`, `Cargo.toml`, the three
+  `clippy.toml` files, `crates/ironafs-os/Cargo.toml` and
+  `rust-toolchain.toml` (from "Other search hits"; the eleven reject
+  fixtures there were read in full by the author only, above).
 - Read at each hit only, with no full read by anyone for this proposal:
   the historical records (`docs/reviews/` and the notes in
   `docs/research/`, about 1.8 MB). Their disposition, historical and not
   rewritten, does not depend on their content; what they say is not
   checked by this record, and a paraphrase in them is not excluded. One
-  is known to cite a barred source: `docs/research/2026-11-18-platform-support.md`,
-  line 359, lists among the sources it read a file of a vendor kernel's
-  FUSE implementation (its section A4 is RELAYED from that kernel's
-  source). It predates this rule and is not rewritten. ADR 0004, part 2,
-  Context, point 9, uses facts on that kernel through claim record rows
-  PLT-031 and PLT-M10, whose stated source is that kernel's UAPI header,
-  an allowed kind of source (decision 1, point 2) not yet in the register
-  of editions; the RHEL 7.9 FUSE level they bear on is settled by
-  assumption A1's measurement (ADR 0004, overview: a RHEL 7.9 guest
-  passing the common smoke test, with the negotiated FUSE flags
-  recorded).
+  is reported to cite a barred source: a review seat of round 2 reported
+  that `docs/research/2026-11-18-platform-support.md`, line 359, lists
+  among the sources it read a file of a vendor kernel's FUSE
+  implementation. The author read that line only to its first 80
+  characters, which name that kernel's UAPI header, and read section A4
+  (lines 148 to 173), which says it is RELAYED from that kernel's
+  source. The note predates this rule and is not rewritten. ADR 0004,
+  part 2, Context, point 9, uses two facts on that kernel, through claim
+  record rows whose stated source is that kernel's UAPI header, an
+  allowed kind of source (decision 1, point 2) that the register of
+  editions does not yet record:
+  - PLT-031, that the kernel declares protocol minor 23: assumption A1's
+    measurement (ADR 0004, overview: a RHEL 7.9 guest passing the common
+    smoke test, with the negotiated FUSE flags recorded) would show the
+    minor and flags the kernel negotiates;
+  - PLT-M10, corrected form, that the kernel carries LSEEK from 7.24:
+    A1's check as stated does not establish it. It still needs that
+    header edition registered, or an observation of LSEEK on that
+    kernel.
 
 **What criterion 3 still owes.** After the owner accepts this ADR's text
 and the dated acceptance edits are on the head, issue #279's criterion 3
@@ -464,7 +533,8 @@ above, over every tracked file; the full-file discovery read of the list
 above and of every changed or added path; a full read, INSPECTED, of
 every file of the inventory, historical records included, so that each
 disposition rests on a full read; the libfuse uses with their lines; and
-the per-actor check. Issue #279 places those full reads there (criterion
+the per-actor check. Its searches include the N31 keys below, and its
+per-actor check covers decision 3. Issue #279 places those full reads there (criterion
 3: "the inventory, with each file read in full, INSPECTED"), on the
 inspected head after acceptance; this proposal's record (criterion 1)
 says what was read and by whom, and the full read of the historical
@@ -490,7 +560,7 @@ close.
 | `AI.md` | S, K, D | R1, P: the owner's provenance check | Updated: nothing from the two sources goes in, and they were not read for the change |
 | `.github/pull_request_template.md` | S, K, D | R1, P: the contributor's statement | Updated: the statement covers the two sources |
 | `.github/ISSUE_TEMPLATE/design.yml` | S, K, D | R1, R3, P | Updated: do not quote or name the two sources' internals |
-| `docs/specs/README.md` | S, K, D | R1 to R4, NR, P: "Sources and provenance" (heading, opening, rule 3, rule 14), register rows E62 and E70, published conformance corpora, point 1 | Updated: heading and opening name ADR 0007; rule 3 gains a bullet; rule 3's and rule 14's restatements of ADR 0004, N31, point 2, say that decision 3 partly supersedes it for the registered operating-system interface headers, with E54's exclusion kept express; rows E62 and E70 point to ADR 0007; the corpora's "Nothing from" list gains the two sources. The other register rows (read in full) hold only exclusions of AFS material and retrieval notes |
+| `docs/specs/README.md` | S, K, D | R1 to R4, NR, P: "Sources and provenance" (heading, opening, rule 3, rule 14), register rows E62 and E70, published conformance corpora, point 1 | Updated: heading and opening name ADR 0007; rule 3 gains a bullet; rule 3's and rule 14's restatements of ADR 0004, N31, point 2, say that decision 3 partly supersedes it for the registered operating-system interface headers, and rule 3 keeps E54's exclusion express; rows E62 and E70 point to ADR 0007; the corpora's "Nothing from" list gains the two sources. The other register rows (read in full) hold only exclusions of AFS material and retrieval notes |
 | `docs/specs/fuse-codec.md` | S, K, D | NR: section 12; section 13, Q1 and Q4 | Annotated: the two sources are never read for it (ADR 0007). Q1 names what settles the entry-type values, and Q4 the observation of a refused INIT (decision 1, point 7) |
 | `docs/specs/vfs-contract.md` | S, K, D | NR: section 12 | Annotated: the two sources are never read for it (ADR 0007) |
 | `docs/research/README.md` | S, K, D | R1, R2, R4, P | Updated: no note reads the two sources or names their files, functions or internal identifiers; FUSE questions are measured |
@@ -538,9 +608,10 @@ sense searched for: `docs/research/2026-11-18-driverless-afs-clients.md`,
 `2026-11-19-windows-cloud-files.md`,
 `2026-11-19-windows-unc-without-a-driver.md`,
 `2026-11-20-kernel-code-and-user-space.md`, and
-`2026-11-18-platform-support.md`, whose search hits are inside other
-words but which cites a barred source ("Read by the author", above) (all
-in `docs/research/`);
+`2026-11-18-platform-support.md`, whose first-run hits are inside other
+words (the third run's `libfuse` key hits it at lines 65, 127 and 361)
+and which is reported to cite a barred source ("Read by the author",
+above) (all in `docs/research/`);
 and in `docs/reviews/`: `2026-11-18-first-public-tree.md`,
 `2026-11-19-research-refute-check.md`, `2026-11-20-adr-0004-claims.md`,
 `2026-11-20-kernel-code-research.md`, `2026-11-20-pre-public-tidy.md`,
@@ -612,7 +683,9 @@ translated or generated from (decision 1, point 3); N, not read for any
 IronAFS work (point 4); A, the allowed sources and measurement (points 2
 and 7); P, never in a prompt, and no file, function or internal
 identifier named (point 5); S, no specification from source (point 6);
-D, no similarity audit (decision 2).
+D, no similarity audit (decision 2); H, a registered operating-system
+interface header's allowlisted passages are a route for a wire fact, and
+every other interface-definition file stays barred (decision 3).
 
 | Rule | The maintainer's session | Contributors and their agents |
 |---|---|---|
@@ -622,6 +695,7 @@ D, no similarity audit (decision 2).
 | P | `AGENTS.md`; `review-lanes`, item 7 | `AGENTS.md`; `CONTRIBUTING.md`; the design-question form |
 | S | `docs/specs/README.md`, rule 3; `phase-lifecycle` | the same |
 | D | `review-lanes`, item 7; `docs/specs/README.md`, rule 3 | `docs/specs/README.md`, rule 3; audits are the maintainer's seats |
+| H | `docs/specs/README.md`, rules 3 and 14, and the register of editions (a header is registered, with its allowlisted passages, before use); the seven specifications that quote N31, point 2 | the same |
 
 - **The maintainer's session** loads `AGENTS.md` through `CLAUDE.md`. Of
   the six skills, `review-lanes`, `rust-review`, `phase-lifecycle`,

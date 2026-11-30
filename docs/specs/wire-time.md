@@ -106,7 +106,10 @@ The second sentence of O40, point 2, is amended for M2a by issue #53
 call qualified under N31, otherwise "not measured". The keepalive
 specification (S2) rests on that amendment, and so does row WT5 here.
 
-ADR 0004, N31, points 1 and 2 (**Firm**):
+ADR 0004, N31, points 1 and 2 (**Firm**); point 2 partly superseded by
+[ADR 0007](../adr/0007-fuse-sources-not-read.md), decision 3, for
+registered operating-system interface headers, which this specification
+does not use:
 
 > 1. A wire fact is taken only from an allowlisted specification passage or
 >    an independently generated black-box fixture, recorded with its
