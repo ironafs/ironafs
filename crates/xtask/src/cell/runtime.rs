@@ -49,11 +49,14 @@ pub(crate) struct Step {
     /// A step that handles key material: its output is never reported.
     pub(crate) secret: bool,
     /// The most bytes the step may print on each of its streams. At the
-    /// first byte past it on either stream the engine process is killed,
-    /// no more of that stream is kept, and the step fails with
-    /// [`Failure::OutputLimit`] once both streams end. Only the engine
-    /// process itself is killed: a process it started that keeps a stream
-    /// open keeps the step waiting until that process ends.
+    /// first byte past it on either stream, killing the engine process is
+    /// tried, whether or not it succeeds, and no more of that stream is
+    /// kept. The step's result waits until the input writer and both
+    /// stream readers end, which needs every holder of the engine's pipes
+    /// to close them: a process the engine started that keeps one open
+    /// keeps the step waiting. Then the step fails with
+    /// [`Failure::OutputLimit`], unless waiting for the engine fails
+    /// first, which is reported instead.
     pub(crate) limit: usize,
 }
 
@@ -218,15 +221,15 @@ impl Run for EngineRun {
 /// Returns [`Failure::OutputLimit`] if either stream passes the step's
 /// limit, and [`Failure::Io`] if a stream cannot be read or the child
 /// waited for.
-pub(crate) fn collect(mut child: Child, step: &Step, program: &str) -> Result<Ran, Failure> {
+fn collect(mut child: Child, step: &Step, program: &str) -> Result<Ran, Failure> {
     let pipe = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let child = Mutex::new(child);
-    // A stream past the step's limit kills the engine process at once, and
-    // no more of that stream is held. The threads are then joined, so a
-    // process the engine started that keeps either stream open delays the
-    // result until it ends.
+    // A stream past the step's limit tries to kill the engine process at
+    // once, ignoring whether that succeeds, and no more of that stream is
+    // held. All three threads are then joined, so any process still holding
+    // one of the engine's pipes open delays the result until it closes it.
     let end = || {
         if let Ok(mut child) = child.lock() {
             let _ = child.kill();
@@ -373,13 +376,18 @@ pub(crate) fn checked_output(run: &mut impl Run, step: &Step) -> Result<String, 
             line,
         });
     }
-    String::from_utf8(ran.stdout).map_err(|error| {
-        let valid = error.as_bytes().get(..error.utf8_error().valid_up_to());
-        Failure::UnexpectedOutput {
-            step: step.name,
-            line: valid.map_or(1, |valid| valid.split(|byte| *byte == b'\n').count()),
-        }
+    String::from_utf8(ran.stdout).map_err(|error| Failure::UnexpectedOutput {
+        step: step.name,
+        line: utf8_error_line(error.as_bytes(), error.utf8_error()),
     })
+}
+
+/// The 1-based line of `bytes` where text that is not UTF-8 starts, by
+/// `error`, the error reading `bytes` as UTF-8 gave.
+pub(crate) fn utf8_error_line(bytes: &[u8], error: std::str::Utf8Error) -> usize {
+    bytes
+        .get(..error.valid_up_to())
+        .map_or(1, |valid| valid.split(|byte| *byte == b'\n').count())
 }
 
 /// Reads `reader` to its end, keeping at most `limit` bytes: at the first

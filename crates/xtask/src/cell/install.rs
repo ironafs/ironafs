@@ -462,7 +462,9 @@ fn left_behind(
 /// Returns [`Failure::Install`] listing every index, size, hash, removal
 /// or version violation, [`Failure::OtherSources`] for an apt source
 /// present after the removal or before the commit, [`Failure::AptConfig`]
-/// for a configuration the install changed,
+/// for a configuration that weakens a check and [`Failure::AptUnset`] for
+/// one that leaves a required directory unset, before or after the
+/// install,
 /// [`Failure::AptReported`] for a download that warns,
 /// [`Failure::NotRegular`] for a download that is a link or not a regular
 /// file, and the first failed step or check otherwise.

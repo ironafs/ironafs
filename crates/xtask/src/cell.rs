@@ -135,7 +135,8 @@ impl Failure {
 impl fmt::Display for Failure {
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm per failure, so one place shows how each is reported"
+        reason = "coding standards rule 10: one arm per failure, so one place shows how each \
+                  is reported"
     )]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

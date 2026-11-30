@@ -497,6 +497,12 @@ fn parse_packages_reads_back_every_record_it_is_given() {
 #[test]
 fn parse_packages_refuses_a_key_listed_twice() {
     Property::new("parse_packages: a repeated key is refused")
+        .require_label("no record", 10)
+        .require_label("one record", 10)
+        .require_label("several records", 64)
+        .require_label("a record without SHA-256", 64)
+        .require_label("a record without MD5", 64)
+        .require_label("fields in a rotated order", 64)
         .require_label("a record to repeat", 128)
         .check(
             |source| {
