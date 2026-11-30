@@ -946,7 +946,7 @@ fn prepare_with_another_source_stops_before_any_fetch() {
 
 #[test]
 fn check_apt_config_accepts_the_image_dump() {
-    assert_eq!(check_apt_config(DUMP), Ok(()));
+    assert_eq!(check_apt_config("apt-config dump", DUMP), Ok(()));
 }
 
 #[test]
@@ -998,7 +998,7 @@ fn check_apt_config_refuses_weakened_tls_or_signatures() {
         "Binary::apt-helper::Dir::Cache::archives \"archives/\";",
     ] {
         assert_eq!(
-            check_apt_config(&format!("{DUMP}{line}\n")),
+            check_apt_config("apt-config dump", &format!("{DUMP}{line}\n")),
             Err(Failure::AptConfig(line.to_owned())),
             "{line}"
         );
@@ -1008,12 +1008,12 @@ fn check_apt_config_refuses_weakened_tls_or_signatures() {
 #[test]
 fn check_apt_config_refuses_a_dump_without_a_directory_setting() {
     assert_eq!(
-        check_apt_config(""),
+        check_apt_config("apt-config dump", ""),
         Err(Failure::AptConfig("Dir is not set".to_owned()))
     );
     let without_lists = DUMP.replace("Dir::State::lists \"lists/\";\n", "");
     assert_eq!(
-        check_apt_config(&without_lists),
+        check_apt_config("apt-config dump", &without_lists),
         Err(Failure::AptConfig(
             "Dir::State::lists is not set".to_owned()
         ))
@@ -1026,7 +1026,7 @@ fn check_apt_config_reads_keys_without_regard_to_case() {
         .replace("Dir::State::lists ", "dir::state::LISTS ")
         .replace("DPkg::Post-Invoke:: ", "dpkg::post-invoke:: ");
 
-    assert_eq!(check_apt_config(&dump), Ok(()));
+    assert_eq!(check_apt_config("apt-config dump", &dump), Ok(()));
 }
 
 #[test]
@@ -1055,13 +1055,13 @@ fn check_apt_config_accepts_verification_left_on() {
         "{DUMP}Acquire::https::Verify-Peer \"true\";\nAcquire::https::Verify-Host \"1\";\n"
     );
 
-    assert_eq!(check_apt_config(&dump), Ok(()));
+    assert_eq!(check_apt_config("apt-config dump", &dump), Ok(()));
 }
 
 #[test]
 fn check_apt_config_unreadable_line_reports_unexpected_output() {
     assert_eq!(
-        check_apt_config("Dir \"/\";\nnot a setting\n"),
+        check_apt_config("apt-config dump", "Dir \"/\";\nnot a setting\n"),
         Err(Failure::UnexpectedOutput {
             step: "apt-config dump",
             line: 2
@@ -1082,6 +1082,24 @@ fn prepare_with_weakened_apt_config_stops_before_any_fetch() {
         Err(Failure::AptConfig(
             "Acquire::https::Verify-Peer \"false\";".to_owned()
         ))
+    );
+    stopped_after(&run, "apt-config dump");
+}
+
+#[test]
+fn prepare_unreadable_apt_config_names_the_dump_step() {
+    let dump = format!("{DUMP}not a setting\n");
+    let (run, prepared) = prepare_with(
+        "unreadable-config",
+        trust_with("apt-config dump", ok(dump.as_bytes())),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::UnexpectedOutput {
+            step: "apt-config dump",
+            line: DUMP.lines().count() + 1,
+        })
     );
     stopped_after(&run, "apt-config dump");
 }
@@ -1862,7 +1880,10 @@ fn check_apt_config_accepts_a_dump_that_keeps_every_check() {
     Property::new("check_apt_config: a dump that keeps every check is accepted").check(
         accepted_dump,
         |lines| {
-            assert_eq!(check_apt_config(&dump_text(lines)), Ok(()));
+            assert_eq!(
+                check_apt_config("apt-config dump", &dump_text(lines)),
+                Ok(())
+            );
         },
     );
 }
@@ -1966,7 +1987,10 @@ fn check_apt_config_refuses_a_dump_that_weakens_a_check() {
     Property::new("check_apt_config: a weakened, unreadable or incomplete dump is refused").check(
         refused_dump,
         |(lines, refusal)| {
-            assert_eq!(check_apt_config(&dump_text(lines)).as_ref(), Err(refusal));
+            assert_eq!(
+                check_apt_config("apt-config dump", &dump_text(lines)).as_ref(),
+                Err(refusal)
+            );
         },
     );
 }
@@ -1983,7 +2007,7 @@ fn check_apt_config_any_text_gives_an_answer_not_a_panic() {
             text.extend(source.bytes(0..=16));
             String::from_utf8_lossy(&text).into_owned()
         },
-        |text| match check_apt_config(text) {
+        |text| match check_apt_config("apt-config dump", text) {
             Ok(()) | Err(Failure::AptConfig(_)) => {}
             Err(Failure::UnexpectedOutput { step, .. }) => assert_eq!(step, "apt-config dump"),
             Err(other) => panic!("{other:?}"),

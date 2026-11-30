@@ -444,7 +444,8 @@ fn is_hook(key: &str) -> bool {
     last.contains("invoke") || last == "pre-install-pkgs"
 }
 
-/// Refuses an image apt configuration, `apt-config dump` output, that sets
+/// Refuses an image apt configuration, `apt-config dump` output printed by
+/// the step `step`, that sets
 /// a proxy or TLS material, turns peer or host verification off, accepts
 /// an unsigned or weakly signed archive, moves the sources, the lists or
 /// the downloads, sets a root or one tool's own directories, or runs a
@@ -454,8 +455,9 @@ fn is_hook(key: &str) -> bool {
 ///
 /// Returns [`Failure::AptConfig`] naming the first such line, or a
 /// directory setting the dump does not hold, and
-/// [`Failure::UnexpectedOutput`] for a line that is not `<key> "<value>";`.
-pub(crate) fn check_apt_config(dump: &str) -> Result<(), Failure> {
+/// [`Failure::UnexpectedOutput`] naming `step` for a line that is not
+/// `<key> "<value>";`.
+pub(crate) fn check_apt_config(step: &'static str, dump: &str) -> Result<(), Failure> {
     let mut directories = vec![false; DIRECTORIES.len()];
     for (index, line) in dump.lines().enumerate() {
         let (key, value) = line
@@ -463,7 +465,7 @@ pub(crate) fn check_apt_config(dump: &str) -> Result<(), Failure> {
             .and_then(|line| line.split_once(" \""))
             .filter(|(key, _)| !key.is_empty() && !key.contains(char::is_whitespace))
             .ok_or(Failure::UnexpectedOutput {
-                step: "apt-config dump",
+                step,
                 line: index + 1,
             })?;
         let lower = key.to_ascii_lowercase();
@@ -524,10 +526,13 @@ pub(crate) fn require_apt_config(
     step: &'static str,
     container: &str,
 ) -> Result<(), Failure> {
-    check_apt_config(&checked_output(
-        run,
-        &Step::new(step, ["exec", container, "apt-config", "dump"]),
-    )?)
+    check_apt_config(
+        step,
+        &checked_output(
+            run,
+            &Step::new(step, ["exec", container, "apt-config", "dump"]),
+        )?,
+    )
 }
 
 /// One file's size and SHA-256, as [`MEASURE`] printed them.

@@ -1127,3 +1127,30 @@ fn install_checks_the_configuration_again_before_the_last_source_check() {
     assert!(at("apt-config dump after install") < at("list sources before commit"));
     fs::remove_dir_all(&target).unwrap();
 }
+
+#[test]
+fn install_unreadable_configuration_after_the_install_names_that_step() {
+    let definition = committed();
+    let (target, dir) = run_dir("config-after-unreadable");
+    let mut run = FakeRun::strict();
+    script_until_config_after_install(&mut run, &definition, &format!("{DUMP}not a setting\n"));
+
+    let result = install(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+    );
+
+    assert_eq!(
+        result,
+        Err(Failure::UnexpectedOutput {
+            step: "apt-config dump after install",
+            line: DUMP.lines().count() + 1,
+        })
+    );
+    assert!(!run.names().contains(&"commit image"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
