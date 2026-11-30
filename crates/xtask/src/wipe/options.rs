@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use super::HARNESS;
+use crate::capture::{explicit_output, response_file, split_option};
 
 #[cfg(test)]
 mod tests;
@@ -310,20 +311,6 @@ fn once<T>(slot: &mut Option<T>, value: T) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn split_option(word: &str) -> (&str, Option<&str>) {
-    if word.starts_with("--") {
-        return word
-            .split_once('=')
-            .map_or((word, None), |(key, value)| (key, Some(value)));
-    }
-    for key in ["-C", "-L", "-A", "-W", "-D", "-F"] {
-        if let Some(value) = word.strip_prefix(key) {
-            return (key, (!value.is_empty()).then_some(value));
-        }
-    }
-    (word, None)
-}
-
 impl Arguments {
     fn option(&mut self, key: &str, value: &str, dirs: &[&Path]) -> Result<(), &'static str> {
         match key {
@@ -410,11 +397,13 @@ pub(super) fn classify(
 ) -> Result<Invocation, &'static str> {
     let mut found = Arguments::default();
     let mut words = argv.iter().map(String::as_str);
-    if words.clone().any(|word| word.starts_with('@')) {
+    if words.clone().any(response_file) {
         return Err("rustc response files are unsupported");
     }
+    // An explicit output is judged where an option stands; a word consumed
+    // as an option's value is that option's to judge.
     while let Some(word) = words.next() {
-        if word == "-o" || word.starts_with("-o") && !word.starts_with("--") {
+        if explicit_output(word) {
             return Err("explicit rustc output file can change the codegen-unit count");
         }
         if !word.starts_with('-') && Path::new(word).extension().is_some_and(|ext| ext == "rs") {

@@ -61,6 +61,7 @@ fn member(root: &Path, name: &str, files: &[(&str, &str)]) -> Member {
         name: name.into(),
         id: name.into(),
         lib_root: Some(dir.join("src/lib.rs")),
+        manifest_path: dir.join("Cargo.toml"),
         dir,
         targets: Vec::new(),
         target_kinds: vec!["lib".into()],

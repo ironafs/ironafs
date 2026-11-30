@@ -29,6 +29,8 @@ pub(crate) struct Member {
     pub(crate) id: String,
     /// The directory holding the member's manifest.
     pub(crate) dir: PathBuf,
+    /// The member's manifest, as Cargo reports it.
+    pub(crate) manifest_path: PathBuf,
     /// The library target's root file, if it has one.
     pub(crate) lib_root: Option<PathBuf>,
     /// The build script's source file, as Cargo registers it, if the
@@ -108,6 +110,10 @@ pub(crate) struct Package {
     /// Package ids reached only as development dependencies, kept apart
     /// for the checks that refuse any edge at all (the canary's).
     pub(crate) dev_dependencies: Vec<String>,
+    /// Package ids of the dependencies whose resolved edge has the build
+    /// kind, kept apart beside `dependencies`, which also holds them: the
+    /// roots from which a package is built for the host.
+    pub(crate) build_dependencies: Vec<String>,
     /// The kinds of every target, as for a member.
     pub(crate) target_kinds: Vec<String>,
     /// The native library the package says it links, if any.
@@ -303,6 +309,7 @@ pub(crate) fn parse_workspace(text: &str) -> Result<Workspace, Error> {
         let package = find_package(id)?;
         let manifest = PathBuf::from(string(package, "manifest_path")?);
         let dir = manifest.parent().ok_or_else(unexpected)?.to_path_buf();
+        let manifest_path = manifest.clone();
         let targets = Targets::read(package)?;
         // Every member must be in the resolved graph. A dependency whose
         // name there is not its package's name is a rename.
@@ -314,6 +321,7 @@ pub(crate) fn parse_workspace(text: &str) -> Result<Workspace, Error> {
             name: string(package, "name")?.to_owned(),
             id: (*id).to_owned(),
             dir,
+            manifest_path,
             lib_root: targets.lib_root,
             build_script: targets.build_script,
             targets: targets.sources,
@@ -335,14 +343,15 @@ pub(crate) fn parse_workspace(text: &str) -> Result<Workspace, Error> {
             Some(Value::String(_)) => None,
             Some(_) => return Err(unexpected()),
         };
-        let (dependencies, dev_dependencies) = node_edges(node, &find_package)?;
+        let edges = node_edges(node, &find_package, nodes)?;
         resolved.push(Package {
             id: id.to_owned(),
             name: string(package, "name")?.to_owned(),
             path,
             member: member_ids.contains(&id),
-            dependencies,
-            dev_dependencies,
+            dependencies: edges.dependencies,
+            dev_dependencies: edges.dev_dependencies,
+            build_dependencies: edges.build_dependencies,
             target_kinds: target_kinds(package)?,
             links: links(package)?,
             features: feature_map(package)?,
@@ -357,20 +366,53 @@ pub(crate) fn parse_workspace(text: &str) -> Result<Workspace, Error> {
     })
 }
 
-/// The ids of a resolved node's normal and build dependencies, and of
-/// those it reaches only as development dependencies.
+/// A resolved node's edges, by kind.
+struct Edges {
+    /// Normal and build, merged.
+    dependencies: Vec<String>,
+    /// Development only.
+    dev_dependencies: Vec<String>,
+    /// Those with the build kind, also in `dependencies`.
+    build_dependencies: Vec<String>,
+}
+
+/// The ids of a resolved node's normal and build dependencies, of those
+/// with the build kind among them, and of those it reaches only as
+/// development dependencies.
 fn node_edges<'a>(
     node: &Value,
     find_package: &impl Fn(&str) -> Result<&'a Value, Error>,
-) -> Result<(Vec<String>, Vec<String>), Error> {
-    let mut dependencies = Vec::new();
-    let mut dev_dependencies = Vec::new();
+    nodes: &[Value],
+) -> Result<Edges, Error> {
+    let mut edges = Edges {
+        dependencies: Vec::new(),
+        dev_dependencies: Vec::new(),
+        build_dependencies: Vec::new(),
+    };
     for dependency in array(node, "deps")? {
         let mut shipped = false;
-        for kind in array(dependency, "dep_kinds")? {
+        let mut build = false;
+        let kinds = array(dependency, "dep_kinds")?;
+        // An edge of no kind, or to a package with no resolve node of its
+        // own, leaves the graph's closure unestablished.
+        if kinds.is_empty() {
+            return Err(Error::UnexpectedOutput(COMMAND));
+        }
+        let pkg = string(dependency, "pkg")?;
+        let resolved = nodes
+            .iter()
+            .filter(|found| string(found, "id").is_ok_and(|id| id == pkg))
+            .count();
+        if resolved != 1 {
+            return Err(Error::UnexpectedOutput(COMMAND));
+        }
+        for kind in kinds {
             match kind.get("kind") {
                 Some(Value::Null) => shipped = true,
-                Some(Value::String(kind)) if kind == "build" => shipped = true,
+                Some(Value::String(kind)) if kind == "build" => {
+                    shipped = true;
+                    build = true;
+                }
                 Some(Value::String(kind)) if kind == "dev" => {}
                 _ => return Err(Error::UnexpectedOutput(COMMAND)),
             }
@@ -378,12 +420,15 @@ fn node_edges<'a>(
         let target = string(dependency, "pkg")?;
         find_package(target)?;
         if shipped {
-            dependencies.push(target.to_owned());
+            edges.dependencies.push(target.to_owned());
         } else {
-            dev_dependencies.push(target.to_owned());
+            edges.dev_dependencies.push(target.to_owned());
+        }
+        if build {
+            edges.build_dependencies.push(target.to_owned());
         }
     }
-    Ok((dependencies, dev_dependencies))
+    Ok(edges)
 }
 
 /// The names a resolved node gives its dependencies that are not their

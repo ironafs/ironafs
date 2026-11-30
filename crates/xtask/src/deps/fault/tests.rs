@@ -30,6 +30,7 @@ fn package(
         member,
         dependencies: Vec::new(),
         dev_dependencies: Vec::new(),
+        build_dependencies: Vec::new(),
         target_kinds: vec!["lib".into()],
         links: None,
         features: features

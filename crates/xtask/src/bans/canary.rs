@@ -97,26 +97,47 @@ fn library() -> String {
 /// write (a `clippy.toml`, a build script), one missing, or one whose
 /// text differs (an `allow` or `expect` added).
 pub(crate) fn tampered(files: &[(String, Vec<u8>)]) -> Vec<Violation> {
-    let expected = [("Cargo.toml", manifest()), ("src/lib.rs", source())];
+    let manifest = manifest();
+    let source = source();
+    let expected = [
+        ("Cargo.toml", manifest.as_str()),
+        ("src/lib.rs", source.as_str()),
+    ];
+    differences(DIR, "check-bans", "write", &expected, files)
+        .into_iter()
+        .map(Violation::Canary)
+        .collect()
+}
+
+/// What is wrong with `files` of the directory `dir` (relative to the
+/// root, `/`-separated), each a path relative to it and its bytes, against
+/// the `expected` texts the check `check` holds for them (its `verb`, such
+/// as `write`): a file it does not `verb`, one missing, or one whose text
+/// differs.
+pub(crate) fn differences(
+    dir: &str,
+    check: &str,
+    verb: &str,
+    expected: &[(&str, &str)],
+    files: &[(String, Vec<u8>)],
+) -> Vec<String> {
     let mut found = Vec::new();
     for (file, bytes) in files {
         match expected.iter().find(|(name, _)| name == file) {
-            None => found.push(Violation::Canary(format!(
-                "{DIR} holds {file}, which check-bans does not write: remove it"
-            ))),
+            None => found.push(format!(
+                "{dir} holds {file}, which {check} does not {verb}: remove it"
+            )),
             Some((_, text)) if text.as_bytes() != bytes.as_slice() => {
-                found.push(Violation::Canary(format!(
-                    "{DIR}/{file} is not the text check-bans writes: restore it"
-                )));
+                found.push(format!(
+                    "{dir}/{file} is not the text {check} {verb}s: restore it"
+                ));
             }
             Some(_) => {}
         }
     }
-    for (name, _) in &expected {
+    for (name, _) in expected {
         if !files.iter().any(|(file, _)| file == name) {
-            found.push(Violation::Canary(format!(
-                "{DIR}/{name} is missing: restore it"
-            )));
+            found.push(format!("{dir}/{name} is missing: restore it"));
         }
     }
     found
@@ -148,12 +169,21 @@ const NOT_A_FILE: &str = " (not a regular file)";
 ///
 /// Returns an error if a directory or file cannot be read.
 pub(crate) fn files(root: &Path) -> Result<Vec<(String, Vec<u8>)>, Error> {
-    let dir = root.join(DIR);
+    files_under(root, DIR)
+}
+
+/// As `files`, for the directory `relative` below `root`.
+///
+/// # Errors
+///
+/// Returns an error if a directory or file cannot be read.
+pub(crate) fn files_under(root: &Path, relative: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let dir = root.join(relative);
     let mut found = Vec::new();
     // Each directory from the root down, `crates` included, without
     // following a link.
     let mut step = root.to_path_buf();
-    for part in Path::new(DIR).components() {
+    for part in Path::new(relative).components() {
         step.push(part);
         let kind = fs::symlink_metadata(&step).map_err(Error::path_io("read file type", &step))?;
         if !kind.is_dir() {

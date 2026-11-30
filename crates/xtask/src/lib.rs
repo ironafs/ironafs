@@ -6,9 +6,11 @@
 mod abi;
 mod args;
 mod bans;
+mod capture;
 mod cell;
 mod check;
 mod deps;
+mod fault_gate;
 mod files;
 mod fixture;
 mod fuzz;
@@ -71,6 +73,9 @@ enum Error {
         check: &'static str,
         violations: Vec<String>,
     },
+    /// A check could not run and verified nothing (testing.md 7,
+    /// point 1): exit status 2. Its text is the `MISSING:` line.
+    Missing(String),
     /// A self-test case did not end as planted.
     SelfTest {
         check: &'static str,
@@ -106,7 +111,7 @@ impl Error {
 
     fn exit_code(&self) -> i32 {
         match self {
-            Self::Usage(_) => 2,
+            Self::Usage(_) | Self::Missing(_) => 2,
             Self::Failed { status, .. } => {
                 #[cfg(unix)]
                 {
@@ -148,6 +153,7 @@ impl fmt::Display for Error {
             }
             Self::Trailer(violation) => write!(formatter, "{violation}"),
             Self::Cell(failure) => write!(formatter, "cell: {failure}"),
+            Self::Missing(line) => write!(formatter, "{line}"),
             Self::Rules { check, violations } => {
                 write!(formatter, "{check} found {} violations:", violations.len())?;
                 violations
@@ -176,6 +182,7 @@ fn run_task(
         args::Task::Check => check::run(output),
         args::Task::CheckBans { self_test } => bans::run(self_test, output),
         args::Task::CheckDeps { self_test } => deps::run(self_test, output),
+        args::Task::CheckFault { self_test } => fault_gate::run(self_test, output),
         args::Task::CheckFuzzDeny { self_test } => fuzz_deny::run(self_test, output),
         args::Task::Fuzz { self_test } => fuzz::run(self_test, output),
         args::Task::CheckGrants { self_test } => grants::run(self_test, output),
@@ -192,6 +199,16 @@ fn run_task(
         args::Task::UninstallHook => hooks::uninstall(),
         args::Task::Trailers(mode) => trailers::run(mode, output),
         args::Task::Cell(command) => cell::run(command, output),
+    }
+}
+
+/// The line the command line writes for `error`: a MISSING line as it is
+/// specified, since it already names its check, and any other error after
+/// the `xtask: ` prefix.
+fn diagnostic(error: &Error) -> String {
+    match error {
+        Error::Missing(line) => line.clone(),
+        error => format!("xtask: {error}"),
     }
 }
 
@@ -212,14 +229,14 @@ pub fn run(
     output: &mut impl Write,
     diagnostics: &mut impl Write,
 ) -> i32 {
-    let result = match std::env::var_os(wipe::capture::SESSION_ENV) {
-        Some(session) => wipe::capture::forward(Path::new(&session), arguments, diagnostics),
+    let result = match std::env::var_os(capture::SESSION_ENV) {
+        Some(session) => capture::forward(Path::new(&session), arguments, diagnostics),
         None => run_task(arguments, output).map(|()| 0),
     };
     match result {
         Ok(status) => status,
         Err(error) => {
-            let _ = writeln!(diagnostics, "xtask: {error}");
+            let _ = writeln!(diagnostics, "{}", diagnostic(&error));
             error.exit_code()
         }
     }

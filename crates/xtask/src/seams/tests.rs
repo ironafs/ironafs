@@ -439,6 +439,7 @@ fn member(name: &str, renamed: &[&str]) -> Member {
         name: name.into(),
         id: name.into(),
         dir: PathBuf::from(format!("/w/crates/{name}")),
+        manifest_path: PathBuf::new(),
         lib_root: None,
         targets: Vec::new(),
         target_kinds: vec!["lib".into()],

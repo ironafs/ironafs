@@ -1207,6 +1207,13 @@ const CASES: &[Case] = &[
         expect: &[|found| is_gate_only_table(found, "dev ironafs-test-support")],
     },
     Case {
+        name: "the gate-only ironafs-disk with a build script",
+        plant: |fixture| fixture.file("ironafs-disk", "build.rs", Some("fn main() {}\n")),
+        expect: &[
+            |found| matches!(found, Violation::GateOnlyBuildScript(name) if name == "ironafs-disk"),
+        ],
+    },
+    Case {
         name: "the gate-only ironafs-disk with a target-specific development dependency",
         plant: |fixture| {
             fixture.manifest_tail(

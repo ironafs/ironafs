@@ -471,6 +471,7 @@ fn package(name: &str, member: bool, dependencies: &[&str]) -> Package {
         member,
         dependencies: dependencies.iter().map(|name| (*name).into()).collect(),
         dev_dependencies: Vec::new(),
+        build_dependencies: Vec::new(),
         target_kinds: vec!["lib".into()],
         links: None,
         features: Vec::new(),
@@ -489,6 +490,7 @@ fn workspace(packages: Vec<Package>) -> Workspace {
                 name: package.name.clone(),
                 id: package.id.clone(),
                 dir: PathBuf::from(format!("/w/crates/{}", package.name)),
+                manifest_path: PathBuf::new(),
                 lib_root: Some(PathBuf::from(format!(
                     "/w/crates/{}/src/lib.rs",
                     package.name

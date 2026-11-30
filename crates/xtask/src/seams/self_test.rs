@@ -877,6 +877,7 @@ fn renamed_members() -> Vec<Member> {
         name: name.into(),
         id: name.into(),
         dir: PathBuf::from(name),
+        manifest_path: PathBuf::new(),
         lib_root: None,
         targets: Vec::new(),
         target_kinds: vec!["lib".into()],

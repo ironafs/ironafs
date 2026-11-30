@@ -21,6 +21,9 @@ pub(super) enum Task {
     CheckDeps {
         self_test: bool,
     },
+    CheckFault {
+        self_test: bool,
+    },
     CheckFuzzDeny {
         self_test: bool,
     },
@@ -111,7 +114,7 @@ impl fmt::Display for UsageError {
         }?;
         write!(
             formatter,
-            "\nusage: cargo xtask check | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-grants [--self-test] | check-pure [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | hooks install [--force] | hooks uninstall | trailers pr | trailers commit <file> | trailers main [file] | cell pin"
+            "\nusage: cargo xtask check | check-bans [--self-test] | check-deps [--self-test] | check-fault [--self-test] | check-fuzz-deny [--self-test] | check-grants [--self-test] | check-pure [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | hooks install [--force] | hooks uninstall | trailers pr | trailers commit <file> | trailers main [file] | cell pin"
         )
     }
 }
@@ -129,6 +132,9 @@ pub(super) fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Tas
             self_test: parse_self_test(&mut arguments)?,
         },
         Some("check-deps") => Task::CheckDeps {
+            self_test: parse_self_test(&mut arguments)?,
+        },
+        Some("check-fault") => Task::CheckFault {
             self_test: parse_self_test(&mut arguments)?,
         },
         Some("check-fuzz-deny") => Task::CheckFuzzDeny {
