@@ -41,12 +41,11 @@ outside the operating system is getting harder to ship:
 - **On Linux,** the kernel keeps no stable interface for modules, some symbols
   are only for GPL-tagged modules, and on Debian, for example, Secure Boot
   blocks unsigned modules built outside the kernel tree. FUSE lets a file
-  system run in user space instead. For per-user correctness, IronAFS's FUSE
-  layer is designed to start with entry and attribute caching off and uses
-  neither passthrough nor the writeback cache. The kernel then asks IronAFS
-  again for every lookup and attribute read, so IronAFS expects metadata-heavy
-  work to be slower than with those results cached in the kernel, until
-  measured.
+  system run in user space instead. For per-user correctness, the planned FUSE
+  layer starts with entry and attribute caching off and uses neither
+  passthrough nor the writeback cache. The kernel would then ask IronAFS again
+  for every lookup and attribute read, so IronAFS expects metadata-heavy work
+  to be slower than with those results cached in the kernel, until measured.
 - **On Windows,** new kernel drivers must, with some exceptions, be signed
   through Microsoft. Windows 11 24H2 and later, and Windows Server 2025, are
   removing default trust in older cross-signed drivers, apart from an allow
@@ -171,8 +170,7 @@ O50). A plan, with no dates:
 
 The specifications the code is written from are in
 [docs/specs/](docs/specs/README.md). Each one's status line still says
-`draft`, including those whose code has landed; how a specification's
-status is promoted is not yet settled.
+`draft`, including those whose code has landed.
 
 The client crates, under `crates/`, and what each holds now:
 
@@ -241,9 +239,11 @@ Model versions change; [AI.md](AI.md) always has the current list.
 
 **The human stays in charge.** Every commit that lands on `main` is shown to
 the maintainer with its exact message, and made only after their approval.
-Every commit on `main` ends with trailers that give its class, which models
+Every squash merge to `main` must end with trailers that give its class, which models
 wrote it (or `none`), which reviewed it (required for every class but
-editorial fixes) and the maintainer's sign-off. Every decision carries its
+editorial fixes) and the maintainer's sign-off; the
+[errata](docs/reviews/2026-11-21-commit-message-errata.md) record the early
+exceptions. Every decision carries its
 full review history, findings included. [AI.md](AI.md) explains how to read it
 all.
 
