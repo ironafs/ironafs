@@ -508,6 +508,28 @@ pub(crate) fn check_apt_config(dump: &str) -> Result<(), Failure> {
     }
 }
 
+/// Reads the apt configuration in `container` with `apt-config dump`, as
+/// the step `step`, and refuses one [`check_apt_config`] refuses. Nothing
+/// the cell gives apt is in the dump: the bundle and its host settings
+/// are given on apt's command line ([`ca::apt_options`]), so the dump the
+/// image starts with and the one after the install are held to the same
+/// settings.
+///
+/// # Errors
+///
+/// As [`check_apt_config`], and the failed step, or output on its error
+/// stream, otherwise.
+pub(crate) fn require_apt_config(
+    run: &mut impl Run,
+    step: &'static str,
+    container: &str,
+) -> Result<(), Failure> {
+    check_apt_config(&checked_output(
+        run,
+        &Step::new(step, ["exec", container, "apt-config", "dump"]),
+    )?)
+}
+
 /// One file's size and SHA-256, as [`MEASURE`] printed them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Measured {
@@ -811,10 +833,7 @@ pub(crate) fn prepare(
         },
     )?;
     require_sources(run, "list sources", container, &[CELL_SOURCE])?;
-    check_apt_config(&checked_output(
-        run,
-        &Step::new("apt-config dump", ["exec", container, "apt-config", "dump"]),
-    )?)?;
+    require_apt_config(run, "apt-config dump", container)?;
     ca::build(run, def, container)?;
     // No file the update writes may grow past the largest index the cell
     // reads.

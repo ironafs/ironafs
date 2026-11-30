@@ -17,7 +17,8 @@ use std::fmt;
 
 use super::Failure;
 use super::archive::{
-    CELL_SOURCES, Measured, check_apt, measure_staged, prepare, require_sources, stage,
+    CELL_SOURCES, Measured, check_apt, measure_staged, prepare, require_apt_config,
+    require_sources, stage,
 };
 use super::ca;
 use super::definition::{Arch, Definition, Digest, PackagePin};
@@ -420,15 +421,18 @@ fn left_behind(
 /// data and the downloads removed, and checked gone, with no apt source
 /// left at all, and exactly the checked copies installed with `dpkg`. The
 /// installed versions are compared with the pins, and everything removed
-/// is checked gone again, and the apt source set checked empty again,
-/// immediately before the image is committed. Every container and image
+/// is checked gone again, apt's configuration is checked again as
+/// [`prepare`] checks it, so no package moved the sources or weakened a
+/// check, and the apt source set is checked empty again, immediately
+/// before the image is committed. Every container and image
 /// is recorded in `state` before it is created.
 ///
 /// # Errors
 ///
 /// Returns [`Failure::Install`] listing every index, size, hash, removal
 /// or version violation, [`Failure::OtherSources`] for an apt source
-/// present after the removal or before the commit,
+/// present after the removal or before the commit, [`Failure::AptConfig`]
+/// for a configuration the install changed,
 /// [`Failure::ArchiveNotVerified`] for a download that warns,
 /// [`Failure::NotRegular`] for a download that is a link or not a regular
 /// file, and the first failed step or check otherwise.
@@ -502,6 +506,9 @@ pub(crate) fn install(
     let mut gone = removed.to_vec();
     gone.push(PACKAGE_STAGE);
     left_behind(run, "check removed", &container, LEFT_BEHIND, &gone)?;
+    // A package may have changed apt's configuration: the sources are
+    // checked where apt reads them, with its checks still on.
+    require_apt_config(run, "apt-config dump after install", &container)?;
     require_sources(run, "list sources before commit", &container, &[])?;
     let image = format!("ironafs-cell:{}", dir.id);
     state.record(dir, Object::Image(image.clone()))?;

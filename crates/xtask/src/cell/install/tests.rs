@@ -11,7 +11,9 @@ use super::{
     compare_downloads, compare_installed, install, parse_dpkg_query, sizes,
 };
 use crate::cell::Failure;
-use crate::cell::archive::tests::{AMD64_PACKAGES, TRUST_STEPS, fixture_definition, script_trust};
+use crate::cell::archive::tests::{
+    AMD64_PACKAGES, DUMP, TRUST_STEPS, fixture_definition, script_trust,
+};
 #[cfg(unix)]
 use crate::cell::archive::tests::{run_script, scratch_with};
 use crate::cell::archive::{
@@ -310,11 +312,9 @@ fn clean_engine(definition: &Definition) -> FakeRun {
     );
     run.script_ok(&["remove sources", "list sources after removal", "dpkg -i"]);
     run.script("list installed packages", ok(OK.as_bytes()));
-    run.script_ok(&[
-        "check removed",
-        "list sources before commit",
-        "commit image",
-    ]);
+    run.script_ok(&["check removed"]);
+    run.script("apt-config dump after install", ok(DUMP.as_bytes()));
+    run.script_ok(&["list sources before commit", "commit image"]);
     run
 }
 
@@ -343,6 +343,7 @@ fn install_clean_run_commits_the_image_after_every_check() {
                 "dpkg -i",
                 "list installed packages",
                 "check removed",
+                "apt-config dump after install",
                 "list sources before commit",
                 "commit image",
             ],
@@ -1029,6 +1030,7 @@ fn install_source_restored_by_a_package_stops_the_commit() {
     run.script_ok(&["remove sources", "list sources after removal", "dpkg -i"]);
     run.script("list installed packages", ok(OK.as_bytes()));
     run.script_ok(&["check removed"]);
+    run.script("apt-config dump after install", ok(DUMP.as_bytes()));
     run.script(
         "list sources before commit",
         ok(b"sources.list\ndebian.sources\n"),
@@ -1051,5 +1053,77 @@ fn install_source_restored_by_a_package_stops_the_commit() {
     );
     assert!(!run.names().contains(&"commit image"));
     assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+/// Scripts a clean install up to the configuration check after it, which
+/// prints `dump`.
+fn script_until_config_after_install(run: &mut FakeRun, definition: &Definition, dump: &str) {
+    script_until_download(run, definition);
+    run.script(
+        "measure packages",
+        ok(measure_output(&expected(definition)).as_bytes()),
+    );
+    run.script_ok(&["remove sources", "list sources after removal", "dpkg -i"]);
+    run.script("list installed packages", ok(OK.as_bytes()));
+    run.script_ok(&["check removed"]);
+    run.script("apt-config dump after install", ok(dump.as_bytes()));
+}
+
+#[test]
+fn install_package_configuration_that_moves_or_weakens_apt_stops_the_commit() {
+    for line in [
+        // A package's apt.conf.d file that moves the sources elsewhere, so
+        // the source check would read paths apt does not.
+        "Dir::Etc::sourceparts \"/etc/apt/elsewhere.d\";",
+        "Dir::Etc \"etc/elsewhere\";",
+        // One that turns verification off, or accepts unsigned archives.
+        "Acquire::https::Verify-Peer \"false\";",
+        "Acquire::AllowInsecureRepositories \"true\";",
+    ] {
+        let definition = committed();
+        let (target, dir) = run_dir("config-after-install");
+        let mut run = FakeRun::strict();
+        script_until_config_after_install(&mut run, &definition, &format!("{DUMP}{line}\n"));
+
+        let result = install(
+            &mut run,
+            &definition,
+            Arch::Amd64,
+            &dir,
+            &mut State::default(),
+        );
+
+        assert_eq!(result, Err(Failure::AptConfig(line.to_owned())), "{line}");
+        assert_eq!(run.names().last(), Some(&"apt-config dump after install"));
+        assert!(!run.names().contains(&"commit image"));
+        assert_eq!(run.unused(), Vec::<&str>::new());
+        fs::remove_dir_all(&target).unwrap();
+    }
+}
+
+#[test]
+fn install_checks_the_configuration_again_before_the_last_source_check() {
+    let definition = committed();
+    let (target, dir) = run_dir("config-order");
+    let mut run = clean_engine(&definition);
+
+    install(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        run.step("apt-config dump after install").args,
+        ["exec", "ironafs-cell-r1-builder", "apt-config", "dump"]
+    );
+    let names = run.names();
+    let at = |name| names.iter().position(|found| *found == name).unwrap();
+    assert!(at("dpkg -i") < at("apt-config dump after install"));
+    assert!(at("apt-config dump after install") < at("list sources before commit"));
     fs::remove_dir_all(&target).unwrap();
 }
