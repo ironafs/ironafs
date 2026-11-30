@@ -2,29 +2,219 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The pinned archive as the only apt source of a builder container: the
-//! sources text is generated, never configured, and apt's update must
-//! verify the snapshot's signature against the image's archive keyring.
+//! sources text is generated, never configured; the image's apt
+//! configuration is checked for the settings [`check_apt_config`] reads
+//! that would weaken TLS or the signature check, which are not all the
+//! settings apt reads; APT reaches the snapshot's host through the run-local
+//! CA bundle; and the signed index is verified in code, with `sqv` and the
+//! image's archive keyring, before any package is looked up in it.
 
 use super::Failure;
-use super::definition::{Arch, Definition, DefinitionError};
-use super::runtime::{Ran, Run, Step, require_success, run_step};
+use super::ca;
+use super::definition::{Arch, Definition, DefinitionError, Digest};
+use super::index::{self, Index, IndexError};
+use super::runtime::{Ran, Run, Step, checked_output, require_success, run_bytes, run_step};
 use super::state::{Object, RunDir, State, image_absent};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The archive keyring the pinned image ships, which apt checks the
 /// snapshot's signed `InRelease` against.
 const KEYRING: &str = "/usr/share/keyrings/debian-archive-keyring.gpg";
 
-/// Writes the apt source from standard input, removes the image's own
-/// sources, and stops packages from starting services while they install.
-const WRITE_SOURCES: &str = "set -eu
+/// The one apt source, written by [`WRITE_SOURCES`].
+pub(crate) const CELL_SOURCES: &str = "/etc/apt/sources.list.d/cell.sources";
+
+/// Removes every apt source the image has, writes the cell's from standard
+/// input, and stops packages from starting services while they install.
+pub(super) const WRITE_SOURCES: &str = "set -eu
+rm -rf /etc/apt/sources.list /etc/apt/sources.list.d
+mkdir /etc/apt/sources.list.d
 cat > /etc/apt/sources.list.d/cell.sources
-rm -f /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list
 printf '#!/bin/sh\\nexit 101\\n' > /usr/sbin/policy-rc.d
 chmod 0755 /usr/sbin/policy-rc.d
 ";
+
+/// The line that names apt's configuration directory, `$etc`, which
+/// [`LIST_SOURCES`] starts with: the script reads the directory from the
+/// variable, quoted.
+macro_rules! set_etc {
+    () => {
+        "etc=/etc/apt\n"
+    };
+}
+
+/// [`set_etc!`]'s line, for the tests that run [`LIST_SOURCES`] elsewhere.
+#[cfg(test)]
+pub(super) const SET_ETC: &str = set_etc!();
+
+/// Lists the apt sources: `sources.list` if it exists, then every entry,
+/// hidden or not, of the directory `sources.list.d`. No `sources.list.d`
+/// at all holds no source and lists nothing; one that is there but cannot
+/// be listed as a directory, such as a link to nowhere or a file, fails
+/// the script.
+pub(super) const LIST_SOURCES: &str = concat!(
+    set_etc!(),
+    "set -eu
+cd -- \"$etc\"
+if [ -e sources.list ] || [ -L sources.list ]; then echo sources.list; fi
+if [ -e sources.list.d ] || [ -L sources.list.d ]; then ls -A sources.list.d/; fi
+"
+);
+
+/// Copies every entry of the directory `$1` into `$2`, created fresh and
+/// private to root, and prints each entry that is a symbolic link or not a
+/// regular file. First, `$1` must be a directory, and neither it, nor the
+/// directory `$2` is made in, nor any directory above either, may be a
+/// symbolic link: one that is is printed and nothing is copied. Entries
+/// are checked before anything is copied, and the copies again where they
+/// lie, which no one but root can change, so a download directory apt's
+/// `_apt` user can write is never read from after it is checked. Prints
+/// nothing if every entry is a regular file.
+pub(super) const STAGE: &str = "set -eu
+from=$1
+to=$2
+for dir in \"$from\" \"$(dirname -- \"$to\")\"; do
+    while [ \"$dir\" != / ]; do
+        if [ -L \"$dir\" ]; then
+            printf '%s\\n' \"$dir\"
+            exit 0
+        fi
+        dir=$(dirname -- \"$dir\")
+    done
+done
+if [ ! -d \"$from\" ]; then
+    printf '%s\\n' \"$from\"
+    exit 0
+fi
+rm -rf -- \"$to\"
+mkdir -m 0700 -- \"$to\"
+refused=0
+for path in \"$from\"/* \"$from\"/.[!.]* \"$from\"/..?*; do
+    [ -e \"$path\" ] || [ -L \"$path\" ] || continue
+    if [ -L \"$path\" ] || [ ! -f \"$path\" ]; then
+        printf '%s\\n' \"$path\"
+        refused=1
+    fi
+done
+[ \"$refused\" -eq 0 ] || exit 0
+for path in \"$from\"/* \"$from\"/.[!.]* \"$from\"/..?*; do
+    [ -e \"$path\" ] || [ -L \"$path\" ] || continue
+    cp -P -- \"$path\" \"$to\"/
+done
+for path in \"$to\"/* \"$to\"/.[!.]* \"$to\"/..?*; do
+    [ -e \"$path\" ] || [ -L \"$path\" ] || continue
+    if [ -L \"$path\" ] || [ ! -f \"$path\" ]; then
+        printf '%s\\n' \"$path\"
+    fi
+done
+";
+
+/// Copies the download directory `from` into the fresh private directory
+/// `to` in `container`, with the step `step` ([`STAGE`]).
+///
+/// # Errors
+///
+/// Returns [`Failure::NotRegular`] naming a linked or missing directory,
+/// or every entry that is a link or not a regular file, and the failed
+/// step otherwise.
+pub(crate) fn stage(
+    run: &mut impl Run,
+    step: &'static str,
+    container: &str,
+    from: &str,
+    to: &str,
+) -> Result<(), Failure> {
+    let refused = run_step(
+        run,
+        &Step::new(step, ["exec", container, "sh", "-c", STAGE, "sh", from, to]),
+    )?;
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(Failure::NotRegular(
+            refused.lines().map(str::to_owned).collect(),
+        ))
+    }
+}
+
+/// Sets the positional arguments to every entry of the directory `$1`,
+/// hidden or not, for [`MEASURE`]: what is measured is everything staged.
+pub(crate) const LIST_STAGED: &str = "set -eu
+dir=$1
+set --
+for path in \"$dir\"/* \"$dir\"/.[!.]* \"$dir\"/..?*; do
+    [ -e \"$path\" ] || [ -L \"$path\" ] || continue
+    set -- \"$@\" \"$path\"
+done
+";
+
+/// Measures every entry of the staged directory `dir` in `container`,
+/// hidden or not, with the step `step`.
+///
+/// # Errors
+///
+/// Returns the failed step, or [`Failure::UnexpectedOutput`].
+pub(crate) fn measure_staged(
+    run: &mut impl Run,
+    step: &'static str,
+    container: &str,
+    dir: &str,
+) -> Result<Vec<Measured>, Failure> {
+    let script = format!("{LIST_STAGED}{MEASURE}");
+    parse_measured(
+        step,
+        &run_step(
+            run,
+            &Step::new(step, ["exec", container, "sh", "-c", &script, "sh", dir]),
+        )?,
+    )
+}
+
+/// Prints, for each path argument, `<size> <sha256>  <path>`.
+pub(crate) const MEASURE: &str = "set -eu
+for path in \"$@\"; do
+    size=$(stat -c %s -- \"$path\")
+    printf '%s ' \"$size\"
+    sha256sum -- \"$path\"
+done
+";
+
+/// Verifies the inline-signed release `$2` with `sqv` against the keyring
+/// `$1` and prints the release text it verified; `sqv`'s signers go to the
+/// error stream. `sqv` writes the text only to a file it creates itself,
+/// so it writes into a directory this step creates, private to root, and
+/// this step prints it from there and removes it: nothing else can reach
+/// the file between the check and the read. No file `sqv` writes may grow
+/// past `$3` bytes.
+pub(super) const VERIFY: &str = "set -eu
+dir=$(mktemp -d)
+trap 'rm -rf -- \"$dir\"' EXIT
+prlimit --fsize=\"$3\" sqv --keyring \"$1\" --message --output \"$dir/Release\" \"$2\" >&2
+cat -- \"$dir/Release\"
+";
+
+/// Prints the one index file apt wrote whose name starts with the
+/// argument, decompressed from whatever compression apt kept it in.
+pub(super) const READ_INDEX: &str = "set -eu
+set -- \"$1\"*
+[ \"$#\" -eq 1 ]
+exec /usr/lib/apt/apt-helper cat-file \"$1\"
+";
+
+/// Prints the SHA-256 of standard input.
+const SHA256SUM: &str = "sha256sum";
+
+/// The most bytes the verified release text may have.
+const RELEASE_LIMIT: usize = 4 << 20;
+
+/// The largest index the release may list: an index signed as larger is
+/// refused before it is read.
+const INDEX_LIMIT: usize = 256 << 20;
+
+/// Where apt keeps the lists it fetched.
+const LISTS: &str = "/var/lib/apt/lists";
 
 /// apt output that means a source was not verified, or was accepted with a
 /// weaker check. Any warning is refused.
@@ -35,6 +225,8 @@ const UNVERIFIED: &[&str] = &[
     "is not signed",
     "GPG error",
     "W: ",
+    "E: ",
+    "N: ",
 ];
 
 /// The name of the archive update step.
@@ -118,10 +310,21 @@ pub(crate) fn sources(def: &Definition) -> String {
 ///
 /// # Errors
 ///
-/// Returns [`Failure::Step`] for a failed update and
-/// [`Failure::ArchiveNotVerified`] naming the first such line.
+/// As [`check_apt`].
 pub(crate) fn check_apt_update(ran: &Ran) -> Result<(), Failure> {
-    require_success(&Step::new(UPDATE, []), ran)?;
+    check_apt(UPDATE, ran)
+}
+
+/// Refuses an apt step, called `name`, that failed, or whose output on
+/// either stream reports an unverified source, an error, a warning or a
+/// notice, even with a zero exit status.
+///
+/// # Errors
+///
+/// Returns [`Failure::Step`] for a failed step and
+/// [`Failure::AptReported`] naming the step and the first such line.
+pub(crate) fn check_apt(name: &'static str, ran: &Ran) -> Result<(), Failure> {
+    require_success(&Step::new(name, []), ran)?;
     let stdout = String::from_utf8_lossy(&ran.stdout);
     let stderr = String::from_utf8_lossy(&ran.stderr);
     match stdout
@@ -129,9 +332,418 @@ pub(crate) fn check_apt_update(ran: &Ran) -> Result<(), Failure> {
         .chain(stderr.lines())
         .find(|line| UNVERIFIED.iter().any(|marker| line.contains(marker)))
     {
-        Some(line) => Err(Failure::ArchiveNotVerified(line.to_owned())),
+        Some(line) => Err(Failure::AptReported {
+            step: name,
+            line: line.to_owned(),
+        }),
         None => Ok(()),
     }
+}
+
+/// The name [`LIST_SOURCES`] lists the cell's one source by.
+pub(crate) const CELL_SOURCE: &str = "cell.sources";
+
+/// Refuses an apt source set other than `expected`: `listing` is what
+/// [`LIST_SOURCES`] printed.
+///
+/// # Errors
+///
+/// Returns [`Failure::OtherSources`] naming every listed source, unless
+/// the listing is exactly `expected`, in order.
+pub(crate) fn check_sources(listing: &str, expected: &[&str]) -> Result<(), Failure> {
+    let listed: Vec<&str> = listing.lines().collect();
+    if listed == expected {
+        Ok(())
+    } else {
+        Err(Failure::OtherSources(
+            listed.into_iter().map(str::to_owned).collect(),
+        ))
+    }
+}
+
+/// Lists the apt sources in `container` with the step `step`
+/// ([`LIST_SOURCES`]) and refuses any set other than `expected`.
+///
+/// # Errors
+///
+/// As [`check_sources`], and the failed step otherwise.
+pub(crate) fn require_sources(
+    run: &mut impl Run,
+    step: &'static str,
+    container: &str,
+    expected: &[&str],
+) -> Result<(), Failure> {
+    check_sources(
+        &run_step(
+            run,
+            &Step::new(step, ["exec", container, "sh", "-c", LIST_SOURCES]),
+        )?,
+        expected,
+    )
+}
+
+/// apt configuration keys, in lowercase, that must not be set at all: a
+/// proxy, or TLS material other than the bundle the cell gives APT.
+const FORBIDDEN_KEYS: &[&str] = &[
+    "proxy",
+    "cainfo",
+    "capath",
+    "crlfile",
+    "issuercert",
+    "sslcert",
+    "sslkey",
+    "sslforceversion",
+];
+
+/// apt configuration keys, in lowercase and by their last part, that must
+/// be true, and those that must be false, if set.
+const MUST_BE_TRUE: &[&str] = &["verify-peer", "verify-host"];
+const MUST_BE_FALSE: &[&str] = &[
+    "allowinsecurerepositories",
+    "allowdowngradetoinsecurerepositories",
+    "allowweakrepositories",
+    "allowunauthenticated",
+];
+
+/// apt directory settings that must be set and keep their defaults, so the
+/// sources [`LIST_SOURCES`] lists are the ones apt reads and the lists and
+/// downloads are where the install removes them from. apt matches its keys
+/// without regard to case; the values are paths, matched exactly.
+const DIRECTORIES: &[(&str, &str)] = &[
+    ("Dir", "/"),
+    ("Dir::State", "var/lib/apt"),
+    ("Dir::State::lists", "lists/"),
+    ("Dir::Cache", "var/cache/apt"),
+    ("Dir::Cache::archives", "archives/"),
+    ("Dir::Etc", "etc/apt"),
+    ("Dir::Etc::sourcelist", "sources.list"),
+    ("Dir::Etc::sourceparts", "sources.list.d"),
+];
+
+/// The commands apt runs as hooks that the pinned image sets, exactly: its
+/// cache cleaning after an update and after dpkg runs, and debconf's
+/// preconfiguration. Any other hook command is refused.
+const IMAGE_HOOKS: &[(&str, &str)] = &[
+    (
+        "apt::update::post-invoke",
+        "rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb \
+         /var/cache/apt/*.bin || true",
+    ),
+    (
+        "dpkg::post-invoke",
+        "rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb \
+         /var/cache/apt/*.bin || true",
+    ),
+    (
+        "dpkg::pre-install-pkgs",
+        "/usr/sbin/dpkg-preconfigure --apt || true",
+    ),
+];
+
+/// Whether the key, in lowercase and without the `::` of a list entry,
+/// names a hook or anything under one: a command apt runs before or after
+/// an update or a dpkg run. apt runs the values of a hook list's named
+/// children too, so any part of the key that names a hook makes it one.
+fn is_hook(key: &str) -> bool {
+    key.split("::")
+        .any(|part| part.contains("invoke") || part == "pre-install-pkgs")
+}
+
+/// Refuses an image apt configuration, `apt-config dump` output printed by
+/// the step `step`, that sets a proxy or TLS material, turns peer or host
+/// verification off, accepts an unsigned or weakly signed archive, moves
+/// the sources, the lists or the downloads, sets a root or one tool's own
+/// directories, or runs, under a key [`is_hook`] recognizes as a hook, a
+/// command the pinned image does not. It reads only these settings, not
+/// what apt accepts: a hook under a key [`is_hook`] does not recognize,
+/// or a setting not named here, passes.
+///
+/// # Errors
+///
+/// Returns [`Failure::AptConfig`] naming the key of the first such line,
+/// never its value, [`Failure::AptUnset`] for a directory setting the dump
+/// does not hold, and
+/// [`Failure::UnexpectedOutput`] naming `step` for a line that is not
+/// `<key> "<value>";`.
+pub(crate) fn check_apt_config(step: &'static str, dump: &str) -> Result<(), Failure> {
+    let mut directories = vec![false; DIRECTORIES.len()];
+    for (index, line) in dump.lines().enumerate() {
+        let (key, value) = line
+            .strip_suffix("\";")
+            .and_then(|line| line.split_once(" \""))
+            .filter(|(key, _)| !key.is_empty() && !key.contains(char::is_whitespace))
+            .ok_or(Failure::UnexpectedOutput {
+                step,
+                line: index + 1,
+            })?;
+        let lower = key.to_ascii_lowercase();
+        let entry = lower.strip_suffix("::").unwrap_or(&lower);
+        let last = entry.rsplit("::").next().unwrap_or(entry);
+        let flag = value.to_ascii_lowercase();
+        let truthy = ["1", "true", "yes", "on"].contains(&flag.as_str());
+        let falsy = ["0", "false", "no", "off"].contains(&flag.as_str());
+        let mut moved = false;
+        for ((name, default), seen) in DIRECTORIES.iter().zip(&mut directories) {
+            if lower == name.to_ascii_lowercase() {
+                *seen = true;
+                moved |= value != *default;
+            }
+        }
+        // A root, or a directory setting one tool reads in place of the
+        // base one, moves what the base settings name.
+        let scoped = lower
+            .strip_prefix("binary::")
+            .and_then(|rest| rest.split_once("::"))
+            .map(|(_, key)| key);
+        let rooted = |key: &str| key == "rootdir" || key == "dir" || key.starts_with("dir::");
+        let overridden = lower == "rootdir" || scoped.is_some_and(rooted);
+        let hook = is_hook(entry) && !value.is_empty() && !IMAGE_HOOKS.contains(&(entry, value));
+        let refused = FORBIDDEN_KEYS.iter().any(|word| lower.contains(word))
+            || (MUST_BE_TRUE.contains(&last) && !truthy)
+            || (MUST_BE_FALSE.contains(&last) && !falsy)
+            || moved
+            || overridden
+            || hook;
+        if refused {
+            return Err(Failure::AptConfig(key.to_owned()));
+        }
+    }
+    match DIRECTORIES
+        .iter()
+        .zip(&directories)
+        .find(|(_, seen)| !**seen)
+    {
+        Some(((name, _), _)) => Err(Failure::AptUnset(name)),
+        None => Ok(()),
+    }
+}
+
+/// Reads the apt configuration in `container` with `apt-config dump`, as
+/// the step `step`, and refuses one [`check_apt_config`] refuses. Nothing
+/// the cell gives apt is in the dump: the bundle and its host settings
+/// are given on apt's command line ([`ca::apt_options`]), so the dump the
+/// image starts with and the one after the install are held to the same
+/// settings.
+///
+/// # Errors
+///
+/// As [`check_apt_config`], and the failed step, or output on its error
+/// stream, otherwise.
+pub(crate) fn require_apt_config(
+    run: &mut impl Run,
+    step: &'static str,
+    container: &str,
+) -> Result<(), Failure> {
+    check_apt_config(
+        step,
+        &checked_output(
+            run,
+            &Step::new(step, ["exec", container, "apt-config", "dump"]),
+        )?,
+    )
+}
+
+/// One file's size and SHA-256, as [`MEASURE`] printed them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Measured {
+    /// The file's name, without its directory.
+    pub(crate) file: String,
+    pub(crate) size: u64,
+    pub(crate) sha256: Digest,
+}
+
+/// Reads [`MEASURE`] output, printed by the step `step`.
+///
+/// # Errors
+///
+/// Returns [`Failure::UnexpectedOutput`] for a line that is not a size, a
+/// digest and a path.
+pub(crate) fn parse_measured(step: &'static str, text: &str) -> Result<Vec<Measured>, Failure> {
+    text.lines()
+        .enumerate()
+        .map(|(index, line)| {
+            measured(line).ok_or(Failure::UnexpectedOutput {
+                step,
+                line: index + 1,
+            })
+        })
+        .collect()
+}
+
+fn measured(line: &str) -> Option<Measured> {
+    let (size, rest) = line.split_once(' ')?;
+    let (digest, path) = rest.split_once("  ")?;
+    let file = path.rsplit('/').next().filter(|file| !file.is_empty())?;
+    Some(Measured {
+        file: file.to_owned(),
+        size: size.parse().ok()?,
+        sha256: Digest::parse_hex(digest)?,
+    })
+}
+
+/// Measures `paths` in `container` with the step `step`.
+///
+/// # Errors
+///
+/// Returns the failed step, or [`Failure::UnexpectedOutput`].
+pub(crate) fn measure(
+    run: &mut impl Run,
+    step: &'static str,
+    container: &str,
+    paths: &[&str],
+) -> Result<Vec<Measured>, Failure> {
+    let mut measure = Step::new(step, ["exec", container, "sh", "-c", MEASURE, "sh"]);
+    measure.args.extend(paths.iter().map(Into::into));
+    parse_measured(step, &run_step(run, &measure)?)
+}
+
+/// Measures the one file `path` in `container` with the step `step`.
+///
+/// # Errors
+///
+/// Returns the failed step, or [`Failure::UnexpectedOutput`] unless the
+/// step printed exactly one measurement.
+pub(crate) fn measure_one(
+    run: &mut impl Run,
+    step: &'static str,
+    container: &str,
+    path: &str,
+) -> Result<Measured, Failure> {
+    let mut measured = measure(run, step, container, &[path])?.into_iter();
+    match (measured.next(), measured.next()) {
+        (Some(one), None) => Ok(one),
+        _ => Err(Failure::UnexpectedOutput { step, line: 1 }),
+    }
+}
+
+/// The name apt gives the list file it fetched from `path` under the
+/// snapshot: the URL without its scheme, with `_` and `~` escaped and
+/// each `/` turned into `_`.
+pub(crate) fn list_file(def: &Definition, path: &str) -> String {
+    let url = format!("{}/{path}", def.snapshot.url());
+    let bare = url.strip_prefix("https://").unwrap_or(&url);
+    let quoted = bare.replace('_', "%5f").replace('~', "%7e");
+    format!("{LISTS}/{}", quoted.replace('/', "_"))
+}
+
+/// Reads `sha256sum` output for standard input: one `<sha256>  -` line.
+///
+/// # Errors
+///
+/// Returns [`Failure::UnexpectedOutput`] for anything else.
+fn parse_sha256sum(step: &'static str, text: &str) -> Result<Digest, Failure> {
+    text.strip_suffix("  -\n")
+        .filter(|digest| !digest.contains('\n'))
+        .and_then(Digest::parse_hex)
+        .ok_or(Failure::UnexpectedOutput { step, line: 1 })
+}
+
+/// The SHA-256 of `bytes`, taken in `container` with the step `step` from
+/// the bytes themselves, given on its standard input: what is measured is
+/// exactly what the caller holds, not a file read again.
+///
+/// # Errors
+///
+/// Returns the failed step, or [`Failure::UnexpectedOutput`].
+fn measure_bytes(
+    run: &mut impl Run,
+    step: &'static str,
+    container: &str,
+    bytes: &[u8],
+) -> Result<Digest, Failure> {
+    let measure = Step {
+        stdin: Some(bytes.to_vec()),
+        ..Step::new(step, ["exec", "-i", container, SHA256SUM])
+    };
+    parse_sha256sum(step, &run_step(run, &measure)?)
+}
+
+/// Verifies the release file apt fetched with `sqv` against the image's
+/// archive keyring, requires the verified text to be the release the pins
+/// name, then reads the `Packages` index for `arch` once, checks those
+/// bytes against the size and SHA-256 the release lists for it, and
+/// parses the same bytes.
+///
+/// # Errors
+///
+/// Returns [`Failure::Index`] if `sqv` names no signer or reports anything
+/// else, the release is not the pinned one, is for another suite or lists
+/// no single entry for the index, or one larger than [`INDEX_LIMIT`], or
+/// the index differs from its entry or does not parse;
+/// [`Failure::OutputLimit`] for a release or an index longer than allowed;
+/// and the first failed step otherwise.
+fn verified_index(
+    run: &mut impl Run,
+    def: &Definition,
+    arch: Arch,
+    container: &str,
+) -> Result<Index, Failure> {
+    let suite = &def.snapshot.suite;
+    let list = list_file(def, &format!("dists/{suite}/InRelease"));
+    let release_limit = RELEASE_LIMIT.to_string();
+    let verify = Step {
+        limit: RELEASE_LIMIT,
+        ..Step::new(
+            "verify release",
+            [
+                "exec",
+                container,
+                "sh",
+                "-c",
+                VERIFY,
+                "sh",
+                KEYRING,
+                &list,
+                &release_limit,
+            ],
+        )
+    };
+    let verified = run.run(&verify)?;
+    require_success(&verify, &verified)?;
+    index::signers(&verified.stderr).map_err(Failure::Index)?;
+    let release = verified.stdout;
+    let found = measure_bytes(run, "measure release", container, &release)?;
+    if found != def.snapshot.release {
+        return Err(Failure::Index(IndexError::ReleaseNotPinned {
+            expected: def.snapshot.release,
+            found,
+        }));
+    }
+    let path = format!(
+        "{}/binary-{}/Packages",
+        def.snapshot.component,
+        arch.debian()
+    );
+    let expected = index::release_entry(&release, suite, &path).map_err(Failure::Index)?;
+    let limit = usize::try_from(expected.0)
+        .ok()
+        .filter(|size| *size <= INDEX_LIMIT)
+        .ok_or_else(|| {
+            Failure::Index(IndexError::TooLarge {
+                path: path.clone(),
+                size: expected.0,
+                limit: INDEX_LIMIT as u64,
+            })
+        })?;
+    let list = list_file(def, &format!("dists/{suite}/{path}"));
+    let read = Step {
+        limit,
+        ..Step::new(
+            "read index",
+            ["exec", container, "sh", "-c", READ_INDEX, "sh", &list],
+        )
+    };
+    let bytes = run_bytes(run, &read)?;
+    let digest = measure_bytes(run, "measure index", container, &bytes)?;
+    let found = (u64::try_from(bytes.len()).unwrap_or(u64::MAX), digest);
+    if found != expected {
+        return Err(Failure::Index(IndexError::IndexMismatch {
+            path,
+            expected,
+            found,
+        }));
+    }
+    index::parse_packages(&bytes).map_err(Failure::Index)
 }
 
 /// Reads `<os>/<arch>`, each part one or more lowercase ASCII letters or
@@ -151,7 +763,8 @@ fn platform_line(stdout: &[u8]) -> Option<&str> {
 }
 
 /// Starts a builder container from the pinned platform image, with the
-/// snapshot as its only apt source, and updates and checks the archive.
+/// snapshot as its only apt source, and returns the snapshot's signed
+/// `Packages` index for `arch`, verified in code.
 ///
 /// The run owns the base image only if the engine said it had no such
 /// image: then the image is recorded as pulled before the pull, so
@@ -159,6 +772,14 @@ fn platform_line(stdout: &[u8]) -> Option<&str> {
 /// base image the engine already held for the pinned platform is reused,
 /// never pulled or recorded, so teardown leaves it. The container, named
 /// `container`, is recorded before it is created.
+///
+/// In the container, every apt source but the cell's is removed and the
+/// image's apt configuration is checked; the run-local CA bundle is built
+/// ([`ca::build`]); apt updates through it, for the snapshot's host only;
+/// the release file is verified and must be the pinned one, the index is
+/// checked against it; and the index must list the pinned CA package
+/// ([`ca::check_index`]). The bundle stays in the container until the
+/// install removes it.
 ///
 /// # Errors
 ///
@@ -173,7 +794,7 @@ pub(crate) fn prepare(
     dir: &RunDir,
     state: &mut State,
     container: &str,
-) -> Result<(), Failure> {
+) -> Result<Index, Failure> {
     let digest = def
         .image
         .platforms
@@ -224,6 +845,19 @@ pub(crate) fn prepare(
             )
         },
     )?;
-    let ran = run.run(&Step::new(UPDATE, ["exec", container, "apt-get", "update"]))?;
-    check_apt_update(&ran)
+    require_sources(run, "list sources", container, &[CELL_SOURCE])?;
+    require_apt_config(run, "apt-config dump", container)?;
+    ca::build(run, def, container)?;
+    // No file the update writes may grow past the largest index the cell
+    // reads.
+    let fsize = format!("--fsize={INDEX_LIMIT}");
+    let mut update = Step::new(UPDATE, ["exec", container, "prlimit", &fsize, "apt-get"]);
+    update
+        .args
+        .extend(ca::apt_options(def).into_iter().map(Into::into));
+    update.args.push("update".into());
+    check_apt_update(&run.run(&update)?)?;
+    let index = verified_index(run, def, arch, container)?;
+    ca::check_index(&def.ca, &index).map_err(Failure::Ca)?;
+    Ok(index)
 }
