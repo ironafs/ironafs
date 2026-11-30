@@ -867,8 +867,10 @@ documentation fixes `eaab3eb` and `662019d`). Two files conflicted and
 kept both sides: `docs/reviews/README.md` (three rows, in file-name
 order) and `README.md`'s model table, where #265 rewrote the "How
 IronAFS is built" section and added Astra to the OpenAI row, and this
-change adds the Anthropic, Zhipu and Google rows' GLM implementer
-wording. `cargo xtask check` on `06bfc0b` passed 1,275 tests, exit 0.
+change keeps its wording of the Anthropic, Zhipu and Google rows (Claude
+writes most of the code; GLM may write code once a later change settles
+how it is received, checked and run; Gemini implements through agy when
+codex is out of quota). `cargo xtask check` on `06bfc0b` passed 1,275 tests, exit 0.
 Contract re-check (step 8): `main`'s changes touch none of
 `docs/workflow.md`, `AI.md`, ADR 0002 or the review-lanes skill; #265's
 `README.md` text keeps the rule that no required review is done by the
