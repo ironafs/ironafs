@@ -342,10 +342,10 @@ pub(crate) fn compare_downloads(
 }
 
 /// Compares the package names and versions `dpkg-query` lists with the
-/// pins: each pin's name is listed with its version, and each name and
-/// version that is new or changed since `base` belongs to a pin. It reads
-/// no architecture or installation status, and checks only the first row
-/// listed for each pin's name.
+/// pins: the first row listed with each pin's name has the pin's version,
+/// and each row whose name and version are not in `base` has a pinned
+/// name. A later row with a pinned name passes whatever its version. It
+/// reads no architecture or installation status.
 pub(crate) fn compare_installed(
     pins: &[&PackagePin],
     base: &[(String, String)],

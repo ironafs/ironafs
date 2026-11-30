@@ -94,8 +94,11 @@ pub(in crate::cell) const ARM64_PACKAGES: &str =
 const RELEASE_SHA256: &str = "1b9e889dd4a433f7f5cf184a8fe0fa03cc2e76c70c4527995b21e0827e00dc7d";
 
 /// The fixtures' SHA-256 digests, taken with `sha256sum` when they were
-/// written and not derived from anything in these tests, so a fixture
-/// changed by one byte measures as another file.
+/// written and not derived from anything in these tests. The fake below
+/// answers by matching the input against the fixtures' current bytes, so
+/// it alone would give an edited fixture its old digest;
+/// `known_digests_are_the_fixtures_own` checks each digest against the
+/// fixture's bytes with the host's own tool.
 const KNOWN: [(&[u8], &str); 4] = [
     (RELEASE_TEXT, RELEASE_SHA256),
     (
@@ -111,6 +114,40 @@ const KNOWN: [(&[u8], &str); 4] = [
         "0363e830e0123b7d6ccbaaebf770d4a01b0f679b85fd993172decc8321c31a5a",
     ),
 ];
+
+/// Each [`KNOWN`] digest is the SHA-256 of its fixture's bytes, as the
+/// host's `sha256sum`, or `shasum -a 256` where that is the tool, computes
+/// it: a fixture edited without its digest fails here.
+///
+/// Only on Unix, like the other tests that run a host tool.
+#[cfg(unix)]
+#[test]
+fn known_digests_are_the_fixtures_own() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    for (bytes, digest) in KNOWN {
+        let mut child = crate::Command::new("sha256sum")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .or_else(|_| {
+                crate::Command::new("shasum")
+                    .args(["-a", "256"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+            })
+            .unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        let ran = child.wait_with_output().unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        assert_eq!(
+            String::from_utf8(ran.stdout).unwrap(),
+            format!("{digest}  -\n")
+        );
+    }
+}
 
 /// What `sha256sum` prints for input none of [`KNOWN`] is: a digest no
 /// fixture has.
