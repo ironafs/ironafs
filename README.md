@@ -156,7 +156,7 @@ reviews a change needs ([docs/workflow.md](docs/workflow.md)).
 |---|---|---|
 | Anthropic | Claude Opus 5.5; Claude Mythos 5.2 for security reviews, judgements and architecture decisions | Plans, routes and checks the work; writes most of the code; reviews others' work |
 | OpenAI | GPT-6.2 Sol (through codex) | Reviews, design and research; extra coding capacity |
-| Zhipu | GLM 5.4 | Extra coding capacity for class I and P, as patches; first reviewer of others' code |
+| Zhipu | GLM 5.4 | First reviewer of others' code; may write code once a later change settles how its code is checked |
 | Google | Gemini 4 Carbon | Second-family reviews; implementation via agy when codex is out of quota |
 | DeepSeek | DeepSeek V4.1 Flash | Second-family reviews |
 

@@ -205,8 +205,8 @@ a pass:
   hash still matches.
 - **Implementer reports:** read which tests actually ran. A sandbox without
   network access can report "passed" with the deciding socket test never
-  run. Grant loopback on ephemeral ports only, to an implementer run that
-  needs it, set per run.
+  run. Grant network access only to an implementer run that needs it, set
+  per run.
 - **Rounds that don't count:** an inconclusive round never becomes the
   baseline that the next, diff-scoped round starts from. Each lane's
   last-reviewed commit advances only on a conclusive round. An inconclusive
