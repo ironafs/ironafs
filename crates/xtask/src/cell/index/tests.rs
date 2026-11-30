@@ -312,6 +312,11 @@ fn hex(source: &mut Source, count: usize) -> String {
     })
 }
 
+/// A digest of bytes `source` picks, for every cell test's generator.
+pub(in crate::cell) fn any_digest(source: &mut Source) -> Digest {
+    Digest(std::array::from_fn(|_| source.u8()))
+}
+
 /// `name` with each letter in a case `source` picks: the index's field
 /// names, and apt's configuration keys, are matched without regard to
 /// case.
@@ -348,7 +353,7 @@ fn records_and_text(source: &mut Source) -> (Vec<Record>, String) {
             version,
             architecture,
             size: source.u64(),
-            sha256: source.option_of(|source| Digest::parse_hex(&hex(source, 32)).unwrap()),
+            sha256: source.option_of(any_digest),
             md5: source.option_of(|source| hex_bytes(&hex(source, 16)).unwrap()),
         });
     }
@@ -516,7 +521,7 @@ fn entries(source: &mut Source) -> Vec<(u64, Digest, String)> {
     (0..count)
         .map(|position| {
             let size = source.u64();
-            let digest = Digest::parse_hex(&hex(source, 32)).unwrap();
+            let digest = any_digest(source);
             let compression = *source.pick(&["", ".xz", ".gz"]);
             if !compression.is_empty() {
                 source.mark_label("a compressed index");

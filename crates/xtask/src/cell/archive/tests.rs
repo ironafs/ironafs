@@ -21,7 +21,7 @@ use super::{
 use crate::cell::Failure;
 use crate::cell::ca::CaError;
 use crate::cell::definition::{Arch, Definition, Digest, parse};
-use crate::cell::index::tests::any_case;
+use crate::cell::index::tests::{any_case, any_digest};
 use crate::cell::index::{Index, IndexError, parse_packages};
 use crate::cell::runtime::tests::{FakeRun, failed, no_such_image, ok};
 use crate::cell::runtime::{Ran, Step};
@@ -2150,7 +2150,7 @@ fn measurements(source: &mut Source) -> (Vec<Measured>, Vec<String>) {
             source.pick(&["_1.2-3_amd64.deb", ".deb", "%3a", "+x~y"])
         );
         let size = source.u64();
-        let sha256 = Digest(std::array::from_fn(|_| source.u8()));
+        let sha256 = any_digest(source);
         lines.push(format!("{size} {sha256}  {directory}{file}"));
         measured.push(Measured { file, size, sha256 });
     }
@@ -2302,7 +2302,7 @@ fn parse_sha256sum_reads_back_every_digest() {
         .require_label("starting with a digit", 32)
         .check(
             |source| {
-                let digest = Digest(std::array::from_fn(|_| source.u8()));
+                let digest = any_digest(source);
                 let first = digest.to_string().starts_with(|c: char| c.is_ascii_digit());
                 source.mark_label(if first {
                     "starting with a digit"
@@ -2340,7 +2340,7 @@ fn parse_sha256sum_refuses_any_other_output() {
     }
     property.check(
         |source| {
-            let digest = Digest(std::array::from_fn(|_| source.u8())).to_string();
+            let digest = any_digest(source).to_string();
             let kind = source.usize_in(0..=5);
             source.mark_label(SHA256SUM_REFUSALS[kind]);
             match kind {

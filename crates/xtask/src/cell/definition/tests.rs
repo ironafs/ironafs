@@ -6,6 +6,7 @@
 use ironafs_test_support::{Property, Source};
 
 use super::{Arch, CaPin, DefinitionError, Digest, PackagePin, parse};
+use crate::cell::index::tests::any_digest;
 
 const FILESERVER: &str = "openafs-fileserver";
 
@@ -616,11 +617,6 @@ fn exact_version_refuses_patterns_and_other_characters() {
     for version in ["", "1.*", "a1", ">=1", "1 2", "1/2", "1_2"] {
         assert!(!super::exact_version(version), "{version}");
     }
-}
-
-/// A digest of bytes `source` picks.
-fn any_digest(source: &mut Source) -> Digest {
-    Digest(std::array::from_fn(|_| source.u8()))
 }
 
 /// The entries the CA bootstrap added to the pin file, as `source` picks
