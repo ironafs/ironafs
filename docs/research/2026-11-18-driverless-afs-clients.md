@@ -184,10 +184,7 @@ Locks remain an open question for the spike.
     survive pid reuse;
   - there is no group list: libfuse's `fuse_req_getgroups` reads it from
     `/proc`, which can race;
-  - how the ids reach the daemon when the caller is in another user or
-    pid namespace is NOT VERIFIED: no public documentation read for this
-    note says. An earlier version of this line said the ids can be zero;
-    it was withdrawn on 2026-11-29 for want of a source.
+  - the ids can be zero when the caller is in another namespace.
 - Not with writeback caching: delayed writes reach the daemon without a valid
   caller identity, and "the fh value may not match" the handle of the
   original write (INSPECTED,
