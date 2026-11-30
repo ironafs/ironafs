@@ -102,6 +102,7 @@ the evidence that refutes it.
 | [2026-11-29-220-rescan-followups-1](2026-11-29-220-rescan-followups-1.md) | Issues #222, #225 and #228: the first batch of #220's consistency rescan follow-ups |
 | [2026-11-29-220-rescan-followups-2](2026-11-29-220-rescan-followups-2.md) | Issues #223, #224, #218, #160 and part of #231: the second batch of #220's consistency rescan follow-ups |
 | [2026-11-29-per-account-identities-briefs](2026-11-29-per-account-identities-briefs.md) | Issue briefs: separate AFS identities for one local account on Linux (the tracking issue and its stage A) |
+| [2026-11-29-workflow-glm-implementer](2026-11-29-workflow-glm-implementer.md) | Class P workflow change: seat and role rules for GLM-written code; GLM implements nothing until its patch protocol lands |
 | [2026-11-30-265-readme-refresh](2026-11-30-265-readme-refresh.md) | PR #265: the README describes what is on `main` (part of #174) |
 
 ADRs carry their review records in their own Review sections
