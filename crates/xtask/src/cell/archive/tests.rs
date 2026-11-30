@@ -1006,6 +1006,32 @@ fn check_apt_config_refuses_weakened_tls_or_signatures() {
 }
 
 #[test]
+fn check_apt_config_refuses_named_children_of_hook_lists() {
+    // apt runs the values of a hook list's named children as well as of
+    // its anonymous entries, so a named child is a hook too.
+    for line in [
+        "APT::Update::Pre-Invoke::x \"/tmp/hook\";",
+        "APT::Update::Post-Invoke::cleanup \"/tmp/hook\";",
+        "APT::Update::Post-Invoke-Success::x \"/tmp/hook\";",
+        "DPkg::Pre-Invoke::x \"/tmp/hook\";",
+        "DPkg::Post-Invoke::x \"/tmp/hook\";",
+        "DPkg::Pre-Install-Pkgs::x \"/tmp/hook\";",
+        "dpkg::POST-INVOKE::X \"/tmp/hook\";",
+        "Binary::apt::DPkg::Post-Invoke::x \"/tmp/hook\";",
+        // The image's own command under a named child is not the image's
+        // hook: only the exact entries are.
+        "DPkg::Post-Invoke::x \"rm -f /var/cache/apt/archives/*.deb \
+         /var/cache/apt/archives/partial/*.deb /var/cache/apt/*.bin || true\";",
+    ] {
+        assert_eq!(
+            check_apt_config("apt-config dump", &format!("{DUMP}{line}\n")),
+            Err(Failure::AptConfig(line.to_owned())),
+            "{line}"
+        );
+    }
+}
+
+#[test]
 fn check_apt_config_refuses_a_dump_without_a_directory_setting() {
     assert_eq!(
         check_apt_config("apt-config dump", ""),
@@ -1948,6 +1974,9 @@ fn refused_dump(source: &mut Source) -> (Vec<String>, Failure) {
                 "DPkg::Pre-Invoke::",
                 "DPkg::Post-Invoke::",
                 "DPkg::Pre-Install-Pkgs::",
+                "APT::Update::Pre-Invoke::named",
+                "DPkg::Post-Invoke::named",
+                "DPkg::Pre-Install-Pkgs::named::",
             ]);
             format!("{} \"/tmp/{value}\";", any_case(source, key))
         }

@@ -437,11 +437,12 @@ const IMAGE_HOOKS: &[(&str, &str)] = &[
 ];
 
 /// Whether the key, in lowercase and without the `::` of a list entry,
-/// names a hook: a command apt runs before or after an update or a dpkg
-/// run.
+/// names a hook or anything under one: a command apt runs before or after
+/// an update or a dpkg run. apt runs the values of a hook list's named
+/// children too, so any part of the key that names a hook makes it one.
 fn is_hook(key: &str) -> bool {
-    let last = key.rsplit("::").next().unwrap_or(key);
-    last.contains("invoke") || last == "pre-install-pkgs"
+    key.split("::")
+        .any(|part| part.contains("invoke") || part == "pre-install-pkgs")
 }
 
 /// Refuses an image apt configuration, `apt-config dump` output printed by
