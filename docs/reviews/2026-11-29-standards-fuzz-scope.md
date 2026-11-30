@@ -151,8 +151,21 @@ credit them for it), as do Claude Code (the change and fix round 1) and
 codex (fix rounds 2 and 3). Under `docs/workflow.md` §2, a family with
 retained text cannot hold a required seat. No family that wrote none of
 the change has reviewed it yet, and none is available until Gemini is
-back (about 2026-12-03). The change does not land before that seat's
-review, or an owner decision recorded here. The whole-change read of §3
+back (about 2026-12-03).
+
+**The owner's departure.** The controller offered two courses: wait for
+Gemini, or record a departure from §2 and seat a fresh session of the
+family with the least retained text. Among the families the owner named
+(codex, DeepSeek, Claude Code), that is DeepSeek, whose text is only
+reviewers' replacement wording applied verbatim; codex wrote fix rounds 2
+and 3, and Claude Code wrote the change.
+
+- **The owner's answer, verbatim, 2026-11-29:** "Well, so many hands had
+  a hand in it, we should make an exception..."
+- **Applied as:** a fresh DeepSeek `deepseek-flash` session, at high,
+  reads the whole change as §3 step 8's whole-change read and holds the
+  independent seat by this departure. No family that wrote none of the
+  change has reviewed it. The whole-change read of §3
 step 8, owed because the change went through three fix rounds, is the
 same review.
 
