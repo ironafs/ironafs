@@ -193,8 +193,9 @@ barred code. This ADR proposes no other FUSE-layer assurance.
    generated definitions, and live-cell captures holding credentials or
    private data are never a route for a wire fact. N31's points 1 and 3
    are unchanged.
-3. The macOS SDK headers of register row E63 stay "not a source of wire
-   facts", as that row says.
+3. The macOS SDK headers of register row E63 are registered, but that
+   row records them as "not a source of wire facts", so they are outside
+   the class of point 1 and no wire fact is taken from them.
 
 Why: the owner's decision of 2026-11-30. Decision 1, point 2, names the
 UAPI headers as an allowed source of FUSE facts, and the FUSE codec has
@@ -418,9 +419,9 @@ for the keys `N31`, `interface-definition`, `interface definition`,
 - ADR 0004, part 4 (N31 itself, the part's scope, N25): partly
   superseded, status line at acceptance (above). Overview (assumption A9's
   settlement through N31, point 3, the decision index, the M2a amendment's
-  evidence note, the correction entry) and part 3 (four uses of
-  "qualified under N31", all for a fileserver's time): AFS wire facts,
-  unchanged.
+  evidence note) and part 3 (four uses of "qualified under N31", all for
+  a fileserver's time): AFS wire facts, unchanged. The overview's
+  correction entry for ADR 0007 is new in this change: annotated.
 - `docs/specs/fuse-codec.md`, line 783 ("read as interface
   definitions"), and the code comments in `crates/ironafs-fuse/src/init.rs`
   and `opcode.rs` ("the kernel's interface definition"): describe the
@@ -444,6 +445,35 @@ for the keys `N31`, `interface-definition`, `interface definition`,
 Each file with a hit above was read at its hits by the author, and in
 full by the discovery readers where it is on their list; the full reads
 criterion 3 owes cover them.
+
+**The ADR 0004 number searches,** for decision 3. EXECUTED by the author
+at 2026-11-30T17:45:13Z on the development machine, `git grep -n -i -F
+-e 'ADR 0004' bda05088e814` and `git grep -n -i -F -e '0004'
+bda05088e814` (this proposal's round-3 head, every tracked file): 1,005
+lines in 147 files, and 1,103 lines in 163 files. Outside
+`docs/reviews/`, the notes in `docs/research/` and this ADR, each hit was
+checked by a script for N31, "interface definition", "type definition",
+"generated definition", "header" or "wire fact" within three lines.
+Dispositions:
+
+- The hits with such text near them are the N31 hits above (the seven
+  annotated quotations, the restatements in `docs/specs/README.md`, and
+  "taken from an interface definition ... (ADR 0004, N31, point 2)" in
+  `callbacks.md` and `vl-fs-read.md`), with the dispositions given there;
+  the index rows of `docs/specs/README.md` that list N31 among what a
+  specification implements: unchanged, since each still implements N31
+  as decision 3 leaves it for AFS and Rx; and citations of other ADR 0004
+  decisions that only sit near such text (L2, L42, C8, C13, C27, C28,
+  C33, C46, N5, N41, N45, O12, O40, O47 and the claim record's rows):
+  unchanged.
+- Every other hit cites an ADR 0004 decision other than N31, point 2, or
+  links to ADR 0004's files, in code comments, manifests, fixtures,
+  specifications, skills, workflow and ADRs 0005 and 0006: decision 3
+  changes nothing they cite. Unchanged.
+- `docs/adr/README.md`'s index row for ADR 0004: its status column gains
+  "partly superseded by 0007 (N31, point 2)" at acceptance (criterion 3,
+  PROPOSED).
+- Historical records: not rewritten.
 
 **Discovery pass.** INSPECTED at `8c0cbad`, on 2026-11-30, by Claude
 Code subagents on the Sonnet tier, dispatched by the maintainer's
@@ -476,9 +506,12 @@ shell and Python scripts, fixture and corpus directories,
 **Read by the author.** INSPECTED at `8c0cbad`, by the author of this
 proposal:
 
-- Read in full: every file this change edits (the specifications
-  `docs/specs/fuse-codec.md` and `docs/specs/vfs-contract.md` and ADRs
-  0002 and 0004 excepted, below), `docs/specs/README.md` with every row
+- Read in full: every file this change edits, except the specifications
+  `docs/specs/fuse-codec.md`, `docs/specs/vfs-contract.md` and the seven
+  whose N31 quotations are annotated (`callbacks.md`,
+  `directory-format.md`, `keepalive-and-server-time.md`, `rx.md`,
+  `vl-fs-read.md`, `wire-time.md`, `xdr.md`), and ADRs 0002 and 0004
+  (below); `docs/specs/README.md` with every row
   of its register, `README.md`, ADR 0001, `docs/adr/template.md`,
   `crates/xtask/src/cell.rs`, the two commit-message fixtures under
   `crates/xtask/tests/fixtures/trailers/`, the eleven fixtures under
@@ -494,8 +527,11 @@ proposal:
 - Read at each hit and its section only, with the discovery pass's full
   read behind them: ADRs 0002, 0004 (all five files), 0005 and 0006,
   `docs/specs/fuse-codec.md` (sections 1 to 4 and 11 to 14),
-  `docs/specs/vfs-contract.md` (section 12), and the other
-  specifications in the inventory.
+  `docs/specs/vfs-contract.md` (section 12), the seven specifications
+  just named (their N31 quotation and its heading, and each hit of the
+  searches: source rows, "What was not used", invariant rows), and the
+  other specifications in the inventory. The discovery readers read all
+  of these in full at `8c0cbad`, before this change edited them.
 - Read in full by the discovery readers, and at each hit by the author:
   `.github/workflows/ci.yml`, `SECURITY.md`, `Cargo.toml`, the three
   `clippy.toml` files, `crates/ironafs-os/Cargo.toml` and
@@ -517,10 +553,12 @@ proposal:
   record rows whose stated source is that kernel's UAPI header, an
   allowed kind of source (decision 1, point 2) that the register of
   editions does not yet record:
-  - PLT-031, that the kernel declares protocol minor 23: assumption A1's
-    measurement (ADR 0004, overview: a RHEL 7.9 guest passing the common
-    smoke test, with the negotiated FUSE flags recorded) would show the
-    minor and flags the kernel negotiates;
+  - PLT-031, that the kernel declares protocol minor 23: pending.
+    Assumption A1's check (ADR 0004, overview: a RHEL 7.9 guest passing
+    the common smoke test, with the negotiated FUSE flags recorded)
+    records the flags, not the minor. The claim needs that header edition
+    registered with an allowlisted passage, or the minor the kernel
+    offers in INIT recorded on that kernel;
   - PLT-M10, corrected form, that the kernel carries LSEEK from 7.24:
     A1's check as stated does not establish it. It still needs that
     header edition registered, or an observation of LSEEK on that
@@ -529,12 +567,12 @@ proposal:
 **What criterion 3 still owes.** After the owner accepts this ADR's text
 and the dated acceptance edits are on the head, issue #279's criterion 3
 repeats the sweep on that head: the searches, with the widened keys
-above, over every tracked file; the full-file discovery read of the list
+above and the N31 and ADR 0004 keys, over every tracked file; the full-file discovery read of the list
 above and of every changed or added path; a full read, INSPECTED, of
 every file of the inventory, historical records included, so that each
 disposition rests on a full read; the libfuse uses with their lines; and
-the per-actor check. Its searches include the N31 keys below, and its
-per-actor check covers decision 3. Issue #279 places those full reads there (criterion
+the per-actor check. Its searches include the N31 and ADR 0004 keys
+above, and its per-actor check covers decision 3. Issue #279 places those full reads there (criterion
 3: "the inventory, with each file read in full, INSPECTED"), on the
 inspected head after acceptance; this proposal's record (criterion 1)
 says what was read and by whom, and the full read of the historical
@@ -574,6 +612,7 @@ close.
 | `README.md` | S, K, D | NC, R1, P: the Licence section | Updated: the statement names the kernel's FUSE implementation and libfuse. The order-of-work pointer (line 164) is rxkad's specification route, AFS source, unchanged |
 | `LICENSING.md` | S, K, D | NC, R1, R2, P | Updated, as `README.md`; the dependency pointer (line 72) is unchanged |
 | `docs/provenance.md` | S, K, D | NC, R1, P | Updated, as `README.md` |
+| `docs/specs/callbacks.md`, `directory-format.md`, `keepalive-and-server-time.md`, `rx.md`, `vl-fs-read.md`, `wire-time.md`, `xdr.md` (all in `docs/specs/`) | S, D | the quotation of ADR 0004, N31, points 1 and 2 (or 1 to 3); R1, R2, R4, NR, P: a "Don't copy" source row, "What was not used" | Annotated: the quotation's heading says point 2 is partly superseded by decision 3, for headers the specification does not use. The quotation's body, the source rows and "What was not used" are unchanged: each records what was read for an AFS, Rx or XDR specification and stays true |
 | `docs/adr/0004-architecture.md` | S, D | R1, R2, P: constraint 5 ("never from another implementation's code"); anti-goals; the clean-room rule as a Firm class; Review entries | Annotated: constraint 5 names ADR 0007; a correction entry in its Review section, changing no decision. The anti-goal ("from another AFS implementation") is AFS source, unchanged; the Firm class names the rule, not its content; Review entries: historical |
 | `docs/adr/0004-architecture-3-operations.md` | S, D | R1, R2, R4, P: Context, "Project rules that bind this part"; O15; O22, point 8; O45; O48; O50 | Annotated: the Context's project rule and O22, point 8, name ADR 0007 beside ADR 0001. O15, O45 and O48 (published material, observed behaviour, nothing from another implementation's source) stay true; O50's rxkad route is AFS source; unchanged |
 
@@ -597,7 +636,7 @@ a record of what was read for one document.
 | `.gitignore` | S, D | P: raw test material | Unchanged: "Test tools and test data" |
 | `deny.toml`, `fuzz/deny.toml`, `.claude/skills/add-dependency/SKILL.md` | S, D | P: the dependency policy | Unchanged: "Dependencies" |
 | `crates/xtask/src/cell.rs` | S (the all-file runs only) | P: "Test tools and test data" (line 9) | Unchanged: an unchanged part. Read in full by the author |
-| `docs/specs/callbacks.md`, `keepalive-and-server-time.md`, `directory-format.md`, `dns-client.md`, `rx.md`, `wire-time.md`, `vl-fs-read.md`, `volume-incarnation.md`, `xdr.md` (all in `docs/specs/`) | S, D | R1, R2, R4, NR, P: quotations of ADR 0004, C6 and N31; a "Don't copy" source row; "What was not used" | Unchanged: each is an AFS, Rx or DNS specification's record of what was read for it, and the decisions it keeps; none concerns FUSE, and each statement stays true |
+| `docs/specs/dns-client.md`, `volume-incarnation.md` (both in `docs/specs/`) | S, D | R1, R2, R4, NR, P: quotations of ADR 0004, C6 and N31; a "Don't copy" source row; "What was not used" | Unchanged: each is an AFS, Rx or DNS specification's record of what was read for it, and the decisions it keeps; none concerns FUSE, and each statement stays true |
 | `docs/specs/testing.md` | S, D | P, NR: corpora and synthetic inputs; its source list | Unchanged: "Test tools and test data" and "Third-party material"; a record of what was read |
 | `docs/specs/local-ipc.md`, `local-ipc-resources.md`, `local-ipc-windows.md`, `seams-and-scheduling.md`, `config-schema.md` (all in `docs/specs/`) | D; S* only | NR: "no other implementation's source" was read or used; config-schema's source list | Unchanged: records of what was read for each; none concerns FUSE |
 | `crates/xtask/tests/fixtures/trailers/41c3ab1.txt`, `ce1cb25.txt` | S | NC, P: copies of commit messages | Unchanged: test fixtures that hold historical commit messages. Read in full by the author |
@@ -725,7 +764,8 @@ every other interface-definition file stays barred (decision 3).
     tools are fuzzing tools, not FUSE code. On what was inspected, nothing
     CI does fetches, reads or briefs the kernel's FUSE implementation or
     libfuse's implementation files: rules C, N, P and S are not at stake,
-    and A and D are not CI's to apply. No change.
+    and A and D are not CI's to apply. Nor is H: CI takes no wire fact
+    from any source; it runs the tests the specifications set. No change.
   - Dependabot proposes version updates of the existing Cargo
     dependencies and GitHub actions, each a pull request under the
     unchanged dependency policy. The workspace has no third-party crate;
