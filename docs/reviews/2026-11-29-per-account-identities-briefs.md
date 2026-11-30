@@ -129,7 +129,7 @@ On the brief rule (`docs/workflow.md` §3 step 3): G and D, two non-author famil
 
 ### Phase 2 convergence
 
-Computed from appendix B for this record with the same rule; editorial revisions 4, 5 and 10 count as the fix that closes a row, so a row fixed in v4 is open to revision 3 and a row fixed in v10 is open to revision 9. sM5.9 is open at revision 5 only: it became row F31 in split fix round 3. Revisions in which a seat did not review are included where its findings stayed open; revision 4 had no review.
+Computed from appendix B for this record with the same rule, read by revision: a row is open from the revision that raised it until the revision that verified its fix (split fix round *n* and revision numbers differ: split fix round 4, for example, was verified at revision 7). Every re-rating is listed below the table. Editorial revisions 4, 5 and 10 count as the fix that closes a row, so a row fixed in v4 is open to revision 3 and a row fixed in v10 is open to revision 9. sM5.9 is open at revision 5 only: it became row F31 in split fix round 3. Revisions in which a seat did not review are included where its findings stayed open; revision 4 had no review.
 
 Open findings after each revision, per seat: blockers and majors / confirmed correctness or contract findings of any severity / all findings.
 
@@ -177,7 +177,7 @@ Rows F14, F21 and F25 of the findings map came from: A's partly fixed selector p
 
 ## Appendix A: phase 1 findings
 
-A is `codex:gpt-6.2-sol`, D `deepseek:deepseek-flash`, G `glm:glm-5.4`, X `codex:gpt-6.2-astra`, M `claude-code:claude-mythos-5-2` (extra), Y X's split advice. FR*n* is fix round *n* of the single brief. "For A (F*n*)" means moved into issue A's work as row F*n* of the tracking issue's findings map, a deferral to that tracked issue. Where a later round re-raised a finding at another severity, the row keeps its first severity and says so.
+A is `codex:gpt-6.2-sol`, D `deepseek:deepseek-flash`, G `glm:glm-5.4`, X `codex:gpt-6.2-astra`, M `claude-code:claude-mythos-5-2` (extra), Y X's split advice. FR*n* is fix round *n* of the single brief. "For A (F*n*)" means moved into issue A's work as row F*n* of the tracking issue's findings map, a deferral to that tracked issue. Where a later round re-raised a finding at another severity, the row keeps its first severity; every such re-rating is listed under "Phase 1 convergence", and some rows also note it.
 
 | Id | Seat | Round | Severity | Kind | Origin | Finding | Disposition |
 | --- | --- | --- | --- | --- | --- | --- | --- |
