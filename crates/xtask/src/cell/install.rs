@@ -4,7 +4,13 @@
 //! The verified install: the pinned packages fetched from the snapshot
 //! through the signature-checked archive, checked against their pinned
 //! hashes, the sizes the signed index lists, and their pinned versions,
-//! installed offline, and committed to a run-local image.
+//! installed with `dpkg` from those checked local files once the apt
+//! sources are removed, and committed to a run-local image.
+//!
+//! The install is not isolated from the network: removing the sources
+//! leaves apt nothing to fetch from, but the packages' maintainer scripts
+//! run with the builder's network. Isolating the install is not done
+//! yet.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -189,7 +195,9 @@ done
 );
 
 /// Installs the checked packages, the staged paths given as arguments,
-/// offline: a package missing from the closure fails here.
+/// with `dpkg` alone, which fetches nothing: a package missing from the
+/// closure fails here. Their maintainer scripts still run with the
+/// builder's network.
 pub(super) const INSTALL: &str = "set -eu
 dpkg -i -- \"$@\"
 rm -rf /run/ironafs-cell-packages
@@ -384,7 +392,7 @@ fn left_behind(
 /// copies' sizes and SHA-256 digests are compared with the index's sizes
 /// and the pins. Only then are the sources, the lists, the run-local trust
 /// data and the downloads removed, and checked gone, with no apt source
-/// left at all, and exactly the checked copies installed offline. The
+/// left at all, and exactly the checked copies installed with `dpkg`. The
 /// installed versions are compared with the pins, and everything removed
 /// is checked gone again, and the apt source set checked empty again,
 /// immediately before the image is committed. Every container and image
