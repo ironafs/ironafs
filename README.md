@@ -239,13 +239,12 @@ Model versions change; [AI.md](AI.md) always has the current list.
 
 **The human stays in charge.** Every commit that lands on `main` is shown to
 the maintainer with its exact message, and made only after their approval.
-Every squash merge to `main` must end with trailers that give its class, which models
-wrote it (or `none`), which reviewed it (required for every class but
+Every squash merge to `main` must end with trailers that give its class, which
+models wrote it (or `none`), which reviewed it (required for every class but
 editorial fixes) and the maintainer's sign-off; the
 [errata](docs/reviews/2026-11-21-commit-message-errata.md) record the early
-exceptions. Every decision carries its
-full review history, findings included. [AI.md](AI.md) explains how to read it
-all.
+exceptions. Every decision carries its full review history, findings included.
+[AI.md](AI.md) explains how to read it all.
 
 **Contributors may use AI too.** Disclose it in the commit trailers, write
 your own sign-off in the pull request description, and answer for the change
