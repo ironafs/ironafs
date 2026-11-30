@@ -118,8 +118,7 @@ stated where it applies:
 
 1. Pure crates are `#![no_std]` with `alloc`. Their unit tests in `src/`
    name only `core` and `alloc`; tests that need `std` live in `tests/it/`
-   (5.1, point 1). The decision is being written into C4, point 1, by an
-   amendment (issue #53); this page follows the decision now.
+   (5.1, point 1). ADR 0004, C4, point 1, states the pure-crate rule.
 2. Pure-crate unit tests may use `ironafs-test-support`'s `Property` and
    `Source`; its other helpers only from `tests/it/` (5.1, point 2).
 3. The mutation tool is cargo-mutants, pinned (5.4, point 4).

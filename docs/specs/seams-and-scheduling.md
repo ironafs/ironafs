@@ -2831,10 +2831,9 @@ real platforms.
   point 2's one blocking primitive. Decision needed before the `rx` loop
   is written. C4 is Working, so this is an amendment by its own
   issue ([ADR README](../adr/README.md), "Amending a working decision"),
-  with `xtask`'s crate table updated in the same change, as issue #53
-  amends C4's other points. Tracked in issue #71 until that issue is
-  filed. Blocks: creating `ironafs-sync` and the `rx` loop. It blocks
-  nothing else on this page.
+  with `xtask`'s crate table updated in the same change. Tracked in
+  issue #239. Blocks: creating `ironafs-sync` and the `rx` loop. It
+  blocks nothing else on this page.
 - **Q3. The clock of a request's deadline.** C39, point 3, says "counted
   from arrival"; C37, point 1, gives the boot clock to server-granted
   deadlines and the awake clock to round-trip and retransmission timers,
@@ -2845,7 +2844,8 @@ real platforms.
   OS request completes within its deadline"), does not allow as written.
   Settled in the contract's specification (issue #67), with the Working
   amendments of C37, point 1, and O45, point 3, it then needs. Blocks:
-  the deadline check across a suspend. Tracked in issue #67.
+  the deadline check across a suspend. The amendments are tracked in
+  issue #240.
 - **Q4. Streaming and the store path's deadlines.** Whole buffers in M2a,
   for `Rpc` and `Disk`. A store needs more than `call` gives: C9, point 3,
   lets the caller's commit deadline pass while the store continues, and
@@ -2949,8 +2949,8 @@ real platforms.
   operations (issue #99), which wait for the gate-only package, for Q16's
   registered facts, and for an accepted ADR 0005 amendment before the
   code for any new or changed site. The gate-only package (C4, point 3,
-  created by the fault-feature pull request of issue #156) calls no site
-  and waits only for C4's row (issue #213). Tracked in issue #99.
+  created by the fault-feature pull request of issue #156) calls no
+  site. Tracked in issue #99.
 - **Q18. Where durable records live.** 5.5, point 6, acknowledges a
   durable record only in the root or in a directory created, with its
   parent synced, in this incarnation. The state directory's layout must

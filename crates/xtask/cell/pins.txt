@@ -7,22 +7,197 @@
 #   image <repository>:<tag>@sha256:<index digest>
 #   image-platform <amd64|arm64> sha256:<platform manifest digest>
 #   snapshot <https base> <YYYYMMDDTHHMMSSZ> <suite> <component>
+#   snapshot-release <sha256>
 #   cell <cell name ending .invalid> <realm ending .INVALID>
 #   package <amd64|arm64|all> <name> <version> <sha256> <pool filename>
+#   ca-package <name> <version> <size> <sha256> <pool filename>
+#   ca-bundle <sha256>
+#   ca-member <path under usr/share/ca-certificates/, as tar escapes it>
 #
 # Every version is exact and every package is pinned by the SHA-256 the
-# snapshot's signed index lists for it. The package lines are the closure
-# `cargo xtask cell pin` resolves; it rewrites them and keeps every other
-# line.
+# snapshot's signed index lists for it. The package lines here are a
+# partial set, not the closure: `cargo xtask cell pin` resolves the full
+# closure and rewrites them, keeping every other line, and whether that
+# generated closure is committed is an open decision.
+#
+# snapshot-release is the SHA-256 of the snapshot's release text, as sqv
+# writes it once it has verified the signed InRelease against the image's
+# archive keyring. It ties the snapshot to that one signed release: another
+# release validly signed for the same suite, which would list other
+# indexes and so another closure, is refused. A new snapshot needs a new
+# value; a run against the old one reports the digest it found.
 #
 # The image is pulled by its platform manifest digest; the index digest
 # records which multi-platform image those digests were read from.
+#
+# The ca-* lines pin the CA data APT trusts for the snapshot's host, since
+# the image ships none. The package comes from the same snapshot, and its
+# size and SHA-256 are pinned here, read from the snapshot's signed index
+# when it was reviewed, so a different validly signed snapshot cannot
+# substitute another one. The bundle is the ca-member files, every one the
+# package holds under usr/share/ca-certificates/ and no other, concatenated
+# in the byte order of these names; ca-bundle is its SHA-256. The CA
+# package is not installed and does not join the package closure: no
+# package line may name it.
 
 image docker.io/library/debian:trixie@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6
 image-platform amd64 sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99
 image-platform arm64 sha256:e529717ccc8118a0b9d38525f2b4e78cf150dbe470ad60d733c7c0023cabc3b0
 snapshot https://snapshot.debian.org/archive/debian 20261120T023438Z trixie main
+snapshot-release 8604eb6fba4e103b48f029f4d945e8c96d07a418b663de8386617d0b78bd3bcf
 cell test.ironafs.invalid TEST.IRONAFS.INVALID
+ca-package ca-certificates 20250419 161704 ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184 pool/main/c/ca-certificates/ca-certificates_20250419_all.deb
+ca-bundle 714d457d580922dbf1d0be8bd35ba236a842b50b0072ae791582a19adef772a5
+ca-member mozilla/ACCVRAIZ1.crt
+ca-member mozilla/AC_RAIZ_FNMT-RCM.crt
+ca-member mozilla/AC_RAIZ_FNMT-RCM_SERVIDORES_SEGUROS.crt
+ca-member mozilla/ANF_Secure_Server_Root_CA.crt
+ca-member mozilla/Actalis_Authentication_Root_CA.crt
+ca-member mozilla/AffirmTrust_Commercial.crt
+ca-member mozilla/AffirmTrust_Networking.crt
+ca-member mozilla/AffirmTrust_Premium.crt
+ca-member mozilla/AffirmTrust_Premium_ECC.crt
+ca-member mozilla/Amazon_Root_CA_1.crt
+ca-member mozilla/Amazon_Root_CA_2.crt
+ca-member mozilla/Amazon_Root_CA_3.crt
+ca-member mozilla/Amazon_Root_CA_4.crt
+ca-member mozilla/Atos_TrustedRoot_2011.crt
+ca-member mozilla/Atos_TrustedRoot_Root_CA_ECC_TLS_2021.crt
+ca-member mozilla/Atos_TrustedRoot_Root_CA_RSA_TLS_2021.crt
+ca-member mozilla/Autoridad_de_Certificacion_Firmaprofesional_CIF_A62634068.crt
+ca-member mozilla/BJCA_Global_Root_CA1.crt
+ca-member mozilla/BJCA_Global_Root_CA2.crt
+ca-member mozilla/Baltimore_CyberTrust_Root.crt
+ca-member mozilla/Buypass_Class_2_Root_CA.crt
+ca-member mozilla/Buypass_Class_3_Root_CA.crt
+ca-member mozilla/CA_Disig_Root_R2.crt
+ca-member mozilla/CFCA_EV_ROOT.crt
+ca-member mozilla/COMODO_Certification_Authority.crt
+ca-member mozilla/COMODO_ECC_Certification_Authority.crt
+ca-member mozilla/COMODO_RSA_Certification_Authority.crt
+ca-member mozilla/Certainly_Root_E1.crt
+ca-member mozilla/Certainly_Root_R1.crt
+ca-member mozilla/Certigna.crt
+ca-member mozilla/Certigna_Root_CA.crt
+ca-member mozilla/Certum_EC-384_CA.crt
+ca-member mozilla/Certum_Trusted_Network_CA.crt
+ca-member mozilla/Certum_Trusted_Network_CA_2.crt
+ca-member mozilla/Certum_Trusted_Root_CA.crt
+ca-member mozilla/CommScope_Public_Trust_ECC_Root-01.crt
+ca-member mozilla/CommScope_Public_Trust_ECC_Root-02.crt
+ca-member mozilla/CommScope_Public_Trust_RSA_Root-01.crt
+ca-member mozilla/CommScope_Public_Trust_RSA_Root-02.crt
+ca-member mozilla/Comodo_AAA_Services_root.crt
+ca-member mozilla/D-TRUST_BR_Root_CA_1_2020.crt
+ca-member mozilla/D-TRUST_BR_Root_CA_2_2023.crt
+ca-member mozilla/D-TRUST_EV_Root_CA_1_2020.crt
+ca-member mozilla/D-TRUST_EV_Root_CA_2_2023.crt
+ca-member mozilla/D-TRUST_Root_Class_3_CA_2_2009.crt
+ca-member mozilla/D-TRUST_Root_Class_3_CA_2_EV_2009.crt
+ca-member mozilla/DigiCert_Assured_ID_Root_CA.crt
+ca-member mozilla/DigiCert_Assured_ID_Root_G2.crt
+ca-member mozilla/DigiCert_Assured_ID_Root_G3.crt
+ca-member mozilla/DigiCert_Global_Root_CA.crt
+ca-member mozilla/DigiCert_Global_Root_G2.crt
+ca-member mozilla/DigiCert_Global_Root_G3.crt
+ca-member mozilla/DigiCert_High_Assurance_EV_Root_CA.crt
+ca-member mozilla/DigiCert_TLS_ECC_P384_Root_G5.crt
+ca-member mozilla/DigiCert_TLS_RSA4096_Root_G5.crt
+ca-member mozilla/DigiCert_Trusted_Root_G4.crt
+ca-member mozilla/Entrust.net_Premium_2048_Secure_Server_CA.crt
+ca-member mozilla/Entrust_Root_Certification_Authority.crt
+ca-member mozilla/Entrust_Root_Certification_Authority_-_EC1.crt
+ca-member mozilla/Entrust_Root_Certification_Authority_-_G2.crt
+ca-member mozilla/FIRMAPROFESIONAL_CA_ROOT-A_WEB.crt
+ca-member mozilla/GDCA_TrustAUTH_R5_ROOT.crt
+ca-member mozilla/GLOBALTRUST_2020.crt
+ca-member mozilla/GTS_Root_R1.crt
+ca-member mozilla/GTS_Root_R2.crt
+ca-member mozilla/GTS_Root_R3.crt
+ca-member mozilla/GTS_Root_R4.crt
+ca-member mozilla/GlobalSign_ECC_Root_CA_-_R4.crt
+ca-member mozilla/GlobalSign_ECC_Root_CA_-_R5.crt
+ca-member mozilla/GlobalSign_Root_CA.crt
+ca-member mozilla/GlobalSign_Root_CA_-_R3.crt
+ca-member mozilla/GlobalSign_Root_CA_-_R6.crt
+ca-member mozilla/GlobalSign_Root_E46.crt
+ca-member mozilla/GlobalSign_Root_R46.crt
+ca-member mozilla/Go_Daddy_Class_2_CA.crt
+ca-member mozilla/Go_Daddy_Root_Certificate_Authority_-_G2.crt
+ca-member mozilla/HARICA_TLS_ECC_Root_CA_2021.crt
+ca-member mozilla/HARICA_TLS_RSA_Root_CA_2021.crt
+ca-member mozilla/Hellenic_Academic_and_Research_Institutions_ECC_RootCA_2015.crt
+ca-member mozilla/Hellenic_Academic_and_Research_Institutions_RootCA_2015.crt
+ca-member mozilla/HiPKI_Root_CA_-_G1.crt
+ca-member mozilla/Hongkong_Post_Root_CA_3.crt
+ca-member mozilla/ISRG_Root_X1.crt
+ca-member mozilla/ISRG_Root_X2.crt
+ca-member mozilla/IdenTrust_Commercial_Root_CA_1.crt
+ca-member mozilla/IdenTrust_Public_Sector_Root_CA_1.crt
+ca-member mozilla/Izenpe.com.crt
+ca-member mozilla/Microsec_e-Szigno_Root_CA_2009.crt
+ca-member mozilla/Microsoft_ECC_Root_Certificate_Authority_2017.crt
+ca-member mozilla/Microsoft_RSA_Root_Certificate_Authority_2017.crt
+ca-member mozilla/NAVER_Global_Root_Certification_Authority.crt
+ca-member mozilla/NetLock_Arany_=Class_Gold=_F\305\221tan\303\272s\303\255tv\303\241ny.crt
+ca-member mozilla/OISTE_WISeKey_Global_Root_GB_CA.crt
+ca-member mozilla/OISTE_WISeKey_Global_Root_GC_CA.crt
+ca-member mozilla/QuoVadis_Root_CA_1_G3.crt
+ca-member mozilla/QuoVadis_Root_CA_2.crt
+ca-member mozilla/QuoVadis_Root_CA_2_G3.crt
+ca-member mozilla/QuoVadis_Root_CA_3.crt
+ca-member mozilla/QuoVadis_Root_CA_3_G3.crt
+ca-member mozilla/SSL.com_EV_Root_Certification_Authority_ECC.crt
+ca-member mozilla/SSL.com_EV_Root_Certification_Authority_RSA_R2.crt
+ca-member mozilla/SSL.com_Root_Certification_Authority_ECC.crt
+ca-member mozilla/SSL.com_Root_Certification_Authority_RSA.crt
+ca-member mozilla/SSL.com_TLS_ECC_Root_CA_2022.crt
+ca-member mozilla/SSL.com_TLS_RSA_Root_CA_2022.crt
+ca-member mozilla/SZAFIR_ROOT_CA2.crt
+ca-member mozilla/Sectigo_Public_Server_Authentication_Root_E46.crt
+ca-member mozilla/Sectigo_Public_Server_Authentication_Root_R46.crt
+ca-member mozilla/SecureSign_Root_CA12.crt
+ca-member mozilla/SecureSign_Root_CA14.crt
+ca-member mozilla/SecureSign_Root_CA15.crt
+ca-member mozilla/SecureTrust_CA.crt
+ca-member mozilla/Secure_Global_CA.crt
+ca-member mozilla/Security_Communication_ECC_RootCA1.crt
+ca-member mozilla/Security_Communication_RootCA2.crt
+ca-member mozilla/Starfield_Class_2_CA.crt
+ca-member mozilla/Starfield_Root_Certificate_Authority_-_G2.crt
+ca-member mozilla/Starfield_Services_Root_Certificate_Authority_-_G2.crt
+ca-member mozilla/SwissSign_Gold_CA_-_G2.crt
+ca-member mozilla/T-TeleSec_GlobalRoot_Class_2.crt
+ca-member mozilla/T-TeleSec_GlobalRoot_Class_3.crt
+ca-member mozilla/TUBITAK_Kamu_SM_SSL_Kok_Sertifikasi_-_Surum_1.crt
+ca-member mozilla/TWCA_CYBER_Root_CA.crt
+ca-member mozilla/TWCA_Global_Root_CA.crt
+ca-member mozilla/TWCA_Root_Certification_Authority.crt
+ca-member mozilla/Telekom_Security_TLS_ECC_Root_2020.crt
+ca-member mozilla/Telekom_Security_TLS_RSA_Root_2023.crt
+ca-member mozilla/TeliaSonera_Root_CA_v1.crt
+ca-member mozilla/Telia_Root_CA_v2.crt
+ca-member mozilla/TrustAsia_Global_Root_CA_G3.crt
+ca-member mozilla/TrustAsia_Global_Root_CA_G4.crt
+ca-member mozilla/Trustwave_Global_Certification_Authority.crt
+ca-member mozilla/Trustwave_Global_ECC_P256_Certification_Authority.crt
+ca-member mozilla/Trustwave_Global_ECC_P384_Certification_Authority.crt
+ca-member mozilla/TunTrust_Root_CA.crt
+ca-member mozilla/UCA_Extended_Validation_Root.crt
+ca-member mozilla/UCA_Global_G2_Root.crt
+ca-member mozilla/USERTrust_ECC_Certification_Authority.crt
+ca-member mozilla/USERTrust_RSA_Certification_Authority.crt
+ca-member mozilla/XRamp_Global_CA_Root.crt
+ca-member mozilla/certSIGN_ROOT_CA.crt
+ca-member mozilla/certSIGN_Root_CA_G2.crt
+ca-member mozilla/e-Szigno_Root_CA_2017.crt
+ca-member mozilla/ePKI_Root_Certification_Authority.crt
+ca-member mozilla/emSign_ECC_Root_CA_-_C3.crt
+ca-member mozilla/emSign_ECC_Root_CA_-_G3.crt
+ca-member mozilla/emSign_Root_CA_-_C1.crt
+ca-member mozilla/emSign_Root_CA_-_G1.crt
+ca-member mozilla/vTrus_ECC_Root_CA.crt
+ca-member mozilla/vTrus_Root_CA.crt
 
 package amd64 krb5-admin-server 1.21.3-5+deb13u1 40a6668be1d7de8b45305ac0f3568ae9f1ed9520ce457ff00b0a5fac77ffd1d6 pool/main/k/krb5/krb5-admin-server_1.21.3-5+deb13u1_amd64.deb
 package amd64 krb5-kdc 1.21.3-5+deb13u1 5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1 pool/main/k/krb5/krb5-kdc_1.21.3-5+deb13u1_amd64.deb
