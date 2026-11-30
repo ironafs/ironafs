@@ -470,15 +470,9 @@ group:
 - **A4,** `docs/adr/README.md`'s index row for ADR 0004: its status column
   gains "partly superseded by 0007 (N31, point 2)" at acceptance
   (criterion 3, PROPOSED).
-- **A5, every other citation or link:** "ADR 0004" followed by a decision
-  id other than N31 (including a citation wrapped so that "0004" opens
-  the next line), a link to an ADR 0004 file, the part files' titles,
-  ADR 0006's quotation of ADR 0004's status line, ADR 0004's own
-  Review record of an earlier sweep key, and general references to
-  ADR 0004 as a whole (a description of its structure, a heading that
-  names it): in code comments, manifests,
-  CI comments, specifications, skills, the workflow and ADRs 0004 to
-  0006. None cites N31, point 2. Unchanged.
+- **A5, by exclusion:** every hit in none of A1 to A4, B or C names ADR
+  0004 or a part of it and does not cite or restate N31, point 2.
+  Unchanged.
 - **B, not references (the key inside a number):** seed values in
   `crates/ironafs-test-support/src/property/tests.rs` (lines 128, 129,
   159, 383, 384); the compile-fail code `E0004` in
@@ -492,13 +486,14 @@ group:
 - **C,** `docs/reviews/`, the notes in `docs/research/`, and this ADR:
   historical records not rewritten, and this ADR's own text.
 
-EXECUTED by the author at 2026-11-30 on the development machine, a
-script that assigns each line of both searches to these groups by path,
-line and pattern, run at `d325e13` (the round-4 head, which adds this
-ADR's own lines to group C): both keys' lines fell in exactly one group
-each, none in none. Counts at `d325e13`: `ADR 0004`, 1,015 lines (A1 31,
-A2 1, A3 1, A5 814, C 168); `0004`, 1,113 lines (A1 34, A2 1, A3 1, A4
-1, A5 857, B 24, C 195).
+Every matching line is listed, with its path, line number and group, in
+[docs/reviews/2026-11-30-adr-0007-n31-sweep-hits.md](../reviews/2026-11-30-adr-0007-n31-sweep-hits.md):
+both searches, EXECUTED at `eeb5c526028f` at 2026-11-30T18:25:54Z, with
+each line assigned to exactly one group by a script, and each A5 line
+checked to contain no "N31". At that revision: `ADR 0004`, 1,019 lines
+(A1 31, A2 1, A3 1, A5 814, C 172); `0004`, 1,122 lines (A1 34, A2 1, A3
+1, A4 1, A5 857, B 24, C 204). Criterion 3's pre-landing sweep
+regenerates that file at the inspected revision.
 
 **Discovery pass.** INSPECTED at `8c0cbad`, on 2026-11-30, by Claude
 Code subagents on the Sonnet tier, dispatched by the maintainer's
