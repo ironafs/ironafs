@@ -85,9 +85,12 @@ INFERRED from the sections below. These are findings, not a choice.
     of the target's uids and gids, a capability comparison, the user
     namespaces of both, and any security module;
   - using a FUSE path found either way is still subject to FUSE's own
-    access rule. With `allow_other` the page's wording admits the
-    mount's user namespace and its descendants, and so not an ancestor
-    or a sibling; without it, the outcome for a process outside the
+    access rule. With `allow_other` the page's wording for the ordinary
+    gate admits the mount's user namespace and its descendants, and so
+    not an ancestor or a sibling; the same page names a module option
+    under which the super-user's processes have access whatever
+    `allow_other` or the mounting user's namespace is. Without
+    `allow_other`, the outcome for a process outside the
     mount's user namespace is not settled by the pages read (NOT
     VERIFIED).
 - **Groupings differ in who can change them, and each has conditions.**
@@ -367,7 +370,7 @@ there is marked INFERRED.
 | Per-job credentials in HTCondor | By job universe. Vanilla, container and parallel jobs: a Kerberos cache in the job's scratch directory, its location set for the job, and an AFS token, both kept refreshed on the execution side. Local jobs: a token and a cache file whose location is not set for the job. Scheduler-universe jobs: a token, and no access to the Kerberos credential at all. The page says nothing of PAGs or PAM, and does not say what the token is attached to. One site that runs HTCondor says its service keeps Kerberos tickets and AFS tokens current for jobs | INSPECTED, [HTCondor manual][htcondor]; [CERN batch documentation][cern-batch] (its own service). Whether a job's token sits in a PAG, a session keyring or under the uid is NOT VERIFIED; silence is not evidence that no PAG is used |
 | Per-job credentials in Slurm, at two sites | Slurm documents no AFS support of its own (INFERRED from absence on its pages). One site's slides: a third-party helper forwards Kerberos credentials to the job, a token still needs `aklog` on every node, and the site patched the helper to run it. Another site's guide gives each job its own Kerberos cache and runs the Kerberos and token steps in the job. Neither says whether a PAG is made | INSPECTED for each site's own practice, [ENEA workshop slides, 2024][enea], [PSI Slurm guide, 2022][psi-slurm]; [Slurm related software][slurm-related]. PAG use at either site is NOT VERIFIED |
 | A background job that outlives logout | A site wraps the job in `pagsh` so logout does not take its tokens; sites document `k5start`, `krenew` and local wrappers for long jobs | INSPECTED, [UMD physics, 2006][umd], [MIT CSAIL long-running jobs][csail-long], [Pittsburgh CS][pitt], [Edinburgh Informatics][edinburgh] |
-| A service with its own identity | Procedures the sites publish: two routes from one site, and one from another. (a) The service's start script uses `pagsh` as its shell and runs `k5start` inside it: here `pagsh` makes the PAG, and `k5start` only obtains and renews. (b) `k5start` alone is pointed at a keytab and runs the application, isolating it itself: only this route depends on how `k5start` was built (§1.3). A second site's procedure has a daemon get its own PAG before it starts. The pages are instructions and recommendations to their users; they do not show that the sites run services this way. The sites give as the effect that the service does not share tokens with other processes of its uid, and that a restart by a logged-in user does not run it with that user's tokens | INSPECTED as procedures the sites publish, not as observed deployments, [Stanford UIT][stanford-web] (a), [Stanford UIT, automated authentication][stanford-srvtabs] (b), [CMU SCS, daemons][cmu-daemons]; RELAYED for the effect on tokens, same pages. Whether either site deploys these routes is NOT VERIFIED |
+| A service with its own identity | Three sources, kept apart. *One site's web-service guide* gives two strategies and says that "both methods are currently in use for different services" there, recommending the second slightly: one runs `k5start` and the server from boot-time scripts, both outside any PAG, the server using the PAG-free token `k5start` obtains; the other (a) has the service's start script use `pagsh` as its shell and run `k5start` inside it: here `pagsh` makes the PAG, and `k5start` only obtains and renews. *The same site's automated-authentication page* gives a different launch, (b): `k5start` alone is pointed at a keytab and runs the application, isolating it itself; only this route depends on how `k5start` was built (§1.3). That page does not say who runs it. *A second site's page* is a procedure that has a daemon get its own PAG before it starts. The effects the pages give: for (a), that a restart by a logged-in user does not run the service with that user's tokens; for the second site's procedure, that without its own PAG the daemon shares a token with every PAG-less process of its uid | INSPECTED for the first site's report of its own use of the two web-service strategies, (a) among them, [Stanford UIT][stanford-web]. INSPECTED as published procedures only for (b), [Stanford UIT, automated authentication][stanford-srvtabs], and for the second site, [CMU SCS, daemons][cmu-daemons]: who runs them, and whether they are deployed, is NOT VERIFIED. RELAYED for the effects on tokens, same pages |
 | Scheduled jobs | One site says cron cannot act as the user towards the filesystem and gives a keytab with `k5start` as the way. Another says only that cron jobs that touch AFS need another mechanism | INSPECTED, [Dartmouth RC][dartmouth], [Edinburgh Informatics][edinburgh] |
 | A service acting for several users | A maintainer says such a service keeps the users' tokens itself and installs the right one before each operation, because a PAG holds one token per cell. A web-server module is described as switching AFS users per request | RELAYED, [openafs-info, 2016-11-17][altman-2016], [openafs-info, 2017-07-11][edgecombe-2017]. One gatherer found no documentation of this at all. NOT VERIFIED beyond the posts |
 | Containers each with their own tokens | A 2015 thread reports tokens shared across containers, with the view that they should not be if the container is the boundary | RELAYED, [openafs-info, 2015][info-2015] |
@@ -677,8 +680,9 @@ request arrives.
   [pam_keyinit(8)][pam-keyinit]). Its example says that adding the module
   to login entries starts each login session with its own session keyring
   and that this "will prevent keys from one session leaking into another
-  session for the same user" (INSPECTED, same page). Whether the new
-  keyring's permissions bear that out is the question below.
+  session for the same user" (INSPECTED, same page). That is a
+  statement about what a login starts with and its children inherit.
+  Deliberate access from another session is a separate question, below.
 - **Replacing one's own.** Any process can replace its own session
   keyring with a new empty one; no capability is mentioned (INSPECTED for
   the operation, [KEYCTL_JOIN_SESSION_KEYRING][keyctl-join]; INFERRED for
@@ -696,24 +700,44 @@ request arrives.
   (INSPECTED, [KEYCTL_SESSION_TO_PARENT][keyctl-parent], since 2.6.32).
   No operation read pushes a keyring onto an unrelated process (INFERRED
   from the operation list, [keyctl(2)][keyctl2]).
-- **Access by another process of the uid.** Joining by name is one route;
-  it is not the only one. Access to a key or keyring is by permission
-  mask, in four sets: possessor, user, group, other. A process that knows
-  a serial number can use whatever the user set grants a process of the
-  owning uid, including linking it into a keyring of its own, which gives
-  possession. The kernel page says of the key-creation operation that new
-  keys get all user permissions; that is a statement about that operation,
-  not about the keyring a login module makes (INSPECTED, [kernel keys
-  documentation][kdoc-keys]; [keyrings(7)][keyrings]; the consequence
-  INFERRED). The mask of the session keyring `pam_keyinit` makes, and of
-  one made by joining with no name, was not found (NOT VERIFIED). One
-  gatherer concludes keyrings group processes but do not hide keys within
-  a uid; the other leaves it on that mask. Both are kept.
-- **Why the mask matters even with no secret in the keyring.** C42 point
+- **Deliberate access by another process of the uid.** This is a
+  different question from the inheritance the example describes, and no
+  one keyring's mask settles it. Every key and every keyring has its own
+  owner and its own permission mask, in four sets: possessor, user, group,
+  other. The user set applies when the key's uid matches the caller's
+  filesystem uid, and the possessor set is added when the caller
+  possesses the key; in addition a security module may refuse by its
+  policy (INSPECTED, [keyrings(7)][keyrings]; [kernel keys
+  documentation][kdoc-keys]). Each route has its own checks (INSPECTED,
+  same pages):
+  - *joining a named session keyring*: search permission on that keyring
+    for the caller;
+  - *finding a key by search*: search permission on the key, and on each
+    keyring the search goes through; a keyring that does not grant it is
+    not recursed into;
+  - *by serial number*: the check of the operation used, on the object
+    named. Reading needs read permission on the key; linking it into a
+    keyring needs link permission on the key and write permission on the
+    destination keyring. A key linked into a keyring the caller possesses
+    is then possessed, subject to search permission.
+
+  So a process of the owning uid that knows a serial number can use
+  whatever the user set of that key grants, as far as policy allows
+  (INFERRED). The kernel page says of the key-creation operation that
+  new keys get all user permissions; that is a statement about that
+  operation, not about the keyring a login module makes. The masks of
+  the session keyring `pam_keyinit` makes, of one made by joining with no
+  name, and of a key placed in either, and the policy of any security
+  module on a tier-1 host, were not found (NOT VERIFIED). One gatherer
+  concludes keyrings group processes but do not hide keys within a uid;
+  the other leaves it on the unverified masks. Both are kept.
+- **Why this matters even with no secret in the keyring.** C42 point
   1 keeps tokens in the daemon, so a keyring would hold at most a marker
   of a scope. If another process of the uid can link or read that marker,
-  it can present it (INFERRED). Whether it can is the unverified mask
-  above.
+  it can present it (INFERRED). Whether it can depends, per route, on the
+  marker's own mask, on the masks of the keyrings on any search path to
+  it, on possession and on security policy, as above; none of these was
+  gathered (NOT VERIFIED).
 - **What a daemon can learn.** No operation takes a pid and returns that
   process's keyring; the special keyring ids refer to the caller (INSPECTED
   for the scoping, [kernel keys documentation][kdoc-keys]; INFERRED for the
@@ -971,9 +995,15 @@ still allows.
     (INFERRED from the sequence). A process in the parent user namespace
     whose effective uid owns the target's user namespace has every
     capability in it by the owner rule, so by documentation it passes
-    those steps even for a member that is not dumpable (INFERRED). The
-    owner rule is stated for the parent namespace only; a process of the
-    account in any other user namespace is not covered by it.
+    those steps even for a member that is not dumpable (INFERRED). Two
+    rules give a capability in a namespace to a process outside it, and
+    they are different (INSPECTED, [user_namespaces(7)][user-ns]): the
+    owner rule, stated for a process in the parent namespace whose
+    effective uid is the owner; and the rule that a process with a
+    capability in a user namespace has it in every child and further
+    descendant namespace, by which the page says the owner has all
+    capabilities in further descendants too. A process covered by
+    neither is given the capability by nothing read.
   - Joining has conditions of its own, separate from that check: a
     process cannot join a user namespace or a mount namespace while it
     shares filesystem attributes, such as its root directory, with another
@@ -996,18 +1026,35 @@ still allows.
   None of the joining conditions apply to it: the follower stays in its
   own namespaces and may be multithreaded (INFERRED). The check is the
   sequence given above, with its conditions:
-  - where follower and target are in one user namespace, as with a
-    namespace a login module made (below), no capability is needed if
-    the target's three uids and three gids match the follower's
-    filesystem ids, the target is dumpable, the follower's capabilities
-    cover the target's permitted ones, and no other security module
-    refuses (INFERRED);
-  - where the target is inside a user namespace the account made, the
-    capability module's step needs the ptrace capability in that
-    namespace. A follower in the parent user namespace whose effective
-    uid owns it has that by the owner rule (INFERRED); a follower of the
-    account in another user namespace is not covered by the owner rule,
-    and nothing read says it passes (NOT VERIFIED).
+  - *follower and target in the same user namespace.* This is so for a
+    mount namespace a login module made (below), and also when both are
+    inside one user namespace the account made, or when a scope has a
+    mount namespace of its own but no user namespace of its own. No
+    capability is needed if the target's three uids and three gids match
+    the follower's filesystem ids, the target is dumpable, the
+    follower's effective capabilities cover the target's permitted ones,
+    and no other security module refuses (INFERRED). A separate mount
+    namespace alone therefore does not bring in the capability
+    requirement;
+  - *follower and target in different user namespaces.* The capability
+    module's step then passes only with the ptrace capability in the
+    target's user namespace, and with it the id and dumpability steps
+    pass too. By the two rules above:
+    - a follower in the parent of the target's user namespace whose
+      effective uid owns that namespace has it, by the owner rule
+      (INFERRED);
+    - a follower that holds the capability in any ancestor of the
+      target's user namespace has it, by the descendant rule; that
+      includes the owner of an ancestor namespace, and a privileged
+      process in the initial one (INFERRED);
+    - a follower in an ancestor without the capability there and
+      without the owner match, in a sibling namespace, or in a
+      descendant of the target's, is given the capability by neither
+      rule, and without it the sequence denies (INFERRED). Whether such
+      a follower can hold it some other way was not found (NOT
+      VERIFIED).
+
+    Other security modules are asked in every case.
 
   Refusing entry to the namespace would not close this route.
 - **Using the FUSE path so reached: FUSE's own rule still applies.**
@@ -1101,22 +1148,52 @@ still allows.
   - each mount has a propagation type. Under a shared mount, a mount or
     unmount made immediately under it happens automatically under every
     other mount of its peer group, and those peers can be in other mount
-    namespaces; a private mount propagates nothing in or out; a slave
-    mount receives events and sends none;
+    namespaces; a private mount propagates nothing in or out; into a
+    slave mount events propagate from its master peer group, and events
+    under it do not propagate to that master. The page adds that a mount
+    can be a slave of one peer group and at the same time share events
+    with a peer group of its own, so a slave mount is not always silent:
+    events under it can still reach its own peers;
   - the type that matters is the parent mount's: the one the new mount
     is made immediately under. A new mount under a shared parent is
     itself shared; otherwise it is private;
-  - a new namespace's copied mounts keep their propagation types. The
-    kernel's default for a new mount is private in many cases, but the
-    page says systemd remounts everything shared at startup, so that
+  - what a new namespace's copied mounts are depends on user namespaces.
+    Each mount namespace has an owner user namespace. Where the new
+    mount namespace and the one it was copied from are owned by
+    different user namespaces, the page calls the new one "less
+    privileged" and says that in creating it "shared mounts are reduced
+    to slave mounts", so that what is mounted there "will not propagate
+    to more privileged mount namespaces". Where both are owned by the
+    same user namespace the page states no such reduction, and its
+    worked example, made that way, shows the copies with "the same
+    propagation types";
+  - the kernel's default for a new mount is private in many cases, but
+    the page says systemd remounts everything shared at startup, so that
     "on most modern systems" shared is the default in practice.
 
-  So whether a mount over `/afs` made inside a scope's namespace also
-  appears outside it, and whether a mount made outside appears inside,
-  depends on the propagation type of the parent mount there and on how
-  the namespace was set up (INFERRED). This is independent of the three
-  checks above: no entry and no link is involved. Two set-ups document
-  their own handling:
+  So the directions differ by how the scope's mount namespace was made
+  (INFERRED from these rules; not run):
+  - *owned by the same user namespace as its source*, as when a login
+    module in the initial user namespace makes it. A copy of a shared
+    mount is still shared, so a mount made immediately under it on
+    either side appears on the other, unless the set-up changes the
+    type (below);
+  - *owned by another user namespace*, as when the account makes a user
+    namespace and a mount namespace with it. The copies of shared mounts
+    are slaves. A mount over `/afs` made inside does not propagate to
+    the more privileged namespace it was copied from, by the page's
+    statement. A mount made outside, immediately under the master, can
+    still propagate in, since a slave receives. And a mount inside can
+    still propagate to peers of its own: other mounts sharing with the
+    one it is made under, which can be in further mount namespaces
+    copied from the less privileged one. Whether the reduction leaves a
+    copied mount any peers of its own at the start is not stated (NOT
+    VERIFIED).
+
+  In both cases the outcome for `/afs` also depends on the propagation
+  type of the mount it is made immediately under. This is independent of
+  the three checks above: no entry and no link is involved. Two set-ups
+  document their own handling:
   - `unshare`, since util-linux 2.27, sets propagation to private
     recursively in the new mount namespace unless told otherwise
     (INSPECTED, [unshare(1)][unshare1]; [mount_namespaces(7)][mount-ns]).
@@ -1264,11 +1341,11 @@ subsection.
 | Header uid, gid, pid | Fields in every header; not filled, zero or invalid on some requests; how often they name a caller is unverified | Not applicable: one uid | Not applicable | pid reuse; thread ids; zero values | Any FUSE |
 | Header extensions | A security context (the label for the object being created) and one group, on creates only | — | — | — | Flags offered by the kernel: v5.17, v6.3 |
 | `/proc` by pid | By lookup; general guidance documented, per-file rules for another uid open | Can hide (not dumpable; `hidepid` host-wide) | — | Exit and reuse before the first open; a held descriptor or pidfd is safe afterwards | pidfd: Linux 5.3; per thread: 6.9 |
-| Session keyring | No lookup by pid exists; the request-key upcall names the caller's keyrings on the control path only | Yes: a process can replace its own | Named: by search permission. Unnamed: not by name; by serial number as far as the permission mask allows, mask unverified. Parent's: under conditions | Destroyed with last process; serial unique only for the key's lifetime | Linux 2.6.10 |
+| Session keyring | No lookup by pid exists; the request-key upcall names the caller's keyrings on the control path only | Yes: a process can replace its own | Named: by search permission. Unnamed: not by name; by serial number as far as each operation's check on the key's own mask, and on a destination keyring's for a link, and security policy allow; masks and policy unverified. Parent's: under conditions | Destroyed with last process; serial unique only for the key's lifetime | Linux 2.6.10 |
 | POSIX session | By `/proc` or `getsid` | Yes, unless a process-group leader; a leader only through a child | No call to join | The id is a pid | POSIX |
 | Audit session id | By `/proc`; access rule open | No write interface documented; indirect change through the login uid unverified | No write interface documented | 32-bit serial; wrap, and inheritance by children, undocumented | Auditing in the kernel and PAM |
 | logind session scope / cgroup | By `/proc`; by logind's bus call, which takes a pid; or by libsystemd's calls, which take a pid, a pidfd or a connected socket (the socket form not for authorisation); cgroup namespaces change the view | A new command can be launched outside it; moving a running process depends on file permissions, unmeasured | By write access to the destination and the common ancestor: unmeasured for session scopes | Scope can outlive the login; user services are outside; threads can differ in a threaded subtree | cgroup v2 (4.5); systemd |
-| Connection per namespace | By which connection the request arrives on | By entering or making another namespace | Three separate checks (§2.7). Entry: permitted by the capability rules for a namespace the account made, to a process in the parent user namespace whose effective uid owns it; the joiner must be single-threaded and share no filesystem attributes. Without entry: the `/proc/<pid>/root` link, under a ptrace read check on the follower's filesystem ids against all three of the target's uids and gids, the target's dumpability, a capability comparison within one user namespace, and any security module; the ptrace capability in the target's user namespace passes all but the other modules. Use of the FUSE path so reached: FUSE's own rule. With `allow_other`, admitted from the mount's user namespace or a descendant, refused from an ancestor or a sibling, by the page's wording; without it, the owner test's outcome across user namespaces is unverified | Header ids may read zero; a copied or bound view is the same connection | User namespaces 3.8, and no distribution restriction; FUSE there 4.18 (one source) |
+| Connection per namespace | By which connection the request arrives on | By entering or making another namespace | Three separate checks (§2.7). Entry: permitted by the capability rules for a namespace the account made, to a process in the parent user namespace whose effective uid owns it; the joiner must be single-threaded and share no filesystem attributes. Without entry: the `/proc/<pid>/root` link, under a ptrace read check on the follower's filesystem ids against all three of the target's uids and gids, the target's dumpability, a capability comparison within one user namespace, and any security module; the ptrace capability in the target's user namespace passes all but the other modules. Use of the FUSE path so reached: FUSE's own rule. With `allow_other`, the ordinary gate admits from the mount's user namespace or a descendant and refuses from an ancestor or a sibling, by the page's wording; a module option documented on the same page gives the super-user's processes access regardless. Without `allow_other`, the owner test's outcome across user namespaces is unverified | Header ids may read zero; a copied or bound view is the same connection | User namespaces 3.8, and no distribution restriction; FUSE there 4.18 (one source) |
 | Group list | No (one group on creates) | By `setgroups`, with privilege | Needs privilege | — | — |
 | Security-module label | By `/proc` only. The create-time extension carries the new object's label, relation to the caller's unverified | Only as policy allows | Only as policy allows | Not gathered | An enforcing module; tier-1 defaults not gathered |
 | Peer credentials, pidfd of the peer | On a connection the process opens, not on a filesystem request | Not applicable | The socket can be passed on | Credentials: a snapshot at connect, listen or socket-pair creation, not naming a later holder of the socket. Peer pidfd: refers to the process those credentials report, so the same snapshot (RELAYED); that acquiring it has no pid-reuse race is INFERRED from that description (§2.9) | Peer pidfd: constants in the header from v6.5 |
@@ -1787,8 +1864,10 @@ alone (INSPECTED for O23's rule and rows; the consequence INFERRED).
 - Session keyring, POSIX session, systemd scope: each can be left, under
   the conditions in §2.3, §2.4 and §2.6. Whether leaving matters depends
   on what a process outside every scope gets, which is #275's P3 and P5.
-  A keyring's marker may be linkable by another process of the uid,
-  depending on an unverified mask (§2.3). A cgroup move by another
+  A keyring's marker may be linkable or readable by another process of
+  the uid, depending on the marker's own mask, the masks of the keyrings
+  searched, possession and security policy, all unverified (§2.3). A
+  cgroup move by another
   process is allowed wherever file permissions allow it (§2.6).
 - Audit session id: needs auditing and a PAM stack; the login uid follows
   `su`; batch jobs have the scheduler's; wrap and indirect change are
@@ -1825,8 +1904,9 @@ alone (INSPECTED for O23's rule and rows; the consequence INFERRED).
 4. The access rule for another uid reading `/proc/<pid>/status`, `cgroup`,
    `loginuid` and `sessionid`, file by file.
 5. Whether `pidfd_open` has a permission check the man page omits.
-6. The permission mask of the session keyring `pam_keyinit` makes, and of
-   an unnamed one; what account the request-key helper runs under.
+6. The permission masks of the session keyring `pam_keyinit` makes, of
+   an unnamed one, and of a key placed in either; what account the
+   request-key helper runs under.
 7. Inheritance of the audit session id; whether writing the login uid
    gives a new one; what happens when the counter wraps.
 8. Who owns the cgroup files that would let a process be moved between
