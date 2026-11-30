@@ -814,11 +814,8 @@ fn stage_of(
     file: &Path,
     typedefs: &str,
 ) -> Result<Stage, Error> {
-    let tokens = tokens_with_strings(source).map_err(|error| Error::SelfTest {
-        check: CHECK,
-        case: "reading the fixture",
-        found: vec![error.to_string()],
-    })?;
+    let tokens = tokens_with_strings(source)
+        .map_err(|error| Error::self_test(CHECK, "reading the fixture", vec![error.to_string()]))?;
     let mut found = Declarations::default();
     if let Err(error) = declarations(&tokens, "C", &mut found) {
         return Ok(Stage::Reader(error));
@@ -863,9 +860,5 @@ fn report(output: &mut dyn Write, line: impl std::fmt::Display) -> Result<(), Er
 }
 
 fn failure(case: &'static str, why: String) -> Error {
-    Error::SelfTest {
-        check: CHECK,
-        case,
-        found: vec![why],
-    }
+    Error::self_test(CHECK, case, vec![why])
 }

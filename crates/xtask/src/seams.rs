@@ -58,6 +58,7 @@
 //! constructors (`check-bans`) is the second net.
 
 mod census;
+mod fixtures;
 mod self_test;
 
 use std::cell::Cell;

@@ -30,6 +30,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
+#[cfg(test)]
+mod tests;
+
 /// The subprocess builder for repository automation: xtask runs cargo,
 /// git, rustup and the checks' tools. Coding standards rule 7 bans
 /// `std::process::Command` everywhere, since a subprocess can read the
@@ -87,6 +90,10 @@ impl Error {
             path: path.to_path_buf(),
             source,
         }
+    }
+
+    fn self_test(check: &'static str, case: &'static str, found: Vec<String>) -> Self {
+        Error::SelfTest { check, case, found }
     }
 
     fn check_status(command: &'static str, status: ExitStatus) -> Result<(), Self> {

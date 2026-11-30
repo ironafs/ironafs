@@ -219,14 +219,34 @@ fn declarations_refuse_what_c_cannot_be_compared_with() {
             "use core::ffi::c_long as c_int;",
             "line 1: a renaming import",
         ),
-        (
-            "mod core { pub mod ffi { pub type c_int = u8; } }",
-            "line 1: an item, import or generic parameter named `core`",
-        ),
     ] {
         let error = refused(source);
         assert!(error.starts_with(phrase), "{source}: {error}");
     }
+}
+
+const CORE_SHADOW: &str = "an item, import or generic parameter named `core`, under which \
+                          `core::...` in this crate could name something other than the \
+                          core crate (ADR 0005, point 6.7)";
+
+#[test]
+fn declarations_report_the_core_shadowing_rule_at_the_item() {
+    assert_eq!(refused("\nmod core {}"), format!("line 2: {CORE_SHADOW}"));
+}
+
+#[test]
+fn compiled_source_reports_the_core_shadowing_rule_at_the_item() {
+    let file = std::path::Path::new("src").join("wrapper.rs");
+    assert_eq!(
+        super::compiled_source_problem(&file, "\nmod core {}"),
+        Some(format!("{}:2: {CORE_SHADOW}", file.display()))
+    );
+}
+
+#[test]
+fn c11_compiler_supplies_the_shared_standard_flag() {
+    let compiler = super::c11_compiler();
+    assert_eq!(compiler.get_args().collect::<Vec<_>>(), ["-std=c11"]);
 }
 
 #[test]
@@ -678,6 +698,42 @@ const MUSL: &str = "aarch64-unknown-linux-musl";
 fn at_file(file: &str) -> String {
     let path = std::path::Path::new("src").join("row").join(file);
     format!("{}: ", path.display())
+}
+
+#[test]
+fn row_file_domains_select_declarations_and_identifiers_by_identity() {
+    let root = crate::fixture::fresh_dir(&std::env::temp_dir(), "abi-row-domains").unwrap();
+    let mut read = std::collections::BTreeSet::new();
+    for (path, source) in [
+        ("src/row/abi.rs", "const DECLARED: u8 = 1;"),
+        ("src/row.rs", "const WRAPPER: u8 = 2;"),
+        ("src/row_extra/abi.rs", "const DISTRACTOR: u8 = 3;"),
+    ] {
+        let file = std::path::PathBuf::from(path);
+        crate::fixture::write_file(&root.join(&file), source).unwrap();
+        read.insert(file);
+    }
+    let declarations = super::row_declarations(&root, "row", &read, GLIBC);
+    let identifiers = super::row_identifiers(&root, "row", &read);
+    crate::fixture::remove_dir(&root).unwrap();
+
+    let declared: Vec<_> = declarations
+        .unwrap()
+        .unwrap()
+        .constants
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(
+        (declared, identifiers.unwrap().unwrap()),
+        (
+            vec!["DECLARED".to_owned()],
+            ["1", "2", "DECLARED", "WRAPPER", "const", "u8"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        )
+    );
 }
 
 #[test]

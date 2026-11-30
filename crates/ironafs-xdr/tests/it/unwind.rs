@@ -16,6 +16,7 @@ use ironafs_xdr::{
     Classified, Encode, Encoder, Error, ErrorKind, Message, MessageType, Sizer, encode_into,
 };
 
+use crate::support::assert_empty_in_place;
 use crate::support::heap::{boxed, with_capacity};
 
 /// Room for any test buffer's capacity and more.
@@ -113,8 +114,7 @@ fn a_caught_unwind_leaves_the_count_of_what_the_component_wrote() {
     let error = encode_into(&Catcher(Bomb(1)), &mut out).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::MessageTooLarge, "{error}");
     assert_eq!(error.name(), Some("test.unwind"));
-    assert_eq!(out, []);
-    assert_eq!((out.as_ptr(), out.capacity()), before);
+    assert_empty_in_place(&out, before);
 }
 
 #[test]
@@ -126,6 +126,5 @@ fn an_unwind_out_of_the_encoder_leaves_the_buffer_empty_in_place() {
         encode_into(&Lone(Bomb(words)), &mut out)
     }));
     assert!(caught.is_err(), "the unwind reaches the caller");
-    assert_eq!(out, []);
-    assert_eq!((out.as_ptr(), out.capacity()), before);
+    assert_empty_in_place(&out, before);
 }

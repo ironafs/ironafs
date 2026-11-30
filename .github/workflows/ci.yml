@@ -134,8 +134,10 @@ jobs:
         # Each glibc target must report passed: a MISSING line exits 0 but
         # proves nothing. The musl targets are proved in their os-linux lanes.
         run: |
-          cargo --locked xtask check-wipe > check-wipe.log
+          status=0
+          cargo --locked xtask check-wipe > check-wipe.log || status=$?
           cat check-wipe.log
+          test "$status" -eq 0
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
             grep -q "^$target: passed: " check-wipe.log
           done
@@ -292,6 +294,7 @@ jobs:
         linux_udp6::tests::kernel::a_port_held_by_another_ipv6_socket_is_in_use_and_nothing_stays_open
         linux_statvfs::tests::kernel::the_answer_for_proc_is_what_stat_says
         linux_statvfs::tests::kernel::the_answer_for_the_root_and_temporary_directories_is_what_stat_says
+        linux_statvfs::tests::kernel::a_descriptor_that_is_not_a_directory_s_is_refused_and_nothing_stays_open
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -323,8 +326,10 @@ jobs:
           install -m 0755 cargo-nextest "$cargo_bin/cargo-nextest"
       - name: Run ironafs-os's tests on the target, real system calls included
         run: |
-          cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 --no-tests fail --locked > nextest.log 2>&1
+          status=0
+          cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 --no-tests fail --locked > nextest.log 2>&1 || status=$?
           cat nextest.log
+          test "$status" -eq 0
           for test in $NATIVE_TESTS; do
             module="${test%%::*}"
             if [[ " $WITHHELD " == *" ${module//_/-} "* ]]; then
@@ -340,13 +345,17 @@ jobs:
         # sets the option, since no site of ADR 0005 does.
         run: |
           test=linux_fdpass::tests::kernel::a_pidfd_the_kernel_installs_is_closed_and_the_message_refused
-          cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 --no-tests fail --locked --run-ignored only -E "test(=$test)" > pidfd.log 2>&1 || { cat pidfd.log; exit 1; }
+          status=0
+          cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 --no-tests fail --locked --run-ignored only -E "test(=$test)" > pidfd.log 2>&1 || status=$?
           cat pidfd.log
+          test "$status" -eq 0
           grep -Eq "PASS .* ironafs-os $test\$" pidfd.log
       - name: Prove mem-wipe's stores survive the release profile on the target
         run: |
-          cargo --locked xtask check-wipe > check-wipe.log
+          status=0
+          cargo --locked xtask check-wipe > check-wipe.log || status=$?
           cat check-wipe.log
+          test "$status" -eq 0
           grep -q "^$TARGET: passed: " check-wipe.log
       - name: Lint ironafs-os for the target, its C library's declarations included
         env:
@@ -356,8 +365,10 @@ jobs:
         env:
           CC: ${{ matrix.cc || 'cc' }}
         run: |
-          cargo --locked xtask check-abi --target "$TARGET" > check-abi.log
+          status=0
+          cargo --locked xtask check-abi --target "$TARGET" > check-abi.log || status=$?
           cat check-abi.log
+          test "$status" -eq 0
           prefix="check-abi: $TARGET: "
           summary_prefix="${prefix}the system's C compiler accepted "
           test "$(grep -c "^$summary_prefix" check-abi.log)" -eq 1
@@ -385,11 +396,15 @@ jobs:
         # planted file added to that build's file list).
         if: matrix.cc == 'musl-gcc'
         run: |
-          cargo --locked xtask check-os > check-os.log
+          status=0
+          cargo --locked xtask check-os > check-os.log || status=$?
           cat check-os.log
+          test "$status" -eq 0
           grep -Eq "^check-os: .* on [^;]*${TARGET}[,;]" check-os.log
-          cargo --locked xtask check-os --self-test > check-os-self-test.log
+          status=0
+          cargo --locked xtask check-os --self-test > check-os-self-test.log || status=$?
           cat check-os-self-test.log
+          test "$status" -eq 0
           grep -qx "caught: a site planted for a musl target alone (synthetic input: added to its build's file list): $TARGET" check-os-self-test.log
       - name: Run linux-udp6's sandbox test under a filter that denies AF_INET6
         # systemd's RestrictAddressFamilies answers a denied family's
@@ -403,10 +418,12 @@ jobs:
               if item.get("reason") == "compiler-artifact" and item.get("executable") and item.get("profile", {}).get("test"):
                   print(item["executable"])')
           test -x "$binary"
+          status=0
           sudo systemd-run --quiet --wait --pipe --collect -p User="$(id -un)" -p RestrictAddressFamilies='~AF_INET6' \
             "$binary" --ignored --exact linux_udp6::tests::kernel::a_sandbox_that_denies_the_family_is_unsupported \
-            > sandbox.log 2>&1 || { cat sandbox.log; exit 1; }
+            > sandbox.log 2>&1 || status=$?
           cat sandbox.log
+          test "$status" -eq 0
           grep -q '^test result: ok\. 1 passed;' sandbox.log
       - name: Run the filesystem tests of linux-statvfs on filesystems made for them
         # A tmpfs of one mebibyte, and an ext4 that reserves 5% for its
@@ -418,25 +435,42 @@ jobs:
           mkfs.ext4 -q -m 5 "$RUNNER_TEMP/reserved.img"
           sudo mount -o loop "$RUNNER_TEMP/reserved.img" /mnt/ironafs-reserved
           sudo chmod 1777 /mnt/ironafs-reserved
+          status=0
           IRONAFS_OS_TEST_TMPFS=/mnt/ironafs-tmpfs IRONAFS_OS_TEST_RESERVED=/mnt/ironafs-reserved \
             cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 --no-tests fail --locked \
-            --run-ignored only -E 'test(/^linux_statvfs::/)' > statvfs.log 2>&1 || { cat statvfs.log; exit 1; }
+            --run-ignored only -E 'test(/^linux_statvfs::/)' > statvfs.log 2>&1 || status=$?
           cat statvfs.log
-          grep -q ' 2 passed' statvfs.log
+          test "$status" -eq 0
+          for test in \
+            linux_statvfs::tests::kernel::a_filesystem_that_reserves_blocks_answers_only_the_unprivileged_share \
+            linux_statvfs::tests::kernel::a_tmpfs_of_known_size_measures_its_size_empty_and_nothing_full; do
+            grep -Eq "PASS .* ironafs-os $test\$" statvfs.log
+          done
       - name: Run linux-udp6's kernel tests at bindv6only 0 and at 1, each in a network namespace of its own
         # The value is set in the namespace and checked from inside the test
         # run (an ignored test), so the port-sharing cases are known to have
         # run at 0, where only IPV6_V6ONLY lets them pass.
         run: |
           for value in 0 1; do
+            status=0
             sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
               "TARGET=$TARGET" "IRONAFS_OS_TEST_BINDV6ONLY=$value" unshare --net -- sh -c '
                 sysctl -q -w net.ipv6.bindv6only="$IRONAFS_OS_TEST_BINDV6ONLY" && ip link set lo up &&
                 cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 --no-tests fail \
                   --locked --run-ignored all -E "test(/^linux_udp6::tests::kernel::/) - test(/sandbox/)"' \
-              > "udp6-$value.log" 2>&1 || { cat "udp6-$value.log"; exit 1; }
+              > "udp6-$value.log" 2>&1 || status=$?
             cat "udp6-$value.log"
-            grep -q ' 7 passed' "udp6-$value.log"
+            test "$status" -eq 0
+            for test in \
+              linux_udp6::tests::kernel::an_ipv4_socket_bound_first_shares_its_port_with_this_one \
+              linux_udp6::tests::kernel::this_socket_bound_first_shares_its_port_with_an_ipv4_socket \
+              linux_udp6::tests::kernel::a_port_held_by_another_ipv6_socket_is_in_use_and_nothing_stays_open \
+              linux_udp6::tests::kernel::a_scoped_address_opens_no_descriptor \
+              linux_udp6::tests::kernel::the_socket_is_close_on_exec_and_carries_datagrams \
+              linux_udp6::tests::kernel::the_socket_takes_no_ipv4_traffic \
+              linux_udp6::tests::kernel::the_namespace_s_bindv6only_is_the_one_this_run_set; do
+              grep -Eq "PASS .* ironafs-os $test\$" "udp6-$value.log"
+            done
           done
 
   os-linux-glibc-2-28:
@@ -487,10 +521,14 @@ jobs:
         unix_nodump::tests::kernel::disable_dumps_reads_back_not_dumpable_and_zeroes_both_core_limits
         linux_dontdump::tests::secret_buffer_new_advises_its_whole_block_through_the_call
         linux_peercred::tests::kernel::peer_credentials_of_a_socket_pair_name_this_process_s_effective_ids
+        linux_peercred::tests::kernel::peer_credentials_refuse_a_listener_wrapped_as_a_stream
+        linux_peercred::tests::kernel::peer_credentials_refuse_a_reconnected_datagram_socket_of_a_pair
         linux_fdpass::tests::kernel::one_descriptor_arrives_close_on_exec_and_nothing_else_stays_open
+        linux_fdpass::tests::kernel::three_descriptors_are_truncated_and_what_was_delivered_is_closed
         linux_udp6::tests::kernel::an_ipv4_socket_bound_first_shares_its_port_with_this_one
         linux_udp6::tests::kernel::a_port_held_by_another_ipv6_socket_is_in_use_and_nothing_stays_open
         linux_statvfs::tests::kernel::the_answer_for_proc_is_what_stat_says
+        linux_statvfs::tests::kernel::the_answer_for_the_root_and_temporary_directories_is_what_stat_says
         linux_statvfs::tests::kernel::a_descriptor_that_is_not_a_directory_s_is_refused_and_nothing_stays_open
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -546,16 +584,20 @@ jobs:
           done
       - name: Run ironafs-os's doctests on glibc 2.28
         run: |
-          "$HOME/.cargo/bin/cargo" test -p ironafs-os --doc --target "$TARGET" --locked > doc.log 2>&1 || { cat doc.log; exit 1; }
+          status=0
+          "$HOME/.cargo/bin/cargo" test -p ironafs-os --doc --target "$TARGET" --locked > doc.log 2>&1 || status=$?
           cat doc.log
+          test "$status" -eq 0
           grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' doc.log
       - name: Prove the declarations against glibc 2.28's headers
         # The lane requires partial evidence for linux-fdpass with only
         # SCM_PIDFD missing and complete evidence for every other row
         # (ADR 0005, sheet 14).
         run: |
-          "$HOME/.cargo/bin/cargo" --locked xtask check-abi --target "$TARGET" --legacy-glibc-2-28 > check-abi.log
+          status=0
+          "$HOME/.cargo/bin/cargo" --locked xtask check-abi --target "$TARGET" --legacy-glibc-2-28 > check-abi.log || status=$?
           cat check-abi.log
+          test "$status" -eq 0
           prefix="check-abi: $TARGET: "
           summary_prefix="${prefix}the system's C compiler accepted "
           test "$(grep -c "^$summary_prefix" check-abi.log)" -eq 1
@@ -599,8 +641,10 @@ jobs:
           MIRIFLAGS: -Zmiri-permissive-provenance
         run: |
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
-            cargo +nightly-2026-11-01 miri test --locked -p ironafs-os --lib --target "$target" > "miri-$target.log" 2>&1
+            status=0
+            cargo +nightly-2026-11-01 miri test --locked -p ironafs-os --lib --target "$target" > "miri-$target.log" 2>&1 || status=$?
             cat "miri-$target.log"
+            test "$status" -eq 0
             grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "miri-$target.log"
             for test in \
               linux_clock::tests::read_clock_boot_advances_and_never_goes_back \
