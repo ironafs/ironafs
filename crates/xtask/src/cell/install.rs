@@ -430,11 +430,13 @@ fn left_behind(
 /// no apt source is listed there. That configuration check reads only the
 /// settings `archive::check_apt_config` names: the source, list and
 /// download directories at their defaults, no root or one tool's own
-/// directories, peer and host verification not turned off, no unsigned or
-/// weakly signed archive accepted, no proxy or TLS material, and no hook
-/// beyond the image's own. It does not read where apt finds its signature
-/// verifier, its methods or `dpkg` (the `Dir::Bin` settings), so it does
-/// not establish that signature verification is intact. These checks
+/// directories, peer and host verification not turned off, none of the
+/// options that let apt accept an unsigned, insecure or weakly signed
+/// archive turned on, no proxy or TLS material, and no hook beyond the
+/// image's own. It reads settings, not what apt accepts. It does not read
+/// where apt finds its signature verifier, its methods or `dpkg` (the
+/// top-level `Dir::Bin` settings), so it does not establish that
+/// signature verification is intact. These checks
 /// observe the live builder, not the committed image, and do not inspect
 /// trust material such as keyrings at their existing paths. Every
 /// container and image is recorded in `state` before it is created.
