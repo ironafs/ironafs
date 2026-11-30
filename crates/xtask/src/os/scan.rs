@@ -38,6 +38,7 @@
 //! gate) to hold no site and be no row's module; and each gated import to
 //! name a module behind the same form.
 
+use super::allowlist::allowlist_range;
 use crate::rust_source::{Token, TokenKind, core_shadows, ident, matching, punct};
 
 #[cfg(test)]
@@ -791,25 +792,4 @@ fn is_test_gate(tokens: &[Token], index: usize) -> bool {
         && ident(at(5)) == Some("mod")
         && ident(at(6)) == Some("tests")
         && punct(at(7)) == Some(';')
-}
-
-/// The token range of the crate root's target allowlist: the attribute
-/// `#[cfg(not(any(...)))]` directly before the first `compile_error`.
-pub(crate) fn allowlist_range(tokens: &[Token]) -> Option<std::ops::Range<usize>> {
-    let call = tokens
-        .iter()
-        .position(|token| ident(Some(token)) == Some("compile_error"))?;
-    let close = call.checked_sub(1)?;
-    if punct(tokens.get(close)) != Some(']') {
-        return None;
-    }
-    let open = (0..close)
-        .rev()
-        .find(|&open| matching(tokens, open, '[', ']') == Some(close))?;
-    let hash = open.checked_sub(1)?;
-    let shape = punct(tokens.get(hash)) == Some('#')
-        && ident(tokens.get(open + 1)) == Some("cfg")
-        && punct(tokens.get(open + 2)) == Some('(')
-        && ident(tokens.get(open + 3)) == Some("not");
-    shape.then_some(hash..call)
 }

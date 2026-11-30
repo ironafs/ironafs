@@ -86,6 +86,7 @@ use std::process::Output;
 
 use crate::metadata::{self, Workspace};
 use crate::os::inventory::{Code, Row, withheld_on_musl};
+use crate::os::scan::CORE;
 use crate::os::{self, Built};
 use crate::rust_source::{self, Token, TokenKind, ident, matching, punct};
 use crate::{Command, Error};
@@ -229,10 +230,7 @@ pub(crate) fn declarations(
     found: &mut Declarations,
 ) -> Result<(), String> {
     if let Some(line) = rust_source::core_shadows(tokens).first() {
-        return Err(format!(
-            "line {line}: an item, import or generic parameter named `core`, under which \
-             `core::ffi` would not be the core crate's"
-        ));
+        return Err(format!("line {line}: {CORE}"));
     }
     if let Some(token) = tokens.iter().enumerate().find_map(|(at, token)| {
         (ident(Some(token)) == Some("mod") && !token.raw && punct(tokens.get(at + 2)) == Some('{'))
@@ -1221,9 +1219,8 @@ pub(crate) fn header_macros(
     file: &Path,
 ) -> Result<Result<std::collections::BTreeSet<String>, String>, Error> {
     crate::fixture::write_file(file, &preamble(row, &scan_defines(defines), headers, model))?;
-    let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
-    let output = Command::new(compiler)
-        .args(["-std=c11", "-E", "-dM"])
+    let output = c11_compiler()
+        .args(["-E", "-dM"])
         .arg(file)
         .output()
         .map_err(Error::io("run the C preprocessor"))?;
@@ -1237,6 +1234,14 @@ pub(crate) fn header_macros(
         )));
     }
     Ok(Ok(object_macros(&String::from_utf8_lossy(&output.stdout))))
+}
+
+/// The C compiler and language standard for preprocessing and assertions.
+fn c11_compiler() -> Command {
+    let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+    let mut command = Command::new(compiler);
+    command.arg("-std=c11");
+    command
 }
 
 /// Compiles `source` with the platform's C compiler (`$CC`, or `cc`),
@@ -1264,9 +1269,8 @@ pub(crate) fn compile(source: &str, file: &Path) -> Result<Result<(), String>, E
 /// to be parsed by the qualified-name probe.
 fn compile_output(source: &str, file: &Path, pin_diagnostics: bool) -> Result<Output, Error> {
     crate::fixture::write_file(file, source)?;
-    let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
-    let mut command = Command::new(compiler);
-    command.args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-fsyntax-only"]);
+    let mut command = c11_compiler();
+    command.args(["-Wall", "-Wextra", "-Werror", "-fsyntax-only"]);
     if pin_diagnostics {
         command.arg("-fdiagnostics-color=never").env("LC_ALL", "C");
     }
@@ -1475,9 +1479,11 @@ fn row_declarations(
     target: &str,
 ) -> Result<Result<Declarations, String>, Error> {
     let abi = abi_of(DataModel::of(target));
-    let directory = Path::new("src").join(module);
     let mut files = Vec::new();
-    for file in read.iter().filter(|file| file.starts_with(&directory)) {
+    for file in read
+        .iter()
+        .filter(|file| os::in_module_directory(file, module))
+    {
         let path = crate_dir.join(file);
         let text = fs::read_to_string(&path).map_err(Error::path_io("read source file", &path))?;
         let tokens = match rust_source::tokens_with_strings(&text) {
@@ -1629,13 +1635,8 @@ fn row_identifiers(
     module: &str,
     read: &std::collections::BTreeSet<PathBuf>,
 ) -> Result<Result<std::collections::BTreeSet<String>, String>, Error> {
-    let root = Path::new("src").join(format!("{module}.rs"));
-    let directory = Path::new("src").join(module);
     let mut used = std::collections::BTreeSet::new();
-    for file in read
-        .iter()
-        .filter(|file| **file == root || file.starts_with(&directory))
-    {
+    for file in read.iter().filter(|file| os::in_module(file, module)) {
         let path = crate_dir.join(file);
         let text = fs::read_to_string(&path).map_err(Error::path_io("read source file", &path))?;
         match rust_source::tokens(&text) {
@@ -1771,17 +1772,8 @@ fn check_target(
     for file in &read {
         let path = crate_dir.join(file);
         let text = fs::read_to_string(&path).map_err(Error::path_io("read source file", &path))?;
-        match rust_source::tokens(&text) {
-            Ok(tokens) => {
-                if let Some(line) = rust_source::core_shadows(&tokens).first() {
-                    violations.push(format!(
-                        "{}:{line}: an item, import or generic parameter named `core`, under \
-                         which `core::ffi` would not be the core crate's",
-                        file.display()
-                    ));
-                }
-            }
-            Err(error) => violations.push(format!("{}: {error}", file.display())),
+        if let Some(problem) = compiled_source_problem(file, &text) {
+            violations.push(problem);
         }
     }
     for row in &inventory.rows {
@@ -1819,6 +1811,15 @@ fn check_target(
         "check-abi: {target}: the system's C compiler accepted {}",
         checked.join("; ")
     ))
+}
+
+fn compiled_source_problem(file: &Path, text: &str) -> Option<String> {
+    match rust_source::tokens(text) {
+        Ok(tokens) => rust_source::core_shadows(&tokens)
+            .first()
+            .map(|line| format!("{}:{line}: {CORE}", file.display())),
+        Err(error) => Some(format!("{}: {error}", file.display())),
+    }
 }
 
 /// What the check found for one row.

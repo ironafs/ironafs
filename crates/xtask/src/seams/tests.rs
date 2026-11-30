@@ -4,9 +4,9 @@
 //! Tests for the seam checks on sources held in memory, and for the
 //! self-test's planted cases.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::{Sampling, SourceFile, Violation, check, renamed_dependencies, self_test, source_file};
+use super::{Sampling, SourceFile, Violation, check, fixtures, renamed_dependencies, self_test};
 use crate::metadata::Member;
 
 const SAMPLING: &[Sampling] = &[Sampling {
@@ -15,7 +15,7 @@ const SAMPLING: &[Sampling] = &[Sampling {
 }];
 
 fn core_file(source: &str) -> SourceFile {
-    source_file("core-crate", "src/time.rs", false, false, source).unwrap()
+    fixtures::core("core-crate", source).unwrap()
 }
 
 const CONTROL: &str = "
@@ -31,7 +31,11 @@ pub fn serve(clock: &dyn Clock, request: &Request, d: Duration) -> Result<Deadli
 
 #[test]
 fn deadline_check_passes_the_control() {
-    assert_eq!(check(&[core_file(CONTROL)], SAMPLING), []);
+    let file = core_file(CONTROL);
+    assert_eq!(file.krate, "core-crate");
+    assert_eq!(file.path, Path::new("src/time.rs"));
+    assert!(!file.pure && !file.lib_root);
+    assert_eq!(check(&[file], SAMPLING), []);
 }
 
 #[test]
@@ -93,7 +97,7 @@ fn deadline_check_ignores_cfg_test_items() {
 }
 
 fn pure_file(krate: &str, path: &str, source: &str) -> SourceFile {
-    source_file(krate, path, true, path == "src/lib.rs", source).unwrap()
+    fixtures::pure(krate, path, source).unwrap()
 }
 
 #[test]
@@ -110,6 +114,13 @@ fn pure_check_passes_definitions_and_root_reexports() {
             "pub trait Clock: Send + Sync {\n    fn boot(&self) -> u64;\n}\npub trait Rng { fn fill(&self); }\n",
         ),
     ];
+    let [root, seam] = &files;
+    assert_eq!(root.krate, "ironafs-time");
+    assert_eq!(root.path, Path::new("src/lib.rs"));
+    assert_eq!(seam.krate, "ironafs-time");
+    assert_eq!(seam.path, Path::new("src/seam.rs"));
+    assert!(root.pure && root.lib_root);
+    assert!(seam.pure && !seam.lib_root);
     assert_eq!(check(&files, SAMPLING), []);
 }
 
@@ -299,8 +310,7 @@ fn deadline_check_refuses_a_from_other_than_the_parameter() {
 #[test]
 fn deadline_check_covers_ironafs_time_outside_the_two_definitions() {
     let definitions = "impl Deadline {\n    pub fn boot_after(now: &Stamp, from: &Stamp, d: Duration) -> Result<Self, DeadlineError> { todo() }\n    pub fn awake_after(now: &Stamp, from: &Stamp, d: Duration) -> Result<Self, DeadlineError> { todo() }\n}\n";
-    let time =
-        |source: &str| source_file("ironafs-time", "src/wait.rs", true, false, source).unwrap();
+    let time = |source: &str| pure_file("ironafs-time", "src/wait.rs", source);
     assert_eq!(check(&[time(definitions)], SAMPLING), []);
     let helper = format!(
         "{definitions}pub fn deadline(now: &Stamp, from: &Stamp, d: Duration) -> Result<Deadline, DeadlineError> {{ Deadline::boot_after(now, from, d) }}\n"
@@ -329,11 +339,7 @@ fn seams_check_refuses_a_path_attribute() {
 }
 
 fn time_error_enum() -> SourceFile {
-    pure_file(
-        "ironafs-time",
-        "src/wait.rs",
-        "pub enum DeadlineError { Clock(u8), Overflow }\n",
-    )
+    fixtures::time_error_enum().unwrap()
 }
 
 #[test]
@@ -366,8 +372,21 @@ fn pure_check_refuses_a_rooted_path_through_an_enum_named_like_a_home_crate() {
 #[test]
 fn pure_check_refuses_a_home_enum_path_that_is_not_imported() {
     // The name could be a renamed dependency, not the enum.
+    let error = time_error_enum();
+    assert_eq!(error.krate, "ironafs-time");
+    assert_eq!(error.path, Path::new("src/wait.rs"));
+    assert!(error.pure && !error.lib_root);
+    let names: Vec<_> = error
+        .tokens
+        .iter()
+        .filter_map(|token| crate::rust_source::ident(Some(token)))
+        .collect();
+    assert_eq!(
+        names,
+        ["pub", "enum", "DeadlineError", "Clock", "u8", "Overflow"]
+    );
     let files = [
-        time_error_enum(),
+        error,
         pure_file(
             "ironafs-rx",
             "src/endpoint.rs",
