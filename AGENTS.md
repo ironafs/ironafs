@@ -62,25 +62,10 @@ Spec first: a new phase starts with an ADR or spec, not code.
     `docs/provenance.md` row in the same commit.
 - **Names.** Never use "OpenAFS" or "AuriStor" in a product, crate or package
   name. "AFS client" and "works with OpenAFS cells" are fine as descriptions.
-- **Untrusted input.** Input is untrusted when a party outside the
-  consumer's trust boundary can supply or influence it in supported use
-  (coding standards rule 1): fileserver replies, callbacks, XDR, local IPC
-  requests, client configuration, and externally influenced fields in tool
-  output or generated files, in `xtask` as much as in the client. No
-  `unwrap`, `expect`, `panic` or indexing reachable from it, and its
-  parsers, decoders and validators get property tests and a fuzz target
-  (rule 15). Repository automation may trust only what is committed to the
-  checkout its own code is built from, what the operator types at their own
-  terminal, and what is computed from those alone. Files committed to any
-  other checkout are untrusted to it: a pull request's head is never
-  trusted by a checker built from `main` or elsewhere, and a check that
-  gates a change trusts that change's files only when its code and its
-  configuration both come from that change's checkout; one configured from
-  elsewhere reads them as untrusted. A pull-request description and a
-  tool's report of something it fetched are never trusted, and nor is
-  `cargo metadata`'s report, `--locked` or not, since it carries registry
-  manifests' fields. Registry data is not trusted unless the reader takes
-  it from a committed lock file. Tests may use them (`clippy.toml`).
+- **Untrusted input.** No `unwrap`, `expect`, `panic` or indexing reachable
+  from it; tests may use them (`clippy.toml`). Coding standards rule 1
+  decides what input is untrusted, in `xtask` as much as in the client,
+  and rule 15 decides which readers need property tests and a fuzz target.
 - **`unsafe`** is forbidden workspace-wide. A crate that needs it (FSKit, SSPI or
   other OS bindings) gets an ADR first, then named `// SAFETY:` sites.
 - **Reuse and neighbours.** New code reuses what exists and reads like the code

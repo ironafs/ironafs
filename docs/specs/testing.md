@@ -269,13 +269,13 @@ it is broken.
    names the issue.
 6. **Fuzz targets:** `fuzz/fuzz_targets/<crate>_<subject>.rs` (rule 20).
    Tracked seeds are under `fuzz/seeds/<target>/`. A decoder's seeds
-   (5.2.1) are built from its golden vectors and reject corpus. A
-   repository-automation target's seeds are built from its parser's
-   accepted and rejected fixtures (coding standards rule 15). The runner
-   passes the engine its working corpus directory and its crash-output
-   prefix explicitly, both under paths git ignores, so a crash input is
-   never committed or published by accident. By default the engine writes a crash input to its working
-   directory, under a prefix an option sets `[E44: CONFIRMED]`.
+   (5.2.1) are built from its golden vectors and reject corpus; a
+   repository-automation target's seeds follow coding standards rule 15.
+   The runner passes the engine its working corpus directory and its
+   crash-output prefix explicitly, both under paths git ignores, so a
+   crash input is never committed or published by accident. By default
+   the engine writes a crash input to its working directory, under a
+   prefix an option sets `[E44: CONFIRMED]`.
 7. **Simulator scenarios** and their seed lists live in `ironafs-sim`'s
    library, so the replay command and the tests call the same function.
 8. **Benchmarks:** `benches/<name>/main.rs` with `harness = false`
@@ -293,17 +293,9 @@ item that does not apply says why in one line. Ids are stable.
 
 #### 5.2.1 Decoders and encoders (every client wire, IPC, configuration and on-disk codec)
 
-These are the client's codecs. Repository automation's formats, the
-source and build formats it reads and its own state files, are under
-coding standards rule 15, not this section. Whether a field there is
-trusted follows rule 1: only files committed to the checkout the
-automation is built from are. A check that gates a pull request reads
-the pull request's files as untrusted unless its code and its
-configuration both come from that pull request's own checkout. A
-reader of untrusted input, and a reader of trusted input that rule 9, an
-ADR or a specification requires a fuzz target for, has property tests
-and a fuzz target seeded from its fixtures (5.1, point 6). Only a reader that is neither has property tests
-or independent fixtures alone.
+These are the client's codecs. This section does not apply to repository
+automation's formats: coding standards rule 1 decides whether their
+readers' input is untrusted, and rule 15 which tests those readers need.
 
 - **D1 Golden vectors** from the specification, derived by hand or from a
   reduced black-box capture, never a standard's example bytes reused as

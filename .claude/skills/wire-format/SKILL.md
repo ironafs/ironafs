@@ -1,16 +1,14 @@
 ---
 name: wire-format
-description: Use whenever creating or changing a wire format or one of the client's persistent state formats (coding standards rule 9) — Rx packets and headers, XDR encoders and decoders, RPC interface definitions, callback messages, token or key formats, and any cache format on disk. Repository automation's formats are under rule 15 instead. Triggers on "format", "encoding", "decode", "parse", "serialize", "XDR", "Rx packet", "new field", "wire message", "on-disk", "cache format".
+description: Use whenever creating or changing a format that coding standards rule 9 covers — Rx packets and headers, XDR encoders and decoders, RPC interface definitions, callback messages, token or key formats, and any cache format on disk. Triggers on "format", "encoding", "decode", "parse", "serialize", "XDR", "Rx packet", "new field", "wire message", "on-disk", "cache format".
 ---
 
 # Wire and on-disk formats
 
 IronAFS reads bytes from fileservers it does not control, and may one day
-keep caches it promises to read in later versions. Every change to a wire
-format or to the client's persistent state formats follows this skill.
-Coding standards rules 1–3 and 9 apply too. Repository automation's
-formats, the source and build formats it reads and its own state files,
-are under rule 15 instead.
+keep caches it promises to read in later versions. Every change to a
+format that coding standards rule 9 covers follows this skill; rule 9
+says which formats those are. Rules 1–3 and 9 apply too.
 
 ## Decoding
 
@@ -49,10 +47,7 @@ are under rule 15 instead.
    their invariants.
 3. **A fuzz target** for the decoder, in the top-level `fuzz/` crate
    (coding standards rule 20). Fuzzing needs nightly Rust and runs on Linux
-   and macOS. A format only repository automation reads is rule 15's
-   instead: when its input is untrusted (rule 1), or rule 9, an ADR or a
-   specification requires a target for it, its reader has property tests
-   and a fuzz target seeded from its fixtures.
+   and macOS.
 4. **A reject corpus:** inputs that must fail, each with the reason.
 5. **Golden vectors with independent expected bytes**, derived from the spec,
    or from captures reduced to what the test needs, with synthetic identities

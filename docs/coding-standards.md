@@ -26,9 +26,15 @@ number and is marked retired; new rules are appended.
      built from.** It may trust a field only when a file committed to that
      same checkout sets it, the operator types it at their own terminal, or
      this repository's code or a local tool computes it from such fields
-     alone. Committed files include source, manifests and lock files; a
-     committed file is the source of its fields, whatever produced them
-     first.
+     alone. Committed files include source, manifests and lock files.
+   - **A committed copy keeps the trust of its origin.** A committed
+     file's field is trusted when its committer wrote it or computed it
+     from trusted fields. A field copied into a committed file from a
+     source this rule does not trust, directly or through rows rendered
+     from it, keeps that source's trust: committing it does not change who
+     supplied it. The one exception is the committed lock file: a
+     package's name, version and checksum read from it are committed
+     fields.
    - **Another checkout's files are untrusted.** Automation built from one
      checkout that reads files committed to another treats every field of
      them as untrusted input. A pull request's head is never a trusted
@@ -40,37 +46,30 @@ number and is marked retired; new rules are appended.
      change the check as well and gains nothing from bad input. If any
      part of the check, its code or its configuration, comes from outside
      the change, the change's files are untrusted to it, and its readers of
-     them fall under rule 15's untrusted case. CI today builds `xtask` from
-     the pull request's own checkout, so `xtask check-seams` and its
-     neighbours read source within their trust unit; a workflow that ran a
-     trusted copy of a checker against a pull request's files would not.
+     them fall under rule 15's untrusted case.
    - **Never trusted this way:** a pull-request description, an issue or
      comment, a commit message a contributor supplies, a tool's report of
      something it fetched (a package index, a container image, an engine's
-     report of a pull), registry data unless the reader takes the field
-     from a committed lock file, and files written outside the
-     repository. One such field on any input path makes the whole reader
-     untrusted. Package names, versions and checksums read from a
-     committed lock file are committed fields.
+     report of a pull), registry data other than the lock file's
+     exception above, files written outside the repository, and a
+     committed copy of any of these. One such field on any input path
+     makes the whole reader untrusted.
    - **So, for example:** `xtask cell`'s apt and engine output is
-     untrusted. The pin file's reader is untrusted, because `cell pin`
-     reparses rows rendered from apt output before they are committed. The
-     trailers check's reader is untrusted, because CI gives it the
-     pull-request description. The cell's run-state file is not committed,
-     and which image lines it holds depends on the engine's answer about
-     which images it already held, so its reader is untrusted. The reader
-     of `cargo metadata`'s report is untrusted too, with `--locked` or
-     without it. The report also carries what each registry package's own
-     manifest declares, its dependencies, features, targets and `links`
-     among them, and no committed lock file holds those fields.
-     `--locked` only makes cargo stop when the lock file is missing or
-     resolution would change it (cargo's documentation of the option): it
-     holds which packages and versions resolve, not what their manifests
-     say. Comparing a reported value with the lock file after parsing does
-     not make the report trusted either, since the parser has already read
-     every byte of it. A package's name, version or checksum is a committed
-     field only when the reader takes it from the committed lock file
-     itself.
+     untrusted. The pin file's reader is untrusted: `cell pin` passes rows
+     rendered from apt output to it before they are committed, and the
+     committed rows are a copy of that output. The trailers check's reader
+     is untrusted, because CI gives it the pull-request description. The
+     cell's run-state file is not committed, and whether it records a
+     pulled image depends on the engine's answer about which images it
+     already held, so its reader is untrusted. The reader of `cargo
+     metadata`'s report is untrusted, with `--locked` or without it: the
+     report carries what each registry package's own manifest declares,
+     its dependencies, features, targets and `links` among them, which no
+     committed lock file holds, and `--locked` only makes cargo stop when
+     the lock file is missing or resolution would change it (cargo's
+     documentation of the option). Comparing a reported value with the
+     lock file after parsing does not make the report trusted, since the
+     parser has already read every byte of it.
 
    No `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
    `unreachable!`, slice indexing or string slicing is reachable from
@@ -284,17 +283,10 @@ number and is marked retired; new rules are appended.
         with no fuzz target required, get property tests or independent
         fixtures covering accepted and rejected inputs and the relevant
         invariants. A repository-automation reader with no fuzz target says
-        in its doc comment which fields it reads and which of rule 1's
-        trusted sources each comes from: a file committed to the checkout
-        the automation is built from, the operator's own terminal, or a
-        computation from such fields alone. A check that gates a change
-        and reads that change's files also says that its code and its
-        configuration both come from the change's own checkout (rule 1's
-        gate condition). A check built from the change's checkout but
-        configured from anywhere else (a workflow file, a settings file or
-        arguments that the change does not commit) does not meet that
-        condition: it reads the change's files as untrusted input, and its
-        readers of them get property tests and a fuzz target as above.
+        in its doc comment which fields it reads and which trusted source
+        of rule 1 each comes from. A check that gates a change and reads
+        that change's files also says how it meets rule 1's gate
+        condition.
       - Test round trips wherever an encoder exists (the `wire-format`
         skill). Read-only parsers with a required fuzz target also get
         independent fixtures and invariant checks.

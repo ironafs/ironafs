@@ -13,21 +13,9 @@ Cite a rule number in any `#[expect(..., reason)]`.
 
 1. **Panics** (rule 1): no `unwrap`/`expect`/`panic!`/slice-indexing
    reachable from untrusted input (clippy denies them workspace-wide).
-   Input is untrusted when a party outside the consumer's trust boundary
-   can supply or influence it in supported use: fileserver replies,
-   callbacks, XDR, local IPC, client configuration, data a foreign call
-   wrote, and externally influenced fields in tool output or generated
-   files, in `xtask` as much as in the client. Check each field's source
-   against rule 1's lists. Automation trusts only files committed to the
-   checkout it is built from: a pull request's head read by a checker
-   built elsewhere is untrusted, and a check that gates a change trusts its
-   files only when its code and its configuration both come from that
-   change's checkout; one configured from elsewhere reads them as
-   untrusted (rule 1's trust unit and gate condition). One field from a
-   pull-request description, a tool's report of something it fetched,
-   `cargo metadata`'s report (`--locked` or not), or registry data not
-   read from a committed lock file makes the whole reader untrusted.
-   Tests may use them (`clippy.toml` allows them in tests only).
+   Tests may use them (`clippy.toml` allows them in tests only). Decide
+   what is untrusted by rule 1's own text, field by field, for each input
+   path of the change, in `xtask` as much as in the client.
 2. **Arithmetic on untrusted offsets/lengths** (rule 2): checked operations
    and fallible conversions; saturation only where the format or algorithm
    defines clamping.
@@ -51,10 +39,8 @@ Cite a rule number in any `#[expect(..., reason)]`.
    `SystemTime::now` or random calls outside the injected seam.
 9. **Secrets** (rule 8): zeroed on drop, compared in constant time, never in
     `Debug`, logs or errors.
-10. **Formats**: a change to a wire format or to the client's persistent
-    state formats follows the `wire-format` skill (rule 9). Repository
-    automation's formats, the source and build formats it reads and its own
-    state files, are rule 15's.
+10. **Formats**: a change to a format rule 9 covers follows the
+    `wire-format` skill.
 11. **Comments and docs** (rule 14): no development narrative; a stated
     guarantee names what carries it; items cited by name; falsified comments
     fixed; `//!` on every module; `///` on public items and on private items
@@ -64,17 +50,9 @@ Cite a rule number in any `#[expect(..., reason)]`.
     no `foo/mod.rs`; integration tests in one `tests/it/` binary starting
     with `#![cfg(test)]`; versions only in `[workspace.dependencies]`;
     named for the behaviour; from the contract, with the right kind of red
-    evidence; a parser, decoder or validator of untrusted input, or one
-    that rule 9, an ADR or a specification requires a fuzz target for even
-    on trusted input, has property tests and a fuzz target, and a shared
-    target's doc comment names each reader it covers; a
-    repository-automation reader without a target says in its doc comment
-    which fields it reads and which of rule 1's trusted sources each comes
-    from (its own checkout's committed files, the operator's terminal, or a
-    computation from those), and a gate also says its code and
-    configuration both come from the checkout it reads; the most
-    specific assertion, no `#[should_panic]`;
-    deterministic; evidence lists the expected tests, the result, the exit
+    evidence; each parser, decoder or validator has the tests, fuzz target,
+    seeds and doc comments rule 15 asks of it, checked against rule 15's
+    text; the most specific assertion, no `#[should_panic]`; deterministic; evidence lists the expected tests, the result, the exit
     status, the revision and the machine.
 13. **Lint inheritance**: every crate's `Cargo.toml` has
     `[lints] workspace = true`.
