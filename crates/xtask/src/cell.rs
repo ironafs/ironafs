@@ -10,7 +10,9 @@
 //! synthetic, under the reserved `.invalid` top-level domain.
 
 mod archive;
+mod ca;
 mod definition;
+mod index;
 #[cfg_attr(
     not(test),
     expect(
@@ -33,8 +35,11 @@ use crate::{Error, check, metadata};
 use runtime::{Engine, EngineRun};
 use state::{RunDir, State};
 
+use ca::CaError;
 use definition::DefinitionError;
+use index::IndexError;
 use install::InstallViolation;
+use pin::BindError;
 
 #[cfg(test)]
 mod tests;
@@ -53,9 +58,34 @@ pub(crate) enum Failure {
         /// The end of the step's error output, unless the step is secret.
         detail: String,
     },
-    /// apt's archive update reported an unsigned, unverified or stale
-    /// archive; the line it reported.
-    ArchiveNotVerified(String),
+    /// An apt step reported an unverified source, an error, a warning or a
+    /// notice, even with a zero exit status: the step, and the first line
+    /// it reported.
+    AptReported { step: &'static str, line: String },
+    /// The builder has apt sources other than the cell's before the
+    /// download, or none, or any at all after the sources were removed;
+    /// every one listed.
+    OtherSources(Vec<String>),
+    /// The image's apt configuration weakens TLS or the signature check,
+    /// or moves the sources: the key of the line of `apt-config dump` that
+    /// does, never its value, which may hold a credential.
+    AptConfig(String),
+    /// The image's apt configuration does not set a directory the cell
+    /// requires at its default; the setting.
+    AptUnset(&'static str),
+    /// A download directory holds links or files that are not regular;
+    /// every one listed. Nothing was read from it.
+    NotRegular(Vec<String>),
+    /// The run-local CA data differs from the cell's pin.
+    Ca(CaError),
+    /// The snapshot's signed index does not authenticate what was asked
+    /// of it.
+    Index(IndexError),
+    /// A package apt would fetch is not bound to the signed index.
+    Bind(BindError),
+    /// A step whose error stream must stay empty printed on it; the first
+    /// line.
+    Stderr { step: &'static str, line: String },
     /// The engine already holds the base image's exact reference, but for
     /// another platform than the one pinned.
     WrongPlatform {
@@ -69,6 +99,8 @@ pub(crate) enum Failure {
     OwnerUnknown(String),
     /// The installed packages' bytes or versions differ from the pins.
     Install(Vec<InstallViolation>),
+    /// A step printed more than its limit on one of its streams.
+    OutputLimit { step: &'static str, limit: usize },
     /// A step's output could not be read; the step and the 1-based line.
     UnexpectedOutput { step: &'static str, line: usize },
     /// The run directory already exists or already holds keys.
@@ -101,6 +133,11 @@ impl Failure {
 }
 
 impl fmt::Display for Failure {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "coding standards rule 10: one arm per failure, so one place shows how each \
+                  is reported"
+    )]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Definition(errors) => {
@@ -119,10 +156,38 @@ impl fmt::Display for Failure {
                 }?;
                 write!(formatter, ":\n{detail}")
             }
-            Self::ArchiveNotVerified(line) => write!(
+            Self::AptReported { step, line } => write!(
                 formatter,
-                "apt could not verify the snapshot archive's signature: {line}"
+                "step {step} reported an unverified source, an error, a warning or a notice: \
+                 {line}"
             ),
+            Self::OtherSources(sources) if sources.is_empty() => write!(
+                formatter,
+                "the builder lists no apt source, though the cell's own is required at this step"
+            ),
+            Self::OtherSources(sources) => write!(
+                formatter,
+                "the builder has apt sources it must not have at this step: {sources:?}"
+            ),
+            Self::AptConfig(line) => write!(
+                formatter,
+                "the image's apt configuration weakens the archive's checks: {line}"
+            ),
+            Self::AptUnset(name) => write!(
+                formatter,
+                "the image's apt configuration does not set {name}, which the cell requires at \
+                 its default"
+            ),
+            Self::NotRegular(paths) => write!(
+                formatter,
+                "the download holds links or files that are not regular: {paths:?}"
+            ),
+            Self::Ca(error) => write!(formatter, "{error}"),
+            Self::Index(error) => write!(formatter, "{error}"),
+            Self::Bind(error) => write!(formatter, "{error}"),
+            Self::Stderr { step, line } => {
+                write!(formatter, "step {step} printed on its error stream: {line}")
+            }
             Self::WrongPlatform {
                 image,
                 wanted,
@@ -146,6 +211,9 @@ impl fmt::Display for Failure {
                 violations
                     .iter()
                     .try_for_each(|violation| write!(formatter, "\n  {violation}"))
+            }
+            Self::OutputLimit { step, limit } => {
+                write!(formatter, "step {step} printed more than {limit} bytes")
             }
             Self::UnexpectedOutput { step, line } => {
                 write!(formatter, "step {step} printed an unexpected line {line}")

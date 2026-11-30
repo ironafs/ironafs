@@ -29,10 +29,10 @@ as `codex`, with the route named in the record; never for writing code
 
 Use "Seats by class" in `docs/workflow.md` §2; it is authoritative, and
 `AI.md` explains it. Required seats always come from a family that did
-not write the change, as §2 defines it (any of its text or code, or the
-design it was built from), counting outside contributors' declared tools. Security reviews go to GPT read-only, a Claude seat, GLM or Gemini
-Carbon (at `gemini-4-carbon-medium`), whichever wrote neither the design
-nor the code, never to DeepSeek. Embargoed security
+not write the change, as §2 defines it (any of its retained text or code,
+or the design or contract it was built from), counting outside contributors' declared tools. Security reviews go to GPT read-only, a Claude seat, GLM or Gemini
+Carbon (at `gemini-4-carbon-medium`), whichever family wrote none of the
+change under the same rule, never to DeepSeek. Embargoed security
 work goes only to the Anthropic and OpenAI lanes until disclosure
 (`docs/workflow.md` §2). A same-family review is an extra
 self-check, never a required seat.
