@@ -4,7 +4,7 @@
 # XDR shared-target boundary seeds (#59)
 
 Class I fixture work for the at-cap and one-byte-over inputs in
-[testing §5.2.1](../specs/testing.md#521-decoders-and-encoders-every-client-wire-ipc-configuration-and-on-disk-codec).
+[testing §5.2.1](../specs/testing.md#521-decoders-and-encoders-every-wire-ipc-configuration-and-on-disk-codec).
 The shared XDR target tries all test types. Its largest message cap is
 256 bytes for `test.every`. The two new tracked seeds share the same
 synthetic 208-byte canonical prefix.

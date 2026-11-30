@@ -563,10 +563,6 @@ names, with paths:
    (coding standards rule 20), with the invariants it asserts.
 6. **Invariant tests:** one named test per quoted ADR invariant.
 
-A specification of a format that only repository automation reads
-names, instead of this list, the tests coding standards rule 15 asks of
-its reader.
-
 A `behaviour` specification names its acceptance cases instead: the
 start state, the events in order, and the result that must be seen. A
 `procedure` specification names how each step is checked.

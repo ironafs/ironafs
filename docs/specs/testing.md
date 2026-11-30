@@ -268,14 +268,12 @@ it is broken.
    `TODO(#123)` (`AGENTS.md`, "No history in source"). The pull request
    names the issue.
 6. **Fuzz targets:** `fuzz/fuzz_targets/<crate>_<subject>.rs` (rule 20).
-   Tracked seeds are under `fuzz/seeds/<target>/`. A decoder's seeds
-   (5.2.1) are built from its golden vectors and reject corpus; a
-   repository-automation target's seeds follow coding standards rule 15.
-   The runner passes the engine its working corpus directory and its
-   crash-output prefix explicitly, both under paths git ignores, so a
-   crash input is never committed or published by accident. By default
-   the engine writes a crash input to its working directory, under a
-   prefix an option sets `[E44: CONFIRMED]`.
+   Tracked seeds are under `fuzz/seeds/<target>/`, built from the golden
+   vectors and the reject corpus. The runner passes the engine its working
+   corpus directory and its crash-output prefix explicitly, both under
+   paths git ignores, so a crash input is never committed or published by
+   accident. By default the engine writes a crash input to its working
+   directory, under a prefix an option sets `[E44: CONFIRMED]`.
 7. **Simulator scenarios** and their seed lists live in `ironafs-sim`'s
    library, so the replay command and the tests call the same function.
 8. **Benchmarks:** `benches/<name>/main.rs` with `harness = false`
@@ -291,11 +289,7 @@ Each list is a checklist. The implementer answers each item in the pull
 request, and the first reviewer checks each answer against the diff. An
 item that does not apply says why in one line. Ids are stable.
 
-#### 5.2.1 Decoders and encoders (every client wire, IPC, configuration and on-disk codec)
-
-These are the client's codecs. This section does not apply to repository
-automation's formats: coding standards rule 1 decides whether their
-readers' input is untrusted, and rule 15 which tests those readers need.
+#### 5.2.1 Decoders and encoders (every wire, IPC, configuration and on-disk codec)
 
 - **D1 Golden vectors** from the specification, derived by hand or from a
   reduced black-box capture, never a standard's example bytes reused as

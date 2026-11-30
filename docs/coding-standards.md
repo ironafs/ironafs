@@ -26,15 +26,15 @@ number and is marked retired; new rules are appended.
      built from.** It may trust a field only when a file committed to that
      same checkout sets it, the operator types it at their own terminal, or
      this repository's code or a local tool computes it from such fields
-     alone. Committed files include source, manifests and lock files.
+     alone. The next item says which fields of a committed file count.
    - **A committed copy keeps the trust of its origin.** A committed
      file's field is trusted when its committer wrote it or computed it
      from trusted fields. A field copied into a committed file from a
      source this rule does not trust, directly or through rows rendered
      from it, keeps that source's trust: committing it does not change who
-     supplied it. The one exception is the committed lock file: a
-     package's name, version and checksum read from it are committed
-     fields.
+     supplied it. A lock file is such a copy: the name, version and
+     checksum it records for a registry package come from the registry,
+     so a reader of them treats them as registry data.
    - **Another checkout's files are untrusted.** Automation built from one
      checkout that reads files committed to another treats every field of
      them as untrusted input. A pull request's head is never a trusted
@@ -50,26 +50,23 @@ number and is marked retired; new rules are appended.
    - **Never trusted this way:** a pull-request description, an issue or
      comment, a commit message a contributor supplies, a tool's report of
      something it fetched (a package index, a container image, an engine's
-     report of a pull), registry data other than the lock file's
-     exception above, files written outside the repository, and a
-     committed copy of any of these. One such field on any input path
-     makes the whole reader untrusted.
+     report of a pull), registry data, files written outside the
+     repository, and a committed copy of any of these. One such field on
+     any input path makes the whole reader untrusted.
    - **So, for example:** `xtask cell`'s apt and engine output is
-     untrusted. The pin file's reader is untrusted: `cell pin` passes rows
-     rendered from apt output to it before they are committed, and the
-     committed rows are a copy of that output. The trailers check's reader
-     is untrusted, because CI gives it the pull-request description. The
+     untrusted. The pin file's reader is untrusted: `cell pin` renders
+     candidate rows from apt's package list, each SHA-256 taken from the
+     signed package index, and parses the rendered text with that reader
+     before anything is committed. The trailers check's reader is
+     untrusted, because CI gives it the pull-request description. The
      cell's run-state file is not committed, and whether it records a
      pulled image depends on the engine's answer about which images it
      already held, so its reader is untrusted. The reader of `cargo
      metadata`'s report is untrusted, with `--locked` or without it: the
      report carries what each registry package's own manifest declares,
-     its dependencies, features, targets and `links` among them, which no
-     committed lock file holds, and `--locked` only makes cargo stop when
-     the lock file is missing or resolution would change it (cargo's
-     documentation of the option). Comparing a reported value with the
-     lock file after parsing does not make the report trusted, since the
-     parser has already read every byte of it.
+     its dependencies, features, targets and `links` among them, and
+     `--locked` only makes cargo stop when the lock file is missing or
+     resolution would change it (cargo's documentation of the option).
 
    No `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
    `unreachable!`, slice indexing or string slicing is reachable from
