@@ -80,7 +80,7 @@ fn measured(expected: &[(&PackagePin, u64)]) -> Vec<Measured> {
 }
 
 fn listing(text: &str) -> Vec<(String, String)> {
-    parse_dpkg_query(text).unwrap()
+    parse_dpkg_query("list installed packages", text).unwrap()
 }
 
 fn flip_first_digit(digest: Digest) -> Digest {
@@ -337,9 +337,9 @@ fn compare_installed_absent_pin_reports_not_installed() {
 #[test]
 fn parse_dpkg_query_bad_line_reports_unexpected_output() {
     assert_eq!(
-        parse_dpkg_query("libc6\n"),
+        parse_dpkg_query("list base packages", "libc6\n"),
         Err(Failure::UnexpectedOutput {
-            step: "dpkg-query",
+            step: "list base packages",
             line: 1
         })
     );
