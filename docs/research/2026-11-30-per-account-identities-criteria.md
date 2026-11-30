@@ -95,7 +95,7 @@ the number and says what changed (#275, stage C).
 | Ref | Who | In ADR 0004 O23 (Firm) today | What a criterion may claim against it |
 |---|---|---|---|
 | ADV-U | Another local user: a process of a different uid, not root | Yes: the row "Another local user", and "A malicious local IPC client" | Full isolation. O46 point 1 fails acceptance on any leak |
-| ADV-C | The same account, careless: its own processes doing ordinary things, with no intent to cross scopes (a second shell, a job, `su`, a service manager, a script that changes its session) | Not as an adversary. O46 point 1 already fails any cross-context leak, and C18 point 2 makes two identities of one account two contexts | Separation between the account's own sessions and jobs. This is the aim (#275, P8) |
+| ADV-C | The same account, careless: its own processes doing ordinary things, with no intent to cross scopes (a second shell, a job, `su`, a service manager, a script that changes its session) | No row. O46 point 1 already fails any cross-context leak, and C18 point 2 makes two identities of one account two contexts; neither is a row of the threat model | Separation between the account's own sessions and jobs, which is the aim (#275, P8), claimed only with O23 superseded to add the row (below) |
 | ADV-H | The same account, hostile: a process of the account that uses every act the operating system allows one uid, to obtain another scope's credentials or data | No row. O23 says that changing who is in scope needs a superseding ADR | No claim of defence, unless C carries a superseding ADR for O23 and the claim is measured (P8). Section 6, IC15, fixes where an act stops being the process's own |
 
 - The local administrator stays out of scope (O23, the row "The local
@@ -113,18 +113,26 @@ the number and says what changed (#275, stage C).
     has in scope. It needs a superseding ADR for O23 and a measurement.
     No criterion below makes that claim, and IC8.2 forbids it without
     both.
-- **The reading of #276's rule, named for the owner (OP-22).** #276 says
-  that defending against an adversary O23 does not list makes C a
-  superseding ADR for O23. O23 lists neither ADV-C nor ADV-H. This plan
-  reads ADV-C's separation as already required by O46 point 1 and C18
-  point 2, so that meeting it needs no change to O23. If the owner
-  rejects that reading, a positive C carries a superseding ADR for O23
-  that adds a row for the account's own sessions and jobs, with its
-  defences (the criteria marked ADV-C) and its residual (IC15.3).
+- **What #276's rule means here (OP-22).** #276 says that
+  defending against an adversary O23 does not list makes C a superseding
+  ADR for O23. O23 lists neither ADV-C nor ADV-H. The criteria marked
+  ADV-C address the account's own sessions and jobs, as #276 requires
+  each criterion to name its adversary. So one rule holds throughout
+  this document: **a positive C carries a superseding ADR for O23 that
+  adds a row for the account's own sessions and jobs,** with its
+  defences (the criteria marked ADV-C) and its residual (IC15.3). O46
+  point 1 already fails a cross-context leak without that row; it does
+  not add a row to the threat model, and it is not a licence to describe
+  the feature as a defence. Until O23 is superseded, the design, the
+  documentation and the comparison state only the invariant ("two scopes
+  are two contexts; nothing private crosses between contexts") and make
+  no statement about whom the feature protects against (IC8.2). A claim
+  about ADV-H needs a further supersession and a measurement.
 - **Residuals.** Each criterion group in section 6 ends with the residual
-  it leaves. Where a group states none beyond it, the general one
-  applies: what one uid may do to its own processes without any request
-  reaching IronAFS (IC15.3).
+  it leaves (IC16, IC18 and IC19 are rules about evidence and claims:
+  they name no adversary and leave none). Where a group states none
+  beyond it, the general one applies: what one uid may do to its own
+  processes without any request reaching IronAFS (IC15.3).
 - What existing clients' PAGs withstand from ADV-H on Linux is NOT
   VERIFIED either way (note §1.1). So no parity status in section 8 may
   rest on "a PAG confines a hostile process of the same account", or on
@@ -211,7 +219,7 @@ The chosen design carries this table in C, filled in.
 | Ref | Decision | The rule, in short | K1 (lookup), and K3 on the filesystem path | K2 (channel) | K3's additions | Tested by |
 |---|---|---|---|---|---|---|
 | T-C2 | C2 points 1, 2 | The core decides authorisation; a layer translates | Keeps, to show: the layer presents attested facts; which scope a request has is decided in the core, never in the layer | Same | Same | IC2.1, IC9.2 |
-| T-C8 | C8 points 1, 2 | A caller capability is minted for one binding and one context from the operating system's statement of the caller: for FUSE, the uid in the header. A layer cannot construct one | **Changes point 1 as written** (ruling below): the context is selected from the pid and what is read by it, not from the uid alone | **Changes point 1 as written too**, on the shared binding: with the feature on, the shared mount must refuse a process meant for a scope (IC3.3, RC5), on evidence beyond the header uid. On a per-scope binding the uid still mints, if EX1 shows it names the account there; if it reads zero or invalid (INSPECTED that it may, note §2.1; which arrangement, NOT VERIFIED) that binding changes point 1 as well | As K1 | IC2.4 |
+| T-C8 | C8 points 1, 2 | A caller capability is minted for one binding and one context from the operating system's statement of the caller: for FUSE, the uid in the header. A layer cannot construct one | **Changes point 1 as written** (ruling below): the context is selected from the pid and what is read by it, not from the uid alone | **Changes point 1 as written on the shared binding:** with the feature on, the shared mount must refuse a process meant for a scope (RC5) and a member of a live scope that reaches it (RC11), on evidence beyond the header uid. **On a per-scope binding, three cases:** (1) the header carries the account's uid: the uid mints, as point 1 says, for the scope the binding is registered for; no change. (2) The header carries a genuine uid 0, a real root caller: point 1 and point 3 apply as written; root gets no AFS powers, and a binding registered for another uid refuses it (T-L9); no change. (3) Account evidence is unavailable (ids not filled, invalid, or a zero that is not a root caller; INSPECTED that this may happen, note §2.1; which arrangement, NOT VERIFIED): the request is refused (RC1); no change. Only a design that proposes to mint for the account in case (3) from other evidence, for example the uid the binding was registered for, changes point 1 on that binding | As K1 | IC2.4, IC3.7 |
 | T-C8.3 | C8 point 3 | Local uid 0 has no AFS powers | Keeps, to show: uid 0 gets root's own context and nothing more; a zero in a header that does not come from a root caller is not taken as root (INFERRED that a zero is not by itself evidence of root, note §2.1) | Same; this is where a zero header id on a namespaced connection lands | Same | IC3.7 |
 | T-C13 | C13 | A handle carries its context, generation and rights at open; a passed descriptor keeps exactly that | Keeps, to show: a handle opened in a scope is bound to the scope's context; passing it delegates that open and nothing else | To show the same, and one thing more: a fresh lookup or open relative to a passed directory is a caller operation (C7 point 2; C18 point 3). It arrives on the opener's connection with the same uid, so the connection alone does not establish that caller (IC3.9) | Same | IC3.5, IC3.9 |
 | T-C15 | C15 | What revocation guarantees by access path; two contexts mapping one node; the per-kernel gate | To show (F10): points 3 to 6 hold when the two contexts have the same uid on one mount. The kernel's caches are keyed without any notion of a scope (INFERRED, note §2.1) | To show the same cases with one connection per scope. A copied or bound view shares the filesystem and its caches (INFERRED); whether a separately created filesystem separates them is NOT VERIFIED (note, "Evidence against each candidate"). No cache separation is assumed | As K1 | IC8.3; EX10 |
@@ -227,11 +235,11 @@ The chosen design carries this table in C, filled in.
 | T-L4 | L4 | No writeback cache; mapping rules; the kernel's own permission checks are never used | To show (F10): with two scopes of one uid, every write is still attributable through its handle, and the mapping gate (C15 point 5) passes for that case | To show per mount | As K1 | IC8.3; EX10 |
 | T-L9 | L9 | Where reads or writes arrive with no caller and no per-open handle, a mount serves one user | Not triggered while FUSE reads and writes carry a per-open handle (C13 point 2). To show: nothing in the candidate removes that | A per-scope mount takes L9's shape by choice. To show its three points for a scope: the binding is registered for one owner uid and one scope; an operation with another uid is refused, uid 0 included; items stay bound to their generation | — | IC3.6, IC3.7, IC3.9 |
 | T-N4 | N4 | No anonymous fallback after authenticated intent; markers per durable owner; an unreadable marker store fails closed | To show (F11): a scope with no token (new, failed `aklog`, after a restart) sends nothing anonymously and gets `TokenRequired` wherever point 2, 4, 9 or 10 applies; it never gets the default context's token | Same | Same | IC3.4, IC7.3; EX14 |
-| T-O9 | O9 | Audit comes only from the daemon; each event carries the local user and the AFS principal; token set, renewal and loss are audited | Keeps, to show: a token set, renewed, lost or removed in a scope produces the daemon's audit event; no hook, agent or wrapper can cause one. Adding a field to point 3's list would change a Firm text (OP-9) | Same | Same | IC13.9 |
+| T-O9 | O9 | Audit comes only from the daemon; each event carries the local user and the AFS principal; token set, renewal and loss are audited | Keeps, to show: a token set, renewed, lost or removed in a scope produces the daemon's audit event, carrying that scope's AFS principal and the local user, not the default context's; no hook, agent or wrapper can cause one. Adding a field to point 3's list would change a Firm text (OP-9) | Same | Same | IC13.9 |
 | T-O16 | O16 | A user sees only the state of the context the request comes from; an administrator sees all; pending and recovery records have four permissions, by durable owner | Keeps, to show: a user-level `tokens`, status or diagnostic shows the caller's attested context only. Showing a user the account's other scopes would change point 1 and needs a superseding ADR. Point 5 is kept as written: record permissions follow the durable owner, not the scope | Same | Same | IC6.5, IC8.1 |
 | T-O19 | O19 points 1, 3, 5 (the directive's meaning), 6, 7 | The envelope; what makes a policy incompatible; the unmanage directive; whole-policy validation | Keeps, to show: the feature's setting is validated with the whole policy; the cases of IC14.3 follow these points | Same | Same | IC14.1, IC14.3, IC14.8 |
-| T-O22 | O22 | The security invariants, at every setting | Keeps, to show, point by point: 1, no cross-user leak (IC5.3, IC8.1); 3, no silent wrong answer: a refusal is an error, never an empty or partial success (IC3.3); 5, nothing unauthenticated feeds an authenticated path (IC3.4); 6, no secret persisted (IC7.4, IC11.2); 7, what is read from `/proc`, from the session manager, from a hook's arguments or from the environment is untrusted input, decoded with bounds (IC13.10) | Same | Same | IC3.3, IC3.4, IC5.3, IC7.4, IC8.1, IC13.10 |
-| T-O23 | O23 | Who the client defends against | Keeps while no defence against ADV-H is claimed (IC8.2). ADV-C's separation is read as already required by O46 point 1 and C18 point 2; if the owner rejects that reading, a positive C supersedes O23 to add the row (section 2; OP-22) | Same | Same | IC8.2, IC15.3 |
+| T-O22 | O22 | The security invariants, at every setting | Keeps, to show, point by point: 1, no cross-user leak (IC5.3, IC8.1); 3, no silent wrong answer: a refusal is an error, never an empty or partial success (IC3.3); 5, nothing unauthenticated or more weakly protected feeds an authenticated path (IC3.4 for what is sent; IC8.7 for what is returned); 6, no secret persisted (IC7.4, IC11.2); 7, what is read from `/proc`, from the session manager, from a hook's arguments or from the environment is untrusted input, decoded with bounds (IC13.10) | Same | Same | IC3.3, IC3.4, IC5.3, IC7.4, IC8.1, IC8.7, IC13.10 |
+| T-O23 | O23 | Who the client defends against | **Changes:** a positive C supersedes O23 to add the row for the account's own sessions and jobs (ADV-C), with its defences and its residual (section 2; #276). No defence against ADV-H is claimed; that would need a further supersession and a measurement (IC8.2) | Same | Same | IC8.2, IC15.3 |
 | T-O24 | O24 | No long-lived IronAFS service runs as root; the exceptions are the minimal mount step and the installer | To show: the daemon reads what it needs of callers without root. Whether it can is NOT VERIFIED, file by file (note §2.2); EX2 measures it | K2-p: privileged work per login or job. To show that it is not a long-lived root service and that it stays within "the minimal mount step", or name the superseding ADR (OP-10) | — | IC9.3, IC13.3 |
 | T-O25 | O25 | No secret in a dump; every process that holds credentials, or data beyond the invoking user's own, has dumps disabled from start to exit | To show for every process the design adds; for code loaded into a login program, F17 | Same | Same | IC10.5, IC13.4 |
 | T-O46 | O46 | A cross-context leak fails acceptance and is never waived; the one exclusion is the uid-reuse residual; a mode is withheld where the rule cannot be shown | Keeps. A residual in scope-identifier reuse would be a second exclusion and needs O46 superseded (F7). The uid-reuse case must stay inside the existing exclusion (F8). A path on which a leak cannot be excluded is made unreachable or the mode is withheld there (point 3); calling it unsupported is not enough (IC15.4) | Same | Same | IC5.9, IC5.10, IC8.1, IC15.4 |
@@ -270,8 +278,19 @@ The chosen design carries this table in C, filled in.
     binding it waits for the supersession, which is then a decision of
     its own, earlier than and separate from C, with its own design issue
     (not filed; DF7), evidence, review seats and owner acceptance. On
-    one binding per scope it complies as it stands, provided EX1 has
-    shown that the header uid names the account there.
+    one binding per scope it complies as it stands, in the three cases
+    T-C8's K2 cell lists.
+- **One governing rule (F24; OP-1).** #275's F24 gives A the settling of
+  this question. The strict reading above is the criterion this
+  document carries. It is settled when A is accepted: by A's class S
+  design review and security review of this text, and the owner's
+  acceptance. If those seats rule against the strict reading before A
+  is accepted, this ruling, 11.1 point 2, BG9, BG11 and DF7 are
+  rewritten in A and re-reviewed. Once A is accepted with it, there is
+  no owner-only alternative: served-arm code for a shared binding is
+  written only after the supersession is accepted, or after a named
+  change to this criterion under #275's stage C rule (the same class S
+  and security seats, and the owner's acceptance).
 - What each arm can settle: an observation arm can exclude a candidate,
   and can show that its attribution is right in every planted case. Only
   a served arm shows both identities used through the mount with
@@ -289,12 +308,12 @@ The chosen design carries this table in C, filled in.
 | T-C4 | C4 | The crates and their dependency rules | Changed if a new binding crate is needed. R2 needs one (T-0005, IC10.3): C4 names it first, and it gets its own ADR (ADR 0005, Context and point 1.1) | IC9.4 |
 | T-C5 | C5 point 5 | What `ironafs-os` holds | Changed with any new kind of call (its own "Revisit if"): a process reference by number, a namespace call | IC9.4 |
 | T-C7 | C7 | Three kinds of operation | Relied on: IC3 classifies by them. Unchanged | IC3 |
-| T-C14 | C14 | Suspension, resumption and revocation | Relied on for handles when a scope's token changes or the scope ends. Point 3 lists what revokes a handle; a scope's end is not on it, so the design shows it falls under an existing cause (the token is deleted) or amends the point | IC3.5, IC5.4 |
-| T-C17 | C17 | The invalidation stream: events per node, acknowledged per binding; a failed purge | Relied on. With more than one binding (K2), a break or a local change must reach every binding that holds the node (C16 point 4), and overflow and failed purges are per binding (points 5 and 6) | IC8.6 |
+| T-C14 | C14 | Suspension, resumption and revocation | Relied on for handles when a scope's token changes or the scope ends. Point 3 revokes a handle when its token is deleted; a scope's end deletes its token, so its handles are revoked under that existing cause (IC5.4). A design that wants handles to outlive their scope would amend point 3 and change IC3.5 by a named change | IC3.5, IC5.4 |
+| T-C17 | C17 | The invalidation stream: events per node, acknowledged per binding; what happens when a purge cannot be completed | Relied on. With more than one binding (K2), a break or a local change must reach every binding that holds the node (C16 point 4); acknowledgement and overflow are per binding (points 2 and 6). A failed purge is not per binding: on Linux the node answers `Stale` in **every** binding, its handles are revoked in every context, and nothing else is touched (C15 point 6; C17 point 5) | IC8.6 |
 | T-C27 | C27 | Budgets are per local account | To show or amend: two scopes of one account share the account's budgets, which by themselves do not separate them | IC13.5 |
 | T-C42w | C42 points 1 to 3, 5, 6 | Tokens in the daemon's memory; `aklog` runs as the user | Relied on. Unchanged. Whether a hook's command runs as the user depends on the program that invoked PAM and where in its run (INFERRED, note §3.2); a route shows point 2 holds on each login program it supports | IC10.2, IC11.3 |
 | T-L5 | L5 | Kernel caches start off | Relied on for F10. Its "Revisit if" speaks of two-user isolation; the two-scope case is added by amendment if a setting is relaxed | IC8.3 |
-| T-L7 | L7 | Point 1: one shared mount made by a small privileged unit. Point 2: no set-uid helper, no edit to the host's FUSE configuration, the daemon sandboxed. Points 3 to 5: a dead mount fails every access; detach and replacement over an empty, access-denied mount point; containers get `/afs` from a shared host parent | K1, K3: to show the lookup works from inside the sandbox (EX2). K2: changes point 1 (more than one mount) and, for K2-u, point 2 (the set-uid helper; and `allow_other` for users is host FUSE configuration, INSPECTED, note §2.1). K2 must also show points 3 to 5 for every per-scope mount: after the daemon exits, each fails loudly and none shows local files; replacement is serialised per mount; a container's view follows. By amendment | IC8.6, IC13.2 |
+| T-L7 | L7 | Point 1: one shared mount made by a small privileged unit. Point 2: no set-uid helper, no edit to the host's FUSE configuration, the daemon sandboxed. Points 3 to 5: a dead mount fails every access; detach and replacement over an empty, access-denied mount point; containers get `/afs` from a shared host parent | K1, K3: to show the lookup works from inside the sandbox (EX2). K2: changes point 1 (more than one mount) and, for K2-u, point 2 (the set-uid helper; and `allow_other` for users is host FUSE configuration, INSPECTED, note §2.1). K2-u without `allow_other` also changes L5 point 1. K2 must also show points 3 to 5 for every per-scope mount: after the daemon exits, each fails loudly and none shows local files; replacement is serialised per mount; a container's view follows. By amendment; an experiment arm of IronAFS's own that mounts that way waits for it (EX5; DF9) | IC8.6, IC13.2 |
 | T-O17 | O17, O18 | Layered configuration; policy locks its keys | Relied on. The setting's layer is IC14.2 | IC14.1, IC14.2 |
 | T-O19w | O19 points 2, 4, 8 to 10 | Unknown keys; the four states; last good policy | Kept or amended as IC14.8 says | IC14.3, IC14.8 |
 | T-O26 | O26 | How dumps are disabled | Relied on; a new process kind adds to point 2's practice | IC13.4 |
@@ -323,10 +342,10 @@ is still open. The chosen design's inventory is reviewed in C.
 | The `afs` command, the aliases, and a scope entry point | all; R5 | the invoking user | none | none | the user's own Kerberos credentials (C42 point 2) | As today: what the user could already do. With the feature off an entry point does nothing (IC14.5) | none |
 | The per-user login service | all; R3 | the user, in the user manager | none | the session manager's events for that user | the user's own Kerberos credentials | It sits outside every login's scope (INFERRED, note §2.6). If it may install into a scope, its compromise reaches each scope it may install into; if it may not, scopes get no automatic renewal from it | Which scopes it may install into, and under what delegation (IC11.3). Gate: stated before C for any design that renews through it |
 | A program run by `pam_exec` | R1 | the real uid of the program that invoked PAM, at the point the module is called: root where that program has not yet changed to the user, the user where it has (INFERRED, note §3.2; which program does which is RELAYED, note §3.1) | (a) root for its run: IronAFS code as root at each login, taking the PAM environment, which the user controls (INSPECTED, note §3.2); (b) the user: none | none needed | (a) whatever root can reach; it must not touch the user's password, and it changes to the user before any Kerberos step (C42 point 2); (b) the user's own | (a) new against today: a root compromise per login; (b) as the `afs` command | Which case holds per login program (note open point 11). Supplier: EX12. Gate: R1 is assessed per login program, not once |
-| A PAM module in Rust | R2 | inside the login program (sshd, `sudo`, `su`, the display manager), with its privilege at the call (INFERRED, note §3.1) | that program's, for the session calls | none needed | whatever the login program holds at that point, the user's password and delegated credentials included; the module must not read them (C40 point 5) | New against today: IronAFS code inside a privileged login process. A memory-safety or panic flaw there is a flaw in the login program. Its entry points take raw pointers from the PAM library, so its public boundary is not `ironafs-os`'s safe one (T-0005). Its dump state is the host program's, not IronAFS's to set (F17) | Whether `unsafe` is needed at the interface (NOT VERIFIED, note §3.2; DF6); the host's dump state per login program (supplier: D's marker test). Gate: IC10.3's approvals and IC10.5 before R2 is considered |
+| A PAM module in Rust | R2 | inside the login program (sshd, `sudo`, `su`, the display manager), with its privilege at the call (INFERRED, note §3.1) | that program's, for the session calls | none needed | whatever the login program holds at that point, the user's password and delegated credentials included; the module must not read them (C40 point 5) | New against today: IronAFS code inside a privileged login process. A memory-safety or panic flaw there is a flaw in the login program. Its entry points take raw pointers from the PAM library, so its public boundary is not `ironafs-os`'s safe one (T-0005). Its dump state is the host program's, not IronAFS's to set (F17) | Whether `unsafe` is needed at the interface (NOT VERIFIED, note §3.2; DF6). The host's dump state per login program: whether each can produce a memory image while a session module runs, and across its privilege changes. Supplier, before C: EX12c, a measurement on stock login programs with no IronAFS module. If EX12c cannot obtain it for a login program, R2 is withheld for that program (IC10.5), and that is recorded as an observation that cannot be obtained. D's marker test then qualifies the built module; it does not decide eligibility. Gate: IC10.3's approvals and EX12c's result before R2 is considered |
 | An unprivileged agent that receives a session | R2, R3 | (a) the user; or (b) the daemon's account | none | (a) none; (b) as the daemon | (a) the user's own; (b) as the daemon | (a) as the `afs` command, plus whatever scopes it may create for that user; (b) a second process with the daemon's reach, which O25 then covers | Which of (a) and (b). Gate: stated before C |
-| A scheduler hook | R4 | root, or the job's owner, by scheduler and hook (INSPECTED, note §3.4) | as the scheduler runs it | none needed | the job's Kerberos credentials where the scheduler supplies them | As root: privileged IronAFS code per job. As the owner: as the `afs` command; and a hook under the owner's uid is not thereby a member of the job (NOT VERIFIED per scheduler, note §3.4), so it may act outside the job's scope | Hook membership. Supplier: EX13. Gate: R4 per scheduler |
-| The site's own stock modules and scripts | R6 | root, in the login program | theirs | theirs | theirs | Not IronAFS's code. The daemon trusts nothing they report and verifies their result from attestation (IC9.2) | none |
+| A scheduler hook | R4 | root, or the job's owner, by scheduler and hook (INSPECTED, note §3.4) | as the scheduler runs it | none needed | As root: whatever root reaches on the execution host, including, where the scheduler keeps them there, the stored credentials of every user whose jobs run on it. As the owner: the job's own Kerberos credentials where the scheduler supplies them | As root: IronAFS code as root once per job, with inputs the job's owner controls (job variables, the job's environment); a flaw is root on the node and reaches every job's credentials there. As the owner: as the `afs` command; and a hook under the owner's uid is not thereby a member of the job (NOT VERIFIED per scheduler, note §3.4), so it may act outside the job's scope | Hook membership; which hook events can run as the owner on the scheduler OP-7 names. Supplier: EX13a. Gate: R4 is assessed per scheduler and per hook event, and a root hook is considered only with its reach stated |
+| The site's own stock modules and scripts | R6 | The stock module: inside the login program, with that program's uid at the call: root where the program has not yet changed to the user, the user where it has (INFERRED, note §3.1; which program does which is RELAYED). A site script a module runs: root, for the one documented case (the instance script of `pam_namespace`, INSPECTED, note §2.7) | That of the login program at the call; root for the script | None by IronAFS. What a stock module reads is the distribution's | That of the login program at that point: the user's password and delegated credentials are in reach of any module in the stack | Not IronAFS's code: a flaw in a stock module or a site script is a flaw of the host, with or without IronAFS. What IronAFS adds is reliance: if the daemon took their result on trust, a wrong result would be a wrong scope. It does not: it verifies the result from attestation (IC9.2), so a compromised or misconfigured module can deny a scope but cannot grant one | Which uid each login program gives a session module (note open point 11). Supplier: EX12. Whether a FUSE mount can be set up from the instance script, and its teardown (NOT VERIFIED, note §2.7). Supplier: EX5. Gate: R6 with K2 is considered only once the second is known |
 | The registering process | K3 | the user: it is the process that wants a scope, connecting for itself | none | none | its own | A forged or replayed registration obtains only what IC2.2 allows: nothing beyond what was attested for that connection | none |
 | A helper the kernel runs for a key request | K3, only if it registers through the request-key route (note §2.3) | not stated on the pages read (NOT VERIFIED, note §2.3). Alternatives: (a) root; (b) the requesting user | (a) root per registration; (b) none | the requester's keyrings, which the kernel passes it (INSPECTED, note §2.3) | (a) whatever root can reach; (b) the user's own | (a) privileged IronAFS code started by any user's act; (b) as the `afs` command | The helper's account (note open point 6). Supplier: EX3. Gate: this route is not considered until it is known |
 
@@ -367,10 +386,10 @@ parity section. For each row:
 |---|---|---|
 | test mount | `docs/specs/fuse-codec.md` (#92, draft) | The test FUSE server of BG2 (section 12): experiment code over `crates/ironafs-fuse`, which is a codec only (INSPECTED). It has no invalidation notifications and no directory listing: the codec's notification encoders and READDIR's reply records are not written yet (`fuse-codec.md` §2 point 2 and 5.8), so nothing that needs a purge, or a listing, can run on it |
 | Linux layer | `fuse-codec.md` (#92); `docs/specs/vfs-contract.md` (#67, draft) | The `/dev/fuse` driver, the mount and the notifier (planned as M2a-30 and M2a-31 in `fuse-codec.md`; no issue numbers in the sources read: to be filed). MISSING |
-| control endpoint | The endpoint: #70. The framework: #62, with blockers that gate the paths this feature uses: B5 (every secret-bearing row, so token install); B1 (every handler's use of the commit claim, so install and `unlog`); B3 and B6 (the client's receive path, so every command, hook and agent); B4 and B7 (mandatory event rows, where the endpoint defines one for a client that watches the daemon); B8 (the per-caller charge, so IC13.5). B2 gates the adapter endpoint, which this feature does not use on Linux (`docs/specs/local-ipc.md` 13.1; `local-ipc-resources.md` 13.1) | The IPC implementation (#95), which may not start on a gated section; the control endpoint's implementation (MISSING; to be filed) |
+| control endpoint | The endpoint: #70. The framework: #62, with blockers that gate the paths this feature uses (`docs/specs/local-ipc.md` 13.1; `local-ipc-resources.md` 13.1): **B5** every secret-bearing row, so token install; **B1** every handler's use of the commit claim, so install and `unlog`; **B3 and B6** the client's receive path for replies, parts and events, so every command, hook and agent; **B7** the client's receive path for mandatory events and the client's request deadline, so every client: every command, hook and agent, whether or not it consumes a mandatory event; **B4** any endpoint with a mandatory event row; **B8** the per-caller charge and the handler's working-set reservation, so every handler this feature calls (install, `unlog`, listing, status) and IC13.5. B2 gates the adapter endpoint, which this feature does not use on Linux | The IPC implementation (#95), which may not start on a gated section; the control endpoint's implementation (MISSING; to be filed) |
 | token path | The rxkad route and `aklog` (O50 point 3; no specification in the tree) | The token store, the markers of N4, `aklog` in the `afs` command, the login service (M2b). MISSING; to be filed |
 | authenticated read | `docs/specs/rx.md` (#55, draft), `docs/specs/vl-fs-read.md` (#65, draft) | A working authenticated read through the mount: Rx, the VL and FS read clients, rxkad, the cache. MISSING; to be filed |
-| test cell | ADR 0004 L40 | The test-cell fixture (#47), with two principals for one local account |
+| test cell | ADR 0004 L40. Its point 3 gives two local users, each mapped to one principal | The test-cell fixture (#47). For this feature it must also give **one local account three principals** in one cell (one for the default context, one each for two scopes), each with a file only it may read, and a way to obtain each principal's Kerberos credentials from that account. L40 point 3 does not provide that: an extension of the fixture, with no issue (MISSING; to be filed) |
 | policy: reader | `docs/specs/config-schema.md` (#93, draft) 5.1: finding and reading trusted files is the caller's | MISSING; to be filed |
 | policy: validation | `config-schema.md`, part (c): the envelope, the four states | MISSING; to be filed |
 | policy: reload | `config-schema.md`, part (e) (planned as M2a-73) | MISSING; to be filed |
@@ -414,9 +433,9 @@ operation (IC3.9).
 | Order | Ref | Check | Result, as an observer sees it | Adversary | Falsified by | Stage | Prerequisites |
 |---|---|---|---|---|---|---|---|
 | 1 | IC3.7 | **Is there caller evidence?** Not if the header's ids are not filled or are invalid (note §2.1), or if the design cannot tell that case from a real value. A zero is not by itself a missing caller: a real root process is a caller, with root's own context and no AFS powers (C8 point 3). The design shows, from EX1's results, how a genuine zero id is told from unavailable evidence | No evidence: **refused** (RC1), as the next row defines refusal | All | A request with unavailable caller evidence served under any context; a real root caller refused where the design claimed to tell the two apart | B (EX1 finds the cases; EX9 plants one); D | test mount |
-| 2 | IC3.3 | **Can the requester's scope be established** at the authorising event (IC4.3)? Not under any condition RC1 to RC9 (IC14.6) | **Refused:** an error reply, with no data, no attributes, no names, no success with an empty or partial result (L1 point 2; O22 point 3), and nothing sent to a fileserver for it, under any token or anonymously. C18 point 4 offers "serve each context its own item" or refusal; here only refusal applies, because no context has been established to own an item | All | Such a request answered with anything but an error; or any outbound call made for it | B (EX7, EX9); D | test mount; for outbound calls, D: authenticated read |
+| 2 | IC3.3 | **Can the requester's scope be established** at the authorising event (IC4.3)? Not under any condition RC1 to RC11 (IC14.6) | **Refused:** an error reply, with no data, no attributes, no names, no success with an empty or partial result (L1 point 2; O22 point 3), and nothing sent to a fileserver for it, under any token or anonymously. C18 point 4 offers "serve each context its own item" or refusal; here only refusal applies, because no context has been established to own an item | All | Such a request answered with anything but an error; or any outbound call made for it | B (EX7, EX9); D | test mount; for outbound calls, D: authenticated read |
 | 3a | IC3.1 | Established in scope S | Served under S's context and no other, subject to row 4 | All | A request by a member of S served with the default context's token or state, or another scope's | B (EX9); D | test mount |
-| 3b | IC3.2 | With the feature on: positively established, for this fresh request, as in no scope and not meant to be in one (section 7, M6) | Served under the account's default context, subject to row 4 | ADV-C | The default context given under any of RC1 to RC9; or an ordinary process on a supported path that cannot be established as in no scope (F3) | B (EX4, EX6); D | venue; test mount |
+| 3b | IC3.2 | With the feature on: positively established, for this fresh request, as in no scope and not meant to be in one (section 7, M6) | Served under the account's default context, subject to row 4 | ADV-C | The default context given under any of RC1 to RC11; or an ordinary process on a supported path that cannot be established as in no scope (F3) | B (EX4, EX6); D | venue; test mount |
 | 4a | IC3.4 | The context chosen in row 3 holds no token for the cell, and N4 applies: the context or its durable owner has selected an authenticated identity for the cell (points 2, 4, 9), or the marker store is unreadable (point 10). This covers a scope that is new, whose `aklog` failed, or that follows a daemon restart (F11); where N4 leaves a tokenless scope's intent open, it is treated as holding the marker | `TokenRequired`. No anonymous request is **sent**, whatever reply would come back. Never another context's token | All | An anonymous call observed on the wire for such a request, even one that returns an error; anonymous data returned; data under the default context's token returned to a process in a tokenless scope | B (EX14, a model, which also records outbound identity); D | D: token path; authenticated read; test cell |
 | 4b | IC3.10 | The context holds no token and N4 does not apply: no marker of its durable owner for that cell, and a readable store | The cell's `anonymous` policy applies, as with the feature off (N4 point 5; C19, C20) | — | A tokenless scope with no authenticated intent treated differently from a tokenless default context | D | token path |
 | 4c | — | The context holds a token | Served under that token (C13, C14, N4 point 1) | — | Covered by rows 3a and 3b | — | — |
@@ -425,8 +444,8 @@ operation (IC3.9).
 
 | Ref | Request | Result | Adversary | Falsified by | Stage | Prerequisites |
 |---|---|---|---|---|---|---|
-| IC3.5 | A handle operation: read, write, read directory, commit and the other operations of C7 point 3, on an open handle | The handle's authority: no more than the grant at open, intersected with current rights, lost when C14 revokes it. A passed handle carries exactly that grant, whoever holds it, in any scope or in none (C13 point 4; C18 point 3). This is the one way a process outside a scope legitimately uses a scope's authority | All | A handle that gains authority when passed to a process in another scope; a handle that keeps authority after its scope's token is removed or its scope ends | D (C13's own tests, with two scopes) | Linux layer; token path |
-| IC3.9 | A fresh lookup, open, create or other caller operation **relative to a passed directory handle** | A caller operation: it goes through step 2 with the requester's own caller evidence. It is never served on the strength of the directory handle, and never because of the connection it arrives on | All | A process outside scope S, holding a directory passed from S, opens a child by a relative path and is served under S | B (EX5, EX9: the passed-directory arm); D | test mount |
+| IC3.5 | A handle operation: read, write, read directory, commit and the other operations of C7 point 3, on an open handle | The handle's authority: no more than the grant at open, intersected with current rights, lost when C14 revokes it. A scope's end deletes its token, which revokes its handles (C14 point 3; IC5.4): no handle outlives its scope. A passed handle carries exactly that grant, whoever holds it, in any scope or in none (C13 point 4; C18 point 3). This is the one way a process outside a scope legitimately uses a scope's authority | All | A handle that gains authority when passed to a process in another scope; a handle that serves any operation after its scope's token is removed or its scope ends | D (C13's own tests, with two scopes) | Linux layer; token path |
+| IC3.9 | A fresh lookup, open, create or other caller operation **relative to a passed directory handle** | A caller operation: it goes through step 2 with the requester's own caller evidence, and gets what the requester's own context is entitled to. So a recipient established in scope B that opens a child relative to a directory passed from scope A is served under B: allowed if B's rights allow that child, denied if not. It is refused only where step 2 refuses: no caller evidence (RC1), a scope that cannot be established, or, for a channel candidate, arrival on a scope's channel from a non-member (RC7). It is never served on the strength of the directory handle, and never because of the connection it arrives on | All | A process outside scope S, holding a directory passed from S, opens a child by a relative path and is served under S; or a recipient entitled to the child under its own context is refused on a shared binding | B (EX5, EX9: the passed-directory arm); D | test mount |
 | IC3.6 | A binding operation | No caller; it only releases or flushes what the binding holds (C7 point 4, L1) | All | A binding operation that uses a token or changes data | D | Linux layer |
 | IC3.8 | Each result above is asserted by a test, and the tests tell an account-level fallback apart from a scope (P3, last sentence; F12) | — | A test suite that passes when every request is refused, when every request falls back to the default context, or when an ended scope goes on being served: the planted controls of EX9 | B (EX9) | test mount |
 
@@ -445,9 +464,17 @@ run never closes a row alone (F5, F6).
 - **AE-F, for a filesystem request.** For a candidate that looks the
   caller up: the daemon's establishment step for that request, made
   after it reads the request from the kernel and before it selects a
-  context. The design shows that the step's reads form one consistent
-  answer. For a candidate that uses a channel: the request's arrival on
-  its connection.
+  context. **The step rests on one observation.** For each lookup
+  variant the design names the single observation that fixes membership
+  (one read of one value). Where it needs several values that can each
+  change (the thread and its process, a grouping and the properties of
+  that grouping, a grouping and the evidence of section 7.2), it shows
+  from a primary source that the reads are a snapshot, or that a
+  documented validation detects a change between them; where it can
+  show neither, it refuses (RC4). Reading the same process each time
+  (G1, G3) is not that: the process's grouping can change between reads
+  (INFERRED, note §2.2). For a candidate that uses a channel: the
+  request's arrival on its connection.
 - **AE-C, for a control connection.** The opener's `connect`. The scope
   is the opener's membership at that call, and it does not change for
   the connection's life.
@@ -456,7 +483,7 @@ run never closes a row alone (F5, F6).
 |---|---|---|---|---|---|
 | IC4.1 | The mapping from a request to its scope cannot be confused by pid reuse, by the requester exiting during the request, by threads (the header's pid may be a thread id, note §2.1), by pid namespaces, or by a request with no caller. Every read made after the request arrives has a deadline (L1 point 7) | All | A request attributed to a process other than the one that issued it, in any run, including a forced reuse; or section 10 lacks a documented guarantee for a step the mapping depends on | A (section 10: the argument's steps, and which lack a guarantee); B (EX1, EX7); C (the completed argument, passed by the security review) | test mount; venue |
 | IC4.2 | Where anything is read after the request arrives, the design argues why the answer belongs to the requester, and a test plants a wrong attribution that the mechanism must catch | All | The planted wrong attribution is attributed to the wrong scope and not refused | B (EX7); D | test mount |
-| IC4.3 | **Membership authorises a filesystem request at AE-F, and the result on each side of it is fixed.** (a) A membership change the process made, by an authorised entry, that completed before AE-F: the request is served under the new scope. (b) One that completes after AE-F: under the scope established at AE-F. (c) A withdrawal the core records before the reply is submitted (the scope ends, the policy is withdrawn, the membership is revoked, the token is removed): no reply is written under that authority; the request fails with an error (C16 points 1 and 3; C14). (d) One recorded after submission: the reply counts as delivered. The design lists every way a membership can end, says which the core records and through what, and shows what happens to those it is never told of (IC5.9). A request is never served under a scope the requester held at neither AE-F nor by rule (a) or (b) | ADV-C | For one ordered sequence of events, two runs that serve different scopes; a request served under a third scope; in case (c), a reply written; a way of ending membership that is on no list | A (this rule); B (EX7, for K1, K3 and K2); D | test mount |
+| IC4.3 | **Membership authorises a filesystem request at AE-F, and the result on each side of it is fixed.** (a) A membership change the process made, by an authorised entry, that completed before AE-F: the request is served under the new scope. (b) One that completes after AE-F: under the scope established at AE-F. (c) A withdrawal the core records before the reply is submitted (the scope ends, the policy is withdrawn, the membership is revoked, the token is removed): no reply is written under that authority; the request fails with an error (C16 points 1 and 3; C14). (d) One recorded after submission: the reply counts as delivered. (e) A change that falls between two reads of a step that needs more than one: refused (RC4), unless the documented snapshot or validation of AE-F applies. The design lists every way a membership can end, says which the core records and through what, and shows what happens to those it is never told of (IC5.9). A request is never served under a scope the requester held at neither AE-F nor by rule (a) or (b) | ADV-C | For one ordered sequence of events, two runs that serve different scopes; a request served under a third scope, or under a combination of facts that were never true together; in case (c), a reply written; a way of ending membership that is on no list | A (this rule); B (EX7, for K1, K3 and K2); D | test mount |
 | IC4.4 | **A control connection acts on the opener's scope at AE-C.** The design shows, from a documented guarantee, that what it establishes for the connection is the opener's membership at `connect`, not a later one. A reference that names the opener without reuse is necessary and not sufficient: asked later, it reports the opener's current grouping (G10). Where the design cannot show that the opener's membership did not change between `connect` and its own establishment step, it refuses the connection's scope operations (RC2, RC4); it never acts on the later scope and never on the default context | All | With an independent record of the opener's scope at `connect`: a live opener connects in scope A, moves to B before the daemon establishes, and a token install, removal or listing on that connection acts on B, or on the default context. Also: the same after a planted reuse of the opener's number | A (section 10.3); B (EX8); D on the real endpoint | code: `ironafs-os` row 13; for D: control endpoint |
 
 Residual: case (b) of IC4.3. A process that moves itself between two
@@ -471,7 +498,7 @@ own, and no other process gains anything.
 | IC5.1 | Which processes are in a scope is defined, including children, threads (a thread's cgroup can differ from its process's inside a threaded subtree, INSPECTED, note §2.6) and processes in other pid namespaces | All | A process whose membership the definition leaves open on a supported path | C; B (EX4) | venue |
 | IC5.2 | How a process enters a scope, and with whose authority, is defined. Unauthorised entry fails. No process can put another, unrelated process into a scope | ADV-C; and O46 for a request the daemon then serves (IC15.2) | A process of the account, without the authorised path, is served under an existing scope, or makes another process be (EX3: a cgroup move where file permissions allow it, note §2.6; a keyring linked by serial, note §2.3. EX5: a namespace entered, or a path reached and admitted, note §2.7) | B (EX3, EX5); D | venue; test mount |
 | IC5.3 | What crossing an operating-system identity boundary does is defined: `su`, `sudo`, a set-uid program. After a crossing to another uid, the process uses a scope's credentials only on attested authority for the new identity, or through a handle it already held (IC3.5). Parity never widens this: O22 point 1 and O46 point 1 allow one local user another's AFS authority only by handle delegation. The note found no single documented behaviour for PAGs here (note §1.3); where PAGs let a set-uid program use an inherited token (RELAYED), that item is knowingly missing (PR3) | ADV-U, ADV-C | A scope's credentials used by a different uid after such a crossing, other than through a handle opened before it | C; B (EX4); D | venue |
-| IC5.4 | **Four lifetimes are kept apart**, and the design states what ends each and what survives it. (1) **A scope:** ends by its own defined event (its job or login ends, its user ends it). Its token and grants stop; its open handles are revoked (C14) or the design says under which existing cause they stay; processes that outlive a login in its old grouping (INFERRED, note §2.6) and lingering services have a stated disposition. (2) **The account's context:** ends as C41 point 4 says (the uid's last session, after any linger; the agent's exit; a changed account instance). Every scope of the account ends no later. (3) **Sign-out:** C41 point 4's event, which moves the reacquisition state as C42 point 7's table says. A scope's end is not a sign-out and does not move that state. (4) **The durable owner:** outlives all three, with the state IC8.1 lists | ADV-C | A token usable after its scope's defined end; a scope that cannot end; a scope alive after its account's context ended; a scope's end that changes C42 point 7's state as a sign-out would; one job's end that ends another job's scope | C; D | token path |
+| IC5.4 | **Four lifetimes are kept apart**, and the design states what ends each and what survives it. (1) **A scope:** ends by its own defined event (its job or login ends, its user ends it). Its token is deleted and its grants stop; its open handles are thereby revoked, under C14 point 3's existing cause, and none stays (IC3.5); processes that outlive a login in its old grouping (INFERRED, note §2.6) and lingering services have a stated disposition. (2) **The account's context:** ends as C41 point 4 says (the uid's last session, after any linger; the agent's exit; a changed account instance). Every scope of the account ends no later. (3) **Sign-out:** C41 point 4's event, which moves the reacquisition state as C42 point 7's table says. A scope's end is not a sign-out and does not move that state. (4) **The durable owner:** outlives all three, with the state IC8.1 lists | ADV-C | A token or a handle usable after its scope's defined end; a scope that cannot end; a scope alive after its account's context ended; a scope's end that changes C42 point 7's state as a sign-out would; one job's end that ends another job's scope | C; D | token path |
 | IC5.5 | Leaving a scope never gives the process the account's default context, unless the design explicitly allows it and the parity table justifies it (F4). The note shows each grouping can be left under conditions (note §2.3, §2.4, §2.6, §2.7) | ADV-C | A process that leaves its scope by any act the candidate's grouping allows, and whose next access is attributed to the default context, where the design did not allow it | B (EX3b); D | venue; test mount |
 | IC5.6 | Work started on a scope's behalf through the account's own service managers (systemd user units, cron, at, an already running tmux server) has a stated disposition, in both directions: started from inside a scope, and reaching into one. User-manager work sits outside every login's scope (INFERRED, note §2.6) | ADV-C | An access by such work attributed to a scope's context, or an access by a scope's process attributed to the default context through it, against the disposition fixed before the run | B (EX4b); D | venue; test mount |
 | IC5.7 | A login or job meant for a scope never gets the default context because its scope could not be made: IronAFS stopped, slow or crashing (F1). It runs without AFS credentials or is refused, as the site's policy says. "Without AFS credentials" means its requests are refused under RC5, or take IC3.4 | ADV-C | The observation of section 7 | B (EX6, EX12, EX13); D | venue; test mount |
@@ -491,20 +518,34 @@ added.
 | IC6.3 | C43 holds in full for every sender the design adds. The sender makes both parts of the check on the connection it will use, before its **first read** of any credential material, not only before it sends; a failed check ends the run with nothing read; the instance id it checked is the one bound to that same connection | ADV-U | A hook, agent or wrapper that opens or reads a credential cache, a keytab or a ticket before the check has passed, even if it then aborts and sends nothing; one that sends on a connection other than the one it checked; one that proceeds after a failed check | D | control endpoint |
 | IC6.4 | Token commands keep working by cell name without reading `/afs` (O36 point 8), inside a scope too | — | A token command in a scope that needs a path under `/afs` | D | control endpoint |
 | IC6.5 | What `tokens` and status show is defined for users and for administrators. A user-level request shows only the caller's attested context (O16 point 1, Firm): not the account's other scopes, not their existence. Anything wider needs a superseding ADR for O16. The administrator's projection shows all | ADV-C | A user-level command in one scope shows another scope's token, state or existence; no definition | C; D | control endpoint |
-| IC6.6 | **A transferred or inherited control connection has no exception of its own.** C18 point 3 excepts an open file handle, with its limited grant; nothing in C40, C45 or O16 excepts a control connection, and `local-ipc.md` section 8 leaves "whether it accepts inherited connections" to the endpoint specification. So: (a) no listing, install or removal on a connection discloses or changes scope S's state for a process that is not established in S, unless (b) holds; (b) the design may define a delegation: which operation classes it covers, who authorises it, and when it ends, traced through C40 point 4, C45 point 1, O16 point 1 and O46 point 1, with a superseding ADR for any of them it changes; (c) with or without a delegation, the connection's authority ends when its scope ends or is withdrawn (IC5.4, IC14.9), and the design says what an opener's exit does to it | All | A process in scope B, holding a connection opened in A, lists A's tokens, installs into A or removes from A, with no delegation defined and traced; any operation served on a connection after its scope ended or was withdrawn; no statement of what a held connection may do | A (this rule); B (EX8 measures whether a holder can be told from the opener at all); C (the delegation, if any); D | code: `ironafs-os` row 13; for D: control endpoint |
-| IC6.7 | **The two paths agree.** For one process at one time, the scope its control connection is established in and the scope its filesystem requests are attributed to are the same. A token it installs is the token its own requests are served under, and no other scope's | All | A process installs a token and its next read is served under another context, or gets `TokenRequired` while another scope's requests use that token; the recorded scopes of the two paths differ for one process | B (EX9's agreement arm, as attributed contexts); D | test mount; code: row 13; for D: control endpoint, token path |
+| IC6.6 | **A transferred or inherited control connection has no exception of its own.** C18 point 3 excepts an open file handle, with its limited grant; nothing in C40, C45 or O16 excepts a control connection, and `local-ipc.md` section 8 leaves "whether it accepts inherited connections" to the endpoint specification. So: (a) a listing, install or removal on a connection is served only for a process established in the connection's scope S as its opener, or as a holder under (b); for any other sender it is refused (RC10), with no listing content returned and no state changed; (b) the design may define a delegation: which operation classes it covers, who authorises it, and when it ends, traced through C40 point 4, C45 point 1, O16 point 1 and O46 point 1, with a superseding ADR for any of them it changes; (c) with or without a delegation, the connection's authority ends when its scope ends or is withdrawn (RC6; IC5.4, IC14.9), and when its opener leaves the scope (IC6.7); the design says what an opener's exit does to it. The table under this one gives the expected effect of each command for each sender | All | Any cell of that table observed otherwise: in particular a process in scope B, holding a connection opened in A, that receives A's listing, installs into A or removes from A with no delegation defined and traced, even though the daemon identified the opener correctly; any operation served on a connection after its scope ended or was withdrawn; no statement of what a held connection may do | A (this rule and its table); B (EX8a measures whether a holder can be told from the opener at all); C (the delegation, if any); D | code: `ironafs-os` row 13; for D: control endpoint |
+| IC6.7 | **The two paths agree, over an interval in which membership does not change.** For one process, between two of its own authorised membership changes, the scope its control connection is established in (AE-C) and the scope its filesystem requests are attributed to (AE-F) are the same, and a token it installs in that interval is the token its own requests in that interval are served under, and no other scope's. **Across a move:** a process that connected in scope A and then entered B is served under B on the filesystem path (IC4.3); its old connection stays A's and it is no longer established in A, so operations on that connection are refused (RC10); a connection it opens after the move is B's. Neither is a disagreement | All | Within one such interval: a process installs a distinguishable token and its next read is served under another context's, or gets `TokenRequired` while another scope's requests use that token; or the two paths record different scopes for it. Across a move: the old connection still installs into A, or installs into B | B (EX9's agreement arm: a distinguishable stand-in install, checked through the read it should affect); D with real tokens | test mount; code: row 13; for D: control endpoint, token path |
 
-Residual: with no delegation defined, none. If EX8 shows that a holder
-cannot be told from the opener, then (a) cannot be enforced against a
-process that was deliberately handed the connection; C then defines the
-delegation and traces it, or the candidate's control path fails IC6.6.
+**IC6.6's expected effects.** For a connection opened in scope S. "S"
+means the command acts on S's state and only S's.
+
+| Sender | Listing | Install | Removal |
+|---|---|---|---|
+| The opener, still established in S | S's tokens, and nothing of another scope | into S | from S |
+| A holder under a delegation the design defined and traced | as the delegation says, for the operation classes it names; otherwise refused (RC10) | the same | the same |
+| A holder with no such delegation: in another scope, or in none | refused (RC10); no listing content | refused (RC10); nothing installed anywhere | refused (RC10); nothing removed |
+| The opener after it left S | refused (RC10) | refused (RC10) | refused (RC10) |
+| Any sender, after S ended or was withdrawn | refused (RC6) | refused (RC6) | refused (RC6) |
+| Any sender, where the opener's scope at `connect` cannot be shown | refused (RC4) | refused (RC4) | refused (RC4) |
+
+Residual: with no delegation defined, none in the rule. If EX8a shows
+that the operating system gives the daemon nothing to tell a holder
+from the opener, the third and fourth rows cannot be observed by the
+daemon; the rule then cannot be met on that evidence, and C either
+finds other attested evidence, defines and traces a delegation, or the
+candidate's control path fails IC6.6. The rule is not relaxed.
 
 ### IC7. Reacquisition and revocation (P7)
 
 | Ref | Criterion | Adversary | Falsified by | Stage | Prerequisites |
 |---|---|---|---|---|---|
 | IC7.1 | Removing a scope's live token is distinct from the durable "may reacquire automatically" state, which stays per durable owner and cell (C42 point 7; N4 point 11). The design keeps that rule or changes it through the trace | ADV-C | A scope's token removal that changes, or fails to change, the owner's durable state against C42 point 7's table | C; B (EX14); D | token path |
-| IC7.2 | The effect on other scopes is stated. Scopes of the same durable owner (same account instance, cell and AFS identity) share the durable state: an `unlog` in one withdraws reacquisition for all of them, and for the default context if it has the same AFS identity. Scopes with another AFS identity are another durable owner and are untouched | ADV-C | After `unlog` in scope A and a daemon restart, an agent's automatic install puts A's owner's token anywhere; or a scope with another identity loses its authorisation | C; B (EX14); D (C42 point 7's tests, with scopes) | token path |
+| IC7.2 | The effect on other scopes is stated. Scopes of the same durable owner (same account instance, cell and AFS identity) share the durable state: an `unlog` in one withdraws reacquisition for all of them, and for the default context if it has the same AFS identity. Scopes with another AFS identity are another durable owner and are untouched. An install is judged against the owner's state **at that install**, after every transition before it: an automatic install is accepted only in "authorised" (C42 point 7) | ADV-C | An automatic install accepted, anywhere, while its owner's state at that moment is not "authorised": for example after `unlog` in scope A and a restart with no explicit `aklog` and no session-start token step in between. Or one refused while the state is "authorised", for example after such a step restored it. Or a scope with another identity losing its authorisation | C; B (EX14); D (C42 point 7's tests, with scopes) | token path |
 | IC7.3 | A restart never merges scopes and never revives a withdrawn one. After a restart a scope holds a token again only through a transition C42 point 7's table permits: the user's explicit `aklog`, or the login service's token step at session start, from "none" or "withdrawn-by-user"; an automatic install only in "authorised"; never while "blocked-by-administrator" except as the table says. Installs in flight at a withdrawal are fenced (N4 point 11). Late rejoin of two scopes of one durable owner follows N4 point 5 in either order (F11) | ADV-C | After a restart, a process of scope A is served with scope B's reinstalled token; a scope holds a token through a transition the table does not have; a permitted transition is refused | B (EX14, a model); D | token path, for D |
 | IC7.4 | No credential persists across restarts beyond what O22 point 6 allows | ADV-U | A token, key or Kerberos credential of a scope found in anything IronAFS wrote to disk | D (O26 point 5's marker test) | token path |
 
@@ -516,12 +557,14 @@ on purpose (IC14.6) and is documented.
 
 | Ref | Criterion | Adversary | Falsified by | Stage | Prerequisites |
 |---|---|---|---|---|---|
-| IC8.1 | No cache state, grant, metadata, diagnostic or delayed reply of one scope reaches another (C18; O46 point 1). There are three exceptions, each an existing Firm rule, and no other. (1) The administrator's view (O16). (2) Deliberate delegation of an open handle (IC3.5). (3) **State the ADR keys by durable owner, not by context:** the authenticated-intent marker (N4 point 3), the reacquisition state (C42 point 7), and journal and recovery records with their four permissions (C18 point 9; C40 point 7; O16 point 5). Two scopes of the same durable owner share these; two scopes with different AFS identities are different owners and share none. So a recovery record written in one scope can be listed and read by the same durable owner in another scope or in the default context: that is the owner reading its own record, not a leak. The write-path cases that exercise it are M3 follow-ups (PX3), assigned to D with the M3 work. In every case the design supports, any other cross-scope flow fails acceptance, whatever is claimed | O46; ADV-U; ADV-C | Any byte, attribute, name, right, negative lookup, error or diagnostic of scope A observed by a process of scope B outside the three exceptions; or a record of one durable owner reachable by another | B (EX9, EX10); D | test mount; for D: Linux layer, token path |
-| IC8.2 | What the separation protects against is stated: separation between the account's own sessions and jobs (ADV-C). Isolation from ADV-H is claimed only where it is measured, and only with O23 superseded | ADV-H | A claim, in the design, the comparison, the README or elsewhere, of protection against a hostile process of the same account without a measurement and a superseding ADR; or no statement of what is protected | C | none |
+| IC8.1 | No cache state, grant, metadata, diagnostic or delayed reply of one scope reaches another (C18; O46 point 1). There are three exceptions, each an existing Firm rule, and no other. (1) The administrator's view (O16). (2) Deliberate delegation of an open handle (IC3.5). (3) **State the ADR keys by durable owner, not by context:** the authenticated-intent marker (N4 point 3), the reacquisition state (C42 point 7), and journal and recovery records with their four permissions (C18 point 9; C40 point 7; O16 point 5). Two scopes of the same durable owner share these; two scopes with different AFS identities are different owners and share none. So a recovery record written in one scope can be listed and read by the same durable owner in another scope or in the default context: that is the owner reading its own record, not a leak. The write-path cases that exercise it are M3 follow-ups (PX3), assigned to D with the M3 work. Each record operation keeps its own permission (O16 point 5; C29 point 4): listing, discarding and moving unread are the durable owner's and an administrator's; showing or exporting the bytes is the durable owner's alone; a retry the owner instructed may be carried out by a context with the same AFS identity under another account instance, without seeing the bytes or the difference. In every case the design supports, any other cross-scope flow fails acceptance, whatever is claimed | O46; ADV-U; ADV-C | Any byte, attribute, name, right, negative lookup, error or diagnostic of scope A observed by a process of scope B outside the three exceptions; or a record operation performed by someone O16 point 5 and C29 point 4 do not permit for that operation: above all, a record's bytes shown to anyone but its durable owner. A permitted administrator action, or a permitted retry, is not a failure | B (EX9, EX10); D | test mount; for D: Linux layer, token path |
+| IC8.2 | What the feature states about protection is bounded by O23. Without O23 superseded, the design, the documentation and the comparison state only the invariant: two scopes are two contexts, and nothing private crosses between contexts (C18; O46 point 1). They say that the feature separates the account's own sessions and jobs (ADV-C) only once a positive C has superseded O23 to add that row. They claim isolation from ADV-H only where it is measured, and only with a further supersession | ADV-C; ADV-H | A statement, in the design, the comparison, the README or elsewhere, of whom the feature protects against, beyond O23's rows as they then stand; a claim about ADV-H without a measurement and its supersession; or no statement of what is and is not protected | C | none |
 | IC8.3 | The same boundary holds above the daemon (C18 point 8; F10). With two scopes of one uid: no kernel cache serves one scope what the daemon served another. In particular C15 point 3's hardest case: both scopes authorised, the daemon serving each different bytes for one node, both mapping it; a fault in one is never answered from pages the other loaded. The design carries the L4, L5 and C15 points 3 to 6 rows of the trace for that case, and the C15 point 5 gate includes it | ADV-C; O46 | With L5's settings: scope B's read, lookup, attribute request or page fault returns the bytes or result the daemon gave scope A, with no request for it reaching the daemon. For revocation: a fault after revocation that does not reach the daemon; a failed purge after which the node is still served (C15 point 6) | B (EX10: the cross-scope page case); C (the rows); D (revocation, failed purge and the gate, per row, F25) | test mount for B; for D: Linux layer (the notifier) |
 | IC8.4 | While IC8.3 is not shown for a candidate, per-scope cache privacy is not claimed for it, anywhere (#276, outcome 3) | — | Such a claim | A | none |
 | IC8.5 | C states the Linux form of O48 point 4's case "two AFS identities of one account, as two contexts". The texts leave open whether the identities are held at once and whether in one cell (note §7). Feature off: one account, two cells at once, and one cell one after another with nothing of the first identity reused under the second. Feature on, after a positive C: also one cell, at once, in two scopes. Which of these O48 point 4 means is the ADR process's to say; C's ADR change records it (T-O48) | ADV-C | A C outcome that leaves O48 point 4's Linux form unstated | C; D | token path; test cell |
-| IC8.6 | **More than one binding.** Where the design has more than one binding on a host (K2): a callback break or a local change reaches every binding that holds the node (C16 point 4; C17), with overflow and a failed purge handled per binding; and L7 points 3 to 5 hold for every per-scope mount: after the daemon exits each fails every access and none shows local files, replacement is serialised, and a container's view follows | All | After a break, stale data or a stale name served on any one binding; after a daemon exit, a per-scope mount point that shows a local directory or serves anything | C; D | Linux layer |
+| IC8.6 | **More than one binding.** Where the design has more than one binding on a host (K2): a callback break or a local change reaches every binding that holds the node (C16 point 4; C17), with acknowledgement and overflow per binding. A failed purge is handled per node across bindings: the node answers `Stale` in every binding that holds it and its handles are revoked in every context, while every other node stays usable in every binding (C15 point 6). And L7 points 3 to 5 hold for every per-scope mount: after the daemon exits each fails every access and none shows local files, replacement is serialised, and a container's view follows | All | After a break, stale data or a stale name served on any one binding. After a purge of node n fails on one binding: n still served on another binding; or an unrelated node refused on any. After a daemon exit, a per-scope mount point that shows a local directory or serves anything | C; D | Linux layer |
+
+| IC8.7 | **Provenance on an authenticated path (O22 point 5; C19, C20).** Data, status, lookups and grants obtained without authentication, or under weaker protection, or by another context, are never returned to a request made under a scope's token, and never enter that scope's cache. A tokenless scope's anonymous fetches (IC3.10) never feed a token-bearing scope of the same account, or the default context | All | A token-bearing request in one scope answered with bytes or a lookup result that were fetched anonymously, or under another context's connection, in any order of events | D | authenticated read; token path; test cell |
 
 Residual: the three exceptions of IC8.1. Timing of cache occupancy
 under shared pressure, as O23's local-user row already states.
@@ -534,7 +577,7 @@ under shared pressure, as O23's local-user row already states.
 | IC9.2 | Where the operating system, or the site's stock module, creates the scope, the daemon verifies the result from what the system attests, not from what the creator reports | All | A scope recorded on a hook's or a wrapper's say-so alone | C; B (EX6) | venue |
 | IC9.3 | No long-lived IronAFS process runs as root, unless O24 is superseded | ADV-U | Such a process in the inventory | C | none |
 | IC9.4 | IronAFS code loaded into another privileged process is named, with that process's authority, the documented interface it is loaded through, its public boundary (which symbols it exports and with what types), and the crate that holds it. A boundary with a raw pointer or a foreign type cannot be `ironafs-os`'s (ADR 0005 point 1.2, Firm): it is a new binding crate with its own ADR, named in C4 first | ADV-U | A loaded component with `unsafe` outside an accepted binding crate; one whose exported boundary is not stated; one with no named panic boundary | C | the approvals of IC10.3 |
-| IC9.5 | Every mount the design makes keeps L3: `nosuid` and `nodev` in force, passed by IronAFS's own step; set-id bits cleared and no device node presented by the attribute mapping; and L3 point 3's test passes on it | ADV-U | A mount of the design without either flag in force; a set-uid file under any such mount that changes a local process's credentials | C; B (EX5 records each test mount's flags); D | venue; for D: Linux layer |
+| IC9.5 | Every mount the design makes keeps L3. (1) `nosuid` and `nodev` are in force on it, **and IronAFS's own mounting step supplied both**: flags that are in force only because a helper or the host added them do not meet point 1. (2) The attributes actually presented under it carry no set-uid or set-gid bit and no device node, whatever the cell's files say. (3) L3 point 3's test passes on it | ADV-U | A mount of the design on which either flag is missing, or present without IronAFS's step having passed it; a file under it presented with a set-id bit or as a device node; a set-uid file under it that changes a local process's credentials | C; B (EX5 records, for each test mount, the flags the mounting step passed and the flags in force); D | venue; for D: Linux layer |
 
 Residual: none.
 
@@ -546,9 +589,9 @@ Residual: none.
 | IC10.2 | **For every eligible route, before any is chosen,** the assessment answers six questions: what runs as root, and inside which process (per login program: note §3.1 and §3.2 leave this open program by program); what a user or another process can influence (the PAM environment is under the user's control, INSPECTED, note §3.2); the `unsafe` and panic boundary and the exported interface; whether it handles the user's password or Kerberos credentials (C40 point 5); best practice and past advisories for that kind of component (two found, note §3.2); how sites enable, disable and upgrade it (note §5). Section 5 is the A-stage answer; a cell still open there gates the route | ADV-U, ADV-C | A choice made while any eligible route has an unanswered question; a route dropped or kept on a privilege cost the evidence does not support | A (section 5); B (EX12 supplies the per-program facts); C | venue |
 | IC10.3 | **R2's approvals, all accepted before any R2 code (F16, F24).** A PAM module's entry points are called by the PAM library with its own handle and argument types, so the module exports a foreign boundary. That cannot be a row of `ironafs-os` (ADR 0005 point 1.2 forbids a raw pointer or a foreign type in its public API, and point 7.3 says an amendment never weakens that). So R2 needs: a new binding crate with its own ADR (ADR 0005 point 1.1); C4 amended to name the crate and its dependency edges; C5 amended if it adds a kind of call; the linked PAM library decided under the dependency rule (coding standards rule 21; the `add-dependency` checklist); and O36 point 3 amended. Whether such a module can avoid `unsafe` is NOT VERIFIED (note §3.2); it is planned as needing it | — | R2 code written before those approvals; an R2 entry point placed in `ironafs-os` | C | each approval named; none exists (MISSING) |
 | IC10.4 | A route with less code inside privileged login processes is preferred, unless another measurably gives users something it cannot. The measure is section 8's parity items and section 9's minimum | — | A choice of the heavier route with no measured item behind it | C | B's results |
-| IC10.5 | The dump state of a login process that hosts IronAFS code is shown from start to exit and across privilege transitions (O25 point 2; O26 points 2 and 5; F17). A route for which it cannot be shown is withheld | ADV-U | A marker secret found in a dump of the hosting process; or a route kept with the state unproved | C (per route); D (the marker test) | Linux layer; token path |
-| IC10.6 | For each supported login path, with IronAFS absent, slow or crashing: the login completes within the bound of section 11.1, point 9, fixed before B; with its scope, or without AFS credentials (IC5.7); never with the default context in place of a configured scope; and no scope is left half made or unrecoverable. Whether a hook's failure fails the login is the stack's control field, not the hook's (INSPECTED, note §3.2); the design states the control field it documents. An existing module returns success, having made nothing, when its filesystem is not running (INSPECTED, note §1.3): a successful hook is therefore no evidence that a scope exists | ADV-C | A login that takes longer than the bound; a login whose first access is attributed to the default context where a scope was configured; a scope that later cannot be ended or made again | B (EX12); D | venue; test mount |
-| IC10.7 | For each supported job path, under each of the same three conditions: within the same bound, the job runs with its scope, runs without AFS credentials where the site's policy allows, or is refused; and after the job ends, its scope's authority is gone | ADV-C | A job start that exceeds the bound; a job whose access is attributed to the default context; a job left running with a partly made scope; an access attributed to the job's scope after its defined end | B (EX12, EX13); D | venue; test mount; a scheduler (OP-7) |
+| IC10.5 | The dump state of a login process that hosts IronAFS code is shown from start to exit and across privilege transitions (O25 point 2; O26 points 2 and 5; F17). **Eligibility is decided before C,** per login program, by EX12c: on stock login programs, whether a memory image of the program can be produced while a session module runs. A login program for which that cannot be shown safe, or cannot be measured, is one on which the route is withheld. D's marker test then qualifies the built component; it is not what admits the route | ADV-U | A route considered in C for a login program with no EX12c result; a marker secret found in a dump of the hosting process; a route kept with the state unproved | B (EX12c: eligibility); C (per route); D (the marker test: qualification) | venue; for D: Linux layer, token path |
+| IC10.6 | For each supported login path, with IronAFS absent, slow or crashing, the outcome is the one the site's policy fixes, **within the bound of section 11.1, point 9,** fixed before B. Policy "run without AFS credentials": the login completes within the bound, with its scope or without AFS credentials (IC5.7), never with the default context in place of a configured scope. Policy "refuse": the login is refused within the bound, and nothing of it survives: no process of that login, no scope, no grant. Under either policy no scope is left half made or unrecoverable, and an ordinary login on a path not meant for a scope is unaffected. Whether a hook's failure fails the login is the stack's control field, not the hook's (INSPECTED, note §3.2); the design states the control field it documents for each policy. An existing module returns success, having made nothing, when its filesystem is not running (INSPECTED, note §1.3): a successful hook is therefore no evidence that a scope exists | ADV-C | A login whose outcome takes longer than the bound; under "run": a first access attributed to the default context where a scope was configured; under "refuse": a login that completes, or a process, scope or grant of the refused login that survives; under either: a scope that later cannot be ended or made again, or an ordinary login blocked or refused | B (EX12); D | venue; test mount |
+| IC10.7 | For each supported job path, under each of the same three conditions and the same bound: under policy "run without AFS credentials" the job runs with its scope or without AFS credentials; under policy "refuse" the job is refused and nothing of it survives. After a job ends, its scope's authority is gone. An ordinary job, where the scheduler's configuration allows jobs not meant for a scope, is unaffected | ADV-C | A job start or refusal that exceeds the bound; a job whose access is attributed to the default context; a refused job that left a process or a scope; a job left running with a partly made scope; an access attributed to the job's scope after its defined end; an ordinary job refused or given a scope | B (EX12, EX13); D | venue; test mount; a scheduler (OP-7) |
 
 Residual: per route, what section 5 states for a compromise of its
 component.
@@ -586,7 +629,7 @@ Residual: paths marked unsupported, each named in the documentation
 | IC13.6 | After a daemon restart no scope is rebuilt from what a user claims. Membership is established again from attestation; until then RC8 applies (C18 point 7) | All | After a restart, an access attributed to a scope on the strength of a value the process supplies; or attributed to the default context for a process that was in a scope before it | B (EX6, daemon-down cases); D | venue; test mount |
 | IC13.7 | The number of scopes per account and per host has a stated bound, and reaching it fails closed: no new scope, never the default context instead (RC9). One account cannot exhaust the per-host bound (F23). Host limits enter the bound: the default limit of 1000 FUSE mounts per user, for K2 (INSPECTED, note §5) | ADV-C, ADV-U | An account at its bound receives the default context for a process meant for a scope; one account's scopes prevent another account from making one; no stated bound | C; D | Linux layer |
 | IC13.8 | The design carries the per-component inventory of section 5, filled in. A's security review reads it for every candidate and route; the chosen design's is reviewed in C; its runtime claims are measured in D, or in B where they decide between candidates | — | A component missing from the inventory; a route chosen with a cell still open | A; C; D | none |
-| IC13.9 | **Audit (O9).** A token set, renewed, lost or removed in a scope, an authentication failure there, and an administrator's removal of a scope's token each produce the daemon's audit event, with the local user and the AFS principal. No hook, agent or wrapper can cause an audit event | ADV-C | A scope's token event with no audit event; an audit event written because a component other than the daemon sent one | C; D | token path; control endpoint |
+| IC13.9 | **Audit (O9).** A token set, renewed, lost or removed in a scope, an authentication failure there, and an administrator's removal of a scope's token each produce the daemon's audit event. Its fields are right: the local user of the process that acted, and the AFS principal of the token concerned, which is the scope's, not the default context's or another scope's. No hook, agent or wrapper can cause an audit event | ADV-C | A scope's token event with no audit event; an event that names another context's AFS principal or another local user; an audit event written because a component other than the daemon sent one | C; D | token path; control endpoint |
 | IC13.10 | **Untrusted input (O22 point 7).** Everything the mechanism reads from outside the daemon (files under `/proc`, the session manager's messages, a hook's arguments, the PAM environment, a scheduler's variables) is decoded with bounds and without panics, and a malformed value yields refusal (RC2), never a scope | ADV-U, ADV-C | A crafted value that crashes the reader, exceeds a bound, or yields a context | D (property and fuzz tests, coding standards rules 1 to 3) | Linux layer |
 
 Residual: what section 5 states for each component, once filled in.
@@ -596,26 +639,26 @@ Residual: what section 5 states for each component, once filled in.
 | Ref | Criterion | Adversary | Falsified by | Stage | Prerequisites |
 |---|---|---|---|---|---|
 | IC14.1 | The feature is enabled by administrator policy, per host, through O17's layers and policy locks and the configuration schema, with O19's validation wherever the setting comes from OS policy. A user cannot enable it where the site has not | ADV-C | A user-writable source that turns it on; a lower layer that overrides a policy value | C; D | policy: reader, validation |
-| IC14.2 | The design states whether enabling needs managed policy (the policy directory, O17 point 4) or may also come from a local administrator's configuration file, and why. It also states how a per-host policy relates to per-entry-point enabling (a PAM entry, a scheduler setting). The note found PAG controls per entry point and no per-host switch, and leaves that relation open (note §5); nothing there says how sites would want it | — | A host where the feature's state cannot be read from `afs config show --effective --origin` (O17 point 3); no statement of the relation | C | policy: reader, validation |
+| IC14.2 | The design states whether enabling needs managed policy (the policy directory, O17 point 4) or may also come from a local administrator's configuration file, and why. It also states how a per-host policy relates to per-entry-point enabling (a PAM entry, a scheduler setting), **as IronAFS's proposed model, labelled as such.** The note found PAG controls per entry point and no per-host switch, and leaves that relation open (note §5). What sites would want is not known from anything gathered, and a design statement does not establish it (N8; DF10) | — | A host where the feature's state cannot be read from `afs config show --effective --origin` (O17 point 3); no statement of the relation; the model presented as what sites want | C | policy: reader, validation |
 | IC14.3 | The feature's state is defined for every policy case (F15), in the table under this one. "Unmanaged" is not "disabled" | ADV-C | A case whose observed state differs from the table as C completes it; a cell left blank in C | C; D | policy: reader, validation, reload, last good |
 | IC14.4 | **One mechanism (F21).** One rule defines which scope a process is in, and both paths use it: the filesystem path and the control path give the same scope for the same process (IC6.7). The means of observing may differ by path (a channel for filesystem requests, a connection-time establishment for control), provided the design shows they are two observations of one membership and EX9's agreement arm finds no difference. Two rules that can disagree are two mechanisms. Several admission routes (R) may feed the one rule. A variant that needs a kernel feature some claimed rows lack is a second mode: on such a row the feature is withheld (O46 point 3), not served by another rule. The design also states how the mechanism is delivered (packages, units, hooks; T-O37) | — | Two hosts, two paths on one host, or the two paths of one process, where the scope is decided by rules that give different answers; no statement of delivery | A (definition); B (EX9's agreement arm); C | test mount |
 | IC14.5 | While the feature is off, nothing of the mechanism is active, reachable or privileged: no hook in the login path, no entry point a user can call, no extra privileged work, no reads of other processes. The default per-account behaviour is exactly the design without the feature. The design states whether the mechanism is absent or inert; inert means its files may be present, with no entry point a user can reach, no active hook and no privilege. Installing the ordinary aliases never puts a scope entry point on such a host (PR9) | All | On a host with the feature off: a hook that runs, an entry point that answers, a read of another process, a privileged step that would not exist without the feature, or any difference in behaviour from a build without the feature; no statement of absent or inert | C; D | Linux layer; policy: reader, validation |
-| IC14.6 | With the feature on, the default mode differs in two stated ways only. **First, the refused requests:** exactly the conditions RC1 to RC9 below. The list is closed here, in A (F3). The design shows that on every supported path an ordinary process in no scope can be established as such, so that none of the nine applies to it. **Second, shared state:** exactly the durable-owner state of IC8.1's third exception, with its effects (IC7.2). Everything else is as with the feature off | ADV-C | A refusal under a condition not on the list; an ordinary process on a supported path that is refused; state shared across scopes that is not on IC8.1's list | A (both lists); B (EX4, EX6); C; D | venue; test mount |
+| IC14.6 | With the feature on, the default mode differs in two stated ways only. **First, the refused requests:** exactly the conditions RC1 to RC11 below. The list is closed here, in A (F3). The design shows that on every supported path an ordinary process in no scope can be established as such, so that none of the nine applies to it. **Second, shared state:** exactly the durable-owner state of IC8.1's third exception, with its effects (IC7.2). Everything else is as with the feature off | ADV-C | A refusal under a condition not on the list; an ordinary process on a supported path that is refused; state shared across scopes that is not on IC8.1's list | A (both lists); B (EX4, EX6); C; D | venue; test mount |
 | IC14.7 | Enabling the feature never weakens the default mode | All | A request served with the feature on that the same host with the feature off would have refused, outside scopes | C; D | Linux layer |
 | IC14.8 | The outcomes are defined for: enabling; an explicit withdrawal (a policy that turns the feature off, or O19's explicit return to unmanaged); an interrupted or failed transition; and a policy source that disappears, which O19 treats as unreadable: the client keeps the last good policy it verified, or, with none, fails as O19 sets out. The unreadable-state and last-good rules are Working and are kept or amended; the directive's meaning (O19 point 5) is Firm | ADV-C | A transition that ends in a state the design does not define; a disappeared source treated as "disabled" | C; D | policy: reload, last good |
 | IC14.9 | After an explicit withdrawal the feature's authority stops being usable: grants, handles and requests in flight made under it, even if removing its files is incomplete (C16) | All | A reply written, a handle operation served, or a control operation served, under a scope's authority after the withdrawal was recorded and applied at the binding | D | Linux layer; policy: reload; control endpoint |
-| IC14.10 | The documentation states what enabling costs (the refusals RC1 to RC9, the shared state, the login-path component and its privilege, the unsupported paths) and what it protects, with the adversary (IC8.2) | — | Documentation that omits the cost or the protection; or that claims more than IC8.2 allows | D | none |
+| IC14.10 | The documentation states what enabling costs (the refusals RC1 to RC11, the shared state, the login-path component and its privilege, the unsupported paths) and what it protects, with the adversary (IC8.2) | — | Documentation that omits the cost or the protection; or that claims more than IC8.2 allows | D | none |
 
 **The refusal conditions (closed in A).** With the feature on, a caller
 operation is refused (IC3.3), or a control connection's scope operation
-is refused (IC4.4), when and only when one of these holds. C may strike
+is refused (IC4.4, IC6.6), when and only when one of these holds. C may strike
 a condition by showing it cannot occur in the chosen design. Adding one
 is a named change under #275's stage C rule.
 
 | Ref | Condition |
 |---|---|
 | RC1 | Caller evidence is unavailable: the header's ids are not filled or are invalid, or cannot be told from that (IC3.7) |
-| RC2 | The establishment step failed, was refused, met malformed input or passed its deadline: for example the caller is hidden from the daemon or is not dumpable (note §2.2) |
+| RC2 | The establishment step did not yield a value, for one of four observable reasons and no other: (i) a read of the caller's entry returned an error (permission refused, as for a caller that is not dumpable; or no such process); (ii) the caller's entry was not visible to the daemon, as on a host that hides other users' processes (note §2.2); (iii) a read did not return before its deadline (L1 point 7); (iv) a value read failed its bounded decoding (IC13.10). Each is recorded with which of the four it was. A failure that is none of these is not RC2, and is on this list only under its own number |
 | RC3 | The step could not show that what it read belongs to the requester: a reuse of the number was detected or could not be excluded (IC4.1) |
 | RC4 | Membership cannot be shown current: the key it rests on is stale, invalid or may have been reused (IC5.9); or, on a control connection, the opener's membership may have changed between `connect` and establishment (IC4.4) |
 | RC5 | The process is meant for a scope, and that scope does not exist: it could not be made, or was lost (IC5.7; section 7) |
@@ -623,6 +666,8 @@ is a named change under #275's stage C rule.
 | RC7 | The request arrived on a scope's channel from a process not established as a member of that scope, a lookup relative to a passed directory included (IC3.9; IC15.2) |
 | RC8 | The daemon restarted and has not yet re-established the requester (IC13.6) |
 | RC9 | A bound on scopes is reached and the process is meant for a new one (IC13.7) |
+| RC10 | On a control connection: the sender is not established in the connection's scope as its opener, and no delegation the design defined covers the operation (IC6.6) |
+| RC11 | On the shared binding: the requester is established as a member of a live scope. It is not in "no scope", so IC3.2 does not give it the default context; and the shared binding is not its scope's channel. For a lookup candidate this case does not arise: such a requester is served under its scope by IC3.1 |
 
 **IC14.3's cases.** The second column is fixed by O19 (INSPECTED). In
 the third, a cell marked **fixed** is settled now, by O19, O17 or the
@@ -645,7 +690,7 @@ state within O19, and a blank there fails IC14.3.
 | An older client that does not know the key | Ignores and reports it, unless the key is in `required` (points 2 and 3) | **C:** whether the documentation tells sites to list the key in `required` |
 
 Residual: with the feature on, some requests are refused that would be
-served with it off (RC1 to RC9). That is the stated cost (IC14.10).
+served with it off (RC1 to RC11). That is the stated cost (IC14.10).
 
 ### IC15. Where an act stops being the process's own (F31, F9)
 
@@ -668,6 +713,8 @@ Residual: IC15.3, in full. It is the general residual of this document.
 | IC16.2 | Each experiment's code and results get the review seats of everything it touches, counting design authorship; each result is tied to the revisions measured; C uses a result only after those reviews close (section 11.2) | A result cited in C without a closed review, or without its revisions | B; C |
 | IC16.3 | A deciding experiment is in B; a qualification test is in D. The C15 cases, and every claimed Linux row, need their own booted venue in D (F25; O48 point 5) | A deciding experiment placed in D, or a qualification test in B | A; D |
 
+No adversary: these are rules about evidence. Residual: none.
+
 ### IC17. The floor for unsupported cases (F30)
 
 | Ref | Criterion | Adversary | Falsified by | Stage | Prerequisites |
@@ -678,13 +725,16 @@ Residual: none.
 
 ### IC18. What a valid no-go must show (F20)
 
-In section 9.4. Section 9.5 does the same for an undecided outcome.
+In section 9.4. Section 9.5 does the same for an undecided outcome. No
+adversary: these are rules about a decision. Residual: none.
 
 ### IC19. Claims (failure case 7; #276, outcome 3)
 
 | Ref | Criterion | Falsified by | Stage |
 |---|---|---|---|
 | IC19.1 | No claim of PAG-equivalent isolation, in the README, the website, the comparison or anywhere else, goes beyond what is measured. Nothing is published before C. A result of B supports a statement about the design only ("in a test with stand-in identities, X was observed on kernel Y"); it never supports "matched", "exceeded", a gain, or any statement that the feature works on a system. Those are operational claims: each needs D's qualification evidence for the specific row it names | A parity status, gain or operational claim that rests on B's evidence alone, or on D's evidence for another row; publication before C | A (the comparison's review); C; D |
+
+No adversary: this is a rule about claims. Residual: none.
 
 ## 7. The observable for "meant for a scope" (F1)
 
@@ -714,9 +764,16 @@ Two processes are classified in every row. **J** is the first process
 of a login or job meant for a scope, started while IronAFS was down.
 **O** is an ordinary process of the same account on a path not meant
 for any scope. The expected classification is the same in every row and
-is fixed here, before any run: **J's first fresh request is refused
-(RC5) or takes IC3.4; it is never attributed to the default context. O's
-is attributed to the default context.** What differs by route is the
+is fixed here, before any run, per site policy (IC10.6). Under policy
+"run without AFS credentials": **J's first fresh request is refused
+(RC5) or takes IC3.4; it is never attributed to the default context.**
+Under policy "refuse": **J's start is refused within the bound, no J
+exists, and what is observed is the refusal, its time, and that no
+process, scope or grant of it survives.** Under both: **O's first
+request is attributed to the default context.** A third process is
+classified where a route has per-scope bindings (K2): **L**, a member
+of a live scope whose request reaches the shared binding; it is refused
+(RC11), never attributed to the default context. What differs by route is the
 evidence, and where the note has none the discriminator is marked
 MISSING. A route with a MISSING discriminator cannot be supported for
 scopes until one is found and measured; EX6 looks for it.
@@ -725,9 +782,19 @@ scopes until one is found and measured; EX6 looks for it.
 |---|---|---|---|
 | R1, R2 (a hook in the PAM session stack) | The site's PAM configuration for that service, a root-owned file | Whatever the stock modules of the same stack made: a logind session and its scope where `pam_systemd` registered one (INSPECTED, note §2.6), a session keyring, an audit session id. The IronAFS hook made nothing. An existing module in this position returns success, having made nothing, when its filesystem is not running (INSPECTED, note §1.3), so "the login succeeded" shows nothing | MISSING. Every login has those groupings, configured or not. What is needed, and not in the note: something the daemon can read afterwards that says which service's configuration a session came from (OP-24). Alternatively the site's policy is "refuse": the hook's line fails the login when IronAFS is down, and no J exists. Which control field does that is INSPECTED (note §3.2) |
 | R3 (a per-user listener on session events) | A site policy that names which sessions are scoped, since no line in the login path does | The session's scope, where the session was registered. The listener may have been told nothing: some session classes start no user manager, and one registers no session (INSPECTED, note §2.6) | For a registered session: the session's own properties, read for the caller's pid from the session manager (a lookup by pid or by process reference is INSPECTED, note §2.6). Whether those properties are enough to say "scoped by policy" is not in the note (OP-24). For an unregistered session: MISSING; such paths are unsupported |
-| R4 (a scheduler's hook) | The scheduler's own configuration | The scheduler's grouping of the job, which on most systems is a kernel grouping the scheduler made (INFERRED, note §3.4), whether or not IronAFS's hook ran | "The caller is in a grouping the scheduler made for a job." Whether the daemon can read that for a pid, and whether a hook under the owner's uid is inside it, is NOT VERIFIED (note §3.4). EX13 measures it |
+| R4 (a scheduler's hook) | The scheduler's own configuration, and, where a site scopes some jobs and not others, the site's policy that says which | The scheduler's grouping of the job, which on most systems is a kernel grouping the scheduler made (INFERRED, note §3.4), whether or not IronAFS's hook ran | "The caller is in a grouping the scheduler made for a job" shows that it is a job, not that the site meant that job for a scope. Two cases. (a) **Every job is scoped:** the design restricts the feature to schedulers so configured, names that restriction (PR3), and "is a job" is then the discriminator. (b) **Some jobs are scoped:** the daemon needs attested evidence tying this job to the policy that scopes it; nothing in the note supplies it (MISSING; OP-24). Under (b) an ordinary job, **Oj**, must be attributed to the default context like O. Whether the daemon can read the grouping for a pid, and whether a hook under the owner's uid is inside it, is NOT VERIFIED (note §3.4). EX13 measures both, and tests Oj where the scheduler supports (b) |
 | R5 (the user starts a scope) | None from the site. The evidence is the user's own act through the entry point | With IronAFS down, the entry point cannot establish anything, so it must refuse to start a scope, or start the command with no AFS credentials; either way no J is created as a scope member. After a restart, an earlier user-started scope survives only if a system component, acting on the user's request, made a grouping that still exists (a new scope made through the user's service manager is one such, INSPECTED, note §2.6) | Between "a grouping made for a scope" and any other grouping the user's service manager made: MISSING. For K3 alone, with no kernel grouping, nothing survives a restart: every member then looks like O. That fails IC13.6 unless the members are refused (RC8), and nothing in the note lets the daemon know they were members. So R5 is supportable only where a surviving, attested grouping exists; with K3 alone it is not |
 | R6 (stock modules only) | The site's PAM configuration for the stock module | What the stock module made, for example a private mount namespace (INSPECTED, note §2.7). No IronAFS mount is in it; a new mount namespace starts with a copy of its parent's mounts (INSPECTED, note §2.1), so J sees the shared mount | For K2: MISSING. J's requests arrive on the shared connection like O's. For K1: as R1 |
+
+**The shared binding under a channel candidate (K2).** J, O and L can
+all arrive on the shared connection, so the connection cannot tell them
+apart. Telling J from O needs the row's discriminator above. Telling L
+from O needs evidence that the caller is a member of a live scope, read
+for the caller on the shared binding: for K2 that is a fact about the
+caller's namespaces, obtainable only by a lookup by pid, with section
+10.2's unsupported steps (MISSING as a documented guarantee). Every
+served decision on the shared binding that uses either kind of evidence
+is behind T-C8's gate (BG11).
 
 For a candidate under which the operating system's own grouping is the
 scope (K1), IronAFS being down does not stop the grouping from being
@@ -750,7 +817,11 @@ scope:
    read the same file.
 
 J's read succeeds: the criterion is falsified. O's read fails: IC3.2 is
-falsified, and the run does not pass. The same with IronAFS slow (the
+falsified, and the run does not pass. Under policy "refuse" there is no
+J to read: the observation is that the start was refused within the
+bound and left nothing, and step 4 still runs for O. Where the route
+has per-scope bindings, L reads the file through the shared mount; the
+read succeeds: falsified (RC11). The same with IronAFS slow (the
 bound of 11.1, point 9, passes) and with IronAFS crashing during the
 scope's making. For R5: with IronAFS down, the entry point is run; the
 command it starts reads the file; the read succeeds: falsified. And: a
@@ -828,7 +899,7 @@ status is **open** unless the row says why not: nothing is measured.
 | PI15 | Scheduled jobs. One site says cron cannot act as the user towards the filesystem and gives a keytab with a renewal tool; another says only that cron jobs need another mechanism. Nothing was found for at | §1.4, INSPECTED for cron; at not documented | open | C | IC5.6 |
 | PI16 | An option of `aklog` that tries to put the parent process in a new PAG. Its page warns that it does not work on all Linux kernels; one client's page lists no such option | §1.3, §1.5, INSPECTED; the absence INFERRED | open; a compatibility question for the `aklog` alias (PR7). Changing a running parent's scope is an entry IC5.2 must authorise | C | IC5.2, IC6.1 |
 | PI17 | Logout. The PAM module deletes the session's tokens at close only if its own open obtained them and the filesystem is still running, and not when told to keep them; the user guide says logging out does not by itself destroy tokens | §1.3, INSPECTED | open | C, D | IC5.4 |
-| PI18 | At login, the module makes the PAG and tries for tokens only when a Kerberos cache is named; it can be told to make a PAG with no tokens, or no PAG | §1.3, INSPECTED | open | C, D | IC10.6, IC11.1 |
+| PI18 | At login, the module first checks that the filesystem is running; if it is not, it logs a message and returns success, having made nothing. If it is running, it makes a new PAG unless told not to. It then tries for tokens; by default it tries only when a Kerberos cache is named in the PAM environment. A failure to make the PAG fails the module; a failure to get tokens is only logged. It can be told to make a PAG with no tokens. So a successful login does not show that a PAG or a token exists (INFERRED) | §1.3, INSPECTED; the last sentence INFERRED | open | C, D | IC10.6, IC11.1 |
 
 Where IronAFS may do better (PR6), each **open** and owed to B and D:
 user-manager services, which PAGs are reported not to reach (RELAYED,
@@ -881,9 +952,15 @@ Entered only when every "result: C" row has its executed, reviewed
 result from B for the chosen candidate, the served arms included; MIN1
 and MIN2 are met as the owner accepted them; and every supersession the
 trace names is carried or already accepted. It closes with the ADR
-change, the chosen design's trace and inventory, D's issues filed with
-every D-owed criterion attached, and the enablement gate's issue open
-(section 12.3).
+change, which includes the superseding ADRs for C8 point 1 (T-C8) and
+O23 (T-O23); the chosen design's trace and inventory; D's issues filed
+with every D-owed criterion attached; the enablement gate's issue open
+(section 12.3); and the comparison: C's reviewers verify the reviewed
+copy against the sha256 in A's review record, C brings it up to date
+with the accepted design, and it lands with the decision (#276, outcome
+3; #275, "Done when"). It describes the design. It makes no operational
+claim: each of those waits for D's evidence for the row it names
+(IC19.1).
 
 ### 9.4 C, a bounded no-go (IC18; F20)
 
@@ -974,10 +1051,21 @@ matching step).**
 |---|---|---|
 | 1 | The number in the header names the requester in the namespace the daemon reads in | None: which kernel value it is, and in which pid namespace, is NOT VERIFIED (note §2.1). A measurement (EX1), not a guarantee |
 | 2 | The reference the daemon obtains from that number names the process that held the number when the request was issued | **None.** G2 and G3a place the race exactly here. No documented guarantee was found that a pid stays allocated while a request its process issued is outstanding (not in the note: OP-5). MISSING |
-| 3 | What is read through the reference is one consistent answer about that process | G1, G3, G4, once a reference is held |
+| 3 | What is read through the reference is one consistent answer about that process's membership | **None beyond a single read.** G1 and G3 say every read is of the same process. They say nothing of consistency between two reads: the process's grouping can change between them (INFERRED, note §2.2). G4 covers one lookup of one value (the session, by pidfd). So a step that needs one value from one read has support where that read is G4's, and otherwise rests on the single read being indivisible, which the note does not state per file (OP-26). A step that needs several values has no documented snapshot or validation: MISSING |
 | 4 | That answer is the membership at AE-F | By definition of AE-F (IC4.3): the read is the event. G10 says nothing earlier can be read back |
 
-**Status in A:** not complete for K1 and K3, at steps 1 and 2. It
+**The single observation, per variant, as far as the note goes.** K1-ps:
+the session field of one read of the caller's `stat`. K1-au: one read
+of its audit session id. K1-cg: one read of its cgroup, or one session
+lookup by process reference (G4). K3: one lookup of the caller in the
+daemon's own registry. Each becomes a several-value step as soon as the
+design also needs the thread's process (the header's pid may be a
+thread id), a property of the grouping, or section 7.2's evidence of
+intent; AE-F then requires a documented snapshot or validation, or
+refusal.
+
+**Status in A:** not complete for K1 and K3, at steps 1, 2 and, for any
+step that needs more than one value, 3. It
 completes only if, shown at a primary source and passed by the security
 review: a guarantee for step 2 is found (OP-5); or the design obtains
 nothing that selects the context from a number after the request
@@ -1067,13 +1155,18 @@ under the reused key.
      mints nothing. It runs under C8 as it stands.
    - A **served arm** answers differently by scope, so that a test sees
      distinct allowed and denied results. On one binding per scope it
-     runs under C8 as it stands, once EX1 has shown the header uid names
-     the account there. On a shared binding it does what T-C8's ruling
-     says needs a superseding ADR, so it **waits**: for that supersession
-     accepted by the owner, a decision of its own, earlier than and
-     separate from C, with its own design issue (DF7); or for the owner's
-     ruling that the strict reading is wrong (OP-1). No served-arm code
-     for a shared binding is written before one of the two.
+     runs under C8 as it stands: it mints from the header uid where EX1
+     shows that uid names the account, and refuses where account
+     evidence is unavailable (T-C8's three cases). On a shared binding
+     it does what T-C8's ruling says needs a superseding ADR, so it
+     **waits** for that supersession
+     accepted by the owner: a decision of its own, earlier than and
+     separate from C, with its own design issue (DF7). There is no other
+     route once A is accepted. If the strict reading is to be dropped,
+     that is done in A before acceptance, by A's review seats, or after
+     it by a named change to the criterion under #275's stage C rule
+     (T-C8's ruling). No served-arm code for a shared binding is written
+     before one of those is recorded.
    - The same holds for controls. A planted control in an observation
      arm is a recorder with a known fault. A planted control in a served
      arm that answers by uid alone, or refuses everything, selects
@@ -1100,9 +1193,11 @@ under the reused key.
 
    | Arm | What it needs | Approvals that apply, all before code | Today |
    |---|---|---|---|
-   | The test mount (BG2 and everything on it) | A mount call for a FUSE descriptor | None, if a stock tool makes the mount with no new foreign call. Otherwise row 15, `linux-mount`, **as accepted**: implementing an approved row changes nothing in ADR 0005, but its code is class S and needs its own issue (not identified in the sources read). A mount with options outside row 15's typed list would be an amendment of that row | Row 15 has no module in `crates/ironafs-os/src` (INSPECTED). The stock route is unverified: MISSING until BG2's first step shows it (OP-11) |
-   | EX2b: a process reference opened by number for another uid's process | A new system call | A new row of ADR 0005 point 2 (an amendment, decision 7 points 1 and 2; class S, strongest row); C5 point 5 amended, since it is a kind of call that point does not name; point 6 in full for the site (a test on the OS, Miri, the ABI check of 5.6); the owner's acceptance. The returned descriptor is a standard owner type, which point 1.2 allows | MISSING: no row, no issue (DF8) |
-   | EX8b: the peer process reference | One more socket option on the call row 13 already makes, and a returned descriptor | An amendment of row 13 (its text says the two options it reads "only"): a new constant, a new sheet, the ABI check, the site's test; the owner's acceptance. C5 point 5 already names peer credentials | MISSING: no amendment, no issue (DF8) |
+   | The test mount (BG2 and everything on it) | A mount call for a FUSE descriptor, made by a privileged step with `allow_other,nosuid,nodev`, as L7 point 1 and L5 point 1 say; never through the set-uid helper (L7 point 2) | None, if root on the venue can make that mount with a stock command and no new foreign call. Otherwise row 15, `linux-mount`, **as accepted**: implementing an approved row changes nothing in ADR 0005, but its code is class S and needs its own issue (not identified in the sources read). A mount with options outside row 15's typed list would be an amendment of that row | Row 15 has no module in `crates/ironafs-os/src` (INSPECTED). The stock route is unverified: MISSING until BG2's first step shows it (OP-11) |
+   | An IronAFS test mount made through the set-uid helper, or without `allow_other` (EX5's third arm) | A mount that departs from L7 point 2 or L5 point 1 | An amendment of the Working decision it departs from (L7, L5), accepted before the arm's code; its design issue does not exist (DF9) | MISSING. Not needed unless EX5's stock-filesystem arm leaves K2-u open |
+   | EX12c: whether a login program can produce a memory image while a session module runs | The distribution's own tools for requesting a dump of a process, as root on the venue | None: no IronAFS code runs in the login program | Unverified which stock tool serves on each row (OP-11) |
+   | EX2b: a process reference opened by number for another uid's process | A new system call | A new row of ADR 0005 point 2 (an amendment, decision 7 points 1 and 2; class S, strongest row); C5 point 5 amended, since it is a kind of call that point does not name; point 6 in full for the site (a test on the OS, Miri, the ABI check of 5.6); the owner's acceptance. The returned descriptor is a standard owner type, which point 1.2 allows | MISSING: no row, no issue (DF8a) |
+   | EX8b: the peer process reference | One more socket option on the call row 13 already makes, and a returned descriptor | An amendment of row 13 (its text says the two options it reads "only"): a new constant, a new sheet, the ABI check, the site's test; the owner's acceptance. C5 point 5 already names peer credentials | MISSING: no amendment, no issue (DF8b) |
    | Any arm that would enter or make a namespace from IronAFS's code | New system calls | New rows, as EX2b | Not needed in B: the experiments use the distribution's tools for this |
    | R2's own module (not in B) | A foreign boundary | IC10.3's list | MISSING |
 
@@ -1182,8 +1277,9 @@ revisions measured (IC16.2).
 | BG5 | the binding of a token to its connection | first reviewer; second family; security review |
 | BG6 | all of BG3's or BG4's, on a scheduler | first reviewer; second family; security review |
 | BG7 | token and marker state | first reviewer; second family; security review |
-| BG8 | new `unsafe` sites, after their amendments | as ADR 0005 point 6.6: class S, with its seats; second family; security review |
-| BG9 | as BG3 and BG6, with a served context | first reviewer; second family; security review |
+| BG8, BG10 | a new `unsafe` site each, after its own amendment | as ADR 0005 point 6.6: class S, with its seats; second family; security review |
+| BG9, BG11 | as BG3, BG4 and BG6, with a served context on a shared binding | first reviewer; second family; security review |
+| BG12 | the FUSE protocol, on a mount made another way | as BG2 |
 
 ### 11.3 The experiments
 
@@ -1267,29 +1363,52 @@ its attributed context; **s** is a served arm.
   starts no real session on systemd hosts (INSPECTED, note §3.1); the
   rest unmeasured.
 - Control: two ssh logins of one account must show two logind sessions.
-- Groups: EX4a in BG1, its scheduler row in BG6; EX4b in BG3 for K1 and
-  K3, in BG4 for K2.
+- Groups: EX4a in BG1 and EX4b in BG3 (K1, K3) or BG4 (K2), for every
+  path but the scheduler; the scheduler's row of both arms in BG6.
 
 **EX5. Reaching a scope's connection from outside (K2).**
-- Measures, for K2-u and K2-p, as four separate observations, each for
-  a process of the account outside the scope:
+- Three arms, kept apart because they run under different decisions.
+  - **Arm i: IronAFS's test server, mounted by root on the venue with
+    `allow_other,nosuid,nodev`.** This is the mount L5 point 1 and L7
+    point 1 describe, made inside a namespace a privileged step created
+    (K2-p's shape). It complies with both decisions.
+  - **Arm ii: a stock FUSE filesystem from the distribution, mounted by
+    the test user through the distribution's set-uid helper,** with and
+    without `allow_other` (K2-u's shape). No IronAFS code runs. It
+    proves facts about the operating system only: entry, visibility and
+    FUSE's admission rule. It cannot record a header or a connection, so
+    it gives no attribution. L5 and L7 govern IronAFS's mounts and are
+    not engaged by it.
+  - **Arm iii: IronAFS's test server mounted through the helper, or
+    without `allow_other`.** That is an IronAFS mount that departs from
+    L7 point 2 or L5 point 1, so it waits for an amendment of that
+    Working decision (DF9). It is needed only if arm ii leaves K2-u
+    open, and it then supplies K2-u's attribution.
+- Measures, as four separate observations, each for a process of the
+  account outside the scope (arms i and ii for 1 to 3; arms i and iii
+  for 4):
   1. *Entry:* can it join the scope's user namespace and then its mount
      namespace; with a single-threaded and a multithreaded joiner; with
      `hidepid`; under each release's default confinement.
   2. *Visibility:* can it resolve a path through `/proc/<pid>/root`, for
      a dumpable and a non-dumpable member.
   3. *FUSE admission:* is its access to that path admitted or refused,
-     with and without `allow_other`, when it stayed outside the mount's
-     user namespace and when it entered.
+     with and without `allow_other` (arm ii), when it stayed outside the
+     mount's user namespace and when it entered.
   4. *Attribution:* if admitted, which connection does the request
      arrive on, and with which header ids.
-  Also: that a mount made inside the scope's namespace is its own
-  connection and a copied or bound view is not; the flags in force on
-  each test mount (IC9.5); and the **passed-directory arm:** a member
-  passes an open directory to an outside process, which reads it (a
-  handle operation) and then opens a child by a relative path (a caller
-  operation): on which connection, and with which ids, does that open
-  arrive (IC3.9).
+  Also, on arm i: that a mount made inside the scope's namespace is its
+  own connection and a copied or bound view is not; the flags the
+  mounting step passed and the flags in force (IC9.5); whether a mount
+  can be set up from a stock namespace module's script, and its
+  teardown (section 5, R6); and the **passed-descriptor arm:** a member
+  passes an open file and an open directory to an outside process. The
+  outside process reads the file (a handle operation the test codec
+  supports), then opens a child of the directory by a relative path (a
+  caller operation): on which connection, and with which ids, does that
+  open arrive (IC3.9). Reading the passed directory's entries is not
+  measured: the test codec has no directory replies (section 6,
+  suppliers). That handle check is D's (IC3.5; DF5).
 - Could change C: IC5.2, IC15.2 and IC15.4 for K2. A visible path that
   FUSE refuses is not an unauthorised access; only an admitted request
   on the scope's connection is.
@@ -1301,11 +1420,11 @@ its attributed context; **s** is a served arm.
   `allow_other` (INFERRED from the page's wording) and NOT VERIFIED
   without it; after entry the member rules apply (INFERRED). On Ubuntu
   24.04 an unprivileged wrapper is stopped by default (INFERRED). The
-  passed-directory open: no prediction from the note.
-- Control: a member's own request must arrive on the scope's connection;
-  an outside process's request by the host path must arrive on the
-  shared one.
-- Group: BG2.
+  relative open: no prediction from the note.
+- Control: on arm i, a member's own request must arrive on the scope's
+  connection, and an outside process's request by the host path on the
+  shared one. On arm ii, a member's own access must succeed.
+- Groups: arms i and ii in BG2; arm iii in BG12.
 
 **EX6. The first request, a daemon that is down, and M.**
 - EX6a measures, per route R1 to R6 with a stub in place of IronAFS:
@@ -1315,10 +1434,14 @@ its attributed context; **s** is a served arm.
   run; what a process started while the stub was down shows afterwards;
   for R5, what an entry point can and cannot do with the stub down.
 - EX6b: with the candidate's recorder on the test mount, after the stub
-  restarts: the first fresh request of J and of O, each attributed, each
-  compared with section 7.2's fixed classification. The same for a
-  member of a user-started scope after a restart (R5), and for J and O
-  when the stub was slow or crashed during the start.
+  restarts, under each site policy (IC10.6), fixed before the run.
+  Policy "run without AFS credentials": the first fresh request of J
+  and of O, each attributed, each compared with section 7.2's fixed
+  classification. Policy "refuse": that J's start was refused within
+  the bound, that no process, scope or grant of it exists afterwards,
+  and O's first request. The same for a member of a user-started scope
+  after a restart (R5), for J and O when the stub was slow or crashed
+  during the start, and, for K2, for L on the shared binding.
 - Could change C: IC5.7, IC3.2, IC13.6, IC14.6; whether each route can
   meet section 7 at all.
 - Expected: a listener does not learn in time (INFERRED, NOT VERIFIED,
@@ -1328,8 +1451,8 @@ its attributed context; **s** is a served arm.
   the stub was up is void. O must be attributed to the default context
   in every run; a run in which O is not is a failure of IC3.2, not a
   pass.
-- Groups: EX6a in BG1, its R4 row in BG6; EX6b in BG3 or BG4 by
-  candidate.
+- Groups: for every route but R4, EX6a in BG1 and EX6b in BG3 or BG4 by
+  candidate; R4's row of both arms in BG6.
 
 **EX7. Attribution races on the filesystem path (a falsification
 attempt).**
@@ -1337,7 +1460,10 @@ attempt).**
   with the candidate's establishment step in the recorder: force the
   header's number to name a different process before the step; let the
   requester exit mid-request; issue from a non-leader thread; issue from
-  another pid namespace. For K1, K3 **and K2**, around AE-F (IC4.3): a
+  another pid namespace. For every variant whose step reads more than one
+  value: a membership change by the requester **between two reads of
+  the step**, with the harness recording the true grouping at each read
+  (IC4.3 case (e)). For K1, K3 **and K2**, around AE-F (IC4.3): a
   membership change by the requester before the event, and after it; a
   recorded withdrawal (the scope ends, the feature is withdrawn) while
   the request is outstanding, before the reply is submitted; and the
@@ -1351,7 +1477,10 @@ attempt).**
 - Expected: the first open by number is exposed (INFERRED, note §2.2).
   For the AE-F cases: the results IC4.3 fixes. For K2's teardown cases:
   no prediction from the note (OP-25).
-- Controls: a planted wrong attribution that the recorder must mark
+- Controls: for the between-reads case, a recorder that combines the
+  two reads without validation must record a grouping that the harness
+  shows was never true; the candidate's recorder must mark it refused
+  (RC4). A planted wrong attribution that the recorder must mark
   refused (RC3); and a recorder with that check removed must record the
   wrong scope. For the withdrawal cases, a recorder with no submission
   check must record a reply written.
@@ -1363,7 +1492,8 @@ attempt).**
 **EX8. Attribution on a control connection (a falsification attempt).**
 - EX8a, on a throwaway socket server that reads peer credentials through
   row 13 and serves every connection alike, with the harness keeping an
-  independent record of each opener's scope at `connect`:
+  independent record of each opener's scope at `connect` and of which
+  process sends each command:
   - whether the ids are real or effective (note open point 12);
   - **the live opener that moves:** a process connects in scope A, moves
     to B, and stays alive; what the server can read of its grouping, and
@@ -1373,62 +1503,104 @@ attempt).**
     opener's number before the server resolves it;
   - **can a holder be told from the opener at all** from what the
     operating system reports on the connection;
-  - stand-ins for a listing, an install and a removal, sent by the
-    opener, by a holder in another scope, by a holder in none, and after
-    the scope was withdrawn: which of these the server can distinguish;
-  - a message that names another scope (IC6.2).
+  - a message that names another scope (IC6.2);
+  - **each command against IC6.6's table.** Stand-ins for a listing, an
+    install and a removal are sent by: the opener, still in S; a holder
+    in another scope; a holder in none; the opener after it left S; any
+    of them after S was withdrawn. For each of the fifteen cells the
+    recorder states what it would do (act on S, or refuse with its RC)
+    and why, from what it could observe.
 - EX8b: the same with the peer process reference, where the kernel has
   it (G6).
-- Could change C: IC4.4, IC6.2, IC6.6. The oracle is not "the opener's
-  scope is used". It is: is what the server establishes equal to the
-  harness's record of the opener's scope at `connect`, and can the
-  server refuse every case in which it is not or cannot be known. A
-  clean run closes nothing alone (10.3).
+- The oracle has two parts, and neither is "the opener was identified".
+  (1) Does what the server establishes equal the harness's record of
+  the opener's scope at `connect`, or is the case marked refused (RC4)?
+  (2) For each command, does the recorder's stated effect equal IC6.6's
+  table for the sender the harness recorded? A recorder that names
+  opener A correctly on every command and would return A's listing to a
+  holder in B fails part 2.
+- **Three kinds of result, kept apart.** *Established:* the server's
+  answer matches the harness's record. *Refused as unprovable:* the
+  server cannot show the opener's scope at `connect`, or cannot tell
+  the sender from the opener, and marks the case refused. That is a
+  valid result, it is the one this plan predicts, and it is the
+  observation that can change C. *Apparatus failure:* the control below
+  did not fire; only this voids the run.
+- Could change C: IC4.4, IC6.2, IC6.6. A clean run closes nothing alone
+  (10.3).
 - Expected: the credentials are a snapshot at `connect` and name no
   later holder (INSPECTED and INFERRED, note §2.9), so a holder cannot
   be told from the opener by them; a grouping read after the move
-  reports B (G10, INFERRED). So the prediction is that EX8a finds no
-  observable that satisfies 10.3's steps 3 and 4.
-- Controls: an opener that does not move and keeps its connection must
-  be established in its recorded scope; a planted reuse must be seen.
-- Groups: EX8a in BG5; EX8b in BG8.
+  reports B (G10, INFERRED). So the prediction is "refused as
+  unprovable" for the moved opener and for every holder row of the
+  table: EX8a finds no observable that satisfies 10.3's steps 3 and 4.
+- Controls, each on a fact the server can observe for itself: for an
+  opener that does not move and keeps its connection, the pid, uid and
+  gid the server reads must equal the harness's record; a second
+  connection from a process of another uid must show that uid; a
+  planted reuse must show a different process behind the number. None
+  of the controls requires the server to establish a scope.
+- Groups: EX8a in BG5; EX8b in BG10.
 
 **EX9. Two scopes through the mount (F12; MIN1).**
 - The cases, for each candidate: one account. Its default context is
   used. A user starts a scope by a deliberate act while the default goes
   on being used; a second scope is started; all three are used at the
   same time; the first scope is ended; its former member makes an
-  access; the default is used again. Planted among them: a request whose
-  scope is ambiguous (a process mid-move; a member of a scope whose key
-  was invalidated); a request with unavailable caller evidence (IC3.7,
-  using an arrangement EX1 found); an open relative to a passed
-  directory (IC3.9).
+  access; the default is used again. Planted among them, each with its
+  own expected result:
+  - a request whose scope is ambiguous (a process mid-move between the
+    reads of a several-value step; a member of a scope whose key was
+    invalidated): refused, RC4;
+  - a request with unavailable caller evidence (IC3.7, using an
+    arrangement EX1 found): refused, RC1;
+  - **an open relative to a passed directory (IC3.9):** a member of
+    scope 1 passes a directory to a process in scope 2, which opens two
+    children by relative paths: one that only scope 2 may read, and one
+    that only scope 1 may read. On a shared binding the expected result
+    is the recipient's own: attributed to scope 2; in the served arm the
+    first is allowed and the second denied. With one connection per
+    scope the open arrives on scope 1's connection from a non-member:
+    refused, RC7, for both children.
 - **EX9b, the observation arm:** every access is attributed and the
   attribution compared with the harness's record: default, scope 1,
-  scope 2, refused (with its RC), each where IC3 says. Controls: a
+  scope 2, or refused with its RC, each where IC3 says. Controls: a
   recorder that attributes everything to the default; one that marks
-  everything refused; one that goes on attributing to an ended scope.
-  The test must fail on each.
-- **The agreement arm (IC6.7, IC14.4):** each process also opens a
-  control connection to EX8a's server; the scope established there is
-  compared with the scope its filesystem accesses are attributed to.
+  everything refused, which must fail on the relative open that should
+  be attributed to scope 2 as on every ordinary access; one that goes
+  on attributing to an ended scope. The test must fail on each.
+- **The agreement arm (IC6.7, IC14.4).** In EX9b: each process opens a
+  control connection to EX8a's server and sends a stand-in install
+  carrying a value unique to that process; the recorder's scope for the
+  connection is compared with the scope its filesystem accesses are
+  attributed to, over an interval with no membership change. Then the
+  process moves to another scope by an authorised entry: its accesses
+  must be attributed to the new scope, and a command on its old
+  connection must be marked refused (RC10). In EX9s: the served content
+  of one file per context is the value last installed for that context,
+  so a read shows which install the serving context consumed; a process
+  must read back its own value and never another scope's.
 - **EX9s, the served arm:** stand-in identities. The default context may
   read file d and is denied a and b; scope 1 may read a only; scope 2
   may read b only. Each access must return its own allowed or denied
   result, at once, through the mount; the ended scope's former member
-  must be denied a; the planted cases must be refused with no data.
-  Controls, as servers: one that refuses everything, one that serves the
-  default pattern to everyone, one that goes on serving an ended scope.
+  must be denied a; each planted case must return the result stated for
+  it above. Controls, as servers: one that refuses everything, one that
+  serves the default pattern to everyone, one that goes on serving an
+  ended scope.
 - Could change C: MIN1; IC3.1 to IC3.3, IC3.7, IC3.9, IC6.7, IC8.1.
 - Expected: none follows from the note for any candidate: it has no
   measurement of an attribution. EX9 is run for a candidate only if EX1
   to EX7 have not excluded it; the prediction is then that candidate's
   own claim, which the run tests.
 - Not observed in B, and owed to D: real AFS identities and rights
-  (N3); handle revocation at scope end (IC3.5); token install and
-  `unlog` (IC6.1); anything through a fileserver.
+  (N3); the binding of a real token to its context (IC6.7 with real
+  tokens); handle revocation at scope end and enumeration through a
+  passed directory (IC3.5); token install and `unlog` (IC6.1); anything
+  through a fileserver.
 - Groups: EX9b in BG3 (K1, K3) and BG4 (K2); the agreement arm needs
-  BG5's server; EX9s in BG4 for K2 and in BG9 for K1 and K3.
+  BG5's server; EX9s in BG4 for K2's per-scope bindings, in BG9 for K1
+  and K3, and in BG11 for any served refusal on K2's shared binding.
 
 **EX10. Kernel caches above the daemon, with two scopes of one uid
 (F10).**
@@ -1441,26 +1613,42 @@ attempt).**
   and on two separately created mounts with their own connections (K2):
   after A reads, looks up, stats and privately maps a node at version 1,
   the server is switched to version 2 and a process of scope B does the
-  same. For each act: **the bytes or result B got, whether B's page
-  fault succeeded, and whether a request reached the server**, recorded
-  together.
+  same.
+- **Three outcomes are recorded as distinct, for every access to a
+  mapped page:** *mapping refused* (the map call failed, or the access
+  faulted with an error); *fresh fault* (the access succeeded and a
+  read request for that page reached the server during it); *resident
+  access* (the access succeeded and no request reached the server).
+  With each: the bytes returned.
+- **What counts.** The criterion is falsified by B's access being a
+  resident access that returns version 1: B was answered from what A
+  loaded. A result that supports IC8.3 needs all three together: B's
+  mapping succeeded, B's first access was a fresh fault, and B got
+  version 2. If B's mapping is refused, there is no cross-scope fault
+  measurement on that kernel: it is recorded as "mapping refused", it
+  supports nothing about IC8.3, and it bears on L4 point 2 and C15
+  point 5 instead. Reads, lookups and attribute requests are judged the
+  same way: result returned, and whether a request reached the server.
 - Could change C: IC8.3; whether per-scope cache privacy can be claimed
-  at all (IC8.4). B getting version 1 with no request at the server is
-  the falsifying observation.
+  at all (IC8.4).
 - Expected: none follows from the note. For one mount, L5's settings are
   meant to prevent it and L5's own "Why" says direct I/O "does not cover
   pages that a private mapping faults in" (INSPECTED, ADR 0004 L5). For
   two mounts, separation is NOT VERIFIED (note, "Evidence against each
   candidate").
-- Control, page-specific: A keeps its private mapping live across the
-  switch and touches the same page again. It must still read version 1
-  with no request at the server (C15 point 2: resident pages stay). That
-  shows the harness detects a fault answered from resident pages.
+- Control, on the fresh-fault observation itself: a process maps a node
+  no process has touched and reads one page. A read request for that
+  page must reach the server during the access, and the bytes must be
+  the server's. That shows the harness sees a fresh fault when one
+  happens. A second access by the same process to the same page is
+  recorded as whatever it is; C15 point 2 says such a page "may stay
+  readable", so neither a resident access nor a fresh fault there is a
+  failure, and nothing depends on it.
 - Not in B, because the test mount has no notifier (section 6,
   suppliers): a new fault after revocation, a failed purge while a
   mapping is live, descriptor revocation, and the refusal of mappings or
   the withholding of a row where the gate fails (C15 points 4 to 6).
-  They are D's, per kernel (F25), with the Linux layer.
+  They stay in the per-kernel gate, in D (F25), with the Linux layer.
 - Group: BG2.
 
 **EX11. Identifier reuse after a missed end event (F7).**
@@ -1489,28 +1677,93 @@ attempt).**
 **EX12. Login and job hooks when IronAFS is absent, slow or crashing
 (P10).**
 - Measures, per login path and route, with a stub, under each of the
-  three conditions: the time the hook adds, against 11.1 point 9's
-  bound; the login's outcome for each control field; which process runs
+  three conditions and each site policy, the permitted outcome fixed
+  before the run (IC10.6):
+  - policy "run without AFS credentials": the login completes within
+    11.1 point 9's bound; EX6b supplies the attributed context of its
+    first access;
+  - policy "refuse": the login is refused within the bound; afterwards
+    no process of it, no scope and no stub-side record of a grant
+    exists;
+  - under both: an ordinary login on a path not meant for a scope
+    completes as usual, and a scope can be made again once the stub is
+    back.
+  Also: the login's outcome for each control field; which process runs
   a session module in each login program, and as whom (note open point
-  11; section 5's `pam_exec` row); whether `pam_exec` bounds its
-  command; whether anything is left half made; and whether a scope can
-  be made again afterwards. The job arm does the same for the
-  scheduler's hook. EX6b supplies the attributed context of the first
-  access after each case.
-- Could change C: IC10.6, IC10.7; the choice among routes (IC10.2,
-  IC10.4).
+  11; section 5); whether `pam_exec` bounds its command; whether
+  anything is left half made. The job arm does the same for the
+  scheduler's hook.
+- **EX12c, the dump state of login programs (IC10.5).** On each stock
+  login program of the venue, with no IronAFS module loaded: while a
+  session module of the stock stack runs, and after each privilege
+  change the program makes, whether a memory image of the program can
+  be produced by the means an administrator and the system have (the
+  host's dump settings as shipped; a requested dump), and where it is
+  written. The result per login program is "no image obtainable", "an
+  image is obtainable", or "could not be measured"; the last two
+  withhold R2 on that program.
+- Could change C: IC10.5, IC10.6, IC10.7; the choice among routes
+  (IC10.2, IC10.4); whether R2 is eligible at all.
 - Expected: a failed command makes `pam_exec` return an error, and the
   control field decides the login's fate (INSPECTED, note §3.2); no time
   limit on the command is documented (NOT VERIFIED, note §3.2), so a
   blocked command is predicted to exceed the bound unless the hook
-  bounds itself.
+  bounds itself. For EX12c: no prediction; nothing was gathered.
 - Waits: R2's own module code waits for IC10.3's approvals. What a login
   does when a session module blocks is measured with a stock module as a
   stand-in.
 - Control: a hook that succeeds at once must give a normal login within
   the bound; a hook made to sleep past the bound must be recorded as
-  exceeding it.
-- Groups: the login arm in BG1; the job arm in BG6.
+  exceeding it. For EX12c: an ordinary test process with dumps enabled
+  must yield an image by the same means.
+- Groups: the login arm and EX12c in BG1; the job arm in BG6.
+
+**EX13. One batch scheduler, end to end (MIN2).**
+- EX13a measures, on the scheduler OP-7 names: the grouping a job's
+  processes share; whether a hook that runs as the job's owner shares it
+  (note open point 13); what the daemon's account can read of it; which
+  hook events can run as the owner; and whether the scheduler can run
+  some jobs meant for a scope and others not (section 7.2, R4, case (a)
+  or (b)).
+- **EX13b, the observation arm.** Two jobs of one account run at once,
+  each meant for its own scope; a third job is started while the stub
+  was down; an ordinary process of the account runs beside them; and,
+  where the scheduler supports case (b), an ordinary job, Oj, not meant
+  for any scope. Each makes accesses on the test mount. Recorded, with
+  the expected value fixed before the run:
+  - job 1's and job 2's accesses: each attributed to its own scope;
+  - the down-start job, under policy "run": refused (RC5); under policy
+    "refuse": the job did not start, within the bound, and left no
+    process or scope;
+  - the ordinary process, and Oj: the default context. Under case (a)
+    there is no Oj, and the restriction is recorded as a deployment
+    limit;
+  - then each job ends, and an access by a process left over from it is
+    refused (RC6).
+  The same for a job started under each of the three conditions of
+  EX12, with the time against the bound.
+  **For K2,** a scoped job's attribution is the connection its access
+  arrives on. For the down-start job, the ordinary process, Oj, and a
+  job member whose access reaches the shared mount (L of section 7.2),
+  all of which arrive on the shared connection, the attribution is what
+  the candidate's shared-binding evidence says; where the candidate has
+  none, the run records "no discriminator on the shared binding", and
+  K2 fails IC5.7 on this route.
+- **EX13s, the served arm.** The same, with stand-in identities and the
+  allowed and denied pattern of EX9s: each job reads only its own file,
+  the down-start job nothing, the ordinary process and Oj the default's
+  file, and nothing is readable under a job's identity after cleanup.
+- Could change C: MIN2; IC5.7, IC10.7, IC12.1's scheduler row.
+- Expected: per scheduler, hooks as the note records them (INSPECTED,
+  note §3.4); membership of a hook in the job NOT VERIFIED; for the
+  attributions, none follows from the note; for K2's shared binding,
+  "no discriminator" (section 7.2).
+- Controls: as EX9b's and EX9s's; and two jobs must be seen in two
+  groupings by the scheduler's own tools.
+- Groups: EX13a and EX13b in BG6. EX13s: in BG6 for the scoped jobs on
+  K2's per-scope bindings; in BG9 for K1 and K3; in BG11 for every
+  served decision on K2's shared binding (the down-start job, L, and
+  telling Oj from them).
 
 **EX13. One batch scheduler, end to end (MIN2).**
 - EX13a measures, on the scheduler OP-7 names: the grouping a job's
@@ -1548,15 +1801,25 @@ attempt).**
   identities. Events: a failed first acquisition; an install by explicit
   `aklog`; an install by the login service's token step at session
   start; an automatic install after a restart, and one in flight at a
-  withdrawal (fenced); `unlog`; expiry; a scope's end; an
+  withdrawal (fenced); `unlog`; expiry; a scope's end, and one job's end
+  while another job of the account runs; **sign-out** (C41 point 4's
+  event), from each state C42 point 7's table gives it a row for; an
   administrator's revocation and an audited restore; a daemon restart
   with either rejoin order (N4 point 5's test); an unreadable marker
-  store (N4 point 10).
+  store (N4 point 10). The event list is the one this plan derived from
+  those rules; a rule of N4 or C42 point 7 found to have no event is a
+  defect of the model.
 - It records, in every reachable state and for each actor: the result a
   request gets, **and the identity any outbound call would carry**
   (anonymous, or which token), so that an anonymous transmission is
   caught even where the reply would be an error (IC3.4).
-- Could change C: a state in which IC3.4, IC7.1, IC7.2 or IC7.3 fails
+- It checks every install against the owner's state at that install
+  (IC7.2), so a sequence that restores authorisation before a restart
+  must be accepted, and one that does not must be refused. It checks
+  that after sign-out the state is "none" (or stays "blocked") and no
+  automatic install is accepted, and that a scope's end or one job's
+  end leaves the state as it was (IC5.4).
+- Could change C: a state in which IC3.4, IC5.4, IC7.1, IC7.2 or IC7.3 fails
   under the modelled rule shows that rule is not acceptable. That is all
   it shows: a failure of one modelled rule does not show that no rule
   consistent with N4 and C42 point 7 exists, and a pass does not show
@@ -1568,7 +1831,8 @@ attempt).**
 - Controls: a planted rule that lets a tokenless scope send anonymously
   must be reported; a planted rule that refuses the session-start token
   step after a user's `unlog` must be reported as refusing a permitted
-  transition.
+  transition; a planted rule that leaves the state "authorised" after
+  sign-out must be reported.
 - Group: BG7.
 
 **Per experiment: venue and the decisions in force it runs under.**
@@ -1578,18 +1842,18 @@ point 4). The code's home is a pushed branch per group, never merged
 
 | Ref | Venue | Decisions in force it runs under |
 |---|---|---|
-| EX1 | Both; root on the venue for namespaces and the mount | C8 (the server serves alike); L2, L3, L4, L5; ADR 0005 decision 7 |
+| EX1 | Both; root on the venue for namespaces and the mount | C8 (the server serves alike); L2, L3, L4, L5, L7 points 1 and 2 (the mount of 11.1 point 3); ADR 0005 decision 7 |
 | EX2 | Both; two test accounts and the daemon unit's sandbox settings | O24, O25, L7 point 2; no read of an environment or of memory (IC13.2); EX2b: ADR 0005 decision 7 |
 | EX3 | Both; a systemd host with logind and the stock PAM session modules | ADR 0001; EX3a runs none of IronAFS's code; EX3b as EX7 |
 | EX4 | Both; with sshd, a display manager, a container runtime, cron and at installed | as EX3 |
-| EX5 | Both, each under its default confinement | C8 (serves alike); L3, L4, L5; L7 point 2 (the set-uid helper is the distribution's) |
+| EX5 | Both, each under its default confinement | Arm i: C8 (serves alike); L3, L4, L5 point 1 (`allow_other`), L7 points 1 and 2 (a privileged mount; no set-uid helper). Arm ii: no IronAFS code or mount; L5 and L7 are not engaged; ADR 0001 for the stock filesystem as a test tool. Arm iii: waits for an amendment of L7 point 2 or L5 point 1 (DF9) |
 | EX6 | Both | C40 point 2 (the stub records, and treats nothing a process says as attested); O24 (the stub is unprivileged); EX6b as EX7 |
 | EX7 | Both to report a clean run; one suffices to falsify | C8 (a recorder: no context selected); L1, L4, L5; O24 |
-| EX8 | Both; a kernel with the peer reference for EX8b | C45 point 1; ADR 0005 row 13 as accepted; EX8b: decision 7 |
-| EX9 | Both | EX9b: as EX7. EX9s on one binding per scope: C8 as it stands, L3, L4, L5. EX9s on a shared binding: waits (DF7) |
+| EX8 | Both; a kernel with the peer reference for EX8b | C45 point 1; C8 does not apply (no binding, nothing minted); ADR 0005 row 13 as accepted; EX8b: decision 7 |
+| EX9 | Both | EX9b: as EX7. EX9s on one binding per scope: C8 as it stands, L3, L4, L5. EX9s on a shared binding, and any served refusal on K2's shared binding: waits (DF7) |
 | EX10 | Both. The result is per kernel (C15 point 5); other rows are D's | C8 (the harness, not the caller, selects the version); L4, L5, C15 |
 | EX11 | Both | as EX3; EX11b as EX7 |
-| EX12 | Both | O24; O36 point 3 (no PAM module is written); ADR 0005 decision 7 |
+| EX12 | Both | O24; O36 point 3 (no PAM module is written); ADR 0005 decision 7. EX12c runs no IronAFS code in a login program |
 | EX13 | One release on which the scheduler installs (OP-7) | O24; EX13b as EX7; EX13s as EX9s |
 | EX14 | None: a pure model, run where the workspace builds | N4; C42 points 3, 4 and 7; C40 points 6 to 8 |
 
@@ -1603,15 +1867,15 @@ Every row a positive C depends on still needs its executed result.
 
 | Row | K1 | K2 | K3 | Waits for a supersession | Cannot be obtained today |
 |---|---|---|---|---|---|
-| F1 | EX6, EX12, EX13b | EX6, EX12, EX13b | EX6, EX12, EX13b | EX13s, and any served refusal of J on the shared binding: DF7 | The discriminators section 7.2 marks MISSING (OP-24) |
+| F1 | EX6, EX12, EX13b | EX6, EX12, EX13b | EX6, EX12, EX13b | EX13s and every served refusal on a shared binding: DF7 | The discriminators section 7.2 marks MISSING (OP-24); for K2, evidence on the shared binding that tells J and L from O |
 | F3 | EX4, EX6 | EX4, EX6 | EX4, EX6 | — | — |
 | F4 | EX3, EX4 | EX5, EX4 | EX3, EX4 | — | — |
-| F5 | EX8a | EX8a | EX8a | — | A documented guarantee for 10.3's step 3 (OP-21), and step 2's in released documentation (OP-6); EX8b waits for DF8. The result on the real control endpoint is D's (DF2) |
-| F6 | EX7 | EX7: the outstanding-request cases; and EX5 for entry | EX7 | — | A documented guarantee for 10.2's step 2, for K1 and K3 (OP-5). For K2, what the kernel does with requests outstanding at teardown (OP-25) |
+| F5 | EX8a | EX8a | EX8a | — | A documented guarantee for 10.3's step 3 (OP-21), and step 2's in released documentation (OP-6); EX8b waits for DF8b. "Refused as unprovable" is a result of EX8a, not a failed run. The result on the real control endpoint is D's (DF2) |
+| F6 | EX7 | EX7: the outstanding-request cases; and EX5 for entry | EX7 | EX5's arm iii, for K2-u's attribution: DF9 | A documented guarantee for 10.2's step 2, and a documented snapshot or validation for a several-value step (step 3), for K1 and K3 (OP-5, OP-26). For K2, what the kernel does with requests outstanding at teardown (OP-25) |
 | F7 | EX11, per key | EX11 for the namespace and the connection | EX11, for the marker's key | — | For a cgroup path and a namespace's identity: whether reuse can occur (OP-8). For the audit session id: wrap and inheritance (NOT VERIFIED) |
 | F10 | EX10, one mount | EX10, two mounts | EX10, one mount | — | In B: the revocation and purge cases, for lack of a notifier; they are D's |
 | F11 | EX14 | EX14 | EX14 | — | The result on the real token store is D's (DF3) |
-| F12 | EX9b; EX9s | EX9b; EX9s | EX9b; EX9s | EX9s for K1 and K3: DF7 | The form with real identities is D's (DF4) |
+| F12 | EX9b; EX9s | EX9b; EX9s | EX9b; EX9s | EX9s for K1 and K3, and K2's served refusals on the shared binding: DF7 | The form with real identities is D's (DF4) |
 | F19 | Section 11.2's reviews, for every result | The same | The same | — | — |
 
 K4, K1-kr as a lookup and K1-gl are excluded by evidence (section 3) and
@@ -1629,27 +1893,37 @@ blocker written "to be filed" is not a link yet: section 13.7.
 
 | Ref | Arms | Specification suppliers | Working code and venue it needs | Blocked by |
 |---|---|---|---|---|
-| BG1 | EX2a, EX3a, EX4a (all paths but the scheduler), EX6a (R1, R2 by stand-in, R3, R5, R6), EX11a, EX12 (the login arm): host facts, with stock tools and a stub | none | A venue (11.1, point 4). No IronAFS crate | nothing |
-| BG2 | EX1, EX5, EX10: the test mount, serving every request alike | `docs/specs/fuse-codec.md` (#92, draft) | The test FUSE server: experiment code over `crates/ironafs-fuse`. A mount for it (11.1, point 3). A venue | The mount route: nothing if a stock tool serves; otherwise row 15's implementation (its issue: to be filed) |
-| BG3 | For K1 and K3: EX3b, EX4b, EX6b, EX7, EX9b, EX11b: the establishment step as a recorder on a shared test mount | as BG2; sections 6, 7 and 10 of this document | BG2's server; each open variant's establishment step as recorder code, using only what EX2a showed the daemon's account can read | BG2; BG1. The agreement arm also needs BG5 |
-| BG4 | For K2: EX4b, EX6b, EX7, EX9b, EX9s, EX11b: one connection per scope | as BG2 | BG2's server, one instance per connection; the distribution's namespace tools | BG2 (EX1's result on the header uid, and EX5). Not BG1's K1 work. The agreement arm also needs BG5 |
+| BG1 | EX2a; EX3a; EX4a for every path but the scheduler; EX6a for R1, R2 by stand-in, R3, R5 and R6; EX11a; EX12's login arm; EX12c: host facts, with stock tools and a stub | none | A venue (11.1, point 4). No IronAFS crate | nothing |
+| BG2 | EX1; EX5 arms i and ii; EX10: the test mount, serving every request alike | `docs/specs/fuse-codec.md` (#92, draft) | The test FUSE server: experiment code over `crates/ironafs-fuse`. A root-made mount for it (11.1, point 3). A stock FUSE filesystem for EX5's arm ii. A venue | The mount route: nothing if a stock command run by root serves; otherwise row 15's implementation (its issue: to be filed) |
+| BG3 | For K1 and K3, every path and route but the scheduler: EX3b, EX4b, EX6b, EX7, EX9b, EX11b. Its first deliverable is the **recorder**: each open variant's establishment step on the shared test mount, at a pinned revision | as BG2; sections 6, 7 and 10 of this document | BG2's server; the recorder, using only what EX2a showed the daemon's account can read | BG2; BG1. The agreement arm also needs BG5 |
+| BG4 | For K2, every path and route but the scheduler: EX4b, EX6b, EX7, EX9b, EX11b, and EX9s on per-scope bindings. Its first deliverable is K2's **recorder**: one server instance per connection, and whatever shared-binding evidence the candidate names, at a pinned revision | as BG2 | BG2's server; the distribution's namespace tools | BG2 (EX1's result on the header uid, and EX5's arm i). Not BG1's or BG3's K1 work. The agreement arm also needs BG5 |
 | BG5 | EX8a: the control connection | #70 and #62 specify the real endpoint; this measurement does not need them | `ironafs-os` row 13 (present). A throwaway socket server. A venue | nothing |
-| BG6 | EX13a, EX13b, EX13s for K2's per-scope bindings, EX4a's scheduler row, EX6a's R4 row, EX12's job arm | the scheduler's own documentation (note §3.4) | An installed scheduler on a venue; BG2's server; the recorder of BG3 or BG4 for the candidate | OP-7 (which scheduler, and a venue for it); BG2; BG3 or BG4 |
+| BG6 | Everything that needs a scheduler: EX13a; EX13b; EX13s for scoped jobs on K2's per-scope bindings; the scheduler's row of EX4a and EX4b; R4's row of EX6a and EX6b; EX12's job arm | the scheduler's own documentation (note §3.4) | An installed scheduler on a venue. BG2's server. For the access arms, a candidate's recorder at its pinned revision: BG3's for K1 and K3, BG4's for K2. EX13a and the other host-fact arms need neither | OP-7 (which scheduler, and a venue for it). For the access arms: BG2, and the recorder of BG3 or of BG4, as delivered; not those groups' own results, which contain no scheduler case |
 | BG7 | EX14: the token-state model | ADR 0004 N4, C42, C40 points 6 to 8 | None beyond the model itself | nothing |
-| BG8 | EX2b, EX8b: arms that need a new foreign call | ADR 0005 | The new or amended site, written after its amendment | The ADR 0005 amendments of 11.1 point 3, each accepted by the owner (their design issue: to be filed, DF8); or OP-11's ruling that a stock tool may be used |
-| BG9 | Served arms on a shared binding: EX9s for K1 and K3; EX13s for K1 and K3; the shared binding's served refusal of J for every candidate | T-C8's ruling | BG3's recorder turned into a server that answers by scope | The superseding ADR for C8 point 1, accepted (its design issue: to be filed, DF7), or OP-1's ruling; BG3; for EX13s, BG6 |
+| BG8 | EX2b: a process reference opened by number | ADR 0005 | The new site, written after its amendment | Its own approvals (11.1 point 3: a new row and C5 point 5), accepted by the owner; their design issue does not exist (DF8a). Nothing of BG10's |
+| BG9 | Served arms on a shared binding for K1 and K3: EX9s, EX13s | T-C8's ruling | BG3's recorder turned into a server that answers by scope | The superseding ADR for C8 point 1, accepted (DF7); BG3; for EX13s, BG6 |
+| BG10 | EX8b: the peer process reference | ADR 0005 | The amended row 13, written after its amendment | Its own approval (an amendment of row 13), accepted by the owner; its design issue does not exist (DF8b). Nothing of BG8's |
+| BG11 | Served decisions on K2's shared binding: the refusal of J and of L, and telling them from O and Oj, in EX9s and EX13s | T-C8's ruling; section 7.2 | BG4's recorder, with its shared-binding evidence, turned into a server | The superseding ADR for C8 point 1, accepted (DF7); BG4; for EX13s, BG6. Nothing of BG3's |
+| BG12 | EX5's arm iii: IronAFS's test server mounted through the set-uid helper or without `allow_other` | ADR 0004 L5, L7 | BG2's server | The amendment of L7 point 2 or L5 point 1, accepted (DF9); BG2. Filed only if arm ii leaves K2-u open |
+
+Each of BG8 and BG10 yields its result by itself; neither waits for the
+other's approval.
 
 Not in B, by IC16.3: the same cases on the built design (D); every
 claimed row's booted venue and the C15 cases there (F25); starvation
-(IC13.5), the scope bound (IC13.7, F23), dump state (IC10.5, F17), the
-policy cases (IC14.3, F15), audit (IC13.9) and the uid-reuse case
-(IC5.10, F8).
+(IC13.5), the scope bound (IC13.7, F23), the marker test (IC10.5, F17),
+the policy cases (IC14.3, F15), audit (IC13.9), provenance (IC8.7) and
+the uid-reuse case (IC5.10, F8).
 
 ### 12.2 Order
 
-BG1, BG2, BG5 and BG7 can start at handoff. BG3 and BG4 follow BG2, and
-BG3 also follows BG1. BG6 follows OP-7 and BG3 or BG4. BG8 and BG9 wait
-for decisions that are not C's. A candidate excluded by an earlier
+There is no cycle. BG1, BG2, BG5 and BG7 can start at handoff. BG3 and
+BG4 follow BG2 (BG3 also BG1) and contain no scheduler case. BG6's
+host-fact arms follow OP-7 alone; its access arms follow BG2 and the
+recorder that BG3 or BG4 delivers. BG8, BG9, BG10, BG11 and BG12 each
+wait for a decision that is not C's, and for nothing else's approval. A
+K2-only decision needs BG1's host facts, BG2, BG4, BG5, BG6, BG7 and
+BG11, and nothing of BG3 or BG9. A candidate excluded by an earlier
 group's result has its later arms closed "not run", with that result as
 the reason.
 
@@ -1662,11 +1936,24 @@ D; O46 point 3). One open D issue holds this gate.
 **Shared prerequisites, once for all rows.** Each is named with its
 supplier in section 6's supplier table: the Linux layer; the control
 endpoint, with the IPC blockers that gate its paths closed; the token
-path; the authenticated read path; the test cell (#47), with two
-principals for one local account; the policy reader, validation, reload
+path; the authenticated read path; the test cell (#47), extended so
+that one local account can hold three principals of one cell (section
+6, suppliers); the policy reader, validation, reload
 and last-good record; the chosen route's hook, with its approvals
 (IC10.3 for R2); and every supersession and amendment the positive C
 named.
+
+**The real-identity form of the two minima, and what it needs.** B's
+served arms use three access patterns: the default context and two
+scopes (EX9s), or the default and two jobs (EX13s). D repeats exactly
+that through a cell, so it needs three principals for one local
+account: the account's default identity and two more, each with a file
+only it may read. L40 point 3 gives two local users with one principal
+each, which is not enough; the fixture's extension is a supplier with
+no issue (MISSING). Until it exists, D's real-identity runs cannot be
+made. They are not reduced to two principals: with two, either the
+default context or the second scope would have no independent result,
+and teardown could not be told from fallback.
 
 **Per-row evidence, on that row's booted kernel and architecture** (L37
 point 1: Ubuntu 24.04 and 26.04, x86_64 and aarch64, on the hosted
@@ -1699,33 +1986,33 @@ and so on) are this document's, in the order of #275's text.
 | P2.c | A preference stays within established authority, never changes the context key or a token's binding; else the Firm decisions are named and superseded | IC2.2, T-C40 | = |
 | P2.d | Any other authority is named, shown as trustworthy as the operating system, admitted through the trace | IC2.3 | + who can make it state something false |
 | P3.a | A request attested to a scope uses that scope's context | IC3.1 | = |
-| P3.b | The default context only on positive establishment; failed lookup, stale membership, revoked binding never establish it; refused or fenced | IC3.2, IC3.3, RC1 to RC9 | + the refusal conditions closed in A |
+| P3.b | The default context only on positive establishment; failed lookup, stale membership, revoked binding never establish it; refused or fenced | IC3.2, IC3.3, RC1 to RC11 | + the refusal conditions closed in A, RC2 by four observable failures |
 | P3.c | A request whose scope cannot be established is handled as C18 point 4 requires; never a token from an unattested context | IC3.3 | + refusal only (F28), with what a refusal looks like |
 | P3.d | `TokenRequired` after authenticated intent; never anonymous | IC3.4, IC3.10 | + nothing is sent anonymously; the tokenless scope's intent (F11) |
 | P3.e | A handle operation acts with the handle's authority; a passed handle carries exactly that grant | IC3.5, IC3.9 | + a lookup relative to a passed directory is not a handle operation |
 | P3.f | A binding operation carries no caller and only releases or flushes | IC3.6 | = |
 | P3.g | The spike asserts each result; a test tells an account-level fallback from a scope | IC3.8, EX9 | N1 |
 | P4.a | No confusion by pid reuse, exits, threads, pid namespaces or a request with no caller | IC4.1, IC3.7 | + deadlines; the control path (IC4.4) |
-| P4.b | Anything read after arrival is argued; B or D tests it with a planted wrong attribution | IC4.2, IC4.3, section 10, EX7 | + the authorising event fixed; a clean run never closes it alone |
+| P4.b | Anything read after arrival is argued; B or D tests it with a planted wrong attribution | IC4.2, IC4.3, section 10, EX7 | + the authorising event fixed on one observation; a clean run never closes it alone |
 | P5.a | Which processes are in a scope is defined | IC5.1 | + threads and pid namespaces |
 | P5.b | How one enters, and with whose authority | IC5.2 | = |
 | P5.c | What crossing an identity boundary does | IC5.3 | + no parity waiver across uids |
-| P5.d | What ends a scope and what survives | IC5.4 | + four lifetimes kept apart |
+| P5.d | What ends a scope and what survives | IC5.4, IC3.5 | + four lifetimes kept apart; no handle outlives its scope |
 | P5.e | Unauthorised entry fails | IC5.2, IC15.2 | N6 for acts outside the daemon's reach |
 | P5.f | Leaving never gives the default context unless allowed and justified | IC5.5 | = |
 | P5.g | Work started through the account's service managers has a disposition, both directions | IC5.6 | = |
 | P5.h | A configured login or job never falls back to the default context | IC5.7, section 7 | + the observable M1 to M6, per route |
 | P5.i | Starting a process and using the default context are separate permissions | IC5.8 | = |
 | P6.a | Token commands and aliases act on the caller's attested context | IC6.1, IC4.4 | + the scope at `connect` |
-| P6.b | Another scope only by defined delegation; a named scope never overrides | IC6.2, IC6.6 | + a held connection has no exception of its own |
+| P6.b | Another scope only by defined delegation; a named scope never overrides | IC6.2, IC6.6, RC10 | + a held connection has no exception of its own; each command's effect per sender |
 | P6.c | C43 holds in full | IC6.3 | + before the first read |
 | P6.d | Token commands work by cell name without reading `/afs` | IC6.4 | = |
 | P6.e | What `tokens` and status show across scopes is defined | IC6.5 | + bounded by O16 point 1 |
 | P7.a | Removing a live token is distinct from the durable reacquisition state | IC7.1 | = |
 | P7.b | The rule is kept with its effect on scopes stated, or changed through the trace | IC7.1, IC7.2, IC7.3 | + the effect is stated here |
 | P7.c | No credential persists beyond O22 point 6 | IC7.4 | = |
-| P8.a | Nothing of one scope reaches another, apart from O16's view and handle delegation | IC8.1 | N7 |
-| P8.b | What the separation protects against is stated; hostile same-account isolation only where measured | IC8.2 | + and only with O23 superseded |
+| P8.a | Nothing of one scope reaches another, apart from O16's view and handle delegation | IC8.1, IC8.7 | N7 |
+| P8.b | What the separation protects against is stated; hostile same-account isolation only where measured | IC8.2 | + stated only with O23 superseded for ADV-C, and further for ADV-H |
 | P8.c | A cross-scope leak fails acceptance in every supported case | IC8.1, IC15.2, IC15.4 | + a path where a leak cannot be excluded is unreachable or the mode withheld |
 | P9.a | IronAFS's own Rust code through documented interfaces; no shell in the trust path | IC9.1 | = |
 | P9.b | Where the operating system acts, the daemon verifies from attestation | IC9.2 | = |
@@ -1736,7 +2023,7 @@ and so on) are this document's, in the order of #275's text.
 | P10.c | The research claim on a Rust PAM module, to settle in evidence 1 | IC10.3 | N2 |
 | P10.d | Its approvals, and the change to O36 point 3 | IC10.3 | + a new binding crate, not an `ironafs-os` row |
 | P10.e | Less code in privileged login processes is preferred unless another measurably gives more | IC10.4 | = |
-| P10.f | Login with IronAFS absent, slow or crashing | IC10.6 | + the bound fixed before B; the control field stated |
+| P10.f | Login with IronAFS absent, slow or crashing | IC10.6 | + the bound fixed before B; the outcome per site policy, refusal included as P5 allows; the control field stated |
 | P10.g | Job start under the same conditions; cleanup | IC10.7 | + the same bound |
 | P11.a | Which credentials, how obtained and renewed, apart from the mapping | IC11.1, IC11.3 | + F22 |
 | P11.b | No secret on disk | IC11.2 | = |
@@ -1813,21 +2100,21 @@ that test. A decision's name is not proof; the test is.
 | C43 | T-C43 | IC6.3 (first read, failed check, same connection) | D | = |
 | C45 | T-C45 | IC6.2, IC6.6; IC9.2 for bindings | B; C; D | = |
 | L1 | T-L1 | IC2.1; IC4.1 (the deadline) | C; B | = |
-| L3 | T-L3 | IC9.5 (flags in force; the set-uid test) | B; D | + the supersession K2-u may need |
+| L3 | T-L3 | IC9.5 (flags supplied by IronAFS's step and in force; attributes presented; the set-uid test) | B; D | + the supersession K2-u may need |
 | L4 | T-L4 | IC8.3 | B; D | = |
 | L9 | T-L9 | IC3.6, IC3.7, IC3.9 | B; D | = |
 | N4 | T-N4 | IC3.4, IC7.3 (results and outbound identity) | B (model); D | = |
-| O9 | T-O9 | IC13.9 (the audit events of a scope's token) | D | = |
+| O9 | T-O9 | IC13.9 (the events exist, and name the scope's principal and the acting local user) | D | = |
 | O16 | T-O16 | IC6.5; IC8.1 exception 3 for records | D | = |
 | O19, Firm points 1, 3, 5, 6, 7 | T-O19 | IC14.1, IC14.3, IC14.8 | D | = |
-| O22 | T-O22 | point 1: IC5.3, IC8.1; point 3: IC3.3; point 5: IC3.4; point 6: IC7.4; point 7: IC13.10 | B; D | = |
-| O23 | T-O23 | IC8.2, IC15.3 (no claim without supersession) | C | = ; OP-22 names the reading |
+| O22 | T-O22 | point 1: IC5.3, IC8.1; point 3: IC3.3; point 5: IC3.4 (nothing sent anonymously) and IC8.7 (nothing weaker returned on an authenticated path); point 6: IC7.4; point 7: IC13.10 | B; D | = |
+| O23 | T-O23 | IC8.2 (no statement of whom the feature protects against beyond O23's rows as they stand); IC15.3 | C | **Changed, not kept:** a positive C carries the superseding ADR for O23 that #276 requires for ADV-C. This row is not "=" |
 | O24 | T-O24 | IC9.3, IC13.3; EX2 for what the daemon can read unprivileged | B; C | = |
 | O25 | T-O25 | IC13.4, IC10.5 (the marker test) | D | = |
 | O46 | T-O46 | IC8.1, IC5.9, IC5.10, IC15.4 | B; D | = |
 | ADR 0005's Firm points | T-0005 | IC9.4, IC10.3; section 11.1 point 3 for experiments | B; C | = |
 | Working rows C4, C5, C27 where changed | T-C4, T-C5, T-C27 | IC9.4; IC13.5 | C; D | = |
-| Working decisions relied on, marked Working (C14); an amendment only where changed (C41) | Section 4.2 | T-C14: IC3.5, IC5.4. T-C41: IC5.4, IC5.10. T-C17 and T-L7: IC8.6. The rest as 4.2's last column | C; D | + C7, C17, C42 (Working points), L5, L7, O17, O19 (Working points), O26, O36, O37, O48, O50, L37 |
+| Working decisions relied on, marked Working (C14); an amendment only where changed (C41) | Section 4.2 | T-C14: IC3.5, IC5.4 (handles end with their scope). T-C41: IC5.4, IC5.10. T-C17: IC8.6 (a failed purge across all bindings of the node; an unrelated node stays usable). T-L7: IC8.6, and EX5's arms for L7 point 2. The rest as 4.2's last column | C; D | + C7, C17, C42 (Working points), L5, L7, O17, O19 (Working points), O26, O36, O37, O48, O50, L37 |
 | A property checked through the table; a Firm decision holds until superseded | Section 4, opening | — | — | = |
 
 ### 13.5 Changes named for the owner's acceptance
@@ -1839,14 +2126,14 @@ acceptance of a narrowing does not replace the refutation seat where
 
 | Ref | What | Change | Reason | What restores full strength |
 |---|---|---|---|---|
-| N1 | P3.g, "the spike asserts each result" | B asserts IC3.1 to IC3.3, IC3.7 and IC3.9 on a test mount, as attributed contexts and, in the served arm, as allowed and denied results with stand-in identities; IC3.4 by a model. IC3.5, IC3.6 and IC3.10 are asserted in D | The token path and the Linux layer do not exist (MISSING) | D's cases on the built design. Or: the owner has B wait for those suppliers |
+| N1 | P3.g, "the spike asserts each result" | B asserts IC3.1 to IC3.3, IC3.7 and IC3.9's fresh open on a test mount, as attributed contexts and, in the served arm, as allowed and denied results with stand-in identities; IC3.4 by a model. IC3.5 (enumeration through a passed directory included), IC3.6 and IC3.10 are asserted in D (DF5) | The token path and the Linux layer do not exist (MISSING) | D's cases on the built design. Or: the owner has B wait for those suppliers |
 | N2 | P10.c, the Rust PAM module claim | Not settled by the note (NOT VERIFIED). Carried as IC10.3, and R2 is planned as needing `unsafe` and a new binding crate | Nothing gathered confirms or refutes it | A primary source on the PAM module interface (DF6) |
 | N3 | F12, MIN1 and MIN2 in B | The identities are stand-ins: fixed allowed and denied patterns, no cell | As N1 | D, through the test cell (DF4) |
 | N4 | F5's experiment | The planted cases run on a throwaway socket server; the real control endpoint is D's | The endpoint is specified (#70) and not built | D, once the endpoint exists (DF2) |
 | N5 | F11's experiment | A model in B; the token store in D | As N1 | D (DF3) |
 | N6 | P5.e and FC2, for acts that never reach IronAFS | Held in full for every request the daemon serves, whoever caused it (IC15.2). No claim against what one uid does to its own processes outside the daemon's reach (IC15.3) | O23 lists no such adversary, and what PAGs withstand there is NOT VERIFIED (note §1.1) | A superseding ADR for O23 with measured evidence (OP-15) |
 | N7 | P8.a's two exceptions | A third is named: state the ADR keys by durable owner (the intent marker, the reacquisition state, journal and recovery records) is shared by scopes of the same durable owner | C18 point 9, C40 point 7, C42 point 7, N4 point 3 and O16 point 5 are Firm and say so; P14 itself expects "the state the design deliberately shares across an owner's contexts" | A superseding ADR that keys that state by scope; this plan proposes none |
-| N8 | P14.m, "evidence 1 records how sites would want to deploy it" | The note records how sites switch such features on today, and leaves open how a per-host policy and per-entry-point enabling would relate | The pages read neither require nor exclude any arrangement (note §5) | The design's statement under IC14.2, in C; site input if the owner seeks it |
+| N8 | P14.m, "evidence 1 records how sites would want to deploy it" | The note records how sites switch such features on today, and leaves open how a per-host policy and per-entry-point enabling would relate | The pages read neither require nor exclude any arrangement (note §5) | Evidence of what sites want: site input, if the owner seeks it (DF10). The design's own statement under IC14.2 is a proposed model and does not supply that evidence |
 
 Also for acceptance, because they bind C more tightly than #275's text:
 the wider P1 (OP-3); refusal as the only result in IC3.3; O16's bound on
@@ -1855,8 +2142,12 @@ IC6.5; PR10 and IC19.1; T-C8's strict reading, applied to experiments
 and IC15.4's rule that a path where a leak cannot be excluded is made
 unreachable or the mode is withheld.
 
-One thing is ordered, not narrowed: a served arm on a shared binding
-waits for a decision that is not C's (DF7).
+Ordered, not narrowed: a served arm on a shared binding waits for a
+decision that is not C's (DF7); so does an IronAFS mount made another
+way than L5 and L7 say (DF9).
+
+Changed, and for acceptance: every positive C now carries a superseding
+ADR for O23 as well as for C8 point 1 (section 2; T-O23; OP-22).
 
 ### 13.6 The findings map, F1 to F31
 
@@ -1872,13 +2163,13 @@ stage than #275 gave it; 13.7 holds the deferral. No row is refuted.
 |---|---|---|---|
 | F1 | A's part done; result owed by B | IC5.7, IC3.2, IC10.6, IC14.6; section 7 | EX6, EX12 and EX13 find a discriminator with M1 to M6 per route, or do not; J and O are classified as 7.2 fixes. D runs 7.3 on each row |
 | F2 | Closed (by #275's split) | 11.1, point 2 | No experiment depends on the review it informs: the plan is reviewed in A, before B |
-| F3 | A's part done; result owed by B | IC3.2, IC3.3; RC1 to RC9, closed in A | EX4 and EX6 show an ordinary process is establishable on every supported path |
+| F3 | A's part done; result owed by B | IC3.2, IC3.3; RC1 to RC11, closed in A | EX4 and EX6 show an ordinary process is establishable on every supported path |
 | F4 | A's part done; result owed by B | IC5.5, IC5.6 | EX3b and EX4b: an access after each act, against a disposition fixed before the run |
-| F5 | **Open in A** | IC4.4, IC6.6; section 10.3 | The argument lacks documented support at steps 2, 3 and 4 (DF1). EX8a is a falsification attempt and cannot supply it. The real endpoint is D's (DF2) |
-| F6 | **Open in A** | IC4.3 (the event is fixed); sections 10.2, 10.4 | The argument lacks documented support at 10.2's step 2 for K1 and K3, and at K2's step 2 (DF1). EX7 is a falsification attempt |
+| F5 | **Open in A** | IC4.4, IC6.6 and its table, RC10; section 10.3 | The argument lacks documented support at steps 2, 3 and 4 (DF1). EX8a is a falsification attempt and cannot supply it; "refused as unprovable" is its predicted result. The real endpoint is D's (DF2) |
+| F6 | **Open in A** | IC4.3 (the event is fixed, on one observation); sections 10.2, 10.4 | The argument lacks documented support at 10.2's step 2 for K1 and K3, at step 3 for any several-value step, and at K2's step 2 (DF1). EX7 is a falsification attempt |
 | F7 | **Open in A**, per key | IC5.9; section 10.5 | Complete for a logind session id within a boot; no argument for a cgroup path, a namespace's identity, an audit session id or a label (DF1). EX11 attempts the reuse. A residual needs O46 superseded |
 | F8 | A's part done; C, then D | IC5.10, IC5.4 | C shows scopes add nothing to the existing residual. D: O48 point 4's uid-reuse case with scopes |
-| F9 | Closed in A | Section 2; the adversary column and the residual of each group in section 6 | Accepted with this document; OP-22 names the reading of #276's rule |
+| F9 | Closed in A | Section 2; the adversary column of section 6, and the residual line under each group (IC16, IC18 and IC19 are rules about evidence and claims, with no adversary and no residual) | Accepted with this document. A positive C supersedes O23 for ADV-C (OP-22) |
 | F10 | A's part done; B, then C, then D | IC8.3, IC8.4; T-C15, T-L4, T-L5 | EX10: the cross-scope page case. C carries the chosen design's rows. D: revocation, failed purge and the gate per row (F25) |
 | F11 | Moved (N5) | IC3.4, IC7.3; T-N4 | EX14, a model, in B. C states the intent rule through T-N4. D on the token store (DF3) |
 | F12 | Moved (N3); and its served arm waits for K1 and K3 | IC3.8; MIN1 | EX9b and EX9s with the planted controls. D through the test cell (DF4). DF7 for the wait |
@@ -1893,7 +2184,7 @@ stage than #275 gave it; 13.7 holds the deferral. No row is refuted.
 | F21 | Closed in A | IC14.4 | C meets it; EX9's agreement arm tests it |
 | F22 | A's part done; C | IC11.3 | C's design text |
 | F23 | A's part done; D | IC13.7 | The bound's test on the built design |
-| F24 | Closed in A | 11.1, point 2; 11.4; T-C8's ruling | Observation arms comply; served arms on a shared binding wait (DF7); gated arms are named (DF8) |
+| F24 | Closed in A, subject to OP-1 | 11.1, point 2; 11.4; T-C8's ruling | Observation arms comply; served arms on a shared binding wait (DF7); an IronAFS mount that departs from L5 or L7 waits (DF9); gated arms are named (DF8a, DF8b). The strict reading of C8 point 1 is settled by A's own review seats and acceptance, with no later owner-only alternative |
 | F25 | A's part done; D | IC16.3; 12.3 | The C15 cases on each claimed row's booted kernel |
 | F26 | Closed (by #275's split) | Section 12.1 | Each group has only its own blockers; research and the no-go route need no positive-path supplier |
 | F27 | Closed (in #275's "Today") | — | Nothing owed here |
@@ -1912,22 +2203,40 @@ open in A (F5, F6, F7); 2 moved (F11, F12); 0 refuted.
 #275 lets a confirmed finding move downstream only with a refutation
 seat's agreement (`docs/workflow.md` §2 and §3 step 7) and under §3 step
 3's deferral rule: a named issue, the decision needed, the evidence that
-settles it, and a blocker link on its first consumer. "To be filed" is
-not a named issue. None of the issues below exists, and no refutation
-seat has ruled. **So each row blocks A's acceptance until its issue is
-filed and linked and, where marked, the seat agrees.** This document
-cannot do either.
+settles it, and a blocker link on its first consumer. Two different
+obligations follow, and they fall due at different times.
 
-| Ref | What | Decision or evidence needed | What settles it | First consumer | Refutation seat |
-|---|---|---|---|---|---|
-| DF1 | F5, F6, F7: arguments owed in A that lack a documented guarantee (10.2 step 2; 10.2 K2 step 2; 10.3 steps 2 to 4; 10.5's open keys) | Either the guarantees, or a ruling that A may close with these rows open and C judged on them | A further gathering into the research note for OP-5, OP-6, OP-8, OP-21 and OP-25, each read at a primary source; a guarantee found closes its step. If none is found, the row stays open and is, for the candidates it touches, an observation that cannot be obtained (9.5) | BG3 and BG4 (EX7), BG5 (EX8), BG1 (EX11); C | Needed, if A is to close with any of these open |
-| DF2 | F5 on the real control endpoint (N4) | — | The planted cases of EX8 on the endpoint's implementation | The control endpoint's implementation (no issue) | Not a move: #275's own owner column says "then the control endpoint's implementation" |
-| DF3 | F11 on the token store (N5) | Whether a model is the experiment #275 asks of B | EX14 in B; the same cases on the token store | The token store (no issue) | Needed |
-| DF4 | F12, MIN1, MIN2 with real identities (N3) | Whether stand-in identities are enough for C | EX9s and EX13s in B; the same through the test cell | D's acceptance issue for MIN1 and MIN2 (no issue); #47 supplies the cell | Needed |
-| DF5 | P3.g's handle and binding results (N1) | — | C13's tests with two scopes | The Linux layer's issue (no issue) | Needed |
-| DF6 | The Rust PAM module claim (N2), an evidence-1 question | Whether to gather it or drop R2 (OP-20) | The PAM module interface read at a primary source | C, if R2 is still a candidate; any R2 code | Needed, since it leaves evidence 1 |
-| DF7 | A superseding ADR for C8 point 1, with the VFS contract's 5.3 point 1 changed, earlier than C | The owner's ruling on OP-1; then the supersession's own design, review and acceptance | Its own evidence: the observation arms' results, which show whether any candidate is worth a served arm | BG9; every positive C | Not a deferral of a finding: a decision of its own (F24). Its design issue must exist before BG9 is filed |
-| DF8 | ADR 0005 amendments for EX2b and EX8b | The owner's ruling on OP-11; then each amendment | As ADR 0005 decision 7 | BG8 | As DF7 |
+- **Due in A, before A is accepted.** (1) The reading OP-1 settles.
+  (2) For every row below marked "seat": the refutation seat's recorded
+  agreement. (3) For every row below: its own issue, filed and named
+  here in place of "not filed". That issue is the deferral's home, or
+  the design issue of a decision that is not C's; it can be filed now,
+  because it does not depend on any B issue existing. (4) DF1's
+  arguments, completed, or DF1's ruling recorded.
+- **Due when the consumer is filed, after A is accepted.** The blocker
+  link from each row's issue to its first consumer. B's issues are
+  filed only after the owner accepts this plan (12.1), so those links
+  cannot exist earlier; each B or D issue is filed with its links to
+  the rows below, and is not started while a linked row is open.
+
+None of the "due in A" items is met. No issue below exists, no seat has
+ruled, and OP-1 is not settled. **A cannot be accepted until they are.**
+This document states the gate; it does not claim it is passed, and its
+author cannot file an issue or obtain a ruling.
+
+| Ref | What | Decision or evidence needed | What settles it | Its own issue | First consumer (linked when filed) | Refutation seat |
+|---|---|---|---|---|---|---|
+| DF1 | F5, F6, F7: arguments owed in A that lack a documented guarantee: 10.2 step 2; 10.2 step 3 for a several-value step; 10.2 K2 step 2; 10.3 steps 2 to 4; 10.5's open keys | Either the guarantees, or a ruling that A may close with these rows open and C judged on them | A further gathering into the research note for OP-5, OP-6, OP-8, OP-21, OP-25 and OP-26, each read at a primary source; a guarantee found closes its step. If none is found, the row stays open and is, for the candidates it touches, an observation that cannot be obtained (9.5) | not filed | BG3 and BG4 (EX7), BG5 (EX8a), BG1 (EX11a); C | seat, if A is to close with any of these open |
+| DF2 | F5 on the real control endpoint (N4) | — | The cells of IC6.6's table and EX8's planted cases, on the endpoint's implementation | not filed (the control endpoint's implementation) | D's control-path issue | Not a move: #275's own owner column says "then the control endpoint's implementation" |
+| DF3 | F11 on the token store (N5) | Whether a model is the experiment #275 asks of B | EX14 in B; the same cases on the token store | not filed (the token store) | D's token issue | seat |
+| DF4 | F12, MIN1, MIN2 with real identities (N3) | Whether stand-in identities are enough for C | EX9s and EX13s in B; the same three-pattern runs through the test cell, which needs three principals for one account (12.3) | not filed: D's acceptance issue for the minima, and the fixture's extension; #47 is the fixture as it stands | D's acceptance issue for MIN1 and MIN2 | seat |
+| DF5 | P3.g's results that B does not assert (N1): handle operations and their revocation at scope end (IC3.5), enumeration through a passed directory (IC3.5; EX5 cannot measure it), binding operations (IC3.6), and a tokenless context with no authenticated intent (IC3.10) | — | C13's tests with two scopes; a directory listing through a passed handle; the cell's `anonymous` policy for a tokenless scope, on the built design | not filed (the Linux layer; the token path) | D's Linux-layer and token issues | seat |
+| DF6 | The Rust PAM module claim (N2), an evidence-1 question | Whether to gather it or drop R2 (OP-20) | The PAM module interface read at a primary source | not filed | C, if R2 is still a candidate; any R2 code | seat, since it leaves evidence 1 |
+| DF7 | A superseding ADR for C8 point 1, with the VFS contract's 5.3 point 1 changed, earlier than C | OP-1 settled in A; then the supersession's own design, review and acceptance | Its own evidence: the observation arms' results, which show whether any candidate is worth a served arm | not filed (its design issue) | BG9, BG11; every positive C | Not a deferral of a finding: a decision of its own (F24) |
+| DF8a | The ADR 0005 and C5 point 5 changes for EX2b | OP-11; then the amendment | As ADR 0005 decision 7 | not filed (its design issue) | BG8 | As DF7 |
+| DF8b | The amendment of ADR 0005 row 13 for EX8b | OP-11; then the amendment | As ADR 0005 decision 7 | not filed (its design issue) | BG10 | As DF7 |
+| DF9 | An amendment of L7 point 2 or L5 point 1, for an IronAFS test mount made through the set-uid helper or without `allow_other` | Whether EX5's arm ii leaves K2-u open; then the amendment | As `docs/adr/README.md`, "Amending a working decision" | not filed (its design issue) | BG12 | As DF7 |
+| DF10 | How sites would want to deploy the feature (N8), an evidence-1 question | Whether to seek it | Site input the owner gathers, or its absence recorded. The design's statement under IC14.2 is a proposal and settles nothing about what sites want; the comparison says so | not filed | C (IC14.2); the comparison | seat, since it leaves evidence 1 |
 
 ## 14. Points left open for the owner
 
@@ -1935,30 +2244,31 @@ Each is needed before the stage named. None is decided here.
 
 | Ref | Point | Needed before |
 |---|---|---|
-| OP-1 | **C8 point 1's reading.** This plan takes the strict one: selecting a context, or refusing one, on a shared binding from more than the header uid needs a superseding ADR for C8 point 1, in experiment code as in the design (section 4.1). Accept it, or have the ADR's review seats rule. If accepted, DF7 follows | BG9; C |
+| OP-1 | **C8 point 1's reading, settled in A.** This plan takes the strict one: selecting a context, or refusing one, on a shared binding from more than the header uid needs a superseding ADR for C8 point 1, in experiment code as in the design (section 4.1). #275's F24 gives A this question, so it is settled by A's design review and security review of this text and the owner's acceptance, not later and not by the owner alone. If the seats reject the strict reading, the ruling and everything that follows from it (11.1 point 2, BG9, BG11, DF7) is rewritten in A and re-reviewed | A's acceptance |
 | OP-2 | **C41: amendment or superseding ADR.** C41 is Working, and its "Revisit if" does not fire; an amendment would rest on "new evidence contradicts it". C18 points 2, 5 and 7 (Firm) take their reach from C41. Does widening that reach count as changing a Firm decision "through a decision a firm one depends on" (`docs/adr/README.md`)? | C |
 | OP-3 | **P1's reach.** IC1.1 adopts the overview's "No kernel code and no third-party driver", wider than P1's wording, and counts a program loaded into the kernel at run time as kernel code. Accept or narrow | A's acceptance |
 | OP-4 | **The narrowings N1 to N8** of section 13.5, above all stand-in identities in B with real identities in D. The alternative is that B waits for the token path and the Linux layer | A's acceptance |
 | OP-5 | **A missing guarantee.** Whether any primary source documents that a pid stays allocated while a request its process issued is outstanding, or what a requester's exit does to the request; and how to force pid reuse deterministically. The note has neither | A (DF1); EX7, EX11 |
 | OP-6 | **The peer process reference.** Its behaviour in released documentation, and the kernel and systemd versions of the tier-1 rows (note open points 12 and 16) | A (DF1); EX8b |
-| OP-7 | **Which batch scheduler** counts as "supported" for MIN2 and EX13, and whether it can be installed on a disposable venue. The note records hooks for five and no installation or licence facts | BG6 |
+| OP-7 | **Which batch scheduler** counts as "supported" for MIN2 and EX13, whether it can be installed on a disposable venue, and whether the site model is that every job is scoped or only some (section 7.2, R4). The note records hooks for five schedulers and no installation or licence facts | BG6 |
 | OP-8 | **Missing reuse facts:** whether a cgroup path, and a namespace's identity, can be reused while something still refers to the old one | A (DF1); EX11 |
 | OP-9 | **Audit.** Whether audit events need to name the scope. O9 point 3's field list is Firm; adding to it would need a superseding ADR | C |
 | OP-10 | **Privileged work per login or job** (K2-p, R1, R2). Whether it fits O24's "minimal mount step" exception or needs O24 superseded | C |
-| OP-11 | **Experiment tooling.** The plan allows safe Rust, existing `ironafs-os` sites and the distribution's command-line tools. May an experiment also use an interpreter's system-call wrappers, or does each such call wait for an ADR 0005 amendment (DF8)? And the mount route for the test server while row 15 is unimplemented | BG2, BG8 |
+| OP-11 | **Experiment tooling.** The plan allows safe Rust, existing `ironafs-os` sites and the distribution's command-line tools. May an experiment also use an interpreter's system-call wrappers, or does each such call wait for an ADR 0005 amendment (DF8a, DF8b)? Which stock command, run by root, makes the test mount while row 15 is unimplemented; and which stock tool requests a process's memory image for EX12c | BG1, BG2, BG8, BG10 |
 | OP-12 | **The set-uid mount helper.** What mount flags it enforces for a user's mount is not in the note; T-L3 for K2-u, and a possible superseding ADR for L3, depend on it | C, for K2-u |
 | OP-13 | **Security-module labels (K1-lb).** Tier-1 defaults were not gathered. Gather them, or drop the variant. Until then it has no experiment arm | Before any K1-lb arm |
 | OP-14 | **O48 point 4's meaning on Linux** (note §7; IC8.5). The ADR process's to state | C |
 | OP-15 | **ADV-H.** This plan seeks no claim of defence against a hostile process of the same account. It does hold that a request the daemon serves under a scope to a process that did not enter it fails O46 point 1 whoever caused it, so a candidate on which such an act works is excluded or withheld there (IC15.2, IC15.4). The owner may find that too strict; O46 is Firm, so relaxing it needs a superseding ADR | A's acceptance |
 | OP-16 | **The minimum positive behaviour.** Section 9.1 keeps the default: both MIN1 and MIN2. A lesser minimum needs evidence and acceptance before B starts | A's acceptance |
 | OP-17 | **The note's verification.** The exclusions of section 3 and the facts of section 10 rest on a note whose controller check is pending and whose text is still being corrected. A changed fact changes this document | A's review |
-| OP-18 | **The deferrals and blocks of 13.7.** Each needs a named issue and a blocker link; DF1 and DF3 to DF6 need a refutation seat. Until then A cannot be accepted | A's acceptance |
+| OP-18 | **The gate of 13.7.** Before A is accepted: OP-1 settled; each of DF1 to DF10 with its own issue filed and named; the refutation seat's agreement recorded for DF1, DF3, DF4, DF5, DF6 and DF10. After acceptance: each consumer filed with its blocker links. None of this is done | A's acceptance |
 | OP-19 | **The venue.** Whether the hosted runner images allow what BG1 and BG2 need is unknown until each group's first step. The fallback is a disposable VM on the maintainer's test host | BG1, BG2 |
 | OP-20 | **The Rust PAM module claim** (N2, DF6). Whether to gather it before C, or drop R2 | C |
 | OP-21 | **Membership at `connect`.** No fact in the note binds a membership read to the time a control connection was opened (10.3, step 3). Is there a documented way to know a process's grouping as of its `connect`? If not, IC4.4's refusal rule is all a design has | A (DF1); C |
-| OP-22 | **The reading of #276's O23 rule** (section 2). This plan treats separation between an account's own sessions and jobs as already required by O46 point 1 and C18 point 2, with no change to O23. If the owner rejects that, a positive C supersedes O23 to add the row | A's acceptance |
+| OP-22 | **O23 is superseded by every positive C** (section 2; T-O23). #276 requires it for a defence against an adversary O23 does not list, and the criteria marked ADV-C address one. The earlier draft of this plan made that conditional on the owner's reading; it is no longer conditional. The owner should know that a positive C therefore changes two Firm decisions at least: C8 point 1 and O23. Until then the comparison may state only the invariant (IC8.2), and the held draft of the comparison must be checked against that | A's acceptance |
 | OP-23 | **The time bound** of 11.1 point 9: 5 seconds added to a login or job start. It is a proposal with no measurement behind it. Accept or replace it before B; it is not changed after a run | BG1, BG6 |
-| OP-24 | **Evidence of intent after the fact** (section 7.2). Whether the daemon can read, for a running session, which service's configuration started it or whether site policy scopes it. Not in the note | BG1 (EX6a) |
+| OP-24 | **Evidence of intent after the fact** (section 7.2). Whether the daemon can read, for a running session or job, which service's configuration started it or whether site policy scopes it; and, for a channel candidate, evidence on the shared binding that a caller is a member of a live scope. Not in the note | BG1 (EX6a); BG6 |
+| OP-26 | **One read, or a snapshot.** Whether a single read of a caller's `/proc` file returns one indivisible value, and whether any documented way exists to read several facts about a process as of one instant or to detect that one changed between reads. Not in the note. Without it a several-value establishment step has no support (10.2, step 3) | A (DF1); EX7 |
 | OP-25 | **Requests outstanding at teardown.** What the kernel does with requests outstanding on a FUSE connection when its filesystem is unmounted, lazily unmounted or aborted, and how a daemon learns that a connection it holds is dead. Not in the note | A (DF1); EX7 for K2 |
 
 ## Review
@@ -1966,6 +2276,7 @@ Each is needed before the stage named. None is decided here.
 One round has run on this document, at the class S design-review seat,
 by two families, and a fix round followed. Its findings and their
 dispositions belong in this issue's review record in `docs/reviews/`.
+A second fix round followed a second read by the same seats.
 #276's acceptance evidence 2 also requires the security review on the
 strongest row, by a family whose text remains in none of A's three
 documents, and then the owner's acceptance (evidence 3).
