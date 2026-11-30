@@ -417,6 +417,35 @@ sG is G, sD is D, sX is X, sM is M (extra); the number after the letter is the s
 
 No blocker, major or confirmed correctness or contract finding is open on the filing text. The rows marked "for A" are deferrals to issue A, tracked as rows of the tracking issue's findings map, each with its owner, its closing evidence and the first stage it gates.
 
+## Record review
+
+The seats are `glm:glm-5.4` (G here) and `deepseek:deepseek-flash` (D here), each reading the committed range with read-only repository tools; neither wrote the record. The judgement seat is `codex:gpt-6.2-sol` High through the codex CLI. Every verdict is uncalibrated on IronAFS for this role. Quota headroom was not reported. Each lane log attests the served model and the terminal marker.
+
+| Round, range | Seat | Verdict |
+| --- | --- | --- |
+| 1, `eaab3eb..87fd818` | G, High | FAIL (uncalibrated on IronAFS): three majors, three minors |
+| 1, `eaab3eb..87fd818` | D, Max | FAIL (uncalibrated on IronAFS): three majors, five minors |
+| Fix round 1, `87fd818..694ffba`, verified | G, High | PASS (uncalibrated on IronAFS): all six fixed; one new minor (the appendix's re-rating convention), fixed in `1a2db43` |
+| Fix round 1, `87fd818..1a2db43`, verified | D, Max | FAIL (uncalibrated on IronAFS): seven of eight fixed; D3 partly fixed, held as a major |
+| Judgement on D3 | `codex:gpt-6.2-sol` High | D3 does not hold as a major: the record already disclosed the departure and claims no check that did not happen. One minor upheld: state the pre-round check's status separately |
+| Fix round 2, `1a2db43..234430c`, verified | D, Max | PASS (uncalibrated on IronAFS): the departure states what the ruling requires |
+| `1a2db43^..234430c`, verified | G, High | PASS (uncalibrated on IronAFS): its minor fixed; both commits consistent with the record |
+
+Round 1 found (G1 to G6, D1 to D8; overlapping findings are listed once with both ids):
+
+- **Major, contract, fixed (G1, D5):** the review-run count did not match the round tables. The Measures section now defines a run as one dispatch and gives 37 dispatches, 35 valid, by phase and per filed brief.
+- **Major, contract, fixed (G2, D2):** the convergence notes lacked the per-seat series of open confirmed correctness or contract findings. Both phases' tables now carry it, recomputed from the appendices.
+- **Major, contract, fixed in part, then judged (G3, D3):** the fix rounds past the second lacked their recommendations and the pre-round check of the updated note. The recommendations and the counts given are now listed for each round. The check did not happen; the judgement ruled this a disclosed departure, and the Departures section now says so separately.
+- **Major, consistency between parts, fixed (D1):** the revision-2 rows of G and D read "majors fixed" while appendix B kept a residual open. The rows now say the residual was rated minor.
+- **Minor, consistency between parts, fixed (G4, D4):** X's split advice was "six cautions" in one place and "five conditions" in another. It is now one recommendation and five conditions throughout.
+- **Minor, consistency between parts, fixed (G5):** G6.15 was shown both fixed and deferred. It now reads deferred, with the unverified revision-9 fix disclosed.
+- **Minor, contract, fixed (G6):** the round tables did not carry "uncalibrated on IronAFS" beside each verdict. They now do.
+- **Minor, consistency between parts, fixed (D6):** F21's source was not traceable. Its row now records the note it came from.
+- **Minor, consistency between parts, fixed (D7):** the kinds summary placed every late defect in property 14. It now names each round's area.
+- **Minor, consistency between parts, fixed (D8):** the phase 1 table showed round 10 as converged without X and M. It now has their columns.
+
+Open note, not a finding: G observed that the five earlier points the record says G listed at revision 9 include one D row (sD1.14), while the phase 2 table counts G's own rows; both give the same totals, and the lane output that would settle it is not in the repository.
+
 ## Measures
 
 Counting convention: a run is one dispatch to a lane. A valid review run is a run that reviewed a brief revision and finished with a verdict: the void DeepSeek run and X's split advice (one dispatch resuming its revision-10 session, on a process question) are dispatches but not review runs. M's runs are review runs, though not required seats.
