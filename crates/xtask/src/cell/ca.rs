@@ -149,6 +149,9 @@ chmod 0644 ",
 "
 );
 
+/// The name of the step that runs [`FETCH`].
+const FETCH_STEP: &str = "fetch ca package";
+
 /// One way the CA data differs from the cell's pin.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CaError {
@@ -294,12 +297,12 @@ pub(crate) fn build(run: &mut impl Run, def: &Definition, container: &str) -> Re
     let sha256 = pin.sha256.to_string();
     let size = pin.size.to_string();
     let ran = run.run(&Step::new(
-        "fetch ca package",
+        FETCH_STEP,
         [
             "exec", container, "sh", "-c", FETCH, "sh", host, &url, &sha256, &size,
         ],
     ))?;
-    check_apt("fetch ca package", &ran)?;
+    check_apt(FETCH_STEP, &ran)?;
     archive::stage(run, "stage ca package", container, DOWNLOADS, STAGE)?;
     let staged = measure_staged(run, "measure ca package", container, STAGE)?;
     let package = match staged.as_slice() {

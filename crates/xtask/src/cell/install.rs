@@ -202,6 +202,9 @@ prlimit --fsize=\"$limit\" apt-get download \"$@\"
 "
 );
 
+/// The name of the step that runs [`DOWNLOAD`].
+const DOWNLOAD_STEP: &str = "apt-get download";
+
 /// The line that names apt's lists directory, `$lists`, which every
 /// script that removes or checks the lists starts with: the scripts read
 /// the directory from the variable, quoted, and never splice a path into
@@ -536,7 +539,7 @@ pub(crate) fn install(
 
     let largest = expected.iter().map(|(_, size)| *size).max().unwrap_or(0);
     let mut download = Step::new(
-        "apt-get download",
+        DOWNLOAD_STEP,
         ["exec", &container, "sh", "-c", DOWNLOAD, "sh"],
     );
     download.args.push(largest.to_string().into());
@@ -547,7 +550,7 @@ pub(crate) fn install(
         pins.iter()
             .map(|pin| OsString::from(format!("{}={}", pin.name, pin.version))),
     );
-    check_apt("apt-get download", &run.run(&download)?)?;
+    check_apt(DOWNLOAD_STEP, &run.run(&download)?)?;
     stage(run, "stage packages", &container, DOWNLOADS, PACKAGE_STAGE)?;
     let measured = measure_staged(run, "measure packages", &container, PACKAGE_STAGE)?;
     let violations = compare_downloads(&expected, &measured);
