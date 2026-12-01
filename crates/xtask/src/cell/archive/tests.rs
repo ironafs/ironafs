@@ -178,7 +178,7 @@ pub(in crate::cell) fn packages(arch: Arch) -> &'static str {
 
 /// The fixture snapshot's amd64 index, parsed.
 pub(in crate::cell) fn amd64_index() -> Index {
-    parse_packages(AMD64_PACKAGES.as_bytes()).unwrap()
+    parse_packages(packages(Arch::Amd64).as_bytes()).unwrap()
 }
 
 /// The committed pins, with the fixture snapshot's release pinned in place
@@ -252,6 +252,13 @@ pub(in crate::cell) fn trust_results(def: &Definition, arch: Arch) -> Vec<(&'sta
         ("verify release", verified(RELEASE_TEXT)),
         ("read index", ok(packages(arch).as_bytes())),
     ]
+}
+
+/// Scripts a builder's start from a base image the engine does not hold:
+/// the probe finds none, and the pull and the start succeed.
+pub(in crate::cell) fn script_cold_start(run: &mut FakeRun) {
+    run.script("inspect base image", no_such_image());
+    run.script_ok(&["pull image", "start builder"]);
 }
 
 /// Scripts `results` and measures the release and the index with
@@ -530,9 +537,7 @@ fn warm_base_image_survives_a_builder_failure() {
 fn cold_base_image_pulled_by_the_run_is_removed_once() {
     let (target, dir) = keyed_run_dir("cold-ok");
     let mut run = FakeRun::strict();
-    run.script("inspect base image", no_such_image());
-    run.script("pull image", ok(b""));
-    run.script("start builder", ok(b""));
+    script_cold_start(&mut run);
     script_committed_trust(&mut run);
     run.script("remove container", ok(b""));
     run.script("remove image", ok(b""));
@@ -702,9 +707,7 @@ fn ownership_not_written_means_nothing_is_pulled() {
 fn failed_base_removal_is_reported_after_the_rest_and_retried() {
     let (target, dir) = keyed_run_dir("removal-fails");
     let mut run = FakeRun::strict();
-    run.script("inspect base image", no_such_image());
-    run.script("pull image", ok(b""));
-    run.script("start builder", ok(b""));
+    script_cold_start(&mut run);
     script_committed_trust(&mut run);
     run.script("remove container", ok(b""));
     run.script(
