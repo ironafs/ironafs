@@ -165,26 +165,49 @@ pub(crate) fn write_too_large(
     )
 }
 
+// The package paths as literals, each written once, here: the constants
+// below and the scripts' text are both built from them, with `concat!`.
+macro_rules! downloads {
+    () => {
+        "/var/cache/cell"
+    };
+}
+macro_rules! package_stage {
+    () => {
+        "/run/ironafs-cell-packages"
+    };
+}
+
 /// Where apt downloads the packages, writable by `_apt`: nothing is read
 /// from it but the copy into [`PACKAGE_STAGE`].
-const DOWNLOADS: &str = "/var/cache/cell";
+const DOWNLOADS: &str = downloads!();
 
 /// The private, root-owned copy of the downloads, which is measured and
 /// installed.
-const PACKAGE_STAGE: &str = "/run/ironafs-cell-packages";
+const PACKAGE_STAGE: &str = package_stage!();
 
 /// Downloads the packages, `sh <script> <limit> <apt options>
 /// <name>=<version>...`: no file the download writes may grow past
 /// `limit` bytes.
-pub(super) const DOWNLOAD: &str = "set -eu
+pub(super) const DOWNLOAD: &str = concat!(
+    "set -eu
 limit=$1
 shift
-rm -rf /var/cache/cell
-mkdir /var/cache/cell
-chown _apt /var/cache/cell
-cd /var/cache/cell
+rm -rf ",
+    downloads!(),
+    "
+mkdir ",
+    downloads!(),
+    "
+chown _apt ",
+    downloads!(),
+    "
+cd ",
+    downloads!(),
+    "
 prlimit --fsize=\"$limit\" apt-get download \"$@\"
-";
+"
+);
 
 /// The line that names apt's lists directory, `$lists`, which every
 /// script that removes or checks the lists starts with: the scripts read
@@ -254,10 +277,14 @@ pub(super) const LEFT_BEHIND: &str = concat!(set_lists!(), left_behind!());
 /// with `dpkg` alone, which fetches nothing: a package missing from the
 /// closure fails here. Their maintainer scripts still run with the
 /// builder's network.
-pub(super) const INSTALL: &str = "set -eu
+pub(super) const INSTALL: &str = concat!(
+    "set -eu
 dpkg -i -- \"$@\"
-rm -rf /run/ironafs-cell-packages
-";
+rm -rf ",
+    package_stage!(),
+    "
+"
+);
 
 /// The `dpkg-query` format: one `<package> <version>` line per package.
 const QUERY_FORMAT: &str = "${Package} ${Version}\\n";
