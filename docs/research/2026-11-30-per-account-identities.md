@@ -1440,13 +1440,22 @@ Labels are this note's. INSPECTED: the page's words, as a gatherer
 fetched them, quoted here. INFERRED: a conclusion. NOT VERIFIED:
 looked for and not found; a page's silence has no words to quote, so
 the gatherers' report is all that supports it ("both" or "A only" says
-whose). "Checked": the controller compared the quote, or the absence,
-at source; an absence it checked there keeps the label it had (the
-peer-pidfd options, the `/proc` page's other files). Changed in fix
-round 1 on the DF1 record: statements that
-paraphrased a page now quote it, from the gatherings' output, and
-statements of a page's silence that were labelled INSPECTED are now
-NOT VERIFIED.
+whose). "Checked" is not a label. It records, beside the label, that
+the controller compared the quote at source, or looked there for the
+missing text and did not find it. A checked absence is still NOT
+VERIFIED, since the page's silence still has no words to quote; the
+check is written beside that label (the peer-pidfd options, the
+`/proc` page's other files). "Gatherer-only" marks a quote that a fix
+round took from the gatherings' output and the controller did not
+check; every quote not marked "checked" is in the same position.
+Changed in fix round 1 on the DF1 record: statements that paraphrased
+a page now quote it, from the gatherings' output, and statements of a
+page's silence that were labelled INSPECTED are now NOT VERIFIED.
+Changed in the minors fix on b6a0989: this paragraph let a checked
+absence keep the label INSPECTED, against its own definition; a
+checked absence is now NOT VERIFIED, with the check beside it, and the
+pipe and `pidfd_open` statements that still lacked the page's words
+now quote them.
 
 **OP-5: a pid while a request is outstanding, and pid reuse.**
 
@@ -1454,8 +1463,8 @@ NOT VERIFIED.
   "(PID, termination status, resource usage information)" until a wait
   (INSPECTED, [wait(2)][wait2]).
 - For one's own child, `pidfd_open` guarantees the PID "will not have
-  been recycled", under the three conditions of §2.9 (INSPECTED,
-  [pidfd_open(2)][pidfd-open]).
+  been recycled", under the three conditions quoted under G2 below
+  (INSPECTED, [pidfd_open(2)][pidfd-open]).
 - An open `/proc/<pid>` descriptor "does not prevent <pid> from being
   reused for some other process in the event that <pid> exits"
   (INSPECTED, [kernel /proc documentation][kdoc-proc]).
@@ -1503,7 +1512,9 @@ NOT VERIFIED.
   checked, [unix(7)][unix7]).
 - The peer-pidfd option, the pass-pidfd option and the pidfd control
   message appear in neither unix(7) nor [socket(7)][socket7] of
-  man-pages 6.19 (INSPECTED, checked). No allowed page gave a kernel
+  man-pages 6.19 (NOT VERIFIED; both). The controller looked for the
+  three names in both pages at source and found none (checked); the
+  check does not make the absence a quote. No allowed page gave a kernel
   version for them, or for the peer-credentials option (NOT VERIFIED).
   On credentials sent with messages: "SCM_CREDENTIALS and the abstract
   namespace were introduced with Linux 2.2" (INSPECTED, unix(7); both),
@@ -1625,7 +1636,9 @@ NOT VERIFIED.
   Changed in fix round 1 on the DF1 record: the criteria had read it
   as single-read consistency.
 - That page has no statement on consistency for `status`, `stat`,
-  `cgroup`, `sessionid` or `loginuid` (checked). The man pages for
+  `cgroup`, `sessionid` or `loginuid` (NOT VERIFIED; both for the first
+  three, A only for the last two; checked by the controller for all
+  five). The man pages for
   `status`, `stat` and `cgroup` have none either (NOT VERIFIED; both).
 - man7.org has no page for `sessionid` or `loginuid` (404; both).
 - Not found (NOT VERIFIED): a way to read several facts about a
@@ -1652,10 +1665,17 @@ NOT VERIFIED.
 - Passing a descriptor "is equivalent to duplicating (dup(2)) a file
   descriptor into the file descriptor table of another process"
   (INSPECTED, unix(7)).
-- A message too long "to pass atomically" fails with `EMSGSIZE` on a
-  socket type that requires it (INSPECTED, [send(2)][send2]). Writes to
-  a pipe below `PIPE_BUF` (4096 bytes on Linux) are atomic; that is a
-  pipe rule, not a socket rule (INSPECTED, [pipe(7)][pipe7]). socket(7)
+- [send(2)][send2]: "If the message is too long to pass atomically
+  through the underlying protocol, the error EMSGSIZE is returned, and
+  the message is not transmitted"; `EMSGSIZE` is listed for when "The
+  socket type requires that message be sent atomically, and the size of
+  the message to be sent made this impossible" (INSPECTED; both;
+  gatherer-only).
+- [pipe(7)][pipe7]: "POSIX.1 says that writes of less than PIPE_BUF
+  bytes must be atomic" (A; B quotes it from "writes" on), and "On
+  Linux, PIPE_BUF is 4096 bytes" (both) (INSPECTED; gatherer-only). The
+  page is about pipes; that its rule does not reach sockets is a
+  reading of its subject, not a sentence on it (INFERRED). socket(7)
   says nothing on any of this (NOT VERIFIED; both).
 - Not found (NOT VERIFIED): a guarantee that only one holder of a
   connected socket reads what the server writes, or that one process
@@ -1671,9 +1691,20 @@ NOT VERIFIED.
   child. A called G1 supported and B partly supported; they differ on
   which page carries it, not on the text.
 - **G2.** "Note, however, that this is guaranteed only if the following
-  conditions hold true:" (A), followed by the three conditions, which
-  both quote word for word as §2.9 gives them (INSPECTED,
-  [pidfd_open(2)][pidfd-open]; not checked by the controller).
+  conditions hold true:" (A), followed by the three conditions: "the
+  disposition of SIGCHLD has not been explicitly set to SIG_IGN (see
+  sigaction(2));" "the SA_NOCLDWAIT flag was not specified while
+  establishing a handler for SIGCHLD or while setting the disposition of
+  that signal to SIG_DFL (see sigaction(2)); and" "the zombie process
+  was not reaped elsewhere in the program (e.g., either by an
+  asynchronously executed signal handler or by wait(2) or similar in
+  another thread)." (A; B quotes the opening words of each, up to
+  "SIG_IGN", "not specified" and "elsewhere in the program")
+  (INSPECTED, [pidfd_open(2)][pidfd-open]; gatherer-only; not checked
+  by the controller). §2.9 gives the conditions in its own words.
+  Changed in the minors fix on b6a0989: this line said both gatherings
+  quote the conditions "word for word as §2.9 gives them"; §2.9
+  paraphrases them, so they are quoted here.
 - **G3.** On the kernel's `/proc` page, as §2.2 cites, and not on
   proc(5) or proc_pid(5). The page says such operations "usually fail
   with ESRCH" (INSPECTED; both).
@@ -1686,7 +1717,8 @@ NOT VERIFIED.
   the controller did not check it. The check covers the first sentence
   only. Changed in fix round 1 on the DF1 record: this line said
   "Checked" for G5 as a whole.
-- **G6.** Absent from the released man pages (checked, OP-6 above).
+- **G6.** Absent from the released man pages (NOT VERIFIED; both;
+  checked by the controller, OP-6 above).
   The header, which §2.9 cites for the constants, was outside the
   allowed hosts.
 - **G7.** The lifetime sentences (INSPECTED; both). A found no lifetime
@@ -2580,12 +2612,24 @@ page's words, §2.12 now quotes them; where a statement was a page's
 silence, reported by the gatherers with nothing to quote, its label
 is now NOT VERIFIED. It fixed the criteria's findings too, the
 pre-existing minor included: the criteria's opening sentence is put
-back in the order its history shows, with a correction note.
-No seat has read that round.
+back in the order its history shows, with a correction note. That
+round's commit message, b6a0989, says the opening's minor was left
+unfixed; the committed text fixes it, and the criteria's OP-17 records
+the correction.
+
+**The reads of fix round 1 on the DF1 record.** The verifications of
+b6a0989 by GPT and GLM both passed with minors, which the minors fix
+on b6a0989 (the commit that adds this sentence) fixed under the stop
+rule, and that fix was not read again. In this note the minors were:
+§2.12 still gave the pipe rule and G2's three conditions as INSPECTED
+without the page's words, and its label rule let a checked absence keep
+INSPECTED. §2.12 now quotes the gatherings for both, and labels a
+checked absence NOT VERIFIED with the check beside it.
 
 **Which text is cited.** The criteria cite this note as at 5e5b0a5
-plus the changes of fix round 1 on the DF1 record: the commit that
-records that round holds that text.
+plus the changes of fix round 1 on the DF1 record and of the minors
+fix on b6a0989: the commit that records the minors fix holds that
+text.
 
 **The controller's later checks.** On 2026-11-30 the controller also
 fetched, from the hosts §2.12 names, the pages behind the DF1
