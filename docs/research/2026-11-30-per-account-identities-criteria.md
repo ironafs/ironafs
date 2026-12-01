@@ -38,16 +38,21 @@
   from the research note,
   [per-account identities](2026-11-30-per-account-identities.md), cited as
   "note §n" with the note's own label (INSPECTED, RELAYED, INFERRED, NOT
-  VERIFIED). That note's verification is done and is recorded in its
-  "Checked" section: the controller's check of its deciding facts, and
-  refute-first reads to a pass (OP-17 says what that covers). A fact that
-  changes there changes here.
+  VERIFIED). The note's "Checked" section records two rounds that have
+  ended: the controller's check of 25 deciding facts of its first draft,
+  and refute-first reads to a pass. They do not cover every fact used
+  here. Section 10's opening gives the coverage fact by fact, and the
+  checks still due; OP-17 gives the record. A fact that changes there
+  changes here.
 - Nothing here is MEASURED or EXECUTED. Nothing was mounted or run.
 - Facts about this repository carry the labels of `docs/workflow.md` §3c.
   Unless a line says otherwise they are INSPECTED at commit 4ef3bee of
-  this branch. The note is cited as it stands at commit 25a77cb, the
-  text its refute-first read passed, with that read's last minors fixed;
-  only its "Checked" section changed later. The facts taken from its
+  this branch. The note is cited as it stands after fix round 1 on
+  OP-17. GPT's refute-first read passed it at a6a0afa, and GLM's at
+  2ca2633. 25a77cb fixed the three minors of GPT's pass and was not read
+  again. Since 25a77cb the note's "Checked" section has changed, and fix
+  round 1 on OP-17 lowered or narrowed four of its statements (OP-17).
+  The facts taken from its
   §2.6 and §2.7 were read again there:
   ADR 0004 (overview and parts 1 to 4), ADR 0005, the ADR README,
   `docs/workflow.md`, and the specifications named beside each claim.
@@ -200,12 +205,29 @@ kernel caches is NOT VERIFIED (same place).
 
 The exclusions above rest on the note's labelled facts. They count as
 "reviewed evidence" under F24 only once the note's verification round has
-closed without changing them. That round has closed (OP-17). The
-controller's check confirmed at their sources the facts K4 and K1-kr
-cite, and K1-gl's except that setting groups needs a capability, which
-was not among the facts it checked; the fix rounds changed none of these
-facts, though they reworded the security-context extension's row (note
-§2.1) to say it carries the label of the object being created.
+closed without changing them. The controller's check of the first
+draft and the refute-first rounds have ended (OP-17). The controller's
+check covered the first draft's text of the facts K4 and K1-kr cite,
+and of K1-gl's except that setting groups needs a capability, which was
+not among the facts it checked. What each exclusion rests on:
+
+- **K4.** Three premises: the two extensions are sent on create, mkdir,
+  symlink and mknod only (INSPECTED, note §2.1); the note's table gives
+  neither a session, a keyring nor a cgroup (INFERRED from the table);
+  the codec declines both (INSPECTED, `docs/specs/fuse-codec.md`). The
+  fix rounds
+  did not change these. They did change the meaning of the
+  security-context row. The first draft said it carries the caller's
+  label. The note now says the header does not say whose label it is,
+  and concludes that it is the new object's (INFERRED, note §2.1). K4
+  does not rest on whose label it is: a value sent on creates only
+  reaches no lookup, open or read, whoever's label it is.
+- **K1-kr.** Two premises with different labels. That the special
+  keyring ids refer to the caller is documented (INSPECTED, note §2.3).
+  That no operation takes a pid and returns that process's keyring is
+  inferred from its absence on the pages read (INFERRED, same place).
+  The exclusion as a lookup rests on the second, so it rests on an
+  inference.
 
 ### 3.2 Admission routes (P10)
 
@@ -1229,13 +1251,25 @@ closes a row alone, and no run can supply a missing guarantee.
 
 The facts below are the note's, with its labels. The controller checks
 each at its primary source before a design relies on it
-(`docs/workflow.md` §2); the note's "Checked" section records that check
-(OP-17). It covered 25 facts of the note's first draft. Of the facts
-below, G1, and G2 apart from its three conditions, were among them,
-and so was G9's audit session id, whose source could not be reached
-then. G8 was in the first draft but not among the 25. The others rest
-on text the fix rounds added or changed, re-read at its source by the
-note's author, not by the controller.
+(`docs/workflow.md` §2). The note's "Checked" section records the one
+check so far (OP-17): 25 facts of the note's first draft (6c7bdc9).
+That check, and the refute-first rounds, have ended. Coverage of the
+facts below:
+
+- **Checked by the controller and unchanged since:** G1; G2 apart from
+  its three conditions.
+- **Among the 25, source not reached:** G9's audit session id. The
+  author later read the source now cited; the controller has not.
+- **In the first draft, unchanged, not among the 25:** G8; G9's "a POSIX
+  session id is the leader's pid"; G10. No controller check covers them.
+- **Added or changed after the check:** G2's three conditions, G3, G3a,
+  G4, G5, G6, G6a, G7, and G9's key serial. The note's author re-read
+  each at its source; the controller did not.
+
+So every fact below except G1 and G2's base is still to be checked by
+the controller before a design relies on it. A gathering of those facts
+at primary sources is under way for DF1; no result of it is claimed
+here.
 
 ### 10.1 What is documented
 
@@ -1251,7 +1285,7 @@ note's author, not by the controller.
 | G6a | What they do was read only in a documentation patch under review: the first returns a pidfd for the process the peer-credentials option reports. That such a pidfd has no acquisition race is inferred from that description | RELAYED; INFERRED from it; note §2.9 |
 | G7 | A FUSE connection lasts until the daemon dies or the filesystem is unmounted, and outlives a lazy unmount while references remain. A copied or bound view is the same connection | INSPECTED; the last sentence INFERRED; note §2.1 |
 | G8 | A logind session id is given once per boot | INSPECTED, note §2.6 |
-| G9 | A key's serial number is unique for the key's lifetime only. A POSIX session id is a pid. The audit session id is a 32-bit serial whose wrap, and whose inheritance by children, are undocumented | INSPECTED; INFERRED; NOT VERIFIED; note §2.3 to §2.5 |
+| G9 | A key's serial number is unique for the key's lifetime (INSPECTED). That it may be issued again after the key is gone is INFERRED. A POSIX session id is the session leader's pid (INSPECTED); that it can be reused after the session ends is INFERRED. The audit session id is an unsigned 32-bit number, assigned serially with each new login (INSPECTED). Whether children inherit it, and what happens when the counter wraps, are NOT VERIFIED. Changed in fix round 1 on OP-17: the row gave three labels for these facts, and now labels each proposition | Each sentence's own label; note §2.3 to §2.5 |
 | G10 | A process holding a stable reference still reports its current grouping when asked, not the one it had earlier | INFERRED, note §2.2 |
 
 ### 10.2 Attribution on the filesystem path (IC4.1, IC4.2; F6)
@@ -1366,12 +1400,12 @@ no end event.
 
 | Key | Its lifetime, as documented | What can outlive it | Reuse | Status in A |
 |---|---|---|---|---|
-| A logind session id (K1-cg) | Given once per boot (G8) | The daemon's map; processes abandoned in the old scope (INFERRED, note §2.6) | Not within one boot, by G8 | Complete within a boot, for the id. What the id maps to after a restart is IC13.6's. An end the daemon misses while it keeps running, with the id never reused and a process left in the abandoned grouping, is not a reuse question: IC5.4 owns it, and nothing here argues it |
+| A logind session id (K1-cg) | Given once per boot (G8) | The daemon's map; processes abandoned in the old scope (INFERRED, note §2.6) | Not within one boot, by G8 | Complete within a boot, for the id, on G8, which no controller check covers yet (section 10's opening). What the id maps to after a restart is IC13.6's. An end the daemon misses while it keeps running, with the id never reused and a process left in the abandoned grouping, is not a reuse question: IC5.4 owns it, and nothing here argues it |
 | A cgroup path (K1-cg) | Not in the note | The daemon's map | Not in the note | Open: OP-8. No argument |
-| A POSIX session id (K1-ps) | The leader's pid; the session lasts while it has a process | The daemon's map; a queued request | Reusable after the session ends (INFERRED, G9) | No guarantee against reuse. The design must show detection; otherwise the variant fails IC5.9 |
-| An audit session id (K1-au) | A 32-bit serial; wrap undocumented (G9) | The daemon's map | NOT VERIFIED | Open: no argument possible on the note's facts |
+| A POSIX session id (K1-ps) | The leader's pid (INSPECTED, G9); the session lasts while it has a process | The daemon's map; a queued request | Reusable after the session ends (INFERRED, G9) | No guarantee against reuse. The design must show detection; otherwise the variant fails IC5.9 |
+| An audit session id (K1-au) | An unsigned 32-bit number, assigned serially with each new login (INSPECTED, G9). What happens at wrap, and whether children inherit it, NOT VERIFIED (G9) | The daemon's map | NOT VERIFIED: the wrap is open | Open: no argument possible on the note's facts |
 | A security label (K1-lb) | Not gathered | — | Not gathered | Open: OP-13. No argument |
-| A keyring serial (K3's marker) | Unique for the key's lifetime (G9) | The daemon's map | Reusable after the key is gone (INFERRED) | As the POSIX session id |
+| A keyring serial (K3's marker) | Unique for the key's lifetime (INSPECTED, G9) | The daemon's map | Reusable after the key is gone (INFERRED) | As the POSIX session id |
 | A namespace's identity (K2) | A namespace lives while a process is in it (INSPECTED, note §2.7). What identifies it, and whether that can be reused, is not in the note | The daemon's map; a view held open | Not in the note | Open: OP-8 |
 | A FUSE connection the daemon holds a descriptor for (K2) | Until the daemon dies or the filesystem is unmounted (G7) | Requests queued on it; the daemon's descriptor | The daemon's descriptor goes on naming the same connection, which may be dead. G7 gives the connection's lifetime; it does not say a held descriptor keeps a connection alive through every teardown | Complete for "the descriptor never names another connection" (INFERRED). Not for liveness: the design shows how a dead connection is noticed (OP-25) |
 
@@ -1853,7 +1887,7 @@ Each is needed before the stage named. None is decided here.
 | OP-14 | **O48 point 4's meaning on Linux** (note §7; IC8.5). The ADR process's to state | C |
 | OP-15 | **ADV-H.** This document seeks no claim of defence against a hostile process of the same account. It does hold that a request the daemon serves under a scope to a process that did not enter it fails O46 point 1 whoever caused it, so a candidate on which such an act works is excluded or withheld there (IC15.2, IC15.4). The owner may find that too strict; O46 is Firm, so relaxing it needs a superseding ADR | A's acceptance |
 | OP-16 | **The minimum positive behaviour.** Section 9.1 keeps the default: both MIN1 and MIN2. A lesser minimum needs evidence and acceptance before B starts | A's acceptance |
-| OP-17 | **The note's verification.** The exclusions of section 3 and the facts of section 10 rest on the research note. Changed since the first text of this row, which said the note's controller check was pending and its text still being corrected: both are now done and recorded in the note's "Checked" section. The controller checked 25 deciding facts of the note's first draft at their sources, through a summarising fetch tool: 21 confirmed, 3 partly, 1 not reachable, none contradicted. The four not fully confirmed now carry labels no stronger than their evidence: the audit login uid and session id rules (note §2.5) and Apple's audit session id for an XPC peer (note §6) stay INSPECTED on the author's reading of the sources now cited, which the controller has not read; that one user manager serves all of a user's sessions (note §2.6), and that kafs has no PAG (note §1.2), are now INFERRED. No fact was found overstated, and the note's text was not changed for this row. What rests on them here: K1-au, G9 and the audit row of section 10.5 rest on note §2.5 and hold as labelled; IC5.6, IC11.3 and the per-user login service's row of section 5 already cite note §2.6's sharing as INFERRED; PX1 rests on the confirmed half of note §6; nothing here rests on note §1.2's kafs statement. The refute-first reads by two families passed, the last at a6a0afa, with its minors fixed in 25a77cb. Facts the fix rounds changed or added, most of section 10's G facts among them, were re-read by the note's author and not by the controller (section 10's opening). A changed fact changes this document | A's acceptance |
+| OP-17 | **The note's verification.** The exclusions of section 3 and the facts of section 10 rest on the research note. Changed since the first text of this row. That text said the note's controller check and its refute-first read were pending; a later revision added that the note's text was still being corrected. Both rounds have now ended, and the note's "Checked" section records them. They do not cover every premise: section 10's opening gives the coverage fact by fact, and the facts the controller must still check before a design relies on them. **The controller's check.** It attempted 25 checks of deciding facts of the note's first draft (6c7bdc9), through a summarising fetch tool. 21 were confirmed and 3 partly; one source could not be reached; none was contradicted. The four not fully confirmed: the audit login uid and session id rules (note §2.5) and Apple's audit session id for an XPC peer (note §6) stay INSPECTED on the author's reading of the sources now cited, which the controller has not read; that one user manager serves all of a user's sessions (note §2.6) is now INFERRED; and note §1.2 now says the kafs pages read document no PAG (INFERRED from absence). **What changed in the labels.** The fix rounds lowered labels and narrowed statements, these among them. Fix round 1 on this row lowered or narrowed four more in the note, after reviews of this row at cd836f2: whose label the security-context extension carries (§2.1), a launch through the user manager sitting outside the login's scope (§2.6), and the macOS statements (§1.5, §6). No label is now known to be stronger than its evidence. **What rests on them here.** K1-au, G9 and the audit row of section 10.5 rest on note §2.5, with the labels G9 gives each proposition. IC5.6, IC11.3 and the per-user login service's row of section 5 already cite note §2.6's sharing as INFERRED. PX1 rests on the confirmed half of note §6. Nothing here rests on note §1.2's kafs statement. K4 and K1-kr: section 3.1 gives the premises each rests on. **The refute-first reads.** GPT's passed at a6a0afa and GLM's at 2ca2633. 25a77cb fixed the three minors of GPT's pass and was not read again; nor were the note changes of fix round 1 on this row. **Deadline.** It stays A's review. The previous revision moved it to A's acceptance without a stated reason; fix round 1 on this row withdraws that move. A changed fact changes this document | A's review |
 | OP-18 | **The gate of 13.7.** Before A is accepted: OP-1 settled; each of DF1 to DF10, as far as it remains a deferral after the owner's choice on OP-4, with its own deferral issue filed and named, none of them a B or a D issue; the refutation seat's agreement recorded for DF3, DF4, DF5, DF6 and DF10 as far as each remains a deferral, and for each of DF1's arguments that is to stay open (none if DF1's arguments are all completed); and, for a declined narrowing, what 13.7's last bullet makes due at this point (supplier issues and the arm that needs each, for proof retained in B; the gathered evidence, for DF6 and DF10). Later, each consumer is filed with its blocker links: B's issues after the experiment plan is accepted, D's after a positive C. None of this is done | A's acceptance |
 | OP-19 | **The venue.** Whether the hosted runner images allow what the host measurements and the test mount need is unknown until each group's first step. The fallback is a disposable VM on the maintainer's test host | The first B issues |
 | OP-20 | **The Rust PAM module claim** (N2, DF6). Whether to gather it before C, or drop R2 | C |

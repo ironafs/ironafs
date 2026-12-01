@@ -18,11 +18,12 @@
     later gathering covered `pam_exec`, the PAM module interface and peer
     credentials on a local socket;
   - a third family formed this view from the dossier and the repository,
-    with no web access. After the first refute-first read it revised the
+    with no web access. After each refute-first read it revised the
     note, and re-read at its source each fact it changed or added;
-  - the controller checks each deciding fact at its source, and a family
-    that wrote none of it reads the note refute-first. "Checked", at the
-    end, records both.
+  - the controller checked at their sources 25 deciding facts of the
+    first draft. It did not check facts changed or added later. Families
+    that wrote none of the note read it refute-first until it passed.
+    "Checked", at the end, records what each of these covered.
 - Sources allowed: man pages, the kernel's `Documentation/` tree and
   `include/uapi/linux/fuse.h`, libfuse's public headers and documentation,
   project, vendor and site documentation, and mailing-list or forum prose.
@@ -411,8 +412,10 @@ thread describes a site's own changes (RELAYED, [OpenPBS community,
   packages: Fedora's catalogue lists `pam_afs_session` as a package for
   its current releases (INSPECTED, [Fedora package
   catalogue][fedora-pam-afs]).
-- **No PAGs on macOS.** The PAM module's default there is `nopag`
-  (INSPECTED, [pam_afs_session(5)][pam-afs-man]).
+- **On macOS the module defaults to `nopag`.** The PAM module's page
+  documents that default (INSPECTED, [pam_afs_session(5)][pam-afs-man]).
+  Whether a PAG is made on macOS in any other set-up was not gathered
+  (NOT VERIFIED).
 - **Persistent sessions lose tokens.** Users of `screen` lost access after
   logout; a site's `tmux` wrapper must be the first `tmux` server on the
   machine or renewal fails (RELAYED, [openafs-info, 2009-02-13][info-2009];
@@ -506,18 +509,20 @@ wording for all three fields.
 
 | Extension | What it carries | When | Label and source |
 |---|---|---|---|
-| Security context (init flag; protocol 7.36, kernel v5.17) | A security context. The header does not say whose. libfuse's extension document says the kernel sends it only for operations "where security labels can be atomically set during creation", which makes it the label for the object being created | On create, mkdir, symlink and mknod only | INSPECTED for the flag and its four operations, [FUSE protocol header][fuse-h]; INSPECTED for the creation label, [libfuse README.extensions][libfuse-ext] |
+| Security context (init flag; protocol 7.36, kernel v5.17) | A security context. The header does not say whose. libfuse's extension document says the kernel sends it only for operations "where security labels can be atomically set during creation". This note concludes from that condition that it is the label for the object being created | On create, mkdir, symlink and mknod only | INSPECTED for the flag and its four operations, [FUSE protocol header][fuse-h]; INSPECTED for the condition, [libfuse README.extensions][libfuse-ext]; INFERRED for whose label it is |
 | Supplementary group (init flag; kernel v6.3, protocol 7.38) | One group, the one that matches the parent directory, in a structure that could hold a list | On create, mkdir, symlink and mknod | INSPECTED, [FUSE protocol header][fuse-h] |
 | Extension length field (kernel v6.3, protocol 7.38) | The size of whatever extensions follow | In the header | INSPECTED, [FUSE protocol header][fuse-h] |
 | Idmapped mounts (protocol 7.41, kernel v6.12) | Changes what the header's uid and gid mean | When the daemon enables it | INSPECTED, [FUSE protocol header][fuse-h] |
 
 - Both are opt-in at initialisation. That the kernel sends them only after
   the daemon asks is INFERRED from their being init flags.
-- The security context is therefore a label for the new object. It is
-  not the kernel's statement of the caller's security domain. How the new
-  object's label relates to the caller's process label, or to any scope,
-  is not stated by the pages read (NOT VERIFIED), so the extension is not
-  counted below as a way the caller's label reaches the daemon.
+- The security context is therefore taken here to be the new object's
+  label (INFERRED). No page read says it is the caller's security domain.
+  How the new object's label relates to the caller's process label, or to
+  any scope, is not stated by the pages read (NOT VERIFIED), so the
+  extension is not counted below as a way the caller's label reaches the
+  daemon. The first draft called it the caller's label; the fix rounds
+  changed that.
 - Which requests, if any, carry a full group list in the groups extension
   is NOT VERIFIED: the header names the type and the structure only, and
   the flag's comment says a single group.
@@ -894,9 +899,10 @@ request arrives.
   terminal or display known at registration, such as cron's, default to a
   background class (INSPECTED, [pam_systemd(8)][pam-systemd]).
 - **Launch, migration and what is open.** Three different things:
-  - a new command can be started in a new scope through the user manager,
-    and so outside the login's scope (INSPECTED,
-    [systemd-run(1)][systemd-run]);
+  - a new command can be started in a new scope through the user manager
+    (INSPECTED, [systemd-run(1)][systemd-run]). That it then sits outside
+    the login's scope is INFERRED, as in the bullet on the user manager
+    above;
   - whether a running process can move itself, or be moved by another
     process of the account, between two login scopes turns on write
     access to the destination's membership file and to the common
@@ -1347,7 +1353,7 @@ subsection.
 | Mechanism | Reaches the daemon | A process of the uid can leave it | Can be forced onto, or entered by, another process of the uid | Races and reuse | Needs |
 |---|---|---|---|---|---|
 | Header uid, gid, pid | Fields in every header; not filled, zero or invalid on some requests; how often they name a caller is unverified | Not applicable: one uid | Not applicable | pid reuse; thread ids; zero values | Any FUSE |
-| Header extensions | A security context (the label for the object being created) and one group, on creates only | — | — | — | Flags offered by the kernel: v5.17, v6.3 |
+| Header extensions | A security context (by inference, the label for the object being created) and one group, on creates only | — | — | — | Flags offered by the kernel: v5.17, v6.3 |
 | `/proc` by pid | By lookup; general guidance documented, per-file rules for another uid open | Can hide (not dumpable; `hidepid` host-wide) | — | Exit and reuse before the first open; a held descriptor or pidfd is safe afterwards | pidfd: Linux 5.3; per thread: 6.9 |
 | Session keyring | No lookup by pid exists; the request-key upcall names the caller's keyrings on the control path only | Yes: a process can replace its own | Joining: a named one by search permission; an unnamed one not by name. Parent's: under conditions. Separate from joining, and not making the caller a member: operating on the keyring or a key in it by serial number, as far as each operation's check on that object's own mask, write permission on the destination keyring for a link, and security policy allow; masks and policy unverified | Destroyed with last process; serial unique only for the key's lifetime | Linux 2.6.10 |
 | POSIX session | By `/proc` or `getsid` | Yes, unless a process-group leader; a leader only through a child | No call to join | The id is a pid | POSIX |
@@ -1726,7 +1732,8 @@ only; what an IronAFS feature should require is for the criteria document.
 - No Apple page read documents creating or joining an audit session as
   such (NOT VERIFIED; Apple's man pages and system headers were outside
   the gatherer's allowed sources for this cluster).
-- There are no PAGs on macOS in the existing clients' login module (§1.5).
+- The PAM module of §1.5 defaults to `nopag` on macOS. Nothing broader
+  about PAGs on macOS was gathered (§1.5).
 
 So on macOS the operating system has a per-login marker, and the control
 path could see it, but the filesystem path today cannot (INFERRED). The
@@ -2114,10 +2121,12 @@ each changed or added fact re-read at its source by the author.
 
 **The controller's check of the deciding facts.** On 2026-11-30 the
 controller chose, from the first draft (6c7bdc9), 25 facts that the
-note's findings rest on, and checked each at the source the note cited.
-Each page was fetched through a summarising fetch tool and the quotes it
+note's findings rest on, and tried to check each at the source the note
+cited: 25 attempted checks. Each source was requested through a
+summarising fetch tool. For the sources it reached, the quotes it
 returned were set against the note, so the wording was not checked byte
-for byte against the pages. Result: 21 confirmed, three of them with a
+for byte against the pages. One source could not be reached (the first
+item below). Result: 21 confirmed, three of them with a
 caveat; 3 partly confirmed; 1 not reachable; none contradicted. The
 caveats: the kernel FUSE page's restriction of `allow_other` to the
 mount's user namespace and its descendants came back as a paraphrase, not
@@ -2155,13 +2164,20 @@ made (§2.7) was NOT VERIFIED and is now a conclusion INFERRED from the
 documented capability rules, with the measurement kept as open point 9.
 The author
 re-read each changed fact at its source; the controller did not check
-them again. Facts added after the first draft, among them §2.9's socket
-facts and the kernel `/proc` page's guidance in §2.2, were not among the
-25 and were not checked by the controller.
+them again. The fix rounds also changed the meaning of the
+security-context extension's row (§2.1): the first draft read it as the
+caller's label, and the note now infers that it is the new object's.
+Facts added after the first draft, among
+them §2.9's socket facts and the kernel `/proc` page's guidance in §2.2,
+were not among the 25 and were not checked by the controller. Some
+facts of the first draft were not among the 25 and have not changed
+since. No controller check covers them either; the criteria's section
+10 names those it uses.
 
 **The refute-first reads.** OpenAI GPT, a family that wrote none of the
-note or the dossier, read it at each revision. Zhipu GLM, which wrote
-none of the note but gathered part of the dossier, read the first two.
+note or the dossier, read each revision from the first draft to a6a0afa,
+where it passed. Zhipu GLM, which wrote none of the note but gathered
+part of the dossier, read the first two and passed the second, 2ca2633.
 Blockers, majors and minors:
 
 | Revision | GPT | Zhipu GLM |
@@ -2172,9 +2188,17 @@ Blockers, majors and minors:
 | 29f4ace, fix round 3 | 0, 2, 3 | not read |
 | a6a0afa, fix round 4 | PASS, with 3 minors | not read |
 
-The three minors of the pass were fixed in 25a77cb and, under the stop
-rule, not read again. The note's text has not changed since 25a77cb
-except for this section.
+The three minors of GPT's pass were fixed in 25a77cb and, under the
+stop rule, not read again. After 25a77cb the note's text changed only
+in this section, and once more in fix round 1 on the criteria's record
+of these checks (OP-17), after two families reviewed that record at
+cd836f2. That round lowered or narrowed four statements: whose label
+the security-context extension carries (§2.1, now INFERRED); that a
+command launched through the user manager sits outside the login's
+scope (§2.6, now INFERRED); and the macOS statements in §1.5 and §6,
+now limited to the module's documented default. It also made the
+method lines at the top say what the controller's check covered. The
+refute-first seats have not read that round's note changes.
 
 **The security review.** The controller's retained records show that the
 owner's choice for #276's security review named the criteria document and
