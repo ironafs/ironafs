@@ -408,8 +408,8 @@ headroom.
 | Whole-change read, fourth fresh session | codex | `15e3f40..1dd2386`, tree `227af2e3` | FAIL (0, 4, 2), uncalibrated on IronAFS |
 | Fix round 9 (owner-permitted), check | GLM | `1dd2386..b57d6c4` | PASS (0, 0, 3) |
 | Whole-change read, fifth fresh session | codex | `15e3f40..b57d6c4`, tree `0ba4605d` | FAIL (0, 2, 2), uncalibrated on IronAFS |
-| Fix round 10 (owner-permitted), verification by the fifth whole-change reader, in that read's session; closes step 8's gate by the owner's decision (below) | codex | `b57d6c4` to fix round 10's head | recorded with the merge |
-| Fix round 10, verification; closes the gate with the row above | GLM | `b57d6c4` to fix round 10's head | recorded with the merge |
+| Fix round 10 (owner-permitted), verification by the fifth whole-change reader, in that read's session; closes step 8's gate by the owner's decision (below) | codex | `b57d6c4..7df670b`, tree `3f158142` | PASS (0, 0, 1): its four findings fixed, the second major by the owner's disposition; uncalibrated on IronAFS |
+| Fix round 10, verification; closes the gate with the row above | GLM | `b57d6c4..7df670b` | PASS (0, 0, 1): its three round-9 minors fixed |
 
 Fix round 9 (owner-permitted) answers the findings of the fourth
 whole-change read and of GLM's check of fix round 8; fix round 10
@@ -417,9 +417,13 @@ whole-change read and of GLM's check of fix round 8; fix round 10
 the fifth whole-change read. No whole-change read follows fix round 10:
 by the owner's decision of 2026-11-30 (below), a named departure from
 `docs/workflow.md` §3, step 8, the gate closes on the last two rows,
-two verifications of round 10's diff. Their results are recorded with
-the merge, not in this text. Every other part of this section that
-mentions the reads after the last fix round points here.
+two verifications of round 10's diff. Both passed, each with one
+minor: the reader's, that this section spoke of those two results as
+already in; GLM's, that the owner's disposition (below) named rounds 3
+to 7 where the stated gap reaches further. Both are fixed in the
+record-only commit that records these results, which is review-only
+bookkeeping (ADR 0002). Every other part of this section that mentions
+the reads after the last fix round points here.
 
 The rows after the first whole-change read ran on the same models and
 effort as the rows above them for the same seat (GLM 5.4, high; GPT-6.2
@@ -522,8 +526,8 @@ FAIL: its review major on
 Fix round 9's evidence is its corrected text and the owner's ruling on
 E74 (below). Fix round 10's is its corrected text, the owner's ruling on
 E74, the owner's decision of 2026-11-30 (below) and the source checks
-its entries name; its verifications are recorded with the merge
-("Review rounds", above). The briefs themselves are held with the
+its entries name; both of its verifications passed ("Review rounds",
+above). The briefs themselves are held with the
 maintainer's records, not here.
 
 **Findings and their dispositions,** by round:
@@ -934,12 +938,12 @@ step 8** (2026-11-30, with fix round 10's permission, above):
 
 1. *The evidence gap.* The per-fix evidence each verifying seat
    received, and the controller's requests and recommendations for fix
-   rounds 3 to 7, were not retained. The owner accepts the round record
-   as it stands, with that gap. This closes the fifth whole-change
-   read's second major by disposition, not by recovered evidence. The
-   paragraph above also records as missing fix round 8's request, and
-   that of the unnumbered fix of the whole-change read's findings; the
-   disposition as given names neither separately.
+   rounds 3 to 8 and for the unnumbered fix of the whole-change read's
+   findings, were not retained. The owner's words accept "the round
+   record's stated evidence gap": the gap as this record states it, all
+   of it. The owner accepts the round record as it stands, with that
+   gap. This closes the fifth whole-change read's second major by
+   disposition, not by recovered evidence.
 2. *A named departure from `docs/workflow.md` §3, step 8.* Step 8
    repeats the whole-change read in a fresh session when the
    substantive diff changes, and fix round 10 changes text outside this
@@ -947,8 +951,7 @@ step 8** (2026-11-30, with fix round 10's permission, above):
    Instead, by the owner's choice, two seats verify round 10's diff:
    the fifth whole-change reader (GPT-6.2 Sol, high), in that read's
    session, and GLM 5.4, high. The gate closes on those two
-   verifications, whose results are recorded with the merge ("Review
-   rounds", above). The reason: each fresh read found the record one
+   verifications, which both passed ("Review rounds", above). The reason: each fresh read found the record one
    step behind the latest round, and fix round 10 changes no decision.
 
 **The owner's ruling on E74** (2026-11-30, with fix round 9's
@@ -983,20 +986,23 @@ fix round 7:
 This file's SHA-256 at `bc1a394`:
 `2f83de12b79048ea85fa5d0fdd2d2fdf35f2c0be2b25e214ae1113ff7473b5d5`.
 
-**Credit.** No passing verdict of a required seat in this text covers
-the tree of fix round 10. GLM's last verdicts, PASSes, cover
-`f15c018..bc6da05`, `bc6da05..1dd2386` and `1dd2386..b57d6c4`; all five
-of GPT's whole-change reads are FAILs, and its verification of fix
-round 7 is a FAIL on step 8's gate alone. Fix round 10 changes text
-outside this section (`AGENTS.md`, `CONTRIBUTING.md` and
-`docs/specs/README.md`, rule 3), which under step 8 would require a
-fresh whole-change read of the final tree; by the owner's departure
-(above), the gate closes instead on the two verifications of round 10's
-diff, by the fifth whole-change reader in that read's session and by
-GLM, recorded with the merge ("Review rounds", above).
-`AI-Reviewed-by` names only a seat whose verdict passes and covers the
-landed tree (ADR 0002); this text names no such verdict, and the squash
-message names no reviewer credit until one exists.
+**Credit.** Both required seats' final verdicts cover the landed tree
+under ADR 0002. GPT-6.2 Sol's fifth whole-change read covered the whole
+change at `b57d6c4`; every change after it is fix round 10, a fix of
+that read's findings which the same reader verified, PASS; the commit
+that records the results fixes that seat's own minor and is review-only
+bookkeeping. GLM 5.4 reviewed the change at `b83fb8d` and verified every
+later change, the last its verification of fix round 10, PASS; the
+same commit fixes GLM's own minor. The squash message therefore credits
+`codex:gpt-6.2-sol` and `glm:glm-5.4`. Before fix round 10, GLM's
+verdicts covered `f15c018..bc6da05`, `bc6da05..1dd2386` and
+`1dd2386..b57d6c4`, all five of GPT's whole-change reads were FAILs,
+and its verification of fix round 7 was a FAIL on step 8's gate alone.
+Fix round 10 changes text outside this section (`AGENTS.md`,
+`CONTRIBUTING.md` and `docs/specs/README.md`, rule 3), which under step
+8 would require a fresh whole-change read of the final tree; by the
+owner's departure (above), the gate closed instead on the two
+verifications of round 10's diff, which both passed.
 
 **Found while proposing.** On `main` at `8c0cbad`, the FUSE codec's use
 of E70 and E71 for its layouts and of E74 for names and numbers (since
@@ -1823,12 +1829,15 @@ Later runs, not covered by these checks:
   `6e3cf75..f15c018` and `f15c018..bc6da05`, and the checks of fix
   round 8, `bc6da05..1dd2386`, and fix round 9, `1dd2386..b57d6c4` (the
   ranges; what each opened beyond them is not recorded);
-- the authors of the fixes after `4ea3074`, Claude Opus 5.5 subagents:
+- the authors of the fixes after `4ea3074`, all Claude Opus 5.5 (subagents
+  of the maintainer's session through fix round 7; fix round 8, the
+  maintainer's session itself; fix rounds 9 and 10, headless sessions on
+  the API lane):
   their read scopes are not recorded here, except fix round 6's (the
   paths its record names, above), fix round 7's, a fresh subagent
   (this ADR in full, the passages its record names, and the controller's
   retained round records and the findings in its brief), and fix round
-  9's, a fresh subagent (the passages its record names, above, fix
+  9's, a headless Claude Code session on the API lane (the passages its record names, above, fix
   rounds 7 and 8's commit messages, and the findings, permission,
   proposal and proposed squash message in its brief; not the
   controller's retained round records), and fix round 10's, a fresh
@@ -1837,8 +1846,11 @@ Later runs, not covered by these checks:
   not the controller's retained round records). Fix round 8's
   author's read scope is not recorded.
 
-The verifications after fix round 10 are not in this list ("Review
-rounds", above).
+The two verifications of fix round 10 ("Review rounds", above): the
+fifth whole-change reader, in that read's session, read the round's
+diff `b57d6c4..7df670b` and its brief; GLM read the same diff in the
+session of its round 6 verification, with its brief. Neither read the
+controller's retained round records.
 
 This record names no other run on issue #279 after `4ea3074`: no
 review of a follow-up issue's text, #287's included, is recorded here.
