@@ -13,9 +13,11 @@ use std::fmt;
 use super::Failure;
 use super::archive::prepare;
 use super::definition::{
-    Arch, Definition, Digest, PackagePin, REQUIRED, hex_bytes, is_package_name, pool_arch,
+    Arch, Definition, Digest, PackagePin, REQUIRED, architecture_independent, hex_bytes,
+    is_package_name, pool_arch,
 };
-use super::index::Index;
+use super::index::{Index, Unbound};
+use super::install::{over_package_limit, write_too_large};
 use super::runtime::{Run, Step, checked_output};
 use super::state::{RunDir, State};
 
@@ -58,9 +60,9 @@ pub(crate) struct Resolved {
 }
 
 /// One way a printed package is not bound to exactly one record of the
-/// signed index; `file` is `<name>_<version>_<architecture>.deb` built
-/// from the row's decoded fields, with an epoch's colon written as `:`
-/// where apt prints `%3a`.
+/// signed index, or is bound to one the installer refuses; `file` is
+/// `<name>_<version>_<architecture>.deb` built from the row's decoded
+/// fields, with an epoch's colon written as `:` where apt prints `%3a`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum BindError {
     /// apt printed a second row for a package it already printed, by name,
@@ -85,6 +87,10 @@ pub(crate) enum BindError {
         file: String,
         algorithm: &'static str,
     },
+    /// The record lists the package as `size` bytes, more than
+    /// [`PACKAGE_LIMIT`](super::install::PACKAGE_LIMIT), so the installer
+    /// would refuse it.
+    TooLarge { file: String, size: u64 },
     /// An architecture-independent package is not in both architectures'
     /// closures, or not as the same build.
     SharedDiffers { package: String },
@@ -123,6 +129,7 @@ impl fmt::Display for BindError {
                 formatter,
                 "the {algorithm} apt printed for {file} differs from the signed index's"
             ),
+            Self::TooLarge { file, size } => write_too_large(formatter, file, *size),
             Self::SharedDiffers { package } => write!(
                 formatter,
                 "the architecture-independent package {package} differs between the \
@@ -208,14 +215,18 @@ fn printed(line: &str, base_url: &str) -> Option<Printed> {
 /// for `arch`: the record is selected by exact name, version and
 /// architecture, and must have the printed pool file name and size, a
 /// SHA-256, and the printed hash. The resolved size and SHA-256 are the
-/// record's. An MD5 only ever rejects: it never selects a record or
-/// authenticates a file. The package named `reserved`, the bootstrap's CA
-/// package, may not be in the closure at all.
+/// record's, and the record's size may not be over
+/// [`PACKAGE_LIMIT`](super::install::PACKAGE_LIMIT)
+/// ([`over_package_limit`]), which the installer refuses. An MD5 only ever
+/// rejects: it never selects a record or authenticates a file. The package
+/// named `reserved`, the bootstrap's CA package, may not be in the closure
+/// at all.
 ///
 /// # Errors
 ///
 /// Returns [`Failure::Bind`] for the first package that is printed twice,
-/// is the reserved package or for another architecture, or is not bound.
+/// is the reserved package or for another architecture, is not bound, or
+/// is bound to a record over [`PACKAGE_LIMIT`](super::install::PACKAGE_LIMIT).
 pub(crate) fn resolve(
     printed: &[Printed],
     index: &Index,
@@ -244,15 +255,16 @@ pub(crate) fn resolve(
                 architecture: row.architecture.clone(),
             }));
         }
-        let Some(record) = index.get(&row.name, &row.version, &row.architecture) else {
-            return Err(bind(BindError::NoRecord { file }));
+        let record = match index.pool_file(&row.name, &row.version, &row.architecture, &row.pool) {
+            Ok(record) => record,
+            Err(Unbound::NoRecord) => return Err(bind(BindError::NoRecord { file })),
+            Err(Unbound::OtherPoolFile) => {
+                return Err(bind(BindError::RecordDiffers {
+                    file,
+                    field: "pool file name",
+                }));
+            }
         };
-        if record.filename != row.pool {
-            return Err(bind(BindError::RecordDiffers {
-                file,
-                field: "pool file name",
-            }));
-        }
         if record.size != row.size {
             return Err(bind(BindError::RecordDiffers {
                 file,
@@ -269,6 +281,12 @@ pub(crate) fn resolve(
         if !matches {
             return Err(bind(BindError::HashDiffers { file, algorithm }));
         }
+        if over_package_limit(record.size) {
+            return Err(bind(BindError::TooLarge {
+                file,
+                size: record.size,
+            }));
+        }
         resolved.push(Resolved {
             name: row.name.clone(),
             version: row.version.clone(),
@@ -284,6 +302,16 @@ pub(crate) fn resolve(
 /// Requires every architecture-independent package to be in each
 /// closure, as the same build: `closures` holds each architecture's.
 ///
+/// A package is architecture-independent when its pool file name says so
+/// ([`architecture_independent`]), the test [`render`] applies. On every
+/// row [`resolve`] produces, that agrees with the row's `architecture`
+/// field being `all`: the print-URIs reader requires the printed
+/// architecture to be the one the pool file name carries ([`pool_arch`]),
+/// `resolve` requires the record's pool file name to be the row's
+/// ([`Index::pool_file`]), and the index is looked up by the printed
+/// architecture under a key built from the record's own, which
+/// [`Resolved`] keeps.
+///
 /// # Errors
 ///
 /// Returns [`Failure::Bind`] naming the first that is not.
@@ -291,7 +319,7 @@ pub(crate) fn check_shared(closures: &[(Arch, Vec<Resolved>)]) -> Result<(), Fai
     for (_, closure) in closures {
         for shared in closure
             .iter()
-            .filter(|resolved| resolved.architecture == "all")
+            .filter(|resolved| architecture_independent(&resolved.filename))
         {
             let everywhere = closures.iter().all(|(_, other)| other.contains(shared));
             if !everywhere {
@@ -338,7 +366,10 @@ fn percent_decode(text: &str) -> Option<String> {
 ///
 /// Returns the first failed step or check. A print step that exits
 /// nonzero is [`Failure::Step`]; output on the error stream of one that
-/// exits zero is [`Failure::Stderr`].
+/// exits zero is [`Failure::Stderr`]. A package that is not bound to the
+/// signed index, or whose signed record is over
+/// [`PACKAGE_LIMIT`](super::install::PACKAGE_LIMIT), is [`Failure::Bind`]
+/// ([`resolve`]).
 pub(crate) fn pin(
     run: &mut impl Run,
     def: &Definition,
@@ -395,11 +426,13 @@ pub(crate) fn pin(
 /// with a `\n` ending: a `\r\n` ending becomes `\n`, and a last line
 /// without an ending gets one. The same inputs give the same bytes.
 ///
-/// An architecture-independent build pinned alike for every architecture
-/// is written once, as `all`; the pin file's reader expands it again.
+/// An architecture-independent build ([`architecture_independent`])
+/// pinned alike for every architecture is written once, as `all`; the pin
+/// file's reader expands it again. One pinned for some architectures only,
+/// or not alike, is written once per architecture it is pinned for.
 pub(crate) fn render(text: &str, packages: &[PackagePin]) -> String {
     let shared = |pin: &PackagePin| {
-        pin.filename.ends_with("_all.deb")
+        architecture_independent(&pin.filename)
             && Arch::ALL.iter().all(|arch| {
                 packages.iter().any(|other| {
                     other.arch == *arch

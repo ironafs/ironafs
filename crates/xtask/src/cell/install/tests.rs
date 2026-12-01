@@ -80,7 +80,7 @@ fn measured(expected: &[(&PackagePin, u64)]) -> Vec<Measured> {
 }
 
 fn listing(text: &str) -> Vec<(String, String)> {
-    parse_dpkg_query(text).unwrap()
+    parse_dpkg_query("list installed packages", text).unwrap()
 }
 
 fn flip_first_digit(digest: Digest) -> Digest {
@@ -337,9 +337,9 @@ fn compare_installed_absent_pin_reports_not_installed() {
 #[test]
 fn parse_dpkg_query_bad_line_reports_unexpected_output() {
     assert_eq!(
-        parse_dpkg_query("libc6\n"),
+        parse_dpkg_query("list base packages", "libc6\n"),
         Err(Failure::UnexpectedOutput {
-            step: "dpkg-query",
+            step: "list base packages",
             line: 1
         })
     );
@@ -721,6 +721,42 @@ fn install_unpinned_package_stops_before_commit() {
 }
 
 #[test]
+fn install_unreadable_installed_listing_reports_its_step_and_line() {
+    let definition = fixture_definition();
+    let (target, dir) = run_dir("unreadable-listing");
+    let mut run = FakeRun::strict();
+    script_until_download(&mut run, &definition);
+    run.script(
+        "measure packages",
+        ok(measure_output(&expected(&definition)).as_bytes()),
+    );
+    run.script_ok(&["remove sources", "list sources after removal", "dpkg -i"]);
+    run.script(
+        "list installed packages",
+        ok(format!("{OK}libc6\n").as_bytes()),
+    );
+
+    let result = install(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+    );
+
+    assert_eq!(
+        result,
+        Err(Failure::UnexpectedOutput {
+            step: "list installed packages",
+            line: OK.lines().count() + 1,
+        })
+    );
+    assert!(!run.names().contains(&"commit image"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
 fn install_without_platform_pin_reports_missing_arch() {
     let mut definition = fixture_definition();
     definition
@@ -766,6 +802,27 @@ fn sizes_record_with_another_pool_file_name_is_reported() {
         Err(vec![InstallViolation::NotInIndex {
             file: KDC_FILE.to_owned()
         }])
+    );
+}
+
+#[test]
+fn sizes_signed_size_at_the_hard_limit_is_accepted() {
+    let definition = fixture_definition();
+    let index = parse_packages(
+        AMD64_PACKAGES
+            .replace("Size: 190828\n", &format!("Size: {PACKAGE_LIMIT}\n"))
+            .as_bytes(),
+    )
+    .unwrap();
+
+    let sized = sizes(&amd64(&definition), &index).unwrap();
+
+    assert_eq!(
+        sized
+            .iter()
+            .find(|(pin, _)| pin.local_file() == KDC_FILE)
+            .map(|(_, size)| *size),
+        Some(PACKAGE_LIMIT)
     );
 }
 

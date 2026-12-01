@@ -196,14 +196,8 @@ pub(crate) fn compare_members(pin: &CaPin, listed: &[String]) -> Result<(), CaEr
 ///
 /// Returns [`CaError::NotInIndex`] otherwise.
 pub(crate) fn check_index(pin: &CaPin, index: &Index) -> Result<(), CaError> {
-    match index.get(&pin.name, &pin.version, "all") {
-        Some(record)
-            if record.filename == pin.filename
-                && record.size == pin.size
-                && record.sha256 == Some(pin.sha256) =>
-        {
-            Ok(())
-        }
+    match index.pool_file(&pin.name, &pin.version, "all", &pin.filename) {
+        Ok(record) if record.size == pin.size && record.sha256 == Some(pin.sha256) => Ok(()),
         _ => Err(CaError::NotInIndex),
     }
 }

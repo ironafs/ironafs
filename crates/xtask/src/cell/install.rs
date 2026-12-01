@@ -108,11 +108,7 @@ impl fmt::Display for InstallViolation {
                 formatter,
                 "the snapshot's signed index does not list {file} as pinned"
             ),
-            Self::TooLarge { file, size } => write!(
-                formatter,
-                "the signed index lists {file} as {size} bytes, more than the \
-                 {PACKAGE_LIMIT} the cell downloads"
-            ),
+            Self::TooLarge { file, size } => write_too_large(formatter, file, *size),
             Self::LeftBehind { path } => write!(
                 formatter,
                 "{path} is still in the builder after the sources were removed"
@@ -140,8 +136,34 @@ impl fmt::Display for InstallViolation {
 }
 
 /// The largest package the cell downloads: a pin the signed index lists
-/// as larger is refused before any download.
+/// as larger is refused before any download, and `cell pin` refuses to
+/// pin one. Both decide by [`over_package_limit`].
 pub(crate) const PACKAGE_LIMIT: u64 = 256 << 20;
+
+/// Whether a package the signed index lists as `size` bytes is larger
+/// than the cell downloads, [`PACKAGE_LIMIT`]: one of exactly the limit
+/// is not. The installer's [`sizes`] and `cell pin`'s
+/// [`resolve`](super::pin::resolve) both decide by it, so the two cannot
+/// disagree at the limit.
+pub(crate) fn over_package_limit(size: u64) -> bool {
+    size > PACKAGE_LIMIT
+}
+
+/// Writes the refusal of `file`, which the signed index lists as `size`
+/// bytes, over [`PACKAGE_LIMIT`]: [`InstallViolation::TooLarge`] and
+/// [`BindError::TooLarge`](super::pin::BindError::TooLarge) report it in
+/// the same words.
+pub(crate) fn write_too_large(
+    formatter: &mut fmt::Formatter<'_>,
+    file: &str,
+    size: u64,
+) -> fmt::Result {
+    write!(
+        formatter,
+        "the signed index lists {file} as {size} bytes, more than the {PACKAGE_LIMIT} the \
+         cell downloads"
+    )
+}
 
 /// Where apt downloads the packages, writable by `_apt`: nothing is read
 /// from it but the copy into [`PACKAGE_STAGE`].
@@ -240,13 +262,17 @@ rm -rf /run/ironafs-cell-packages
 /// The `dpkg-query` format: one `<package> <version>` line per package.
 const QUERY_FORMAT: &str = "${Package} ${Version}\\n";
 
-/// Reads `dpkg-query` output in [`QUERY_FORMAT`].
+/// Reads `dpkg-query` output in [`QUERY_FORMAT`], printed by the step
+/// `step`.
 ///
 /// # Errors
 ///
-/// Returns [`Failure::UnexpectedOutput`] for a line that is not a package
-/// and a version.
-pub(crate) fn parse_dpkg_query(text: &str) -> Result<Vec<(String, String)>, Failure> {
+/// Returns [`Failure::UnexpectedOutput`] naming `step` for a line that is
+/// not a package and a version.
+pub(crate) fn parse_dpkg_query(
+    step: &'static str,
+    text: &str,
+) -> Result<Vec<(String, String)>, Failure> {
     text.lines()
         .enumerate()
         .map(|(index, line)| {
@@ -256,11 +282,30 @@ pub(crate) fn parse_dpkg_query(text: &str) -> Result<Vec<(String, String)>, Fail
                 })
                 .map(|(package, version)| (package.to_owned(), version.to_owned()))
                 .ok_or(Failure::UnexpectedOutput {
-                    step: "dpkg-query",
+                    step,
                     line: index + 1,
                 })
         })
         .collect()
+}
+
+/// Lists the packages installed in `container` with the step `step`, and
+/// reads the listing ([`parse_dpkg_query`]) under the same step's name.
+///
+/// # Errors
+///
+/// Returns the step's failure, or [`Failure::UnexpectedOutput`] naming
+/// `step` for a line of the listing that is not a package and a version.
+fn list_packages(
+    run: &mut impl Run,
+    step: &'static str,
+    container: &str,
+) -> Result<Vec<(String, String)>, Failure> {
+    let query = Step::new(
+        step,
+        ["exec", container, "dpkg-query", "-W", "-f", QUERY_FORMAT],
+    );
+    parse_dpkg_query(step, &run_step(run, &query)?)
 }
 
 /// Looks each pin up in the signed index, by its name, version and the
@@ -280,11 +325,9 @@ pub(crate) fn sizes<'pin>(
     let mut sized = Vec::new();
     let mut violations = Vec::new();
     for pin in pins {
-        match index.get(&pin.name, &pin.version, pin.deb_arch()) {
-            Some(record)
-                if record.filename == pin.filename && record.sha256 == Some(pin.sha256) =>
-            {
-                if record.size > PACKAGE_LIMIT {
+        match index.pool_file(&pin.name, &pin.version, pin.deb_arch(), &pin.filename) {
+            Ok(record) if record.sha256 == Some(pin.sha256) => {
+                if over_package_limit(record.size) {
                     violations.push(InstallViolation::TooLarge {
                         file: pin.local_file(),
                         size: record.size,
@@ -479,15 +522,7 @@ pub(crate) fn install(
     let pins: Vec<&PackagePin> = def.packages.iter().filter(|pin| pin.arch == arch).collect();
     let index = prepare(run, def, arch, dir, state, &container)?;
     let expected = sizes(&pins, &index).map_err(Failure::Install)?;
-    let query = [
-        "exec",
-        container.as_str(),
-        "dpkg-query",
-        "-W",
-        "-f",
-        QUERY_FORMAT,
-    ];
-    let base = parse_dpkg_query(&run_step(run, &Step::new("list base packages", query))?)?;
+    let base = list_packages(run, "list base packages", &container)?;
 
     let largest = expected.iter().map(|(_, size)| *size).max().unwrap_or(0);
     let mut download = Step::new(
@@ -526,10 +561,7 @@ pub(crate) fn install(
             .map(|(pin, _)| OsString::from(format!("{PACKAGE_STAGE}/{}", pin.local_file()))),
     );
     run_step(run, &dpkg)?;
-    let after = parse_dpkg_query(&run_step(
-        run,
-        &Step::new("list installed packages", query),
-    )?)?;
+    let after = list_packages(run, "list installed packages", &container)?;
     let violations = compare_installed(&pins, &base, &after);
     if !violations.is_empty() {
         return Err(Failure::Install(violations));

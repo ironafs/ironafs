@@ -289,11 +289,12 @@ impl Snapshot {
         format!("{}/{}", self.base, self.timestamp)
     }
 
-    /// The archive's host: the authority of its `https` base. The pin
-    /// file's parser refuses a base that carries credentials.
+    /// The archive's host: the authority of its `https` base, as
+    /// [`authority`] extracts it. The pin file's parser accepts only an
+    /// `https` base, and refuses one whose authority, extracted by the same
+    /// function, carries credentials.
     pub(crate) fn host(&self) -> &str {
-        let rest = self.base.strip_prefix("https://").unwrap_or(&self.base);
-        rest.split('/').next().unwrap_or(rest)
+        authority(&self.base)
     }
 }
 
@@ -316,10 +317,7 @@ impl PackagePin {
     /// The package's own architecture, as its pool file name carries it:
     /// `all` for an architecture-independent package.
     pub(crate) fn deb_arch(&self) -> &str {
-        self.filename
-            .rsplit_once('_')
-            .and_then(|(_, tail)| tail.strip_suffix(".deb"))
-            .unwrap_or_else(|| self.arch.debian())
+        file_arch(&self.filename).unwrap_or_else(|| self.arch.debian())
     }
 }
 
@@ -481,9 +479,7 @@ impl Parser {
         component: &str,
     ) -> Result<(), DefinitionError> {
         self.seen.push("snapshot");
-        let authority = base
-            .split_once("://")
-            .map_or(base, |(_, rest)| rest.split('/').next().unwrap_or(rest));
+        let authority = authority(base);
         if authority.contains('@') || base.contains('?') {
             return Err(DefinitionError::CredentialsInUrl { line });
         }
@@ -884,6 +880,23 @@ pub(crate) fn pool_arch<'file>(
     (stem_name == name && stem_version == upstream && !stem_arch.is_empty()).then_some(stem_arch)
 }
 
+/// The architecture field of a pool file name, the text between its last
+/// `_` and its `.deb` suffix: `all` for an architecture-independent build.
+/// `None` for a name without both.
+fn file_arch(filename: &str) -> Option<&str> {
+    filename
+        .rsplit_once('_')
+        .and_then(|(_, tail)| tail.strip_suffix(".deb"))
+}
+
+/// Whether `filename`, a pool file name, is that of an
+/// architecture-independent build: its architecture field is `all`. The
+/// pin writer decides "architecture-independent" with it alone, both when
+/// it checks the architectures' closures and when it writes the pins.
+pub(crate) fn architecture_independent(filename: &str) -> bool {
+    file_arch(filename) == Some("all")
+}
+
 /// Whether `name` is a Debian package name.
 pub(crate) fn is_package_name(name: &str) -> bool {
     name.len() >= 2
@@ -891,6 +904,16 @@ pub(crate) fn is_package_name(name: &str) -> bool {
         && is_word(name, |c| {
             c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c)
         })
+}
+
+/// The authority of a URL: the text after its `://` up to the first `/`,
+/// or the whole of `url` if it has no `://`. The pin file's snapshot check
+/// and [`Snapshot::host`] both read a base's authority with it, so the host
+/// the bundle is scoped to is the authority the check found free of
+/// credentials.
+fn authority(url: &str) -> &str {
+    url.split_once("://")
+        .map_or(url, |(_, rest)| rest.split('/').next().unwrap_or(rest))
 }
 
 /// Whether `word` is non-empty and every character passes `allowed`.
