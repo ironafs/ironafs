@@ -29,7 +29,8 @@ phase's milestone description (`docs/workflow.md` §6).
   come from source go through ADR 0001's separate spec step. The Linux
   kernel's FUSE implementation and libfuse's implementation files are never
   read, and that step is never used on them: a FUSE question the published
-  interface leaves open is measured (ADR 0007).
+  interface leaves open is measured, or recorded as an open question that
+  names the measurement (ADR 0007).
 
 ## 3. Design
 

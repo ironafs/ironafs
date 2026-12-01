@@ -27,8 +27,9 @@ IronAFS code. Anything a note learned by reading another AFS
 implementation's source is marked "(from source)" and is background only,
 never an input for writing IronAFS code. No note reads the Linux kernel's
 FUSE implementation or libfuse's implementation files, or names their
-files, functions or internal identifiers; a FUSE question the published interface leaves open is
-measured (ADR 0007).
+files, functions or internal identifiers. A FUSE question the published
+interface leaves open is measured, or recorded as an open question that
+names the measurement that would settle it (ADR 0007).
 
 ## Notes
 

@@ -214,8 +214,10 @@ Every specification ends with a Sources section. The rules come from
      files (all of libfuse but its public headers and documentation) are
      not read at all, for any IronAFS work, and that procedure is never
      used on them (ADR 0007). A FUSE fact comes from the kernel's UAPI
-     headers, its `Documentation/` tree, the man pages, or libfuse's public
-     headers and documentation (all DOCUMENTATION, rule 2), or from
+     tree as registered here (its headers, and the build manifests in that
+     tree that say which headers an architecture uses), its
+     `Documentation/` tree, the man pages, or libfuse's public headers and
+     documentation (all DOCUMENTATION, rule 2), or from
      observation (rule 4). A behaviour those leave open is measured, or
      stays an open question that names the measurement that would settle
      it. No similarity audit runs against them (ADR 0007, decision 2).
@@ -223,9 +225,10 @@ Every specification ends with a Sources section. The rules come from
      generated definitions, by any route (ADR 0004, N31, point 2). ADR
      0007, decision 3, partly supersedes that point for one class of
      file: an interface header an operating system publishes to user
-     space, once registered here with allowlisted passages and not
-     recorded as "not a source of wire facts" (as row E63 is; E70, E71
-     and E74 at this writing), is
+     space, or a manifest published with such headers that says which of
+     them an architecture uses, once registered here with allowlisted
+     passages and not recorded as "not a source of wire facts" (as row
+     E63 is; E70, E71 and E74 at this writing). Such a file is
      DOCUMENTATION (rule 2), and its allowlisted passages are a route for
      a wire fact, as rule 14 says. Every other interface-definition file stays barred,
      AFS and Rx interface definitions among them, and so do the
@@ -336,9 +339,9 @@ Every specification ends with a Sources section. The rules come from
     - Implementation history, interface-definition files, generated
       definitions, and live-cell captures holding credentials or private
       data are never a route (N31, point 2), except the registered
-      operating-system interface headers of rule 3, E63's excluded (ADR
-      0007, decision 3), whose allowlisted passages are allowlisted passages under this
-      rule.
+      operating-system interface headers, and the manifests published
+      with them, of rule 3, E63's excluded (ADR 0007, decision 3), whose
+      allowlisted passages are allowlisted passages under this rule.
 
 ## Labelling claims
 
@@ -463,7 +466,7 @@ specification cites it.
 | E71 | Linux kernel `include/uapi/linux/fuse.h` at tag v3.15, declaring FUSE protocol 7.23 (SHA-256 2f5739b9d183…) | The Linux kernel's repository, <https://raw.githubusercontent.com/torvalds/linux/v3.15/include/uapi/linux/fuse.h> | 2026-11-21 | As E70. | 2026-11-21: the release that introduced 7.23 (claim record `[PLT-M02]`). | Read to confirm that the structures the codec decodes have the same sizes at 7.23 as at 7.46. | The structures and the opcode table | [fuse-codec.md](fuse-codec.md) |
 | E72 | Linux kernel documentation at tag v7.3: `Documentation/filesystems/fuse/fuse.rst` (SHA-256 519cc724f650…) and `fuse-io.rst` (1e4bb002b6ad…) | The Linux kernel's repository, <https://raw.githubusercontent.com/torvalds/linux/v7.3/Documentation/filesystems/fuse/> | 2026-11-21 | GPL-2.0, as the files state; none assumed for reuse: cited for facts only, not quoted beyond a few words. | 2026-11-21: the released v7.3 text, replacing a release-candidate rendering. | Not an AFS document. | `fuse.rst`: "Mount options", "Interrupting filesystem operations"; `fuse-io.rst`: the direct-I/O mode | [fuse-codec.md](fuse-codec.md) |
 | E73 | fuse(4), Linux man-pages 6.19, page dated 2026-02-08 | The man-pages project, <https://man7.org/linux/man-pages/man4/fuse.4.html> | 2026-11-21 | None assumed: cited for facts only, quoted only in a few words. | 2026-11-21: the current release read. The page says it was written at protocol 7.26 and lists many messages as undocumented. | Not an AFS document. Its interrupt rule and E72's are reconciled in fuse-codec.md 5.6. | DESCRIPTION: "The basic protocol", FUSE_INIT, FUSE_GETATTR, FUSE_ACCESS, FUSE_OPEN, FUSE_READ, FUSE_INTERRUPT, FUSE_LOOKUP, FUSE_FLUSH, FUSE_RELEASE, FUSE_STATFS; ERRORS | [fuse-codec.md](fuse-codec.md) |
-| E74 | Linux kernel uapi headers at tag v7.3: `include/uapi/linux/limits.h` (SHA-256 5c047eb319a6…), `include/uapi/linux/stat.h` (c900a05e031d…), `include/uapi/asm-generic/errno-base.h` (2c148e92b831…), `include/uapi/asm-generic/errno.h` (66a5ad60566f…), and `include/uapi/asm-generic/Kbuild` with the x86 and arm64 uapi `asm` directories | The Linux kernel's repository, <https://github.com/torvalds/linux/tree/v7.3/include/uapi> | 2026-11-21 | `GPL-2.0 WITH Linux-syscall-note`, as the headers state; read as interface definitions, cited for names and numbers only. | 2026-11-21: v7.3. | Not an AFS document. | `limits.h`: `NAME_MAX`, `XATTR_NAME_MAX`, `XATTR_SIZE_MAX`; `stat.h`: the file type and set-id bits; the errno headers: names, numbers and comments; `Kbuild`: `errno.h` is mandatory, and neither x86 nor arm64 has its own | [fuse-codec.md](fuse-codec.md) |
+| E74 | Linux kernel uapi headers at tag v7.3: `include/uapi/linux/limits.h` (SHA-256 5c047eb319a6…), `include/uapi/linux/stat.h` (c900a05e031d…), `include/uapi/asm-generic/errno-base.h` (2c148e92b831…), `include/uapi/asm-generic/errno.h` (66a5ad60566f…), and `include/uapi/asm-generic/Kbuild` with the x86 and arm64 uapi `asm` directories | The Linux kernel's repository, <https://github.com/torvalds/linux/tree/v7.3/include/uapi> | 2026-11-21 | `GPL-2.0 WITH Linux-syscall-note`, as the headers state. The four headers are read as interface headers, cited for their declarations (names and numbers) only. `Kbuild` is read as a build manifest, and the listing of the x86 and arm64 uapi `asm` directories as the evidence that neither has an `errno.h` of its own; together they say which errno header each architecture uses (ADR 0007, decision 1, point 2, and decision 3, point 1), and are cited for that fact only. | 2026-11-21: v7.3. | Not an AFS document. | `limits.h`: `NAME_MAX`, `XATTR_NAME_MAX`, `XATTR_SIZE_MAX`; `stat.h`: the file type and set-id bits; the errno headers: names, numbers and comments; `Kbuild`: `errno.h` is mandatory, and neither x86 nor arm64 has its own | [fuse-codec.md](fuse-codec.md) |
 
 ## Formats: versions and freezing
 

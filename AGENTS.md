@@ -59,12 +59,16 @@ Spec first: a new phase starts with an ADR or spec, not code.
     files (all of libfuse but its public headers and documentation) are
     not read at all, for any IronAFS work, and nothing is copied, ported,
     translated or generated from them. FUSE facts come from the kernel's
-    UAPI headers once registered in `docs/specs/README.md`, its
+    UAPI tree once registered in `docs/specs/README.md` (its headers, and
+    the manifests that say which headers an architecture uses), its
     `Documentation/` tree, the man pages, libfuse's public headers and
     documentation, and observed behaviour. What these leave open is
     measured, or recorded as an open question naming the measurement.
   - Never put any of this source, or its file, function or internal
-    identifier names, into a model's prompt.
+    identifier names, into a model's prompt. The files, functions and
+    internal identifiers of the kernel's FUSE implementation and
+    libfuse's implementation files are named in no brief and no other
+    IronAFS text either.
   - Work from published specifications, observed behaviour and `docs/specs/` (planned).
   - Permissive third-party material keeps its notices and gets a
     `docs/provenance.md` row in the same commit.
