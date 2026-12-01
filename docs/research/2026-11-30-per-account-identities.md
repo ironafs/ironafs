@@ -21,10 +21,12 @@
     with no web access. After each review round it revised the note,
     and re-read at its source each fact it changed or added;
   - the controller attempted checks at their sources of 25 deciding
-    facts of the first draft (one source could not be reached). It did
-    not check facts changed or added later, nor the facts of the first
-    draft it did not choose (the criteria's section 10 names those it
-    uses). Families that wrote none of
+    facts of the first draft (one source could not be reached). That
+    check did not cover facts changed or added later, nor the facts of
+    the first draft it did not choose (the criteria's section 10 names
+    those it uses). Some of those the controller checked afterwards, on
+    2026-11-30, the peer credentials' timing at `connect` among them;
+    "Checked" and §2.12 say which. Families that wrote none of
     the note read it refute-first until it passed.
     "Checked", at the end, records what each of these covered;
   - a further gathering, for the criteria's DF1, was made by two
@@ -1434,9 +1436,17 @@ open point for each. It adds facts. It changes no label in §2.1 to
   the key serial, or the kernel ABI file that §2.5 cites for the audit
   session id.
 
-Labels are this note's. INSPECTED: quoted from a fetched page.
-INFERRED: a conclusion. NOT VERIFIED: looked for by both and not
-found.
+Labels are this note's. INSPECTED: the page's words, as a gatherer
+fetched them, quoted here. INFERRED: a conclusion. NOT VERIFIED:
+looked for and not found; a page's silence has no words to quote, so
+the gatherers' report is all that supports it ("both" or "A only" says
+whose). "Checked": the controller compared the quote, or the absence,
+at source; an absence it checked there keeps the label it had (the
+peer-pidfd options, the `/proc` page's other files). Changed in fix
+round 1 on the DF1 record: statements that
+paraphrased a page now quote it, from the gatherings' output, and
+statements of a page's silence that were labelled INSPECTED are now
+NOT VERIFIED.
 
 **OP-5: a pid while a request is outstanding, and pid reuse.**
 
@@ -1452,22 +1462,33 @@ found.
 - Allocation. `pid_max` is "the value at which PIDs wrap around"
   (INSPECTED, [proc_sys_kernel(5)][proc-sys-kernel]). After the value
   in `ns_last_pid`, "the kernel will search for the lowest unallocated
-  PID that is greater than this value". Writing that file needs
-  `CAP_SYS_ADMIN`, or from Linux 5.9 `CAP_CHECKPOINT_RESTORE`, in the
-  owning user namespace (INSPECTED, [pid_namespaces(7)][pid-ns]).
-- FUSE. A request not yet sent to the daemon is dequeued when its
-  issuer gets a fatal signal. For one already sent, an INTERRUPT request
-  is queued, and the daemon "may ignore" it (INSPECTED, [kernel FUSE
-  documentation][kdoc-fuse]; the INTERRUPT path A only).
+  PID that is greater than this value" (INSPECTED,
+  [pid_namespaces(7)][pid-ns]; both). The file "is writable by a process that has the CAP_SYS_ADMIN
+  or (since Linux 5.9) CAP_CHECKPOINT_RESTORE capability inside the
+  user namespace that owns the PID namespace", and this "makes it
+  possible to determine the PID that is allocated to the next process
+  that is created inside this PID namespace" (INSPECTED, same page; A
+  quotes both, B the second). The page describes the search; it does
+  not say which pid the next allocation yields while other processes
+  are also allocating (INFERRED).
+- FUSE. For a request not yet sent to the daemon, when the signal is
+  fatal, "the request is dequeued and returns immediately" (INSPECTED,
+  [kernel FUSE documentation][kdoc-fuse]; both). For one already sent,
+  "an INTERRUPT request is queued", and the daemon "may ignore the
+  INTERRUPT requests entirely" (INSPECTED, same page; A only).
 - Not found (NOT VERIFIED): that a pid stays allocated while a request
   its process issued is outstanding; what an outstanding request becomes
   when its issuer exits; a documented way to force reuse of one given
   pid.
-- The zombie rule and `pidfd_open`'s guarantee hold a number only for
-  the parent's own unreaped child. They do not reach a requester that
-  is not the daemon's child (INFERRED). No page read reconciles the
-  `/proc` page's "in the event that <pid> exits" with the zombie rule
-  (A).
+- Two separate rules, which an earlier text of this subsection ran
+  together. The zombie rule keeps a dead process's pid until a wait
+  collects it; the wait is its parent's, so the daemon has a say in it
+  only for its own children. `pidfd_open`'s guarantee is narrower and
+  conditional: for the caller's own child, under three conditions, the
+  pid "will not have been recycled" by the time of the call. Neither
+  holds a requester's pid for the daemon while a request is outstanding
+  (INFERRED). No page read reconciles the `/proc` page's "in the event
+  that <pid> exits" with the zombie rule (A).
 - **Disagreement.** On the boundary of `pid_max`, B quotes
   proc_sys_kernel(5): "PIDs greater than this value are not
   allocated". A quotes the [kernel sysctl page][kdoc-sysctl-kernel]:
@@ -1484,37 +1505,57 @@ found.
   message appear in neither unix(7) nor [socket(7)][socket7] of
   man-pages 6.19 (INSPECTED, checked). No allowed page gave a kernel
   version for them, or for the peer-credentials option (NOT VERIFIED).
-  Credentials on messages date from Linux 2.2 (INSPECTED, unix(7),
-  socket(7)).
+  On credentials sent with messages: "SCM_CREDENTIALS and the abstract
+  namespace were introduced with Linux 2.2" (INSPECTED, unix(7); both),
+  and "SO_PASSCRED is new in Linux 2.2" (INSPECTED, socket(7); both).
 - libsystemd's pidfd forms "are not subject to recycle race conditions
   as the process is pinned by the file descriptor during the whole
   duration of the invocation"; they "were added in version 253"
-  (INSPECTED, checked, [sd_pid_get_session(3)][sd-pid]). The bus
-  interface added `CreateSessionWithPIDFD()` in version 255 and
-  `LeaderPIDFDId` in 258 (INSPECTED, [logind bus
-  interface][logind-bus]). [sd_session_is_active(3)][sd-session-active]
-  has no pidfd form (INSPECTED).
+  (INSPECTED, checked, [sd_pid_get_session(3)][sd-pid]). "Checked"
+  covers these two quotes only.
+- The [logind bus interface][logind-bus] page:
+  "PrepareForShutdownWithMetadata() and CreateSessionWithPIDFD() were
+  added in version 255" (A; B quotes the sentence from
+  `CreateSessionWithPIDFD()` on), and "LeaderPIDFDId was added in
+  version 258" (both) (INSPECTED; not checked by the controller).
+- [sd_session_is_active(3)][sd-session-active] has no pidfd form (NOT
+  VERIFIED: both report none on the page).
 - So released documentation still describes no peer pidfd. §2.9's
   relayed description is still the only one (INFERRED).
 
 **OP-8: reuse of a cgroup or a namespace identity.**
 
-- A cgroup with no children and no live processes can be removed; one
-  with only zombies counts as empty (INSPECTED, [cgroups(7)][cgroups7];
-  [kernel cgroup v2 documentation][kdoc-cgroup]). A deleted cgroup is
-  "dying" for an undefined time, and "A process can't enter a dying
-  cgroup under any circumstances, a dying cgroup can't revive"
-  (INSPECTED, kernel cgroup v2 documentation).
+- Removal. "To remove a cgroup, it must first have no child cgroups
+  and contain no (nonzombie) processes" (INSPECTED,
+  [cgroups(7)][cgroups7]; both). "A cgroup which doesn't have any
+  children or live processes can be destroyed by removing the
+  directory", and one "associated only with zombie processes is
+  considered empty and can be removed" (INSPECTED, [kernel cgroup v2
+  documentation][kdoc-cgroup]; both).
+- The dying state. "A cgroup becomes dying after being deleted by a
+  user" (both); it "will remain in dying state for some time undefined
+  time" "before being completely destroyed" (B's two fragments, the
+  page's wording; A joins the same words and calls its join
+  approximate); and "A process can't enter a dying cgroup under any
+  circumstances, a dying cgroup can't revive" (both) (INSPECTED, kernel
+  cgroup v2 documentation).
 - No page read documents a cgroup's inode number or id, its
   uniqueness, or whether a new cgroup may be made at a removed one's
   path (NOT VERIFIED).
-- Processes in the same namespace see the same device and inode
-  numbers on their `/proc/<pid>/ns/` links. An open descriptor or a
-  bind mount on such a link keeps the namespace alive (INSPECTED,
-  [namespaces(7)][namespaces]). [ioctl_ns(2)][ioctl-ns] identifies a
-  namespace by the two numbers (INSPECTED). Neither page says the pair
-  is unique, or is not reused after the namespace is gone (NOT
-  VERIFIED).
+- Identity and lifetime, on [namespaces(7)][namespaces]: "If two
+  processes are in the same namespace, then the device IDs and inode
+  numbers of their /proc/pid/ns/xxx symbolic links will be the same"
+  (A; B quotes the clause from "the device IDs" on). Of a descriptor
+  opened on such a link: "As long as this file descriptor remains open,
+  the namespace will remain alive" (both). Bind mounting such a file
+  "keeps the corresponding namespace of the process specified by pid
+  alive even if all processes currently in the namespace terminate" (A
+  only) (INSPECTED).
+- [ioctl_ns(2)][ioctl-ns], of the descriptor its operations return: the
+  "st_dev (resident device) and st_ino (inode number) fields together
+  identify the owning/parent namespace" (INSPECTED; both).
+- Neither page says the pair is unique, or is not reused after the
+  namespace is gone (NOT VERIFIED; both).
 - "Same namespace, same numbers" is stated; the converse is not
   (INFERRED).
 - **Disagreement.** B quotes the dying-state sentences from cgroups(7)
@@ -1523,9 +1564,14 @@ found.
 
 **OP-21: a grouping as of `connect`.**
 
-- Only the credentials are fixed at `connect` (OP-6, above). No page
-  read documents a way to know a peer's cgroup, session or namespace as
-  of `connect` (NOT VERIFIED).
+- The peer credentials are documented as those in effect at
+  `connect`, `listen` or `socketpair` (checked; OP-6, above). That is
+  the one connect-time statement found. For a peer's cgroup, session
+  or namespace, no page read documents a way to know it as of
+  `connect` (NOT VERIFIED; both). This is a search's result on the
+  pages read, not a statement that no such way exists. Changed in fix
+  round 1 on the DF1 record: the earlier text said only the
+  credentials are fixed at `connect`.
 - libsystemd's socket forms read from `/proc`, "and hence are not
   suitable for authorization purposes, as they are subject to races"
   (INSPECTED, [sd_pid_get_session(3)][sd-pid]). `/proc/<pid>/cgroup`
@@ -1553,9 +1599,13 @@ found.
 - `ENODEV` is "Returned from read(2) and write(2) if the FUSE
   filesystem was unmounted", and "a file descriptor is associated with
   a unique FUSE filesystem" (INSPECTED, checked, [fuse(4)][fuse4]).
+  The page names unmounting as the condition for `ENODEV`. It does not
+  say that `ENODEV` comes only then, or what the read returns after any
+  other teardown; those stay unknown (below).
 - A lazy unmount completes "when the mount ceases to be busy". A forced
-  one asks the filesystem "to abort pending requests"; FUSE supports it
-  since Linux 2.6.16 (INSPECTED, [umount(2)][umount2]).
+  one asks the filesystem "to abort pending requests", and the page
+  lists "fuse (since Linux 2.6.16)" among the filesystems that support
+  it (INSPECTED, [umount(2)][umount2]; the second quote A only).
 - Not found (NOT VERIFIED): what the daemon's read returns after an
   abort, or after a teardown with no unmount; which error a requester
   gets for an aborted request; what becomes of a request the daemon
@@ -1568,21 +1618,29 @@ found.
 
 - Reading a process's `maps` or `smaps` "is inherently racy
   (consistent output can be achieved only in the single read call)"
-  (INSPECTED, checked, [kernel /proc documentation][kdoc-proc]). That
-  page has no such statement for `status`, `stat`, `cgroup`,
-  `sessionid` or `loginuid` (checked). The man pages for `status`,
-  `stat` and `cgroup` have none either (INSPECTED).
+  (INSPECTED, checked, [kernel /proc documentation][kdoc-proc]). The
+  sentence is about those two files only. It makes a single read a
+  condition for consistent output of them; it does not say that a
+  single read of them, or of any other file, is consistent (INFERRED).
+  Changed in fix round 1 on the DF1 record: the criteria had read it
+  as single-read consistency.
+- That page has no statement on consistency for `status`, `stat`,
+  `cgroup`, `sessionid` or `loginuid` (checked). The man pages for
+  `status`, `stat` and `cgroup` have none either (NOT VERIFIED; both).
 - man7.org has no page for `sessionid` or `loginuid` (404; both).
 - Not found (NOT VERIFIED): a way to read several facts about a
   process as of one instant, or to detect that one changed between
   reads. No page read says the start time can serve to detect it.
-- A pidfd becomes readable when its process becomes a zombie, and
-  signals a hang-up when it is reaped (INSPECTED,
-  [pidfd_open(2)][pidfd-open]; A only). A cgroup's `cgroup.events`
-  raises poll events when it changes (INSPECTED, kernel cgroup v2
-  documentation; A only). These detect an exit, or a change in the
-  cgroup's own state. They do not detect a change of one process's
-  grouping (INFERRED).
+- [pidfd_open(2)][pidfd-open]: "When the task that it referred to
+  terminates and becomes a zombie, these interfaces indicate the file
+  descriptor as readable (EPOLLIN)", and "When the task is reaped,
+  these interfaces produce a hangup event (EPOLLHUP)" (INSPECTED; A
+  only).
+- The kernel cgroup v2 documentation, of the `populated` value in
+  `cgroup.events`: "poll and [id]notify events are triggered when the
+  value changes" (INSPECTED; A only, in A's rendering).
+- These detect an exit, or a change in the cgroup's own state. They do
+  not detect a change of one process's grouping (INFERRED).
 
 **OP-29: who reads a reply, and who wrote a frame.**
 
@@ -1598,7 +1656,7 @@ found.
   socket type that requires it (INSPECTED, [send(2)][send2]). Writes to
   a pipe below `PIPE_BUF` (4096 bytes on Linux) are atomic; that is a
   pipe rule, not a socket rule (INSPECTED, [pipe(7)][pipe7]). socket(7)
-  says nothing on any of this (INSPECTED).
+  says nothing on any of this (NOT VERIFIED; both).
 - Not found (NOT VERIFIED): a guarantee that only one holder of a
   connected socket reads what the server writes, or that one process
   wrote every byte of a frame.
@@ -1612,13 +1670,22 @@ found.
   pidfd_open(2) alone states protection from reuse only for one's own
   child. A called G1 supported and B partly supported; they differ on
   which page carries it, not on the text.
-- **G2.** Both quote the three conditions word for word (INSPECTED).
+- **G2.** "Note, however, that this is guaranteed only if the following
+  conditions hold true:" (A), followed by the three conditions, which
+  both quote word for word as §2.9 gives them (INSPECTED,
+  [pidfd_open(2)][pidfd-open]; not checked by the controller).
 - **G3.** On the kernel's `/proc` page, as §2.2 cites, and not on
   proc(5) or proc_pid(5). The page says such operations "usually fail
   with ESRCH" (INSPECTED; both).
 - **G4.** The pidfd sentence (INSPECTED, checked). The socket forms'
   "not suitable for authorization purposes" (INSPECTED; both).
-- **G5.** Checked (OP-6, above).
+- **G5.** Its first sentence, the credentials' timing at `connect`,
+  `listen` or `socketpair`: checked (OP-6, above). Its third sentence,
+  that a connected socket can be passed to another process: both
+  gatherings quote unix(7) on passing a descriptor (OP-29, above), and
+  the controller did not check it. The check covers the first sentence
+  only. Changed in fix round 1 on the DF1 record: this line said
+  "Checked" for G5 as a whole.
 - **G6.** Absent from the released man pages (checked, OP-6 above).
   The header, which §2.9 cites for the constants, was outside the
   allowed hosts.
@@ -1629,24 +1696,29 @@ found.
 - **G8.** "Session IDs are unique on the local machine and are never
   reused as long as the machine is online" (INSPECTED, checked,
   [sd-login(3)][sd-login]). "Each ID will be assigned only once during
-  machine uptime" (INSPECTED, [pam_systemd(8)][pam-systemd]; both). The
-  bus interface page says neither (A). Where auditing is available and
-  an audit session id is set, logind takes that id as its own
-  (INSPECTED, [systemd-logind.service(8)][logind]; both). Then the
-  no-reuse statement is systemd's own, and rests on no documented
-  property of the audit counter (INFERRED).
-- **G9.** keyrings(7) calls the serial "a unique integer handle" and
-  says nothing of its lifetime or reuse (INSPECTED, [keyrings(7)][keyrings];
-  both). §2.3's bound, unique "for the lifetime of that key", is cited
+  machine uptime" (INSPECTED, [pam_systemd(8)][pam-systemd]; both; not
+  checked by the controller). The bus interface page says neither (NOT
+  VERIFIED; A). "If auditing is available and an audit session ID is
+  already set for a session, then this ID is reused as the session ID"
+  (INSPECTED, [systemd-logind.service(8)][logind]; both; not checked by
+  the controller). Then the no-reuse statement is systemd's own, and
+  rests on no documented property of the audit counter (INFERRED). The
+  controller's check covers the sd-login(3) sentence only.
+- **G9.** keyrings(7) calls the serial "a unique integer handle"
+  (INSPECTED, [keyrings(7)][keyrings]; both), and says nothing of its
+  lifetime or reuse (NOT VERIFIED; both). §2.3's bound, unique "for the lifetime of that key", is cited
   to the kernel keys page, which no gatherer fetched; it rests on the
   author's reading only. A session's id is the pid of the process that
   called `setsid` (INSPECTED, [credentials(7)][credentials7]; both). No
   page fetched documents the audit session id's width, assignment,
   uniqueness or lifetime (NOT VERIFIED); §2.5's statement rests on the
   author's reading of the ABI file only.
-- **G10.** A process "belongs" to its cgroup, is in "exactly one" per
-  hierarchy, and is moved by writing its pid to another's membership
-  file (INSPECTED, cgroups(7); both). No page says "current". G10 stays
+- **G10.** On cgroups(7): the cgroup file describes the groups "to
+  which the process with the corresponding PID belongs"; "Within a
+  hierarchy, a process can be a member of exactly one cgroup"; and
+  "Writing a process's PID to a cgroup.procs file automatically removes
+  it from the cgroup of which it was previously a member" (INSPECTED;
+  both). No page says "current" (NOT VERIFIED; A). G10 stays
   INFERRED.
 
 **What the gathering settles.** No quote above gives a guarantee that
@@ -2444,10 +2516,13 @@ security-context extension's row (§2.1): the first draft read it as the
 caller's label, and the note now infers that it is the new object's.
 Facts added after the first draft, among
 them §2.9's socket facts and the kernel `/proc` page's guidance in §2.2,
-were not among the 25 and were not checked by the controller. Some
-facts of the first draft were not among the 25 and have not changed
-since. No controller check covers them either; the criteria's section
-10 names those it uses.
+were not among the 25, and that check did not cover them. Some facts of
+the first draft were not among the 25 and have not changed since; that
+check did not cover them either. The controller's later checks, below,
+reached some of these facts: of §2.9's socket facts, only the peer
+credentials' timing at `connect`. The rest, descriptor passing and the
+`/proc` page's guidance among them, still have no controller check;
+the criteria's section 10 names those it uses.
 
 **The refute-first reads.** OpenAI GPT, a family that wrote none of the
 note or the dossier, read each revision from the first draft to a6a0afa,
@@ -2479,16 +2554,38 @@ method lines at the top say what the controller's check covered.
 note's own text: the summaries and the opening's method lines. 8ae3d9d
 fixed both, and GPT did not read it again. GLM read the whole range
 from cd836f2 to 8ae3d9d. It found one major, in the criteria's
-section 3.1, and five minors. Two were in this note: the §2.10 logind
-row lacked the INFERRED labels §2.6 gives, and the opening's method
-lines understated what the controller's check left out. Fix round 2 on
-OP-17 fixed them, pinned this note at a commit, recorded these reads,
-and added §2.12, the DF1 gathering, with the controller's checks. No
-seat has read fix round 2.
+section 3.1, and four minors, and noted again a minor it had found
+before, in the criteria's opening source lines. Two of the four were
+in this note: the §2.10 logind row lacked the INFERRED labels §2.6
+gives, and the opening's method lines understated what the
+controller's check left out. Fix round 2 on OP-17 (5e5b0a5) fixed the
+major and the four minors and left the pre-existing one; it also
+pinned this note at a commit, recorded these reads, and added §2.12,
+the DF1 gathering, with the controller's checks. An earlier text of
+this paragraph said five minors were fixed; four were.
 
-**Which text is cited.** The criteria cite this note as at 8ae3d9d
-plus fix round 2's changes: the commit that records fix round 2 holds
-that text.
+**The reads of fix round 2, and fix round 1 on the DF1 record.** GPT
+read 5e5b0a5 and failed it, with two majors and five minors; GLM
+passed it, with four minors, one of them the pre-existing minor again.
+In this note they found: §2.12 marked G5 checked as a whole, when the
+controller checked only its sentence on the credentials' timing; §2.12
+and the criteria read the `/proc` page's condition for consistent
+`maps` output as a guarantee; §2.12 joined the zombie rule to
+`pidfd_open`'s guarantee, and wrote of the peer credentials as the only
+thing fixed at `connect`; several INSPECTED statements in §2.12 gave no
+quote; and the opening and this section said facts added later had no
+controller check, though the later checks reached one of them. Fix round 1
+on the DF1 record fixed these. Where the gathering's output has the
+page's words, §2.12 now quotes them; where a statement was a page's
+silence, reported by the gatherers with nothing to quote, its label
+is now NOT VERIFIED. It fixed the criteria's findings too, the
+pre-existing minor included: the criteria's opening sentence is put
+back in the order its history shows, with a correction note.
+No seat has read that round.
+
+**Which text is cited.** The criteria cite this note as at 5e5b0a5
+plus the changes of fix round 1 on the DF1 record: the commit that
+records that round holds that text.
 
 **The controller's later checks.** On 2026-11-30 the controller also
 fetched, from the hosts §2.12 names, the pages behind the DF1
