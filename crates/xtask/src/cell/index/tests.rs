@@ -7,6 +7,7 @@
 use ironafs_test_support::{Property, Source};
 
 use super::{IndexError, Record, parse_packages, release_entry, signers};
+use crate::cell::definition::tests::line_of;
 use crate::cell::definition::{Digest, hex_bytes};
 
 const PACKAGES_SHA256: &str = "f97011263173eaccb1a215a28a6ec7ba1f6e5cebd8bb68e8fa0475b1d4021161";
@@ -277,12 +278,6 @@ fn parse_packages_duplicate_record_is_refused() {
 
 #[test]
 fn parse_packages_malformed_records_are_refused() {
-    let line = |text: &str, prefix: &str| {
-        text.lines()
-            .position(|line| line.starts_with(prefix))
-            .unwrap()
-            + 1
-    };
     let two = two_records();
     let cases = [
         // A field read twice in one record.
@@ -325,7 +320,7 @@ fn parse_packages_malformed_records_are_refused() {
         assert_eq!(
             parse_packages(text.as_bytes()),
             Err(IndexError::PackagesMalformed {
-                line: line(&text, prefix)
+                line: line_of(&text, prefix)
             }),
             "{prefix}"
         );

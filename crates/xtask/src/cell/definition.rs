@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use super::Failure;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The packages the cell needs, at the versions ADR 0004 L40 pins. Each is
 /// required for every architecture in [`Arch::ALL`].
