@@ -12,8 +12,9 @@ made at `6109524`, and `b0cdabd` records that round's verification. Fix
 round 5 is `b2d602b`, `081caf5` and `804bc35`, after `8d22c8c`. Fix
 round 6, a redesign of the restatements (below), is `0f7614b` and
 `5e08f8f`. Fix round 7, the narrow round, is `e47b908` and `fca5442`.
-Fix round 8 is `6dc3c8c`, and fix round 9, the last, is the commits
-after it.
+Fix round 8 is `6dc3c8c`, and fix round 9 is `a20a9ac`. Fix round 10,
+the last, answers the whole-change read made at `aeaf1c5` and is the
+commits after it.
 
 ## What the change does
 
@@ -33,8 +34,8 @@ after it.
   untrusted. The reader of `cargo metadata`'s report is untrusted, with
   `--locked` or without it, because the report carries fields of
   registry packages' own manifests.
-- Rule 9 covers wire formats and the shipped client's persistent state
-  formats. Those formats have a specification, golden vectors and a fuzz
+- Rule 9 covers wire formats and the shipped client's configuration and
+  persistent state formats. Those formats have a specification, golden vectors and a fuzz
   target, plus round-trip tests where there is an encoder or independent
   fixtures and invariant checks for read-only formats. Rule 15 covers
   repository automation's source, build and state formats.
@@ -47,7 +48,8 @@ after it.
   from the checkout it reads. A shared target documents each
   parser, decoder or validator it covers, with a tracked seed that reaches
   each one and an assertion of its invariants. Automation targets take
-  their seeds from accepted and rejected fixtures. `engine_limit` supplies
+  their seeds from the accepted and rejected fixtures of the parser,
+  decoder or validator they cover. `engine_limit` supplies
   the input bound, using the cap plus one byte for a capped format, and the
   target documents the reason.
 - The agent instructions and the review and format skills point to
@@ -89,6 +91,7 @@ round 1, and verification 2 covers fix round 2.
 | Verification of fix round 8, by the owner's departure | `codex`, the same session resumed | `gpt-6.2-sol`, xhigh | `fca5442..6dc3c8c` | FAIL, 2 majors and 1 major partly fixed, 1 minor |
 | Verification of fix round 9, by the owner's departure | `codex`, the same session resumed | `gpt-6.2-sol`, xhigh | `6dc3c8c..a20a9ac` | FAIL, 1 major partly fixed |
 | Refutation seat on deferring that major to #288, by the owner's departure | `deepseek`, fresh session | `deepseek-flash`, max | the ruling, at `e36b6e4` | The deferral stands, with conditions |
+| Whole-change read (§3 step 8), by the owner's departure | `codex`, fresh session | `gpt-6.2-sol`, xhigh | base `15e3f40`, head `aeaf1c5`, tree `1b30c79e` | FAIL, 1 blocker, 3 majors, 2 minors |
 
 ## Findings and dispositions
 
@@ -222,8 +225,11 @@ exact, and fix round 7 corrects it here: the workflow runs on
 `actions/checkout` with no `ref` (for example `:35-37`, the lint job,
 which runs `xtask check-seams` at `:92-93`), so CI checks out the merge
 commit GitHub makes of the pull request's head and its base, not the
-head alone. The checker and the files it reads come from that one merged
-tree. No rule text rests on the account: fix round 6 removed the one
+head alone, and builds the checker from that merged tree. That is where
+the checker comes from; it does not show that every file it reads is a
+committed file of that tree, since its source walk checks containment and
+symbolic links but not that a file is committed, and it loads `cargo
+metadata`'s report separately (fix round 10). No rule text rests on the account: fix round 6 removed the one
 example that used it (`check-seams`). Fix round 4 follows the ruling as
 recorded in the blocker's row.
 
@@ -652,7 +658,11 @@ add one (#268, #270, #271) are to be blocked by it.
 ### The deferral to #288
 
 The verification of fix round 9 left one major, D9's engine bound for a
-format with no cap. Tags: pre-existing in D9 (`main`'s "the message cap
+format with no cap. The same gap holds D9's tracked seeds at the cap and
+the cap plus one, which such a format cannot have; the whole-change read
+at `aeaf1c5` found the record named only the bound (below). The deferral
+covers both: #288's criterion 2 asks the new D9 text to state, for each
+kind of format, the bound and the tracked seeds it requires. Tags: pre-existing in D9 (`main`'s "the message cap
 plus one"), which fix round 7 kept by restoring the testing guide to
 `main`'s text, and which round 1's "Fixed" disposition above had
 overstated; kind, missing mechanism. The controller deferred it to #288
@@ -695,6 +705,44 @@ The three minors were fixed in revision 4 (`39110567302f`) and the rounds
 stopped. The controller rejected one premise of a revision 1 finding on
 evidence (ADR 0004 O47.3's "pin" decoder is the client's, not the test
 cell's pin file); both seats agreed in their verifications.
+
+### The whole-change read at `aeaf1c5`, and fix round 10
+
+Fix rounds 7, 8 and 9 changed rule text after the last fresh read, at
+`5e08f8f`, so §3 step 8 owed another. A fresh codex session
+(`gpt-6.2-sol`, xhigh, read-only), under the owner's departure, read
+`15e3f40..aeaf1c5` (candidate tree `1b30c79e`): FAIL. It found no input a
+remote party can influence that the wording classes as trusted, confirmed
+rule 1's worked examples against the code, and gave every finding of the
+verifications of rounds 7 and 8 as fixed and round 9's as deferred to
+#288.
+
+| Finding | Origin and kind | Disposition |
+| --- | --- | --- |
+| Blocker: fix round 9 ran without renewed permission, although the verification of round 8 no longer showed convergence (§3 step 7: the controller asks again) | Fix round 9's process, other (merge gate) | No text can change it. The owner ruled it a recorded departure (below). |
+| Major: the deferral names D9's engine bound but not its seed pair at the cap | The deferral's record, other (review record) | Fixed in "The deferral to #288": the deferral covers both, as #288's criterion 2 asks. The refutation seat's session confirms the wider scope (below). |
+| Major: rule 15 tells an automation target to take seeds from its parser's fixtures, leaving a validator with no parser of its own (for example `compare_members`, `crates/xtask/src/cell/ca.rs`) without a stated source | Fix round 1's rule 15 item, contract | Fixed: the seeds come from the fixtures of the parser, decoder or validator the target covers. |
+| Major: rule 9 names the client's persistent state, so the client's configuration files (`ironafs.toml`) are no longer plainly inside it, as `main`'s "on-disk formats" put them | Fix round 1's rule 9, contract | Fixed: rule 9 names the client's configuration and persistent state formats and says its formats include its configuration files. |
+| Minor: the record's account of CI says the files `check-seams` reads come from the merged tree, which its source walk does not establish | Fix round 7's record, other (review record) | Fixed in the decision's account above. |
+| Minor: the Credit section's account of retained wording stops at round 7 | Fix rounds 8 and 9's record, other (credit) | Fixed in Credit. |
+
+- **Convergence note.** Codex's majors, read by read: 5, 4 and 3 over
+  rounds 4 to 6; 1 after round 7; 2 and one partly fixed after round 8;
+  one partly fixed after round 9; 3 and a process blocker at this read.
+  The counts stopped falling after round 7; the kinds narrowed to one
+  clause each in rules 9 and 15 and one point of this record.
+- **The controller's request and recommendation:** rule round 9 a recorded
+  departure, and permit one narrow fix round 10 (the rule 9 configuration
+  clause, the rule 15 validator clause, the four record fixes, the
+  refutation seat confirming the deferral's wider scope), then one fresh
+  whole-change read; if that read finds any new blocker or major, stop and
+  offer a split or parking rather than an eleventh round. Alternatives
+  offered: park the change, or split rule 9's scope out of it.
+- **The owner's answer, verbatim, 2026-11-30:** "rule #267's round 9 as a
+  recorded departure, and permit fix round 10 on #267, scoped as
+  recommended".
+- **Next.** A fresh codex session reads the whole change again (§3 step
+  8), with this table as a named item.
 
 ## Follow-ups
 
@@ -755,7 +803,7 @@ Whose wording remains in the change:
 - **codex:** wording its refute-first attack supplied for rules 1, 9 and
   15, which the initial change (`5640397`) took in, and fix rounds 2 and
   3 (`0fa2d1d`, `6373aec`), which codex wrote.
-- **Claude Code:** the initial change, and fix rounds 4, 5, 6 and 7,
+- **Claude Code:** the initial change, and fix rounds 4 to 10,
   which it wrote in its own words, with no reviewer's wording; and fix
   round 1, which wrote in GLM's and DeepSeek's replacement wording
   (above) beside its own.
@@ -802,16 +850,12 @@ verdicts are at `0fa2d1d`; fix rounds 3 to 5 changed the text since,
 partly in reply to the other seat's findings, so neither verdict covers
 the final tree under ADR 0002.
 
-The proposed line is `AI-Reviewed-by: codex:gpt-6.2-sol`, for the
-owner's ruling. The codex session's last verdict, the verification of
-fix round 9 (`6dc3c8c..a20a9ac`), follows its whole-change read at
-`5e08f8f` and its verifications of rounds 7 and 8; every commit after
-`a20a9ac` changes only this record. That verdict was FAIL on one major,
-which the refutation seat's deferral to #288 closed (above), and it left
-nothing else open. ADR 0002 credits a seat whose final verdict covers the
-landed tree; whether a verdict whose one major closed by a deferral
-counts, from a family with text in the change seated by the owner's
-departure, is the owner's to rule. Without any line, the trailer check
-on `main` fails for a class P change.
+The line proposed is `AI-Reviewed-by: codex:gpt-6.2-sol`, for the
+owner's ruling, if the fresh whole-change read after fix round 10 passes
+on the final text; fix round 10 changes rule text, so no earlier codex
+verdict covers the landed tree. Whether a verdict from a family with text
+in the change, seated by the owner's departure, earns the line is the
+owner's to rule. Without any line, the trailer check on `main` fails for
+a class P change.
 
 Written by codex:gpt-6.2-sol for the maintainer, with edits from claude-code:claude-opus-5-5.

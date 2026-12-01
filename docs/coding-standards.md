@@ -127,10 +127,11 @@ number and is marked retired; new rules are appended.
    The limits of the crates used for this are written down where they are
    used.
 
-9. **Wire formats and the client's persistent state formats** follow the
-   `wire-format` skill. The client is the code IronAFS ships. Its formats
-   include the on-disk formats it uses for runtime, recovery or operational
-   state, including formats it writes itself. Check caps before allocating
+9. **Wire formats and the client's configuration and persistent state
+   formats** follow the `wire-format` skill. The client is the code IronAFS
+   ships. Its formats include its configuration files and the on-disk
+   formats it uses for runtime, recovery or operational state, including
+   formats it writes itself. Check caps before allocating
    and compute checksums over the bytes received. Each format has a spec, a
    fuzz target and golden vectors. Where an encoder exists, it refuses what
    the decoder rejects and has round-trip tests. Read-only formats have
@@ -269,8 +270,9 @@ number and is marked retired; new rules are appended.
         seed that reaches it and an assertion of its invariants, and the
         target's doc comment names every parser, decoder or validator it
         covers.
-      - A repository-automation target takes its tracked seeds from its
-        parser's accepted and rejected fixtures. Set the target's input-length
+      - A repository-automation target takes its tracked seeds from the
+        accepted and rejected fixtures of the parser, decoder or validator
+        it covers. Set the target's input-length
         bound in `engine_limit`, which `cargo xtask fuzz` uses. For a capped
         format, `engine_limit` records the cap and returns the cap plus one
         byte. Give the reason in the target's doc comment. When its
