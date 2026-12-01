@@ -5,13 +5,15 @@
 
 Class I, closes [#285](https://github.com/ironafs/ironafs/issues/285).
 The change is `crates/xtask/src/cell.rs` and `crates/xtask/src/cell/`
-(`install.rs`, `pin.rs` and their test modules), on base `15e3f40`,
-commits `be6a29c` to `c3f696f`. Written by Claude Opus 5.5 (a Claude Code
+(`install.rs`, `pin.rs` and their test modules), first on base `15e3f40`,
+commits `be6a29c` to `c3f696f`. `4fca532` merged `main` at `1161f28`, which
+holds #283 (PR #289), so the base is now `1161f28`. Written by Claude Opus 5.5 (a Claude Code
 subagent, from the issue's brief); no other family's text is in it.
 
 | Seat | Model and effort | Range | Result |
 | --- | --- | --- | --- |
 | First review, with the §3a consistency pass | `glm:glm-5.4` high, review mode, read-only, on a clone of the head | `15e3f40..4d60a69` | PASS, one minor |
+| Whole-change read (`docs/workflow.md` §3 step 8), owed by the merge of `main`; a fresh session | `glm:glm-5.4` high, review mode, read-only, on a clone of the head | `1161f28..4fca532` | PASS, no findings |
 
 The lane log attests the served model, the effort, 47 turns and the check
 code. The minor (below) was fixed in `c3f696f`, a doc comment only; under
@@ -69,7 +71,8 @@ EXECUTED by the implementer on the maintainer's machine (macOS, arm64) on
    `over_package_limit`); every other hit is message text, a doc link, a
    test or an earlier review record.
 5. `cargo xtask check` at `4d60a69` and at `c3f696f`: exit 0, 1,461 tests,
-   by the implementer and again by the controller; `cargo fmt --all
+   by the implementer and again by the controller; at the merge `4fca532`:
+   exit 0, 1,464 tests, by both; `cargo fmt --all
    --check` clean.
 6. This review, recorded here.
 
@@ -88,6 +91,18 @@ it could not settle without building, and the controller's check covers
 them: the new crate-private doc links, and the `install` module's
 `expect(dead_code)`, which still holds because the rest of the module is
 unused outside tests.
+
+## The merge of `main`
+
+#283 changed the same functions. The merge keeps its shared lookup,
+`Index::pool_file`, in `install::sizes` and `pin::resolve`, and replaces
+the comparison `sizes` had inline with the call to `over_package_limit`,
+so `git grep -n PACKAGE_LIMIT` still finds one definition and one
+comparison. The refusal order is unchanged in both: the size limit is
+checked last, on a record bound by name, version, architecture, pool file
+and SHA-256. The package-limit tests and every `sizes_*` and `resolve_*`
+test pass at `4fca532`. The fresh whole-change read checked the merged
+code against the issue and #283's new helpers.
 
 ## Departures
 
