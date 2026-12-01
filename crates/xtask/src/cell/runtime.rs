@@ -248,11 +248,7 @@ fn collect(mut child: Child, step: &Step, program: &str) -> Result<Ran, Failure>
         (writer.join(), out.join(), err.join())
     });
     let read = |joined: thread::Result<io::Result<Option<Vec<u8>>>>| match joined {
-        Ok(Ok(Some(bytes))) => Ok(bytes),
-        Ok(Ok(None)) => Err(Failure::OutputLimit {
-            step: step.name,
-            limit: step.limit,
-        }),
+        Ok(Ok(read)) => within_limit(step, read),
         Ok(Err(error)) => Err(Failure::io(
             "read the container engine's output",
             Path::new(program),
@@ -388,6 +384,21 @@ pub(crate) fn utf8_error_line(bytes: &[u8], error: std::str::Utf8Error) -> usize
     bytes
         .get(..error.valid_up_to())
         .map_or(1, |valid| valid.split(|byte| *byte == b'\n').count())
+}
+
+/// One of `step`'s output streams, as [`read_capped`] read it at the
+/// step's limit: `None`, a stream past the limit, fails the step with
+/// [`Failure::OutputLimit`]. The engine runner and the test double both
+/// decide by it.
+///
+/// # Errors
+///
+/// Returns [`Failure::OutputLimit`] for `None`.
+pub(crate) fn within_limit(step: &Step, read: Option<Vec<u8>>) -> Result<Vec<u8>, Failure> {
+    read.ok_or(Failure::OutputLimit {
+        step: step.name,
+        limit: step.limit,
+    })
 }
 
 /// Reads `reader` to its end, keeping at most `limit` bytes: at the first

@@ -13,7 +13,7 @@ use std::fs;
 use super::collect;
 use super::{
     Engine, EngineRun, OUTPUT_LIMIT, Ran, Run, Step, checked_output, read_capped, require_success,
-    run_bytes, run_step, with_input,
+    run_bytes, run_step, with_input, within_limit,
 };
 use crate::cell::Failure;
 
@@ -89,7 +89,7 @@ impl Run for FakeRun {
         let answered =
             scripted.or_else(|| self.responders.get(step.name).map(|respond| respond(step)));
         match answered {
-            Some(ran) => within_limit(step, ran),
+            Some(ran) => scripted_within_limit(step, ran),
             None if self.strict => panic!("unscripted step {}: {:?}", step.name, step.args),
             None => Ok(ok(b"")),
         }
@@ -97,13 +97,14 @@ impl Run for FakeRun {
 }
 
 /// Refuses a scripted result whose output on either stream is longer than
-/// the step's limit, as the real engine does ([`Run::run`]).
-fn within_limit(step: &Step, ran: Ran) -> Result<Ran, Failure> {
-    if ran.stdout.len() > step.limit || ran.stderr.len() > step.limit {
-        return Err(Failure::OutputLimit {
-            step: step.name,
-            limit: step.limit,
-        });
+/// the step's limit, as the real engine does ([`Run::run`]): each scripted
+/// stream, and nothing else, is read with [`read_capped`] at the step's
+/// limit and judged by [`within_limit`], as the engine runner's are.
+fn scripted_within_limit(step: &Step, ran: Ran) -> Result<Ran, Failure> {
+    for stream in [&ran.stdout, &ran.stderr] {
+        let read = read_capped(Some(stream.as_slice()), step.limit, || {})
+            .expect("reading scripted bytes cannot fail");
+        within_limit(step, read)?;
     }
     Ok(ran)
 }
