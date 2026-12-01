@@ -554,7 +554,11 @@ In this order; the first failure is the result.
 `errno::for_error` maps each contract error by an exhaustive match, with
 the numbers of `asm-generic/errno-base.h` and `asm-generic/errno.h`,
 which x86-64 and AArch64 both use (neither has its own `errno.h`, and
-the generic header list makes one mandatory) `[E74: CONFIRMED]`:
+the generic header list makes one mandatory) `[E74: CONFIRMED]`. That
+neither has its own comes from the listing of the x86 and arm64 uapi
+`asm` directories. The listing is part of the registered UAPI tree, as
+its directory layout, which ADR 0007, decision 1, point 2, admits; the
+owner ruled so on 2026-11-30. The mandatory list is `Kbuild`'s:
 
 | `VfsError` | Linux | Number |
 |---|---|---|
@@ -774,7 +778,7 @@ None in the codec; the mount's are M2a-30's.
 | E71 | DOCUMENTATION | Linux `include/uapi/linux/fuse.h` at v3.15 (protocol 7.23); register row E71 | 5.1 |
 | E72 | DOCUMENTATION | Linux `Documentation/filesystems/fuse/fuse.rst` and `fuse-io.rst` at v7.3; register row E72 | 5.4, 5.5, 5.6 |
 | E73 | DOCUMENTATION | fuse(4), Linux man-pages 6.19, 2026-02-08; register row E73 | 5.1, 5.3, 5.4, 5.6 |
-| E74 | DOCUMENTATION | Linux `include/uapi/linux/limits.h`, `stat.h`, `asm-generic/errno-base.h`, `asm-generic/errno.h` and `asm-generic/Kbuild` at v7.3; register row E74 | 5.1, 5.2, 5.7 |
+| E74 | DOCUMENTATION | Linux `include/uapi/linux/limits.h`, `stat.h`, `asm-generic/errno-base.h`, `asm-generic/errno.h` and `asm-generic/Kbuild` at v7.3, and the listing of the x86 and arm64 uapi `asm` directories there; register row E74 | 5.1, 5.2, 5.7 |
 | ADR 0004 | DECISION | L2 to L5, N43, constraint 4; the claim record's DES-022 and DES-026 | 1, 5, 8 |
 | vfs-contract | DECISION | `vfs-contract.md` (issue #67): 5.2, 5.6, 5.8, 5.10, 5.12 | 1, 5.2, 5.6, 5.7 |
 | OWN | OWN | IronAFS's choices, each with its reason where it is stated | throughout |
