@@ -274,6 +274,10 @@ number and is marked retired; new rules are appended.
         bound in `engine_limit`, which `cargo xtask fuzz` uses. For a capped
         format, `engine_limit` records the cap and returns the cap plus one
         byte. Give the reason in the target's doc comment.
+      - A target whose input has no format cap meets the testing guide's
+        fuzz-target red evidence (`docs/specs/testing.md` §5.4) with its
+        planted panic on any of its tracked seeds, since it has no seed at
+        a cap; its input bound is the one `engine_limit` returns.
       - Rule 20 places the targets. Fuzzing needs nightly Rust and runs on
         Linux and macOS only.
       - Other parsers, decoders and validators, those of trusted input

@@ -418,7 +418,7 @@ checked at `804bc35`:
 | Read: major, the coverage follow-ups are incomplete | Pre-existing gaps, made rule 15 requirements by this change, other (conformance of code this change does not edit) | Fixed in Follow-ups: each reader maps to its filed issue (#268, #270, #271, #286, #247), and each issue asks for property tests as well as a target, or the reader has them already (`CellName::new`, the FUSE codec). The FUSE codec spec's stale line is #245's rewrite of fuse-codec §10.4, which #247 relies on. No comment amending an issue is needed. |
 | Read: minor, the agent checklists leave coverage requirements implicit | Fix rounds 1 to 5, consistency between parts | Fixed by pointing: `AGENTS.md:65-68` and the `rust-review` skill's tests item (`SKILL.md:49-56`) send the reader to rule 15 for every coverage duty, the rule 9, ADR and specification case and a shared target's seeds and assertions included, instead of listing some of them. `CLAUDE.md:17` stays the owner's edit (Follow-ups). |
 | Read: minor, the record overstates closure and mislocates the base change | Fix round 5's record, other (review record) | Fixed: "Fix round 4 fully closed four of the eight findings it was given and left four partly fixed" (verification of fix round 4); the merge entry puts `main`'s change in §1's list of the owner's decisions, point 1, at `docs/specs/testing.md:121`, which refers to §5.1, point 1. |
-| Point 3, partly: the cell-name issue still `#TBD` | Pre-existing gap, other | Fixed: #286, filed 2026-11-30 (Follow-ups). |
+| Point 3, partly: the cell-name issue still `#TBD` | Pre-existing gap, other | Fixed: #286, filed 2026-11-30, was found to duplicate #249 (filed 2026-11-29, the same target) and was closed with the owner's approval; the follow-up is #249, and #249's Re-check now reads #286's reviewed brief (Follow-ups). |
 | Point 4, partly: the run-state major's step 7 route | Fix round 3's record, other (review record) | No text can close it: the route was not taken, and the record says so as a departure. It is the owner's to rule on, and goes in the merge packet. |
 | Point, partly: trusted fields without a checkout | Fix round 4, consistency between parts | Fixed by removing the three restrictive summaries (the read's third major, above); rule 1's trust unit and rule 15 are the only statements of the trusted sources. |
 | Point, partly: the fresh whole-change read | Fix round 4, other (merge gate) | The read at `804bc35` ran and failed. The next fresh read follows this round (above). |
@@ -454,7 +454,7 @@ verification of fix rounds 5 and 6, their own ranges
 (`8d22c8c..804bc35` and `804bc35..5e08f8f`) with the acceptance evidence
 in this record's tables. FAIL: 1 blocker, 3 majors, 3 minors. Of the
 points still open from the read at `804bc35`, it found seven fixed,
-four partly fixed and one, the run-state route, not fixed. Its findings
+five partly fixed and one, the run-state route, not fixed. Its findings
 and their dispositions are in the next section.
 
 ### Fix round 7
@@ -496,13 +496,15 @@ and their dispositions are in the next section.
 
 - *No reader parses a lock file.* At `5e08f8f`, a search of `crates/`,
   `fuzz/fuzz_targets/` and `.github/` for `Cargo.lock`, `lockfile` and
-  `lock_file` finds nothing; the only matches in the tree are the lock
-  files themselves and the `add-dependency` skill's instructions to a
-  person. The exception governed no code, so removing it changes the
+  `lock_file` finds no IronAFS code that parses a lock file. Elsewhere the
+  name appears in rule 20, earlier review records and the
+  `add-dependency` skill, and Cargo itself reads the lock file when
+  `xtask` runs it with `--locked`; none of those is a reader this rule
+  classifies. The exception governed no code, so removing it changes the
   classification of no reader.
 - *The pin rows.* `pin_command` renders the rows with `pin::render` and
   parses the rendered text with `definition::parse` before returning it
-  (`crates/xtask/src/cell.rs:297-298`). The rows come from `pin::pin`:
+  (`crates/xtask/src/cell.rs:297-299`). The rows come from `pin::pin`:
   apt's `--print-uris` output, read by `parse_print_uris`, bound by
   `pin::resolve` to the signed index, whose record supplies the size and
   SHA-256 (`crates/xtask/src/cell/pin.rs:247-280`). That parse alone
@@ -563,8 +565,44 @@ this round.
 - **Next.** The same codex session verifies this round's diff only
   (`5e08f8f` to the head), with this table as its acceptance evidence.
   Minors after it are fixed and recorded, and the rounds stop. A blocker
-  or major goes back to the owner. The two follow-up issues' texts go to
-  the owner for approval before this change lands (Follow-ups).
+  or major goes back to the owner. The testing-automation issue's text goes
+  to the owner for approval before this change lands (Follow-ups); #248
+  is already filed.
+
+### Fix round 8
+
+The scoped verification of fix round 7 (the same codex session, xhigh,
+read-only, `5e08f8f..fca5442`): FAIL. The blocker is fixed by the owner's
+accepted departure; the lock-file, VFS-validator and three minor findings
+are fixed. One major remains: with the testing guide restored to `main`,
+§5.4's red evidence for a fuzz target (a planted panic on the tracked
+seed at the format's cap) cannot be met by a target rule 15 now requires
+whose input has no format cap. Four new minors concern this record: the
+earlier read's disposition count (five partly fixed, not four), the
+lock-file search claim, the pin citation's end line, and "two follow-up
+issues" where only one is still to be filed.
+
+- **The controller's request and recommendation:** the controller first
+  recommended deferring the major through the testing-automation issue,
+  since no repository-automation fuzz target exists yet; the owner asked
+  whether two more rounds should be given, and the controller recommended
+  them, scoped: round 8 adds one sentence to rule 15 saying how a target
+  with no format cap meets §5.4, and fixes the four minors and the
+  cell-name follow-up's issue number; the same session verifies the
+  round's diff only; round 9 only if that verification finds something;
+  after round 9 minors are fixed and the rounds stop, and a major left
+  is deferred through the testing-automation issue.
+- **The owner's answer, verbatim, 2026-11-30:** "permit fix rounds 8 and
+  9 on #267, scoped as planned and once they are done, we should
+  probably try and wrap this session up and continue in a new one?"
+- **What changed.** Rule 15 gains the sentence (a target with no format
+  cap plants its panic on any of its tracked seeds, and its input bound
+  is the one `engine_limit` returns); it narrows no existing duty of the
+  testing guide. The four minors are fixed above in this record. The
+  cell-name follow-up is #249, not #286 (Follow-ups).
+- **Convergence.** Codex's majors on this change: 5, 4, 3, then 1 at the
+  verification of round 7; the one left is the testing guide's cap seed,
+  a consequence of restoring that guide in round 7.
 
 ## Follow-ups
 
@@ -581,11 +619,12 @@ tests as well as a fuzz target, or the reader already has property tests.
 - #271. The `cargo metadata` and JSON readers,
   `metadata::parse_workspace` and `json::parse`. Its outcome asks for
   deterministic properties and tracked seed replay.
-- #286. The canonical cell-name validator, `CellName::new`, which reads
+- #249. The canonical cell-name validator, `CellName::new`, which reads
   untrusted octets. It has property tests (`tests/it/cell_name.rs`); the
-  issue adds a target of its own, `ironafs-config_cell_name`, and brings
-  `docs/specs/config-syntax.md` §9 and §10.4 to name it. Filed
-  2026-11-30.
+  issue adds a target of its own, `ironafs-config_cell_name`, with the
+  254- and 255-byte seed pair. #286, filed 2026-11-30 for the same
+  target, duplicated it and is closed; #249's Re-check reads #286's
+  reviewed brief for further acceptance detail.
 - #247. The FUSE codec target, `ironafs-fuse_codec`, which ADR 0004
   O47.3 and `docs/specs/fuse-codec.md` §10.4 require. The codec has
   property tests (`tests/it/decode.rs`, fuse-codec §10.2). §10.4 still
