@@ -407,6 +407,30 @@ fn resolve_row_not_bound_to_one_signed_record_is_refused() {
 }
 
 #[test]
+fn resolve_record_over_the_package_limit_is_refused() {
+    let size = PACKAGE_LIMIT + 1;
+    let index = parse_packages(
+        AMD64_PACKAGES
+            .replace("Size: 190828\n", &format!("Size: {size}\n"))
+            .as_bytes(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        resolve(
+            &kdc_row(" 190828 ", &format!(" {size} ")),
+            &index,
+            Arch::Amd64,
+            CA
+        ),
+        Err(Failure::Bind(BindError::TooLarge {
+            file: "krb5-kdc_1.21.3-5+deb13u1_amd64.deb".to_owned(),
+            size,
+        }))
+    );
+}
+
+#[test]
 fn resolve_row_for_another_architecture_is_refused() {
     let rows = parse_print_uris(AMD64, SNAPSHOT).unwrap();
 

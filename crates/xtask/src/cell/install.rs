@@ -108,11 +108,7 @@ impl fmt::Display for InstallViolation {
                 formatter,
                 "the snapshot's signed index does not list {file} as pinned"
             ),
-            Self::TooLarge { file, size } => write!(
-                formatter,
-                "the signed index lists {file} as {size} bytes, more than the \
-                 {PACKAGE_LIMIT} the cell downloads"
-            ),
+            Self::TooLarge { file, size } => write_too_large(formatter, file, *size),
             Self::LeftBehind { path } => write!(
                 formatter,
                 "{path} is still in the builder after the sources were removed"
@@ -140,8 +136,34 @@ impl fmt::Display for InstallViolation {
 }
 
 /// The largest package the cell downloads: a pin the signed index lists
-/// as larger is refused before any download.
+/// as larger is refused before any download, and `cell pin` refuses to
+/// pin one. Both decide by [`over_package_limit`].
 pub(crate) const PACKAGE_LIMIT: u64 = 256 << 20;
+
+/// Whether a package the signed index lists as `size` bytes is larger
+/// than the cell downloads, [`PACKAGE_LIMIT`]: one of exactly the limit
+/// is not. The installer's [`sizes`] and `cell pin`'s
+/// [`resolve`](super::pin::resolve) both decide by it, so the two cannot
+/// disagree at the limit.
+pub(crate) fn over_package_limit(size: u64) -> bool {
+    size > PACKAGE_LIMIT
+}
+
+/// Writes the refusal of `file`, which the signed index lists as `size`
+/// bytes, over [`PACKAGE_LIMIT`]: [`InstallViolation::TooLarge`] and
+/// [`BindError::TooLarge`](super::pin::BindError::TooLarge) report it in
+/// the same words.
+pub(crate) fn write_too_large(
+    formatter: &mut fmt::Formatter<'_>,
+    file: &str,
+    size: u64,
+) -> fmt::Result {
+    write!(
+        formatter,
+        "the signed index lists {file} as {size} bytes, more than the {PACKAGE_LIMIT} the \
+         cell downloads"
+    )
+}
 
 /// Where apt downloads the packages, writable by `_apt`: nothing is read
 /// from it but the copy into [`PACKAGE_STAGE`].
@@ -284,7 +306,7 @@ pub(crate) fn sizes<'pin>(
             Some(record)
                 if record.filename == pin.filename && record.sha256 == Some(pin.sha256) =>
             {
-                if record.size > PACKAGE_LIMIT {
+                if over_package_limit(record.size) {
                     violations.push(InstallViolation::TooLarge {
                         file: pin.local_file(),
                         size: record.size,
