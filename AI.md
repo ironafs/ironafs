@@ -189,6 +189,9 @@ because they can contain secrets and personal data.
 - The trailers are true: the right models, served ids, no stale reviews.
 - Provenance: nothing from OpenAFS, AuriStor or the kernel's AFS/Rx code
   goes in (the don't-copy rule in [ADR 0001](docs/adr/0001-licence-and-dont-copy.md)),
+  nothing from the kernel's FUSE implementation or libfuse's
+  implementation files goes in, and they were not read for it
+  ([ADR 0007](docs/adr/0007-fuse-sources-not-read.md)),
   and permissive third-party material keeps its notices and is listed in
   [docs/provenance.md](docs/provenance.md), whoever or whatever copied it.
 

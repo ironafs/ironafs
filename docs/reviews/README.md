@@ -108,6 +108,7 @@ the evidence that refutes it.
 | [2026-11-30-283-cell-consistency](2026-11-30-283-cell-consistency.md) | Issue #283: the test cell's four consistency gaps share one source; an unreadable package listing names its step |
 | [2026-11-30-284-cell-copies](2026-11-30-284-cell-copies.md) | Issue #284: the test cell's paths, steps, keys, output limit and test sequences share one source, held by a byte-identity test of its scripts |
 | [2026-11-30-285-package-limit](2026-11-30-285-package-limit.md) | Issue #285: `cell pin` refuses a package over the installer's limit, with one shared comparison |
+| [2026-11-30-adr-0007-n31-sweep-hits](2026-11-30-adr-0007-n31-sweep-hits.md) | Issue #279: every hit of ADR 0007's ADR 0004 number searches, by path, line and group |
 
 ADRs carry their review records in their own Review sections
 ([docs/adr/](../adr/README.md)).

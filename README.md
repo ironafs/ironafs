@@ -317,8 +317,10 @@ way IronAFS, and every version of it that is distributed, stays free and open
 source, and improvements can flow back to its users and the wider community.
 [LICENSING.md](LICENSING.md) has the details.
 
-IronAFS contains no code from OpenAFS, AuriStor or the Linux kernel's AFS and
-Rx implementations ([ADR 0001](docs/adr/0001-licence-and-dont-copy.md)).
+IronAFS contains no code from OpenAFS, AuriStor, the Linux kernel's AFS, Rx
+and FUSE implementations, or libfuse
+([ADR 0001](docs/adr/0001-licence-and-dont-copy.md),
+[ADR 0007](docs/adr/0007-fuse-sources-not-read.md)).
 
 AFS is the Andrew File System. IronAFS is an independent project and is not
 affiliated with or endorsed by IBM, the OpenAFS Foundation or AuriStor. The

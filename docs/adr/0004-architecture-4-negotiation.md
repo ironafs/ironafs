@@ -3,7 +3,7 @@
 
 # 0004, part 4: Negotiation and formats
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0007 (N31, point 2), 2026-11-30.
 
 This part decides three things:
 
@@ -1095,6 +1095,13 @@ be reachable only through it.
 ### N31. Evidence for any wire fact
 
 **Firm.**
+
+(Partly superseded by ADR 0007: its decision 3 lets the interface
+headers an operating system publishes to user space, and the manifests
+published with them that say which of them an architecture uses, once
+registered as a source of wire facts with allowlisted passages, be a
+route under point 1, which point 2 would otherwise bar. The rest of N31
+stands.)
 
 1. A wire fact is taken only from an allowlisted specification passage or
    an independently generated black-box fixture, recorded with its

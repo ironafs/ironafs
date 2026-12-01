@@ -21,10 +21,15 @@ sources, and marks how each claim is known:
 A note is re-checked by a second model family before a decision rests on it
 (the `phase-lifecycle` skill).
 
-**ADR 0001's don't-copy rule applies.** Public specifications, documentation
-and observed behaviour are valid inputs for IronAFS code. Anything a note
-learned by reading another AFS implementation's source is marked "(from
-source)" and is background only, never an input for writing IronAFS code.
+**ADR 0001's don't-copy rule applies, with ADR 0007.** Public
+specifications, documentation and observed behaviour are valid inputs for
+IronAFS code. Anything a note learned by reading another AFS
+implementation's source is marked "(from source)" and is background only,
+never an input for writing IronAFS code. No note reads the Linux kernel's
+FUSE implementation or libfuse's implementation files, or names their
+files, functions or internal identifiers. A FUSE question the published
+interface leaves open is measured, or recorded as an open question that
+names the measurement that would settle it (ADR 0007).
 
 ## Notes
 

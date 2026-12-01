@@ -99,7 +99,9 @@ named assumptions in the [overview](0004-architecture.md).
 11. **Project rules that bind this part.**
     - [ADR 0001](0001-licence-and-dont-copy.md): the don't-copy rule.
       Tests and fixtures come from published specifications and observed
-      behaviour.
+      behaviour. [ADR 0007](0007-fuse-sources-not-read.md) adds that the
+      Linux kernel's FUSE implementation and libfuse's implementation
+      files are not read.
     - [Coding standards](../coding-standards.md) rule 21: our own code
       first, and a crate only for mainstream cryptography or the operating
       system's own interfaces.
@@ -817,8 +819,8 @@ gate waives them (O46).
    Rx packets, local IPC, configuration, OS requests and SMB messages
    before authentication are decoded with bounds and without panics
    ([coding standards](../coding-standards.md) rules 1 to 3).
-8. **No copied code.** ADR 0001's rule covers tests, simulators and
-   fixtures as much as the client (O45, O48).
+8. **No copied code.** ADR 0001's rule, with ADR 0007's, covers tests,
+   simulators and fixtures as much as the client (O45, O48).
 
 Why: these are the failures that make a file-system client unsafe to
 deploy even when it otherwise works. Each is stated once here so that every
