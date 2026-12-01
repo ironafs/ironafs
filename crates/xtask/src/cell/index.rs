@@ -151,14 +151,23 @@ pub(crate) struct Index {
     records: BTreeMap<(String, String, String), Record>,
 }
 
+/// The key a record is held and looked up by in an [`Index`]: its
+/// package, version and architecture. [`Index::get`] and the reader that
+/// fills the index both build it here, so a record is found by exactly
+/// the fields it was stored under.
+fn record_key(package: &str, version: &str, architecture: &str) -> (String, String, String) {
+    (
+        package.to_owned(),
+        version.to_owned(),
+        architecture.to_owned(),
+    )
+}
+
 impl Index {
     /// The record for exactly this package, version and architecture.
     pub(crate) fn get(&self, package: &str, version: &str, architecture: &str) -> Option<&Record> {
-        self.records.get(&(
-            package.to_owned(),
-            version.to_owned(),
-            architecture.to_owned(),
-        ))
+        self.records
+            .get(&record_key(package, version, architecture))
     }
 
     /// The record for exactly this package, version and architecture,
@@ -442,11 +451,7 @@ fn finish_record(index: &mut Index, fields: Fields, line: usize) -> Result<(), I
     let record = fields
         .record()
         .ok_or(IndexError::PackagesMalformed { line })?;
-    let key = (
-        record.package.clone(),
-        record.version.clone(),
-        record.architecture.clone(),
-    );
+    let key = record_key(&record.package, &record.version, &record.architecture);
     if index.records.contains_key(&key) {
         return Err(IndexError::DuplicateRecord {
             package: key.0,
