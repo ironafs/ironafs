@@ -440,7 +440,7 @@ headroom.
   without the exclusion: corrected below, and the owner accepted the
   FAIL as recorded (below). H4, the historical records that name barred
   files: closed by edit A (below). H5, ADR 0004's PLT-031 and PLT-M10:
-  moved to a follow-up issue, [follow-up issue], not changed here; a
+  moved to a follow-up issue, #287, not changed here; a
   refutation seat (DeepSeek Flash, max, uncalibrated on IronAFS) ruled
   that the move STANDS, since this ADR's decisions hold however the
   follow-up settles the two claims, with one condition: the follow-up
