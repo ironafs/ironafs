@@ -625,6 +625,26 @@ verifies this round's diff only; after it, minors are fixed and recorded
 and the rounds stop, and a major left is deferred through the
 testing-automation issue (Follow-ups).
 
+### Verification of fix round 9, and the stop
+
+The same session verified round 9 (`6dc3c8c..a20a9ac`): FAIL. The
+widening to client targets and the round-history minor are fixed, and
+no new defect was found. One major is partly fixed: rule 15 now keeps
+both of §5.4's planted failures for a repository-automation target whose
+format has no cap, but testing D9 still sets a target's engine bound as
+the message cap plus one, and covers every on-disk codec, the pin-file
+parser among them, whose format has no whole-format cap. Rule 15 asks
+such a target for an `engine_limit` bound, and nothing says how D9's
+bound is computed without a cap.
+
+The owner's permitted rounds are spent. As recommended and planned, the
+major is deferred through the testing-automation issue, which settles
+the testing guide's duties for repository automation, D9's bound for a
+format with no cap among them; a refutation seat attacks the deferral
+before it stands. No repository-automation fuzz target exists yet, so
+no work in the tree is wrong under either answer; the issues that would
+add one (#268, #270, #271) are to be blocked by it.
+
 ## Follow-ups
 
 Coverage that rule 15 asks for and the code does not yet have is each
