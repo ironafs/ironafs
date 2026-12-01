@@ -92,6 +92,7 @@ round 1, and verification 2 covers fix round 2.
 | Verification of fix round 9, by the owner's departure | `codex`, the same session resumed | `gpt-6.2-sol`, xhigh | `6dc3c8c..a20a9ac` | FAIL, 1 major partly fixed |
 | Refutation seat on deferring that major to #288, by the owner's departure | `deepseek`, fresh session | `deepseek-flash`, max | the ruling, at `e36b6e4` | The deferral stands, with conditions |
 | Whole-change read (§3 step 8), by the owner's departure | `codex`, fresh session | `gpt-6.2-sol`, xhigh | base `15e3f40`, head `aeaf1c5`, tree `1b30c79e` | FAIL, 1 blocker, 3 majors, 2 minors |
+| Whole-change read (§3 step 8) after fix round 10, by the owner's departure | `codex`, fresh session | `gpt-6.2-sol`, xhigh | base `15e3f40`, head `0f738db`, tree `ef478f2e` | FAIL, 2 majors, 2 minors |
 
 ## Findings and dispositions
 
@@ -741,8 +742,36 @@ verifications of rounds 7 and 8 as fixed and round 9's as deferred to
 - **The owner's answer, verbatim, 2026-11-30:** "rule #267's round 9 as a
   recorded departure, and permit fix round 10 on #267, scoped as
   recommended".
-- **Next.** A fresh codex session reads the whole change again (§3 step
-  8), with this table as a named item.
+
+### The whole-change read at `0f738db`, and the parking
+
+A fresh codex session (`gpt-6.2-sol`, xhigh, read-only), under the owner's
+departure, read `15e3f40..0f738db` (candidate tree `ef478f2e`): FAIL. It
+gave every finding of the read at `aeaf1c5` as fixed, and the blocker as
+settled by the owner's ruling. New findings, all open:
+
+| Finding | Origin and kind |
+| --- | --- |
+| Major: the deferral says no existing target is wrong under any answer, but `ironafs-os_fdpass` has no cap and no `engine_limit` entry, and the deferral's scope covers any format with no cap | The deferral's record (`aeaf1c5`), other (review record) |
+| Major: the Follow-ups omit `check-seams`' Rust source reader (`crates/xtask/src/rust_source.rs`), whose source walk does not check that a file is committed | Pre-existing coverage, missing mechanism (a follow-up) |
+| Minor: rule 1 says pinning or signing fixes which party supplied a field, which a digest pin or an index signature does not establish for each field | Fix round 4's rule 1, contract |
+| Minor: the XDR target's doc comment says it checks every request against the memory budget; it sees the reservations the ledger let through | Fix round 2's doc comment, correctness |
+
+The controller's reading, not yet put to a seat: the first is one missing
+sentence (`ironafs-os_fdpass` takes its bound from #245's fixture cap,
+which #288 keeps; the refutation seat said so); the second may not hold
+under rule 1's gate condition, and would need a refutation seat.
+
+- **Convergence.** Codex's majors after round 7: 1, 2 and one partly
+  fixed, one partly fixed, 3, 2. They stopped falling, and each fresh read
+  finds new points in text the previous round touched.
+- **The controller's request and recommendation:** park the change until
+  Gemini, the one family with no text in it, is available for the
+  independent seat (about 2026-12-03); then one whole-change read by
+  Gemini, and one fix batch for its findings and these four. Alternative
+  offered: a record-and-minors fix round 11 and another fresh read.
+- **The owner's answer, verbatim, 2026-11-30:** "park #267 until Gemini is
+  back, and open #283's PR".
 
 ## Follow-ups
 
