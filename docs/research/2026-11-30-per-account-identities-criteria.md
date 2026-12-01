@@ -38,14 +38,17 @@
   from the research note,
   [per-account identities](2026-11-30-per-account-identities.md), cited as
   "note §n" with the note's own label (INSPECTED, RELAYED, INFERRED, NOT
-  VERIFIED). That note is under a verification round. A fact that changes
-  there changes here.
+  VERIFIED). That note's verification is done and is recorded in its
+  "Checked" section: the controller's check of its deciding facts, and
+  refute-first reads to a pass (OP-17 says what that covers). A fact that
+  changes there changes here.
 - Nothing here is MEASURED or EXECUTED. Nothing was mounted or run.
 - Facts about this repository carry the labels of `docs/workflow.md` §3c.
   Unless a line says otherwise they are INSPECTED at commit 4ef3bee of
-  this branch. The note is cited as it stands at commit 25a77cb, after
-  its fifth fix round; the facts taken from its §2.6 and §2.7 were read
-  again there:
+  this branch. The note is cited as it stands at commit 25a77cb, the
+  text its refute-first read passed, with that read's last minors fixed;
+  only its "Checked" section changed later. The facts taken from its
+  §2.6 and §2.7 were read again there:
   ADR 0004 (overview and parts 1 to 4), ADR 0005, the ADR README,
   `docs/workflow.md`, and the specifications named beside each claim.
 - A fact this document needs and the note lacks is not added. It is
@@ -197,7 +200,12 @@ kernel caches is NOT VERIFIED (same place).
 
 The exclusions above rest on the note's labelled facts. They count as
 "reviewed evidence" under F24 only once the note's verification round has
-closed without changing them.
+closed without changing them. That round has closed (OP-17). The
+controller's check confirmed at their sources the facts K4 and K1-kr
+cite, and K1-gl's except that setting groups needs a capability, which
+was not among the facts it checked; the fix rounds changed none of these
+facts, though they reworded the security-context extension's row (note
+§2.1) to say it carries the label of the object being created.
 
 ### 3.2 Admission routes (P10)
 
@@ -1221,8 +1229,13 @@ closes a row alone, and no run can supply a missing guarantee.
 
 The facts below are the note's, with its labels. The controller checks
 each at its primary source before a design relies on it
-(`docs/workflow.md` §2); the note's "Checked" section records that, and
-it is pending (OP-17).
+(`docs/workflow.md` §2); the note's "Checked" section records that check
+(OP-17). It covered 25 facts of the note's first draft. Of the facts
+below, G1, and G2 apart from its three conditions, were among them,
+and so was G9's audit session id, whose source could not be reached
+then. G8 was in the first draft but not among the 25. The others rest
+on text the fix rounds added or changed, re-read at its source by the
+note's author, not by the controller.
 
 ### 10.1 What is documented
 
@@ -1840,7 +1853,7 @@ Each is needed before the stage named. None is decided here.
 | OP-14 | **O48 point 4's meaning on Linux** (note §7; IC8.5). The ADR process's to state | C |
 | OP-15 | **ADV-H.** This document seeks no claim of defence against a hostile process of the same account. It does hold that a request the daemon serves under a scope to a process that did not enter it fails O46 point 1 whoever caused it, so a candidate on which such an act works is excluded or withheld there (IC15.2, IC15.4). The owner may find that too strict; O46 is Firm, so relaxing it needs a superseding ADR | A's acceptance |
 | OP-16 | **The minimum positive behaviour.** Section 9.1 keeps the default: both MIN1 and MIN2. A lesser minimum needs evidence and acceptance before B starts | A's acceptance |
-| OP-17 | **The note's verification.** The exclusions of section 3 and the facts of section 10 rest on a note whose controller check is pending and whose text is still being corrected. A changed fact changes this document | A's review |
+| OP-17 | **The note's verification.** The exclusions of section 3 and the facts of section 10 rest on the research note. Changed since the first text of this row, which said the note's controller check was pending and its text still being corrected: both are now done and recorded in the note's "Checked" section. The controller checked 25 deciding facts of the note's first draft at their sources, through a summarising fetch tool: 21 confirmed, 3 partly, 1 not reachable, none contradicted. The four not fully confirmed now carry labels no stronger than their evidence: the audit login uid and session id rules (note §2.5) and Apple's audit session id for an XPC peer (note §6) stay INSPECTED on the author's reading of the sources now cited, which the controller has not read; that one user manager serves all of a user's sessions (note §2.6), and that kafs has no PAG (note §1.2), are now INFERRED. No fact was found overstated, and the note's text was not changed for this row. What rests on them here: K1-au, G9 and the audit row of section 10.5 rest on note §2.5 and hold as labelled; IC5.6, IC11.3 and the per-user login service's row of section 5 already cite note §2.6's sharing as INFERRED; PX1 rests on the confirmed half of note §6; nothing here rests on note §1.2's kafs statement. The refute-first reads by two families passed, the last at a6a0afa, with its minors fixed in 25a77cb. Facts the fix rounds changed or added, most of section 10's G facts among them, were re-read by the note's author and not by the controller (section 10's opening). A changed fact changes this document | A's acceptance |
 | OP-18 | **The gate of 13.7.** Before A is accepted: OP-1 settled; each of DF1 to DF10, as far as it remains a deferral after the owner's choice on OP-4, with its own deferral issue filed and named, none of them a B or a D issue; the refutation seat's agreement recorded for DF3, DF4, DF5, DF6 and DF10 as far as each remains a deferral, and for each of DF1's arguments that is to stay open (none if DF1's arguments are all completed); and, for a declined narrowing, what 13.7's last bullet makes due at this point (supplier issues and the arm that needs each, for proof retained in B; the gathered evidence, for DF6 and DF10). Later, each consumer is filed with its blocker links: B's issues after the experiment plan is accepted, D's after a positive C. None of this is done | A's acceptance |
 | OP-19 | **The venue.** Whether the hosted runner images allow what the host measurements and the test mount need is unknown until each group's first step. The fallback is a disposable VM on the maintainer's test host | The first B issues |
 | OP-20 | **The Rust PAM module claim** (N2, DF6). Whether to gather it before C, or drop R2 | C |

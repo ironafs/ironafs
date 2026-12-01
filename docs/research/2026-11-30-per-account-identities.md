@@ -2107,12 +2107,82 @@ the [driverless-clients note](2026-11-18-driverless-afs-clients.md); the
 
 ## Checked
 
-Gathered by two families (DeepSeek and Zhipu GLM); the view written by a
-third (Anthropic Claude) from the dossier, without web access, and revised
-by it after a first refute-first read, with the changed facts re-read at
-their sources. The controller's check of each deciding fact at its source,
-and the refute-first read by a family that wrote none of this, are
-recorded here when done; until then no decision rests on this note.
+**Who made it.** Gathered by two families (DeepSeek and Zhipu GLM); the
+view written by a third (Anthropic Claude) from the dossier, without web
+access for the first draft, and revised by it in each fix round, with
+each changed or added fact re-read at its source by the author.
+
+**The controller's check of the deciding facts.** On 2026-11-30 the
+controller chose, from the first draft (6c7bdc9), 25 facts that the
+note's findings rest on, and checked each at the source the note cited.
+Each page was fetched through a summarising fetch tool and the quotes it
+returned were set against the note, so the wording was not checked byte
+for byte against the pages. Result: 21 confirmed, three of them with a
+caveat; 3 partly confirmed; 1 not reachable; none contradicted. The
+caveats: the kernel FUSE page's restriction of `allow_other` to the
+mount's user namespace and its descendants came back as a paraphrase, not
+a quote (§2.7 quotes it; the caution at the top of this note
+applies); the remark that an unnamed session keyring cannot be joined is
+in keyctl(1), not the join operation's page (§2.3 cites both); the SSSD
+migration guide does not use the word "PAG" (§1.5 describes what it
+lists). The four not fully confirmed, and how they stand now:
+
+- *The audit login uid and session id rules (§2.5).* The copy first
+  cited, a mirror, refused the connection three times. Fix round 1 moved
+  the citation to kernel.org's copy of the same file. The author read it,
+  and the refute-first seat cited it when it verified §2.5; the
+  controller has not read it. The label stays INSPECTED on that basis.
+- *logind and `pam_systemd` (§2.6).* A scope per registered session, and
+  `pam_systemd` doing nothing without systemd, were confirmed. That one
+  user manager is shared by all of a user's sessions was not stated in
+  words on the page read. §2.6 now labels the sharing INFERRED.
+- *PAGs in the three clients (§1.2).* AuriStorFS's keyring statement and
+  kstart's were confirmed. The kernel's AFS page never mentions PAGs and
+  shows the key in a session keyring only in an example. §1.2 now says
+  kafs documents no PAG (INFERRED from absence) and that the kernel page
+  shows the key by example, not in prose.
+- *macOS (§6).* FSContext's four properties and its availability were
+  confirmed. The `auditSessionIdentifier` page is drawn by script, and
+  its description and availability could not be read. §6 now cites the
+  page's data file, which the author read; the controller has not. The
+  label stays INSPECTED on that basis.
+
+The fix rounds after the check changed the wording or the label of ten
+of the 25 facts, in §1.2 to §1.5, §2.1, §2.2, §2.5 to §2.7, §3.4 and
+§6. Most narrowed a statement or moved a conclusion to INFERRED or NOT
+VERIFIED. One went the other way: entry into a namespace the account
+made (§2.7) was NOT VERIFIED and is now a conclusion INFERRED from the
+documented capability rules, with the measurement kept as open point 9.
+The author
+re-read each changed fact at its source; the controller did not check
+them again. Facts added after the first draft, among them §2.9's socket
+facts and the kernel `/proc` page's guidance in §2.2, were not among the
+25 and were not checked by the controller.
+
+**The refute-first reads.** OpenAI GPT, a family that wrote none of the
+note or the dossier, read it at each revision. Zhipu GLM, which wrote
+none of the note but gathered part of the dossier, read the first two.
+Blockers, majors and minors:
+
+| Revision | GPT | Zhipu GLM |
+|---|---|---|
+| 6c7bdc9, first draft | FAIL: 2, 20, 4 | 0, 5, 8 |
+| 2ca2633, fix round 1 (it also answered the controller's check) | 0, 9, 5 | PASS, with 5 minors |
+| 4ef3bee, fix round 2 | 0, 4, 4 | not read again; its minors fixed here |
+| 29f4ace, fix round 3 | 0, 2, 3 | not read |
+| a6a0afa, fix round 4 | PASS, with 3 minors | not read |
+
+The three minors of the pass were fixed in 25a77cb and, under the stop
+rule, not read again. The note's text has not changed since 25a77cb
+except for this section.
+
+**The security review.** The controller's retained records show that the
+owner's choice for #276's security review named the criteria document and
+this note at 8ddecce, where this note's text is that of 25a77cb. The
+criteria document's record of that review gives findings in the criteria
+only, and its pass at 3ee34de. It does not record what the seat read or
+found in this note, so this section claims no security-review coverage
+of it.
 
 [adminguide-pag]: https://docs.openafs.org/AdminGuide/HDRWQ63.html
 [userguide-20]: https://docs.openafs.org/UserGuide/HDRWQ20.html
