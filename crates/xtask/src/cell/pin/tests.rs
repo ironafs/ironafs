@@ -19,6 +19,7 @@ use crate::cell::archive::tests::{
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin, hex_bytes, parse};
 use crate::cell::index::parse_packages;
 use crate::cell::index::tests::any_digest;
+use crate::cell::install::PACKAGE_LIMIT;
 use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{FakeRun, failed, no_such_image, ok};
 use crate::cell::state::{RunDir, State, teardown};
@@ -406,6 +407,30 @@ fn resolve_row_not_bound_to_one_signed_record_is_refused() {
 }
 
 #[test]
+fn resolve_record_over_the_package_limit_is_refused() {
+    let size = PACKAGE_LIMIT + 1;
+    let index = parse_packages(
+        AMD64_PACKAGES
+            .replace("Size: 190828\n", &format!("Size: {size}\n"))
+            .as_bytes(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        resolve(
+            &kdc_row(" 190828 ", &format!(" {size} ")),
+            &index,
+            Arch::Amd64,
+            CA
+        ),
+        Err(Failure::Bind(BindError::TooLarge {
+            file: "krb5-kdc_1.21.3-5+deb13u1_amd64.deb".to_owned(),
+            size,
+        }))
+    );
+}
+
+#[test]
 fn resolve_row_for_another_architecture_is_refused() {
     let rows = parse_print_uris(AMD64, SNAPSHOT).unwrap();
 
@@ -532,33 +557,45 @@ fn check_shared_refuses_a_package_in_one_closure_or_unalike() {
     }
 }
 
-#[test]
-fn pin_resolves_an_architecture_independent_package_once_as_all() {
-    let definition = fixture_definition();
+/// The architecture-independent package [`script_shared_package`] adds.
+const SHARED_FILE: &str = "krb5-config_2.7_all.deb";
+
+/// Scripts a clean prepare of both builders against the fixture snapshot,
+/// each signed index also listing the architecture-independent
+/// `krb5-config` 2.7 as `size` bytes, and each print step adding its row,
+/// with the same size, to the fixture's closure. Returns its SHA-256.
+fn script_shared_package(run: &mut FakeRun, definition: &Definition, size: u64) -> String {
     let sha256 = "c".repeat(64);
     let row = format!(
-        "'{SNAPSHOT}/pool/main/k/krb5-config/krb5-config_2.7_all.deb' krb5-config_2.7_all.deb 2000 MD5Sum:{}\n",
+        "'{SNAPSHOT}/pool/main/k/krb5-config/{SHARED_FILE}' {SHARED_FILE} {size} MD5Sum:{}\n",
         md5_of(&sha256)
     );
     let record = format!(
         "\nPackage: krb5-config\nVersion: 2.7\nArchitecture: all\n\
-         Filename: pool/main/k/krb5-config/krb5-config_2.7_all.deb\nSize: 2000\n\
+         Filename: pool/main/k/krb5-config/{SHARED_FILE}\nSize: {size}\n\
          MD5sum: {}\nSHA256: {sha256}\n",
         md5_of(&sha256)
     );
-    let (target, dir) = run_dir("shared");
-    let mut run = FakeRun::strict();
     for (arch, uris) in [(Arch::Amd64, AMD64), (Arch::Arm64, ARM64)] {
         run.script("inspect base image", no_such_image());
         run.script_ok(&["pull image", "start builder"]);
         script_synthetic_trust(
-            &mut run,
-            &definition,
+            run,
+            definition,
             arch,
             &(packages(arch).to_owned() + &record),
         );
         run.script("apt-get print uris", ok(format!("{uris}{row}").as_bytes()));
     }
+    sha256
+}
+
+#[test]
+fn pin_resolves_an_architecture_independent_package_once_as_all() {
+    let definition = fixture_definition();
+    let (target, dir) = run_dir("shared");
+    let mut run = FakeRun::strict();
+    let sha256 = script_shared_package(&mut run, &definition, 2000);
 
     let packages = pin(&mut run, &definition, &dir, &mut State::default()).unwrap();
     let rendered = render(&without_packages(), &packages);
@@ -586,6 +623,49 @@ fn pin_resolves_an_architecture_independent_package_once_as_all() {
         [Arch::Amd64, Arch::Arm64]
     );
     assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn pin_package_at_the_package_limit_is_pinned() {
+    let definition = fixture_definition();
+    let (target, dir) = run_dir("at-limit");
+    let mut run = FakeRun::strict();
+    let sha256 = script_shared_package(&mut run, &definition, PACKAGE_LIMIT);
+
+    let packages = pin(&mut run, &definition, &dir, &mut State::default()).unwrap();
+
+    assert_eq!(
+        packages
+            .iter()
+            .filter(|pin| pin.name == "krb5-config")
+            .map(|pin| (pin.arch, pin.sha256.to_string()))
+            .collect::<Vec<_>>(),
+        [(Arch::Amd64, sha256.clone()), (Arch::Arm64, sha256)]
+    );
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn pin_package_over_the_package_limit_is_refused_naming_its_size_and_the_limit() {
+    let definition = fixture_definition();
+    let (target, dir) = run_dir("over-limit");
+    let mut run = FakeRun::strict();
+    let size = PACKAGE_LIMIT + 1;
+    script_shared_package(&mut run, &definition, size);
+
+    let refused = pin(&mut run, &definition, &dir, &mut State::default())
+        .map(|_| ())
+        .map_err(|failure| failure.to_string());
+
+    assert_eq!(
+        refused,
+        Err(format!(
+            "the signed index lists {SHARED_FILE} as {size} bytes, more than the \
+             {PACKAGE_LIMIT} the cell downloads"
+        ))
+    );
     fs::remove_dir_all(&target).unwrap();
 }
 

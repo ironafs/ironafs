@@ -17,6 +17,7 @@ use super::definition::{
     is_package_name, pool_arch,
 };
 use super::index::{Index, Unbound};
+use super::install::{over_package_limit, write_too_large};
 use super::runtime::{Run, Step, checked_output};
 use super::state::{RunDir, State};
 
@@ -59,9 +60,9 @@ pub(crate) struct Resolved {
 }
 
 /// One way a printed package is not bound to exactly one record of the
-/// signed index; `file` is `<name>_<version>_<architecture>.deb` built
-/// from the row's decoded fields, with an epoch's colon written as `:`
-/// where apt prints `%3a`.
+/// signed index, or is bound to one the installer refuses; `file` is
+/// `<name>_<version>_<architecture>.deb` built from the row's decoded
+/// fields, with an epoch's colon written as `:` where apt prints `%3a`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum BindError {
     /// apt printed a second row for a package it already printed, by name,
@@ -86,6 +87,10 @@ pub(crate) enum BindError {
         file: String,
         algorithm: &'static str,
     },
+    /// The record lists the package as `size` bytes, more than
+    /// [`PACKAGE_LIMIT`](super::install::PACKAGE_LIMIT), so the installer
+    /// would refuse it.
+    TooLarge { file: String, size: u64 },
     /// An architecture-independent package is not in both architectures'
     /// closures, or not as the same build.
     SharedDiffers { package: String },
@@ -124,6 +129,7 @@ impl fmt::Display for BindError {
                 formatter,
                 "the {algorithm} apt printed for {file} differs from the signed index's"
             ),
+            Self::TooLarge { file, size } => write_too_large(formatter, file, *size),
             Self::SharedDiffers { package } => write!(
                 formatter,
                 "the architecture-independent package {package} differs between the \
@@ -209,14 +215,18 @@ fn printed(line: &str, base_url: &str) -> Option<Printed> {
 /// for `arch`: the record is selected by exact name, version and
 /// architecture, and must have the printed pool file name and size, a
 /// SHA-256, and the printed hash. The resolved size and SHA-256 are the
-/// record's. An MD5 only ever rejects: it never selects a record or
-/// authenticates a file. The package named `reserved`, the bootstrap's CA
-/// package, may not be in the closure at all.
+/// record's, and the record's size may not be over
+/// [`PACKAGE_LIMIT`](super::install::PACKAGE_LIMIT)
+/// ([`over_package_limit`]), which the installer refuses. An MD5 only ever
+/// rejects: it never selects a record or authenticates a file. The package
+/// named `reserved`, the bootstrap's CA package, may not be in the closure
+/// at all.
 ///
 /// # Errors
 ///
 /// Returns [`Failure::Bind`] for the first package that is printed twice,
-/// is the reserved package or for another architecture, or is not bound.
+/// is the reserved package or for another architecture, is not bound, or
+/// is bound to a record over [`PACKAGE_LIMIT`](super::install::PACKAGE_LIMIT).
 pub(crate) fn resolve(
     printed: &[Printed],
     index: &Index,
@@ -270,6 +280,12 @@ pub(crate) fn resolve(
         };
         if !matches {
             return Err(bind(BindError::HashDiffers { file, algorithm }));
+        }
+        if over_package_limit(record.size) {
+            return Err(bind(BindError::TooLarge {
+                file,
+                size: record.size,
+            }));
         }
         resolved.push(Resolved {
             name: row.name.clone(),
@@ -350,7 +366,10 @@ fn percent_decode(text: &str) -> Option<String> {
 ///
 /// Returns the first failed step or check. A print step that exits
 /// nonzero is [`Failure::Step`]; output on the error stream of one that
-/// exits zero is [`Failure::Stderr`].
+/// exits zero is [`Failure::Stderr`]. A package that is not bound to the
+/// signed index, or whose signed record is over
+/// [`PACKAGE_LIMIT`](super::install::PACKAGE_LIMIT), is [`Failure::Bind`]
+/// ([`resolve`]).
 pub(crate) fn pin(
     run: &mut impl Run,
     def: &Definition,

@@ -81,7 +81,8 @@ pub(crate) enum Failure {
     /// The snapshot's signed index does not authenticate what was asked
     /// of it.
     Index(IndexError),
-    /// A package apt would fetch is not bound to the signed index.
+    /// A package apt would fetch is not bound to exactly one record of the
+    /// signed index, or is bound to one the installer refuses.
     Bind(BindError),
     /// A step whose error stream must stay empty printed on it; the first
     /// line.
