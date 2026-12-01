@@ -54,7 +54,7 @@ after it.
   rules 1, 9 and 15 by number and state only their own duty; none
   restates the trust rule. The specification and testing guides are
   left as `main` has them: which of their duties apply to repository
-  automation's readers is the [testing automation issue]'s (Follow-ups).
+  automation's readers is #288's (Follow-ups).
 
 ## Decision on 2026-11-29
 
@@ -85,6 +85,10 @@ round 1, and verification 2 covers fix round 2.
 | Verification of fix round 4, by the owner's departure | `codex`, the read's session resumed | `gpt-6.2-sol`, xhigh | `6109524..4749aef` | FAIL, 5 majors, 3 minors |
 | Whole-change read (§3 step 8), by the owner's departure | `codex`, fresh session | `gpt-6.2-sol`, xhigh | base `15e3f40`, head `804bc35`, tree `9adb6522` | FAIL, 1 blocker, 4 majors, 2 minors |
 | Whole-change read (§3 step 8) and scoped verification of fix rounds 5 and 6, by the owner's departure | `codex`, fresh session | `gpt-6.2-sol`, xhigh | base `15e3f40`, head `5e08f8f`, tree `b7a7c073`; fix rounds `8d22c8c..804bc35` and `804bc35..5e08f8f` | FAIL, 1 blocker, 3 majors, 3 minors |
+| Verification of fix round 7, by the owner's departure | `codex`, the same session resumed | `gpt-6.2-sol`, xhigh | `5e08f8f..fca5442` | FAIL, 1 major, 4 minors |
+| Verification of fix round 8, by the owner's departure | `codex`, the same session resumed | `gpt-6.2-sol`, xhigh | `fca5442..6dc3c8c` | FAIL, 2 majors and 1 major partly fixed, 1 minor |
+| Verification of fix round 9, by the owner's departure | `codex`, the same session resumed | `gpt-6.2-sol`, xhigh | `6dc3c8c..a20a9ac` | FAIL, 1 major partly fixed |
+| Refutation seat on deferring that major to #288, by the owner's departure | `deepseek`, fresh session | `deepseek-flash`, max | the ruling, at `e36b6e4` | The deferral stands, with conditions |
 
 ## Findings and dispositions
 
@@ -538,8 +542,8 @@ and their dispositions are in the next section.
 | Blocker: fix round 6 began before fix round 5's scoped verification | Fix round 6's sequencing, other (merge gate) | Settled by the owner's acceptance of the departure (above). No text change can make the order other than it was. |
 | Major: the lock-file exception admits registry-influenced fields as trusted | Fix round 2 (`0fa2d1d`), restated in fix round 6 (`0f7614b`), contract | Fixed by removal. `docs/coding-standards.md:35-37` (a lock file's registry fields are registry data), `:50-55` (registry data never trusted, no exception), `:64-69` (the `cargo metadata` example drops its lock-file comparison). Source check above: no reader parses a lock file. |
 | Major: the VFS name validator's reaching seed and invariant assertion are not accounted for | Pre-existing gap, made a rule 15 requirement by this change, other (conformance of code this change does not edit) | Mapped to #248 (source check above); Follow-ups names it. |
-| Major: testing §5.4 imposes a seed at the cap and D9 on automation targets | Fix round 1's §5.2.1 scope paragraph, rewritten in fix round 6, contract | Fixed by restoring `docs/specs/testing.md` to `main`'s text, so this change no longer sends automation formats anywhere from the guide; the question goes to the [testing automation issue] (Follow-ups). |
-| Minor: the specification guide's pointer drops item 6's traceability duty | Fix round 6 (`0f7614b`), contract | Fixed by restoring `docs/specs/README.md` to `main`'s text; the pointer is gone. The traceability question is criterion 3 of the [testing automation issue]. |
+| Major: testing §5.4 imposes a seed at the cap and D9 on automation targets | Fix round 1's §5.2.1 scope paragraph, rewritten in fix round 6, contract | Restoring `docs/specs/testing.md` to `main`'s text removed this change's paragraph, so the change no longer sends automation formats anywhere from the guide. It did not remove D9's cap-plus-one bound, which the verification of fix round 9 found again. Deferred to #288 (the deferral, below). |
+| Minor: the specification guide's pointer drops item 6's traceability duty | Fix round 6 (`0f7614b`), contract | Fixed by restoring `docs/specs/README.md` to `main`'s text; the pointer is gone. The traceability question is criterion 4 of #288, which confirms the specification guide's citation rules keep it. |
 | Minor: the pin example says the committed rows came from apt output | Fix round 6 (`0f7614b`), contract | Fixed: `docs/coding-standards.md:56-60` states only that `cell pin` renders rows from apt's package list with SHA-256 from the signed index and parses them with the reader before anything is committed (source check above). |
 | Minor: the record says CI builds the checker from the pull request's own checkout | Fix round 4's record, other (review record) | Fixed in the judgement section's corrected paragraph (source check above). |
 | Still partly: the run-state major's step 7 route | Fix round 3's record, other (review record) | Unchanged: a departure the owner has not ruled on; it goes in the merge packet. |
@@ -645,6 +649,53 @@ before it stands. No repository-automation fuzz target exists yet, so
 no work in the tree is wrong under either answer; the issues that would
 add one (#268, #270, #271) are to be blocked by it.
 
+### The deferral to #288
+
+The verification of fix round 9 left one major, D9's engine bound for a
+format with no cap. Tags: pre-existing in D9 (`main`'s "the message cap
+plus one"), which fix round 7 kept by restoring the testing guide to
+`main`'s text, and which round 1's "Fixed" disposition above had
+overstated; kind, missing mechanism. The controller deferred it to #288
+(above).
+
+**The refutation seat.** A fresh DeepSeek session (`deepseek-flash`, max,
+at `e36b6e4`) attacked the ruling, under the owner's departure, since
+every available family has text in the change. The owner gave permission
+for it to run at peak hours ("Run now", 2026-11-30). It ruled that the
+deferral stands, with conditions: rule 15 states no bound for an uncapped
+format, so it neither says anything wrong nor contradicts D9; the gap is
+D9's and predates this change; no fuzz target in the tree, all three of
+them client targets, is wrong under any plausible answer, and this
+change's wording would not have to change. Its conditions, and how each
+is met:
+
+1. File the issue, put its number in this record and link it as blocking
+   #268, #270 and #271 before this change lands: done (#288).
+2. Make D9's decision general to any format with no cap, and link a
+   future issue for the client's pin decoder (ADR 0004 O47.3) when one is
+   filed: #288's Outcome covers any target whose format has no
+   whole-format cap, and its header says the future link.
+3. Tag the finding and correct the earlier "Fixed": done above.
+4. Name the validator example for §5.4: #288 names #248's
+   `ironafs-vfs_name_linux`.
+
+**#288's brief review** (`docs/workflow.md` §3 step 3; two non-author
+families on each revision, pinned by sha256 prefix):
+
+| Revision | Seat | Result |
+|---|---|---|
+| 1 (`issue-testing-automation-v1`) | `glm-5.4`, high | FAIL, 5 majors, 9 minors (three of its premises false at source) |
+| 1 | `deepseek-flash`, max | FAIL, 3 majors and 1 conditional major, 7 minors |
+| 2 (`a39cacd0bcfc`), fix round 1, rescoped | `glm-5.4`, high | PASS, 4 minors and a note |
+| 2 | `deepseek-flash`, max, by the owner's permission at peak hours | FAIL, 2 majors, 6 minors |
+| 3 (`49be4082aaa8`), fix round 2 | `glm-5.4`, high, the same session | PASS, no findings |
+| 3 | `deepseek-flash`, max, the same session, by the owner's permission at peak hours | PASS, 3 minors |
+
+The three minors were fixed in revision 4 (`39110567302f`) and the rounds
+stopped. The controller rejected one premise of a revision 1 finding on
+evidence (ADR 0004 O47.3's "pin" decoder is the client's, not the test
+cell's pin file); both seats agreed in their verifications.
+
 ## Follow-ups
 
 Coverage that rule 15 asks for and the code does not yet have is each
@@ -682,13 +733,15 @@ tests as well as a fuzz target, or the reader already has property tests.
   Filed 2026-11-29. Fix round 7 asked for a new issue here, to be
   listed as "[vfs name fuzz issue]"; the search before drafting found
   #248, so none is drafted.
-- [testing automation issue]. Which duties of the testing guide
-  (§5.1 point 6, §5.2.1, §5.4's fuzz row) and of the specification
-  guide's list apply to repository automation's readers and targets,
-  including the evidence a target of an uncapped format can give and
-  the ADR-invariant traceability duty. Blocked by this change and #245.
-  It is filed, with the owner's approval of its text, before this change
-  lands, and its number then replaces the placeholder.
+- #288. The testing guide's D9 engine bound for any target whose format
+  has no whole-format cap, and whether a reader's size gate counts as a
+  cap; the reading of §5.1 point 6 and every item of §5.2.1 for a
+  repository-automation codec; and §5.4's fuzz row, so that it agrees
+  with rule 15 and every target has both planted failures in a form it
+  can show. It also confirms the specification guide's citation rules
+  keep the ADR-invariant traceability duty. Blocked by this change and
+  #245; it blocks #268, #270 and #271. Filed 2026-11-30 with the owner's
+  approval of its text.
 - Owner. The one-line scope edit at `CLAUDE.md:17` for the `wire-format`
   skill is the owner's to make.
 
@@ -744,13 +797,21 @@ Assisted-by: glm:glm-5.4
 Assisted-by: deepseek:deepseek-flash
 ```
 
-No `AI-Reviewed-by` line is proposed yet. GLM's and DeepSeek's last
+No `AI-Reviewed-by` line is in the block yet. GLM's and DeepSeek's last
 verdicts are at `0fa2d1d`; fix rounds 3 to 5 changed the text since,
 partly in reply to the other seat's findings, so neither verdict covers
-the final tree under ADR 0002. The codex session's verification of fix
-round 4 failed, and so did the fresh whole-change reads at `804bc35`
-and `5e08f8f`. Credit waits on that session's scoped verification of fix
-round 7, under the owner's departure, and the line it earns, if any, is
-added with that result.
+the final tree under ADR 0002.
+
+The proposed line is `AI-Reviewed-by: codex:gpt-6.2-sol`, for the
+owner's ruling. The codex session's last verdict, the verification of
+fix round 9 (`6dc3c8c..a20a9ac`), follows its whole-change read at
+`5e08f8f` and its verifications of rounds 7 and 8; every commit after
+`a20a9ac` changes only this record. That verdict was FAIL on one major,
+which the refutation seat's deferral to #288 closed (above), and it left
+nothing else open. ADR 0002 credits a seat whose final verdict covers the
+landed tree; whether a verdict whose one major closed by a deferral
+counts, from a family with text in the change seated by the owner's
+departure, is the owner's to rule. Without any line, the trailer check
+on `main` fails for a class P change.
 
 Written by codex:gpt-6.2-sol for the maintainer, with edits from claude-code:claude-opus-5-5.
