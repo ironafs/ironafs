@@ -1012,11 +1012,17 @@ code under `crates/xtask/src/cell/` and two review records). The merge
 re-check on the merged tree: none of the 12 paths `main` changed is a
 contract this ADR relies on or a place its sweep restates a rule; the
 43 keys of the pre-landing sweep, searched at `15e3f40` and `8b36738`
-over those paths, give the same line counts (40 lines in all, every one
-in another sense, such as "supported"). This change's own diff against
-the new base is unchanged apart from the index rows, so the two
-verifications that closed the gate still cover it, and the credit above
-stands; this entry is review-only bookkeeping (ADR 0002).
+over those paths, give the same counts: 40 hits summed over the keys,
+on 29 distinct lines, at each revision. None states a rule this ADR
+changes: some use a key in another sense (such as "supported"), and
+some are references, such as the pointer to ADR 0001 in
+`crates/xtask/src/cell.rs` and the index rows naming ADR 0004's review
+records. This change's own diff against the new base is unchanged apart
+from the index rows, so the two verifications that closed the gate
+still cover it, and the credit above stands. The refreshed pins are
+those of the merge packet: base `8b36738`, the head that carries this
+entry, and its tree. This entry and its later corrections are
+review-only bookkeeping (ADR 0002).
 
 **Found while proposing.** On `main` at `8c0cbad`, the FUSE codec's use
 of E70 and E71 for its layouts and of E74 for names and numbers (since
@@ -1834,7 +1840,8 @@ Later runs, not covered by these checks:
   `15e3f40..1dd2386` and `15e3f40..b57d6c4`; and the third reader's
   verification of fix round 7, `f15c018..bc6da05`, in that reader's
   session. What each opened beyond its range is not recorded. With
-  GPT's 8 checked runs, 14 GPT review-seat runs in all;
+  GPT's 8 checked runs, 14 GPT review-seat runs before fix round 10's
+  verification, 15 with it;
 - 4 Claude Sonnet subagent readers of the candidate comparison: the 45
   paths of `cbfe22d..5a07493`, read in full at `5a07493`;
 - DeepSeek Flash, max: the refutation run on H5, which read the
