@@ -15,8 +15,12 @@ subagent, from the issue's brief); no other family's text is in it.
 | First review, with the §3a consistency pass | `glm:glm-5.4` high, review mode, read-only, on a clone of the head | `15e3f40..4d60a69` | PASS, one minor |
 | Whole-change read (`docs/workflow.md` §3 step 8), owed by the merge of `main`; a fresh session | `glm:glm-5.4` high, review mode, read-only, on a clone of the head | `1161f28..4fca532` | PASS, no findings |
 
-The lane log attests the served model, the effort, 47 turns and the check
-code. The minor (below) was fixed in `c3f696f`, a doc comment only; under
+The lane logs attest the served model, the effort and the check code of
+both: 47 turns for the first review, 40 for the whole-change read. The
+whole-change read pinned the base `1161f28`, the head `4fca532` and its
+tree `8c567225c8c3` (the squash candidate then), and read the full diff of
+`crates/xtask/src/cell.rs`, `install.rs`, `pin.rs`, their tests, this
+record and its index row. The minor (below) was fixed in `c3f696f`, a doc comment only; under
 ADR 0002 as amended by ADR 0003, a recorded fix of the seat's own minor
 finding needs no new review.
 
