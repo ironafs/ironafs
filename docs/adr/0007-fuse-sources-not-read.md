@@ -406,11 +406,20 @@ headroom.
 | Fix round 7, verification, in the session of GLM's round 6 verification | GLM | `f15c018..bc6da05` | PASS (0, 0, 2) |
 | Fix round 8 (record only, owner-permitted), check | GLM | `bc6da05..1dd2386` | PASS (0, 0, 3) |
 | Whole-change read, fourth fresh session | codex | `15e3f40..1dd2386`, tree `227af2e3` | FAIL (0, 4, 2), uncalibrated on IronAFS |
+| Fix round 9 (owner-permitted), check | GLM | `1dd2386..b57d6c4` | PASS (0, 0, 3) |
+| Whole-change read, fifth fresh session | codex | `15e3f40..b57d6c4`, tree `0ba4605d` | FAIL (0, 2, 2), uncalibrated on IronAFS |
+| Fix round 10 (owner-permitted), verification by the fifth whole-change reader, in that read's session; closes step 8's gate by the owner's decision (below) | codex | `b57d6c4` to fix round 10's head | recorded with the merge |
+| Fix round 10, verification; closes the gate with the row above | GLM | `b57d6c4` to fix round 10's head | recorded with the merge |
 
-Fix round 9 (owner-permitted) answers the last two rows' findings. The
-reads after it, a fresh whole-change read and a GLM check of the round's
-diff, are recorded with the merge, not in this text. Every other part of
-this section that mentions them points here.
+Fix round 9 (owner-permitted) answers the findings of the fourth
+whole-change read and of GLM's check of fix round 8; fix round 10
+(owner-permitted) answers those of GLM's check of fix round 9 and of
+the fifth whole-change read. No whole-change read follows fix round 10:
+by the owner's decision of 2026-11-30 (below), a named departure from
+`docs/workflow.md` §3, step 8, the gate closes on the last two rows,
+two verifications of round 10's diff. Their results are recorded with
+the merge, not in this text. Every other part of this section that
+mentions the reads after the last fix round points here.
 
 The rows after the first whole-change read ran on the same models and
 effort as the rows above them for the same seat (GLM 5.4, high; GPT-6.2
@@ -419,7 +428,8 @@ recorded here. The second and third whole-change reads' pins (base,
 head and tree) are those their briefs gave, from the controller's
 retained round records. The fourth read's pins, and the range of GLM's
 check of fix round 8, are those given with their findings to fix
-round 9.
+round 9; the fifth read's pins, and the range of GLM's check of fix
+round 9, are those given with their findings to fix round 10.
 
 **How the findings are tagged.** Each finding below carries its
 severity, its origin and its kind (`docs/workflow.md` §3, step 7).
@@ -447,7 +457,10 @@ concluded fix round, the verifying seats were given the round's diff
 retained round records hold each seat's brief; this record establishes
 what those briefs gave (the range and the findings answered) and each
 seat's verdict, but not the seats' own reading beyond what their outputs
-cite. The question each brief put is not recorded here. What each
+cite. The question each brief put is not recorded here. The per-fix
+evidence each verifying seat received beyond the diff and the findings
+was not retained, and the owner accepted the round record as it stands
+with that gap (the owner's disposition of 2026-11-30, below). What each
 seat's verdict says about each answered finding, from the controller's
 retained round records; where a seat's output gives no verdict on a
 finding, it is said here that none is recorded:
@@ -499,12 +512,19 @@ FAIL: its review major on
 - fix round 8, `bc6da05..1dd2386`: GLM, PASS, with three new minors;
   it marks both of its own round 7 minors fixed. The fourth
   whole-change read, FAIL, four majors and two minors (below); its
-  verdict on each earlier finding is not recorded.
+  verdict on each earlier finding is not recorded;
+- fix round 9, `1dd2386..b57d6c4`: GLM, PASS, with three new minors
+  (below); its verdict on each answered finding is not in the findings
+  given to fix round 10. The fifth whole-change read, FAIL, two majors
+  and two minors (below); its verdict on each earlier finding is not
+  recorded.
 
 Fix round 9's evidence is its corrected text and the owner's ruling on
-E74 (below). The reads after it are recorded with the merge ("Review
-rounds", above). The briefs themselves are held with the maintainer's
-records, not here.
+E74 (below). Fix round 10's is its corrected text, the owner's ruling on
+E74, the owner's decision of 2026-11-30 (below) and the source checks
+its entries name; its verifications are recorded with the merge
+("Review rounds", above). The briefs themselves are held with the
+maintainer's records, not here.
 
 **Findings and their dispositions,** by round:
 
@@ -568,7 +588,11 @@ records, not here.
   other interface definitions implicit (major, *new in round 2*: decision
   3 was written in that round, contract); no search for N31 or ADR
   0004's number (major, *new in round 2*, the searches decision 3 needs,
-  record), fixed in round 3; three minors (read categories, record;
+  record), partly fixed in round 3, which added the nine N31 searches,
+  and closed in round 4, which added the ADR 0004 number searches (the
+  hit groups round 4 wrote are a separate finding, fix round 4, below;
+  correction, fix round 10: this entry said "fixed in round 3"); three
+  minors (read categories, record;
   E74's role, consistency; A1's wording, record; origin not recorded),
   fixed in round 3.
 - **Fix round 3.** GLM: the seven annotated specifications recorded as
@@ -703,13 +727,20 @@ records, not here.
 - **Fix round 7's reads.** The third whole-change reader's verification:
   one major, that step 8 owes a fresh whole-change read after a change
   of substance (*carried* from item 1, record), and one minor
-  (*carried* from item 4, record): the record called the earlier rounds
+  (*new in round 7*, record): the record called the earlier rounds
   concluded without saying that the retained records establish only the
   diff, the findings answered and the verdicts, not what each seat
-  received. GLM's verification: two minors, both *raised*, record: fix
-  round 1's "none was raised again" read against the next bullet, and
-  the third read's tree was not recorded. Fix round 8 fixed all three
-  (from the controller's retained round records).
+  received. GLM's verification: two minors, both *new in round 7*,
+  record: fix round 1's "none was raised again" read against the next
+  bullet, and the third read's tree was not recorded. Fix round 8 fixed
+  all three (from the controller's retained round records). Correction
+  (fix round 10): fix round 9 tagged the first of the three minors
+  *carried* from item 4, which is criterion 3's record, and the other
+  two *raised*. Checked by fix round 10's author with `git grep` at
+  `f15c018` and `bc6da05`: the words "concluded fix round", "none was
+  raised again" and the table row of the third whole-change read are
+  each absent at `f15c018` and present at `bc6da05`, so each minor lies
+  in text fix round 7 wrote.
 - **Fix round 8** (record only; the owner's permission below). GLM's
   check, three minors, each *new in round 8*, kind record: round 7's
   three minors were counted but not named; "same session" in GLM's
@@ -748,6 +779,51 @@ records, not here.
   a dated note at ADR 0004, part 2, Context point 9 and at L2's "Why",
   each pointing to #287, with the rule's text unchanged; the squash
   message.
+- **Fix round 9's reads.** GLM's check, PASS, three minors, each *new
+  in round 9*, kind record, in text fix round 9 wrote (its naming of
+  round 7's minors, its convergence sentence, absent at `1dd2386` by
+  `git grep`, and its own paths entry): the first of round 7's minors
+  was tagged *carried* from item 4, which is criterion 3's record; the
+  convergence note said the origins of round 7's three minors were not
+  established, while the round 7 entry gave tags for them; the paths
+  entry for fix rounds 8 and 9 said each changed passage adds nothing decision 1,
+  point 2, and the ruling do not say, though the notes in ADR 0004, part
+  2, add a pointer to #287, which neither says. The fifth whole-change
+  read (GPT): `AGENTS.md`, `CONTRIBUTING.md` and `docs/specs/README.md`,
+  rule 3, describe the registered UAPI tree as headers and manifests
+  without the owner's ruling that it includes its directory layout, and
+  "Per actor, by revision" stops at fix round 7 (major, *new in round
+  9*: the guidance is fix rounds 6 and 7's text, and round 9 recorded
+  the ruling without carrying it there; consistency and record); the
+  record calls the fix rounds concluded while it establishes only that
+  the verifying seats received the diff and the findings, not the
+  source or disposition behind each fix, and it leaves out the
+  controller's requests and recommendations for rounds past the second
+  (major, *carried* from item 2, through the third read's major on the
+  round record and round 7's minor; record); criterion 4's later-runs
+  list leaves out the controller's candidate searches at `5a07493` and
+  its N31 source check in fix round 7 (minor, record; origin not
+  established: the list is fix round 6's text, extended in rounds 7 and
+  9); the round 2 entry closed the search major in round 3, though the
+  ADR 0004 number searches came in round 4 (minor, record; the entry's
+  tagged form is fix round 6's text, by `git grep` at `6e3cf75` and
+  `f15c018`; whether its closure round is older was not checked).
+- **Fix round 10** (the owner's permission and decision below),
+  dispositions, in the same order. GLM's minors: the three minors of
+  round 7's reads carry their origins after a source check, with a
+  correction note (above); the convergence note counts them under round
+  7 and drops the sentence; "Fix rounds 8 to 10's paths" (below) scopes
+  round 9's sentence to row E74 and the codec's section 5.7, and checks
+  the ADR 0004 notes against #287's disposition. The fifth read's:
+  `AGENTS.md`, `CONTRIBUTING.md` and `docs/specs/README.md`, rule 3's
+  FUSE source bullet, name the tree's directory layout by the owner's
+  ruling, each in its file's voice, and rule 3's bullet on N31 (decision
+  3) and rule 14 are unchanged; "Per actor, by revision", rows A and H,
+  run through fix round 10; the record-evidence major is closed by the
+  owner's disposition (below), not by recovered evidence; criterion 4's
+  later-runs list names the controller's two later runs, and the squash
+  message follows it; the round 2 entry, with a correction note
+  (above).
 
 **Convergence.** Majors per round, GPT and GLM: 7 and 1 at review; 2 and
 none after round 1; 2 and none after round 2; 1 and 2 after round 3; 1
@@ -759,25 +835,28 @@ two majors; after fix round 6, the third found no blocker and five
 majors, and GLM's verification none; after fix round 7, the third
 reader's verification one major (step 8's gate), and GLM's none; after
 fix round 8, GLM's check none, and the fourth whole-change read no
-blocker and four majors. Open confirmed findings of kind contract, by
-the tags above: 2 at review (the interface-definition rule; Q1 and Q4);
+blocker and four majors; after fix round 9, GLM's check none, and the
+fifth whole-change read no blocker and two majors. Open confirmed
+findings of kind contract, by the tags above: 2 at review (the interface-definition rule; Q1 and Q4);
 1 after round 1 (N31, by reading); 1 after round 2 (decision 3's
 wording); none after rounds 3, 4 and 5; 2 at the first whole-change
 read (H4, H6); none at the second; 1 at the third (the supersession
 summary, which fix round 7 answers with the owner's wording); none at
 round 7's verifications, as far as their named findings show; 1 at the
 fourth (E74's directory listing, which fix round 9 answers with the
-owner's ruling, not a decision edit). No finding of kind correctness
-was recorded in any round. Introduced by each latest fix, by the tags
+owner's ruling, not a decision edit); none at the fifth. No finding of
+kind correctness was recorded in any round. Introduced by each latest fix, by the tags
 above: round 1, four (one major, three minors); round 2, five (two
 majors, three minors); round 3, four (one major, three minors); round 4,
 three (one major, two minors); the fix of the whole-change read's
 findings, two majors and one minor (items 3, 4 and part of 9); round 6,
 three majors (the third, E74's attribution, found by the fourth read)
 and seven minors (GPT's minor and GLM's matching one counted once);
-round 7, two majors (both found by the fourth read); round 8, three
-minors. The origins of the three minors that round 7's verifications
-counted are not established. For round 5, no recorded finding has an origin in that round.
+round 7, two majors (both found by the fourth read) and three minors
+(found by its verifications; their origins as corrected in fix round
+10, above); round 8, three minors; round 9, one major (found by the
+fifth read) and three minors (found by GLM's check). For round 5, no
+recorded finding has an origin in that round.
 The kinds narrowed from rules and decisions (rounds 1 to 3) to the
 record's description of its own searches (rounds 4 and 5). The
 whole-change reads then found gaps in the record of the review, the
@@ -789,7 +868,10 @@ The third read's majors are the supersession summary (contract), the
 LSEEK entry (consistency), and three on the record. The fourth read's
 majors are E74's directory listing (contract), the #287 deferral in ADR
 0004, part 2 (consistency), and two on the record, both in text that
-fix round 7 wrote about reads still to come.
+fix round 7 wrote about reads still to come. The fifth read's majors
+are the ruling's sweep into the general source guidance (consistency
+and record) and the round record's evidence (record), which the owner
+closed by disposition.
 
 **The owner's permissions and decisions,** verbatim, all 2026-11-30:
 
@@ -826,7 +908,13 @@ fix round 7 wrote about reads still to come.
   this section's record, written last and made consistent; the
   acceptance evidence, convergence note and criterion 4 inventory, with
   the minors named; the dated notes in ADR 0004, part 2; and E74 under
-  the ruling (below).
+  the ruling (below);
+- fix round 10, after the fifth whole-change read and GLM's check of
+  round 9: "permit round 10 on ADR 0007; accept the round record's
+  stated evidence gap; close the gate with GPT and GLM verifying round
+  10's diff instead of a sixth whole-change read". The permission covers
+  this one round; the rest of the answer is the disposition and the
+  departure below.
 
 "(Recommended)" marks the option the controller recommended. For fix
 rounds 3 to 8 and the fix of the whole-change read's findings, the
@@ -835,8 +923,33 @@ option, above, aside), and the convergence evidence the request cited
 are not in the controller's retained round records: they are not
 established here. For fix round 9, the proposal's four parts are as its
 author's brief gives them; the convergence evidence the request cited
-is not recorded. The convergence each request could rest on is the
-per-round data above, as it stood before that round.
+is not recorded. For fix round 10, its author's brief gives the owner's
+answer and the fixes; the controller's request, its recommendation and
+the convergence evidence it cited are not recorded here. The
+convergence each request could rest on is the per-round data above, as
+it stood before that round.
+
+**The owner's disposition of the evidence gap, and a departure from
+step 8** (2026-11-30, with fix round 10's permission, above):
+
+1. *The evidence gap.* The per-fix evidence each verifying seat
+   received, and the controller's requests and recommendations for fix
+   rounds 3 to 7, were not retained. The owner accepts the round record
+   as it stands, with that gap. This closes the fifth whole-change
+   read's second major by disposition, not by recovered evidence. The
+   paragraph above also records as missing fix round 8's request, and
+   that of the unnumbered fix of the whole-change read's findings; the
+   disposition as given names neither separately.
+2. *A named departure from `docs/workflow.md` §3, step 8.* Step 8
+   repeats the whole-change read in a fresh session when the
+   substantive diff changes, and fix round 10 changes text outside this
+   section. The whole-change read is not repeated after fix round 10.
+   Instead, by the owner's choice, two seats verify round 10's diff:
+   the fifth whole-change reader (GPT-6.2 Sol, high), in that read's
+   session, and GLM 5.4, high. The gate closes on those two
+   verifications, whose results are recorded with the merge ("Review
+   rounds", above). The reason: each fresh read found the record one
+   step behind the latest round, and fix round 10 changes no decision.
 
 **The owner's ruling on E74** (2026-11-30, with fix round 9's
 permission; a ruling, not a decision edit). "The kernel's UAPI tree as
@@ -871,13 +984,16 @@ This file's SHA-256 at `bc1a394`:
 `2f83de12b79048ea85fa5d0fdd2d2fdf35f2c0be2b25e214ae1113ff7473b5d5`.
 
 **Credit.** No passing verdict of a required seat in this text covers
-the tree of fix round 9. GLM's last verdicts, PASSes, cover
-`f15c018..bc6da05` and `bc6da05..1dd2386`; all four of GPT's
-whole-change reads are FAILs, and its verification of fix round 7 is a
-FAIL on step 8's gate alone. Fix round 9 changes text outside this
-section (row E74, the codec's section 5.7 and ADR 0004, part 2), so
-step 8 requires a fresh whole-change read of the final tree; the reads
-after fix round 9 are recorded with the merge ("Review rounds", above).
+the tree of fix round 10. GLM's last verdicts, PASSes, cover
+`f15c018..bc6da05`, `bc6da05..1dd2386` and `1dd2386..b57d6c4`; all five
+of GPT's whole-change reads are FAILs, and its verification of fix
+round 7 is a FAIL on step 8's gate alone. Fix round 10 changes text
+outside this section (`AGENTS.md`, `CONTRIBUTING.md` and
+`docs/specs/README.md`, rule 3), which under step 8 would require a
+fresh whole-change read of the final tree; by the owner's departure
+(above), the gate closes instead on the two verifications of round 10's
+diff, by the fifth whole-change reader in that read's session and by
+GLM, recorded with the merge ("Review rounds", above).
 `AI-Reviewed-by` names only a seat whose verdict passes and covers the
 landed tree (ADR 0002); this text names no such verdict, and the squash
 message names no reviewer credit until one exists.
@@ -1158,12 +1274,12 @@ Each edit is in the file's own voice. Accepted with this ADR on
 
 | File | Put there by | What it states or points to | Disposition |
 |---|---|---|---|
-| `AGENTS.md` | S, K, D | R1, R2, R3, P: "Don't copy" and the "Start here" pointer | Updated: the "Don't copy" rule gains the two sources, the no-read rule, the allowed sources and measurement; "Start here" points to ADR 0007 too |
-| `CONTRIBUTING.md` | S, K, D | R1, R2, R3, P: "Don't copy" | Updated: the stricter rule for the two sources, with their files, functions and internal identifiers named in no IronAFS text; people who know the kernel's FUSE code stay welcome |
+| `AGENTS.md` | S, K, D | R1, R2, R3, P: "Don't copy" and the "Start here" pointer | Updated: the "Don't copy" rule gains the two sources, the no-read rule, the allowed sources and measurement; "Start here" points to ADR 0007 too. From fix round 10, the registered UAPI tree's description names its directory layout (the owner's ruling, above) |
+| `CONTRIBUTING.md` | S, K, D | R1, R2, R3, P: "Don't copy" | Updated: the stricter rule for the two sources, with their files, functions and internal identifiers named in no IronAFS text; people who know the kernel's FUSE code stay welcome. From fix round 10, as `AGENTS.md` |
 | `AI.md` | S, K, D | R1, P: the owner's provenance check | Updated: nothing from the two sources goes in, and they were not read for the change |
 | `.github/pull_request_template.md` | S, K, D | R1, P: the contributor's statement | Updated: the statement covers the two sources |
 | `.github/ISSUE_TEMPLATE/design.yml` | S, K, D | R1, R3, P | Updated: do not quote or name the two sources' internals |
-| `docs/specs/README.md` | S, K, D | R1 to R4, NR, P: "Sources and provenance" (heading, opening, rule 3, rule 14), register rows E62 and E70, published conformance corpora, point 1 | Updated: heading and opening name ADR 0007; rule 3 gains a bullet; rule 3's and rule 14's restatements of ADR 0004, N31, point 2, say that decision 3 partly supersedes it for the registered operating-system interface headers (and, from fix round 6, the manifests published with them), and rule 3 keeps E54's exclusion express; from fix round 6, row E74 says which of its files are headers and which say what an architecture uses, and from fix round 9, that its directory listing is part of the registered UAPI tree (the owner's ruling, above); rows E62 and E70 point to ADR 0007; the corpora's "Nothing from" list gains the two sources. The other register rows (read in full) hold only exclusions of AFS material and retrieval notes |
+| `docs/specs/README.md` | S, K, D | R1 to R4, NR, P: "Sources and provenance" (heading, opening, rule 3, rule 14), register rows E62 and E70, published conformance corpora, point 1 | Updated: heading and opening name ADR 0007; rule 3 gains a bullet; rule 3's and rule 14's restatements of ADR 0004, N31, point 2, say that decision 3 partly supersedes it for the registered operating-system interface headers (and, from fix round 6, the manifests published with them), and rule 3 keeps E54's exclusion express; from fix round 6, row E74 says which of its files are headers and which say what an architecture uses, and from fix round 9, that its directory listing is part of the registered UAPI tree (the owner's ruling, above), and from fix round 10, rule 3's FUSE source bullet names the tree's directory layout under the same ruling (its bullet on N31 and rule 14 unchanged); rows E62 and E70 point to ADR 0007; the corpora's "Nothing from" list gains the two sources. The other register rows (read in full) hold only exclusions of AFS material and retrieval notes |
 | `docs/specs/fuse-codec.md` | S, K, D | NR: section 12; section 13, Q1 and Q4 | Annotated: the two sources are never read for it (ADR 0007). Q1 names what settles the entry-type values, and Q4 the observation of a refused INIT (decision 1, point 7). From fix round 9, section 5.7 and section 12's E74 row name the directory listing as part of the registered UAPI tree (the owner's ruling, above) |
 | `docs/specs/vfs-contract.md` | S, K, D | NR: section 12 | Annotated: the two sources are never read for it (ADR 0007) |
 | `docs/research/README.md` | S, K, D | R1, R2, R4, P | Updated: no note reads the two sources or names their files, functions or internal identifiers; a FUSE question is measured, or (from fix round 6) recorded as an open question that names the measurement |
@@ -1496,9 +1612,9 @@ full; the dispositions above stand.
 |---|---|---|
 | C, S, D | `cbfe22d` | none in the instructions this ADR changed. `AI.md` and `review-lanes` changed with `main`'s #280, read in full at `5a07493` (candidate comparison) |
 | N | `cbfe22d` | none in its instructions, but for `review-lanes` (#280, as above) |
-| A | `cbfe22d` for headers and measurement; later commits for the rest | `f73cdb5`: `AGENTS.md`, `CONTRIBUTING.md` (registered headers; the open-question option). `bc1a394`: decision 1, point 2 (edit B). Fix round 6: the manifests in `AGENTS.md`, `CONTRIBUTING.md` and rule 3; the open-question option in `docs/research/README.md` and `phase-lifecycle`. Fix round 7: the allowlisted passages in `AGENTS.md` and `CONTRIBUTING.md`. Checked by fix round 6's post-merge path record (below), GLM's verification of round 6 (PASS; the sweep of edits B and C marked fixed, with the allowlisted-passages minor that round 7 answers) and the third whole-change read (no finding on these instructions); round 7's change, by its record below, and neither round 7's verifications (in the findings they name) nor the fourth whole-change read has a finding on these instructions |
+| A | `cbfe22d` for headers and measurement; later commits for the rest | `f73cdb5`: `AGENTS.md`, `CONTRIBUTING.md` (registered headers; the open-question option). `bc1a394`: decision 1, point 2 (edit B). Fix round 6: the manifests in `AGENTS.md`, `CONTRIBUTING.md` and rule 3; the open-question option in `docs/research/README.md` and `phase-lifecycle`. Fix round 7: the allowlisted passages in `AGENTS.md` and `CONTRIBUTING.md`. Checked by fix round 6's post-merge path record (below), GLM's verification of round 6 (PASS; the sweep of edits B and C marked fixed, with the allowlisted-passages minor that round 7 answers) and the third whole-change read (no finding on these instructions); round 7's change, by its record below, and neither round 7's verifications (in the findings they name) nor the fourth whole-change read has a finding on these instructions. Fix rounds 8 and 9: no change to these instructions; the fifth whole-change read found that `AGENTS.md`, `CONTRIBUTING.md` and rule 3 did not carry the owner's ruling on E74. Fix round 10: those three name the registered tree's directory layout under the ruling, and nothing more: its record below (the verifications after fix round 10: "Review rounds", above) |
 | P | `cbfe22d` for prompts and briefs; fix round 6 for all other IronAFS text in `AGENTS.md` | checked as rule A's fix round 6 change |
-| H | `cbfe22d` for registered headers; later commits for the manifests | `f73cdb5`: rule 3's route sentence (a wire fact, as rule 14 says). Fix round 6: the manifests in rules 3 and 14, row E74, the note at N31, and the table's definition of H. Fix round 7: the seven quotation headings refer to decision 3, point 1, for the class, and the note at N31 names the allowlisted passages. Fix round 6's change: checked as rule A's; the third whole-change read found the headings and "What it supersedes" still headers-only (answered in fix round 7). Fix round 7's change: its record below; round 7's verifications (in the findings they name) and the fourth whole-change read have no finding on it. The fourth read found row E74's attribution of its directory listing to decisions 1 and 3 wanting (fix round 6's wording). Fix round 9: row E74 and the codec's section 5.7 record the owner's ruling on the listing: its record below (the reads after fix round 9: "Review rounds", above) |
+| H | `cbfe22d` for registered headers; later commits for the manifests | `f73cdb5`: rule 3's route sentence (a wire fact, as rule 14 says). Fix round 6: the manifests in rules 3 and 14, row E74, the note at N31, and the table's definition of H. Fix round 7: the seven quotation headings refer to decision 3, point 1, for the class, and the note at N31 names the allowlisted passages. Fix round 6's change: checked as rule A's; the third whole-change read found the headings and "What it supersedes" still headers-only (answered in fix round 7). Fix round 7's change: its record below; round 7's verifications (in the findings they name) and the fourth whole-change read have no finding on it. The fourth read found row E74's attribution of its directory listing to decisions 1 and 3 wanting (fix round 6's wording). Fix round 9: row E74 and the codec's section 5.7 record the owner's ruling on the listing: its record below; neither GLM's check of round 9 nor the fifth whole-change read has a finding on them, and the fifth read's finding on the ruling concerns rule A's instructions. Fix round 10: no change to rule H's instructions (rule 3's bullet on N31 and rule 14 unchanged) |
 
 ### Candidate comparison
 
@@ -1591,7 +1707,7 @@ same at `f15c018` and on the working tree for each path (`AGENTS.md`
 was read against decision 3, point 1: it adds nothing the decision does
 not say.
 
-**Fix rounds 8 and 9's paths.** Fix round 8 changed this ADR only:
+**Fix rounds 8 to 10's paths.** Fix round 8 changed this ADR only:
 INSPECTED by the author of fix round 9 from the tree objects of
 `bc6da05` and `1dd2386` (`git cat-file -p`), in which only
 `docs/adr/0007-fuse-sources-not-read.md` differs. Fix round 9 changed,
@@ -1614,6 +1730,34 @@ Context point 9 move by three, and those after L2's "Why" by seven.
 Each changed passage was read against decision 1, point 2, and the
 owner's ruling on E74: it adds nothing the decision and the ruling do
 not say.
+Correction (fix round 10): that sentence holds for row E74 and the
+codec's section 5.7 and section 12. The two notes in ADR 0004, part 2,
+are not about E74: they add a pointer to #287, which decision 1 and the
+ruling do not say. Checked by fix round 10's author against #287's
+disposition here (H5, and "Read by the author", above): each note says
+PLT-031 and PLT-M10 are pending under #287 and the cited text is
+unchanged, and the note at Context point 9 adds that #287 blocks the
+first work that relies on either, as that disposition records.
+
+Fix round 10 changed, besides this ADR, `AGENTS.md` and
+`CONTRIBUTING.md` (the FUSE source sentence of "Don't copy") and
+`docs/specs/README.md` (rule 3's FUSE source bullet): each names the
+registered UAPI tree's directory layout, by the owner's ruling on E74.
+Read by the round's author: this ADR in full, in chunks to its last
+line, before the change; `AGENTS.md`, lines 45 to 79, `CONTRIBUTING.md`,
+lines 70 to 104, and `docs/specs/README.md`, lines 195 to 244 and row
+E74; `docs/workflow.md`, §3, steps 6 to 8; `docs/specs/fuse-codec.md`,
+section 5.7; the two notes in ADR 0004, part 2; each changed passage
+again after the change. EXECUTED by
+the author of fix round 10 on the development machine: the 43 keys in
+one `git grep -c -i -F` run over those three paths, at `b57d6c4` and on
+the round's working tree. Lines with a hit of any key: `AGENTS.md` 14
+and 15; `CONTRIBUTING.md` 9 and 10; `docs/specs/README.md` 99 and 99.
+Each new line is the pointer to ADR 0007 in the changed sentence. Each
+changed passage was read against decision 1, point 2, and the owner's
+ruling on E74: it names the directory layout as part of the registered
+tree and adds nothing else; rule 3's bullet on N31 (decision 3) and
+rule 14 are unchanged.
 
 ### No reading of barred source (criterion 4)
 
@@ -1656,21 +1800,29 @@ none is, and makes no claim about its channels.
 
 Later runs, not covered by these checks:
 
-- GPT-6.2 Sol, high, through the codex CLI, four whole-change reads,
+- the controller, after `4ea3074`, in the work this section records:
+  the candidate comparison's searches at `5a07493` (the 43 keys over
+  every tracked file, "Candidate comparison", above), and its N31
+  source check during fix round 7, at `15e3f40` (N31 in ADR 0004, part
+  4, and register rows E54, E70 and E74, "Findings and their
+  dispositions", Judgement, above). Each read scope is the one given
+  there; any other work of the controller's after `4ea3074` is not
+  recorded here;
+- GPT-6.2 Sol, high, through the codex CLI, five whole-change reads,
   each in a fresh session, of the change's diff at its head:
-  `15e3f40..5a07493`, `15e3f40..6e3cf75`, `15e3f40..f15c018` and
-  `15e3f40..1dd2386`; and the third reader's verification of fix round
-  7, `f15c018..bc6da05`, in that reader's session. What each opened
-  beyond its range is not recorded. With GPT's 8 checked runs, 13 GPT
-  review-seat runs in all;
+  `15e3f40..5a07493`, `15e3f40..6e3cf75`, `15e3f40..f15c018`,
+  `15e3f40..1dd2386` and `15e3f40..b57d6c4`; and the third reader's
+  verification of fix round 7, `f15c018..bc6da05`, in that reader's
+  session. What each opened beyond its range is not recorded. With
+  GPT's 8 checked runs, 14 GPT review-seat runs in all;
 - 4 Claude Sonnet subagent readers of the candidate comparison: the 45
   paths of `cbfe22d..5a07493`, read in full at `5a07493`;
 - DeepSeek Flash, max: the refutation run on H5, which read the
   findings and the move of PLT-031 and PLT-M10 to #287;
 - GLM 5.4, high: the verifications of `b83fb8d..6e3cf75`,
-  `6e3cf75..f15c018` and `f15c018..bc6da05`, and the check of fix round
-  8, `bc6da05..1dd2386` (the ranges; what each opened beyond them is not
-  recorded);
+  `6e3cf75..f15c018` and `f15c018..bc6da05`, and the checks of fix
+  round 8, `bc6da05..1dd2386`, and fix round 9, `1dd2386..b57d6c4` (the
+  ranges; what each opened beyond them is not recorded);
 - the authors of the fixes after `4ea3074`, Claude Opus 5.5 subagents:
   their read scopes are not recorded here, except fix round 6's (the
   paths its record names, above), fix round 7's, a fresh subagent
@@ -1679,11 +1831,14 @@ Later runs, not covered by these checks:
   9's, a fresh subagent (the passages its record names, above, fix
   rounds 7 and 8's commit messages, and the findings, permission,
   proposal and proposed squash message in its brief; not the
-  controller's retained round records). Fix round 8's
+  controller's retained round records), and fix round 10's, a fresh
+  session (the passages its record names, above, and the findings,
+  the owner's decision and the proposed squash message in its brief;
+  not the controller's retained round records). Fix round 8's
   author's read scope is not recorded.
 
-The reads after fix round 9 are not in this list ("Review rounds",
-above).
+The verifications after fix round 10 are not in this list ("Review
+rounds", above).
 
 This record names no other run on issue #279 after `4ea3074`: no
 review of a follow-up issue's text, #287's included, is recorded here.

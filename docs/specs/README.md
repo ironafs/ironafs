@@ -214,8 +214,10 @@ Every specification ends with a Sources section. The rules come from
      files (all of libfuse but its public headers and documentation) are
      not read at all, for any IronAFS work, and that procedure is never
      used on them (ADR 0007). A FUSE fact comes from the kernel's UAPI
-     tree as registered here (its headers, and the build manifests in that
-     tree that say which headers an architecture uses), its
+     tree as registered here (its headers, the build manifests in that
+     tree that say which headers an architecture uses, and the tree's
+     directory layout, which the owner ruled on 2026-11-30 is part of it,
+     as row E74 records), its
      `Documentation/` tree, the man pages, or libfuse's public headers and
      documentation (all DOCUMENTATION, rule 2), or from
      observation (rule 4). A behaviour those leave open is measured, or
