@@ -1004,6 +1004,20 @@ Fix round 10 changes text outside this section (`AGENTS.md`,
 owner's departure (above), the gate closed instead on the two
 verifications of round 10's diff, which both passed.
 
+**The second merge of `main`** (2026-11-30, after the gate closed).
+`main` moved from `15e3f40` to `8b36738` (#289, #290: the test cell's
+code under `crates/xtask/src/cell/` and two review records). The merge
+`aedf7dd` had one conflict, the review index's rows in
+`docs/reviews/README.md`, resolved by keeping both sides. Step 3's
+re-check on the merged tree: none of the 12 paths `main` changed is a
+contract this ADR relies on or a place its sweep restates a rule; the
+43 keys of the pre-landing sweep, searched at `15e3f40` and `8b36738`
+over those paths, give the same line counts (40 lines in all, every one
+in another sense, such as "supported"). This change's own diff against
+the new base is unchanged apart from the index rows, so the two
+verifications that closed the gate still cover it, and the credit above
+stands; this entry is review-only bookkeeping (ADR 0002).
+
 **Found while proposing.** On `main` at `8c0cbad`, the FUSE codec's use
 of E70 and E71 for its layouts and of E74 for names and numbers (since
 2026-11-21) conflicts with the
