@@ -1099,8 +1099,9 @@ be reachable only through it.
 (Partly superseded by ADR 0007: its decision 3 lets the interface
 headers an operating system publishes to user space, and the manifests
 published with them that say which of them an architecture uses, once
-registered as a source of wire facts, be a route under point 1, which
-point 2 would otherwise bar. The rest of N31 stands.)
+registered as a source of wire facts with allowlisted passages, be a
+route under point 1, which point 2 would otherwise bar. The rest of N31
+stands.)
 
 1. A wire fact is taken only from an allowlisted specification passage or
    an independently generated black-box fixture, recorded with its

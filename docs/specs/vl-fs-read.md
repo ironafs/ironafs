@@ -99,9 +99,10 @@ ADR 0004, N28, points 1 to 4 (**Firm**):
 >    only.
 
 ADR 0004, N31, points 1 to 3 (**Firm**); point 2 partly superseded by
-[ADR 0007](../adr/0007-fuse-sources-not-read.md), decision 3, for
-registered operating-system interface headers, which this specification
-does not use:
+[ADR 0007](../adr/0007-fuse-sources-not-read.md), decision 3, for the
+files its point 1 admits (registered operating-system interface headers,
+and the manifests published with them), none of which this
+specification uses:
 
 > 1. A wire fact is taken only from an allowlisted specification passage or
 >    an independently generated black-box fixture, recorded with its

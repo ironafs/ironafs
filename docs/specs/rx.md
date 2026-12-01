@@ -124,9 +124,10 @@ ADR 0004, N7, point 5 (**Firm**), the invariant:
 > **no packet leaves on a connection the predicate does not permit.**
 
 ADR 0004, N31, points 1 and 2 (**Firm**); point 2 partly superseded by
-[ADR 0007](../adr/0007-fuse-sources-not-read.md), decision 3, for
-registered operating-system interface headers, which this specification
-does not use:
+[ADR 0007](../adr/0007-fuse-sources-not-read.md), decision 3, for the
+files its point 1 admits (registered operating-system interface headers,
+and the manifests published with them), none of which this
+specification uses:
 
 > 1. A wire fact is taken only from an allowlisted specification passage or
 >    an independently generated black-box fixture, recorded with its

@@ -218,9 +218,11 @@ a qualifier into N31.
 ### What it supersedes
 
 In ADR 0004, part 4, N31, point 2, to the extent decision 3, point 1,
-says: it no longer bars the operating-system interface headers the
-register records as point 1 describes (E63's headers stay outside). Everything else in N31 stands (decision 3, points 2
-and 3).
+says: it no longer bars the interface headers an operating system
+publishes to user space, or the manifests published with them that say
+which of them an architecture uses, once the register records them as
+point 1 describes (E63's headers stay outside). Everything else in N31
+stands (decision 3, points 2 and 3).
 
 In ADR 0001, as they apply to the kernel's FUSE implementation and
 libfuse's implementation files:
@@ -398,13 +400,16 @@ headroom.
 | Refutation (H5, the move to #287) | deepseek, `deepseek-flash`, max | on H5, after the whole-change read | the move STANDS, with one condition (below), uncalibrated on IronAFS |
 | Fix of the whole-change read's findings, verification | GLM | `b83fb8d..6e3cf75` | FAIL (0, 2, 4) |
 | Whole-change read, second fresh session | codex | head `6e3cf75`, tree `b46406c8` | FAIL (1, 5, 1), uncalibrated on IronAFS |
-| Fix round 6 | (reads pending) | `6e3cf75..` the round's head | a fresh whole-change read of the final tree and a GLM verification follow (Credit, below) |
+| Fix round 6, verification | GLM | `6e3cf75..f15c018` | PASS (0, 0, 6), and one more minor inside a finding it marked fixed |
+| Whole-change read, third fresh session | codex | `15e3f40..f15c018` | FAIL (0, 5, 1), uncalibrated on IronAFS |
+| Fix round 7 | (reads pending) | `f15c018..` the round's head | a verification of the round's diff by the GPT whole-change reader, and a GLM verification, follow (Credit, below) |
 
 The rows after the first whole-change read ran on the same models and
 effort as the rows above them for the same seat (GLM 5.4, high; GPT-6.2
 Sol, high; DeepSeek Flash, max). Their did-it-run checks are not
 recorded here, and the second whole-change read's target base is not
-recorded here either: only its head and that head's tree.
+recorded here either: only its head and that head's tree. The third
+read's tree is not recorded here: only its range.
 
 **How the findings are tagged.** Each finding below carries its
 severity, its origin and its kind (`docs/workflow.md` §3, step 7).
@@ -414,17 +419,66 @@ still open from an earlier round. Kind: *contract* (a rule or decision
 this change sets), *consistency* (a restatement or part that disagrees
 with another), *record* (this Review section's account of its own
 searches, reads and reviews; "other" in the workflow's list). No
-finding of kind correctness or missing mechanism was recorded. The tags
-were assigned in fix round 6 from the findings as recorded here, not
-from the seats' raw output. Where the record does not say whether a
-finding was new in a round, its origin reads "not recorded".
+finding of kind correctness or missing mechanism was recorded. The kinds
+were assigned in fix round 6, and for the third whole-change read in fix
+round 7, from the findings as recorded here. The origins of GLM's
+findings in fix rounds 1 to 5 are GLM's own: its output marks each
+finding introduced, fixed or partly fixed (the controller's retained
+round records); fix round 7 recovered round 3's from them. GPT's output
+in those records carries no such mark: an origin given for a GPT
+finding is inferred from what the finding says about the round's text,
+and where that does not show it, the origin reads "not recorded".
 
 **Acceptance evidence.** Every fix in this ADR is a wording or record
 fix with no runtime change, so its evidence is the corrected text and
-the source or disposition that establishes it (step 7). For each fix
-round, the verifying seats were given the round's diff (the range in
-the table) and the findings it answered; the next row's verdict is
-their check of that evidence. The briefs themselves are held with the
+the source or disposition that establishes it (step 7). For each
+concluded fix round, the verifying seats were given the round's diff
+(the range in the table) and the findings it answered. What each seat's
+verdict says about each answered finding, from the controller's
+retained round records; where a seat's output gives no verdict on a
+finding, it is said here that none is recorded:
+
+- fix round 1, `76e1709..3f013ce`: GLM, PASS; its retained findings are
+  three new minors, so its verdict on each review finding is not
+  recorded, and none was raised again. GPT, FAIL: its review major on
+  the interface-definition rule stays open in a new form (the round's
+  reading of N31), and GLM's review major on full reads stays open
+  (GPT's second major); its verdict on each other review finding is not
+  recorded, and none was raised again;
+- fix round 2, `3f013ce..40328ba`: GLM, PASS: each of its three round-1
+  minors marked fixed. GPT, FAIL: its N31 major is answered by decision
+  3, whose wording it then finds wanting (new major); its verdict on
+  each other round-1 finding is not recorded;
+- fix round 3, `40328ba..bda0508`: GLM, FAIL: GPT's round-2 search major
+  marked partly fixed (the nine N31 keys done, ADR 0004's number not
+  searched). GPT, FAIL: the nine-key search accounts for the paths it
+  returned (accepted), the number search is missing (open); the PLT-M10
+  disposition now names the evidence still needed (accepted), and
+  PLT-031's does not (open). Each other verdict is not recorded;
+- fix round 4, `bda0508..d325e13`: GLM, PASS, two new minors. GPT, FAIL:
+  both ADR 0004 number searches reproduce (accepted), but the hit
+  groups do not cover every hit (open). Each other verdict is not
+  recorded;
+- fix round 5, `d325e13..b83fb8d`: GLM, PASS: both its round-4 minors
+  marked fixed at `b83fb8d`. GPT, FAIL: group A5 still omits general
+  references to ADR 0004 (open). The scoped check of A5's one added
+  line (`b83fb8d..eeb5c52`), FAIL, three more kinds of hit unnamed; the
+  scoped check of the per-line hit list (`eeb5c52..ec4ce49`), PASS,
+  which closed the finding;
+- the fix of the whole-change read's findings, `b83fb8d..6e3cf75`: GLM,
+  FAIL (0, 2, 4), and the second whole-change read, FAIL (1, 5, 1),
+  merged into the ten findings below: H1 and H3 stay open (items 2 and
+  5), and edits B and C stand but were not carried into the
+  restatements (item 3). The verdict on each of H2, H4, H6 and H7 is
+  not recorded, and none was raised again;
+- fix round 6, `6e3cf75..f15c018`: GLM, PASS: item 3 marked fixed, with
+  a minor inside it; its verdict on each other item is not in the
+  retained records this round used. The third whole-change read, FAIL:
+  items 2, 3 (as it reaches the supersession summary and the seven
+  quotation headings), 4, 5 and 6 stay open in the forms its findings
+  give (below); its verdict on items 1 and 7 to 10 is not recorded.
+
+Fix round 7's reads are pending. The briefs themselves are held with the
 maintainer's records, not here.
 
 **Findings and their dispositions,** by round:
@@ -441,9 +495,10 @@ maintainer's records, not here.
   consistency); the discovery record's gaps (excluded data files, the
   reader unnamed), the per-actor trace and the bots' claim (majors,
   record); the search commands and the discovery-only list (minor,
-  record). All fixed in round 1, except the interface-definition
-  finding, whose first fix read a qualifier into N31 and was reopened
-  below.
+  record). All answered in round 1 (its verdicts, above). The
+  interface-definition finding's first fix read a qualifier into N31
+  and was reopened below, and GLM's major on full reads was carried
+  (below).
 - **Fix round 1.** GLM: three minors, *new in round 1*: the
   historical-records sentence and the platform-support note (record),
   an incidental hit left unnamed (record), two readings of N31, point 2
@@ -459,17 +514,28 @@ maintainer's records, not here.
   concerns AFS and Rx interface-definition files, so the registered
   UAPI headers fall outside it and no supersession is needed. Position
   A, GPT's major on that fix: point 2 states no qualifier, so the fix
-  narrowed a Firm decision by reading. Ruling A. The controller's own
-  check of the sources before asking the owner is not recorded in this
-  text. The author re-checked the sources at `6e3cf75` in fix round 6:
+  narrowed a Firm decision by reading. Ruling A. The owner then decided
+  to supersede the point: decision 3. A check of the sources by the
+  controller before the ruling, or before asking the owner, is not
+  recorded. The controller's check, made on 2026-11-30 during fix
+  round 7, at `main`'s `15e3f40`: it read N31 in
+  `docs/adr/0004-architecture-4-negotiation.md` (heading "N31. Evidence
+  for any wire fact"), whose point 2 reads "Never from implementation
+  history, interface-definition files, generated definitions, or
+  live-cell captures holding credentials or private data", with no
+  qualifier, and whose point 3 concerns older published AFS documents;
+  register rows E70 and E74 in `docs/specs/README.md`, each of which
+  describes its headers as read as interface definitions; and row E54,
+  which excludes a published draft's type definitions by name, citing
+  ADR 0004, N31, point 2. These support ruling A. Before that, the
+  author of fix round 6 re-checked the sources at `6e3cf75`:
   N31, point 2 (`docs/adr/0004-architecture-4-negotiation.md`, "N31.
   Evidence for any wire fact") reads "Never from implementation
   history, interface-definition files, generated definitions, or
   live-cell captures holding credentials or private data", with no
   qualifier; register row E54 applies the point to the type-definition
   sections of a draft published through the IETF, which are no
-  implementation's files. Both support ruling A. The owner then decided
-  to supersede the point: decision 3.
+  implementation's files. Both support ruling A.
 - **Fix round 2.** GLM: six minors; three already fixed, and three *new
   in round 2* (the correction sentence about ADR 0004, consistency; the
   reject fixtures' reader, record; E54's attribution, record), fixed in
@@ -481,11 +547,11 @@ maintainer's records, not here.
   E74's role, consistency; A1's wording, record; origin not recorded),
   fixed in round 3.
 - **Fix round 3.** GLM: the seven annotated specifications recorded as
-  unchanged and read in full (major, origin not recorded, record); no
+  unchanged and read in full (major, *new in round 3*, record); no
   search for ADR 0004's number (major, *carried*, record), fixed in
   round 4; three minors (E63 against the open class, consistency; a
-  pointer, record; A1's wording, record; origin not recorded), fixed in
-  round 4. GPT: the ADR 0004 number search (major, *carried*, record),
+  pointer, record; A1's wording, record; each *new in round 3*), fixed
+  in round 4. GPT: the ADR 0004 number search (major, *carried*, record),
   fixed in round 4; two minors (PLT-031, record; the seven
   specifications' read scope, record; origin not recorded), fixed in
   round 4.
@@ -540,8 +606,9 @@ maintainer's records, not here.
   5. the criterion 4 inventory omitted runs (major from both; *carried*
      from H3, record);
   6. the sweep let a registered header settle the running kernel's
-     LSEEK support, against the H5 condition (major; *carried*: the
-     text predates the condition; consistency);
+     LSEEK support, against the H5 condition (major; *raised*: no
+     earlier round had it open, and the text predates the condition;
+     consistency);
   7. criterion 4, item 6, said the ADR 0004 claim record names barred
      files (major from GLM; *raised*: the text dates from `4ea3074`;
      record);
@@ -574,6 +641,40 @@ maintainer's records, not here.
   10. the squash message; `AGENTS.md`'s naming rule; the open-question
       option in `docs/research/README.md` and the `phase-lifecycle`
       skill.
+- **Fix round 6's reads.** The third whole-change read (GPT): "What it
+  supersedes" and the seven N31 quotation headings describe only
+  headers, though decision 3 also admits the manifests (major, *carried*
+  from item 3, contract); the PLT-M10 entry let the kernel's INIT offer
+  establish LSEEK support (major, *new in round 6*, consistency); the
+  N31 judgement's record lacks the controller's check (major, *carried*
+  from item 2, record); the round record lacks per-fix acceptance
+  evidence, some origins, and the controller's requests for rounds past
+  the second (major, *carried* from item 2, record); criterion 3's
+  per-actor result, dated at `cbfe22d`, covers manifest wording added
+  later (major, *new in round 6*, record); criterion 4 said the record
+  gives what each later run read (minor, *new in round 6*, record).
+  GLM's verification, all minors and all *new in round 6*: the
+  convergence note's account of the second read's majors leaves out
+  item 6's kind (record); the acceptance-evidence paragraph read as if
+  fix round 6 had its evidence (record); criterion 4's scope dates the
+  item 6 correction too early (record); criterion 4's later-runs list
+  (record; the same as GPT's minor); the inventory rows for the
+  research guide and `phase-lifecycle` leave out the open-question
+  option (consistency); item 6's origin tag (record); the note at N31
+  and the `AGENTS.md` and `CONTRIBUTING.md` summaries leave out the
+  allowlisted passages (consistency).
+- **Fix round 7** (the owner's permission below), dispositions, in the
+  same order: "What it supersedes" carries the owner-approved wording
+  (edit D, below), and the seven headings refer to decision 3, point 1,
+  for the class; the PLT-M10 and PLT-031 entries ("Read by the
+  author"), and the squash message; the controller's check, recorded
+  with its date (above); the acceptance evidence per round and the
+  recovered origins (above), and the permissions (below); "Per actor,
+  by revision" (below); criterion 4's scope and later-runs list (below),
+  and the squash message. GLM's minors: the convergence note; the
+  acceptance-evidence paragraph; the scope; the later-runs list; the two
+  inventory rows; item 6's tag (raised); the note at N31, `AGENTS.md`
+  and `CONTRIBUTING.md` name the allowlisted passages.
 
 **Convergence.** Majors per round, GPT and GLM: 7 and 1 at review; 2 and
 none after round 1; 2 and none after round 2; 1 and 2 after round 3; 1
@@ -581,26 +682,37 @@ and none after round 4; 1 and none after round 5, a description of the
 hit groups that converged once the per-line list replaced it. The first
 whole-change read found one blocker and five majors; after its fix, the
 second found one blocker and five majors again, and GLM's verification
-two majors. Open confirmed findings of kind contract, by the tags above:
-2 at review (the interface-definition rule; Q1 and Q4); 1 after round 1
-(N31, by reading); 1 after round 2 (decision 3's wording); none after
-rounds 3, 4 and 5; 2 at the first whole-change read (H4, H6); none at
-the second. No finding of kind correctness was recorded in any round.
+two majors; after fix round 6, the third found no blocker and five
+majors, and GLM's verification none. Open confirmed findings of kind
+contract, by the tags above: 2 at review (the interface-definition
+rule; Q1 and Q4); 1 after round 1 (N31, by reading); 1 after round 2
+(decision 3's wording); none after rounds 3, 4 and 5; 2 at the first
+whole-change read (H4, H6); none at the second; 1 at the third (the
+supersession summary, which fix round 7 answers with the owner's
+wording). No finding of kind correctness was recorded in any round.
 Introduced by each latest fix, by the tags above: round 1, four (one
-major, three minors); round 2, five (two majors, three minors); round 4,
-three (one major, two minors); the fix of the whole-change read's
-findings, two majors and one minor (items 3, 4 and part of 9). For
-rounds 3 and 5 the record gives no finding an origin of that round. The
-kinds narrowed from rules and decisions (rounds 1 to 3) to the record's
-description of its own searches (rounds 4 and 5). The whole-change reads then found gaps in
+major, three minors); round 2, five (two majors, three minors); round 3,
+four (one major, three minors); round 4, three (one major, two minors);
+the fix of the whole-change read's findings, two majors and one minor
+(items 3, 4 and part of 9); round 6, two majors and seven minors
+(GPT's minor and GLM's matching one counted once). For round 5, no
+recorded finding has an origin in that round. The kinds narrowed from
+rules and decisions (rounds 1 to 3) to the record's description of its
+own searches (rounds 4 and 5). The whole-change reads then found gaps in
 the record of the review, the candidate and criteria 3 and 4, and four
-points of substance (H4 to H7); the second read found no open contract
-finding, and its majors are the record's completeness and the sweep of
-the owner-approved edits into the restatements.
+points of substance (H4 to H7). The second read found no open contract
+finding: its majors are the record's completeness, the sweep of the
+owner-approved edits into the restatements, and one consistency finding
+(item 6, the LSEEK claim). The third read's majors are the supersession
+summary (contract), the LSEEK entry (consistency), and three on the
+record.
 
 **The owner's permissions and decisions,** verbatim, all 2026-11-30:
 
-- fix round 3: "Permit round 3, scoped (Recommended)";
+- fix round 3: "Permit round 3, scoped (Recommended)", the option the
+  controller's retained round records describe as: Opus fixes GPT's two
+  majors and both seats' minors; a major that remains goes to the
+  judgement seat or is recorded; no round 4;
 - decision 3's list: "Open: any registered OS header (Recommended)";
 - fix round 4: "Permit round 4, record-only (Recommended)";
 - fix round 5: "Opus, record-only (Recommended)";
@@ -615,11 +727,24 @@ the owner-approved edits into the restatements.
 - criterion 4: "Accept the FAIL as recorded (Recommended)";
 - fix round 6, after the second whole-change read and GLM's
   verification: "permit one more round on ADR 0007 (#281) for the 10
-  findings". The permission covers this one round.
+  findings". The permission covers this one round;
+- fix round 7, after the third whole-change read and GLM's verification
+  of round 6: "permit fix round 7 on ADR 0007 (#281), approve the "What
+  it supersedes" wording as shown". The permission covers this one
+  round, and the approval covers edit D (below).
+
+"(Recommended)" marks the option the controller recommended. For fix
+rounds 3 to 7 and the fix of the whole-change read's findings, the
+controller's request, its recommendation beyond that mark (round 3's
+option, above, aside), and the convergence evidence the request cited
+are not in the controller's retained round records: they are not
+established here. The convergence each request could rest on is the
+per-round data above, as it stood before that round.
 
 **Text edits after acceptance.** The owner accepted the text at SHA-256
 `3b0916468352`, then approved, on 2026-11-30, the exact wording of three
-edits, made in `bc1a394`:
+edits, made in `bc1a394`, and later the same day of a fourth, made in
+fix round 7:
 
 - A, decision 1, point 5: records written before this ADR was accepted
   (`docs/reviews/`, `docs/research/` notes, earlier ADRs' Review
@@ -629,20 +754,24 @@ edits, made in `bc1a394`:
   registered, its headers and the build manifests in that tree that say
   which headers an architecture uses;
 - C, decision 3, point 1: the class includes the manifests published
-  with those headers.
+  with those headers;
+- D (2026-11-30, owner-approved, fix round 7), "What it supersedes",
+  its paragraph on ADR 0004: the summary names the manifests as well as
+  the headers, once the register records them as decision 3, point 1,
+  describes, so that it matches decision 3 after edit C. The words are
+  the owner's, used exactly. No other decision or accepted text changes.
 
 This file's SHA-256 at `bc1a394`:
 `2f83de12b79048ea85fa5d0fdd2d2fdf35f2c0be2b25e214ae1113ff7473b5d5`.
 
-**Credit.** No required seat's last verdict covers the candidate tree
-yet: GLM's last PASS covers `b83fb8d` and its verification of
-`b83fb8d..6e3cf75` is a FAIL; both of GPT's whole-change reads are
-FAILs. Fix round 6 is followed by a whole-change read in a fresh session
-of the final tree, pinned to its target base, head and squash tree, and
-by GLM's verification of the round. `AI-Reviewed-by` names only a seat
-whose verdict from those reads passes and covers the landed tree (ADR
-0002); until then the squash message names no reviewer credit, and this
-change does not meet step 8's merge gate.
+**Credit.** No required seat's passing verdict covers the candidate tree
+yet. GLM's last verdict, a PASS, covers `6e3cf75..f15c018`, and fix
+round 7 changes the tree after it; all three of GPT's whole-change reads
+are FAILs. Fix round 7 is followed by a verification of the round's diff
+by the GPT whole-change reader and by GLM's verification of the round.
+`AI-Reviewed-by` names only a seat whose verdict passes and covers the
+landed tree (ADR 0002); until then the squash message names no reviewer
+credit, and this change does not meet step 8's merge gate.
 
 **Found while proposing.** On `main` at `8c0cbad`, the FUSE codec's use
 of E70 and E71 for its layouts and of E74 for names and numbers (since
@@ -715,7 +844,9 @@ for the keys `N31`, `interface-definition`, `interface definition`,
   `keepalive-and-server-time.md`, `rx.md`, `vl-fs-read.md`, `wire-time.md`
   and `xdr.md`: each quotes N31, points 1 and 2 (or 1 to 3) word for
   word. Annotated in the heading of each quotation: point 2 is partly
-  superseded by decision 3, for headers the specification does not use.
+  superseded by decision 3, for headers the specification does not use
+  (fix round 7 points the headings to decision 3, point 1, for the
+  class, manifests included).
   Their other hits (sources rows, "What was not used", invariant rows,
   "qualified under N31") concern AFS and Rx sources: unchanged.
 - ADR 0004, part 4 (N31 itself, the part's scope, N25): partly
@@ -879,19 +1010,22 @@ proposal:
     0004, overview: a RHEL 7.9 guest passing the common smoke test, with
     the negotiated FUSE flags recorded) records the flags, not the minor.
     Registering that header edition with an allowlisted passage
-    establishes only what the header declares. What the running kernel
-    offers is a separate runtime claim, established only by an
-    observation on that kernel: the minor and flags it sends in INIT;
+    establishes only what the header declares. The minor and flags the
+    running kernel sends in INIT, recorded on that kernel, establish
+    only what it offers, not which operations it carries out;
   - PLT-M10, corrected form, that the kernel carries LSEEK from 7.24:
     A1's check as stated does not establish it. Registering that header
-    edition would establish only what the header declares. The claim
-    that the running kernel supports LSEEK needs an observation on that
-    kernel: its INIT offer, or a measured LSEEK result.
+    edition would establish only what the header declares, and the INIT
+    minor and flags only the offer: the claim is that a kernel reporting
+    7.23 carries an operation of 7.24, and no flag in the record says it
+    supports LSEEK. LSEEK support on that kernel needs operation-level
+    evidence there: an LSEEK request from it observed and its result
+    recorded.
 
   Both claims moved to #287 (H5, above), on the refutation seat's
-  condition that the follow-up keeps that split. Work that relies on
-  either claim depends on #287, linked as its blocker ("Consequences",
-  above).
+  condition that the follow-up keeps that split. #287 stays the blocker
+  of the first work that relies on either claim, linked as such
+  ("Consequences", above).
 
 **Criterion 3.** The full reads this proposal's record did not do,
 historical records included, were done on the inspected revision after
@@ -921,18 +1055,18 @@ Each edit is in the file's own voice. Accepted with this ADR on
 | `docs/specs/README.md` | S, K, D | R1 to R4, NR, P: "Sources and provenance" (heading, opening, rule 3, rule 14), register rows E62 and E70, published conformance corpora, point 1 | Updated: heading and opening name ADR 0007; rule 3 gains a bullet; rule 3's and rule 14's restatements of ADR 0004, N31, point 2, say that decision 3 partly supersedes it for the registered operating-system interface headers (and, from fix round 6, the manifests published with them), and rule 3 keeps E54's exclusion express; from fix round 6, row E74 says which of its files are headers and which say what an architecture uses; rows E62 and E70 point to ADR 0007; the corpora's "Nothing from" list gains the two sources. The other register rows (read in full) hold only exclusions of AFS material and retrieval notes |
 | `docs/specs/fuse-codec.md` | S, K, D | NR: section 12; section 13, Q1 and Q4 | Annotated: the two sources are never read for it (ADR 0007). Q1 names what settles the entry-type values, and Q4 the observation of a refused INIT (decision 1, point 7) |
 | `docs/specs/vfs-contract.md` | S, K, D | NR: section 12 | Annotated: the two sources are never read for it (ADR 0007) |
-| `docs/research/README.md` | S, K, D | R1, R2, R4, P | Updated: no note reads the two sources or names their files, functions or internal identifiers; FUSE questions are measured |
+| `docs/research/README.md` | S, K, D | R1, R2, R4, P | Updated: no note reads the two sources or names their files, functions or internal identifiers; a FUSE question is measured, or (from fix round 6) recorded as an open question that names the measurement |
 | `docs/adr/README.md` | S, K, D | R1, NC, P: the firm rule's wording; ADR 0001's index row | Updated: the firm rule names ADRs 0001 and 0007; a row for 0007, accepted 2026-11-30. ADR 0001's index title is unchanged: it describes ADR 0001's own content, which is not rewritten; the status columns of the rows for 0001 and 0004 changed at acceptance (`81514f7`) |
 | `docs/adr/0002-ai-use-and-attribution.md` | S, K, D | R3, R4, P: "Provenance of AI output", the brief rule | Annotated: one sentence after the brief rule points to ADR 0007; a correction entry in its Review section. Its decision is unchanged |
 | `.claude/skills/review-lanes/SKILL.md` | S, K, D | R1, R3, SA, P: brief template, item 7 | Updated: no seat is given, sent to or reads the two sources, and no brief names their files, functions or internal identifiers; a FUSE brief names the two categories, which names nothing inside them; no audit against them |
 | `.claude/skills/rust-review/SKILL.md` | S, K, D | R1, P: item 5, and the opening pointer | Updated: item 5, nothing from the two sources, which are not read either; the opening names ADR 0007. Item 18's "never C Rx, ADR 0001" is linking, unchanged |
-| `.claude/skills/phase-lifecycle/SKILL.md` | S, K, D | R2, R4, P: research | Updated: research never reads the two sources; FUSE questions are measured |
+| `.claude/skills/phase-lifecycle/SKILL.md` | S, K, D | R2, R4, P: research | Updated: research never reads the two sources; a FUSE question is measured, or (from fix round 6) recorded as an open question that names the measurement |
 | `.claude/skills/land-change/SKILL.md` | S, D | R1, P: the contributor's statement | Updated, as the pull request template |
 | `.claude/skills/wire-format/SKILL.md` | S, D | R2, P: the spec's sources | Annotated: "ADRs 0001 and 0007". Its test-data pointer (line 53) is "Test tools and test data", unchanged |
 | `README.md` | S, K, D | NC, R1, P: the Licence section | Updated: the statement names the kernel's FUSE implementation and libfuse. The order-of-work pointer (line 164) is rxkad's specification route, AFS source, unchanged |
 | `LICENSING.md` | S, K, D | NC, R1, R2, P | Updated, as `README.md`; the dependency pointer (line 72) is unchanged |
 | `docs/provenance.md` | S, K, D | NC, R1, P | Updated, as `README.md` |
-| `docs/specs/callbacks.md`, `directory-format.md`, `keepalive-and-server-time.md`, `rx.md`, `vl-fs-read.md`, `wire-time.md`, `xdr.md` (all in `docs/specs/`) | S, D | the quotation of ADR 0004, N31, points 1 and 2 (or 1 to 3); R1, R2, R4, NR, P: citations of C6, a "Don't copy" source row, and a not-read statement in section 12 (headed "What was not used" in `callbacks.md`, `keepalive-and-server-time.md`, `vl-fs-read.md` and `wire-time.md`; a closing paragraph in `directory-format.md`, `rx.md` and `xdr.md`) | Annotated: the quotation's heading says point 2 is partly superseded by decision 3, for headers the specification does not use. The quotation's body, the source rows and the not-read statements are unchanged: each records what was read for an AFS, Rx or XDR specification and stays true |
+| `docs/specs/callbacks.md`, `directory-format.md`, `keepalive-and-server-time.md`, `rx.md`, `vl-fs-read.md`, `wire-time.md`, `xdr.md` (all in `docs/specs/`) | S, D | the quotation of ADR 0004, N31, points 1 and 2 (or 1 to 3); R1, R2, R4, NR, P: citations of C6, a "Don't copy" source row, and a not-read statement in section 12 (headed "What was not used" in `callbacks.md`, `keepalive-and-server-time.md`, `vl-fs-read.md` and `wire-time.md`; a closing paragraph in `directory-format.md`, `rx.md` and `xdr.md`) | Annotated: the quotation's heading says point 2 is partly superseded by decision 3; from fix round 7, for the files its point 1 admits (registered operating-system interface headers and the manifests published with them), none of which the specification uses. The quotation's body, the source rows and the not-read statements are unchanged: each records what was read for an AFS, Rx or XDR specification and stays true |
 | `docs/adr/0004-architecture.md` | S, D | R1, R2, P: constraint 5 ("never from another implementation's code"); anti-goals; the clean-room rule as a Firm class; Review entries | Annotated: constraint 5 names ADR 0007; a correction entry in its Review section, changing no decision. The anti-goal ("from another AFS implementation") is AFS source, unchanged; the Firm class names the rule, not its content; Review entries: historical |
 | `docs/adr/0004-architecture-3-operations.md` | S, D | R1, R2, R4, P: Context, "Project rules that bind this part"; O15; O22, point 8; O45; O48; O50 | Annotated: the Context's project rule and O22, point 8, name ADR 0007 beside ADR 0001. O15, O45 and O48 (published material, observed behaviour, nothing from another implementation's source) stay true; O50's rxkad route is AFS source; unchanged |
 
@@ -945,7 +1079,7 @@ a record of what was read for one document.
 | `docs/adr/0001-licence-and-dont-copy.md` | S, K, D | R1 to R4, SA, NC: the superseded ADR | Annotated by its status line at acceptance (property 6; `81514f7`, 2026-11-30). Its text is not otherwise rewritten |
 | `docs/adr/0004-architecture-1-core.md` | S, D | R2, R4, P: C6; libfuse material | Unchanged: C6, point 3's route is for rxkad (AFS source); C6, points 1 and 2, point to ADR 0001 as a whole. The libfuse uses rest on allowed sources ("libfuse material in live use", below) |
 | `docs/adr/0004-architecture-2-os-layers.md` | S, D | P (distribution, test tools), L19, point 1 (SMB); libfuse material | Unchanged: the pointers are to unchanged parts; L19 concerns SMB implementations. The libfuse uses rest on allowed sources ("libfuse material in live use", below); line 2039 is a rejected alternative, rule 21 |
-| `docs/adr/0004-architecture-4-negotiation.md` | S, D | R2, R4, NR, P: N25, point 5; N31 | Partly superseded: N31, point 2, by decision 3. Annotated at acceptance: its status line and a one-line note at N31 (`a3b665a`; fix round 6 adds the manifests to it), with ADR 0004's overview status line and index row (`81514f7`); N31's own text is not rewritten. N25, point 5, concerns observation of AFS servers: unchanged |
+| `docs/adr/0004-architecture-4-negotiation.md` | S, D | R2, R4, NR, P: N25, point 5; N31 | Partly superseded: N31, point 2, by decision 3. Annotated at acceptance: its status line and a one-line note at N31 (`a3b665a`; fix round 6 adds the manifests to it, and fix round 7 the allowlisted passages), with ADR 0004's overview status line and index row (`81514f7`); N31's own text is not rewritten. N25, point 5, concerns observation of AFS servers: unchanged |
 | `docs/adr/0005-ironafs-os.md` | S, D | P: System Libraries, "Out of scope" (the kernel is not linked), "Releases"; "not read for this ADR" about documents | Unchanged: unchanged parts of ADR 0001; the platform classification stays whole (decision 1, point 3) |
 | `docs/adr/0006-rx-unprotected-packets.md` | D; S* only | R2: facts-only citation of the Rx draft | Unchanged: a citation practice for an AFS document, no rule about these sources |
 | `docs/adr/template.md` | D | "the don't-copy rule" as an example of a Firm decision | Unchanged: it names the rule's class, not its content; `docs/adr/README.md`'s wording, which it points to, is updated |
@@ -1038,7 +1172,8 @@ are historical. The pre-landing sweep checks this list again (criterion
 3).
 
 **Per actor.** For each changed rule, the instruction that carries it to
-each actor, at this proposal's head. The rules: C, not copied, ported,
+each actor, at this proposal's head (the revision each row's check rests
+on: "Per actor, by revision", in the pre-landing sweep). The rules: C, not copied, ported,
 translated or generated from (decision 1, point 3); N, not read for any
 IronAFS work (point 4); A, the allowed sources and measurement (points 2
 and 7); P, never in a prompt, and no file, function or internal
@@ -1226,15 +1361,33 @@ man page.
    decision 3 requires before use, and the one unregistered edition in
    live use is recorded under PLT-031 and PLT-M10 above.
 
-**Per actor,** at `cbfe22d`, for decisions 1 to 3: the table under "Per
-actor" above holds. Every instruction it names was read in full, and
-each was marked consistent with this ADR: `AGENTS.md`, `CONTRIBUTING.md`,
-`AI.md`, the pull request and design-question templates, the
-`review-lanes`, `rust-review`, `phase-lifecycle`, `land-change` and
-`wire-format` skills, `docs/specs/README.md` and
-`docs/research/README.md`. The bots' configuration
-(`.github/workflows/ci.yml`, `.github/dependabot.yml`) is unchanged
-since `8c0cbad` and was read in full; the dispositions above stand.
+**Per actor,** at `cbfe22d`, for decisions 1 to 3, as the readers saw
+it there. Every instruction the table under "Per actor" names was read
+in full (at `a3b665a`, and `docs/adr/0004-architecture.md` again at
+`cbfe22d`), and each was marked consistent with this ADR: `AGENTS.md`,
+`CONTRIBUTING.md`, `AI.md`, the pull request and design-question
+templates, the `review-lanes`, `rust-review`, `phase-lifecycle`,
+`land-change` and `wire-format` skills, `docs/specs/README.md` and
+`docs/research/README.md`. At `cbfe22d` that wording was narrower than
+the table now gives: rule A named the kernel's UAPI headers, not the
+tree's manifests, and `AGENTS.md`, `CONTRIBUTING.md`, the research guide
+and `phase-lifecycle` said an open FUSE question is measured; rule H,
+in rules 3 and 14, the note at N31, the seven quotation headings and
+the table's own definition, named registered operating-system interface
+headers only; and `AGENTS.md` barred naming the sources' internals in a
+prompt only. The bots' configuration (`.github/workflows/ci.yml`,
+`.github/dependabot.yml`) is unchanged since `8c0cbad` and was read in
+full; the dispositions above stand.
+
+**Per actor, by revision.** The revision each row's result rests on:
+
+| Rule | Its result rests on | Wording changed later, and what checked it |
+|---|---|---|
+| C, S, D | `cbfe22d` | none in the instructions this ADR changed. `AI.md` and `review-lanes` changed with `main`'s #280, read in full at `5a07493` (candidate comparison) |
+| N | `cbfe22d` | none in its instructions, but for `review-lanes` (#280, as above) |
+| A | `cbfe22d` for headers and measurement; later commits for the rest | `f73cdb5`: `AGENTS.md`, `CONTRIBUTING.md` (registered headers; the open-question option). `bc1a394`: decision 1, point 2 (edit B). Fix round 6: the manifests in `AGENTS.md`, `CONTRIBUTING.md` and rule 3; the open-question option in `docs/research/README.md` and `phase-lifecycle`. Fix round 7: the allowlisted passages in `AGENTS.md` and `CONTRIBUTING.md`. Checked by fix round 6's post-merge path record (below), GLM's verification of round 6 (PASS; the sweep of edits B and C marked fixed, with the allowlisted-passages minor that round 7 answers) and the third whole-change read (no finding on these instructions); round 7's change, by its record below and the reads that follow it |
+| P | `cbfe22d` for prompts and briefs; fix round 6 for all other IronAFS text in `AGENTS.md` | checked as rule A's fix round 6 change |
+| H | `cbfe22d` for registered headers; later commits for the manifests | `f73cdb5`: rule 3's route sentence (a wire fact, as rule 14 says). Fix round 6: the manifests in rules 3 and 14, row E74, the note at N31, and the table's definition of H. Fix round 7: the seven quotation headings refer to decision 3, point 1, for the class, and the note at N31 names the allowlisted passages. Fix round 6's change: checked as rule A's; the third whole-change read found the headings and "What it supersedes" still headers-only (answered in fix round 7). Fix round 7's change: its record below, and the reads that follow it |
 
 ### Candidate comparison
 
@@ -1270,7 +1423,8 @@ and #47 (the test cell under `crates/xtask/`, its fixtures,
 ### Paths changed after the merge (criterion 3, continued)
 
 The counts and reads above stay pinned to their revisions (`cbfe22d`
-and `5a07493`). After `5a07493`, seven paths changed: EXECUTED by the
+and `5a07493`). After `5a07493` and up to fix round 6, seven paths
+changed (fix round 7's are recorded after this table): EXECUTED by the
 author of fix round 6 before committing, `git diff --name-only 5a07493`
 on the round's working tree. For each path, the commits that changed it
 and what was read at fix round 6's head (the commit that adds this
@@ -1304,9 +1458,27 @@ ADR's own hits are its text (group C).
 decision 1, point 2, and decision 3, point 1, at the round's head: it
 names the registered UAPI tree's headers and the manifests that say
 which headers an architecture uses, and adds nothing the decisions do
-not say. "What it supersedes" (above) is part of the accepted text and
-is not changed: it refers to the files "the register records as point 1
-describes", which carries the manifests by reference.
+not say. "What it supersedes" was left unchanged in fix round 6; in fix
+round 7 its paragraph on ADR 0004 was aligned with decision 3 by an
+owner-approved edit (edit D, above).
+
+**Fix round 7's paths.** Fix round 7 changed, besides this ADR,
+`AGENTS.md` and `CONTRIBUTING.md` (the allowlisted passages), the note
+at N31 in ADR 0004, part 4 (the same), and the quotation headings of
+the seven specifications named in the N31 searches (they refer to
+decision 3, point 1, for the class). Read by the round's author: each
+changed passage and the passages around it, after the change; this ADR
+in full, in chunks to its last line, before the change. EXECUTED by the
+author of fix round 7 at 2026-12-01T01:55:43Z on the development
+machine: the 43 keys over those ten paths, at `5a07493`, at `f15c018`
+and on the round's working tree. Summed over the keys, the lines are the
+same at `f15c018` and on the working tree for each path (`AGENTS.md`
+27, `CONTRIBUTING.md` 15, ADR 0004, part 4, 44, `callbacks.md` 194,
+`directory-format.md` 79, `keepalive-and-server-time.md` 100, `rx.md`
+101, `vl-fs-read.md` 126, `wire-time.md` 95, `xdr.md` 90), and at
+`5a07493` for all but `AGENTS.md` (26, as above). Each changed passage
+was read against decision 3, point 1: it adds nothing the decision does
+not say.
 
 ### No reading of barred source (criterion 4)
 
@@ -1317,10 +1489,13 @@ for file names of the barred sources and for web-tool calls. This
 record names the barred sources by category only.
 
 **Scope.** The checks below are those this record has held since it
-was first written (`4ea3074`), before `main` was merged. They cover the
-runs listed under "Checked runs", the controller's up to that commit. The runs that came later are listed under
-"Later runs, not covered by these checks": for them, this record says
-what each read, and makes no claim about its channels.
+was first written (`4ea3074`), before `main` was merged, except item
+6's correction, which is new in fix round 6 (an inspection by that
+round's author at `6e3cf75`). They cover the runs listed under "Checked
+runs", the controller's up to that commit. The runs that came later
+are listed under "Later runs, not covered by these checks": for each,
+this record gives its read scope where one is recorded and says where
+none is, and makes no claim about its channels.
 
 **Sessions and lanes that worked on issue #279.** Checked runs:
 
@@ -1346,18 +1521,24 @@ what each read, and makes no claim about its channels.
 
 Later runs, not covered by these checks:
 
-- GPT-6.2 Sol, high, through the codex CLI: the first whole-change read,
-  in a fresh session, of `15e3f40..5a07493` (the change's diff at that
-  head), and the second, of the change at `6e3cf75`; with the 8 checked
-  runs, 10 review-seat runs in all;
+- GPT-6.2 Sol, high, through the codex CLI, three whole-change reads,
+  each in a fresh session: of `15e3f40..5a07493` (the change's diff at
+  that head); of the change at `6e3cf75` (its base not recorded); and of
+  `15e3f40..f15c018`. With the 8 checked runs, 11 review-seat runs in
+  all;
 - 4 Claude Sonnet subagent readers of the candidate comparison: the 45
   paths of `cbfe22d..5a07493`, read in full at `5a07493`;
 - DeepSeek Flash, max: the refutation run on H5, which read the
   findings and the move of PLT-031 and PLT-M10 to #287;
-- GLM 5.4, high: the verification of `b83fb8d..6e3cf75`;
-- the authors of the fixes after `4ea3074` (Claude Opus 5.5 subagents;
-  fix round 6's author is a fresh one), and the reads that follow fix
-  round 6 (Credit, above).
+- GLM 5.4, high: the verifications of `b83fb8d..6e3cf75` and of
+  `6e3cf75..f15c018` (the ranges; what each opened beyond them is not
+  recorded);
+- the authors of the fixes after `4ea3074`, Claude Opus 5.5 subagents:
+  their read scopes are not recorded here, except fix round 6's (the
+  paths its record names, above) and fix round 7's, a fresh subagent
+  (this ADR in full, the passages its record names, and the controller's
+  retained round records and the findings in its brief);
+- the reads that follow fix round 7 (Credit, above): pending.
 
 This record names no other run on issue #279 after `4ea3074`: no
 review of a follow-up issue's text, #287's included, is recorded here.
