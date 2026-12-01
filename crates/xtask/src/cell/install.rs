@@ -18,8 +18,8 @@ use std::fmt;
 
 use super::Failure;
 use super::archive::{
-    CELL_SOURCES, Measured, check_apt, measure_staged, prepare, require_apt_config,
-    require_sources, stage,
+    CELL_SOURCES, Measured, check_apt, fresh_download_dir, measure_staged, prepare,
+    require_apt_config, require_sources, stage,
 };
 use super::ca;
 use super::definition::{Arch, Definition, Digest, PackagePin};
@@ -193,16 +193,9 @@ pub(super) const DOWNLOAD: &str = concat!(
     "set -eu
 limit=$1
 shift
-rm -rf ",
-    downloads!(),
-    "
-mkdir ",
-    downloads!(),
-    "
-chown _apt ",
-    downloads!(),
-    "
-cd ",
+",
+    fresh_download_dir!(downloads),
+    "cd ",
     downloads!(),
     "
 prlimit --fsize=\"$limit\" apt-get download \"$@\"

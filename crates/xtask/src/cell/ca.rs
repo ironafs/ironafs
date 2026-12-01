@@ -21,7 +21,7 @@
 use std::fmt;
 
 use super::Failure;
-use super::archive::{self, check_apt, measure_one, measure_staged};
+use super::archive::{self, check_apt, fresh_download_dir, measure_one, measure_staged};
 use super::definition::{CaPin, Definition, Digest};
 use super::index::Index;
 use super::runtime::{Run, Step, run_step};
@@ -93,16 +93,9 @@ host=$1
 url=$2
 sha256=$3
 size=$4
-rm -rf ",
-    downloads!(),
-    "
-mkdir ",
-    downloads!(),
-    "
-chown _apt ",
-    downloads!(),
-    "
-prlimit --fsize=\"$size\" /usr/lib/apt/apt-helper \\
+",
+    fresh_download_dir!(downloads),
+    "prlimit --fsize=\"$size\" /usr/lib/apt/apt-helper \\
     -o \"Acquire::https::$host::Verify-Peer=false\" \\
     -o \"Acquire::https::$host::Verify-Host=false\" \\
     download-file \"$url\" ",

@@ -19,6 +19,25 @@ use super::state::{Object, RunDir, State, image_absent};
 #[cfg(test)]
 pub(super) mod tests;
 
+/// The lines that make a download directory fresh for one download, the
+/// path the macro `$dir!()` writes: anything at the path is removed, and
+/// the directory is made anew, owned by apt's `_apt` user, which
+/// downloads into it. A directory the image left there is never reused.
+macro_rules! fresh_download_dir {
+    ($dir:ident) => {
+        concat!(
+            "rm -rf ",
+            $dir!(),
+            "\nmkdir ",
+            $dir!(),
+            "\nchown _apt ",
+            $dir!(),
+            "\n"
+        )
+    };
+}
+pub(super) use fresh_download_dir;
+
 /// The archive keyring the pinned image ships, which apt checks the
 /// snapshot's signed `InRelease` against.
 const KEYRING: &str = "/usr/share/keyrings/debian-archive-keyring.gpg";
