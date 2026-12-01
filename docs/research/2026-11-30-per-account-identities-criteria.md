@@ -40,18 +40,22 @@
   "note §n" with the note's own label (INSPECTED, RELAYED, INFERRED, NOT
   VERIFIED). The note's "Checked" section records two rounds that have
   ended: the controller's check of 25 deciding facts of its first draft,
-  and refute-first reads to a pass. They do not cover every fact used
-  here. Section 10's opening gives the coverage fact by fact, and the
-  checks still due; OP-17 gives the record. A fact that changes there
-  changes here.
+  and refute-first reads to a pass. It also records the controller's
+  later checks of 2026-11-30, and the note's §2.12 records the DF1
+  gathering. None of these covers every fact used here. Section 10's
+  opening gives the coverage fact by fact, and the checks still due;
+  OP-17 gives the record. A fact that changes there changes here.
 - Nothing here is MEASURED or EXECUTED. Nothing was mounted or run.
 - Facts about this repository carry the labels of `docs/workflow.md` §3c.
   Unless a line says otherwise they are INSPECTED at commit 4ef3bee of
-  this branch. The note is cited as it stands after fix round 1 on
-  OP-17. GPT's refute-first read passed it at a6a0afa, and GLM's at
-  2ca2633. 25a77cb fixed the three minors of GPT's pass and was not read
-  again. Since 25a77cb the note's "Checked" section has changed, and fix
-  round 1 on OP-17 lowered or narrowed four of its statements (OP-17).
+  this branch. The note is cited as at 8ae3d9d with fix round 2 on
+  OP-17's changes: the commit that records fix round 2 holds that text.
+  GPT's refute-first read passed it at a6a0afa, and GLM's at 2ca2633.
+  25a77cb fixed the three minors of GPT's pass and was not read again.
+  Since 25a77cb the note's "Checked" section has changed; fix round 1 on
+  OP-17 (3c5afe4) lowered or narrowed four of its statements; 8ae3d9d
+  fixed GPT's two minors on that round; and fix round 2 fixed GLM's and
+  added the note's §2.12 (OP-17).
   The facts taken from its
   §2.6 and §2.7 were read again there:
   ADR 0004 (overview and parts 1 to 4), ADR 0005, the ADR README,
@@ -206,10 +210,9 @@ kernel caches is NOT VERIFIED (same place).
 The exclusions above rest on the note's labelled facts. They count as
 "reviewed evidence" under F24 only once the note's verification round has
 closed without changing them. The controller's check of the first
-draft and the refute-first rounds have ended (OP-17). The controller's
-check covered the first draft's text of the facts K4 and K1-kr cite,
-and of K1-gl's except that setting groups needs a capability, which was
-not among the facts it checked. What each exclusion rests on:
+draft and the refute-first rounds have ended (OP-17). What each
+exclusion rests on, and where it stands on that condition, changed in
+fix round 2 on OP-17:
 
 - **K4.** Three premises: the two extensions are sent on create, mkdir,
   symlink and mknod only (INSPECTED, note §2.1); the note's table gives
@@ -221,13 +224,45 @@ not among the facts it checked. What each exclusion rests on:
   label. The note now says the header does not say whose label it is,
   and concludes that it is the new object's (INFERRED, note §2.1). K4
   does not rest on whose label it is: a value sent on creates only
-  reaches no lookup, open or read, whoever's label it is.
+  reaches no lookup, open or read, whoever's label it is. The first
+  premise, for the security-context extension, is the controller's
+  fact 5 (sent on those four operations only), CONFIRMED in its check
+  of the first draft and not changed since; for the group extension,
+  see K1-gl. The second is an inference, not a fact of the check. The
+  third is a fact about this repository, not about the note.
 - **K1-kr.** Two premises with different labels. That the special
   keyring ids refer to the caller is documented (INSPECTED, note §2.3).
   That no operation takes a pid and returns that process's keyring is
   inferred from its absence on the pages read (INFERRED, same place).
   The exclusion as a lookup rests on the second, so it rests on an
-  inference.
+  inference. The exclusion rests on the controller's facts 11 to 13
+  (the session keyring's inheritance and replacement, and that no
+  keyring operation takes a pid), CONFIRMED in its check of the first
+  draft; no later round changed them. The absence is still an absence,
+  now on the controller's reading too.
+- **K1-gl.** Three premises: the header has no group list and the
+  extension carries one group on creates (INSPECTED, note §2.1), and
+  setting groups needs a capability (INSPECTED, note §2.8). The first
+  two were among the facts of the controller's first check, and not
+  among the four it did not fully confirm (OP-17), so they were
+  confirmed. The third was not among them. The controller checked it at
+  setgroups(2) on 2026-11-30 and confirmed it (note, "Checked"). No
+  later round changed any of the three.
+
+**Whether F24's condition is met.** The condition has two parts: the
+round has closed, and it did not change the facts. The second part is
+met for all three exclusions: every fact of the note above that they
+rest on was confirmed by the controller, and no round changed it
+since. The first part is not met.
+The rule speaks of the round, not of each fact, and the round has not
+closed: no seat has read fix round 2 on OP-17, and section 10 names
+facts the controller has still to check. So, by the rule as written,
+none of K4, K1-kr and K1-gl counts as reviewed evidence yet. Each
+counts once the round closes with its premises unchanged. This
+document does not read the rule fact by fact; doing so would change
+it. An experiment plan drafted before the round closes cannot yet name
+these three exclusions as reviewed evidence under IC16.13. Their
+status in the tables above is unchanged.
 
 ### 3.2 Admission routes (P10)
 
@@ -1251,25 +1286,34 @@ closes a row alone, and no run can supply a missing guarantee.
 
 The facts below are the note's, with its labels. The controller checks
 each at its primary source before a design relies on it
-(`docs/workflow.md` §2). The note's "Checked" section records the one
-check so far (OP-17): 25 facts of the note's first draft (6c7bdc9).
-That check, and the refute-first rounds, have ended. Coverage of the
-facts below:
+(`docs/workflow.md` §2). The note's "Checked" section records the
+controller's check of 25 facts of the note's first draft (6c7bdc9), and
+its later checks of 2026-11-30 (OP-17). The first check, and the
+refute-first rounds, have ended. The note's §2.12 records the DF1
+gathering of 2026-11-30: two families read these facts, and OP-5,
+OP-6, OP-8, OP-21, OP-25, OP-26 and OP-29, at primary sources, and the
+controller checked the deciding quotes. Coverage of the facts below,
+changed in fix round 2 on OP-17 to add the later checks:
 
 - **Checked by the controller and unchanged since:** G1; G2 apart from
   its three conditions.
-- **Among the 25, source not reached:** G9's audit session id. The
-  author later read the source now cited; the controller has not.
-- **In the first draft, unchanged, not among the 25:** G8; G9's "a POSIX
-  session id is the leader's pid"; G10. No controller check covers them.
-- **Added or changed after the check:** G2's three conditions, G3, G3a,
-  G4, G5, G6, G6a, G7, and G9's key serial. The note's author re-read
-  each at its source; the controller did not.
+- **Checked by the controller on 2026-11-30, at the pages §2.12
+  cites:** G4's sentence on the pidfd form; G5's first sentence; that
+  G6's constants are absent from the released man pages; G8, at
+  sd-login(3).
+- **Quoted by both DF1 gatherings, not checked by the controller:**
+  G2's three conditions; G3; G4's sentence on the socket forms; G7's
+  first two sentences; G9's "a POSIX session id is the leader's pid".
+- **Not reached by the gathering or the controller:** G6's presence in
+  the header (headers were outside the gathering's hosts); G6a; G9's
+  key-serial bound and audit session id, whose cited pages neither
+  gatherer fetched. The note's author read each; no one else has.
+- **Inferences:** G3a, the last sentence of G7, and G10 are INFERRED.
+  The gathering found nothing that changes them.
 
-So every fact below except G1 and G2's base is still to be checked by
-the controller before a design relies on it. A gathering of those facts
-at primary sources is under way for DF1; no result of it is claimed
-here.
+So G2's three conditions, G3, G4's second sentence, G6's presence,
+G6a, G7 and G9 are still to be checked by the controller before a
+design relies on them.
 
 ### 10.1 What is documented
 
@@ -1277,16 +1321,20 @@ here.
 |---|---|---|
 | G1 | A pidfd is a stable reference to one process and cannot be confused by later reuse | INSPECTED, note §2.2 |
 | G2 | `pidfd_open` takes a number. The page guarantees the number was not reused only for a caller's own child, and only if three conditions on the child-exit signal and on reaping hold | INSPECTED, note §2.2, §2.9 |
-| G3 | An open descriptor for `/proc/<pid>` never acts on a later process with the same number | INSPECTED, note §2.2 |
+| G3 | An open descriptor for `/proc/<pid>` never acts on a later process with the same number. The statement is on the kernel's `/proc` page, not on proc(5) or proc_pid(5), and says such operations "usually fail" with "no such process". Changed in fix round 2 on OP-17: where it is, and the word "usually", are added from the DF1 gathering | INSPECTED, note §2.2, §2.12 |
 | G3a | So the reuse race is in the first open by number, and later reads through a held descriptor are not exposed to it | INFERRED, note §2.2 |
 | G4 | libsystemd's lookup by pidfd is documented as free of the recycling race inside the lookup; its socket forms are documented as not for authorisation | INSPECTED, note §2.6 |
 | G5 | Peer credentials on a socket are those in effect at the peer's `connect` (or `listen`, or the `socketpair` call). They name no later holder. A connected socket can be passed to another process | INSPECTED; "no later holder" INFERRED; note §2.9 |
-| G6 | Two socket option constants, named for a peer pidfd and for passing one, are in the public header from v6.5 | INSPECTED for presence, note §2.9 |
+| G6 | Two socket option constants, named for a peer pidfd and for passing one, are in the public header from v6.5. They are absent from the released unix(7) and socket(7), Linux man-pages 6.19 (2026-02-08), and no allowed page gives their kernel version. Changed in fix round 2 on OP-17: the second sentence is added from the DF1 gathering | INSPECTED for presence, note §2.9; the absence INSPECTED and checked by the controller, note §2.12 |
 | G6a | What they do was read only in a documentation patch under review: the first returns a pidfd for the process the peer-credentials option reports. That such a pidfd has no acquisition race is inferred from that description | RELAYED; INFERRED from it; note §2.9 |
 | G7 | A FUSE connection lasts until the daemon dies or the filesystem is unmounted, and outlives a lazy unmount while references remain. A copied or bound view is the same connection | INSPECTED; the last sentence INFERRED; note §2.1 |
-| G8 | A logind session id is given once per boot | INSPECTED, note §2.6 |
-| G9 | A key's serial number is unique for the key's lifetime (INSPECTED). That it may be issued again after the key is gone is INFERRED. A POSIX session id is the session leader's pid (INSPECTED); that it can be reused after the session ends is INFERRED. The audit session id is an unsigned 32-bit number, assigned serially with each new login (INSPECTED). Whether children inherit it, and what happens when the counter wraps, are NOT VERIFIED. Changed in fix round 1 on OP-17: the row gave three labels for these facts, and now labels each proposition | Each sentence's own label; note §2.3 to §2.5 |
+| G8 | A logind session id is given once per boot. sd-login(3) states it more strongly: session ids "are never reused as long as the machine is online". Where auditing is available and an audit session id is set, logind uses that id as its own (INSPECTED, note §2.5); the no-reuse statement then rests on systemd's word, not on a documented property of the audit counter (INFERRED, note §2.12). Changed in fix round 2 on OP-17: the stronger quote, the controller's check of it, and the audit case are added | INSPECTED, note §2.6; the sd-login(3) sentence INSPECTED and checked by the controller, note §2.12 |
+| G9 | A key's serial number is unique for the key's lifetime (INSPECTED). That it may be issued again after the key is gone is INFERRED. A POSIX session id is the session leader's pid (INSPECTED); that it can be reused after the session ends is INFERRED. The audit session id is an unsigned 32-bit number, assigned serially with each new login (INSPECTED). Whether children inherit it, and what happens when the counter wraps, are NOT VERIFIED. Changed in fix round 1 on OP-17: the row gave three labels for these facts, and now labels each proposition. Changed in fix round 2 on OP-17, from the DF1 gathering: keyrings(7) calls the serial "a unique integer handle" and gives no lifetime or reuse; the bound "for the key's lifetime" is on the kernel keys page only, which no gatherer fetched. No fetched page documents the audit session id's width, assignment, uniqueness or lifetime, and no gatherer fetched the ABI file the note cites. Both statements so rest on the note's author's reading alone. The POSIX session id is now quoted by both gatherings (credentials(7)). No label is changed | Each sentence's own label; note §2.3 to §2.5, §2.12 |
 | G10 | A process holding a stable reference still reports its current grouping when asked, not the one it had earlier | INFERRED, note §2.2 |
+
+The DF1 gathering (note §2.12) changed no label in this table. It
+changed the text of G3, G6, G8 and G9, as each row says. For G1, G2,
+G3a, G4, G5, G6a, G7 and G10 it found nothing that changes the row.
 
 ### 10.2 Attribution on the filesystem path (IC4.1, IC4.2; F6)
 
@@ -1400,7 +1448,7 @@ no end event.
 
 | Key | Its lifetime, as documented | What can outlive it | Reuse | Status in A |
 |---|---|---|---|---|
-| A logind session id (K1-cg) | Given once per boot (G8) | The daemon's map; processes abandoned in the old scope (INFERRED, note §2.6) | Not within one boot, by G8 | Complete within a boot, for the id, on G8, which no controller check covers yet (section 10's opening). What the id maps to after a restart is IC13.6's. An end the daemon misses while it keeps running, with the id never reused and a process left in the abandoned grouping, is not a reuse question: IC5.4 owns it, and nothing here argues it |
+| A logind session id (K1-cg) | Given once per boot (G8) | The daemon's map; processes abandoned in the old scope (INFERRED, note §2.6) | Not within one boot, by G8 | Complete within a boot, for the id, on G8, which the controller checked at sd-login(3) on 2026-11-30 (section 10's opening; changed in fix round 2 on OP-17, which also added G8's audit case). What the id maps to after a restart is IC13.6's. An end the daemon misses while it keeps running, with the id never reused and a process left in the abandoned grouping, is not a reuse question: IC5.4 owns it, and nothing here argues it |
 | A cgroup path (K1-cg) | Not in the note | The daemon's map | Not in the note | Open: OP-8. No argument |
 | A POSIX session id (K1-ps) | The leader's pid (INSPECTED, G9); the session lasts while it has a process | The daemon's map; a queued request | Reusable after the session ends (INFERRED, G9) | No guarantee against reuse. The design must show detection; otherwise the variant fails IC5.9 |
 | An audit session id (K1-au) | An unsigned 32-bit number, assigned serially with each new login (INSPECTED, G9). What happens at wrap, and whether children inherit it, NOT VERIFIED (G9) | The daemon's map | NOT VERIFIED: the wrap is open | Open: no argument possible on the note's facts |
@@ -1853,7 +1901,7 @@ author cannot file an issue or obtain a ruling.
 
 | Ref | What | Decision or evidence needed | What settles it | Its own issue | First consumer (linked when filed) | Refutation seat |
 |---|---|---|---|---|---|---|
-| DF1 | F5, F6, F7: arguments owed in A that lack a documented guarantee: 10.2 steps 1 and 2 of the lookup table, for K1 and K3; 10.2 step 3, per variant (below); 10.2 K2 step 1 as far as G7 does not reach (the descriptor's association with its mount and its exclusive custody, per route) and K2 step 2; 10.2's lookup steps 1 to 3 for K2's shared-binding lookup; 10.3 steps 2 to 5; 10.5's open keys | Per argument: either the guarantee, or a ruling that A may close with that argument open and C judged on it | A further gathering into the research note for OP-5, OP-6, OP-8, OP-21, OP-25 and OP-26, each read at a primary source; a guarantee found closes its step. **Step 3's obligation, per variant.** Single-read (K1-ps by the session field of one read; K1-au by one read; K1-cg by one read of the cgroup file; K3 by one registry lookup): that the one read returns one indivisible value (OP-26); K1-cg by one session lookup by process reference has the same obligation: G4 covers the recycling race inside the lookup and not the instant of the membership it reports, so it stays open with the others until a primary source states that property, or the design shows it does not depend on it. Multi-read (any variant once it also needs the thread's process, a property of the grouping or section 7.2's evidence of intent; and K2's shared-binding lookup): a documented snapshot, or a documented validation that detects a change between the reads. If none is found, the argument stays open and is, for the candidates it touches, an observation that cannot be obtained (9.5) | not filed (the deferral issue) | A positive C, for each candidate an open argument touches. B's falsification attempts and host measurements for IC4.1 to IC4.4 and IC5.9 link to it and are not blocked by an open argument: they consume the decision to defer, not the proof | seat, for each argument A is to close with still open; none if all are completed |
+| DF1 | F5, F6, F7: arguments owed in A that lack a documented guarantee: 10.2 steps 1 and 2 of the lookup table, for K1 and K3; 10.2 step 3, per variant (below); 10.2 K2 step 1 as far as G7 does not reach (the descriptor's association with its mount and its exclusive custody, per route) and K2 step 2; 10.2's lookup steps 1 to 3 for K2's shared-binding lookup; 10.3 steps 2 to 5; 10.5's open keys | Per argument: either the guarantee, or a ruling that A may close with that argument open and C judged on it | A further gathering into the research note for OP-5, OP-6, OP-8, OP-21, OP-25 and OP-26, each read at a primary source; a guarantee found closes its step. **Step 3's obligation, per variant.** Single-read (K1-ps by the session field of one read; K1-au by one read; K1-cg by one read of the cgroup file; K3 by one registry lookup): that the one read returns one indivisible value (OP-26); K1-cg by one session lookup by process reference has the same obligation: G4 covers the recycling race inside the lookup and not the instant of the membership it reports, so it stays open with the others until a primary source states that property, or the design shows it does not depend on it. Multi-read (any variant once it also needs the thread's process, a property of the grouping or section 7.2's evidence of intent; and K2's shared-binding lookup): a documented snapshot, or a documented validation that detects a change between the reads. If none is found, the argument stays open and is, for the candidates it touches, an observation that cannot be obtained (9.5). **Changed in fix round 2 on OP-17: the gathering was made** on 2026-11-30 by two families, for these six points and OP-29, and the controller checked its deciding quotes (note §2.12). It found no documented guarantee that completes any argument above. Lookup step 1: no page read speaks of the header's pid. Step 2: no page says a pid is held while a request is outstanding. Step 3, single-read: the only single-read consistency statement is for `maps` and `smaps`. Step 3, multi-read: no snapshot or validation. K2 step 1 beyond G7: fuse(4) ties a descriptor to one filesystem, not to the scope's mount at handover, and a passed descriptor is a duplicate, so nothing gives exclusive custody. K2 step 2: nothing on entry, `/proc/<pid>/root`, propagation or a passed directory. The shared-binding lookup's steps 1 to 3: as K1's; one namespace gives equal numbers, and the converse is not stated. 10.3 step 2: no peer pidfd in released documentation. Step 3: nothing fixes a grouping at `connect`. Steps 4 and 5: a passed socket is a duplicate, and nothing gives an exclusive reader or one writer per frame. 10.5's open keys: no reuse or lifetime statement for a cgroup path, a namespace's identity, the audit session id or a keyring serial; for FUSE liveness, `ENODEV` only on unmount; the security label was not gathered. So each argument stays open. Under 13.7 each needs the refutation seat's agreement before A closes with it open (OP-18); none is recorded | not filed (the deferral issue) | A positive C, for each candidate an open argument touches. B's falsification attempts and host measurements for IC4.1 to IC4.4 and IC5.9 link to it and are not blocked by an open argument: they consume the decision to defer, not the proof | seat, for each argument A is to close with still open; none if all are completed |
 | DF2 | F5 on the real control endpoint (N4) | — | The cells of IC6.6's table and the planted cases of 10.3 (a live-opener move, a reuse, a transfer, an opener's exit), with a holder that only reads while the opener sends and a frame split between two writers, on the endpoint's implementation and its real return path | not filed (the deferral issue). Its supplier, the control endpoint's implementation, is a separate issue, also to be filed | D's control-path issue, filed after a positive C | Not a move: #275's own owner column says "then the control endpoint's implementation" |
 | DF3 | F11 on the token store (N5) | Whether a model is the experiment #275 asks of B | The model in B; the same cases on the token store, IC7.2's attempts in flight at a durable change, a sign-out included | not filed (the deferral issue). Its supplier, the token store, is a separate issue, also to be filed | D's token issue, filed after a positive C | seat |
 | DF4 | F12, MIN1, MIN2 with real identities (N3) | Whether stand-in identities are enough for C | The served arms for MIN1 and MIN2 in B; the same three-pattern runs through the test cell, which needs three principals for one account (section 12) | not filed (the deferral issue). Its suppliers are separate issues, also to be filed: the fixture's extension (#47 is the fixture as it stands), and the working authenticated read path, which reads through the mount need | D's acceptance issue for MIN1 and MIN2, filed after a positive C with its links to this row's issue and to the fixture's | seat |
@@ -1875,10 +1923,10 @@ Each is needed before the stage named. None is decided here.
 | OP-2 | **C41: amendment or superseding ADR.** C41 is Working, and its "Revisit if" does not fire; an amendment would rest on "new evidence contradicts it". C18 points 2, 5 and 7 (Firm) take their reach from C41. Does widening that reach count as changing a Firm decision "through a decision a firm one depends on" (`docs/adr/README.md`)? | C |
 | OP-3 | **P1's reach.** IC1.1 adopts the overview's "No kernel code and no third-party driver", wider than P1's wording, and counts a program loaded into the kernel at run time as kernel code. Accept or narrow | A's acceptance |
 | OP-4 | **The narrowings N1 to N9** of section 13.5, above all stand-in identities in B with real identities in D. The alternative is that B waits for the token path and the Linux layer; those suppliers, the working authenticated read path and the extended test-cell fixture then get their issues at the acceptance of the criteria and may start before a positive C; 13.7's last bullet gives the dates and what a declined narrowing changes, row by row | A's acceptance |
-| OP-5 | **A missing guarantee.** Whether any primary source documents that a pid stays allocated while a request its process issued is outstanding, or what a requester's exit does to the request; and how to force pid reuse deterministically. The note has neither | A (DF1); B's race and reuse experiments |
-| OP-6 | **The peer process reference.** Its behaviour in released documentation, and the kernel and systemd versions of the tier-1 rows (note open points 12 and 16) | A (DF1); any arm that takes the peer process reference (DF8b) |
+| OP-5 | **A missing guarantee.** Whether any primary source documents that a pid stays allocated while a request its process issued is outstanding, or what a requester's exit does to the request; and how to force pid reuse deterministically. The note has neither. **Changed in fix round 2 on OP-17 (the DF1 gathering, note §2.12):** neither was found. What is documented: a zombie keeps its pid until it is reaped; `pidfd_open` holds the number only for one's own child, under three conditions; a pid can be reused once its process exits, even with a `/proc` descriptor open; pids wrap at `pid_max`, and the next is the lowest free one after `ns_last_pid`, a file a process with a capability can write. The two gatherings quote `pid_max`'s boundary differently. Still open | A (DF1); B's race and reuse experiments |
+| OP-6 | **The peer process reference.** Its behaviour in released documentation, and the kernel and systemd versions of the tier-1 rows (note open points 12 and 16). **Changed in fix round 2 on OP-17 (the DF1 gathering, note §2.12):** the released unix(7) and socket(7), man-pages 6.19, do not describe the peer-pidfd options (checked by the controller); no allowed page gives their kernel version. libsystemd's session lookup by pidfd exists from systemd 253 and is documented as free of the recycling race during the call (checked). The tier-1 rows' versions were not gathered. Still open | A (DF1); any arm that takes the peer process reference (DF8b) |
 | OP-7 | **Which batch scheduler** counts as "supported" for MIN2 and its measurement in B, whether it can be installed on a disposable venue, and whether the site model is that every job is scoped or only some (section 7.2, R4). The note records hooks for five schedulers and no installation or licence facts | The experiment plan; every B issue that needs a scheduler |
-| OP-8 | **Missing reuse facts:** whether a cgroup path, and a namespace's identity, can be reused while something still refers to the old one | A (DF1); B's reuse experiment |
+| OP-8 | **Missing reuse facts:** whether a cgroup path, and a namespace's identity, can be reused while something still refers to the old one. **Changed in fix round 2 on OP-17 (the DF1 gathering, note §2.12):** no page read documents a cgroup's id, its uniqueness, or reuse of a removed cgroup's path; a dying cgroup cannot revive. A namespace stays alive while a descriptor or a bind mount holds it, and one namespace gives equal device and inode numbers; that the numbers are unique, or not reused after the namespace is gone, is not documented. Still open | A (DF1); B's reuse experiment |
 | OP-9 | **Audit.** Whether audit events need to name the scope. O9 point 3's field list is Firm; adding to it would need a superseding ADR. And how that list's principal field states, within the Firm text, that the daemon established no principal (IC13.9) | C |
 | OP-10 | **Privileged work per login or job** (K2-p, R1, R2). Whether it fits O24's "minimal mount step" exception or needs O24 superseded | C |
 | OP-11 | **Experiment tooling.** IC16.5 allows safe Rust, existing `ironafs-os` sites and the distribution's command-line tools. May an experiment also use an interpreter's system-call wrappers, or does each such call wait for an ADR 0005 amendment (DF8a, DF8b)? Which stock command, run by root, makes the test mount while row 15 is unimplemented; and which stock tool reads a login program's dump settings for IC10.5 | The experiment plan; the B issues that make a mount, measure a login program or need a new site |
@@ -1887,19 +1935,19 @@ Each is needed before the stage named. None is decided here.
 | OP-14 | **O48 point 4's meaning on Linux** (note §7; IC8.5). The ADR process's to state | C |
 | OP-15 | **ADV-H.** This document seeks no claim of defence against a hostile process of the same account. It does hold that a request the daemon serves under a scope to a process that did not enter it fails O46 point 1 whoever caused it, so a candidate on which such an act works is excluded or withheld there (IC15.2, IC15.4). The owner may find that too strict; O46 is Firm, so relaxing it needs a superseding ADR | A's acceptance |
 | OP-16 | **The minimum positive behaviour.** Section 9.1 keeps the default: both MIN1 and MIN2. A lesser minimum needs evidence and acceptance before B starts | A's acceptance |
-| OP-17 | **The note's verification.** The exclusions of section 3 and the facts of section 10 rest on the research note. Changed since the first text of this row. That text said the note's controller check and its refute-first read were pending; a later revision added that the note's text was still being corrected. Both rounds have now ended, and the note's "Checked" section records them. They do not cover every premise: section 10's opening gives the coverage fact by fact, and the facts the controller must still check before a design relies on them. **The controller's check.** It attempted 25 checks of deciding facts of the note's first draft (6c7bdc9), through a summarising fetch tool. 21 were confirmed and 3 partly; one source could not be reached; none was contradicted. The four not fully confirmed: the audit login uid and session id rules (note §2.5) and Apple's audit session id for an XPC peer (note §6) stay INSPECTED on the author's reading of the sources now cited, which the controller has not read; that one user manager serves all of a user's sessions (note §2.6) is now INFERRED; and note §1.2 now says the kafs pages read document no PAG (INFERRED from absence). **What changed in the labels.** The fix rounds lowered labels and narrowed statements, these among them. Fix round 1 on this row lowered or narrowed four more in the note, after reviews of this row at cd836f2: whose label the security-context extension carries (§2.1), a launch through the user manager sitting outside the login's scope (§2.6), and the macOS statements (§1.5, §6). No label is now known to be stronger than its evidence. **What rests on them here.** K1-au, G9 and the audit row of section 10.5 rest on note §2.5, with the labels G9 gives each proposition. IC5.6, IC11.3 and the per-user login service's row of section 5 already cite note §2.6's sharing as INFERRED. PX1 rests on the confirmed half of note §6. Nothing here rests on note §1.2's kafs statement. K4 and K1-kr: section 3.1 gives the premises each rests on. **The refute-first reads.** GPT's passed at a6a0afa and GLM's at 2ca2633. 25a77cb fixed the three minors of GPT's pass and was not read again; nor were the note changes of fix round 1 on this row. **Deadline.** It stays A's review. The previous revision moved it to A's acceptance without a stated reason; fix round 1 on this row withdraws that move. A changed fact changes this document | A's review |
+| OP-17 | **The note's verification.** The exclusions of section 3 and the facts of section 10 rest on the research note. Changed since the first text of this row. That text said the note's controller check and its refute-first read were pending; a later revision added that the note's text was still being corrected. Both rounds have now ended, and the note's "Checked" section records them, with the controller's later checks of 2026-11-30. They do not cover every premise: section 10's opening gives the coverage fact by fact, and the facts the controller must still check before a design relies on them. **The controller's check.** It attempted 25 checks of deciding facts of the note's first draft (6c7bdc9), through a summarising fetch tool. 21 were confirmed and 3 partly; one source could not be reached; none was contradicted. The four not fully confirmed: the audit login uid and session id rules (note §2.5) and Apple's audit session id for an XPC peer (note §6) stay INSPECTED on the author's reading of the sources now cited, which the controller has not read; that one user manager serves all of a user's sessions (note §2.6) is now INFERRED; and note §1.2 now says the kafs pages read document no PAG (INFERRED from absence). **What changed in the labels.** The fix rounds lowered labels and narrowed statements, these among them. Fix round 1 on this row lowered or narrowed four more in the note, after reviews of this row at cd836f2: whose label the security-context extension carries (§2.1), a launch through the user manager sitting outside the login's scope (§2.6), and the macOS statements (§1.5, §6). No label is now known to be stronger than its evidence. **What rests on them here.** K1-au, G9 and the audit row of section 10.5 rest on note §2.5, with the labels G9 gives each proposition. IC5.6, IC11.3 and the per-user login service's row of section 5 already cite note §2.6's sharing as INFERRED. PX1 rests on the confirmed half of note §6. Nothing here rests on note §1.2's kafs statement. K4, K1-kr and K1-gl: section 3.1 gives the premises each rests on, and whether F24's condition is met (changed in fix round 2 on this row: the second half is met, the round has not closed). **The refute-first reads.** GPT's passed at a6a0afa and GLM's at 2ca2633. 25a77cb fixed the three minors of GPT's pass and was not read again. **The reads of this row's record.** Changed in fix round 2 on this row. GPT read fix round 1 (3c5afe4), its note changes included, and found two minors in the note's text; 8ae3d9d fixed them and was not read again. GLM read cd836f2 to 8ae3d9d and found one major (section 3.1) and five minors. Fix round 2 fixed them, pinned the note (the opening's "Where its facts come from"), and recorded the DF1 gathering and the controller's later checks (note §2.12 and "Checked"). No seat has read fix round 2. **Deadline.** It stays A's review. The previous revision moved it to A's acceptance without a stated reason; fix round 1 on this row withdraws that move. A changed fact changes this document | A's review |
 | OP-18 | **The gate of 13.7.** Before A is accepted: OP-1 settled; each of DF1 to DF10, as far as it remains a deferral after the owner's choice on OP-4, with its own deferral issue filed and named, none of them a B or a D issue; the refutation seat's agreement recorded for DF3, DF4, DF5, DF6 and DF10 as far as each remains a deferral, and for each of DF1's arguments that is to stay open (none if DF1's arguments are all completed); and, for a declined narrowing, what 13.7's last bullet makes due at this point (supplier issues and the arm that needs each, for proof retained in B; the gathered evidence, for DF6 and DF10). Later, each consumer is filed with its blocker links: B's issues after the experiment plan is accepted, D's after a positive C. None of this is done | A's acceptance |
 | OP-19 | **The venue.** Whether the hosted runner images allow what the host measurements and the test mount need is unknown until each group's first step. The fallback is a disposable VM on the maintainer's test host | The first B issues |
 | OP-20 | **The Rust PAM module claim** (N2, DF6). Whether to gather it before C, or drop R2 | C |
-| OP-21 | **Membership at `connect`.** No fact in the note binds a membership read to the time a control connection was opened (10.3, step 3). Is there a documented way to know a process's grouping as of its `connect`? If not, IC4.4's refusal rule is all a design has | A (DF1); C |
+| OP-21 | **Membership at `connect`.** No fact in the note binds a membership read to the time a control connection was opened (10.3, step 3). Is there a documented way to know a process's grouping as of its `connect`? If not, IC4.4's refusal rule is all a design has. **Changed in fix round 2 on OP-17 (the DF1 gathering, note §2.12):** none was found. Only the peer credentials are fixed at `connect` (checked by the controller); libsystemd's socket forms read `/proc` and are documented as not for authorisation. Still open for C | A (DF1); C |
 | OP-22 | **O23 is superseded by every positive C** (section 2; T-O23). #276 requires it for a defence against an adversary O23 does not list, and the criteria marked ADV-C address one. The earlier draft of this document made that conditional on the owner's reading; it is no longer conditional. The owner should know that a positive C therefore changes two Firm decisions at least: C8 point 1 and O23. Until then the comparison may state only the invariant (IC8.2), and the held draft of the comparison must be checked against that | A's acceptance |
 | OP-23 | **The time bound** under IC10's table: 5 seconds added to a login or job start. It is a proposal with no measurement behind it. Accept or replace it before B; it is not changed after a run | A's acceptance, or at the latest the experiment plan's |
 | OP-24 | **Evidence of intent after the fact** (section 7.2). Whether the daemon can read, for a running session or job, which service's configuration started it or whether site policy scopes it; and, for a channel candidate, evidence on the shared binding that a caller is a member of a live scope. Not in the note. Where the fact is missing after reads that succeeded, were tied to the requester and are current and consistent, and it is needed to decide the result (no other condition decides it), the refusal is RC12; where a read failed, the requester could not be shown, or the observation is stale or inconsistent, it is RC2, RC3 or RC4. Whether the daemon's account can obtain each item from inside its sandbox is the daemon's row of section 5 | B's measurement for IC5.7, on login paths and on the scheduler |
-| OP-25 | **Requests outstanding at teardown.** What the kernel does with requests outstanding on a FUSE connection when its filesystem is unmounted, lazily unmounted or aborted, and how a daemon learns that a connection it holds is dead. Not in the note | A (DF1); B's race experiment for K2 |
-| OP-26 | **One read, or a snapshot.** Whether a single read of a caller's `/proc` file returns one indivisible value, and whether any documented way exists to read several facts about a process as of one instant or to detect that one changed between reads. Not in the note. Without the first a single-read establishment step, a session lookup by process reference included, rests on an unstated property; without the second a several-value step has no support (10.2, step 3; DF1) | A (DF1); B's race experiment |
+| OP-25 | **Requests outstanding at teardown.** What the kernel does with requests outstanding on a FUSE connection when its filesystem is unmounted, lazily unmounted or aborted, and how a daemon learns that a connection it holds is dead. Not in the note. **Changed in fix round 2 on OP-17 (the DF1 gathering, note §2.12):** partly documented. The connection lasts until the daemon dies or the filesystem is unmounted, and outlives a lazy unmount while references remain. Aborting it through the control filesystem aborts "all waiting requests" and returns an error for them and for new ones (checked by the controller). The daemon's read returns `ENODEV` if the filesystem was unmounted (checked). Not found: the error after an abort or a daemon's death, which error a requester gets, and what becomes of a request the daemon holds unanswered. Still open | A (DF1); B's race experiment for K2 |
+| OP-26 | **One read, or a snapshot.** Whether a single read of a caller's `/proc` file returns one indivisible value, and whether any documented way exists to read several facts about a process as of one instant or to detect that one changed between reads. Not in the note. Without the first a single-read establishment step, a session lookup by process reference included, rests on an unstated property; without the second a several-value step has no support (10.2, step 3; DF1). **Changed in fix round 2 on OP-17 (the DF1 gathering, note §2.12):** neither was found. The kernel's `/proc` page gives single-read consistency for `maps` and `smaps` only, and none for `status`, `stat`, `cgroup`, `sessionid` or `loginuid` (checked by the controller). No page read gives a snapshot of several facts or a way to detect a change between reads. Still open | A (DF1); B's race experiment |
 | OP-27 | **Refusing a supported login (N9).** #275's P5 lets a site's policy refuse a login or job whose scope could not be made; its P10 has a supported login complete within the bound and allows refusal only for a job start. IC10.6 follows P5 and offers "refuse" for a login whose scope is not established within the bound, which narrows P10; a login whose scope is established in time completes under either policy. Accept N9, or have a supported login always complete and keep "refuse" for jobs only | A's acceptance |
 | OP-28 | **A second IronAFS mount in an experiment.** T-L7 reads L7 point 1 ("the shared FUSE mount at `/afs`") as changed by a design with more than one IronAFS mount, and this document applies that to experiment code as it applies C8 point 1 (OP-1): an arm that has more than one IronAFS mount on a host at once waits for an amendment of L7 point 1 (DF9). The topologies put to the seats and the owner are three: a shared mount with one per-scope mount; two or more per-scope mounts with no shared one; and one IronAFS mount alone, shared or per-scope, which does not wait. Under the strict reading the first two wait alike. That delays, behind a decision that is not C's, only the arms that need two IronAFS mounts at once, which a two-scope observation of a channel candidate does; an arm with one IronAFS mount is not delayed. It is settled as OP-1 is: by A's review seats and the owner's acceptance of this text. If they read L7 point 1 as not reaching a test mount, T-L7, IC16.5 and DF9 are rewritten in A | A's acceptance |
-| OP-29 | **Who reads a reply, and who wrote a frame.** Whether any documented guarantee lets a daemon show that only the requester can read what it writes to a connected stream socket that another process may hold, or that one process wrote every byte of a frame. Not in the note. Without it IC6.6 (d) and (e) leave refusal or withholding (RC10) as all a design has on that transport | A (DF1); C |
+| OP-29 | **Who reads a reply, and who wrote a frame.** Whether any documented guarantee lets a daemon show that only the requester can read what it writes to a connected stream socket that another process may hold, or that one process wrote every byte of a frame. Not in the note. Without it IC6.6 (d) and (e) leave refusal or withholding (RC10) as all a design has on that transport. **Changed in fix round 2 on OP-17 (the DF1 gathering, note §2.12):** none was found. Stream sockets keep no record boundaries; a sequenced-packet socket keeps them; a passed socket is a duplicate of the descriptor. None of this says who reads or who wrote. Still open | A (DF1); C |
 | OP-30 | **Admission denial within one account.** Whether the owner accepts, as a residual, that one session or a burst of jobs can hold all of an account's scope slots and so deny that account's later scoped logins and jobs, and for how long; or requires reserved or fairly allocated capacity (IC13.7) | C |
 
 ## Review

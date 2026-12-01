@@ -22,9 +22,14 @@
     and re-read at its source each fact it changed or added;
   - the controller attempted checks at their sources of 25 deciding
     facts of the first draft (one source could not be reached). It did
-    not check facts changed or added later. Families that wrote none of
+    not check facts changed or added later, nor the facts of the first
+    draft it did not choose (the criteria's section 10 names those it
+    uses). Families that wrote none of
     the note read it refute-first until it passed.
-    "Checked", at the end, records what each of these covered.
+    "Checked", at the end, records what each of these covered;
+  - a further gathering, for the criteria's DF1, was made by two
+    families on 2026-11-30, with the controller's check of its deciding
+    quotes. §2.12 records it, with its own method and limits.
 - Sources allowed: man pages, the kernel's `Documentation/` tree and
   `include/uapi/linux/fuse.h`, libfuse's public headers and documentation,
   project, vendor and site documentation, and mailing-list or forum prose.
@@ -1359,7 +1364,7 @@ subsection.
 | Session keyring | No lookup by pid exists; the request-key upcall names the caller's keyrings on the control path only | Yes: a process can replace its own | Joining: a named one by search permission; an unnamed one not by name. Parent's: under conditions. Separate from joining, and not making the caller a member: operating on the keyring or a key in it by serial number, as far as each operation's check on that object's own mask, write permission on the destination keyring for a link, and security policy allow; masks and policy unverified | Destroyed with last process; serial unique only for the key's lifetime | Linux 2.6.10 |
 | POSIX session | By `/proc` or `getsid` | Yes, unless a process-group leader; a leader only through a child | No call to join | The id is a pid | POSIX |
 | Audit session id | By `/proc`; access rule open | No write interface documented; indirect change through the login uid unverified | No write interface documented | 32-bit serial; wrap, and inheritance by children, undocumented | Auditing in the kernel and PAM |
-| logind session scope / cgroup | By `/proc`; by logind's bus call, which takes a pid; or by libsystemd's calls, which take a pid, a pidfd or a connected socket (the socket form not for authorisation); cgroup namespaces change the view | A new command can be launched outside it; moving a running process depends on file permissions, unmeasured | By write access to the destination and the common ancestor: unmeasured for session scopes | Scope can outlive the login; user services are outside; threads can differ in a threaded subtree | cgroup v2 (4.5); systemd |
+| logind session scope / cgroup | By `/proc`; by logind's bus call, which takes a pid; or by libsystemd's calls, which take a pid, a pidfd or a connected socket (the socket form not for authorisation); cgroup namespaces change the view | A new command can be launched outside it (INFERRED, §2.6); moving a running process depends on file permissions, unmeasured | By write access to the destination and the common ancestor: unmeasured for session scopes | Scope can outlive the login; user services are outside (INFERRED, §2.6); threads can differ in a threaded subtree | cgroup v2 (4.5); systemd |
 | Connection per namespace | By which connection the request arrives on | By entering or making another namespace | Three separate checks (§2.7). Entry: permitted by the capability rules for a namespace the account made, to a process in the parent user namespace whose effective uid owns it; the joiner must be single-threaded and share no filesystem attributes. Without entry: the `/proc/<pid>/root` link, under a ptrace read check on the follower's filesystem ids against all three of the target's uids and gids, the target's dumpability, a capability comparison within one user namespace, and any security module; the ptrace capability in the target's user namespace passes all but the other modules. Use of the FUSE path so reached: FUSE's own rule. With `allow_other`, the ordinary gate admits from the mount's user namespace or a descendant and refuses from an ancestor or a sibling, by the page's wording; a module option documented on the same page gives the super-user's processes access regardless. Without `allow_other`, the owner test's outcome across user namespaces is unverified | Header ids may read zero; a copied or bound view is the same connection | User namespaces 3.8, and no distribution restriction; FUSE there 4.18 (one source) |
 | Group list | No (one group on creates) | By `setgroups`, with privilege | Needs privilege | — | — |
 | Security-module label | By `/proc` only. The create-time extension carries a label, inferred to be the new object's (INFERRED, §2.1); relation to the caller's unverified | Only as policy allows | Only as policy allows | Not gathered | An enforcing module; tier-1 defaults not gathered |
@@ -1390,6 +1395,263 @@ Each pair of tags is two consecutive releases. The tier-1 Linux rows are
 ADR 0004's L37; which kernel and systemd each ships was not gathered. A
 distribution's own limits, such as Ubuntu 24.04's on unprivileged user
 namespaces (§2.7), are separate from these floors.
+
+### 2.12 The DF1 gathering (2026-11-30)
+
+The criteria's DF1 asks whether the operating system documents the
+guarantees its race and reuse arguments need. This subsection records
+a gathering made for it, question by question, with the criteria's
+open point for each. It adds facts. It changes no label in §2.1 to
+§2.11.
+
+**Method and limits.**
+
+- Two families gathered on 2026-11-30, each without the other's
+  output: Zhipu GLM 5.4 (A) and DeepSeek (B). Neither wrote this note.
+- Each fetched pages only from man7.org, docs.kernel.org, kernel.org's
+  `/doc` tree and the systemd manual pages on freedesktop.org (with
+  systemd.io allowed). Neither used web search, followed a link to
+  another host, or read source code. Each quoted the page's words with
+  its URL.
+- Versions: Linux man-pages 6.19 (2026-02-08); the kernel pages as
+  rendered for 7.4-rc5; the systemd pages under the banner "systemd
+  262" (A, at the unversioned path) or at `latest` (B). The links below
+  are to `latest`.
+- The FUSE overview is at `filesystems/fuse/fuse.html`; the path first
+  given to the gatherers, `filesystems/fuse.html`, returned 404 (A).
+- A labelled its fifth and sixth answers with the wrong open-point
+  numbers. Their content follows the questions as asked, and they are
+  filed here by content.
+- A third family, Anthropic Claude, merged the two with no web access,
+  marked its own inferences, and wrote this subsection from the two
+  gatherings and the merge.
+- The controller then fetched, from the same hosts, the pages behind
+  the deciding quotes, and compared the text after removing markup.
+  Those facts are marked "checked" below. Every other quote was read by
+  the gatherers only, through a summarising fetch tool; the caution at
+  the top of this note applies to them.
+- Neither gathering fetched the kernel keys page that §2.3 cites for
+  the key serial, or the kernel ABI file that §2.5 cites for the audit
+  session id.
+
+Labels are this note's. INSPECTED: quoted from a fetched page.
+INFERRED: a conclusion. NOT VERIFIED: looked for by both and not
+found.
+
+**OP-5: a pid while a request is outstanding, and pid reuse.**
+
+- An ended child not yet waited for is a zombie. The kernel keeps its
+  "(PID, termination status, resource usage information)" until a wait
+  (INSPECTED, [wait(2)][wait2]).
+- For one's own child, `pidfd_open` guarantees the PID "will not have
+  been recycled", under the three conditions of §2.9 (INSPECTED,
+  [pidfd_open(2)][pidfd-open]).
+- An open `/proc/<pid>` descriptor "does not prevent <pid> from being
+  reused for some other process in the event that <pid> exits"
+  (INSPECTED, [kernel /proc documentation][kdoc-proc]).
+- Allocation. `pid_max` is "the value at which PIDs wrap around"
+  (INSPECTED, [proc_sys_kernel(5)][proc-sys-kernel]). After the value
+  in `ns_last_pid`, "the kernel will search for the lowest unallocated
+  PID that is greater than this value". Writing that file needs
+  `CAP_SYS_ADMIN`, or from Linux 5.9 `CAP_CHECKPOINT_RESTORE`, in the
+  owning user namespace (INSPECTED, [pid_namespaces(7)][pid-ns]).
+- FUSE. A request not yet sent to the daemon is dequeued when its
+  issuer gets a fatal signal. For one already sent, an INTERRUPT request
+  is queued, and the daemon "may ignore" it (INSPECTED, [kernel FUSE
+  documentation][kdoc-fuse]; the INTERRUPT path A only).
+- Not found (NOT VERIFIED): that a pid stays allocated while a request
+  its process issued is outstanding; what an outstanding request becomes
+  when its issuer exits; a documented way to force reuse of one given
+  pid.
+- The zombie rule and `pidfd_open`'s guarantee hold a number only for
+  the parent's own unreaped child. They do not reach a requester that
+  is not the daemon's child (INFERRED). No page read reconciles the
+  `/proc` page's "in the event that <pid> exits" with the zombie rule
+  (A).
+- **Disagreement.** On the boundary of `pid_max`, B quotes
+  proc_sys_kernel(5): "PIDs greater than this value are not
+  allocated". A quotes the [kernel sysctl page][kdoc-sysctl-kernel]:
+  "PIDs of value pid_max or larger are not allocated". The man page also
+  calls the value "one greater than the maximum PID". A test that
+  relies on the boundary must read it again first.
+
+**OP-6: a peer process reference on a Unix socket.**
+
+- The peer credentials "are those that were in effect at the time of
+  the call to connect(2), listen(2), or socketpair(2)" (INSPECTED,
+  checked, [unix(7)][unix7]).
+- The peer-pidfd option, the pass-pidfd option and the pidfd control
+  message appear in neither unix(7) nor [socket(7)][socket7] of
+  man-pages 6.19 (INSPECTED, checked). No allowed page gave a kernel
+  version for them, or for the peer-credentials option (NOT VERIFIED).
+  Credentials on messages date from Linux 2.2 (INSPECTED, unix(7),
+  socket(7)).
+- libsystemd's pidfd forms "are not subject to recycle race conditions
+  as the process is pinned by the file descriptor during the whole
+  duration of the invocation"; they "were added in version 253"
+  (INSPECTED, checked, [sd_pid_get_session(3)][sd-pid]). The bus
+  interface added `CreateSessionWithPIDFD()` in version 255 and
+  `LeaderPIDFDId` in 258 (INSPECTED, [logind bus
+  interface][logind-bus]). [sd_session_is_active(3)][sd-session-active]
+  has no pidfd form (INSPECTED).
+- So released documentation still describes no peer pidfd. §2.9's
+  relayed description is still the only one (INFERRED).
+
+**OP-8: reuse of a cgroup or a namespace identity.**
+
+- A cgroup with no children and no live processes can be removed; one
+  with only zombies counts as empty (INSPECTED, [cgroups(7)][cgroups7];
+  [kernel cgroup v2 documentation][kdoc-cgroup]). A deleted cgroup is
+  "dying" for an undefined time, and "A process can't enter a dying
+  cgroup under any circumstances, a dying cgroup can't revive"
+  (INSPECTED, kernel cgroup v2 documentation).
+- No page read documents a cgroup's inode number or id, its
+  uniqueness, or whether a new cgroup may be made at a removed one's
+  path (NOT VERIFIED).
+- Processes in the same namespace see the same device and inode
+  numbers on their `/proc/<pid>/ns/` links. An open descriptor or a
+  bind mount on such a link keeps the namespace alive (INSPECTED,
+  [namespaces(7)][namespaces]). [ioctl_ns(2)][ioctl-ns] identifies a
+  namespace by the two numbers (INSPECTED). Neither page says the pair
+  is unique, or is not reused after the namespace is gone (NOT
+  VERIFIED).
+- "Same namespace, same numbers" is stated; the converse is not
+  (INFERRED).
+- **Disagreement.** B quotes the dying-state sentences from cgroups(7)
+  as well; A found no such text there. Both found them in the kernel
+  cgroup v2 documentation, which is the citation above.
+
+**OP-21: a grouping as of `connect`.**
+
+- Only the credentials are fixed at `connect` (OP-6, above). No page
+  read documents a way to know a peer's cgroup, session or namespace as
+  of `connect` (NOT VERIFIED).
+- libsystemd's socket forms read from `/proc`, "and hence are not
+  suitable for authorization purposes, as they are subject to races"
+  (INSPECTED, [sd_pid_get_session(3)][sd-pid]). `/proc/<pid>/cgroup`
+  describes the cgroups "to which the process with the corresponding
+  PID belongs" (INSPECTED, cgroups(7)).
+- [setns(2)][setns] lets a thread "move into different namespaces"; a
+  process's pid namespace membership "never changes" (INSPECTED,
+  setns(2) and namespaces(7); A only).
+
+**OP-25: requests outstanding at FUSE teardown.**
+
+- "The connection exists until either the daemon dies, or the
+  filesystem is umounted." A lazy unmount does not break it; it then
+  lasts "until the last reference to the filesystem is released"
+  (INSPECTED, [kernel FUSE documentation][kdoc-fuse]).
+- Writing the control filesystem's `abort` file "will abort the
+  filesystem connection. This means that all waiting requests will be
+  aborted an error returned for all aborted and new requests"
+  (INSPECTED, checked, same page; the wording is the page's). The same
+  page's `waiting` file counts requests "waiting to be transferred to
+  userspace or being processed by the filesystem daemon" (INSPECTED;
+  A only).
+- A forced unmount works "only if filesystem is still attached". The
+  `abort` file "always works" (INSPECTED, same page).
+- `ENODEV` is "Returned from read(2) and write(2) if the FUSE
+  filesystem was unmounted", and "a file descriptor is associated with
+  a unique FUSE filesystem" (INSPECTED, checked, [fuse(4)][fuse4]).
+- A lazy unmount completes "when the mount ceases to be busy". A forced
+  one asks the filesystem "to abort pending requests"; FUSE supports it
+  since Linux 2.6.16 (INSPECTED, [umount(2)][umount2]).
+- Not found (NOT VERIFIED): what the daemon's read returns after an
+  abort, or after a teardown with no unmount; which error a requester
+  gets for an aborted request; what becomes of a request the daemon
+  holds and has not answered.
+- The `abort` sentence does not say whether its "waiting requests" has
+  the `waiting` file's sense, which includes requests the daemon is
+  processing (INFERRED).
+
+**OP-26: one read, or a snapshot.**
+
+- Reading a process's `maps` or `smaps` "is inherently racy
+  (consistent output can be achieved only in the single read call)"
+  (INSPECTED, checked, [kernel /proc documentation][kdoc-proc]). That
+  page has no such statement for `status`, `stat`, `cgroup`,
+  `sessionid` or `loginuid` (checked). The man pages for `status`,
+  `stat` and `cgroup` have none either (INSPECTED).
+- man7.org has no page for `sessionid` or `loginuid` (404; both).
+- Not found (NOT VERIFIED): a way to read several facts about a
+  process as of one instant, or to detect that one changed between
+  reads. No page read says the start time can serve to detect it.
+- A pidfd becomes readable when its process becomes a zombie, and
+  signals a hang-up when it is reaped (INSPECTED,
+  [pidfd_open(2)][pidfd-open]; A only). A cgroup's `cgroup.events`
+  raises poll events when it changes (INSPECTED, kernel cgroup v2
+  documentation; A only). These detect an exit, or a change in the
+  cgroup's own state. They do not detect a change of one process's
+  grouping (INFERRED).
+
+**OP-29: who reads a reply, and who wrote a frame.**
+
+- Stream sockets "do not preserve record boundaries"; on a
+  sequenced-packet socket "a consumer is required to read an entire
+  packet with each input system call" (INSPECTED, [socket(2)][socket2]).
+  In the Unix domain the sequenced-packet type, since Linux 2.6.4,
+  "preserves message boundaries" (INSPECTED, [unix(7)][unix7]).
+- Passing a descriptor "is equivalent to duplicating (dup(2)) a file
+  descriptor into the file descriptor table of another process"
+  (INSPECTED, unix(7)).
+- A message too long "to pass atomically" fails with `EMSGSIZE` on a
+  socket type that requires it (INSPECTED, [send(2)][send2]). Writes to
+  a pipe below `PIPE_BUF` (4096 bytes on Linux) are atomic; that is a
+  pipe rule, not a socket rule (INSPECTED, [pipe(7)][pipe7]). socket(7)
+  says nothing on any of this (INSPECTED).
+- Not found (NOT VERIFIED): a guarantee that only one holder of a
+  connected socket reads what the server writes, or that one process
+  wrote every byte of a frame.
+- Record boundaries bear on whether a frame is whole, not on who sent
+  it (INFERRED).
+
+**The criteria's G facts (section 10.1 there).**
+
+- **G1.** "a PID file descriptor is a stable reference to a specific
+  process" (INSPECTED, [pidfd_send_signal(2)][pidfd-signal]; both).
+  pidfd_open(2) alone states protection from reuse only for one's own
+  child. A called G1 supported and B partly supported; they differ on
+  which page carries it, not on the text.
+- **G2.** Both quote the three conditions word for word (INSPECTED).
+- **G3.** On the kernel's `/proc` page, as §2.2 cites, and not on
+  proc(5) or proc_pid(5). The page says such operations "usually fail
+  with ESRCH" (INSPECTED; both).
+- **G4.** The pidfd sentence (INSPECTED, checked). The socket forms'
+  "not suitable for authorization purposes" (INSPECTED; both).
+- **G5.** Checked (OP-6, above).
+- **G6.** Absent from the released man pages (checked, OP-6 above).
+  The header, which §2.9 cites for the constants, was outside the
+  allowed hosts.
+- **G7.** The lifetime sentences (INSPECTED; both). A found no lifetime
+  sentence in fuse(4); B cited its `ENODEV` line for it. fuse(4)'s
+  "unique FUSE filesystem" bears on whether a copied view is the same
+  connection, but does not state it (INFERRED).
+- **G8.** "Session IDs are unique on the local machine and are never
+  reused as long as the machine is online" (INSPECTED, checked,
+  [sd-login(3)][sd-login]). "Each ID will be assigned only once during
+  machine uptime" (INSPECTED, [pam_systemd(8)][pam-systemd]; both). The
+  bus interface page says neither (A). Where auditing is available and
+  an audit session id is set, logind takes that id as its own
+  (INSPECTED, [systemd-logind.service(8)][logind]; both). Then the
+  no-reuse statement is systemd's own, and rests on no documented
+  property of the audit counter (INFERRED).
+- **G9.** keyrings(7) calls the serial "a unique integer handle" and
+  says nothing of its lifetime or reuse (INSPECTED, [keyrings(7)][keyrings];
+  both). §2.3's bound, unique "for the lifetime of that key", is cited
+  to the kernel keys page, which no gatherer fetched; it rests on the
+  author's reading only. A session's id is the pid of the process that
+  called `setsid` (INSPECTED, [credentials(7)][credentials7]; both). No
+  page fetched documents the audit session id's width, assignment,
+  uniqueness or lifetime (NOT VERIFIED); §2.5's statement rests on the
+  author's reading of the ABI file only.
+- **G10.** A process "belongs" to its cgroup, is in "exactly one" per
+  hierarchy, and is moved by writing its pid to another's membership
+  file (INSPECTED, cgroups(7); both). No page says "current". G10 stays
+  INFERRED.
+
+**What the gathering settles.** No quote above gives a guarantee that
+completes any argument the criteria's DF1 lists (INFERRED, from the
+quotes and the controller's checks).
 
 ## 3. Login-integration routes (P10)
 
@@ -1969,7 +2231,7 @@ candidates for the experiment plan; this note does not order them.
 ## Sources
 
 The links beside each claim are the sources. Read dates: 2026-11-29 and
-2026-11-30, by the gatherers. Pages with no date or version of their own
+2026-11-30, by the gatherers; §2.12's on 2026-11-30. Pages with no date or version of their own
 are marked "undated".
 
 **AFS clients' public documentation.**
@@ -2085,6 +2347,15 @@ are marked "undated".
   [systemd.unit(5)][systemd-unit]; [systemd.socket(5)][systemd-socket];
   [environment.d(5)][environment-d]; [logind bus interface][logind-bus];
   [sd_pid_get_session(3)][sd-pid]
+- Added by the DF1 gathering (§2.12), read 2026-11-30:
+  [wait(2)][wait2]; [proc_sys_kernel(5)][proc-sys-kernel];
+  [pid_namespaces(7)][pid-ns]; [kernel sysctl
+  documentation][kdoc-sysctl-kernel]; [socket(7)][socket7];
+  [socket(2)][socket2]; [send(2)][send2]; [pipe(7)][pipe7];
+  [ioctl_ns(2)][ioctl-ns]; [umount(2)][umount2];
+  [credentials(7)][credentials7]; [sd-login(3)][sd-login];
+  [sd_session_is_active(3)][sd-session-active]. The gatherings fetched
+  further pages; this note cites only the pages §2.12 uses
 - Login programs: [sshd_config(5)][sshd-config]; [ssh(1)][ssh];
   [sudoers manual][sudoers]; [su(1)][su];
   [pam-auth-update(8)][pam-auth-update]
@@ -2119,7 +2390,9 @@ the [driverless-clients note](2026-11-18-driverless-afs-clients.md); the
 **Who made it.** Gathered by two families (DeepSeek and Zhipu GLM); the
 view written by a third (Anthropic Claude) from the dossier, without web
 access for the first draft, and revised by it in each fix round, with
-each changed or added fact re-read at its source by the author.
+each changed or added fact re-read at its source by the author. The
+same two families made §2.12's gathering, and the same third wrote it
+up without web access.
 
 **The controller's check of the deciding facts.** On 2026-11-30 the
 controller chose, from the first draft (6c7bdc9), 25 facts that the
@@ -2199,8 +2472,36 @@ the security-context extension carries (§2.1, now INFERRED); that a
 command launched through the user manager sits outside the login's
 scope (§2.6, now INFERRED); and the macOS statements in §1.5 and §6,
 now limited to the module's documented default. It also made the
-method lines at the top say what the controller's check covered. The
-refute-first seats have not read that round's note changes.
+method lines at the top say what the controller's check covered.
+
+**The reads of that record, and fix round 2.** GPT read fix round 1
+(3c5afe4), its note changes included, and found two minors in the
+note's own text: the summaries and the opening's method lines. 8ae3d9d
+fixed both, and GPT did not read it again. GLM read the whole range
+from cd836f2 to 8ae3d9d. It found one major, in the criteria's
+section 3.1, and five minors. Two were in this note: the §2.10 logind
+row lacked the INFERRED labels §2.6 gives, and the opening's method
+lines understated what the controller's check left out. Fix round 2 on
+OP-17 fixed them, pinned this note at a commit, recorded these reads,
+and added §2.12, the DF1 gathering, with the controller's checks. No
+seat has read fix round 2.
+
+**Which text is cited.** The criteria cite this note as at 8ae3d9d
+plus fix round 2's changes: the commit that records fix round 2 holds
+that text.
+
+**The controller's later checks.** On 2026-11-30 the controller also
+fetched, from the hosts §2.12 names, the pages behind the DF1
+gathering's deciding quotes, and compared the text after removing
+markup. §2.12 lists what was checked. It also checked one fact of
+§2.8 at [setgroups(2)][setgroups]: the call fails with EPERM when the
+caller lacks the capability `CAP_SETGID` in its user namespace
+(confirmed). From its earlier check it restates two results the
+criteria rely on: the security-context extension applies to create,
+mkdir, symlink and mknod only (§2.1, its fact 5, confirmed); and the
+session keyring facts of §2.3 on inheritance and replacement, and that
+no keyring operation takes a pid (its facts 11 to 13, confirmed). The
+last is still a finding from absence on the pages read.
 
 **The security review.** The controller's retained records show that the
 owner's choice for #276's security review named the criteria document and
@@ -2397,3 +2698,16 @@ of it.
 [linux-man-peerpidfd]: https://marc.info/?l=linux-man&m=179261771504321&w=2
 [libfuse-ext]: https://raw.githubusercontent.com/libfuse/libfuse/master/doc/README.extensions
 [mount8]: https://man7.org/linux/man-pages/man8/mount.8.html
+[wait2]: https://man7.org/linux/man-pages/man2/wait.2.html
+[proc-sys-kernel]: https://man7.org/linux/man-pages/man5/proc_sys_kernel.5.html
+[pid-ns]: https://man7.org/linux/man-pages/man7/pid_namespaces.7.html
+[kdoc-sysctl-kernel]: https://docs.kernel.org/admin-guide/sysctl/kernel.html
+[socket7]: https://man7.org/linux/man-pages/man7/socket.7.html
+[socket2]: https://man7.org/linux/man-pages/man2/socket.2.html
+[send2]: https://man7.org/linux/man-pages/man2/send.2.html
+[pipe7]: https://man7.org/linux/man-pages/man7/pipe.7.html
+[ioctl-ns]: https://man7.org/linux/man-pages/man2/ioctl_ns.2.html
+[umount2]: https://man7.org/linux/man-pages/man2/umount.2.html
+[credentials7]: https://man7.org/linux/man-pages/man7/credentials.7.html
+[sd-login]: https://www.freedesktop.org/software/systemd/man/latest/sd-login.html
+[sd-session-active]: https://www.freedesktop.org/software/systemd/man/latest/sd_session_is_active.html
