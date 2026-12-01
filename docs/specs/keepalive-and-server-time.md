@@ -158,7 +158,11 @@ case; callback trust is not a floor or a pin in N5's sense (N3, N9), and
 nothing in this specification lets the reply do anything else that N5,
 point 3, forbids (section 8).
 
-ADR 0004, N31, points 1 and 2 (**Firm**):
+ADR 0004, N31, points 1 and 2 (**Firm**); point 2 partly superseded by
+[ADR 0007](../adr/0007-fuse-sources-not-read.md), decision 3, for the
+files its point 1 admits (registered operating-system interface headers,
+and the manifests published with them), none of which this
+specification uses:
 
 > 1. A wire fact is taken only from an allowlisted specification passage or
 >    an independently generated black-box fixture, recorded with its

@@ -62,7 +62,11 @@ ADR 0004, C6, point 4 (**Firm**):
 > A fact about the AFS protocols that this ADR could not tie to a public
 > source is an input to a specification, never something to code from.
 
-ADR 0004, N31, points 1 to 3 (**Firm**):
+ADR 0004, N31, points 1 to 3 (**Firm**); point 2 partly superseded by
+[ADR 0007](../adr/0007-fuse-sources-not-read.md), decision 3, for the
+files its point 1 admits (registered operating-system interface headers,
+and the manifests published with them), none of which this
+specification uses:
 
 > 1. A wire fact is taken only from an allowlisted specification passage or
 >    an independently generated black-box fixture, recorded with its
