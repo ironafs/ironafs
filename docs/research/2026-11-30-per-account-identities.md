@@ -18,11 +18,12 @@
     later gathering covered `pam_exec`, the PAM module interface and peer
     credentials on a local socket;
   - a third family formed this view from the dossier and the repository,
-    with no web access. After each refute-first read it revised the
-    note, and re-read at its source each fact it changed or added;
-  - the controller checked at their sources 25 deciding facts of the
-    first draft. It did not check facts changed or added later. Families
-    that wrote none of the note read it refute-first until it passed.
+    with no web access. After each review round it revised the note,
+    and re-read at its source each fact it changed or added;
+  - the controller attempted checks at their sources of 25 deciding
+    facts of the first draft (one source could not be reached). It did
+    not check facts changed or added later. Families that wrote none of
+    the note read it refute-first until it passed.
     "Checked", at the end, records what each of these covered.
 - Sources allowed: man pages, the kernel's `Documentation/` tree and
   `include/uapi/linux/fuse.h`, libfuse's public headers and documentation,
@@ -1270,8 +1271,8 @@ pages were read:
   [proc_pid_attr(5)][proc-attr]);
 - so who can change it is a matter of the host's policy, not of the uid;
   it reaches a daemon only by a `/proc` read by pid, with §2.2's limits
-  (INFERRED). The create-time extension carries the new object's label,
-  whose relation to the caller's process label is unverified (§2.1), so
+  (INFERRED). The create-time extension carries a label, inferred to be
+  the new object's (§2.1), whose relation to the caller's process label is unverified (§2.1), so
   it is not a second route;
 - whether any tier-1 row runs such a module enforcing by default, and
   whether its policy gives two logins of one account different labels,
@@ -1361,7 +1362,7 @@ subsection.
 | logind session scope / cgroup | By `/proc`; by logind's bus call, which takes a pid; or by libsystemd's calls, which take a pid, a pidfd or a connected socket (the socket form not for authorisation); cgroup namespaces change the view | A new command can be launched outside it; moving a running process depends on file permissions, unmeasured | By write access to the destination and the common ancestor: unmeasured for session scopes | Scope can outlive the login; user services are outside; threads can differ in a threaded subtree | cgroup v2 (4.5); systemd |
 | Connection per namespace | By which connection the request arrives on | By entering or making another namespace | Three separate checks (§2.7). Entry: permitted by the capability rules for a namespace the account made, to a process in the parent user namespace whose effective uid owns it; the joiner must be single-threaded and share no filesystem attributes. Without entry: the `/proc/<pid>/root` link, under a ptrace read check on the follower's filesystem ids against all three of the target's uids and gids, the target's dumpability, a capability comparison within one user namespace, and any security module; the ptrace capability in the target's user namespace passes all but the other modules. Use of the FUSE path so reached: FUSE's own rule. With `allow_other`, the ordinary gate admits from the mount's user namespace or a descendant and refuses from an ancestor or a sibling, by the page's wording; a module option documented on the same page gives the super-user's processes access regardless. Without `allow_other`, the owner test's outcome across user namespaces is unverified | Header ids may read zero; a copied or bound view is the same connection | User namespaces 3.8, and no distribution restriction; FUSE there 4.18 (one source) |
 | Group list | No (one group on creates) | By `setgroups`, with privilege | Needs privilege | — | — |
-| Security-module label | By `/proc` only. The create-time extension carries the new object's label, relation to the caller's unverified | Only as policy allows | Only as policy allows | Not gathered | An enforcing module; tier-1 defaults not gathered |
+| Security-module label | By `/proc` only. The create-time extension carries a label, inferred to be the new object's (INFERRED, §2.1); relation to the caller's unverified | Only as policy allows | Only as policy allows | Not gathered | An enforcing module; tier-1 defaults not gathered |
 | Peer credentials, pidfd of the peer | On a connection the process opens, not on a filesystem request | Not applicable | The socket can be passed on | Credentials: a snapshot at connect, listen or socket-pair creation, not naming a later holder of the socket. Peer pidfd: refers to the process those credentials report, so the same snapshot (RELAYED); that acquiring it has no pid-reuse race is INFERRED from that description (§2.9) | Peer pidfd: constants in the header from v6.5 |
 
 ### 2.11 Version floors gathered
@@ -1915,8 +1916,9 @@ alone (INSPECTED for O23's rule and rows; the consequence INFERRED).
 1. Which kernel value the header's pid is, and its form across pid
    namespaces.
 2. Which of uid, gid and pid read zero in which namespace arrangement.
-3. Which requests carry the groups extension; how the new object's label
-   in the security-context extension relates to the caller's process
+3. Which requests carry the groups extension; whose label the
+   security-context extension carries (the note infers the new object's),
+   and how it relates to the caller's process
    label; how often the header's ids name a caller.
 4. The access rule for another uid reading `/proc/<pid>/status`, `cgroup`,
    `loginuid` and `sessionid`, file by file.
