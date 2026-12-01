@@ -38,6 +38,36 @@ macro_rules! fresh_download_dir {
 }
 pub(super) use fresh_download_dir;
 
+/// Where apt keeps the lists it fetched, as a literal for the scripts to
+/// be built from.
+macro_rules! apt_lists {
+    () => {
+        "/var/lib/apt/lists"
+    };
+}
+pub(super) use apt_lists;
+
+/// Every entry of the directory the shell variable named `$var` holds,
+/// hidden or not, as the shell globs it: `"$<var>"/*`, `"$<var>"/.[!.]*`
+/// and `"$<var>"/..?*`, which between them name every entry but `.` and
+/// `..`. A pattern that matches nothing stays as written and names no
+/// file, so each script that loops over them skips a path that does not
+/// exist.
+macro_rules! every_entry {
+    ($var:literal) => {
+        concat!(
+            "\"$",
+            $var,
+            "\"/* \"$",
+            $var,
+            "\"/.[!.]* \"$",
+            $var,
+            "\"/..?*"
+        )
+    };
+}
+pub(super) use every_entry;
+
 /// The archive keyring the pinned image ships, which apt checks the
 /// snapshot's signed `InRelease` against.
 const KEYRING: &str = "/usr/share/keyrings/debian-archive-keyring.gpg";
@@ -91,7 +121,8 @@ if [ -e sources.list.d ] || [ -L sources.list.d ]; then ls -A sources.list.d/; f
 /// lie, which no one but root can change, so a download directory apt's
 /// `_apt` user can write is never read from after it is checked. Prints
 /// nothing if every entry is a regular file.
-pub(super) const STAGE: &str = "set -eu
+pub(super) const STAGE: &str = concat!(
+    "set -eu
 from=$1
 to=$2
 for dir in \"$from\" \"$(dirname -- \"$to\")\"; do
@@ -110,7 +141,9 @@ fi
 rm -rf -- \"$to\"
 mkdir -m 0700 -- \"$to\"
 refused=0
-for path in \"$from\"/* \"$from\"/.[!.]* \"$from\"/..?*; do
+for path in ",
+    every_entry!("from"),
+    "; do
     [ -e \"$path\" ] || [ -L \"$path\" ] || continue
     if [ -L \"$path\" ] || [ ! -f \"$path\" ]; then
         printf '%s\\n' \"$path\"
@@ -118,17 +151,22 @@ for path in \"$from\"/* \"$from\"/.[!.]* \"$from\"/..?*; do
     fi
 done
 [ \"$refused\" -eq 0 ] || exit 0
-for path in \"$from\"/* \"$from\"/.[!.]* \"$from\"/..?*; do
+for path in ",
+    every_entry!("from"),
+    "; do
     [ -e \"$path\" ] || [ -L \"$path\" ] || continue
     cp -P -- \"$path\" \"$to\"/
 done
-for path in \"$to\"/* \"$to\"/.[!.]* \"$to\"/..?*; do
+for path in ",
+    every_entry!("to"),
+    "; do
     [ -e \"$path\" ] || [ -L \"$path\" ] || continue
     if [ -L \"$path\" ] || [ ! -f \"$path\" ]; then
         printf '%s\\n' \"$path\"
     fi
 done
-";
+"
+);
 
 /// Copies the download directory `from` into the fresh private directory
 /// `to` in `container`, with the step `step` ([`STAGE`]).
@@ -160,14 +198,18 @@ pub(crate) fn stage(
 
 /// Sets the positional arguments to every entry of the directory `$1`,
 /// hidden or not, for [`MEASURE`]: what is measured is everything staged.
-pub(crate) const LIST_STAGED: &str = "set -eu
+pub(crate) const LIST_STAGED: &str = concat!(
+    "set -eu
 dir=$1
 set --
-for path in \"$dir\"/* \"$dir\"/.[!.]* \"$dir\"/..?*; do
+for path in ",
+    every_entry!("dir"),
+    "; do
     [ -e \"$path\" ] || [ -L \"$path\" ] || continue
     set -- \"$@\" \"$path\"
 done
-";
+"
+);
 
 /// Measures every entry of the staged directory `dir` in `container`,
 /// hidden or not, with the step `step`.
@@ -233,7 +275,7 @@ const RELEASE_LIMIT: usize = 4 << 20;
 const INDEX_LIMIT: usize = 256 << 20;
 
 /// Where apt keeps the lists it fetched.
-const LISTS: &str = "/var/lib/apt/lists";
+const LISTS: &str = apt_lists!();
 
 /// apt output that means a source was not verified, or was accepted with a
 /// weaker check. Any warning is refused.

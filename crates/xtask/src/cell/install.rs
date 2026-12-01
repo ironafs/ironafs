@@ -18,8 +18,8 @@ use std::fmt;
 
 use super::Failure;
 use super::archive::{
-    CELL_SOURCES, Measured, check_apt, fresh_download_dir, measure_staged, prepare,
-    require_apt_config, require_sources, stage,
+    CELL_SOURCES, Measured, apt_lists, check_apt, every_entry, fresh_download_dir, measure_staged,
+    prepare, require_apt_config, require_sources, stage,
 };
 use super::ca;
 use super::definition::{Arch, Definition, Digest, PackagePin};
@@ -208,7 +208,7 @@ prlimit --fsize=\"$limit\" apt-get download \"$@\"
 /// their text.
 macro_rules! set_lists {
     () => {
-        "lists=/var/lib/apt/lists\n"
+        concat!("lists=", apt_lists!(), "\n")
     };
 }
 
@@ -217,16 +217,6 @@ macro_rules! set_lists {
 #[cfg(test)]
 pub(super) const SET_LISTS: &str = set_lists!();
 
-/// Every entry of the lists directory `$lists`, hidden or not, as the
-/// shell globs it for [`REMOVE_SOURCES`] and [`LEFT_BEHIND`] alike: a
-/// pattern that matches nothing stays as written, names no file, and is
-/// skipped.
-macro_rules! lists_entries {
-    () => {
-        "\"$lists\"/* \"$lists\"/.[!.]* \"$lists\"/..?*"
-    };
-}
-
 /// Prints each path given as an argument, and each apt list, hidden or
 /// not, that exists.
 macro_rules! left_behind {
@@ -234,7 +224,7 @@ macro_rules! left_behind {
         concat!(
             "set -eu
 for path in \"$@\" ",
-            lists_entries!(),
+            every_entry!("lists"),
             "; do
     if [ -e \"$path\" ] || [ -L \"$path\" ]; then
         printf '%s\\n' \"$path\"
@@ -254,7 +244,7 @@ pub(super) const REMOVE_SOURCES: &str = concat!(
     set_lists!(),
     "set -eu
 for path in \"$@\" ",
-    lists_entries!(),
+    every_entry!("lists"),
     "; do
     rm -rf -- \"$path\"
 done
