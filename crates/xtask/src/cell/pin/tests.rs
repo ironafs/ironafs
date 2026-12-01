@@ -16,7 +16,7 @@ use crate::cell::archive::tests::{
     AMD64_PACKAGES, amd64_index, fixture_definition, md5_of, packages, script_synthetic_trust,
     script_trust, trust_results,
 };
-use crate::cell::definition::{Arch, Definition, Digest, hex_bytes, parse};
+use crate::cell::definition::{Arch, Definition, Digest, PackagePin, hex_bytes, parse};
 use crate::cell::index::parse_packages;
 use crate::cell::index::tests::any_digest;
 use crate::cell::runtime::Ran;
@@ -768,6 +768,44 @@ fn render_with_no_package_lines_appends_them() {
     let definition = fixture_definition();
 
     assert_eq!(render(&without_packages(), &definition.packages), PINS);
+}
+
+#[test]
+fn render_architecture_independent_pin_not_alike_for_every_architecture_is_written_per_architecture()
+ {
+    let filename = "pool/main/k/krb5-config/krb5-config_2.7_all.deb";
+    let pin = |arch, sha256| PackagePin {
+        arch,
+        name: "krb5-config".to_owned(),
+        version: "2.7".to_owned(),
+        sha256,
+        filename: filename.to_owned(),
+    };
+    let line = |arch: &str, sha256: Digest| {
+        format!("package {arch} krb5-config 2.7 {sha256} {filename}\n")
+    };
+    let cases = [
+        // Pinned for one architecture only.
+        (
+            vec![pin(Arch::Amd64, Digest([1; 32]))],
+            line("amd64", Digest([1; 32])),
+        ),
+        // Pinned for both, as different builds.
+        (
+            vec![
+                pin(Arch::Amd64, Digest([1; 32])),
+                pin(Arch::Arm64, Digest([2; 32])),
+            ],
+            line("amd64", Digest([1; 32])) + &line("arm64", Digest([2; 32])),
+        ),
+    ];
+
+    for (packages, expected) in cases {
+        assert_eq!(
+            render(&without_packages(), &packages),
+            without_packages() + &expected
+        );
+    }
 }
 
 #[test]
