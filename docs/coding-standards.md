@@ -273,11 +273,13 @@ number and is marked retired; new rules are appended.
         parser's accepted and rejected fixtures. Set the target's input-length
         bound in `engine_limit`, which `cargo xtask fuzz` uses. For a capped
         format, `engine_limit` records the cap and returns the cap plus one
-        byte. Give the reason in the target's doc comment.
-      - A target whose input has no format cap meets the testing guide's
-        fuzz-target red evidence (`docs/specs/testing.md` §5.4) with its
-        planted panic on any of its tracked seeds, since it has no seed at
-        a cap; its input bound is the one `engine_limit` returns.
+        byte. Give the reason in the target's doc comment. When its
+        format has no cap, it has no seed pair at the cap, and the testing
+        guide's red evidence for a fuzz target (`docs/specs/testing.md`
+        §5.4: a planted panic caught by the seed replay, and a planted
+        non-determinism caught by the same-result assertion) is shown on
+        any of its tracked seeds; the rest of §5.4 and §5.3 point 6 apply
+        unchanged.
       - Rule 20 places the targets. Fuzzing needs nightly Rust and runs on
         Linux and macOS only.
       - Other parsers, decoders and validators, those of trusted input

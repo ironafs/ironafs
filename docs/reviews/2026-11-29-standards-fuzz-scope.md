@@ -11,8 +11,9 @@ change is `5640397`. Fix rounds 1, 2 and 3 are `029445c`, `0fa2d1d` and
 made at `6109524`, and `b0cdabd` records that round's verification. Fix
 round 5 is `b2d602b`, `081caf5` and `804bc35`, after `8d22c8c`. Fix
 round 6, a redesign of the restatements (below), is `0f7614b` and
-`5e08f8f`. Fix round 7, the last and narrow round, is the commits after
-`5e08f8f`.
+`5e08f8f`. Fix round 7, the narrow round, is `e47b908` and `fca5442`.
+Fix round 8 is `6dc3c8c`, and fix round 9, the last, is the commits
+after it.
 
 ## What the change does
 
@@ -603,6 +604,26 @@ issues" where only one is still to be filed.
 - **Convergence.** Codex's majors on this change: 5, 4, 3, then 1 at the
   verification of round 7; the one left is the testing guide's cap seed,
   a consequence of restoring that guide in round 7.
+
+### Fix round 9
+
+The verification of fix round 8 (the same codex session, `fca5442..6dc3c8c`):
+FAIL. The four minors are fixed. The major on §5.4's cap seed is partly
+fixed, and the round's own sentence drew two majors: it read as if one
+planted panic met §5.4, which also asks for a planted non-determinism;
+and it applied to every target with no format cap, client targets such
+as `ironafs-os_fdpass` (which has no `engine_limit` entry) included. One
+minor: this record's opening still called round 7 the last.
+
+Round 9, within the owner's permission for rounds 8 and 9, narrows the
+sentence: it now sits in rule 15's item for repository-automation
+targets, applies only to such a target whose format has no cap, keeps
+both of §5.4's planted failures (shown on any tracked seed, since there
+is no seed at a cap), and leaves the rest of §5.4 and §5.3 point 6
+unchanged. The opening names each round's commits. The same session
+verifies this round's diff only; after it, minors are fixed and recorded
+and the rounds stop, and a major left is deferred through the
+testing-automation issue (Follow-ups).
 
 ## Follow-ups
 
