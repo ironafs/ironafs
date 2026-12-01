@@ -317,10 +317,9 @@ pub(crate) fn resolve(
 /// Returns [`Failure::Bind`] naming the first that is not.
 pub(crate) fn check_shared(closures: &[(Arch, Vec<Resolved>)]) -> Result<(), Failure> {
     for (_, closure) in closures {
-        for shared in closure
-            .iter()
-            .filter(|resolved| architecture_independent(&resolved.filename))
-        {
+        for shared in closure.iter().filter(|resolved| {
+            architecture_independent(&resolved.filename, &resolved.name, &resolved.version)
+        }) {
             let everywhere = closures.iter().all(|(_, other)| other.contains(shared));
             if !everywhere {
                 return Err(Failure::Bind(BindError::SharedDiffers {
@@ -432,7 +431,7 @@ pub(crate) fn pin(
 /// or not alike, is written once per architecture it is pinned for.
 pub(crate) fn render(text: &str, packages: &[PackagePin]) -> String {
     let shared = |pin: &PackagePin| {
-        architecture_independent(&pin.filename)
+        architecture_independent(&pin.filename, &pin.name, &pin.version)
             && Arch::ALL.iter().all(|arch| {
                 packages.iter().any(|other| {
                     other.arch == *arch

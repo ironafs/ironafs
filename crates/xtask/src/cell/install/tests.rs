@@ -12,7 +12,8 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::archive::tests::{
-    AMD64_PACKAGES, DUMP, TRUST_STEPS, amd64_index, fixture_definition, key_of, script_trust,
+    AMD64_PACKAGES, DUMP, TRUST_STEPS, amd64_index, fixture_definition, key_of, script_cold_start,
+    script_trust,
 };
 #[cfg(unix)]
 use crate::cell::archive::tests::{run_script, scratch_with};
@@ -22,7 +23,7 @@ use crate::cell::archive::{
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin};
 use crate::cell::index::parse_packages;
 use crate::cell::runtime::Ran;
-use crate::cell::runtime::tests::{FakeRun, no_such_image, ok};
+use crate::cell::runtime::tests::{FakeRun, ok};
 use crate::cell::state::{RunDir, State};
 
 const BASE: &str = "base-files 13.8+deb13u1\ndebianutils 5.23.2\nlibc6 2.41-12\n";
@@ -360,8 +361,7 @@ fn run_dir(name: &str) -> (std::path::PathBuf, RunDir) {
 /// fixture snapshot's amd64 index and the base listing, and the download's
 /// result `download`.
 fn script_until_download_with(run: &mut FakeRun, definition: &Definition, download: Ran) {
-    run.script("inspect base image", no_such_image());
-    run.script_ok(&["pull image", "start builder"]);
+    script_cold_start(run);
     script_trust(run, definition, Arch::Amd64);
     run.script("list base packages", ok(BASE.as_bytes()));
     run.script("apt-get download", download);
@@ -373,20 +373,39 @@ fn script_until_download(run: &mut FakeRun, definition: &Definition) {
     run.script_ok(&["stage packages"]);
 }
 
+/// Scripts the clean results of the steps after the staging, in the order
+/// the install runs them, up to and not including the step `stop`; all of
+/// them for `None`.
+#[track_caller]
+fn script_clean_after_staging(run: &mut FakeRun, definition: &Definition, stop: Option<&str>) {
+    let steps = [
+        (
+            "measure packages",
+            ok(measure_output(&expected(definition)).as_bytes()),
+        ),
+        ("remove sources", ok(b"")),
+        ("list sources after removal", ok(b"")),
+        ("dpkg -i", ok(b"")),
+        ("list installed packages", ok(OK.as_bytes())),
+        ("check removed", ok(b"")),
+        ("apt-config dump after install", ok(DUMP.as_bytes())),
+        ("list sources before commit", ok(b"")),
+        ("commit image", ok(b"")),
+    ];
+    let end = stop.map_or(steps.len(), |stop| {
+        steps.iter().position(|(name, _)| *name == stop).unwrap()
+    });
+    for (name, ran) in steps.into_iter().take(end) {
+        run.script(name, ran);
+    }
+}
+
 /// A fake engine whose outputs make an amd64 install of the committed
 /// pins succeed.
 fn clean_engine(definition: &Definition) -> FakeRun {
     let mut run = FakeRun::strict();
     script_until_download(&mut run, definition);
-    run.script(
-        "measure packages",
-        ok(measure_output(&expected(definition)).as_bytes()),
-    );
-    run.script_ok(&["remove sources", "list sources after removal", "dpkg -i"]);
-    run.script("list installed packages", ok(OK.as_bytes()));
-    run.script_ok(&["check removed"]);
-    run.script("apt-config dump after install", ok(DUMP.as_bytes()));
-    run.script_ok(&["list sources before commit", "commit image"]);
+    script_clean_after_staging(&mut run, definition, None);
     run
 }
 
@@ -487,8 +506,7 @@ fn install_pin_not_in_the_signed_index_stops_before_download() {
     kdc.version = "1.21.3-5+deb13u2".to_owned();
     let (target, dir) = run_dir("not-indexed");
     let mut run = FakeRun::strict();
-    run.script("inspect base image", no_such_image());
-    run.script_ok(&["pull image", "start builder"]);
+    script_cold_start(&mut run);
     script_trust(&mut run, &definition, Arch::Amd64);
 
     let result = install(&mut run, &planted, Arch::Amd64, &dir, &mut State::default());
@@ -656,10 +674,7 @@ fn install_trust_data_left_behind_stops_before_dpkg() {
     let (target, dir) = run_dir("left-behind");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
-    run.script(
-        "measure packages",
-        ok(measure_output(&expected(&definition)).as_bytes()),
-    );
+    script_clean_after_staging(&mut run, &definition, Some("remove sources"));
     run.script("remove sources", ok(b"/run/ironafs-cell-trust\n"));
 
     let result = install(
@@ -688,11 +703,7 @@ fn install_unpinned_package_stops_before_commit() {
     let (target, dir) = run_dir("unpinned");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
-    run.script(
-        "measure packages",
-        ok(measure_output(&expected(&definition)).as_bytes()),
-    );
-    run.script_ok(&["remove sources", "list sources after removal", "dpkg -i"]);
+    script_clean_after_staging(&mut run, &definition, Some("list installed packages"));
     run.script(
         "list installed packages",
         ok(include_bytes!(
@@ -726,11 +737,7 @@ fn install_unreadable_installed_listing_reports_its_step_and_line() {
     let (target, dir) = run_dir("unreadable-listing");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
-    run.script(
-        "measure packages",
-        ok(measure_output(&expected(&definition)).as_bytes()),
-    );
-    run.script_ok(&["remove sources", "list sources after removal", "dpkg -i"]);
+    script_clean_after_staging(&mut run, &definition, Some("list installed packages"));
     run.script(
         "list installed packages",
         ok(format!("{OK}libc6\n").as_bytes()),
@@ -1028,12 +1035,7 @@ fn install_trust_data_back_before_the_commit_stops_it() {
     let (target, dir) = run_dir("back-before-commit");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
-    run.script(
-        "measure packages",
-        ok(measure_output(&expected(&definition)).as_bytes()),
-    );
-    run.script_ok(&["remove sources", "list sources after removal", "dpkg -i"]);
-    run.script("list installed packages", ok(OK.as_bytes()));
+    script_clean_after_staging(&mut run, &definition, Some("check removed"));
     run.script("check removed", ok(b"/run/ironafs-cell-trust\n"));
 
     let result = install(
@@ -1125,11 +1127,7 @@ fn install_source_present_after_removal_stops_before_dpkg() {
     let (target, dir) = run_dir("source-before-dpkg");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
-    run.script(
-        "measure packages",
-        ok(measure_output(&expected(&definition)).as_bytes()),
-    );
-    run.script_ok(&["remove sources"]);
+    script_clean_after_staging(&mut run, &definition, Some("list sources after removal"));
     run.script("list sources after removal", ok(b".extra.list\n"));
 
     let result = install(
@@ -1155,14 +1153,7 @@ fn install_source_restored_by_a_package_stops_the_commit() {
     let (target, dir) = run_dir("source-before-commit");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
-    run.script(
-        "measure packages",
-        ok(measure_output(&expected(&definition)).as_bytes()),
-    );
-    run.script_ok(&["remove sources", "list sources after removal", "dpkg -i"]);
-    run.script("list installed packages", ok(OK.as_bytes()));
-    run.script_ok(&["check removed"]);
-    run.script("apt-config dump after install", ok(DUMP.as_bytes()));
+    script_clean_after_staging(&mut run, &definition, Some("list sources before commit"));
     run.script(
         "list sources before commit",
         ok(b"sources.list\ndebian.sources\n"),
@@ -1192,13 +1183,7 @@ fn install_source_restored_by_a_package_stops_the_commit() {
 /// prints `dump`.
 fn script_until_config_after_install(run: &mut FakeRun, definition: &Definition, dump: &str) {
     script_until_download(run, definition);
-    run.script(
-        "measure packages",
-        ok(measure_output(&expected(definition)).as_bytes()),
-    );
-    run.script_ok(&["remove sources", "list sources after removal", "dpkg -i"]);
-    run.script("list installed packages", ok(OK.as_bytes()));
-    run.script_ok(&["check removed"]);
+    script_clean_after_staging(run, definition, Some("apt-config dump after install"));
     run.script("apt-config dump after install", ok(dump.as_bytes()));
 }
 

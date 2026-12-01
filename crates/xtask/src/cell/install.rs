@@ -18,8 +18,8 @@ use std::fmt;
 
 use super::Failure;
 use super::archive::{
-    CELL_SOURCES, Measured, check_apt, measure_staged, prepare, require_apt_config,
-    require_sources, stage,
+    CELL_SOURCES, Measured, apt_lists, check_apt, every_entry, fresh_download_dir, measure_staged,
+    prepare, require_apt_config, require_sources, stage,
 };
 use super::ca;
 use super::definition::{Arch, Definition, Digest, PackagePin};
@@ -165,26 +165,45 @@ pub(crate) fn write_too_large(
     )
 }
 
+// The package paths as literals, each written once, here: the constants
+// below and the scripts' text are both built from them, with `concat!`.
+macro_rules! downloads {
+    () => {
+        "/var/cache/cell"
+    };
+}
+macro_rules! package_stage {
+    () => {
+        "/run/ironafs-cell-packages"
+    };
+}
+
 /// Where apt downloads the packages, writable by `_apt`: nothing is read
 /// from it but the copy into [`PACKAGE_STAGE`].
-const DOWNLOADS: &str = "/var/cache/cell";
+const DOWNLOADS: &str = downloads!();
 
 /// The private, root-owned copy of the downloads, which is measured and
 /// installed.
-const PACKAGE_STAGE: &str = "/run/ironafs-cell-packages";
+const PACKAGE_STAGE: &str = package_stage!();
 
 /// Downloads the packages, `sh <script> <limit> <apt options>
 /// <name>=<version>...`: no file the download writes may grow past
 /// `limit` bytes.
-pub(super) const DOWNLOAD: &str = "set -eu
+pub(super) const DOWNLOAD: &str = concat!(
+    "set -eu
 limit=$1
 shift
-rm -rf /var/cache/cell
-mkdir /var/cache/cell
-chown _apt /var/cache/cell
-cd /var/cache/cell
+",
+    fresh_download_dir!(downloads),
+    "cd ",
+    downloads!(),
+    "
 prlimit --fsize=\"$limit\" apt-get download \"$@\"
-";
+"
+);
+
+/// The name of the step that runs [`DOWNLOAD`].
+const DOWNLOAD_STEP: &str = "apt-get download";
 
 /// The line that names apt's lists directory, `$lists`, which every
 /// script that removes or checks the lists starts with: the scripts read
@@ -192,7 +211,7 @@ prlimit --fsize=\"$limit\" apt-get download \"$@\"
 /// their text.
 macro_rules! set_lists {
     () => {
-        "lists=/var/lib/apt/lists\n"
+        concat!("lists=", apt_lists!(), "\n")
     };
 }
 
@@ -201,16 +220,6 @@ macro_rules! set_lists {
 #[cfg(test)]
 pub(super) const SET_LISTS: &str = set_lists!();
 
-/// Every entry of the lists directory `$lists`, hidden or not, as the
-/// shell globs it for [`REMOVE_SOURCES`] and [`LEFT_BEHIND`] alike: a
-/// pattern that matches nothing stays as written, names no file, and is
-/// skipped.
-macro_rules! lists_entries {
-    () => {
-        "\"$lists\"/* \"$lists\"/.[!.]* \"$lists\"/..?*"
-    };
-}
-
 /// Prints each path given as an argument, and each apt list, hidden or
 /// not, that exists.
 macro_rules! left_behind {
@@ -218,7 +227,7 @@ macro_rules! left_behind {
         concat!(
             "set -eu
 for path in \"$@\" ",
-            lists_entries!(),
+            every_entry!("lists"),
             "; do
     if [ -e \"$path\" ] || [ -L \"$path\" ]; then
         printf '%s\\n' \"$path\"
@@ -238,7 +247,7 @@ pub(super) const REMOVE_SOURCES: &str = concat!(
     set_lists!(),
     "set -eu
 for path in \"$@\" ",
-    lists_entries!(),
+    every_entry!("lists"),
     "; do
     rm -rf -- \"$path\"
 done
@@ -254,10 +263,14 @@ pub(super) const LEFT_BEHIND: &str = concat!(set_lists!(), left_behind!());
 /// with `dpkg` alone, which fetches nothing: a package missing from the
 /// closure fails here. Their maintainer scripts still run with the
 /// builder's network.
-pub(super) const INSTALL: &str = "set -eu
+pub(super) const INSTALL: &str = concat!(
+    "set -eu
 dpkg -i -- \"$@\"
-rm -rf /run/ironafs-cell-packages
-";
+rm -rf ",
+    package_stage!(),
+    "
+"
+);
 
 /// The `dpkg-query` format: one `<package> <version>` line per package.
 const QUERY_FORMAT: &str = "${Package} ${Version}\\n";
@@ -526,7 +539,7 @@ pub(crate) fn install(
 
     let largest = expected.iter().map(|(_, size)| *size).max().unwrap_or(0);
     let mut download = Step::new(
-        "apt-get download",
+        DOWNLOAD_STEP,
         ["exec", &container, "sh", "-c", DOWNLOAD, "sh"],
     );
     download.args.push(largest.to_string().into());
@@ -537,7 +550,7 @@ pub(crate) fn install(
         pins.iter()
             .map(|pin| OsString::from(format!("{}={}", pin.name, pin.version))),
     );
-    check_apt("apt-get download", &run.run(&download)?)?;
+    check_apt(DOWNLOAD_STEP, &run.run(&download)?)?;
     stage(run, "stage packages", &container, DOWNLOADS, PACKAGE_STAGE)?;
     let measured = measure_staged(run, "measure packages", &container, PACKAGE_STAGE)?;
     let violations = compare_downloads(&expected, &measured);

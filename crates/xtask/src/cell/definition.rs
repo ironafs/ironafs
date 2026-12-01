@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use super::Failure;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The packages the cell needs, at the versions ADR 0004 L40 pins. Each is
 /// required for every architecture in [`Arch::ALL`].
@@ -314,10 +314,12 @@ impl PackagePin {
         )
     }
 
-    /// The package's own architecture, as its pool file name carries it:
-    /// `all` for an architecture-independent package.
+    /// The package's own architecture, as its pool file name carries it
+    /// ([`pool_arch`]): `all` for an architecture-independent package.
+    /// Every pin the pin file's reader accepts has a pool file name
+    /// [`pool_arch`] reads; for any other, it is the pin's architecture.
     pub(crate) fn deb_arch(&self) -> &str {
-        file_arch(&self.filename).unwrap_or_else(|| self.arch.debian())
+        pool_arch(&self.filename, &self.name, &self.version).unwrap_or_else(|| self.arch.debian())
     }
 }
 
@@ -622,7 +624,7 @@ impl Parser {
             .filter(|size| *size > 0)
             .ok_or(DefinitionError::Malformed { line })?;
         // One architecture-independent package serves every architecture.
-        if !filename.ends_with("_all.deb") {
+        if !architecture_independent(filename, name, version) {
             return Err(DefinitionError::Malformed { line });
         }
         if self.ca_package.is_some() {
@@ -880,21 +882,13 @@ pub(crate) fn pool_arch<'file>(
     (stem_name == name && stem_version == upstream && !stem_arch.is_empty()).then_some(stem_arch)
 }
 
-/// The architecture field of a pool file name, the text between its last
-/// `_` and its `.deb` suffix: `all` for an architecture-independent build.
-/// `None` for a name without both.
-fn file_arch(filename: &str) -> Option<&str> {
-    filename
-        .rsplit_once('_')
-        .and_then(|(_, tail)| tail.strip_suffix(".deb"))
-}
-
-/// Whether `filename`, a pool file name, is that of an
-/// architecture-independent build: its architecture field is `all`. The
-/// pin writer decides "architecture-independent" with it alone, both when
-/// it checks the architectures' closures and when it writes the pins.
-pub(crate) fn architecture_independent(filename: &str) -> bool {
-    file_arch(filename) == Some("all")
+/// Whether `filename` is the pool file name of an architecture-independent
+/// build of `name` at `version`: [`pool_arch`] reads it as `all`. The pin
+/// file's reader decides "architecture-independent" for the CA package
+/// with it, and the pin writer for every package, both when it checks the
+/// architectures' closures and when it writes the pins.
+pub(crate) fn architecture_independent(filename: &str, name: &str, version: &str) -> bool {
+    pool_arch(filename, name, version) == Some("all")
 }
 
 /// Whether `name` is a Debian package name.

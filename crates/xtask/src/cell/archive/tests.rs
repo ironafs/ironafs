@@ -178,7 +178,7 @@ pub(in crate::cell) fn packages(arch: Arch) -> &'static str {
 
 /// The fixture snapshot's amd64 index, parsed.
 pub(in crate::cell) fn amd64_index() -> Index {
-    parse_packages(AMD64_PACKAGES.as_bytes()).unwrap()
+    parse_packages(packages(Arch::Amd64).as_bytes()).unwrap()
 }
 
 /// The committed pins, with the fixture snapshot's release pinned in place
@@ -204,14 +204,20 @@ pub(in crate::cell) fn md5_of(sha256: &str) -> &str {
     sha256.get(..32).unwrap()
 }
 
+/// The lines a listing of the CA package gives `members`, as `tar` lists
+/// them under the package's certificate directory.
+fn member_lines(members: &[String]) -> String {
+    members.iter().fold(String::new(), |text, member| {
+        text + "./usr/share/ca-certificates/" + member + "\n"
+    })
+}
+
 /// The scripted results of [`prepare`]'s steps once the builder has
 /// started, for a clean run against the fixture snapshot for `arch`. The
 /// measurements are not scripted: [`script_trust`] measures what the
 /// steps are given.
 pub(in crate::cell) fn trust_results(def: &Definition, arch: Arch) -> Vec<(&'static str, Ran)> {
-    let members: String = def.ca.members.iter().fold(String::new(), |text, member| {
-        text + "./usr/share/ca-certificates/" + member + "\n"
-    });
+    let members = member_lines(&def.ca.members);
     vec![
         ("write sources", ok(b"")),
         ("list sources", ok(b"cell.sources\n")),
@@ -252,6 +258,13 @@ pub(in crate::cell) fn trust_results(def: &Definition, arch: Arch) -> Vec<(&'sta
         ("verify release", verified(RELEASE_TEXT)),
         ("read index", ok(packages(arch).as_bytes())),
     ]
+}
+
+/// Scripts a builder's start from a base image the engine does not hold:
+/// the probe finds none, and the pull and the start succeed.
+pub(in crate::cell) fn script_cold_start(run: &mut FakeRun) {
+    run.script("inspect base image", no_such_image());
+    run.script_ok(&["pull image", "start builder"]);
 }
 
 /// Scripts `results` and measures the release and the index with
@@ -530,9 +543,7 @@ fn warm_base_image_survives_a_builder_failure() {
 fn cold_base_image_pulled_by_the_run_is_removed_once() {
     let (target, dir) = keyed_run_dir("cold-ok");
     let mut run = FakeRun::strict();
-    run.script("inspect base image", no_such_image());
-    run.script("pull image", ok(b""));
-    run.script("start builder", ok(b""));
+    script_cold_start(&mut run);
     script_committed_trust(&mut run);
     run.script("remove container", ok(b""));
     run.script("remove image", ok(b""));
@@ -702,9 +713,7 @@ fn ownership_not_written_means_nothing_is_pulled() {
 fn failed_base_removal_is_reported_after_the_rest_and_retried() {
     let (target, dir) = keyed_run_dir("removal-fails");
     let mut run = FakeRun::strict();
-    run.script("inspect base image", no_such_image());
-    run.script("pull image", ok(b""));
-    run.script("start builder", ok(b""));
+    script_cold_start(&mut run);
     script_committed_trust(&mut run);
     run.script("remove container", ok(b""));
     run.script(
@@ -1382,14 +1391,7 @@ fn prepare_ca_package_other_than_pinned_is_refused_before_extraction() {
 #[test]
 fn prepare_ca_members_other_than_pinned_are_refused_before_the_bundle() {
     let definition = fixture_definition();
-    let listing: String = definition
-        .ca
-        .members
-        .iter()
-        .skip(1)
-        .fold(String::new(), |text, member| {
-            text + "./usr/share/ca-certificates/" + member + "\n"
-        })
+    let listing = member_lines(&definition.ca.members[1..])
         + "./usr/share/ca-certificates/mozilla/Planted_Root.crt\n";
     let (run, prepared) = prepare_with(
         "ca-members",

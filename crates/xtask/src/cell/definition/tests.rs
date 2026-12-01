@@ -540,7 +540,7 @@ fn without_lines(text: &str, prefix: &str) -> String {
 
 /// The 1-based number of the first line starting with `prefix`.
 #[track_caller]
-fn line_of(text: &str, prefix: &str) -> usize {
+pub(in crate::cell) fn line_of(text: &str, prefix: &str) -> usize {
     text.lines()
         .position(|line| line.starts_with(prefix))
         .unwrap()
@@ -711,11 +711,7 @@ fn parse_ca_package_with_a_malformed_epoch_reports_malformed() {
         "ca-package ca-certificates 20250419 ",
         "ca-package ca-certificates 1x:20250419 ",
     );
-    let line = text
-        .lines()
-        .position(|line| line.starts_with("ca-package"))
-        .unwrap()
-        + 1;
+    let line = line_of(&text, "ca-package");
 
     assert_eq!(errors(&text), vec![DefinitionError::Malformed { line }]);
 }

@@ -19,29 +19,124 @@ use super::state::{Object, RunDir, State, image_absent};
 #[cfg(test)]
 pub(super) mod tests;
 
+/// The lines that make a download directory fresh for one download, the
+/// path the macro `$dir!()` writes: anything at the path is removed, and
+/// the directory is made anew, owned by apt's `_apt` user, which
+/// downloads into it. A directory the image left there is never reused.
+macro_rules! fresh_download_dir {
+    ($dir:ident) => {
+        concat!(
+            "rm -rf ",
+            $dir!(),
+            "\nmkdir ",
+            $dir!(),
+            "\nchown _apt ",
+            $dir!(),
+            "\n"
+        )
+    };
+}
+pub(super) use fresh_download_dir;
+
+/// Where apt keeps the lists it fetched, as a literal for the scripts to
+/// be built from.
+macro_rules! apt_lists {
+    () => {
+        "/var/lib/apt/lists"
+    };
+}
+pub(super) use apt_lists;
+
+/// Every entry of the directory the shell variable named `$var` holds,
+/// hidden or not, as the shell globs it: `"$<var>"/*`, `"$<var>"/.[!.]*`
+/// and `"$<var>"/..?*`, which between them name every entry but `.` and
+/// `..`. A pattern that matches nothing stays as written and names no
+/// file, so each script that loops over them skips a path that does not
+/// exist.
+macro_rules! every_entry {
+    ($var:literal) => {
+        concat!(
+            "\"$",
+            $var,
+            "\"/* \"$",
+            $var,
+            "\"/.[!.]* \"$",
+            $var,
+            "\"/..?*"
+        )
+    };
+}
+pub(super) use every_entry;
+
 /// The archive keyring the pinned image ships, which apt checks the
 /// snapshot's signed `InRelease` against.
 const KEYRING: &str = "/usr/share/keyrings/debian-archive-keyring.gpg";
 
+// Where apt reads its sources, as literals, each written once, here: the
+// cell's source path, its name and the scripts' text are all built from
+// them, with `concat!`. `DIRECTORIES` states apt's own defaults for the
+// same settings and is kept apart from these on purpose.
+macro_rules! apt_etc {
+    () => {
+        "/etc/apt"
+    };
+}
+macro_rules! source_list {
+    () => {
+        "sources.list"
+    };
+}
+macro_rules! source_parts {
+    () => {
+        "sources.list.d"
+    };
+}
+macro_rules! cell_source {
+    () => {
+        "cell.sources"
+    };
+}
+macro_rules! cell_sources {
+    () => {
+        concat!(apt_etc!(), "/", source_parts!(), "/", cell_source!())
+    };
+}
+
 /// The one apt source, written by [`WRITE_SOURCES`].
-pub(crate) const CELL_SOURCES: &str = "/etc/apt/sources.list.d/cell.sources";
+pub(crate) const CELL_SOURCES: &str = cell_sources!();
 
 /// Removes every apt source the image has, writes the cell's from standard
 /// input, and stops packages from starting services while they install.
-pub(super) const WRITE_SOURCES: &str = "set -eu
-rm -rf /etc/apt/sources.list /etc/apt/sources.list.d
-mkdir /etc/apt/sources.list.d
-cat > /etc/apt/sources.list.d/cell.sources
+pub(super) const WRITE_SOURCES: &str = concat!(
+    "set -eu
+rm -rf ",
+    apt_etc!(),
+    "/",
+    source_list!(),
+    " ",
+    apt_etc!(),
+    "/",
+    source_parts!(),
+    "
+mkdir ",
+    apt_etc!(),
+    "/",
+    source_parts!(),
+    "
+cat > ",
+    cell_sources!(),
+    "
 printf '#!/bin/sh\\nexit 101\\n' > /usr/sbin/policy-rc.d
 chmod 0755 /usr/sbin/policy-rc.d
-";
+"
+);
 
 /// The line that names apt's configuration directory, `$etc`, which
 /// [`LIST_SOURCES`] starts with: the script reads the directory from the
 /// variable, quoted.
 macro_rules! set_etc {
     () => {
-        "etc=/etc/apt\n"
+        concat!("etc=", apt_etc!(), "\n")
     };
 }
 
@@ -58,8 +153,20 @@ pub(super) const LIST_SOURCES: &str = concat!(
     set_etc!(),
     "set -eu
 cd -- \"$etc\"
-if [ -e sources.list ] || [ -L sources.list ]; then echo sources.list; fi
-if [ -e sources.list.d ] || [ -L sources.list.d ]; then ls -A sources.list.d/; fi
+if [ -e ",
+    source_list!(),
+    " ] || [ -L ",
+    source_list!(),
+    " ]; then echo ",
+    source_list!(),
+    "; fi
+if [ -e ",
+    source_parts!(),
+    " ] || [ -L ",
+    source_parts!(),
+    " ]; then ls -A ",
+    source_parts!(),
+    "/; fi
 "
 );
 
@@ -72,7 +179,8 @@ if [ -e sources.list.d ] || [ -L sources.list.d ]; then ls -A sources.list.d/; f
 /// lie, which no one but root can change, so a download directory apt's
 /// `_apt` user can write is never read from after it is checked. Prints
 /// nothing if every entry is a regular file.
-pub(super) const STAGE: &str = "set -eu
+pub(super) const STAGE: &str = concat!(
+    "set -eu
 from=$1
 to=$2
 for dir in \"$from\" \"$(dirname -- \"$to\")\"; do
@@ -91,7 +199,9 @@ fi
 rm -rf -- \"$to\"
 mkdir -m 0700 -- \"$to\"
 refused=0
-for path in \"$from\"/* \"$from\"/.[!.]* \"$from\"/..?*; do
+for path in ",
+    every_entry!("from"),
+    "; do
     [ -e \"$path\" ] || [ -L \"$path\" ] || continue
     if [ -L \"$path\" ] || [ ! -f \"$path\" ]; then
         printf '%s\\n' \"$path\"
@@ -99,17 +209,22 @@ for path in \"$from\"/* \"$from\"/.[!.]* \"$from\"/..?*; do
     fi
 done
 [ \"$refused\" -eq 0 ] || exit 0
-for path in \"$from\"/* \"$from\"/.[!.]* \"$from\"/..?*; do
+for path in ",
+    every_entry!("from"),
+    "; do
     [ -e \"$path\" ] || [ -L \"$path\" ] || continue
     cp -P -- \"$path\" \"$to\"/
 done
-for path in \"$to\"/* \"$to\"/.[!.]* \"$to\"/..?*; do
+for path in ",
+    every_entry!("to"),
+    "; do
     [ -e \"$path\" ] || [ -L \"$path\" ] || continue
     if [ -L \"$path\" ] || [ ! -f \"$path\" ]; then
         printf '%s\\n' \"$path\"
     fi
 done
-";
+"
+);
 
 /// Copies the download directory `from` into the fresh private directory
 /// `to` in `container`, with the step `step` ([`STAGE`]).
@@ -141,14 +256,18 @@ pub(crate) fn stage(
 
 /// Sets the positional arguments to every entry of the directory `$1`,
 /// hidden or not, for [`MEASURE`]: what is measured is everything staged.
-pub(crate) const LIST_STAGED: &str = "set -eu
+pub(crate) const LIST_STAGED: &str = concat!(
+    "set -eu
 dir=$1
 set --
-for path in \"$dir\"/* \"$dir\"/.[!.]* \"$dir\"/..?*; do
+for path in ",
+    every_entry!("dir"),
+    "; do
     [ -e \"$path\" ] || [ -L \"$path\" ] || continue
     set -- \"$@\" \"$path\"
 done
-";
+"
+);
 
 /// Measures every entry of the staged directory `dir` in `container`,
 /// hidden or not, with the step `step`.
@@ -214,7 +333,7 @@ const RELEASE_LIMIT: usize = 4 << 20;
 const INDEX_LIMIT: usize = 256 << 20;
 
 /// Where apt keeps the lists it fetched.
-const LISTS: &str = "/var/lib/apt/lists";
+const LISTS: &str = apt_lists!();
 
 /// apt output that means a source was not verified, or was accepted with a
 /// weaker check. Any warning is refused.
@@ -341,7 +460,7 @@ pub(crate) fn check_apt(name: &'static str, ran: &Ran) -> Result<(), Failure> {
 }
 
 /// The name [`LIST_SOURCES`] lists the cell's one source by.
-pub(crate) const CELL_SOURCE: &str = "cell.sources";
+pub(crate) const CELL_SOURCE: &str = cell_source!();
 
 /// Refuses an apt source set other than `expected`: `listing` is what
 /// [`LIST_SOURCES`] printed.
