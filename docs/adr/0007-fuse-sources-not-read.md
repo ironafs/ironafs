@@ -399,17 +399,19 @@ headroom.
 | Whole-change read, fresh session | codex | `15e3f40..5a07493`, tree `81558efa` | FAIL (1, 5, 1), uncalibrated on IronAFS |
 | Refutation (H5, the move to #287) | deepseek, `deepseek-flash`, max | on H5, after the whole-change read | the move STANDS, with one condition (below), uncalibrated on IronAFS |
 | Fix of the whole-change read's findings, verification | GLM | `b83fb8d..6e3cf75` | FAIL (0, 2, 4) |
-| Whole-change read, second fresh session | codex | head `6e3cf75`, tree `b46406c8` | FAIL (1, 5, 1), uncalibrated on IronAFS |
+| Whole-change read, second fresh session | codex | `15e3f40..6e3cf75`, tree `b46406c8` | FAIL (1, 5, 1), uncalibrated on IronAFS |
 | Fix round 6, verification | GLM | `6e3cf75..f15c018` | PASS (0, 0, 6), and one more minor inside a finding it marked fixed |
-| Whole-change read, third fresh session | codex | `15e3f40..f15c018` | FAIL (0, 5, 1), uncalibrated on IronAFS |
-| Fix round 7 | (reads pending) | `f15c018..` the round's head | a verification of the round's diff by the GPT whole-change reader, and a GLM verification, follow (Credit, below) |
+| Whole-change read, third fresh session | codex | `15e3f40..f15c018`, tree `b70b819d` | FAIL (0, 5, 1), uncalibrated on IronAFS |
+| Fix round 7, verification by the third whole-change reader, same session | codex | `f15c018..bc6da05`, tree `be97ed8e` | FAIL (0, 1, 1): its five majors and its minor fixed or plainly stated; the one major is step 8's, a fresh whole-change read is owed after a change of substance; uncalibrated on IronAFS |
+| Fix round 7, verification, same session | GLM | `f15c018..bc6da05` | PASS (0, 0, 2) |
+| Fix round 8 (record only, owner-permitted) | (reads pending) | `bc6da05..` the round's head | a GLM check of the round's diff, then a fresh whole-change read of the final tree (Credit, below) |
 
 The rows after the first whole-change read ran on the same models and
 effort as the rows above them for the same seat (GLM 5.4, high; GPT-6.2
 Sol, high; DeepSeek Flash, max). Their did-it-run checks are not
-recorded here, and the second whole-change read's target base is not
-recorded here either: only its head and that head's tree. The third
-read's tree is not recorded here: only its range.
+recorded here. The second and third whole-change reads' pins (base,
+head and tree) are those their briefs gave, from the controller's
+retained round records.
 
 **How the findings are tagged.** Each finding below carries its
 severity, its origin and its kind (`docs/workflow.md` §3, step 7).
@@ -433,14 +435,19 @@ and where that does not show it, the origin reads "not recorded".
 fix with no runtime change, so its evidence is the corrected text and
 the source or disposition that establishes it (step 7). For each
 concluded fix round, the verifying seats were given the round's diff
-(the range in the table) and the findings it answered. What each seat's
+(the range in the table) and the findings it answered. The controller's
+retained round records hold each seat's brief; this record establishes
+what those briefs gave (the range, the findings answered and the
+question) and each seat's verdict, but not the seats' own reading beyond
+what their outputs cite. What each seat's
 verdict says about each answered finding, from the controller's
 retained round records; where a seat's output gives no verdict on a
 finding, it is said here that none is recorded:
 
 - fix round 1, `76e1709..3f013ce`: GLM, PASS; its retained findings are
   three new minors, so its verdict on each review finding is not
-  recorded, and none was raised again. GPT, FAIL: its review major on
+  recorded, and GLM raised none of its own review findings again. GPT,
+FAIL: its review major on
   the interface-definition rule stays open in a new form (the round's
   reading of N31), and GLM's review major on full reads stays open
   (GPT's second major); its verdict on each other review finding is not
@@ -765,10 +772,14 @@ This file's SHA-256 at `bc1a394`:
 `2f83de12b79048ea85fa5d0fdd2d2fdf35f2c0be2b25e214ae1113ff7473b5d5`.
 
 **Credit.** No required seat's passing verdict covers the candidate tree
-yet. GLM's last verdict, a PASS, covers `6e3cf75..f15c018`, and fix
-round 7 changes the tree after it; all three of GPT's whole-change reads
-are FAILs. Fix round 7 is followed by a verification of the round's diff
-by the GPT whole-change reader and by GLM's verification of the round.
+yet. GLM's last verdicts, PASSes, cover `6e3cf75..f15c018` and
+`f15c018..bc6da05`; all three of GPT's whole-change reads are FAILs, and
+its verification of fix round 7 is a FAIL on step 8's gate alone. Fix
+round 7 changed substance, so step 8 requires a fresh whole-change read
+of the final tree. Fix round 8 changes only this Review section's record
+(the owner permitted it on 2026-11-30: "permit record-only fix round 8
+on ADR 0007, then a fresh whole-change read; stop if it finds a major")
+and is followed by a GLM check of its diff and that fresh read.
 `AI-Reviewed-by` names only a seat whose verdict passes and covers the
 landed tree (ADR 0002); until then the squash message names no reviewer
 credit, and this change does not meet step 8's merge gate.
