@@ -770,6 +770,27 @@ fn sizes_record_with_another_pool_file_name_is_reported() {
 }
 
 #[test]
+fn sizes_signed_size_at_the_hard_limit_is_accepted() {
+    let definition = fixture_definition();
+    let index = parse_packages(
+        AMD64_PACKAGES
+            .replace("Size: 190828\n", &format!("Size: {PACKAGE_LIMIT}\n"))
+            .as_bytes(),
+    )
+    .unwrap();
+
+    let sized = sizes(&amd64(&definition), &index).unwrap();
+
+    assert_eq!(
+        sized
+            .iter()
+            .find(|(pin, _)| pin.local_file() == KDC_FILE)
+            .map(|(_, size)| *size),
+        Some(PACKAGE_LIMIT)
+    );
+}
+
+#[test]
 fn sizes_signed_size_over_the_hard_limit_is_refused() {
     let definition = fixture_definition();
     let size = PACKAGE_LIMIT + 1;
