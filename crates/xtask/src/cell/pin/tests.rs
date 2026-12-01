@@ -624,6 +624,28 @@ fn pin_package_at_the_package_limit_is_pinned() {
 }
 
 #[test]
+fn pin_package_over_the_package_limit_is_refused_naming_its_size_and_the_limit() {
+    let definition = fixture_definition();
+    let (target, dir) = run_dir("over-limit");
+    let mut run = FakeRun::strict();
+    let size = PACKAGE_LIMIT + 1;
+    script_shared_package(&mut run, &definition, size);
+
+    let refused = pin(&mut run, &definition, &dir, &mut State::default())
+        .map(|_| ())
+        .map_err(|failure| failure.to_string());
+
+    assert_eq!(
+        refused,
+        Err(format!(
+            "the signed index lists {SHARED_FILE} as {size} bytes, more than the \
+             {PACKAGE_LIMIT} the cell downloads"
+        ))
+    );
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
 fn pin_print_warning_on_stderr_with_a_zero_exit_is_refused() {
     let definition = fixture_definition();
     let (target, dir) = run_dir("stderr");
