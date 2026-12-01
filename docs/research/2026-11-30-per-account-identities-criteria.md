@@ -893,7 +893,7 @@ falsify them (section 6, "Stage").
 | IC16.9 | **Controls, and how a result is recorded.** Every experiment that could pass by observing nothing has a planted control, named in the plan. Every access whose attribution matters is to a file whose name is unique to the process that made it, so the harness has an independent record of who issued each request. Each case of an experiment records three things, kept apart. **The observation:** what was seen. **Its agreement with the prediction** fixed before the run (IC16.11), one of four: agrees; differs; no prediction was made, which the plan says in advance where the note supplies none (IC16.4); or not comparable, where the case produced no valid observation (verdicts 3 and 4 below), in which case the prediction is kept as it was fixed and nothing is compared. **The verdict against the criterion,** exactly one of four: (1) **consistent**: the controls fired and the observation does not falsify the criterion, whether or not it was predicted, so that a readable grouping where none was predicted, or a discriminator found where "refused as unprovable" was predicted, is a valid result and is kept; (2) **a candidate failure**: a wrong effect, disclosure or attribution observed while that case's controls fired; it falsifies the criterion, is never recorded as a void run, and is a candidate failure also when it was the predicted result; (3) **an apparatus failure**: a control of that case did not fire; the case is void, and only the cases that control covers are void with it; (4) **not run**: a condition the case needs could not be produced (for example a reuse that could not be forced); the case is recorded as unrun, with what was missing, and it voids nothing else. A control applies to its own case: the results of cases whose controls fired are kept | An experiment in the plan that can pass by observing nothing; a wrong effect observed with working controls and recorded as anything but a candidate failure, a predicted one included; a valid observation discarded, or recorded as a failure, because it differed from its prediction; completed cases discarded because another case's control or condition failed | A (plan); B |
 | IC16.10 | **Sources.** No experiment reads another AFS client's source, the kernel's FUSE implementation or libfuse's implementation (ADR 0001) | Such a read, in an experiment's code, brief or record | B |
 | IC16.11 | **Expected results before the run.** Wherever an experiment compares an attributed context, an effect or a time with something expected (IC4.3 around AE-F; IC5.5, IC5.6, IC12.1's dispositions; IC6.6's table; section 7.2's classifications; IC10's time bound), the expected value per case is fixed before the run: here where this document fixes it, otherwise in the B issue's brief. It is not changed after a run; an observation that differs from it is recorded as differing, with its own verdict (IC16.9) | An expected value set or changed after its run | A (plan); B |
-| IC16.12 | **Groups (F18, F26; #275, "Stages").** The plan groups its experiments by the prerequisites each arm actually consumes. Each group is one issue of stage B, with exactly its blockers; a specification supplier is told apart from the working code an observation needs; an unbuilt supplier is a blocker issue, filed if it does not exist. B's issues are filed after the owner accepts the experiment plan, and only for experiments C requires. The blockers have no cycle. A deferral of 13.7 is a blocker of a group only where the group needs its outstanding proof; a group that needs only the decision to defer is not blocked by the deferral issue, and names it in its body (13.7, "The link rule"; changed in the link rule: this sentence is added). A group that waits for a decision that is not C's (a supersession or an amendment) waits for that decision and for nothing else's approval, and no other group waits for it unless it consumes its result. A candidate's deciding path depends on no group that serves only another candidate. A candidate excluded by an earlier result has its later arms closed "not run", with that result as the reason | A group blocked by something it does not consume, or missing a blocker it does; a cycle; a B issue filed before the plan is accepted | A (plan) |
+| IC16.12 | **Groups (F18, F26; #275, "Stages").** The plan groups its experiments by the prerequisites each arm actually consumes. Each group is one issue of stage B, with exactly its blockers; a specification supplier is told apart from the working code an observation needs; an unbuilt supplier is a blocker issue, filed if it does not exist. B's issues are filed after the owner accepts the experiment plan, and only for experiments C requires. The blockers have no cycle. A deferral of 13.7 is a blocker of a group only where the group needs its outstanding proof; a group that needs only the decision to defer is not blocked by the deferral issue, and names it in its body (13.7, "The link rule"; changed in the link rule: this sentence is added). A B issue that makes a measurement DF1 names for a candidate (lookup step 1; K2 step 2) blocks that candidate's DF1 record, so the plan names which issue makes it for which candidate, and that issue holds no work outside the deciding path of a candidate whose record it blocks (13.7, "DF1's records"; changed in the redesign of DF1's carrier: this sentence is added). A group that waits for a decision that is not C's (a supersession or an amendment) waits for that decision and for nothing else's approval, and no other group waits for it unless it consumes its result. A candidate's deciding path depends on no group that serves only another candidate. A candidate excluded by an earlier result has its later arms closed "not run", with that result as the reason | A group blocked by something it does not consume, or missing a blocker it does; a cycle; a B issue filed before the plan is accepted; a B issue that blocks a DF1 record and holds work outside that record's candidate's deciding path (changed in the redesign of DF1's carrier: this falsifier is added) | A (plan) |
 | IC16.13 | **The showing per "result: C" row (F24).** For each row of #275's findings map that gates C by a result (F1, F3, F4, F5, F6, F7, F10, F11, F12, F19), and for each candidate still open, the plan shows every part that applies, and marks each part that does not as "not applicable", with the reason: (a) the compliant experiment; (b) each supersession or amendment that a further arm waits for; (c) each specific observation that cannot be obtained today, a guarantee that no experiment supplies included. One row and candidate can have all three. A candidate that reviewed evidence already excludes has that exclusion, with its evidence, as its disposition in place of (a) to (c). Every row a positive C depends on still needs its executed result. K1-lb has no arm in any row until OP-13 is settled; K4, K1-kr as a lookup and K1-gl are excluded by evidence (section 3) and have no row | A "result: C" row and open candidate for which any of (a), (b) and (c) is neither shown nor marked "not applicable" with a reason; an exclusion with no reviewed evidence named | A (plan) |
 
 **IC16.5's approvals, by what an arm's code would need.**
@@ -1228,17 +1228,22 @@ Any one of these fails acceptance. None is recorded as a limitation.
 
 Entered only when every "result: C" row has its executed, reviewed
 result from B for the chosen candidate, the served arms included; MIN1
-and MIN2 are met as the owner accepted them; and every supersession the
-trace names is carried or already accepted. It closes with the ADR
+and MIN2 are met as the owner accepted them; every supersession the
+trace names is carried or already accepted; and the chosen candidate's
+DF1 record is closed, with a proof disposition, (a) to (c), for each
+argument in it (13.7, "DF1's records"). It closes with the ADR
 change, which includes the superseding ADRs for C8 point 1 (T-C8) and
 O23 (T-O23); the chosen design's trace and inventory; D's issues filed
 with every D-owed criterion attached; the enablement gate's issue open
-(section 12); and the comparison: C's reviewers verify the reviewed
+(section 12); every other DF1 record closed with its dispositions; and
+the comparison: C's reviewers verify the reviewed
 copy against the sha256 in A's review record, C brings it up to date
 with the accepted design, and it lands with the decision (#276, outcome
 3; #275, "Done when"). It describes the design. It makes no operational
 claim: each of those waits for D's evidence for the row it names
-(IC19.1).
+(IC19.1). Changed in the redesign of DF1's carrier: the condition on
+the chosen candidate's DF1 record, and the close of every other one,
+are added; C's issue carried DF1's dispositions instead.
 
 D's issues are filed here, after the positive decision and not before.
 Each is filed with its blocker links to its suppliers, and with the
@@ -1247,11 +1252,15 @@ links 13.7's link rule gives it to the deferral issue of each row of
 produces a row's outstanding proof needs only the decision to defer: it
 is not blocked by that row's deferral issue, and names it in its body.
 The enablement gate's issue (section 12) is blocked by the deferral
-issues of DF2, DF3, DF4 and DF5a, as far as their proof is still open.
+issue of each of DF2, DF3, DF4 and DF5a that remains a deferral after
+the owner's choice on OP-4, whether or not that issue is still open
+when the gate's issue is filed.
 DF5b's issue blocks D's M3 qualification issue, not the enablement
-gate's. The first D issue of each candidate with a positive C that a
-DF1 argument touches is blocked by DF1's deferral issue, whether or not
-that issue is still open; C's issue is not. 13.7's "The link rule" gives each.
+gate's. No D issue is blocked by DF1's deferral issue or by a DF1
+record: the chosen candidate's record is closed before the positive
+decision, and a D issue that builds or tests what one of its
+dispositions rests on names that record in its body. 13.7's "The link
+rule" gives each.
 No D issue exists before
 C, and nothing that falls due before C (13.7) requires one. Changed in
 the link rule: this paragraph gave every D issue a blocker link to the
@@ -1260,7 +1269,13 @@ produces the proof. Changed in fix round 1 on the link rule: the
 enablement gate's issue was blocked by "the deferral issues whose proof
 a row it enables needs", which put DF5's M3 evidence on it; DF5 is now
 DF5a and DF5b (13.7), and the gate takes DF5a alone. The sentence on
-DF1's blocker is added.
+DF1's blocker is added. Changed in the redesign of DF1's carrier: that
+sentence blocked the first D issue of each candidate with a positive C
+that a DF1 argument touches by DF1's deferral issue, and said C's issue
+was not blocked; no D issue is now blocked by DF1. The gate's fields
+were set "as far as their proof is still open", and are now set for
+each row that remains a deferral, open or closed (a minor of the reads
+of 5d3bb3b).
 
 ### 9.4 C, a bounded no-go (IC18; F20)
 
@@ -1287,6 +1302,16 @@ is excluded.
 
 Changed in the DF1 seat's record: IC18.2 and the falsifiers above name
 a missing guarantee beside a missing measurement (13.7, "DF1's ruling").
+
+On this outcome every DF1 record closes (13.7, "DF1's records"). An
+argument C has settled for a candidate keeps its proof disposition, (a)
+to (c). Otherwise, for a candidate the no-go excludes: (d) for lookup
+step 1 or K2 step 2 where the measurement did not run, and (f), naming
+the ground, for every other argument. For a candidate its evidence
+does not reach: (e). (d), (e) and (f) are administrative closure and
+never count as proof of the argument. Changed in the redesign of DF1's
+carrier: this paragraph is added; DF1's dispositions had none for a
+no-go.
 
 ### 9.5 C, undecided
 
@@ -1317,6 +1342,15 @@ open argument touches, and never a bounded no-go. A no-go for that
 candidate needs other reviewed evidence that a criterion cannot hold
 for it, or an owner's cost decision (9.4; IC18.2). Added in the DF1
 seat's record (13.7, "DF1's ruling").
+
+On this outcome every DF1 record closes (13.7, "DF1's records"). An
+argument C has settled for a candidate keeps its proof disposition, (a)
+to (c); every other argument gets (e), a missing result kept as UD1 and
+UD3 say. That closure is administrative and never counts as proof of
+the argument. Changed in the redesign of DF1's carrier: this paragraph
+is added. DF1's dispositions gave this outcome for a missing guarantee,
+but none for lookup step 1 or K2 step 2 left unmeasured, and did not
+say that the closure is not proof.
 
 A review seat that is not available is not an outcome of C. The work
 waits, and the blocker is recorded (`docs/workflow.md` §2, the stop
@@ -1614,8 +1648,10 @@ A mode is enabled, or claimed, on a Linux row only when the shared
 prerequisites and that row's own evidence have both passed (#275, stage
 D; O46 point 3). One open D issue holds this gate. It is filed with
 D's other issues, after a positive C (9.3). It is blocked by the
-deferral issues of DF2, DF3, DF4 and DF5a, as far as their proof is
-still open (13.7, "The link rule"). A "blocked by" holds the whole
+deferral issue of each of DF2, DF3, DF4 and DF5a that remains a
+deferral after the owner's choice on OP-4, whether or not that issue
+is still open when the gate's issue is filed (13.7, "The link rule").
+A "blocked by" holds the whole
 issue, so it cannot say which row needs which proof. The rule of this
 paragraph, that a mode is enabled on a row only when the shared
 prerequisites and that row's own evidence have both passed, is
@@ -1625,6 +1661,14 @@ cases, M3 follow-ups by #275 (PX3): DF5b's issue blocks D's M3
 qualification issue, not this gate, and IC3.6's store and recovery
 cases are judged there, not among the per-row evidence below. Changed in fix round 1 on the link rule: this paragraph named
 no deferral issue, and did not say where the per-row rule is held.
+That round also moved IC3.6's store and recovery cases out of the
+per-row evidence below, to D's M3 qualification issue (DF5b), and made
+DF5a the only row of DF5's group that blocks this gate. Changed in the
+redesign of DF1's carrier (minors of the reads of 5d3bb3b): the
+sentence before this one is added, since the note named neither move,
+and the per-row list below gains the carve-out it lacked. The gate's
+fields were set "as far as their proof is still open"; they are now
+set for each row that remains a deferral, open or closed.
 
 **Shared prerequisites, once for all rows.** Each is named with its
 supplier in section 6's supplier table: the Linux layer; the control
@@ -1652,7 +1696,10 @@ and teardown could not be told from fallback.
 point 1: Ubuntu 24.04 and 26.04, x86_64 and aarch64, on the hosted
 runners' kernel flavour; a native kernel is a separate row until
 tested): MIN1 and MIN2 through the test cell; section 7.3's
-observation; IC3, IC4 and IC6's tests on the built design; the C15
+observation; IC3, IC4 and IC6's tests on the built design, apart from
+IC3.6's store and recovery cases, which are DF5b's and judged at D's M3
+qualification issue (changed in the redesign of DF1's carrier: the
+carve-out is added); the C15
 point 5 gate with two scopes of one uid, with revocation and a failed
 purge (IC8.3); IC5.2 and IC15.2's acts; IC10.6 and IC10.7's bound;
 IC13.4's marker test; IC11.3's credential-source test, with real
@@ -1823,7 +1870,7 @@ acceptance of a narrowing does not replace the refutation seat where
 
 | Ref | What | Change | Reason | What restores full strength |
 |---|---|---|---|---|
-| N1 | P3.g, "the spike asserts each result" | B asserts IC3.1 to IC3.3, IC3.7 and IC3.9's fresh open on a test mount, as attributed contexts and, in the served arm, as allowed and denied results with stand-in identities; IC3.4 by a model. IC3.5 (enumeration through a passed directory included), IC3.6 and IC3.10 are asserted in D (DF5a). Changed in fix round 1 on the link rule: "(DF5)"; DF5 is now two rows, and DF5b holds evidence that is D's whatever is decided (13.7), not this narrowing's | The token path and the Linux layer do not exist (MISSING) | D's cases on the built design. Or: the owner has B wait for those suppliers |
+| N1 | P3.g, "the spike asserts each result" | B asserts IC3.1 to IC3.3, IC3.7 and IC3.9's fresh open on a test mount, as attributed contexts and, in the served arm, as allowed and denied results with stand-in identities; IC3.4 by a model. IC3.5 (enumeration through a passed directory included), IC3.6's binding operations and IC3.10 are asserted in D (DF5a). The store and recovery cases of the commits those operations start are D's whatever is decided (DF5b), not this narrowing's. Changed in fix round 1 on the link rule: "(DF5)"; DF5 is now two rows, and DF5b holds evidence that is D's whatever is decided (13.7), not this narrowing's. Changed in the redesign of DF1's carrier (minors of the reads of 5d3bb3b): this cell put all of IC3.6 under DF5a; DF5a now has its binding operations and DF5b their store and recovery cases | The token path and the Linux layer do not exist (MISSING) | D's cases on the built design. Or: the owner has B wait for those suppliers |
 | N2 | P10.c, the Rust PAM module claim | Not settled by the note (NOT VERIFIED). Carried as IC10.3, and R2 is planned as needing `unsafe` and a new binding crate | Nothing gathered confirms or refutes it | A primary source on the PAM module interface (DF6) |
 | N3 | F12, MIN1 and MIN2 in B | The identities are stand-ins: fixed allowed and denied patterns, no cell | As N1 | D, through the test cell (DF4) |
 | N4 | F5's experiment | The planted cases run on a throwaway socket server; the real control endpoint is D's | The endpoint is specified (#70) and not built | D, once the endpoint exists (DF2) |
@@ -1946,7 +1993,10 @@ different obligations follow, and they fall due at different times.
   C's. It is never the issue of the work that later consumes it: not a B
   issue, and not a D issue. So it can be filed now: it depends on no B
   issue and no D issue existing, and none of those is asked for before
-  its time. (4) For each of DF1's arguments: the guarantee, or the
+  its time. For DF1 the issue due here is DF1's deferral issue alone:
+  its records, one per candidate, are filed later, with C's issue
+  ("DF1's records"; changed in the redesign of DF1's carrier: this
+  sentence is added). (4) For each of DF1's arguments: the guarantee, or the
   recorded decision to defer it (the ruling of (2)). No guarantee was
   found; the decision to defer each is recorded below ("DF1's
   ruling"). It does not replace DF1's deferral issue, which (3) still
@@ -1962,20 +2012,26 @@ different obligations follow, and they fall due at different times.
   them. B's issues are filed only after the owner accepts the
   experiment plan (section 11; IC16.12). D's issues are filed only
   after a positive C (9.3). Each is filed with its links to the rows
-  below that it consumes. Changed in the link rule: this bullet asked
+  below that it consumes. DF1's records are filed with C's issue, and
+  each gets its field to a B issue that makes a measurement DF1 names
+  for its candidate when the second of the two is filed ("DF1's
+  records"). Changed in the link rule: this bullet asked
   for a blocker link from each row's deferral issue to its first
-  consumer, whatever that consumer needed.
+  consumer, whatever that consumer needed. Changed in the redesign of
+  DF1's carrier: the sentence on DF1's records is added.
 - **What a link blocks.** A consumer is not started while a row it
   consumes is open, and it is blocked only by what it consumes. A
   deferral has two parts: the recorded decision to defer, which is due
   in A, and the outstanding proof, which may stay open. Work that needs
   only the first is not blocked by the second. For DF1 that means: the
   host measurements and the falsification attempts consume the decision
-  to defer and may start once B's issues exist. C gives each open
-  argument its disposition for each candidate it touches, and so
-  produces what settles DF1 for that candidate; what consumes the
-  outstanding proof is the D work that a positive C for such a
-  candidate starts. A clean run is never used as closing F5, F6 or F7:
+  to defer and may start once B's issues exist. C gives each argument
+  its disposition for each candidate it touches, in that candidate's
+  record, and so produces what settles DF1 for that candidate, apart
+  from B's measurements of lookup step 1 and K2 step 2. What consumes
+  the outstanding proof is the acceptance of a candidate's arguments,
+  which its record holds: for the two measured steps, the B issues that
+  make the measurement block that record ("DF1's records"). A clean run is never used as closing F5, F6 or F7:
   that is a rule of evidence (IC16.4), not a consumer. For DF2, DF3,
   DF4 and DF5a it means: the D issues each row names as consumers, and
   the supplier and test work filed with them after a positive C, start
@@ -1988,43 +2044,61 @@ different obligations follow, and they fall due at different times.
   proof. Changed in fix round 1 on the link rule: DF1's proof was
   consumed by "a positive C for a candidate the open argument touches,
   and any use of a clean run as closing F5, F6 or F7"; and "DF2 to DF5"
-  is now DF2 to DF5a, with DF5b's consumer named.
+  is now DF2 to DF5a, with DF5b's consumer named. Changed in the
+  redesign of DF1's carrier: C gave "each open argument" its
+  disposition, with no record named, and what consumed DF1's
+  outstanding proof was "the D work that a positive C for such a
+  candidate starts".
 - **The link rule.** A GitHub "blocked by" relationship is set from a
-  consumer to a row's deferral issue only where that consumer needs the
-  row's outstanding proof. The consumer's issue carries it, with the
-  deferral issue as its blocker, and it is added when the consumer is
-  filed. Which consumers need the proof:
-  - **DF1:** one issue holding several arguments. C's issue carries,
-    as an acceptance criterion, a disposition of each DF1 argument for
-    each candidate it touches: the guarantee found at a primary source;
-    the design shown not to depend on it, or, for 10.5's open keys, a
-    design that makes the daemon notice reuse before any attribution
-    (10.5); or, absent both, the undecided outcome (9.5), never
-    a no-go on that ground (9.4; IC18.2). For lookup step 1 and K2 step
-    2 the disposition is C's judgement of B's measurement ("DF1's
-    ruling", the third rule). C's issue names DF1's issue in its body
-    and is not blocked by it, since C produces those dispositions.
-    DF1's issue closes when each argument has either a guarantee
-    recorded or, in C's record, a disposition for every candidate it
-    touches. The "blocked by" field goes on the first D issue of each
-    candidate with a positive C that an argument touches, which
-    consumes the proof. It is set
-    when that issue is filed, whether or not DF1's issue is still open,
-    as for DF6 and DF10 below.
+  consumer to what holds a row's outstanding proof only where that
+  consumer needs the proof: to the row's deferral issue, or, for DF1,
+  from a candidate's record to the B issues that make its measurements.
+  The consumer's issue carries it, and it is added when the consumer is
+  filed, or, for DF1, as "DF1's records" says. Which consumers need the
+  proof:
+  - **DF1:** each candidate's DF1 record, which is blocked by the B
+    issues that make the measurements DF1 names for that candidate,
+    lookup step 1 and K2 step 2, and by nothing else. No issue is
+    blocked by DF1's deferral issue. C's issue is blocked by no record:
+    the records are its sub-issues. No D issue is blocked by either.
+    "DF1's records", below, gives the issues, the closed list of
+    dispositions and how each outcome of C closes them. Changed in the
+    redesign of DF1's carrier: C's issue carried a disposition of each
+    argument for each candidate as an acceptance criterion, which had
+    no disposition for a valid no-go, none for lookup step 1 or K2 step
+    2 left unmeasured on a no-go or undecided outcome, and no line
+    between proof and administrative closure; DF1's issue
+    closed on "C's record"; and the "blocked by" field went on the first
+    D issue of each candidate with a positive C that an argument
+    touches, set when that issue was filed. The opening of this bullet
+    set the field only "from a consumer to a row's deferral issue",
+    added "when the consumer is filed".
   - **DF2, DF3, DF4 and DF5a:** the enablement of a row (section 12).
     The enablement gate's issue is blocked by each of these deferral
-    issues, as far as its proof is still open. The gate's issue is
-    filed with the D work that produces those proofs, so each is still
-    open then, unless a declined narrowing moved it to B (the last
-    bullet of this list). That one issue holds the
+    issues that remains a deferral after the owner's choice on OP-4,
+    whether or not that issue is still open when the gate's issue is
+    filed: a closed deferral issue blocks nothing, and the field is
+    where the gate finds the evidence, as for DF6 and DF10. Evidence a
+    declined narrowing moved to B is no longer part of the deferral (the
+    last bullet of this list) and gives no field. That one issue holds the
     gate for every row, so its fields cannot say which row needs which
     proof: the per-row rule is an acceptance criterion of the
-    enablement gate's issue (section 12), not a field.
+    enablement gate's issue (section 12), not a field. Changed in the
+    redesign of DF1's carrier (a minor of the reads of 5d3bb3b): the
+    gate's issue was blocked by each "as far as its proof is still
+    open", which gave no field for a deferral issue already closed when
+    the gate's issue is filed.
   - **DF5b:** D's M3 qualification issue: the issue that holds, for the
     write path's store and recovery cases, the gate section 12 holds
     for the enablement of a row. No such issue is named in the sources
-    read (MISSING; to be filed with the M3 work). DF5b's issue does not
-    block the enablement gate's issue.
+    read (MISSING; to be filed with the M3 work). When it is filed, it
+    is named in DF5b's row and issue and gets its field to DF5b's
+    issue. DF5b's issue stays open until then: it closes once its
+    observations are made and reviewed and that issue is named and
+    blocked by it. DF5b's issue does not
+    block the enablement gate's issue. Changed in the redesign of DF1's
+    carrier (a minor of the reads of 5d3bb3b): DF5b's issue had no close
+    condition, and nothing made naming its consumer due.
   - **DF6 and DF10:** each consumer the row names: C; for DF6 also any
     R2 code issue; for DF10 also the comparison's issue, if it has its
     own. Each gets the "blocked by" field to the row's issue when it is
@@ -2048,7 +2122,13 @@ different obligations follow, and they fall due at different times.
   issue then names it back. That is a reference, not a relationship: no
   "blocked by" exists between them (`docs/workflow.md` §6). So §3 step 3's blocker
   link goes on the first issue that needs the proof, which is the
-  first that depends on how the point is decided. Changed in the link
+  first that depends on how the point is decided: first in the order
+  of dependency, never of filing. For DF1 that issue is each
+  candidate's record. It names DF1's deferral issue in its body and is
+  not blocked by it: what it takes from that issue is the decision to
+  defer. For lookup step 1 and K2 step 2 its blocker is the
+  measurement: the B issues that make it, as §3 step 3 says for
+  unmeasured operating-system behaviour ("DF1's records"). Changed in the link
   rule: 9.3 and the bullet "Due when the consumer is filed" gave every
   consumer a blocker link to each deferral it consumes, which would
   hold the work that produces the proof. This bullet is added; 13.7's
@@ -2066,7 +2146,11 @@ different obligations follow, and they fall due at different times.
   acceptance criterion. DF6 and DF10 named only C, and only while the
   evidence was open at C's filing; each consumer the rows name now
   gets the field, open or closed. The paragraph on a clean run is
-  added.
+  added. Changed in the redesign of DF1's carrier: the clause on the
+  order and the three sentences on DF1's records are added. What fix round 1 made DF1's
+  consumer (C's acceptance criterion, the closing condition of DF1's
+  issue and the first D issue of each candidate with a positive C) is
+  replaced by DF1's records.
 - **If the owner declines a narrowing (OP-4).** The rows below are
   written with every narrowing accepted. Declining one changes its row
   only as far as evidence in fact moves, and this bullet is the one
@@ -2216,6 +2300,144 @@ lacks a guarantee, where it said an open argument; the second names
 both seats and K2's channel step 3; the third and fourth gain what
 their evidence does not establish; and the fifth is added.
 
+**DF1's records.** Changed in the redesign of DF1's carrier, a count
+the owner permitted on 2026-11-30 after a judgement seat upheld two
+majors on 5d3bb3b: this block is added. It replaces the carrier that
+the link rule and the rounds after it gave DF1. That carrier put a disposition of each DF1 argument in C's
+issue, as an acceptance criterion; closed DF1's issue on "C's record";
+and blocked the first D issue of each candidate with a positive C by
+DF1's issue. So C's reliance on B's measurement had no blocker; the
+blocked D issue was picked by filing order, and another candidate's
+open argument could hold it; and a valid no-go, or lookup step 1 or K2
+step 2 left unmeasured, had no disposition to close DF1 with, and
+nothing told administrative closure from proof. The ruling, both
+seats' agreement and conditions, and what settles each argument are
+unchanged.
+
+DF1's proof is carried by these issues, and no others. Each is
+identified by what it holds or consumes; no rule picks an issue by when
+it is filed.
+
+- **DF1's deferral issue.** One issue of stage A, due before A is
+  accepted (item (3) above; OP-18). It holds the decision to defer (the
+  ruling and the seats' agreement, above), each argument, the decision
+  needed, the evidence that settles each, the candidates each touches,
+  and the closed list below. It blocks no issue. What others take from
+  it is the decision to defer, which is recorded before A closes: each
+  issue that needs only that names it in its body, and it names them
+  back. A guarantee found after A is recorded in it once the note holds
+  it and the controller has checked it at its primary source (section
+  10's opening). It closes when every record below has closed.
+- **DF1's record for a candidate.** One issue per candidate that section
+  3.1 leaves open: K1-cg, K1-ps, K1-au, K1-lb, K2-u, K2-p and K3 at this
+  revision. The controller files them when it files C's issue, as
+  sub-issues of C's issue, since each is C's disposition of DF1 for one
+  candidate. Each holds the DF1 arguments that touch its candidate
+  (DF1's row), the evidence that settles each, and, once C records it,
+  one disposition per argument from the list below. It names DF1's
+  deferral issue in its body.
+- **A record's blockers.** A record is blocked by each B issue that the
+  experiment plan names as making, for its candidate, a measurement
+  DF1 names: lookup step 1 (for K1, K3 and K2's shared-binding lookup)
+  and K2 step 2 (for K2-u and K2-p). It is blocked by nothing else. The
+  controller sets the field when the second of the two issues is
+  filed, and keeps it whether or not the B issue is still open then: a
+  closed issue blocks nothing, and the field is where C finds the
+  result. A record closes once each argument in it has its disposition,
+  and the evidence behind each proof disposition has passed its review:
+  the controller's check for (a), C's design review for (b), and IC16.2's
+  review for (c).
+
+**What they block, and what they do not.**
+
+- A positive C for a candidate is entered only once that candidate's
+  record is closed, with a proof disposition, (a) to (c), for each
+  argument in it (9.3). A design that uses two candidates, K3's
+  registration with a K1 grouping for one, needs both records. That
+  record is the acceptance of C's reliance on B's measurement, so the
+  measurement blocks it, as `docs/workflow.md` §3 step 3 asks for
+  unmeasured operating-system behaviour. No other candidate's record
+  or measurement holds it.
+- C's issue is blocked by no record, and not by DF1's deferral issue.
+  Its design work produces the design dispositions, and its judgement
+  of a B result is recorded in a record that the B issue blocks. The
+  records are its sub-issues, so it closes only once each has closed,
+  on every outcome.
+- B's issues are blocked by no record, and not by DF1's deferral issue.
+  They consume the decision to defer, and produce the measurements and
+  the falsification attempts.
+- No D issue is blocked by DF1's deferral issue or by a record. D's
+  issues are filed after a positive C (9.3), when the chosen
+  candidate's record is already closed. Each D issue that builds or
+  tests what a proof disposition in that record rests on names the
+  record in its body, and the record names it back.
+- Before B's issues exist (section 11; IC16.12), DF1's deferral issue
+  names the measurement that settles lookup step 1 and K2 step 2, and
+  the experiment plan, once accepted, names the B issue that makes
+  each, per candidate (IC16.12; IC16.13). A record holds no (c) before
+  then: (c) needs a B issue that blocks the record.
+
+**The closed list of dispositions.** Each argument gets one, for each
+candidate it touches, in that candidate's record. A clean run is none
+of them (IC16.4).
+
+Proof of the argument:
+
+- **(a) The guarantee**, found at a primary source, held in the note
+  and checked by the controller (section 10's opening).
+- **(b) The design.** The design is shown not to depend on the
+  guarantee, or takes another path 10.2 or 10.5 gives: for 10.2 step
+  2, a check that detects every case in which the step fails, and
+  refuses (RC3); for 10.5's open keys, a design that makes the daemon
+  notice reuse before any attribution. It is proof once C's design
+  review has passed it.
+- **(c) A reviewed B result**, for lookup step 1 and K2 step 2 only:
+  the result of a B issue that blocks the record, reviewed as IC16.2
+  says, which C judges to support the step. For K2 step 2 it is proof
+  only with C's design argument that only a member can cause a request
+  (AE-F; IC9.6), which the result did not falsify ("DF1's ruling", the
+  third rule).
+
+Administrative closure. It closes the argument for that candidate, and
+never counts as proof of it:
+
+- **(d) "Not run"**, on a valid bounded no-go, for lookup step 1 or K2
+  step 2: the measurement did not run, and the record gives the reason
+  (IC18.4).
+- **(e) A missing result**, for a candidate the decision neither
+  chooses nor excludes: what is missing, what would settle it, who
+  supplies it and its reopening trigger, as UD1 and UD3 keep them. The
+  undecided outcome (9.5) gives it for every argument it leaves open.
+- **(f) Excluded on its own ground.** A valid bounded no-go excludes
+  the candidate on a ground of IC18.2, and the record names it:
+  reviewed evidence, from a primary source or measured, that a
+  criterion cannot hold for the candidate; or the owner's cost
+  decision. The argument's own missing guarantee or missing measurement
+  is never that ground (the first rule above; 9.4).
+
+**How each outcome of C closes them.** Every outcome closes every
+record, and so DF1's deferral issue.
+
+- **Positive (9.3).** The chosen candidate's record holds (a) to (c)
+  only. Every other record holds (a) to (c) for an argument C settled
+  for its candidate, and (e) for the rest. A B issue still open that
+  serves only candidates the positive C does not choose is closed as
+  UD2 and UD3 close B work: its executed results kept, the rest "not
+  run", administratively.
+- **Bounded no-go (9.4).** (a) to (c) where C settled the argument.
+  Otherwise, for a candidate it excludes: (d) for a measured step whose
+  measurement did not run, and (f) for every other argument. For a
+  candidate its evidence does not reach: (e).
+- **Undecided (9.5).** (a) to (c) where C settled the argument, and (e)
+  for every other.
+
+**How many issues.** DF1's deferral issue, filed in A by the
+controller; and one record per open candidate, seven at this revision,
+filed by the controller with C's issue. No issue is added for a D
+consumer, for an argument or for a positive decision. No record is
+split by argument: no issue needs one argument of a candidate without
+the others, since a positive C for that candidate needs them all.
+
 Of the "due in A" items, one is met: the refutation seats' agreement
 to DF1's ruling, recorded above. The first seat's covers every argument
 DF1 listed at f42d5e1; the second seat's covers K2's channel step 3,
@@ -2232,12 +2454,12 @@ seat's record: it credited one seat with every argument DF1 lists.
 
 | Ref | What | Decision or evidence needed | What settles it | Its own issue | Consumers (linked when filed, as "The link rule" says) | Refutation seat |
 |---|---|---|---|---|---|---|
-| DF1 | F5, F6, F7: arguments owed in A that lack a documented guarantee, or, for lookup step 1 and K2 step 2, wait for B's measurement (changed in fix round 1 on the DF1 seat's record): 10.2 steps 1 and 2 of the lookup table, for K1 and K3; 10.2 step 3, per variant (below); 10.2 K2 step 1 as far as G7 does not reach (the descriptor's association with its mount and its exclusive custody, per route) and K2 step 2; 10.2 K2 step 3 (a request outstanding when the scope ends or the feature is withdrawn; OP-25); 10.2's lookup steps 1 to 3 for K2's shared-binding lookup; 10.3 steps 2 to 5; 10.5's open keys | Per argument: either the guarantee, or a ruling that A may close with that argument open and C judged on it. The ruling, and the seats' agreement to it, are recorded in 13.7 ("DF1's ruling"): the seat on f42d5e1 for every argument here but K2 step 3, and a second seat on 6fa2ecb for K2 step 3 alone. Changed in fix round 1 on the DF1 seat's record: this cell credited one seat with every argument here | A further gathering into the research note for OP-5, OP-6, OP-8, OP-21, OP-25 and OP-26, each read at a primary source; a guarantee found closes its step. **Lookup step 1 and K2 step 2: B's measurement.** Neither was asked of the gathering. Lookup step 1 (for K1, K3 and the shared-binding lookup): which kernel identifier the header's pid is, and in which pid namespace it is expressed (note §2.1). K2 step 2, an entry question: the four ways a non-member's request may arrive (10.2), the first three from note §2.7, measured by B under IC5.2, and the fourth under IC3.9. Neither is a missing guarantee, and C treats either as unobtainable only on 9.5's own terms. A clean run of either supplies no missing guarantee (IC16.4), and B's entry measurements alone do not establish K2 step 2's property, that only a member can cause a request: that stays a design argument (AE-F; IC9.6). **K2 step 3:** OP-25's facts, as for FUSE liveness under 10.5. OP-25's partial facts, the abort of waiting requests and `ENODEV` after an unmount, do not complete the step: a positive C for K2 on it needs the guarantee found at a primary source, or a design that does not depend on it, and a clean run cannot close it (IC16.4). **Step 3's obligation, per variant.** Single-read (K1-ps by the session field of one read; K1-au by one read; K1-cg by one read of the cgroup file; K3 by one registry lookup): that the one read returns one indivisible value (OP-26); K1-cg by one session lookup by process reference has the same obligation: G4 covers the recycling race inside the lookup and not the instant of the membership it reports, so it stays open with the others until a primary source states that property, or the design shows it does not depend on it. Multi-read (any variant once it also needs the thread's process, a property of the grouping or section 7.2's evidence of intent; and K2's shared-binding lookup): a documented snapshot, or a documented validation that detects a change between the reads. If none is found, the argument stays open and is, for the candidates it touches, an observation that cannot be obtained (9.5). That alone is never a bounded no-go: 9.4 needs other reviewed evidence that a criterion cannot hold for the candidate, or an owner's cost decision (IC18.2). **Changed in fix round 2 on OP-17: the gathering was made** on 2026-11-30 by two families, for these six points and OP-29, and the controller checked the quotes the note marks "checked" (note §2.12). It found no documented guarantee that completes any argument above. Lookup step 1: not asked of the gathering. What the note has is unchanged (§2.1): fuse(4) describes the header's pid as the requesting process's, libfuse's two headers describe it differently (a thread id; the process id of the calling thread), and which kernel identifier it is, and in which pid namespace it is expressed, are NOT VERIFIED. Step 2: no page read says a pid is held while a request is outstanding. Step 3, single-read: no page read says that one read of a file a variant uses returns one indivisible value. The only related statement, on the kernel's `/proc` page, is about `maps` and `smaps` alone: consistent output of those can be had only in a single read. That is a condition consistency needs, not a statement that a single read is consistent. Step 3, multi-read: no snapshot or validation found. K2 step 1 beyond G7: fuse(4) ties a descriptor to one filesystem, not to the scope's mount at handover, and a passed descriptor is a duplicate (quoted by both gatherings, not checked by the controller), so nothing found gives exclusive custody. K2 step 2: not asked of the gathering (entry, `/proc/<pid>/root`, propagation and a passed directory); it stands on note §2.7 as before. K2 step 3 was not listed here before the DF1 seat's record; OP-25 records what the gathering found for it: the error after an abort or a daemon's death, and what becomes of a request the daemon holds unanswered, were not found. The shared-binding lookup's steps 1 to 3: as K1's; one namespace gives equal numbers, and the converse is not stated. 10.3 step 2: no peer pidfd in released documentation. Step 3: the peer credentials are documented as those in effect at `connect`; for a cgroup, session or namespace, no page read gives a value as of `connect`. Steps 4 and 5: a passed socket is a duplicate (G5's third sentence, quoted by both gatherings, not checked by the controller), and nothing found gives an exclusive reader or one writer per frame. 10.5's open keys: no reuse or lifetime statement found for a cgroup path, a namespace's identity, the audit session id or a keyring serial; for FUSE liveness, fuse(4) documents `ENODEV` from the device's read and write once the filesystem was unmounted, and what the daemon gets after an abort or another teardown was not found; the security label was not gathered. So each argument stays open. Changed in fix round 1 on the DF1 record: lookup step 1 and K2 step 2 are marked not asked; step 3's `maps` statement and `ENODEV` keep the direction of the pages' conditions. Under 13.7 each needs the refutation seat's agreement before A closes with it open (OP-18). Changed in the DF1 seat's record: that agreement is recorded for every argument above (13.7, "DF1's ruling"), where this row said none was; K2 step 3 is added to the list, with OP-25 as its missing facts; the evidence that settles lookup step 1 and K2 step 2 is named; and a missing guarantee is said never to be a no-go. Changed in fix round 1 on the DF1 seat's record: the agreement is recorded per seat (the first for the arguments listed at f42d5e1, a second for K2 step 3 alone); lookup step 1 and K2 step 2 are said not to be missing guarantees, with what B's measurements alone do not establish; and K2 step 3 gains what OP-25's partial facts do not complete | not filed (the deferral issue). Due before A is accepted, with the decision needed and the evidence that settles each argument; the seats' agreement does not replace it (changed in fix round 1 on the DF1 seat's record: "the seat's"). It closes when each argument has either a guarantee recorded or, in C's record, a disposition for every candidate it touches (13.7, "The link rule"; added in fix round 1 on the link rule) | Blocked by this row's issue: the first D issue of each candidate with a positive C, set when that issue is filed, whether or not this row's issue is still open. C's issue names this row's issue in its body and is not blocked by it: it carries, as an acceptance criterion, a disposition of each argument here for each candidate it touches (the guarantee found; the design shown not to depend on it, or, for 10.5's open keys, a design that makes the daemon notice reuse before any attribution; or, absent both, the undecided outcome, 9.5, never a no-go on that ground; for lookup step 1 and K2 step 2, C's judgement of B's measurement), and so produces what settles this row for that candidate. B's falsification attempts and host measurements for IC4.1 to IC4.4 and IC5.9 name this row's issue in their bodies and are not blocked by it: they consume the decision to defer, not the proof. A clean run used as closing F5, F6 or F7 is not a consumer: IC16.4 forbids it. Changed in the link rule: they "link to it". Changed in fix round 1 on the link rule: the blocked consumers were "a positive C, for each candidate an open argument touches, and any use of a clean run as closing F5, F6 or F7" | seat, for each argument A is to close with still open; none if all are completed. Recorded: the refutation seat (DeepSeek Flash, effort max) on f42d5e1 agreed on 2026-11-30 for every argument this row listed at that commit, on four conditions; a second refutation seat (GLM 5.4, effort high) on 6fa2ecb, with no web access, agreed on 2026-11-30 for K2 step 3 alone, on five conditions. 13.7 carries both seats' conditions. Changed in fix round 1 on the DF1 seat's record: this cell credited the first seat with K2 step 3 |
+| DF1 | F5, F6, F7: arguments owed in A that lack a documented guarantee, or, for lookup step 1 and K2 step 2, wait for B's measurement (changed in fix round 1 on the DF1 seat's record): 10.2 steps 1 and 2 of the lookup table, for K1 and K3; 10.2 step 3, per variant (below); 10.2 K2 step 1 as far as G7 does not reach (the descriptor's association with its mount and its exclusive custody, per route) and K2 step 2; 10.2 K2 step 3 (a request outstanding when the scope ends or the feature is withdrawn; OP-25); 10.2's lookup steps 1 to 3 for K2's shared-binding lookup; 10.3 steps 2 to 5; 10.5's open keys | Per argument: either the guarantee, or a ruling that A may close with that argument open and C judged on it. The ruling, and the seats' agreement to it, are recorded in 13.7 ("DF1's ruling"): the seat on f42d5e1 for every argument here but K2 step 3, and a second seat on 6fa2ecb for K2 step 3 alone. Changed in fix round 1 on the DF1 seat's record: this cell credited one seat with every argument here | A further gathering into the research note for OP-5, OP-6, OP-8, OP-21, OP-25 and OP-26, each read at a primary source; a guarantee found closes its step. **Lookup step 1 and K2 step 2: B's measurement.** Neither was asked of the gathering. Lookup step 1 (for K1, K3 and the shared-binding lookup): which kernel identifier the header's pid is, and in which pid namespace it is expressed (note §2.1). K2 step 2, an entry question: the four ways a non-member's request may arrive (10.2), the first three from note §2.7, measured by B under IC5.2, and the fourth under IC3.9. Neither is a missing guarantee, and C treats either as unobtainable only on 9.5's own terms. A clean run of either supplies no missing guarantee (IC16.4), and B's entry measurements alone do not establish K2 step 2's property, that only a member can cause a request: that stays a design argument (AE-F; IC9.6). **K2 step 3:** OP-25's facts, as for FUSE liveness under 10.5. OP-25's partial facts, the abort of waiting requests and `ENODEV` after an unmount, do not complete the step: a positive C for K2 on it needs the guarantee found at a primary source, or a design that does not depend on it, and a clean run cannot close it (IC16.4). **Step 3's obligation, per variant.** Single-read (K1-ps by the session field of one read; K1-au by one read; K1-cg by one read of the cgroup file; K3 by one registry lookup): that the one read returns one indivisible value (OP-26); K1-cg by one session lookup by process reference has the same obligation: G4 covers the recycling race inside the lookup and not the instant of the membership it reports, so it stays open with the others until a primary source states that property, or the design shows it does not depend on it. Multi-read (any variant once it also needs the thread's process, a property of the grouping or section 7.2's evidence of intent; and K2's shared-binding lookup): a documented snapshot, or a documented validation that detects a change between the reads. If none is found, the argument stays open and is, for the candidates it touches, an observation that cannot be obtained (9.5). That alone is never a bounded no-go: 9.4 needs other reviewed evidence that a criterion cannot hold for the candidate, or an owner's cost decision (IC18.2). **Changed in fix round 2 on OP-17: the gathering was made** on 2026-11-30 by two families, for these six points and OP-29, and the controller checked the quotes the note marks "checked" (note §2.12). It found no documented guarantee that completes any argument above. Lookup step 1: not asked of the gathering. What the note has is unchanged (§2.1): fuse(4) describes the header's pid as the requesting process's, libfuse's two headers describe it differently (a thread id; the process id of the calling thread), and which kernel identifier it is, and in which pid namespace it is expressed, are NOT VERIFIED. Step 2: no page read says a pid is held while a request is outstanding. Step 3, single-read: no page read says that one read of a file a variant uses returns one indivisible value. The only related statement, on the kernel's `/proc` page, is about `maps` and `smaps` alone: consistent output of those can be had only in a single read. That is a condition consistency needs, not a statement that a single read is consistent. Step 3, multi-read: no snapshot or validation found. K2 step 1 beyond G7: fuse(4) ties a descriptor to one filesystem, not to the scope's mount at handover, and a passed descriptor is a duplicate (quoted by both gatherings, not checked by the controller), so nothing found gives exclusive custody. K2 step 2: not asked of the gathering (entry, `/proc/<pid>/root`, propagation and a passed directory); it stands on note §2.7 as before. K2 step 3 was not listed here before the DF1 seat's record; OP-25 records what the gathering found for it: the error after an abort or a daemon's death, and what becomes of a request the daemon holds unanswered, were not found. The shared-binding lookup's steps 1 to 3: as K1's; one namespace gives equal numbers, and the converse is not stated. 10.3 step 2: no peer pidfd in released documentation. Step 3: the peer credentials are documented as those in effect at `connect`; for a cgroup, session or namespace, no page read gives a value as of `connect`. Steps 4 and 5: a passed socket is a duplicate (G5's third sentence, quoted by both gatherings, not checked by the controller), and nothing found gives an exclusive reader or one writer per frame. 10.5's open keys: no reuse or lifetime statement found for a cgroup path, a namespace's identity, the audit session id or a keyring serial; for FUSE liveness, fuse(4) documents `ENODEV` from the device's read and write once the filesystem was unmounted, and what the daemon gets after an abort or another teardown was not found; the security label was not gathered. So each argument stays open. Changed in fix round 1 on the DF1 record: lookup step 1 and K2 step 2 are marked not asked; step 3's `maps` statement and `ENODEV` keep the direction of the pages' conditions. Under 13.7 each needs the refutation seat's agreement before A closes with it open (OP-18). Changed in the DF1 seat's record: that agreement is recorded for every argument above (13.7, "DF1's ruling"), where this row said none was; K2 step 3 is added to the list, with OP-25 as its missing facts; the evidence that settles lookup step 1 and K2 step 2 is named; and a missing guarantee is said never to be a no-go. Changed in fix round 1 on the DF1 seat's record: the agreement is recorded per seat (the first for the arguments listed at f42d5e1, a second for K2 step 3 alone); lookup step 1 and K2 step 2 are said not to be missing guarantees, with what B's measurements alone do not establish; and K2 step 3 gains what OP-25's partial facts do not complete | not filed (the deferral issue). Due before A is accepted, with the decision needed and the evidence that settles each argument; the seats' agreement does not replace it (changed in fix round 1 on the DF1 seat's record: "the seat's"). It closes when every DF1 record has closed (13.7, "DF1's records"). The records, one per open candidate, are not due in A: the controller files them with C's issue. Changed in the redesign of DF1's carrier: it closed when each argument had either a guarantee recorded or, in "C's record", a disposition for every candidate it touches (added in fix round 1 on the link rule) | Blocked by this row's issue: none. Each candidate's DF1 record (13.7, "DF1's records") is a sub-issue of C's issue, filed with it, and is blocked by the B issues that make the measurements this row names for its candidate, lookup step 1 and K2 step 2, and by nothing else. It holds a disposition of each argument here that touches its candidate, from 13.7's closed list, and a positive C for that candidate needs it closed with proof dispositions only (9.3). C's issue is blocked by no record: it produces the design dispositions. C's issue, the records, and B's falsification attempts and host measurements for IC4.1 to IC4.4 and IC5.9 name this row's issue in their bodies and are not blocked by it: what they take from it is the decision to defer. No D issue is blocked by this row's issue or by a record; each that builds or tests what a proof disposition rests on names that record in its body. A clean run used as closing F5, F6 or F7 is not a consumer: IC16.4 forbids it. Changed in the link rule: they "link to it". Changed in fix round 1 on the link rule: the blocked consumers were "a positive C, for each candidate an open argument touches, and any use of a clean run as closing F5, F6 or F7". Changed in the redesign of DF1's carrier: this cell blocked the first D issue of each candidate with a positive C by this row's issue, and had C's issue carry the dispositions as an acceptance criterion, with none for a valid no-go and none for lookup step 1 or K2 step 2 left unmeasured | seat, for each argument A is to close with still open; none if all are completed. Recorded: the refutation seat (DeepSeek Flash, effort max) on f42d5e1 agreed on 2026-11-30 for every argument this row listed at that commit, on four conditions; a second refutation seat (GLM 5.4, effort high) on 6fa2ecb, with no web access, agreed on 2026-11-30 for K2 step 3 alone, on five conditions. 13.7 carries both seats' conditions. Changed in fix round 1 on the DF1 seat's record: this cell credited the first seat with K2 step 3 |
 | DF2 | F5 on the real control endpoint (N4) | — | The cells of IC6.6's table and the planted cases of 10.3 (a live-opener move, a reuse, a transfer, an opener's exit), with a holder that only reads while the opener sends and a frame split between two writers, on the endpoint's implementation and its real return path | not filed (the deferral issue). Its supplier, the control endpoint's implementation, is a separate issue, also to be filed | D's control-path issue, filed after a positive C, which names this row's issue in its body and is not blocked by it. Blocked by this row's issue: the enablement gate's issue (section 12). Changed in the link rule: this cell named only the D issue | Not a move: #275's own owner column says "then the control endpoint's implementation" |
 | DF3 | F11 on the token store (N5) | Whether a model is the experiment #275 asks of B | The model in B; the same cases on the token store, IC7.2's attempts in flight at a durable change, a sign-out included | not filed (the deferral issue). Its supplier, the token store, is a separate issue, also to be filed | D's token issue, filed after a positive C, which names this row's issue in its body and is not blocked by it. Blocked by this row's issue: the enablement gate's issue (section 12). Changed in the link rule: this cell named only the D issue | seat |
 | DF4 | F12, MIN1, MIN2 with real identities (N3) | Whether stand-in identities are enough for C | The served arms for MIN1 and MIN2 in B; the same three-pattern runs through the test cell, which needs three principals for one account (section 12) | not filed (the deferral issue). Its suppliers are separate issues, also to be filed: the fixture's extension (#47 is the fixture as it stands), and the working authenticated read path, which reads through the mount need | D's acceptance issue for MIN1 and MIN2, filed after a positive C, blocked by both real-identity suppliers' issues, the fixture's extension and the working authenticated read path, and naming this row's issue in its body without being blocked by it. Blocked by this row's issue: the enablement gate's issue (section 12). Changed in the link rule: the D issue was filed "with its links to this row's issue and to the fixture's". Changed in fix round 1 on the link rule: the D issue was blocked by "the fixture's issue" alone | seat |
-| DF5a | DF5 is now the name of a group of two rows, DF5a and DF5b, each with its own deferral issue and seat (changed in fix round 1 on the link rule: DF5 was one row, and its one issue blocked the enablement gate's issue on DF5b's M3 evidence). DF5a: the results D asserts on the built design for the rows the enablement gate enables. P3.g's results that B does not assert (N1): handle operations and their revocation at scope end (IC3.5), enumeration through a passed directory (IC3.5; the test mount has no listing), binding operations (IC3.6) apart from the store and recovery observations of the commits they start (DF5b), and a tokenless context with no authenticated intent (IC3.10). And, D's whatever is decided on N1, the purge failure on each claimed row's kernel (IC16.3; F25), which section 12 counts among each row's own evidence | — | One observation per deferred operation, on the built design. **Handle operations:** C13's tests with two scopes; a handle, token-bearing and anonymous, used before and after its scope's end: on a binding that survives the scope wherever a scoped handle can exist on one, and, where the handle's per-scope binding ends with the scope, through the descriptor a recipient kept, before and after that binding's teardown. **Enumeration:** a directory listing through a passed handle. On a binding that survives, a per-scope binding kept alive past its detach included, the observation shows the revocation while the binding is alive: that fixture is what establishes revocation independent of binding death. Where the binding dies, the record names every ground that applied and records the binding's lifetime apart (T-C14). **A binding operation (IC3.6):** one observation for each, from an input state the layer can reach; an existing test may supply it, by reference. A release of a file handle: clean, dirty (a writable file handle only), and already revoked or with its scope ended. A release of a directory handle: live, and revoked. `volume_sync`, with dirty data held and with none. Each of the others by its effect in `vfs-contract.md`: `reclaim` and `forget` drop the binding's references, and `pin` and `unpin` move its pins, a `pin` retaining its node or failing with `Busy` (5.6 points 1, 3 and 4); `cancel` fires the named request's cancel token and nothing else, and a cancel naming no open entry is ignored (5.8 point 7); that signal is judged apart from the target request's completion, which is what the claim rule of 5.8 points 4, 7 and 9 gives, as 10.5 case 5 tests it. Any claimant may win: the worker, the completion owner, the cancel's worker, shutdown or binding teardown. Each evaluates the deadline first, and after the deadline the completion is the deadline's error whoever wins. Before it, the completion is the winner's own: the cancel's worker claims with `Interrupted` only while no mutation has been sent, and shutdown or teardown may claim with `Interrupted` too; once a mutation is sent the cancel no longer ends the request, which completes with the mutation's outcome if that claim is won before the deadline. A mutation's read-back after a deadline completion is recorded apart from the completion and does not change it. Exactly one completion is written, by the winner; `acknowledge` clears the effects merged at or below the acknowledged revision, while one merged later stays pending and its node gated (5.10 point 3). `purge_failed`: the node's handles are revoked in every context and an unrelated node stays usable (C15 point 6; IC8.6); which stage owes which part of this is 13.7's last bullet. Observed: every release succeeds and ends the handle's record, the revoked handle's included, and that cleanup is recorded apart from any commit it starts; no context is selected or minted for any of them. The commit a dirty release or a `volume_sync` starts is observed under DF5b; no file data and no authority changes beyond that commit. Each operation's own bookkeeping is checked: the handle ended, the references dropped, the pins moved. With clean state no call leaves. **A tokenless context:** the cell's `anonymous` policy applied to a tokenless scope exactly as to a tokenless default context. **The purge failure on each claimed row's kernel:** section 12's C15 point 5 gate with two scopes of one uid and a failed purge (IC8.3), on that row's booted kernel. Changed in fix round 1 on the link rule: the store and recovery observations are DF5b's, and the purge failure, named before only in 13.7's last bullet, is in this row | not filed (the deferral issue). Its suppliers, the Linux layer and the token path, are separate issues, also to be filed. Changed in fix round 1 on the link rule: the store and recovery suppliers are DF5b's | D's Linux-layer and token issues, filed after a positive C, and the D work that makes the purge failure's observation on each claimed row's kernel. Each names this row's issue in its body and is not blocked by it. Blocked by this row's issue: the enablement gate's issue (section 12). Changed in the link rule: this cell named only the D work. Changed in fix round 1 on the link rule: the M3 qualification work is DF5b's | seat |
-| DF5b | Of DF5's group (DF5a's row says what changed): the store and recovery observations of the commits that IC3.6's binding operations start, a dirty release and a `volume_sync`. They are write-path cases, M3 follow-ups by #275 (PX3), and D's whatever is decided on N1 (13.7's last bullet). Added in fix round 1 on the link rule, from DF5's row | — | For the commit a dirty release or a `volume_sync` starts, with a controlled store that succeeds: the planted dirty bytes reach the server, under the writer's retained authority and no other. With a controlled store that fails: the specified outcome is seen (for a release, the recovery record of the writer's durable owner and the side-channel report, L6 point 5; for `volume_sync`, the commit's error), and the bytes are not silently dropped. No file data and no authority changes beyond that | not filed (the deferral issue). Its suppliers are more than the Linux layer and the token path: the write path, the journal and recovery records, and a server that accepts or refuses a store. Those are M3 work (PX3) with no issue named in the sources read (MISSING; to be filed) | The D work that makes these observations, which names this row's issue in its body and is not blocked by it. Blocked by this row's issue: D's M3 qualification issue (13.7, "The link rule"; MISSING, to be filed with the M3 work). The enablement gate's issue is not blocked by it | seat |
+| DF5a | DF5 is now the name of a group of two rows, DF5a and DF5b, each with its own deferral issue and seat (changed in fix round 1 on the link rule: DF5 was one row, and its one issue blocked the enablement gate's issue on DF5b's M3 evidence). DF5a: the results D asserts on the built design for the rows the enablement gate enables. P3.g's results that B does not assert (N1): handle operations and their revocation at scope end (IC3.5), enumeration through a passed directory (IC3.5; the test mount has no listing), binding operations (IC3.6) apart from the store and recovery observations of the commits they start (DF5b), and a tokenless context with no authenticated intent (IC3.10). And, D's whatever is decided on N1, the purge failure on each claimed row's kernel (IC16.3; F25), which section 12 counts among each row's own evidence | — | One observation per deferred operation, on the built design. **Handle operations:** C13's tests with two scopes; a handle, token-bearing and anonymous, used before and after its scope's end: on a binding that survives the scope wherever a scoped handle can exist on one, and, where the handle's per-scope binding ends with the scope, through the descriptor a recipient kept, before and after that binding's teardown. **Enumeration:** a directory listing through a passed handle. On a binding that survives, a per-scope binding kept alive past its detach included, the observation shows the revocation while the binding is alive: that fixture is what establishes revocation independent of binding death. Where the binding dies, the record names every ground that applied and records the binding's lifetime apart (T-C14). **A binding operation (IC3.6):** one observation for each, from an input state the layer can reach; an existing test may supply it, by reference. A release of a file handle: clean, dirty (a writable file handle only), and already revoked or with its scope ended. A release of a directory handle: live, and revoked. `volume_sync`, with none held and, where a writable file handle can leave dirty data, with dirty data held. A dirty input is observed only where the built design can reach dirty state; where it cannot, as on a read-only path, the dirty cases are not observed and the row's enablement does not wait for them. Changed in the redesign of DF1's carrier (a minor of the reads of 5d3bb3b): `volume_sync` was observed "with dirty data held and with none", with no such limit, and the case of an input the design cannot reach was left to the rule above. Each of the others by its effect in `vfs-contract.md`: `reclaim` and `forget` drop the binding's references, and `pin` and `unpin` move its pins, a `pin` retaining its node or failing with `Busy` (5.6 points 1, 3 and 4); `cancel` fires the named request's cancel token and nothing else, and a cancel naming no open entry is ignored (5.8 point 7); that signal is judged apart from the target request's completion, which is what the claim rule of 5.8 points 4, 7 and 9 gives, as 10.5 case 5 tests it. Any claimant may win: the worker, the completion owner, the cancel's worker, shutdown or binding teardown. Each evaluates the deadline first, and after the deadline the completion is the deadline's error whoever wins. Before it, the completion is the winner's own: the cancel's worker claims with `Interrupted` only while no mutation has been sent, and shutdown or teardown may claim with `Interrupted` too; once a mutation is sent the cancel no longer ends the request, which completes with the mutation's outcome if that claim is won before the deadline. A mutation's read-back after a deadline completion is recorded apart from the completion and does not change it. Exactly one completion is written, by the winner; `acknowledge` clears the effects merged at or below the acknowledged revision, while one merged later stays pending and its node gated (5.10 point 3). `purge_failed`: the node's handles are revoked in every context and an unrelated node stays usable (C15 point 6; IC8.6); which stage owes which part of this is 13.7's last bullet. Observed: every release succeeds and ends the handle's record, the revoked handle's included, and that cleanup is recorded apart from any commit it starts; no context is selected or minted for any of them. The commit a dirty release or a `volume_sync` starts is observed under DF5b; no file data and no authority changes beyond that commit. Each operation's own bookkeeping is checked: the handle ended, the references dropped, the pins moved. With clean state no call leaves. **A tokenless context:** the cell's `anonymous` policy applied to a tokenless scope exactly as to a tokenless default context. **The purge failure on each claimed row's kernel:** section 12's C15 point 5 gate with two scopes of one uid and a failed purge (IC8.3), on that row's booted kernel. Changed in fix round 1 on the link rule: the store and recovery observations are DF5b's, and the purge failure, named before only in 13.7's last bullet, is in this row | not filed (the deferral issue). Its suppliers, the Linux layer and the token path, are separate issues, also to be filed. Changed in fix round 1 on the link rule: the store and recovery suppliers are DF5b's | D's Linux-layer and token issues, filed after a positive C, and the D work that makes the purge failure's observation on each claimed row's kernel. Each names this row's issue in its body and is not blocked by it. Blocked by this row's issue: the enablement gate's issue (section 12). Changed in the link rule: this cell named only the D work. Changed in fix round 1 on the link rule: the M3 qualification work is DF5b's | seat |
+| DF5b | Of DF5's group (DF5a's row says what changed): the store and recovery observations of the commits that IC3.6's binding operations start, a dirty release and a `volume_sync`. They are write-path cases, M3 follow-ups by #275 (PX3), and D's whatever is decided on N1 (13.7's last bullet). Added in fix round 1 on the link rule, from DF5's row | — | For the commit a dirty release or a `volume_sync` starts, with a controlled store that succeeds: the planted dirty bytes reach the server, under the writer's retained authority and no other. With a controlled store that fails: the specified outcome is seen (for a release, the recovery record of the writer's durable owner and the side-channel report, L6 point 5; for `volume_sync`, the commit's error), and the bytes are not silently dropped. No file data and no authority changes beyond that | not filed (the deferral issue). Its suppliers are more than the Linux layer and the token path: the write path, the journal and recovery records, and a server that accepts or refuses a store. Those are M3 work (PX3) with no issue named in the sources read (MISSING; to be filed). It closes once its observations are made and reviewed and D's M3 qualification issue is filed, named here and in it, and blocked by it; it stays open until then (changed in the redesign of DF1's carrier: this cell gave no close condition) | The D work that makes these observations, which names this row's issue in its body and is not blocked by it. Blocked by this row's issue: D's M3 qualification issue (13.7, "The link rule"; MISSING, to be filed with the M3 work), named in this row and in this row's issue when it is filed (changed in the redesign of DF1's carrier: nothing made naming it due). The enablement gate's issue is not blocked by it | seat |
 | DF6 | The Rust PAM module claim (N2), an evidence-1 question | Whether to gather it or drop R2 (OP-20) | The PAM module interface read at a primary source | not filed | C, if R2 is still a candidate; any R2 code issue. Each is blocked by this row's issue when it is filed, whether or not that issue is still open (13.7, "The link rule"; changed in fix round 1 on the link rule: the cell named the consumers alone) | seat, since it leaves evidence 1 |
 | DF7 | A superseding ADR for C8 point 1, with the VFS contract's 5.3 point 1 changed, earlier than C | OP-1 settled in A; then the supersession's own design, review and acceptance | Its own evidence: the observation arms' results, which show whether any candidate is worth a served arm | not filed (its design issue) | The B issue of every served arm on a shared binding, a channel candidate's served refusals there included; every positive C | Not a deferral of a finding: a decision of its own (F24) |
 | DF8a | The ADR 0005 and C5 point 5 changes for an experiment arm that opens a process reference by number for another uid's process | OP-11; then the amendment | As ADR 0005 decision 7 | not filed (its design issue) | That arm's B issue, and no other arm's | As DF7 |
@@ -2268,7 +2490,7 @@ Each is needed before the stage named. None is decided here.
 | OP-15 | **ADV-H.** This document seeks no claim of defence against a hostile process of the same account. It does hold that a request the daemon serves under a scope to a process that did not enter it fails O46 point 1 whoever caused it, so a candidate on which such an act works is excluded or withheld there (IC15.2, IC15.4). The owner may find that too strict; O46 is Firm, so relaxing it needs a superseding ADR | A's acceptance |
 | OP-16 | **The minimum positive behaviour.** Section 9.1 keeps the default: both MIN1 and MIN2. A lesser minimum needs evidence and acceptance before B starts | A's acceptance |
 | OP-17 | **The note's verification.** The exclusions of section 3 and the facts of section 10 rest on the research note. Changed since the first text of this row. That text said the note's controller check and its refute-first read were pending; a later revision added that the note's text was still being corrected. Both rounds have now ended, and the note's "Checked" section records them, with the controller's later checks of 2026-11-30. They do not cover every premise: section 10's opening gives the coverage fact by fact, and the facts the controller must still check before a design relies on them. **The controller's check.** It attempted 25 checks of deciding facts of the note's first draft (6c7bdc9), through a summarising fetch tool. 21 were confirmed and 3 partly; one source could not be reached; none was contradicted. The four not fully confirmed: the audit login uid and session id rules (note §2.5) and Apple's audit session id for an XPC peer (note §6) stay INSPECTED on the author's reading of the sources now cited, which the controller has not read; that one user manager serves all of a user's sessions (note §2.6) is now INFERRED; and note §1.2 now says the kafs pages read document no PAG (INFERRED from absence). **What changed in the labels.** The fix rounds lowered labels and narrowed statements, these among them. Fix round 1 on this row lowered or narrowed four more in the note, after reviews of this row at cd836f2: whose label the security-context extension carries (§2.1), a launch through the user manager sitting outside the login's scope (§2.6), and the macOS statements (§1.5, §6). No label is now known to be stronger than its evidence. **What rests on them here.** K1-au, G9 and the audit row of section 10.5 rest on note §2.5, with the labels G9 gives each proposition. IC5.6, IC11.3 and the per-user login service's row of section 5 already cite note §2.6's sharing as INFERRED. PX1 rests on the confirmed half of note §6. Nothing here rests on note §1.2's kafs statement. K4, K1-kr and K1-gl: section 3.1 gives the premises each rests on, and whether F24's condition is met (changed in fix round 2 on this row; narrowed in fix round 1 on the DF1 record: no premise has changed, the inferred premises are still inferences, and the round has not closed). **The refute-first reads.** GPT's passed at a6a0afa and GLM's at 2ca2633. 25a77cb fixed the three minors of GPT's pass and was not read again. **The reads of this row's record.** Changed in fix round 2 on this row. GPT read fix round 1 (3c5afe4), its note changes included, and found two minors in the note's text; 8ae3d9d fixed them and was not read again. GLM read cd836f2 to 8ae3d9d and found one major (section 3.1) and four minors, and noted again a minor it had found before, in the opening's source lines. Fix round 2 (5e5b0a5) fixed the major and the four minors, and left that pre-existing minor unfixed; it also pinned the note (the opening's "Where its facts come from"), and recorded the DF1 gathering and the controller's later checks (note §2.12 and "Checked"). The previous text of this row said fix round 2 fixed five minors; that was one too many. **The reads of fix round 2.** GPT read 5e5b0a5 and failed it, with two majors (coverage of G5 and G8 not given by proposition; OP-26, DF1 and note §2.12 reversing the direction of a documented condition) and five minors. GLM passed it, with four minors, one of them the pre-existing minor in the opening. Fix round 1 on the DF1 record fixed them all, that one included: the opening's sentence is put back in the order its history shows (the list of repository texts belongs to the INSPECTED rule), with a correction note. **A correction to that round's commit message.** The message of b6a0989 says the round fixed the findings apart from the pre-existing minor, and that the opening's sentence was left as it was. That is wrong: the text b6a0989 commits fixes that minor, as this row says. Commit messages already pushed are not rewritten, so the correction is recorded here. **The reads of fix round 1 on the DF1 record.** The verifications of b6a0989 by GPT and GLM both passed with minors, which the minors fix on b6a0989 (the commit that adds this sentence) fixed under the stop rule, and that fix was not read again. GPT's three minors: §2.12 of the note still gave the pipe rule and G2's three conditions as INSPECTED without the page's words; its label rule let a checked absence keep INSPECTED, and G6 here followed it; and the commit message above. GLM's three: the same commit message; this document's opening gave 25a77cb a second description; and a missing full stop in DF1's row. **Deadline.** It stays A's review. The previous revision moved it to A's acceptance without a stated reason; fix round 1 on this row withdraws that move. A changed fact changes this document | A's review |
-| OP-18 | **The gate of 13.7.** Before A is accepted: OP-1 settled; each of DF1 to DF10, DF5a and DF5b each counted as a row, as far as it remains a deferral after the owner's choice on OP-4, with its own deferral issue filed and named, none of them a B or a D issue; the refutation seat's agreement recorded for DF3, DF4, DF5a, DF5b, DF6 and DF10 as far as each remains a deferral, and for each of DF1's arguments that is to stay open (none if DF1's arguments are all completed); and, for a declined narrowing, what 13.7's last bullet makes due at this point (supplier issues and the arm that needs each, for proof retained in B; the gathered evidence, for DF6 and DF10). Later, each consumer is filed with the links 13.7's link rule gives it: B's issues after the experiment plan is accepted, D's after a positive C. A consumer is blocked by a deferral issue only where it needs that deferral's outstanding proof; work that needs only the decision to defer names the deferral issue in its body. For DF1, the blocked consumer is the first D issue of each candidate with a positive C; C's issue carries a disposition of each DF1 argument for each candidate it touches as an acceptance criterion, and is not blocked. The enablement gate's issue is blocked by DF2, DF3, DF4 and DF5a, and holds the per-row rule as an acceptance criterion; DF5b blocks D's M3 qualification issue. **Changed in the link rule:** this row said each consumer is filed "with its blocker links". **Changed in fix round 1 on the link rule:** DF5 is now DF5a and DF5b, each with its own deferral issue and seat, and the sentences on DF1's consumer and on the enablement gate are added. **Changed in the DF1 seat's record:** this row said none of this was done. One part is: the refutation seats' agreement to the controller's ruling on DF1 (13.7, "DF1's ruling"). The seat on f42d5e1 (DeepSeek Flash, effort max) agreed for every argument DF1 listed at that commit, on four conditions. A second seat on 6fa2ecb (GLM 5.4, effort high), with no web access, agreed for K2's channel step 3 alone, which 6fa2ecb added, on five conditions. **Changed in fix round 1 on the DF1 seat's record:** this row credited the first seat with K2's channel step 3. Nothing else is done: no deferral issue is filed, DF1's included, and the seats' agreement does not replace DF1's; the seats of DF3, DF4, DF5a, DF5b, DF6 and DF10 have not ruled (changed in fix round 1 on the link rule: "DF5"); OP-1 is not settled; and the owner has not accepted A | A's acceptance |
+| OP-18 | **The gate of 13.7.** Before A is accepted: OP-1 settled; each of DF1 to DF10, DF5a and DF5b each counted as a row, as far as it remains a deferral after the owner's choice on OP-4, with its own deferral issue filed and named, none of them a B or a D issue; the refutation seat's agreement recorded for DF3, DF4, DF5a, DF5b, DF6 and DF10 as far as each remains a deferral, and for each of DF1's arguments that is to stay open (none if DF1's arguments are all completed); and, for a declined narrowing, what 13.7's last bullet makes due at this point (supplier issues and the arm that needs each, for proof retained in B; the gathered evidence, for DF6 and DF10). Later, each consumer is filed with the links 13.7's link rule gives it: B's issues after the experiment plan is accepted, D's after a positive C. A consumer is blocked by a deferral issue only where it needs that deferral's outstanding proof; work that needs only the decision to defer names the deferral issue in its body. For DF1, only its deferral issue is due here, and it blocks no issue. The controller files DF1's records, one per open candidate, with C's issue, as its sub-issues; each is blocked by the B issues that make the measurements DF1 names for its candidate, and holds a disposition of each argument that touches its candidate, from 13.7's closed list (13.7, "DF1's records"). No D issue is blocked by DF1. The enablement gate's issue is blocked by each of DF2, DF3, DF4 and DF5a that remains a deferral, whether or not its issue is open when the gate's issue is filed, and holds the per-row rule as an acceptance criterion; DF5b blocks D's M3 qualification issue, which is named in DF5b's row and issue when it is filed, and DF5b's issue stays open until then. **Changed in the link rule:** this row said each consumer is filed "with its blocker links". **Changed in fix round 1 on the link rule:** DF5 is now DF5a and DF5b, each with its own deferral issue and seat, and the sentences on DF1's consumer and on the enablement gate are added. **Changed in the DF1 seat's record:** this row said none of this was done. One part is: the refutation seats' agreement to the controller's ruling on DF1 (13.7, "DF1's ruling"). The seat on f42d5e1 (DeepSeek Flash, effort max) agreed for every argument DF1 listed at that commit, on four conditions. A second seat on 6fa2ecb (GLM 5.4, effort high), with no web access, agreed for K2's channel step 3 alone, which 6fa2ecb added, on five conditions. **Changed in fix round 1 on the DF1 seat's record:** this row credited the first seat with K2's channel step 3. **Changed in the redesign of DF1's carrier:** for DF1 this row named the first D issue of each candidate with a positive C as the blocked consumer, and C's issue as the carrier of the dispositions; the gate's fields had no rule for a deferral issue already closed; and nothing made naming DF5b's consumer due (the last two are minors of the reads of 5d3bb3b). What is due before A's acceptance is unchanged. Nothing else is done: no deferral issue is filed, DF1's included, and the seats' agreement does not replace DF1's; the seats of DF3, DF4, DF5a, DF5b, DF6 and DF10 have not ruled (changed in fix round 1 on the link rule: "DF5"); OP-1 is not settled; and the owner has not accepted A | A's acceptance |
 | OP-19 | **The venue.** Whether the hosted runner images allow what the host measurements and the test mount need is unknown until each group's first step. The fallback is a disposable VM on the maintainer's test host | The first B issues |
 | OP-20 | **The Rust PAM module claim** (N2, DF6). Whether to gather it before C, or drop R2 | C |
 | OP-21 | **Membership at `connect`.** No fact in the note binds a membership read to the time a control connection was opened (10.3, step 3). Is there a documented way to know a process's grouping as of its `connect`? If not, IC4.4's refusal rule is all a design has. **Changed in fix round 2 on OP-17 (the DF1 gathering, note §2.12):** none was found. unix(7) documents the peer credentials as those in effect at `connect`, `listen` or `socketpair` (checked by the controller). For a peer's cgroup, session or namespace, neither gathering found a page that gives its value as of `connect`; that no such way exists is not shown, only that the pages read have none (NOT VERIFIED). libsystemd's socket forms read `/proc` and are documented as not for authorisation. Still open for C. Changed in fix round 1 on the DF1 record: the earlier "only the peer credentials are fixed at `connect`" read a search's result as a guarantee | A (DF1: the guarantee, or the recorded decision to defer it); C, where a positive C needs the outstanding proof, or a design that does not depend on it (13.7, "What a link blocks"). Changed in fix round 1 on the DF1 seat's record: this cell said "A (DF1); C" |
