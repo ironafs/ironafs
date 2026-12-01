@@ -105,6 +105,7 @@ the evidence that refutes it.
 | [2026-11-29-per-account-identities-briefs](2026-11-29-per-account-identities-briefs.md) | Issue briefs: separate AFS identities for one local account on Linux (the tracking issue and its stage A) |
 | [2026-11-29-workflow-glm-implementer](2026-11-29-workflow-glm-implementer.md) | Class P workflow change: seat and role rules for GLM-written code; GLM implements nothing until its patch protocol lands |
 | [2026-11-30-265-readme-refresh](2026-11-30-265-readme-refresh.md) | PR #265: the README describes what is on `main` (part of #174) |
+| [2026-11-30-283-cell-consistency](2026-11-30-283-cell-consistency.md) | Issue #283: the test cell's four consistency gaps share one source; an unreadable package listing names its step |
 | [2026-11-30-285-package-limit](2026-11-30-285-package-limit.md) | Issue #285: `cell pin` refuses a package over the installer's limit, with one shared comparison |
 
 ADRs carry their review records in their own Review sections
