@@ -93,7 +93,7 @@ siblings and found no second copy of the comparison or of the message. It
 read the departures below and raised none of them as a finding. Two points
 it could not settle without building, and the controller's check covers
 them: the new crate-private doc links, and the `install` module's
-`expect(dead_code)`, which still holds because the rest of the module is
+`expect(dead_code)`, which still holds because the installer itself is
 unused outside tests.
 
 ## The merge of `main`
@@ -116,7 +116,8 @@ code against the issue and #283's new helpers.
   `InstallViolation::TooLarge`, the sibling whose message it shares,
   rather than `IndexError::TooLarge`.
 - The check in `resolve` runs after the record is fully bound, so a
-  package is refused for its size only once it is authenticated.
+  package is refused for its size only once it is bound to a record of
+  the signed index.
 - `b78cf66` is red on purpose: the failing test is committed before the
   fix.
 - `install`'s `expect(dead_code)` with `TODO(#47)` is left as it is,
