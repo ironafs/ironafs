@@ -72,25 +72,71 @@ pub(super) use every_entry;
 /// snapshot's signed `InRelease` against.
 const KEYRING: &str = "/usr/share/keyrings/debian-archive-keyring.gpg";
 
+// Where apt reads its sources, as literals, each written once, here: the
+// cell's source path, its name and the scripts' text are all built from
+// them, with `concat!`. `DIRECTORIES` states apt's own defaults for the
+// same settings and is kept apart from these on purpose.
+macro_rules! apt_etc {
+    () => {
+        "/etc/apt"
+    };
+}
+macro_rules! source_list {
+    () => {
+        "sources.list"
+    };
+}
+macro_rules! source_parts {
+    () => {
+        "sources.list.d"
+    };
+}
+macro_rules! cell_source {
+    () => {
+        "cell.sources"
+    };
+}
+macro_rules! cell_sources {
+    () => {
+        concat!(apt_etc!(), "/", source_parts!(), "/", cell_source!())
+    };
+}
+
 /// The one apt source, written by [`WRITE_SOURCES`].
-pub(crate) const CELL_SOURCES: &str = "/etc/apt/sources.list.d/cell.sources";
+pub(crate) const CELL_SOURCES: &str = cell_sources!();
 
 /// Removes every apt source the image has, writes the cell's from standard
 /// input, and stops packages from starting services while they install.
-pub(super) const WRITE_SOURCES: &str = "set -eu
-rm -rf /etc/apt/sources.list /etc/apt/sources.list.d
-mkdir /etc/apt/sources.list.d
-cat > /etc/apt/sources.list.d/cell.sources
+pub(super) const WRITE_SOURCES: &str = concat!(
+    "set -eu
+rm -rf ",
+    apt_etc!(),
+    "/",
+    source_list!(),
+    " ",
+    apt_etc!(),
+    "/",
+    source_parts!(),
+    "
+mkdir ",
+    apt_etc!(),
+    "/",
+    source_parts!(),
+    "
+cat > ",
+    cell_sources!(),
+    "
 printf '#!/bin/sh\\nexit 101\\n' > /usr/sbin/policy-rc.d
 chmod 0755 /usr/sbin/policy-rc.d
-";
+"
+);
 
 /// The line that names apt's configuration directory, `$etc`, which
 /// [`LIST_SOURCES`] starts with: the script reads the directory from the
 /// variable, quoted.
 macro_rules! set_etc {
     () => {
-        "etc=/etc/apt\n"
+        concat!("etc=", apt_etc!(), "\n")
     };
 }
 
@@ -107,8 +153,20 @@ pub(super) const LIST_SOURCES: &str = concat!(
     set_etc!(),
     "set -eu
 cd -- \"$etc\"
-if [ -e sources.list ] || [ -L sources.list ]; then echo sources.list; fi
-if [ -e sources.list.d ] || [ -L sources.list.d ]; then ls -A sources.list.d/; fi
+if [ -e ",
+    source_list!(),
+    " ] || [ -L ",
+    source_list!(),
+    " ]; then echo ",
+    source_list!(),
+    "; fi
+if [ -e ",
+    source_parts!(),
+    " ] || [ -L ",
+    source_parts!(),
+    " ]; then ls -A ",
+    source_parts!(),
+    "/; fi
 "
 );
 
@@ -402,7 +460,7 @@ pub(crate) fn check_apt(name: &'static str, ran: &Ran) -> Result<(), Failure> {
 }
 
 /// The name [`LIST_SOURCES`] lists the cell's one source by.
-pub(crate) const CELL_SOURCE: &str = "cell.sources";
+pub(crate) const CELL_SOURCE: &str = cell_source!();
 
 /// Refuses an apt source set other than `expected`: `listing` is what
 /// [`LIST_SOURCES`] printed.
