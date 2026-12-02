@@ -10,29 +10,63 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-foreach ($pathValue in @($RunDirectory, $PreparedBase, $RuntimeRoot)) {
-    if ($pathValue -notmatch '^[A-Za-z]:[\\/][A-Za-z0-9_.\\/-]+$' -or $pathValue -match '(^|[\\/])\.\.([\\/]|$)') {
+function Get-LocalItem([string]$Path, [switch]$Directory) {
+    $normalized = $Path.Replace('/', '\')
+    if ($Directory) { $normalized = $normalized.TrimEnd([char]'\') }
+    if ($normalized -cnotmatch '\A[A-Za-z]:\\[A-Za-z0-9_.-]+(?:\\[A-Za-z0-9_.-]+)*\z') {
         throw 'A6 paths must name the task-owned disk without QEMU argument separators'
     }
+    $parts = $normalized.Substring(3).Split([char]'\')
+    foreach ($part in $parts) {
+        if ($part.EndsWith('.') -or $part -match '\A(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\.|\z)') {
+            throw 'Ambiguous A6 path component'
+        }
+    }
+    $current = $normalized.Substring(0, 3)
+    if ([IO.DriveInfo]::new($current).DriveType -ne [IO.DriveType]::Fixed) { throw 'A6 requires a local fixed drive' }
+    for ($index = 0; $index -le $parts.Count; $index++) {
+        $attributes = [IO.File]::GetAttributes($current)
+        $isDirectory = [bool]($attributes -band [IO.FileAttributes]::Directory)
+        if (($attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $isDirectory -ne ($index -lt $parts.Count -or $Directory)) {
+            throw 'Unexpected path type or reparse point in A6 path'
+        }
+        if ($index -lt $parts.Count) { $current = [IO.Path]::Combine($current, $parts[$index]) }
+    }
+    if ($Directory) { [IO.DirectoryInfo]::new($current) } else { [IO.FileInfo]::new($current) }
 }
-$root = (Get-Item -LiteralPath $RunDirectory).FullName
-$runtime = (Get-Item -LiteralPath $RuntimeRoot).FullName
-$base = Get-Item -LiteralPath $PreparedBase
+function Confirm-NewFile([string]$Path) {
+    try { $null = [IO.File]::GetAttributes($Path) } catch [IO.FileNotFoundException] { return }
+    throw 'A6 output path already exists'
+}
+
+$root = (Get-LocalItem $RunDirectory -Directory).FullName
+$runtimeDirectory = Get-LocalItem $RuntimeRoot -Directory
+$runtime = $runtimeDirectory.FullName
+$base = Get-LocalItem $PreparedBase
+$manifest = Get-LocalItem $RuntimeManifest
 $qualifiedRuntime = '3abd9ba331e9c7413e1d09a4356491b86f9ff30010ad49cab5eb206e3a2ca30e'
 $Mode = 'measurement'
 $emu = "$runtime/bin/qemu-system-x86_64.exe"
-$env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
 if (Get-Process -Name 'qemu-system-*' -ErrorAction SilentlyContinue) { throw 'Another QEMU instance is active' }
 $receipt = "$root\$Mode-host-receipt.txt"
-if (Test-Path -LiteralPath $receipt) { throw 'Boot receipt already exists' }
 $record = "$root\$Mode-evidence.raw"
 $blob = "$root\$Mode-evidence-65536.bin"
 $disk = "$root\$Mode-boot.raw"
-$inputMedia = "$root\input.iso"
+$inputMedia = (Get-LocalItem "$root\input.iso").FullName
 $qmpLog = "$root\$Mode-qmp.jsonl"
+$definition = "$root\$Mode-definition.txt"
+$stdoutPath = "$root\$Mode-hypervisor.out"
+$stderrPath = "$root\$Mode-hypervisor.err"
+foreach ($outputPath in @($receipt, $record, $blob, $disk, $qmpLog, $definition, $stdoutPath, $stderrPath)) {
+    Confirm-NewFile $outputPath
+}
 $verifiedFiles = [Collections.Generic.List[IO.FileStream]]::new()
+function Append-Line([string]$Path, [string]$Line) {
+    [IO.File]::AppendAllText($Path, $Line + [Environment]::NewLine, [Text.Encoding]::ASCII)
+}
 function Add-Receipt([string]$Line) {
-    Add-Content -LiteralPath $receipt -Value $Line -Encoding ASCII
+    Append-Line $receipt $Line
 }
 function Disk-Backend([string]$Node, [string]$Path, [string]$ReadOnly) {
     $unixPath = $Path.Replace('\', '/')
@@ -44,20 +78,30 @@ function Lock-VerifiedFile([string]$Path, [string]$Digest) {
     $verifiedFiles.Add($handle)
     if ((Get-FileHash -InputStream $handle).Hash -ne $Digest) { throw 'A6 file digest mismatch' }
 }
+function Get-FileDigest([string]$Path) {
+    $handle = [IO.File]::OpenRead($Path)
+    try { (Get-FileHash -InputStream $handle).Hash } finally { $handle.Dispose() }
+}
 function Confirm-Runtime {
-    $directory = Get-Item -LiteralPath $runtime -Force
-    for ($ancestor = $directory; $ancestor; $ancestor = $ancestor.Parent) {
-        if (!$ancestor.PSIsContainer -or ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw 'A6 runtime root must be a regular directory on a local drive'
-        }
+    $handle = [IO.File]::OpenRead($manifest.FullName)
+    $verifiedFiles.Add($handle)
+    if ($handle.Length -ne 22289) { throw 'Unexpected runtime manifest length' }
+    $bytes = New-Object byte[] 22289
+    $offset = 0
+    while ($offset -lt $bytes.Length) {
+        $got = $handle.Read($bytes, $offset, $bytes.Length - $offset)
+        if (!$got) { throw 'Runtime manifest ended early' }
+        $offset += $got
     }
-    $manifest = Get-Item -LiteralPath $RuntimeManifest -Force
-    if ($manifest.PSIsContainer -or $manifest.Length -ne 22289 -or
-        ($manifest.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected runtime manifest' }
-    Lock-VerifiedFile $manifest.FullName $qualifiedRuntime
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = [BitConverter]::ToString($sha256.ComputeHash($bytes)).Replace('-', '')
+    } finally { $sha256.Dispose() }
+    if ($hash -ne $qualifiedRuntime -or $bytes[-1] -ne 10) { throw 'A6 runtime manifest digest mismatch' }
     $entries = @{}
     $directories = @{}
-    foreach ($line in [IO.File]::ReadAllLines($manifest.FullName, [Text.Encoding]::ASCII)) {
+    $lines = [Text.Encoding]::ASCII.GetString($bytes, 0, $bytes.Length - 1).Split([char]10)
+    foreach ($line in $lines) {
         if ($line -cnotmatch '\A([0-9a-f]{64})  ucrt64/([A-Za-z0-9_.+,-]+(?:/[A-Za-z0-9_.+,-]+)*)\z') {
             throw 'Invalid runtime manifest line'
         }
@@ -74,14 +118,14 @@ function Confirm-Runtime {
     }
     if ($entries.Count -ne 230) { throw 'Incomplete runtime manifest' }
     $pending = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
-    $pending.Push($directory)
-    $prefix = $directory.FullName.TrimEnd('\', '/').Length + 1
+    $pending.Push($runtimeDirectory)
+    $prefix = $runtime.Length + 1
     while ($pending.Count) {
         $parent = $pending.Pop()
-        foreach ($item in Get-ChildItem -LiteralPath $parent.FullName -Force) {
+        foreach ($item in $parent.EnumerateFileSystemInfos()) {
             $relative = $item.FullName.Substring($prefix).Replace('\', '/')
             if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse point in A6 runtime' }
-            if ($item.PSIsContainer) {
+            if ($item -is [IO.DirectoryInfo]) {
                 if (!$directories.ContainsKey($relative)) { throw 'Unexpected A6 runtime directory' }
                 $pending.Push($item)
             } else {
@@ -105,7 +149,7 @@ function Ask-Qmp([string]$Command, [hashtable]$Parameters) {
     do {
         $line = Read-Qmp $reader 45000
         if (!$line) { throw 'QMP disconnected' }
-        Add-Content -LiteralPath $qmpLog -Value $line -Encoding ASCII
+        Append-Line $qmpLog $line
         $reply = $line | ConvertFrom-Json
     } while ($reply.event)
     if (!$reply.PSObject.Properties['return']) { throw "QMP $Command failed: $line" }
@@ -209,22 +253,28 @@ function Confirm-GuestHardware {
     if (![string]::IsNullOrWhiteSpace($network)) { throw 'Unexpected network backend' }
 }
 
+$process = $null
+$started = $false
+$stdoutFile = $null
+$stderrFile = $null
+$stdoutPipe = $null
+$stderrPipe = $null
+[Threading.Tasks.Task[]]$logCopies = @()
+$logDrainAttempted = $false
 try {
     Add-Receipt "mode=$Mode"
-    if (Test-Path -LiteralPath $qmpLog) { throw 'QMP trace already exists' }
     Confirm-Runtime
     Add-Receipt "runtime_sha256=$qualifiedRuntime"
     Lock-VerifiedFile $inputMedia $InputDigest
     Add-Receipt "input_sha256=$InputDigest"
-    if (Test-Path -LiteralPath $disk) { throw 'Measurement disk already exists' }
     if (!$base.IsReadOnly) { throw 'Qualified base must be read-only' }
-    $baseHash = (Get-FileHash -LiteralPath $base.FullName).Hash
+    $baseHash = Get-FileDigest $base.FullName
     if ($baseHash -ne '4f3c81a2e51dc5c5d66c8b2c21d8e6480ff0ae4f6f19690aadcc8b1e6c653048') {
         throw 'Qualified base digest mismatch'
     }
-    Copy-Item -LiteralPath $base.FullName -Destination $disk
-    (Get-Item -LiteralPath $disk).IsReadOnly = $false
-    if ((Get-FileHash -LiteralPath $disk).Hash -ne $baseHash) { throw 'Copied boot disk digest mismatch' }
+    [IO.File]::Copy($base.FullName, $disk)
+    [IO.FileInfo]::new($disk).IsReadOnly = $false
+    if ((Get-FileDigest $disk) -ne $baseHash) { throw 'Copied boot disk digest mismatch' }
     Add-Receipt "prepared_base_sha256=$baseHash"
 
     $blank = [IO.File]::Open($record, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
@@ -255,11 +305,37 @@ try {
         '-device', 'virtio-blk-pci,id=inputdisk,bus=pcie.0,addr=0x05,drive=a6input,serial=a6-input',
         '-device', 'virtio-blk-pci,id=evidencedisk,bus=pcie.0,addr=0x06,drive=a6evidence,serial=a6-evidence'
     )
-    $arguments | Set-Content -LiteralPath "$root\$Mode-definition.txt" -Encoding ASCII
-    Add-Receipt ('definition_sha256=' + (Get-FileHash -LiteralPath "$root\$Mode-definition.txt").Hash)
+    if ($arguments -match '[\s"]') { throw 'Unexpected separator in A6 argument' }
+    [IO.File]::WriteAllLines($definition, [string[]]$arguments, [Text.Encoding]::ASCII)
+    Add-Receipt ('definition_sha256=' + (Get-FileDigest $definition))
+    $launch = [Diagnostics.ProcessStartInfo]::new()
+    $launch.FileName = $emu
+    $launch.Arguments = $arguments -join ' '
+    $launch.WorkingDirectory = "$runtime/bin"
+    $launch.UseShellExecute = $false
+    $launch.RedirectStandardOutput = $true
+    $launch.RedirectStandardError = $true
+    $systemRoot = [IO.Path]::GetDirectoryName([Environment]::SystemDirectory)
+    $childEnvironment = $launch.EnvironmentVariables
+    $childEnvironment.Clear()
+    $childEnvironment['SystemRoot'] = $systemRoot
+    $childEnvironment['Path'] = "$systemRoot\System32;$systemRoot"
+    $childEnvironment['TEMP'] = $root
+    $childEnvironment['TMP'] = $root
+
+    $stdoutFile = [IO.FileStream]::new($stdoutPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write,
+        [IO.FileShare]::Read, 4096, [IO.FileOptions]::Asynchronous)
+    $stderrFile = [IO.FileStream]::new($stderrPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write,
+        [IO.FileShare]::Read, 4096, [IO.FileOptions]::Asynchronous)
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $launch
     Add-Receipt ('start_utc=' + [DateTime]::UtcNow.ToString('o'))
-    $process = Start-Process -FilePath $emu -ArgumentList $arguments -WorkingDirectory "$runtime/bin" -PassThru -RedirectStandardOutput "$root\$Mode-hypervisor.out" -RedirectStandardError "$root\$Mode-hypervisor.err"
-    $null = $process.Handle
+    $started = $process.Start()
+    if (!$started) { throw 'QEMU did not start' }
+    $stdoutPipe = $process.StandardOutput.BaseStream
+    $stderrPipe = $process.StandardError.BaseStream
+    $logCopies += $stdoutPipe.CopyToAsync($stdoutFile)
+    $logCopies += $stderrPipe.CopyToAsync($stderrFile)
     Add-Receipt ('pid=' + $process.Id)
     $client = [Net.Sockets.TcpClient]::new()
     try {
@@ -277,7 +353,7 @@ try {
         $writer = New-Object IO.StreamWriter($stream)
         $writer.AutoFlush = $true
         $hello = Read-Qmp $reader 7000
-        Add-Content -LiteralPath $qmpLog -Value $hello -Encoding ASCII
+        Append-Line $qmpLog $hello
         $version = ($hello | ConvertFrom-Json).QMP.version.qemu
         if ("$($version.major).$($version.minor).$($version.micro)" -ne '11.1.3') { throw 'Unexpected QEMU version' }
         $null = Ask-Qmp 'qmp_capabilities'
@@ -295,7 +371,7 @@ try {
             if ($remaining -le 0) { break }
             $line = Read-Qmp $reader ([int]$remaining)
             if (!$line) { break }
-            Add-Content -LiteralPath $qmpLog -Value $line -Encoding ASCII
+            Append-Line $qmpLog $line
             $event = $line | ConvertFrom-Json
             if ($event.event -eq 'SHUTDOWN' -and $event.data.guest -and $event.data.reason -eq 'guest-shutdown') {
                 $shutdown = $true
@@ -305,13 +381,16 @@ try {
         if (!$shutdown -or !$process.WaitForExit(20000)) { throw 'No verified guest shutdown' }
     } finally {
         $client.Dispose()
-        if (!$process.HasExited) { Stop-Process -Id $process.Id }
     }
     Add-Receipt ('stop_utc=' + [DateTime]::UtcNow.ToString('o'))
     if ($process.ExitCode -ne 0) { throw ('QEMU exit=' + $process.ExitCode) }
+    $logDrainAttempted = $true
+    if (![Threading.Tasks.Task]::WaitAll($logCopies, 20000)) { throw 'QEMU output did not close' }
+    $stdoutFile.Flush()
+    $stderrFile.Flush()
     foreach ($handle in $verifiedFiles) { $handle.Dispose() }
     $verifiedFiles.Clear()
-    Add-Receipt ('qmp_sha256=' + (Get-FileHash -LiteralPath $qmpLog).Hash)
+    Add-Receipt ('qmp_sha256=' + (Get-FileDigest $qmpLog))
     foreach ($closedPath in @($disk,$inputMedia,$record)) {
         $handle = [IO.File]::Open($closedPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
         $handle.Dispose()
@@ -330,11 +409,23 @@ try {
     [IO.File]::WriteAllBytes($blob, $bytes)
     Add-Receipt 'copy_offset=0'
     Add-Receipt 'copy_bytes=65536'
-    Add-Receipt ('copy_sha256=' + (Get-FileHash -LiteralPath $blob).Hash)
+    Add-Receipt ('copy_sha256=' + (Get-FileDigest $blob))
     Add-Receipt 'result=copied'
 } catch {
     Add-Receipt ('error=' + $_.Exception.Message)
     throw
 } finally {
-    foreach ($handle in $verifiedFiles) { $handle.Dispose() }
+    try {
+        if ($started -and !$process.HasExited) {
+            try { $process.Kill() } catch { if (!$process.HasExited) { throw } }
+            if (!$process.WaitForExit(20000)) { throw 'QEMU did not exit after termination' }
+        }
+        if ($logCopies.Count -and !$logDrainAttempted -and
+            ![Threading.Tasks.Task]::WaitAll($logCopies, 20000)) { throw 'QEMU output did not close' }
+    } finally {
+        foreach ($resource in @($stdoutPipe, $stderrPipe, $stdoutFile, $stderrFile, $process)) {
+            if ($resource) { $resource.Dispose() }
+        }
+        foreach ($handle in $verifiedFiles) { $handle.Dispose() }
+    }
 }
