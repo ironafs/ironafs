@@ -12,17 +12,18 @@ import subprocess
 import sys
 from pathlib import Path
 
-from controls import select
+from controls import select, selected_environment
 from fixtures import FixtureError, Layout, Manifest, read_json, small_regular_file, stable_json, write_new
-from fuse_context import PRIVILEGES, mount_kind, isolated_test, selected_case
+from fuse_context import PRIVILEGES, compile_test, isolated_test, mount_kind, selected_case
 from instrument import install
-from records import ASSETS, ASSET_FIELDS, SCHEMA, checked_fields, digest, encode
+from records import ASSETS, ASSET_FIELDS, SCHEMA, checked_fields, digest, encode, hosted_fields
 
 PINNED_BASE = {
     "a1": "121265617d2ab9ff4247c4301160169f836f089c",
     "a6": "6077db799a625b32c9311aae1d155afb09683663",
 }
 A6_BASE = Path("/opt/ironafs-a6")
+A6_WORKSPACE_TREE = "9448f2121c6f807f37479766512cb4bfe709dcb6"
 A6_EVIDENCE = Path("/dev/disk/by-id/virtio-a6-evidence")
 PREP_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
 OS_SUBCASES = {
@@ -47,6 +48,11 @@ def snapshot(layout, base_repository):
     if layout.manifest.venue == "a6":
         shutil.copytree(A6_BASE / "source", layout.work, symlinks=True,
                         ignore=shutil.ignore_patterns("target"))
+        tree = command(["git", "write-tree"], layout.work, capture_output=True).stdout.decode("ascii").strip()
+        command(["git", "diff", "--quiet"], layout.work, capture_output=True)
+        untracked = command(["git", "ls-files", "--others", "-z"], layout.work, capture_output=True).stdout
+        if tree != A6_WORKSPACE_TREE or untracked:
+            raise FixtureError("unexpected trusted A6 source tree")
         return
     # Archive only the public pinned base. Inert measurement files from the
     # preparation branch are not copied through the default workspace build.
@@ -165,6 +171,34 @@ def handling(layout):
     raise FixtureError("unknown handling")
 
 
+def scoped_handling(layout):
+    argv, deadline = handling(layout)
+    kind = context_kind(layout.manifest.context)
+    if kind == "privileged":
+        names = {"CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER": "sudo"}
+        with selected_environment(names):
+            return bounded_process(argv, layout, None, deadline)
+    if kind == "restricted-v6":
+        binary = compile_test(layout.work, target_args(layout.manifest.context)[1])
+        user = command(["id", "-un"], layout.work, capture_output=True).stdout.decode("ascii").strip()
+        argv = ["sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+                "-p", f"User={user}", "-p", "RestrictAddressFamilies=~AF_INET6",
+                str(binary), "--exact", "stage_a_observes_nextest_context"]
+        deadline = 300
+    elif kind in ("namespace-v6only-zero", "namespace-v6only-one"):
+        value = "1" if kind.endswith("-one") else "0"
+        home = Path.home()
+        argv = [
+            "sudo", "-n", "env", f"PATH={os.environ['PATH']}",
+            f"CARGO_HOME={os.environ.get('CARGO_HOME', home / '.cargo')}",
+            f"RUSTUP_HOME={os.environ.get('RUSTUP_HOME', home / '.rustup')}",
+            f"IRONAFS_OS_TEST_BINDV6ONLY={value}", "unshare", "--net", "--", "/bin/sh", "-c",
+            'sysctl -q -w net.ipv6.bindv6only="$IRONAFS_OS_TEST_BINDV6ONLY" && ip link set lo up && exec "$@"',
+            "--", *argv,
+        ]
+    return bounded_process(argv, layout, None, deadline)
+
+
 def observation(layout, entry):
     data = read_json(layout.root / f"observed-{entry}.json", 16384)
     manifest = layout.manifest
@@ -186,8 +220,7 @@ def observation(layout, entry):
     else:
         if data["network"] is not None:
             raise FixtureError("unexpected hosted network probe")
-        if not isinstance(data["hosted_context"], dict):
-            raise FixtureError("hosted context evidence missing")
+        checked_fields(data["hosted_context"], hosted_fields(manifest.context))
     return data
 
 
@@ -208,14 +241,21 @@ def publish_a6(data, status):
     evidence_device(encode(fields))
 
 
-def payload_digest():
+def payload_digest(repository):
     source = Path(__file__).resolve().parent
     names = (*DRIVER, "run.py", "run-a1.sh", "install-nextest.sh", "a1-measurement.yml")
     entries = {name: digest(small_regular_file(source / name, 32768)) for name in names}
+    active_path = ".github/workflows/stage-a.yml"
+    active = small_regular_file(repository / active_path, 32768)
+    github_repository = os.environ["GITHUB_REPOSITORY"]
+    workflow = os.environ["GITHUB_WORKFLOW_REF"].split("@", 1)[0]
+    if workflow != f"{github_repository}/{active_path}" or digest(active) != entries["a1-measurement.yml"]:
+        raise FixtureError("active workflow differs from the reviewed template")
+    entries[active_path] = digest(active)
     return digest(stable_json(entries))
 
 
-def publish_a1(data, status, repository, start, stop):
+def publish_a1(data, status, repository, payload, start, stop):
     allowed_labels = {"ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-26.04", "ubuntu-26.04-arm"}
     runner = os.environ.get("IRONAFS_STAGE_A_RUNNER")
     checkout = head(repository)
@@ -229,7 +269,7 @@ def publish_a1(data, status, repository, start, stop):
         "checkout": checkout, "head": os.environ["IRONAFS_STAGE_A_HEAD"],
         "job": os.environ["GITHUB_JOB"], "run_id": os.environ["GITHUB_RUN_ID"],
         "attempt": os.environ["GITHUB_RUN_ATTEMPT"], "step": "run-reviewed-manifests",
-        "payload_sha256": payload_digest(), "started_utc": start, "finished_utc": stop,
+        "payload_sha256": payload, "started_utc": start, "finished_utc": stop,
         "initiator": os.environ["GITHUB_TRIGGERING_ACTOR"], "operator": "github-actions",
     }
     result = {**data, "status": status, "provenance": provenance}
@@ -245,6 +285,7 @@ def execute(manifest_path, repository, base_repository):
     if manifest.venue == "a1" and (os.environ.get("GITHUB_ACTIONS") != "true"
             or manifest.context != os.environ.get("IRONAFS_STAGE_A_CONTEXT")):
         raise FixtureError("expected the named hosted measurement context")
+    payload = payload_digest(repository) if manifest.venue == "a1" else None
     layout = Layout(manifest)
     prepared_drivers(layout, manifest_path)
     snapshot(layout, base_repository)
@@ -255,12 +296,11 @@ def execute(manifest_path, repository, base_repository):
     if manifest.entry.startswith("push-") or manifest.entry == "check-bans" or manifest.context == "fuzz-replay":
         scratch_git(layout, "add", "--all")
     start = datetime.now(timezone.utc).isoformat()
-    if mount_kind(manifest.context) in PRIVILEGES:
-        status = isolated_test(layout, bounded_process)
-    else:
-        with select(layout):
-            argv, timeout = handling(layout)
-            status = bounded_process(argv, layout, None, timeout)
+    with select(layout):
+        if mount_kind(manifest.context) in PRIVILEGES:
+            status = isolated_test(layout, bounded_process)
+        else:
+            status = scoped_handling(layout)
     stop = datetime.now(timezone.utc).isoformat()
     if status < 0:
         status = 128 - status
@@ -271,7 +311,7 @@ def execute(manifest_path, repository, base_repository):
     outputs = {entry: observation(layout, entry) for entry in sorted(required)}
     if manifest.venue == "a1":
         for data in outputs.values():
-            publish_a1(data, status, repository, start, stop)
+            publish_a1(data, status, repository, payload, start, stop)
     else:
         publish_a6(outputs[manifest.entry], status)
     return 0 if status == 0 else 1

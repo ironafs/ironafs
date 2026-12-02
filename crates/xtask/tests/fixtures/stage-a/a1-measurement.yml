@@ -157,8 +157,18 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: |
-          curl --proto '=https' --tlsv1.2 --fail --silent --show-error https://sh.rustup.rs > "$RUNNER_TEMP/stage-a-rustup-init.sh"
-          sh "$RUNNER_TEMP/stage-a-rustup-init.sh" -y --default-toolchain none --profile minimal
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64) digest=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ;;
+            aarch64) digest=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;;
+            *) exit 1 ;;
+          esac
+          init="$RUNNER_TEMP/stage-a-rustup-init"
+          url="https://static.rust-lang.org/rustup/archive/1.29.3/$arch-unknown-linux-gnu/rustup-init"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --output "$init" "$url"
+          printf '%s  %s\n' "$digest" "$init" | sha256sum --check --strict
+          chmod 0700 "$init"
+          "$init" -y --default-toolchain none --profile minimal
           "$HOME/.cargo/bin/rustup" toolchain install --profile minimal --no-self-update --no-update
           printf '%s\n' "$HOME/.cargo/bin" >>"$GITHUB_PATH"
           test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.28'

@@ -157,10 +157,9 @@ def hosted_context(label):
         facts["bindv6only"] = expected
     elif label.startswith("core-"):
         pattern = Path("/proc/sys/kernel/core_pattern").read_text().strip()
-        core_dir = os.environ.get("IRONAFS_CORE_DIR", "")
-        if not core_dir or resource.getrlimit(resource.RLIMIT_CORE)[0] != resource.RLIM_INFINITY:
+        expected = os.environ.get("IRONAFS_STAGE_A_CORE_PATTERN", "")
+        if not expected or resource.getrlimit(resource.RLIMIT_CORE)[0] != resource.RLIM_INFINITY:
             raise FixtureError("core test context missing")
-        expected = f"|{core_dir}/collector {core_dir}/core" if label == "core-pipe-gnu" else f"{core_dir}/core.%p"
         if pattern != expected:
             raise FixtureError("core test routing differs")
         facts["core"] = "pipe" if label == "core-pipe-gnu" else "file"

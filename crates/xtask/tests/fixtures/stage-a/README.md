@@ -5,8 +5,9 @@
 
 The fixture directory is outside the workspace's source and executable
 entry points. The hosted workflow template lives here until the controller
-has both code verdicts and a separate security verdict. Activate those exact
-reviewed bytes at `.github/workflows/stage-a.yml` only in the measurement PR.
+has both code verdicts and a separate security verdict. Copy those exact reviewed bytes to `.github/workflows/stage-a.yml` only in the measurement PR. Keep the reviewed
+template alongside it for byte-for-byte verification. The active workflow
+identity and its digest are bound before any hosted measurement.
 
 ## Inputs and evidence
 
@@ -61,7 +62,10 @@ settings, both core routing modes, the two bindv6only namespace settings,
 the statvfs test filesystems, tracked fuzz-seed replay, and the native FUSE
 mount/PID namespaces and legacy denial added at 1212656. The FUSE subcases
 observe from the exact named test body and retain the outer namespace
-identities for comparison. Each special
+identities for comparison. Admit each control before entering a scoped
+handling. Retain the effective user, home and environment that the CI
+wrapper gives it. A wrapper that drops a required admitted witness leaves
+that observation MISSING. Each special
 hosted observer checks its setting from inside the handling context.
 
 The Miri subcase remains open. Its default interpreter isolation changes

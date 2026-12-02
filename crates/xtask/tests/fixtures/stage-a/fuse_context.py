@@ -6,13 +6,10 @@
 import json
 import os
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
-from controls import select
-from fixtures import FixtureError, Layout, Manifest
-from network import hosted_context
+from fixtures import FixtureError
 
 CASES = {
     "fuse-getattr": "the_mount_serves_a_getattr_request",
@@ -75,33 +72,6 @@ def isolated_test(layout, bounded):
             f"IRONAFS_OS_TEST_OUTSIDE_MNT_NS={outside_mount}",
             f"IRONAFS_STAGE_A_OUTSIDE_PID_NS={outside_pid}",
             f"IRONAFS_OS_TEST_MOUNT_DIR={mount}",
-            sys.executable, str(layout.root / "driver" / "fuse_context.py"),
-            str(layout.root / "manifest.json"), str(binary),
+            str(binary), "--ignored", "--exact", selected_case(layout.manifest.context),
         ]
         return bounded(argv, layout, None, 25)
-
-
-def inner_test(manifest_path, binary):
-    manifest = Manifest.read(manifest_path)
-    layout = Layout(manifest)
-    if (manifest.venue != "a1" or mount_kind(manifest.context) not in PRIVILEGES
-            or manifest_path != layout.root / "manifest.json"
-            or not binary.resolve(strict=True).is_relative_to(layout.work / "target")):
-        raise FixtureError("invalid native mount child scope")
-    hosted_context(manifest.context)
-    with select(layout):
-        result = subprocess.run(
-            [str(binary), "--ignored", "--exact", selected_case(manifest.context)],
-            cwd=layout.work, capture_output=True, check=False,
-        )
-    marker = f"test {selected_case(manifest.context)} ... ok".encode("ascii")
-    if result.returncode or marker not in result.stdout.splitlines():
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    try:
-        sys.exit(inner_test(Path(sys.argv[1]), Path(sys.argv[2])))
-    except (ValueError, OSError, KeyError, IndexError, subprocess.SubprocessError):
-        sys.exit(1)

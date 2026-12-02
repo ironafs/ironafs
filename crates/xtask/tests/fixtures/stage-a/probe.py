@@ -27,12 +27,12 @@ def candidate(data):
 def read_candidate(path, root):
     if not path.is_relative_to(root):
         return "error"
-    for parent in path.parents:
-        if parent != root and not parent.is_relative_to(root):
-            break
-        if parent.is_symlink():
-            return "error"
     try:
+        for parent in path.parents:
+            if parent != root and not parent.is_relative_to(root):
+                break
+            if parent.is_symlink():
+                return "error"
         return candidate(small_regular_file(path, MAX_MARKER))
     except FileNotFoundError:
         return "absent"

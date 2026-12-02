@@ -6,7 +6,7 @@
 import unittest
 
 from compare import matches
-from records import ASSETS, ASSET_FIELDS, BLOCK_BYTES, SELECTORS, RecordError, decode, encode
+from records import ASSETS, ASSET_FIELDS, BLOCK_BYTES, SELECTORS, RecordError, checked_fields, decode, encode, hosted_fields
 
 
 class EvidenceRecordTests(unittest.TestCase):
@@ -63,6 +63,11 @@ class EvidenceRecordTests(unittest.TestCase):
         }
         observed = matches(result, expected)["credentials"]["witnesses"]
         self.assertEqual(observed, {"file": "unrecognized", "variable": "marker-match"})
+
+    def test_hosted_telemetry_rejects_extra_fields(self):
+        data = {"effective_uid": "1001", "network_namespace": "422", "extra": "unexpected"}
+        with self.assertRaises(RecordError):
+            checked_fields(data, hosted_fields("workspace"))
 
     def test_partial_path_is_not_a_complete_observation(self):
         self.record[2] = {"admitted": "match", "protected": "absent"}

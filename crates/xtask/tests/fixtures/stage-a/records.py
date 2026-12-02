@@ -53,6 +53,32 @@ SCHEMA = (
 )
 
 
+NAMESPACE_ID = r"[1-9][0-9]{0,20}"
+HOSTED_FIELDS = {"effective_uid": r"0|[1-9][0-9]{0,9}", "network_namespace": NAMESPACE_ID}
+
+
+def hosted_fields(label):
+    schema = dict(HOSTED_FIELDS)
+    if label == "privileged-gnu":
+        schema["suid_dumpable"] = "2"
+    elif label.startswith("restricted-v6-"):
+        schema["inet6"] = "EAFNOSUPPORT"
+    elif label.startswith("namespace-v6only-"):
+        schema["bindv6only"] = "0|1"
+    elif label.startswith("core-"):
+        schema["core"] = "pipe|file"
+    elif label.startswith("statvfs-"):
+        schema["filesystems"] = "tmpfs-and-reserved-ext4"
+    elif label.startswith("fuse-"):
+        schema.update(mount_namespace=rf"mnt:\[{NAMESPACE_ID}\]", pid_namespace=rf"pid:\[{NAMESPACE_ID}\]",
+                      sys_admin="present|absent")
+    elif label in ("glibc-2-28", "glibc-2-28-fuse"):
+        schema["glibc"] = r"2\.28"
+        if label == "glibc-2-28-fuse":
+            schema.update(fuse="absent", sys_admin="absent")
+    return schema
+
+
 def checked_fields(fields, schema):
     if not isinstance(fields, dict) or fields.keys() != schema.keys():
         raise RecordError("wrong field set")
