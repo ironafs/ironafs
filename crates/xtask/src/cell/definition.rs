@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use super::Failure;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The packages the cell needs, at the versions ADR 0004 L40 pins. Each is
 /// required for every architecture in [`Arch::ALL`].
@@ -32,6 +32,27 @@ pub(crate) struct Definition {
     pub(crate) snapshot: Snapshot,
     pub(crate) packages: Vec<PackagePin>,
     pub(crate) cell: CellNames,
+    pub(crate) ca: CaPin,
+}
+
+/// The CA data APT trusts for the snapshot's host: the package it is built
+/// from, pinned here independently of the snapshot's index, and the bundle
+/// built from the package's certificate files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CaPin {
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) size: u64,
+    pub(crate) sha256: Digest,
+    /// The file's path in the archive's pool; an architecture-independent
+    /// package, so one pin serves every architecture.
+    pub(crate) filename: String,
+    /// The SHA-256 of the bundle.
+    pub(crate) bundle: Digest,
+    /// The certificate files, as paths under `usr/share/ca-certificates/`
+    /// in the form `tar` lists them with its escape quoting, sorted in byte
+    /// order: the bundle concatenates them in this order.
+    pub(crate) members: Vec<String>,
 }
 
 /// The base image: its repository and tag, the digest of its multi-platform
@@ -67,6 +88,11 @@ pub(crate) struct Snapshot {
     pub(crate) timestamp: String,
     pub(crate) suite: String,
     pub(crate) component: String,
+    /// The SHA-256 of the snapshot's release text, as `sqv` writes it once
+    /// it has verified the signed `InRelease`: it binds the snapshot pin
+    /// to one signed release, so another validly signed release for the
+    /// same suite is refused.
+    pub(crate) release: Digest,
 }
 
 /// One package build, pinned for one host architecture.
@@ -126,6 +152,12 @@ pub(crate) enum DefinitionError {
     NotSynthetic {
         line: usize,
     },
+    /// A package line names the CA package, which is the bootstrap's own
+    /// and never joins the package closure.
+    Reserved {
+        line: usize,
+        name: String,
+    },
 }
 
 impl fmt::Display for DefinitionError {
@@ -169,6 +201,10 @@ impl fmt::Display for DefinitionError {
                 formatter,
                 "line {line}: the cell and realm names must end .invalid and .INVALID"
             ),
+            Self::Reserved { line, name } => write!(
+                formatter,
+                "line {line}: {name} is the CA package, which is never in the package closure"
+            ),
         }
     }
 }
@@ -207,17 +243,22 @@ impl Arch {
 impl Digest {
     /// Reads exactly 64 lowercase hexadecimal digits.
     pub(crate) fn parse_hex(text: &str) -> Option<Self> {
-        let digits = text.as_bytes();
-        if digits.len() != 64 {
-            return None;
-        }
-        let mut bytes = [0; 32];
-        let (pairs, _) = digits.as_chunks::<2>();
-        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
-            *byte = (hex_digit(*high)? << 4) | hex_digit(*low)?;
-        }
-        Some(Self(bytes))
+        hex_bytes(text).map(Self)
     }
+}
+
+/// Reads exactly `2 * N` lowercase hexadecimal digits as `N` bytes.
+pub(crate) fn hex_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let digits = text.as_bytes();
+    if digits.len() != 2 * N {
+        return None;
+    }
+    let mut bytes = [0; N];
+    let (pairs, _) = digits.as_chunks::<2>();
+    for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+        *byte = (hex_digit(*high)? << 4) | hex_digit(*low)?;
+    }
+    Some(bytes)
 }
 
 fn hex_digit(digit: u8) -> Option<u8> {
@@ -247,6 +288,14 @@ impl Snapshot {
     pub(crate) fn url(&self) -> String {
         format!("{}/{}", self.base, self.timestamp)
     }
+
+    /// The archive's host: the authority of its `https` base, as
+    /// [`authority`] extracts it. The pin file's parser accepts only an
+    /// `https` base, and refuses one whose authority, extracted by the same
+    /// function, carries credentials.
+    pub(crate) fn host(&self) -> &str {
+        authority(&self.base)
+    }
 }
 
 impl PackagePin {
@@ -257,16 +306,20 @@ impl PackagePin {
     /// package's own, `all` for an architecture-independent package, which
     /// the pool file name carries.
     pub(crate) fn local_file(&self) -> String {
-        let deb_arch = self
-            .filename
-            .rsplit_once('_')
-            .and_then(|(_, tail)| tail.strip_suffix(".deb"))
-            .unwrap_or_else(|| self.arch.debian());
         format!(
-            "{}_{}_{deb_arch}.deb",
+            "{}_{}_{}.deb",
             self.name,
-            self.version.replace(':', "%3a")
+            self.version.replace(':', "%3a"),
+            self.deb_arch()
         )
+    }
+
+    /// The package's own architecture, as its pool file name carries it
+    /// ([`pool_arch`]): `all` for an architecture-independent package.
+    /// Every pin the pin file's reader accepts has a pool file name
+    /// [`pool_arch`] reads; for any other, it is the pin's architecture.
+    pub(crate) fn deb_arch(&self) -> &str {
+        pool_arch(&self.filename, &self.name, &self.version).unwrap_or_else(|| self.arch.debian())
     }
 }
 
@@ -295,6 +348,19 @@ pub(crate) fn parse(text: &str) -> Result<Definition, Vec<DefinitionError>> {
 /// whatever it holds: the sources text is generated, never configured.
 const INSECURE: &[&str] = &["trusted=yes", "allow-insecure=yes", "allow-weak=yes"];
 
+/// Every entry a pin file may hold.
+const KEYS: [&str; 9] = [
+    "image",
+    "image-platform",
+    "snapshot",
+    "snapshot-release",
+    "cell",
+    "package",
+    "ca-package",
+    "ca-bundle",
+    "ca-member",
+];
+
 /// Characters that make a version a pattern rather than one build.
 const FLOATING: &[char] = &['*', '?', '[', '>', '<', '=', ' '];
 
@@ -308,9 +374,16 @@ struct Parser {
     platforms: Vec<(Arch, Digest)>,
     /// Architectures named by an `image-platform` line, valid or not.
     platform_lines: Vec<Arch>,
-    snapshot: Option<Snapshot>,
+    /// The snapshot line's base, time, suite and component.
+    snapshot: Option<(String, String, String, String)>,
+    release: Option<Digest>,
     cell: Option<CellNames>,
+    ca_package: Option<(String, String, u64, Digest, String)>,
+    ca_bundle: Option<Digest>,
+    ca_members: Vec<String>,
     packages: Vec<PackagePin>,
+    /// The line and name of every package line read.
+    package_lines: Vec<(usize, String)>,
     /// Packages named by a refused line, so the required check does not
     /// report them again.
     refused: Vec<(Arch, String)>,
@@ -328,15 +401,18 @@ impl Parser {
             ["snapshot", base, timestamp, suite, component] => {
                 self.snapshot(line, base, timestamp, suite, component)
             }
+            ["snapshot-release", digest] => self.release(line, digest),
             ["cell", cell, realm] => self.cell(line, cell, realm),
             ["package", arch, name, version, digest, filename] => {
                 self.package(line, arch, name, version, digest, filename)
             }
+            ["ca-package", name, version, size, digest, filename] => {
+                self.ca_package(line, name, version, size, digest, filename)
+            }
+            ["ca-bundle", digest] => self.ca_bundle(line, digest),
+            ["ca-member", member] => self.ca_member(line, member),
             [key, ..] => {
-                if let Some(known) = ["image", "image-platform", "snapshot", "cell", "package"]
-                    .into_iter()
-                    .find(|known| known == key)
-                {
+                if let Some(known) = KEYS.into_iter().find(|known| known == key) {
                     self.seen.push(known);
                     Err(DefinitionError::Malformed { line })
                 } else {
@@ -405,9 +481,7 @@ impl Parser {
         component: &str,
     ) -> Result<(), DefinitionError> {
         self.seen.push("snapshot");
-        let authority = base
-            .split_once("://")
-            .map_or(base, |(_, rest)| rest.split('/').next().unwrap_or(rest));
+        let authority = authority(base);
         if authority.contains('@') || base.contains('?') {
             return Err(DefinitionError::CredentialsInUrl { line });
         }
@@ -430,12 +504,25 @@ impl Parser {
                 what: "snapshot".to_owned(),
             });
         }
-        self.snapshot = Some(Snapshot {
-            base: base.to_owned(),
-            timestamp: timestamp.to_owned(),
-            suite: suite.to_owned(),
-            component: component.to_owned(),
-        });
+        self.snapshot = Some((
+            base.to_owned(),
+            timestamp.to_owned(),
+            suite.to_owned(),
+            component.to_owned(),
+        ));
+        Ok(())
+    }
+
+    fn release(&mut self, line: usize, digest: &str) -> Result<(), DefinitionError> {
+        self.seen.push("snapshot-release");
+        let digest = Digest::parse_hex(digest).ok_or(DefinitionError::BadDigest { line })?;
+        if self.release.is_some() {
+            return Err(DefinitionError::Duplicate {
+                line,
+                what: "snapshot-release".to_owned(),
+            });
+        }
+        self.release = Some(digest);
         Ok(())
     }
 
@@ -476,17 +563,13 @@ impl Parser {
         filename: &str,
     ) -> Result<(), DefinitionError> {
         self.seen.push("package");
+        self.package_lines.push((line, name.to_owned()));
         let arches: Vec<Arch> = if arch == "all" {
             Arch::ALL.to_vec()
         } else {
             vec![Arch::from_debian(arch).ok_or(DefinitionError::Malformed { line })?]
         };
-        let name_ok = name.len() >= 2
-            && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-            && is_word(name, |c| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c)
-            });
-        if !name_ok {
+        if !is_package_name(name) {
             return Err(DefinitionError::Malformed { line });
         }
         let result = Self::package_fields(line, &arches, name, version, digest, filename);
@@ -521,6 +604,83 @@ impl Parser {
         Ok(())
     }
 
+    fn ca_package(
+        &mut self,
+        line: usize,
+        name: &str,
+        version: &str,
+        size: &str,
+        digest: &str,
+        filename: &str,
+    ) -> Result<(), DefinitionError> {
+        self.seen.push("ca-package");
+        if !is_package_name(name) {
+            return Err(DefinitionError::Malformed { line });
+        }
+        let sha256 = Self::package_fields(line, &[], name, version, digest, filename)?;
+        let size = size
+            .parse::<u64>()
+            .ok()
+            .filter(|size| *size > 0)
+            .ok_or(DefinitionError::Malformed { line })?;
+        // One architecture-independent package serves every architecture.
+        if !architecture_independent(filename, name, version) {
+            return Err(DefinitionError::Malformed { line });
+        }
+        if self.ca_package.is_some() {
+            return Err(DefinitionError::Duplicate {
+                line,
+                what: "ca-package".to_owned(),
+            });
+        }
+        self.ca_package = Some((
+            name.to_owned(),
+            version.to_owned(),
+            size,
+            sha256,
+            filename.to_owned(),
+        ));
+        Ok(())
+    }
+
+    fn ca_bundle(&mut self, line: usize, digest: &str) -> Result<(), DefinitionError> {
+        self.seen.push("ca-bundle");
+        let digest = Digest::parse_hex(digest).ok_or(DefinitionError::BadDigest { line })?;
+        if self.ca_bundle.is_some() {
+            return Err(DefinitionError::Duplicate {
+                line,
+                what: "ca-bundle".to_owned(),
+            });
+        }
+        self.ca_bundle = Some(digest);
+        Ok(())
+    }
+
+    /// A certificate file: a relative path of plain segments ending
+    /// `.crt`, in GNU `tar`'s escape quoting ([`tar_escapes_ok`]).
+    fn ca_member(&mut self, line: usize, member: &str) -> Result<(), DefinitionError> {
+        self.seen.push("ca-member");
+        let member_ok = member.strip_suffix(".crt").is_some()
+            && is_word(member, |c| {
+                c.is_ascii_alphanumeric() || "/._=+-\\".contains(c)
+            })
+            && tar_escapes_ok(member)
+            && !member
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..");
+        if !member_ok {
+            return Err(DefinitionError::Malformed { line });
+        }
+        if self.ca_members.iter().any(|seen| seen == member) {
+            return Err(DefinitionError::Duplicate {
+                line,
+                what: format!("ca-member {member}"),
+            });
+        }
+        self.ca_members.push(member.to_owned());
+        Ok(())
+    }
+
     /// Checks a package line's version, digest and pool file name.
     fn package_fields(
         line: usize,
@@ -536,38 +696,15 @@ impl Parser {
                 name: name.to_owned(),
             });
         }
-        let version_ok = version.starts_with(|c: char| c.is_ascii_digit())
-            && is_word(version, |c| {
-                c.is_ascii_alphanumeric() || ".+~:-".contains(c)
-            });
-        if !version_ok {
+        if !exact_version(version) {
             return Err(DefinitionError::Malformed { line });
         }
         let sha256 = Digest::parse_hex(digest).ok_or(DefinitionError::BadDigest { line })?;
-        // The pool file name carries the version without its epoch.
-        let upstream = version.split_once(':').map_or(version, |(_, rest)| rest);
-        let file_ok = filename.strip_prefix("pool/").is_some_and(|path| {
-            is_word(path, |c| c.is_ascii_alphanumeric() || "/._+~-".contains(c))
-                && !path
-                    .split('/')
-                    .any(|part| part.is_empty() || part == "." || part == "..")
-        }) && filename
-            .rsplit('/')
-            .next()
-            .and_then(|file| file.strip_suffix(".deb"))
-            .is_some_and(|stem| {
-                let mut parts = stem.split('_');
-                let (Some(stem_name), Some(stem_version), Some(stem_arch), None) =
-                    (parts.next(), parts.next(), parts.next(), parts.next())
-                else {
-                    return false;
-                };
-                stem_name == name
-                    && stem_version == upstream
-                    && arches
-                        .iter()
-                        .all(|arch| stem_arch == "all" || stem_arch == arch.debian())
-            });
+        let file_ok = pool_arch(filename, name, version).is_some_and(|stem_arch| {
+            arches
+                .iter()
+                .all(|arch| stem_arch == "all" || stem_arch == arch.debian())
+        });
         if !file_ok {
             return Err(DefinitionError::Malformed { line });
         }
@@ -575,7 +712,15 @@ impl Parser {
     }
 
     fn finish(mut self) -> Result<Definition, Vec<DefinitionError>> {
-        for key in ["image", "snapshot", "cell"] {
+        for key in [
+            "image",
+            "snapshot",
+            "snapshot-release",
+            "cell",
+            "ca-package",
+            "ca-bundle",
+            "ca-member",
+        ] {
             if !self.seen.contains(&key) {
                 self.errors.push(DefinitionError::Missing(key));
             }
@@ -610,25 +755,159 @@ impl Parser {
                 }
             }
         }
-        match (self.image, self.snapshot, self.cell) {
-            (Some((repository, tag, index)), Some(snapshot), Some(cell))
-                if self.errors.is_empty() =>
-            {
-                Ok(Definition {
-                    image: ImagePin {
-                        repository,
-                        tag,
-                        index,
-                        platforms: self.platforms,
-                    },
-                    snapshot,
-                    packages: self.packages,
-                    cell,
-                })
+        if let Some((ca_name, ..)) = &self.ca_package {
+            for (line, name) in &self.package_lines {
+                if name == ca_name {
+                    self.errors.push(DefinitionError::Reserved {
+                        line: *line,
+                        name: name.clone(),
+                    });
+                }
             }
+        }
+        self.ca_members.sort();
+        match (
+            self.image,
+            self.snapshot.zip(self.release),
+            self.cell,
+            self.ca_package,
+            self.ca_bundle,
+        ) {
+            (
+                Some((repository, tag, index)),
+                Some(((base, timestamp, suite, component), release)),
+                Some(cell),
+                Some((name, version, size, sha256, filename)),
+                Some(bundle),
+            ) if self.errors.is_empty() => Ok(Definition {
+                image: ImagePin {
+                    repository,
+                    tag,
+                    index,
+                    platforms: self.platforms,
+                },
+                snapshot: Snapshot {
+                    base,
+                    timestamp,
+                    suite,
+                    component,
+                    release,
+                },
+                packages: self.packages,
+                cell,
+                ca: CaPin {
+                    name,
+                    version,
+                    size,
+                    sha256,
+                    filename,
+                    bundle,
+                    members: self.ca_members,
+                },
+            }),
             _ => Err(self.errors),
         }
     }
+}
+
+/// Whether every backslash in `name` starts an escape of the forms GNU
+/// `tar`'s escape quoting writes: `\\` for a backslash, `\a`, `\b`, `\f`,
+/// `\n`, `\r`, `\t` or `\v` for those control characters, or three octal
+/// digits. It does not require the octal form only for bytes outside
+/// printable ASCII, as tar writes it, so a name such as `\101` for `A`
+/// passes here and fails later against the package's member list.
+fn tar_escapes_ok(name: &str) -> bool {
+    let mut rest = name.as_bytes();
+    while let Some(at) = rest.iter().position(|byte| *byte == b'\\') {
+        let after = rest.get(at + 1..).unwrap_or_default();
+        let length = match after {
+            [b'\\' | b'a' | b'b' | b'f' | b'n' | b'r' | b't' | b'v', ..] => 1,
+            [b'0'..=b'3', b'0'..=b'7', b'0'..=b'7', ..] => 3,
+            _ => return false,
+        };
+        rest = after.get(length..).unwrap_or_default();
+    }
+    true
+}
+
+/// Whether `version` is one exact Debian version: an optional epoch of
+/// digits and a colon, then a version starting with a digit and not
+/// ending in a hyphen, which would leave the Debian revision after it
+/// empty, of the characters Debian allows, so with none that make a
+/// pattern.
+pub(crate) fn exact_version(version: &str) -> bool {
+    let upstream = match version.split_once(':') {
+        Some((epoch, rest)) if is_word(epoch, |c| c.is_ascii_digit()) => rest,
+        Some(_) => return false,
+        None => version,
+    };
+    upstream.starts_with(|c: char| c.is_ascii_digit())
+        && !upstream.ends_with('-')
+        && is_word(version, |c| {
+            c.is_ascii_alphanumeric() || ".+~:-".contains(c)
+        })
+}
+
+/// The architecture a pool file name carries, `all` or one architecture,
+/// if `filename` is a path under `pool/` of plain segments of the
+/// characters a pool path holds, whose file is
+/// `<name>_<version>_<architecture>.deb` with the version's epoch left
+/// out, and `version` is exact ([`exact_version`]); `None` otherwise. The pin file's reader and the resolver that
+/// writes it both read pool file names with it, so a row the resolver
+/// binds is one the reader accepts.
+pub(crate) fn pool_arch<'file>(
+    filename: &'file str,
+    name: &str,
+    version: &str,
+) -> Option<&'file str> {
+    if !exact_version(version) {
+        return None;
+    }
+    let path = filename.strip_prefix("pool/")?;
+    let plain = is_word(path, |c| c.is_ascii_alphanumeric() || "/._+~-".contains(c))
+        && !path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..");
+    if !plain {
+        return None;
+    }
+    let stem = filename.rsplit('/').next()?.strip_suffix(".deb")?;
+    let mut parts = stem.split('_');
+    let (Some(stem_name), Some(stem_version), Some(stem_arch), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    let upstream = version.split_once(':').map_or(version, |(_, rest)| rest);
+    (stem_name == name && stem_version == upstream && !stem_arch.is_empty()).then_some(stem_arch)
+}
+
+/// Whether `filename` is the pool file name of an architecture-independent
+/// build of `name` at `version`: [`pool_arch`] reads it as `all`. The pin
+/// file's reader decides "architecture-independent" for the CA package
+/// with it, and the pin writer for every package, both when it checks the
+/// architectures' closures and when it writes the pins.
+pub(crate) fn architecture_independent(filename: &str, name: &str, version: &str) -> bool {
+    pool_arch(filename, name, version) == Some("all")
+}
+
+/// Whether `name` is a Debian package name.
+pub(crate) fn is_package_name(name: &str) -> bool {
+    name.len() >= 2
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && is_word(name, |c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c)
+        })
+}
+
+/// The authority of a URL: the text after its `://` up to the first `/`,
+/// or the whole of `url` if it has no `://`. The pin file's snapshot check
+/// and [`Snapshot::host`] both read a base's authority with it, so the host
+/// the bundle is scoped to is the authority the check found free of
+/// credentials.
+fn authority(url: &str) -> &str {
+    url.split_once("://")
+        .map_or(url, |(_, rest)| rest.split('/').next().unwrap_or(rest))
 }
 
 /// Whether `word` is non-empty and every character passes `allowed`.

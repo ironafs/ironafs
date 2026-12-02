@@ -14,7 +14,9 @@
 //! that refuses, by triple, the targets whose cfg set equals a listed one's.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
+use super::MUSL_GNU;
 use super::pin::Pinned;
 use crate::rust_source::{Token, TokenKind, ident, matching, punct};
 
@@ -56,13 +58,9 @@ pub(crate) fn accepts(expression: &Expression, cfg: &Cfg) -> bool {
     }
 }
 
-/// The guard of the crate root's `#[cfg(not(<guard>))] compile_error!`.
-///
-/// # Errors
-///
-/// Returns why the root has no such guard, or one this reader cannot
-/// evaluate exactly.
-pub(crate) fn guard(tokens: &[Token]) -> Result<Expression, String> {
+/// The token range from `#` through `]` directly before the first
+/// `compile_error` token.
+fn guard_attribute(tokens: &[Token]) -> Result<Range<usize>, &'static str> {
     let call = tokens
         .iter()
         .position(|token| ident(Some(token)) == Some("compile_error"))
@@ -75,11 +73,35 @@ pub(crate) fn guard(tokens: &[Token]) -> Result<Expression, String> {
             punct(tokens.get(at)) == Some('#') && matching(tokens, at + 1, '[', ']') == Some(close)
         })
         .ok_or("no attribute stands directly before compile_error!")?;
-    top_level_alone(tokens, open)?;
+    Ok(open..call)
+}
+
+/// The guard's token span in the live `ironafs-os` crate root.
+pub(super) const CRATE_ROOT_GUARD_SPAN: Range<usize> = 0..113;
+
+/// The scanner's exemption spans an attribute shaped like `#[cfg(not(...))]`.
+/// The guard evaluator checks the placement and predicate separately.
+pub(super) fn allowlist_range(tokens: &[Token]) -> Option<Range<usize>> {
+    let span = guard_attribute(tokens).ok()?;
+    let cfg = span.start + 2;
+    let shape = ident(tokens.get(cfg)) == Some("cfg")
+        && punct(tokens.get(cfg + 1)) == Some('(')
+        && ident(tokens.get(cfg + 2)) == Some("not");
+    shape.then_some(span)
+}
+
+/// The guard of the crate root's `#[cfg(not(<guard>))] compile_error!`.
+///
+/// # Errors
+///
+/// Returns why the root has no such guard, or one this reader cannot
+/// evaluate exactly.
+pub(crate) fn guard(tokens: &[Token]) -> Result<Expression, String> {
+    let span = guard_attribute(tokens)?;
+    top_level_alone(tokens, span.start)?;
     no_conditional_crate_attribute(tokens)?;
-    let start = open + 2;
-    let (expression, next) = read(tokens, start)?;
-    if next != close {
+    let (expression, next) = read(tokens, span.start + 2)?;
+    if next != span.end - 1 {
         return Err("the attribute before compile_error! holds more than one cfg".to_owned());
     }
     match expression {
@@ -187,10 +209,7 @@ pub(crate) fn musl_keys(
     root: &std::path::Path,
 ) -> Result<BTreeSet<String>, crate::Error> {
     let mut keys = BTreeSet::new();
-    for (musl, gnu) in [
-        ("x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu"),
-        ("aarch64-unknown-linux-musl", "aarch64-unknown-linux-gnu"),
-    ] {
+    for (musl, gnu) in MUSL_GNU {
         let musl = parse_cfg(&print_cfg(pinned, root, musl)?);
         let gnu = parse_cfg(&print_cfg(pinned, root, gnu)?);
         keys.extend(musl.symmetric_difference(&gnu).map(|(key, _)| key.clone()));

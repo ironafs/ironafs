@@ -1,15 +1,331 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests for the generated apt source and the archive signature check.
+//! Tests for the generated apt source, the checks of the builder's apt
+//! sources and configuration, the archive signature check, the verified
+//! index, and the order of the steps that prepare a builder; and the
+//! scripted snapshot the other cell modules' tests prepare against.
 
+use std::ffi::OsString;
 use std::fs;
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 
-use super::{check_apt_update, prepare, sources};
+use ironafs_test_support::{Property, Source};
+
+use super::{
+    CELL_SOURCE, Measured, check_apt, check_apt_config, check_apt_update, check_sources, list_file,
+    parse_measured, prepare, sources,
+};
 use crate::cell::Failure;
-use crate::cell::definition::{Arch, parse};
-use crate::cell::runtime::tests::{FakeRun, failed, ok};
-use crate::cell::state::{RunDir, State};
+use crate::cell::ca::CaError;
+use crate::cell::definition::{Arch, Definition, Digest, parse};
+use crate::cell::index::tests::{any_case, any_digest};
+use crate::cell::index::{Index, IndexError, parse_packages};
+use crate::cell::runtime::tests::{FakeRun, failed, no_such_image, ok};
+use crate::cell::runtime::{Ran, Step};
+use crate::cell::state::{RunDir, State, Unknown, down, teardown};
+
+/// The steps [`prepare`] runs once the builder has started, in order.
+pub(in crate::cell) const TRUST_STEPS: [&str; 14] = [
+    "write sources",
+    "list sources",
+    "apt-config dump",
+    "fetch ca package",
+    "stage ca package",
+    "measure ca package",
+    "list ca members",
+    "build ca bundle",
+    "measure ca bundle",
+    "apt-get update",
+    "verify release",
+    "measure release",
+    "read index",
+    "measure index",
+];
+
+/// Part of the pinned image's `apt-config dump`, as it prints it.
+pub(in crate::cell) const DUMP: &str = "APT \"\";
+APT::Architecture \"arm64\";
+APT::Update \"\";
+APT::Update::Post-Invoke \"\";
+APT::Update::Post-Invoke:: \"rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb /var/cache/apt/*.bin || true\";
+Dir \"/\";
+Dir::State \"var/lib/apt\";
+Dir::State::lists \"lists/\";
+Dir::Cache \"var/cache/apt\";
+Dir::Cache::archives \"archives/\";
+Dir::Cache::pkgcache \"\";
+Dir::Etc \"etc/apt\";
+Dir::Etc::sourcelist \"sources.list\";
+Dir::Etc::sourceparts \"sources.list.d\";
+Acquire::AllowInsecureRepositories \"0\";
+Acquire::AllowWeakRepositories \"0\";
+Acquire::AllowDowngradeToInsecureRepositories \"0\";
+Acquire::Snapshots::URI::Host::deb.debian.org \"https://snapshot.debian.org/archive/@PATH@/@SNAPSHOTID@/\";
+Acquire::GzipIndexes \"true\";
+DPkg::Pre-Install-Pkgs \"\";
+DPkg::Pre-Install-Pkgs:: \"/usr/sbin/dpkg-preconfigure --apt || true\";
+DPkg::Post-Invoke \"\";
+DPkg::Post-Invoke:: \"rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb /var/cache/apt/*.bin || true\";
+Binary::apt::APT::Color \"1\";
+Binary::apt::DPkg::Lock::Timeout \"120\";
+";
+
+/// The release text of the fixture snapshot, as `sqv` writes it: it lists
+/// the two fixture indexes below by their size and SHA-256.
+const RELEASE_TEXT: &[u8] = include_bytes!("../../../tests/fixtures/cell/release-trixie.txt");
+
+/// Another release, as validly signed for the same suite and listing the
+/// same indexes, that the pins do not name.
+const OTHER_RELEASE: &[u8] =
+    include_bytes!("../../../tests/fixtures/cell/release-trixie-other.txt");
+
+/// The fixture snapshot's `Packages` indexes: the pinned CA package and
+/// the packages the pin file lists, a partial set rather than the
+/// resolved closure, each record written out in the file. Each
+/// record's MD5 is synthetic, the first half of its SHA-256.
+pub(in crate::cell) const AMD64_PACKAGES: &str =
+    include_str!("../../../tests/fixtures/cell/packages-amd64.txt");
+pub(in crate::cell) const ARM64_PACKAGES: &str =
+    include_str!("../../../tests/fixtures/cell/packages-arm64.txt");
+
+/// The SHA-256 of the release fixture, which [`fixture_definition`] pins.
+const RELEASE_SHA256: &str = "1b9e889dd4a433f7f5cf184a8fe0fa03cc2e76c70c4527995b21e0827e00dc7d";
+
+/// The fixtures' SHA-256 digests, taken with `sha256sum` when they were
+/// written and not derived from anything in these tests. The fake below
+/// answers by matching the input against the fixtures' current bytes, so
+/// it alone would give an edited fixture its old digest;
+/// `known_digests_are_the_fixtures_own` checks each digest against the
+/// fixture's bytes with the host's own tool.
+const KNOWN: [(&[u8], &str); 4] = [
+    (RELEASE_TEXT, RELEASE_SHA256),
+    (
+        OTHER_RELEASE,
+        "59cac3033426cffd4a8be429562544be2f3865f80bc2a7c0a94a16d5f20461db",
+    ),
+    (
+        AMD64_PACKAGES.as_bytes(),
+        "c3ce56e1140bbce8212f9ccb869b05112cbb3c44d5a972b0d928829659775dc5",
+    ),
+    (
+        ARM64_PACKAGES.as_bytes(),
+        "0363e830e0123b7d6ccbaaebf770d4a01b0f679b85fd993172decc8321c31a5a",
+    ),
+];
+
+/// Each [`KNOWN`] digest is the SHA-256 of its fixture's bytes, as the
+/// host's `sha256sum`, or `shasum -a 256` where that is the tool, computes
+/// it: a fixture edited without its digest fails here.
+///
+/// Only on Unix, like the other tests that run a host tool.
+#[cfg(unix)]
+#[test]
+fn known_digests_are_the_fixtures_own() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    for (bytes, digest) in KNOWN {
+        let mut child = crate::Command::new("sha256sum")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .or_else(|_| {
+                crate::Command::new("shasum")
+                    .args(["-a", "256"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+            })
+            .unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        let ran = child.wait_with_output().unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        assert_eq!(
+            String::from_utf8(ran.stdout).unwrap(),
+            format!("{digest}  -\n")
+        );
+    }
+}
+
+/// What `sha256sum` prints for input none of [`KNOWN`] is: a digest no
+/// fixture has.
+const UNKNOWN: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+/// The signers `sqv` reports for a verified release.
+const SIGNERS: &[u8] = b"04B54C3CDCA79751B16BC6B5225629DF75B188BD\n";
+
+/// `sha256sum` of the step's input, for the fixtures: the step's input
+/// is measured, not the test's expectation of it.
+pub(in crate::cell) fn sha256sum(step: &Step) -> Ran {
+    let input = step.stdin.as_deref().unwrap_or_default();
+    let digest = KNOWN
+        .iter()
+        .find(|(bytes, _)| *bytes == input)
+        .map_or(UNKNOWN, |(_, digest)| digest);
+    ok(format!("{digest}  -\n").as_bytes())
+}
+
+/// The fixture index for `arch`.
+pub(in crate::cell) fn packages(arch: Arch) -> &'static str {
+    match arch {
+        Arch::Amd64 => AMD64_PACKAGES,
+        Arch::Arm64 => ARM64_PACKAGES,
+    }
+}
+
+/// The fixture snapshot's amd64 index, parsed.
+pub(in crate::cell) fn amd64_index() -> Index {
+    parse_packages(packages(Arch::Amd64).as_bytes()).unwrap()
+}
+
+/// The committed pins, with the fixture snapshot's release pinned in place
+/// of the real snapshot's.
+pub(in crate::cell) fn fixture_definition() -> Definition {
+    let mut definition = parse(include_str!("../../../cell/pins.txt")).unwrap();
+    definition.snapshot.release = Digest::parse_hex(RELEASE_SHA256).unwrap();
+    definition
+}
+
+/// What the verify step returns for a release `sqv` verified: the release
+/// text on its output and the signers on its error stream.
+fn verified(release: &[u8]) -> Ran {
+    Ran {
+        stderr: SIGNERS.to_vec(),
+        ..ok(release)
+    }
+}
+
+/// The MD5 a fixture record lists for a package: synthetic, the first half
+/// of its SHA-256.
+pub(in crate::cell) fn md5_of(sha256: &str) -> &str {
+    sha256.get(..32).unwrap()
+}
+
+/// The lines a listing of the CA package gives `members`, as `tar` lists
+/// them under the package's certificate directory.
+fn member_lines(members: &[String]) -> String {
+    members.iter().fold(String::new(), |text, member| {
+        text + "./usr/share/ca-certificates/" + member + "\n"
+    })
+}
+
+/// The scripted results of [`prepare`]'s steps once the builder has
+/// started, for a clean run against the fixture snapshot for `arch`. The
+/// measurements are not scripted: [`script_trust`] measures what the
+/// steps are given.
+pub(in crate::cell) fn trust_results(def: &Definition, arch: Arch) -> Vec<(&'static str, Ran)> {
+    let members = member_lines(&def.ca.members);
+    vec![
+        ("write sources", ok(b"")),
+        ("list sources", ok(b"cell.sources\n")),
+        ("apt-config dump", ok(DUMP.as_bytes())),
+        (
+            "fetch ca package",
+            ok(b"Get:1 https://snapshot.debian.org/archive/debian/20261120T023438Z/pool/main/c/\
+                 ca-certificates/ca-certificates_20250419_all.deb [162 kB]\n\
+                 Fetched 162 kB in 0s (1163 kB/s)\n"),
+        ),
+        (
+            "measure ca package",
+            ok(format!(
+                "{} {}  /run/ironafs-cell-ca/ca.deb\n",
+                def.ca.size, def.ca.sha256
+            )
+            .as_bytes()),
+        ),
+        (
+            "list ca members",
+            ok(format!(
+                "./\n./usr/share/ca-certificates/\n./usr/share/ca-certificates/mozilla/\n{members}\
+                 ./usr/share/doc/ca-certificates/examples/local/Local_Root_CA.crt\n"
+            )
+            .as_bytes()),
+        ),
+        ("build ca bundle", ok(b"")),
+        ("stage ca package", ok(b"")),
+        (
+            "measure ca bundle",
+            ok(format!("224449 {}  /run/ironafs-cell-trust/ca.pem\n", def.ca.bundle).as_bytes()),
+        ),
+        (
+            "apt-get update",
+            ok(b"Get:1 https://snapshot.debian.org/archive/debian/20261120T023438Z trixie InRelease [140 kB]\n\
+                 Reading package lists...\n"),
+        ),
+        ("verify release", verified(RELEASE_TEXT)),
+        ("read index", ok(packages(arch).as_bytes())),
+    ]
+}
+
+/// Scripts a builder's start from a base image the engine does not hold:
+/// the probe finds none, and the pull and the start succeed.
+pub(in crate::cell) fn script_cold_start(run: &mut FakeRun) {
+    run.script("inspect base image", no_such_image());
+    run.script_ok(&["pull image", "start builder"]);
+}
+
+/// Scripts `results` and measures the release and the index with
+/// [`sha256sum`].
+fn script_results(run: &mut FakeRun, results: Vec<(&'static str, Ran)>) {
+    for (name, ran) in results {
+        run.script(name, ran);
+    }
+    run.respond("measure release", sha256sum);
+    run.respond("measure index", sha256sum);
+}
+
+/// Scripts a clean run of [`prepare`]'s steps once the builder has
+/// started, against the fixture snapshot for `arch`.
+pub(in crate::cell) fn script_trust(run: &mut FakeRun, def: &Definition, arch: Arch) {
+    script_results(run, trust_results(def, arch));
+}
+
+/// A digest the synthetic release lists for a synthetic index.
+const SYNTHETIC: &str = "5555555555555555555555555555555555555555555555555555555555555555";
+
+/// Scripts a clean run against a synthetic snapshot whose `arch` index is
+/// `packages`, for a test whose subject is what the index holds: the
+/// release lists the index by a synthetic digest and the measurements are
+/// scripted to agree, so these runs never show the byte binding, which the
+/// fixture runs do.
+pub(in crate::cell) fn script_synthetic_trust(
+    run: &mut FakeRun,
+    def: &Definition,
+    arch: Arch,
+    packages: &str,
+) {
+    let release = format!(
+        "Suite: stable\nCodename: trixie\nSHA256:\n {SYNTHETIC} {} main/binary-{}/Packages\n",
+        packages.len(),
+        arch.debian()
+    );
+    for (name, ran) in trust_results(def, arch) {
+        let ran = match name {
+            "verify release" => verified(release.as_bytes()),
+            "read index" => ok(packages.as_bytes()),
+            _ => ran,
+        };
+        run.script(name, ran);
+    }
+    run.script(
+        "measure release",
+        ok(format!("{}  -\n", def.snapshot.release).as_bytes()),
+    );
+    run.script("measure index", ok(format!("{SYNTHETIC}  -\n").as_bytes()));
+}
+
+/// [`trust_results`] for amd64, with `name`'s result set to `ran`.
+fn trust_with(name: &'static str, ran: Ran) -> Vec<(&'static str, Ran)> {
+    let mut results = trust_results(&fixture_definition(), Arch::Amd64);
+    match results.iter_mut().find(|(step, _)| *step == name) {
+        Some(result) => result.1 = ran,
+        None => results.push((name, ran)),
+    }
+    results
+}
 
 #[test]
 fn sources_has_signed_by_and_no_trusted() {
@@ -32,11 +348,12 @@ fn apt_update_output_with_gpg_error_is_refused() {
 
     assert_eq!(
         check_apt_update(&ran),
-        Err(Failure::ArchiveNotVerified(
-            "  The following signatures couldn't be verified because the public key is not \
-             available: NO_PUBKEY 0000000000000000"
+        Err(Failure::AptReported {
+            step: "apt-get update",
+            line: "  The following signatures couldn't be verified because the public key is not \
+                   available: NO_PUBKEY 0000000000000000"
                 .to_owned()
-        ))
+        })
     );
 }
 
@@ -46,7 +363,10 @@ fn apt_update_warning_on_stdout_is_refused() {
 
     assert_eq!(
         check_apt_update(&ran),
-        Err(Failure::ArchiveNotVerified("W: some warning".to_owned()))
+        Err(Failure::AptReported {
+            step: "apt-get update",
+            line: "W: some warning".to_owned()
+        })
     );
 }
 
@@ -70,39 +390,2073 @@ fn apt_update_clean_output_is_accepted() {
     assert_eq!(check_apt_update(&ran), Ok(()));
 }
 
-#[test]
-fn prepare_records_the_base_image_before_pulling() {
-    let definition = parse(include_str!("../../../cell/pins.txt")).unwrap();
+/// Scripts a clean trust run against the committed amd64 pins.
+fn script_committed_trust(run: &mut FakeRun) {
+    script_trust(run, &fixture_definition(), Arch::Amd64);
+}
+
+/// The committed amd64 base image, by its platform digest.
+const BASE: &str = "docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99";
+
+const BUILDER: &str = "ironafs-cell-r1-builder";
+
+/// What the engine reports for a base image it holds.
+fn present() -> Ran {
+    ok(b"linux/amd64\n")
+}
+
+/// A run directory under a fresh target, holding a key file.
+fn keyed_run_dir(name: &str) -> (PathBuf, RunDir) {
     let target = std::env::temp_dir().join(format!(
-        "ironafs-xtask-cell-archive-base-{}",
+        "ironafs-xtask-cell-archive-{name}-{}",
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&target);
     let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
-    let mut run = FakeRun::default();
-    run.script("pull image", failed(1, b"Error: interrupted\n"));
+    fs::create_dir(dir.root.join("keys")).unwrap();
+    fs::write(dir.root.join("keys").join("rxkad.keytab"), b"key").unwrap();
+    (target, dir)
+}
 
-    let result = prepare(
+/// Prepares the amd64 builder, then tears down from the state reloaded
+/// from disk, as a later `cell down` after an interruption would.
+fn prepare_then_teardown_from_disk(
+    run: &mut FakeRun,
+    dir: &RunDir,
+) -> (Result<(), Failure>, Result<(), Failure>) {
+    let definition = fixture_definition();
+    let prepared = prepare(
+        run,
+        &definition,
+        Arch::Amd64,
+        dir,
+        &mut State::default(),
+        BUILDER,
+    )
+    .map(|_| ());
+    let recorded = State::load(dir).unwrap();
+    (prepared, teardown(run, dir, &recorded))
+}
+
+fn removals(run: &FakeRun) -> Vec<Vec<OsString>> {
+    run.steps
+        .iter()
+        .filter(|step| step.name.starts_with("remove "))
+        .map(|step| step.args.clone())
+        .collect()
+}
+
+fn os(args: &[&str]) -> Vec<OsString> {
+    args.iter().map(OsString::from).collect()
+}
+
+#[test]
+fn prepare_inspects_the_exact_base_reference_first() {
+    let (target, dir) = keyed_run_dir("inspect-args");
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", present());
+    run.script("start builder", ok(b""));
+    script_committed_trust(&mut run);
+    run.script("remove container", ok(b""));
+
+    let _ = prepare_then_teardown_from_disk(&mut run, &dir);
+
+    assert_eq!(
+        run.steps[0].args,
+        os(&[
+            "image",
+            "inspect",
+            "--format",
+            "{{.Os}}/{{.Architecture}}",
+            BASE
+        ])
+    );
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn warm_base_image_survives_a_successful_run() {
+    let (target, dir) = keyed_run_dir("warm-ok");
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", present());
+    run.script("start builder", ok(b""));
+    script_committed_trust(&mut run);
+    run.script("remove container", ok(b""));
+
+    let (prepared, torn_down) = prepare_then_teardown_from_disk(&mut run, &dir);
+
+    assert_eq!(prepared, Ok(()));
+    assert_eq!(torn_down, Ok(()));
+    // The image was already there, so it is neither pulled nor removed.
+    assert_eq!(
+        run.names(),
+        [
+            &["inspect base image", "start builder"][..],
+            &TRUST_STEPS,
+            &["remove container"]
+        ]
+        .concat()
+    );
+    assert_eq!(removals(&run), [os(&["rm", "-f", BUILDER])]);
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    assert!(!dir.root.exists());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn warm_base_image_survives_a_builder_failure() {
+    let steps = trust_results(&fixture_definition(), Arch::Amd64);
+    for failing in ["start builder"].into_iter().chain(TRUST_STEPS) {
+        let (target, dir) = keyed_run_dir("warm-fail");
+        let mut run = FakeRun::strict();
+        run.script("inspect base image", present());
+        run.respond("measure release", sha256sum);
+        run.respond("measure index", sha256sum);
+        for step in ["start builder"].into_iter().chain(TRUST_STEPS) {
+            if step == failing {
+                run.script(step, failed(100, b"E: failed\n"));
+                break;
+            }
+            if let Some((_, ran)) = steps.iter().find(|(name, _)| *name == step) {
+                run.script(step, ran.clone());
+            } else if step == "start builder" {
+                run.script(step, ok(b""));
+            }
+        }
+        run.script("remove container", ok(b""));
+
+        let (prepared, torn_down) = prepare_then_teardown_from_disk(&mut run, &dir);
+
+        assert!(
+            matches!(prepared, Err(Failure::Step { name, .. }) if name == failing),
+            "{failing}: {prepared:?}"
+        );
+        assert_eq!(torn_down, Ok(()));
+        assert_eq!(removals(&run), [os(&["rm", "-f", BUILDER])], "{failing}");
+        assert_eq!(run.unused(), Vec::<&str>::new());
+        assert!(!dir.root.exists());
+        fs::remove_dir_all(&target).unwrap();
+    }
+}
+
+#[test]
+fn cold_base_image_pulled_by_the_run_is_removed_once() {
+    let (target, dir) = keyed_run_dir("cold-ok");
+    let mut run = FakeRun::strict();
+    script_cold_start(&mut run);
+    script_committed_trust(&mut run);
+    run.script("remove container", ok(b""));
+    run.script("remove image", ok(b""));
+
+    let (prepared, torn_down) = prepare_then_teardown_from_disk(&mut run, &dir);
+
+    assert_eq!(prepared, Ok(()));
+    assert_eq!(torn_down, Ok(()));
+    assert_eq!(
+        run.names(),
+        [
+            &["inspect base image", "pull image", "start builder"][..],
+            &TRUST_STEPS,
+            &["remove container", "remove image"]
+        ]
+        .concat()
+    );
+    assert_eq!(
+        removals(&run),
+        [os(&["rm", "-f", BUILDER]), os(&["rmi", BASE])]
+    );
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    assert!(!dir.root.exists());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn cold_pull_failing_before_the_reference_appears_is_torn_down() {
+    let (target, dir) = keyed_run_dir("cold-before");
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", no_such_image());
+    run.script("pull image", failed(1, b"Error: network is unreachable\n"));
+    // Nothing was pulled, so the engine reports the image already gone.
+    run.script("remove image", no_such_image());
+
+    let definition = parse(include_str!("../../../cell/pins.txt")).unwrap();
+    let prepared = prepare(
         &mut run,
         &definition,
         Arch::Amd64,
         &dir,
         &mut State::default(),
-        "ironafs-cell-r1-builder",
+        BUILDER,
     );
+    // Ownership was written before the pull, so an interruption here is
+    // recovered from the file alone.
+    assert_eq!(
+        fs::read_to_string(dir.root.join("state.txt")).unwrap(),
+        format!("pulled {BASE}\n")
+    );
+    let torn_down = teardown(&mut run, &dir, &State::load(&dir).unwrap());
 
     assert!(matches!(
-        result,
+        prepared,
         Err(Failure::Step {
             name: "pull image",
             ..
         })
     ));
-    // A pull that fails or is interrupted part-way is still torn down.
+    assert_eq!(torn_down, Ok(()));
+    assert_eq!(removals(&run), [os(&["rmi", BASE])]);
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    assert!(!dir.root.exists());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn cold_pull_interrupted_after_the_reference_appears_is_removed() {
+    let (target, dir) = keyed_run_dir("cold-after");
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", no_such_image());
+    run.script("pull image", failed(130, b"interrupted\n"));
+    run.script("remove image", ok(b""));
+
+    let (prepared, torn_down) = prepare_then_teardown_from_disk(&mut run, &dir);
+
+    assert!(matches!(
+        prepared,
+        Err(Failure::Step {
+            name: "pull image",
+            ..
+        })
+    ));
+    assert_eq!(torn_down, Ok(()));
+    assert_eq!(removals(&run), [os(&["rmi", BASE])]);
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    assert!(!dir.root.exists());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn base_image_probe_failure_takes_no_ownership_and_pulls_nothing() {
+    let (target, dir) = keyed_run_dir("probe-fails");
+    let mut run = FakeRun::strict();
+    run.script(
+        "inspect base image",
+        failed(
+            1,
+            b"Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n",
+        ),
+    );
+
+    let (prepared, torn_down) = prepare_then_teardown_from_disk(&mut run, &dir);
+
+    assert_eq!(
+        prepared,
+        Err(Failure::Step {
+            name: "inspect base image",
+            code: Some(1),
+            detail: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock".to_owned(),
+        })
+    );
+    assert_eq!(torn_down, Ok(()));
+    assert_eq!(run.names(), ["inspect base image"]);
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn base_image_of_another_platform_stops_before_any_builder() {
+    let (target, dir) = keyed_run_dir("wrong-platform");
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", ok(b"linux/arm64\n"));
+
+    let (prepared, torn_down) = prepare_then_teardown_from_disk(&mut run, &dir);
+
+    assert_eq!(
+        prepared,
+        Err(Failure::WrongPlatform {
+            image: BASE.to_owned(),
+            wanted: "linux/amd64".to_owned(),
+            found: "linux/arm64".to_owned(),
+        })
+    );
+    assert_eq!(torn_down, Ok(()));
+    assert_eq!(run.names(), ["inspect base image"]);
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn ownership_not_written_means_nothing_is_pulled() {
+    let (target, dir) = keyed_run_dir("unwritten");
+    // The state file cannot be written once the run directory is gone.
+    fs::remove_dir_all(&dir.root).unwrap();
+    let definition = parse(include_str!("../../../cell/pins.txt")).unwrap();
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", no_such_image());
+    let mut state = State::default();
+
+    let prepared = prepare(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut state,
+        BUILDER,
+    );
+
+    assert!(matches!(prepared, Err(Failure::Io { .. })), "{prepared:?}");
+    assert_eq!(run.names(), ["inspect base image"]);
+    // Nothing unwritten is torn down later either.
+    assert_eq!(state, State::default());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn failed_base_removal_is_reported_after_the_rest_and_retried() {
+    let (target, dir) = keyed_run_dir("removal-fails");
+    let mut run = FakeRun::strict();
+    script_cold_start(&mut run);
+    script_committed_trust(&mut run);
+    run.script("remove container", ok(b""));
+    run.script(
+        "remove image",
+        failed(1, b"Error: image is in use by a container\n"),
+    );
+
+    let (prepared, torn_down) = prepare_then_teardown_from_disk(&mut run, &dir);
+
+    assert_eq!(prepared, Ok(()));
+    assert_eq!(
+        torn_down,
+        Err(Failure::Teardown(vec![Failure::Step {
+            name: "remove image",
+            code: Some(1),
+            detail: "Error: image is in use by a container".to_owned(),
+        }]))
+    );
+    assert_eq!(
+        removals(&run),
+        [os(&["rm", "-f", BUILDER]), os(&["rmi", BASE])]
+    );
+    assert!(!dir.root.join("keys").exists());
     assert_eq!(
         fs::read_to_string(dir.root.join("state.txt")).unwrap(),
-        "image docker.io/library/debian@sha256:\
-         bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99\n"
+        format!("pulled {BASE}\n")
     );
+
+    // A retry removes only what remains, then the run directory.
+    run.script("remove image", ok(b""));
+    assert_eq!(
+        teardown(&mut run, &dir, &State::load(&dir).unwrap()),
+        Ok(())
+    );
+    assert_eq!(
+        removals(&run),
+        [
+            os(&["rm", "-f", BUILDER]),
+            os(&["rmi", BASE]),
+            os(&["rmi", BASE])
+        ]
+    );
+    assert!(!dir.root.exists());
+    assert_eq!(down(&mut run, &target, Unknown::Keep), Ok(None));
+    assert_eq!(run.unused(), Vec::<&str>::new());
     fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn base_image_answer_other_than_one_platform_line_is_refused() {
+    for answer in [
+        "",
+        "\n",
+        "linux/amd64\n\n",
+        "linux/amd64\r\n",
+        "linux/amd64\nlinux/amd64\n",
+        "linux",
+        "linux/",
+        "/amd64",
+        "linux/amd64/v8",
+        "Linux/AMD64",
+        " linux/amd64",
+    ] {
+        let (target, dir) = keyed_run_dir("answer-shape");
+        let mut run = FakeRun::strict();
+        run.script("inspect base image", ok(answer.as_bytes()));
+
+        let (prepared, torn_down) = prepare_then_teardown_from_disk(&mut run, &dir);
+
+        assert_eq!(
+            prepared,
+            Err(Failure::UnexpectedOutput {
+                step: "inspect base image",
+                line: 1,
+            }),
+            "{answer:?}"
+        );
+        assert_eq!(torn_down, Ok(()));
+        assert_eq!(run.names(), ["inspect base image"], "{answer:?}");
+        fs::remove_dir_all(&target).unwrap();
+    }
+}
+
+#[test]
+fn base_image_answer_without_a_final_newline_is_read() {
+    let (target, dir) = keyed_run_dir("no-newline");
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", ok(b"linux/amd64"));
+    run.script("start builder", ok(b""));
+    script_committed_trust(&mut run);
+    run.script("remove container", ok(b""));
+
+    let (prepared, torn_down) = prepare_then_teardown_from_disk(&mut run, &dir);
+
+    assert_eq!(prepared, Ok(()));
+    assert_eq!(torn_down, Ok(()));
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+/// Prepares the committed amd64 builder, the base image already held,
+/// against `results` for the steps after the builder starts.
+fn prepare_with(name: &str, results: Vec<(&'static str, Ran)>) -> (FakeRun, Result<(), Failure>) {
+    let (target, dir) = keyed_run_dir(name);
+    let mut run = FakeRun::default();
+    run.script("inspect base image", present());
+    run.script("start builder", ok(b""));
+    script_results(&mut run, results);
+    let prepared = prepare(
+        &mut run,
+        &fixture_definition(),
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+        BUILDER,
+    )
+    .map(|_| ());
+    fs::remove_dir_all(&target).unwrap();
+    (run, prepared)
+}
+
+/// The steps run after `last`, which must have run.
+#[track_caller]
+fn stopped_after(run: &FakeRun, last: &str) {
+    assert_eq!(run.names().last(), Some(&last), "{:?}", run.names());
+}
+
+#[test]
+fn prepare_returns_the_verified_index() {
+    let definition = fixture_definition();
+    let (target, dir) = keyed_run_dir("index");
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", present());
+    run.script("start builder", ok(b""));
+    script_committed_trust(&mut run);
+
+    let index = prepare(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+        BUILDER,
+    )
+    .unwrap();
+
+    let kdc = index.get("krb5-kdc", "1.21.3-5+deb13u1", "amd64").unwrap();
+    assert_eq!(
+        kdc.sha256,
+        Some(
+            Digest::parse_hex("5533f05f8d20cee3e5441b5934f131a3b5b0487c7c1818680f175cbe8c7ea7c1")
+                .unwrap()
+        )
+    );
+    assert_eq!(kdc.size, 190_828);
+    assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn write_sources_removes_every_other_source() {
+    assert!(
+        super::WRITE_SOURCES.contains("rm -rf /etc/apt/sources.list /etc/apt/sources.list.d\n")
+    );
+    assert!(super::LIST_SOURCES.contains("ls -A sources.list.d/"));
+}
+
+/// Runs [`LIST_SOURCES`] with `sh` against a fresh configuration
+/// directory that `plant` fills, and returns its result.
+#[cfg(unix)]
+fn list_sources_in(test: &str, plant: fn(&Path)) -> std::process::Output {
+    let (root, etc) = scratch_with(test, "apt");
+    plant(&etc);
+    let ran = run_script(super::LIST_SOURCES, super::SET_ETC, &etc, &[], &root);
+    fs::remove_dir_all(&root).unwrap();
+    ran
+}
+
+#[cfg(unix)]
+#[test]
+fn list_sources_without_a_parts_directory_lists_nothing_there() {
+    let ran = list_sources_in("sources-no-parts", |_| {});
+
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(String::from_utf8(ran.stdout).unwrap(), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn list_sources_lists_the_list_file_and_every_part_hidden_or_not() {
+    let ran = list_sources_in("sources-parts", |etc| {
+        fs::write(etc.join("sources.list"), b"deb x").unwrap();
+        fs::create_dir(etc.join("sources.list.d")).unwrap();
+        fs::write(etc.join("sources.list.d").join(".hidden.list"), b"deb x").unwrap();
+    });
+
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(
+        String::from_utf8(ran.stdout).unwrap(),
+        "sources.list\n.hidden.list\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn list_sources_parts_directory_that_cannot_be_listed_fails() {
+    // A link to nowhere: there is something at the path, and `ls` cannot
+    // list it, whoever runs the test.
+    let ran = list_sources_in("sources-dangling", |etc| {
+        std::os::unix::fs::symlink(etc.join("missing"), etc.join("sources.list.d")).unwrap();
+    });
+
+    assert!(!ran.status.success(), "{ran:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn list_sources_parts_path_that_is_a_file_fails() {
+    let ran = list_sources_in("sources-file", |etc| {
+        fs::write(etc.join("sources.list.d"), b"deb x").unwrap();
+    });
+
+    assert!(!ran.status.success(), "{ran:?}");
+}
+
+#[test]
+fn list_sources_names_its_directory_once() {
+    assert_eq!(super::SET_ETC, "etc=/etc/apt\n");
+    assert!(super::LIST_SOURCES.starts_with(super::SET_ETC));
+    assert_eq!(super::LIST_SOURCES.matches("/etc/apt").count(), 1);
+}
+
+#[test]
+fn check_sources_accepts_only_the_cell_source() {
+    assert_eq!(check_sources("cell.sources\n", &[CELL_SOURCE]), Ok(()));
+    for listing in [
+        "",
+        "cell.sources\ndebian.sources\n",
+        "sources.list\ncell.sources\n",
+        "other.list\n",
+    ] {
+        assert_eq!(
+            check_sources(listing, &[CELL_SOURCE]),
+            Err(Failure::OtherSources(
+                listing.lines().map(str::to_owned).collect()
+            )),
+            "{listing:?}"
+        );
+    }
+}
+
+#[test]
+fn check_sources_with_none_expected_refuses_any_source() {
+    assert_eq!(check_sources("", &[]), Ok(()));
+    for listing in ["cell.sources\n", "sources.list\n", ".hidden.list\n"] {
+        assert_eq!(
+            check_sources(listing, &[]),
+            Err(Failure::OtherSources(
+                listing.lines().map(str::to_owned).collect()
+            )),
+            "{listing:?}"
+        );
+    }
+}
+
+#[test]
+fn prepare_with_another_source_stops_before_any_fetch() {
+    let (run, prepared) = prepare_with(
+        "other-source",
+        trust_with("list sources", ok(b"cell.sources\nextra.sources\n")),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::OtherSources(vec![
+            "cell.sources".to_owned(),
+            "extra.sources".to_owned()
+        ]))
+    );
+    stopped_after(&run, "list sources");
+}
+
+#[test]
+fn check_apt_config_accepts_the_image_dump() {
+    assert_eq!(check_apt_config("apt-config dump", DUMP), Ok(()));
+}
+
+#[test]
+fn check_apt_config_refuses_weakened_tls_or_signatures() {
+    for line in [
+        "Acquire::https::Verify-Peer \"false\";",
+        "Acquire::https::snapshot.debian.org::Verify-Host \"0\";",
+        "Acquire::http::Proxy \"http://proxy.invalid:3128\";",
+        "Acquire::https::Proxy::snapshot.debian.org \"DIRECT\";",
+        "Acquire::https::CaInfo \"/tmp/other.pem\";",
+        "Acquire::https::SslCert \"/tmp/client.pem\";",
+        "Acquire::AllowInsecureRepositories \"1\";",
+        "APT::Get::AllowUnauthenticated \"true\";",
+        "Dir::Etc::sourceparts \"/tmp/sources\";",
+        "Dir::Etc::sourcelist \"/tmp/sources.list\";",
+        "Acquire::https::CaPath \"/etc/ssl/certs\";",
+        "Acquire::https::CrlFile \"/tmp/crl.pem\";",
+        "Acquire::https::IssuerCert \"/tmp/issuer.pem\";",
+        "Acquire::https::SslKey \"/tmp/client.key\";",
+        "Acquire::https::SslForceVersion \"TLSv1\";",
+        "Acquire::AllowDowngradeToInsecureRepositories \"1\";",
+        "Acquire::AllowWeakRepositories \"yes\";",
+        "Dir \"/tmp/root/\";",
+        "Dir::Etc \"tmp/apt\";",
+        "Dir::State \"tmp/state\";",
+        "Dir::State::lists \"/tmp/lists/\";",
+        "Dir::Cache \"tmp/cache\";",
+        "Dir::Cache::archives \"/tmp/archives/\";",
+        // apt's keys are not case-sensitive.
+        "dir::etc::sourceparts \"/tmp/sources\";",
+        "DIR::STATE::LISTS \"/tmp/lists/\";",
+        // Paths are: this is another directory.
+        "Dir::State::lists \"LISTS/\";",
+        // A hook the pinned image does not have, or another command in
+        // one it has.
+        "APT::Update::Pre-Invoke:: \"/tmp/hook\";",
+        "APT::Update::Post-Invoke-Success:: \"/tmp/hook\";",
+        "DPkg::Pre-Invoke:: \"/tmp/hook\";",
+        "dpkg::post-invoke:: \"/tmp/hook\";",
+        "DPkg::Pre-Install-Pkgs:: \"/tmp/hook\";",
+        // A root, or a directory setting one tool reads in place of the
+        // base ones.
+        "RootDir \"/tmp/root/\";",
+        "rootdir \"/\";",
+        "Binary::apt-get::RootDir \"/tmp/root/\";",
+        "Binary::apt-get::Dir::State::lists \"/tmp/lists/\";",
+        "Binary::apt::Dir \"/tmp/\";",
+        "binary::apt-get::dir::etc::sourceparts \"sources.list.d\";",
+        "Binary::apt-helper::Dir::Cache::archives \"archives/\";",
+    ] {
+        assert_eq!(
+            check_apt_config("apt-config dump", &format!("{DUMP}{line}\n")),
+            Err(Failure::AptConfig(key_of(line))),
+            "{line}"
+        );
+    }
+}
+
+/// The key of an `apt-config dump` line, which a refusal names.
+pub(in crate::cell) fn key_of(line: &str) -> String {
+    line.split_once(" \"").unwrap().0.to_owned()
+}
+
+#[test]
+fn check_apt_config_refusal_names_the_key_never_its_value() {
+    // A proxy URL may carry a user and a password: the refusal is shown
+    // in the command's output, so it names the setting, not what it holds.
+    let line = "Acquire::http::Proxy \"http://cell-user:planted-password@proxy.invalid:3128\";";
+
+    let shown = check_apt_config("apt-config dump", &format!("{DUMP}{line}\n"))
+        .unwrap_err()
+        .to_string();
+
+    assert!(!shown.contains("planted-password"), "{shown}");
+    assert!(!shown.contains("proxy.invalid"), "{shown}");
+    assert!(shown.contains("Acquire::http::Proxy"), "{shown}");
+}
+
+#[test]
+fn check_apt_config_refuses_named_children_of_hook_lists() {
+    // apt runs the values of a hook list's named children as well as of
+    // its anonymous entries, so a named child is a hook too.
+    for line in [
+        "APT::Update::Pre-Invoke::x \"/tmp/hook\";",
+        "APT::Update::Post-Invoke::cleanup \"/tmp/hook\";",
+        "APT::Update::Post-Invoke-Success::x \"/tmp/hook\";",
+        "DPkg::Pre-Invoke::x \"/tmp/hook\";",
+        "DPkg::Post-Invoke::x \"/tmp/hook\";",
+        "DPkg::Pre-Install-Pkgs::x \"/tmp/hook\";",
+        "dpkg::POST-INVOKE::X \"/tmp/hook\";",
+        "Binary::apt::DPkg::Post-Invoke::x \"/tmp/hook\";",
+        // The image's own command under a named child is not the image's
+        // hook: only the exact entries are.
+        "DPkg::Post-Invoke::x \"rm -f /var/cache/apt/archives/*.deb \
+         /var/cache/apt/archives/partial/*.deb /var/cache/apt/*.bin || true\";",
+    ] {
+        assert_eq!(
+            check_apt_config("apt-config dump", &format!("{DUMP}{line}\n")),
+            Err(Failure::AptConfig(key_of(line))),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn check_apt_config_refuses_a_dump_without_a_directory_setting() {
+    assert_eq!(
+        check_apt_config("apt-config dump", ""),
+        Err(Failure::AptUnset("Dir"))
+    );
+    let without_lists = DUMP.replace("Dir::State::lists \"lists/\";\n", "");
+    assert_eq!(
+        check_apt_config("apt-config dump", &without_lists),
+        Err(Failure::AptUnset("Dir::State::lists"))
+    );
+}
+
+#[test]
+fn check_apt_config_unset_directory_is_reported_as_unset() {
+    assert_eq!(
+        check_apt_config("apt-config dump", "")
+            .unwrap_err()
+            .to_string(),
+        "the image's apt configuration does not set Dir, which the cell requires at its default"
+    );
+}
+
+#[test]
+fn check_apt_config_reads_keys_without_regard_to_case() {
+    let dump = DUMP
+        .replace("Dir::State::lists ", "dir::state::LISTS ")
+        .replace("DPkg::Post-Invoke:: ", "dpkg::post-invoke:: ");
+
+    assert_eq!(check_apt_config("apt-config dump", &dump), Ok(()));
+}
+
+#[test]
+fn prepare_config_probe_printing_on_stderr_stops_before_any_fetch() {
+    let ran = Ran {
+        stderr: b"W: Unable to read /etc/apt/apt.conf.d/x - open (13: Permission denied)\n"
+            .to_vec(),
+        ..ok(DUMP.as_bytes())
+    };
+    let (run, prepared) = prepare_with("config-stderr", trust_with("apt-config dump", ran));
+
+    assert_eq!(
+        prepared,
+        Err(Failure::Stderr {
+            step: "apt-config dump",
+            line: "W: Unable to read /etc/apt/apt.conf.d/x - open (13: Permission denied)"
+                .to_owned()
+        })
+    );
+    stopped_after(&run, "apt-config dump");
+}
+
+#[test]
+fn check_apt_config_accepts_verification_left_on() {
+    let dump = format!(
+        "{DUMP}Acquire::https::Verify-Peer \"true\";\nAcquire::https::Verify-Host \"1\";\n"
+    );
+
+    assert_eq!(check_apt_config("apt-config dump", &dump), Ok(()));
+}
+
+#[test]
+fn check_apt_config_unreadable_line_reports_unexpected_output() {
+    assert_eq!(
+        check_apt_config("apt-config dump", "Dir \"/\";\nnot a setting\n"),
+        Err(Failure::UnexpectedOutput {
+            step: "apt-config dump",
+            line: 2
+        })
+    );
+}
+
+#[test]
+fn prepare_with_weakened_apt_config_stops_before_any_fetch() {
+    let dump = format!("{DUMP}Acquire::https::Verify-Peer \"false\";\n");
+    let (run, prepared) = prepare_with(
+        "weak-config",
+        trust_with("apt-config dump", ok(dump.as_bytes())),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::AptConfig("Acquire::https::Verify-Peer".to_owned()))
+    );
+    stopped_after(&run, "apt-config dump");
+}
+
+#[test]
+fn prepare_unreadable_apt_config_names_the_dump_step() {
+    let dump = format!("{DUMP}not a setting\n");
+    let (run, prepared) = prepare_with(
+        "unreadable-config",
+        trust_with("apt-config dump", ok(dump.as_bytes())),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::UnexpectedOutput {
+            step: "apt-config dump",
+            line: DUMP.lines().count() + 1,
+        })
+    );
+    stopped_after(&run, "apt-config dump");
+}
+
+#[test]
+fn prepare_fetches_the_pinned_ca_package_without_trusting_the_transport() {
+    let (run, prepared) = prepare_with(
+        "fetch-args",
+        trust_results(&fixture_definition(), Arch::Amd64),
+    );
+
+    assert_eq!(prepared, Ok(()));
+    let fetch = run.step("fetch ca package");
+    assert_eq!(
+        fetch.args[fetch.args.len() - 4..],
+        os(&[
+            "snapshot.debian.org",
+            "https://snapshot.debian.org/archive/debian/20261120T023438Z/pool/main/c/\
+             ca-certificates/ca-certificates_20250419_all.deb",
+            "ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184",
+            "161704",
+        ])
+    );
+    assert_eq!(
+        run.step("stage ca package").args,
+        os(&[
+            "exec",
+            BUILDER,
+            "sh",
+            "-c",
+            super::STAGE,
+            "sh",
+            "/var/cache/ironafs-cell-ca",
+            "/run/ironafs-cell-ca",
+        ])
+    );
+    assert_eq!(
+        run.step("measure ca package").args,
+        os(&[
+            "exec",
+            BUILDER,
+            "sh",
+            "-c",
+            &format!("{}{}", super::LIST_STAGED, super::MEASURE),
+            "sh",
+            "/run/ironafs-cell-ca",
+        ])
+    );
+}
+
+#[test]
+fn prepare_staged_ca_download_holding_another_file_is_refused() {
+    let definition = fixture_definition();
+    let measured = format!(
+        "{} {}  /run/ironafs-cell-ca/ca.deb\n1 {}  /run/ironafs-cell-ca/.planted\n",
+        definition.ca.size, definition.ca.sha256, definition.ca.sha256
+    );
+    let (run, prepared) = prepare_with(
+        "ca-extra",
+        trust_with("measure ca package", ok(measured.as_bytes())),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::Ca(CaError::Staged {
+            files: vec!["ca.deb".to_owned(), ".planted".to_owned()]
+        }))
+    );
+    stopped_after(&run, "measure ca package");
+}
+
+#[test]
+fn list_staged_names_every_entry_hidden_or_not() {
+    let list = super::LIST_STAGED;
+
+    assert!(
+        list.contains("for path in \"$dir\"/* \"$dir\"/.[!.]* \"$dir\"/..?*; do\n"),
+        "{list}"
+    );
+    assert!(list.contains("set -- \"$@\" \"$path\"\n"), "{list}");
+}
+
+#[test]
+fn stage_script_refuses_a_linked_or_missing_directory() {
+    let stage = super::STAGE;
+
+    // Every directory on the way to the download and to the copy is
+    // checked for a link before anything is removed or created.
+    assert!(
+        stage.contains(
+            "for dir in \"$from\" \"$(dirname -- \"$to\")\"; do\n    \
+             while [ \"$dir\" != / ]; do\n        \
+             if [ -L \"$dir\" ]; then\n"
+        ),
+        "{stage}"
+    );
+    assert!(
+        stage.contains(
+            "if [ ! -d \"$from\" ]; then\n    printf '%s\\n' \"$from\"\n    exit 0\nfi\n"
+        ),
+        "{stage}"
+    );
+    let checks = stage.find("while [ \"$dir\" != / ]").unwrap();
+    assert!(checks < stage.find("rm -rf -- \"$to\"").unwrap(), "{stage}");
+}
+
+#[test]
+fn prepare_ca_download_holding_a_link_or_special_file_is_refused_before_measuring() {
+    let (run, prepared) = prepare_with(
+        "ca-link",
+        trust_with(
+            "stage ca package",
+            ok(b"/var/cache/ironafs-cell-ca/ca.deb\n"),
+        ),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::NotRegular(vec![
+            "/var/cache/ironafs-cell-ca/ca.deb".to_owned()
+        ]))
+    );
+    stopped_after(&run, "stage ca package");
+}
+
+#[test]
+fn stage_script_copies_into_a_fresh_private_directory_and_checks_the_copies() {
+    let stage = super::STAGE;
+
+    assert!(
+        stage.contains("rm -rf -- \"$to\"\nmkdir -m 0700 -- \"$to\"\n"),
+        "{stage}"
+    );
+    assert!(stage.contains("cp -P -- \"$path\" \"$to\"/\n"), "{stage}");
+    assert!(
+        stage.contains("if [ -L \"$path\" ] || [ ! -f \"$path\" ]; then"),
+        "{stage}"
+    );
+    // The copies are checked in the private directory, where nothing but
+    // root can change them.
+    assert!(stage.contains("for path in \"$to\"/*"), "{stage}");
+}
+
+#[test]
+fn prepare_ca_fetch_warning_is_refused() {
+    let mut warned = ok(b"");
+    warned.stderr = b"W: Download is performed unsandboxed as root\n".to_vec();
+    let (run, prepared) = prepare_with("fetch-warning", trust_with("fetch ca package", warned));
+
+    assert_eq!(
+        prepared,
+        Err(Failure::AptReported {
+            step: "fetch ca package",
+            line: "W: Download is performed unsandboxed as root".to_owned()
+        })
+    );
+    stopped_after(&run, "fetch ca package");
+}
+
+#[test]
+fn prepare_ca_package_other_than_pinned_is_refused_before_extraction() {
+    let definition = fixture_definition();
+    let other = Digest([7; 32]);
+    for (size, sha256) in [
+        (definition.ca.size + 1, definition.ca.sha256),
+        (definition.ca.size, other),
+    ] {
+        let measured = format!("{size} {sha256}  /run/ironafs-cell-ca/ca.deb\n");
+        let (run, prepared) = prepare_with(
+            "ca-package",
+            trust_with("measure ca package", ok(measured.as_bytes())),
+        );
+
+        assert_eq!(
+            prepared,
+            Err(Failure::Ca(CaError::Package {
+                expected: (definition.ca.size, definition.ca.sha256),
+                found: (size, sha256),
+            }))
+        );
+        stopped_after(&run, "measure ca package");
+    }
+}
+
+#[test]
+fn prepare_ca_members_other_than_pinned_are_refused_before_the_bundle() {
+    let definition = fixture_definition();
+    let listing = member_lines(&definition.ca.members[1..])
+        + "./usr/share/ca-certificates/mozilla/Planted_Root.crt\n";
+    let (run, prepared) = prepare_with(
+        "ca-members",
+        trust_with("list ca members", ok(listing.as_bytes())),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::Ca(CaError::Members {
+            missing: vec!["mozilla/ACCVRAIZ1.crt".to_owned()],
+            extra: vec!["mozilla/Planted_Root.crt".to_owned()],
+        }))
+    );
+    stopped_after(&run, "list ca members");
+}
+
+#[test]
+fn prepare_builds_the_bundle_from_the_pinned_members_in_order() {
+    let definition = fixture_definition();
+    let (run, _) = prepare_with(
+        "bundle-args",
+        trust_results(&fixture_definition(), Arch::Amd64),
+    );
+
+    let build = run.step("build ca bundle");
+    let members: Vec<OsString> = definition.ca.members.iter().map(OsString::from).collect();
+    assert_eq!(build.args[build.args.len() - members.len()..], members);
+}
+
+#[test]
+fn prepare_bundle_with_other_digest_is_refused_before_the_update() {
+    let definition = fixture_definition();
+    let measured = format!(
+        "224449 {}  /run/ironafs-cell-trust/ca.pem\n",
+        Digest([7; 32])
+    );
+    let (run, prepared) = prepare_with(
+        "ca-bundle",
+        trust_with("measure ca bundle", ok(measured.as_bytes())),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::Ca(CaError::Bundle {
+            expected: definition.ca.bundle,
+            found: Digest([7; 32]),
+        }))
+    );
+    stopped_after(&run, "measure ca bundle");
+}
+
+#[test]
+fn prepare_gives_the_bundle_to_apt_for_the_snapshot_host_only() {
+    let (run, _) = prepare_with(
+        "update-args",
+        trust_results(&fixture_definition(), Arch::Amd64),
+    );
+
+    let update = run.step("apt-get update");
+    assert_eq!(
+        update.args,
+        os(&[
+            "exec",
+            BUILDER,
+            "prlimit",
+            "--fsize=268435456",
+            "apt-get",
+            "-o",
+            "Acquire::https::snapshot.debian.org::CaInfo=/run/ironafs-cell-trust/ca.pem",
+            "-o",
+            "Acquire::https::snapshot.debian.org::Verify-Peer=true",
+            "-o",
+            "Acquire::https::snapshot.debian.org::Verify-Host=true",
+            "update",
+        ])
+    );
+}
+
+#[test]
+fn apt_update_certificate_failure_is_refused() {
+    let mut ran = ok(b"");
+    ran.stderr =
+        include_bytes!("../../../tests/fixtures/cell/apt-update-certificate-error.txt").to_vec();
+
+    assert!(matches!(
+        check_apt_update(&ran),
+        Err(Failure::AptReported { step: "apt-get update", line })
+            if line.starts_with("W: Failed to fetch") && line.contains("certificate verify failed")
+    ));
+}
+
+#[test]
+fn check_apt_zero_exit_warning_names_its_step_not_a_signature_failure() {
+    let shown = check_apt(
+        "fetch ca package",
+        &ok(b"W: Download is performed unsandboxed as root\n"),
+    )
+    .unwrap_err()
+    .to_string();
+
+    assert!(shown.contains("fetch ca package"), "{shown}");
+    assert!(!shown.contains("signature"), "{shown}");
+    assert!(
+        shown.contains("W: Download is performed unsandboxed as root"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn check_apt_refuses_errors_and_notices_under_the_step_name() {
+    assert_eq!(
+        check_apt(
+            "fetch ca package",
+            &ok(b"N: Repository changed its Label\n")
+        ),
+        Err(Failure::AptReported {
+            step: "fetch ca package",
+            line: "N: Repository changed its Label".to_owned()
+        })
+    );
+    assert_eq!(
+        check_apt("fetch ca package", &failed(100, b"E: Failed to fetch\n")),
+        Err(Failure::Step {
+            name: "fetch ca package",
+            code: Some(100),
+            detail: "E: Failed to fetch".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn prepare_release_without_a_signer_is_refused_before_reading_it() {
+    let (run, prepared) = prepare_with("no-signer", trust_with("verify release", ok(RELEASE_TEXT)));
+
+    assert_eq!(prepared, Err(Failure::Index(IndexError::NoSigner)));
+    stopped_after(&run, "verify release");
+}
+
+#[test]
+fn prepare_release_with_a_diagnostic_beside_its_signers_is_refused() {
+    let ran = Ran {
+        stderr: [SIGNERS, b"warning: weak hash\n"].concat(),
+        ..ok(RELEASE_TEXT)
+    };
+    let (run, prepared) = prepare_with("signer-noise", trust_with("verify release", ran));
+
+    assert_eq!(prepared, Err(Failure::Index(IndexError::NoSigner)));
+    stopped_after(&run, "verify release");
+}
+
+#[test]
+fn prepare_release_sqv_refuses_is_a_failed_step() {
+    let (run, prepared) = prepare_with(
+        "sqv-refuses",
+        trust_with(
+            "verify release",
+            failed(1, b"Error: No acceptable signatures found\n"),
+        ),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::Step {
+            name: "verify release",
+            code: Some(1),
+            detail: "Error: No acceptable signatures found".to_owned(),
+        })
+    );
+    stopped_after(&run, "verify release");
+}
+
+#[test]
+fn prepare_reads_the_release_sqv_verified_and_the_index_once() {
+    let (run, prepared) = prepare_with(
+        "read-once",
+        trust_results(&fixture_definition(), Arch::Amd64),
+    );
+
+    assert_eq!(prepared, Ok(()));
+    let verify = run.step("verify release");
+    assert_eq!(
+        verify.args,
+        os(&[
+            "exec",
+            BUILDER,
+            "sh",
+            "-c",
+            super::VERIFY,
+            "sh",
+            "/usr/share/keyrings/debian-archive-keyring.gpg",
+            "/var/lib/apt/lists/snapshot.debian.org_archive_debian_20261120T023438Z_dists_trixie_InRelease",
+            "4194304",
+        ])
+    );
+    assert_eq!(verify.limit, super::RELEASE_LIMIT);
+    // What is measured is the output of the verifying step and of the one
+    // read of the index, byte for byte.
+    assert_eq!(
+        run.step("measure release").stdin.as_deref(),
+        Some(RELEASE_TEXT)
+    );
+    let read = run.step("read index");
+    assert_eq!(
+        read.args.last().unwrap(),
+        "/var/lib/apt/lists/snapshot.debian.org_archive_debian_20261120T023438Z_dists_trixie_main_binary-amd64_Packages"
+    );
+    assert_eq!(read.limit, AMD64_PACKAGES.len());
+    assert_eq!(
+        run.step("measure index").stdin.as_deref(),
+        Some(AMD64_PACKAGES.as_bytes())
+    );
+}
+
+#[test]
+fn verify_script_writes_the_release_into_a_fresh_private_directory() {
+    let verify = super::VERIFY;
+
+    assert!(verify.contains("dir=$(mktemp -d)\n"), "{verify}");
+    assert!(
+        verify.contains(
+            "prlimit --fsize=\"$3\" sqv --keyring \"$1\" --message --output \"$dir/Release\" \"$2\" >&2\n"
+        ),
+        "{verify}"
+    );
+    assert!(verify.contains("cat -- \"$dir/Release\"\n"), "{verify}");
+}
+
+#[test]
+fn prepare_release_other_than_pinned_is_refused_before_it_is_read() {
+    // As validly signed, for the same suite, listing the same indexes, and
+    // so the same pinned CA package: only the pin tells it apart.
+    let (run, prepared) = prepare_with(
+        "other-release",
+        trust_with("verify release", verified(OTHER_RELEASE)),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::Index(IndexError::ReleaseNotPinned {
+            expected: Digest::parse_hex(RELEASE_SHA256).unwrap(),
+            found: Digest::parse_hex(
+                "59cac3033426cffd4a8be429562544be2f3865f80bc2a7c0a94a16d5f20461db"
+            )
+            .unwrap(),
+        }))
+    );
+    stopped_after(&run, "measure release");
+}
+
+#[test]
+fn prepare_release_changed_by_a_byte_is_refused() {
+    let mut release = RELEASE_TEXT.to_vec();
+    *release.last_mut().unwrap() ^= 1;
+    let (run, prepared) = prepare_with(
+        "release-byte",
+        trust_with("verify release", verified(&release)),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::Index(IndexError::ReleaseNotPinned {
+            expected: Digest::parse_hex(RELEASE_SHA256).unwrap(),
+            found: Digest::parse_hex(UNKNOWN).unwrap(),
+        }))
+    );
+    stopped_after(&run, "measure release");
+}
+
+/// [`trust_with`] `release` verified and measured as the pinned release,
+/// for a test of what a pinned release may hold.
+fn pinned_release(release: &str) -> Vec<(&'static str, Ran)> {
+    let mut results = trust_with("verify release", verified(release.as_bytes()));
+    results.push((
+        "measure release",
+        ok(format!("{RELEASE_SHA256}  -\n").as_bytes()),
+    ));
+    results
+}
+
+#[test]
+fn prepare_release_without_an_index_entry_is_refused() {
+    let (run, prepared) = prepare_with(
+        "no-entry",
+        pinned_release("Suite: stable\nCodename: trixie\nSHA256:\n"),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::Index(IndexError::ReleaseEntry {
+            path: "main/binary-amd64/Packages".to_owned(),
+            count: 0
+        }))
+    );
+    stopped_after(&run, "measure release");
+}
+
+#[test]
+fn prepare_signed_index_size_over_the_hard_limit_is_refused_before_reading() {
+    let size = super::INDEX_LIMIT as u64 + 1;
+    let release = format!(
+        "Suite: stable\nCodename: trixie\nSHA256:\n {SYNTHETIC} {size} main/binary-amd64/Packages\n"
+    );
+    let (run, prepared) = prepare_with("index-too-large", pinned_release(&release));
+
+    assert_eq!(
+        prepared,
+        Err(Failure::Index(IndexError::TooLarge {
+            path: "main/binary-amd64/Packages".to_owned(),
+            size,
+            limit: super::INDEX_LIMIT as u64,
+        }))
+    );
+    stopped_after(&run, "measure release");
+}
+
+#[test]
+fn prepare_index_other_than_signed_is_refused_before_it_is_parsed() {
+    let signed =
+        Digest::parse_hex("c3ce56e1140bbce8212f9ccb869b05112cbb3c44d5a972b0d928829659775dc5")
+            .unwrap();
+    let size = AMD64_PACKAGES.len() as u64;
+    let mut changed = AMD64_PACKAGES.as_bytes().to_vec();
+    changed[0] ^= 0x20;
+    let shorter = AMD64_PACKAGES.get(..AMD64_PACKAGES.len() - 1).unwrap();
+    for (index, found) in [
+        (
+            changed.as_slice(),
+            (size, Digest::parse_hex(UNKNOWN).unwrap()),
+        ),
+        (
+            shorter.as_bytes(),
+            (size - 1, Digest::parse_hex(UNKNOWN).unwrap()),
+        ),
+        // Another index the same size, signed for the other architecture.
+        (
+            ARM64_PACKAGES.as_bytes(),
+            (
+                size,
+                Digest::parse_hex(
+                    "0363e830e0123b7d6ccbaaebf770d4a01b0f679b85fd993172decc8321c31a5a",
+                )
+                .unwrap(),
+            ),
+        ),
+    ] {
+        let (run, prepared) = prepare_with("index-differs", trust_with("read index", ok(index)));
+
+        assert_eq!(
+            prepared,
+            Err(Failure::Index(IndexError::IndexMismatch {
+                path: "main/binary-amd64/Packages".to_owned(),
+                expected: (size, signed),
+                found,
+            }))
+        );
+        stopped_after(&run, "measure index");
+    }
+}
+
+#[test]
+fn prepare_index_longer_than_signed_is_stopped_at_its_size() {
+    let longer = format!("{AMD64_PACKAGES}\nPackage: planted\n");
+    let (run, prepared) = prepare_with(
+        "index-longer",
+        trust_with("read index", ok(longer.as_bytes())),
+    );
+
+    assert_eq!(
+        prepared,
+        Err(Failure::OutputLimit {
+            step: "read index",
+            limit: AMD64_PACKAGES.len(),
+        })
+    );
+    stopped_after(&run, "read index");
+}
+
+#[test]
+fn prepare_index_without_the_pinned_ca_package_is_refused() {
+    let definition = fixture_definition();
+    let packages = AMD64_PACKAGES.replace(&format!("Size: {}\n", definition.ca.size), "Size: 1\n");
+    let (target, dir) = keyed_run_dir("ca-not-indexed");
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", present());
+    run.script("start builder", ok(b""));
+    script_synthetic_trust(&mut run, &definition, Arch::Amd64, &packages);
+
+    let prepared = prepare(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+        BUILDER,
+    );
+
+    assert_eq!(prepared, Err(Failure::Ca(CaError::NotInIndex)));
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn parse_sha256sum_reads_the_digest_of_standard_input() {
+    assert_eq!(
+        super::parse_sha256sum("m", &format!("{RELEASE_SHA256}  -\n")),
+        Ok(Digest::parse_hex(RELEASE_SHA256).unwrap())
+    );
+    for text in [
+        "",
+        RELEASE_SHA256,
+        &format!("{RELEASE_SHA256}  /x\n"),
+        &format!("{RELEASE_SHA256}  -\n{RELEASE_SHA256}  -\n"),
+        "abc  -\n",
+    ] {
+        assert_eq!(
+            super::parse_sha256sum("m", text),
+            Err(Failure::UnexpectedOutput { step: "m", line: 1 }),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn list_file_names_the_list_as_apt_does() {
+    assert_eq!(
+        list_file(&fixture_definition(), "dists/trixie/InRelease"),
+        "/var/lib/apt/lists/snapshot.debian.org_archive_debian_20261120T023438Z_dists_trixie_InRelease"
+    );
+}
+
+#[test]
+fn parse_measured_reads_size_digest_and_file() {
+    let digest = "ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184";
+
+    assert_eq!(
+        parse_measured(
+            "m",
+            &format!("161704 {digest}  /var/cache/ironafs-cell-ca/ca.deb\n")
+        ),
+        Ok(vec![Measured {
+            file: "ca.deb".to_owned(),
+            size: 161_704,
+            sha256: Digest::parse_hex(digest).unwrap(),
+        }])
+    );
+}
+
+#[test]
+fn parse_measured_bad_line_reports_unexpected_output() {
+    for line in [
+        "abc  /x.deb",
+        "1 abc  /x.deb",
+        "x ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184  /x.deb",
+        "1 ef590f89563aa4b46c8260d49d1cea0fc1b181d19e8df3782694706adf05c184  /dir/",
+    ] {
+        assert_eq!(
+            parse_measured("m", line),
+            Err(Failure::UnexpectedOutput { step: "m", line: 1 }),
+            "{line}"
+        );
+    }
+}
+
+/// A word of up to `max` letters and digits.
+fn word(source: &mut Source, max: usize) -> String {
+    source
+        .ascii_string(max)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect()
+}
+
+#[test]
+fn check_apt_refuses_a_diagnostic_on_either_stream_whatever_else_is_printed() {
+    Property::new("check_apt: a diagnostic on either stream is refused")
+        .require_label("on standard error", 64)
+        .require_label("on standard output", 64)
+        .require_label("among other lines", 64)
+        .check(
+            |source| {
+                let mut lines: Vec<String> = source.vec_of(0..=4, |source| {
+                    format!(
+                        "Get:{} https://snapshot.invalid {}",
+                        source.u8(),
+                        word(source, 12)
+                    )
+                });
+                let marker =
+                    *source.pick(&["W: ", "E: ", "N: ", "NO_PUBKEY", "BADSIG", "GPG error"]);
+                let line = format!("{}{marker}{}", source.pick(&["", "  "]), word(source, 8));
+                if !lines.is_empty() {
+                    source.mark_label("among other lines");
+                }
+                let at = source.usize_in(0..=lines.len());
+                lines.insert(at, line.clone());
+                let on_stderr = source.bool();
+                source.mark_label(if on_stderr {
+                    "on standard error"
+                } else {
+                    "on standard output"
+                });
+                (lines, line, on_stderr)
+            },
+            |(lines, line, on_stderr)| {
+                let text = lines
+                    .iter()
+                    .fold(String::new(), |text, line| text + line + "\n");
+                let ran = if *on_stderr {
+                    Ran {
+                        stderr: text.into_bytes(),
+                        ..ok(b"")
+                    }
+                } else {
+                    ok(text.as_bytes())
+                };
+                assert_eq!(
+                    check_apt("apt-get download", &ran),
+                    Err(Failure::AptReported {
+                        step: "apt-get download",
+                        line: line.clone()
+                    })
+                );
+            },
+        );
+}
+
+/// `lines` in an order `source` picks.
+fn shuffled(source: &mut Source, mut lines: Vec<String>) -> Vec<String> {
+    for at in (1..lines.len()).rev() {
+        let other = source.usize_in(0..=at);
+        lines.swap(at, other);
+    }
+    lines
+}
+
+/// The directory settings apt must keep, with their defaults, as the
+/// pinned image's dump holds them.
+const DEFAULT_DIRECTORIES: [(&str, &str); 8] = [
+    ("Dir", "/"),
+    ("Dir::State", "var/lib/apt"),
+    ("Dir::State::lists", "lists/"),
+    ("Dir::Cache", "var/cache/apt"),
+    ("Dir::Cache::archives", "archives/"),
+    ("Dir::Etc", "etc/apt"),
+    ("Dir::Etc::sourcelist", "sources.list"),
+    ("Dir::Etc::sourceparts", "sources.list.d"),
+];
+
+/// The image's cache cleaning hook command.
+const CLEAN: &str = "rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb \
+                     /var/cache/apt/*.bin || true";
+
+/// An accepted dump: every directory setting at its default, the image's
+/// hooks, verification left on, insecure archives refused, and settings
+/// the check does not read, with keys in any case and lines in any order.
+fn accepted_dump(source: &mut Source) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for (key, value) in DEFAULT_DIRECTORIES {
+        lines.push(format!("{} \"{value}\";", any_case(source, key)));
+    }
+    for (key, value) in [
+        ("APT::Update::Post-Invoke", ""),
+        ("APT::Update::Post-Invoke::", CLEAN),
+        ("DPkg::Post-Invoke", ""),
+        ("DPkg::Post-Invoke::", CLEAN),
+        ("DPkg::Pre-Install-Pkgs", ""),
+        (
+            "DPkg::Pre-Install-Pkgs::",
+            "/usr/sbin/dpkg-preconfigure --apt || true",
+        ),
+    ] {
+        if source.bool() {
+            source.mark_label("an image hook");
+            lines.push(format!("{} \"{value}\";", any_case(source, key)));
+        }
+    }
+    for key in [
+        "Acquire::https::Verify-Peer",
+        "Acquire::https::snapshot.debian.org::Verify-Host",
+    ] {
+        if source.bool() {
+            source.mark_label("verification set on");
+            let flag = *source.pick(&["1", "true", "yes", "on"]);
+            let value = any_case(source, flag);
+            lines.push(format!("{} \"{value}\";", any_case(source, key)));
+        }
+    }
+    for key in [
+        "Acquire::AllowInsecureRepositories",
+        "Acquire::AllowWeakRepositories",
+        "Acquire::AllowDowngradeToInsecureRepositories",
+        "APT::Get::AllowUnauthenticated",
+    ] {
+        if source.bool() {
+            source.mark_label("insecure archives set off");
+            let flag = *source.pick(&["0", "false", "no", "off"]);
+            let value = any_case(source, flag);
+            lines.push(format!("{} \"{value}\";", any_case(source, key)));
+        }
+    }
+    for _ in 0..source.usize_in(0..=4) {
+        let key = *source.pick(&[
+            "APT::Architecture",
+            "Acquire::GzipIndexes",
+            "Acquire::Retries",
+            "Binary::apt::APT::Color",
+            "Binary::apt::DPkg::Lock::Timeout",
+            "Dir::Cache::pkgcache",
+        ]);
+        source.mark_label("a setting the check does not read");
+        lines.push(format!("{key} \"{}\";", word(source, 8)));
+    }
+    shuffled(source, lines)
+}
+
+fn dump_text(lines: &[String]) -> String {
+    lines
+        .iter()
+        .fold(String::new(), |text, line| text + line + "\n")
+}
+
+#[test]
+fn check_apt_config_accepts_a_dump_that_keeps_every_check() {
+    Property::new("check_apt_config: a dump that keeps every check is accepted")
+        .require_label("an image hook", 64)
+        .require_label("verification set on", 64)
+        .require_label("insecure archives set off", 64)
+        .require_label("a setting the check does not read", 64)
+        .check(accepted_dump, |lines| {
+            assert_eq!(
+                check_apt_config("apt-config dump", &dump_text(lines)),
+                Ok(())
+            );
+        });
+}
+
+/// A dump with one setting that weakens a check, or one line that is not a
+/// setting, or a directory setting missing, and the refusal it must get.
+fn refused_dump(source: &mut Source) -> (Vec<String>, Failure) {
+    let mut lines = accepted_dump(source);
+    let value = word(source, 8);
+    let line = match source.usize_in(0..=7) {
+        0 => {
+            source.mark_label("a proxy or TLS material");
+            let key = *source.pick(&[
+                "Acquire::http::Proxy",
+                "Acquire::https::Proxy::snapshot.debian.org",
+                "Acquire::https::CaInfo",
+                "Acquire::https::CaPath",
+                "Acquire::https::CrlFile",
+                "Acquire::https::IssuerCert",
+                "Acquire::https::SslCert",
+                "Acquire::https::SslKey",
+                "Acquire::https::SslForceVersion",
+            ]);
+            format!("{} \"{value}\";", any_case(source, key))
+        }
+        1 => {
+            source.mark_label("verification off");
+            let key = *source.pick(&[
+                "Acquire::https::Verify-Peer",
+                "Acquire::https::snapshot.debian.org::Verify-Host",
+            ]);
+            let flag = *source.pick(&["0", "false", "no", "off", "", "maybe"]);
+            format!("{} \"{flag}\";", any_case(source, key))
+        }
+        2 => {
+            source.mark_label("insecure archives on");
+            let key = *source.pick(&[
+                "Acquire::AllowInsecureRepositories",
+                "Acquire::AllowWeakRepositories",
+                "Acquire::AllowDowngradeToInsecureRepositories",
+                "APT::Get::AllowUnauthenticated",
+            ]);
+            let flag = *source.pick(&["1", "true", "yes", "on", "", "maybe"]);
+            format!("{} \"{flag}\";", any_case(source, key))
+        }
+        3 => {
+            source.mark_label("a directory moved");
+            let (key, default) = *source.pick(&DEFAULT_DIRECTORIES);
+            format!("{} \"{default}x{value}\";", any_case(source, key))
+        }
+        4 => {
+            source.mark_label("a root or a tool's directory");
+            let key = *source.pick(&[
+                "RootDir",
+                "Binary::apt-get::RootDir",
+                "Binary::apt::Dir",
+                "Binary::apt-get::Dir::State::lists",
+                "Binary::apt-helper::Dir::Cache::archives",
+            ]);
+            format!("{} \"/{value}\";", any_case(source, key))
+        }
+        5 => {
+            source.mark_label("a hook the image lacks");
+            let key = *source.pick(&[
+                "APT::Update::Pre-Invoke::",
+                "APT::Update::Post-Invoke::",
+                "APT::Update::Post-Invoke-Success::",
+                "DPkg::Pre-Invoke::",
+                "DPkg::Post-Invoke::",
+                "DPkg::Pre-Install-Pkgs::",
+                "APT::Update::Pre-Invoke::named",
+                "DPkg::Post-Invoke::named",
+                "DPkg::Pre-Install-Pkgs::named::",
+            ]);
+            format!("{} \"/tmp/{value}\";", any_case(source, key))
+        }
+        6 => {
+            source.mark_label("an unreadable line");
+            let at = source.usize_in(0..=lines.len());
+            let bad = (*source.pick(&[
+                "not a setting",
+                "Dir \"/\"",
+                "Dir /;",
+                "Two words \"x\";",
+                " \"x\";",
+            ]))
+            .to_owned();
+            lines.insert(at, bad);
+            return (
+                lines,
+                Failure::UnexpectedOutput {
+                    step: "apt-config dump",
+                    line: at + 1,
+                },
+            );
+        }
+        _ => {
+            source.mark_label("a directory setting missing");
+            let (key, _) = *source.pick(&DEFAULT_DIRECTORIES);
+            let prefix = format!("{} \"", key.to_ascii_lowercase());
+            lines.retain(|line| !line.to_ascii_lowercase().starts_with(&prefix));
+            return (lines, Failure::AptUnset(key));
+        }
+    };
+    let at = source.usize_in(0..=lines.len());
+    lines.insert(at, line.clone());
+    (lines, Failure::AptConfig(key_of(&line)))
+}
+
+#[test]
+fn check_apt_config_refuses_a_dump_that_weakens_a_check() {
+    Property::new("check_apt_config: a weakened, unreadable or incomplete dump is refused")
+        .require_label("a proxy or TLS material", 10)
+        .require_label("verification off", 10)
+        .require_label("insecure archives on", 10)
+        .require_label("a directory moved", 10)
+        .require_label("a root or a tool's directory", 10)
+        .require_label("a hook the image lacks", 10)
+        .require_label("an unreadable line", 10)
+        .require_label("a directory setting missing", 10)
+        .check(refused_dump, |(lines, refusal)| {
+            assert_eq!(
+                check_apt_config("apt-config dump", &dump_text(lines)).as_ref(),
+                Err(refusal)
+            );
+        });
+}
+
+#[test]
+fn check_apt_config_any_text_gives_an_answer_not_a_panic() {
+    Property::new("check_apt_config: arbitrary text never panics")
+        .require_label("bytes changed", 64)
+        .require_label("bytes added", 64)
+        .check(
+            |source| {
+                let mut text = dump_text(&accepted_dump(source)).into_bytes();
+                let changes = source.usize_in(0..=4);
+                if changes > 0 {
+                    source.mark_label("bytes changed");
+                }
+                for _ in 0..changes {
+                    let at = source.usize_in(0..=text.len() - 1);
+                    text[at] = *source.pick(&[b'\n', b' ', b'"', b';', b':', 0xff, b'x']);
+                }
+                let added = source.bytes(0..=16);
+                if !added.is_empty() {
+                    source.mark_label("bytes added");
+                }
+                text.extend(added);
+                String::from_utf8_lossy(&text).into_owned()
+            },
+            |text| match check_apt_config("apt-config dump", text) {
+                Ok(()) | Err(Failure::AptConfig(_) | Failure::AptUnset(_)) => {}
+                Err(Failure::UnexpectedOutput { step, .. }) => assert_eq!(step, "apt-config dump"),
+                Err(other) => panic!("{other:?}"),
+            },
+        );
+}
+
+/// Measurements of distinct files, and the `MEASURE` output that prints
+/// them.
+fn measurements(source: &mut Source) -> (Vec<Measured>, Vec<String>) {
+    let count = source.usize_in(1..=6);
+    if count > 1 {
+        source.mark_label("several files");
+    }
+    let mut measured = Vec::new();
+    let mut lines = Vec::new();
+    for position in 0..count {
+        let directory = *source.pick(&["/run/ironafs-cell-packages/", "/run/ironafs-cell-ca/", ""]);
+        if directory.is_empty() {
+            source.mark_label("a bare file name");
+        }
+        let hidden = *source.pick(&["", "."]);
+        if !hidden.is_empty() {
+            source.mark_label("a hidden file");
+        }
+        let file = format!(
+            "{hidden}{position}{}",
+            source.pick(&["_1.2-3_amd64.deb", ".deb", "%3a", "+x~y"])
+        );
+        let size = source.u64();
+        let sha256 = any_digest(source);
+        lines.push(format!("{size} {sha256}  {directory}{file}"));
+        measured.push(Measured { file, size, sha256 });
+    }
+    (measured, lines)
+}
+
+#[test]
+fn parse_measured_reads_back_every_measurement() {
+    Property::new("parse_measured: every printed measurement is read back exactly")
+        .require_label("several files", 64)
+        .require_label("a bare file name", 64)
+        .require_label("a hidden file", 64)
+        .check(measurements, |(measured, lines)| {
+            assert_eq!(parse_measured("m", &dump_text(lines)), Ok(measured.clone()));
+        });
+}
+
+/// The ways [`parse_measured_refuses_a_line_that_is_not_a_measurement`]
+/// spoils a line, in the order its generator picks them.
+const MEASURED_REFUSALS: [&str; 6] = [
+    "a size that is not a number",
+    "a negative size",
+    "a short digest",
+    "a digest that is not hexadecimal",
+    "one space before the path",
+    "no file name",
+];
+
+#[test]
+fn parse_measured_refuses_a_line_that_is_not_a_measurement() {
+    let mut property = Property::new("parse_measured: a line that is not a measurement is refused")
+        .require_label("after a good line", 64);
+    for label in MEASURED_REFUSALS {
+        property = property.require_label(label, 10);
+    }
+    property.check(
+        |source| {
+            let (_, mut lines) = measurements(source);
+            let at = source.usize_in(0..=lines.len() - 1);
+            if at > 0 {
+                source.mark_label("after a good line");
+            }
+            let (size, rest) = lines[at].split_once(' ').unwrap();
+            let (digest, path) = rest.split_once("  ").unwrap();
+            let kind = source.usize_in(0..=5);
+            source.mark_label(MEASURED_REFUSALS[kind]);
+            lines[at] = match kind {
+                0 => format!("x{size} {digest}  {path}"),
+                1 => format!("-1 {digest}  {path}"),
+                2 => format!("{size} {}  {path}", digest.get(1..).unwrap()),
+                3 => format!("{size} g{}  {path}", digest.get(1..).unwrap()),
+                4 => format!("{size} {digest} {path}"),
+                _ => format!("{size} {digest}  /run/ironafs-cell-packages/"),
+            };
+            (lines, at + 1)
+        },
+        |(lines, line)| {
+            assert_eq!(
+                parse_measured("m", &dump_text(lines)),
+                Err(Failure::UnexpectedOutput {
+                    step: "m",
+                    line: *line
+                })
+            );
+        },
+    );
+}
+
+/// Distinct source names, in an order `source` picks, as
+/// [`super::LIST_SOURCES`] prints them.
+fn source_names(source: &mut Source) -> Vec<String> {
+    let pool = [
+        "cell.sources",
+        "sources.list",
+        ".hidden.list",
+        "debian.sources",
+        "extra.list",
+    ];
+    let mut names: Vec<String> = pool
+        .iter()
+        .filter(|_| source.bool())
+        .map(|name| (*name).to_owned())
+        .collect();
+    let turn = source.usize_in(0..=names.len().saturating_sub(1));
+    names.rotate_left(turn);
+    if names.is_empty() {
+        source.mark_label("no source");
+    }
+    if names.len() > 1 {
+        source.mark_label("several sources");
+    }
+    if names.iter().any(|name| name.starts_with('.')) {
+        source.mark_label("a hidden source");
+    }
+    names
+}
+
+#[test]
+fn check_sources_accepts_exactly_the_expected_listing() {
+    Property::new("check_sources: the expected listing is accepted")
+        .require_label("no source", 2)
+        .require_label("several sources", 64)
+        .require_label("a hidden source", 64)
+        .check(source_names, |names| {
+            let expected: Vec<&str> = names.iter().map(String::as_str).collect();
+            assert_eq!(check_sources(&dump_text(names), &expected), Ok(()));
+        });
+}
+
+#[test]
+fn check_sources_refuses_a_listing_other_than_expected() {
+    Property::new("check_sources: an added, missing or reordered source is refused")
+        .require_label("a source added", 32)
+        .require_label("a source missing", 32)
+        .require_label("sources reordered", 32)
+        .check(
+            |source| {
+                let expected = source_names(source);
+                let mut listed = expected.clone();
+                let kind = source.usize_in(0..=2);
+                if kind == 1 && !listed.is_empty() {
+                    source.mark_label("a source missing");
+                    let at = source.usize_in(0..=listed.len() - 1);
+                    listed.remove(at);
+                } else if kind == 2 && listed.len() > 1 {
+                    source.mark_label("sources reordered");
+                    listed.swap(0, 1);
+                } else {
+                    source.mark_label("a source added");
+                    let at = source.usize_in(0..=listed.len());
+                    listed.insert(at, "planted.sources".to_owned());
+                }
+                (expected, listed)
+            },
+            |(expected, listed)| {
+                let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+                assert_eq!(
+                    check_sources(&dump_text(listed), &expected),
+                    Err(Failure::OtherSources(listed.clone()))
+                );
+            },
+        );
+}
+
+#[test]
+fn parse_sha256sum_reads_back_every_digest() {
+    Property::new("parse_sha256sum: the digest of standard input is read back exactly")
+        .require_label("starting with a letter", 32)
+        .require_label("starting with a digit", 32)
+        .check(
+            |source| {
+                let digest = any_digest(source);
+                let first = digest.to_string().starts_with(|c: char| c.is_ascii_digit());
+                source.mark_label(if first {
+                    "starting with a digit"
+                } else {
+                    "starting with a letter"
+                });
+                digest
+            },
+            |digest| {
+                assert_eq!(
+                    super::parse_sha256sum("m", &format!("{digest}  -\n")),
+                    Ok(*digest)
+                );
+            },
+        );
+}
+
+/// The ways [`parse_sha256sum_refuses_any_other_output`] spoils the output,
+/// in the order its generator picks them.
+const SHA256SUM_REFUSALS: [&str; 6] = [
+    "no final newline",
+    "a file name in place of the input",
+    "a second line",
+    "a short digest",
+    "an uppercase digest",
+    "no output",
+];
+
+#[test]
+fn parse_sha256sum_refuses_any_other_output() {
+    let mut property =
+        Property::new("parse_sha256sum: output other than one digest line is refused");
+    for label in SHA256SUM_REFUSALS {
+        property = property.require_label(label, 10);
+    }
+    property.check(
+        |source| {
+            let digest = any_digest(source).to_string();
+            let kind = source.usize_in(0..=5);
+            source.mark_label(SHA256SUM_REFUSALS[kind]);
+            match kind {
+                0 => format!("{digest}  -"),
+                1 => format!("{digest}  /run/x\n"),
+                2 => format!("{digest}  -\n{digest}  -\n"),
+                3 => format!("{}  -\n", digest.get(1..).unwrap()),
+                4 => format!("A{}  -\n", digest.get(1..).unwrap()),
+                _ => String::new(),
+            }
+        },
+        |text| {
+            assert_eq!(
+                super::parse_sha256sum("m", text),
+                Err(Failure::UnexpectedOutput { step: "m", line: 1 })
+            );
+        },
+    );
+}
+
+/// A fresh scratch directory for one shell test, named for `test` and this
+/// process, with an empty subdirectory `child` under a parent whose name
+/// holds a space, so a script that split a path on spaces would miss it.
+/// Both are returned: the root first.
+///
+/// Only on Unix: see [`run_script`].
+#[cfg(unix)]
+pub(in crate::cell) fn scratch_with(test: &str, child: &str) -> (PathBuf, PathBuf) {
+    let root = crate::fixture::fresh_dir(&std::env::temp_dir(), &format!("cell-{test}")).unwrap();
+    fs::create_dir_all(root.parent().unwrap()).unwrap();
+    // A plain create: a directory already there is an error, not reused.
+    fs::create_dir(&root).unwrap();
+    let dir = root.join("with space").join(child);
+    fs::create_dir_all(&dir).unwrap();
+    (root, dir)
+}
+
+/// Runs `script`, a builder script that starts with the line `set`
+/// (`<name>=<path>`), with the host's `sh` in `cwd`: the line is left off
+/// and `dir` is given as the variable `<name>` in the environment, so the
+/// script reads it quoted, as it reads its own path, and the rest of its
+/// text runs as written. `args` are its positional arguments.
+///
+/// Only on Unix: these tests run the scripts with the host's `sh`, which a
+/// Windows host need not have; the scripts themselves only ever run in a
+/// Linux builder.
+#[cfg(unix)]
+pub(in crate::cell) fn run_script(
+    script: &str,
+    set: &str,
+    dir: &Path,
+    args: &[&str],
+    cwd: &Path,
+) -> std::process::Output {
+    let body = script.strip_prefix(set).unwrap();
+    let (name, _) = set.split_once('=').unwrap();
+    crate::Command::new("sh")
+        .args(["-c", body, "sh"])
+        .args(args)
+        .env(name, dir)
+        .current_dir(cwd)
+        .output()
+        .unwrap()
 }

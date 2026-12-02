@@ -21,10 +21,15 @@ sources, and marks how each claim is known:
 A note is re-checked by a second model family before a decision rests on it
 (the `phase-lifecycle` skill).
 
-**ADR 0001's don't-copy rule applies.** Public specifications, documentation
-and observed behaviour are valid inputs for IronAFS code. Anything a note
-learned by reading another AFS implementation's source is marked "(from
-source)" and is background only, never an input for writing IronAFS code.
+**ADR 0001's don't-copy rule applies, with ADR 0007.** Public
+specifications, documentation and observed behaviour are valid inputs for
+IronAFS code. Anything a note learned by reading another AFS
+implementation's source is marked "(from source)" and is background only,
+never an input for writing IronAFS code. No note reads the Linux kernel's
+FUSE implementation or libfuse's implementation files, or names their
+files, functions or internal identifiers. A FUSE question the published
+interface leaves open is measured, or recorded as an open question that
+names the measurement that would settle it (ADR 0007).
 
 ## Notes
 
@@ -38,3 +43,4 @@ source)" and is background only, never an input for writing IronAFS code.
 | [2026-11-19-windows-cloud-files](2026-11-19-windows-cloud-files.md) | Cloud Files against ProjFS for an AFS client on Windows: caller identity, per-user access, hydration, writing, failure modes and open problems |
 | [2026-11-19-windows-unc-without-a-driver](2026-11-19-windows-unc-without-a-driver.md) | A `\\afs` UNC path on Windows with no driver: why port 445 is the constraint, the candidates, and route 3 (Windows' port proxy beside its own SMB server) measured on Windows 10 22H2, 11 24H2 and 11 26H2 |
 | [2026-11-20-kernel-code-and-user-space](2026-11-20-kernel-code-and-user-space.md) | The cost of shipping kernel code on Windows, macOS and Linux, how kernel and user-space file systems fail, and what is published about FUSE and FSKit speed |
+| [2026-11-28-baton-replay-spike](2026-11-28-baton-replay-spike.md) | A spike, shipping nothing: a two-task baton scheduler with a seeded choice, a planted lost-update schedule giving the same trace bytes in two processes, and a narrow replay command (seams and scheduling, section 13, Q11, which stays open) |

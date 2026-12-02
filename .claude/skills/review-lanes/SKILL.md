@@ -29,10 +29,10 @@ as `codex`, with the route named in the record; never for writing code
 
 Use "Seats by class" in `docs/workflow.md` §2; it is authoritative, and
 `AI.md` explains it. Required seats always come from a family that did
-not write the change, as §2 defines it (any of its text or code, or the
-design it was built from), counting outside contributors' declared tools. Security reviews go to GPT read-only, a Claude seat, GLM or Gemini
-Carbon (at `gemini-4-carbon-medium`), whichever wrote neither the design
-nor the code, never to DeepSeek. Embargoed security
+not write the change, as §2 defines it (any of its retained text or code,
+or the design or contract it was built from), counting outside contributors' declared tools. Security reviews go to GPT read-only, a Claude seat, GLM or Gemini
+Carbon (at `gemini-4-carbon-medium`), whichever family wrote none of the
+change under the same rule, never to DeepSeek. Embargoed security
 work goes only to the Anthropic and OpenAI lanes until disclosure
 (`docs/workflow.md` §2). A same-family review is an extra
 self-check, never a required seat.
@@ -121,14 +121,20 @@ and for implementer and fix-round briefs. A seat's brief then gives:
 
 1. **What:** a commit range pinned by sha at both ends: for a first
    review, from the merge base (`$(git merge-base main <head>)..<head>`,
-   written out as shas); for a fix verification, the fix's own commits.
+   written out as shas); for a fix verification, the fix's own commits and
+   each fix's acceptance evidence; for step 8's whole-change read, the
+   target base, the pull request head and the candidate squash tree, the
+   entire substantive diff, in a fresh session.
    For a design in the working tree, the file and its sha256 prefix. And
    one bounded question.
 2. **Context:** the one-line repository description, decisions that are fixed
    and must not be argued, and what is already known.
-3. **The consistency pass** (`docs/workflow.md` §3a) as a named item when the
-   diff touches `crates/`: inventory every new function and compare it with its
-   neighbours.
+3. **The consistency pass** (`docs/workflow.md` §3a), named in the step 5
+   seat's brief whenever any file is in scope: the path and changed-site
+   inventory and the comparisons `rust-review` sets. For prose that changes
+   a contract, design or review rule, the brief names what it governs
+   (decisions, specs, skills, code and tests) and asks for the check
+   against each.
 4. **Output rules:** findings with location, defect, consequence and fix; no
    style nits; unverifiable claims go in `uncertain`.
 5. **Exclusions and scope**, before the artefact: "Do not read
@@ -140,8 +146,15 @@ and for implementer and fix-round briefs. A seat's brief then gives:
    list of what not to raise.
 7. **No other implementation's source**, also before the artefact: never
    include OpenAFS, AuriStor or kernel AFS/Rx source, or name their files, functions or internal
-   identifiers (ADR 0001, "AI models"). The protocol-milestone similarity
-   audit is a separate seat, run outside the repository.
+   identifiers (ADR 0001, "AI models"). The Linux kernel's FUSE
+   implementation and libfuse's implementation files are never included,
+   fetched or read, by any seat, and none of their files, functions or
+   internal identifiers is named (ADR 0007). A brief for FUSE work names
+   the two excluded categories as such, which names nothing inside them,
+   states the allowed sources, and tells a lane with web access not to
+   fetch them. The protocol-milestone similarity
+   audit is a separate seat, run outside the repository; none runs against
+   those two (ADR 0007, decision 2).
 8. **The check code goes last**, after the inlined artefact or file list, with
    an end marker the lane must confirm it saw. Placed before the artefact, it
    cannot detect a prompt that was silently cut short.
@@ -240,12 +253,18 @@ a pass:
     any severity, how many of the last round's findings the last fix
     introduced, and any drift in the kind of defect found;
   - for each fix round past the second: your request, your recommendation,
-    and the owner's answer with its date.
+    and the owner's answer with its date;
+  - for each fix round, each fix's acceptance evidence (`docs/workflow.md`
+    §3, step 7);
+  - for a whole-change read (step 8): its pins (target base, pull request
+    head, candidate squash tree), the files read, the verdict, and any
+    basis for carrying it forward to a later candidate.
 - Only seats whose final verdict covers the landed tree go into
   `AI-Reviewed-by:` (ADR 0002).
-- Stop rule: stop when a round produces no blocker or major, every
-  confirmed correctness or contract finding is resolved, whatever its
-  severity, and no judgement is pending or inconclusive. After two fix
+- Stop rule: stop patching when no blocker or major remains open, every
+  confirmed correctness or contract finding is resolved at any severity,
+  and no judgement is pending or inconclusive. Before landing, apply step 8,
+  including any whole-change read it requires. After two fix
   rounds on one change, split it, move the mechanism into specification
   items, redesign it, or record the blocker. A further fix round needs the
   owner's permission for that change alone: you ask, with the latest
@@ -268,7 +287,9 @@ a pass:
   fix round, under the stop rule above), or
   the change is split, redesigned or its blocker recorded; one that does
   not hold is closed as ruled and recorded, and any mechanism it asks for
-  becomes a specification item.
+  becomes a specification item. Once the tail is closed, complete any
+  whole-change read step 8 still requires; that read is not another full
+  round.
 - A part is converged when each required seat's last conclusive verdict
   covered its files at a pinned sha and no finding in them is open. Split
   it from the latest sha every required seat's verdict covers for those
@@ -277,6 +298,8 @@ a pass:
   own, with its own class and merge; its record carries the part's
   findings and their dispositions. The rest keeps the change's fix-round
   count.
-- Credit follows ADR 0002 unchanged. For class I and above, if no
-  required seat's final verdict covers the landed tree, a verification
-  round on the final diff comes before the merge.
+- Apply both merge gates of `docs/workflow.md` §3, step 8: a required
+  seat's verdict that covers the landed tree, and, when triggered, the
+  whole-change read in a fresh session. Check the record for its pins,
+  files read and verdict, and that every fix verification concluded
+  with its step 7 evidence. Credit follows ADR 0002.

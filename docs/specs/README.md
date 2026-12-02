@@ -15,12 +15,14 @@ written from the specification, and tests check the code against it.
 | [Configuration syntax: the strict TOML subset, and the cell name](config-syntax.md) | format | S | draft (2026-11-21) | ADR 0004, C4 point 1 (as #53, point 7, amends it), O18 points 1 and 2, O47 point 3; the canonical cell name (owner's decision of 2026-11-20, issue #93); coding standards rules 1 to 3 |
 | [Fileserver keepalive, callback trust and server time](keepalive-and-server-time.md) | protocol | S | draft (2026-11-21) | ADR 0004, constraint 4, A14, C6 points 1 and 4, C23 point 2, C24 point 7, C26 point 2, C30 points 1 and 3, C32 points 1, 2, 4, 5 and 6, C37 points 1, 4, 5 and 6, C38 points 1 to 4, N5 points 2 and 3, N31 points 1 and 2, O12 point 2, O40 point 2, O50 point 1 (as #53, point 3, amends the last three); ADR 0006, decision 1 points 5, 6 and 9, decision 2 points 1 and 4 |
 | [First-party DNS client](dns-client.md) | protocol | S | draft (2026-11-21) | ADR 0004, C4 point 6, C12 point 3, C33 points 1, 3 to 6 and 8, C34 point 3, C37 point 1; ADR 0005, Decision, point 6 |
+| [The FUSE codec](fuse-codec.md) | protocol | S | draft (2026-11-21) | ADR 0004, L2 points 1 to 4 and 6, L3 point 2, L4 points 1 to 3, L5 points 1 to 3, N43; constraint 4 |
 | [Local IPC framework](local-ipc.md) | format | S | draft (2026-11-21) | ADR 0004, C43 points 1 and 2, C44 points 1 to 6, C45 points 1 to 3, N41 points 1 to 9, C16 point 6 (what a catalogue declares), C5 point 5 as amended by ADR 0005; constraint 4 |
 | [Local IPC framework: resources and scheduling](local-ipc-resources.md) | behaviour | S | draft (2026-11-21) | ADR 0004, C39 points 2 and 3, O28 points 2 and 3, C16 point 6 (the reserved space and the order); constraint 4 |
 | [Local IPC framework: the Windows named pipe](local-ipc-windows.md) | behaviour | S | draft (2026-11-21) | ADR 0004, C45 point 1, C5 point 5 as amended by ADR 0005; ADR 0005, sheets 17 to 20 |
-| [The `Rpc` and `Disk` seams and the scheduling model](seams-and-scheduling.md) | behaviour | S | draft (2026-11-21) | ADR 0004, C3 points 1 and 3 to 6, C4 points 1, 4 and 7, C16 points 2 and 3, C24 point 1, C27 point 2, C28 points 3, 4 and 6, C29 point 9, C32 points 1, 4 and 5, C37 points 4 and 5, C39 points 3 and 4, C46 points 3 and 4, N7 point 2, N32 point 6, O45 point 5 |
+| [The `Rpc` and `Disk` seams and the scheduling model](seams-and-scheduling.md) | behaviour | S | draft (2026-11-21) | ADR 0004, C3 points 1 and 3 to 6, C4 points 1, 3, 4 and 7, C16 points 2 and 3, C24 point 1, C27 point 2, C28 points 3, 4 and 6, C29 point 9, C32 points 1, 4 and 5, C37 points 4 and 5, C39 points 3 and 4, C46 points 3 and 4, N7 point 2, N32 point 6, O45 point 5 |
+| [The contract between the core and the layers](vfs-contract.md) | behaviour | S | draft (2026-11-21) | ADR 0004, C7 points 1 to 6, C8, C9, C11 points 2, 4 and 10, C13, C14 points 1 and 3, C15 point 6, C16, C17, C37 points 1, 4 and 5, C39 points 1 to 4, C46, L1, L2 point 4, L6, L29 points 1 and 2, N41 points 1 to 4, 7, 9 and 10, N43, N46 points 1, 2 and 4, N47 points 3 and 5, O45 point 3 |
 | [Rx transport and the null security class](rx.md) | protocol | S | draft (2026-11-21) | ADR 0004, C3 point 1, C4 points 1, 3 and 4, C5 point 1, C6 points 1 and 4, C19 point 1, C24 point 7, C30 points 1 and 2, C31, C32 points 1 and 5, C39 point 3, N5 point 2, N6 point 3, N7 point 5, N31 points 1 and 2, N45; constraint 4; ADR 0006, decisions 1 and 2 and specification items 1 to 10 |
-| [Test strategy](testing.md) | procedure | P | draft (2026-11-21) | ADR 0004, constraint 4, C3 points 2 and 6, C4 point 7, O22, O45 points 3 and 6, O46 points 1 and 3, O47 points 1 to 3, O48 point 5, O49 points 1 to 3; coding standards rules 7 and 15 |
+| [Test strategy](testing.md) | procedure | P | draft (2026-11-21) | ADR 0004, constraint 4, C3 points 2 and 6, C4 points 3, 4 and 7, O22, O45 points 3 and 6, O46 points 1 and 3, O47 points 1 to 3, O48 point 5, O49 points 1 to 3; coding standards rules 7 and 15 |
 | [Volume incarnation evidence and the restore discriminator](volume-incarnation.md) | behaviour | S | draft (2026-11-21) | ADR 0004, constraint 4; C6 point 3, C16 point 1, C20 point 1, C24 points 2 to 6, C25 points 1 to 6, C26 points 3 and 4, C28 point 3, N38 point 8, O13 point 1; ADR 0006, decision 1, point 5 |
 | [Volume location and file-service reads, and operation grants](vl-fs-read.md) | protocol | S | draft (2026-11-21) | ADR 0004, constraint 4; A8; C6 points 1 and 4, C22 points 1 to 3, C46 points 3 and 4, N5 points 2 and 3, N20, N28 points 1 to 4, N31, N38 points 1 to 3, O40 point 1; ADR 0006, decision 1, points 5 and 6 |
 | [Wire time fields](wire-time.md) | protocol | S | draft (2026-11-21) | ADR 0004, C6 points 3 and 4, C26 point 2, C37 points 1 and 6, C38 points 1 to 5, C46 points 1 and 4, N31 points 1 and 2, O40 point 2; constraint 4 |
@@ -155,10 +157,11 @@ Before a task implements a specification, it re-checks each cited source
 and each working decision the section rests on. A source that has changed
 is raised as an issue first.
 
-## Sources and provenance (ADR 0001)
+## Sources and provenance (ADR 0001, ADR 0007)
 
 Every specification ends with a Sources section. The rules come from
-[ADR 0001](../adr/0001-licence-and-dont-copy.md) and are not relaxed here.
+[ADR 0001](../adr/0001-licence-and-dont-copy.md) and
+[ADR 0007](../adr/0007-fuse-sources-not-read.md), and are not relaxed here.
 
 1. **Every source is named.** Title, publisher or author, version or date,
    and a link or other locator, down to the section used. "Common
@@ -207,8 +210,31 @@ Every specification ends with a Sources section. The rules come from
      audit is separate and follows ADR 0001.
      A protocol fact that no other admissible source answers stays
      MISSING until observation settles it.
+   - The Linux kernel's FUSE implementation and libfuse's implementation
+     files (all of libfuse but its public headers and documentation) are
+     not read at all, for any IronAFS work, and that procedure is never
+     used on them (ADR 0007). A FUSE fact comes from the kernel's UAPI
+     tree as registered here (its headers, the build manifests in that
+     tree that say which headers an architecture uses, and the tree's
+     directory layout, which the owner ruled on 2026-11-30 is part of it,
+     as row E74 records), its
+     `Documentation/` tree, the man pages, or libfuse's public headers and
+     documentation (all DOCUMENTATION, rule 2), or from
+     observation (rule 4). A behaviour those leave open is measured, or
+     stays an open question that names the measurement that would settle
+     it. No similarity audit runs against them (ADR 0007, decision 2).
    - A wire fact is never taken from interface-definition files or
-     generated definitions, by any route (ADR 0004, N31, point 2).
+     generated definitions, by any route (ADR 0004, N31, point 2). ADR
+     0007, decision 3, partly supersedes that point for one class of
+     file: an interface header an operating system publishes to user
+     space, or a manifest published with such headers that says which of
+     them an architecture uses, once registered here with allowlisted
+     passages and not recorded as "not a source of wire facts" (as row
+     E63 is; E70, E71 and E74 at this writing). Such a file is
+     DOCUMENTATION (rule 2), and its allowlisted passages are a route for
+     a wire fact, as rule 14 says. Every other interface-definition file stays barred,
+     AFS and Rx interface definitions among them, and so do the
+     type-definition sections of published AFS and Rx drafts (row E54).
 4. **Observed behaviour is recorded,** so that someone else can repeat it:
    - what was done, and what was seen;
    - the venue: the kind of peer and its released version, the client's
@@ -314,7 +340,10 @@ Every specification ends with a Sources section. The rules come from
       allowlisted passage or such a fixture confirms it.
     - Implementation history, interface-definition files, generated
       definitions, and live-cell captures holding credentials or private
-      data are never a route (N31, point 2).
+      data are never a route (N31, point 2), except the registered
+      operating-system interface headers, and the manifests published
+      with them, of rule 3, E63's excluded (ADR 0007, decision 3), whose
+      allowlisted passages are allowlisted passages under this rule.
 
 ## Labelling claims
 
@@ -429,6 +458,17 @@ specification cites it.
 | E57 | "TOML: Tom's Obvious, Minimal Language", v1.0.0, Tom Preston-Werner, Pradyun Gedam, et al., published 2021-01-11 | toml.io, <https://toml.io/en/v1.0.0> (SHA-256 of the page read: `728a5c13aef1c14d9e3f2ef7ec7f6bcc9f06f51d770101e50ab365307eb219fe`) | 2026-11-21; rechecked 2026-11-23 | The toml-lang/toml repository's `LICENSE` at tag 1.0.0 is the MIT License. Cited for facts only, and not quoted in a specification (rule 6) | 2026-11-23: v1.1.0 (2025-12-18) is listed on toml.io and was not read; v1.0.0 is the edition cited. No errata page. The publisher's changelog, <https://github.com/toml-lang/toml/blob/main/CHANGELOG.md>, read 2026-11-23: its unreleased entries clarify that a parser may read a byte order mark (allowed but discouraged) and must never write one. That postdates v1.0.0. Its prose says nothing of a byte order mark; its formal grammar, `toml.abnf` at tag 1.0.0, <https://github.com/toml-lang/toml/blob/1.0.0/toml.abnf> (SHA-256 of the file read: `a5d3f9979fd651a878634d404efbdfbc935a68550c0b19520a19c77ba5250e3e`, read 2026-11-23), admits none: its document starts with `expression`, which starts with `ws`, zero or more spaces or tabs, and no production admits U+FEFF before it. IronAFS's refusal of a byte order mark, with its own error, is its own choice | Not an AFS document, and not a source of AFS wire facts | Sections "Spec", "Comment", "Keys", "String", "Integer", "Boolean", "Array" and "Table", and the productions `toml`, `expression`, `ws` and `wschar` of `toml.abnf` at tag 1.0.0, for facts about TOML documents only | [config-syntax.md](config-syntax.md) |
 | E58 | Unicode Character Database 18.0.0, `PropList.txt` (dated 2026-08-07), Unicode, Inc. | Unicode, Inc., <https://www.unicode.org/Public/18.0.0/ucd/PropList.txt> (SHA-256 of the file read: `f438f532e8737bb8a2702126cdf9c4af5e357c58c7acf9d9eb2fc7c1a1d955d6`) | 2026-11-23 | © 2026 Unicode, Inc., under the Unicode License v3, <https://www.unicode.org/license.txt>, which permits copying the data files provided its copyright and permission notice appears with the copies or in their documentation. Cited for facts only, and not quoted or copied in a specification (rule 6) | 2026-11-23: 18.0.0 is the latest version served; Unicode's errata page, <https://www.unicode.org/errata/>, listed no current errata for 18.0 | Not an AFS document | The property `Bidi_Control` (its four ranges) | [config-syntax.md](config-syntax.md) |
 | E59 | RFC 5952, "A Recommendation for IPv6 Address Text Representation", S. Kawamura, M. Kawashima, August 2010; Proposed Standard; updates RFC 4291 | RFC Editor, <https://www.rfc-editor.org/rfc/rfc5952.txt>, DOI 10.17487/RFC5952 | 2026-11-23 | © 2010 IETF Trust and the persons identified as the document authors, under BCP 78 and the IETF Trust's Legal Provisions. No licence for reuse of its text is assumed: cited for facts only, and not quoted in a specification (rule 6) | 2026-11-23: obsoleted by none; updated by none. Errata: 2498 (verified, editorial, §6); 6272 (held, technical, §4.2.1, which form a writer uses); 3218 and 3219 (held, editorial, §3.1.4, wording); 8554 (held, technical, throughout: a reference to RFC 4007's format for scoped addresses, which [config-schema.md](config-schema.md) does not accept, since it refuses a zone index); the rest rejected. None concerns the opening of section 4 | Not an AFS document | Section 4, its opening paragraph only (a reader accepts every RFC 4291 form); the output rules of 4.1 to 4.3 are not used | [config-schema.md](config-schema.md) |
+| E60 | errno(3), Linux man-pages 6.19, page dated 2026-05-28 | The man-pages project, <https://man7.org/linux/man-pages/man3/errno.3.html> | 2026-11-21 | None assumed: cited for facts only, and not quoted beyond the symbolic names and their short descriptions. | 2026-11-21: the current release read. | Not an AFS document, and not a source of wire facts. | The list of error names and their descriptions; the notes that `EAGAIN` and `EWOULDBLOCK`, and `ENOTSUP` and `EOPNOTSUPP`, are one value on Linux | [vfs-contract.md](vfs-contract.md) |
+| E61 | fuse(4), Linux man-pages 6.19, page dated 2026-02-08 | The man-pages project, <https://man7.org/linux/man-pages/man4/fuse.4.html> | 2026-11-21 | None assumed: cited for facts only. | 2026-11-21: the current release read. The page lists FUSE_FORGET and FUSE_BATCH_FORGET as not yet documented. | Its interrupt rule differs from row E62's; vfs-contract.md (5.8, point 7) leaves the choice to the FUSE codec's specification. | DESCRIPTION: the request header (`unique`, `uid`), the reply header (`unique`, `error`), FUSE_INTERRUPT | [vfs-contract.md](vfs-contract.md) |
+| E62 | The Linux kernel documentation, "FUSE" (Documentation/filesystems/fuse/fuse.rst), the page rendered for kernel 7.4.0-rc3 | kernel.org, <https://www.kernel.org/doc/html/latest/filesystems/fuse/fuse.html> | 2026-11-21 | GPL-2.0 documentation of the kernel; none assumed for reuse: cited for facts only, not quoted. Not the kernel's FUSE implementation, which is not read (ADR 0007), nor its AF_RXRPC or kafs, which stay barred (ADR 0001). | 2026-11-21: the rendered "latest" page; a release-candidate rendering, so the FUSE codec's specification re-reads it at a released kernel. | Row E61 for the interrupt's existence. | "Interrupting filesystem operations" | [vfs-contract.md](vfs-contract.md) |
+| E63 | macOS 27.2 SDK headers (Xcode's MacOSX27.2.sdk): `usr/include/sys/errno.h` (SHA-256 109ace10e79b…), `usr/include/sys/syslimits.h` (170629c923b4…), FSKit's `FSKitFunctions.h` (256608a6d043…), `FSVolume.h` (bee3eeefdb28…), `FSTask.h` (7a5bd22b65a7…) | Apple, the SDK installed with Xcode on the development Mac | 2026-11-21 | Apple's SDK licence; none assumed for reuse: cited for facts only, and only symbolic names are reproduced. | 2026-11-21: the 27.2 SDK; a new SDK re-checks the cited declarations. | Not an AFS document, and not a source of wire facts. | `sys/errno.h`: the error names; `sys/syslimits.h`: `NAME_MAX`, `PATH_MAX`; `FSKitFunctions.h`: `fs_errorForPOSIXError`; `FSVolume.h`: `maximumNameLength`, `truncatesLongNames`; `FSTask.h`: `cancellationHandler`, and the absence of any other cancellation in the FSKit headers (searched) | [vfs-contract.md](vfs-contract.md) |
+| E64 | [MS-ERREF]: Windows Error Codes, Microsoft: 2.3 "NTSTATUS" (page updated 2024-10-30) and 2.3.1 "NTSTATUS Values" (page updated 2024-11-20) | Microsoft Learn, <https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/87fba13e-bf06-450e-83b1-9241dc81e781> and <https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55> | 2026-11-21 | Microsoft Open Specifications terms; none assumed for reuse: cited for facts only. | 2026-11-21: the live pages. Only the first 100,000 characters of 2.3.1 were read; every name cited was found there. | Not an AFS document. | 2.3: the severity field; 2.3.1: the values of the NTSTATUS names cited | [vfs-contract.md](vfs-contract.md) |
+| E65 | [MS-SMB2]: Server Message Block (SMB) Protocol Versions 2 and 3, Microsoft: 2.2.30 "SMB2 CANCEL Request" (page updated 2026-03-06) | Microsoft Learn, <https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/91913fc6-4ec9-4a83-961b-370070067e63> | 2026-11-21 | Microsoft Open Specifications terms; none assumed for reuse: cited for facts only. | 2026-11-21: the live page. The server's processing of a cancel (3.3.5) was not read; it is S2's. | Not an AFS document. | 2.2.30: the cancel names its target by `MessageId` on the same connection | [vfs-contract.md](vfs-contract.md) |
+| E70 | Linux kernel `include/uapi/linux/fuse.h` at tag v7.3, declaring FUSE protocol 7.46 (SHA-256 51b9f0f650fb…) | The Linux kernel's repository, <https://raw.githubusercontent.com/torvalds/linux/v7.3/include/uapi/linux/fuse.h> | 2026-11-21 | `(GPL-2.0 WITH Linux-syscall-note) OR BSD-2-Clause`, as the header states. Read as the interface definition the kernel publishes to user space; cited for facts (layouts, numbers, flag names), not copied. Not the kernel's FUSE implementation, which is not read (ADR 0007). | 2026-11-21: v7.3 is the newest release tag read; a newer header is registered as a new row before `MAX_MINOR` rises. | Not an AFS document. Cross-checked against fuse(4) (E73) for the header, INIT and the structures E73 shows. | The protocol changelog; "Version negotiation"; the structures, flags and opcode table | [fuse-codec.md](fuse-codec.md) |
+| E71 | Linux kernel `include/uapi/linux/fuse.h` at tag v3.15, declaring FUSE protocol 7.23 (SHA-256 2f5739b9d183…) | The Linux kernel's repository, <https://raw.githubusercontent.com/torvalds/linux/v3.15/include/uapi/linux/fuse.h> | 2026-11-21 | As E70. | 2026-11-21: the release that introduced 7.23 (claim record `[PLT-M02]`). | Read to confirm that the structures the codec decodes have the same sizes at 7.23 as at 7.46. | The structures and the opcode table | [fuse-codec.md](fuse-codec.md) |
+| E72 | Linux kernel documentation at tag v7.3: `Documentation/filesystems/fuse/fuse.rst` (SHA-256 519cc724f650…) and `fuse-io.rst` (1e4bb002b6ad…) | The Linux kernel's repository, <https://raw.githubusercontent.com/torvalds/linux/v7.3/Documentation/filesystems/fuse/> | 2026-11-21 | GPL-2.0, as the files state; none assumed for reuse: cited for facts only, not quoted beyond a few words. | 2026-11-21: the released v7.3 text, replacing a release-candidate rendering. | Not an AFS document. | `fuse.rst`: "Mount options", "Interrupting filesystem operations"; `fuse-io.rst`: the direct-I/O mode | [fuse-codec.md](fuse-codec.md) |
+| E73 | fuse(4), Linux man-pages 6.19, page dated 2026-02-08 | The man-pages project, <https://man7.org/linux/man-pages/man4/fuse.4.html> | 2026-11-21 | None assumed: cited for facts only, quoted only in a few words. | 2026-11-21: the current release read. The page says it was written at protocol 7.26 and lists many messages as undocumented. | Not an AFS document. Its interrupt rule and E72's are reconciled in fuse-codec.md 5.6. | DESCRIPTION: "The basic protocol", FUSE_INIT, FUSE_GETATTR, FUSE_ACCESS, FUSE_OPEN, FUSE_READ, FUSE_INTERRUPT, FUSE_LOOKUP, FUSE_FLUSH, FUSE_RELEASE, FUSE_STATFS; ERRORS | [fuse-codec.md](fuse-codec.md) |
+| E74 | Linux kernel uapi headers at tag v7.3: `include/uapi/linux/limits.h` (SHA-256 5c047eb319a6…), `include/uapi/linux/stat.h` (c900a05e031d…), `include/uapi/asm-generic/errno-base.h` (2c148e92b831…), `include/uapi/asm-generic/errno.h` (66a5ad60566f…), and `include/uapi/asm-generic/Kbuild` with the x86 and arm64 uapi `asm` directories | The Linux kernel's repository, <https://github.com/torvalds/linux/tree/v7.3/include/uapi> | 2026-11-21 | `GPL-2.0 WITH Linux-syscall-note`, as the headers state. The four headers are read as interface headers, cited for their declarations (names and numbers) only. `Kbuild` is read as a build manifest, and the listing of the x86 and arm64 uapi `asm` directories as the evidence that neither has an `errno.h` of its own; together they say which errno header each architecture uses, and are cited for that fact only. `Kbuild` is admitted by ADR 0007, decision 1, point 2, and decision 3, point 1. The directory listing is part of the registered UAPI tree, as its directory layout, which decision 1, point 2, admits: the owner ruled so on 2026-11-30. | 2026-11-21: v7.3. | Not an AFS document. | `limits.h`: `NAME_MAX`, `XATTR_NAME_MAX`, `XATTR_SIZE_MAX`; `stat.h`: the file type and set-id bits; the errno headers: names, numbers and comments; `Kbuild`: `errno.h` is mandatory; the x86 and arm64 uapi `asm` directory listings: neither has an `errno.h` of its own | [fuse-codec.md](fuse-codec.md) |
 
 ## Formats: versions and freezing
 
@@ -585,7 +625,9 @@ own.
      implementation's source tree, its tests or its test data are not a
      published corpus, whatever their licence. Nothing from OpenAFS,
      AuriStor, or the Linux kernel's AF_RXRPC or kafs ever qualifies, nor
-     anything generated from them (ADR 0001; Sources, rule 3).
+     anything generated from them (ADR 0001; Sources, rule 3), and nothing
+     from the kernel's FUSE implementation or libfuse's implementation
+     files (ADR 0007).
    - **Its licence is settled** (point 2).
 2. **Licence and provenance, before the files enter the tree.** The pull
    request that adds a corpus records, in the same commit as the files:

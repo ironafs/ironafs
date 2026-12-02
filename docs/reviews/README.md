@@ -38,6 +38,8 @@ the evidence that refutes it.
 | [2026-11-21-m1-close-sweep](2026-11-21-m1-close-sweep.md) | The documentation sweep against ADR 0004 at M1's exit |
 | [2026-11-21-m2a-90-convergence](2026-11-21-m2a-90-convergence.md) | Issue #54: convergence rules for review rounds |
 | [2026-11-21-m2a-13-remainder](2026-11-21-m2a-13-remainder.md) | Issue #46: `check-pure`'s exact matrix of compiled crates, targets and profiles, and the crate root's form |
+| [2026-11-21-m2a-92-fuse-codec](2026-11-21-m2a-92-fuse-codec.md) | Issue #92: Class S integration of the read-only FUSE codec and VFS errno mappings |
+| [2026-11-21-lane-calibration](2026-11-21-lane-calibration.md) | Issue #48: the review lanes calibrated on IronAFS ranges with planted defects (GLM 5.3 high and Gemini Carbon medium, first suite) |
 | [2026-11-21-m2a-01-xdr-spec](2026-11-21-m2a-01-xdr-spec.md) | Issue #42: `docs/specs/`, its template and the XDR profile with caps |
 | [2026-11-21-m2a-11-remainder](2026-11-21-m2a-11-remainder.md) | Issue #44: the exhaustive sweep and wire-message variants |
 | [2026-11-21-commit-message-errata](2026-11-21-commit-message-errata.md) | Errata: squash messages on `main` that lack the disclosure line, and the wrapping style |
@@ -46,6 +48,7 @@ the evidence that refutes it.
 | [2026-11-21-m2a-64-corpora](2026-11-21-m2a-64-corpora.md) | Issue #64: rules for published conformance corpora in `docs/specs/README.md` |
 | [2026-11-21-m2a-56-directory-format](2026-11-21-m2a-56-directory-format.md) | Issue #56: the AFS directory format, the version from documents only |
 | [2026-11-21-m2a-71-seams](2026-11-21-m2a-71-seams.md) | Issue #71: the `Rpc` and `Disk` seams and the scheduling model |
+| [2026-11-21-m2a-67-contract](2026-11-21-m2a-67-contract.md) | Issue #67: the contract between the core and the layers |
 | [2026-11-21-adr-0006-review](2026-11-21-adr-0006-review.md) | Issue #52: ADR 0006, what an unprotected Rx packet may change |
 | [2026-11-21-m2a-55-rx](2026-11-21-m2a-55-rx.md) | Issue #55: the Rx transport and null class specification, first version from documents only |
 | [2026-11-21-m2a-65-vl-fs-read](2026-11-21-m2a-65-vl-fs-read.md) | Issue #65: volume location and file-service reads and operation grants, the version from documents only |
@@ -72,6 +75,41 @@ the evidence that refutes it.
 | [2026-11-24-166-wait-order](2026-11-24-166-wait-order.md) | Issue #166: take the wait signal snapshot before the deadline clock reading |
 | [2026-11-25-167-xdr-default](2026-11-25-167-xdr-default.md) | Issue #167: specify a closed-enum fixture with a default arm |
 | [2026-11-25-53-m2a-working-amendments](2026-11-25-53-m2a-working-amendments.md) | Issue #53: the M2a Working amendments to ADR 0004 |
+| [2026-11-26-59-d9-boundary-seeds](2026-11-26-59-d9-boundary-seeds.md) | Issue #59: the shared XDR fuzz target at its message cap and one byte over |
+| [2026-11-26-48-historical-lane-calibration](2026-11-26-48-historical-lane-calibration.md) | Issue #48: integration review for the first lane-calibration record |
+| [2026-11-26-45-fuzz-input-bounds](2026-11-26-45-fuzz-input-bounds.md) | Issue #45: engine input bounds for tracked XDR and configuration seed replay |
+| [2026-11-26-71-q12-issue-brief](2026-11-26-71-q12-issue-brief.md) | Issue #71 Q12 issue brief review and filing decision |
+| [2026-11-26-45-stable-seed-replay](2026-11-26-45-stable-seed-replay.md) | Issue #45: ordinary stable replay of the existing fuzz seed corpus |
+| [2026-11-26-200-blocking-standards](2026-11-26-200-blocking-standards.md) | Issue #200: align coding standards rules 14 and 18 with the blocking model |
+| [2026-11-26-xdr-fixture-coverage-split](2026-11-26-xdr-fixture-coverage-split.md) | Class I: split XDR unit and golden test coverage around one shared Shaded fixture |
+| [2026-11-27-156-early-seam-census](2026-11-27-156-early-seam-census.md) | Issue #156: the early written-source seam census and its import resolution checks |
+| [2026-11-27-67-vfs-name-error](2026-11-27-67-vfs-name-error.md) | Issue #67: VFS name and error vocabulary split |
+| [2026-11-27-48-glm54-document-calibration](2026-11-27-48-glm54-document-calibration.md) | [#48](https://github.com/ironafs/ironafs/issues/48): GLM-5.4 High document-review calibration: 6/6 complete, 11/12 planted, 6/6 critical, 0 false blockers, 0 false majors; hold-out sealed |
+| [2026-11-27-173-seam-fixture-errors](2026-11-27-173-seam-fixture-errors.md) | Issue #173: fail the seam self-test on unreadable fixtures |
+| [2026-11-27-156-testing-cross-reference](2026-11-27-156-testing-cross-reference.md) | Issue #156: testing.md 10.6 names #156 for the seam conformance bodies |
+| [2026-11-27-48-sol-xhigh-code-calibration](2026-11-27-48-sol-xhigh-code-calibration.md) | [#48](https://github.com/ironafs/ironafs/issues/48): GPT-6.2 Sol xhigh code-review calibration: 6/6 finished, 12/12 planted, 6/6 critical, 0 false blockers, 0 false majors; hold-out sealed |
+| [2026-11-27-156-c4-disk-precursor-issue-brief](2026-11-27-156-c4-disk-precursor-issue-brief.md) | Issue #156: review of the brief for a phased `ironafs-disk` row in ADR 0004 C4 |
+| [2026-11-27-213-c4-disk-amendment](2026-11-27-213-c4-disk-amendment.md) | Issue #213: the phased `ironafs-disk` row and name identity in ADR 0004 C4, and its `check-deps` rules |
+| [2026-11-28-spec-status-issue-briefs](2026-11-28-spec-status-issue-briefs.md) | Review of the two issue briefs for the specification status rule and the status correction |
+| [2026-11-28-reuse-consistency-scope](2026-11-28-reuse-consistency-scope.md) | The consistency pass's scope, sibling readers, fix-round evidence and the whole-change read before landing |
+| [2026-11-28-consistency-rescan](2026-11-28-consistency-rescan.md) | The consistency rescan of eleven merges, its 44 findings, and the issue briefs from it and from #216's review |
+| [2026-11-28-47-cell-image-ownership](2026-11-28-47-cell-image-ownership.md) | Issue #47: the test cell removes only base images the run pulled |
+| [2026-11-28-m2a-71-c1-wake-bound](2026-11-28-m2a-71-c1-wake-bound.md) | Issue #71: seams Q12 settled by rule 18, the production `rx` loop's wake bound (5.4, point 9; its measurement to Q19), and the Q11 baton replay spike |
+| [2026-11-29-229-xdr-shared-errors](2026-11-29-229-xdr-shared-errors.md) | Issue #229: the XDR cap, bound and message-size errors built once, in `error.rs` |
+| [2026-11-29-232-nextest-pin](2026-11-29-232-nextest-pin.md) | Issue #232: CI installs nextest from one pin through one shared step |
+| [2026-11-29-233-error-message-sweeps](2026-11-29-233-error-message-sweeps.md) | Issue #233: error-message sweeps for `ironafs-cache`, `ironafs-rx` and `ironafs-config` |
+| [2026-11-29-234-config-hints](2026-11-29-234-config-hints.md) | Issue #234: two configuration hints read as config-syntax table 5.5 states them |
+| [2026-11-29-220-rescan-followups-1](2026-11-29-220-rescan-followups-1.md) | Issues #222, #225 and #228: the first batch of #220's consistency rescan follow-ups |
+| [2026-11-29-220-rescan-followups-2](2026-11-29-220-rescan-followups-2.md) | Issues #223, #224, #218, #160 and part of #231: the second batch of #220's consistency rescan follow-ups |
+| [2026-11-29-47-apt-trust](2026-11-29-47-apt-trust.md) | Issue #47: the test cell verifies the snapshot's signed index and bootstraps APT trust from a pinned CA package |
+| [2026-11-29-per-account-identities-briefs](2026-11-29-per-account-identities-briefs.md) | Issue briefs: separate AFS identities for one local account on Linux (the tracking issue and its stage A) |
+| [2026-11-29-workflow-glm-implementer](2026-11-29-workflow-glm-implementer.md) | Class P workflow change: seat and role rules for GLM-written code; GLM implements nothing until its patch protocol lands |
+| [2026-11-30-265-readme-refresh](2026-11-30-265-readme-refresh.md) | PR #265: the README describes what is on `main` (part of #174) |
+| [2026-11-30-283-cell-consistency](2026-11-30-283-cell-consistency.md) | Issue #283: the test cell's four consistency gaps share one source; an unreadable package listing names its step |
+| [2026-11-30-284-cell-copies](2026-11-30-284-cell-copies.md) | Issue #284: the test cell's paths, steps, keys, output limit and test sequences share one source, held by a byte-identity test of its scripts |
+| [2026-11-30-285-package-limit](2026-11-30-285-package-limit.md) | Issue #285: `cell pin` refuses a package over the installer's limit, with one shared comparison |
+| [2026-11-30-adr-0007-n31-sweep-hits](2026-11-30-adr-0007-n31-sweep-hits.md) | Issue #279: every hit of ADR 0007's ADR 0004 number searches, by path, line and group |
+| [2026-12-01-48-deepseek-calibration](2026-12-01-48-deepseek-calibration.md) | [#48](https://github.com/ironafs/ironafs/issues/48): 24 verified DeepSeek runs; both comparisons inconclusive following confirmed control defects |
 
 ADRs carry their review records in their own Review sections
 ([docs/adr/](../adr/README.md)).
@@ -95,7 +133,12 @@ record lists:
 - **from round 3 on:** the convergence note ([workflow](../workflow.md) §3,
   step 7), and for each fix round past the second, the controller's
   request, its recommendation, the owner's answer with its date, and the
-  controller's check of the updated note before that round.
+  controller's check of the updated note before that round;
+- **every fix round:** each fix's acceptance evidence ([workflow](../workflow.md)
+  §3, step 7);
+- **a whole-change read** ([workflow](../workflow.md) §3, step 8): its pins
+  (target base, pull request head, candidate squash tree), the files read,
+  the verdict, and any basis for carrying it forward to a later candidate.
 
 Records are written from the lanes' output and redacted: no paths outside the
 repository, hostnames, cell names, keys or other projects. Raw transcripts are

@@ -46,15 +46,29 @@ Points 1 and 3 to 6:
 > 6. One deterministic simulator drives points 1 to 3 through the injected
 >    interfaces. It is a deliverable of M2a (O45).
 
-ADR 0004, C4 (**Working**), point 1, its first sentence; point 4, its
-first and third items; point 7, its third sentence:
+ADR 0004, C4 (**Working**), point 1, its first sentence; point 3, the
+first sentence of its `ironafs-disk` paragraph; point 4, its first, third,
+fifth and sixth items, the sixth's first sentence; point 7, its third
+sentence:
 
 > **Pure crates** have no I/O and no `unsafe`, and are fuzzed where they
 > decode:
 
+> `ironafs-disk` is the one home of the Cargo feature `fault`.
+
 > - no pure crate depends on a driver or on `ironafs-client`;
 
-> - `ironafs-rx` knows nothing of AFS.
+> - `ironafs-rx` knows nothing of AFS;
+
+> - no shipped crate reaches `ironafs-sim` or `ironafs-test-support`
+>   through normal or build dependencies, directly or through other
+>   crates. This rule does not follow development-only edges; the
+>   rules that forbid a declaration of any kind still apply (the
+>   gate-only phase, point 3; the next rule; ADR 0005, point 1.4);
+> - `ironafs-net`, `ironafs-disk` and `ironafs-sim` do not depend on one
+>   another, in any of the six directions: none declares a dependency of
+>   any kind on another, development included, and none reaches another
+>   through normal or build dependencies.
 
 > The simulator is a test-only workspace crate, `ironafs-sim`, which is
 > never shipped.
@@ -391,8 +405,15 @@ encoding is the simulator's specification's.
    the sync of the root's parent at construction (5.5, point 6) [OWN: a
    separate crate keeps the safe file logic out of the `unsafe` crate's
    audit, and gives the production driver and the simulated disk one
-   shared conformance body (5.9)]. C4, point 3, has no row for it;
-   section 13, Q2, names the amendment. ADR 0005's closed list names the
+   shared conformance body (5.9)]. C4, point 3, lists it in two phases
+   [ADR 0004 C4.3: Working]. In the gate-only phase the package holds
+   only the feature `fault` and its one gate (5.9, point 3), and declares
+   no dependency of any kind. The driver phase starts with the first pull
+   request that adds a driver operation: the driver operations work with
+   `fault` off, only the fault and crash-point entry points need it, and
+   the package may depend on `ironafs-cache` and `ironafs-os` as normal
+   dependencies and on `ironafs-test-support` as a development
+   dependency, and on nothing else. ADR 0005's closed list names the
    free-space query on Linux only, and none of the other calls; section
    13, Q17, names that amendment.
 
@@ -449,9 +470,12 @@ encoding is the simulator's specification's.
      a `use` cannot rename the macro) are refused, so no compiled file is
      out of their sight; a macro that assembles either from fragments is
      not seen (the macro limit of 5.3, point 2);
-   - no pure crate depends on `ironafs-sync`, `ironafs-net`,
-     `ironafs-disk` or `ironafs-sim` (the dependency check's pure-crate
-     rule, which already refuses any dependency outside the pure set);
+   - no pure crate reaches `ironafs-sync`, `ironafs-net`, `ironafs-disk`
+     or `ironafs-sim` through normal or build dependencies (the dependency
+     check's pure-crate rule, which already refuses any normal or build
+     dependency outside the pure set). A development dependency is outside
+     that rule; the rules that forbid a declaration of any kind still
+     apply (C4, points 3 and 4);
    - the core names none of: `std::fs`; `std::net`; `std::io`'s standard
      streams; `std::thread` (all of it: `spawn`, `Builder`, `scope`,
      `sleep`, `park`, `yield_now`, `current`, `available_parallelism`);
@@ -471,9 +495,14 @@ encoding is the simulator's specification's.
      same lint, plus third-party crates the dependency decisions allow
      (none of which the core calls for I/O); a new transitive dependency
      or feature fails the check until it is reviewed;
-   - no shipped crate depends on `ironafs-sim` or `ironafs-test-support`;
+   - no shipped crate reaches `ironafs-sim` or `ironafs-test-support`
+     through normal or build dependencies. This rule does not follow
+     development-only edges, and the rules that forbid a declaration of
+     any kind still apply [ADR 0004 C4.4: Working];
    - `ironafs-net`, `ironafs-disk` and `ironafs-sim` do not depend on one
-     another.
+     another, in any direction: none declares a dependency of any kind on
+     another, development included, and none reaches another through
+     normal or build dependencies [ADR 0004 C4.4: Working].
 
    What a lint cannot see (an address, or a hashed order reaching a
    decision by arithmetic) is caught at run time by strict replay (5.6,
@@ -1284,9 +1313,75 @@ encoding is the simulator's specification's.
 9. **Waking the production loop.** A submission must reach an `rx`
    thread blocked in a socket read within a stated bound, not only at the
    next timer. The mechanism, and how one thread reads one socket per
-   address family (C30, point 2), are the `ironafs-net` design's, chosen
-   by measurement (section 13, Q14). The conformance body measures the
-   bound on an idle loop and under sustained receive load.
+   address family (C30, point 2), are the `ironafs-net` design's
+   (section 13, Q14), chosen by measurement (section 13, Q19). The
+   conformance body measures the bound on an idle loop and under
+   sustained receive load.
+   - **What is bounded.** The **submission-to-service time** of one
+     ingress message: a submission on the status, data or store lane, or
+     an abandon wake, close or shutdown on the control lane (point 8)
+     [OWN: these are every message the loop must see before its next
+     timer]. It runs from the message's publication on its lane, when it
+     becomes visible to the loop, to the loop's first service act for it:
+     - for a submission, the completion of the owner's first arbitration
+       of it (point 4);
+     - for an abandon wake, the owner's publication of the call's
+       verdict, or its observation of a verdict already published;
+     - for a close or shutdown, the start of the owner's settlement
+       action for it.
+
+     [OWN: publication is the first instant the loop could serve the
+     message, and each service act is the loop's first act that the
+     message required, so the time holds the loop's delay and nothing
+     else.] The submission-to-service time is elapsed time on the awake
+     clock [OWN: the endpoint's own timers run on this clock (C37, point 1;
+     5.4, point 3). It excludes suspend time and includes awake time
+     while the loop is descheduled]. How the two ends are sampled, and
+     which observations are unusable, is section 13, Q19's.
+   - **The bound.** W, the **wake bound**, is the maximum
+     submission-to-service time permitted in the idle and
+     sustained-receive production conformance workloads; their design and
+     the pass evidence are section 13, Q19's. W is a configuration value,
+     proposed 10 ms [OWN: a
+     fifth of the proposed hand-off margin, by the next bullet]. It is a
+     production bound: under the simulator host time is not in the model.
+   - **W is at most M,** the hand-off margin (point 4; proposed 50 ms)
+     [OWN: so the loop's share, W, of the M + W a call needs at
+     publication for the result below is never more than the margin's;
+     at the proposed values M + W is 1.2 M]. The result is narrow: if at
+     least M + W remains on the deadline's clock when a submission is
+     published, and no more than W elapses **on the deadline's clock**
+     before its first arbitration's `pre` sample, that arbitration has at
+     least M left. Nothing more follows from it: a boot-clock deadline
+     can lose more than W while the awake clock advances W, and a later
+     send attempt of the same call arbitrates again under point 4.
+   - **The verdict wait budget** [OWN, proposed: W is the conformance
+     allowance for the owner's full service of the abandon wake. The
+     horizon adds the hand-off margin M as slack for the caller to observe
+     the verdict. The awake clock excludes suspend time, and a longer
+     horizon delays the fallback when the owner is stuck.]
+     The caller's verdict horizon (point 4, "The caller's side") is a
+     deadline on the awake clock that ends W + M after a sample the
+     caller takes once the wake is posted. It is built like every other
+     deadline (5.3, point 2): its `from` is the request's recorded
+     arrival, and its duration is the awake time from that arrival to the
+     caller's sample, plus W + M. The caller's sample is its own
+     `sample()` call, taken before it calls the sampling function and
+     separate from the `now` that function takes. The deadline therefore ends where the
+     budget says, and its latch carries every doubt count since the
+     arrival [OWN: 5.3, point 2, admits no other `from`; counting from
+     the arrival without the elapsed time would give a horizon that could
+     already be past when the wake is posted]. A caller's sample older
+     than the arrival on the awake clock, or a duration that overflows, is
+     a clock failure. It is a budget, not a proof: preemption
+     (point 4), including a caller descheduled between its sample and the
+     wait, contention on the guard or the send lock, and a verdict
+     published at or after the horizon (5.3, point 4) can each exceed it,
+     and then the caller returns `NoReply` and the event is logged, as
+     point 4 says. If the caller's sample after the wake fails, or the
+     horizon cannot be built (5.3, point 2), or the verdict wait ends
+     `ClockFailed`, the caller takes the same fenced `NoReply` fallback at
+     once and records the clock failure.
 
 ### 5.5 The `Disk` interface
 
@@ -2150,7 +2245,8 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    and any change to it or to what enables it, is class S.
 4. **What the bodies check, at least:** for `Disk`, the cases of 10.5,
    point 1; for `Rpc`, the call lifecycle of 10.5, point 2, admission per
-   lane, a reply over its cap, the wake bound of 5.4, point 9, and
+   lane, a reply over its cap, the wake bound of 5.4, point 9 (against
+   the production `rx` thread only), and
    shutdown with the call table and every connection full; for `Clock`,
    the wait protocol of 5.3, points 3 and 4, and the counts, episodes and
    doubt latch of 5.3, point 2; for
@@ -2205,8 +2301,8 @@ pub fn serve_read<R: Rpc, D: Disk, C: Clock>(cx: &Core<R, D, C>, req: &ReadReque
    through a keepalive reply's evidence (5.4, point 1), and a callback
    overload fences what it might have hidden (5.4, point 7).
 5. The baton, the observer, the supervisor, the crash marker and the
-   fault entry points are in no shipped artefact (C4, point 7; 5.9,
-   point 3).
+   fault entry points are in no shipped artefact (C4, points 3 and 7;
+   5.9, point 3).
 6. The danger here is a false pass: a blocking point the scheduler cannot
    see, a task that reads the host, or a test that cannot fail. 5.2,
    point 5, 5.3, point 6, 5.6, points 9 to 11, and the planted tests of
@@ -2222,7 +2318,7 @@ listed with its crate.
 | C3, points 1 and 3 | 5.2 to 5.5 | `xtask`: `seams::core_names_no_real_io` (planted, one per banned item, through a re-export and a wrapper) |
 | C3, points 4 and 5; O45, point 5 | 5.6, point 13; 5.7, point 3 | `xtask`: `seams::core_spawns_no_thread` (planted) |
 | C3, point 6, and its trigger | 5.6, points 4 and 11 | `ironafs-sim`: `replay::sample_read_replays_byte_identically`, `replay::planted_divergence_is_caught_at_its_decision` |
-| C4, points 1, 4 and 7 | 5.2, points 1, 2 and 5 | `xtask`: `check-deps --self-test`, `check-pure --self-test`, `seams::pure_crate_calls_no_seam` (planted, `ironafs-time` included: a `Clock` method called inside it fails; a seam taken, bound, implemented, renamed, re-exported or named through a module path, a raw identifier, an uppercase alias or glob of its home crate, a `::`-rooted path through an enum named like the home crate, a home enum's name used without its import, the home crate renamed like a home enum inside it, a module named like a local enum with that variant, and a `::`-rooted path through another crate; a seam renamed in its home crate's root re-export; a variant with a seam's name reached by any path but `Self::`; a seam after a `#[cfg(test)]` field, which hides nothing after it; in the production `Rng`'s crate, the seam held, called, renamed on import or re-exported, and another seam implemented; another pure crate implementing `Rng`; a pure crate's dependency renamed in cargo's resolved graph) |
+| C4, points 1, 3, 4 and 7 | 5.2, points 1, 2, 4 and 5 | `xtask`: `check-deps --self-test`, `check-pure --self-test`, `seams::pure_crate_calls_no_seam` (planted, `ironafs-time` included: a `Clock` method called inside it fails; a seam taken, bound, implemented, renamed, re-exported or named through a module path, a raw identifier, an uppercase alias or glob of its home crate, a `::`-rooted path through an enum named like the home crate, a home enum's name used without its import, the home crate renamed like a home enum inside it, a module named like a local enum with that variant, and a `::`-rooted path through another crate; a seam renamed in its home crate's root re-export; a variant with a seam's name reached by any path but `Self::`; a seam after a `#[cfg(test)]` field, which hides nothing after it; in the production `Rng`'s crate, the seam held, called, renamed on import or re-exported, and another seam implemented; another pure crate implementing `Rng`; a pure crate's dependency renamed in cargo's resolved graph) |
 | C16, points 2 and 3 | 5.8, points 2 and 3 | `ironafs-client`: `read::break_before_submission_is_fenced` (both binding roles) |
 | C16, points 1 and 6; C31 | 5.4, point 7; 5.8, point 2 | `ironafs-client`: `rpc::callback_overload_recorded_before_drop`, `read::overload_fences_install`, `read::no_ticket_over_pending_overload`; `binding::overload_pushes_epoch_advance` |
 | C24, point 1 | 5.4, point 2 | `ironafs-client`: `errors::unprotected_matching_abort_is_ambiguous`, `errors::abort_before_rxgk_is_never_authoritative` |
@@ -2625,7 +2721,12 @@ From the working decisions this page rests on:
 - **C4:** "a boundary below forces a dependency that point 4 forbids, the
   first implementation of a crate shows it has no content of its own, or
   no log sink outside Linux still needs a site in `ironafs-os` (then the
-  safe log transport could live in a crate without `unsafe`)."
+  safe log transport could live in a crate without `unsafe`). For
+  `ironafs-disk` (point 3), also revisit if: a second production driver
+  needs fault or crash-point entry points (then a fault-provider crate
+  shared by the drivers is reconsidered), the `Disk` driver needs an edge
+  point 3 does not list, or #99 closes with the crate still in its
+  gate-only phase."
 - **C39:** "M2 load tests show the fixed set starves a class of work, or
   lock-order checks find an RPC wait under a lock that cannot be
   restructured."
@@ -2679,6 +2780,8 @@ This page's own triggers:
 - a golden fixture over its size cap;
 - idle wake-ups from the one-second slice measured as material on a
   laptop;
+- no mechanism the `ironafs-net` design can build meets 5.4, point 9's
+  wake bound on a supported platform;
 - a seam in a pure crate that needs more of a waiting primitive than the
   `Watch` trait gives (5.2, point 1).
 
@@ -2686,10 +2789,10 @@ This page's own triggers:
 
 | Id | Kind | Source, version or date, locator | Used in |
 |---|---|---|---|
-| S1 | DECISION | ADR 0004 (accepted 2026-11-20, with its amendments to 2026-11-21), [part 1](../adr/0004-architecture-1-core.md): C3, C4, C9, C16, C24, C26 to C32, C37 to C39, C46 | all |
+| S1 | DECISION | ADR 0004 (accepted 2026-11-20, with its amendments to 2026-11-21), [part 1](../adr/0004-architecture-1-core.md): C3, C4, C9, C16, C24, C26 to C32, C37 to C39, C46; Consequences, point 5 | all |
 | S2 | DECISION | ADR 0004, [part 3](../adr/0004-architecture-3-operations.md): O41, O45, O47, O48, O50 | 1, 5.4, 5.5, 5.6, 8, 11 |
 | S3 | DECISION | ADR 0004, [part 4](../adr/0004-architecture-4-negotiation.md): N7, N32 | 1, 5.4, 5.5, 9 |
-| S4 | DECISION | [Coding standards](../coding-standards.md), rules 3, 7 and 18 | 1, 5.4, 5.6, 9, 13 |
+| S4 | DECISION | [Coding standards](../coding-standards.md), rules 3, 7, 15 and 18 | 1, 5.4, 5.6, 9, 13 |
 | S5 | DECISION | Issue #71: the scheduling model and the store path's late hand-off, decided by the owner; issue #79: the M2a disk faults, decided by the owner | 1, 5.4, 5.5, 5.6 |
 | S6 | OWN | The `Watch` handle a pure seam takes; the episode and doubt counts; the wait protocol and its latch; the doubt latch; the connection fence; the call owner, its decision guard and the clock bracket; the overload record's ordering; sync on the same handle; plans; the persistence model, its marks and the fresh commit; the hand-off protocol; fairness and mandatory deadline completions; the race witness; the supervisor and the watchdog; strict replay and golden traces | 5.3 to 5.9 |
 | S7 | DECISION | [ADR 0005](../adr/0005-ironafs-os.md) (accepted 2026-11-21), decision 2: the closed list of `ironafs-os` sites | 1, 5.2, 11, 13 |
@@ -2710,14 +2813,15 @@ real platforms.
 
 ## 13. Open questions
 
-- **Q2. Two crates C4 does not list.** `ironafs-sync` (5.2, point 2) and
-  `ironafs-disk` (5.2, point 4) need rows in C4: `ironafs-disk` as a
-  driver in point 3's table, `ironafs-sync` as shared standard-library
-  support that is neither pure nor a driver, with point 4 gaining "no
-  shipped crate depends on `ironafs-sim` or `ironafs-test-support`" and
-  "`ironafs-net`, `ironafs-disk` and `ironafs-sim` do not depend on one
-  another". No pure crate depends on `ironafs-sync` (5.2, point 1), so
-  the pure set and `ironafs-rx`'s allowed dependencies are unchanged. The
+- **Q2. A crate C4 does not list, and the call owner's home.**
+  `ironafs-disk`'s part is settled: C4, point 3, lists it as a driver in
+  two phases, and point 4 gained the rule on shipped crates and test-only
+  crates and the rule that `ironafs-net`, `ironafs-disk` and
+  `ironafs-sim` do not depend on one another (issue #213) [ADR 0004 C4.3,
+  C4.4: Working]. Still open: `ironafs-sync` (5.2, point 2) needs a row
+  in C4 as shared standard-library support that is neither pure nor a
+  driver. No pure crate depends on `ironafs-sync` (5.2, point 1), so the
+  pure set and `ironafs-rx`'s allowed dependencies are unchanged. The
   same amendment names the crate that holds the call owner's code (5.4,
   point 7). `ironafs-sync` cannot, since it would need `ironafs-rx`'s
   types. The options are a small standard-library crate over
@@ -2727,10 +2831,9 @@ real platforms.
   point 2's one blocking primitive. Decision needed before the `rx` loop
   is written. C4 is Working, so this is an amendment by its own
   issue ([ADR README](../adr/README.md), "Amending a working decision"),
-  with `xtask`'s crate table updated in the same change, as issue #53
-  amends C4's other points. Tracked in issue #71 until that issue is
-  filed. Blocks: creating `ironafs-sync`, `ironafs-disk` and the `rx`
-  loop. It blocks nothing else on this page.
+  with `xtask`'s crate table updated in the same change. Tracked in
+  issue #239. Blocks: creating `ironafs-sync` and the `rx` loop. It
+  blocks nothing else on this page.
 - **Q3. The clock of a request's deadline.** C39, point 3, says "counted
   from arrival"; C37, point 1, gives the boot clock to server-granted
   deadlines and the awake clock to round-trip and retransmission timers,
@@ -2741,7 +2844,8 @@ real platforms.
   OS request completes within its deadline"), does not allow as written.
   Settled in the contract's specification (issue #67), with the Working
   amendments of C37, point 1, and O45, point 3, it then needs. Blocks:
-  the deadline check across a suspend. Tracked in issue #67.
+  the deadline check across a suspend. The amendments are tracked in
+  issue #240.
 - **Q4. Streaming and the store path's deadlines.** Whole buffers in M2a,
   for `Rpc` and `Disk`. A store needs more than `call` gives: C9, point 3,
   lets the caller's commit deadline pass while the store continues, and
@@ -2762,34 +2866,58 @@ real platforms.
   planted failing schedule, which must reproduce from its seed (10.5,
   point 5), under this page's issue; its code carries into the simulator.
   If it cannot, C3's trigger fires and C3 reopens before the rest is
-  written. Tracked in issue #71.
-- **Q12. Coding standards rule 18** still describes async code, which C3
-  forbids; ADR 0004's Consequences say it is reworded for threads,
-  deadlines and cancel tokens. Proposed text, class S:
-  "18. **Threads, deadlines and cancellation.** No async code (C3).
-  Threads are spawned only by the thin drivers and `ironafsd` (C39, point
-  1), never by the core. Operation code waits only through `Clock::wait`,
-  on a `Deadline`, with a `Cancel`. `Disk` calls take neither, and a
-  request stuck behind one is completed at its deadline by its owner on
-  the ingress side. Drivers' own readiness waits and joins follow their
-  crate's design. No core lock is held at a yield point of the seams
-  specification. Network and IPC I/O has a timeout. Shutdown is a
-  `Cancel` given to every loop, then a join, and core code never relies
-  on `Drop` for I/O." Blocks: nothing on this page; rule 18 is reworded
-  before the first core loop is written. Tracked in issue #71 until its
-  own class S issue is filed.
-- **Q14. Waking the production `rx` loop** (5.4, point 9). A loop over the
-  standard library alone can own both sockets non-blocking and sample
-  them on a bounded interval (C30, point 2); a readiness wait over the
-  sockets and a loopback wake socket needs one more `ironafs-os` site.
-  The `ironafs-net` design states the submission-to-service bound first,
-  then measures both against it on an idle loop and under sustained
-  receive load. If the readiness wait wins, its design covers a wake send
-  that fails, "would block" after a ready report, bounded draining so
-  receive traffic cannot starve submissions, interrupted waits with the
-  deadline recomputed, and the Windows poll flags and errors. The same
-  design lists the send errors that settle `NotSent(Unreachable)` (5.4,
-  point 2). Blocks: the production `rx` loop. Tracked in issue #71 until
+  written. A first spike, outside the repository and unshipped, is
+  recorded in a [research note](../research/2026-11-28-baton-replay-spike.md).
+  EXECUTED on one target: two separate processes of one seed gave the
+  same trace bytes, a planted lost update included; and a replay command
+  checked each decision's enabled list during the run and compared the
+  trace bytes at the end. That is not this page's strict replay, which
+  compares every step's events. The one plant of 10.5, point 5, that ran
+  is a log one record short, which the spike rejected. Separately, it ran
+  a process-identifier control out of the tree, where no lint applies.
+  Every other replay plant of point 5, a host read past the lint among
+  them, and every hand-off plant of point 6 are MISSING (the note's
+  section 5). The spike leaves C3's
+  trigger, which is about the M2a simulator, untested. This question
+  stays open. Tracked in issue #71.
+- **Q12. Coding standards rule 18. Settled** (issue #200). Rule 18,
+  "Threads, deadlines and cancellation"
+  ([coding standards](../coding-standards.md), rule 18), now says what
+  this question proposed: operation code in ordinary blocking style
+  against the seams, with standard-library threads and no async runtime
+  (C3); threads spawned in production only by `ironafsd` and the thin
+  drivers, the core never spawning or sleeping (C39, point 1; O45, point
+  5); the core's blocking points those of section 3, point 2, with
+  `Clock::wait`, `Rpc::call` and `Rpc::accept` taking a deadline and a
+  cancel token and `Disk` calls taking neither; a request whose worker is
+  held in a `Disk` call or an `Rpc` wait completed at its deadline by its
+  ingress-side owner (5.7, point 4); drivers' readiness waits and joins
+  following their crate's design; no core lock held at a yield point
+  (5.3, 5.6); a timeout on network and IPC I/O; shutdown as a `Cancel`
+  given to every loop, then a join by its spawner; and no reliance on
+  `Drop` for I/O. It says "no async runtime" where the proposal said "no
+  async code", and rule 15 still describes assertion helpers written as
+  `async fn`; neither lets async code into the core, since C3, point 3,
+  and rule 18's first sentence require ordinary blocking style [OWN].
+  ADR 0004, part 1, Consequences, point 5 ("Rule 18 is written for async
+  code") still describes the old standard: an editorial staleness, since
+  C3 and the current rule 18 settle the design. Blocks: nothing.
+- **Q14. Waking the production `rx` loop** (5.4, point 9). The bound is
+  stated: 5.4, point 9's wake bound W on the submission-to-service time,
+  capped at the hand-off margin, and a proposed verdict wait budget of W
+  plus the margin. How it is measured is Q19's. Still open, for the
+  `ironafs-net` design: the mechanism. A loop over the standard library
+  alone can own both sockets non-blocking and sample them on a bounded
+  interval (C30, point 2); a readiness wait over the sockets and a
+  loopback wake socket needs one more `ironafs-os` site. The design
+  measures both against W on an idle loop and under sustained receive
+  load. If the readiness wait wins, its design covers a wake send that
+  fails, "would block" after a ready report, bounded draining so receive
+  traffic cannot starve submissions, interrupted waits with the deadline
+  recomputed, and the Windows poll flags and errors. The same design
+  lists the send errors that settle `NotSent(Unreachable)` (5.4, point
+  2). Its assumptions about UDP sockets wait for [rx.md](rx.md), section
+  13, Q6. Blocks: the production `rx` loop. Tracked in issue #71 until
   `ironafs-net`'s issue is filed.
 - **Q15. Golden trace fixtures.** Exact trace bytes per seed (5.6, point
   11), capped at 256 KiB per seed. If the first run shows a seed over the
@@ -2817,8 +2945,12 @@ real platforms.
   standard library cannot open one, and free space on macOS and
   Windows. Each is a row added by ADR 0005's own amendment rule, with its
   proof, before `ironafs-disk` calls it; which calls they are is
-  UNVERIFIED until Q16 registers them. Blocks: `ironafs-disk` (issue
-  #99). Tracked in issue #99.
+  UNVERIFIED until Q16 registers them. Blocks: `ironafs-disk`'s driver
+  operations (issue #99), which wait for the gate-only package, for Q16's
+  registered facts, and for an accepted ADR 0005 amendment before the
+  code for any new or changed site. The gate-only package (C4, point 3,
+  created by the fault-feature pull request of issue #156) calls no
+  site. Tracked in issue #99.
 - **Q18. Where durable records live.** 5.5, point 6, acknowledges a
   durable record only in the root or in a directory created, with its
   parent synced, in this incarnation. The state directory's layout must
@@ -2830,6 +2962,23 @@ real platforms.
   specification. Blocks: the first durable record's layout. Tracked in
   issue #61 (the generation record) for M2a, and in issue #71 until the
   journal's specification issue is filed.
+- **Q19. Measuring the wake bound** (5.4, point 9). Open. Issue #263
+  (part of #71) holds it; the `ironafs-net` production-loop issue, not
+  yet filed, uses its protocol to choose Q14's mechanism. It must
+  settle: the design of the two workloads (no endpoint timer due during
+  the idle measurement; endpoint timers falling due during the
+  sustained-receive one; in both, every kind of message 5.4, point 9,
+  bounds, abandon wakes among them, since W is also the allowance for
+  an abandon wake's service); how the two ends of the submission-to-service
+  time are sampled without breaking 5.2, point 5's contract for the internal
+  mutex of each `ironafs-sync` primitive (held only to read or write its
+  flags and storage); how a measurement shows that sustained receive
+  load held, from counts the loop keeps (kernel drop counts wait for
+  [rx.md](rx.md), section 13, Q6); and the pass rule, including samples
+  a clock fault or an episode makes unusable and messages still
+  unserved when a measurement ends. Blocks: the conformance body's wake
+  bound case (5.9, point 4), which is #156's, so #156 waits on #263.
+  Tracked in issue #263.
 
 ## 14. Review
 

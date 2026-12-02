@@ -9,13 +9,13 @@ use std::path::{Path, PathBuf};
 use std::ffi::OsStr;
 
 use super::snapshot as snapshot_of;
-use super::template;
 use super::{
     BANS, Ban, CONF_DIR, Found, Lint, Snapshot, TIME_CRATE_EXEMPT, Violation, build_overrides,
-    cargo_warnings, changed, config_files, crate_config_drift, fired_violations, line_breaks,
-    listed, outside_root, overridden, plain_terminal, planted_source, root_config, uncovered,
-    unreadable, workspace_clippy,
+    cargo_warnings, changed, config_files, crate_config_drift, fired_violations, isolated_build,
+    line_breaks, listed, outside_root, overridden, plain_terminal, planted_source, root_config,
+    template, uncovered, unreadable, workspace_clippy,
 };
+use crate::{Command, Error};
 
 /// Clippy's short-format warning for `ban` fired on line `line`, spelt
 /// here rather than through `Lint::word`, so the test does not share the
@@ -784,6 +784,18 @@ fn uncovered_reads_past_a_byte_order_mark() {
 }
 
 #[test]
+fn unreadable_keeps_physical_line_numbers_after_a_byte_order_mark() {
+    let text = "\u{feff}# SPDX header\n\n  # Bans.\ndisallowed-methods = [\n  \"a::b\",\n]\n";
+    assert_eq!(
+        unreadable(text),
+        [Violation::Unreadable {
+            line: 5,
+            text: "  \"a::b\",".to_owned(),
+        }]
+    );
+}
+
+#[test]
 fn cargo_warnings_refuses_each_warning_cargo_prints() {
     for line in [
         "warning: unused manifest key: package.bogus",
@@ -912,12 +924,24 @@ fn snapshot_covers_the_cargo_configurations_of_every_directory_it_is_given() {
 #[test]
 fn template_refuses_a_build_directory_with_template_syntax() {
     assert_eq!(template(Path::new("/w/target/check-bans-lint-1")), None);
-    for path in ["/w/{workspace-root}/target", "/w/a}b/target"] {
-        assert!(
-            matches!(template(Path::new(path)), Some(Violation::Unbuilt(text)) if text.contains("template")),
-            "{path}"
-        );
+    for path in [
+        "/w/{workspace-root}/target",
+        "/w/a{b/target",
+        "/w/a}b/target",
+    ] {
+        assert_template_refuses(Path::new(path), path);
     }
+}
+
+#[track_caller]
+fn assert_template_refuses(dir: &Path, displayed: &str) {
+    assert_eq!(
+        template(dir),
+        Some(Violation::Unbuilt(format!(
+            "the path \"{displayed}\" holds {{ or }}, which cargo reads in a build directory as a \
+             template: move the workspace"
+        )))
+    );
 }
 
 #[test]
@@ -964,6 +988,36 @@ fn crate_config_matching_the_root_minus_the_constructor_bans_passes() {
     assert_eq!(crate_config_drift(ROOT, own), []);
 }
 
+const ROOT_CONFIG: &str = include_str!("../../../../clippy.toml");
+const TIME_CONFIG: &str = include_str!("../../../ironafs-time/clippy.toml");
+
+#[test]
+fn crate_config_ignores_a_leading_byte_order_mark_in_the_root() {
+    let root = format!("\u{feff}{ROOT_CONFIG}");
+    assert_eq!(crate_config_drift(&root, TIME_CONFIG), []);
+}
+
+#[test]
+fn crate_config_ignores_a_leading_byte_order_mark_in_the_crate() {
+    let own = format!("\u{feff}{TIME_CONFIG}");
+    assert_eq!(crate_config_drift(ROOT_CONFIG, &own), []);
+}
+
+#[test]
+fn crate_config_drift_preserves_byte_order_marks_after_the_start() {
+    let root = "# SPDX header\nallow-unwrap-in-tests = true\n";
+    for prefix in ["# SPDX header\n", "\u{feff}"] {
+        let own = format!("{prefix}\u{feff}# A comment.\nallow-unwrap-in-tests = true\n");
+        assert_eq!(
+            crate_config_drift(root, &own),
+            [Violation::CrateConfigDrift(
+                "\u{feff}# A comment.".to_owned()
+            )],
+            "{own:?}"
+        );
+    }
+}
+
 #[test]
 fn crate_config_missing_a_root_ban_is_drift() {
     let own = "disallowed-methods = [\n]\n";
@@ -997,14 +1051,69 @@ fn crate_config_drift_says_what_differs() {
 
 #[test]
 fn isolated_build_refuses_a_directory_cargo_would_read_as_a_template() {
-    let mut command = crate::Command::new("cargo");
-    assert!(super::isolated_build(&mut command, Path::new("/w/target/lint")).is_ok());
+    let mut command = Command::new("cargo");
+    let clean = Path::new("/w/target/lint");
+    isolated_build(&mut command, clean).unwrap();
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        [OsStr::new("--target-dir"), clean.as_os_str()]
+    );
+    assert_eq!(
+        command.get_envs().collect::<Vec<_>>(),
+        [(OsStr::new("CARGO_BUILD_BUILD_DIR"), Some(clean.as_os_str()))]
+    );
     for dir in ["/w/{workspace-root}/lint", "/w/a{b/lint", "/w/a}b/lint"] {
-        let mut command = crate::Command::new("cargo");
-        let error = super::isolated_build(&mut command, Path::new(dir))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains(dir) && error.contains("template"), "{error}");
-        assert_eq!(command.get_envs().count(), 0, "{dir}");
+        assert_isolated_build_refuses(Path::new(dir), dir);
     }
+}
+
+#[track_caller]
+fn assert_isolated_build_refuses(dir: &Path, displayed: &str) {
+    let mut command = Command::new("cargo");
+    command
+        .arg("check")
+        .current_dir("/w")
+        .env("CARGO_BUILD_BUILD_DIR", "/w/previous");
+    let error = isolated_build(&mut command, dir).unwrap_err();
+    let Error::PathIo {
+        operation,
+        path,
+        source,
+    } = &error
+    else {
+        panic!("expected a path error, got {error:?}");
+    };
+    assert_eq!(*operation, "use as Cargo's build directory");
+    assert_eq!(path, dir);
+    assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "use as Cargo's build directory at {displayed}: the path holds `{{` or `}}`, which \
+             Cargo reads as a build-directory template, and Cargo documents no escape"
+        )
+    );
+    assert_eq!(command.get_program(), OsStr::new("cargo"));
+    assert_eq!(command.get_current_dir(), Some(Path::new("/w")));
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        [OsStr::new("check")]
+    );
+    assert_eq!(
+        command.get_envs().collect::<Vec<_>>(),
+        [(
+            OsStr::new("CARGO_BUILD_BUILD_DIR"),
+            Some(OsStr::new("/w/previous"))
+        )]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn build_directory_with_non_utf8_and_a_brace_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = Path::new(OsStr::from_bytes(b"/w/\xff{/lint"));
+    assert_template_refuses(dir, "/w/\u{fffd}{/lint");
+    assert_isolated_build_refuses(dir, "/w/\u{fffd}{/lint");
 }

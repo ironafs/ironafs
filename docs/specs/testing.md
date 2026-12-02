@@ -35,7 +35,17 @@ ADR 0004, C3 (**Working**), points 2 and 6:
 > 6. One deterministic simulator drives points 1 to 3 through the injected
 >    interfaces. It is a deliverable of M2a (O45).
 
-ADR 0004, C4 (**Working**), point 7, its third sentence:
+ADR 0004, C4 (**Working**), point 3, the first sentence of its
+`ironafs-disk` paragraph; point 4, its fifth item; point 7, its third
+sentence:
+
+> `ironafs-disk` is the one home of the Cargo feature `fault`.
+
+> - no shipped crate reaches `ironafs-sim` or `ironafs-test-support`
+>   through normal or build dependencies, directly or through other
+>   crates. This rule does not follow development-only edges; the
+>   rules that forbid a declaration of any kind still apply (the
+>   gate-only phase, point 3; the next rule; ADR 0005, point 1.4);
 
 > The simulator is a test-only workspace crate, `ironafs-sim`, which is
 > never shipped.
@@ -108,8 +118,7 @@ stated where it applies:
 
 1. Pure crates are `#![no_std]` with `alloc`. Their unit tests in `src/`
    name only `core` and `alloc`; tests that need `std` live in `tests/it/`
-   (5.1, point 1). The decision is being written into C4, point 1, by an
-   amendment (issue #53); this page follows the decision now.
+   (5.1, point 1). ADR 0004, C4, point 1, states the pure-crate rule.
 2. Pure-crate unit tests may use `ironafs-test-support`'s `Property` and
    `Source`; its other helpers only from `tests/it/` (5.1, point 2).
 3. The mutation tool is cargo-mutants, pinned (5.4, point 4).
@@ -1121,7 +1130,8 @@ arithmetic, which D7 tests.
 | Constraint 4 | 5.2.1, D2, D4, D5, D9; 5.3, point 2 | the reject corpus; the fuzz target's assertions; a decoder with no fuzz target (a check lists decoders and targets) |
 | C3, point 2 | 5.2.2, M1 to M4 | a planted divergence in a cache type, caught by M1 or M3; the transition-coverage check on an uncovered pair |
 | C3, point 6; O45, point 3 | 5.3, point 3; 5.4, points 1 and 8 | an uncaught invariant mutation switch; a case-manifest entry at count zero; the two-process replay test |
-| C4, point 7 | `check-deps`; 8, point 2 | a shipped crate depending on `ironafs-sim` or `ironafs-test-support` |
+| C4, point 4 | `check-deps` | a shipped crate reaching `ironafs-sim` or `ironafs-test-support` through normal or build dependencies, directly or through other crates (a development dependency is outside this rule) |
+| C4, point 7 | `check-deps`, by C4, point 4's rule on test-only crates; separately, 8, point 2's check over each shipped binary's release build, which proves its test-only switches absent and says nothing of the simulator's other code | a shipped crate reaching `ironafs-sim` through normal or build dependencies; a test-only switch in a shipped binary's release build |
 | O22; O46, points 1 and 3 | 5.2.8, N1 to N3 | the refusal-coverage check; an unmapped point, or a missing or failed gate result, keeps the mode out |
 | O45, point 6 | 5.3, point 3; 5.5, point 5 | the event-sequence fuzz target is a registered fuzz target, so its missing run line fails the fuzz manifest check |
 | O47, point 1 | 5.2.2, M1; 5.2.4, C2 | a planted divergence between client and model |
@@ -1229,18 +1239,28 @@ How each step of the procedure is checked:
 
 ### 10.6 Gaps
 
-Every test of section 10 is written by the issue that builds its part, and
-none is written yet: the inventory ratchet (#72); mutation testing and the
-planted-defect probe (#73); coverage (#74); the scheduled workflows, the
-freshness check, the runner and the reporter (#75); the flaky-test rule
-and the retries check (#76); the fuzz crate and its manifest check (#45);
-the simulator (#79, #96); the timed-benchmark harness (#38); and, in
-issues not yet filed, the seam conformance bodies (for the seams of #71
-and #99), the pure-crate source check and the pull-request workflow
-check (additions to closed issues #46 and #1), the refusal-coverage
-check, the differential listing check, the release-build check of the
-fault feature, and the seam and ban census. Each issue not yet filed is
-named here by its number when it is filed.
+Every test of section 10 is written by the issue that builds its part.
+The status of each part is listed below.
+
+| Part | Implemented | Remaining |
+|---|---|---|
+| Inventory ratchet | — | Ratchet and its acceptance tests (#72). |
+| Mutation testing and planted-defect probe | — | Mutation testing and the planted-defect probe (#73). |
+| Coverage | — | Coverage checks and reports (#74). |
+| Scheduled testing | — | Scheduled workflows, freshness check, runner and reporter (#75). |
+| Flaky-test rule and retries check | [Coding standards rule 15](../coding-standards.md) forbids retries and the [Nextest profiles](../../.config/nextest.toml) set retries to zero. | Flaky-test rule amendment and automated retries check (#76). |
+| Fuzz crate and manifest check | The [fuzz crate](../../fuzz/Cargo.toml) and the [manifest check for seed replay](../../crates/xtask/src/fuzz.rs) landed in #45. | Scheduled fuzzing is part of #75. |
+| Simulator | — | Simulator (#79, #96). |
+| Timed-benchmark harness | The [injected-clock timing module](../../crates/ironafs-test-support/src/timing.rs) landed in #155. | Harness, including warm-up, iterations, statistics and JSON Lines records (#38). |
+| Pure-crate test-support source check | The [source check](../../crates/xtask/src/pure.rs) and its [self-test](../../crates/xtask/src/pure/self_test.rs) landed in #155, an addition to #46. | — |
+| Pull-request workflow check | — | Check that every workflow triggered by a pull request uses hosted runner labels and runs no timed benchmark (#155, an addition to #1). |
+| Seam conformance bodies | — | Conformance bodies for the seams of #71 and #99, fault runs and the fault feature (#156). |
+| Refusal-coverage check | — | Refusal-coverage check. No supplier has been filed. |
+| Differential listing check | — | Differential listing check. No supplier has been filed. |
+| Release-build check of the fault feature | — | Prove the fault entry points absent from shipped release builds (#238). |
+| Seam and ban census | The [early census](../../crates/xtask/src/seams/census.rs) lists written seam declarations and implementations (#156). [`check-bans`](../../crates/xtask/src/bans.rs) verifies the planted calls for the bans. | Full phase-gate census of seams and bans, including seam callers, conformance and fault evidence and the ban-to-plant inventory (5.5, point 10). No supplier has been filed for the full census. |
+
+Each issue not yet filed is named here by its number when it is filed.
 
 ## 11. Revisit if
 
@@ -1252,7 +1272,12 @@ From the working decisions this page rests on:
 - **C4:** "a boundary below forces a dependency that point 4 forbids, the
   first implementation of a crate shows it has no content of its own, or
   no log sink outside Linux still needs a site in `ironafs-os` (then the
-  safe log transport could live in a crate without `unsafe`)."
+  safe log transport could live in a crate without `unsafe`). For
+  `ironafs-disk` (point 3), also revisit if: a second production driver
+  needs fault or crash-point entry points (then a fault-provider crate
+  shared by the drivers is reconsidered), the `Disk` driver needs an edge
+  point 3 does not list, or #99 closes with the crate still in its
+  gate-only phase."
 - **O45:** "the simulator cannot reproduce a failure seen against a real
   cell, or keeping its server models in step with observed behaviour
   costs more than the tests return."

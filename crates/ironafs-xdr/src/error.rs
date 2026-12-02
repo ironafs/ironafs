@@ -18,6 +18,8 @@
 
 use core::fmt;
 
+use crate::Cap;
+
 #[cfg(test)]
 mod tests;
 
@@ -143,6 +145,28 @@ impl Error {
     #[must_use]
     pub const fn default_arm_mismatch(field: &'static str) -> Self {
         Self::new(ErrorKind::DefaultArmMismatch).named(field)
+    }
+
+    /// A length or count above the field's declared bound.
+    pub(crate) fn over_bound(cap: &Cap) -> Self {
+        let bound = cap.bound.map_or(u64::from(u32::MAX), u64::from);
+        Self::new(ErrorKind::LengthOverBound)
+            .named(cap.name)
+            .limit(bound)
+    }
+
+    /// A field or array above its byte cap.
+    pub(crate) fn cap_exceeded(cap: &Cap) -> Self {
+        Self::new(ErrorKind::CapExceeded)
+            .named(cap.name)
+            .limit(u64::from(cap.bytes))
+    }
+
+    /// A message size refusal naming the message and its byte cap.
+    pub(crate) fn message_too_large(name: &'static str, cap: u32) -> Self {
+        Self::new(ErrorKind::MessageTooLarge)
+            .named(name)
+            .limit(u64::from(cap))
     }
 
     /// Adds where the error happened. The decoder never calls this for a

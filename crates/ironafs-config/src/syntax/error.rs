@@ -247,9 +247,9 @@ impl Feature {
             Self::Float => "write a whole number",
             Self::DateTime => "write the value as a string",
             Self::NonDecimalInteger => "write the number in decimal",
-            Self::PlusSign => "write the number without '+'",
+            Self::PlusSign => "write the number without +",
             Self::Escape(_) => "write the character itself",
-            Self::MixedArray | Self::NestedArray => "use one type of value per array",
+            Self::MixedArray | Self::NestedArray => "use one type per array",
             Self::EmptyKey => "give the key a name",
         }
     }

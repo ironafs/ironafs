@@ -16,7 +16,6 @@ use super::{
     Encode, Encoder, Sizer, encode_message, fixed_opaque_len, opaque_len, word_length,
     zero_to_capacity,
 };
-use crate as xdr;
 use crate::{Cap, Classified, Error, ErrorKind, Message, MessageType};
 
 /// One observation at the shared output path's actual phase boundary.
@@ -181,6 +180,7 @@ fn assert_error(error: &Error, kind: ErrorKind, name: Option<&str>, limit: Optio
     assert_eq!(error.name(), name, "{error}");
     assert_eq!(error.limit_value(), limit, "{error}");
     assert_eq!(error.offset(), None, "{error}");
+    assert_eq!(error.extent(), None, "{error}");
 }
 
 #[test]
@@ -355,7 +355,7 @@ fn value_writing_short_of_its_size_fails() {
         }
     }
     let error = encode_with(&MESSAGE, &Short8).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::MessageTooLarge);
+    assert_error(&error, ErrorKind::MessageTooLarge, Some("test.m"), Some(32));
 }
 
 #[test]
@@ -938,12 +938,6 @@ fn enclosing_cap_precedes_a_later_element_failure() {
     assert_layout_refusal(&list, error);
 }
 
-#[expect(
-    dead_code,
-    reason = "rule 15: the shared integration and fuzz fixtures have additional controls"
-)]
-mod shaded;
-
 const SOURCE: Error = Error::new(ErrorKind::MessageTooLarge)
     .named("test.sizing.source")
     .limit(4);
@@ -1042,28 +1036,42 @@ fn declared_bound_precedes_own_byte_cap() {
     assert_layout_refusal(&Title, error);
 }
 
-#[test]
-fn shaded_default_refuses_in_sizing_for_all_buffer_capacities() {
-    let value = shaded::Shaded::Default(shaded::Shade::Pale, 0x0102_0304_0506_0708);
-    let error = Error::default_arm_mismatch("test.shaded.tone");
-    assert_layout_refusal(&value, error);
-    let mut short = vec![0xaa; 4];
-    assert!((1..12).contains(&short.capacity()));
-    assert_caller_sizing_refusal(&value, error, &mut short);
+const ELEMENT_REFUSAL: Error = Error::default_arm_mismatch("test.sizing.refused");
+
+/// A component that reports a field check failure before charging any bytes.
+struct RefusedElement;
+sizing_message!(RefusedElement, "refused", 12);
+
+impl Encode for RefusedElement {
+    fn size(&self, sizer: &Sizer) -> Result<(), Error> {
+        sizer.check(Err(ELEMENT_REFUSAL))
+    }
+
+    fn encode(&self, _: &mut Encoder<'_, Self>) -> Result<(), Error> {
+        Err(ELEMENT_REFUSAL)
+    }
 }
 
 #[test]
-fn default_arm_check_precedes_an_enclosing_array_charge() {
+fn field_check_refuses_in_sizing_for_all_buffer_capacities() {
+    assert_layout_refusal(&RefusedElement, ELEMENT_REFUSAL);
+    let mut short = vec![0xaa; 4];
+    assert!((1..12).contains(&short.capacity()));
+    assert_caller_sizing_refusal(&RefusedElement, ELEMENT_REFUSAL, &mut short);
+}
+
+#[test]
+fn element_refusal_precedes_an_enclosing_array_charge() {
     const ITEMS: Cap = Cap {
-        name: "test.sizing.shades.items",
+        name: "test.sizing.array.items",
         bound: None,
         bytes: 3,
     };
 
-    struct Shades([shaded::Shaded; 1]);
-    sizing_message!(Shades, "shades", 16);
+    struct Array([RefusedElement; 1]);
+    sizing_message!(Array, "array", 16);
 
-    impl Encode for Shades {
+    impl Encode for Array {
         fn size(&self, sizer: &Sizer) -> Result<(), Error> {
             sizer.array(&ITEMS, &self.0)
         }
@@ -1073,11 +1081,7 @@ fn default_arm_check_precedes_an_enclosing_array_charge() {
         }
     }
 
-    let value = Shades([shaded::Shaded::Default(
-        shaded::Shade::Pale,
-        0x0102_0304_0506_0708,
-    )]);
-    assert_layout_refusal(&value, Error::default_arm_mismatch("test.shaded.tone"));
+    assert_layout_refusal(&Array([RefusedElement]), ELEMENT_REFUSAL);
 }
 
 #[test]
@@ -1199,7 +1203,10 @@ fn message_cap_does_not_mask_a_later_bound() {
         ignore_error: false,
     };
     assert_eq!(super::encoded_len(&empty), Ok(28));
-    assert_sizing_refusal(&empty, super::too_large(&Bound::MESSAGE));
+    let error = Error::new(ErrorKind::MessageTooLarge)
+        .named("test.sizing.bound")
+        .limit(16);
+    assert_sizing_refusal(&empty, error);
 }
 
 /// A component whose visit must be skipped once an error is latched.
@@ -1304,7 +1311,10 @@ fn overflow_does_not_mask_a_later_array_cap() {
     assert_layout_refusal(&Overflow(&[1]), error);
     let empty = Overflow(&[]);
     assert_eq!(super::encoded_len(&empty), Err(INVALID_VISIT));
-    assert_sizing_refusal(&empty, super::too_large(&Overflow::MESSAGE));
+    let error = Error::new(ErrorKind::MessageTooLarge)
+        .named("test.sizing.overflow")
+        .limit(16);
+    assert_sizing_refusal(&empty, error);
 }
 
 #[test]
@@ -1352,7 +1362,10 @@ fn leaf_report_refusal_precedes_the_array_and_later_bound() {
 
     let leaf_error = Opaque(HyperReport(Err(SOURCE)));
     assert_eq!(super::encoded_len(&leaf_error), Err(SOURCE));
-    assert_sizing_refusal(&leaf_error, super::too_large(&Opaque::MESSAGE));
+    let message_error = Error::new(ErrorKind::MessageTooLarge)
+        .named("test.sizing.opaque")
+        .limit(16);
+    assert_sizing_refusal(&leaf_error, message_error);
     let cap_error = Error::new(ErrorKind::CapExceeded)
         .named("test.sizing.opaque.items")
         .limit(4);
@@ -1381,7 +1394,7 @@ fn assert_sizing_reserve_write(
 }
 
 #[track_caller]
-fn assert_word_report<T: Encode + MessageType>(value: &T, bytes: u64) {
+fn assert_word_report<T: Encode + MessageType>(value: &T, bytes: u64, sizing_error: Error) {
     let length = if bytes == 1 {
         Err(INVALID_VISIT)
     } else {
@@ -1403,7 +1416,7 @@ fn assert_word_report<T: Encode + MessageType>(value: &T, bytes: u64) {
         assert_eq!(out.as_slice(), []);
         assert_wipes(wipes, [0, 4]);
     } else {
-        assert_sizing_refusal(value, super::too_large(&T::MESSAGE));
+        assert_sizing_refusal(value, sizing_error);
     }
 }
 
@@ -1422,13 +1435,16 @@ fn handwritten_leaf_and_wrapper_share_sizing_and_write_error_rules() {
         }
     }
 
+    let sizing_error = Error::new(ErrorKind::MessageTooLarge)
+        .named("test.sizing.write")
+        .limit(16);
     for bytes in [4, 1, HUGE] {
         let wrapper = Wrapper(WordReport {
             bytes,
             write_result: Err(SOURCE),
         });
-        assert_word_report(&wrapper.0, bytes);
-        assert_word_report(&wrapper, bytes);
+        assert_word_report(&wrapper.0, bytes, sizing_error);
+        assert_word_report(&wrapper, bytes, sizing_error);
     }
 }
 
@@ -1465,7 +1481,10 @@ fn full_cap_stack_refuses_and_restores_each_scope() {
     assert_eq!(super::encoded_len(&Stack(super::DEPTH_MAX)), Ok(68));
     let full = Stack(super::DEPTH_MAX + 1);
     assert_eq!(super::encoded_len(&full), Err(INVALID_VISIT));
-    assert_sizing_refusal(&full, super::too_large(&Stack::MESSAGE));
+    let error = Error::new(ErrorKind::MessageTooLarge)
+        .named("test.sizing.stack")
+        .limit(128);
+    assert_sizing_refusal(&full, error);
 }
 
 #[test]
@@ -1526,7 +1545,10 @@ fn caught_sizing_unwind_restores_depth_and_latches_refusal() {
     }
 
     assert_eq!(super::encoded_len(&Interrupted), Err(INVALID_VISIT));
-    assert_sizing_refusal(&Interrupted, super::too_large(&Interrupted::MESSAGE));
+    let error = Error::new(ErrorKind::MessageTooLarge)
+        .named("test.sizing.interrupted")
+        .limit(16);
+    assert_sizing_refusal(&Interrupted, error);
 }
 
 #[test]
@@ -1609,10 +1631,16 @@ fn arrays_require_each_element_to_charge_positive_whole_units() {
     ] {
         let variable = Width([element]);
         assert_eq!(super::encoded_len(&variable), Err(INVALID_VISIT));
-        assert_sizing_refusal(&variable, super::too_large(&Width::MESSAGE));
+        let error = Error::new(ErrorKind::MessageTooLarge)
+            .named("test.sizing.width")
+            .limit(16);
+        assert_sizing_refusal(&variable, error);
         let fixed = FixedWidth(variable.0);
         assert_eq!(super::encoded_len(&fixed), Err(INVALID_VISIT));
-        assert_sizing_refusal(&fixed, super::too_large(&FixedWidth::MESSAGE));
+        let error = Error::new(ErrorKind::MessageTooLarge)
+            .named("test.sizing.fixed_width")
+            .limit(16);
+        assert_sizing_refusal(&fixed, error);
     }
 
     for result in [Ok(()), Err(SOURCE)] {

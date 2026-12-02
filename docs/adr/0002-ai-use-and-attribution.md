@@ -252,7 +252,9 @@ AI output gets the same checks as human code under ADR 0001:
 - No implementer or review brief ever includes OpenAFS, AuriStor or kernel
   AFS/Rx source, or names their files, functions or internal identifiers
   (ADR 0001, "AI models"). A session that read such source to write a
-  behaviour spec does not implement that spec.
+  behaviour spec does not implement that spec. ADR 0007 extends this to
+  the Linux kernel's FUSE implementation and libfuse's implementation
+  files, which no session reads for IronAFS work.
 - When a model's output looks copied from anywhere, the change says so.
   Permissive third-party material keeps its licence, notices and SPDX
   identifier, and gets a `docs/provenance.md` row.
@@ -516,3 +518,15 @@ also run on the owner's OpenAI API credit, the same models by another
 route (`docs/workflow.md` §2, owner's ruling of 2026-11-23). The `codex`
 agent-id row says so, and owner decision 2 says some lanes, not one, are
 usage-billed. The list of ids is unchanged.
+
+Correction, 2026-11-29, changing no decision: GLM may also write code
+(owner, 2026-11-29), but only after a separate change sets out how its
+code is received, checked and run (the patch protocol issue, #282;
+`docs/workflow.md` §2). The Context's
+roles line is the roles at acceptance; `docs/workflow.md` §2 gives the
+current assignments. The `glm` agent id covers both of GLM's roles.
+
+Correction, 2026-11-30, with ADR 0007 (#279), changing no decision of this ADR: one
+sentence after the brief rule in "Provenance of AI output" points to
+ADR 0007, which extends that rule to the Linux kernel's FUSE
+implementation and libfuse's implementation files.

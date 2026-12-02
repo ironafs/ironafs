@@ -4,9 +4,9 @@
 //! Tests for the seam checks on sources held in memory, and for the
 //! self-test's planted cases.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::{Sampling, SourceFile, Violation, check, renamed_dependencies, self_test, source_file};
+use super::{Sampling, SourceFile, Violation, check, fixtures, renamed_dependencies, self_test};
 use crate::metadata::Member;
 
 const SAMPLING: &[Sampling] = &[Sampling {
@@ -15,7 +15,7 @@ const SAMPLING: &[Sampling] = &[Sampling {
 }];
 
 fn core_file(source: &str) -> SourceFile {
-    source_file("core-crate", "src/time.rs", false, false, source).unwrap()
+    fixtures::core("core-crate", source).unwrap()
 }
 
 const CONTROL: &str = "
@@ -31,7 +31,11 @@ pub fn serve(clock: &dyn Clock, request: &Request, d: Duration) -> Result<Deadli
 
 #[test]
 fn deadline_check_passes_the_control() {
-    assert_eq!(check(&[core_file(CONTROL)], SAMPLING), []);
+    let file = core_file(CONTROL);
+    assert_eq!(file.krate, "core-crate");
+    assert_eq!(file.path, Path::new("src/time.rs"));
+    assert!(!file.pure && !file.lib_root);
+    assert_eq!(check(&[file], SAMPLING), []);
 }
 
 #[test]
@@ -93,7 +97,7 @@ fn deadline_check_ignores_cfg_test_items() {
 }
 
 fn pure_file(krate: &str, path: &str, source: &str) -> SourceFile {
-    source_file(krate, path, true, path == "src/lib.rs", source).unwrap()
+    fixtures::pure(krate, path, source).unwrap()
 }
 
 #[test]
@@ -110,6 +114,13 @@ fn pure_check_passes_definitions_and_root_reexports() {
             "pub trait Clock: Send + Sync {\n    fn boot(&self) -> u64;\n}\npub trait Rng { fn fill(&self); }\n",
         ),
     ];
+    let [root, seam] = &files;
+    assert_eq!(root.krate, "ironafs-time");
+    assert_eq!(root.path, Path::new("src/lib.rs"));
+    assert_eq!(seam.krate, "ironafs-time");
+    assert_eq!(seam.path, Path::new("src/seam.rs"));
+    assert!(root.pure && root.lib_root);
+    assert!(seam.pure && !seam.lib_root);
     assert_eq!(check(&files, SAMPLING), []);
 }
 
@@ -299,8 +310,7 @@ fn deadline_check_refuses_a_from_other_than_the_parameter() {
 #[test]
 fn deadline_check_covers_ironafs_time_outside_the_two_definitions() {
     let definitions = "impl Deadline {\n    pub fn boot_after(now: &Stamp, from: &Stamp, d: Duration) -> Result<Self, DeadlineError> { todo() }\n    pub fn awake_after(now: &Stamp, from: &Stamp, d: Duration) -> Result<Self, DeadlineError> { todo() }\n}\n";
-    let time =
-        |source: &str| source_file("ironafs-time", "src/wait.rs", true, false, source).unwrap();
+    let time = |source: &str| pure_file("ironafs-time", "src/wait.rs", source);
     assert_eq!(check(&[time(definitions)], SAMPLING), []);
     let helper = format!(
         "{definitions}pub fn deadline(now: &Stamp, from: &Stamp, d: Duration) -> Result<Deadline, DeadlineError> {{ Deadline::boot_after(now, from, d) }}\n"
@@ -329,11 +339,7 @@ fn seams_check_refuses_a_path_attribute() {
 }
 
 fn time_error_enum() -> SourceFile {
-    pure_file(
-        "ironafs-time",
-        "src/wait.rs",
-        "pub enum DeadlineError { Clock(u8), Overflow }\n",
-    )
+    fixtures::time_error_enum().unwrap()
 }
 
 #[test]
@@ -366,8 +372,21 @@ fn pure_check_refuses_a_rooted_path_through_an_enum_named_like_a_home_crate() {
 #[test]
 fn pure_check_refuses_a_home_enum_path_that_is_not_imported() {
     // The name could be a renamed dependency, not the enum.
+    let error = time_error_enum();
+    assert_eq!(error.krate, "ironafs-time");
+    assert_eq!(error.path, Path::new("src/wait.rs"));
+    assert!(error.pure && !error.lib_root);
+    let names: Vec<_> = error
+        .tokens
+        .iter()
+        .filter_map(|token| crate::rust_source::ident(Some(token)))
+        .collect();
+    assert_eq!(
+        names,
+        ["pub", "enum", "DeadlineError", "Clock", "u8", "Overflow"]
+    );
     let files = [
-        time_error_enum(),
+        error,
         pure_file(
             "ironafs-rx",
             "src/endpoint.rs",
@@ -421,10 +440,10 @@ fn member(name: &str, renamed: &[&str]) -> Member {
         id: name.into(),
         dir: PathBuf::from(format!("/w/crates/{name}")),
         lib_root: None,
+        targets: Vec::new(),
         target_kinds: vec!["lib".into()],
         editions: vec!["2024".into()],
         build_script: None,
-        declared_dependencies: Vec::new(),
         renamed: renamed.iter().map(|name| (*name).into()).collect(),
     }
 }
@@ -506,4 +525,299 @@ fn pure_check_passes_the_real_production_rng() {
         ),
     ];
     assert_eq!(check(&files, SAMPLING), []);
+}
+
+#[test]
+fn workspace_check_reports_exact_written_implementations() {
+    let mut output = Vec::new();
+    super::census::self_test::run(&mut output).unwrap();
+}
+
+use super::census::self_test::{census_fixture, census_output, implementation_rows};
+
+#[test]
+fn census_resolves_direct_crate_imports() {
+    let output = census_with_library(
+        "seam-census-crate-imports",
+        "pub mod aliased {\n\
+         use ironafs_time as timing;\n\
+         pub struct Aliased;\n\
+         impl timing::Clock for Aliased {}\n\
+         }\n\
+         pub mod bare {\n\
+         use ironafs_time;\n\
+         pub struct Bare;\n\
+         impl ironafs_time::Clock for Bare {}\n\
+         }\n",
+    );
+    assert_eq!(
+        implementation_rows(&output),
+        [
+            "check-seams: implementation ironafs-time::Clock | ironafs-time | test:double | crate | impl Clock for Double | crates/ironafs-time/tests/double.rs:3",
+            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::aliased | impl timing::Clock for Aliased | crates/outside-role/src/lib.rs:4",
+            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::bare | impl ironafs_time::Clock for Bare | crates/outside-role/src/lib.rs:9",
+        ],
+        "{output}"
+    );
+    assert!(output.contains("check-seams: written-source census resolved"));
+}
+
+#[test]
+fn census_resolves_bare_crate_import_in_a_block() {
+    let output = census_with_library(
+        "seam-census-block-crate-import",
+        "pub fn local() {\n\
+         use ironafs_time;\n\
+         struct Local;\n\
+         impl ironafs_time::Clock for Local {}\n\
+         }\n",
+    );
+    assert!(
+        implementation_rows(&output).contains(
+            &"check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::{line 1} | impl ironafs_time::Clock for Local | crates/outside-role/src/lib.rs:4"
+        ),
+        "{output}"
+    );
+    assert!(output.contains("check-seams: written-source census resolved"));
+}
+
+#[test]
+fn census_resolves_direct_explicit_crate_import() {
+    let output = census_with_library(
+        "seam-census-explicit-crate-import",
+        "pub mod direct {\n\
+         mod ironafs_time { pub trait Clock {} }\n\
+         use ::ironafs_time::Clock;\n\
+         pub struct Direct;\n\
+         impl Clock for Direct {}\n\
+         }\n\
+         pub mod grouped {\n\
+         use ::ironafs_time::{Clock};\n\
+         pub struct Grouped;\n\
+         impl Clock for Grouped {}\n\
+         }\n\
+         pub mod renamed {\n\
+         use ::ironafs_time::Clock as Timing;\n\
+         pub struct Renamed;\n\
+         impl Timing for Renamed {}\n\
+         }\n\
+         pub mod conditional {\n\
+         #[cfg(all())] use ::ironafs_time::Clock;\n\
+         pub struct Conditional;\n\
+         impl Clock for Conditional {}\n\
+         }\n\
+         #[cfg(all())] pub mod inherited {\n\
+         use ::ironafs_time::Clock;\n\
+         pub struct Inherited;\n\
+         impl Clock for Inherited {}\n\
+         }\n",
+    );
+    assert_eq!(
+        implementation_rows(&output),
+        [
+            "check-seams: implementation ironafs-time::Clock | ironafs-time | test:double | crate | impl Clock for Double | crates/ironafs-time/tests/double.rs:3",
+            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::direct | impl Clock for Direct | crates/outside-role/src/lib.rs:5",
+        ],
+        "{output}"
+    );
+    for implementation in [
+        "Clock for Grouped",
+        "Timing for Renamed",
+        "Clock for Conditional",
+        "Clock for Inherited",
+    ] {
+        assert!(
+            output.contains(&format!("cannot bind trait in impl {implementation}")),
+            "{output}"
+        );
+    }
+    assert!(output.contains("check-seams: written-source census incomplete"));
+}
+
+#[test]
+fn census_distinguishes_written_rows_from_unresolved_source() {
+    let dir = crate::fixture::fresh_dir(&std::env::temp_dir(), "seam-census-scopes").unwrap();
+    let result = (|| -> Result<_, crate::Error> {
+        let mut fixture = census_fixture();
+        fixture.file(
+            "outside-role",
+            "src/lib.rs",
+            Some(
+                "#[cfg(test)] mod unit;\n\
+                 mod inline { #![cfg(test)]\n\
+                 struct Wrap<T>(T);\n\
+                 impl<T> ::ironafs_time::Clock for Wrap<T> where T: Copy {}\n\
+                 }\n\
+                 mod local {\n\
+                 trait Clock {}\n\
+                 struct Wrong;\n\
+                 impl Clock for Wrong {}\n\
+                 impl Wrong {}\n\
+                 }\n\
+                 /// impl Clock for Documented {}\n\
+                 const TEXT: &str = \"impl Clock for StringOnly {}\";\n\
+                 macro_rules! make { ($seam:path, $name:ident) => {\n\
+                 struct $name; impl $seam for $name {}\n\
+                 }; }\n\
+                 use ironafs_time::Clock as Timing;\n\
+                 make!(Timing, Made);\n\
+                 struct Renamed; impl Timing for Renamed {}\n\
+                 #[cfg(test)] fn block() { if !(false) {} }\n\
+                 mod helper { macro_rules! custom { ($seam:path, $name:ident) => { struct $name; impl $seam for $name {} }; } pub(crate) use custom as assert; }\n\
+                 fn custom() { helper::assert!(Timing, Generated); }\n",
+            ),
+        );
+        fixture.file(
+            "outside-role",
+            "src/unit.rs",
+            Some("use ironafs_time::Clock;\nstruct Unit;\nimpl Clock for Unit {}\n"),
+        );
+        fixture.file(
+            "outside-role",
+            "src/orphan.rs",
+            Some("use ironafs_time::Clock;\nstruct Orphan;\nimpl Clock for Orphan {}\n"),
+        );
+        fixture.file(
+            "outside-role",
+            "tests/root.rs",
+            Some("#[path = \"support/actual.rs\"] mod redirected;\n"),
+        );
+        fixture.file(
+            "outside-role",
+            "tests/support/actual.rs",
+            Some("struct Redirect;\nimpl ironafs_time::Clock for Redirect {}\n"),
+        );
+        let workspace = fixture.load(&dir, super::CHECK, "written and unresolved source")?;
+        census_output(&workspace)
+    })();
+    crate::fixture::remove_dir(&dir).unwrap();
+    let output = result.unwrap();
+    assert_eq!(
+        implementation_rows(&output),
+        [
+            "check-seams: implementation ironafs-time::Clock | ironafs-time | test:double | crate | impl Clock for Double | crates/ironafs-time/tests/double.rs:3",
+            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::inline | impl<T> ::ironafs_time::Clock for Wrap<T> where T: Copy | crates/outside-role/src/lib.rs:4 | cfg(test)",
+            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::unit | impl Clock for Unit | crates/outside-role/src/unit.rs:3 | cfg(test)",
+            "check-seams: implementation ironafs-time::Clock | outside-role | test:root | crate::redirected | impl ironafs_time::Clock for Redirect | crates/outside-role/tests/support/actual.rs:2",
+        ]
+    );
+    assert!(output.contains("check-seams: written-source census incomplete"));
+    assert!(output.contains("crates/outside-role/src/orphan.rs:1 | unlinked"));
+    assert!(output.contains("crates/outside-role/src/lib.rs:18 | unexpanded item macro make!"));
+    assert!(output.contains(
+        "crates/outside-role/src/lib.rs:19 | cannot bind trait in impl Timing for Renamed"
+    ));
+    assert!(!output.contains("if!"));
+    assert!(
+        output.contains("crates/outside-role/src/lib.rs:22 | unexpanded macro in a block assert!")
+    );
+}
+
+#[test]
+fn census_keeps_cfg_on_qualified_functions() {
+    let output = census_with_library(
+        "seam-census-qualified-functions",
+        "#[cfg(all())]\n\
+         pub(crate) const unsafe extern \"C\" fn combined() {\n\
+         struct Combined;\n\
+         impl ironafs_time::Clock for Combined {}\n\
+         }\n\
+         #[cfg_attr(test, allow(dead_code))]\n\
+         pub async fn asynchronous() {\n\
+         struct Async;\n\
+         impl ironafs_time::Clock for Async {}\n\
+         }\n\
+         #[cfg(all())]\n\
+         extern fn implicit_abi() {\n\
+         struct Implicit;\n\
+         impl ironafs_time::Clock for Implicit {}\n\
+         }\n",
+    );
+    assert_eq!(
+        implementation_rows(&output)
+            .into_iter()
+            .filter(|row| row.contains(" | outside-role | "))
+            .collect::<Vec<_>>(),
+        [
+            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::{line 12} | impl ironafs_time::Clock for Implicit | crates/outside-role/src/lib.rs:14 | cfg(all())",
+            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::{line 2} | impl ironafs_time::Clock for Combined | crates/outside-role/src/lib.rs:4 | cfg(all())",
+            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::{line 7} | impl ironafs_time::Clock for Async | crates/outside-role/src/lib.rs:9 | cfg_attr(test,allow(dead_code))",
+        ],
+        "{output}"
+    );
+    assert!(output.contains("crates/outside-role/src/lib.rs:6 | unresolved attribute cfg_attr"));
+}
+
+#[test]
+fn census_resolves_super_from_a_module_in_nested_blocks() {
+    let output = census_with_library(
+        "seam-census-local-module",
+        "mod outer {\n\
+         use ironafs_time::Clock;\n\
+         fn define() {\n\
+         {\n\
+         mod local {\n\
+         struct Local;\n\
+         impl super::Clock for Local {}\n\
+         }\n\
+         }\n\
+         }\n\
+         }\n",
+    );
+    assert!(
+        implementation_rows(&output).contains(
+            &"check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate::outer::local::{line 3}::{line 4} | impl super::Clock for Local | crates/outside-role/src/lib.rs:7"
+        ),
+        "{output}"
+    );
+}
+
+fn census_with_library(case: &'static str, source: &str) -> String {
+    let dir = crate::fixture::fresh_dir(&std::env::temp_dir(), case).unwrap();
+    let mut fixture = census_fixture();
+    fixture.file("outside-role", "src/lib.rs", Some(source));
+    let result = fixture
+        .load(&dir, super::CHECK, case)
+        .and_then(|workspace| census_output(&workspace));
+    crate::fixture::remove_dir(&dir).unwrap();
+    result.unwrap()
+}
+
+#[test]
+fn census_reports_malformed_needed_source_without_a_partial_inventory() {
+    let dir = crate::fixture::fresh_dir(&std::env::temp_dir(), "seam-census-inputs").unwrap();
+    let result = (|| -> Result<_, crate::Error> {
+        let mut fixture = census_fixture();
+        fixture.file("outside-role", "tests/another.rs", Some("mod sibling;\n"));
+        fixture.file("outside-role", "tests/sibling.rs", Some("struct Good;\n"));
+        let workspace = fixture.load(&dir, super::CHECK, "malformed source")?;
+        let file = workspace.root.join("crates/outside-role/tests/sibling.rs");
+        let original = census_output(&workspace)?;
+        std::fs::write(&file, [0xff]).unwrap();
+        let mut output = Vec::new();
+        let invalid = super::run_workspace(&workspace, &mut output).unwrap_err();
+        assert!(
+            invalid
+                .to_string()
+                .contains("tests/sibling.rs: not readable as Rust: not UTF-8")
+        );
+        assert_eq!(output, [] as [u8; 0]);
+
+        std::fs::write(&file, "fn wrong() { let broken = (1]; }\n").unwrap();
+        let unbalanced = census_output(&workspace).unwrap_err();
+        assert!(
+            unbalanced
+                .to_string()
+                .contains("tests/sibling.rs:1: mismatched delimiter")
+        );
+
+        std::fs::remove_file(&file).unwrap();
+        let absent = census_output(&workspace).unwrap_err();
+        assert!(absent.to_string().contains("tests/sibling.rs"));
+        crate::fixture::write_file(&file, "struct Good;\n")?;
+        assert_eq!(census_output(&workspace)?, original);
+        Ok(())
+    })();
+    crate::fixture::remove_dir(&dir).unwrap();
+    result.unwrap();
 }

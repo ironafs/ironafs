@@ -368,15 +368,14 @@ pub(crate) const TIME_CRATE_EXEMPT: &[&str] = &[
 /// Where `ironafs-time`'s own clippy.toml is, from the workspace root.
 pub(crate) const TIME_CRATE_CONFIG: &str = "crates/ironafs-time/clippy.toml";
 
-/// The lines of a clippy.toml that configure anything: not blank, not a
-/// comment.
-fn config_lines(text: &str) -> Vec<&str> {
-    text.lines()
-        .filter(|line| {
-            let line = line.trim();
-            !line.is_empty() && !line.starts_with('#')
-        })
-        .collect()
+/// Configuring lines with their physical line numbers and original text,
+/// after skipping a single leading byte order mark.
+fn config_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    text.lines().enumerate().filter_map(|(index, line)| {
+        let trimmed = line.trim();
+        (!trimmed.is_empty() && !trimmed.starts_with('#')).then_some((index + 1, line))
+    })
 }
 
 /// Checks that `own`, a crate's clippy.toml, configures exactly what the
@@ -385,14 +384,14 @@ fn config_lines(text: &str) -> Vec<&str> {
 /// drop or change a ban for that crate. Comments may differ.
 pub(crate) fn crate_config_drift(root: &str, own: &str) -> Vec<Violation> {
     let expected: Vec<&str> = config_lines(root)
-        .into_iter()
+        .map(|(_, line)| line)
         .filter(|line| {
             !TIME_CRATE_EXEMPT
                 .iter()
                 .any(|path| line.contains(&format!("\"{path}\"")))
         })
         .collect();
-    let own = config_lines(own);
+    let own: Vec<&str> = config_lines(own).map(|(_, line)| line).collect();
     if own == expected {
         return Vec::new();
     }
@@ -551,16 +550,11 @@ fn names_a_ban(text: &str) -> bool {
 /// sits in a ban array in any other form, so a ban written otherwise is
 /// refused rather than skipped.
 fn read(clippy_toml: &str) -> (Vec<(Lint, &str)>, Vec<Violation>) {
-    // TOML skips a leading byte order mark; so does this.
-    let clippy_toml = clippy_toml.strip_prefix('\u{feff}').unwrap_or(clippy_toml);
     let mut lint = None;
     let mut found = Vec::new();
     let mut refused = Vec::new();
-    for (index, line) in clippy_toml.lines().enumerate() {
+    for (number, line) in config_lines(clippy_toml) {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
         let readable = match lint {
             Some(_) if trimmed == "]" => {
                 lint = None;
@@ -578,7 +572,7 @@ fn read(clippy_toml: &str) -> (Vec<(Lint, &str)>, Vec<Violation>) {
         };
         if !readable {
             refused.push(Violation::Unreadable {
-                line: index + 1,
+                line: number,
                 text: line.to_owned(),
             });
         }
@@ -1031,10 +1025,12 @@ fn as_clippy(command: &mut Command, driver: &Path) {
 /// The workspace's lint, the one `cargo xtask check` gates on: clippy on
 /// every target of every member with every feature on. That turns on the
 /// canary's `planted` feature, and it compiles code behind a feature no
-/// build enables, which no ban could otherwise reach. The pure crates have
-/// no features (ADR 0004, C4), so no feature can be one that only some
-/// builds may combine; one that cannot build with the others fails the
-/// lint, which is the safe side. Its warnings are not denied by cargo,
+/// build enables, which no ban could otherwise reach; so does
+/// `ironafs-disk`'s fault feature, which bans reach only this way (ADR
+/// 0004, C4, point 3). The pure crates have no features (C4, point 1),
+/// and the features outside them are meant to build with all the others,
+/// so no feature can be one that only some builds may combine; one that
+/// cannot build with the others fails the lint, which is the safe side. Its warnings are not denied by cargo,
 /// since the canary's must appear; `lint` denies every other one.
 pub(crate) fn workspace_clippy(driver: &Path) -> Command {
     let mut command = clippy_json(driver);
@@ -1226,10 +1222,17 @@ fn found_in_lint(violations: Vec<Violation>) -> Vec<Found> {
         .collect()
 }
 
+fn has_template_brace(dir: &Path) -> bool {
+    dir.as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .any(|byte| matches!(byte, b'{' | b'}'))
+}
+
 /// A refusal if `dir` holds `{` or `}`: cargo reads its build directory
 /// as a template, so such a path would name another directory.
 fn template(dir: &Path) -> Option<Violation> {
-    dir.to_string_lossy().contains(['{', '}']).then(|| {
+    has_template_brace(dir).then(|| {
         Violation::Unbuilt(format!(
             "the path \"{}\" holds {{ or }}, which cargo reads in a build directory as a \
              template: move the workspace",
@@ -1311,12 +1314,7 @@ const LINT_BUILD: &str = "check-bans-lint";
 ///
 /// Returns an error naming `dir` if its path holds `{` or `}`.
 pub(crate) fn isolated_build(command: &mut Command, dir: &Path) -> Result<(), Error> {
-    if dir
-        .as_os_str()
-        .as_encoded_bytes()
-        .iter()
-        .any(|byte| matches!(byte, b'{' | b'}'))
-    {
+    if has_template_brace(dir) {
         return Err(Error::path_io("use as Cargo's build directory", dir)(
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,

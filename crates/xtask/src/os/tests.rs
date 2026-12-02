@@ -290,3 +290,19 @@ fn pinned_runs_build_apart_from_check_abi() {
         .and_then(|(_, value)| value);
     assert_eq!(build_dir, Some(private.as_os_str()));
 }
+
+#[test]
+fn musl_key_uses_exempts_only_the_crate_root_guard() {
+    let source = "#[cfg(not(target_feature = \"crt-static\"))]\ncompile_error!(\"targets\");\n\
+                  #[cfg(target_feature = \"crt-static\")]\nmod musl_only;\n";
+    let keys = ["target_feature".to_owned()].into_iter().collect();
+    let root = std::path::Path::new("src/lib.rs");
+    assert_eq!(
+        super::musl_key_uses(root, source, &keys),
+        [super::Violation::Rule {
+            file: root.to_path_buf(),
+            line: 3,
+            what: super::MUSL_KEY,
+        }]
+    );
+}

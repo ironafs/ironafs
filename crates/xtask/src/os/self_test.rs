@@ -4,24 +4,27 @@
 //! `check-os --self-test`: plants each change ADR 0005, point 6.7, names in
 //! copies of the crate's own files, held in memory, and proves the
 //! comparison fails on it with what was planted, against the files each
-//! target's real build read. The unplanted copies must pass. The
-//! confinement rule is proved on a small tree written under the target
-//! directory.
+//! target's real build read. The unplanted copies must pass. An isolated
+//! package build exercises the comparison with a file outside the scan's
+//! walk. The confinement rule is proved on a small tree written under the
+//! target directory.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::allowlist::{Cfg, guard_of};
+use super::allowlist::{CRATE_ROOT_GUARD_SPAN, Cfg, allowlist_range, guard_of};
 use super::gate::{self, BUILD_SCRIPT};
 use super::inventory::Inventory;
 use super::pin::{self, Pinned};
 use super::scan::{self, BLOCK_BODY, CFG, CORE, TARGET_ENV};
 use super::{
-    ALLOWLIST, CrateFile, GLIBC_IMPORT, GLIBC_ONLY, GLIBC_OR_TEST_MODULE, Violation, compare,
-    gate_violations, guard_violations, outside_violations, rust_files,
+    ALLOWLIST, Built, CrateFile, GLIBC_IMPORT, GLIBC_ONLY, GLIBC_OR_TEST_MODULE, Violation,
+    compare, crate_files, files_for, gate_violations, guard_violations, outside_violations,
+    rust_files,
 };
+use crate::metadata::{self, Workspace};
 use crate::pure::toolchain_targets;
 use crate::rust_source::tokens_with_strings;
 use crate::{Command, Error, fixture};
@@ -483,29 +486,31 @@ pub(super) fn run(
         "caught: a build that read only the crate root".to_owned(),
     )?;
 
-    boundary_cases(context, &originals, inventory, compiled, output)?;
+    musl_key_case(context, &originals, output)?;
     let musl = musl_cases(&originals, inventory, compiled, output)?;
 
     let lib = originals
         .get(Path::new("src/lib.rs"))
         .cloned()
         .unwrap_or_default();
+    check_guard_span(&lib, CRATE_ROOT_GUARD_SPAN, "the crate root's guard")?;
+    report(
+        output,
+        format!("passed: the crate root's guard spans tokens {CRATE_ROOT_GUARD_SPAN:?}"),
+    )?;
     allowlist_case(&lib, cfgs)?;
     report(
         output,
         "caught: a crate root guard without its vendor and pointer-width predicates".to_owned(),
     )?;
 
-    let guard = guard_of(&lib).map_err(|error| Error::SelfTest {
-        check: CHECK,
-        case: "the crate root's guard",
-        found: vec![error],
-    })?;
+    let guard = guard_of(&lib)
+        .map_err(|error| Error::self_test(CHECK, "the crate root's guard", vec![error]))?;
     let (guard_clean, unlisted) = guard_violations(&guard, cfgs, ALLOWLIST);
     if !guard_clean.is_empty() {
         return Err(failure("the crate root's guard, unplanted", &guard_clean));
     }
-    target_cases(context, &originals, &unlisted, output)?;
+    target_cases(context, &originals, inventory, &unlisted, output)?;
 
     let cases = outside_cases(target_dir)?;
     report(
@@ -513,7 +518,7 @@ pub(super) fn run(
         format!(
             "check-os --self-test: the crate's own files passed and {} planted cases failed as \
              planted",
-            CASES.len() + 4 + BOUNDARY_CASES + TARGET_CASES + musl + cases
+            CASES.len() + 5 + TARGET_CASES + musl + cases
         ),
     )
 }
@@ -559,38 +564,12 @@ fn musl_cases(
     Ok(planted)
 }
 
-/// How many cases `boundary_cases` plants.
-const BOUNDARY_CASES: usize = 2;
-
-/// The cases at the check's boundaries: a file the compiler read that was
-/// not scanned, and a cfg key that tells musl from glibc.
-fn boundary_cases(
+/// A cfg key that tells musl from glibc.
+fn musl_key_case(
     context: &Context<'_>,
     originals: &BTreeMap<PathBuf, String>,
-    inventory: &Inventory,
-    compiled: &BTreeMap<String, BTreeSet<PathBuf>>,
     output: &mut impl Write,
 ) -> Result<(), Error> {
-    let report = |output: &mut dyn Write, line: String| {
-        writeln!(output, "{line}").map_err(Error::io("report check-os self-test"))
-    };
-    let mut unscanned = compiled.clone();
-    for files in unscanned.values_mut() {
-        files.insert(PathBuf::from("src/unscanned.rs"));
-    }
-    let found = check_edited(originals, &[], inventory, &unscanned)?;
-    let as_planted = !found.is_empty()
-        && found.iter().all(|found| {
-            matches!(found, Violation::NotScanned { file, .. } if file == Path::new("src/unscanned.rs"))
-        });
-    if !as_planted {
-        return Err(failure("a compiled file this check did not scan", &found));
-    }
-    report(
-        output,
-        "caught: a compiled file this check did not scan".to_owned(),
-    )?;
-
     let keys = super::allowlist::musl_keys(context.pinned, context.root)?;
     let lib = originals
         .get(Path::new("src/lib.rs"))
@@ -609,12 +588,11 @@ fn boundary_cases(
     if !super::musl_key_uses(Path::new("src/lib.rs"), &lib, &keys).is_empty() {
         return Err(failure("the crate root, unplanted, naming a musl key", &[]));
     }
-    report(
+    writeln!(
         output,
-        "caught: a module gated on crt-static, which only musl targets set".to_owned(),
-    )?;
-
-    Ok(())
+        "caught: a module gated on crt-static, which only musl targets set"
+    )
+    .map_err(Error::io("report check-os self-test"))
 }
 
 /// The wipe's write changed in the code and in `sites.json` alike to a
@@ -654,11 +632,7 @@ fn paired_write_case(
     if caught {
         Ok(())
     } else {
-        Err(Error::SelfTest {
-            check: CHECK,
-            case: CASE,
-            found: problems,
-        })
+        Err(Error::self_test(CHECK, CASE, problems))
     }
 }
 
@@ -720,11 +694,7 @@ fn paired_case(
     if caught {
         Ok(())
     } else {
-        Err(Error::SelfTest {
-            check: CHECK,
-            case: CASE,
-            found: problems,
-        })
+        Err(Error::self_test(CHECK, CASE, problems))
     }
 }
 
@@ -744,12 +714,15 @@ fn allowlist_case(lib: &str, cfgs: &BTreeMap<String, Cfg>) -> Result<(), Error> 
         weakened = weakened.replace(predicate, "");
     }
     if weakened == lib {
-        return Err(Error::SelfTest {
-            check: CHECK,
-            case: CASE,
-            found: vec!["the crate root has none of the predicates to remove".to_owned()],
-        });
+        return Err(Error::self_test(
+            CHECK,
+            CASE,
+            vec!["the crate root has none of the predicates to remove".to_owned()],
+        ));
     }
+    let span = CRATE_ROOT_GUARD_SPAN;
+    // Each of the four removed predicates takes four tokens.
+    check_guard_span(&weakened, span.start..span.end - 16, CASE)?;
     let found = guard_found(&weakened, cfgs, CASE)?;
     let caught = ["x86_64-unikraft-linux-musl", "x86_64-win7-windows-msvc"]
         .iter()
@@ -761,17 +734,33 @@ fn allowlist_case(lib: &str, cfgs: &BTreeMap<String, Cfg>) -> Result<(), Error> 
     }
 }
 
+/// Checks the token span from `#` through `]` against the fixture's marked range.
+/// The expected range tracks the live crate root's guard and accounts for
+/// any planted edit.
+fn check_guard_span(
+    lib: &str,
+    expected: std::ops::Range<usize>,
+    case: &'static str,
+) -> Result<(), Error> {
+    let failure = |found: String| Error::self_test(CHECK, case, vec![found]);
+    let tokens = tokens_with_strings(lib).map_err(|error| failure(error.to_string()))?;
+    let found = allowlist_range(&tokens);
+    if found.as_ref() == Some(&expected) {
+        Ok(())
+    } else {
+        Err(failure(format!(
+            "guard spans {found:?}, expected {expected:?}"
+        )))
+    }
+}
+
 /// The guard violations of crate root `lib` on `cfgs`.
 fn guard_found(
     lib: &str,
     cfgs: &BTreeMap<String, Cfg>,
     case: &'static str,
 ) -> Result<Vec<Violation>, Error> {
-    let guard = guard_of(lib).map_err(|error| Error::SelfTest {
-        check: CHECK,
-        case,
-        found: vec![error],
-    })?;
+    let guard = guard_of(lib).map_err(|error| Error::self_test(CHECK, case, vec![error]))?;
     Ok(guard_violations(&guard, cfgs, ALLOWLIST).0)
 }
 
@@ -898,9 +887,9 @@ fn about_list(violation: &Violation) -> bool {
 }
 
 /// How many cases `target_cases` plants.
-const TARGET_CASES: usize = GATE_CASES.len() + 4;
+const TARGET_CASES: usize = GATE_CASES.len() + 5;
 
-/// What point 5.3's cases are planted in and checked against.
+/// What the build and target cases are planted in and checked against.
 struct Planting<'a> {
     context: &'a Context<'a>,
     /// This process's own fixture directory, emptied first.
@@ -936,10 +925,12 @@ impl Planting<'_> {
 /// listed triple; and a guard widened by one target. With a gate that prints
 /// the target unescaped, one that names more than itself in its rerun rule,
 /// and a crate-level attribute that removes the guard, which the compiler
-/// confirms.
+/// confirms. An isolated build also gives the comparison a real file the
+/// production walk skips.
 fn target_cases(
     context: &Context<'_>,
     originals: &BTreeMap<PathBuf, String>,
+    inventory: &Inventory,
     unlisted: &[String],
     output: &mut impl Write,
 ) -> Result<(), Error> {
@@ -952,9 +943,109 @@ fn target_cases(
         script: text(BUILD_SCRIPT),
         lib: text("src/lib.rs"),
     };
-    let result = planted_cases(&planting, unlisted, output);
+    let result = unscanned_case(&planting, inventory, output)
+        .and_then(|()| planted_cases(&planting, unlisted, output));
     fixture::remove_dir(&planting.scratch)?;
     result
+}
+
+/// Cargo sees the module imported from the directory `crate_files` skips.
+/// The comparison must catch both the import and the omitted source file.
+fn unscanned_case(
+    planting: &Planting<'_>,
+    inventory: &Inventory,
+    output: &mut impl Write,
+) -> Result<(), Error> {
+    const CLEAN: &str = "the compiled-file fixture without the plant";
+    const CASE: &str = "a compiled file this check did not scan";
+    const TARGET: &str = "aarch64-unknown-linux-gnu";
+    const FILE: &str = "target/unscanned.rs";
+
+    let mut sources = planting.originals.clone();
+    sources.insert(
+        PathBuf::from(FILE),
+        include_str!("../../tests/fixtures/os/unscanned.rs").to_owned(),
+    );
+    let lib = planting.lib.trim_end();
+    sources.insert(
+        PathBuf::from("src/lib.rs"),
+        format!("{lib}\n\n#[path = \"../{FILE}\"]\npub mod unscanned;\n"),
+    );
+    let expected = [
+        Violation::Rule {
+            file: PathBuf::from("src/lib.rs"),
+            line: lib.lines().count() + 2,
+            what: scan::HIDDEN,
+        },
+        Violation::NotScanned {
+            target: TARGET.to_owned(),
+            file: PathBuf::from(FILE),
+        },
+    ];
+
+    for (name, case, sources, expected) in [
+        ("unscanned-clean", CLEAN, planting.originals, &[][..]),
+        ("unscanned-planted", CASE, &sources, expected.as_slice()),
+    ] {
+        let pinned = planting.context.pinned;
+        let dir = planting.scratch.join(name);
+        let workspace = write_package(pinned, &dir, sources, &planting.script)?;
+        let read = package_inputs(pinned, &workspace, TARGET, case)?;
+        let has_plant = !expected.is_empty();
+        let names_plant = read.contains(Path::new(FILE));
+        if names_plant != has_plant {
+            return Err(Error::self_test(
+                CHECK,
+                case,
+                vec![format!(
+                    "Cargo built {TARGET}; dep-info membership of {FILE} was {names_plant}, \
+                     expected {has_plant}"
+                )],
+            ));
+        }
+
+        let (scanned, mut found) = crate_files(&workspace.root)?;
+        let compiled = BTreeMap::from([(TARGET.to_owned(), read)]);
+        found.extend(compare(inventory, &scanned, &compiled));
+        if found != expected {
+            return Err(failure(case, &found));
+        }
+        if has_plant {
+            let violations: Vec<_> = found.iter().map(ToString::to_string).collect();
+            report_caught(
+                output,
+                case,
+                &format!(
+                    "Cargo built {TARGET}; dep-info names {FILE}; exactly {} violations:\n  {}",
+                    found.len(),
+                    violations.join("\n  ")
+                ),
+            )?;
+        } else {
+            writeln!(output, "passed: {case} (Cargo built {TARGET})")
+                .map_err(Error::io("report check-os self-test"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Builds the fixture's library into its own target directory and reads
+/// the matching Cargo artifact's dep-info through the production reader.
+fn package_inputs(
+    pinned: &Pinned,
+    workspace: &Workspace,
+    target: &str,
+    case: &'static str,
+) -> Result<BTreeSet<PathBuf>, Error> {
+    let dir = &workspace.root;
+    match files_for(Some(pinned), workspace, dir, &dir.join("target"), target)? {
+        Built::Files(files) => Ok(files),
+        Built::Refused(error) => Err(Error::self_test(
+            CHECK,
+            case,
+            vec![format!("{target}: {error}")],
+        )),
+    }
 }
 
 /// The cases of `target_cases`, in `planting`'s fixture directory.
@@ -1002,11 +1093,11 @@ fn extra_cases(
 ) -> Result<(), Error> {
     const ACCEPTED: &str = "a gate whose code accepts one cfg-equal extra triple";
     const LISTED: &str = "a gate list naming one cfg-equal extra triple, while its code refuses it";
-    let extra = unlisted.first().ok_or(Error::SelfTest {
-        check: CHECK,
-        case: ACCEPTED,
-        found: vec!["no target has the cfg set of a listed one to plant".to_owned()],
-    })?;
+    let extra = unlisted.first().ok_or(Error::self_test(
+        CHECK,
+        ACCEPTED,
+        vec!["no target has the cfg set of a listed one to plant".to_owned()],
+    ))?;
 
     let accepting = plant(
         &planting.script,
@@ -1023,11 +1114,13 @@ fn extra_cases(
         return Err(failure(ACCEPTED, &found));
     }
     let package = planting.scratch.join("package");
-    write_package(&package, planting.originals, &accepting)?;
+    let planted = write_package(
+        planting.context.pinned,
+        &package,
+        planting.originals,
+        &accepting,
+    )?;
     let manifest = package.join("Cargo.toml");
-    let planted = crate::metadata::load_in(Some(&manifest), &[], |command| {
-        pin::pin_cargo(command, planting.context.pinned);
-    })?;
     let run = gate::cargo_run(
         planting.context.pinned,
         planting.context.root,
@@ -1042,15 +1135,15 @@ fn extra_cases(
     // for it, and the check must refuse the result.
     let problem = gate::cargo_problem(&run, extra);
     let Some(problem) = problem.filter(|_| run.script_accepted) else {
-        return Err(Error::SelfTest {
-            check: CHECK,
-            case: ACCEPTED,
-            found: vec![format!(
+        return Err(Error::self_test(
+            CHECK,
+            ACCEPTED,
+            vec![format!(
                 "Cargo did not report the planted script run to success for {extra}, or the \
                  check accepted the result: {}",
                 crate::pure::first_error(run.stderr.as_bytes())
             )],
-        });
+        ));
     };
     report_caught(
         output,
@@ -1092,6 +1185,9 @@ fn widened_case(planting: &Planting<'_>, output: &mut impl Write) -> Result<(), 
          target_os = \"macos\",",
         CASE,
     )?;
+    let span = CRATE_ROOT_GUARD_SPAN;
+    // The extra target clause adds eleven tokens.
+    check_guard_span(&planted, span.start..span.end + 11, CASE)?;
     let found = guard_found(&planted, planting.context.cfgs, CASE)?;
     if !matches!(found.as_slice(), [violation] if names(violation, "x86_64-unknown-freebsd")) {
         return Err(failure(CASE, &found));
@@ -1107,11 +1203,8 @@ fn widened_case(planting: &Planting<'_>, output: &mut impl Write) -> Result<(), 
 fn crate_attribute_case(planting: &Planting<'_>, output: &mut impl Write) -> Result<(), Error> {
     const CASE: &str = "a crate-level attribute that removes the crate and its guard";
     const ATTRIBUTE: &str = "#![cfg_attr(not(target_pointer_width = \"128\"), cfg(any()))]\n";
-    let fail = |found: String| Error::SelfTest {
-        check: CHECK,
-        case: CASE,
-        found: vec![found],
-    };
+    const ATTRIBUTE_TOKENS: usize = 20;
+    let fail = |found: String| Error::self_test(CHECK, CASE, vec![found]);
     let guard_at = planting
         .lib
         .find("#[cfg(not(all(")
@@ -1121,6 +1214,12 @@ fn crate_attribute_case(planting: &Planting<'_>, output: &mut impl Write) -> Res
         planting.lib.get(..guard_at).unwrap_or_default(),
         planting.lib.get(guard_at..).unwrap_or_default()
     );
+    let span = CRATE_ROOT_GUARD_SPAN;
+    check_guard_span(
+        &planted,
+        span.start + ATTRIBUTE_TOKENS..span.end + ATTRIBUTE_TOKENS,
+        CASE,
+    )?;
     let Err(refused) = guard_of(&planted) else {
         return Err(fail(
             "the guard reader accepted the planted root".to_owned(),
@@ -1161,11 +1260,11 @@ fn compile_probe(
     let end = lib
         .find(END)
         .and_then(|start| lib.get(start..)?.find(");").map(|close| start + close + 2))
-        .ok_or(Error::SelfTest {
-            check: CHECK,
-            case: "a crate-level attribute that removes the crate and its guard",
-            found: vec!["the crate root has no compile_error! call".to_owned()],
-        })?;
+        .ok_or(Error::self_test(
+            CHECK,
+            "a crate-level attribute that removes the crate and its guard",
+            vec!["the crate root has no compile_error! call".to_owned()],
+        ))?;
     let dir = planting.scratch.join(name);
     let source = dir.join("lib.rs");
     fixture::write_file(
@@ -1199,11 +1298,11 @@ fn plant(text: &str, from: &str, to: &str, case: &'static str) -> Result<String,
     if text.matches(from).count() == 1 {
         Ok(text.replacen(from, to, 1))
     } else {
-        Err(Error::SelfTest {
-            check: CHECK,
+        Err(Error::self_test(
+            CHECK,
             case,
-            found: vec![format!("the text to replace is not there once: {from:?}")],
-        })
+            vec![format!("the text to replace is not there once: {from:?}")],
+        ))
     }
 }
 
@@ -1211,22 +1310,27 @@ fn first(found: &[Violation]) -> String {
     found.first().map_or_else(String::new, ToString::to_string)
 }
 
-/// Writes a package of its own at `dir`: the crate's sources and the
-/// planted build script, under a manifest that names it `ironafs-os`.
+/// Writes an isolated `ironafs-os` package with these sources and build
+/// script, and reads its Cargo metadata with the pinned compiler.
 fn write_package(
+    pinned: &Pinned,
     dir: &Path,
     originals: &BTreeMap<PathBuf, String>,
     script: &str,
-) -> Result<(), Error> {
+) -> Result<Workspace, Error> {
     for (path, text) in originals {
         fixture::write_file(&dir.join(path), text)?;
     }
     fixture::write_file(&dir.join(BUILD_SCRIPT), script)?;
+    let manifest = dir.join("Cargo.toml");
     fixture::write_file(
-        &dir.join("Cargo.toml"),
+        &manifest,
         "[package]\nname = \"ironafs-os\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
          build = \"build.rs\"\npublish = false\n\n[workspace]\n",
-    )
+    )?;
+    metadata::load_in(Some(&manifest), &[], |command| {
+        pin::pin_cargo(command, pinned);
+    })
 }
 
 /// The crate's `.rs` files, relative to its directory, with their text.
@@ -1272,22 +1376,20 @@ fn check_edited(
         let text = texts
             .get_mut(&path)
             .filter(|text| text.contains(edit.from))
-            .ok_or(Error::SelfTest {
-                check: CHECK,
-                case: edit.file,
-                found: vec![format!(
+            .ok_or(Error::self_test(
+                CHECK,
+                edit.file,
+                vec![format!(
                     "the text to plant over is not in the file: {}",
                     edit.from
                 )],
-            })?;
+            ))?;
         *text = text.replacen(edit.from, edit.to, 1);
     }
     let mut files = Vec::new();
     for (path, text) in texts {
-        let tokens = tokens_with_strings(&text).map_err(|error| Error::SelfTest {
-            check: CHECK,
-            case: "reading a planted file",
-            found: vec![error.to_string()],
+        let tokens = tokens_with_strings(&text).map_err(|error| {
+            Error::self_test(CHECK, "reading a planted file", vec![error.to_string()])
         })?;
         let place = scan::place_of(&path);
         files.push(CrateFile {
@@ -1358,9 +1460,5 @@ fn outside_in(dir: &Path) -> Result<usize, Error> {
 }
 
 fn failure(case: &'static str, found: &[Violation]) -> Error {
-    Error::SelfTest {
-        check: CHECK,
-        case,
-        found: found.iter().map(ToString::to_string).collect(),
-    }
+    Error::self_test(CHECK, case, found.iter().map(ToString::to_string).collect())
 }

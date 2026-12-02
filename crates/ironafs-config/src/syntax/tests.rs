@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//! Configuration syntax, limits and diagnostics.
+
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -989,6 +991,71 @@ fn parse_definitions_cap_refuses_table_over_it() {
     );
 }
 
+// Expected text is from table 5.5 of docs/specs/config-syntax.md, with each
+// Markdown code span written as its contents. The match has no wildcard arm,
+// so a new feature fails to compile until its hint is written here.
+fn specified_hint(feature: Feature) -> &'static str {
+    match feature {
+        Feature::LiteralString => "use a double-quoted string",
+        Feature::MultiLineString => "write the value on one line",
+        Feature::InlineTable => "use a [table] header",
+        Feature::ArrayOfTables => "use one table per item",
+        Feature::DottedKey => "put the key under its table's header",
+        Feature::Float => "write a whole number",
+        Feature::DateTime => "write the value as a string",
+        Feature::NonDecimalInteger => "write the number in decimal",
+        Feature::PlusSign => "write the number without +",
+        Feature::Escape(_) => "write the character itself",
+        Feature::MixedArray | Feature::NestedArray => "use one type per array",
+        Feature::EmptyKey => "give the key a name",
+        Feature::ByteOrderMark => "save the file as UTF-8 without a byte order mark",
+    }
+}
+
+#[test]
+fn feature_hints_match_specification() {
+    let mut mismatches = String::new();
+    for &feature in FEATURES {
+        let expected = specified_hint(feature);
+        let actual = feature.hint();
+        if actual != expected {
+            writeln!(
+                mismatches,
+                "{feature:?}: expected {expected:?}, got {actual:?}"
+            )
+            .unwrap();
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches}");
+}
+
+#[test]
+fn error_message_for_plus_sign_gives_hint() {
+    let error = parse(b"a = +1").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "line 1, column 5: a '+' sign is not supported; write the number without +"
+    );
+}
+
+#[test]
+fn error_message_for_mixed_array_gives_hint() {
+    let error = parse(b"a = [1, \"x\"]").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "line 1, column 9: arrays of mixed types are not supported; use one type per array"
+    );
+}
+
+#[test]
+fn error_message_for_nested_array_gives_hint() {
+    let error = parse(b"a = [[1]]").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "line 1, column 6: nested arrays are not supported; use one type per array"
+    );
+}
+
 #[test]
 fn error_message_names_position_and_hint() {
     let error = parse(b"a = 1.5").unwrap_err();
@@ -1008,4 +1075,287 @@ fn error_message_names_position_and_hint() {
     );
     let error = parse(&vec![b'#'; MAX_FILE_BYTES + 1]).unwrap_err();
     assert_eq!(error.to_string(), "file is larger than 262144 bytes");
+}
+
+const ERROR_POSITION: Position = Position { line: 2, column: 3 };
+const FIRST_DEFINITION: Position = Position { line: 1, column: 1 };
+
+// Generate the representative list and its exhaustiveness check together.
+macro_rules! variants {
+    ($all:ident: $kind:ident { $($variant:ident $(@ $value:tt => $pattern:tt)?,)* }) => {
+        const $all: &[$kind] = &[$($kind::$variant $($value)?),*];
+        const _: fn($kind) = |value| match value {
+            $($kind::$variant $($pattern)? => (),)*
+        };
+    };
+}
+
+variants! {
+    KINDS: SyntaxErrorKind {
+        FileTooLarge,
+        InvalidUtf8,
+        BareCarriageReturn,
+        // Use the same code point so it cannot distinguish the prose.
+        ControlCharacter @ ('\u{061c}') => (_),
+        BidiControl @ ('\u{061c}') => (_),
+        LineTooLong,
+        Unsupported @ (Feature::ByteOrderMark) => (_),
+        Unexpected @ { found: Some('?'), expected: Expected::LineStart } => { .. },
+        UnterminatedString,
+        KeyTooLong,
+        StringTooLong,
+        TooDeep,
+        TooManyElements,
+        TooManyDefinitions,
+        LeadingZero,
+        MisplacedUnderscore,
+        IntegerOutOfRange,
+        InvalidValue,
+        Redefined @ { first: FIRST_DEFINITION } => { .. },
+        NotATable @ { first: FIRST_DEFINITION } => { .. },
+    }
+}
+
+variants! {
+    FEATURES: Feature {
+        ByteOrderMark,
+        LiteralString,
+        MultiLineString,
+        InlineTable,
+        ArrayOfTables,
+        DottedKey,
+        Float,
+        DateTime,
+        NonDecimalInteger,
+        PlusSign,
+        Escape @ ('q') => (_),
+        MixedArray,
+        NestedArray,
+        EmptyKey,
+    }
+}
+
+variants! {
+    EXPECTED: Expected {
+        LineStart,
+        Key,
+        Equals,
+        Value,
+        ValueOrCloseBracket,
+        CommaOrCloseBracket,
+        DotOrCloseBracket,
+        EndOfLine,
+    }
+}
+
+fn diagnostic_kinds() -> impl Iterator<Item = SyntaxErrorKind> {
+    KINDS
+        .iter()
+        .copied()
+        .filter(|kind| {
+            !matches!(
+                kind,
+                SyntaxErrorKind::Unsupported(_) | SyntaxErrorKind::Unexpected { .. }
+            )
+        })
+        .chain(FEATURES.iter().copied().map(SyntaxErrorKind::Unsupported))
+        .chain(
+            EXPECTED
+                .iter()
+                .copied()
+                .map(|expected| SyntaxErrorKind::Unexpected {
+                    found: Some('?'),
+                    expected,
+                }),
+        )
+}
+
+fn render_diagnostic(kind: SyntaxErrorKind) -> String {
+    if kind == SyntaxErrorKind::FileTooLarge {
+        SyntaxError::file_too_large().to_string()
+    } else {
+        SyntaxError::at(ERROR_POSITION, kind).to_string()
+    }
+}
+
+/// Isolates the diagnostic prose so a position or hint cannot hide empty
+/// or duplicate text.
+#[track_caller]
+fn diagnostic_body(kind: SyntaxErrorKind, message: &str) -> &str {
+    let body = if kind == SyntaxErrorKind::FileTooLarge {
+        message
+    } else {
+        message
+            .strip_prefix("line 2, column 3: ")
+            .unwrap_or_else(|| panic!("missing source position for {kind:?}: {message:?}"))
+    };
+    if let SyntaxErrorKind::Unsupported(feature) = kind {
+        body.strip_suffix(feature.hint())
+            .and_then(|body| body.strip_suffix("; "))
+            .unwrap_or_else(|| panic!("missing diagnostic hint for {feature:?}: {message:?}"))
+    } else {
+        body
+    }
+}
+
+// Both diagnostic test modules use the same prose rules.
+#[macro_export]
+macro_rules! define_config_prose_assertion {
+    () => {
+        fn after_code_point(text: &str) -> Option<&str> {
+            let digits_and_rest = text.strip_prefix("U+")?;
+            let end = digits_and_rest
+                .find(|character: char| !character.is_alphanumeric())
+                .unwrap_or(digits_and_rest.len());
+            let (digits, rest) = digits_and_rest.split_at(end);
+            ((4..=6).contains(&digits.len())
+                && digits
+                    .bytes()
+                    .all(|digit| matches!(digit, b'0'..=b'9' | b'A'..=b'F')))
+            .then_some(rest)
+        }
+
+        fn prose_is_lowercase(mut text: &str) -> bool {
+            while let Some(index) = text.find(char::is_uppercase) {
+                let (before, uppercase) = text.split_at(index);
+                let Some(after) = uppercase
+                    .strip_prefix("UTF-8")
+                    .or_else(|| uppercase.strip_prefix("ASCII"))
+                    .or_else(|| after_code_point(uppercase))
+                else {
+                    return false;
+                };
+                if before.ends_with(char::is_alphanumeric) || after.starts_with(char::is_alphanumeric) {
+                    return false;
+                }
+                text = after;
+            }
+            true
+        }
+
+        #[track_caller]
+        fn assert_prose(text: &str, identity: impl core::fmt::Debug) {
+            assert!(!text.trim().is_empty(), "{identity:?}: empty prose");
+            assert!(
+                !text.starts_with(char::is_uppercase),
+                "{identity:?}: uppercase first character in {text:?}"
+            );
+            assert!(
+                prose_is_lowercase(text),
+                "{identity:?}: uppercase prose in {text:?}"
+            );
+            assert!(
+                !text.ends_with('.'),
+                "{identity:?}: trailing period in {text:?}"
+            );
+        }
+    };
+}
+
+define_config_prose_assertion!();
+
+#[test]
+fn syntax_error_diagnostics_follow_prose_rules() {
+    for kind in diagnostic_kinds() {
+        let message = render_diagnostic(kind);
+        assert_prose(diagnostic_body(kind, &message), kind);
+    }
+    // The "found …, expected" wording can conceal an empty expectation.
+    for expected in EXPECTED {
+        assert_prose(&expected.to_string(), expected);
+    }
+}
+
+#[test]
+fn syntax_error_diagnostics_are_distinct() {
+    let diagnostics: Vec<_> = diagnostic_kinds()
+        .map(|kind| {
+            let message = render_diagnostic(kind);
+            (kind, diagnostic_body(kind, &message).to_string())
+        })
+        .collect();
+    for (index, (kind, body)) in diagnostics.iter().enumerate() {
+        for (other, other_body) in diagnostics.iter().skip(index + 1) {
+            assert_ne!(
+                body, other_body,
+                "{kind:?} {other:?}: duplicate diagnostic body"
+            );
+        }
+    }
+}
+
+#[test]
+fn feature_hints_follow_prose_rules() {
+    for &feature in FEATURES {
+        assert_prose(feature.hint(), feature);
+    }
+}
+
+#[test]
+fn feature_hints_are_distinct_except_for_the_array_hint() {
+    for (index, &feature) in FEATURES.iter().enumerate() {
+        for &other in FEATURES.iter().skip(index + 1) {
+            if matches!(
+                (feature, other),
+                (Feature::MixedArray, Feature::NestedArray)
+                    | (Feature::NestedArray, Feature::MixedArray)
+            ) {
+                assert_eq!(feature.hint(), other.hint(), "shared array hint");
+            } else {
+                assert_ne!(
+                    feature.hint(),
+                    other.hint(),
+                    "{feature:?} {other:?}: duplicate hint"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn unexpected_diagnostic_preserves_quoted_input() {
+    let kind = SyntaxErrorKind::Unexpected {
+        found: Some('Q'),
+        expected: Expected::Equals,
+    };
+    assert_eq!(
+        render_diagnostic(kind),
+        "line 2, column 3: found 'Q', expected '='"
+    );
+}
+
+#[test]
+fn escape_diagnostic_preserves_quoted_input() {
+    let kind = SyntaxErrorKind::Unsupported(Feature::Escape('Q'));
+    assert_eq!(
+        render_diagnostic(kind),
+        "line 2, column 3: the escape '\\Q' is not supported; write the character itself"
+    );
+}
+
+#[test]
+fn unexpected_diagnostic_names_end_of_file_or_line() {
+    for (found, message) in [
+        (
+            None,
+            "line 2, column 3: found the end of the file, expected a key",
+        ),
+        (
+            Some('\n'),
+            "line 2, column 3: found the end of the line, expected a key",
+        ),
+        (
+            Some('\r'),
+            "line 2, column 3: found the end of the line, expected a key",
+        ),
+    ] {
+        assert_eq!(
+            render_diagnostic(SyntaxErrorKind::Unexpected {
+                found,
+                expected: Expected::Key,
+            }),
+            message,
+            "{found:?}"
+        );
+    }
 }

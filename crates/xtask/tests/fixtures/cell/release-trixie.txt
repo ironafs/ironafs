@@ -1,0 +1,10 @@
+Origin: Debian
+Label: Debian
+Suite: stable
+Codename: trixie
+Date: Sat, 12 Sep 2026 07:55:41 UTC
+Architectures: amd64 arm64
+Components: main
+SHA256:
+ c3ce56e1140bbce8212f9ccb869b05112cbb3c44d5a972b0d928829659775dc5     2094 main/binary-amd64/Packages
+ 0363e830e0123b7d6ccbaaebf770d4a01b0f679b85fd993172decc8321c31a5a     2094 main/binary-arm64/Packages

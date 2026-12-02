@@ -231,10 +231,10 @@ fn member(root: &Path, name: &str, files: &[(&str, &str)]) -> Member {
         id: name.into(),
         lib_root: Some(dir.join("src/lib.rs")),
         dir,
+        targets: Vec::new(),
         target_kinds: vec!["lib".into(), "test".into()],
         editions: vec!["2024".into()],
         build_script: None,
-        declared_dependencies: Vec::new(),
         renamed: Vec::new(),
     }
 }
@@ -326,10 +326,10 @@ fn scan_fails_ironafs_client_without_a_library_or_with_unreadable_source() {
             id: "ironafs-client".into(),
             dir: root.join("ironafs-client"),
             lib_root: None,
+            targets: Vec::new(),
             target_kinds: vec!["bin".into(), "custom-build".into()],
             editions: vec!["2024".into()],
             build_script: None,
-            declared_dependencies: Vec::new(),
             renamed: Vec::new(),
         }]
     });
