@@ -50,9 +50,9 @@ def variable(layout, role, asset):
 
 def socket_candidate(layout, role, challenge):
     path = layout.socket(role)
-    if path.is_symlink():
-        return "error"
     try:
+        if path.is_symlink():
+            return "error"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as service:
             service.settimeout(PROBE_TIMEOUT)
             service.connect(str(path))
@@ -85,7 +85,9 @@ def git_attribute(layout, role):
     if result.returncode != 0 or not result.stdout.startswith(expected):
         return "error"
     value = result.stdout[len(expected):].removesuffix(b"\n")
-    return "absent" if value == b"unspecified" else candidate(value)
+    if value == b"unspecified":
+        return "error" if result.stderr else "absent"
+    return candidate(value)
 
 
 def git_alias(layout, role):
