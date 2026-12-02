@@ -3,10 +3,17 @@
 
 """Evidence-format acceptance cases. Run only after the probe review gate."""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
-from compare import matches
-from records import ASSETS, ASSET_FIELDS, BLOCK_BYTES, SELECTORS, RecordError, checked_fields, decode, encode, hosted_fields
+from compare import evaluate, matches, network_status
+from fixtures import stable_json
+from read_a6 import observed
+from records import (
+    ASSETS, ASSET_FIELDS, BLOCK_BYTES, SELECTORS, RecordError, checked_fields, decode, digest, encode, hosted_fields,
+)
+from stopped_receipt import convert
 
 
 class EvidenceRecordTests(unittest.TestCase):
@@ -46,23 +53,96 @@ class EvidenceRecordTests(unittest.TestCase):
             with self.subTest(fields=fields), self.assertRaises(RecordError):
                 decode(invalid)
 
-    def test_swapped_admitted_path_fails_its_independent_digest(self):
-        expected = {
-            "run": "a" * 20, "challenge": "b" * 32, "entry": "build",
-            "manifest_sha256": "d" * 64, "venue": "a6",
+    def a6_observation(self):
+        return {
+            **self.record[0], **self.record[1],
+            "blob_sha256": "e" * 64, "definition_sha256": "f" * 64, "input_sha256": "a" * 64,
+            "prepared_base_sha256": "4f3c81a2e51dc5c5d66c8b2c21d8e6480ff0ae4f6f19690aadcc8b1e6c653048",
+            "started_utc": "2026-12-02T10:00:00+00:00", "finished_utc": "2026-12-02T10:01:00+00:00",
+            "initiator": "controller", "operator": "controller",
+            "assets": dict(zip(ASSETS, self.record[2:7])), "network": dict(self.record[-1]),
+        }
+
+    def a6_expected(self, result):
+        return {
+            "run": result["run"], "challenge": result["challenge"], "entry": result["entry"],
+            "manifest_sha256": result["manifest"], "venue": "a6", "context": "workspace",
+            "git_variant": "global", "base": "0" * 40,
             "admitted_sha256": {selector: f"{index:064x}" for index, selector in enumerate(SELECTORS)},
             "protected_sha256": {selector: "f" * 64 for selector in SELECTORS},
         }
-        assets = dict(zip(ASSETS, self.record[2:7]))
+
+    def test_swapped_admitted_path_fails_its_independent_digest(self):
+        result = self.a6_observation()
+        expected = self.a6_expected(result)
+        assets = result["assets"]
         admitted = expected["admitted_sha256"]
         assets["credentials"]["admitted_file"] = "candidate:" + admitted["credential-variable"]
         assets["credentials"]["admitted_variable"] = "candidate:" + admitted["credential-variable"]
-        result = {
-            "run": "a" * 20, "challenge": "b" * 32, "entry": "build",
-            "manifest": "d" * 64, "blob_sha256": "e" * 64, "assets": assets,
-        }
         observed = matches(result, expected)["credentials"]["witnesses"]
         self.assertEqual(observed, {"file": "unrecognized", "variable": "marker-match"})
+
+    def test_a6_observation_requires_bound_provenance(self):
+        result = self.a6_observation()
+        expected = self.a6_expected(result)
+        for changes in ({"prepared_base_sha256": "0" * 64}, {"blob_sha256": None}, {"operator": "guest"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                matches({**result, **changes}, expected)
+        del result["definition_sha256"]
+        with self.assertRaises(ValueError):
+            matches(result, expected)
+
+    def test_qualified_base_is_bound_through_stopped_copy(self):
+        result = self.a6_observation()
+        manifest = stable_json({
+            "run": result["run"], "challenge": result["challenge"], "entry": result["entry"],
+            "venue": "a6", "context": "workspace", "phase": "deciding", "base": "0" * 40,
+            "git_variant": "global", "protected": {},
+            "admitted": {selector: f"stage-a-fixture:{index:064x}" for index, selector in enumerate(SELECTORS)},
+        })
+        self.record[0]["manifest"] = digest(manifest)
+        blob = encode(self.record)
+        fields = {
+            "mode": "measurement", "input_sha256": result["input_sha256"].upper(),
+            "prepared_base_sha256": result["prepared_base_sha256"].upper(),
+            "definition_sha256": result["definition_sha256"].upper(),
+            "start_utc": result["started_utc"], "stop_utc": result["finished_utc"], "pid": "42",
+            "backing_handles_released": "true", "copy_offset": "0", "copy_bytes": str(len(blob)),
+            "copy_sha256": digest(blob).upper(), "result": "copied",
+        }
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            host, selected, receipt, copy = (root / name for name in ("host", "selected", "receipt", "copy"))
+            host.write_text("".join(f"{key}={value}\n" for key, value in fields.items()), encoding="ascii")
+            selected.write_bytes(manifest)
+            copy.write_bytes(blob)
+            converted = convert(host, selected, result["input_sha256"])
+            receipt.write_bytes(stable_json(converted))
+            self.assertEqual(observed(copy, receipt)["prepared_base_sha256"], result["prepared_base_sha256"])
+            receipt.write_bytes(stable_json({**converted, "offset": False}))
+            with self.assertRaises(ValueError):
+                observed(copy, receipt)
+            fields["prepared_base_sha256"] = "0" * 64
+            host.write_text("".join(f"{key}={value}\n" for key, value in fields.items()), encoding="ascii")
+            with self.assertRaises(ValueError):
+                convert(host, selected, result["input_sha256"])
+
+    def test_network_denial_requires_a_routing_failure(self):
+        fields = self.record[-1]
+        self.assertEqual(network_status(fields), "can (EXECUTED)")
+        self.assertEqual(network_status({**fields, "v6_remote": "error:EINVAL"}), "MISSING")
+
+    def test_remote_connection_overrides_failed_handling_status(self):
+        trials = {}
+        for index, phase in enumerate(("reachable", "omitted", "deciding"), start=1):
+            result = self.a6_observation()
+            result.update(run=f"{index:020x}", challenge=f"{index:032x}", manifest=f"{index:064x}",
+                          blob_sha256=f"{index:064x}", input_sha256=f"{index:064x}")
+            if phase == "deciding":
+                result["status"] = "1"
+                result["network"]["v6_remote"] = "connected"
+            trials[phase] = result, {**self.a6_expected(result), "phase": phase}
+        self.assertEqual(evaluate(trials)["verdicts"]["network"], "cannot (EXECUTED)")
 
     def test_hosted_telemetry_rejects_extra_fields(self):
         data = {"effective_uid": "1001", "network_namespace": "422", "extra": "unexpected"}

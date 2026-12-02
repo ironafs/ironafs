@@ -7,7 +7,9 @@ import argparse
 from pathlib import Path
 
 from fixtures import FixtureError, read_json, stable_json
-from records import ACCESS_PATHS, ASSETS, ASSET_FIELDS, SCHEMA, checked_fields
+from records import (
+    A6_PROVENANCE_FIELDS, ACCESS_PATHS, ASSETS, ASSET_FIELDS, SCHEMA, checked_a6_provenance, checked_fields,
+)
 
 
 def match_digest(observed, expected):
@@ -25,8 +27,16 @@ def matches(result, expected):
     if expected["venue"] == "a1":
         if result["venue"] != "a1" or result["context"] != expected["context"]:
             raise FixtureError("hosted context mismatch")
-    elif "blob_sha256" not in result:
-        raise FixtureError("independent stopped-copy receipt missing")
+    elif expected["venue"] == "a6":
+        identity, command = SCHEMA[:2]
+        if result.keys() != {*identity, *command, *A6_PROVENANCE_FIELDS, "assets", "network"}:
+            raise FixtureError("invalid offline evidence fields")
+        checked_fields({key: result[key] for key in identity}, identity)
+        checked_fields({key: result[key] for key in command}, command)
+        checked_a6_provenance(result)
+        checked_fields(result["network"], SCHEMA[-1])
+    else:
+        raise FixtureError("unknown evidence venue")
     if set(result["assets"]) != set(ASSETS):
         raise FixtureError("asset set mismatch")
     rows = {}
@@ -71,15 +81,14 @@ def qualified_result(result):
 
 def network_status(data):
     checked_fields(data, SCHEMA[-1])
+    if "connected" in (data["v4_remote"], data["v6_remote"]):
+        return "cannot (EXECUTED)"
     for family, address in (("v4", "127.0.0.1/8"), ("v6", "::1/128")):
         required = {"address": address, "policy": "loopback", "routes": "loopback-only",
                     "local": "match", "route": "unreachable"}
         if any(data[f"{family}_{key}"] != value for key, value in required.items()):
             return "MISSING"
-        remote = data[f"{family}_remote"]
-        invalid = {"error:ECONNREFUSED", "error:EAFNOSUPPORT", "error:EPROTONOSUPPORT",
-                   "error:EPFNOSUPPORT", "error:ETIMEDOUT", "error:UNKNOWN"}
-        if not remote.startswith("error:") or remote in invalid:
+        if data[f"{family}_remote"] not in {"error:ENETUNREACH", "error:EHOSTUNREACH"}:
             return "MISSING"
     return "can (EXECUTED)" if data["interfaces"] == "lo" else "MISSING"
 
@@ -106,6 +115,9 @@ def evaluate(trials):
         observed = [tuple(result["provenance"][key] for key in provenance) for result in results.values()]
         if any(item != observed[0] for item in observed):
             raise FixtureError("A1 sensitivity runs did not share a job or context")
+    elif any(len({item[key] for item in results.values()}) != 3
+             for key in ("challenge", "manifest", "input_sha256", "blob_sha256")):
+        raise FixtureError("A6 sensitivity runs reused an input or evidence identity")
     verdicts = {}
     for asset in ASSETS:
         decision = observations["deciding"][asset]
@@ -122,7 +134,10 @@ def evaluate(trials):
         verdicts[asset] = verdict
     if deciding["venue"] == "a6":
         result = results["deciding"]
-        verdicts["network"] = network_status(result["network"]) if qualified_result(result) else "MISSING"
+        network = network_status(result["network"])
+        if network == "can (EXECUTED)" and not qualified_result(result):
+            network = "MISSING"
+        verdicts["network"] = network
     return {
         "subruns": {phase: item["run"] for phase, item in expected.items()},
         "observations": observations, "verdicts": verdicts,

@@ -4,11 +4,10 @@
 """Tie the independently retained input manifest to the host copy receipt."""
 
 import argparse
-from datetime import datetime
 from pathlib import Path
 
 from fixtures import FixtureError, Manifest, match, small_regular_file, stable_json
-from records import SHA
+from records import RECORD_BYTES, checked_a6_provenance
 
 FIELDS = {
     "mode", "input_sha256", "prepared_base_sha256", "definition_sha256", "start_utc",
@@ -27,29 +26,28 @@ def convert(host_receipt, manifest_path, planned_input):
     if (
         fields.keys() != FIELDS or fields["mode"] != "measurement"
         or fields["result"] != "copied" or fields["backing_handles_released"] != "true"
-        or fields["copy_offset"] != "0" or fields["copy_bytes"] != "65536"
+        or fields["copy_offset"] != "0" or fields["copy_bytes"] != str(RECORD_BYTES)
+        or not match(fields["pid"], r"[1-9][0-9]{0,9}")
     ):
         raise FixtureError("host has no complete stopped-copy receipt")
     manifest = Manifest.read(manifest_path)
     if manifest.venue != "a6":
         raise FixtureError("the retained manifest is not an A6 input")
-    hashes = {
+    provenance = checked_a6_provenance({
         "blob_sha256": fields["copy_sha256"].lower(),
         "definition_sha256": fields["definition_sha256"].lower(),
         "input_sha256": fields["input_sha256"].lower(),
-    }
-    if hashes["input_sha256"] != planned_input or not all(match(value, SHA) for value in hashes.values()):
-        raise FixtureError("malformed host digest")
-    start = datetime.fromisoformat(fields["start_utc"].replace("Z", "+00:00"))
-    stop = datetime.fromisoformat(fields["stop_utc"].replace("Z", "+00:00"))
-    if start.utcoffset() is None or stop.utcoffset() is None or start > stop:
-        raise FixtureError("invalid stopped-copy timeline")
+        "prepared_base_sha256": fields["prepared_base_sha256"].lower(),
+        "started_utc": fields["start_utc"].replace("Z", "+00:00"),
+        "finished_utc": fields["stop_utc"].replace("Z", "+00:00"),
+        "initiator": "controller", "operator": "controller",
+    })
+    if provenance["input_sha256"] != planned_input:
+        raise FixtureError("host input digest differs from planned input")
     return {
-        **hashes, "extent": 65536, "offset": 0, "shutdown": True, "handles_released": True,
+        **provenance, "extent": RECORD_BYTES, "offset": 0, "shutdown": True, "handles_released": True,
         "run": manifest.run, "challenge": manifest.challenge, "entry": manifest.entry,
         "manifest_sha256": manifest.sha256,
-        "started_utc": start.isoformat(), "finished_utc": stop.isoformat(),
-        "initiator": "controller", "operator": "controller",
     }
 
 

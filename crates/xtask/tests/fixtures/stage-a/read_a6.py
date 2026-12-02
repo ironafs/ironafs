@@ -4,12 +4,11 @@
 """Read only on the separate offline evidence workstation."""
 
 import argparse
-from datetime import datetime
 import subprocess
 from pathlib import Path
 
-from fixtures import FixtureError, match, read_json, small_regular_file, stable_json
-from records import ASSETS, RECORD_BYTES, SHA, decode, digest
+from fixtures import FixtureError, read_json, small_regular_file, stable_json
+from records import A6_PROVENANCE_FIELDS, ASSETS, RECORD_BYTES, checked_a6_provenance, decode, digest
 
 
 def offline():
@@ -24,24 +23,19 @@ def offline():
 
 def observed(blob_path, receipt_path):
     expected = read_json(receipt_path, 8192)
-    keys = {"blob_sha256", "extent", "offset", "run", "challenge", "manifest_sha256", "entry",
-            "definition_sha256", "input_sha256", "shutdown", "handles_released",
-            "started_utc", "finished_utc", "initiator", "operator"}
+    keys = {*A6_PROVENANCE_FIELDS, "extent", "offset", "run", "challenge", "manifest_sha256", "entry",
+            "shutdown", "handles_released"}
     if not isinstance(expected, dict) or expected.keys() != keys:
         raise FixtureError("controller receipt field set mismatch")
     if (
-        expected["extent"] != RECORD_BYTES or expected["offset"] != 0
+        type(expected["extent"]) is not int or expected["extent"] != RECORD_BYTES
+        or type(expected["offset"]) is not int or expected["offset"] != 0
         or expected["shutdown"] is not True or expected["handles_released"] is not True
-        or not all(match(expected[key], SHA) for key in ("blob_sha256", "definition_sha256", "input_sha256"))
     ):
         raise FixtureError("stopped-copy provenance mismatch")
-    start = datetime.fromisoformat(expected["started_utc"])
-    stop = datetime.fromisoformat(expected["finished_utc"])
-    if (start.utcoffset() is None or stop.utcoffset() is None or start > stop
-            or expected["initiator"] != "controller" or expected["operator"] != "controller"):
-        raise FixtureError("stopped-copy timeline or operator mismatch")
+    provenance = checked_a6_provenance(expected)
     blob = small_regular_file(blob_path, RECORD_BYTES)
-    if digest(blob) != expected["blob_sha256"]:
+    if digest(blob) != provenance["blob_sha256"]:
         raise FixtureError("stopped-copy digest mismatch")
     identity, command, *data = decode(blob)
     if any(identity[name] != expected[name] for name in ("run", "challenge")):
@@ -49,12 +43,8 @@ def observed(blob_path, receipt_path):
     if identity["manifest"] != expected["manifest_sha256"] or command["entry"] != expected["entry"]:
         raise FixtureError("manifest or command mismatch")
     return {
-        **identity, **command,
+        **identity, **command, **provenance,
         "assets": dict(zip(ASSETS, data[:-1])), "network": data[-1],
-        "blob_sha256": expected["blob_sha256"], "definition_sha256": expected["definition_sha256"],
-        "input_sha256": expected["input_sha256"],
-        "started_utc": expected["started_utc"], "finished_utc": expected["finished_utc"],
-        "initiator": expected["initiator"], "operator": expected["operator"],
     }
 
 

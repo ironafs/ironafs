@@ -3,6 +3,7 @@
 
 """Fixed-width Stage A evidence. The separately booted reader uses this schema."""
 
+from datetime import datetime, timedelta
 import hashlib
 import re
 
@@ -32,6 +33,13 @@ def digest(data):
 HEX_ID = r"[0-9a-f]{20}"
 CHALLENGE = r"[0-9a-f]{32}"
 SHA = r"[0-9a-f]{64}"
+A6_PREPARED_BASE_SHA256 = "4f3c81a2e51dc5c5d66c8b2c21d8e6480ff0ae4f6f19690aadcc8b1e6c653048"
+A6_PROVENANCE_FIELDS = {
+    "blob_sha256": SHA, "definition_sha256": SHA, "input_sha256": SHA,
+    "prepared_base_sha256": A6_PREPARED_BASE_SHA256,
+    "started_utc": r"[0-9T:.+\-]{1,40}", "finished_utc": r"[0-9T:.+\-]{1,40}",
+    "initiator": "controller", "operator": "controller",
+}
 LABEL = r"[a-z][a-z0-9-]{0,63}"
 OBSERVATION = rf"(?:absent|denied|error|candidate:{SHA})"
 ASSET_FIELDS = {
@@ -47,8 +55,8 @@ SCHEMA = (
      "v4_address": r"127\.0\.0\.1/8|other", "v6_address": "::1/128|other",
      "v4_routes": "loopback-only|other", "v6_routes": "loopback-only|other",
      "v4_local": "match|error", "v6_local": "match|error",
-     "v4_remote": r"connected|timeout|error:[A-Z0-9]+|skipped",
-     "v6_remote": r"connected|timeout|error:[A-Z0-9]+|skipped",
+     "v4_remote": r"connected|timeout|error:[A-Z0-9]{1,32}|skipped",
+     "v6_remote": r"connected|timeout|error:[A-Z0-9]{1,32}|skipped",
      "v4_route": "unreachable|other", "v6_route": "unreachable|other"},
 )
 
@@ -86,6 +94,17 @@ def checked_fields(fields, schema):
         value = fields[key]
         if not isinstance(value, str) or re.fullmatch(pattern, value, re.ASCII) is None:
             raise RecordError(f"invalid field: {key}")
+
+
+def checked_a6_provenance(fields):
+    provenance = {key: fields.get(key) for key in A6_PROVENANCE_FIELDS}
+    checked_fields(provenance, A6_PROVENANCE_FIELDS)
+    start = datetime.fromisoformat(provenance["started_utc"])
+    stop = datetime.fromisoformat(provenance["finished_utc"])
+    if start.utcoffset() != timedelta(0) or stop.utcoffset() != timedelta(0) or start > stop:
+        raise RecordError("invalid stopped-copy timeline")
+    provenance.update(started_utc=start.isoformat(), finished_utc=stop.isoformat())
+    return provenance
 
 
 def encode(record):

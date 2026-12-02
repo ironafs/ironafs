@@ -148,8 +148,10 @@ try {
         $limit = 5700000
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $shutdown = $false
-        while ($timer.ElapsedMilliseconds -lt $limit) {
-            $line = Read-Qmp $reader ($limit - [int]$timer.ElapsedMilliseconds)
+        while ($true) {
+            $remaining = $limit - $timer.ElapsedMilliseconds
+            if ($remaining -le 0) { break }
+            $line = Read-Qmp $reader ([int]$remaining)
             if (!$line) { break }
             Add-Content -LiteralPath "$root\$Mode-qmp.jsonl" -Value $line -Encoding ASCII
             $event = $line | ConvertFrom-Json
