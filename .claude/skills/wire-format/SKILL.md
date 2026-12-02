@@ -1,13 +1,14 @@
 ---
 name: wire-format
-description: Use whenever creating or changing any wire message or on-disk format in this repository — Rx packets and headers, XDR encoders and decoders, RPC interface definitions, callback messages, token or key formats, and any cache format on disk. Triggers on "format", "encoding", "decode", "parse", "serialize", "XDR", "Rx packet", "new field", "wire message", "on-disk", "cache format".
+description: Use whenever creating or changing a format that coding standards rule 9 covers — Rx packets and headers, XDR encoders and decoders, RPC interface definitions, callback messages, token or key formats, and any cache format on disk. Triggers on "format", "encoding", "decode", "parse", "serialize", "XDR", "Rx packet", "new field", "wire message", "on-disk", "cache format".
 ---
 
 # Wire and on-disk formats
 
 IronAFS reads bytes from fileservers it does not control, and may one day
-keep caches it promises to read in later versions. Every format change
-follows this skill. Coding standards rules 1–3 and 9 apply too.
+keep caches it promises to read in later versions. Every change to a
+format that coding standards rule 9 covers follows this skill; rule 9
+says which formats those are. Rules 1–3 and 9 apply too.
 
 ## Decoding
 

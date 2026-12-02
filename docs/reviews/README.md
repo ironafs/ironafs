@@ -103,6 +103,7 @@ the evidence that refutes it.
 | [2026-11-29-220-rescan-followups-2](2026-11-29-220-rescan-followups-2.md) | Issues #223, #224, #218, #160 and part of #231: the second batch of #220's consistency rescan follow-ups |
 | [2026-11-29-47-apt-trust](2026-11-29-47-apt-trust.md) | Issue #47: the test cell verifies the snapshot's signed index and bootstraps APT trust from a pinned CA package |
 | [2026-11-29-per-account-identities-briefs](2026-11-29-per-account-identities-briefs.md) | Issue briefs: separate AFS identities for one local account on Linux (the tracking issue and its stage A) |
+| [2026-11-29-standards-fuzz-scope](2026-11-29-standards-fuzz-scope.md) | Coding standards rules 1, 9 and 15: trust by field source and fuzz coverage for repository automation |
 | [2026-11-29-workflow-glm-implementer](2026-11-29-workflow-glm-implementer.md) | Class P workflow change: seat and role rules for GLM-written code; GLM implements nothing until its patch protocol lands |
 | [2026-11-30-265-readme-refresh](2026-11-30-265-readme-refresh.md) | PR #265: the README describes what is on `main` (part of #174) |
 | [2026-11-30-283-cell-consistency](2026-11-30-283-cell-consistency.md) | Issue #283: the test cell's four consistency gaps share one source; an unreadable package listing names its step |

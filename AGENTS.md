@@ -77,8 +77,9 @@ Spec first: a new phase starts with an ADR or spec, not code.
 - **Names.** Never use "OpenAFS" or "AuriStor" in a product, crate or package
   name. "AFS client" and "works with OpenAFS cells" are fine as descriptions.
 - **Untrusted input.** No `unwrap`, `expect`, `panic` or indexing reachable
-  from it. The client parses fileserver data and serves callbacks to
-  fileservers. Tests may use them (`clippy.toml`).
+  from it; tests may use them (`clippy.toml`). Coding standards rule 1
+  decides what input is untrusted, in `xtask` as much as in the client,
+  and rule 15 decides which readers need property tests and a fuzz target.
 - **`unsafe`** is forbidden workspace-wide. A crate that needs it (FSKit, SSPI or
   other OS bindings) gets an ADR first, then named `// SAFETY:` sites.
 - **Reuse and neighbours.** New code reuses what exists and reads like the code

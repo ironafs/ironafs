@@ -12,10 +12,11 @@ Cite a rule number in any `#[expect(..., reason)]`.
 
 ## Every change
 
-1. **Panics**: no `unwrap`/`expect`/`panic!`/slice-indexing reachable from
-   untrusted input (clippy denies them workspace-wide). Fileserver replies,
-   callbacks, XDR, local IPC requests and config files are all untrusted.
-   Tests may use them (`clippy.toml` allows them in tests only).
+1. **Panics** (rule 1): no `unwrap`/`expect`/`panic!`/slice-indexing
+   reachable from untrusted input (clippy denies them workspace-wide).
+   Tests may use them (`clippy.toml` allows them in tests only). Decide
+   what is untrusted by rule 1's own text, field by field, for each input
+   path of the change, in `xtask` as much as in the client.
 2. **Arithmetic on untrusted offsets/lengths** (rule 2): checked operations
    and fallible conversions; saturation only where the format or algorithm
    defines clamping.
@@ -41,8 +42,8 @@ Cite a rule number in any `#[expect(..., reason)]`.
    `SystemTime::now` or random calls outside the injected seam.
 9. **Secrets** (rule 8): zeroed on drop, compared in constant time, never in
     `Debug`, logs or errors.
-10. **Formats**: any wire or on-disk format change follows the `wire-format`
-    skill.
+10. **Formats**: a change to a format rule 9 covers follows the
+    `wire-format` skill.
 11. **Comments and docs** (rule 14): no development narrative; a stated
     guarantee names what carries it; items cited by name; falsified comments
     fixed; `//!` on every module; `///` on public items and on private items
@@ -52,7 +53,9 @@ Cite a rule number in any `#[expect(..., reason)]`.
     no `foo/mod.rs`; integration tests in one `tests/it/` binary starting
     with `#![cfg(test)]`; versions only in `[workspace.dependencies]`;
     named for the behaviour; from the contract, with the right kind of red
-    evidence; the most specific assertion, no `#[should_panic]`;
+    evidence; each parser, decoder or validator has the tests, fuzz target,
+    seeds and doc comments rule 15 asks of it, checked against rule 15's
+    text; the most specific assertion, no `#[should_panic]`;
     deterministic; evidence lists the expected tests, the result, the exit
     status, the revision and the machine.
 13. **Lint inheritance**: every crate's `Cargo.toml` has
