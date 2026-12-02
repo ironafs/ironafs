@@ -109,6 +109,7 @@ the evidence that refutes it.
 | [2026-11-30-284-cell-copies](2026-11-30-284-cell-copies.md) | Issue #284: the test cell's paths, steps, keys, output limit and test sequences share one source, held by a byte-identity test of its scripts |
 | [2026-11-30-285-package-limit](2026-11-30-285-package-limit.md) | Issue #285: `cell pin` refuses a package over the installer's limit, with one shared comparison |
 | [2026-11-30-adr-0007-n31-sweep-hits](2026-11-30-adr-0007-n31-sweep-hits.md) | Issue #279: every hit of ADR 0007's ADR 0004 number searches, by path, line and group |
+| [2026-12-01-48-deepseek-calibration](2026-12-01-48-deepseek-calibration.md) | [#48](https://github.com/ironafs/ironafs/issues/48): 24 verified DeepSeek runs; both comparisons inconclusive following confirmed control defects |
 
 ADRs carry their review records in their own Review sections
 ([docs/adr/](../adr/README.md)).
