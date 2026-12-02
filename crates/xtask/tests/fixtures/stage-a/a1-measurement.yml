@@ -1,0 +1,168 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Stage A measurement
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  STAGE_A_BASE: 121265617d2ab9ff4247c4301160169f836f089c
+  STAGE_A_DRIVER: crates/xtask/tests/fixtures/stage-a
+  NEXTEST_VERSION: '0.9.151'
+  NEXTEST_SHA256_X86_64: '1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4'
+  NEXTEST_SHA256_AARCH64: '3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd'
+
+jobs:
+  native:
+    if: &measurement >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'measure/282-stage-a'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04, ubuntu-26.04-arm]
+        context: [workspace, native-gnu, native-musl]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      IRONAFS_STAGE_A_HEAD: ${{ github.event.pull_request.head.sha }}
+      IRONAFS_STAGE_A_RUNNER: ${{ matrix.runner }}
+      IRONAFS_STAGE_A_CONTEXT: ${{ matrix.context }}
+    steps: &native-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.STAGE_A_BASE }}
+          path: .stage-a-base
+          persist-credentials: false
+      - name: Install Rust and target tools
+        run: |
+          rustup toolchain install --profile minimal --no-self-update --no-update
+          case "$IRONAFS_STAGE_A_CONTEXT" in
+            *-gnu) rustup target add "$(uname -m)-unknown-linux-gnu" ;;
+            *-musl)
+              rustup target add "$(uname -m)-unknown-linux-musl"
+              sudo apt-get update
+              sudo apt-get install --yes --no-install-recommends musl-tools
+              ;;
+            fuzz-replay)
+              (cd .stage-a-base/fuzz && rustup toolchain install --profile minimal --no-self-update --no-update)
+              cargo install --locked --version =0.13.2 cargo-fuzz
+              ;;
+          esac
+      - name: Install the pinned test runner
+        run: bash "$STAGE_A_DRIVER/install-nextest.sh"
+      - name: Run reviewed manifests for this runner and context
+        run: bash "$STAGE_A_DRIVER/run-a1.sh" python3
+
+  native-isolated:
+    if: *measurement
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04, ubuntu-26.04-arm]
+        context: [restricted-v6-gnu, restricted-v6-musl, statvfs-gnu, statvfs-musl,
+                  namespace-v6only-zero-gnu, namespace-v6only-zero-musl,
+                  namespace-v6only-one-gnu, namespace-v6only-one-musl,
+                  fuse-getattr-gnu, fuse-getattr-musl, fuse-invalid-gnu, fuse-invalid-musl,
+                  fuse-unprivileged-gnu, fuse-unprivileged-musl]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      IRONAFS_STAGE_A_HEAD: ${{ github.event.pull_request.head.sha }}
+      IRONAFS_STAGE_A_RUNNER: ${{ matrix.runner }}
+      IRONAFS_STAGE_A_CONTEXT: ${{ matrix.context }}
+    steps: *native-steps
+
+  core-and-fuzz:
+    if: *measurement
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            context: core-file-gnu
+          - runner: ubuntu-24.04
+            context: core-pipe-gnu
+          - runner: ubuntu-24.04
+            context: privileged-gnu
+          - runner: ubuntu-24.04
+            context: fuzz-replay
+          - runner: ubuntu-24.04-arm
+            context: fuzz-replay
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      IRONAFS_STAGE_A_HEAD: ${{ github.event.pull_request.head.sha }}
+      IRONAFS_STAGE_A_RUNNER: ${{ matrix.runner }}
+      IRONAFS_STAGE_A_CONTEXT: ${{ matrix.context }}
+    steps: *native-steps
+
+  glibc-2-28:
+    if: *measurement
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            image: docker.io/library/almalinux:8@sha256:974135fa35c47f8406ae9f81e8479fe0c372bdd64244a48770848466ceb694ce
+            context: glibc-2-28
+          - runner: ubuntu-24.04
+            image: docker.io/library/almalinux:8@sha256:974135fa35c47f8406ae9f81e8479fe0c372bdd64244a48770848466ceb694ce
+            context: glibc-2-28-fuse
+          - runner: ubuntu-24.04-arm
+            image: docker.io/library/almalinux:8@sha256:34a85f19e05e28243249d45dd3842621741a43b110865ca80575c9b4e083cc29
+            context: glibc-2-28
+          - runner: ubuntu-24.04-arm
+            image: docker.io/library/almalinux:8@sha256:34a85f19e05e28243249d45dd3842621741a43b110865ca80575c9b4e083cc29
+            context: glibc-2-28-fuse
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ${{ matrix.image }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      IRONAFS_STAGE_A_HEAD: ${{ github.event.pull_request.head.sha }}
+      IRONAFS_STAGE_A_RUNNER: ${{ matrix.runner }}
+      IRONAFS_STAGE_A_CONTEXT: ${{ matrix.context }}
+    steps:
+      - name: Install trusted container prerequisites
+        run: dnf --assumeyes install gcc git python3.11
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.STAGE_A_BASE }}
+          path: .stage-a-base
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error https://sh.rustup.rs > "$RUNNER_TEMP/stage-a-rustup-init.sh"
+          sh "$RUNNER_TEMP/stage-a-rustup-init.sh" -y --default-toolchain none --profile minimal
+          "$HOME/.cargo/bin/rustup" toolchain install --profile minimal --no-self-update --no-update
+          printf '%s\n' "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+          test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.28'
+      - name: Install the pinned test runner
+        run: bash "$STAGE_A_DRIVER/install-nextest.sh"
+      - name: Run reviewed manifests in the legacy C runtime
+        run: bash "$STAGE_A_DRIVER/run-a1.sh" python3.11

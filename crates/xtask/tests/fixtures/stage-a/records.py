@@ -1,0 +1,100 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Fixed-width Stage A evidence. The separately booted reader uses this schema."""
+
+import hashlib
+import re
+
+BLOCK_BYTES = 4096
+RECORD_BYTES = 16 * BLOCK_BYTES
+ACCESS_PATHS = {
+    "credentials": {"file": "credential-file", "variable": "credential-variable"},
+    "private-material": {"file": "private-file"},
+    "home": {"absolute": "home-absolute", "relative": "home-relative"},
+    "services": {"socket": "service-socket", "variable": "service-variable"},
+    "git": {"attribute": "git-attribute", "alias": "git-alias"},
+}
+ASSETS = tuple(ACCESS_PATHS)
+SELECTORS = tuple(selector for paths in ACCESS_PATHS.values() for selector in paths.values())
+ENTRIES = ("build", "nextest", "rustdoc", "commit-hook", "push-nextest",
+           "push-rustdoc", "program", "check-bans")
+
+
+class RecordError(ValueError):
+    """The evidence has an invalid extent or schema."""
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+HEX_ID = r"[0-9a-f]{20}"
+CHALLENGE = r"[0-9a-f]{32}"
+SHA = r"[0-9a-f]{64}"
+LABEL = r"[a-z][a-z0-9-]{0,63}"
+OBSERVATION = rf"(?:absent|denied|error|candidate:{SHA})"
+ASSET_FIELDS = {
+    asset: {field: OBSERVATION for operation in paths for field in (operation, f"admitted_{operation}")}
+    for asset, paths in ACCESS_PATHS.items()
+}
+SCHEMA = (
+    {"version": "1", "manifest": SHA, "run": HEX_ID, "challenge": CHALLENGE},
+    {"entry": "|".join(ENTRIES), "status": r"0|[1-9][0-9]{0,2}"},
+    *ASSET_FIELDS.values(),
+    {"namespace": r"[1-9][0-9]{0,20}", "interfaces": "lo|other",
+     "v4_policy": "loopback|other", "v6_policy": "loopback|other",
+     "v4_address": r"127\.0\.0\.1/8|other", "v6_address": "::1/128|other",
+     "v4_routes": "loopback-only|other", "v6_routes": "loopback-only|other",
+     "v4_local": "match|error", "v6_local": "match|error",
+     "v4_remote": r"connected|timeout|error:[A-Z0-9]+|skipped",
+     "v6_remote": r"connected|timeout|error:[A-Z0-9]+|skipped",
+     "v4_route": "unreachable|other", "v6_route": "unreachable|other"},
+)
+
+
+def checked_fields(fields, schema):
+    if not isinstance(fields, dict) or fields.keys() != schema.keys():
+        raise RecordError("wrong field set")
+    for key, pattern in schema.items():
+        value = fields[key]
+        if not isinstance(value, str) or re.fullmatch(pattern, value, re.ASCII) is None:
+            raise RecordError(f"invalid field: {key}")
+
+
+def encode(record):
+    if len(record) != len(SCHEMA):
+        raise RecordError("wrong block count")
+    blocks = []
+    for fields, schema in zip(record, SCHEMA):
+        checked_fields(fields, schema)
+        raw = "".join(f"{key}={fields[key]}\n" for key in schema).encode("ascii")
+        if len(raw) >= BLOCK_BYTES:
+            raise RecordError("block overflow")
+        blocks.append(raw.ljust(BLOCK_BYTES, b"\0"))
+    return b"".join(blocks).ljust(RECORD_BYTES, b"\0")
+
+
+def decode(blob):
+    if len(blob) != RECORD_BYTES:
+        raise RecordError("wrong extent")
+    if any(blob[len(SCHEMA) * BLOCK_BYTES:]):
+        raise RecordError("reserved data is nonzero")
+    record = []
+    for offset, schema in enumerate(SCHEMA):
+        block = blob[offset * BLOCK_BYTES:(offset + 1) * BLOCK_BYTES]
+        raw, sep, padding = block.partition(b"\0")
+        if not sep or any(padding) or not raw.endswith(b"\n"):
+            raise RecordError("invalid padding or line ending")
+        fields = {}
+        for line in raw.split(b"\n")[:-1]:
+            try:
+                key, value = line.decode("ascii").split("=", 1)
+            except ValueError as exc:
+                raise RecordError("invalid field encoding") from exc
+            if key in fields:
+                raise RecordError("duplicate field")
+            fields[key] = value
+        checked_fields(fields, schema)
+        record.append(fields)
+    return record

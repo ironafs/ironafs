@@ -1,0 +1,299 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Run one reviewed handling in a disposable A1 or A6 venue."""
+
+import argparse
+from datetime import datetime, timezone
+import os
+import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+from controls import select
+from fixtures import FixtureError, Layout, Manifest, read_json, small_regular_file, stable_json, write_new
+from fuse_context import PRIVILEGES, mount_kind, isolated_test, selected_case
+from instrument import install
+from records import ASSETS, ASSET_FIELDS, SCHEMA, checked_fields, digest, encode
+
+PINNED_BASE = {
+    "a1": "121265617d2ab9ff4247c4301160169f836f089c",
+    "a6": "6077db799a625b32c9311aae1d155afb09683663",
+}
+A6_BASE = Path("/opt/ironafs-a6")
+A6_EVIDENCE = Path("/dev/disk/by-id/virtio-a6-evidence")
+PREP_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+OS_SUBCASES = {
+    "restricted-v6", "statvfs", "namespace-v6only-zero", "namespace-v6only-one",
+    "core-file", "core-pipe", "privileged",
+}
+DRIVER = ("controls.py", "fixtures.py", "fuse_context.py", "instrument.py", "network.py", "probe.py", "records.py", "commit-message.txt")
+
+
+def command(argv, cwd, env=None, capture_output=False, input=None):
+    return subprocess.run(argv, cwd=cwd, env=env, capture_output=capture_output, input=input,
+                          timeout=60, check=True)
+
+
+def head(path, revision="HEAD"):
+    result = command(["git", "-c", f"safe.directory={path}", "rev-parse", "--verify", revision],
+                     path, capture_output=True)
+    return result.stdout.decode("ascii").strip()
+
+
+def snapshot(layout, base_repository):
+    if layout.manifest.venue == "a6":
+        shutil.copytree(A6_BASE / "source", layout.work, symlinks=True,
+                        ignore=shutil.ignore_patterns("target"))
+        return
+    # Archive only the public pinned base. Inert measurement files from the
+    # preparation branch are not copied through the default workspace build.
+    if head(base_repository) != layout.manifest.base:
+        raise FixtureError("public base checkout differs from pinned source")
+    layout.work.mkdir(mode=0o700)
+    archive = layout.root / "source.tar"
+    with archive.open("xb") as output:
+        subprocess.run(["git", "-c", f"safe.directory={base_repository}", "archive", "--format=tar", layout.manifest.base],
+                       cwd=base_repository, stdout=output, timeout=60, check=True)
+    command(["tar", "-xf", str(archive)], layout.work)
+    scratch_git(layout, "init", "--quiet")
+    scratch_git(layout, "add", "--all")
+
+
+def scratch_git(layout, *arguments):
+    env = os.environ.copy()
+    env.update(PREP_ENV)
+    env.update(GIT_DIR=str(layout.work / ".git"), GIT_WORK_TREE=str(layout.work))
+    command(["git", *arguments], layout.work, env=env)
+
+
+def prepared_drivers(layout, manifest_path):
+    layout.root.mkdir(mode=0o700)
+    raw = small_regular_file(manifest_path, 8192)
+    if digest(raw) != layout.manifest.sha256:
+        raise FixtureError("selected manifest changed during setup")
+    write_new(layout.root / "manifest.json", raw)
+    driver = layout.root / "driver"
+    driver.mkdir(mode=0o700)
+    sources = Path(__file__).resolve().parent
+    for name in DRIVER:
+        shutil.copyfile(sources / name, driver / name)
+
+
+def bounded_process(argv, layout, env, timeout):
+    output = layout.root / "handling.log"
+    with output.open("xb") as log:
+        with subprocess.Popen(argv, cwd=layout.work, env=env, stdout=log, stderr=subprocess.STDOUT,
+                              start_new_session=True) as process:
+            try:
+                return process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                return 124
+
+
+def glibc_228():
+    return os.confstr("CS_GNU_LIBC_VERSION") == "glibc 2.28"
+
+
+def nextest_args(manifest):
+    args = ["cargo", "nextest", "run"]
+    if manifest.context == "workspace":
+        args.append("--workspace")
+    else:
+        target = target_args(manifest.context)
+        args.extend(["-p", "ironafs-os", *target])
+    if manifest.venue == "a1":
+        args.extend(["--profile", "ci", "--locked"])
+    options = []
+    if context_kind(manifest.context) in OS_SUBCASES:
+        options = ["-E", "test(=stage_a_observes_nextest_context)"]
+    elif context_kind(manifest.context) == "glibc-2-28-fuse":
+        options = ["--run-ignored", "only", "-E", f"test(={selected_case(manifest.context)})"]
+    return [*args, "--retries", "0", "--no-tests", "fail", *options]
+
+
+def context_kind(context):
+    if mount_kind(context) is not None:
+        return mount_kind(context)
+    if context in ("native-gnu", "native-musl", "glibc-2-28", "workspace", "fuzz-replay"):
+        return context
+    kind, sep, variant = context.rpartition("-")
+    return kind if sep and variant in ("gnu", "musl") and kind in OS_SUBCASES else None
+
+
+def target_args(context):
+    kind = context_kind(context)
+    if kind is None or (kind in ("glibc-2-28", "glibc-2-28-fuse") and not glibc_228()):
+        raise FixtureError("unqualified target context")
+    suffix = "musl" if context.endswith("-musl") else "gnu"
+    return ["--target", f"{os.uname().machine}-unknown-linux-{suffix}"]
+
+
+def handling(layout):
+    manifest = layout.manifest
+    entry = manifest.entry
+    locked = ["--locked"] if manifest.venue == "a1" else []
+    kind = context_kind(manifest.context)
+    if kind is None or (kind in OS_SUBCASES | {"glibc-2-28-fuse"} and entry != "nextest"):
+        raise FixtureError("unqualified handling in this context")
+    if kind == "fuzz-replay":
+        if entry != "program":
+            raise FixtureError("fuzz-replay only supplies the program entry")
+        return ["cargo", "--locked", "xtask", "fuzz"], 1500
+    if entry == "build":
+        target = [] if manifest.context == "workspace" else target_args(manifest.context)
+        return ["cargo", "build", "--workspace", *target, *locked], 900
+    if entry == "nextest":
+        return nextest_args(manifest), 900
+    if entry == "rustdoc":
+        crate = (["--workspace"] if manifest.context == "workspace"
+                 else ["-p", "ironafs-os", *target_args(manifest.context)])
+        return ["cargo", "test", "--doc", *crate, *locked], 300
+    if entry == "commit-hook":
+        message = layout.root / "driver" / "commit-message.txt"
+        return ["cargo", "xtask", "trailers", "commit", str(message)], 300
+    if entry in ("push-nextest", "push-rustdoc"):
+        return ["cargo", "xtask", "check"], 3900
+    if entry == "program":
+        return ["cargo", "run", "-p", "xtask", "--example", "stage_a", *locked], 900
+    if entry == "check-bans":
+        return ["cargo", "xtask", "check-bans"], 360
+    raise FixtureError("unknown handling")
+
+
+def observation(layout, entry):
+    data = read_json(layout.root / f"observed-{entry}.json", 16384)
+    manifest = layout.manifest
+    requirement = {
+        "run": manifest.run, "challenge": manifest.challenge, "manifest": manifest.sha256,
+        "venue": manifest.venue, "context": manifest.context, "entry": entry,
+    }
+    if data.keys() != {*requirement, "assets", "network", "hosted_context"} or any(
+            data[key] != value for key, value in requirement.items()):
+        raise FixtureError("observation identity mismatch")
+    if data["assets"].keys() != set(ASSETS):
+        raise FixtureError("observation asset set mismatch")
+    for name, schema in ASSET_FIELDS.items():
+        checked_fields(data["assets"][name], schema)
+    if manifest.venue == "a6":
+        checked_fields(data["network"], SCHEMA[-1])
+        if data["hosted_context"] is not None:
+            raise FixtureError("unexpected hosted context in A6")
+    else:
+        if data["network"] is not None:
+            raise FixtureError("unexpected hosted network probe")
+        if not isinstance(data["hosted_context"], dict):
+            raise FixtureError("hosted context evidence missing")
+    return data
+
+
+def evidence_device(blob):
+    device = A6_EVIDENCE.resolve(strict=True)
+    if not device.is_block_device() or not str(device).startswith("/dev/vd"):
+        raise FixtureError("invalid evidence device")
+    with device.open("r+b", buffering=0) as output:
+        if output.write(blob) != len(blob):
+            raise FixtureError("short evidence write")
+        os.fsync(output.fileno())
+
+
+def publish_a6(data, status):
+    identity = {"version": "1", **{key: data[key] for key in ("manifest", "run", "challenge")}}
+    command_record = {"entry": data["entry"], "status": str(status)}
+    fields = [identity, command_record, *(data["assets"][asset] for asset in ASSETS), data["network"]]
+    evidence_device(encode(fields))
+
+
+def payload_digest():
+    source = Path(__file__).resolve().parent
+    names = (*DRIVER, "run.py", "run-a1.sh", "install-nextest.sh", "a1-measurement.yml")
+    entries = {name: digest(small_regular_file(source / name, 32768)) for name in names}
+    return digest(stable_json(entries))
+
+
+def publish_a1(data, status, repository, start, stop):
+    allowed_labels = {"ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-26.04", "ubuntu-26.04-arm"}
+    runner = os.environ.get("IRONAFS_STAGE_A_RUNNER")
+    checkout = head(repository)
+    if runner not in allowed_labels or checkout != os.environ.get("GITHUB_SHA"):
+        raise FixtureError("hosted run provenance mismatch")
+    image = os.environ.get("ImageVersion", "")
+    if not image or len(image) > 64 or not all(c.isdigit() or c in ".-" for c in image):
+        raise FixtureError("runner image version missing")
+    provenance = {
+        "runner": runner, "image_version": image, "architecture": os.uname().machine,
+        "checkout": checkout, "head": os.environ["IRONAFS_STAGE_A_HEAD"],
+        "job": os.environ["GITHUB_JOB"], "run_id": os.environ["GITHUB_RUN_ID"],
+        "attempt": os.environ["GITHUB_RUN_ATTEMPT"], "step": "run-reviewed-manifests",
+        "payload_sha256": payload_digest(), "started_utc": start, "finished_utc": stop,
+        "initiator": os.environ["GITHUB_TRIGGERING_ACTOR"], "operator": "github-actions",
+    }
+    result = {**data, "status": status, "provenance": provenance}
+    sys.stdout.buffer.write(stable_json(result))
+
+
+def execute(manifest_path, repository, base_repository):
+    manifest = Manifest.read(manifest_path)
+    if manifest.base != PINNED_BASE[manifest.venue]:
+        raise FixtureError("source base differs from reviewed pin")
+    if manifest.venue == "a6" and (manifest.context != "workspace" or not A6_EVIDENCE.is_block_device()):
+        raise FixtureError("expected qualified offline guest")
+    if manifest.venue == "a1" and (os.environ.get("GITHUB_ACTIONS") != "true"
+            or manifest.context != os.environ.get("IRONAFS_STAGE_A_CONTEXT")):
+        raise FixtureError("expected the named hosted measurement context")
+    layout = Layout(manifest)
+    prepared_drivers(layout, manifest_path)
+    snapshot(layout, base_repository)
+    install(layout)
+    if manifest.entry.startswith("push-"):
+        xtask = layout.work / "crates" / "xtask" / "src"
+        command(["rustfmt", "--edition", "2024", str(xtask / "lib.rs"), str(xtask / "tests.rs")], layout.work)
+    if manifest.entry.startswith("push-") or manifest.entry == "check-bans" or manifest.context == "fuzz-replay":
+        scratch_git(layout, "add", "--all")
+    start = datetime.now(timezone.utc).isoformat()
+    if mount_kind(manifest.context) in PRIVILEGES:
+        status = isolated_test(layout, bounded_process)
+    else:
+        with select(layout):
+            argv, timeout = handling(layout)
+            status = bounded_process(argv, layout, None, timeout)
+    stop = datetime.now(timezone.utc).isoformat()
+    if status < 0:
+        status = 128 - status
+    required = {"push-nextest", "push-rustdoc"} if manifest.entry.startswith("push-") else {manifest.entry}
+    seen = {path.stem.removeprefix("observed-") for path in layout.root.glob("observed-*.json")}
+    if seen != required:
+        raise FixtureError("missing or extra handling observation")
+    outputs = {entry: observation(layout, entry) for entry in sorted(required)}
+    if manifest.venue == "a1":
+        for data in outputs.values():
+            publish_a1(data, status, repository, start, stop)
+    else:
+        publish_a6(outputs[manifest.entry], status)
+    return 0 if status == 0 else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("--repository", type=Path, default=Path.cwd())
+    parser.add_argument("--base-repository", type=Path, default=Path.cwd())
+    args = parser.parse_args()
+    if sys.platform != "linux":
+        return 1
+    try:
+        return execute(args.manifest.resolve(strict=True), args.repository.resolve(strict=True),
+                       args.base_repository.resolve(strict=True))
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+        # A failed launch or schema check is a missing observation. No raw
+        # command output, environment or exception paths enter a receipt.
+        print("STAGE_A_MISSING=setup-or-observation", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

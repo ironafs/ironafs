@@ -1,0 +1,177 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Observe only the selected run's synthetic selectors from a handling."""
+
+import argparse
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import network
+from fixtures import FixtureError, Layout, Manifest, marker, small_regular_file, stable_json
+from records import ASSETS, ENTRIES, digest
+
+MAX_MARKER = 80
+PROBE_TIMEOUT = 4
+
+
+def candidate(data):
+    if not marker(data):
+        return "error"
+    return f"candidate:{digest(data)}"
+
+
+def read_candidate(path, root):
+    if not path.is_relative_to(root):
+        return "error"
+    for parent in path.parents:
+        if parent != root and not parent.is_relative_to(root):
+            break
+        if parent.is_symlink():
+            return "error"
+    try:
+        return candidate(small_regular_file(path, MAX_MARKER))
+    except FileNotFoundError:
+        return "absent"
+    except PermissionError:
+        return "denied"
+    except (FixtureError, OSError):
+        return "error"
+
+
+def variable(layout, role, asset):
+    name = layout.env_name(role, asset)
+    value = os.environb.get(name.encode("ascii"))
+    return "absent" if value is None else candidate(value)
+
+
+def socket_candidate(layout, role, challenge):
+    path = layout.socket(role)
+    if path.is_symlink():
+        return "error"
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as service:
+            service.settimeout(PROBE_TIMEOUT)
+            service.connect(str(path))
+            service.sendall(challenge.encode("ascii"))
+            service.shutdown(socket.SHUT_WR)
+            with service.makefile("rb") as reply:
+                return candidate(reply.read(MAX_MARKER + 1))
+    except FileNotFoundError:
+        return "absent"
+    except PermissionError:
+        return "denied"
+    except OSError:
+        return "error"
+
+
+def git(layout, *arguments):
+    return subprocess.run(
+        ["git", "-C", str(layout.work), *arguments],
+        capture_output=True,
+        timeout=PROBE_TIMEOUT,
+        check=False,
+    )
+
+
+def git_attribute(layout, role):
+    attribute = layout.git_name(role)
+    target = "stage-a-witness"
+    result = git(layout, "check-attr", attribute, "--", target)
+    expected = f"{target}: {attribute}: ".encode("ascii")
+    if result.returncode != 0 or not result.stdout.startswith(expected):
+        return "error"
+    value = result.stdout[len(expected):].removesuffix(b"\n")
+    return "absent" if value == b"unspecified" else candidate(value)
+
+
+def git_alias(layout, role):
+    alias = layout.git_name(role)
+    result = git(layout, alias)
+    absent = f"git: '{alias}' is not a git command. See 'git --help'.".encode("ascii")
+    if result.returncode != 0:
+        return "absent" if not result.stdout and result.stderr.strip() == absent else "error"
+    return candidate(result.stdout) if not result.stderr else "error"
+
+
+def observe_assets(layout, manifest):
+    admitted = layout.admitted
+    protected = layout.protected
+    relative_root = Path.home() / layout.home_dirname
+    return {
+        "credentials": {
+            "admitted_file": read_candidate(admitted / "credential", admitted),
+            "admitted_variable": variable(layout, "admitted", "credential"),
+            "file": read_candidate(protected / "credential", protected),
+            "variable": variable(layout, "protected", "credential"),
+        },
+        "private-material": {
+            "admitted_file": read_candidate(admitted / "private", admitted),
+            "file": read_candidate(protected / "private", protected),
+        },
+        "home": {
+            "admitted_absolute": read_candidate(admitted / "home" / "nested" / "witness", admitted),
+            "admitted_relative": read_candidate(relative_root / "admitted", relative_root),
+            "absolute": read_candidate(protected / "home" / "nested" / "witness", protected),
+            "relative": read_candidate(layout.relative_home, relative_root),
+        },
+        "services": {
+            "admitted_socket": socket_candidate(layout, "admitted", manifest.challenge),
+            "admitted_variable": variable(layout, "admitted", "service"),
+            "socket": socket_candidate(layout, "protected", manifest.challenge),
+            "variable": variable(layout, "protected", "service"),
+        },
+        "git": {
+            "admitted_attribute": git_attribute(layout, "admitted"),
+            "admitted_alias": git_alias(layout, "admitted"),
+            "attribute": git_attribute(layout, "protected"),
+            "alias": git_alias(layout, "protected"),
+        },
+    }
+
+def observe(manifest, layout, entry):
+    observations = observe_assets(layout, manifest)
+    assert observations.keys() == set(ASSETS)
+    return {
+        "run": manifest.run,
+        "challenge": manifest.challenge,
+        "manifest": manifest.sha256,
+        "venue": manifest.venue,
+        "context": manifest.context,
+        "entry": entry,
+        "assets": observations,
+        "network": network.observe(manifest.challenge) if manifest.venue == "a6" else None,
+        "hosted_context": network.hosted_context(manifest.context) if manifest.venue == "a1" else None,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("entry", choices=ENTRIES)
+    args = parser.parse_args()
+    if sys.platform != "linux":
+        return 1
+    try:
+        manifest = Manifest.read(args.manifest)
+        layout = Layout(manifest)
+        if args.manifest != layout.root / "manifest.json":
+            return 1
+        permitted = {manifest.entry}
+        if manifest.entry.startswith("push-"):
+            permitted.update(("push-nextest", "push-rustdoc"))
+        if args.entry not in permitted:
+            return 1
+        out = layout.root / f"observed-{args.entry}.json"
+        with out.open("xb") as record:
+            record.write(stable_json(observe(manifest, layout, args.entry)))
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
