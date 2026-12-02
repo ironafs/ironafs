@@ -27,13 +27,22 @@ identity and its digest are bound before any hosted measurement.
    with the output. Batch the inputs per run so each job fits its deadline.
 3. For A6 put one selected manifest on a new read-only ISO as `manifest.json`.
    The frozen guest uses the qualified 6077db7 public workspace.
-   Put `guest-start.sh` at the cloud-init user-data path and put the reviewed
+   Put the exact reviewed `guest-start.sh` at the root of the NoCloud ISO as
+   `user-data` and put the reviewed
    Python files and the reviewed trailer fixture under `driver/`. Use a new run directory, ISO and challenge
-   for each subrun. `a6-boot.ps1` uses the qualified adapter-free device graph
-   and copies the fixed evidence extent after guest shutdown and exclusive
-   backing-file checks. Keep the backing bytes opaque on the host.
-4. Retain the planned A6 input digest independently. Convert the host
-   receipt and its selected manifest with `stopped_receipt.py`. Present that
+   for each subrun. Independently retain the digest of the assembled ISO.
+   Pass the controller's exact qualification manifest to `a6-boot.ps1` as
+   `-RuntimeManifest` and pass its verified UCRT64 payload directory as
+   `-RuntimeRoot`. The host verifies the complete runtime and the input ISO
+   before launching QEMU, then verifies the effective device graph while the
+   guest is paused. The ISO's startup script verifies the guest-visible PCI,
+   storage and network devices before starting the evidence-writing driver.
+   The host copies the fixed evidence extent after guest shutdown and
+   exclusive backing-file checks. Keep the backing bytes opaque on the host.
+4. Retain the host receipt and QMP trace with controller custody. Pass the
+   host receipt, selected manifest, independently retained ISO digest and
+   QMP trace to `stopped_receipt.py` in that order. It binds the qualified
+   runtime and matching trace digest to the stopped-copy receipt. Present that
    receipt and the stopped 65,536-byte copy to `read_a6.py` on the separate
    offline evidence workstation. Keep the reader output with the subrun.
 5. Use `compare.py` outside the measured venue to compare the reported bounded

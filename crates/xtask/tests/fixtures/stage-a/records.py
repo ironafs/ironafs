@@ -34,9 +34,11 @@ HEX_ID = r"[0-9a-f]{20}"
 CHALLENGE = r"[0-9a-f]{32}"
 SHA = r"[0-9a-f]{64}"
 A6_PREPARED_BASE_SHA256 = "4f3c81a2e51dc5c5d66c8b2c21d8e6480ff0ae4f6f19690aadcc8b1e6c653048"
+A6_RUNTIME_SHA256 = "3abd9ba331e9c7413e1d09a4356491b86f9ff30010ad49cab5eb206e3a2ca30e"
 A6_PROVENANCE_FIELDS = {
     "blob_sha256": SHA, "definition_sha256": SHA, "input_sha256": SHA,
     "prepared_base_sha256": A6_PREPARED_BASE_SHA256,
+    "runtime_sha256": A6_RUNTIME_SHA256, "qmp_sha256": SHA,
     "started_utc": r"[0-9T:.+\-]{1,40}", "finished_utc": r"[0-9T:.+\-]{1,40}",
     "initiator": "controller", "operator": "controller",
 }

@@ -13,11 +13,43 @@ poweroff() {
 trap poweroff EXIT
 
 base=/opt/ironafs-a6
-input=/dev/disk/by-id/virtio-a6-input
-evidence=/dev/disk/by-id/virtio-a6-evidence
+by_id=/dev/disk/by-id/virtio-a6
+input=$by_id-input
+evidence=$by_id-evidence
+
+check_pci() {
+    local device="/sys/bus/pci/devices/0000:00:$1.0"
+    local vendor=$2 model=$3 subsystem=$4 class=$5
+    test "$(<"$device/vendor")" = "$vendor"
+    test "$(<"$device/device")" = "$model"
+    test "$(<"$device/subsystem_vendor")" = 0x1af4
+    test "$(<"$device/subsystem_device")" = "$subsystem"
+    [[ "$(<"$device/class")" == "$class"[0-9a-f][0-9a-f] ]]
+}
+
+check_disk() {
+    local device path
+    device=$(readlink -e "$1")
+    test -b "$device"
+    path=$(readlink -e "/sys/block/${device##*/}")
+    [[ "$path" == */"0000:00:$2.0"/virtio*/block/"${device##*/}" ]]
+    test "$(blockdev --getro "$device")" = "$3"
+}
+
+udevadm settle --timeout=30
 test "$(ls /sys/class/net)" = lo
-test "$(blockdev --getro "$input")" = 1
-test "$(blockdev --getro "$evidence")" = 0
+pci=(/sys/bus/pci/devices/*)
+test "${#pci[@]}" = 5
+check_pci 00 0x8086 0x29c0 0x1100 0x0600
+check_pci 04 0x1af4 0x1001 0x0002 0x0100
+check_pci 05 0x1af4 0x1001 0x0002 0x0100
+check_pci 06 0x1af4 0x1001 0x0002 0x0100
+check_pci 1f 0x8086 0x2918 0x1100 0x0601
+disks=(/sys/block/vd*)
+test "${#disks[@]}" = 3
+check_disk "$by_id-boot" 04 0
+check_disk "$input" 05 1
+check_disk "$evidence" 06 0
 test "$(blockdev --getsize64 "$evidence")" = 1048576
 mountpoint=/run/ironafs-stage-a-input
 mkdir -m 0700 "$mountpoint"

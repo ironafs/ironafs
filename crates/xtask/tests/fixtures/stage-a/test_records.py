@@ -11,7 +11,8 @@ from compare import evaluate, matches, network_status
 from fixtures import stable_json
 from read_a6 import observed
 from records import (
-    ASSETS, ASSET_FIELDS, BLOCK_BYTES, SELECTORS, RecordError, checked_fields, decode, digest, encode, hosted_fields,
+    A6_RUNTIME_SHA256, ASSETS, ASSET_FIELDS, BLOCK_BYTES, SELECTORS, RecordError,
+    checked_fields, decode, digest, encode, hosted_fields,
 )
 from stopped_receipt import convert
 
@@ -58,6 +59,7 @@ class EvidenceRecordTests(unittest.TestCase):
             **self.record[0], **self.record[1],
             "blob_sha256": "e" * 64, "definition_sha256": "f" * 64, "input_sha256": "a" * 64,
             "prepared_base_sha256": "4f3c81a2e51dc5c5d66c8b2c21d8e6480ff0ae4f6f19690aadcc8b1e6c653048",
+            "runtime_sha256": A6_RUNTIME_SHA256, "qmp_sha256": "6" * 64,
             "started_utc": "2026-12-02T10:00:00+00:00", "finished_utc": "2026-12-02T10:01:00+00:00",
             "initiator": "controller", "operator": "controller",
             "assets": dict(zip(ASSETS, self.record[2:7])), "network": dict(self.record[-1]),
@@ -85,14 +87,15 @@ class EvidenceRecordTests(unittest.TestCase):
     def test_a6_observation_requires_bound_provenance(self):
         result = self.a6_observation()
         expected = self.a6_expected(result)
-        for changes in ({"prepared_base_sha256": "0" * 64}, {"blob_sha256": None}, {"operator": "guest"}):
+        for changes in ({"prepared_base_sha256": "0" * 64}, {"runtime_sha256": "0" * 64},
+                        {"qmp_sha256": None}, {"blob_sha256": None}, {"operator": "guest"}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 matches({**result, **changes}, expected)
         del result["definition_sha256"]
         with self.assertRaises(ValueError):
             matches(result, expected)
 
-    def test_qualified_base_is_bound_through_stopped_copy(self):
+    def test_boot_verification_is_bound_through_stopped_copy(self):
         result = self.a6_observation()
         manifest = stable_json({
             "run": result["run"], "challenge": result["challenge"], "entry": result["entry"],
@@ -102,9 +105,12 @@ class EvidenceRecordTests(unittest.TestCase):
         })
         self.record[0]["manifest"] = digest(manifest)
         blob = encode(self.record)
+        trace = b'{"return":{"status":"prelaunch","running":false}}\n'
         fields = {
             "mode": "measurement", "input_sha256": result["input_sha256"].upper(),
             "prepared_base_sha256": result["prepared_base_sha256"].upper(),
+            "runtime_sha256": A6_RUNTIME_SHA256.upper(),
+            "qmp_sha256": digest(trace).upper(),
             "definition_sha256": result["definition_sha256"].upper(),
             "start_utc": result["started_utc"], "stop_utc": result["finished_utc"], "pid": "42",
             "backing_handles_released": "true", "copy_offset": "0", "copy_bytes": str(len(blob)),
@@ -112,20 +118,29 @@ class EvidenceRecordTests(unittest.TestCase):
         }
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            host, selected, receipt, copy = (root / name for name in ("host", "selected", "receipt", "copy"))
+            host, selected, receipt, copy, qmp = (root / name for name in ("host", "selected", "receipt", "copy", "qmp"))
             host.write_text("".join(f"{key}={value}\n" for key, value in fields.items()), encoding="ascii")
             selected.write_bytes(manifest)
             copy.write_bytes(blob)
-            converted = convert(host, selected, result["input_sha256"])
+            qmp.write_bytes(trace)
+            converted = convert(host, selected, result["input_sha256"], qmp)
             receipt.write_bytes(stable_json(converted))
-            self.assertEqual(observed(copy, receipt)["prepared_base_sha256"], result["prepared_base_sha256"])
+            checked = observed(copy, receipt)
+            self.assertEqual(checked["prepared_base_sha256"], result["prepared_base_sha256"])
+            self.assertEqual(checked["runtime_sha256"], A6_RUNTIME_SHA256)
+            self.assertEqual(checked["qmp_sha256"], digest(trace))
             receipt.write_bytes(stable_json({**converted, "offset": False}))
             with self.assertRaises(ValueError):
                 observed(copy, receipt)
-            fields["prepared_base_sha256"] = "0" * 64
+            for key in ("prepared_base_sha256", "runtime_sha256"):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    wrong = {**fields, key: "0" * 64}
+                    host.write_text("".join(f"{key}={value}\n" for key, value in wrong.items()), encoding="ascii")
+                    convert(host, selected, result["input_sha256"], qmp)
             host.write_text("".join(f"{key}={value}\n" for key, value in fields.items()), encoding="ascii")
+            qmp.write_bytes(trace + b" ")
             with self.assertRaises(ValueError):
-                convert(host, selected, result["input_sha256"])
+                convert(host, selected, result["input_sha256"], qmp)
 
     def test_network_denial_requires_a_routing_failure(self):
         fields = self.record[-1]
