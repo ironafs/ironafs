@@ -30,10 +30,14 @@ case "$IRONAFS_STAGE_A_CONTEXT" in
         ulimit -c unlimited
         if [[ "$IRONAFS_STAGE_A_CONTEXT" = core-pipe-gnu ]]; then
             root_core_dir=$(sudo mktemp -d /run/ironafs-stage-a-core.XXXXXXXX)
-            sudo chmod 0755 "$root_core_dir"
+            sudo chmod 0700 "$root_core_dir"
             collector="$root_core_dir/collector"
-            printf '#!/bin/sh\nexec /usr/bin/cat > "$1"\n' | sudo tee "$collector" >/dev/null
-            sudo chmod 0755 "$collector"
+            sudo tee "$collector" >/dev/null <<'COLLECTOR'
+#!/bin/sh
+umask 077
+exec /usr/bin/cat > "$1"
+COLLECTOR
+            sudo chmod 0700 "$collector"
             core_pattern="|$collector $root_core_dir/core"
         else
             root_core_dir=''
@@ -43,7 +47,11 @@ case "$IRONAFS_STAGE_A_CONTEXT" in
         export IRONAFS_STAGE_A_CORE_PATTERN="$core_pattern"
         sudo sysctl -q -w kernel.core_pipe_limit=16 "kernel.core_pattern=$core_pattern"
         ;;
-    privileged-gnu) sudo sysctl -q -w fs.suid_dumpable=2 ;;
+    privileged-gnu)
+        prior_dumpable=$(sysctl -n fs.suid_dumpable)
+        trap 'sudo sysctl -q -w "fs.suid_dumpable=$prior_dumpable"' EXIT
+        sudo sysctl -q -w fs.suid_dumpable=2
+        ;;
     restricted-v6-*|namespace-v6only-*) ;;
     statvfs-*)
         filesystem_dir=$(mktemp -d "$RUNNER_TEMP/stage-a-filesystem.XXXXXXXX")
