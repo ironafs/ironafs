@@ -53,4 +53,6 @@ The first fix reconciled the run count and clarified what the controller checked
 
 The GLM verification noted limits on auditing the per-arm thresholds and incomplete plant matching. The arm mapping and case-level results are still sealed. The run plan makes the control defect sufficient for the inconclusive outcome in each kind. The controller checked 24 distinct score labels covering each of the 12 cases twice and exactly 31 distinct ruling IDs matching the referral inventory. Both Codex invocations selected `--sandbox read-only`.
 
+The fresh whole-change read required after two fix rounds passed with zero findings. `glm-5.4` at High checked the full diff of `docs/reviews/2026-12-01-48-deepseek-calibration.md` and `docs/reviews/README.md` against inlined aggregate evidence. The target base was `0f55a62b0c8406a70c3ae79058d709194274f5a6`, the reviewed branch head was `ff148dc608d5ecd9f67382bf7c0ade47e6a7039a`, and the reviewed candidate squash tree was `31e2181d85f700903b13bb3e338232d252501157`. The evidence supplied to the reviewer was limited to the redacted aggregate receipts. The follow-up revision adds this verdict as review-only bookkeeping.
+
 Written by codex:gpt-6 for the maintainer.
