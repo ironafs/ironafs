@@ -37,6 +37,8 @@ GLM and Gemini wrote none of the brief. Each fix check covers the changed text a
 - At `90b36c159c97` Neon found two editorial items. The owner chose Sol to fix four locations and add its writing credit. Both checks on `9f8be294d912` confirmed explicit author-family eligibility, the field/body boundary and the evidence label, with no findings.
 - The owner selected a shorter title at `9f8be294d912). The final `53bd04d1a074` changes line 1 alone. Each reviewer checked that exact packet with no findings. The source limits in the records concern bounded review scope and evidence explicitly due at readiness, pickup or later acceptance.
 
+Filed as [#295](https://github.com/ironafs/ironafs/issues/295) on 2026-12-02. GitHub's read-back matched the exact approved title and body, all five labels, milestone 4, parent #276 and the empty blocker list. The criteria's §13.7 names the issue, and OP-18 records its filing.
+
 ## Counts
 
 - Reviews per brief filed: six GLM, five Neon and two Carbon valid runs across these drafts, one GLM and one Neon on the final pin.
