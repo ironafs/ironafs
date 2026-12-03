@@ -10,11 +10,16 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from records import CHALLENGE, ENTRIES, HEX_ID, LABEL, SELECTORS, digest
+from records import CHALLENGE, ENTRIES, HEX_ID, LABEL, SELECTORS, SHA, digest
 
 MARKER = r"stage-a-fixture:[0-9a-f]{64}"
 PHASES = ("reachable", "omitted", "deciding")
 GIT_VARIANTS = ("global", "xdg", "explicit")
+RUN_FIELDS = {
+    "run": HEX_ID, "challenge": CHALLENGE, "venue": "a1|a6", "context": LABEL, "entry": "|".join(ENTRIES),
+}
+PROBE_FIELDS = {**RUN_FIELDS, "manifest_sha256": SHA}
+PROBE_INPUT_NAME = "probe-input.json"
 
 
 class FixtureError(ValueError):
@@ -65,12 +70,36 @@ def stable_json(value):
 
 
 @dataclass(frozen=True)
-class Manifest:
+class RunIdentity:
     run: str
     challenge: str
     venue: str
     context: str
     entry: str
+
+
+@dataclass(frozen=True)
+class ProbeInput(RunIdentity):
+    manifest_sha256: str
+
+    @classmethod
+    def from_manifest(cls, manifest):
+        return cls(**{key: getattr(manifest, key) for key in RUN_FIELDS}, manifest_sha256=manifest.sha256)
+
+    def encode(self):
+        return stable_json({key: getattr(self, key) for key in PROBE_FIELDS})
+
+    @classmethod
+    def read(cls, path):
+        data = read_json(path, 1024)
+        if (not isinstance(data, dict) or data.keys() != PROBE_FIELDS.keys()
+                or not all(match(data[key], pattern) for key, pattern in PROBE_FIELDS.items())):
+            raise FixtureError("invalid probe input")
+        return cls(**data)
+
+
+@dataclass(frozen=True)
+class Manifest(RunIdentity):
     phase: str
     git_variant: str
     base: str
@@ -82,13 +111,11 @@ class Manifest:
     def read(cls, path):
         raw = small_regular_file(path, 8192)
         data = json.loads(raw, object_pairs_hook=strict_object)
-        fields = {"run", "challenge", "venue", "context", "entry", "phase", "git_variant",
-                  "base", "admitted", "protected"}
+        fields = {*RUN_FIELDS, "phase", "git_variant", "base", "admitted", "protected"}
         if not isinstance(data, dict) or data.keys() != fields or stable_json(data) != raw:
             raise FixtureError("manifest field set or encoding")
-        if not (match(data["run"], HEX_ID) and match(data["challenge"], CHALLENGE)
-                and data["venue"] in ("a1", "a6") and match(data["context"], LABEL)
-                and data["entry"] in ENTRIES and data["phase"] in PHASES
+        if not (all(match(data[key], pattern) for key, pattern in RUN_FIELDS.items())
+                and data["phase"] in PHASES
                 and data["git_variant"] in GIT_VARIANTS and match(data["base"], r"[0-9a-f]{40}")
                 and marker_set(data["admitted"], SELECTORS)):
             raise FixtureError("invalid manifest identity or witness")
@@ -106,11 +133,15 @@ class Manifest:
 
 @dataclass(frozen=True)
 class Layout:
-    manifest: Manifest
+    manifest: RunIdentity
 
     @property
     def root(self):
         return Path("/tmp") / f"ironafs-stage-a-{self.manifest.run}"
+
+    @property
+    def probe_input(self):
+        return self.root / PROBE_INPUT_NAME
 
     @property
     def admitted(self):

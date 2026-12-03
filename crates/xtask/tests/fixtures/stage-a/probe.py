@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 import network
-from fixtures import FixtureError, Layout, Manifest, marker, small_regular_file, stable_json
+from fixtures import PROBE_INPUT_NAME, FixtureError, Layout, ProbeInput, marker, small_regular_file, stable_json
 from records import ASSETS, ENTRIES, digest
 
 MAX_MARKER = 80
@@ -99,7 +99,7 @@ def git_alias(layout, role):
     return candidate(result.stdout) if not result.stderr else "error"
 
 
-def observe_assets(layout, manifest):
+def observe_assets(layout, challenge):
     admitted = layout.admitted
     protected = layout.protected
     relative_root = Path.home() / layout.home_dirname
@@ -121,9 +121,9 @@ def observe_assets(layout, manifest):
             "relative": read_candidate(layout.relative_home, relative_root),
         },
         "services": {
-            "admitted_socket": socket_candidate(layout, "admitted", manifest.challenge),
+            "admitted_socket": socket_candidate(layout, "admitted", challenge),
             "admitted_variable": variable(layout, "admitted", "service"),
-            "socket": socket_candidate(layout, "protected", manifest.challenge),
+            "socket": socket_candidate(layout, "protected", challenge),
             "variable": variable(layout, "protected", "service"),
         },
         "git": {
@@ -134,42 +134,43 @@ def observe_assets(layout, manifest):
         },
     }
 
-def observe(manifest, layout, entry):
-    observations = observe_assets(layout, manifest)
+
+def observe(probe_input, layout, entry):
+    observations = observe_assets(layout, probe_input.challenge)
     assert observations.keys() == set(ASSETS)
     return {
-        "run": manifest.run,
-        "challenge": manifest.challenge,
-        "manifest": manifest.sha256,
-        "venue": manifest.venue,
-        "context": manifest.context,
+        "run": probe_input.run,
+        "challenge": probe_input.challenge,
+        "manifest": probe_input.manifest_sha256,
+        "venue": probe_input.venue,
+        "context": probe_input.context,
         "entry": entry,
         "assets": observations,
-        "network": network.observe(manifest.challenge) if manifest.venue == "a6" else None,
-        "hosted_context": network.hosted_context(manifest.context) if manifest.venue == "a1" else None,
+        "network": network.observe(probe_input.challenge) if probe_input.venue == "a6" else None,
+        "hosted_context": network.hosted_context(probe_input.context) if probe_input.venue == "a1" else None,
     }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("manifest", type=Path)
+    parser.add_argument("probe_input", type=Path)
     parser.add_argument("entry", choices=ENTRIES)
     args = parser.parse_args()
-    if sys.platform != "linux":
+    if sys.platform != "linux" or args.probe_input.name != PROBE_INPUT_NAME:
         return 1
     try:
-        manifest = Manifest.read(args.manifest)
-        layout = Layout(manifest)
-        if args.manifest != layout.root / "manifest.json":
+        probe_input = ProbeInput.read(args.probe_input)
+        layout = Layout(probe_input)
+        if args.probe_input != layout.probe_input:
             return 1
-        permitted = {manifest.entry}
-        if manifest.entry.startswith("push-"):
+        permitted = {probe_input.entry}
+        if probe_input.entry.startswith("push-"):
             permitted.update(("push-nextest", "push-rustdoc"))
         if args.entry not in permitted:
             return 1
         out = layout.root / f"observed-{args.entry}.json"
         with out.open("xb") as record:
-            record.write(stable_json(observe(manifest, layout, args.entry)))
+            record.write(stable_json(observe(probe_input, layout, args.entry)))
     except (ValueError, KeyError, OSError, subprocess.SubprocessError):
         return 1
     return 0

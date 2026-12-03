@@ -19,6 +19,14 @@ identity and its digest are bound before any hosted measurement.
    only the intended manifest from the venue selection directory. The reachable control admits its own
    protected fixture. The omitted and deciding manifests each select their
    admitted witness alone.
+
+   In both venues, setup uses the selected manifest to materialize markers
+   along the intended access paths. Instrumented handlings pass the probe a
+   separate `probe-input.json` containing only the run, challenge, venue,
+   context, handling entry and digest of the exact selected manifest. The
+   probe derives selector paths and names from the run and the reviewed
+   code. Evidence carries the selected manifest digest for comparison with
+   the independently retained receipt.
 2. For A1 put the selected manifests under
    `selected/<runner-label>/<context>/` in this directory. The workflow uses
    the default PR checkout, with credentials persistence off, and a second

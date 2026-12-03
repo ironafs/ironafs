@@ -28,10 +28,10 @@ def command(layout, entry, command_type="std::process::Command", indent="    "):
     if interpreter not in ("python3", "python3.11"):
         raise FixtureError("unapproved probe interpreter")
     script = self_check_path(layout.root / "driver" / "probe.py")
-    manifest = self_check_path(layout.root / "manifest.json")
+    probe_input = self_check_path(layout.probe_input)
     return (
         f'{indent}let status = {command_type}::new("{interpreter}")\n'
-        f'{indent}    .args([{script}, {manifest}, "{entry}"])\n'
+        f'{indent}    .args([{script}, {probe_input}, "{entry}"])\n'
         f'{indent}    .status();\n'
     )
 

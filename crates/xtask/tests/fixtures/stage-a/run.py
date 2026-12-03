@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 from controls import select, selected_environment
-from fixtures import FixtureError, Layout, Manifest, read_json, small_regular_file, stable_json, write_new
+from fixtures import FixtureError, Layout, Manifest, ProbeInput, read_json, small_regular_file, stable_json, write_new
 from fuse_context import PRIVILEGES, compile_test, isolated_test, mount_kind, selected_case
 from instrument import install
 from records import (
@@ -86,7 +86,7 @@ def prepared_drivers(layout, manifest_path):
     raw = small_regular_file(manifest_path, 8192)
     if digest(raw) != layout.manifest.sha256:
         raise FixtureError("selected manifest changed during setup")
-    write_new(layout.root / "manifest.json", raw)
+    write_new(layout.probe_input, ProbeInput.from_manifest(layout.manifest).encode())
     driver = layout.root / "driver"
     driver.mkdir(mode=0o700)
     sources = Path(__file__).resolve().parent

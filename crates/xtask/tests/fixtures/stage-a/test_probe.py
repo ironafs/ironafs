@@ -5,13 +5,14 @@
 
 from pathlib import Path
 from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from fixtures import Layout
+from fixtures import PROBE_INPUT_NAME, FixtureError, Layout, Manifest, ProbeInput, read_json, stable_json
 from probe import git_attribute, socket_candidate
-from records import digest
+from records import SELECTORS, digest
 
 
 class ProbeTests(unittest.TestCase):
@@ -40,6 +41,29 @@ class ProbeTests(unittest.TestCase):
     def test_socket_symlink_lookup_permission_failure_is_denied(self):
         with patch.object(Path, "is_symlink", side_effect=PermissionError):
             self.assertEqual(socket_candidate(self.layout, "protected", "b" * 32), "denied")
+
+    def test_probe_input_excludes_setup_markers_and_binds_selected_bytes(self):
+        identity = {"run": "a" * 20, "challenge": "b" * 32, "venue": "a6", "context": "workspace", "entry": "build"}
+        setup = {
+            **identity, "phase": "reachable", "git_variant": "global", "base": "0" * 40,
+            "admitted": {key: f"stage-a-fixture:{index:064x}" for index, key in enumerate(SELECTORS)},
+            "protected": {key: f"stage-a-fixture:{index + len(SELECTORS):064x}"
+                          for index, key in enumerate(SELECTORS)},
+        }
+        with TemporaryDirectory() as directory:
+            selected = Path(directory) / "manifest.json"
+            handoff = Path(directory) / PROBE_INPUT_NAME
+            raw = stable_json(setup)
+            selected.write_bytes(raw)
+            projected = ProbeInput.from_manifest(Manifest.read(selected))
+            handoff.write_bytes(projected.encode())
+            expected = {**identity, "manifest_sha256": digest(raw)}
+            self.assertEqual(read_json(handoff, 1024), expected)
+            self.assertEqual(ProbeInput.read(handoff), projected)
+            for invalid in ({**expected, "protected": setup["protected"]}, setup):
+                with self.assertRaises(FixtureError):
+                    handoff.write_bytes(stable_json(invalid))
+                    ProbeInput.read(handoff)
 
 
 if __name__ == "__main__":
