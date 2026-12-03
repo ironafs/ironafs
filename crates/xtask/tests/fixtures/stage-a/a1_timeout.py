@@ -103,7 +103,7 @@ def prepare_gate(layout):
 
 
 def launch_gated(argv, layout, env, timeout, log, group, ready):
-    gate = release = None
+    gate = release = confirmation = None
     process = None
     released = False
     try:
@@ -113,18 +113,17 @@ def launch_gated(argv, layout, env, timeout, log, group, ready):
             membership = "0::/" + str(group.relative_to(CGROUP))
             command = [str(layout.root / "a1-gate"), str(gate), str(notify),
                        str(group / "cgroup.procs"), membership, *argv]
-            try:
-                process = subprocess.Popen(command, cwd=layout.work, env=env, stdout=log, stderr=subprocess.STDOUT,
-                                           start_new_session=True, pass_fds=(gate, notify))
-            finally:
-                os.close(notify)
-            os.close(gate)
-            gate = None
-            readable, _, _ = select.select([confirmation], [], [], SETUP_SECONDS)
-            if not readable or os.read(confirmation, 1) != b"1" or current_cgroup(process.pid) != group:
-                raise FixtureError("hosted containment gate or sudo membership could not be verified")
+            process = subprocess.Popen(command, cwd=layout.work, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                       start_new_session=True, pass_fds=(gate, notify))
         finally:
-            os.close(confirmation)
+            os.close(notify)
+        os.close(gate)
+        gate = None
+        readable, _, _ = select.select([confirmation], [], [], SETUP_SECONDS)
+        if not readable or os.read(confirmation, 1) != b"1" or current_cgroup(process.pid) != group:
+            raise FixtureError("hosted containment gate or sudo membership could not be verified")
+        os.close(confirmation)
+        confirmation = None
         released = True
         ready()
         os.write(release, b"1")
@@ -133,15 +132,19 @@ def launch_gated(argv, layout, env, timeout, log, group, ready):
         except subprocess.TimeoutExpired:
             return 124
     finally:
-        if gate is not None:
-            os.close(gate)
-        if release is not None:
-            os.close(release)
-        if process is not None and not released:
-            # EOF cancels setup. Reap the gate before inspecting or removing
-            # the cgroup: its attach helper may still be holding the gate PID.
-            if process.wait(timeout=SETUP_CANCEL_SECONDS) < 0:
-                raise FixtureError("hosted containment gate exited before verifying helper settlement")
+        try:
+            if release is not None:
+                os.close(release)
+            if gate is not None:
+                os.close(gate)
+            if process is not None and not released:
+                # EOF cancels setup. Keep the confirmation reader open for a
+                # late ready byte while the gate settles its helpers.
+                if process.wait(timeout=SETUP_CANCEL_SECONDS) < 0:
+                    raise FixtureError("hosted containment gate exited before verifying helper settlement")
+        finally:
+            if confirmation is not None:
+                os.close(confirmation)
         if populated(group):
             require_control(["/usr/bin/tee", "--", str(group / "cgroup.kill")], b"1\n")
         if process is not None and released:
