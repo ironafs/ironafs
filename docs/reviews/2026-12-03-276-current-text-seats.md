@@ -62,4 +62,48 @@ These receipts record the deferral-seat agreements in §13.7 and
 OP-18. The comparison and experiment plan retain the review and
 acceptance order in #276's approved split.
 
+## Held comparison
+
+The [approved split](https://github.com/ironafs/ironafs/issues/276#issuecomment-7287097843)
+places the comparison's review alongside the criteria and keeps its
+publication for C. On 2026-12-03 the strongest-row comparison seats
+read the initial draft SHA-256 `729e5dbc5764183421756b82a440f7a45f9f579e0b828cafc51464fea2ac4055`
+against the criteria at `dde71b4a1675`.
+The same seats verified one fix to the held comparison, final
+SHA-256 `86dc53f14328a98abaa94a005c740298e286fcdd35546ad5c3ca02ee9f736a08`.
+The controller bound both rounds to the frozen drafts, the criteria
+excerpts and the served models. Both seats were independent of the
+authors of the research note, criteria and held comparison.
+
+| Seat | Served model and effort | First read | Fix verification | Final verdict SHA-256 prefix |
+|---|---|---|---|---|
+| Design | DeepSeek Flash Max | Fail, 2 blockers, 2 majors, 9 minors | Pass | `2e72fb6de9d5` |
+| Security | GLM 5.4 Max | Fail, 2 majors, 3 minors | Pass | `4a24191b24dd` |
+
+The initial findings were pre-existing in the comparison. Coverage
+and parity-status findings concerned its contract with §8.3. Evidence
+and claim findings concerned consistency with the research note, owner
+decisions and the criteria's limits. The fix restores all 18 parity
+items and their statuses, separates the documented references from
+reported effects and proposed gains, and carries the protection
+invariant and claim conditions into the comparison. The fix also
+records the current deployment-input decision and the evidence due
+for each claim. The controller verified the final draft hash and the
+absence of comparison text in the task-branch change.
+
+## Criteria acceptance gate
+
+The controller checked the issue parent lists and every filed number
+against §13.7 and OP-18 at `91ee3d654b95`. The DF1 ruling
+records deferral decisions for all open arguments, the condition of
+item (4). The six current-text agreements and the two earlier DF1
+agreements satisfy item (2). All 17 filed issues satisfy item (3).
+The owner has accepted all nine narrowings (OP-4). For OP-1, reversing
+the #297 filing-status edits makes the section 4.1 ruling match the
+design review pin `148135b` and security review pin `3ee34de`.
+The owner recorded the strict-reading decision on 2026-11-30.
+Section 4.1 and OP-1 tie its settlement to acceptance of the criteria.
+The comparison's required reviews are recorded above. The criteria
+await the owner's exact acceptance.
+
 Written by codex:gpt-6.2-sol for the maintainer.
