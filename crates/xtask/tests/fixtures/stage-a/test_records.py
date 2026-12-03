@@ -7,12 +7,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from catalog import public_inputs
 from compare import evaluate, matches, network_status
 from fixtures import stable_json
 from read_a6 import observed
 from records import (
-    A1_PR_BASE, A1_SOURCE_BASE, A6_RUNTIME_SHA256, ASSETS, ASSET_FIELDS, BLOCK_BYTES, SELECTORS, RecordError,
-    checked_fields, decode, digest, encode, hosted_fields,
+    A1_PR_BASE, A1_SOURCE_BASE, A6_RUNTIME_SHA256, A6_SOURCE_BASE, ASSETS, ASSET_FIELDS, BLOCK_BYTES, SELECTORS,
+    RecordError, checked_a1_result, checked_fields, decode, digest, encode, hosted_fields,
 )
 from stopped_receipt import convert
 
@@ -69,7 +70,7 @@ class EvidenceRecordTests(unittest.TestCase):
         return {
             "run": result["run"], "challenge": result["challenge"], "entry": result["entry"],
             "manifest_sha256": result["manifest"], "venue": "a6", "context": "workspace",
-            "git_variant": "global", "base": "0" * 40,
+            "phase": "deciding", "git_variant": "global", "base": A6_SOURCE_BASE,
             "admitted_sha256": {selector: f"{index:064x}" for index, selector in enumerate(SELECTORS)},
             "protected_sha256": {selector: "f" * 64 for selector in SELECTORS},
         }
@@ -95,14 +96,32 @@ class EvidenceRecordTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             matches(result, expected)
 
+    def test_a6_selection_requires_a_closed_receipt_for_the_pinned_context(self):
+        result = self.a6_observation()
+        expected = self.a6_expected(result)
+        self.assertEqual(set(matches(result, expected)), set(ASSETS))
+        for changes in (
+            {"base": A1_SOURCE_BASE}, {"context": "native-gnu"}, {"phase": "future"}, {"git_variant": "future"},
+            {"extra": "future"}, {"admitted_sha256": {}},
+            {"protected_sha256": {**expected["protected_sha256"], "git-alias": "short"}},
+        ):
+            with self.subTest(fields=tuple(changes)), self.assertRaises(RecordError):
+                matches(result, {**expected, **changes})
+        for key in ("phase", "venue"):
+            incomplete = dict(expected)
+            del incomplete[key]
+            with self.subTest(missing=key), self.assertRaisesRegex(RecordError, "selection receipt fields"):
+                matches(result, incomplete)
+
     def test_boot_verification_is_bound_through_stopped_copy(self):
         result = self.a6_observation()
-        manifest = stable_json({
+        manifest_fields = {
             "run": result["run"], "challenge": result["challenge"], "entry": result["entry"],
-            "venue": "a6", "context": "workspace", "phase": "deciding", "base": "0" * 40,
+            "venue": "a6", "context": "workspace", "phase": "deciding", "base": A6_SOURCE_BASE,
             "git_variant": "global", "protected": {},
             "admitted": {selector: f"stage-a-fixture:{index:064x}" for index, selector in enumerate(SELECTORS)},
-        })
+        }
+        manifest = stable_json(manifest_fields)
         self.record[0]["manifest"] = digest(manifest)
         blob = encode(self.record)
         trace = b'{"return":{"status":"prelaunch","running":false}}\n'
@@ -129,6 +148,11 @@ class EvidenceRecordTests(unittest.TestCase):
             self.assertEqual(checked["prepared_base_sha256"], result["prepared_base_sha256"])
             self.assertEqual(checked["runtime_sha256"], A6_RUNTIME_SHA256)
             self.assertEqual(checked["qmp_sha256"], digest(trace))
+            for changes in ({"base": A1_SOURCE_BASE}, {"context": "native-gnu"}):
+                selected.write_bytes(stable_json({**manifest_fields, **changes}))
+                with self.subTest(fields=tuple(changes)), self.assertRaises(RecordError):
+                    convert(host, selected, result["input_sha256"], qmp)
+            selected.write_bytes(manifest)
             receipt.write_bytes(stable_json({**converted, "offset": False}))
             with self.assertRaises(ValueError):
                 observed(copy, receipt)
@@ -194,6 +218,31 @@ class EvidenceRecordTests(unittest.TestCase):
                 matches({**result, **changed}, expected, trusted)
         with self.assertRaises(ValueError):
             matches(result, expected)
+
+    def test_hosted_target_context_rejects_host_only_entries(self):
+        result, expected, trusted = self.a1_trial("native-musl")
+        self.assertEqual(set(matches(result, expected, trusted)), set(ASSETS))
+        for entry in ("commit-hook", "push-nextest", "push-rustdoc", "program", "check-bans"):
+            with self.subTest(entry=entry):
+                with self.assertRaisesRegex(RecordError, "unqualified handling entry"):
+                    matches({**result, "entry": entry}, {**expected, "entry": entry}, trusted)
+                with self.assertRaisesRegex(RecordError, "unqualified handling entry"):
+                    checked_a1_result({**result, "entry": entry})
+
+    def test_catalog_rejects_unqualified_selection_before_creating_output(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            custody, selection = root / "custody", root / "selected"
+            for venue, context, entry, base in (
+                ("a1", "native-musl", "program", A1_SOURCE_BASE),
+                ("a1", "privileged-musl", "nextest", A1_SOURCE_BASE),
+                ("a6", "fuzz-replay", "program", A6_SOURCE_BASE),
+                ("a6", "workspace", "build", A1_SOURCE_BASE),
+            ):
+                with self.subTest(venue=venue, context=context, entry=entry), self.assertRaises(RecordError):
+                    public_inputs(custody, selection, venue, context, entry, "global", base)
+                self.assertFalse(custody.exists())
+                self.assertFalse(selection.exists())
 
     def test_partial_path_is_not_a_complete_observation(self):
         self.record[2] = {"admitted": "match", "protected": "absent"}

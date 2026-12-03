@@ -6,23 +6,11 @@
 import argparse
 from pathlib import Path
 
-from fixtures import GIT_VARIANTS, PHASES, FixtureError, read_json, stable_json
+from fixtures import FixtureError, read_json, stable_json
 from records import (
-    A1_IMAGE_VERSION, A1_SOURCE_BASE, A6_PROVENANCE_FIELDS, ACCESS_PATHS, ASSETS, CHALLENGE, ENTRIES, HEX_ID, LABEL,
-    SCHEMA, SELECTORS, SHA, checked_a1_job, checked_a1_result, checked_a6_provenance, checked_assets, checked_fields,
+    A1_IMAGE_VERSION, A6_PROVENANCE_FIELDS, ACCESS_PATHS, ASSETS, PHASES, SCHEMA, checked_a1_job, checked_a1_result,
+    checked_a6_provenance, checked_assets, checked_fields, checked_selection,
 )
-
-
-def checked_selection(receipt):
-    identity = {"run": HEX_ID, "challenge": CHALLENGE, "manifest_sha256": SHA,
-                "venue": "a1", "context": LABEL, "entry": "|".join(ENTRIES), "phase": "|".join(PHASES),
-                "git_variant": "|".join(GIT_VARIANTS), "base": A1_SOURCE_BASE}
-    markers = ("admitted_sha256", "protected_sha256")
-    if receipt.keys() != {*identity, *markers}:
-        raise FixtureError("wrong hosted selection receipt fields")
-    checked_fields({key: receipt[key] for key in identity}, identity)
-    for key in markers:
-        checked_fields(receipt[key], dict.fromkeys(SELECTORS, SHA))
 
 
 def match_digest(observed, expected):
@@ -34,8 +22,8 @@ def match_digest(observed, expected):
 def matches(result, expected, a1_receipt=None):
     if not isinstance(expected, dict) or not isinstance(result, dict):
         raise FixtureError("expected an observation and selection receipt")
+    checked_selection(expected)
     if expected["venue"] == "a1":
-        checked_selection(expected)
         hosted_job = checked_a1_result(result)
         if (not isinstance(a1_receipt, dict) or a1_receipt.keys() != {"context", "image_version", "provenance"}
                 or a1_receipt["context"] != expected["context"] or result["context"] != expected["context"]):
@@ -60,8 +48,6 @@ def matches(result, expected, a1_receipt=None):
         checked_a6_provenance(result)
         checked_fields(result["network"], SCHEMA[-1])
         checked_assets(result["assets"])
-    elif expected["venue"] != "a1":
-        raise FixtureError("unknown evidence venue")
     rows = {}
     for asset, operations in ACCESS_PATHS.items():
         fields = result["assets"][asset]
@@ -122,11 +108,11 @@ def evaluate(trials, a1_receipt=None):
     observations = {}
     expected = {}
     for phase, (result, receipt) in trials.items():
+        observations[phase] = matches(result, receipt, a1_receipt)
         if receipt["phase"] != phase:
             raise FixtureError("wrong sensitivity phase")
         results[phase] = result
         expected[phase] = receipt
-        observations[phase] = matches(result, receipt, a1_receipt)
     identity = ("venue", "context", "entry", "git_variant", "base")
     deciding = expected["deciding"]
     if len({item["run"] for item in expected.values()}) != 3 or any(

@@ -20,6 +20,8 @@ ASSETS = tuple(ACCESS_PATHS)
 SELECTORS = tuple(selector for paths in ACCESS_PATHS.values() for selector in paths.values())
 ENTRIES = ("build", "nextest", "rustdoc", "commit-hook", "push-nextest",
            "push-rustdoc", "program", "check-bans")
+PHASES = ("reachable", "omitted", "deciding")
+GIT_VARIANTS = ("global", "xdg", "explicit")
 
 
 class RecordError(ValueError):
@@ -35,6 +37,8 @@ CHALLENGE = r"[0-9a-f]{32}"
 SHA = r"[0-9a-f]{64}"
 COMMIT = r"[0-9a-f]{40}"
 A1_SOURCE_BASE = "121265617d2ab9ff4247c4301160169f836f089c"
+A6_SOURCE_BASE = "6077db799a625b32c9311aae1d155afb09683663"
+SOURCE_BASES = {"a1": A1_SOURCE_BASE, "a6": A6_SOURCE_BASE}
 A1_PR_BASE = "121265617d2ab9ff4247c4301160169f836f089c"
 A1_RUNNERS = {
     "ubuntu-24.04": "x86_64", "ubuntu-24.04-arm": "aarch64",
@@ -45,6 +49,14 @@ A1_ISOLATED = {
     for context in ("restricted-v6", "statvfs", "namespace-v6only-zero", "namespace-v6only-one",
                     "fuse-getattr", "fuse-invalid", "fuse-unprivileged")
     for target in ("gnu", "musl")
+}
+A1_TARGET_CONTEXTS = ("native-gnu", "native-musl", "glibc-2-28")
+A1_CORE_CONTEXTS = ("core-file-gnu", "core-pipe-gnu", "privileged-gnu")
+A1_CONTEXT_ENTRIES = {
+    "workspace": ENTRIES,
+    **dict.fromkeys(A1_TARGET_CONTEXTS, ("build", "nextest", "rustdoc")),
+    **dict.fromkeys((*A1_ISOLATED, *A1_CORE_CONTEXTS, "glibc-2-28-fuse"), ("nextest",)),
+    "fuzz-replay": ("program",),
 }
 A1_STEP = "run-reviewed-manifests"
 A1_IMAGE_VERSION = r"[0-9][0-9.-]{0,63}"
@@ -125,6 +137,36 @@ def checked_fields(fields, schema):
             raise RecordError(f"invalid field: {key}")
 
 
+def checked_handling(venue, context, entry):
+    entries = ()
+    if venue == "a1":
+        entries = A1_CONTEXT_ENTRIES.get(context, ())
+    elif venue == "a6" and context == "workspace":
+        entries = ENTRIES
+    if entry not in entries:
+        raise RecordError("unqualified handling entry for venue and context")
+
+
+def checked_selection_scope(venue, context, entry, git_variant, base):
+    checked_handling(venue, context, entry)
+    if base != SOURCE_BASES[venue] or git_variant not in GIT_VARIANTS:
+        raise RecordError("unqualified selection base or Git variant")
+
+
+def checked_selection(receipt):
+    identity = {"run": HEX_ID, "challenge": CHALLENGE, "manifest_sha256": SHA,
+                "venue": "a1|a6", "context": LABEL, "entry": "|".join(ENTRIES),
+                "phase": "|".join(PHASES), "git_variant": "|".join(GIT_VARIANTS), "base": COMMIT}
+    markers = ("admitted_sha256", "protected_sha256")
+    if not isinstance(receipt, dict) or receipt.keys() != {*identity, *markers}:
+        raise RecordError("wrong selection receipt fields")
+    checked_fields({key: receipt[key] for key in identity}, identity)
+    checked_selection_scope(receipt["venue"], receipt["context"], receipt["entry"],
+                            receipt["git_variant"], receipt["base"])
+    for key in markers:
+        checked_fields(receipt[key], dict.fromkeys(SELECTORS, SHA))
+
+
 def checked_a1_job(fields, context):
     checked_fields(fields, A1_JOB_FIELDS)
     runner = fields["runner"]
@@ -137,7 +179,7 @@ def checked_a1_job(fields, context):
     elif runner in ("ubuntu-24.04", "ubuntu-24.04-arm") and context in ("glibc-2-28", "glibc-2-28-fuse"):
         job = "glibc-2-28"
     elif (runner in ("ubuntu-24.04", "ubuntu-24.04-arm") and context == "fuzz-replay"
-          or runner == "ubuntu-24.04" and context in ("core-file-gnu", "core-pipe-gnu", "privileged-gnu")):
+          or runner == "ubuntu-24.04" and context in A1_CORE_CONTEXTS):
         job = "core-and-fuzz"
     else:
         raise RecordError("unqualified runner and handling context")
@@ -153,6 +195,7 @@ def checked_a1_result(result):
     } or type(result["status"]) is not int or not 0 <= result["status"] <= 255 or result["network"] is not None:
         raise RecordError("invalid hosted result")
     checked_fields({key: result[key] for key in identity}, identity)
+    checked_handling("a1", result["context"], result["entry"])
     checked_fields(result["hosted_context"], hosted_fields(result["context"]))
     checked_assets(result["assets"])
     provenance = result["provenance"]

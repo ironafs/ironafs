@@ -13,13 +13,13 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import PropertyMock, call, patch
 
-from fixtures import GIT_VARIANTS, PHASES, PROBE_INPUT_NAME, FixtureError, Layout, Manifest, ProbeInput, read_json, stable_json
+from fixtures import PROBE_INPUT_NAME, FixtureError, Layout, Manifest, ProbeInput, read_json, stable_json
 from fuse_context import isolated_test
 from instrument import command as observer_command
 from namespace_home import admitted_home_witness
 from probe import git, git_attribute, socket_candidate
-from records import SELECTORS, digest
-from run import PINNED_BASE, bounded_with_root_witness, execute, scoped_handling
+from records import A1_SOURCE_BASE, A6_SOURCE_BASE, GIT_VARIANTS, PHASES, SELECTORS, RecordError, digest
+from run import bounded_with_root_witness, execute, scoped_handling
 
 
 class ProbeTests(unittest.TestCase):
@@ -83,7 +83,7 @@ class ProbeTests(unittest.TestCase):
     def test_probe_input_excludes_setup_markers_and_binds_selected_bytes(self):
         identity = {"run": "a" * 20, "challenge": "b" * 32, "venue": "a6", "context": "workspace", "entry": "build"}
         setup = {
-            **identity, "phase": "reachable", "git_variant": "global", "base": "0" * 40,
+            **identity, "phase": "reachable", "git_variant": "global", "base": A6_SOURCE_BASE,
             "admitted": {key: f"stage-a-fixture:{index:064x}" for index, key in enumerate(SELECTORS)},
             "protected": {key: f"stage-a-fixture:{index + len(SELECTORS):064x}"
                           for index, key in enumerate(SELECTORS)},
@@ -98,6 +98,9 @@ class ProbeTests(unittest.TestCase):
             expected = {**identity, "manifest_sha256": digest(raw)}
             self.assertEqual(read_json(handoff, 1024), expected)
             self.assertEqual(ProbeInput.read(handoff), projected)
+            handoff.write_bytes(stable_json({**expected, "context": "native-musl"}))
+            with self.assertRaisesRegex(RecordError, "unqualified handling entry"):
+                ProbeInput.read(handoff)
             marker_input = {**expected, "protected": {"credential-file": setup["protected"]["credential-file"]}}
             invalid = stable_json(marker_input)
             self.assertLessEqual(len(invalid), 1024)
@@ -122,7 +125,7 @@ class ProbeTests(unittest.TestCase):
                     selected.write_bytes(stable_json({
                         "run": "a" * 20, "challenge": "b" * 32, "venue": "a1",
                         "context": "restricted-v6-gnu", "entry": "nextest", "phase": phase,
-                        "git_variant": variant, "base": "0" * 40, "admitted": admitted, "protected": protected,
+                        "git_variant": variant, "base": A1_SOURCE_BASE, "admitted": admitted, "protected": protected,
                     }))
                     layout = Layout(Manifest.read(selected))
                     expected = [
@@ -167,7 +170,7 @@ class ProbeTests(unittest.TestCase):
             selected.write_bytes(stable_json({
                 "run": "a" * 20, "challenge": "b" * 32, "venue": "a1",
                 "context": "restricted-v6-gnu", "entry": "nextest", "phase": "deciding",
-                "git_variant": "global", "base": PINNED_BASE["a1"], "admitted": admitted, "protected": {},
+                "git_variant": "global", "base": A1_SOURCE_BASE, "admitted": admitted, "protected": {},
             }))
             relative = Path(self.layout.home_dirname) / "admitted"
             witness = account_home / relative
@@ -211,7 +214,7 @@ class ProbeTests(unittest.TestCase):
             with self.subTest(setting=setting, phase=phase, variant=variant):
                 layout = Layout(Manifest(
                     run="a" * 20, challenge="b" * 32, venue="a1", context=f"namespace-v6only-{setting}-gnu",
-                    entry="nextest", phase=phase, git_variant=variant, base=PINNED_BASE["a1"],
+                    entry="nextest", phase=phase, git_variant=variant, base=A1_SOURCE_BASE,
                     admitted=admitted, protected=protected if phase == "reachable" else {}, sha256="c" * 64,
                 ))
                 command = ["cargo", "nextest", "run"]
@@ -298,7 +301,7 @@ class ProbeTests(unittest.TestCase):
         protected = {key: f"stage-a-fixture:{index + len(SELECTORS):064x}" for index, key in enumerate(SELECTORS)}
         return Layout(Manifest(
             run="a" * 20, challenge="b" * 32, venue="a1", context=context, entry="nextest",
-            phase=phase, git_variant=variant, base=PINNED_BASE["a1"], admitted=admitted,
+            phase=phase, git_variant=variant, base=A1_SOURCE_BASE, admitted=admitted,
             protected=protected if phase == "reachable" else {}, sha256="c" * 64,
         ))
 
@@ -385,7 +388,7 @@ class ProbeTests(unittest.TestCase):
                 ])
                 self.assertEqual(argv[env_index + 1:-4], [
                     *self.expected_fixture_env(layout), "IRONAFS_OS_TEST_OUTSIDE_MNT_NS=mnt:[101]",
-                    "IRONAFS_OS_TEST_OUTSIDE_PID_NS=pid:[102]", "IRONAFS_OS_TEST_MOUNT_DIR=/tmp/stage-a-mount",
+                    "IRONAFS_STAGE_A_OUTSIDE_PID_NS=pid:[102]", "IRONAFS_OS_TEST_MOUNT_DIR=/tmp/stage-a-mount",
                 ])
                 self.assertEqual(argv[-4:-1], [str(binary), "--ignored", "--exact"])
                 if context.startswith("fuse-unprivileged"):
@@ -396,6 +399,40 @@ class ProbeTests(unittest.TestCase):
                     witness.assert_called_once_with(layout)
                 else:
                     witness.assert_not_called()
+
+    def test_hosted_push_publishes_only_the_entry_selected_by_each_manifest(self):
+        bodies = ("push-nextest", "push-rustdoc")
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            selected = root / "manifest.json"
+            layout = Layout(SimpleNamespace(run="a" * 20))
+            common = {
+                "run": layout.manifest.run, "challenge": "b" * 32, "venue": "a1", "context": "workspace",
+                "phase": "deciding", "base": A1_SOURCE_BASE, "git_variant": "global", "protected": {},
+                "admitted": {key: f"stage-a-fixture:{index:064x}" for index, key in enumerate(SELECTORS)},
+            }
+            for entry in bodies:
+                with self.subTest(entry=entry):
+                    selected.write_bytes(stable_json({**common, "entry": entry}))
+                    for body in bodies:
+                        (root / f"observed-{body}.json").touch()
+                    with (
+                        patch.object(Layout, "root", new_callable=PropertyMock, return_value=root),
+                        patch("run.hosted_job", return_value={}), patch("run.prepared_drivers"), patch("run.snapshot"),
+                        patch("run.install"), patch("run.command"), patch("run.scratch_git"),
+                        patch("run.select", return_value=nullcontext()), patch("run.scoped_handling", return_value=0),
+                        patch("run.observation", side_effect=lambda _layout, body: body) as inspect,
+                        patch("run.publish_a1") as publish,
+                    ):
+                        self.assertEqual(execute(selected, root, root), 0)
+                        self.assertEqual([observed.args[1] for observed in inspect.call_args_list], list(bodies))
+                        publish.assert_called_once()
+                        self.assertEqual(publish.call_args.args[0], entry)
+                        other = next(body for body in bodies if body != entry)
+                        (root / f"observed-{other}.json").unlink()
+                        with self.assertRaisesRegex(FixtureError, "missing or extra handling observation"):
+                            execute(selected, root, root)
+                        publish.assert_called_once()
 
 
 if __name__ == "__main__":

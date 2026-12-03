@@ -24,14 +24,10 @@ from fixtures import (
 from fuse_context import PRIVILEGES, compile_test, isolated_test, mount_kind, selected_case
 from instrument import install
 from records import (
-    A1_PR_BASE, A1_SOURCE_BASE, A1_STEP, ASSETS, SCHEMA, checked_a1_job, checked_a1_result,
-    checked_assets, checked_fields, digest, encode, hosted_fields,
+    A1_PR_BASE, A1_STEP, A1_TARGET_CONTEXTS, ASSETS, SCHEMA, checked_a1_job, checked_a1_result,
+    checked_assets, checked_fields, checked_handling, digest, encode, hosted_fields,
 )
 
-PINNED_BASE = {
-    "a1": A1_SOURCE_BASE,
-    "a6": "6077db799a625b32c9311aae1d155afb09683663",
-}
 A6_BASE = Path("/opt/ironafs-a6")
 A6_WORKSPACE_TREE = "9448f2121c6f807f37479766512cb4bfe709dcb6"
 A6_EVIDENCE = Path("/dev/disk/by-id/virtio-a6-evidence")
@@ -143,7 +139,7 @@ def nextest_args(manifest):
 def context_kind(context):
     if mount_kind(context) is not None:
         return mount_kind(context)
-    if context in ("native-gnu", "native-musl", "glibc-2-28", "workspace", "fuzz-replay"):
+    if context in A1_TARGET_CONTEXTS or context in ("workspace", "fuzz-replay"):
         return context
     kind, sep, variant = context.rpartition("-")
     return kind if sep and variant in ("gnu", "musl") and kind in OS_SUBCASES else None
@@ -160,13 +156,10 @@ def target_args(context):
 def handling(layout):
     manifest = layout.manifest
     entry = manifest.entry
+    checked_handling(manifest.venue, manifest.context, entry)
     locked = ["--locked"] if manifest.venue == "a1" else []
     kind = context_kind(manifest.context)
-    if kind is None or (kind in OS_SUBCASES | {"glibc-2-28-fuse"} and entry != "nextest"):
-        raise FixtureError("unqualified handling in this context")
     if kind == "fuzz-replay":
-        if entry != "program":
-            raise FixtureError("fuzz-replay only supplies the program entry")
         return ["cargo", "--locked", "xtask", "fuzz"], 1500
     if entry == "build":
         target = [] if manifest.context == "workspace" else target_args(manifest.context)
@@ -365,9 +358,7 @@ def publish_a1(data, status, job, start, stop):
 
 def execute(manifest_path, repository, base_repository):
     manifest = Manifest.read(manifest_path)
-    if manifest.base != PINNED_BASE[manifest.venue]:
-        raise FixtureError("source base differs from reviewed pin")
-    if manifest.venue == "a6" and (manifest.context != "workspace" or not A6_EVIDENCE.is_block_device()):
+    if manifest.venue == "a6" and not A6_EVIDENCE.is_block_device():
         raise FixtureError("expected qualified offline guest")
     job = hosted_job(manifest, repository) if manifest.venue == "a1" else None
     layout = Layout(manifest)
@@ -405,11 +396,11 @@ def execute(manifest_path, repository, base_repository):
     if seen != required:
         raise FixtureError("missing or extra handling observation")
     outputs = {entry: observation(layout, entry) for entry in sorted(required)}
+    data = outputs[manifest.entry]
     if manifest.venue == "a1":
-        for data in outputs.values():
-            publish_a1(data, status, job, start, stop)
+        publish_a1(data, status, job, start, stop)
     else:
-        publish_a6(outputs[manifest.entry], status)
+        publish_a6(data, status)
     return 0 if status == 0 else 1
 
 

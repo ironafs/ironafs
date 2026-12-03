@@ -10,12 +10,10 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from records import CHALLENGE, ENTRIES, HEX_ID, LABEL, SELECTORS, SHA, digest
+from records import CHALLENGE, ENTRIES, HEX_ID, LABEL, PHASES, SELECTORS, SHA, checked_handling, checked_selection_scope, digest
 
 GIT_EXECUTABLE = "/usr/bin/git"
 MARKER = r"stage-a-fixture:[0-9a-f]{64}"
-PHASES = ("reachable", "omitted", "deciding")
-GIT_VARIANTS = ("global", "xdg", "explicit")
 RUN_FIELDS = {
     "run": HEX_ID, "challenge": CHALLENGE, "venue": "a1|a6", "context": LABEL, "entry": "|".join(ENTRIES),
 }
@@ -96,6 +94,7 @@ class ProbeInput(RunIdentity):
         if (not isinstance(data, dict) or data.keys() != PROBE_FIELDS.keys()
                 or not all(match(data[key], pattern) for key, pattern in PROBE_FIELDS.items())):
             raise FixtureError("invalid probe input")
+        checked_handling(data["venue"], data["context"], data["entry"])
         return cls(**data)
 
 
@@ -117,9 +116,9 @@ class Manifest(RunIdentity):
             raise FixtureError("manifest field set or encoding")
         if not (all(match(data[key], pattern) for key, pattern in RUN_FIELDS.items())
                 and data["phase"] in PHASES
-                and data["git_variant"] in GIT_VARIANTS and match(data["base"], r"[0-9a-f]{40}")
                 and marker_set(data["admitted"], SELECTORS)):
             raise FixtureError("invalid manifest identity or witness")
+        checked_selection_scope(data["venue"], data["context"], data["entry"], data["git_variant"], data["base"])
         protected = data["protected"]
         if data["phase"] == "reachable":
             if not marker_set(protected, SELECTORS):

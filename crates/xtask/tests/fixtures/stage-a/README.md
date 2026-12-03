@@ -91,6 +91,9 @@ identity and its digest are bound before any hosted measurement.
    same context and handling. Carry the control and deciding subrun
    identities into the issue's measurement record. Combine applicable
    contexts and all lookup variants before giving a cell its final verdict.
+   Use separate manifests for `push-nextest` and `push-rustdoc` in each venue.
+   Each run checks both named bodies and publishes the observation for
+   the entry selected by its manifest.
 
 ## Handling and context coverage
 

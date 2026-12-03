@@ -7,8 +7,8 @@ import argparse
 import secrets
 from pathlib import Path
 
-from fixtures import GIT_VARIANTS, PHASES, SELECTORS, Manifest, stable_json, write_new
-from records import ENTRIES, digest
+from fixtures import Manifest, stable_json, write_new
+from records import ENTRIES, GIT_VARIANTS, PHASES, SELECTORS, checked_selection_scope, digest
 
 
 SOURCE_OBJECTS = {
@@ -29,6 +29,7 @@ def new_marker():
 
 
 def public_inputs(custody, selection, venue, context, entry, git_variant, base):
+    checked_selection_scope(venue, context, entry, git_variant, base)
     custody, selection = custody.resolve(), selection.resolve()
     if custody.is_relative_to(selection) or selection.is_relative_to(custody):
         raise ValueError("the selected input path must be separate from controller custody")
