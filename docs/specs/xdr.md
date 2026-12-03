@@ -131,8 +131,11 @@ Section 9 shows where each is kept and which test fails if it is broken.
    may relax one of these for one field, only with a source, and says so.
 5. The encoder writes only the canonical form, and refuses every value the
    decoder would reject.
-6. The codec is pure, has no dependencies, never panics, and its errors
-   carry offsets, names and the specification's own constants, never a
+6. The codec is pure, never panics, and declares no normal or build
+   dependencies, including target-specific, optional and renamed
+   declarations. The manifest currently declares only a development
+   dependency on `ironafs-test-support`. The codec's errors carry
+   offsets, names and the specification's own constants, never a
    value read from the input; an error a decode entry point returns
    from a secret-bearing message carries not even an offset. The
    encoder builds its errors with no offset. At an encode entry point,
@@ -275,8 +278,8 @@ the message, because every item is a whole number of units
    arithmetic on them.
 8. **Secret fields.** A protocol specification marks each secret field,
    and each named type whose values are secret, in its cap table (5.2,
-   point 5). `[OWN]`, from coding standards rule 8,
-   and keeping the crate free of dependencies (section 3, point 6):
+   point 5). `[OWN]`, from coding standards rule 8 and the zero production
+   dependency rule (section 3, point 6):
    - in a secret-bearing message the decoder copies no input bytes into
      the decoded value, whatever the field: a misframed input can put a
      key's bytes into any field, not only the secret one. Every opaque
@@ -1242,9 +1245,9 @@ integrity, anyone on the network path (ADR 0004, A13). They can try:
 | Invariant (section 1) | Kept by | Test that fails if it is broken |
 |---|---|---|
 | Constraint 4: no panics, checked arithmetic, byte limits | 5.2; 5.4; section 6; 7, point 3 | fuzz target `ironafs-xdr_decode` (10.4); reject corpus (10.3), cases R2 to R4, R5, R5b and R12; the workspace lints (coding standards rule 1) |
-| C3, point 1: pure, no socket, clock or randomness | the crate has no dependencies and no I/O (section 3, point 6) | PROPOSED: a dependency-graph check in `cargo xtask check` that `ironafs-xdr` has no dependencies and imports no `std::net`, `std::time` or `std::fs` (gap, #46) |
+| C3, point 1: pure, no socket, clock or randomness | the crate has no I/O and declares no normal or build dependencies (section 3, point 6) | `cargo xtask check-pure` checks the standard library restriction. `cargo xtask check-deps` rejects normal and build dependency declarations, including target-specific, optional and renamed ones. |
 | C4, point 1: no I/O, no `unsafe`, fuzzed, size caps | as C3; `unsafe_code = "forbid"`; 5.2 | the compiler (workspace lint); fuzz target (10.4); reject corpus (10.3), cases R2 to R4 |
-| C4, point 4: no pure crate depends on a driver or the client | no dependencies at all | `cargo xtask check-deps` |
+| C4, point 4: no pure crate depends on a driver or the client | no normal or build dependency path from XDR reaches a driver or `ironafs-client`. Development-only edges are outside this graph rule. | the graph rules in `cargo xtask check-deps` |
 | C6, points 1, 2 and 4: written from a specification with named sources; nothing coded from an unverified fact | this document; every point labelled; section 12 | review of this specification (section 14); a point without a label is a review finding |
 | N31, points 1 and 2: wire facts only from an allowlisted specification passage or an independent fixture | every wire fact here cites a section of X1 that register row E1 allowlists; golden vectors use IronAFS's own test types and values, derived by hand (10.1); no capture is used (12.1) | review; each vector's derivation comment |
 | O47, point 2: our own seeded generator and shrinker | 10.2 | the generator's own tests, in the crate that owns it: the same seed replays the same cases, and a planted failing property shrinks to its known smallest case. Here, each property takes its seed from that generator and prints it on failure (coding standards rule 15) |
@@ -1761,7 +1764,6 @@ are its tests.
 
 ### 10.6 Gaps
 
-- The dependency-graph check of section 9 (PROPOSED, #46).
 - Executable cases for encoder sizing order (5.5, point 2; 10.2,
   "Sizing error order") follow under #59.
 - The codec generator and its own tests (section 10's opening; the

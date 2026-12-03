@@ -8,7 +8,9 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::{Rule, THIRD_PARTY, ThirdPartyLists, Violation, check, check_production};
+use super::{
+    DependencyScope, Rule, THIRD_PARTY, ThirdPartyLists, Violation, check, check_production,
+};
 use crate::Error;
 use crate::fixture::{self, Fixture};
 use crate::metadata::Workspace;
@@ -490,10 +492,10 @@ const CASES: &[Case] = &[
         name: "a pure crate on a third-party crate",
         plant: |fixture| {
             fixture.add_third_party("bytes", &[]);
-            fixture.depend("ironafs-xdr", "bytes");
+            fixture.depend("ironafs-config", "bytes");
         },
         expect: &[
-            |found| matches!(found, Violation::ThirdParty { from, to } if from == "ironafs-xdr" && to == "bytes"),
+            |found| matches!(found, Violation::ThirdParty { from, to } if from == "ironafs-config" && to == "bytes"),
         ],
     },
     Case {
@@ -2005,6 +2007,7 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     }
 
     run_own_fixtures(dir, output)?;
+    let xdr_cases = run_xdr_fixtures(dir, output)?;
 
     // A third-party crate declares ironafs-net, behind a feature no one turns
     // on, in a workspace with no member of that name.
@@ -2061,8 +2064,8 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         format!(
             "check-deps --self-test: the clean fixture and {} controls passed and {} planted \
              cases failed as planted",
-            CONTROLS.len() + 1,
-            CASES.len() + NAMED.len() + INACTIVE.len() + 5
+            CONTROLS.len() + 2,
+            CASES.len() + NAMED.len() + INACTIVE.len() + xdr_cases + 5
         ),
     )
 }
@@ -2193,8 +2196,23 @@ fn run_own_fixtures(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     );
     let workspace = tables.load(&dir.join("tables"), CHECK, "dependency tables")?;
     let (found, _) = check_production(&workspace)?;
-    let as_planted = matches!(found.as_slice(), [Violation::DependencyTable { name, .. }] if name == "ironafs-os");
-    if !as_planted {
+    let [
+        violation @ Violation::DependencyTable {
+            scope: DependencyScope::All,
+            ..
+        },
+    ] = found.as_slice()
+    else {
+        return Err(failure("ironafs-os with a dependency table", &found));
+    };
+    let manifest = Path::new("crates").join("ironafs-os").join("Cargo.toml");
+    let expected = format!(
+        "{}: ironafs-os has no dependencies in any table (ADR 0005, point 1.4, and, for \
+         ironafs-disk's gate-only phase, ADR 0004, C4, point 3), but its manifest says \
+         `declares the dev ironafs-time`",
+        manifest.display()
+    );
+    if violation.to_string() != expected {
         return Err(failure("ironafs-os with a dependency table", &found));
     }
     report(
@@ -2264,6 +2282,94 @@ fn run_own_fixtures(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     )?;
 
     Ok(())
+}
+
+/// Checks the XDR rule and returns the number of rejected plants.
+/// # Errors
+/// Returns the first case that did not end as planted.
+fn run_xdr_fixtures(dir: &Path, output: &mut dyn Write) -> Result<usize, Error> {
+    const XDR: &str = "ironafs-xdr";
+    const TIME: &str = r#"ironafs-time = { path = "../ironafs-time" }"#;
+    const RENAMED_TIME: &str =
+        r#"time = { package = "ironafs-time", path = "../ironafs-time", optional = true }"#;
+
+    let mut clean = Fixture::default();
+    clean.add_crate(XDR, &[]);
+    clean.add_crate("ironafs-time", &[]);
+    clean.add_crate("ironafs-test-support", &[]);
+    clean.file(XDR, "src/lib.rs", Some("#![no_std]\nextern crate alloc;\n"));
+    clean.manifest_tail(
+        XDR,
+        "\n[dev-dependencies]\nironafs-test-support = { path = \"../ironafs-test-support\" }\n",
+    );
+    let case = "XDR with only a development dependency";
+    let workspace = clean.load(&dir.join("xdr-clean"), CHECK, case)?;
+    let (found, _) = check_production(&workspace)?;
+    if !found.is_empty() {
+        return Err(failure(case, &found));
+    }
+    writeln!(output, "passed: {case}").map_err(Error::io("report check-deps self-test"))?;
+
+    let cases = [
+        ("XDR normal dependency", "normal", None, TIME),
+        (
+            "XDR build dependency",
+            "build",
+            Some("build-dependencies"),
+            TIME,
+        ),
+        (
+            "XDR target normal dependency",
+            "normal",
+            Some(r#"target.'cfg(target_os = "none")'.dependencies"#),
+            TIME,
+        ),
+        (
+            "XDR target build dependency",
+            "build",
+            Some(r#"target.'cfg(target_os = "none")'.build-dependencies"#),
+            TIME,
+        ),
+        (
+            "XDR optional renamed dependency",
+            "normal",
+            None,
+            RENAMED_TIME,
+        ),
+    ];
+    for (case, kind, table, declaration) in cases {
+        let mut fixture = clean.clone();
+        if let Some(table) = table {
+            fixture.manifest_tail(XDR, &format!("\n[{table}]\n{declaration}\n"));
+        } else {
+            fixture.dependency_line(XDR, declaration);
+        }
+        let workspace = fixture.load(&dir.join(case), CHECK, case)?;
+        let (found, _) = check_production(&workspace)?;
+        let [
+            violation @ Violation::DependencyTable {
+                name,
+                manifest,
+                line,
+                scope: DependencyScope::Production,
+            },
+        ] = found.as_slice()
+        else {
+            return Err(failure(case, &found));
+        };
+        let message = violation.to_string();
+        if name != XDR
+            || manifest != &Path::new("crates").join(XDR).join("Cargo.toml")
+            || line != &format!("declares the {kind} ironafs-time")
+            || !message.contains("has no production dependencies")
+            || message.contains("ADR 0005")
+        {
+            return Err(failure(case, &found));
+        }
+        writeln!(output, "caught: {case}: {message}")
+            .map_err(Error::io("report check-deps self-test"))?;
+    }
+    Ok(cases.len())
 }
 
 /// The files the scan must read in the clean fixture, sorted: the library

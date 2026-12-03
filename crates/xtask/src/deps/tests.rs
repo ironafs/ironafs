@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use super::{
-    CRATES, Kind, OWN_LINTS, Rule, THIRD_PARTY, ThirdPartyLists, Violation,
+    CRATES, DependencyScope, Kind, OWN_LINTS, Rule, THIRD_PARTY, ThirdPartyLists, Violation,
     dependency_table_violations, edition_violations, graph_violations, inherits_workspace_edition,
     inherits_workspace_lints, kind_of, lint_violations, own_lints_differences,
 };
@@ -738,6 +738,7 @@ fn dependency_tables_are_cargo_s_declared_dependencies_not_manifest_text() {
             name: "ironafs-os".into(),
             manifest: PathBuf::from("crates/ironafs-os/Cargo.toml"),
             line: "declares the dev ironafs-time".into(),
+            scope: DependencyScope::All,
         }]
     );
     std::fs::remove_dir_all(&root).unwrap();
