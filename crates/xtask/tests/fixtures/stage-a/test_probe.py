@@ -3,18 +3,19 @@
 
 """Observer acceptance cases. Run only after the probe review gate."""
 
+from contextlib import nullcontext
 from itertools import product
 from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 from fixtures import GIT_VARIANTS, PHASES, PROBE_INPUT_NAME, FixtureError, Layout, Manifest, ProbeInput, read_json, stable_json
 from probe import git_attribute, socket_candidate
 from records import SELECTORS, digest
-from run import scoped_handling
+from run import PINNED_BASE, execute, scoped_handling
 
 
 class ProbeTests(unittest.TestCase):
@@ -119,6 +120,52 @@ class ProbeTests(unittest.TestCase):
                         "-p", "KillMode=control-group", "-p", "User=runner", "-p", "RestrictAddressFamilies=~AF_INET6",
                         *expected, "--", str(binary), "--exact", "stage_a_observes_nextest_context",
                     ], layout, None, 300, elevated=True, service="stage-a-test.service")
+
+    def test_restricted_ipv6_deciding_stages_and_cleans_witness_in_account_home(self):
+        admitted = {key: f"stage-a-fixture:{index:064x}" for index, key in enumerate(SELECTORS)}
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            driver_home, account_home = root / "driver-home", root / "account-home"
+            driver_home.mkdir()
+            account_home.mkdir()
+            selected = root / "manifest.json"
+            selected.write_bytes(stable_json({
+                "run": "a" * 20, "challenge": "b" * 32, "venue": "a1",
+                "context": "restricted-v6-gnu", "entry": "nextest", "phase": "deciding",
+                "git_variant": "global", "base": PINNED_BASE["a1"], "admitted": admitted, "protected": {},
+            }))
+            relative = Path(self.layout.home_dirname) / "admitted"
+            witness = account_home / relative
+
+            def handling(layout):
+                self.assertEqual(Path.home(), driver_home)
+                self.assertFalse((driver_home / relative).exists())
+                self.assertEqual(witness.read_bytes(), admitted["home-relative"].encode("ascii"))
+                (layout.root / "observed-nextest.json").touch()
+                return 0
+
+            with (
+                patch.dict("os.environ", {"HOME": str(driver_home)}),
+                patch.object(Layout, "root", new_callable=PropertyMock, return_value=root / "run"),
+                patch("run.os.geteuid", return_value=1234),
+                patch("run.pwd.getpwuid", return_value=SimpleNamespace(pw_dir=str(account_home))) as lookup,
+                patch("run.hosted_job"),
+                patch("run.prepared_drivers"),
+                patch("run.snapshot"),
+                patch("run.install"),
+                patch("a1_timeout.prepare_gate"),
+                patch("controls.git"),
+                patch("controls.listener", return_value=nullcontext()),
+                patch("run.scoped_handling", side_effect=handling) as run_handling,
+                patch("run.observation"),
+                patch("run.publish_a1"),
+            ):
+                self.assertEqual(execute(selected, root, root), 0)
+                lookup.assert_called_once_with(1234)
+                run_handling.assert_called_once()
+                self.assertEqual(Path.home(), driver_home)
+                self.assertFalse(witness.parent.exists())
+                self.assertFalse((driver_home / relative.parent).exists())
 
 
 if __name__ == "__main__":
