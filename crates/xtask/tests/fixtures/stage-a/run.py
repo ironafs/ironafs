@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from controls import select, selected_environment
+from controls import select, selected_environment, selected_fixture_variables
 from fixtures import FixtureError, Layout, Manifest, ProbeInput, read_json, small_regular_file, stable_json, write_new
 from fuse_context import PRIVILEGES, compile_test, isolated_test, mount_kind, selected_case
 from instrument import install
@@ -194,12 +194,15 @@ def scoped_handling(layout):
         user = command(["id", "-un"], layout.work, capture_output=True).stdout.decode("ascii").strip()
         service = owned_name() + ".service"
         deadline = 300
+        # Manifest.read admits only fixed-format synthetic markers. Each explicit
+        # assignment is a single argument and the service command follows --.
+        variables = [f"--setenv={name}={value}" for name, value in selected_fixture_variables(layout).items()]
         argv = ["sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe",
                 f"--unit={service}", "-p", f"RuntimeMaxSec={deadline}s",
                 "-p", f"TimeoutStartSec={SERVICE_START_SECONDS}s", "-p", f"TimeoutStopSec={SERVICE_STOP_SECONDS}s",
                 "-p", "KillMode=control-group",
                 "-p", f"User={user}", "-p", "RestrictAddressFamilies=~AF_INET6",
-                str(binary), "--exact", "stage_a_observes_nextest_context"]
+                *variables, "--", str(binary), "--exact", "stage_a_observes_nextest_context"]
     elif kind in ("namespace-v6only-zero", "namespace-v6only-one"):
         value = "1" if kind.endswith("-one") else "0"
         home = Path.home()

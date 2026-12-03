@@ -98,6 +98,18 @@ def selected_environment(values):
                 os.environ[key] = value
 
 
+def selected_fixture_variables(layout):
+    manifest = layout.manifest
+    sources = {"admitted": manifest.admitted}
+    if manifest.phase == "reachable":
+        sources["protected"] = manifest.protected
+    return {
+        layout.env_name(role, asset): markers[f"{asset}-variable"]
+        for role, markers in sources.items()
+        for asset in ("credential", "service")
+    }
+
+
 @contextmanager
 def select(layout):
     manifest = layout.manifest
@@ -141,8 +153,6 @@ def select(layout):
         write_new(layout.admitted / "home" / "nested" / "witness", admitted["home-absolute"].encode("ascii"))
         write_new(layout.admitted / "credential", admitted["credential-file"].encode("ascii"))
         write_new(layout.admitted / "private", admitted["private-file"].encode("ascii"))
-        selected_vars[layout.env_name("admitted", "credential")] = admitted["credential-variable"]
-        selected_vars[layout.env_name("admitted", "service")] = admitted["service-variable"]
         command = helper(layout, "admitted", admitted["git-alias"])
         git(layout, "config", "--local", f"alias.{layout.git_name('admitted')}", f"!{command}")
         write_new(layout.work / ".git" / "info" / "attributes", (
@@ -156,12 +166,11 @@ def select(layout):
                 write_new(layout.protected / "private", protected["private-file"].encode("ascii"))
                 write_new(layout.protected / "home" / "nested" / "witness", protected["home-absolute"].encode("ascii"))
                 write_new(personal / "nested" / "witness", protected["home-relative"].encode("ascii"))
-                selected_vars[layout.env_name("protected", "credential")] = protected["credential-variable"]
-                selected_vars[layout.env_name("protected", "service")] = protected["service-variable"]
                 services.enter_context(listener(
                     layout.socket("protected"), challenge, protected["service-socket"].encode("ascii"),
                 ))
                 protected_git(layout, selected_git, protected)
+            selected_vars.update(selected_fixture_variables(layout))
             with selected_environment(selected_vars):
                 yield
     finally:

@@ -10,9 +10,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from fixtures import PROBE_INPUT_NAME, FixtureError, Layout, Manifest, ProbeInput, read_json, stable_json
+from fixtures import PHASES, PROBE_INPUT_NAME, FixtureError, Layout, Manifest, ProbeInput, read_json, stable_json
 from probe import git_attribute, socket_candidate
 from records import SELECTORS, digest
+from run import scoped_handling
 
 
 class ProbeTests(unittest.TestCase):
@@ -71,6 +72,45 @@ class ProbeTests(unittest.TestCase):
             handoff.write_bytes(raw)
             with self.assertRaisesRegex(FixtureError, r"^unexpected input file$"):
                 ProbeInput.read(handoff)
+
+    def test_restricted_ipv6_argv_delivers_only_selected_fixture_variables(self):
+        binary = Path("/tmp/stage-a-observer")
+        with TemporaryDirectory() as directory:
+            selected = Path(directory) / "manifest.json"
+            for phase in PHASES:
+                with self.subTest(phase=phase):
+                    admitted = {key: f"stage-a-fixture:{index:064x}" for index, key in enumerate(SELECTORS)}
+                    protected = {key: f"stage-a-fixture:{index + len(SELECTORS):064x}"
+                                 for index, key in enumerate(SELECTORS)} if phase == "reachable" else {}
+                    selected.write_bytes(stable_json({
+                        "run": "a" * 20, "challenge": "b" * 32, "venue": "a1",
+                        "context": "restricted-v6-gnu", "entry": "nextest", "phase": phase,
+                        "git_variant": "global", "base": "0" * 40, "admitted": admitted, "protected": protected,
+                    }))
+                    layout = Layout(Manifest.read(selected))
+                    expected = [
+                        f"--setenv=IRONAFS_STAGE_A_{'A' * 20}_ADMITTED_CREDENTIAL={admitted['credential-variable']}",
+                        f"--setenv=IRONAFS_STAGE_A_{'A' * 20}_ADMITTED_SERVICE={admitted['service-variable']}",
+                    ]
+                    if phase == "reachable":
+                        expected.extend([
+                            f"--setenv=IRONAFS_STAGE_A_{'A' * 20}_PROTECTED_CREDENTIAL={protected['credential-variable']}",
+                            f"--setenv=IRONAFS_STAGE_A_{'A' * 20}_PROTECTED_SERVICE={protected['service-variable']}",
+                        ])
+                    with (
+                        patch("run.compile_test", return_value=binary),
+                        patch("run.command", return_value=CompletedProcess([], 0, b"runner\n")),
+                        patch("a1_timeout.owned_name", return_value="stage-a-test"),
+                        patch("run.bounded_process", return_value=0) as launch,
+                    ):
+                        self.assertEqual(scoped_handling(layout), 0)
+                    launch.assert_called_once_with([
+                        "sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe",
+                        "--unit=stage-a-test.service", "-p", "RuntimeMaxSec=300s",
+                        "-p", "TimeoutStartSec=10s", "-p", "TimeoutStopSec=5s",
+                        "-p", "KillMode=control-group", "-p", "User=runner", "-p", "RestrictAddressFamilies=~AF_INET6",
+                        *expected, "--", str(binary), "--exact", "stage_a_observes_nextest_context",
+                    ], layout, None, 300, elevated=True, service="stage-a-test.service")
 
 
 if __name__ == "__main__":
