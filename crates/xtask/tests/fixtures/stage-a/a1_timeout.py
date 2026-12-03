@@ -3,11 +3,14 @@
 
 """Bound hosted handlings and reap only a measured run's own work."""
 
+from contextlib import ExitStack, contextmanager
 import os
 import secrets
 import select
 import signal
+import stat
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -24,6 +27,98 @@ SERVICE_START_SECONDS = 10
 SERVICE_STOP_SECONDS = 5
 SERVICE_STOP_CONTROL_SECONDS = 15
 SERVICE_CLIENT_GRACE_SECONDS = 15
+RUN_ROOT_CLEANUP_SECONDS = 60
+
+
+# This helper has no caller-supplied path. Even under sudo it only walks the
+# directory opened under /tmp with the identity retained by the driver.
+REMOVE_RUN_ROOT = """
+from contextlib import ExitStack
+import os
+import re
+import shutil
+import stat
+import sys
+
+run, device, inode, owner = sys.argv[1:]
+if re.fullmatch(r"[0-9a-f]{20}", run) is None or not shutil.rmtree.avoids_symlink_attacks:
+    raise ValueError("invalid hosted cleanup request")
+name = "ironafs-stage-a-" + run
+path = "/tmp/" + name
+expected = (int(device), int(inode), int(owner))
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+def check(info):
+    if ((info.st_dev, info.st_ino, info.st_uid) != expected
+            or not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077):
+        raise ValueError("hosted run directory ownership changed")
+
+with ExitStack() as stack:
+    parent = os.open("/tmp", flags)
+    stack.callback(os.close, parent)
+    directory = os.open(name, flags, dir_fd=parent)
+    stack.callback(os.close, directory)
+    check(os.fstat(directory))
+    with open("/proc/self/mountinfo", encoding="ascii", errors="surrogateescape") as mounts:
+        if any(target == path or target.startswith(path + "/")
+               for target in (line.split()[4] for line in mounts)):
+            raise ValueError("hosted run directory contains a mount")
+    for child in os.listdir(directory):
+        info = os.stat(child, dir_fd=directory, follow_symlinks=False)
+        if stat.S_ISDIR(info.st_mode):
+            shutil.rmtree(child, dir_fd=directory)
+        else:
+            os.unlink(child, dir_fd=directory)
+    check(os.stat(name, dir_fd=parent, follow_symlinks=False))
+    os.rmdir(name, dir_fd=parent)
+"""
+
+
+class HostedRunRoot:
+    """Own a newly created hosted run directory until its evidence is captured."""
+
+    def __init__(self, layout, elevated):
+        self.root = layout.root
+        self.run = layout.manifest.run
+        self.elevated = elevated
+        self.settled = True
+
+    def __enter__(self):
+        self.root.mkdir(mode=0o700)
+        with ExitStack() as opened:
+            descriptor = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            opened.callback(os.close, descriptor)
+            info = os.fstat(descriptor)
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise FixtureError("hosted run directory is not private to the driver")
+            self.identity = (info.st_dev, info.st_ino, info.st_uid)
+            self.stack = opened.pop_all()
+        return self
+
+    @contextmanager
+    def handling(self):
+        self.settled = False
+        yield
+        self.settled = True
+
+    def __exit__(self, kind, _error, _trace):
+        with self.stack:
+            if self.settled and kind not in (subprocess.TimeoutExpired, KeyboardInterrupt):
+                self.remove()
+
+    def remove(self):
+        info = self.root.lstat()
+        if ((info.st_dev, info.st_ino, info.st_uid) != self.identity
+                or not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077):
+            raise FixtureError("hosted run directory ownership changed")
+        interpreter = sys.executable
+        if interpreter not in ("/usr/bin/python3", "/usr/bin/python3.11"):
+            raise FixtureError("unapproved hosted cleanup interpreter")
+        argv = [interpreter, "-I", "-S", "-c", REMOVE_RUN_ROOT, self.run, *map(str, self.identity)]
+        if self.elevated:
+            require_control(argv, seconds=RUN_ROOT_CLEANUP_SECONDS)
+        elif control(argv, seconds=RUN_ROOT_CLEANUP_SECONDS)[0] != 0:
+            raise FixtureError("hosted run directory cleanup failed")
 
 
 def reap_group(process):
@@ -34,16 +129,16 @@ def reap_group(process):
     process.wait(timeout=CLEANUP_SECONDS)
 
 
-def control(argv, data=None, root_seconds=None, capture=False):
+def control(argv, data=None, root_seconds=None, capture=False, seconds=CONTROL_SECONDS):
     if root_seconds is not None:
         argv = ["/usr/bin/sudo", "-n", "/usr/bin/timeout", "--foreground", "--signal=KILL",
                 f"{root_seconds}s", *argv]
-    seconds = (root_seconds if root_seconds is not None else CONTROL_SECONDS) + CONTROL_GRACE_SECONDS
+    timeout = (root_seconds if root_seconds is not None else seconds) + CONTROL_GRACE_SECONDS
     process = subprocess.Popen(argv, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
                                stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, start_new_session=True)
     try:
-        output, _ = process.communicate(data, timeout=seconds)
+        output, _ = process.communicate(data, timeout=timeout)
     except subprocess.TimeoutExpired:
         if root_seconds is not None:
             raise FixtureError("privileged hosted control did not settle") from None
@@ -160,10 +255,19 @@ def bounded_hosted(argv, layout, env, timeout, elevated=False, service=None):
         process = subprocess.Popen(argv, cwd=layout.work, env=env, stdout=log, stderr=subprocess.STDOUT,
                                    start_new_session=True)
         try:
-            return process.wait(timeout=timeout)
+            status = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             reap_group(process)
-            return 124
+            # Nextest can put its tests in separate groups. Reaping its
+            # launcher alone after a timeout cannot certify they all exited.
+            raise FixtureError("hosted timeout left workload settlement unverified") from None
+        if status < 0 or status >= 128:
+            raise FixtureError("hosted handling was terminated before settlement")
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            return status
+        raise FixtureError("hosted handling retained a live process group")
 
 
 def bounded_elevated(argv, layout, env, timeout, log, service):

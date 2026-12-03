@@ -7,12 +7,13 @@ from contextlib import nullcontext
 from itertools import product
 import os
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import PropertyMock, call, patch
 
+from a1_timeout import RUN_ROOT_CLEANUP_SECONDS, HostedRunRoot, bounded_hosted
 from fixtures import PROBE_INPUT_NAME, FixtureError, Layout, Manifest, ProbeInput, read_json, stable_json
 from fuse_context import isolated_test
 from instrument import command as observer_command
@@ -189,6 +190,7 @@ class ProbeTests(unittest.TestCase):
                 patch("run.pwd.getpwuid", return_value=SimpleNamespace(pw_dir=str(account_home))) as lookup,
                 patch("run.hosted_job"),
                 patch("run.prepared_drivers"),
+                patch("a1_timeout.HostedRunRoot.remove"),
                 patch("run.snapshot"),
                 patch("run.install"),
                 patch("a1_timeout.prepare_gate"),
@@ -418,6 +420,7 @@ class ProbeTests(unittest.TestCase):
                         (root / f"observed-{body}.json").touch()
                     with (
                         patch.object(Layout, "root", new_callable=PropertyMock, return_value=root),
+                        patch("a1_timeout.HostedRunRoot", return_value=nullcontext(SimpleNamespace(handling=nullcontext))),
                         patch("run.hosted_job", return_value={}), patch("run.prepared_drivers"), patch("run.snapshot"),
                         patch("run.install"), patch("run.command"), patch("run.scratch_git"),
                         patch("run.select", return_value=nullcontext()), patch("run.scoped_handling", return_value=0),
@@ -433,6 +436,125 @@ class ProbeTests(unittest.TestCase):
                         with self.assertRaisesRegex(FixtureError, "missing or extra handling observation"):
                             execute(selected, root, root)
                         publish.assert_called_once()
+
+    def test_hosted_root_retains_a_private_identity_until_bounded_cleanup(self):
+        for elevated in (False, True):
+            with self.subTest(elevated=elevated), TemporaryDirectory() as directory:
+                root = Path(directory) / "run"
+                layout = SimpleNamespace(root=root, manifest=SimpleNamespace(run="a" * 20))
+                with (
+                    patch("a1_timeout.sys.executable", "/usr/bin/python3"),
+                    patch("a1_timeout.control", return_value=(0, None)) as ordinary,
+                    patch("a1_timeout.require_control") as privileged,
+                ):
+                    with HostedRunRoot(layout, elevated) as hosted:
+                        with hosted.handling():
+                            info = root.stat()
+                    used, unused = (privileged, ordinary) if elevated else (ordinary, privileged)
+                    used.assert_called_once()
+                    unused.assert_not_called()
+                    argv = used.call_args.args[0]
+                    self.assertEqual(argv[:4], ["/usr/bin/python3", "-I", "-S", "-c"])
+                    self.assertEqual(argv[5:], ["a" * 20, str(info.st_dev), str(info.st_ino), str(info.st_uid)])
+                    self.assertEqual(used.call_args.kwargs, {"seconds": RUN_ROOT_CLEANUP_SECONDS})
+
+    def test_hosted_root_leaves_existing_and_unsettled_work_alone(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory) / "run"
+            layout = SimpleNamespace(root=root, manifest=SimpleNamespace(run="a" * 20))
+            with patch("a1_timeout.HostedRunRoot.remove") as remove:
+                with self.assertRaisesRegex(FixtureError, "unsettled"):
+                    with HostedRunRoot(layout, False) as hosted, hosted.handling():
+                        raise FixtureError("unsettled")
+                self.assertTrue(root.is_dir())
+                with self.assertRaises(FileExistsError), HostedRunRoot(layout, False):
+                    self.fail("an existing root was admitted")
+                remove.assert_not_called()
+
+    def test_hosted_root_cleans_a_setup_failure_but_leaves_a_timed_out_setup(self):
+        with TemporaryDirectory() as directory:
+            parent = Path(directory)
+            with patch("a1_timeout.HostedRunRoot.remove") as remove:
+                for index, failure in enumerate((FixtureError("setup"), TimeoutExpired("test", 1))):
+                    layout = SimpleNamespace(root=parent / str(index), manifest=SimpleNamespace(run="a" * 20))
+                    with self.assertRaises(type(failure)), HostedRunRoot(layout, False):
+                        raise failure
+                remove.assert_called_once()
+
+    def test_hosted_root_refuses_replaced_path_before_starting_cleanup(self):
+        with TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "run"
+            spare = parent / "original"
+            layout = SimpleNamespace(root=root, manifest=SimpleNamespace(run="a" * 20))
+            with (
+                patch("a1_timeout.control") as ordinary,
+                patch("a1_timeout.require_control") as privileged,
+                self.assertRaisesRegex(FixtureError, "ownership changed"),
+                HostedRunRoot(layout, True),
+            ):
+                root.rename(spare)
+                root.mkdir(mode=0o700)
+            self.assertTrue(root.is_dir())
+            self.assertTrue(spare.is_dir())
+            ordinary.assert_not_called()
+            privileged.assert_not_called()
+
+    def test_hosted_receipt_follows_cleanup_and_requires_its_success(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            selected = root / "manifest.json"
+            manifest = SimpleNamespace(venue="a1", context="workspace", run="a" * 20)
+            result = {"entry": "build"}
+            events = []
+            with (
+                patch.object(Layout, "root", new_callable=PropertyMock, return_value=root / "run"),
+                patch("run.Manifest.read", return_value=manifest), patch("run.hosted_job", return_value={}),
+                patch("run.measure", return_value=(result, 0, "start", "stop")),
+                patch("a1_timeout.HostedRunRoot.remove", side_effect=lambda: events.append("removed")) as remove,
+                patch("run.publish_a1", side_effect=lambda *_args: events.append("published")) as publish,
+            ):
+                self.assertEqual(execute(selected, root, root), 0)
+                self.assertEqual(events, ["removed", "published"])
+                publish.assert_called_once_with(result, 0, {}, "start", "stop")
+                (root / "run").rmdir()
+                remove.side_effect = FixtureError("cleanup failed")
+                with self.assertRaisesRegex(FixtureError, "cleanup failed"):
+                    execute(selected, root, root)
+                publish.assert_called_once()
+
+    def test_ordinary_hosted_handling_rejects_a_surviving_process_group(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            layout = SimpleNamespace(root=root, work=root)
+            for signalled, group_error in ((False, None), (False, ProcessLookupError()), (True, None)):
+                with self.subTest(signalled=signalled, group_error=group_error):
+                    (root / "handling.log").unlink(missing_ok=True)
+                    with (
+                        patch("a1_timeout.subprocess.Popen") as launch,
+                        patch("a1_timeout.os.killpg", side_effect=group_error) as check_group,
+                    ):
+                        launch.return_value.pid = 1234
+                        launch.return_value.wait.return_value = -9 if signalled else 0
+                        if group_error:
+                            self.assertEqual(bounded_hosted(["test"], layout, None, 5), 0)
+                        else:
+                            with self.assertRaisesRegex(FixtureError, "process group|before settlement"):
+                                bounded_hosted(["test"], layout, None, 5)
+                        if signalled:
+                            check_group.assert_not_called()
+                        else:
+                            check_group.assert_called_once_with(1234, 0)
+
+    def test_ordinary_hosted_timeout_does_not_certify_settlement(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            layout = SimpleNamespace(root=root, work=root)
+            with patch("a1_timeout.subprocess.Popen") as launch, patch("a1_timeout.reap_group") as reap:
+                launch.return_value.wait.side_effect = TimeoutExpired("test", 5)
+                with self.assertRaisesRegex(FixtureError, "timeout left workload settlement unverified"):
+                    bounded_hosted(["test"], layout, None, 5)
+                reap.assert_called_once_with(launch.return_value)
 
 
 if __name__ == "__main__":

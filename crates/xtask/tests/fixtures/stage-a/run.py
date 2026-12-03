@@ -87,7 +87,6 @@ def scratch_git(layout, *arguments):
 
 
 def prepared_drivers(layout, manifest_path):
-    layout.root.mkdir(mode=0o700)
     raw = small_regular_file(manifest_path, 8192)
     if digest(raw) != layout.manifest.sha256:
         raise FixtureError("selected manifest changed during setup")
@@ -356,12 +355,8 @@ def publish_a1(data, status, job, start, stop):
     sys.stdout.buffer.write(stable_json(result))
 
 
-def execute(manifest_path, repository, base_repository):
-    manifest = Manifest.read(manifest_path)
-    if manifest.venue == "a6" and not A6_EVIDENCE.is_block_device():
-        raise FixtureError("expected qualified offline guest")
-    job = hosted_job(manifest, repository) if manifest.venue == "a1" else None
-    layout = Layout(manifest)
+def measure(layout, manifest_path, base_repository, hosted=None):
+    manifest = layout.manifest
     prepared_drivers(layout, manifest_path)
     snapshot(layout, base_repository)
     install(layout)
@@ -383,7 +378,8 @@ def execute(manifest_path, repository, base_repository):
             login_home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
         stage_relative = kind not in NAMESPACE_V6ONLY | ROOT_WITNESS_KINDS
     start = datetime.now(timezone.utc).isoformat()
-    with select(layout, login_home=login_home, stage_relative=stage_relative):
+    workload = hosted.handling() if hosted is not None else nullcontext()
+    with select(layout, login_home=login_home, stage_relative=stage_relative), workload:
         if mount_kind(manifest.context) in PRIVILEGES:
             status = isolated_test(layout, bounded_with_root_witness)
         else:
@@ -396,10 +392,25 @@ def execute(manifest_path, repository, base_repository):
     if seen != required:
         raise FixtureError("missing or extra handling observation")
     outputs = {entry: observation(layout, entry) for entry in sorted(required)}
-    data = outputs[manifest.entry]
+    return outputs[manifest.entry], status, start, stop
+
+
+def execute(manifest_path, repository, base_repository):
+    manifest = Manifest.read(manifest_path)
+    layout = Layout(manifest)
     if manifest.venue == "a1":
+        from a1_timeout import HostedRunRoot
+
+        job = hosted_job(manifest, repository)
+        elevated = context_kind(manifest.context) in A1_ELEVATED_KINDS
+        with HostedRunRoot(layout, elevated) as hosted:
+            data, status, start, stop = measure(layout, manifest_path, base_repository, hosted)
         publish_a1(data, status, job, start, stop)
     else:
+        if not A6_EVIDENCE.is_block_device():
+            raise FixtureError("expected qualified offline guest")
+        layout.root.mkdir(mode=0o700)
+        data, status, _, _ = measure(layout, manifest_path, base_repository)
         publish_a6(data, status)
     return 0 if status == 0 else 1
 
