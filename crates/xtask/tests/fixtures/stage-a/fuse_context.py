@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from controls import selected_env_arguments
 from fixtures import FixtureError
 
 CASES = {
@@ -64,11 +65,12 @@ def isolated_test(layout, bounded):
     privileges.extend(("--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--"))
     outside_mount = os.readlink("/proc/self/ns/mnt")
     outside_pid = os.readlink("/proc/self/ns/pid")
+    unset, assignments = selected_env_arguments(layout)
     with tempfile.TemporaryDirectory(prefix="ironafs-stage-a-mount-", dir="/tmp") as mount:
         argv = [
             "sudo", "-n", "timeout", "--signal=KILL", "20s", "unshare",
             "--mount", "--propagation", "private", "--pid", "--fork", "--kill-child",
-            "setpriv", *privileges, "env",
+            "setpriv", *privileges, "env", *unset, "--", *assignments,
             f"IRONAFS_OS_TEST_OUTSIDE_MNT_NS={outside_mount}",
             f"IRONAFS_STAGE_A_OUTSIDE_PID_NS={outside_pid}",
             f"IRONAFS_OS_TEST_MOUNT_DIR={mount}",

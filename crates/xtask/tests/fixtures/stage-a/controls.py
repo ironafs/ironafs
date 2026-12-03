@@ -122,6 +122,14 @@ def selected_lookup_environment(layout):
     return values
 
 
+def selected_env_arguments(layout):
+    lookup = selected_lookup_environment(layout)
+    variables = {**selected_fixture_variables(layout), **lookup}
+    unset = [f"--unset={name}" for name, value in lookup.items() if value is None]
+    assignments = [f"{name}={value}" for name, value in variables.items() if value is not None]
+    return unset, assignments
+
+
 @contextmanager
 def select(layout, *, login_home=None, stage_relative=True):
     manifest = layout.manifest

@@ -14,8 +14,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from controls import select, selected_environment, selected_fixture_variables, selected_lookup_environment
-from fixtures import FixtureError, Layout, Manifest, ProbeInput, read_json, small_regular_file, stable_json, write_new
+from controls import (
+    select, selected_env_arguments, selected_environment, selected_fixture_variables, selected_lookup_environment,
+)
+from fixtures import FixtureError, Layout, Manifest, ProbeInput, match, read_json, small_regular_file, stable_json, write_new
 from fuse_context import PRIVILEGES, compile_test, isolated_test, mount_kind, selected_case
 from instrument import install
 from records import (
@@ -39,6 +41,7 @@ DRIVER = ("controls.py", "fixtures.py", "fuse_context.py", "instrument.py", "net
 A1_DRIVER_PATH = Path("crates/xtask/tests/fixtures/stage-a")
 A1_WORKFLOW_PATH = ".github/workflows/stage-a.yml"
 NAMESPACE_V6ONLY = {"namespace-v6only-zero", "namespace-v6only-one"}
+ROOT_WITNESS_KINDS = {"privileged", "fuse-getattr", "fuse-invalid"}
 A1_ELEVATED_KINDS = {*PRIVILEGES, *NAMESPACE_V6ONLY, "privileged", "restricted-v6"}
 
 
@@ -183,14 +186,32 @@ def handling(layout):
     raise FixtureError("unknown handling")
 
 
+def bounded_with_root_witness(argv, layout, env, deadline):
+    witness = nullcontext()
+    manifest = layout.manifest
+    if (manifest.venue == "a1" and manifest.phase == "deciding"
+            and context_kind(manifest.context) in ROOT_WITNESS_KINDS):
+        from namespace_home import admitted_home_witness
+
+        witness = admitted_home_witness(layout)
+    with witness:
+        return bounded_process(argv, layout, env, deadline, elevated=True)
+
+
 def scoped_handling(layout):
     argv, deadline = handling(layout)
     kind = context_kind(layout.manifest.context)
     service = None
     if kind == "privileged":
-        names = {"CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER": "sudo"}
+        unset, assignments = selected_env_arguments(layout)
+        runner = ["sudo", "env", *unset, "--", *assignments]
+        # Cargo and Nextest split this runner string into words. All words
+        # must be fixed options or literal tokens from the selected fixture.
+        if any(not match(word, r"[A-Za-z0-9_./:=-]+") for word in runner):
+            raise FixtureError("invalid word in the privileged fixture runner")
+        names = {"CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER": " ".join(runner)}
         with selected_environment(names):
-            return bounded_process(argv, layout, None, deadline, elevated=True)
+            return bounded_with_root_witness(argv, layout, None, deadline)
     if kind == "restricted-v6":
         from a1_timeout import SERVICE_START_SECONDS, SERVICE_STOP_SECONDS, owned_name
         binary = compile_test(layout.work, target_args(layout.manifest.context)[1])
@@ -214,10 +235,7 @@ def scoped_handling(layout):
     elif kind in NAMESPACE_V6ONLY:
         value = "1" if kind.endswith("-one") else "0"
         home = Path.home()
-        lookup = selected_lookup_environment(layout)
-        variables = {**selected_fixture_variables(layout), **lookup}
-        unset = [f"--unset={name}" for name, selected in lookup.items() if selected is None]
-        assignments = [f"{name}={selected}" for name, selected in variables.items() if selected is not None]
+        unset, assignments = selected_env_arguments(layout)
         witness = nullcontext()
         if layout.manifest.phase == "deciding":
             from namespace_home import admitted_home_witness
@@ -369,12 +387,11 @@ def execute(manifest_path, repository, base_repository):
         kind = context_kind(manifest.context)
         if kind == "restricted-v6":
             login_home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
-        stage_relative = kind not in NAMESPACE_V6ONLY
+        stage_relative = kind not in NAMESPACE_V6ONLY | ROOT_WITNESS_KINDS
     start = datetime.now(timezone.utc).isoformat()
     with select(layout, login_home=login_home, stage_relative=stage_relative):
         if mount_kind(manifest.context) in PRIVILEGES:
-            status = isolated_test(layout, lambda argv, target, env, timeout:
-                                   bounded_process(argv, target, env, timeout, elevated=True))
+            status = isolated_test(layout, bounded_with_root_witness)
         else:
             status = scoped_handling(layout)
     stop = datetime.now(timezone.utc).isoformat()

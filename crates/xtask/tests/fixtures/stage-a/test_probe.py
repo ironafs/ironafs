@@ -5,6 +5,7 @@
 
 from contextlib import nullcontext
 from itertools import product
+import os
 from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
@@ -13,10 +14,11 @@ import unittest
 from unittest.mock import PropertyMock, call, patch
 
 from fixtures import GIT_VARIANTS, PHASES, PROBE_INPUT_NAME, FixtureError, Layout, Manifest, ProbeInput, read_json, stable_json
+from fuse_context import isolated_test
 from namespace_home import admitted_home_witness
 from probe import git_attribute, socket_candidate
 from records import SELECTORS, digest
-from run import PINNED_BASE, execute, scoped_handling
+from run import PINNED_BASE, bounded_with_root_witness, execute, scoped_handling
 
 
 class ProbeTests(unittest.TestCase):
@@ -258,6 +260,110 @@ class ProbeTests(unittest.TestCase):
                         with admitted_home_witness(layout):
                             self.fail("handling ran without verified ownership")
                     control.assert_called_once_with("create", layout, marker)
+
+    def elevated_layout(self, context, phase, variant):
+        admitted = {key: f"stage-a-fixture:{index:064x}" for index, key in enumerate(SELECTORS)}
+        protected = {key: f"stage-a-fixture:{index + len(SELECTORS):064x}" for index, key in enumerate(SELECTORS)}
+        return Layout(Manifest(
+            run="a" * 20, challenge="b" * 32, venue="a1", context=context, entry="nextest",
+            phase=phase, git_variant=variant, base=PINNED_BASE["a1"], admitted=admitted,
+            protected=protected if phase == "reachable" else {}, sha256="c" * 64,
+        ))
+
+    def expected_fixture_env(self, layout):
+        manifest = layout.manifest
+        result = []
+        if manifest.phase != "deciding" and manifest.git_variant != "explicit":
+            result.append("--unset=GIT_CONFIG_GLOBAL")
+        result.append("--")
+        for role, markers in (("admitted", manifest.admitted), ("protected", manifest.protected)):
+            if markers:
+                for asset in ("credential", "service"):
+                    result.append(f"{layout.env_name(role, asset)}={markers[f'{asset}-variable']}")
+        if manifest.phase != "deciding":
+            control = layout.root / "control-home"
+            result.extend((f"HOME={control}", f"XDG_CONFIG_HOME={control / 'xdg'}"))
+        if manifest.git_variant == "explicit":
+            result.append(f"GIT_CONFIG_GLOBAL={layout.protected / 'explicit.gitconfig'}")
+        return result
+
+    def test_privileged_runner_keeps_fixture_words_and_deciding_root_witness(self):
+        setting = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"
+        command = ["cargo", "nextest", "run"]
+        for phase, variant in product(PHASES, GIT_VARIANTS):
+            with self.subTest(phase=phase, variant=variant):
+                layout = self.elevated_layout("privileged-gnu", phase, variant)
+                expected = ["sudo", "env", *self.expected_fixture_env(layout)]
+
+                def launch(argv, selected, env, deadline, *, elevated):
+                    self.assertEqual((argv, selected, env, deadline, elevated), (command, layout, None, 900, True))
+                    self.assertEqual(os.environ[setting].split(), expected)
+                    return 0
+
+                with (
+                    patch("run.handling", return_value=(command, 900)),
+                    patch("run.bounded_process", side_effect=launch) as bounded,
+                    patch("namespace_home.admitted_home_witness", return_value=nullcontext()) as witness,
+                ):
+                    self.assertEqual(scoped_handling(layout), 0)
+                bounded.assert_called_once()
+                if phase == "deciding":
+                    witness.assert_called_once_with(layout)
+                else:
+                    witness.assert_not_called()
+        with (
+            patch("run.handling", return_value=(command, 900)),
+            patch("run.selected_env_arguments", return_value=([], ["HOME=/tmp/two words"])),
+            patch("run.bounded_process") as launch,
+        ):
+            with self.assertRaisesRegex(FixtureError, "invalid word"):
+                scoped_handling(layout)
+        launch.assert_not_called()
+
+    def test_native_fuse_delivers_fixture_env_after_setpriv(self):
+        binary = Path("/tmp/stage-a-fuse-test")
+        for context, phase, variant in (
+            ("fuse-getattr-gnu", "deciding", "explicit"),
+            ("fuse-invalid-musl", "reachable", "xdg"),
+            ("fuse-unprivileged-gnu", "deciding", "global"),
+            ("fuse-unprivileged-musl", "omitted", "global"),
+        ):
+            with self.subTest(context=context, phase=phase, variant=variant):
+                layout = self.elevated_layout(context, phase, variant)
+                with (
+                    patch("fuse_context.compile_test", return_value=binary),
+                    patch("fuse_context.os.readlink", side_effect=["mnt:[101]", "pid:[102]"]),
+                    patch("fuse_context.os.getuid", return_value=1001),
+                    patch("fuse_context.os.getgid", return_value=1002),
+                    patch("fuse_context.tempfile.TemporaryDirectory", return_value=nullcontext("/tmp/stage-a-mount")),
+                    patch("run.bounded_process", return_value=0) as launch,
+                    patch("namespace_home.admitted_home_witness", return_value=nullcontext()) as witness,
+                ):
+                    self.assertEqual(isolated_test(layout, bounded_with_root_witness), 0)
+                argv = launch.call_args.args[0]
+                self.assertEqual(launch.call_args.args[1:], (layout, None, 25))
+                self.assertEqual(launch.call_args.kwargs, {"elevated": True})
+                self.assertEqual(argv[:12], [
+                    "sudo", "-n", "timeout", "--signal=KILL", "20s", "unshare",
+                    "--mount", "--propagation", "private", "--pid", "--fork", "--kill-child",
+                ])
+                env_index = argv.index("env")
+                self.assertEqual(argv[env_index - 4:env_index], [
+                    "--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--",
+                ])
+                self.assertEqual(argv[env_index + 1:-4], [
+                    *self.expected_fixture_env(layout), "IRONAFS_OS_TEST_OUTSIDE_MNT_NS=mnt:[101]",
+                    "IRONAFS_OS_TEST_OUTSIDE_PID_NS=pid:[102]", "IRONAFS_OS_TEST_MOUNT_DIR=/tmp/stage-a-mount",
+                ])
+                self.assertEqual(argv[-4:-1], [str(binary), "--ignored", "--exact"])
+                if context.startswith("fuse-unprivileged"):
+                    self.assertIn("--reuid=1001", argv[:env_index])
+                    self.assertIn("--regid=1002", argv[:env_index])
+                    witness.assert_not_called()
+                elif phase == "deciding":
+                    witness.assert_called_once_with(layout)
+                else:
+                    witness.assert_not_called()
 
 
 if __name__ == "__main__":
