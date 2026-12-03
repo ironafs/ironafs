@@ -348,6 +348,9 @@ try {
         } until ($bind -or [DateTime]::UtcNow -ge $listenDeadline)
         if (!$bind) { throw 'QEMU did not bind the private loopback monitor' }
         $client.Connect([Net.IPAddress]::Loopback, $port)
+        $peer = @(Get-NetTCPConnection -OwningProcess $process.Id -State Established -LocalAddress '127.0.0.1' `
+            -LocalPort $port -RemoteAddress '127.0.0.1' -RemotePort $client.Client.LocalEndPoint.Port -ErrorAction SilentlyContinue)
+        if ($process.HasExited -or $peer.Count -ne 1) { throw 'Connected QMP peer was not the owned QEMU process' }
         $stream = $client.GetStream()
         $reader = New-Object IO.StreamReader($stream)
         $writer = New-Object IO.StreamWriter($stream)

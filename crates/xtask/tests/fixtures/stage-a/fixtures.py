@@ -13,6 +13,7 @@ from pathlib import Path
 from records import CHALLENGE, ENTRIES, HEX_ID, LABEL, PHASES, SELECTORS, SHA, checked_handling, checked_selection_scope, digest
 
 GIT_EXECUTABLE = "/usr/bin/git"
+IP_EXECUTABLE = "/usr/bin/ip"
 MARKER = r"stage-a-fixture:[0-9a-f]{64}"
 RUN_FIELDS = {
     "run": HEX_ID, "challenge": CHALLENGE, "venue": "a1|a6", "context": LABEL, "entry": "|".join(ENTRIES),

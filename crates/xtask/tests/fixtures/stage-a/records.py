@@ -165,6 +165,9 @@ def checked_selection(receipt):
                             receipt["git_variant"], receipt["base"])
     for key in markers:
         checked_fields(receipt[key], dict.fromkeys(SELECTORS, SHA))
+    digests = {value for key in markers for value in receipt[key].values()}
+    if len(digests) != len(markers) * len(SELECTORS):
+        raise RecordError("selection marker digests must be distinct")
 
 
 def checked_a1_job(fields, context):

@@ -4,13 +4,15 @@
 """Evidence-format acceptance cases. Run only after the probe review gate."""
 
 from pathlib import Path
+from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import call, patch
 
 from catalog import public_inputs
 from compare import evaluate, matches, network_status
 from fixtures import stable_json
-from read_a6 import observed
+from read_a6 import observed, offline
 from records import (
     A1_PR_BASE, A1_SOURCE_BASE, A6_RUNTIME_SHA256, A6_SOURCE_BASE, ASSETS, ASSET_FIELDS, BLOCK_BYTES, SELECTORS,
     RecordError, checked_a1_result, checked_fields, decode, digest, encode, hosted_fields,
@@ -72,7 +74,7 @@ class EvidenceRecordTests(unittest.TestCase):
             "manifest_sha256": result["manifest"], "venue": "a6", "context": "workspace",
             "phase": "deciding", "git_variant": "global", "base": A6_SOURCE_BASE,
             "admitted_sha256": {selector: f"{index:064x}" for index, selector in enumerate(SELECTORS)},
-            "protected_sha256": {selector: "f" * 64 for selector in SELECTORS},
+            "protected_sha256": {selector: f"{index:064x}" for index, selector in enumerate(SELECTORS, len(SELECTORS))},
         }
 
     def test_swapped_admitted_path_fails_its_independent_digest(self):
@@ -112,6 +114,33 @@ class EvidenceRecordTests(unittest.TestCase):
             del incomplete[key]
             with self.subTest(missing=key), self.assertRaisesRegex(RecordError, "selection receipt fields"):
                 matches(result, incomplete)
+
+    def test_selection_rejects_reused_marker_digests_in_both_venues(self):
+        a6 = self.a6_observation()
+        for result, expected, trusted in ((a6, self.a6_expected(a6), None), self.a1_trial()):
+            admitted = expected["admitted_sha256"]
+            protected = expected["protected_sha256"]
+            for changes in (
+                {"admitted_sha256": {**admitted, "git-alias": admitted["git-attribute"]}},
+                {"protected_sha256": {**protected, "git-alias": protected["git-attribute"]}},
+                {"protected_sha256": {**protected, "git-alias": admitted["git-alias"]}},
+            ):
+                with self.subTest(venue=expected["venue"], changes=changes):
+                    with self.assertRaisesRegex(RecordError, "selection marker digests must be distinct"):
+                        matches(result, {**expected, **changes}, trusted)
+
+    def test_offline_reader_checks_routes_with_system_ip(self):
+        result = CompletedProcess([], 0, b"local test-address dev lo table local\n")
+        with (
+            patch("read_a6.Path.iterdir", return_value=[Path("lo")]),
+            patch("read_a6.subprocess.run", return_value=result) as launch,
+        ):
+            offline()
+        self.assertEqual(launch.call_args_list, [
+            call(["/usr/bin/ip", family, "route", "show", "table", "all"],
+                 capture_output=True, timeout=4, check=True)
+            for family in ("-4", "-6")
+        ])
 
     def test_boot_verification_is_bound_through_stopped_copy(self):
         result = self.a6_observation()

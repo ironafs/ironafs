@@ -11,7 +11,7 @@ import socket
 import subprocess
 from pathlib import Path
 
-from fixtures import FixtureError
+from fixtures import IP_EXECUTABLE, FixtureError
 
 FAMILIES = (
     ("v4", "-4", socket.AF_INET, "127.0.0.1", "192.0.2.1"),
@@ -21,7 +21,7 @@ RULE = re.compile(r"\d+:\s+from all lookup (?:local|main|default)\s*\Z")
 
 
 def ip_output(*arguments):
-    return subprocess.run(["ip", *arguments], capture_output=True, timeout=4, check=False)
+    return subprocess.run([IP_EXECUTABLE, *arguments], capture_output=True, timeout=4, check=False)
 
 
 def isolated_policy(family, address):

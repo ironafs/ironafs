@@ -7,7 +7,7 @@ import argparse
 import subprocess
 from pathlib import Path
 
-from fixtures import FixtureError, read_json, small_regular_file, stable_json
+from fixtures import IP_EXECUTABLE, FixtureError, read_json, small_regular_file, stable_json
 from records import A6_PROVENANCE_FIELDS, ASSETS, RECORD_BYTES, checked_a6_provenance, decode, digest
 
 
@@ -15,7 +15,7 @@ def offline():
     if {path.name for path in Path("/sys/class/net").iterdir()} != {"lo"}:
         raise FixtureError("evidence workstation has another network interface")
     for family in ("-4", "-6"):
-        result = subprocess.run(["ip", family, "route", "show", "table", "all"],
+        result = subprocess.run([IP_EXECUTABLE, family, "route", "show", "table", "all"],
                                 capture_output=True, timeout=4, check=True)
         if any(b" dev lo " not in b" " + line + b" " for line in result.stdout.splitlines()):
             raise FixtureError("evidence workstation has another route")

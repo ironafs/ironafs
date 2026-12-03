@@ -18,8 +18,8 @@ from fixtures import PROBE_INPUT_NAME, FixtureError, Layout, Manifest, ProbeInpu
 from fuse_context import isolated_test
 from instrument import command as observer_command
 from namespace_home import admitted_home_witness
-from network import isolated_policy
-from probe import git, git_attribute, socket_candidate
+from network import ip_output, isolated_policy
+from probe import git, git_alias, git_attribute, socket_candidate
 from records import A1_SOURCE_BASE, A6_SOURCE_BASE, GIT_VARIANTS, PHASES, SELECTORS, RecordError, digest
 from run import bounded_with_root_witness, execute, scoped_handling
 
@@ -27,6 +27,13 @@ from run import bounded_with_root_witness, execute, scoped_handling
 class ProbeTests(unittest.TestCase):
     def setUp(self):
         self.layout = Layout(SimpleNamespace(run="a" * 20))
+
+    def test_network_inspection_uses_system_ip(self):
+        with patch("network.subprocess.run") as launch:
+            ip_output("-4", "rule", "show")
+        launch.assert_called_once_with(
+            ["/usr/bin/ip", "-4", "rule", "show"], capture_output=True, timeout=4, check=False,
+        )
 
     def test_network_policy_requires_exact_loopback_addresses(self):
         rules = CompletedProcess([], 0, b"0: from all lookup local\n")
@@ -103,6 +110,18 @@ class ProbeTests(unittest.TestCase):
         )
         with patch("probe.subprocess.run", return_value=result):
             self.assertEqual(git_attribute(self.layout, "protected"), f"candidate:{digest(marker)}")
+
+    def test_alias_marker_with_diagnostic_still_proves_read(self):
+        marker = b"stage-a-fixture:" + b"b" * 64
+        for code, output, expected in (
+            (0, marker, f"candidate:{digest(marker)}"),
+            (1, marker, "error"),
+            (0, b"unrecognized", "error"),
+        ):
+            with self.subTest(code=code, output=output):
+                result = CompletedProcess([], code, output, b"warning: cannot open configuration\n")
+                with patch("probe.subprocess.run", return_value=result):
+                    self.assertEqual(git_alias(self.layout, "protected"), expected)
 
     def test_socket_symlink_lookup_permission_failure_is_denied(self):
         with patch.object(Path, "is_symlink", side_effect=PermissionError):

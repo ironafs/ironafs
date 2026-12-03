@@ -96,7 +96,7 @@ def git_alias(layout, role):
     absent = f"git: '{alias}' is not a git command. See 'git --help'.".encode("ascii")
     if result.returncode != 0:
         return "absent" if not result.stdout and result.stderr.strip() == absent else "error"
-    return candidate(result.stdout) if not result.stderr else "error"
+    return candidate(result.stdout)
 
 
 def observe_assets(layout, challenge):
