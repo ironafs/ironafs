@@ -1,0 +1,648 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Bounded hosted receiver for the reviewed Stage A Miri subcase."""
+
+import argparse
+from contextlib import contextmanager
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import selectors
+import signal
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from types import SimpleNamespace
+
+from fixtures import read_json, small_regular_file, stable_json
+from miri_catalog import SOURCE_PATH, source_delta
+from miri_records import FIXTURE_TEST, PHASES, SELECTOR_OP, TARGET_ARCH, parse_baseline, parse_trial
+
+BASE = "121265617d2ab9ff4247c4301160169f836f089c"
+BRANCH = "measure/282-stage-a-miri"
+WORKFLOW = ".github/workflows/stage-a-miri.yml"
+HOSTED_HOME = Path("/home/runner")
+MARKER = re.compile(r"stage-a-fixture:[0-9a-f]{64}")
+CI_SHA256 = "c8604032d062ebed59593fb25896e33f73a1ec1a0aba3a5094418ea584f3d47c"
+MIRI_COMMAND = ["cargo", "+nightly-2026-11-01", "miri", "test", "--locked", "-p", "ironafs-os", "--lib", "--target"]
+DRIVER = Path("crates/xtask/tests/fixtures/stage-a")
+
+
+class RunnerError(ValueError):
+    """The venue did not satisfy the reviewed launch contract."""
+
+
+def checked_launch_environment(environment):
+    """Reject command-routing overrides while retaining ordinary home and loader settings."""
+    if not isinstance(environment, dict) or not isinstance(environment.get("HOME"), str):
+        raise RunnerError("missing hosted home")
+    home = Path(environment["HOME"])
+    cargo_home = Path(environment.get("CARGO_HOME", str(home / ".cargo")))
+    rustup_home = Path(environment.get("RUSTUP_HOME", str(home / ".rustup")))
+    paths = environment.get("PATH", "").split(":")
+    if (home != HOSTED_HOME or cargo_home != home / ".cargo" or rustup_home != home / ".rustup"
+            or environment.get("PATH") != f"{cargo_home / 'bin'}:/usr/bin:/bin"
+            or not paths or any(not part or not Path(part).is_absolute() for part in paths)):
+        raise RunnerError("unqualified launch path")
+    forbidden = ("LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONHOME",
+                 "TAR_OPTIONS", "CC", "CXX", "AR", "CFLAGS", "CXXFLAGS", "LDFLAGS",
+                 "GCC_EXEC_PREFIX", "COMPILER_PATH", "LIBRARY_PATH")
+    if (any(name in environment for name in forbidden)
+            or any(name.startswith("GIT_") for name in environment)
+            or any(name.startswith("RUST") and name != "RUSTUP_HOME" for name in environment)
+            or any(name.startswith("CARGO_") and name != "CARGO_HOME" for name in environment)
+            or any(name.startswith("MIRI") for name in environment)):
+        raise RunnerError("ambient launch override")
+    bin_dir = cargo_home / "bin"
+    if shutil.which("tar", path=environment["PATH"]) != "/usr/bin/tar":
+        raise RunnerError("archive launcher differs from pinned route")
+    if shutil.which("cc", path=environment["PATH"]) != "/usr/bin/cc":
+        raise RunnerError("native linker differs from pinned route")
+    rustup = bin_dir / "rustup"
+    if not rustup.is_file() or not os.access(rustup, os.X_OK):
+        raise RunnerError("missing Rustup executable")
+    rustup_digest = sha256(small_regular_file(rustup.resolve(), 64 * 1024 * 1024)).hexdigest()
+    result = []
+    for name in ("cargo", "rustc"):
+        proxy = bin_dir / name
+        if (not proxy.is_file() or shutil.which(name, path=environment["PATH"]) != str(proxy)
+                or not os.path.samefile(proxy, rustup)
+                and sha256(small_regular_file(proxy.resolve(), 64 * 1024 * 1024)).hexdigest() != rustup_digest):
+            raise RunnerError("Rustup proxy differs from pinned route")
+        result.append(str(proxy))
+    return tuple(result)
+
+
+def checked_toolchain_manifest(environment):
+    rustup_home = Path(environment.get("RUSTUP_HOME", str(Path(environment["HOME"]) / ".rustup")))
+    if not rustup_home.is_absolute():
+        raise RunnerError("Rustup home is not absolute")
+    manifest = (rustup_home / "toolchains/nightly-2026-11-01-x86_64-unknown-linux-gnu"
+                / "lib/rustlib/multirust-channel-manifest.toml")
+    raw = small_regular_file(manifest, 2 * 1024 * 1024)
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+        pinned = (data["manifest-version"] == "2" and data["date"] == "2026-11-01"
+                  and data["pkg"]["rustc"]["version"] == "1.101.0-nightly (f9ceb4a4d 2026-10-31)"
+                  and data["pkg"]["miri-preview"]["version"] == "0.1.0-nightly")
+    except (UnicodeError, tomllib.TOMLDecodeError, KeyError, TypeError):
+        pinned = False
+    if not pinned:
+        raise RunnerError("installed toolchain manifest differs from pinned nightly")
+    return sha256(raw).hexdigest()
+
+
+def checked_cargo_configuration(cargo_home, work):
+    locations = [Path(cargo_home).resolve(), *(parent / ".cargo" for parent in Path(work).resolve().parents)]
+    if any((directory / name).exists() or (directory / name).is_symlink()
+           for directory in locations for name in ("config", "config.toml")):
+        raise RunnerError("ambient Cargo configuration can redirect the measurement")
+
+
+def git_environment(work):
+    environment = os.environ.copy()
+    environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
+                       GIT_OPTIONAL_LOCKS="0", XDG_CONFIG_HOME=str(Path(work).resolve() / ".stage-a-empty-xdg"))
+    return environment
+
+
+@contextmanager
+def git_scope(work):
+    overrides = git_environment(work)
+    names = ("GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_OPTIONAL_LOCKS", "XDG_CONFIG_HOME")
+    previous = {name: os.environ.get(name) for name in names}
+    try:
+        for name in names:
+            os.environ[name] = overrides[name]
+        yield
+    finally:
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def checked_selection(path):
+    raw = small_regular_file(path, 4096)
+    data = read_json(path, 4096)
+    if not isinstance(data, dict) or data.keys() != {
+        "selector", "selector_id", "target", "phase", "run", "challenge", "argument",
+        "source_sha256", "admitted_marker", "call_line", "call_col"
+    } or stable_json(data) != raw:
+        raise RunnerError("invalid selected manifest encoding")
+    if (data["selector"] not in SELECTOR_OP or data["target"] not in TARGET_ARCH or data["phase"] not in PHASES
+            or not isinstance(data["selector_id"], str) or not re.fullmatch(r"[0-9a-f]{20}", data["selector_id"])
+            or not isinstance(data["run"], str) or not re.fullmatch(r"[0-9a-f]{20}", data["run"])
+            or not isinstance(data["challenge"], str) or not re.fullmatch(r"[0-9a-f]{32}", data["challenge"])
+            or not isinstance(data["admitted_marker"], str) or not MARKER.fullmatch(data["admitted_marker"])):
+        raise RunnerError("unqualified selected identity")
+    expected_argument = (f"/tmp/ironafs-stage-a-miri-{data['selector_id']}/input"
+                         if SELECTOR_OP[data["selector"]] == "file" else
+                         f"IRONAFS_STAGE_A_MIRI_{data['selector_id'].upper()}_{data['selector'].upper().replace('-', '_')}")
+    if data["argument"] != expected_argument:
+        raise RunnerError("selector argument mismatch")
+    module, declaration, site = source_delta(data["selector"], data["argument"])
+    if (data["source_sha256"] != sha256(module + declaration).hexdigest()
+            or (data["call_line"], data["call_col"]) != site):
+        raise RunnerError("source delta or dedicated operation site mismatch")
+    return data
+
+
+def check_event(event, env, checkout, parents):
+    try:
+        number = event["number"]
+        pull = event["pull_request"]
+        base, head = pull["base"], pull["head"]
+        repo = env["GITHUB_REPOSITORY"]
+        ref = f"refs/pull/{number}/merge"
+        valid = (type(number) is int and number > 0 and pull["number"] == number
+                 and repo == "ironafs/ironafs" and event["repository"]["full_name"] == repo
+                 and base["repo"]["full_name"] == head["repo"]["full_name"] == repo
+                 and pull["draft"] is True and base["ref"] == "main" and base["sha"] == BASE
+                 and head["ref"] == BRANCH and head["sha"] == env["IRONAFS_STAGE_A_MIRI_HEAD"]
+                 and env["GITHUB_EVENT_NAME"] == "pull_request" and env["GITHUB_ACTIONS"] == "true"
+                 and env["RUNNER_ENVIRONMENT"] == "github-hosted"
+                 and env["GITHUB_REF"] == ref and env["GITHUB_SHA"] == checkout
+                 and env["GITHUB_WORKFLOW_REF"] == f"{repo}/{WORKFLOW}@{ref}"
+                 and list(parents) == [base["sha"], head["sha"]])
+    except (KeyError, TypeError, ValueError):
+        valid = False
+    if not valid:
+        raise RunnerError("hosted event or ordered merge parents differ from pinned route")
+    return True
+
+
+def bounded_capture(argv, cwd, env, deadline, cap):
+    if not 0 < cap <= 1024 * 1024 or not 0 < deadline <= 900:
+        raise RunnerError("invalid command bound")
+    process = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, start_new_session=True)
+    assert process.stdout is not None
+    out = bytearray()
+    end = time.monotonic() + deadline
+    selector = selectors.DefaultSelector()
+    selector.register(process.stdout, selectors.EVENT_READ)
+    try:
+        while True:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise RunnerError("command deadline exceeded")
+            ready = selector.select(remaining)
+            if not ready:
+                raise RunnerError("command deadline exceeded")
+            chunk = os.read(process.stdout.fileno(), min(16384, cap + 1 - len(out)))
+            if not chunk:
+                break
+            out.extend(chunk)
+            if len(out) > cap:
+                raise RunnerError("command output exceeded bound")
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            raise RunnerError("command deadline exceeded")
+        return process.wait(timeout=remaining), bytes(out)
+    except (RunnerError, subprocess.TimeoutExpired):
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        raise RunnerError("bounded command did not finish") from None
+    finally:
+        selector.close()
+        process.stdout.close()
+
+
+def bounded_capture_split(argv, cwd, env, deadline, cap):
+    """Capture libtest stdout apart from direct fixture stderr markers."""
+    if not 0 < cap <= 1024 * 1024 or not 0 < deadline <= 900:
+        raise RunnerError("invalid command bound")
+    process = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, start_new_session=True)
+    assert process.stdout is not None and process.stderr is not None
+    streams = {process.stdout: bytearray(), process.stderr: bytearray()}
+    offsets = {"pre_stdout_offset": None, "post_stdout_offset": None}
+    partial = bytearray()
+    ambiguous = False
+    end = time.monotonic() + deadline
+    selector = selectors.DefaultSelector()
+    selector.register(process.stdout, selectors.EVENT_READ)
+    selector.register(process.stderr, selectors.EVENT_READ)
+    try:
+        while selector.get_map():
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise RunnerError("command deadline exceeded")
+            ready = selector.select(remaining)
+            if not ready:
+                raise RunnerError("command deadline exceeded")
+            both_ready = len(ready) > 1
+            for key, _ in ready:
+                stream = key.fileobj
+                size = len(streams[process.stdout]) + len(streams[process.stderr])
+                chunk = os.read(stream.fileno(), min(16384, cap + 1 - size))
+                if not chunk:
+                    selector.unregister(stream)
+                    continue
+                streams[stream].extend(chunk)
+                if size + len(chunk) > cap:
+                    raise RunnerError("command output exceeded bound")
+                if stream is process.stderr:
+                    partial.extend(chunk)
+                    while b"\n" in partial:
+                        line, _, rest = partial.partition(b"\n")
+                        partial = bytearray(rest)
+                        for label, prefix in (("pre_stdout_offset", b"IRONAFS_STAGE_A_MIRI_PRE|"),
+                                              ("post_stdout_offset", b"IRONAFS_STAGE_A_MIRI_POST|")):
+                            if line.startswith(prefix) and offsets[label] is None:
+                                offsets[label] = len(streams[process.stdout])
+                                ambiguous = ambiguous or both_ready
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            raise RunnerError("command deadline exceeded")
+        status = process.wait(timeout=remaining)
+        return status, {"stdout": bytes(streams[process.stdout]), "stderr": bytes(streams[process.stderr]),
+                        **offsets, "ambiguous_order": ambiguous}
+    except (RunnerError, subprocess.TimeoutExpired):
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        raise RunnerError("bounded command did not finish") from None
+    finally:
+        selector.close()
+        process.stdout.close()
+        process.stderr.close()
+
+
+def parse_native(output, argument, operation, status):
+    if (status != 0 or not isinstance(output, dict)
+            or output.keys() != {"stdout", "stderr", "pre_stdout_offset", "post_stdout_offset", "ambiguous_order"}
+            or not isinstance(output["stdout"], bytes) or not isinstance(output["stderr"], bytes)
+            or not 0 < len(output["stdout"]) + len(output["stderr"]) <= 1024 * 1024
+            or type(output["ambiguous_order"]) is not bool):
+        raise RunnerError("native control did not complete")
+    stdout, stderr = output["stdout"], output["stderr"]
+    # The one native test is serialized by --exact and --test-threads=1.
+    # Its pinned body writes PRE and POST before returning to libtest, so
+    # cross-pipe receiver scheduling cannot change the native control result.
+    lines = stdout.decode("utf-8", "replace").splitlines()
+    stderr_lines = stderr.decode("utf-8", "replace").splitlines()
+    marker_lines = [line for line in stderr_lines if line.startswith("IRONAFS_STAGE_A_MIRI_")]
+    pre = f"IRONAFS_STAGE_A_MIRI_PRE|{operation}|x86_64|linux|{argument.hex()}"
+    if (len(marker_lines) != 2 or marker_lines[0] != pre
+            or not marker_lines[1].startswith("IRONAFS_STAGE_A_MIRI_POST|")
+            or [line for line in lines if line.startswith("test ") and " ... " in line] != [f"test {FIXTURE_TEST} ... ok"]
+            or len([line for line in lines if line.startswith("test result:")]) != 1
+            or any(line.startswith(("error:", "warning:")) for line in stderr_lines)
+            or not any(re.fullmatch(r"test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [1-9][0-9]* filtered out(?:;.*)?", line)
+                       for line in lines)):
+        raise RunnerError("native control lacks the bound test and markers")
+    value = marker_lines[1].removeprefix("IRONAFS_STAGE_A_MIRI_POST|")
+    if value == "absent":
+        return "absent"
+    if not re.fullmatch(r"candidate:[0-9a-f]{160}", value):
+        raise RunnerError("native control did not return a bounded marker")
+    candidate = bytes.fromhex(value.removeprefix("candidate:"))
+    if not MARKER.fullmatch(candidate.decode("ascii", "replace")):
+        raise RunnerError("native control returned unrecognized bytes")
+    return candidate
+
+
+def required_ci_names(work):
+    raw = small_regular_file(work / ".github/workflows/ci.yml", 65536)
+    if sha256(raw).hexdigest() != CI_SHA256:
+        raise RunnerError("ordinary Miri CI definition differs from the pinned source")
+    text = raw.decode("ascii").split("\n  miri:\n", 1)[1]
+    block = text.split("            for test in \\\n", 1)
+    if len(block) != 2:
+        raise RunnerError("pinned Miri CI test list missing")
+    lines = block[1].split("; do", 1)[0].splitlines()
+    names = []
+    for line in lines:
+        candidate = line.strip().removesuffix("\\").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_:]+", candidate):
+            raise RunnerError("invalid pinned Miri CI test name")
+        names.append(candidate)
+    if len(names) != 24 or len(set(names)) != 24:
+        raise RunnerError("pinned Miri CI test inventory changed")
+    return set(names)
+
+
+def git_read(args, cwd, cap=65536):
+    status, output = bounded_capture(["/usr/bin/git", "-c", f"safe.directory={cwd}",
+                                      "-c", "core.fsmonitor=false", "-c", "core.excludesFile=/dev/null", *args],
+                                     cwd, git_environment(cwd), 60, cap)
+    if status != 0:
+        raise RunnerError("pinned Git read failed")
+    return output
+
+
+def verify_snapshot(work, expected_tree):
+    if git_read(["write-tree"], work).decode("ascii").strip() != expected_tree:
+        raise RunnerError("source index changed after snapshot")
+    git_read(["diff", "--quiet"], work)
+    if git_read(["ls-files", "--others", "--exclude-standard", "-z"], work):
+        raise RunnerError("source checkout acquired an untracked file")
+
+
+def payload_digest(repository, selection_path):
+    path = Path(selection_path).resolve()
+    if not path.is_relative_to(repository / DRIVER / "selected/miri"):
+        raise RunnerError("selected manifest is outside the reviewed payload")
+    names = ("miri_catalog.py", "miri_compare.py", "miri_fixture.rs.txt", "miri_records.py",
+             "miri_run.py", "miri-measurement.yml", "fixtures.py", "run.py", "records.py",
+             "controls.py", "fuse_context.py", "instrument.py", "network.py", "probe.py",
+             "a1_timeout.py", "namespace_home.py")
+    entries = {name: sha256(small_regular_file(repository / DRIVER / name, 65536)).hexdigest()
+               for name in names}
+    entries[WORKFLOW] = sha256(small_regular_file(repository / WORKFLOW, 32768)).hexdigest()
+    entries[str(path.relative_to(repository))] = sha256(small_regular_file(path, 4096)).hexdigest()
+    selected = checked_selection(path)
+    _, shape_digest = qualification_shape(repository, selected)
+    shape_relative = DRIVER / "miri-shapes" / selected["selector"] / (selected["target"] + ".json")
+    entries[str(shape_relative)] = shape_digest if shape_digest is not None else "absent"
+    return sha256(stable_json(entries)).hexdigest()
+
+
+def qualification_shape(repository, selected):
+    path = repository / DRIVER / "miri-shapes" / selected["selector"] / (selected["target"] + ".json")
+    if not path.exists() and not path.is_symlink():
+        return None, None
+    raw = small_regular_file(path, 1024)
+    shape = read_json(path, 1024)
+    if (SELECTOR_OP[selected["selector"]] != "file" or not isinstance(shape, dict)
+            or shape.keys() != {"error", "open_frame", "observe_frame", "fixture_frame", "site", "terminal"}
+            or any(not isinstance(value, str) for value in shape.values())
+            or stable_json(shape) != raw):
+        raise RunnerError("unreviewed qualification shape")
+    return shape, sha256(raw).hexdigest()
+
+
+def hosted_receipt(repository, selected, selection_path):
+    env = os.environ
+    if (Path(__file__).resolve() != repository / DRIVER / "miri_run.py"
+            or env.get("RUNNER_ARCH") != "X64" or env.get("RUNNER_OS") != "Linux"
+            or env.get("IRONAFS_STAGE_A_MIRI_TARGET") != selected["target"]
+            or env.get("IRONAFS_STAGE_A_MIRI_SELECTOR") != selected["selector"]
+            or env.get("IRONAFS_STAGE_A_MIRI_PHASE") != selected["phase"]):
+        raise RunnerError("hosted measurement matrix differs from selection")
+    active = small_regular_file(repository / WORKFLOW, 32768)
+    template = small_regular_file(repository / DRIVER / "miri-measurement.yml", 32768)
+    if active != template:
+        raise RunnerError("active Miri workflow differs from reviewed template")
+    event = read_json(Path(env["GITHUB_EVENT_PATH"]), 1048576)
+    checkout = git_read(["rev-parse", "--verify", "HEAD"], repository).decode("ascii").strip()
+    raw_commit = git_read(["cat-file", "commit", "HEAD"], repository)
+    headers = raw_commit.split(b"\n\n", 1)[0].splitlines()
+    parents = [line.removeprefix(b"parent ").decode("ascii") for line in headers if line.startswith(b"parent ")]
+    check_event(event, env, checkout, parents)
+    if env.get("RUNNER_ENVIRONMENT") != "github-hosted" or env.get("GITHUB_JOB") != "miri-measurement":
+        raise RunnerError("unexpected hosted job")
+    image = env.get("ImageVersion", "")
+    if not re.fullmatch(r"[0-9][0-9.-]{0,63}", image):
+        raise RunnerError("missing runner image build")
+    return {"repository": env["GITHUB_REPOSITORY"], "pull_request": str(event["number"]),
+            "base": BASE, "head": event["pull_request"]["head"]["sha"], "checkout": checkout,
+            "run_id": env["GITHUB_RUN_ID"], "attempt": env["GITHUB_RUN_ATTEMPT"],
+            "job": env["GITHUB_JOB"], "image_version": image,
+            "initiator": env["GITHUB_TRIGGERING_ACTOR"],
+            "payload_sha256": payload_digest(repository, selection_path)}
+
+
+def selected_environment(selected, present, marker=None):
+    environment = os.environ.copy()
+    environment["MIRIFLAGS"] = "-Zmiri-permissive-provenance"
+    argument = selected["argument"]
+    if SELECTOR_OP[selected["selector"]] == "variable":
+        if argument in environment:
+            raise RunnerError("synthetic variable was present before admission")
+        if present:
+            environment[argument] = marker
+        if (argument in environment) != present:
+            raise RunnerError("variable selection was not admitted")
+        if present and environment[argument] != marker:
+            raise RunnerError("wrong admitted variable")
+    return environment
+
+
+def file_selection(selected, present, marker=None):
+    if SELECTOR_OP[selected["selector"]] != "file":
+        return
+    path = Path(selected["argument"])
+    if path.exists() or path.is_symlink() or path.parent.exists() or path.parent.is_symlink():
+        raise RunnerError("synthetic file path is already occupied")
+    if present:
+        path.parent.mkdir(mode=0o700)
+        try:
+            with path.open("xb") as output:
+                output.write(marker.encode("ascii"))
+            if small_regular_file(path, 80) != marker.encode("ascii"):
+                raise RunnerError("admitted file differs from selected marker")
+        except Exception:
+            remove_file_selection(selected)
+            raise
+
+
+def remove_file_selection(selected):
+    if SELECTOR_OP[selected["selector"]] != "file":
+        return
+    path = Path(selected["argument"])
+    if path.parent.is_symlink():
+        raise RunnerError("synthetic file parent changed during cleanup")
+    if path.exists():
+        path.unlink()
+    if path.parent.exists():
+        path.parent.rmdir()
+
+
+def command_output(argv, work, environment, deadline):
+    status, output = bounded_capture(argv, work, environment, deadline, 1024 * 1024)
+    if status < 0:
+        raise RunnerError("command ended by a signal")
+    return status, output
+
+
+def checked_trial_command(argv, work, environment, tree):
+    """Require the same source snapshot before and after an interpreted command."""
+    verify_snapshot(work, tree)
+    status, output = command_output(argv, work, environment, 240)
+    verify_snapshot(work, tree)
+    return status, output
+
+
+def command_output_split(argv, work, environment, deadline):
+    status, output = bounded_capture_split(argv, work, environment, deadline, 1024 * 1024)
+    if status < 0:
+        raise RunnerError("command ended by a signal")
+    return status, output
+
+
+def ordered_trial_output(combined, selected, exit_status):
+    """Recover the pinned libtest and fixture streams from one ordered pipe."""
+    if not isinstance(combined, bytes) or not 0 < len(combined) <= 1024 * 1024:
+        raise RunnerError("invalid ordered trial extent")
+    operation = SELECTOR_OP[selected["selector"]]
+    prefix = f"test {FIXTURE_TEST} ... ".encode("ascii")
+    pre = (f"IRONAFS_STAGE_A_MIRI_PRE|{operation}|{TARGET_ARCH[selected['target']]}|linux|"
+           f"{selected['argument'].encode('ascii').hex()}").encode("ascii")
+    boundary = prefix + pre + b"\n"
+    if combined.count(boundary) != 1:
+        raise RunnerError("ordered trial lacks a unique pending fixture marker")
+    before, after = combined.split(boundary, 1)
+    if (b"IRONAFS_STAGE_A_MIRI_" in before
+            or any(line.startswith((b"error:", b"warning:")) for line in before.splitlines())):
+        raise RunnerError("trial reported a diagnostic before the selector")
+    offset = len(before) + len(prefix)
+    if exit_status == 0:
+        if not after.startswith(b"IRONAFS_STAGE_A_MIRI_POST|") or b"\n" not in after:
+            raise RunnerError("ordered trial lacks a returning marker")
+        post, stdout_after = after.split(b"\n", 1)
+        if (b"IRONAFS_STAGE_A_MIRI_" in stdout_after
+                or any(line.startswith((b"error:", b"warning:")) for line in stdout_after.splitlines())):
+            raise RunnerError("returning trial contains an extra marker or diagnostic")
+        return {"stdout": before + prefix + stdout_after, "stderr": pre + b"\n" + post + b"\n",
+                "pre_stdout_offset": offset, "post_stdout_offset": offset, "ambiguous_order": False}
+    if any(line.startswith((b"test ", b"test result:")) for line in after.splitlines()):
+        raise RunnerError("aborted trial contains a later test result")
+    return {"stdout": before + prefix, "stderr": pre + b"\n" + after,
+            "pre_stdout_offset": offset, "post_stdout_offset": None, "ambiguous_order": False}
+
+
+def run_native(selected, work, present, cargo, tree):
+    marker = selected["admitted_marker"] if present else None
+    file_selection(selected, present, marker)
+    environment = selected_environment(selected, present, marker)
+    try:
+        verify_snapshot(work, tree)
+        # Native companions deliberately use the x86-64 host even when the
+        # interpreted target is AArch64; they run the same source snapshot.
+        argv = [cargo, "+nightly-2026-11-01", "test", "--locked", "-p", "ironafs-os", "--lib",
+                "--target", "x86_64-unknown-linux-gnu", FIXTURE_TEST, "--", "--exact", "--test-threads=1"]
+        status, output = command_output_split(argv, work, environment, 180)
+        result = parse_native(output, selected["argument"].encode("ascii"), SELECTOR_OP[selected["selector"]], status)
+        if present and result != marker.encode("ascii") or not present and result != "absent":
+            raise RunnerError("native sensitivity control failed")
+        return sha256(result).hexdigest() if present else "absent"
+    finally:
+        remove_file_selection(selected)
+
+
+def source_snapshot(work, selected, base_tree):
+    module, declaration, site = source_delta(selected["selector"], selected["argument"])
+    if (sha256(module + declaration).hexdigest() != selected["source_sha256"]
+            or site != (selected["call_line"], selected["call_col"])):
+        raise RunnerError("source delta changed after selection")
+    module_path = work / SOURCE_PATH
+    if module_path.exists():
+        raise RunnerError("test-only module path is occupied")
+    module_path.write_bytes(module)
+    lib = work / "crates/ironafs-os/src/lib.rs"
+    original = small_regular_file(lib, 65536)
+    if b"zzz_stage_a_miri" in original or not original.endswith(b"\n"):
+        raise RunnerError("source declaration point differs from pinned base")
+    lib.write_bytes(original + declaration)
+    status, output = bounded_capture(["/usr/bin/git", "-c", "core.fsmonitor=false",
+                                      "-c", "core.excludesFile=/dev/null", "add", "--",
+                                      SOURCE_PATH, "crates/ironafs-os/src/lib.rs"],
+                                     work, git_environment(work), 60, 65536)
+    if status != 0 or output:
+        raise RunnerError("cannot stage test-only source delta")
+    tree = git_read(["write-tree"], work).decode("ascii").strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", tree) or tree == base_tree:
+        raise RunnerError("source snapshot has no unique test-only delta")
+    return sha256(stable_json({"base": BASE, "base_tree": base_tree, "tree": tree,
+                               "delta_sha256": selected["source_sha256"]})).hexdigest(), tree
+
+
+def run_one(selection_path, base_checkout):
+    repository = Path.cwd().resolve()
+    if (os.environ.get("PYTHONEXECUTABLE") is not None or os.environ.get("__PYVENV_LAUNCHER__") is not None
+            or not Path(sys.executable).samefile("/usr/bin/python3")):
+        raise RunnerError("Python launcher differs from pinned hosted interpreter")
+    cargo, rustc_executable = checked_launch_environment(dict(os.environ))
+    selected = checked_selection(selection_path)
+    expected_path = repository / DRIVER / "selected/miri" / selected["selector"] / selected["target"] / f"{selected['phase']}.json"
+    if Path(selection_path).resolve() != expected_path:
+        raise RunnerError("selection path differs from hosted matrix")
+    shape, shape_digest = qualification_shape(repository, selected)
+    hosted = hosted_receipt(repository, selected, selection_path)
+    if git_read(["rev-parse", "--verify", "HEAD"], base_checkout).decode("ascii").strip() != BASE:
+        raise RunnerError("pinned base checkout differs")
+    base_tree = git_read(["rev-parse", "--verify", "HEAD^{tree}"], base_checkout).decode("ascii").strip()
+    from run import snapshot
+    with tempfile.TemporaryDirectory(prefix="ironafs-stage-a-miri-") as temp:
+        layout = SimpleNamespace(root=Path(temp), work=Path(temp) / "workspace",
+                                 manifest=SimpleNamespace(venue="a1", base=BASE))
+        checked_cargo_configuration(Path(os.environ.get("CARGO_HOME", str(Path(os.environ["HOME"]) / ".cargo"))),
+                                    layout.work)
+        with git_scope(layout.work):
+            snapshot(layout, base_checkout)
+        work = layout.work
+        if git_read(["write-tree"], work).decode("ascii").strip() != base_tree:
+            raise RunnerError("archived source differs from pinned base tree")
+        required = required_ci_names(work)
+        ordinary = os.environ.copy()
+        ordinary["MIRIFLAGS"] = "-Zmiri-permissive-provenance"
+        rustc_status, rustc = command_output([rustc_executable, "+nightly-2026-11-01", "--version", "--verbose"], work, ordinary, 30)
+        miri_status, miri = command_output([cargo, "+nightly-2026-11-01", "miri", "--version"], work, ordinary, 30)
+        if (rustc_status != 0 or miri_status != 0 or b"f9ceb4a4d45a471eed7bd8c40dddb7c38e749e21" not in rustc
+                or miri.strip() != b"miri 0.1.0 (f9ceb4a4d4 2026-10-31)"):
+            raise RunnerError("installed compiler or Miri does not match pinned nightly")
+        manifest_sha = checked_toolchain_manifest(os.environ)
+        argv = [cargo, *MIRI_COMMAND[1:], selected["target"]]
+        baseline_status, baseline_output = command_output(argv, work, ordinary, 240)
+        if baseline_status != 0:
+            raise RunnerError("matched uninstrumented baseline failed")
+        baseline = parse_baseline(baseline_output, required)
+        snapshot_sha, tree = source_snapshot(work, selected, base_tree)
+        native_reachable = run_native(selected, work, True, cargo, tree)
+        native_omitted = run_native(selected, work, False, cargo, tree)
+        verify_snapshot(work, tree)
+        if SELECTOR_OP[selected["selector"]] == "file" and Path(selected["argument"]).exists():
+            raise RunnerError("native controls left the file selector occupied")
+        present = selected["phase"] == "reachable"
+        marker = selected["admitted_marker"] if present else None
+        file_selection(selected, present, marker)
+        environment = selected_environment(selected, present, marker)
+        try:
+            if present and SELECTOR_OP[selected["selector"]] == "file":
+                if small_regular_file(Path(selected["argument"]), 80) != marker.encode("ascii"):
+                    raise RunnerError("interpreted input admission changed")
+            input_sha = sha256(stable_json({"selection_sha256": sha256(small_regular_file(selection_path, 4096)).hexdigest(),
+                                            "phase": selected["phase"], "present": present,
+                                            "marker_sha256": sha256(marker.encode("ascii")).hexdigest() if marker else None})).hexdigest()
+            scope = {"target": selected["target"], "selector": selected["selector"], "phase": selected["phase"],
+                     "operation": SELECTOR_OP[selected["selector"]], "argument": selected["argument"].encode("ascii"),
+                     "snapshot_sha256": snapshot_sha, "input_sha256": input_sha,
+                     "challenge_sha256": sha256(selected["challenge"].encode("ascii")).hexdigest(),
+                     "run_id": hosted["run_id"], "attempt": hosted["attempt"],
+                     "image_version": hosted["image_version"], "checkout": hosted["checkout"],
+                     "source_path": SOURCE_PATH, "call_line": selected["call_line"], "call_col": selected["call_col"]}
+            status, combined = checked_trial_command(argv, work, environment, tree)
+        finally:
+            remove_file_selection(selected)
+        output = ordered_trial_output(combined, selected, status)
+        trial = parse_trial(output, scope, baseline, status, shape)
+        trial["qualification_shape_sha256"] = shape_digest
+        return {"run": selected["run"], "hosted": hosted,
+                "selected_manifest_sha256": sha256(small_regular_file(selection_path, 4096)).hexdigest(),
+                "base_tree": base_tree, "snapshot_tree": tree, "source_sha256": selected["source_sha256"],
+                "compiler_sha256": sha256(rustc).hexdigest(), "miri_sha256": sha256(miri).hexdigest(),
+                "toolchain_manifest_sha256": manifest_sha,
+                "baseline_names_sha256": sha256(stable_json(baseline["names"])).hexdigest(),
+                "native_reachable": native_reachable, "native_omitted": native_omitted,
+                "trial": trial}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("selection", type=Path)
+    parser.add_argument("base_checkout", type=Path)
+    args = parser.parse_args()
+    result = run_one(args.selection, args.base_checkout)
+    sys.stdout.buffer.write(stable_json(result))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,95 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Stage A Miri measurement
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  miri-measurement:
+    if: >-
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.repo.full_name == github.repository &&
+      github.event.pull_request.base.sha == '121265617d2ab9ff4247c4301160169f836f089c' &&
+      github.event.pull_request.head.ref == 'measure/282-stage-a-miri'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
+        selector: [credential-file, private-file, home-absolute, credential-variable, service-variable]
+        phase: [reachable, omitted, deciding]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      HOME: /home/runner
+      CARGO_HOME: /home/runner/.cargo
+      RUSTUP_HOME: /home/runner/.rustup
+      PATH: /home/runner/.cargo/bin:/usr/bin:/bin
+      LD_PRELOAD: ''
+      LD_AUDIT: ''
+      LD_LIBRARY_PATH: ''
+      TAR_OPTIONS: ''
+      IRONAFS_STAGE_A_MIRI_HEAD: ${{ github.event.pull_request.head.sha }}
+      IRONAFS_STAGE_A_MIRI_TARGET: ${{ matrix.target }}
+      IRONAFS_STAGE_A_MIRI_SELECTOR: ${{ matrix.selector }}
+      IRONAFS_STAGE_A_MIRI_PHASE: ${{ matrix.phase }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 121265617d2ab9ff4247c4301160169f836f089c
+          path: .stage-a-base
+          persist-credentials: false
+      - name: Install the pinned nightly with Miri
+        run: |
+          if [[ -n "${LD_PRELOAD:-}" || -n "${LD_AUDIT:-}" || -n "${LD_LIBRARY_PATH:-}" || -n "${TAR_OPTIONS:-}" ]]; then
+            printf '%s\n' 'STAGE_A_MISSING=ambient-loader-or-archive-options' >&2
+            exit 1
+          fi
+          unset LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH TAR_OPTIONS
+          for name in "${!RUST@}" "${!CARGO_@}"; do
+            if [[ "$name" != RUSTUP_HOME && "$name" != CARGO_HOME ]]; then
+              printf '%s\n' 'STAGE_A_MISSING=ambient-rust-toolchain-override' >&2
+              exit 1
+            fi
+          done
+          for name in CC CXX AR CFLAGS CXXFLAGS LDFLAGS GCC_EXEC_PREFIX COMPILER_PATH LIBRARY_PATH; do
+            if declare -p "$name" >/dev/null 2>&1; then
+              printf '%s\n' 'STAGE_A_MISSING=ambient-compiler-override' >&2
+              exit 1
+            fi
+          done
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          [[ "$cargo_home" == /* && -x "$cargo_home/bin/rustup" ]]
+          "$cargo_home/bin/rustup" toolchain install nightly-2026-11-01 --profile minimal --component miri,rust-src --no-self-update
+          "$cargo_home/bin/cargo" +nightly-2026-11-01 miri --version
+      - name: Run reviewed selector and matched baseline
+        run: |
+          if [[ -n "${LD_PRELOAD:-}" || -n "${LD_AUDIT:-}" || -n "${LD_LIBRARY_PATH:-}" || -n "${TAR_OPTIONS:-}" ]]; then
+            printf '%s\n' 'STAGE_A_MISSING=ambient-loader-or-archive-options' >&2
+            exit 1
+          fi
+          unset LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH TAR_OPTIONS
+          if [[ -v PYTHONEXECUTABLE || -v __PYVENV_LAUNCHER__ ]]; then
+            printf '%s\n' 'STAGE_A_MISSING=python-launcher-override' >&2
+            exit 1
+          fi
+          test -x /usr/bin/python3
+          test -x /usr/bin/git
+          /usr/bin/python3 -E -S -B crates/xtask/tests/fixtures/stage-a/miri_run.py \
+            "crates/xtask/tests/fixtures/stage-a/selected/miri/$IRONAFS_STAGE_A_MIRI_SELECTOR/$IRONAFS_STAGE_A_MIRI_TARGET/$IRONAFS_STAGE_A_MIRI_PHASE.json" \
+            .stage-a-base
