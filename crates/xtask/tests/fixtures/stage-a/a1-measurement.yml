@@ -26,6 +26,7 @@ jobs:
     if: &measurement >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.repo.full_name == github.repository &&
+      github.event.pull_request.base.sha == '121265617d2ab9ff4247c4301160169f836f089c' &&
       github.event.pull_request.head.ref == 'measure/282-stage-a'
     strategy:
       fail-fast: false
@@ -67,6 +68,7 @@ jobs:
       - name: Install the pinned test runner
         run: bash "$STAGE_A_DRIVER/install-nextest.sh"
       - name: Run reviewed manifests for this runner and context
+        id: run-reviewed-manifests
         run: bash "$STAGE_A_DRIVER/run-a1.sh" python3
 
   native-isolated:
@@ -175,4 +177,5 @@ jobs:
       - name: Install the pinned test runner
         run: bash "$STAGE_A_DRIVER/install-nextest.sh"
       - name: Run reviewed manifests in the legacy C runtime
+        id: run-reviewed-manifests
         run: bash "$STAGE_A_DRIVER/run-a1.sh" python3.11

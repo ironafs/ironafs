@@ -11,7 +11,7 @@ from compare import evaluate, matches, network_status
 from fixtures import stable_json
 from read_a6 import observed
 from records import (
-    A6_RUNTIME_SHA256, ASSETS, ASSET_FIELDS, BLOCK_BYTES, SELECTORS, RecordError,
+    A1_PR_BASE, A1_SOURCE_BASE, A6_RUNTIME_SHA256, ASSETS, ASSET_FIELDS, BLOCK_BYTES, SELECTORS, RecordError,
     checked_fields, decode, digest, encode, hosted_fields,
 )
 from stopped_receipt import convert
@@ -163,6 +163,37 @@ class EvidenceRecordTests(unittest.TestCase):
         data = {"effective_uid": "1001", "network_namespace": "422", "extra": "unexpected"}
         with self.assertRaises(RecordError):
             checked_fields(data, hosted_fields("workspace"))
+
+    def a1_trial(self, context="native-gnu"):
+        provenance = {
+            "repository": "example/ironafs", "pull_request": "123",
+            "base": A1_PR_BASE, "head": "1" * 40, "checkout": "2" * 40,
+            "runner": "ubuntu-24.04", "architecture": "x86_64",
+            "job": "native", "step": "run-reviewed-manifests", "run_id": "456", "attempt": "1",
+            "payload_sha256": "a" * 64, "initiator": "controller", "operator": "github-actions",
+        }
+        a6 = self.a6_observation()
+        result = {key: a6[key] for key in ("run", "challenge", "entry", "manifest", "assets")}
+        result.update(venue="a1", context=context, network=None, status=0,
+                      hosted_context={"effective_uid": "1001", "network_namespace": "42"},
+                      provenance={**provenance, "started_utc": a6["started_utc"], "finished_utc": a6["finished_utc"]})
+        expected = {**self.a6_expected(a6), "venue": "a1", "context": context,
+                    "phase": "deciding", "base": A1_SOURCE_BASE}
+        trusted = {"context": context, "image_version": "20261202.1", "provenance": provenance}
+        return result, expected, trusted
+
+    def test_hosted_observation_requires_closed_trusted_provenance(self):
+        result, expected, trusted = self.a1_trial()
+        self.assertEqual(set(matches(result, expected, trusted)), set(ASSETS))
+        for changed in ({"attempt": "2"}, {"head": "3" * 40}, {"checkout": "4" * 40},
+                        {"job": "native-isolated"}, {"extra": "future"}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                matches({**result, "provenance": {**result["provenance"], **changed}}, expected, trusted)
+        for changed in ({"status": False}, {"network": {}}, {"hosted_context": {}}, {"extra": "future"}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                matches({**result, **changed}, expected, trusted)
+        with self.assertRaises(ValueError):
+            matches(result, expected)
 
     def test_partial_path_is_not_a_complete_observation(self):
         self.record[2] = {"admitted": "match", "protected": "absent"}

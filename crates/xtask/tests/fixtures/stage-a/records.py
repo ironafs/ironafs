@@ -33,6 +33,32 @@ def digest(data):
 HEX_ID = r"[0-9a-f]{20}"
 CHALLENGE = r"[0-9a-f]{32}"
 SHA = r"[0-9a-f]{64}"
+COMMIT = r"[0-9a-f]{40}"
+A1_SOURCE_BASE = "121265617d2ab9ff4247c4301160169f836f089c"
+A1_PR_BASE = "121265617d2ab9ff4247c4301160169f836f089c"
+A1_RUNNERS = {
+    "ubuntu-24.04": "x86_64", "ubuntu-24.04-arm": "aarch64",
+    "ubuntu-26.04": "x86_64", "ubuntu-26.04-arm": "aarch64",
+}
+A1_ISOLATED = {
+    f"{context}-{target}"
+    for context in ("restricted-v6", "statvfs", "namespace-v6only-zero", "namespace-v6only-one",
+                    "fuse-getattr", "fuse-invalid", "fuse-unprivileged")
+    for target in ("gnu", "musl")
+}
+A1_STEP = "run-reviewed-manifests"
+A1_IMAGE_VERSION = r"[0-9][0-9.-]{0,63}"
+A1_JOB_FIELDS = {
+    "repository": r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}",
+    "pull_request": r"[1-9][0-9]{0,19}", "base": A1_PR_BASE, "head": COMMIT, "checkout": COMMIT,
+    "runner": "|".join(re.escape(runner) for runner in A1_RUNNERS),
+    "architecture": "x86_64|aarch64",
+    "job": "native|native-isolated|core-and-fuzz|glibc-2-28",
+    "step": A1_STEP, "run_id": r"[1-9][0-9]{0,19}", "attempt": r"[1-9][0-9]{0,9}",
+    "payload_sha256": SHA, "initiator": r"[A-Za-z0-9-]{1,39}(?:\[bot\])?",
+    "operator": "github-actions",
+}
+A1_TIMES = {"started_utc": r"[0-9T:.+-]{1,40}", "finished_utc": r"[0-9T:.+-]{1,40}"}
 A6_PREPARED_BASE_SHA256 = "4f3c81a2e51dc5c5d66c8b2c21d8e6480ff0ae4f6f19690aadcc8b1e6c653048"
 A6_RUNTIME_SHA256 = "3abd9ba331e9c7413e1d09a4356491b86f9ff30010ad49cab5eb206e3a2ca30e"
 A6_PROVENANCE_FIELDS = {
@@ -70,18 +96,19 @@ HOSTED_FIELDS = {"effective_uid": r"0|[1-9][0-9]{0,9}", "network_namespace": NAM
 def hosted_fields(label):
     schema = dict(HOSTED_FIELDS)
     if label == "privileged-gnu":
+        schema["effective_uid"] = "0"
         schema["suid_dumpable"] = "2"
     elif label.startswith("restricted-v6-"):
         schema["inet6"] = "EAFNOSUPPORT"
     elif label.startswith("namespace-v6only-"):
-        schema["bindv6only"] = "0|1"
+        schema["bindv6only"] = "1" if label.startswith("namespace-v6only-one-") else "0"
     elif label.startswith("core-"):
-        schema["core"] = "pipe|file"
+        schema["core"] = "pipe" if label == "core-pipe-gnu" else "file"
     elif label.startswith("statvfs-"):
         schema["filesystems"] = "tmpfs-and-reserved-ext4"
     elif label.startswith("fuse-"):
         schema.update(mount_namespace=rf"mnt:\[{NAMESPACE_ID}\]", pid_namespace=rf"pid:\[{NAMESPACE_ID}\]",
-                      sys_admin="present|absent")
+                      sys_admin="absent" if label.startswith("fuse-unprivileged-") else "present")
     elif label in ("glibc-2-28", "glibc-2-28-fuse"):
         schema["glibc"] = r"2\.28"
         if label == "glibc-2-28-fuse":
@@ -96,6 +123,53 @@ def checked_fields(fields, schema):
         value = fields[key]
         if not isinstance(value, str) or re.fullmatch(pattern, value, re.ASCII) is None:
             raise RecordError(f"invalid field: {key}")
+
+
+def checked_a1_job(fields, context):
+    checked_fields(fields, A1_JOB_FIELDS)
+    runner = fields["runner"]
+    if fields["architecture"] != A1_RUNNERS[runner]:
+        raise RecordError("hosted runner architecture mismatch")
+    if context in ("workspace", "native-gnu", "native-musl"):
+        job = "native"
+    elif context in A1_ISOLATED:
+        job = "native-isolated"
+    elif runner in ("ubuntu-24.04", "ubuntu-24.04-arm") and context in ("glibc-2-28", "glibc-2-28-fuse"):
+        job = "glibc-2-28"
+    elif (runner in ("ubuntu-24.04", "ubuntu-24.04-arm") and context == "fuzz-replay"
+          or runner == "ubuntu-24.04" and context in ("core-file-gnu", "core-pipe-gnu", "privileged-gnu")):
+        job = "core-and-fuzz"
+    else:
+        raise RecordError("unqualified runner and handling context")
+    if fields["job"] != job or len({fields[key] for key in ("base", "head", "checkout")}) != 3:
+        raise RecordError("invalid hosted job or PR commit identity")
+
+
+def checked_a1_result(result):
+    identity = {"manifest": SHA, "run": HEX_ID, "challenge": CHALLENGE, "entry": "|".join(ENTRIES),
+                "venue": "a1", "context": LABEL}
+    if not isinstance(result, dict) or result.keys() != {
+        *identity, "status", "assets", "network", "hosted_context", "provenance"
+    } or type(result["status"]) is not int or not 0 <= result["status"] <= 255 or result["network"] is not None:
+        raise RecordError("invalid hosted result")
+    checked_fields({key: result[key] for key in identity}, identity)
+    checked_fields(result["hosted_context"], hosted_fields(result["context"]))
+    checked_assets(result["assets"])
+    provenance = result["provenance"]
+    checked_fields(provenance, {**A1_JOB_FIELDS, **A1_TIMES})
+    checked_job = {key: provenance[key] for key in A1_JOB_FIELDS}
+    checked_a1_job(checked_job, result["context"])
+    start, stop = (datetime.fromisoformat(provenance[key]) for key in A1_TIMES)
+    if start.utcoffset() != timedelta(0) or stop.utcoffset() != timedelta(0) or start > stop:
+        raise RecordError("invalid hosted timeline")
+    return checked_job
+
+
+def checked_assets(assets):
+    if not isinstance(assets, dict) or assets.keys() != ASSET_FIELDS.keys():
+        raise RecordError("asset set mismatch")
+    for name, schema in ASSET_FIELDS.items():
+        checked_fields(assets[name], schema)
 
 
 def checked_a6_provenance(fields):

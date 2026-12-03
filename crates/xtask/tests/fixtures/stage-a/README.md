@@ -22,9 +22,40 @@ identity and its digest are bound before any hosted measurement.
 2. For A1 put the selected manifests under
    `selected/<runner-label>/<context>/` in this directory. The workflow uses
    the default PR checkout, with credentials persistence off, and a second
-   read-only checkout of the pinned public base at 1212656. It produces one observation
-   for each named handling body. Retain the actual job and checkout identity
-   with the output. Batch the inputs per run so each job fits its deadline.
+   read-only checkout of the pinned source at 1212656. The job gate pins the
+   reviewed PR event base separately, at the same SHA for this measurement.
+   Before the probe, the driver checks the event's repository and refs, the
+   active workflow bytes, and the standard merge checkout. It checks the
+   checkout against `GITHUB_SHA` and its two ordered parents against the PR
+   event's base and head.
+
+   Freeze the selected manifests and their catalog receipts before finalizing
+   the measurement commit. Once its exact head and workflow bytes are
+   approved, retain the reviewed repository, event base, event head and
+   payload digest in controller custody before dispatch. Compute the payload
+   digest with `payload_digest(repository)` from the reviewed `run.py` on
+   the frozen measurement checkout, with the exact active workflow installed.
+   Keep this record outside the PR so its head can be recorded after the
+   commit exists. Join it to the PR number, runner label, image version,
+   architecture, job, step, run ID, attempt and triggering actor from the
+   independently retained GitHub event and exact job attempt metadata. Use
+   that job's GitHub setup log for the image build and its standard first
+   checkout step log for the actual merge SHA. The setup log supplies the
+   hosted image build even for a container job. Independently verify that the
+   merge commit's ordered parents match the approved event base and head.
+
+   Supply a JSON job receipt to `compare.py --a1-receipt`. Its fields are
+   `context`, `image_version` and `provenance`. The latter contains the independently
+   retained string fields `repository`, `pull_request`, `base`, `head`,
+   `checkout`, `runner`, `architecture`, `job`, `step`,
+   `run_id`, `attempt`, `payload_sha256`, `initiator` and `operator`.
+   Use `run-reviewed-manifests` for the step ID and `github-actions` for
+   the operator. The comparator checks each observation against this same
+   receipt and its catalog selection receipt. Retain the job receipt
+   independently of the three observations. The comparison output carries
+   the verified job receipt with the subruns. Each observation records its
+   own handling times and telemetry. Batch the inputs per run so each job
+   fits its deadline.
 3. For A6 put one selected manifest on a new read-only ISO as `manifest.json`.
    The frozen guest uses the qualified 6077db7 public workspace.
    Put the exact reviewed `guest-start.sh` at the root of the NoCloud ISO as

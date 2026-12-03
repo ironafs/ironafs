@@ -16,10 +16,13 @@ from controls import select, selected_environment
 from fixtures import FixtureError, Layout, Manifest, read_json, small_regular_file, stable_json, write_new
 from fuse_context import PRIVILEGES, compile_test, isolated_test, mount_kind, selected_case
 from instrument import install
-from records import ASSETS, ASSET_FIELDS, SCHEMA, checked_fields, digest, encode, hosted_fields
+from records import (
+    A1_PR_BASE, A1_SOURCE_BASE, A1_STEP, ASSETS, SCHEMA, checked_a1_job, checked_a1_result,
+    checked_assets, checked_fields, digest, encode, hosted_fields,
+)
 
 PINNED_BASE = {
-    "a1": "121265617d2ab9ff4247c4301160169f836f089c",
+    "a1": A1_SOURCE_BASE,
     "a6": "6077db799a625b32c9311aae1d155afb09683663",
 }
 A6_BASE = Path("/opt/ironafs-a6")
@@ -31,6 +34,8 @@ OS_SUBCASES = {
     "core-file", "core-pipe", "privileged",
 }
 DRIVER = ("controls.py", "fixtures.py", "fuse_context.py", "instrument.py", "network.py", "probe.py", "records.py", "commit-message.txt")
+A1_DRIVER_PATH = Path("crates/xtask/tests/fixtures/stage-a")
+A1_WORKFLOW_PATH = ".github/workflows/stage-a.yml"
 
 
 def command(argv, cwd, env=None, capture_output=False, input=None):
@@ -209,10 +214,7 @@ def observation(layout, entry):
     if data.keys() != {*requirement, "assets", "network", "hosted_context"} or any(
             data[key] != value for key, value in requirement.items()):
         raise FixtureError("observation identity mismatch")
-    if data["assets"].keys() != set(ASSETS):
-        raise FixtureError("observation asset set mismatch")
-    for name, schema in ASSET_FIELDS.items():
-        checked_fields(data["assets"][name], schema)
+    checked_assets(data["assets"])
     if manifest.venue == "a6":
         checked_fields(data["network"], SCHEMA[-1])
         if data["hosted_context"] is not None:
@@ -242,37 +244,64 @@ def publish_a6(data, status):
 
 
 def payload_digest(repository):
-    source = Path(__file__).resolve().parent
+    source = repository / A1_DRIVER_PATH
     names = (*DRIVER, "run.py", "run-a1.sh", "install-nextest.sh", "a1-measurement.yml")
     entries = {name: digest(small_regular_file(source / name, 32768)) for name in names}
-    active_path = ".github/workflows/stage-a.yml"
-    active = small_regular_file(repository / active_path, 32768)
-    github_repository = os.environ["GITHUB_REPOSITORY"]
-    workflow = os.environ["GITHUB_WORKFLOW_REF"].split("@", 1)[0]
-    if workflow != f"{github_repository}/{active_path}" or digest(active) != entries["a1-measurement.yml"]:
+    active = small_regular_file(repository / A1_WORKFLOW_PATH, 32768)
+    if digest(active) != entries["a1-measurement.yml"]:
         raise FixtureError("active workflow differs from the reviewed template")
-    entries[active_path] = digest(active)
+    entries[A1_WORKFLOW_PATH] = digest(active)
     return digest(stable_json(entries))
 
 
-def publish_a1(data, status, repository, payload, start, stop):
-    allowed_labels = {"ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-26.04", "ubuntu-26.04-arm"}
-    runner = os.environ.get("IRONAFS_STAGE_A_RUNNER")
+def hosted_job(manifest, repository):
+    env = os.environ
+    if (env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_EVENT_NAME") != "pull_request"
+            or env.get("RUNNER_ENVIRONMENT") != "github-hosted"
+            or env.get("IRONAFS_STAGE_A_CONTEXT") != manifest.context
+            or Path(__file__).resolve() != repository / A1_DRIVER_PATH / "run.py"):
+        raise FixtureError("expected the named hosted pull_request context")
+    event = read_json(Path(env["GITHUB_EVENT_PATH"]), 1048576)
+    pull = event["pull_request"]
+    number = event["number"]
+    base, proposed = pull["base"], pull["head"]
+    name = env["GITHUB_REPOSITORY"]
+    ref = f"refs/pull/{number}/merge"
+    if (type(number) is not int or number <= 0 or pull["number"] != number or env["GITHUB_REF"] != ref
+            or env["GITHUB_WORKFLOW_REF"] != f"{name}/{A1_WORKFLOW_PATH}@{ref}"
+            or event["repository"]["full_name"] != name
+            or base["repo"]["full_name"] != name or proposed["repo"]["full_name"] != name
+            or base["ref"] != "main" or proposed["ref"] != "measure/282-stage-a" or base["sha"] != A1_PR_BASE
+            or proposed["sha"] != env["IRONAFS_STAGE_A_HEAD"]):
+        raise FixtureError("unexpected hosted pull_request event")
     checkout = head(repository)
-    if runner not in allowed_labels or checkout != os.environ.get("GITHUB_SHA"):
-        raise FixtureError("hosted run provenance mismatch")
-    image = os.environ.get("ImageVersion", "")
-    if not image or len(image) > 64 or not all(c.isdigit() or c in ".-" for c in image):
-        raise FixtureError("runner image version missing")
-    provenance = {
-        "runner": runner, "image_version": image, "architecture": os.uname().machine,
-        "checkout": checkout, "head": os.environ["IRONAFS_STAGE_A_HEAD"],
-        "job": os.environ["GITHUB_JOB"], "run_id": os.environ["GITHUB_RUN_ID"],
-        "attempt": os.environ["GITHUB_RUN_ATTEMPT"], "step": "run-reviewed-manifests",
-        "payload_sha256": payload, "started_utc": start, "finished_utc": stop,
-        "initiator": os.environ["GITHUB_TRIGGERING_ACTOR"], "operator": "github-actions",
+    if checkout != env["GITHUB_SHA"]:
+        raise FixtureError("hosted merge checkout mismatch")
+    # Read raw parents, which remain in the commit with the standard shallow checkout.
+    commit = command(["git", "-c", f"safe.directory={repository}", "cat-file", "commit", "HEAD"],
+                     repository, capture_output=True).stdout
+    headers = commit.split(b"\n\n", 1)[0].splitlines()
+    parents = [line.removeprefix(b"parent ").decode("ascii") for line in headers if line.startswith(b"parent ")]
+    if parents != [base["sha"], proposed["sha"]]:
+        raise FixtureError("hosted merge parents differ from the event base and head")
+    architecture = os.uname().machine
+    if architecture != {"X64": "x86_64", "ARM64": "aarch64"}.get(env["RUNNER_ARCH"]):
+        raise FixtureError("hosted runner and handling architecture differ")
+    job = {
+        "repository": name, "pull_request": str(number), "base": base["sha"], "head": proposed["sha"],
+        "checkout": checkout, "runner": env["IRONAFS_STAGE_A_RUNNER"],
+        "architecture": architecture, "job": env["GITHUB_JOB"], "run_id": env["GITHUB_RUN_ID"],
+        "attempt": env["GITHUB_RUN_ATTEMPT"], "step": A1_STEP, "payload_sha256": payload_digest(repository),
+        "initiator": env["GITHUB_TRIGGERING_ACTOR"], "operator": "github-actions",
     }
+    checked_a1_job(job, manifest.context)
+    return job
+
+
+def publish_a1(data, status, job, start, stop):
+    provenance = {**job, "started_utc": start, "finished_utc": stop}
     result = {**data, "status": status, "provenance": provenance}
+    checked_a1_result(result)
     sys.stdout.buffer.write(stable_json(result))
 
 
@@ -282,10 +311,7 @@ def execute(manifest_path, repository, base_repository):
         raise FixtureError("source base differs from reviewed pin")
     if manifest.venue == "a6" and (manifest.context != "workspace" or not A6_EVIDENCE.is_block_device()):
         raise FixtureError("expected qualified offline guest")
-    if manifest.venue == "a1" and (os.environ.get("GITHUB_ACTIONS") != "true"
-            or manifest.context != os.environ.get("IRONAFS_STAGE_A_CONTEXT")):
-        raise FixtureError("expected the named hosted measurement context")
-    payload = payload_digest(repository) if manifest.venue == "a1" else None
+    job = hosted_job(manifest, repository) if manifest.venue == "a1" else None
     layout = Layout(manifest)
     prepared_drivers(layout, manifest_path)
     snapshot(layout, base_repository)
@@ -311,7 +337,7 @@ def execute(manifest_path, repository, base_repository):
     outputs = {entry: observation(layout, entry) for entry in sorted(required)}
     if manifest.venue == "a1":
         for data in outputs.values():
-            publish_a1(data, status, repository, payload, start, stop)
+            publish_a1(data, status, job, start, stop)
     else:
         publish_a6(outputs[manifest.entry], status)
     return 0 if status == 0 else 1
@@ -328,7 +354,7 @@ def main():
     try:
         return execute(args.manifest.resolve(strict=True), args.repository.resolve(strict=True),
                        args.base_repository.resolve(strict=True))
-    except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
         # A failed launch or schema check is a missing observation. No raw
         # command output, environment or exception paths enter a receipt.
         print("STAGE_A_MISSING=setup-or-observation", file=sys.stderr)
