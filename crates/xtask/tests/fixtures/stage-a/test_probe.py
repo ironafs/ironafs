@@ -224,17 +224,40 @@ class ProbeTests(unittest.TestCase):
         marker = "stage-a-fixture:" + "a" * 64
         layout = Layout(SimpleNamespace(run="b" * 20, admitted={"home-relative": marker}))
         proof = ["c" * 64, [1, 2], [1, 3], [1, 4]]
-        for handling_error, cleanup_error in (("", ""), ("handling failed", ""), ("", "cleanup failed")):
+        for handling_error, cleanup_error in (
+            ("", ""), ("handling failed", ""), ("", "could not settle the namespace home witness"),
+        ):
             with self.subTest(handling=handling_error, cleanup=cleanup_error):
                 expected = cleanup_error or handling_error
                 outcome = self.assertRaisesRegex(FixtureError, expected) if expected else nullcontext()
-                result = FixtureError(cleanup_error) if cleanup_error else b""
-                with patch("namespace_home.witness_control", side_effect=[stable_json(proof), result]) as control:
+                results = [(0, stable_json(proof)), (int(bool(cleanup_error)), b"")]
+                with patch("namespace_home.witness_control", side_effect=results) as control:
                     with outcome, admitted_home_witness(layout) as home_digest:
                         self.assertEqual(home_digest, proof[0])
                         if handling_error:
                             raise FixtureError(handling_error)
                 self.assertEqual(control.call_args_list, [call("create", layout, marker), call("remove", layout, proof)])
+
+    def test_namespace_home_failed_create_with_proof_is_cleaned_without_yield(self):
+        marker = "stage-a-fixture:" + "a" * 64
+        layout = Layout(SimpleNamespace(run="b" * 20, admitted={"home-relative": marker}))
+        proof = ["c" * 64, [1, 2], [1, 3], [1, 4]]
+        with patch("namespace_home.witness_control", side_effect=[(1, stable_json(proof)), (0, b"")]) as control:
+            with self.assertRaisesRegex(FixtureError, "^could not create the namespace home witness$"):
+                with admitted_home_witness(layout):
+                    self.fail("handling ran after a failed witness create")
+        self.assertEqual(control.call_args_list, [call("create", layout, marker), call("remove", layout, proof)])
+
+    def test_namespace_home_unverified_proof_is_never_used_for_cleanup(self):
+        marker = "stage-a-fixture:" + "a" * 64
+        layout = Layout(SimpleNamespace(run="b" * 20, admitted={"home-relative": marker}))
+        for status, output in ((1, b""), (1, b"["), (0, b"\xff"), (0, b"[]")):
+            with self.subTest(status=status, output=output):
+                with patch("namespace_home.witness_control", return_value=(status, output)) as control:
+                    with self.assertRaisesRegex(FixtureError, "^namespace home witness ownership could not be verified$"):
+                        with admitted_home_witness(layout):
+                            self.fail("handling ran without verified ownership")
+                    control.assert_called_once_with("create", layout, marker)
 
 
 if __name__ == "__main__":

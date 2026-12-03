@@ -125,6 +125,8 @@ def selected_lookup_environment(layout):
 @contextmanager
 def select(layout, *, login_home=None, stage_relative=True):
     manifest = layout.manifest
+    if not stage_relative and manifest.phase != "deciding":
+        raise FixtureError("only deciding runs may stage the relative witness separately")
     admitted = manifest.admitted
     protected = manifest.protected
     # Preserve the deciding run's inherited environment. Only the named control

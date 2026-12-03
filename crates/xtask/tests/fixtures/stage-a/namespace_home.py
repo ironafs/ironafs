@@ -96,22 +96,26 @@ with ExitStack() as stack:
 
 def witness_control(operation, layout, request):
     command = ["/usr/bin/python3", "-I", "-S", "-c", HOME_WITNESS, operation, layout.manifest.run]
-    status, output = control(command, data=stable_json(request), root_seconds=CONTROL_SECONDS, capture=True)
-    if status != 0:
-        raise FixtureError("could not settle the namespace home witness")
-    return output
+    return control(command, data=stable_json(request), root_seconds=CONTROL_SECONDS, capture=True)
 
 
 @contextmanager
 def admitted_home_witness(layout):
-    output = witness_control("create", layout, layout.manifest.admitted["home-relative"])
-    proof = json.loads(output)
+    status, output = witness_control("create", layout, layout.manifest.admitted["home-relative"])
+    try:
+        proof = json.loads(output)
+    except (ValueError, RecursionError):
+        raise FixtureError("namespace home witness ownership could not be verified") from None
     if (not isinstance(proof, list) or len(proof) != 4 or not match(proof[0], SHA)
             or any(not isinstance(pair, list) or len(pair) != 2
                    or any(type(number) is not int or number < 0 for number in pair) for pair in proof[1:])):
         # Without the completed create proof there is no safe removal target.
         raise FixtureError("namespace home witness ownership could not be verified")
     try:
+        if status != 0:
+            raise FixtureError("could not create the namespace home witness")
         yield proof[0]
     finally:
-        witness_control("remove", layout, proof)
+        status, _ = witness_control("remove", layout, proof)
+        if status != 0:
+            raise FixtureError("could not settle the namespace home witness")
