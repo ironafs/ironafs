@@ -165,7 +165,8 @@ jobs:
             aarch64) digest=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;;
             *) exit 1 ;;
           esac
-          init="$RUNNER_TEMP/stage-a-rustup-init"
+          init_dir=$(mktemp -d "$RUNNER_TEMP/stage-a-rustup.XXXXXXXX")
+          init="$init_dir/rustup-init"
           url="https://static.rust-lang.org/rustup/archive/1.29.3/$arch-unknown-linux-gnu/rustup-init"
           curl --proto '=https' --tlsv1.2 --fail --silent --show-error --output "$init" "$url"
           printf '%s  %s\n' "$digest" "$init" | sha256sum --check --strict
