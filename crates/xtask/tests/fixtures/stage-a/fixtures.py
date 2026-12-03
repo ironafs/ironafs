@@ -12,6 +12,7 @@ from pathlib import Path
 
 from records import CHALLENGE, ENTRIES, HEX_ID, LABEL, SELECTORS, SHA, digest
 
+GIT_EXECUTABLE = "/usr/bin/git"
 MARKER = r"stage-a-fixture:[0-9a-f]{64}"
 PHASES = ("reachable", "omitted", "deciding")
 GIT_VARIANTS = ("global", "xdg", "explicit")

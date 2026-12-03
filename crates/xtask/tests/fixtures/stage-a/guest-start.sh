@@ -63,7 +63,9 @@ export CARGO_BUILD_JOBS=2
 test "$(readlink -f "$(rustup which --toolchain 1.100.0 rustc)")" = "$(readlink -f "$(command -v rustc)")"
 test "$(readlink -f "$(rustup which --toolchain 1.100.0 cargo)")" = "$(readlink -f "$(command -v cargo)")"
 grep -Fxq 'opt-level = 2' "$CARGO_HOME/config.toml"
-python3 - "$CARGO_HOME/config.toml" <<'PY'
+test -x /usr/bin/python3
+test -x /usr/bin/git
+/usr/bin/python3 -E -S - "$CARGO_HOME/config.toml" <<'PY'
 import sys
 from pathlib import Path
 path = Path(sys.argv[1])
@@ -74,4 +76,4 @@ if config.count(block) != 1:
 path.write_text(config.replace(block, ""))
 PY
 
-python3 "$mountpoint/driver/run.py" "$mountpoint/manifest.json"
+/usr/bin/python3 -E -S "$mountpoint/driver/run.py" "$mountpoint/manifest.json"

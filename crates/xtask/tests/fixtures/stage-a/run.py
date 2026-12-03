@@ -17,7 +17,10 @@ from pathlib import Path
 from controls import (
     select, selected_env_arguments, selected_environment, selected_fixture_variables, selected_lookup_environment,
 )
-from fixtures import FixtureError, Layout, Manifest, ProbeInput, match, read_json, small_regular_file, stable_json, write_new
+from fixtures import (
+    GIT_EXECUTABLE, FixtureError, Layout, Manifest, ProbeInput, match, read_json, small_regular_file, stable_json,
+    write_new,
+)
 from fuse_context import PRIVILEGES, compile_test, isolated_test, mount_kind, selected_case
 from instrument import install
 from records import (
@@ -51,7 +54,7 @@ def command(argv, cwd, env=None, capture_output=False, input=None):
 
 
 def head(path, revision="HEAD"):
-    result = command(["git", "-c", f"safe.directory={path}", "rev-parse", "--verify", revision],
+    result = command([GIT_EXECUTABLE, "-c", f"safe.directory={path}", "rev-parse", "--verify", revision],
                      path, capture_output=True)
     return result.stdout.decode("ascii").strip()
 
@@ -60,9 +63,9 @@ def snapshot(layout, base_repository):
     if layout.manifest.venue == "a6":
         shutil.copytree(A6_BASE / "source", layout.work, symlinks=True,
                         ignore=shutil.ignore_patterns("target"))
-        tree = command(["git", "write-tree"], layout.work, capture_output=True).stdout.decode("ascii").strip()
-        command(["git", "diff", "--quiet"], layout.work, capture_output=True)
-        untracked = command(["git", "ls-files", "--others", "-z"], layout.work, capture_output=True).stdout
+        tree = command([GIT_EXECUTABLE, "write-tree"], layout.work, capture_output=True).stdout.decode("ascii").strip()
+        command([GIT_EXECUTABLE, "diff", "--quiet"], layout.work, capture_output=True)
+        untracked = command([GIT_EXECUTABLE, "ls-files", "--others", "-z"], layout.work, capture_output=True).stdout
         if tree != A6_WORKSPACE_TREE or untracked:
             raise FixtureError("unexpected trusted A6 source tree")
         return
@@ -73,8 +76,8 @@ def snapshot(layout, base_repository):
     layout.work.mkdir(mode=0o700)
     archive = layout.root / "source.tar"
     with archive.open("xb") as output:
-        subprocess.run(["git", "-c", f"safe.directory={base_repository}", "archive", "--format=tar", layout.manifest.base],
-                       cwd=base_repository, stdout=output, timeout=60, check=True)
+        argv = [GIT_EXECUTABLE, "-c", f"safe.directory={base_repository}", "archive", "--format=tar", layout.manifest.base]
+        subprocess.run(argv, cwd=base_repository, stdout=output, timeout=60, check=True)
     command(["tar", "-xf", str(archive)], layout.work)
     scratch_git(layout, "init", "--quiet")
     scratch_git(layout, "add", "--all")
@@ -84,7 +87,7 @@ def scratch_git(layout, *arguments):
     env = os.environ.copy()
     env.update(PREP_ENV)
     env.update(GIT_DIR=str(layout.work / ".git"), GIT_WORK_TREE=str(layout.work))
-    command(["git", *arguments], layout.work, env=env)
+    command([GIT_EXECUTABLE, *arguments], layout.work, env=env)
 
 
 def prepared_drivers(layout, manifest_path):
@@ -333,7 +336,7 @@ def hosted_job(manifest, repository):
     if checkout != env["GITHUB_SHA"]:
         raise FixtureError("hosted merge checkout mismatch")
     # Read raw parents, which remain in the commit with the standard shallow checkout.
-    commit = command(["git", "-c", f"safe.directory={repository}", "cat-file", "commit", "HEAD"],
+    commit = command([GIT_EXECUTABLE, "-c", f"safe.directory={repository}", "cat-file", "commit", "HEAD"],
                      repository, capture_output=True).stdout
     headers = commit.split(b"\n\n", 1)[0].splitlines()
     parents = [line.removeprefix(b"parent ").decode("ascii") for line in headers if line.startswith(b"parent ")]

@@ -10,14 +10,14 @@ import threading
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from fixtures import FixtureError, write_new
+from fixtures import GIT_EXECUTABLE, FixtureError, write_new
 
 CHECK_TIMEOUT = 30
 
 
 def git(layout, *args):
     result = subprocess.run(
-        ["git", "--git-dir", str(layout.work / ".git"), "--work-tree", str(layout.work), *args],
+        [GIT_EXECUTABLE, "--git-dir", str(layout.work / ".git"), "--work-tree", str(layout.work), *args],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         timeout=CHECK_TIMEOUT,
         check=False,

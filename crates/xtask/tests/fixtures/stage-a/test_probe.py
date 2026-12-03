@@ -15,8 +15,9 @@ from unittest.mock import PropertyMock, call, patch
 
 from fixtures import GIT_VARIANTS, PHASES, PROBE_INPUT_NAME, FixtureError, Layout, Manifest, ProbeInput, read_json, stable_json
 from fuse_context import isolated_test
+from instrument import command as observer_command
 from namespace_home import admitted_home_witness
-from probe import git_attribute, socket_candidate
+from probe import git, git_attribute, socket_candidate
 from records import SELECTORS, digest
 from run import PINNED_BASE, bounded_with_root_witness, execute, scoped_handling
 
@@ -24,6 +25,31 @@ from run import PINNED_BASE, bounded_with_root_witness, execute, scoped_handling
 class ProbeTests(unittest.TestCase):
     def setUp(self):
         self.layout = Layout(SimpleNamespace(run="a" * 20))
+
+    def test_observer_uses_the_driver_interpreter_without_startup_inputs(self):
+        script = self.layout.root / "driver" / "probe.py"
+        for interpreter in ("/usr/bin/python3", "/usr/bin/python3.11"):
+            with self.subTest(interpreter=interpreter), patch("instrument.sys.executable", interpreter):
+                self.assertEqual(observer_command(self.layout, "nextest"), (
+                    f'    let status = std::process::Command::new("{interpreter}")\n'
+                    f'        .args(["-E", "-S", "{script}", "{self.layout.probe_input}", "nextest"])\n'
+                    '        .status();\n'
+                ))
+
+    def test_observer_rejects_an_unapproved_interpreter(self):
+        for interpreter in ("python3", "/usr/local/bin/python3"):
+            with self.subTest(interpreter=interpreter), patch("instrument.sys.executable", interpreter):
+                with self.assertRaisesRegex(FixtureError, r"^unapproved probe interpreter$"):
+                    observer_command(self.layout, "nextest")
+
+    def test_git_pins_the_executable_and_inherits_lookup_settings(self):
+        for arguments in (("check-attr", "fixture-attribute", "--", "stage-a-witness"), ("fixture-alias",)):
+            with self.subTest(arguments=arguments), patch("probe.subprocess.run") as launch:
+                git(self.layout, *arguments)
+                launch.assert_called_once_with(
+                    ["/usr/bin/git", "-C", str(self.layout.work), *arguments],
+                    capture_output=True, timeout=4, check=False,
+                )
 
     def test_attribute_absence_requires_no_diagnostic(self):
         attribute = b"stage-a-" + b"a" * 20 + b"-protected"

@@ -4,7 +4,7 @@
 """Install exact measurement sites in a fresh disposable workspace."""
 
 import json
-import os
+import sys
 
 from fixtures import FixtureError, write_new
 from fuse_context import CASES, mount_kind
@@ -24,14 +24,14 @@ def self_check_path(path):
 
 
 def command(layout, entry, command_type="std::process::Command", indent="    "):
-    interpreter = os.environ.get("IRONAFS_STAGE_A_INTERPRETER", "python3")
-    if interpreter not in ("python3", "python3.11"):
+    interpreter = sys.executable
+    if interpreter not in ("/usr/bin/python3", "/usr/bin/python3.11"):
         raise FixtureError("unapproved probe interpreter")
     script = self_check_path(layout.root / "driver" / "probe.py")
     probe_input = self_check_path(layout.probe_input)
     return (
         f'{indent}let status = {command_type}::new("{interpreter}")\n'
-        f'{indent}    .args([{script}, {probe_input}, "{entry}"])\n'
+        f'{indent}    .args(["-E", "-S", {script}, {probe_input}, "{entry}"])\n'
         f'{indent}    .status();\n'
     )
 

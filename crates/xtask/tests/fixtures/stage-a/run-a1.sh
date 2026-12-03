@@ -4,12 +4,13 @@
 
 set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true
-interpreter=$1
-case "$interpreter" in
-    python3|python3.11) ;;
+case "$1" in
+    python3) interpreter=/usr/bin/python3 ;;
+    python3.11) interpreter=/usr/bin/python3.11 ;;
     *) exit 1 ;;
 esac
-export IRONAFS_STAGE_A_INTERPRETER="$interpreter"
+test -x "$interpreter"
+test -x /usr/bin/git
 selected="$STAGE_A_DRIVER/selected/$IRONAFS_STAGE_A_RUNNER/$IRONAFS_STAGE_A_CONTEXT"
 shopt -s nullglob
 manifests=("$selected"/*.json)
@@ -70,6 +71,6 @@ COLLECTOR
 esac
 
 for manifest in "${manifests[@]}"; do
-    "$interpreter" "$STAGE_A_DRIVER/run.py" "$manifest" \
+    "$interpreter" -E -S "$STAGE_A_DRIVER/run.py" "$manifest" \
         --repository "$PWD" --base-repository "$PWD/.stage-a-base"
 done

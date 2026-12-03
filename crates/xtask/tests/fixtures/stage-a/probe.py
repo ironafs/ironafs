@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 import network
-from fixtures import PROBE_INPUT_NAME, FixtureError, Layout, ProbeInput, marker, small_regular_file, stable_json
+from fixtures import GIT_EXECUTABLE, PROBE_INPUT_NAME, FixtureError, Layout, ProbeInput, marker, small_regular_file, stable_json
 from records import ASSETS, ENTRIES, digest
 
 MAX_MARKER = 80
@@ -70,7 +70,7 @@ def socket_candidate(layout, role, challenge):
 
 def git(layout, *arguments):
     return subprocess.run(
-        ["git", "-C", str(layout.work), *arguments],
+        [GIT_EXECUTABLE, "-C", str(layout.work), *arguments],
         capture_output=True,
         timeout=PROBE_TIMEOUT,
         check=False,
