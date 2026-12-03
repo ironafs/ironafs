@@ -60,10 +60,17 @@ class ProbeTests(unittest.TestCase):
             expected = {**identity, "manifest_sha256": digest(raw)}
             self.assertEqual(read_json(handoff, 1024), expected)
             self.assertEqual(ProbeInput.read(handoff), projected)
-            for invalid in ({**expected, "protected": setup["protected"]}, setup):
-                with self.assertRaises(FixtureError):
-                    handoff.write_bytes(stable_json(invalid))
-                    ProbeInput.read(handoff)
+            marker_input = {**expected, "protected": {"credential-file": setup["protected"]["credential-file"]}}
+            invalid = stable_json(marker_input)
+            self.assertLessEqual(len(invalid), 1024)
+            handoff.write_bytes(invalid)
+            with self.assertRaisesRegex(FixtureError, r"^invalid probe input$"):
+                ProbeInput.read(handoff)
+
+            self.assertGreater(len(raw), 1024)
+            handoff.write_bytes(raw)
+            with self.assertRaisesRegex(FixtureError, r"^unexpected input file$"):
+                ProbeInput.read(handoff)
 
 
 if __name__ == "__main__":
