@@ -103,7 +103,12 @@ the #297 filing-status edits makes the section 4.1 ruling match the
 design review pin `148135b` and security review pin `3ee34de`.
 The owner recorded the strict-reading decision on 2026-11-30.
 Section 4.1 and OP-1 tie its settlement to acceptance of the criteria.
-The comparison's required reviews are recorded above. The criteria
-await the owner's exact acceptance.
+The comparison's required reviews are recorded above. The owner
+accepted the exact criteria revision
+`fe4eb49ae0dba271aafc625106fe292f5847d42c` on 2026-12-03.
+The accepted criteria SHA-256 is
+`55bd6a1a12ff14468ebf63773e5a49fb513c3a4780bc50135b4281e54afba695`.
+This meets OP-18 for criteria acceptance and settles OP-1 under §4.1.
+DF1c (#295) is next, followed by the experiment plan under §11.
 
 Written by codex:gpt-6.2-sol for the maintainer.
