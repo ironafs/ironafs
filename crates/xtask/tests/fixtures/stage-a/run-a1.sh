@@ -4,6 +4,10 @@
 
 set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true
+if [[ -v PYTHONEXECUTABLE || -v __PYVENV_LAUNCHER__ ]]; then
+    printf '%s\n' 'STAGE_A_MISSING=python-launcher-override' >&2
+    exit 1
+fi
 case "$1" in
     python3) interpreter=/usr/bin/python3 ;;
     python3.11) interpreter=/usr/bin/python3.11 ;;

@@ -11,6 +11,10 @@ poweroff() {
     exit "$status"
 }
 trap poweroff EXIT
+if [[ -v PYTHONEXECUTABLE || -v __PYVENV_LAUNCHER__ ]]; then
+    printf '%s\n' 'STAGE_A_MISSING=python-launcher-override' >&2
+    exit 1
+fi
 
 base=/opt/ironafs-a6
 by_id=/dev/disk/by-id/virtio-a6
@@ -65,7 +69,7 @@ test "$(readlink -f "$(rustup which --toolchain 1.100.0 cargo)")" = "$(readlink 
 grep -Fxq 'opt-level = 2' "$CARGO_HOME/config.toml"
 test -x /usr/bin/python3
 test -x /usr/bin/git
-/usr/bin/python3 -E -S - "$CARGO_HOME/config.toml" <<'PY'
+/usr/bin/python3 -I -S - "$CARGO_HOME/config.toml" <<'PY'
 import sys
 from pathlib import Path
 path = Path(sys.argv[1])

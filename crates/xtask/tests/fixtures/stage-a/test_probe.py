@@ -31,9 +31,15 @@ class ProbeTests(unittest.TestCase):
         for interpreter in ("/usr/bin/python3", "/usr/bin/python3.11"):
             with self.subTest(interpreter=interpreter), patch("instrument.sys.executable", interpreter):
                 self.assertEqual(observer_command(self.layout, "nextest"), (
-                    f'    let status = std::process::Command::new("{interpreter}")\n'
-                    f'        .args(["-E", "-S", "{script}", "{self.layout.probe_input}", "nextest"])\n'
-                    '        .status();\n'
+                    '    let status = if std::env::var_os("PYTHONEXECUTABLE").is_some()\n'
+                    '        || std::env::var_os("__PYVENV_LAUNCHER__").is_some()\n'
+                    '    {\n'
+                    '        Err(std::io::Error::other("unexpected Python launcher override"))\n'
+                    '    } else {\n'
+                    f'        std::process::Command::new("{interpreter}")\n'
+                    f'            .args(["-E", "-S", "{script}", "{self.layout.probe_input}", "nextest"])\n'
+                    '            .status()\n'
+                    '    };\n'
                 ))
 
     def test_observer_rejects_an_unapproved_interpreter(self):

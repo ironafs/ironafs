@@ -30,9 +30,15 @@ def command(layout, entry, command_type="std::process::Command", indent="    "):
     script = self_check_path(layout.root / "driver" / "probe.py")
     probe_input = self_check_path(layout.probe_input)
     return (
-        f'{indent}let status = {command_type}::new("{interpreter}")\n'
-        f'{indent}    .args(["-E", "-S", {script}, {probe_input}, "{entry}"])\n'
-        f'{indent}    .status();\n'
+        f'{indent}let status = if std::env::var_os("PYTHONEXECUTABLE").is_some()\n'
+        f'{indent}    || std::env::var_os("__PYVENV_LAUNCHER__").is_some()\n'
+        f'{indent}{{\n'
+        f'{indent}    Err(std::io::Error::other("unexpected Python launcher override"))\n'
+        f'{indent}}} else {{\n'
+        f'{indent}    {command_type}::new("{interpreter}")\n'
+        f'{indent}        .args(["-E", "-S", {script}, {probe_input}, "{entry}"])\n'
+        f'{indent}        .status()\n'
+        f'{indent}}};\n'
     )
 
 
