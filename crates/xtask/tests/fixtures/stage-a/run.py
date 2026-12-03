@@ -36,6 +36,7 @@ OS_SUBCASES = {
 DRIVER = ("controls.py", "fixtures.py", "fuse_context.py", "instrument.py", "network.py", "probe.py", "records.py", "commit-message.txt")
 A1_DRIVER_PATH = Path("crates/xtask/tests/fixtures/stage-a")
 A1_WORKFLOW_PATH = ".github/workflows/stage-a.yml"
+A1_ELEVATED_KINDS = {*PRIVILEGES, "privileged", "restricted-v6", "namespace-v6only-zero", "namespace-v6only-one"}
 
 
 def command(argv, cwd, env=None, capture_output=False, input=None):
@@ -93,7 +94,10 @@ def prepared_drivers(layout, manifest_path):
         shutil.copyfile(sources / name, driver / name)
 
 
-def bounded_process(argv, layout, env, timeout):
+def bounded_process(argv, layout, env, timeout, elevated=False, service=None):
+    if layout.manifest.venue == "a1":
+        from a1_timeout import bounded_hosted
+        return bounded_hosted(argv, layout, env, timeout, elevated, service)
     output = layout.root / "handling.log"
     with output.open("xb") as log:
         with subprocess.Popen(argv, cwd=layout.work, env=env, stdout=log, stderr=subprocess.STDOUT,
@@ -179,17 +183,22 @@ def handling(layout):
 def scoped_handling(layout):
     argv, deadline = handling(layout)
     kind = context_kind(layout.manifest.context)
+    service = None
     if kind == "privileged":
         names = {"CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER": "sudo"}
         with selected_environment(names):
-            return bounded_process(argv, layout, None, deadline)
+            return bounded_process(argv, layout, None, deadline, elevated=True)
     if kind == "restricted-v6":
+        from a1_timeout import owned_name
         binary = compile_test(layout.work, target_args(layout.manifest.context)[1])
         user = command(["id", "-un"], layout.work, capture_output=True).stdout.decode("ascii").strip()
+        service = owned_name() + ".service"
+        deadline = 300
         argv = ["sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+                f"--unit={service}", "-p", f"RuntimeMaxSec={deadline}s",
+                "-p", "TimeoutStartSec=10s", "-p", "TimeoutStopSec=5s", "-p", "KillMode=control-group",
                 "-p", f"User={user}", "-p", "RestrictAddressFamilies=~AF_INET6",
                 str(binary), "--exact", "stage_a_observes_nextest_context"]
-        deadline = 300
     elif kind in ("namespace-v6only-zero", "namespace-v6only-one"):
         value = "1" if kind.endswith("-one") else "0"
         home = Path.home()
@@ -201,7 +210,7 @@ def scoped_handling(layout):
             'sysctl -q -w net.ipv6.bindv6only="$IRONAFS_OS_TEST_BINDV6ONLY" && ip link set lo up && exec "$@"',
             "--", *argv,
         ]
-    return bounded_process(argv, layout, None, deadline)
+    return bounded_process(argv, layout, None, deadline, elevated=kind in A1_ELEVATED_KINDS, service=service)
 
 
 def observation(layout, entry):
@@ -245,7 +254,7 @@ def publish_a6(data, status):
 
 def payload_digest(repository):
     source = repository / A1_DRIVER_PATH
-    names = (*DRIVER, "run.py", "run-a1.sh", "install-nextest.sh", "a1-measurement.yml")
+    names = (*DRIVER, "run.py", "run-a1.sh", "install-nextest.sh", "a1-measurement.yml", "a1_timeout.py", "a1-gate.c")
     entries = {name: digest(small_regular_file(source / name, 32768)) for name in names}
     active = small_regular_file(repository / A1_WORKFLOW_PATH, 32768)
     if digest(active) != entries["a1-measurement.yml"]:
@@ -321,10 +330,14 @@ def execute(manifest_path, repository, base_repository):
         command(["rustfmt", "--edition", "2024", str(xtask / "lib.rs"), str(xtask / "tests.rs")], layout.work)
     if manifest.entry.startswith("push-") or manifest.entry == "check-bans" or manifest.context == "fuzz-replay":
         scratch_git(layout, "add", "--all")
+    if manifest.venue == "a1" and context_kind(manifest.context) in A1_ELEVATED_KINDS:
+        from a1_timeout import prepare_gate
+        prepare_gate(layout)
     start = datetime.now(timezone.utc).isoformat()
     with select(layout):
         if mount_kind(manifest.context) in PRIVILEGES:
-            status = isolated_test(layout, bounded_process)
+            status = isolated_test(layout, lambda argv, target, env, timeout:
+                                   bounded_process(argv, target, env, timeout, elevated=True))
         else:
             status = scoped_handling(layout)
     stop = datetime.now(timezone.utc).isoformat()

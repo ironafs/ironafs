@@ -108,6 +108,25 @@ wrapper gives it. A wrapper that drops a required admitted witness leaves
 that observation MISSING. Each special
 hosted observer checks its setting from inside the handling context.
 
+The privileged, restricted IPv6, private network namespace and native FUSE
+handlings use a fresh child cgroup of the hosted driver's current cgroup.
+This requires the native Linux runner's cgroup v2, C compiler and existing
+noninteractive sudo. The driver compiles the gate before selecting fixtures.
+The gate attests its own and its sudo helper's cgroup membership before
+executing the original command. It retains the user, environment, working
+directory and inherited descriptors, and closes both gate descriptors
+before exec. The FUSE command retains its inner
+20-second timeout and the driver retains the 25-second handling deadline.
+
+On return or timeout the driver kills remaining members of its own cgroup,
+verifies that the cgroup is empty, and reaps the launcher before publishing
+an observation. The restricted IPv6 command also uses a uniquely named
+transient service, with a 300-second manager runtime and bounded start and
+stop. The driver verifies that the exact service has no pending job or
+remaining workload. An unresolved attach, stop or late start aborts the
+job. Setup and cleanup commands have bounded waits, and the existing
+handling deadlines still apply.
+
 The Miri subcase remains open. Its default interpreter isolation changes
 host file and environment access, and this fixture's native child observer
 cannot supply the same in-interpreter operations. Keep that subcase
