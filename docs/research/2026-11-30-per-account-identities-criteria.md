@@ -2909,8 +2909,21 @@ carrier: that outcome is named). The carrier has these properties:
      on one (9.3), or C closes undecided (9.5) before the point is
      reached; the disposition says which, as the reason it gives (changed
      in the split's minors: "because no candidate C can still choose
-     would rely on such an arm", which named the first case alone). On
-     any disposition but the owner's acceptance, each served arm's B
+     would rely on such an arm", which named the first case alone).
+     DF7 may also close administratively, as part of closing C on a valid
+     bounded no-go (9.4), where the DF7 decision was never reached. In
+     the disposition, record the no-go's ground and bounds, identify any
+     shared-binding served-arm scope outside the exclusion the no-go
+     records, and link the open IC18.5 issue. Record the evidence or
+     decision needed to reopen that scope in both the DF7 disposition and
+     the IC18.5 issue. DF1c's design says how that unresolved scope
+     reaches a later DF7 decision. Served-arm authorisation still
+     requires the owner's acceptance of the applicable supersession.
+     (Changed in the DF7 bounded-no-go closure correction: the previous
+     list ended with "or C closes undecided (9.5) before the point is
+     reached". It gave no administrative reason for a bounded no-go
+     before the DF7 decision with served-arm scope outside the exclusion.)
+     On any disposition but the owner's acceptance, each served arm's B
      issue that DF7's issue blocks and that is still open is closed "not
      run", with that disposition as its reason and what IC18.4 or UD3
      keeps for it on those outcomes, before DF7's issue closes; and one
