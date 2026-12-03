@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/wait.h>
@@ -31,6 +32,16 @@ static int completed(pid_t helper)
     return done == helper && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+static int awaiting_release(int gate)
+{
+    struct pollfd request = { .fd = gate, .events = POLLIN };
+    int count;
+    do {
+        count = poll(&request, 1, 0);
+    } while (count < 0 && errno == EINTR);
+    return count == 0;
+}
+
 /* Keep our PID live until the privileged helper has used it. */
 int main(int argc, char **argv)
 {
@@ -38,7 +49,7 @@ int main(int argc, char **argv)
         return 125;
     int gate = descriptor(argv[1]);
     int ready = descriptor(argv[2]);
-    if (gate < 0 || ready < 0 || gate == ready)
+    if (gate < 0 || ready < 0 || gate == ready || !awaiting_release(gate))
         return 125;
     char pid[32];
     int length = snprintf(pid, sizeof pid, "%ld\n", (long)getpid());
@@ -57,12 +68,12 @@ int main(int argc, char **argv)
             (input[0] != STDIN_FILENO && close(input[0]) != 0) || sink < 0 ||
             dup2(sink, STDOUT_FILENO) < 0 || (sink != STDOUT_FILENO && close(sink) != 0))
             _exit(125);
-        execl("/usr/bin/sudo", "sudo", "-n", "/usr/bin/timeout", "--signal=KILL", "5s",
+        execl("/usr/bin/sudo", "sudo", "-n", "/usr/bin/timeout", "--foreground", "--signal=KILL", "5s",
               "/usr/bin/tee", "--", argv[3], (char *)NULL);
         _exit(125);
     }
     int closed = close(input[0]);
-    if (!completed(helper) || closed != 0)
+    if (!completed(helper) || closed != 0 || !awaiting_release(gate))
         return 125;
 
     /* Check that a fresh sudo invocation stays inside the owning group. */
@@ -70,10 +81,14 @@ int main(int argc, char **argv)
     if (helper < 0)
         return 125;
     if (helper == 0) {
-        if (close(gate) != 0 || close(ready) != 0)
+        int input_null = open("/dev/null", O_RDONLY);
+        if (close(gate) != 0 || close(ready) != 0 || input_null < 0 ||
+            dup2(input_null, STDIN_FILENO) < 0 ||
+            (input_null != STDIN_FILENO && close(input_null) != 0))
             _exit(125);
-        execl("/usr/bin/sudo", "sudo", "-n", "/usr/bin/timeout", "--signal=KILL", "5s",
-              "/bin/sh", "-c", "IFS= read -r group < /proc/self/cgroup && [ \"$group\" = \"$1\" ]",
+        execl("/usr/bin/sudo", "sudo", "-n", "/usr/bin/timeout", "--foreground", "--signal=KILL", "5s",
+              "/bin/sh", "-c", "IFS= read -r group < /proc/self/cgroup || exit 1; "
+              "case \"$group\" in \"$1\") exit 0;; *) exit 1;; esac",
               "sh", argv[4], (char *)NULL);
         _exit(125);
     }

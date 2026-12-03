@@ -189,14 +189,15 @@ def scoped_handling(layout):
         with selected_environment(names):
             return bounded_process(argv, layout, None, deadline, elevated=True)
     if kind == "restricted-v6":
-        from a1_timeout import owned_name
+        from a1_timeout import SERVICE_START_SECONDS, SERVICE_STOP_SECONDS, owned_name
         binary = compile_test(layout.work, target_args(layout.manifest.context)[1])
         user = command(["id", "-un"], layout.work, capture_output=True).stdout.decode("ascii").strip()
         service = owned_name() + ".service"
         deadline = 300
-        argv = ["sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+        argv = ["sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe",
                 f"--unit={service}", "-p", f"RuntimeMaxSec={deadline}s",
-                "-p", "TimeoutStartSec=10s", "-p", "TimeoutStopSec=5s", "-p", "KillMode=control-group",
+                "-p", f"TimeoutStartSec={SERVICE_START_SECONDS}s", "-p", f"TimeoutStopSec={SERVICE_STOP_SECONDS}s",
+                "-p", "KillMode=control-group",
                 "-p", f"User={user}", "-p", "RestrictAddressFamilies=~AF_INET6",
                 str(binary), "--exact", "stage_a_observes_nextest_context"]
     elif kind in ("namespace-v6only-zero", "namespace-v6only-one"):

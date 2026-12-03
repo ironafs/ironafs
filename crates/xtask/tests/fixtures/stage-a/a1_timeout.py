@@ -15,8 +15,15 @@ from fixtures import FixtureError, match, small_regular_file
 
 CGROUP = Path("/sys/fs/cgroup")
 MANAGER = "/usr/bin/systemctl"
-SETUP_SECONDS = 10
+SETUP_SECONDS = 20
+SETUP_CANCEL_SECONDS = 15
 CLEANUP_SECONDS = 5
+CONTROL_SECONDS = 5
+CONTROL_GRACE_SECONDS = 5
+SERVICE_START_SECONDS = 10
+SERVICE_STOP_SECONDS = 5
+SERVICE_STOP_CONTROL_SECONDS = 15
+SERVICE_CLIENT_GRACE_SECONDS = 15
 
 
 def reap_group(process):
@@ -27,22 +34,26 @@ def reap_group(process):
     process.wait(timeout=CLEANUP_SECONDS)
 
 
-def control(argv, data=None, elevated=False, capture=False):
-    if elevated:
-        argv = ["/usr/bin/sudo", "-n", "/usr/bin/timeout", "--signal=KILL", "5s", *argv]
+def control(argv, data=None, root_seconds=None, capture=False):
+    if root_seconds is not None:
+        argv = ["/usr/bin/sudo", "-n", "/usr/bin/timeout", "--foreground", "--signal=KILL",
+                f"{root_seconds}s", *argv]
+    seconds = (root_seconds if root_seconds is not None else CONTROL_SECONDS) + CONTROL_GRACE_SECONDS
     process = subprocess.Popen(argv, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
                                stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, start_new_session=True)
     try:
-        output, _ = process.communicate(data, timeout=SETUP_SECONDS)
+        output, _ = process.communicate(data, timeout=seconds)
     except subprocess.TimeoutExpired:
+        if root_seconds is not None:
+            raise FixtureError("privileged hosted control did not settle") from None
         reap_group(process)
         raise
     return process.returncode, output
 
 
-def require_control(argv, data=None):
-    if control(argv, data, elevated=True)[0] != 0:
+def require_control(argv, data=None, seconds=CONTROL_SECONDS):
+    if control(argv, data, root_seconds=seconds)[0] != 0:
         raise FixtureError("hosted cleanup control failed")
 
 
@@ -92,9 +103,11 @@ def prepare_gate(layout):
 
 
 def launch_gated(argv, layout, env, timeout, log, group, ready):
-    gate, release = os.pipe()
+    gate = release = None
     process = None
+    released = False
     try:
+        gate, release = os.pipe()
         confirmation, notify = os.pipe()
         try:
             membership = "0::/" + str(group.relative_to(CGROUP))
@@ -112,25 +125,29 @@ def launch_gated(argv, layout, env, timeout, log, group, ready):
                 raise FixtureError("hosted containment gate or sudo membership could not be verified")
         finally:
             os.close(confirmation)
+        released = True
         ready()
         os.write(release, b"1")
         try:
-            status = process.wait(timeout=timeout)
-            return status, status < 0
+            return process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            return 124, True
+            return 124
     finally:
         if gate is not None:
             os.close(gate)
-        os.close(release)
-        try:
-            if populated(group):
-                require_control(["/usr/bin/tee", "--", str(group / "cgroup.kill")], b"1\n")
-            wait_empty(group)
-        finally:
-            if process is not None:
-                # Before release the gate must retain its PID until its attach helper exits.
-                process.wait(timeout=CLEANUP_SECONDS)
+        if release is not None:
+            os.close(release)
+        if process is not None and not released:
+            # EOF cancels setup. Reap the gate before inspecting or removing
+            # the cgroup: its attach helper may still be holding the gate PID.
+            if process.wait(timeout=SETUP_CANCEL_SECONDS) < 0:
+                raise FixtureError("hosted containment gate exited before verifying helper settlement")
+        if populated(group):
+            require_control(["/usr/bin/tee", "--", str(group / "cgroup.kill")], b"1\n")
+        if process is not None and released:
+            process.wait(timeout=CLEANUP_SECONDS)
+        wait_empty(group)
+        require_control(["/usr/bin/rmdir", "--", str(group)])
 
 
 def bounded_hosted(argv, layout, env, timeout, elevated=False, service=None):
@@ -149,31 +166,35 @@ def bounded_hosted(argv, layout, env, timeout, elevated=False, service=None):
 def bounded_elevated(argv, layout, env, timeout, log, service):
     group = current_cgroup("self") / owned_name()
     service_cgroup = CGROUP / "system.slice" / service if service else None
-    if service and (service_cgroup.exists() or manager_state(service, service_cgroup) != (True, True)):
-        raise FixtureError("hosted service name is already in use")
+    if service:
+        fields = manager_state(service, service_cgroup)
+        if service_cgroup.exists() or fields["LoadState"] != "not-found" or not service_stopped(fields):
+            raise FixtureError("hosted service name is already in use")
+        # Let the manager settle its own deadline before cancelling its client.
+        timeout += SERVICE_START_SECONDS + SERVICE_STOP_SECONDS + SERVICE_CLIENT_GRACE_SECONDS
     require_control(["/usr/bin/mkdir", "--", str(group)])
+    if populated(group):
+        raise FixtureError("hosted cgroup could not be qualified")
+    if not (group / "cgroup.kill").is_file():
+        require_control(["/usr/bin/rmdir", "--", str(group)])
+        raise FixtureError("hosted cgroup does not support group termination")
     release_attempted = False
-    launch_uncertain = True
+    status = None
 
     def ready():
         nonlocal release_attempted
         release_attempted = True
 
     try:
-        if populated(group) or not (group / "cgroup.kill").is_file():
-            raise FixtureError("hosted cgroup could not be qualified")
-        status, launch_uncertain = launch_gated(argv, layout, env, timeout, log, group, ready)
-        return status
+        status = launch_gated(argv, layout, env, timeout, log, group, ready)
     finally:
-        try:
-            if service and release_attempted:
-                confirm_service_stop(service, service_cgroup, launch_uncertain)
-        finally:
-            require_control(["/usr/bin/rmdir", "--", str(group)])
+        if service and release_attempted:
+            status = confirm_service_stop(service, service_cgroup, status)
+    return status
 
 
 def manager_state(service, group):
-    properties = ("LoadState", "ActiveState", "Job", "ControlGroup")
+    properties = ("LoadState", "ActiveState", "Job", "ControlGroup", "Result")
     query = [MANAGER, "--system", "--no-pager", "--all", "show",
              *(f"--property={key}" for key in properties), "--", service]
     status, output = control(query, capture=True)
@@ -183,24 +204,35 @@ def manager_state(service, group):
             or fields["LoadState"] not in ("loaded", "not-found")
             or fields["ControlGroup"] not in ("", "/" + str(group.relative_to(CGROUP)))):
         raise FixtureError("hosted transient service state could not be verified")
+    return fields
+
+
+def service_stopped(fields):
+    return fields["ActiveState"] in ("inactive", "failed") and not fields["Job"]
+
+
+def confirm_service_stop(service, group, status):
+    fields = manager_state(service, group)
     missing = fields["LoadState"] == "not-found"
-    stopped = fields["ActiveState"] in ("inactive", "failed") and not fields["Job"]
-    return missing, stopped
-
-
-def confirm_service_stop(service, group, launch_uncertain):
-    missing, stopped = manager_state(service, group)
-    # --collect may remove a finished unit. If the launcher was killed and
-    # the manager has no unit to stop, its start request could be in flight.
-    if missing and launch_uncertain:
+    if missing and status != 0:
+        # A successful --wait may be collected. An absent unit after an
+        # interrupted or failed client may still have a start in flight.
         raise FixtureError("hosted transient service launch could not be resolved")
-    if not missing and (launch_uncertain or not stopped):
-        require_control([MANAGER, "--system", "stop", "--", service])
-        _, stopped = manager_state(service, group)
-    if not stopped:
+    result = fields["Result"]
+    pending = not service_stopped(fields)
+    if not missing and pending:
+        require_control([MANAGER, "--system", "--no-pager", "--no-ask-password", "stop", "--", service],
+                        seconds=SERVICE_STOP_CONTROL_SECONDS)
+        fields = manager_state(service, group)
+    if not service_stopped(fields):
         raise FixtureError("hosted transient service is still active")
     try:
         wait_empty(group)
     except FileNotFoundError:
         if group.exists():
             raise
+    if fields["ActiveState"] == "failed":
+        require_control([MANAGER, "--system", "--no-pager", "--no-ask-password", "reset-failed", "--", service])
+    if pending and status == 0:
+        raise FixtureError("hosted transient service client returned before the service stopped")
+    return 124 if result == "timeout" else status

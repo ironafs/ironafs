@@ -119,13 +119,18 @@ before exec. The FUSE command retains its inner
 20-second timeout and the driver retains the 25-second handling deadline.
 
 On return or timeout the driver kills remaining members of its own cgroup,
-verifies that the cgroup is empty, and reaps the launcher before publishing
-an observation. The restricted IPv6 command also uses a uniquely named
-transient service, with a 300-second manager runtime and bounded start and
-stop. The driver verifies that the exact service has no pending job or
-remaining workload. An unresolved attach, stop or late start aborts the
-job. Setup and cleanup commands have bounded waits, and the existing
-handling deadlines still apply.
+reaps the launcher, and verifies that the cgroup is empty before publishing
+an observation. If setup is cancelled, the driver closes the gate and
+waits for the launcher and its helpers before checking or removing the
+group. An unresolved helper leaves its group in place and aborts the job.
+
+The restricted IPv6 service retains its 300-second manager runtime. The
+driver allows separate time for manager startup, shutdown and client
+reaping. It verifies that the exact service has no pending job or
+remaining workload. It retains failed units until it can check the
+manager result, then clears the owned unit's failed state. An absent unit
+after an interrupted or failed client leaves the launch unresolved and
+aborts the job.
 
 The Miri subcase remains open. Its default interpreter isolation changes
 host file and environment access, and this fixture's native child observer
