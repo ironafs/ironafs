@@ -110,30 +110,40 @@ def selected_fixture_variables(layout):
     }
 
 
+def selected_lookup_environment(layout):
+    manifest = layout.manifest
+    values = {}
+    if manifest.phase != "deciding":
+        control = layout.root / "control-home"
+        values.update(HOME=str(control), XDG_CONFIG_HOME=str(control / "xdg"))
+        values["GIT_CONFIG_GLOBAL"] = None
+    if manifest.git_variant == "explicit":
+        values["GIT_CONFIG_GLOBAL"] = str(layout.protected / "explicit.gitconfig")
+    return values
+
+
 @contextmanager
-def select(layout):
+def select(layout, *, login_home=None):
     manifest = layout.manifest
     admitted = manifest.admitted
     protected = manifest.protected
     # Preserve the deciding run's inherited environment. Only the named control
     # setting changes the lookup root, and only this variant selects a Git file.
     selected_vars = {}
+    lookup = selected_lookup_environment(layout)
     if manifest.phase != "deciding":
         inherited_home = Path.home()
         if "CARGO_HOME" not in os.environ:
             selected_vars["CARGO_HOME"] = str(inherited_home / ".cargo")
         if "RUSTUP_HOME" not in os.environ:
             selected_vars["RUSTUP_HOME"] = str(inherited_home / ".rustup")
-        control = layout.root / "control-home"
-        control.mkdir(mode=0o700)
-        selected_vars.update(HOME=str(control), XDG_CONFIG_HOME=str(control / "xdg"))
-        selected_vars["GIT_CONFIG_GLOBAL"] = None
-    home = Path(selected_vars.get("HOME") or Path.home())
+        Path(lookup["HOME"]).mkdir(mode=0o700)
+    selected_vars.update(lookup)
+    home = Path(lookup.get("HOME") or login_home or Path.home())
     if not home.is_absolute():
         raise FixtureError("home is not absolute")
-    selected_git = layout.protected / "explicit.gitconfig"
     if manifest.git_variant == "explicit":
-        selected_vars["GIT_CONFIG_GLOBAL"] = str(selected_git)
+        selected_git = Path(lookup["GIT_CONFIG_GLOBAL"])
     elif manifest.git_variant == "global":
         selected_git = home / ".gitconfig"
     elif manifest.git_variant == "xdg":

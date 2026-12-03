@@ -6,13 +6,14 @@
 import argparse
 from datetime import datetime, timezone
 import os
+import pwd
 import shutil
 import signal
 import subprocess
 import sys
 from pathlib import Path
 
-from controls import select, selected_environment, selected_fixture_variables
+from controls import select, selected_environment, selected_fixture_variables, selected_lookup_environment
 from fixtures import FixtureError, Layout, Manifest, ProbeInput, read_json, small_regular_file, stable_json, write_new
 from fuse_context import PRIVILEGES, compile_test, isolated_test, mount_kind, selected_case
 from instrument import install
@@ -197,6 +198,11 @@ def scoped_handling(layout):
         # Manifest.read admits only fixed-format synthetic markers. Each explicit
         # assignment is a single argument and the service command follows --.
         variables = [f"--setenv={name}={value}" for name, value in selected_fixture_variables(layout).items()]
+        for name, value in selected_lookup_environment(layout).items():
+            if value is None:
+                variables.extend(("-p", f"UnsetEnvironment={name}"))
+            else:
+                variables.append(f"--setenv={name}={value}")
         argv = ["sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe",
                 f"--unit={service}", "-p", f"RuntimeMaxSec={deadline}s",
                 "-p", f"TimeoutStartSec={SERVICE_START_SECONDS}s", "-p", f"TimeoutStopSec={SERVICE_STOP_SECONDS}s",
@@ -337,8 +343,13 @@ def execute(manifest_path, repository, base_repository):
     if manifest.venue == "a1" and context_kind(manifest.context) in A1_ELEVATED_KINDS:
         from a1_timeout import prepare_gate
         prepare_gate(layout)
+    # User= selects the current effective account. Stage the ordinary service's
+    # admitted relative witness there without overriding the service's HOME.
+    login_home = None
+    if manifest.venue == "a1" and manifest.phase == "deciding" and context_kind(manifest.context) == "restricted-v6":
+        login_home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
     start = datetime.now(timezone.utc).isoformat()
-    with select(layout):
+    with select(layout, login_home=login_home):
         if mount_kind(manifest.context) in PRIVILEGES:
             status = isolated_test(layout, lambda argv, target, env, timeout:
                                    bounded_process(argv, target, env, timeout, elevated=True))

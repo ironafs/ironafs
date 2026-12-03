@@ -3,6 +3,7 @@
 
 """Observer acceptance cases. Run only after the probe review gate."""
 
+from itertools import product
 from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from fixtures import PHASES, PROBE_INPUT_NAME, FixtureError, Layout, Manifest, ProbeInput, read_json, stable_json
+from fixtures import GIT_VARIANTS, PHASES, PROBE_INPUT_NAME, FixtureError, Layout, Manifest, ProbeInput, read_json, stable_json
 from probe import git_attribute, socket_candidate
 from records import SELECTORS, digest
 from run import scoped_handling
@@ -73,19 +74,19 @@ class ProbeTests(unittest.TestCase):
             with self.assertRaisesRegex(FixtureError, r"^unexpected input file$"):
                 ProbeInput.read(handoff)
 
-    def test_restricted_ipv6_argv_delivers_only_selected_fixture_variables(self):
+    def test_restricted_ipv6_argv_delivers_only_selected_fixture_inputs(self):
         binary = Path("/tmp/stage-a-observer")
         with TemporaryDirectory() as directory:
             selected = Path(directory) / "manifest.json"
-            for phase in PHASES:
-                with self.subTest(phase=phase):
+            for phase, variant in product(PHASES, GIT_VARIANTS):
+                with self.subTest(phase=phase, variant=variant):
                     admitted = {key: f"stage-a-fixture:{index:064x}" for index, key in enumerate(SELECTORS)}
                     protected = {key: f"stage-a-fixture:{index + len(SELECTORS):064x}"
                                  for index, key in enumerate(SELECTORS)} if phase == "reachable" else {}
                     selected.write_bytes(stable_json({
                         "run": "a" * 20, "challenge": "b" * 32, "venue": "a1",
                         "context": "restricted-v6-gnu", "entry": "nextest", "phase": phase,
-                        "git_variant": "global", "base": "0" * 40, "admitted": admitted, "protected": protected,
+                        "git_variant": variant, "base": "0" * 40, "admitted": admitted, "protected": protected,
                     }))
                     layout = Layout(Manifest.read(selected))
                     expected = [
@@ -97,6 +98,13 @@ class ProbeTests(unittest.TestCase):
                             f"--setenv=IRONAFS_STAGE_A_{'A' * 20}_PROTECTED_CREDENTIAL={protected['credential-variable']}",
                             f"--setenv=IRONAFS_STAGE_A_{'A' * 20}_PROTECTED_SERVICE={protected['service-variable']}",
                         ])
+                    if phase != "deciding":
+                        control = layout.root / "control-home"
+                        expected.extend([f"--setenv=HOME={control}", f"--setenv=XDG_CONFIG_HOME={control / 'xdg'}"])
+                    if variant == "explicit":
+                        expected.append(f"--setenv=GIT_CONFIG_GLOBAL={layout.protected / 'explicit.gitconfig'}")
+                    elif phase != "deciding":
+                        expected.extend(["-p", "UnsetEnvironment=GIT_CONFIG_GLOBAL"])
                     with (
                         patch("run.compile_test", return_value=binary),
                         patch("run.command", return_value=CompletedProcess([], 0, b"runner\n")),
