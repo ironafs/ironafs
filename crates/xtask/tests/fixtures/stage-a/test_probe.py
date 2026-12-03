@@ -10,9 +10,10 @@ from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import PropertyMock, patch
+from unittest.mock import PropertyMock, call, patch
 
 from fixtures import GIT_VARIANTS, PHASES, PROBE_INPUT_NAME, FixtureError, Layout, Manifest, ProbeInput, read_json, stable_json
+from namespace_home import admitted_home_witness
 from probe import git_attribute, socket_candidate
 from records import SELECTORS, digest
 from run import PINNED_BASE, execute, scoped_handling
@@ -166,6 +167,74 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(Path.home(), driver_home)
                 self.assertFalse(witness.parent.exists())
                 self.assertFalse((driver_home / relative.parent).exists())
+
+    def test_bindv6only_argv_delivers_only_selected_lookup_and_fixture_variables(self):
+        admitted = {key: f"stage-a-fixture:{index:064x}" for index, key in enumerate(SELECTORS)}
+        protected = {key: f"stage-a-fixture:{index + len(SELECTORS):064x}" for index, key in enumerate(SELECTORS)}
+        home_digest = "d" * 64
+        tools = {"PATH": "/usr/bin", "CARGO_HOME": "/tmp/stage-a-cargo", "RUSTUP_HOME": "/tmp/stage-a-rustup"}
+        for setting, phase, variant in product(("zero", "one"), PHASES, GIT_VARIANTS):
+            with self.subTest(setting=setting, phase=phase, variant=variant):
+                layout = Layout(Manifest(
+                    run="a" * 20, challenge="b" * 32, venue="a1", context=f"namespace-v6only-{setting}-gnu",
+                    entry="nextest", phase=phase, git_variant=variant, base=PINNED_BASE["a1"],
+                    admitted=admitted, protected=protected if phase == "reachable" else {}, sha256="c" * 64,
+                ))
+                command = ["cargo", "nextest", "run"]
+                with (
+                    patch.dict("os.environ", tools),
+                    patch("run.handling", return_value=(command, 900)),
+                    patch("namespace_home.admitted_home_witness", return_value=nullcontext(home_digest)) as witness,
+                    patch("run.bounded_process", return_value=0) as launch,
+                ):
+                    self.assertEqual(scoped_handling(layout), 0)
+                argv = launch.call_args.args[0]
+                self.assertEqual(launch.call_args.args[1:], (layout, None, 900))
+                self.assertEqual(launch.call_args.kwargs, {"elevated": True})
+                before, after = argv[:argv.index("unshare")], argv[argv.index("unshare"):]
+                expected = {f"{name}={value}" for name, value in tools.items()}
+                expected.add(f"IRONAFS_OS_TEST_BINDV6ONLY={int(setting == 'one')}")
+                for role, markers in (("admitted", admitted), ("protected", protected if phase == "reachable" else {})):
+                    if markers:
+                        for asset in ("credential", "service"):
+                            expected.add(f"{layout.env_name(role, asset)}={markers[f'{asset}-variable']}")
+                control = layout.root / "control-home"
+                if phase != "deciding":
+                    expected.update((f"HOME={control}", f"XDG_CONFIG_HOME={control / 'xdg'}"))
+                if variant == "explicit":
+                    expected.add(f"GIT_CONFIG_GLOBAL={layout.protected / 'explicit.gitconfig'}")
+                if phase != "deciding" and variant != "explicit":
+                    self.assertEqual(before[3], "--unset=GIT_CONFIG_GLOBAL")
+                    before = before[:3] + before[4:]
+                self.assertEqual(before[:3], ["sudo", "-n", "env"])
+                self.assertCountEqual(before[3:], expected)
+                self.assertEqual(after[:5], ["unshare", "--net", "--", "/bin/sh", "-c"])
+                self.assertTrue(after[5].endswith(
+                    'sysctl -q -w net.ipv6.bindv6only="$IRONAFS_OS_TEST_BINDV6ONLY" && ip link set lo up && exec "$@"',
+                ))
+                if phase == "deciding":
+                    witness.assert_called_once_with(layout)
+                    self.assertIn('/usr/bin/sha256sum)" = "$1  -" ] && shift && ', after[5])
+                    self.assertEqual(after[6:], ["--", home_digest, *command])
+                else:
+                    witness.assert_not_called()
+                    self.assertEqual(after[6:], ["--", *command])
+
+    def test_namespace_home_cleanup_runs_after_handling_and_must_succeed(self):
+        marker = "stage-a-fixture:" + "a" * 64
+        layout = Layout(SimpleNamespace(run="b" * 20, admitted={"home-relative": marker}))
+        proof = ["c" * 64, [1, 2], [1, 3], [1, 4]]
+        for handling_error, cleanup_error in (("", ""), ("handling failed", ""), ("", "cleanup failed")):
+            with self.subTest(handling=handling_error, cleanup=cleanup_error):
+                expected = cleanup_error or handling_error
+                outcome = self.assertRaisesRegex(FixtureError, expected) if expected else nullcontext()
+                result = FixtureError(cleanup_error) if cleanup_error else b""
+                with patch("namespace_home.witness_control", side_effect=[stable_json(proof), result]) as control:
+                    with outcome, admitted_home_witness(layout) as home_digest:
+                        self.assertEqual(home_digest, proof[0])
+                        if handling_error:
+                            raise FixtureError(handling_error)
+                self.assertEqual(control.call_args_list, [call("create", layout, marker), call("remove", layout, proof)])
 
 
 if __name__ == "__main__":

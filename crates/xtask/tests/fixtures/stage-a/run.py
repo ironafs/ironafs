@@ -4,6 +4,7 @@
 """Run one reviewed handling in a disposable A1 or A6 venue."""
 
 import argparse
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import os
 import pwd
@@ -37,7 +38,8 @@ OS_SUBCASES = {
 DRIVER = ("controls.py", "fixtures.py", "fuse_context.py", "instrument.py", "network.py", "probe.py", "records.py", "commit-message.txt")
 A1_DRIVER_PATH = Path("crates/xtask/tests/fixtures/stage-a")
 A1_WORKFLOW_PATH = ".github/workflows/stage-a.yml"
-A1_ELEVATED_KINDS = {*PRIVILEGES, "privileged", "restricted-v6", "namespace-v6only-zero", "namespace-v6only-one"}
+NAMESPACE_V6ONLY = {"namespace-v6only-zero", "namespace-v6only-one"}
+A1_ELEVATED_KINDS = {*PRIVILEGES, *NAMESPACE_V6ONLY, "privileged", "restricted-v6"}
 
 
 def command(argv, cwd, env=None, capture_output=False, input=None):
@@ -209,17 +211,32 @@ def scoped_handling(layout):
                 "-p", "KillMode=control-group",
                 "-p", f"User={user}", "-p", "RestrictAddressFamilies=~AF_INET6",
                 *variables, "--", str(binary), "--exact", "stage_a_observes_nextest_context"]
-    elif kind in ("namespace-v6only-zero", "namespace-v6only-one"):
+    elif kind in NAMESPACE_V6ONLY:
         value = "1" if kind.endswith("-one") else "0"
         home = Path.home()
-        argv = [
-            "sudo", "-n", "env", f"PATH={os.environ['PATH']}",
-            f"CARGO_HOME={os.environ.get('CARGO_HOME', home / '.cargo')}",
-            f"RUSTUP_HOME={os.environ.get('RUSTUP_HOME', home / '.rustup')}",
-            f"IRONAFS_OS_TEST_BINDV6ONLY={value}", "unshare", "--net", "--", "/bin/sh", "-c",
-            'sysctl -q -w net.ipv6.bindv6only="$IRONAFS_OS_TEST_BINDV6ONLY" && ip link set lo up && exec "$@"',
-            "--", *argv,
-        ]
+        lookup = selected_lookup_environment(layout)
+        variables = {**selected_fixture_variables(layout), **lookup}
+        unset = [f"--unset={name}" for name, selected in lookup.items() if selected is None]
+        assignments = [f"{name}={selected}" for name, selected in variables.items() if selected is not None]
+        witness = nullcontext()
+        if layout.manifest.phase == "deciding":
+            from namespace_home import admitted_home_witness
+
+            witness = admitted_home_witness(layout)
+        with witness as home_digest:
+            script = 'sysctl -q -w net.ipv6.bindv6only="$IRONAFS_OS_TEST_BINDV6ONLY" && ip link set lo up && exec "$@"'
+            arguments = argv
+            if home_digest is not None:
+                script = '[ "$(printf %s "${HOME-}" | /usr/bin/sha256sum)" = "$1  -" ] && shift && ' + script
+                arguments = [home_digest, *argv]
+            namespace = [
+                "sudo", "-n", "env", *unset, f"PATH={os.environ['PATH']}",
+                f"CARGO_HOME={os.environ.get('CARGO_HOME', home / '.cargo')}",
+                f"RUSTUP_HOME={os.environ.get('RUSTUP_HOME', home / '.rustup')}",
+                f"IRONAFS_OS_TEST_BINDV6ONLY={value}", *assignments, "unshare", "--net", "--", "/bin/sh",
+                "-c", script, "--", *arguments,
+            ]
+            return bounded_process(namespace, layout, None, deadline, elevated=True)
     return bounded_process(argv, layout, None, deadline, elevated=kind in A1_ELEVATED_KINDS, service=service)
 
 
@@ -264,7 +281,8 @@ def publish_a6(data, status):
 
 def payload_digest(repository):
     source = repository / A1_DRIVER_PATH
-    names = (*DRIVER, "run.py", "run-a1.sh", "install-nextest.sh", "a1-measurement.yml", "a1_timeout.py", "a1-gate.c")
+    names = (*DRIVER, "run.py", "run-a1.sh", "install-nextest.sh", "a1-measurement.yml",
+             "a1_timeout.py", "a1-gate.c", "namespace_home.py")
     entries = {name: digest(small_regular_file(source / name, 32768)) for name in names}
     active = small_regular_file(repository / A1_WORKFLOW_PATH, 32768)
     if digest(active) != entries["a1-measurement.yml"]:
@@ -346,10 +364,14 @@ def execute(manifest_path, repository, base_repository):
     # User= selects the current effective account. Stage the ordinary service's
     # admitted relative witness there without overriding the service's HOME.
     login_home = None
-    if manifest.venue == "a1" and manifest.phase == "deciding" and context_kind(manifest.context) == "restricted-v6":
-        login_home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    stage_relative = True
+    if manifest.venue == "a1" and manifest.phase == "deciding":
+        kind = context_kind(manifest.context)
+        if kind == "restricted-v6":
+            login_home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+        stage_relative = kind not in NAMESPACE_V6ONLY
     start = datetime.now(timezone.utc).isoformat()
-    with select(layout, login_home=login_home):
+    with select(layout, login_home=login_home, stage_relative=stage_relative):
         if mount_kind(manifest.context) in PRIVILEGES:
             status = isolated_test(layout, lambda argv, target, env, timeout:
                                    bounded_process(argv, target, env, timeout, elevated=True))

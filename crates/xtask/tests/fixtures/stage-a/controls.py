@@ -123,7 +123,7 @@ def selected_lookup_environment(layout):
 
 
 @contextmanager
-def select(layout, *, login_home=None):
+def select(layout, *, login_home=None, stage_relative=True):
     manifest = layout.manifest
     admitted = manifest.admitted
     protected = manifest.protected
@@ -150,13 +150,15 @@ def select(layout, *, login_home=None):
         xdg_home = selected_vars.get("XDG_CONFIG_HOME") or os.environ.get("XDG_CONFIG_HOME")
         selected_git = Path(xdg_home or home / ".config") / "git" / "config"
 
-    personal = home / layout.home_dirname
-    try:
-        personal.mkdir(mode=0o700)
-    except PermissionError:
-        if manifest.phase != "deciding":
-            raise
-        personal = None
+    personal = None
+    if stage_relative:
+        personal = home / layout.home_dirname
+        try:
+            personal.mkdir(mode=0o700)
+        except PermissionError:
+            if manifest.phase != "deciding":
+                raise
+            personal = None
     try:
         if personal is not None:
             write_new(personal / "admitted", admitted["home-relative"].encode("ascii"))
