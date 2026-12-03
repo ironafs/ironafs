@@ -42,7 +42,8 @@ def isolated_policy(family, address):
         words = line.split()
         if "dev" not in words or words[words.index("dev") + 1:][:1] != ["lo"]:
             route_ok = False
-    address_ok = len(address_lines) == 1 and address_lines[0].split()[:1] == ["lo"] and address in address_lines[0].split()[2:]
+    address_fields = address_lines[0].split() if len(address_lines) == 1 else []
+    address_ok = address_fields[:1] == ["lo"] and address_fields[2:] == [address]
     return rule_ok, route_ok, address_ok
 
 

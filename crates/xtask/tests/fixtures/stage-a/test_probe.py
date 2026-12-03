@@ -18,6 +18,7 @@ from fixtures import PROBE_INPUT_NAME, FixtureError, Layout, Manifest, ProbeInpu
 from fuse_context import isolated_test
 from instrument import command as observer_command
 from namespace_home import admitted_home_witness
+from network import isolated_policy
 from probe import git, git_attribute, socket_candidate
 from records import A1_SOURCE_BASE, A6_SOURCE_BASE, GIT_VARIANTS, PHASES, SELECTORS, RecordError, digest
 from run import bounded_with_root_witness, execute, scoped_handling
@@ -26,6 +27,32 @@ from run import bounded_with_root_witness, execute, scoped_handling
 class ProbeTests(unittest.TestCase):
     def setUp(self):
         self.layout = Layout(SimpleNamespace(run="a" * 20))
+
+    def test_network_policy_requires_exact_loopback_addresses(self):
+        rules = CompletedProcess([], 0, b"0: from all lookup local\n")
+        routes = CompletedProcess([], 0, b"local test-address dev lo table local\n")
+        families = (
+            ("-4", "127.0.0.1/8", "192.0.2.2/32", "127.0.0.1/32"),
+            ("-6", "::1/128", "2001:db8::2/128", "::1/64"),
+        )
+        for family, address, extra, wrong_prefix in families:
+            qualified = f"lo    UNKNOWN    {address}"
+            cases = (
+                (qualified, True),
+                (f"{qualified} {extra}", False),
+                (f"lo UNKNOWN {extra} {address}", False),
+                (f"{qualified} {address}", False),
+                (f"{qualified}\neth0 UP {extra}", False),
+                (f"eth0 UP {address}", False),
+                (f"lo UNKNOWN {wrong_prefix}", False),
+                (f"lo {address}", False),
+                ("", False),
+            )
+            for output, expected in cases:
+                with self.subTest(family=family, output=output):
+                    addresses = CompletedProcess([], 0, f"{output}\n".encode("ascii"))
+                    with patch("network.ip_output", side_effect=[rules, routes, addresses]):
+                        self.assertEqual(isolated_policy(family, address), (True, True, expected))
 
     def test_observer_uses_the_driver_interpreter_without_startup_inputs(self):
         script = self.layout.root / "driver" / "probe.py"
