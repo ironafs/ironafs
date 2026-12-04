@@ -286,6 +286,13 @@ pub(crate) enum Rule {
     SupportOnDisk,
 }
 
+/// The declaration kinds covered by a crate's zero dependency rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DependencyScope {
+    All,
+    Production,
+}
+
 /// One broken rule.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Violation {
@@ -329,11 +336,12 @@ pub(crate) enum Violation {
         manifest: PathBuf,
         differences: Vec<String>,
     },
-    /// A crate that may have no dependencies has a dependency table.
+    /// The manifest declares a dependency within the crate's forbidden scope.
     DependencyTable {
         name: String,
         manifest: PathBuf,
         line: String,
+        scope: DependencyScope,
     },
     NoWorkspaceLints {
         name: String,
@@ -538,13 +546,22 @@ impl fmt::Display for Violation {
                 name,
                 manifest,
                 line,
-            } => write!(
-                formatter,
-                "{}: {name} has no dependencies in any table (ADR 0005, point 1.4, and, for \
-                 ironafs-disk's gate-only phase, ADR 0004, C4, point 3), but its manifest says \
-                 `{line}`",
-                manifest.display()
-            ),
+                scope,
+            } => match scope {
+                DependencyScope::All => write!(
+                    formatter,
+                    "{}: {name} has no dependencies in any table (ADR 0005, point 1.4, and, for \
+                     ironafs-disk's gate-only phase, ADR 0004, C4, point 3), but its manifest says \
+                     `{line}`",
+                    manifest.display()
+                ),
+                DependencyScope::Production => write!(
+                    formatter,
+                    "{}: {name} has no production dependencies (XDR specification, section 3, \
+                     point 6), but its manifest says `{line}`",
+                    manifest.display()
+                ),
+            },
             Self::NoWorkspaceLints { name, manifest } => write!(
                 formatter,
                 "{}: {name} does not inherit the workspace lints: write `[lints]` with \
@@ -1041,33 +1058,37 @@ fn own_lints_differences(workspace_manifest: &str, manifest: &str) -> Vec<String
         .collect()
 }
 
-/// The members of `names` that declare a dependency, as Cargo parsed their
-/// manifests.
-fn dependency_table_violations(workspace: &Workspace, names: &[&str]) -> Vec<Violation> {
+/// The members that declare a dependency in the scope they forbid, as Cargo
+/// parsed their manifests.
+fn dependency_table_violations(workspace: &Workspace, all_kinds: &[&str]) -> Vec<Violation> {
     let mut violations = Vec::new();
-    for member in workspace
-        .members
-        .iter()
-        .filter(|member| names.contains(&member.name.as_str()))
-    {
+    for member in &workspace.members {
+        let scope = if all_kinds.contains(&member.name.as_str()) {
+            DependencyScope::All
+        } else if member.name == "ironafs-xdr" {
+            DependencyScope::Production
+        } else {
+            continue;
+        };
+        // Cargo keeps declarations for every target, including optional
+        // dependencies, whatever the spelling of the manifest keys.
+        let Some(dependency) = metadata::declarations(workspace, member)
+            .iter()
+            .find(|dependency| scope == DependencyScope::All || dependency.kind != "dev")
+        else {
+            continue;
+        };
         let manifest = member.dir.join("Cargo.toml");
         let manifest = manifest
             .strip_prefix(&workspace.root)
             .unwrap_or(&manifest)
             .to_path_buf();
-        // Cargo's own reading of the manifest catches every declared
-        // dependency, however its key is spelled (an escaped quoted key
-        // included).
-        if let Some(line) = metadata::declarations(workspace, member)
-            .first()
-            .map(|dependency| format!("declares the {dependency}"))
-        {
-            violations.push(Violation::DependencyTable {
-                name: member.name.clone(),
-                manifest,
-                line,
-            });
-        }
+        violations.push(Violation::DependencyTable {
+            name: member.name.clone(),
+            manifest,
+            line: format!("declares the {dependency}"),
+            scope,
+        });
     }
     violations
 }
