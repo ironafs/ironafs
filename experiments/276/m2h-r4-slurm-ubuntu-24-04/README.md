@@ -58,13 +58,14 @@ times on both sides of the observation and reject a reused or exited PID
 as evidence of that process's live grouping. A TaskProlog-supplied job ID,
 its uid, or a job label alone does not establish membership. The launcher
 records issuer, thread, independent intended identity and ordering under a
-name unique to its requester PID. The administrator records each
-expected job label before release and reads all scoped PID tables for
-each sample. The ordinary issuer is independently bound to its transient
+name unique to its requester PID. The administrator verifies each held job's label and submitter against
+the scheduler before release. User event files announce the observation
+window. The observer's controller checks the actual process role, uid
+and stock PID tables independently before recording attribution. The ordinary issuer is independently bound to its transient
 unit's main PID. The administrator's read supplies a reference, while
 the confined observer's own read supplies visibility. Use the overlap
 sample to compare both live tasks and that ordinary issuer in the same
-window. Mark specific root-hook per-job attribution missing when the
+window, with administrator PID start times and cgroups on both sides. Mark specific root-hook per-job attribution missing when the
 stock PID tables cannot independently bind a hook to its allocation.
 
 Measure native hook latency and record the time to the first task or
@@ -110,8 +111,12 @@ gets a separate evidence directory. The fixture requests 256 MiB per job
 and uses a one-second backfill interval. Hold each job at submission until
 the administrator records its case by scheduler-assigned ID, then record
 its release time. Use that time for the matched launch comparison.
-Preserve the node state before reset
-and the grouping checks before cancelling any held job. A held job's
+Record the previous node state before stopping the daemons. Every case,
+including the baseline, uses fresh controller state and node spool
+directories on the same boot. Keep the previous case's state. Capture
+distinct snapshots at first observed running, completing, and terminal
+or held states, where observed. Record grouping checks before cancelling
+any held job. A held job's
 controller record is distinct from a live task or populated group.
 
 The membership sampling window is bounded by 160 scheduler samples at

@@ -30,8 +30,7 @@ if [[ "${1:-}" == prepare ]]; then
     for event in prolog epilog task-prolog batch task ordinary; do
         ln -s event.sh "$root/bin/$event"
     done
-    install -d -o slurm -g slurm -m 0750 /var/spool/m2h-controller
-    install -d -m 0755 /var/spool/m2h-node /etc/slurm
+    install -d -m 0755 /var/spool/m2h-controller /var/spool/m2h-node /etc/slurm
     printf '%s\n' 'CgroupPlugin=cgroup/v2' 'ConstrainCores=yes' > /etc/slurm/cgroup.conf
     chmod 0644 /etc/slurm/cgroup.conf
     observe > "$root/observer-preflight"
@@ -72,13 +71,22 @@ node="$(hostname -s)"
 printf 'case=%s utc=%s mode=stock-R4\n' "$mode" "$(date -u +%FT%TZ)"
 node_hardware="$(slurmd -C | awk '/^NodeName=/ {for(i=1;i<=NF;i++) if($i ~ /^(CPUs|Boards|SocketsPerBoard|CoresPerSocket|ThreadsPerCore)=/) printf "%s ",$i; exit}')"
 [[ "$node_hardware" == CPUs=* ]]
-# Single-use compute node and controller. The controller state survives case changes.
+# Use a fresh controller and spool for each case on this disposable node.
+if systemctl is-active --quiet slurmctld; then
+    previous_state="$(timeout 5 sinfo -h -N -o '%T')"
+    printf 'previous_node_state=%s\n' "$previous_state"
+    previous_jobs="$(timeout 5 squeue -h -o '%i')"
+    test -z "$previous_jobs"
+fi
+timeout 15 systemctl stop slurmd slurmctld
+install -d -o slurm -g slurm -m 0750 "/var/spool/m2h-controller/$mode"
+install -d -m 0755 "/var/spool/m2h-node/$mode"
 cat > /etc/slurm/slurm.conf <<CONF
 ClusterName=m2h
 SlurmctldHost=$node(127.0.0.1)
 SlurmUser=slurm
-StateSaveLocation=/var/spool/m2h-controller
-SlurmdSpoolDir=/var/spool/m2h-node
+StateSaveLocation=/var/spool/m2h-controller/$mode
+SlurmdSpoolDir=/var/spool/m2h-node/$mode
 AuthType=auth/munge
 SchedulerType=sched/backfill
 SchedulerParameters=bf_interval=1
@@ -108,18 +116,13 @@ case "$mode" in
 esac
 sha256sum /etc/slurm/{slurm,cgroup}.conf
 systemctl start munge
-systemctl restart slurmctld slurmd
+systemctl start slurmctld slurmd
 systemctl show slurmd -p Delegate -p ControlGroup -p NoNewPrivileges
 timeout 10 scontrol ping
 timeout 10 srun --version
 timeout 10 scontrol --version
 timeout 10 scontrol show config |
     awk '$1 ~ /^(SchedulerType|SchedulerParameters|SelectType|ProctrackType|TaskPlugin|Prolog|TaskProlog|Epilog|PrologFlags|PrologEpilogTimeout)$/'
-node_state="$(timeout 10 sinfo -h -N -o '%T')"
-printf 'node_before_reset=%s\n' "$node_state"
-case "$node_state" in
-    drain|drain\*|drained|drained\*|draining|draining\*) timeout 10 scontrol update "NodeName=$node" State=RESUME ;;
-esac
 timeout 10 sinfo -h -N -o '%T'
 for ((readiness=0; readiness<20; readiness++)); do
     [[ "$(timeout 3 sinfo -h -N -o '%T')" == idle ]] && break
@@ -127,7 +130,9 @@ for ((readiness=0; readiness<20; readiness++)); do
 done
 test "$(timeout 3 sinfo -h -N -o '%T')" = idle
 
-declare -a job_ids=()
+evidence=$case_dir/evidence
+declare -a job_ids=() job_labels=()
+submitter_uid="$(id -u m2h-submitter)"
 submit() {
     local label=$1 start job
     read -r start _ < /proc/uptime
@@ -138,6 +143,7 @@ submit() {
     printf '%s\n' "$mode" > "$root/jobs/$job"
     chmod 0644 "$root/jobs/$job"
     job_ids+=("$job")
+    job_labels+=("$label")
     printf 'submission time=%s label=%s job=%s\n' "$start" "$label" "$job"
 }
 samples=40
@@ -157,17 +163,58 @@ if [[ "$mode" == membership ]]; then
     printf 'ordinary_pid=%s\n' "$ordinary_pid"
     trap 'systemctl stop m2h-known m2h-ordinary' EXIT
 fi
-for job in "${job_ids[@]}"; do
+for idx in "${!job_ids[@]}"; do
+    job=${job_ids[$idx]}
+    label=${job_labels[$idx]}
     timeout 3 scontrol show job "$job" -o |
-        awk '{for(i=1;i<=NF;i++) if ($i ~ /^(JobId|JobName|UserId|JobState)=/) printf "%s ",$i; print ""}'
+        awk -v id="$job" -v name="$label" -v uid="$submitter_uid" '
+            { for (i=1;i<=NF;i++) {
+                if ($i=="JobId="id) job=1
+                if ($i=="JobName="name) label=1
+                if ($i ~ ("^UserId=[^(]+[(]"uid"[)]$")) issuer=1
+                if ($i=="JobState=PENDING") held=1
+            } }
+            END { if (job && label && issuer && held) print id, name; else exit 1 }
+        ' > "$evidence/submission.$job.record"
     read -r stamp _ < /proc/uptime
     printf 'release time=%s job=%s\n' "$stamp" "$job"
     timeout 5 scontrol release "$job"
 done
 
-evidence=$case_dir/evidence
-declare -A seen=() terminal_seen=()
-submitter_uid="$(id -u m2h-submitter)"
+declare -A seen=() phase_seen=() task_pids=()
+
+start_ticks() {
+    awk '{sub(/^.*\) /,""); print $20}' "/proc/$1/stat"
+}
+
+snapshot() {
+    local phase=$1 pid ticks group
+    shift
+    for pid in "$@"; do
+        ticks="$(start_ticks "$pid")" || return 1
+        group="$(cat "/proc/$pid/cgroup")" || return 1
+        [[ "$ticks" =~ ^[0-9]+$ && "$group" == 0::* ]] || return 1
+        printf 'snapshot %s %s %s %s\n' "$phase" "$pid" "$ticks" "$group"
+    done
+}
+
+record_phase() {
+    local job=$1 phase=$2 marker target marker_job expected actual
+    printf 'phase_snapshot time=%s job=%s phase=%s\n' "$stamp" "$job" "$phase"
+    timeout 3 find /sys/fs/cgroup -type d -name "job_$job" -print
+    for marker in "$case_dir"/{admin-events,user-events}/*.start; do
+        IFS=$'\t' read -r _ _ target _ marker_job _ < "$marker" || continue
+        [[ "$marker_job" == "$job" && "$target" =~ ^[1-9][0-9]*$ ]] || continue
+        read -r expected < "${marker%.start}.ticks" || continue
+        actual="$(start_ticks "$target" 2>/dev/null)" || actual=unavailable
+        if [[ "$actual" != "$expected" ]]; then
+            printf 'fixture_process pid=%s expected_ticks=%s observed_ticks=%s\n' "$target" "$expected" "$actual"
+            continue
+        fi
+        ps -p "$target" -o pid=,ppid=,euid=,comm= || true
+        ps --ppid "$target" -o pid=,ppid=,euid=,comm= || true
+    done
+}
 
 for ((sample=0; sample<samples; sample++)); do
     read -r stamp _ < /proc/uptime
@@ -177,21 +224,17 @@ for ((sample=0; sample<samples; sample++)); do
         record="$(timeout 3 scontrol show job "$job" -o |
             awk '{for(i=1;i<=NF;i++) if ($i ~ /^(JobId|JobName|JobState|Reason|ExitCode|StartTime|EndTime|BatchHost|NodeList)=/) printf "%s ",$i; print ""}')" || record=
         printf '%s\n' "$record"
+        phase=
         case "$record" in
-            *JobState=COMPLETING*|*JobState=COMPLETED*|*JobState=FAILED*|*launch_failed_requeued_held*)
-                if [[ -z "${terminal_seen[$job]:-}" ]]; then
-                    terminal_seen[$job]=1
-                    printf 'first_terminal_observation time=%s job=%s\n' "$stamp" "$job"
-                    timeout 3 find /sys/fs/cgroup -type d -name "job_$job" -print
-                    for marker in "$case_dir"/{admin-events,user-events}/*.start; do
-                        IFS=$'\t' read -r _ _ target _ marker_job _ < "$marker" || continue
-                        [[ "$marker_job" == "$job" && "$target" =~ ^[1-9][0-9]*$ ]] || continue
-                        ps -p "$target" -o pid=,ppid=,euid=,comm= || true
-                        ps --ppid "$target" -o pid=,ppid=,euid=,comm= || true
-                    done
-                fi
-                ;;
+            *launch_failed_requeued_held*) phase=HELD ;;
+            *JobState=COMPLETING*) phase=COMPLETING ;;
+            *JobState=COMPLETED*|*JobState=FAILED*|*JobState=CANCELLED*) phase=TERMINAL ;;
+            *JobState=RUNNING*) phase=RUNNING ;;
         esac
+        if [[ -n "$phase" && -z "${phase_seen[$job:$phase]:-}" ]]; then
+            phase_seen[$job:$phase]=1
+            record_phase "$job" "$phase"
+        fi
     done
     if [[ "$mode" == membership ]]; then
         for marker in "$case_dir"/{admin-events,user-events}/*.start; do
@@ -205,16 +248,28 @@ for ((sample=0; sample<samples; sample++)); do
                 printf 'independent_job=%s\n' "$job"
                 timeout 2 scontrol listpids "$job" || true
             done > "$tables" 2>&1
-            binding="$(awk -v pid="$pid" '$1==pid && $2 ~ /^[0-9]+$/ {print $2; exit}' "$tables")"
-            if [[ "$pid" == "$ordinary_pid" && "$kind" == ordinary ]]; then
+            read -r observed_parent issuer comm < <(ps -p "$pid" -o ppid=,euid=,comm=) || continue
+            comm=${comm##*/}
+            [[ "$kind" == "$comm" && "$parent" == "$observed_parent" ]] || continue
+            case "$comm" in
+                prolog|epilog) [[ "$parent" == "$(systemctl show slurmd -P MainPID)" ]] || continue ;;
+                task|task-prolog)
+                    parent_comm="$(ps -p "$parent" -o comm=)" || continue
+                    [[ "${parent_comm##*/}" == slurmstepd ]] || continue
+                    ;;
+            esac
+            binding="$(awk -v pid="$pid" -v role="$comm" '
+                $1==pid && $2 ~ /^[0-9]+$/ &&
+                ((role=="task" && $3=="0" && $4=="0") || (role=="task-prolog" && $4=="-")) {
+                    print $2
+                }
+            ' "$tables")"
+            intended=unavailable
+            if [[ "$pid" == "$ordinary_pid" && "$comm" == ordinary && "$issuer" == "$submitter_uid" ]]; then
                 intended=ordinary
-                issuer="$submitter_uid"
-            elif [[ "$binding" =~ ^[1-9][0-9]*$ ]]; then
+            elif [[ "$binding" =~ ^[1-9][0-9]*$ && "$issuer" == "$submitter_uid" &&
+                    -s "$evidence/submission.$binding.record" ]]; then
                 intended="job_$binding"
-                issuer="$submitter_uid"
-            else
-                intended=unavailable
-                issuer="$(ps -p "$pid" -o euid= | tr -d ' ' || true)"
             fi
             printf 'issuer=%s thread=%s intended=%s order=%s\n' "$issuer" "$pid" "$intended" "$stamp" \
                 > "$evidence/requester.$pid.record"
@@ -222,30 +277,31 @@ for ((sample=0; sample<samples; sample++)); do
                 set +e
                 cat "$marker"
                 ps -p "$pid,$parent" -o pid=,ppid=,euid=,comm=
-                awk '{print "admin_before_start_ticks=" $22}' "/proc/$pid/stat"
+                printf 'admin_before_start_ticks=%s\n' "$(start_ticks "$pid")"
                 cat "/proc/$pid/cgroup"
                 observe "$pid" "$known_pid"
                 printf 'observer_exit=%s\n' "$?"
-                awk '{print "admin_after_start_ticks=" $22}' "/proc/$pid/stat"
+                printf 'admin_after_start_ticks=%s\n' "$(start_ticks "$pid")"
             ) > "$evidence/$kind.$pid.sample" 2>&1 || true
-            if [[ "$kind" == task && -z "${seen[overlap]:-}" ]]; then
-                for peer in "$case_dir"/user-events/task.*.start; do
-                    [[ "$peer" != "$marker" ]] || continue
-                    IFS=$'\t' read -r _ _ peer_pid _ _ _ < "$peer"
-                    [[ "$peer_pid" =~ ^[1-9][0-9]*$ ]] || continue
-                    observe "$pid" "$peer_pid" "$ordinary_pid" "$known_pid" > "$evidence/overlap.sample"
-                    seen[overlap]=1
-                    break
-                done
+            if [[ "$comm" == task && "$intended" == job_* ]]; then
+                task_pids[$binding]=$pid
             fi
         done
+        if [[ -z "${seen[overlap]:-}" && "${#task_pids[@]}" == 2 ]]; then
+            pids=("${task_pids[${job_ids[0]}]}" "${task_pids[${job_ids[1]}]}" "$ordinary_pid")
+            if (snapshot before "${pids[@]}" &&
+                observe "${pids[@]}" "$known_pid" &&
+                snapshot after "${pids[@]}") > "$evidence/overlap.sample"; then
+                seen[overlap]=1
+            fi
+        fi
     fi
     sleep 0.3
 done
 
 for job in "${job_ids[@]}"; do
-    printf 'cleanup_before_cancel job=%s\n' "$job"
-    timeout 5 find /sys/fs/cgroup -type d -name "job_$job" -print
+    read -r stamp _ < /proc/uptime
+    record_phase "$job" BEFORE_CANCEL
     timeout 5 scontrol show job "$job" -o |
         awk '{for(i=1;i<=NF;i++) if ($i ~ /^(JobId|JobState|Reason|ExitCode)=/) printf "%s ",$i; print ""}' || true
     timeout 5 scancel "$job" || true

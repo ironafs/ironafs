@@ -20,6 +20,9 @@ case "$kind" in
     *) exit 2 ;;
 esac
 
+ticks="$(awk '{sub(/^.*\) /,""); print $20}' "/proc/$$/stat")"
+[[ "$ticks" =~ ^[0-9]+$ ]]
+printf '%s\n' "$ticks" > "$events/$kind.$$.ticks"
 read -r stamp _ < /proc/uptime
 printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$stamp" "$kind" "$$" "$PPID" "${SLURM_JOB_ID:-none}" "${SLURM_TASK_PID:-none}" \
@@ -31,7 +34,7 @@ case "$mode:$kind" in
     membership:task) sleep 24 ;;
     membership:ordinary) sleep 60 ;;
     slow-prolog:prolog|slow-task-prolog:task-prolog) sleep 1 ;;
-    timeout-prolog:prolog|timeout-epilog:epilog) sleep 8 ;;
+    timeout-prolog:prolog|timeout-epilog:epilog) exec /usr/bin/sleep 8 ;;
     fail-prolog:prolog|fail-task-prolog:task-prolog|fail-epilog:epilog) status=1 ;;
     fail-step-task-prolog:task-prolog)
         printf '%s\n' "${SLURM_STEP_ID:-unavailable}" > "$events/$kind.$$.step"
