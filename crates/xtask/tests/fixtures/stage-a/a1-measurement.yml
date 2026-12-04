@@ -23,7 +23,7 @@ env:
 
 jobs:
   native:
-    if: &measurement >-
+    if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.repo.full_name == github.repository &&
       github.event.pull_request.base.sha == '3c90e6b042bea559064519db6fa073f4026c5c7a' &&
@@ -41,7 +41,7 @@ jobs:
       IRONAFS_STAGE_A_HEAD: ${{ github.event.pull_request.head.sha }}
       IRONAFS_STAGE_A_RUNNER: ${{ matrix.runner }}
       IRONAFS_STAGE_A_CONTEXT: ${{ matrix.context }}
-    steps: &native-steps
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -70,23 +70,3 @@ jobs:
       - name: Run reviewed manifests for this runner and context
         id: run-reviewed-manifests
         run: bash "$STAGE_A_DRIVER/run-a1.sh" python3
-
-  core-and-fuzz:
-    if: *measurement
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            context: fuzz-replay
-          - runner: ubuntu-24.04-arm
-            context: fuzz-replay
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    permissions:
-      contents: read
-    env:
-      IRONAFS_STAGE_A_HEAD: ${{ github.event.pull_request.head.sha }}
-      IRONAFS_STAGE_A_RUNNER: ${{ matrix.runner }}
-      IRONAFS_STAGE_A_CONTEXT: ${{ matrix.context }}
-    steps: *native-steps
