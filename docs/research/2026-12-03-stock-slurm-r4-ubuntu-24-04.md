@@ -6,9 +6,10 @@
 **MEASURED, 2026-12-03 Pacific.** R4/M2h on one disposable Ubuntu 24.04
 AArch64 node. Under the all-jobs policy, a confined, unprivileged observer
 read distinct scheduler groups for two concurrent tasks from one account
-and distinguished both from an ordinary process of that account. The
-observer saw TaskProlog in each corresponding job's group at batch and
-task steps. Compute-node Prolog and Epilog were in the service cgroup.
+and distinguished both from an ordinary process of that account.
+Separate observer samples placed the independently identified batch and
+task-step TaskProlog processes in their respective job groups. Separate
+samples placed compute-node Prolog and Epilog in the service cgroup.
 Stock PID tables did not independently associate the concurrent root
 hooks with their individual jobs. [Approved experiment](https://github.com/ironafs/ironafs/issues/314)
 · [Reviewed procedure and evidence](../reviews/2026-12-03-314-stock-slurm.md)
@@ -64,7 +65,7 @@ observation under IC16.9.
 | --- | --- | --- | --- |
 | Membership | Both jobs ran in their distinct groups and completed. The ordinary control stayed outside both. | No prediction | Consistent for observed membership. Per-job root-hook association unrun. |
 | Baseline | Task marker at 1.02 s, completion at 1.26 s. | Agrees with successful control | Consistent |
-| Healthy | Task marker at 1.06 s. Prolog, batch and step TaskProlog, and Epilog were observed in that order. Job completed. | Agrees | Consistent |
+| Healthy | In order, Prolog, batch-bound TaskProlog, batch marker, task-step TaskProlog, task marker at 1.06 s, then Epilog. Job completed. | Agrees | Consistent |
 | Delayed Prolog | Task marker at 2.08 s after a one-second hook delay. Job completed. | No elapsed-time prediction | Consistent |
 | Prolog timeout | Requeued and held at 7.24 s. Node drained. No task marker. | Agrees | Consistent |
 | Prolog failure | Requeued and held at 1.26 s. Node drained. No task marker. | Agrees | Consistent |
