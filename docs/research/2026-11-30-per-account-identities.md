@@ -2644,6 +2644,42 @@ session keyring facts of §2.3 on inheritance and replacement, and that
 no keyring operation takes a pid (its facts 11 to 13, confirmed). The
 last is still a finding from absence on the pages read.
 
+**OP-17 source verification.** The controller checked the remaining
+propositions listed in the criteria's section 10 opening on 2026-12-03.
+The [verification record](../reviews/2026-12-03-276-op17-verification.md)
+gives the source and limit of each check and the round's closure.
+
+- The own-child guarantee in pidfd_open(2) has all three conditions in
+  section 2.9. An open descriptor to a dead process's proc entry does
+  not act on a replacement process. ESRCH remains the usual failure.
+- The systemd 262 lookup manual limits the pidfd protection to the
+  invocation and identifies the socket forms as unsuitable for
+  authorisation. unix(7) documents descriptor transfer as duplication
+  of the open file description into the receiving process.
+- The published v6.5 socket header contains both named pidfd options,
+  which are absent from the corresponding v6.4 header. The controller
+  did not find their descriptions in the released unix(7) or socket(7)
+  pages checked. The later manual proposal, linked in the verification
+  record, supports the peer-process description as RELAYED. The
+  acquisition conclusion remains INFERRED.
+- Registered FUSE documentation gives the daemon, unmount and lazy
+  detach lifetimes. Mount namespace copying and a bind attachment of
+  the existing filesystem support the shared-connection inference.
+  The lifetime text does not settle descriptor custody or outstanding
+  requests.
+- The systemd manuals support the within-uptime session ID rule and
+  logind's conditional use of an existing audit ID. The kernel keys
+  documentation bounds a key serial's uniqueness to its lifetime.
+  credentials(7) ties the POSIX session ID to its creator's PID. The
+  kernel audit ABI gives the audit session ID's u32 format and serial
+  assignment at login. Inheritance and wrap remain NOT VERIFIED.
+
+The controller rechecked the premises of K4, K1-kr as a lookup and
+K1-gl at the registered FUSE interface, the codec contract and the
+relevant manuals. The evidence limits remain the ones in the criteria's
+section 3.1, including the inference from the documented keyctl
+operations. None of the three exclusion premises changed.
+
 **The security review.** The controller's retained records show that the
 owner's choice for #276's security review named the criteria document and
 this note at 8ddecce, where this note's text is that of 25a77cb. The
