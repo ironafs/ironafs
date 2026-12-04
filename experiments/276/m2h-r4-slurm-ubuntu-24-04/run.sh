@@ -197,7 +197,8 @@ for ((sample=0; sample<samples; sample++)); do
         for marker in "$case_dir"/{admin-events,user-events}/*.start; do
             [[ -z "${seen[$marker]:-}" && -s "$marker" ]] || continue
             seen[$marker]=1
-            IFS=$'\t' read -r _ kind pid parent _ _ < "$marker"
+            IFS=$'\t' read -r _ kind pid parent _ _ < "$marker" || continue
+            [[ "$kind" == batch ]] && continue
             [[ "$pid" =~ ^[1-9][0-9]*$ && "$parent" =~ ^[1-9][0-9]*$ ]] || exit 2
             tables="$evidence/$kind.$pid.scheduler"
             for job in "${job_ids[@]}"; do
@@ -213,7 +214,7 @@ for ((sample=0; sample<samples; sample++)); do
                 issuer="$submitter_uid"
             else
                 intended=unavailable
-                issuer="$(ps -p "$pid" -o euid= | tr -d ' ')"
+                issuer="$(ps -p "$pid" -o euid= | tr -d ' ' || true)"
             fi
             printf 'issuer=%s thread=%s intended=%s order=%s\n' "$issuer" "$pid" "$intended" "$stamp" \
                 > "$evidence/requester.$pid.record"
