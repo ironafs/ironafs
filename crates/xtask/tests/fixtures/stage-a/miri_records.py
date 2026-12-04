@@ -137,10 +137,12 @@ def parse_trial(output, scope, baseline, exit_status, qualification_shape):
               if (match := re.fullmatch(r"\s*[0-9]+: (.+?)\s*", line))]
     open_frames = [(number, name) for number, name in frames
                    if re.fullmatch(r"std::fs::File::open(?:::<[^>]+>)?", name)]
+    # Miri can omit the local crate name in frames from the fixture.
+    # Retain the displayed spelling in the shape for exact comparison.
     observe_frames = [(number, name) for number, name in frames
-                      if name.endswith("::zzz_stage_a_miri::observe")]
+                      if name.removeprefix("ironafs_os::") == "zzz_stage_a_miri::observe"]
     fixture_frames = [(number, name) for number, name in frames
-                      if name.endswith("::zzz_stage_a_miri::zzz_measure")]
+                      if name.removeprefix("ironafs_os::") == "zzz_stage_a_miri::zzz_measure"]
     errors = [number for number, line in enumerate(lines) if line == expected_error]
     terminals = [number for number, line in enumerate(lines) if line == terminal]
     if (len(site_lines) != 1 or len(errors) != 1 or len(terminals) != 1

@@ -118,6 +118,21 @@ class MiriRecordTests(unittest.TestCase):
                              "error: test failed, to rerun pass `-p ironafs-os --lib`\n").encode()
         ranged = capture(s, diagnostic=ranged_diagnostic)
         self.assertEqual(parse_trial(ranged, s, self.baseline, 1, ranged_shape)["status"], "abort-qualified")
+        short_shape = dict(ranged_shape, observe_frame="zzz_stage_a_miri::observe",
+                           fixture_frame="zzz_stage_a_miri::zzz_measure")
+        short_diagnostic = ranged_diagnostic.replace(b"ironafs_os::zzz_stage_a_miri::",
+                                                    b"zzz_stage_a_miri::")
+        short = capture(s, diagnostic=short_diagnostic)
+        candidate = parse_trial(short, s, self.baseline, 1, None)
+        self.assertEqual(candidate["status"], "qualification-only")
+        self.assertEqual(candidate["shape_candidate"], short_shape)
+        self.assertEqual(parse_trial(short, s, self.baseline, 1, short_shape)["status"], "abort-qualified")
+        with self.assertRaisesRegex(MiriError, "differs from frozen qualification shape"):
+            parse_trial(short, s, self.baseline, 1, ranged_shape)
+        unrelated = capture(s, diagnostic=ranged_diagnostic.replace(b"ironafs_os::zzz_stage_a_miri::",
+                                                                    b"other_crate::zzz_stage_a_miri::"))
+        with self.assertRaisesRegex(MiriError, "unqualified isolation diagnostic"):
+            parse_trial(unrelated, s, self.baseline, 1, None)
         with self.assertRaises(MiriError):
             parse_trial({**ranged, "stderr": ranged["stderr"].replace(b":42:17: 42:45", b":42:18: 42:45")},
                         s, self.baseline, 1, ranged_shape)
