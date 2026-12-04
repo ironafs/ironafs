@@ -23,7 +23,7 @@ observe() {
 }
 
 if [[ "${1:-}" == prepare ]]; then
-    install -d -m 0755 "$root" "$root/bin" "$root/cases" /afs
+    install -d -m 0755 "$root" "$root/bin" "$root/cases" "$root/jobs" /afs
     useradd --no-create-home --shell /usr/sbin/nologin m2h-submitter
     useradd --no-create-home --shell /usr/sbin/nologin m2h-observer
     install -m 0755 "$here"/{event,observer}.sh "$root/bin"
@@ -63,8 +63,6 @@ mkdir -m 0755 "$case_dir"
 install -d -m 0700 "$case_dir/admin-events" "$case_dir/evidence"
 install -d -m 0700 -o m2h-submitter -g m2h-submitter "$case_dir/user-events"
 exec > "$case_dir/evidence/controller.log" 2>&1
-printf '%s\n' "$mode" > "$root/mode"
-chmod 0644 "$root/mode"
 node="$(hostname -s)"
 printf 'case=%s utc=%s mode=stock-R4\n' "$mode" "$(date -u +%FT%TZ)"
 node_hardware="$(slurmd -C | awk '/^NodeName=/ {for(i=1;i<=NF;i++) if($i ~ /^(CPUs|Boards|SocketsPerBoard|CoresPerSocket|ThreadsPerCore)=/) printf "%s ",$i; exit}')"
@@ -78,6 +76,7 @@ StateSaveLocation=/var/spool/m2h-controller
 SlurmdSpoolDir=/var/spool/m2h-node
 AuthType=auth/munge
 SchedulerType=sched/backfill
+SchedulerParameters=bf_interval=1
 SelectType=select/cons_tres
 ProctrackType=proctrack/cgroup
 TaskPlugin=task/cgroup
@@ -107,7 +106,7 @@ timeout 10 scontrol ping
 timeout 10 srun --version
 timeout 10 scontrol --version
 timeout 10 scontrol show config |
-    awk '$1 ~ /^(SelectType|ProctrackType|TaskPlugin|Prolog|TaskProlog|Epilog|PrologFlags|PrologEpilogTimeout)$/'
+    awk '$1 ~ /^(SchedulerType|SchedulerParameters|SelectType|ProctrackType|TaskPlugin|Prolog|TaskProlog|Epilog|PrologFlags|PrologEpilogTimeout)$/'
 timeout 10 scontrol update "NodeName=$node" State=RESUME || true
 timeout 10 sinfo -h -N -o '%T'
 for ((readiness=0; readiness<20; readiness++)); do
@@ -120,10 +119,12 @@ declare -a job_ids=()
 submit() {
     local label=$1 start job
     read -r start _ < /proc/uptime
-    job="$(timeout 20 runuser -u m2h-submitter -- sbatch --parsable --chdir="$case_dir/user-events" \
-        --output="$case_dir/user-events/job-%j.out" --job-name="$label" --nodes=1 --ntasks=1 \
+    job="$(timeout 20 runuser -u m2h-submitter -- sbatch --parsable --hold --chdir="$case_dir/user-events" \
+        --output="$case_dir/user-events/job-%j.out" --job-name="$label" --nodes=1 --ntasks=1 --mem=256M \
         --time=2 --wrap="srun --ntasks=1 $root/bin/task")"
     [[ "$job" =~ ^[1-9][0-9]*$ ]]
+    printf '%s\n' "$mode" > "$root/jobs/$job"
+    chmod 0644 "$root/jobs/$job"
     job_ids+=("$job")
     printf 'submission time=%s label=%s job=%s\n' "$start" "$label" "$job"
 }
@@ -140,6 +141,11 @@ if [[ "$mode" == membership ]]; then
     submit m2h-b
     timeout 32 runuser -u m2h-submitter -- "$root/bin/ordinary" &
 fi
+for job in "${job_ids[@]}"; do
+    read -r stamp _ < /proc/uptime
+    printf 'release time=%s job=%s\n' "$stamp" "$job"
+    timeout 5 scontrol release "$job"
+done
 
 evidence=$case_dir/evidence
 declare -A seen=()
@@ -181,5 +187,16 @@ for job in "${job_ids[@]}"; do
     timeout 5 scontrol show job "$job" -o |
         awk '{for(i=1;i<=NF;i++) if ($i ~ /^(JobId|JobState|Reason|ExitCode)=/) printf "%s ",$i; print ""}' || true
     timeout 5 scancel "$job" || true
+done
+for ((cleanup=0; cleanup<30; cleanup++)); do
+    active="$(timeout 3 squeue -h -j "$(IFS=,; echo "${job_ids[*]}")" -o '%i %t')"
+    [[ -z "$active" ]] && break
+    sleep 0.3
+done
+test -z "$active"
+for job in "${job_ids[@]}"; do
+    surviving="$(timeout 5 find /sys/fs/cgroup -type d -name "job_$job" -print)"
+    printf 'cleanup_after_cancel job=%s remaining=%s\n' "$job" "$surviving"
+    test -z "$surviving"
 done
 timeout 5 sinfo -h -N -o '%T'

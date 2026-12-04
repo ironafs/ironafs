@@ -19,7 +19,9 @@ node's state. Verify the installed manuals for `slurm.conf(5)`,
 Use `proctrack/cgroup`, `task/cgroup`, cgroup v2, and
 `PrologFlags=Contain` for the all-jobs profile. Use root-owned compute-node
 Prolog and Epilog fixtures and a stock user TaskProlog. Keep Slurm
-administration on the disposable node. Run the observer in a transient
+administration on the disposable node. Give the offline guest a local IPv4
+address on a dummy interface and resolve its short name through its own
+hosts file. Keep scheduler traffic local. Run the observer in a transient
 systemd unit with its own user, `NoNewPrivileges=yes`, an empty capability
 bounding set, a private mount namespace and `/afs` inaccessible. Record its
 uid, process capability fields and mount and cgroup namespace identifiers,
@@ -93,7 +95,11 @@ package and command records before submitting jobs. Run cases serially
 with `./run.sh membership`, then `./run.sh baseline`, `healthy`,
 `slow-prolog`, `timeout-prolog`, `fail-prolog`, `fail-task-prolog`,
 `fail-epilog`, and `unavailable-prolog` using the same command. Each case
-gets a separate evidence directory. Preserve the node state before reset
+gets a separate evidence directory. The fixture requests 256 MiB per job
+and uses a one-second backfill interval. Hold each job at submission until
+the administrator records its case by scheduler-assigned ID, then record
+its release time. Use that time for the matched launch comparison.
+Preserve the node state before reset
 and the grouping checks before cancelling any held job. A held job's
 controller record is distinct from a live task or populated group.
 

@@ -6,7 +6,13 @@ set -euo pipefail
 umask 077
 root=/run/m2h
 kind=${0##*/}
-IFS= read -r mode < "$root/mode"
+if [[ "$kind" == ordinary ]]; then
+    mode=membership
+else
+    job_id="${SLURM_JOB_ID:-}"
+    [[ "$job_id" =~ ^[1-9][0-9]*$ ]] || exit 2
+    IFS= read -r mode < "$root/jobs/$job_id"
+fi
 
 case "$kind" in
     prolog|epilog) events=$root/cases/$mode/admin-events ;;
