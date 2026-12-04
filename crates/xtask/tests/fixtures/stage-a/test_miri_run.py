@@ -75,7 +75,7 @@ class MiriRunnerTests(unittest.TestCase):
                 helper.write_bytes(saved)
             selection_data = json.loads(selection.read_bytes())
             shape = driver / "miri-shapes" / selection_data["selector"] / (selection_data["target"] + ".json")
-            shape.parent.mkdir(parents=True)
+            shape.parent.mkdir(parents=True, exist_ok=True)
             shape.write_text(json.dumps({"error": "e", "open_frame": "o", "observe_frame": "v",
                                          "fixture_frame": "f", "site": "s", "terminal": "t"},
                                         sort_keys=True, separators=(",", ":")) + "\n")
