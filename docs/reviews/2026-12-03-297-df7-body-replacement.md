@@ -29,6 +29,14 @@ Fix 1 made the named correction and design dependencies explicit and enumerated 
 
 The replacement used five full-seat review runs (including the same-session source-evidence supplement) and three focused runs. The follow-up found the stale status and provenance in the proposed replacement before any edit to the live issue. No acceptance defect has been reported against an applied replacement. The original filing's counts remain in its separate record. There are no open confirmed correctness or contract findings on this proposal.
 
-The live issue body was read back unchanged. Owner approval of the exact replacement and a live body read-back remain due before recording criterion 8 as complete.
+At the review cutoff, the filed body was verified unchanged and criterion 8 still awaited owner approval and a post-edit read-back.
+
+## Acceptance and live read-back
+
+On 2026-12-03 Pacific the owner separately approved the exact replacement:
+
+> Approve #297 body replacement at 55ffd46734e5.
+
+The controller applied the approved bytes and verified the live SHA-256 `55ffd46734e5fc88165092044a9d6f5f3d6c3c88124f51fca55fd6ba10bbf11d` at 18:44:37 Pacific. The criterion 9 cross-check then recorded criterion 8 as satisfied at 18:45:26 Pacific, and #295 closed as completed at 18:45:28 Pacific. #297 remains open for its DF7 disposition. The replacement is the live issue brief. Shared served code still requires the scoped supersession and contract change specified in that brief. [Approval and live read-back](https://github.com/ironafs/ironafs/issues/297#issuecomment-7399291542) · [DF1c closeout](https://github.com/ironafs/ironafs/issues/295#issuecomment-7399305950)
 
 Written by codex:gpt-6 for the maintainer.
