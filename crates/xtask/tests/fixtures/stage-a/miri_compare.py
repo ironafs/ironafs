@@ -9,15 +9,21 @@ import re
 from pathlib import Path
 
 from fixtures import read_json, stable_json
-from miri_records import MiriError, PHASES, SELECTOR_OP, TARGET_ARCH, compare_trials
+from miri_custody import verify_custody
+from miri_records import (
+    HOST_TARGET, MiriError, PHASES, SELECTOR_OP, TARGET_ARCH, VARIABLE_ROLES, compare_trials,
+    variable_command, variable_completion, variable_context, variable_launch,
+)
 
 
 class CompareError(ValueError):
     """A venue record does not match independent controller evidence."""
 
 
-BASE = "121265617d2ab9ff4247c4301160169f836f089c"
-BASE_TREE = "f40e72d2433926892d79a22f6337609930e7db76"
+BASE = "3c90e6b042bea559064519db6fa073f4026c5c7a"
+BASE_TREE = "4ed359915c2f6aa533ea3f3cd45f65cf3cd09144"
+HISTORICAL_BASE = "121265617d2ab9ff4247c4301160169f836f089c"
+HISTORICAL_BASE_TREE = "f40e72d2433926892d79a22f6337609930e7db76"
 
 
 def exact_hex(value, length):
@@ -28,14 +34,51 @@ def positive_decimal(value):
     return isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value) is not None
 
 
-def evaluate(observed, expected, hosted, approval):
+def verify_variable_evidence(item, custody, phase):
+    trial, job = item["trial"], item["hosted"]
+    evidence = item.get("variable_evidence")
+    if (trial["status"] != "complete" or not isinstance(evidence, dict)
+            or evidence.keys() != set(VARIABLE_ROLES)):
+        return False
+    admitted = custody.get("admitted_sha256")
+    if not exact_hex(admitted, 64):
+        return False
+    selection = {"selection_sha256": custody["selection_sha256"], "phase": phase,
+                 "present": phase == "reachable", "marker_sha256": admitted if phase == "reachable" else None}
+    if sha256(stable_json(selection)).hexdigest() != trial["input_sha256"]:
+        return False
+    context = variable_context(trial, job, item)
+    target = custody["target"]
+    for role in VARIABLE_ROLES:
+        if role == "interpreted":
+            marker = admitted if phase == "reachable" else None
+            actual_target, observation = target, trial["observation"]
+        else:
+            marker = admitted if role == "native-reachable" else None
+            actual_target = HOST_TARGET
+            observation = "candidate:" + marker if marker is not None else "absent"
+        launch = variable_launch(context, role, variable_command(role, target), actual_target, marker)
+        bound = {"launch": launch, "completion": variable_completion(launch, observation)}
+        if stable_json(evidence[role]) != stable_json(bound):
+            return False
+    return True
+
+
+def evaluate(observed, expected, hosted, approval, *, deciding_custody=None):
     if any(not isinstance(group, dict) or group.keys() != set(PHASES) for group in (observed, expected, hosted)):
         raise CompareError("incomplete independent Miri phase set")
-    if (not isinstance(approval, dict) or approval.keys() != {
+    if not isinstance(approval, dict):
+        raise CompareError("unqualified controller approval")
+    current = approval.get("base_tree") == BASE_TREE
+    base, base_tree = (BASE, BASE_TREE) if current else (HISTORICAL_BASE, HISTORICAL_BASE_TREE)
+    fields = {
             "approved_head", "base_tree", "snapshot_tree", "source_sha256", "payload_sha256",
             "shape_sha256", "toolchain_manifest_sha256", "run_id", "attempt"}
-            or not exact_hex(approval["approved_head"], 40) or approval["base_tree"] != BASE_TREE
-            or not exact_hex(approval["snapshot_tree"], 40) or approval["snapshot_tree"] == BASE_TREE
+    if current:
+        fields |= {"checkout_tree", "custody_open_sha256"}
+    if (approval.keys() != fields
+            or not exact_hex(approval["approved_head"], 40) or approval["base_tree"] != base_tree
+            or not exact_hex(approval["snapshot_tree"], 40) or approval["snapshot_tree"] == base_tree
             or not exact_hex(approval["source_sha256"], 64)
             or not isinstance(approval["payload_sha256"], dict)
             or approval["payload_sha256"].keys() != set(PHASES)
@@ -43,7 +86,10 @@ def evaluate(observed, expected, hosted, approval):
             or approval["shape_sha256"] is not None and not exact_hex(approval["shape_sha256"], 64)
             or approval["toolchain_manifest_sha256"] is not None
             and not exact_hex(approval["toolchain_manifest_sha256"], 64)
-            or not positive_decimal(approval["run_id"]) or not positive_decimal(approval["attempt"])):
+            or not positive_decimal(approval["run_id"]) or not positive_decimal(approval["attempt"])
+            or current and (not exact_hex(approval["checkout_tree"], 40) or approval["shape_sha256"] is not None
+                            or approval["custody_open_sha256"] is not None
+                            and not exact_hex(approval["custody_open_sha256"], 64))):
         raise CompareError("unqualified controller approval")
     bound = {}
     for phase in PHASES:
@@ -52,19 +98,21 @@ def evaluate(observed, expected, hosted, approval):
                 or independent.get("runner") != "ubuntu-24.04" or independent.get("architecture") != "x86_64"
                 or independent.get("conclusion") != "success"
                 or not positive_decimal(independent.get("job_id"))
-                or independent.get("merge_parents") != [BASE, approval["approved_head"]]):
+                or independent.get("merge_parents") != [base, approval["approved_head"]]):
             raise CompareError("hosted job differs from independent API receipt")
         job, trial = item.get("hosted"), item.get("trial")
         if not isinstance(trial, dict) or not isinstance(job, dict):
             raise CompareError("missing interpreted trial")
-        if (job.get("base") != BASE or job.get("head") != approval["approved_head"]
+        if (job.get("base") != base or job.get("head") != approval["approved_head"]
                 or job.get("job") != "miri-measurement" or job.get("repository") != "ironafs/ironafs"
                 or not positive_decimal(job.get("pull_request"))
                 or job.get("run_id") != approval["run_id"] or job.get("attempt") != approval["attempt"]
                 or not isinstance(job.get("image_version"), str)
                 or not re.fullmatch(r"[0-9][0-9.-]{0,63}", job["image_version"])
                 or not exact_hex(job.get("checkout"), 40)
-                or job.get("payload_sha256") != approval["payload_sha256"][phase]):
+                or job.get("payload_sha256") != approval["payload_sha256"][phase]
+                or current and (job.get("checkout_tree") != approval["checkout_tree"]
+                                or independent.get("checkout_tree") != approval["checkout_tree"])):
             raise CompareError("unqualified hosted provenance")
         if (any(job.get(key) != independent.get(key) for key in (
                 "repository", "pull_request", "base", "head", "checkout", "run_id", "attempt", "image_version"))
@@ -72,11 +120,11 @@ def evaluate(observed, expected, hosted, approval):
                 or independent.get("target") != custody.get("target")
                 or independent.get("phase") != phase):
             raise CompareError("matrix leg differs from independent API receipt")
-        if (item.get("base_tree") != BASE_TREE or item.get("snapshot_tree") != approval["snapshot_tree"]
+        if (item.get("base_tree") != base_tree or item.get("snapshot_tree") != approval["snapshot_tree"]
                 or item.get("source_sha256") != approval["source_sha256"]
                 or custody.get("source_sha256") != approval["source_sha256"]):
             raise CompareError("source snapshot differs from controller approval")
-        snapshot_sha = sha256(stable_json({"base": BASE, "base_tree": BASE_TREE,
+        snapshot_sha = sha256(stable_json({"base": base, "base_tree": base_tree,
                                           "tree": approval["snapshot_tree"],
                                           "delta_sha256": approval["source_sha256"]})).hexdigest()
         if trial.get("snapshot_sha256") != snapshot_sha:
@@ -121,7 +169,8 @@ def evaluate(observed, expected, hosted, approval):
         if (trial.get("source_path") != "crates/ironafs-os/src/zzz_stage_a_miri.rs"
                 or not isinstance(custody.get("selector"), str) or custody["selector"] not in SELECTOR_OP
                 or not isinstance(custody.get("target"), str) or custody["target"] not in TARGET_ARCH
-                or trial.get("operation") != SELECTOR_OP[custody["selector"]]):
+                or trial.get("operation") != SELECTOR_OP[custody["selector"]]
+                or current and trial.get("operation") != "variable"):
             raise CompareError("unqualified selector or call site")
         if (not exact_hex(custody.get("run"), 20)
                 or not all(exact_hex(custody.get(key), 64) for key in (
@@ -146,9 +195,18 @@ def evaluate(observed, expected, hosted, approval):
             or len({expected[phase]["admitted_sha256"] for phase in PHASES}) != 3
             or len({expected[phase]["protected_sha256"] for phase in PHASES}) != 3):
         raise CompareError("phase image, source, toolchain or fixture identity differs")
+    variable_receipts = None
+    if current:
+        admitted = {expected[phase]["admitted_sha256"] for phase in PHASES}
+        protected = {expected[phase]["protected_sha256"] for phase in PHASES}
+        variable_receipts = (
+            not (admitted & protected)
+            and len({expected[phase]["run"] for phase in PHASES}) == 3
+            and verify_custody(deciding_custody, expected["deciding"], hosted["deciding"], approval)
+            and all(verify_variable_evidence(observed[phase], expected[phase], phase) for phase in PHASES))
     try:
         verdict = compare_trials(bound, {phase: expected[phase]["admitted_sha256"] for phase in PHASES},
-                                 expected["deciding"]["protected_sha256"])
+                                 expected["deciding"]["protected_sha256"], variable_receipts=variable_receipts)
     except MiriError as error:
         raise CompareError(str(error)) from error
     if approval["toolchain_manifest_sha256"] is None:
@@ -173,6 +231,7 @@ def missing_inventory():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--approval", type=Path, required=True)
+    parser.add_argument("--deciding-custody", type=Path)
     for phase in PHASES:
         parser.add_argument(f"--{phase}", nargs=3, type=Path, required=True,
                             metavar=("OBSERVED", "EXPECTED", "HOSTED"))
@@ -180,11 +239,12 @@ def main():
     observed, expected, hosted = {}, {}, {}
     for phase in PHASES:
         observation, custody, independent = getattr(args, phase)
-        observed[phase] = read_json(observation, 8192)
+        observed[phase] = read_json(observation, 16384)
         expected[phase] = read_json(custody, 4096)
         hosted[phase] = read_json(independent, 4096)
     approval = read_json(args.approval, 4096)
-    print(stable_json(evaluate(observed, expected, hosted, approval)).decode("ascii"), end="")
+    deciding = read_json(args.deciding_custody, 4096) if args.deciding_custody else None
+    print(stable_json(evaluate(observed, expected, hosted, approval, deciding_custody=deciding)).decode("ascii"), end="")
 
 
 if __name__ == "__main__":

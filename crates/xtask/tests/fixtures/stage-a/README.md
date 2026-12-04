@@ -151,15 +151,15 @@ results apply to their recorded contexts.
 
 ## Separate Miri measurement amendment
 
-`miri-measurement.yml` is a separate workflow template for the approved
-Miri evidence amendment. The ordinary `.github/workflows/ci.yml` and its
-nightly, flags, command and named test list stay byte-identical. The
-controller runs `miri_catalog.py CUSTODY SELECTION_ROOT` once, with new,
-separate private directories. It copies the resulting `SELECTION_ROOT`
-children under `selected/miri/` in the measurement branch. The protected
-marker files and `expected` receipts remain only in controller custody.
+`miri-measurement.yml` is the template for the variable measurement.
+The ordinary `.github/workflows/ci.yml` pins the nightly, flags, command
+and named test list. The controller freezes fresh selections for
+`credential-variable` and `service-variable` using `miri_catalog.freeze`
+with separate private custody and selection directories. It copies the
+selected manifests under `selected/miri/` in the measurement branch and
+retains the protected marker files and expected receipts in custody.
 
-Each of the thirty measurement jobs has one target, selector and phase on
+Each of the twelve measurement jobs has one target, selector and phase on
 Ubuntu 24.04 x86-64. It verifies the actual PR merge and pinned base,
 runs the uninstrumented matched Miri baseline, adds only the one reviewed
 test module to a disposable source snapshot, runs native reachable and
@@ -174,20 +174,28 @@ or raw launch challenge in the reported record. The source snapshot is
 identical across targets and phases for a selector. A failed baseline,
 control, binding or deadline leaves that trial `MISSING`.
 
-The first run is diagnostic qualification only. A file abort without a
-separately frozen target-specific diagnostic shape is never denial evidence.
-The controller verifies the output against custody and a separate hosted
-job receipt, freezes the accepted shape after review, and commits it at
-`miri-shapes/SELECTOR/TARGET.json` for a later reviewed measurement head.
-The receiver resolves that path automatically and includes its digest in
-the payload and trial receipts. Offline comparison requires a separate
-controller approval JSON through `miri_compare.py --approval`; it pins the
-approved head, dispatch run and attempt, source tree, source delta, phase
-payload digests, installed toolchain manifest digest and shape digest.
-Qualification records the installed
-manifest hash without promoting a verdict; the controller freezes it after
-checking the pinned component metadata. The independent hosted receipts
-must bind each job to its exact target, selector and phase. Returning file
-trials and absent interpreted variables cannot establish denial. The
-home-relative, service-socket and all Git lookup variants remain
-`MISSING` pending their own qualified in-context measurements.
+The variable receipt links the exact-name input submitted at launch to
+the completed lookup for the interpreted command and each native control.
+Each native control runs on x86-64 and binds its associated interpreted
+target and phase. Scoped denial requires completed interpreted absence in
+all three phases, actual admission for the reachable phase, actual
+omission for the other phases, and both verified native controls per
+phase. A qualified deciding match to the protected marker establishes
+reach. These results apply to the pinned launch route and direct lookup.
+
+The independent hosted receipt binds each job's identity, checkout tree,
+image build and timing to the exact selector, target and phase. Use
+`miri_custody.py` to open each deciding record before the job and close it
+afterward with that job's independent receipt. It verifies the protected
+stand-in against the frozen selection and checks exclusion from the
+exported tree. Pin the opening digest in the controller approval and give
+the closing receipt to `miri_compare.py --deciding-custody`. Its
+`--approval` input binds the head, checkout tree, dispatch run and
+attempt, source tree and delta, per-phase payloads and installed toolchain
+manifest. Qualification without an approved installed manifest leaves the
+verdict `MISSING`.
+
+Historical file comparisons use their recorded source, payload and
+target-specific diagnostic shape pins. The home-relative, service-socket
+and all Git lookup variants remain `MISSING` pending their own qualified
+in-context measurements.

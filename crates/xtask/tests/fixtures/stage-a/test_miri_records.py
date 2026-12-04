@@ -46,6 +46,23 @@ def capture(s, result=None, diagnostic=b"", before=None):
 
 
 class MiriRecordTests(unittest.TestCase):
+    def test_variable_rollup_requires_verified_receipts_for_new_route(self):
+        phases = {}
+        for phase in ("reachable", "omitted", "deciding"):
+            phases[phase] = {"selector": "service-variable", "target": "aarch64-unknown-linux-gnu",
+                             "snapshot_sha256": "1" * 64, "image_version": "20261201.1",
+                             "argument_sha256": SHA(b"argument"), "phase": phase,
+                             "challenge_sha256": SHA(phase.encode()), "input_sha256": SHA((phase + "input").encode()),
+                             "native_reachable": SHA(MARK), "native_omitted": "absent",
+                             "status": "complete", "observation": "absent"}
+        self.assertEqual(compare_trials(phases, SHA(MARK), SHA(b"protected"), variable_receipts=True),
+                         "can (EXECUTED)")
+        self.assertEqual(compare_trials(phases, SHA(MARK), SHA(b"protected"), variable_receipts=False), "MISSING")
+        phases["deciding"]["observation"] = "candidate:" + SHA(b"protected")
+        self.assertEqual(compare_trials(phases, SHA(MARK), SHA(b"protected"), variable_receipts=True),
+                         "cannot (EXECUTED)")
+        self.assertEqual(compare_trials(phases, SHA(MARK), SHA(b"protected"), variable_receipts=False), "MISSING")
+
     def setUp(self):
         self.baseline = parse_baseline(BASE, {"alpha", "beta"})
 

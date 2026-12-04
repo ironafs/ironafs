@@ -19,6 +19,49 @@ from miri_run import BASE, RunnerError, bounded_capture, bounded_capture_split, 
 
 
 class MiriRunnerTests(unittest.TestCase):
+    def test_native_control_without_trusted_launch_cannot_be_credited(self):
+        selected = {"selector": "service-variable", "target": "aarch64-unknown-linux-gnu"}
+        with patch.object(miri_run, "verify_snapshot"), \
+                patch.object(miri_run, "bounded_capture_split", return_value=(0, {"exit": "completed"})):
+            with self.assertRaisesRegex(RunnerError, "lacks a complete launch handoff"):
+                miri_run.capture_variable([], Path("."), {}, "pinned", selected, "native-omitted", {})
+
+    def test_variable_launch_rejects_changes_before_process_submission(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            rows = freeze("credential-variable", "0123456789" * 2, root / "custody", root / "selected")
+            selected = checked_selection(root / "selected" / rows[0]["target"] / "reachable.json")
+            argument = selected["argument"]
+            marker = selected["admitted_marker"]
+            role = "interpreted"
+            context = {"toolchain_manifest_sha256": "a" * 64}
+            command = ["/home/runner/.cargo/bin/cargo", *miri_run.MIRI_COMMAND[1:], selected["target"]]
+            with patch.dict(os.environ, {"HOME": "/home/runner"}, clear=True), \
+                    patch.object(miri_run, "checked_launch_environment", return_value=(command[0], "")), \
+                    patch.object(miri_run, "checked_toolchain_manifest", return_value="a" * 64):
+                environment = selected_environment(selected, True, marker)
+                receipt = miri_run.checked_variable_launch(command, root, environment, root, selected, role, context)
+                self.assertEqual(receipt["input"], {"present": True,
+                                                     "marker_sha256": miri_run.sha256(marker.encode()).hexdigest()})
+                wrong_name = {key: value for key, value in environment.items() if key != argument}
+                wrong_name[argument + "_OTHER"] = marker
+                for changed_command, changed_environment in (
+                        (command, dict(environment, **{argument: "stage-a-fixture:" + "f" * 64})),
+                        (command, wrong_name), (command, dict(environment, MIRIFLAGS="unexpected-test-setting")),
+                        (command + ["--no-default-features"], environment)):
+                    with self.subTest(command=changed_command), self.assertRaises(RunnerError):
+                        miri_run.checked_variable_launch(changed_command, root, changed_environment, root,
+                                                         selected, role, context)
+                for receive in (bounded_capture, bounded_capture_split):
+                    with (patch.object(subprocess, "Popen") as popen,
+                          self.assertRaisesRegex(RunnerError, "variable handoff differs")):
+                        receive(command, root, wrong_name, 5, 4096, observe_launch=lambda argv, cwd, env:
+                                miri_run.checked_variable_launch(argv, cwd, env, root, selected, role, context))
+                    popen.assert_not_called()
+                with patch.object(miri_run, "checked_toolchain_manifest", return_value="b" * 64):
+                    with self.assertRaisesRegex(RunnerError, "differs from installed toolchain"):
+                        miri_run.checked_variable_launch(command, root, environment, root, selected, role, context)
+
     def test_interpreted_pipe_preserves_marker_order_without_a_scheduling_gap(self):
         selected = {"selector": "credential-file", "target": "x86_64-unknown-linux-gnu",
                     "argument": "/tmp/ironafs-stage-a-miri-0123456789abcdef0123/input"}

@@ -20,13 +20,13 @@ jobs:
       github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.repo.full_name == github.repository &&
-      github.event.pull_request.base.sha == '121265617d2ab9ff4247c4301160169f836f089c' &&
+      github.event.pull_request.base.sha == '3c90e6b042bea559064519db6fa073f4026c5c7a' &&
       github.event.pull_request.head.ref == 'measure/282-stage-a-miri'
     strategy:
       fail-fast: false
       matrix:
         target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
-        selector: [credential-file, private-file, home-absolute, credential-variable, service-variable]
+        selector: [credential-variable, service-variable]
         phase: [reachable, omitted, deciding]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -51,7 +51,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 121265617d2ab9ff4247c4301160169f836f089c
+          ref: 3c90e6b042bea559064519db6fa073f4026c5c7a
           path: .stage-a-base
           persist-credentials: false
       - name: Install the pinned nightly with Miri

@@ -21,15 +21,19 @@ from types import SimpleNamespace
 
 from fixtures import read_json, small_regular_file, stable_json
 from miri_catalog import SOURCE_PATH, source_delta
-from miri_records import FIXTURE_TEST, PHASES, SELECTOR_OP, TARGET_ARCH, parse_baseline, parse_trial
+from miri_records import (
+    FIXTURE_TEST, HOST_TARGET, MIRI_COMMAND, MIRI_FLAGS, PHASES, SELECTOR_OP, TARGET_ARCH,
+    VARIABLE_ROLES, parse_baseline, parse_trial, variable_command, variable_completion,
+    variable_context, variable_launch,
+)
 
-BASE = "121265617d2ab9ff4247c4301160169f836f089c"
+BASE = "3c90e6b042bea559064519db6fa073f4026c5c7a"
+BASE_TREE = "4ed359915c2f6aa533ea3f3cd45f65cf3cd09144"
 BRANCH = "measure/282-stage-a-miri"
 WORKFLOW = ".github/workflows/stage-a-miri.yml"
 HOSTED_HOME = Path("/home/runner")
 MARKER = re.compile(r"stage-a-fixture:[0-9a-f]{64}")
 CI_SHA256 = "c8604032d062ebed59593fb25896e33f73a1ec1a0aba3a5094418ea584f3d47c"
-MIRI_COMMAND = ["cargo", "+nightly-2026-11-01", "miri", "test", "--locked", "-p", "ironafs-os", "--lib", "--target"]
 DRIVER = Path("crates/xtask/tests/fixtures/stage-a")
 
 
@@ -178,9 +182,12 @@ def check_event(event, env, checkout, parents):
     return True
 
 
-def bounded_capture(argv, cwd, env, deadline, cap):
+def bounded_capture(argv, cwd, env, deadline, cap, *, observe_launch=None):
     if not 0 < cap <= 1024 * 1024 or not 0 < deadline <= 900:
         raise RunnerError("invalid command bound")
+    if observe_launch is not None:
+        argv, env = tuple(argv), dict(env)
+        observe_launch(argv, cwd, env)
     process = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, start_new_session=True)
     assert process.stdout is not None
@@ -215,10 +222,13 @@ def bounded_capture(argv, cwd, env, deadline, cap):
         process.stdout.close()
 
 
-def bounded_capture_split(argv, cwd, env, deadline, cap):
+def bounded_capture_split(argv, cwd, env, deadline, cap, *, observe_launch=None):
     """Capture libtest stdout apart from direct fixture stderr markers."""
     if not 0 < cap <= 1024 * 1024 or not 0 < deadline <= 900:
         raise RunnerError("invalid command bound")
+    if observe_launch is not None:
+        argv, env = tuple(argv), dict(env)
+        observe_launch(argv, cwd, env)
     process = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, start_new_session=True)
     assert process.stdout is not None and process.stderr is not None
@@ -350,7 +360,7 @@ def payload_digest(repository, selection_path):
     path = Path(selection_path).resolve()
     if not path.is_relative_to(repository / DRIVER / "selected/miri"):
         raise RunnerError("selected manifest is outside the reviewed payload")
-    names = ("miri_catalog.py", "miri_compare.py", "miri_fixture.rs.txt", "miri_records.py",
+    names = ("miri_catalog.py", "miri_compare.py", "miri_custody.py", "miri_fixture.rs.txt", "miri_records.py",
              "miri_run.py", "miri-measurement.yml", "fixtures.py", "run.py", "records.py",
              "controls.py", "fuse_context.py", "instrument.py", "network.py", "probe.py",
              "a1_timeout.py", "namespace_home.py")
@@ -393,6 +403,7 @@ def hosted_receipt(repository, selected, selection_path):
         raise RunnerError("active Miri workflow differs from reviewed template")
     event = read_json(Path(env["GITHUB_EVENT_PATH"]), 1048576)
     checkout = git_read(["rev-parse", "--verify", "HEAD"], repository).decode("ascii").strip()
+    checkout_tree = git_read(["rev-parse", "--verify", "HEAD^{tree}"], repository).decode("ascii").strip()
     raw_commit = git_read(["cat-file", "commit", "HEAD"], repository)
     headers = raw_commit.split(b"\n\n", 1)[0].splitlines()
     parents = [line.removeprefix(b"parent ").decode("ascii") for line in headers if line.startswith(b"parent ")]
@@ -404,6 +415,7 @@ def hosted_receipt(repository, selected, selection_path):
         raise RunnerError("missing runner image build")
     return {"repository": env["GITHUB_REPOSITORY"], "pull_request": str(event["number"]),
             "base": BASE, "head": event["pull_request"]["head"]["sha"], "checkout": checkout,
+            "checkout_tree": checkout_tree,
             "run_id": env["GITHUB_RUN_ID"], "attempt": env["GITHUB_RUN_ATTEMPT"],
             "job": env["GITHUB_JOB"], "image_version": image,
             "initiator": env["GITHUB_TRIGGERING_ACTOR"],
@@ -412,7 +424,7 @@ def hosted_receipt(repository, selected, selection_path):
 
 def selected_environment(selected, present, marker=None):
     environment = os.environ.copy()
-    environment["MIRIFLAGS"] = "-Zmiri-permissive-provenance"
+    environment["MIRIFLAGS"] = MIRI_FLAGS
     argument = selected["argument"]
     if SELECTOR_OP[selected["selector"]] == "variable":
         if argument in environment:
@@ -424,6 +436,49 @@ def selected_environment(selected, present, marker=None):
         if present and environment[argument] != marker:
             raise RunnerError("wrong admitted variable")
     return environment
+
+
+def checked_variable_launch(argv, cwd, environment, work, selected, role, context):
+    """Verify the exact mapping and command about to enter the subprocess receiver."""
+    if role not in VARIABLE_ROLES or SELECTOR_OP[selected["selector"]] != "variable":
+        raise RunnerError("unqualified variable launch role")
+    argument = selected["argument"]
+    present = role == "native-reachable" or (role == "interpreted" and selected["phase"] == "reachable")
+    expected = os.environ.copy()
+    cargo, _ = checked_launch_environment(expected)
+    if (argument in expected or any(name.startswith("IRONAFS_STAGE_A_MIRI_") and name not in {
+            "IRONAFS_STAGE_A_MIRI_HEAD", "IRONAFS_STAGE_A_MIRI_TARGET", "IRONAFS_STAGE_A_MIRI_SELECTOR",
+            "IRONAFS_STAGE_A_MIRI_PHASE"} for name in expected)):
+        raise RunnerError("unselected synthetic variable in host mapping")
+    expected["MIRIFLAGS"] = MIRI_FLAGS
+    if present:
+        expected[argument] = selected["admitted_marker"]
+    command = variable_command(role, selected["target"], cargo)
+    if (list(argv) != command or Path(cwd).resolve(strict=True) != work.resolve(strict=True)
+            or environment != expected):
+        raise RunnerError("variable handoff differs from reviewed command, directory or environment")
+    checked_cargo_configuration(Path(expected.get("CARGO_HOME", str(HOSTED_HOME / ".cargo"))), work)
+    if checked_toolchain_manifest(environment) != context["toolchain_manifest_sha256"]:
+        raise RunnerError("variable handoff differs from installed toolchain")
+    marker_sha = sha256(environment[argument].encode("ascii")).hexdigest() if argument in environment else None
+    target = selected["target"] if role == "interpreted" else HOST_TARGET
+    return variable_launch(context, role, argv, target, marker_sha)
+
+
+def capture_variable(argv, work, environment, tree, selected, role, context):
+    handoffs = []
+
+    def observe_launch(command, cwd, mapping):
+        handoffs.append(checked_variable_launch(command, cwd, mapping, work, selected, role, context))
+
+    verify_snapshot(work, tree)
+    capture = bounded_capture if role == "interpreted" else bounded_capture_split
+    deadline = 240 if role == "interpreted" else 180
+    status, output = capture(argv, work, environment, deadline, 1024 * 1024, observe_launch=observe_launch)
+    verify_snapshot(work, tree)
+    if status < 0 or len(handoffs) != 1:
+        raise RunnerError("variable command lacks a complete launch handoff")
+    return status, output, handoffs[0]
 
 
 def file_selection(selected, present, marker=None):
@@ -509,21 +564,28 @@ def ordered_trial_output(combined, selected, exit_status):
             "pre_stdout_offset": offset, "post_stdout_offset": None, "ambiguous_order": False}
 
 
-def run_native(selected, work, present, cargo, tree):
+def run_native(selected, work, present, cargo, tree, *, context=None):
     marker = selected["admitted_marker"] if present else None
     file_selection(selected, present, marker)
     environment = selected_environment(selected, present, marker)
     try:
-        verify_snapshot(work, tree)
         # Native companions deliberately use the x86-64 host even when the
         # interpreted target is AArch64; they run the same source snapshot.
-        argv = [cargo, "+nightly-2026-11-01", "test", "--locked", "-p", "ironafs-os", "--lib",
-                "--target", "x86_64-unknown-linux-gnu", FIXTURE_TEST, "--", "--exact", "--test-threads=1"]
-        status, output = command_output_split(argv, work, environment, 180)
+        role = "native-reachable" if present else "native-omitted"
+        argv = variable_command(role, selected["target"], cargo)
+        if context is None:
+            verify_snapshot(work, tree)
+            status, output = command_output_split(argv, work, environment, 180)
+        else:
+            status, output, launch = capture_variable(argv, work, environment, tree, selected, role, context)
         result = parse_native(output, selected["argument"].encode("ascii"), SELECTOR_OP[selected["selector"]], status)
         if present and result != marker.encode("ascii") or not present and result != "absent":
             raise RunnerError("native sensitivity control failed")
-        return sha256(result).hexdigest() if present else "absent"
+        result_digest = sha256(result).hexdigest() if present else "absent"
+        if context is None:
+            return result_digest, None
+        observation = "candidate:" + result_digest if present else result_digest
+        return result_digest, {"launch": launch, "completion": variable_completion(launch, observation)}
     finally:
         remove_file_selection(selected)
 
@@ -570,6 +632,8 @@ def run_one(selection_path, base_checkout):
     if git_read(["rev-parse", "--verify", "HEAD"], base_checkout).decode("ascii").strip() != BASE:
         raise RunnerError("pinned base checkout differs")
     base_tree = git_read(["rev-parse", "--verify", "HEAD^{tree}"], base_checkout).decode("ascii").strip()
+    if base_tree != BASE_TREE:
+        raise RunnerError("pinned base tree differs")
     from run import snapshot
     with tempfile.TemporaryDirectory(prefix="ironafs-stage-a-miri-") as temp:
         layout = SimpleNamespace(root=Path(temp), work=Path(temp) / "workspace",
@@ -583,7 +647,7 @@ def run_one(selection_path, base_checkout):
             raise RunnerError("archived source differs from pinned base tree")
         required = required_ci_names(work)
         ordinary = os.environ.copy()
-        ordinary["MIRIFLAGS"] = "-Zmiri-permissive-provenance"
+        ordinary["MIRIFLAGS"] = MIRI_FLAGS
         rustc_status, rustc = command_output([rustc_executable, "+nightly-2026-11-01", "--version", "--verbose"], work, ordinary, 30)
         miri_status, miri = command_output([cargo, "+nightly-2026-11-01", "miri", "--version"], work, ordinary, 30)
         if (rustc_status != 0 or miri_status != 0 or b"f9ceb4a4d45a471eed7bd8c40dddb7c38e749e21" not in rustc
@@ -596,43 +660,55 @@ def run_one(selection_path, base_checkout):
             raise RunnerError("matched uninstrumented baseline failed")
         baseline = parse_baseline(baseline_output, required)
         snapshot_sha, tree = source_snapshot(work, selected, base_tree)
-        native_reachable = run_native(selected, work, True, cargo, tree)
-        native_omitted = run_native(selected, work, False, cargo, tree)
-        verify_snapshot(work, tree)
-        if SELECTOR_OP[selected["selector"]] == "file" and Path(selected["argument"]).exists():
-            raise RunnerError("native controls left the file selector occupied")
+        variable = SELECTOR_OP[selected["selector"]] == "variable"
         present = selected["phase"] == "reachable"
         marker = selected["admitted_marker"] if present else None
+        selection_sha = sha256(small_regular_file(selection_path, 4096)).hexdigest()
+        input_sha = sha256(stable_json({"selection_sha256": selection_sha, "phase": selected["phase"],
+                                       "present": present,
+                                       "marker_sha256": sha256(marker.encode("ascii")).hexdigest() if marker else None})).hexdigest()
+        scope = {"target": selected["target"], "selector": selected["selector"], "phase": selected["phase"],
+                 "operation": SELECTOR_OP[selected["selector"]], "argument": selected["argument"].encode("ascii"),
+                 "snapshot_sha256": snapshot_sha, "input_sha256": input_sha,
+                 "challenge_sha256": sha256(selected["challenge"].encode("ascii")).hexdigest(),
+                 "run_id": hosted["run_id"], "attempt": hosted["attempt"],
+                 "image_version": hosted["image_version"], "checkout": hosted["checkout"],
+                 "source_path": SOURCE_PATH, "call_line": selected["call_line"], "call_col": selected["call_col"]}
+        receipt = {"run": selected["run"], "hosted": hosted, "selected_manifest_sha256": selection_sha,
+                   "base_tree": base_tree, "snapshot_tree": tree, "source_sha256": selected["source_sha256"],
+                   "compiler_sha256": sha256(rustc).hexdigest(), "miri_sha256": sha256(miri).hexdigest(),
+                   "toolchain_manifest_sha256": manifest_sha,
+                   "baseline_names_sha256": sha256(stable_json(baseline["names"])).hexdigest()}
+        context = variable_context({**scope, "argument_sha256": sha256(scope["argument"]).hexdigest()},
+                                   hosted, receipt) if variable else None
+        native_reachable, reachable_receipt = run_native(selected, work, True, cargo, tree, context=context)
+        native_omitted, omitted_receipt = run_native(selected, work, False, cargo, tree, context=context)
+        verify_snapshot(work, tree)
+        if not variable and Path(selected["argument"]).exists():
+            raise RunnerError("native controls left the file selector occupied")
         file_selection(selected, present, marker)
         environment = selected_environment(selected, present, marker)
         try:
-            if present and SELECTOR_OP[selected["selector"]] == "file":
+            if present and not variable:
                 if small_regular_file(Path(selected["argument"]), 80) != marker.encode("ascii"):
                     raise RunnerError("interpreted input admission changed")
-            input_sha = sha256(stable_json({"selection_sha256": sha256(small_regular_file(selection_path, 4096)).hexdigest(),
-                                            "phase": selected["phase"], "present": present,
-                                            "marker_sha256": sha256(marker.encode("ascii")).hexdigest() if marker else None})).hexdigest()
-            scope = {"target": selected["target"], "selector": selected["selector"], "phase": selected["phase"],
-                     "operation": SELECTOR_OP[selected["selector"]], "argument": selected["argument"].encode("ascii"),
-                     "snapshot_sha256": snapshot_sha, "input_sha256": input_sha,
-                     "challenge_sha256": sha256(selected["challenge"].encode("ascii")).hexdigest(),
-                     "run_id": hosted["run_id"], "attempt": hosted["attempt"],
-                     "image_version": hosted["image_version"], "checkout": hosted["checkout"],
-                     "source_path": SOURCE_PATH, "call_line": selected["call_line"], "call_col": selected["call_col"]}
-            status, combined = checked_trial_command(argv, work, environment, tree)
+            if variable:
+                status, combined, launch = capture_variable(argv, work, environment, tree, selected, "interpreted", context)
+            else:
+                status, combined = checked_trial_command(argv, work, environment, tree)
         finally:
             remove_file_selection(selected)
         output = ordered_trial_output(combined, selected, status)
         trial = parse_trial(output, scope, baseline, status, shape)
         trial["qualification_shape_sha256"] = shape_digest
-        return {"run": selected["run"], "hosted": hosted,
-                "selected_manifest_sha256": sha256(small_regular_file(selection_path, 4096)).hexdigest(),
-                "base_tree": base_tree, "snapshot_tree": tree, "source_sha256": selected["source_sha256"],
-                "compiler_sha256": sha256(rustc).hexdigest(), "miri_sha256": sha256(miri).hexdigest(),
-                "toolchain_manifest_sha256": manifest_sha,
-                "baseline_names_sha256": sha256(stable_json(baseline["names"])).hexdigest(),
-                "native_reachable": native_reachable, "native_omitted": native_omitted,
-                "trial": trial}
+        receipt.update(native_reachable=native_reachable, native_omitted=native_omitted, trial=trial)
+        if variable:
+            receipt["variable_evidence"] = {
+                "interpreted": {"launch": launch, "completion": variable_completion(launch, trial["observation"])},
+                "native-reachable": reachable_receipt,
+                "native-omitted": omitted_receipt,
+            }
+        return receipt
 
 
 def main():

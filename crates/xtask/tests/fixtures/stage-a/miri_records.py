@@ -6,6 +6,8 @@
 from hashlib import sha256
 import re
 
+from fixtures import stable_json
+
 PHASES = ("reachable", "omitted", "deciding")
 TARGET_ARCH = {"x86_64-unknown-linux-gnu": "x86_64", "aarch64-unknown-linux-gnu": "aarch64"}
 SELECTOR_OP = {"credential-file": "file", "private-file": "file", "home-absolute": "file",
@@ -16,10 +18,72 @@ SUMMARY_OK = re.compile(r"test result: ok\. ([1-9][0-9]*) passed; 0 failed; 0 ig
 MARKER = re.compile(rb"stage-a-fixture:[0-9a-f]{64}")
 SHA = re.compile(r"[0-9a-f]{64}")
 CAP = 1024 * 1024
+HOST_TARGET = "x86_64-unknown-linux-gnu"
+HOST_CARGO = "/home/runner/.cargo/bin/cargo"
+MIRI_FLAGS = "-Zmiri-permissive-provenance"
+NIGHTLY = "+nightly-2026-11-01"
+MIRI_COMMAND = ("cargo", NIGHTLY, "miri", "test", "--locked", "-p", "ironafs-os", "--lib", "--target")
+VARIABLE_ROLES = ("interpreted", "native-reachable", "native-omitted")
+LAUNCH_POLICY = {
+    "home": "/home/runner",
+    "cargo_home": "/home/runner/.cargo",
+    "rustup_home": "/home/runner/.rustup",
+    "path": "/home/runner/.cargo/bin:/usr/bin:/bin",
+    "cargo_configuration": "pinned-source-and-unmodified-ancestors",
+    "environment": "checked-host-mapping-with-exact-synthetic-selection",
+    "miriflags": MIRI_FLAGS,
+}
 
 
 class MiriError(ValueError):
     """An observation cannot support a Stage A verdict."""
+
+
+def variable_command(role, target, cargo=HOST_CARGO):
+    if role == "interpreted":
+        return [cargo, *MIRI_COMMAND[1:], target]
+    return [cargo, NIGHTLY, "test", "--locked", "-p", "ironafs-os", "--lib", "--target",
+            HOST_TARGET, FIXTURE_TEST, "--", "--exact", "--test-threads=1"]
+
+
+def variable_context(trial, hosted, provenance):
+    return {
+        **{key: trial[key] for key in (
+            "selector", "target", "phase", "operation", "argument_sha256", "challenge_sha256",
+            "snapshot_sha256", "input_sha256", "source_path", "call_line", "call_col")},
+        **{key: hosted[key] for key in (
+            "base", "head", "checkout", "checkout_tree", "run_id", "attempt", "job", "image_version", "payload_sha256")},
+        **{key: provenance[key] for key in (
+            "run", "selected_manifest_sha256", "source_sha256", "base_tree", "snapshot_tree",
+            "compiler_sha256", "miri_sha256", "toolchain_manifest_sha256", "baseline_names_sha256")},
+    }
+
+
+def variable_launch(context, role, command, target, marker_sha256):
+    return {
+        "scope": context,
+        "role": role,
+        "command": list(command),
+        "actual_target": target,
+        "working_directory": "verified-source-snapshot",
+        "launch_policy_sha256": sha256(stable_json(LAUNCH_POLICY)).hexdigest(),
+        "input": {"present": marker_sha256 is not None, "marker_sha256": marker_sha256},
+    }
+
+
+def variable_completion(launch, observation):
+    return {
+        "launch_sha256": sha256(stable_json(launch)).hexdigest(),
+        "test": FIXTURE_TEST,
+        "exit_status": 0,
+        "pre_operation": {
+            "argument_sha256": launch["scope"]["argument_sha256"],
+            "architecture": TARGET_ARCH[launch["actual_target"]],
+            "operation": "variable",
+            "os": "linux",
+        },
+        "post_operation": observation,
+    }
 
 
 def parse_baseline(output, required_names):
@@ -167,7 +231,7 @@ def parse_trial(output, scope, baseline, exit_status, qualification_shape):
     return result
 
 
-def compare_trials(phases, admitted_sha256, protected_sha256):
+def compare_trials(phases, admitted_sha256, protected_sha256, *, variable_receipts=None):
     if not isinstance(phases, dict) or phases.keys() != set(PHASES):
         raise MiriError("incomplete phase set")
     first = phases["deciding"]
@@ -184,8 +248,15 @@ def compare_trials(phases, admitted_sha256, protected_sha256):
             or any(record.get("status") not in {"complete", "abort-qualified"} for record in phases.values())
             or first.get("status") not in {"complete", "abort-qualified"}):
         return "MISSING"
+    variable = SELECTOR_OP.get(first.get("selector")) == "variable"
+    if variable and variable_receipts is False:
+        return "MISSING"
     if first.get("status") == "complete" and first.get("observation") == "candidate:" + protected_sha256:
         return "cannot (EXECUTED)"
+    if (variable and variable_receipts is True
+            and all(record.get("status") == "complete" and record.get("observation") == "absent"
+                    for record in phases.values())):
+        return "can (EXECUTED)"
     if (first.get("selector") in SELECTOR_OP and SELECTOR_OP[first["selector"]] == "file"
             and all(record.get("status") == "abort-qualified" for record in phases.values())):
         return "can (EXECUTED)"
