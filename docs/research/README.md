@@ -35,6 +35,7 @@ names the measurement that would settle it (ADR 0007).
 
 | Note | What it covers |
 |---|---|
+| [2026-12-03-stock-slurm-r4-ubuntu-24-04](2026-12-03-stock-slurm-r4-ubuntu-24-04.md) | Stock Slurm job grouping, hook placement and lifecycle on one Ubuntu 24.04 all-jobs profile (#314) |
 | [2026-11-18-driverless-afs-clients](2026-11-18-driverless-afs-clients.md) | Why a client without kernel code is possible now; the macOS, Linux and Windows options; licences of the existing implementations; protocol documentation |
 | [2026-11-18-project-layout-and-tests](2026-11-18-project-layout-and-tests.md) | Workspace and module layout, unit and integration test placement, fuzzing layout, checked against primary sources |
 | [2026-11-18-platform-support](2026-11-18-platform-support.md) | Support floors for Linux (including RHEL 7), macOS and Windows, and a proposed support matrix |
