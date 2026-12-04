@@ -19,6 +19,20 @@ from miri_run import BASE, RunnerError, bounded_capture, bounded_capture_split, 
 
 
 class MiriRunnerTests(unittest.TestCase):
+    def test_variable_completion_normalizes_the_captured_pre_marker(self):
+        launch = {"observed": True}
+        argument = b"synthetic-name"
+        output = {"stderr": b"IRONAFS_STAGE_A_MIRI_PRE|variable|aarch64|linux|"
+                            + argument.hex().encode("ascii") + b"\n"}
+        completed = miri_run.observed_variable_completion(launch, output, "absent", 0)
+        self.assertEqual(completed["exit_status"], 0)
+        self.assertEqual(completed["pre_operation"], {
+            "argument_sha256": miri_run.sha256(argument).hexdigest(),
+            "architecture": "aarch64", "operation": "variable", "os": "linux",
+        })
+        with self.assertRaises(ValueError):
+            miri_run.observed_variable_completion(launch, output, "absent", 1)
+
     def test_native_control_without_trusted_launch_cannot_be_credited(self):
         selected = {"selector": "service-variable", "target": "aarch64-unknown-linux-gnu"}
         with patch.object(miri_run, "verify_snapshot"), \

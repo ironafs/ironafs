@@ -37,13 +37,14 @@ def now():
 
 
 def verify_custody(receipt, expected, hosted, approval):
-    if not isinstance(receipt, dict) or receipt.keys() != {"opening", "closed_utc", "job"}:
+    if not isinstance(receipt, dict) or receipt.keys() != {"opening", "closed_utc", "closing_state_sha256", "job"}:
         return False
     opening = receipt["opening"]
     if (not isinstance(opening, dict)
             or opening.keys() != {*SELECTION, "checkout_tree", "custody_state_sha256", "opened_utc"}
             or not isinstance(opening["custody_state_sha256"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", opening["custody_state_sha256"])
+            or receipt["closing_state_sha256"] != opening["custody_state_sha256"]
             or any(opening[key] != expected.get(key) for key in SELECTION)
             or opening["checkout_tree"] != approval["checkout_tree"]
             or sha256(stable_json(opening)).hexdigest() != approval["custody_open_sha256"]
@@ -96,7 +97,9 @@ def open_custody(repository, expected, protected, checkout_tree):
 
 def close_custody(repository, expected, protected, opening, hosted):
     state = inspect_custody(repository, expected, protected, opening["checkout_tree"])
-    receipt = {"opening": opening, "closed_utc": now(), "job": {key: hosted[key] for key in JOB}}
+    receipt = {"opening": opening, "closed_utc": now(),
+               "closing_state_sha256": state["custody_state_sha256"],
+               "job": {key: hosted[key] for key in JOB}}
     approval = {"checkout_tree": hosted["checkout_tree"], "custody_open_sha256": sha256(stable_json(opening)).hexdigest()}
     if (opening != (state | {"opened_utc": opening["opened_utc"]})
             or not verify_custody(receipt, expected, hosted, approval)):

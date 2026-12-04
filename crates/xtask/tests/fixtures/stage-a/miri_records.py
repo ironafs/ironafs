@@ -71,17 +71,14 @@ def variable_launch(context, role, command, target, marker_sha256):
     }
 
 
-def variable_completion(launch, observation):
+def variable_completion(launch, observation, *, exit_status, pre_operation):
+    if type(exit_status) is not int or exit_status != 0:
+        raise MiriError("variable test did not complete successfully")
     return {
         "launch_sha256": sha256(stable_json(launch)).hexdigest(),
         "test": FIXTURE_TEST,
-        "exit_status": 0,
-        "pre_operation": {
-            "argument_sha256": launch["scope"]["argument_sha256"],
-            "architecture": TARGET_ARCH[launch["actual_target"]],
-            "operation": "variable",
-            "os": "linux",
-        },
+        "exit_status": exit_status,
+        "pre_operation": pre_operation,
         "post_operation": observation,
     }
 

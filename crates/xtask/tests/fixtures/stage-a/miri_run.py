@@ -471,14 +471,26 @@ def capture_variable(argv, work, environment, tree, selected, role, context):
     def observe_launch(command, cwd, mapping):
         handoffs.append(checked_variable_launch(command, cwd, mapping, work, selected, role, context))
 
-    verify_snapshot(work, tree)
-    capture = bounded_capture if role == "interpreted" else bounded_capture_split
-    deadline = 240 if role == "interpreted" else 180
-    status, output = capture(argv, work, environment, deadline, 1024 * 1024, observe_launch=observe_launch)
-    verify_snapshot(work, tree)
-    if status < 0 or len(handoffs) != 1:
+    if role == "interpreted":
+        status, output = checked_trial_command(argv, work, environment, tree, observe_launch=observe_launch)
+    else:
+        verify_snapshot(work, tree)
+        status, output = command_output_split(argv, work, environment, 180, observe_launch=observe_launch)
+        verify_snapshot(work, tree)
+    if len(handoffs) != 1:
         raise RunnerError("variable command lacks a complete launch handoff")
     return status, output, handoffs[0]
+
+
+def observed_variable_completion(launch, output, observation, status):
+    # Called only after the corresponding parser validated the exact test and both markers.
+    pre, = [line for line in output["stderr"].splitlines()
+            if line.startswith(b"IRONAFS_STAGE_A_MIRI_PRE|")]
+    _, operation, architecture, system, argument_hex = pre.decode("ascii").split("|")
+    return variable_completion(launch, observation, exit_status=status, pre_operation={
+        "argument_sha256": sha256(bytes.fromhex(argument_hex)).hexdigest(),
+        "architecture": architecture, "operation": operation, "os": system,
+    })
 
 
 def file_selection(selected, present, marker=None):
@@ -511,23 +523,25 @@ def remove_file_selection(selected):
         path.parent.rmdir()
 
 
-def command_output(argv, work, environment, deadline):
-    status, output = bounded_capture(argv, work, environment, deadline, 1024 * 1024)
+def command_output(argv, work, environment, deadline, *, observe_launch=None):
+    status, output = bounded_capture(argv, work, environment, deadline, 1024 * 1024,
+                                    observe_launch=observe_launch)
     if status < 0:
         raise RunnerError("command ended by a signal")
     return status, output
 
 
-def checked_trial_command(argv, work, environment, tree):
+def checked_trial_command(argv, work, environment, tree, *, observe_launch=None):
     """Require the same source snapshot before and after an interpreted command."""
     verify_snapshot(work, tree)
-    status, output = command_output(argv, work, environment, 240)
+    status, output = command_output(argv, work, environment, 240, observe_launch=observe_launch)
     verify_snapshot(work, tree)
     return status, output
 
 
-def command_output_split(argv, work, environment, deadline):
-    status, output = bounded_capture_split(argv, work, environment, deadline, 1024 * 1024)
+def command_output_split(argv, work, environment, deadline, *, observe_launch=None):
+    status, output = bounded_capture_split(argv, work, environment, deadline, 1024 * 1024,
+                                          observe_launch=observe_launch)
     if status < 0:
         raise RunnerError("command ended by a signal")
     return status, output
@@ -585,7 +599,8 @@ def run_native(selected, work, present, cargo, tree, *, context=None):
         if context is None:
             return result_digest, None
         observation = "candidate:" + result_digest if present else result_digest
-        return result_digest, {"launch": launch, "completion": variable_completion(launch, observation)}
+        completion = observed_variable_completion(launch, output, observation, status)
+        return result_digest, {"launch": launch, "completion": completion}
     finally:
         remove_file_selection(selected)
 
@@ -703,8 +718,11 @@ def run_one(selection_path, base_checkout):
         trial["qualification_shape_sha256"] = shape_digest
         receipt.update(native_reachable=native_reachable, native_omitted=native_omitted, trial=trial)
         if variable:
+            if trial["status"] != "complete":
+                raise RunnerError("interpreted variable test did not complete")
+            completion = observed_variable_completion(launch, output, trial["observation"], status)
             receipt["variable_evidence"] = {
-                "interpreted": {"launch": launch, "completion": variable_completion(launch, trial["observation"])},
+                "interpreted": {"launch": launch, "completion": completion},
                 "native-reachable": reachable_receipt,
                 "native-omitted": omitted_receipt,
             }

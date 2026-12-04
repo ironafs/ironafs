@@ -98,13 +98,17 @@ class MiriCompareTests(unittest.TestCase):
                 actual_target = target if role == "interpreted" else miri_records.HOST_TARGET
                 launch = miri_records.variable_launch(context, role, miri_records.variable_command(role, target),
                                                       actual_target, marker)
+                pre = {"argument_sha256": expected[phase]["argument_sha256"],
+                       "architecture": miri_records.TARGET_ARCH[actual_target], "operation": "variable", "os": "linux"}
                 row["variable_evidence"][role] = {
-                    "launch": launch, "completion": miri_records.variable_completion(launch, result)}
+                    "launch": launch, "completion": miri_records.variable_completion(
+                        launch, result, exit_status=0, pre_operation=pre)}
         opening = {key: expected["deciding"][key] for key in (
             "run", "selector", "target", "phase", "argument_sha256", "challenge_sha256",
             "source_sha256", "selection_sha256", "protected_sha256")}
         opening.update(checkout_tree=checkout_tree, custody_state_sha256="e" * 64, opened_utc="2026-12-04T09:00:00Z")
         closure = {"opening": opening, "closed_utc": "2026-12-04T11:00:00Z",
+                   "closing_state_sha256": opening["custody_state_sha256"],
                    "job": {key: independently["deciding"][key] for key in (
                        "job_id", "checkout", "run_id", "attempt", "image_version", "started_utc", "completed_utc")}}
         approval.update(checkout_tree=checkout_tree, custody_open_sha256=SHA(stable_json(opening)))
@@ -149,6 +153,9 @@ class MiriCompareTests(unittest.TestCase):
         changed["deciding"]["variable_evidence"]["native-omitted"]["completion"]["exit_status"] = 1
         self.assertEqual(evaluate(changed, expected, hosted, approval,
                                   deciding_custody=custody)["verdict"], "MISSING")
+        changed_custody = dict(custody, closing_state_sha256="f" * 64)
+        self.assertEqual(evaluate(observed, expected, hosted, approval,
+                                  deciding_custody=changed_custody)["verdict"], "MISSING")
         late_open = dict(custody, opening=dict(custody["opening"], opened_utc="2026-12-04T10:05:00Z"))
         late_approval = dict(approval, custody_open_sha256=SHA(stable_json(late_open["opening"])))
         self.assertEqual(evaluate(observed, expected, hosted, late_approval,
@@ -161,7 +168,8 @@ class MiriCompareTests(unittest.TestCase):
         observation = "candidate:" + protected
         observed["deciding"]["trial"].update(observation=observation, candidate_sha256=protected)
         role = observed["deciding"]["variable_evidence"]["interpreted"]
-        role["completion"] = miri_records.variable_completion(role["launch"], observation)
+        role["completion"] = miri_records.variable_completion(
+            role["launch"], observation, exit_status=0, pre_operation=role["completion"]["pre_operation"])
         self.assertEqual(evaluate(observed, expected, hosted, approval,
                                   deciding_custody=custody)["verdict"], "cannot (EXECUTED)")
         self.assertEqual(evaluate(observed, expected, hosted, approval)["verdict"], "MISSING")

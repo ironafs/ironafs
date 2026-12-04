@@ -58,7 +58,10 @@ def verify_variable_evidence(item, custody, phase):
             actual_target = HOST_TARGET
             observation = "candidate:" + marker if marker is not None else "absent"
         launch = variable_launch(context, role, variable_command(role, target), actual_target, marker)
-        bound = {"launch": launch, "completion": variable_completion(launch, observation)}
+        expected_pre = {"argument_sha256": custody["argument_sha256"], "architecture": TARGET_ARCH[actual_target],
+                        "operation": "variable", "os": "linux"}
+        completion = variable_completion(launch, observation, exit_status=0, pre_operation=expected_pre)
+        bound = {"launch": launch, "completion": completion}
         if stable_json(evidence[role]) != stable_json(bound):
             return False
     return True
