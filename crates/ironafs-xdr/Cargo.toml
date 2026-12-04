@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # A pure crate (ADR 0004, C4, point 1): no Cargo features, no build
-# script, and no normal dependencies.
+# script, and no normal or build dependencies (XDR spec, section 3).
+# This includes target-specific, optional and renamed declarations.
+# The manifest's only dependency is ironafs-test-support for tests.
 [package]
 name = "ironafs-xdr"
 description = "IronAFS's XDR codec, with size caps"
