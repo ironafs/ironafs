@@ -23,7 +23,7 @@ env:
 
 jobs:
   native:
-    if: &measurement >-
+    if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.repo.full_name == github.repository &&
       github.event.pull_request.base.sha == '3c90e6b042bea559064519db6fa073f4026c5c7a' &&
@@ -41,7 +41,7 @@ jobs:
       IRONAFS_STAGE_A_HEAD: ${{ github.event.pull_request.head.sha }}
       IRONAFS_STAGE_A_RUNNER: ${{ matrix.runner }}
       IRONAFS_STAGE_A_CONTEXT: ${{ matrix.context }}
-    steps: &native-steps
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -60,10 +60,6 @@ jobs:
               sudo apt-get update
               sudo apt-get install --yes --no-install-recommends musl-tools
               ;;
-            fuzz-replay)
-              (cd .stage-a-base/fuzz && rustup toolchain install --profile minimal --no-self-update --no-update)
-              cargo install --locked --version =0.13.2 cargo-fuzz
-              ;;
           esac
       - name: Install the pinned test runner
         run: bash "$STAGE_A_DRIVER/install-nextest.sh"
@@ -71,55 +67,12 @@ jobs:
         id: run-reviewed-manifests
         run: bash "$STAGE_A_DRIVER/run-a1.sh" python3
 
-  native-isolated:
-    if: *measurement
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04, ubuntu-26.04-arm]
-        context: [restricted-v6-gnu, restricted-v6-musl, statvfs-gnu, statvfs-musl,
-                  namespace-v6only-zero-gnu, namespace-v6only-zero-musl,
-                  namespace-v6only-one-gnu, namespace-v6only-one-musl,
-                  fuse-getattr-gnu, fuse-getattr-musl, fuse-invalid-gnu, fuse-invalid-musl,
-                  fuse-unprivileged-gnu, fuse-unprivileged-musl]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    permissions:
-      contents: read
-    env:
-      IRONAFS_STAGE_A_HEAD: ${{ github.event.pull_request.head.sha }}
-      IRONAFS_STAGE_A_RUNNER: ${{ matrix.runner }}
-      IRONAFS_STAGE_A_CONTEXT: ${{ matrix.context }}
-    steps: *native-steps
-
-  core-and-fuzz:
-    if: *measurement
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            context: core-file-gnu
-          - runner: ubuntu-24.04
-            context: core-pipe-gnu
-          - runner: ubuntu-24.04
-            context: privileged-gnu
-          - runner: ubuntu-24.04
-            context: fuzz-replay
-          - runner: ubuntu-24.04-arm
-            context: fuzz-replay
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    permissions:
-      contents: read
-    env:
-      IRONAFS_STAGE_A_HEAD: ${{ github.event.pull_request.head.sha }}
-      IRONAFS_STAGE_A_RUNNER: ${{ matrix.runner }}
-      IRONAFS_STAGE_A_CONTEXT: ${{ matrix.context }}
-    steps: *native-steps
-
   glibc-2-28:
-    if: *measurement
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.repo.full_name == github.repository &&
+      github.event.pull_request.base.sha == '3c90e6b042bea559064519db6fa073f4026c5c7a' &&
+      github.event.pull_request.head.ref == 'measure/282-stage-a'
     strategy:
       fail-fast: false
       matrix:
@@ -127,15 +80,9 @@ jobs:
           - runner: ubuntu-24.04
             image: docker.io/library/almalinux:8@sha256:974135fa35c47f8406ae9f81e8479fe0c372bdd64244a48770848466ceb694ce
             context: glibc-2-28
-          - runner: ubuntu-24.04
-            image: docker.io/library/almalinux:8@sha256:974135fa35c47f8406ae9f81e8479fe0c372bdd64244a48770848466ceb694ce
-            context: glibc-2-28-fuse
           - runner: ubuntu-24.04-arm
             image: docker.io/library/almalinux:8@sha256:34a85f19e05e28243249d45dd3842621741a43b110865ca80575c9b4e083cc29
             context: glibc-2-28
-          - runner: ubuntu-24.04-arm
-            image: docker.io/library/almalinux:8@sha256:34a85f19e05e28243249d45dd3842621741a43b110865ca80575c9b4e083cc29
-            context: glibc-2-28-fuse
     runs-on: ${{ matrix.runner }}
     container:
       image: ${{ matrix.image }}
