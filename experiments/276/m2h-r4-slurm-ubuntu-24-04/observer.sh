@@ -9,6 +9,9 @@ awk '/^(Uid|Cap(Inh|Prm|Eff|Bnd|Amb)|NoNewPrivs):/ { print }' "/proc/$$/status"
 findmnt -n -o TARGET,FSTYPE,OPTIONS --target /proc
 findmnt -n -o TARGET,FSTYPE,OPTIONS --target /sys/fs/cgroup
 findmnt -n -o TARGET,FSTYPE,OPTIONS --mountpoint /afs
+test ! -r /afs
+test ! -x /afs
+printf 'afs_access=denied\n'
 printf 'observer_cgroup='
 cat /proc/self/cgroup
 

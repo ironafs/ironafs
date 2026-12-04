@@ -16,7 +16,7 @@ fi
 
 case "$kind" in
     prolog|epilog) events=$root/cases/$mode/admin-events ;;
-    task-prolog|task|ordinary) events=$root/cases/$mode/user-events ;;
+    task-prolog|batch|task|ordinary) events=$root/cases/$mode/user-events ;;
     *) exit 2 ;;
 esac
 
@@ -28,10 +28,15 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
 status=0
 case "$mode:$kind" in
     membership:prolog|membership:task-prolog|membership:epilog) sleep 5 ;;
-    membership:task|membership:ordinary) sleep 24 ;;
-    slow-prolog:prolog) sleep 1 ;;
-    timeout-prolog:prolog) sleep 8 ;;
+    membership:task) sleep 24 ;;
+    membership:ordinary) sleep 60 ;;
+    slow-prolog:prolog|slow-task-prolog:task-prolog) sleep 1 ;;
+    timeout-prolog:prolog|timeout-epilog:epilog) sleep 8 ;;
     fail-prolog:prolog|fail-task-prolog:task-prolog|fail-epilog:epilog) status=1 ;;
+    fail-step-task-prolog:task-prolog)
+        printf '%s\n' "${SLURM_STEP_ID:-unavailable}" > "$events/$kind.$$.step"
+        if [[ "${SLURM_STEP_ID:-}" == 0 ]]; then status=1; fi
+        ;;
 esac
 
 read -r stamp _ < /proc/uptime

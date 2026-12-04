@@ -14,7 +14,7 @@ as PID 1, the unified cgroup mount, enabled controllers, and the effective
 scheduler settings. Use `scontrol show config` with an allowlist of the
 hook, plugin and policy fields and `scontrol show node -o` for the isolated
 node's state. Verify the installed manuals for `slurm.conf(5)`,
-`cgroup.conf(5)`, `srun(1)` and `scontrol(1)`.
+`cgroup.conf(5)`, `srun(1)`, `scontrol(1)` and `sbatch(1)`.
 
 Use `proctrack/cgroup`, `task/cgroup`, cgroup v2, and
 `PrologFlags=Contain` for the all-jobs profile. Use root-owned compute-node
@@ -46,7 +46,10 @@ policy discriminator. Preserve the particular missing evidence otherwise.
 | Prolog failure | Root Prolog exits nonzero. Capture its independent start and failure event as well as scheduler state, task marker and surviving group. | The installed manual predicts drain and requeue or hold under the configured policy. A hook's nonzero exit by itself supplies no scheduler disposition. |
 | TaskProlog failure | User TaskProlog exits nonzero. Keep that exit, the task marker and the step disposition separately. | Record behavior on the installed release. Keep this distinct from failed compute-node Prolog. |
 | Epilog failure | The job reaches its task; compute-node Epilog exits nonzero after termination. | Record end, cleanup, and any node drain. A post-end failure supplies no evidence about refusal before startup. |
-| Unavailable hook | Keep the Prolog configured and make its fixture path unavailable. Capture the scheduler's own response, task marker and cleanup. | No prediction unless the installed manuals specify the resulting disposition. Distinguish missing path from a running hook's failure. |
+| Unavailable hook | With the hook still configured, make its Prolog or TaskProlog fixture path unavailable in separate cases. | No prediction unless the installed manuals specify the resulting disposition. |
+| Step TaskProlog failure | The batch entry marker precedes an `srun` step with a nonzero TaskProlog. | Record the step failure, batch exit and cleanup separately. |
+| Delayed TaskProlog | Same job with a one-second delay for each TaskProlog invocation. | Observe task start and cleanup. The installed compute-node timeout setting does not cover TaskProlog. |
+| Epilog timeout | The job reaches its task and the Epilog outlasts the configured limit. | The installed manual predicts a node drain. |
 
 Use a bounded live hook window with a recorded opening and closing barrier.
 Identify each hook through its independently observed PID and Slurm ancestry
@@ -55,8 +58,14 @@ times on both sides of the observation and reject a reused or exited PID
 as evidence of that process's live grouping. A TaskProlog-supplied job ID,
 its uid, or a job label alone does not establish membership. The launcher
 records issuer, thread, independent intended identity and ordering under a
-name unique to its requester PID. The administrator's read supplies a
-reference, while the confined observer's own read supplies visibility.
+name unique to its requester PID. The administrator records each
+expected job label before release and reads all scoped PID tables for
+each sample. The ordinary issuer is independently bound to its transient
+unit's main PID. The administrator's read supplies a reference, while
+the confined observer's own read supplies visibility. Use the overlap
+sample to compare both live tasks and that ordinary issuer in the same
+window. Mark specific root-hook per-job attribution missing when the
+stock PID tables cannot independently bind a hook to its allocation.
 
 Measure native hook latency and record the time to the first task or
 observed refusal separately from termination and cleanup. Keep the
@@ -94,7 +103,9 @@ accounts and the synthetic event fixture. Pin the resulting image,
 package and command records before submitting jobs. Run cases serially
 with `./run.sh membership`, then `./run.sh baseline`, `healthy`,
 `slow-prolog`, `timeout-prolog`, `fail-prolog`, `fail-task-prolog`,
-`fail-epilog`, and `unavailable-prolog` using the same command. Each case
+`fail-epilog`, `unavailable-prolog`, `slow-task-prolog`,
+`fail-step-task-prolog`, `unavailable-task-prolog` and `timeout-epilog`
+using the same command. Each case
 gets a separate evidence directory. The fixture requests 256 MiB per job
 and uses a one-second backfill interval. Hold each job at submission until
 the administrator records its case by scheduler-assigned ID, then record
