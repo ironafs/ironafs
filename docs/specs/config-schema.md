@@ -116,7 +116,8 @@ amends it (5.2.3).
    parts (c) to (f) attach (5.8).
 2. **Not covered, and where it is:**
    - the bytes of a file and the cell-name rule:
-     [config-syntax.md](config-syntax.md);
+     [config-syntax.md](config-syntax.md), including its
+     [`ironafs-config_cell_name` fuzz contract](config-syntax.md#104-fuzz-target);
    - the policy envelope's validation, the four policy states and how
      several policy files form one policy: part (c). This page names the
      envelope keys and their types (5.2.8), the interface (5.8), and the
