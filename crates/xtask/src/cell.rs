@@ -26,13 +26,13 @@ mod runtime;
 mod state;
 
 use std::fmt;
-use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::args::CellCommand;
-use crate::{Error, check, metadata};
-use runtime::{Engine, EngineRun};
+use crate::metadata::{self, Workspace};
+use crate::{Error, check, files};
+use runtime::{Engine, EngineRun, Run};
 use state::{RunDir, State};
 
 use ca::CaError;
@@ -265,9 +265,25 @@ fn finish<T>(result: Result<T, Failure>, teardown: Result<(), Failure>) -> Resul
 /// workspace cannot be read or the output cannot be written.
 pub(super) fn run(command: CellCommand, output: &mut impl Write) -> Result<(), Error> {
     let workspace = metadata::load(None, &[])?;
+    dispatch(command, &workspace, host_engine, output)
+}
+
+/// Runs `command` in `workspace` on the engine `engine` chooses, writing
+/// its result to `output`.
+///
+/// # Errors
+///
+/// Returns [`Error::Cell`] if the command fails, and an error if the
+/// output cannot be written.
+fn dispatch<R: Run, S: FnOnce(&Path) -> Result<R, Failure>>(
+    command: CellCommand,
+    workspace: &Workspace,
+    engine: impl FnOnce() -> Result<S, Failure>,
+    output: &mut impl Write,
+) -> Result<(), Error> {
     match command {
         CellCommand::Pin => {
-            let pins = pin_command(&workspace.target_dir).map_err(Error::Cell)?;
+            let pins = pin_command(workspace, engine).map_err(Error::Cell)?;
             output
                 .write_all(pins.as_bytes())
                 .map_err(Error::io("write the pin file"))
@@ -275,20 +291,39 @@ pub(super) fn run(command: CellCommand, output: &mut impl Write) -> Result<(), E
     }
 }
 
-/// `cell pin`: resolves the closure and returns the new pin file, which
-/// must still parse with every required pin.
-fn pin_command(target_dir: &Path) -> Result<String, Failure> {
-    let (text, definition) = definition::load()?;
+/// Chooses the host's container engine ([`Engine::choose`]), and returns
+/// how to start it in a run directory.
+///
+/// # Errors
+///
+/// Returns [`Failure::EngineNotFound`] if no engine is found.
+fn host_engine() -> Result<impl FnOnce(&Path) -> Result<EngineRun, Failure>, Failure> {
     let engine = Engine::choose(
         std::env::var_os(runtime::ENGINE_VARIABLE).as_deref(),
         check::in_path,
     )?;
-    let dir = RunDir::create_new(target_dir, std::process::id())?;
-    let mut engine = match EngineRun::new(engine, &dir.root) {
+    Ok(move |dir: &Path| EngineRun::new(engine, dir))
+}
+
+/// `cell pin`: resolves the closure and returns the new pin file, which
+/// must still parse with every required pin. The pin file is the
+/// workspace's ([`definition::load`]). `engine` is chosen before the run
+/// directory is created, and started in it; a run directory whose engine
+/// does not start is removed again.
+fn pin_command<R: Run, S: FnOnce(&Path) -> Result<R, Failure>>(
+    workspace: &Workspace,
+    engine: impl FnOnce() -> Result<S, Failure>,
+) -> Result<String, Failure> {
+    let (text, definition) = definition::load(&workspace.root)?;
+    let start = engine()?;
+    let dir = RunDir::create_new(&workspace.target_dir, std::process::id())?;
+    let mut engine = match start(&dir.root) {
         Ok(engine) => engine,
         Err(failure) => {
-            let removed = fs::remove_dir_all(&dir.root)
-                .map_err(Failure::io("remove the run directory", &dir.root));
+            let removed = files::remove_dir(
+                &dir.root,
+                Failure::io("remove the run directory", &dir.root),
+            );
             return finish(Err(failure), removed);
         }
     };

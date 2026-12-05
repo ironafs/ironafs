@@ -26,8 +26,11 @@ use crate::cell::state::{RunDir, State, teardown};
 
 const PINS: &str = include_str!("../../../cell/pins.txt");
 const SNAPSHOT: &str = "https://snapshot.debian.org/archive/debian/20261120T023438Z";
-const AMD64: &str = include_str!("../../../tests/fixtures/cell/print-uris-amd64.txt");
-const ARM64: &str = include_str!("../../../tests/fixtures/cell/print-uris-arm64.txt");
+/// The fixture closure, as apt prints it for each architecture.
+pub(in crate::cell) const AMD64: &str =
+    include_str!("../../../tests/fixtures/cell/print-uris-amd64.txt");
+pub(in crate::cell) const ARM64: &str =
+    include_str!("../../../tests/fixtures/cell/print-uris-arm64.txt");
 
 fn run_dir(name: &str) -> (std::path::PathBuf, RunDir) {
     let target = crate::fixture::test_dir(&format!("cell-pin-{name}")).unwrap();
@@ -61,7 +64,12 @@ fn as_md5(text: &str, md5: impl Fn(usize) -> bool) -> String {
 
 /// Scripts a clean prepare of both builders against the fixture snapshot,
 /// then the two print steps' results.
-fn script_pin(run: &mut FakeRun, definition: &Definition, amd64: Ran, arm64: Ran) {
+pub(in crate::cell) fn script_pin(
+    run: &mut FakeRun,
+    definition: &Definition,
+    amd64: Ran,
+    arm64: Ran,
+) {
     for (arch, printed) in [(Arch::Amd64, amd64), (Arch::Arm64, arm64)] {
         script_cold_start(run);
         script_trust(run, definition, arch);

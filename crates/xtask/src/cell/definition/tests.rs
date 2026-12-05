@@ -561,10 +561,18 @@ fn arch_host_matches_the_build_target() {
 }
 
 #[test]
-fn load_returns_the_committed_text_and_its_definition() {
-    let text = include_str!("../../../cell/pins.txt");
+fn load_returns_the_text_and_definition_of_the_pin_file_under_the_root() {
+    let root = crate::fixture::test_dir("cell-definition-load").unwrap();
+    let dir = root.join("crates").join("xtask").join("cell");
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = format!("# A pin file under a scratch root.\n{}", committed());
+    std::fs::write(dir.join("pins.txt"), &text).unwrap();
 
-    assert_eq!(super::load(), Ok((text.to_owned(), parse(text).unwrap())));
+    assert_eq!(
+        super::load(&root),
+        Ok((text.clone(), parse(&text).unwrap()))
+    );
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 /// The SHA-256 of the release text `sqv` verified for the pinned
