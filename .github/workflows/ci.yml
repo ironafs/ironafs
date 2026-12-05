@@ -74,6 +74,10 @@ jobs:
         run: cargo --locked xtask check-fuzz-deny
       - name: Prove a drifted fuzz dependency policy is caught
         run: cargo --locked xtask check-fuzz-deny --self-test
+      - name: Reconcile the fuzz registry with the crates, sites, targets and seeds
+        run: cargo --locked xtask check-fuzz-manifest
+      - name: Prove a fuzz registry that does not reconcile is caught
+        run: cargo --locked xtask check-fuzz-manifest --self-test
       - name: Prove the fuzz step fails when nothing ran and prints no reproducer
         run: cargo --locked xtask fuzz --self-test
       - name: Install the fuzz crate's pinned nightly
