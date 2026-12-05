@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -20,11 +21,17 @@ from a1_timeout import RUN_ROOT_CLEANUP_SECONDS, HostedRunRoot, bounded_hosted
 from fixtures import PROBE_INPUT_NAME, FixtureError, Layout, Manifest, ProbeInput, read_json, stable_json
 from fuse_context import isolated_test
 from instrument import command as observer_command
-from namespace_home import HOME_WITNESS, admitted_home_witness
-from network import ip_output, isolated_policy
-from probe import git, git_alias, git_attribute, observe, socket_candidate
+from namespace_home import HOME_WITNESS, admitted_home_witness, inspect_home
+from network import effective_capabilities, ip_output, isolated_policy
+from probe import git, git_alias, git_attribute, handling_identity, observe, socket_candidate
 from records import A1_SOURCE_BASE, A6_SOURCE_BASE, ASSET_FIELDS, GIT_VARIANTS, PHASES, SELECTORS, RecordError, digest
-from run import bounded_with_root_witness, execute, measure, scoped_handling
+from run import bounded_with_root_witness, execute, measure, observation, scoped_handling
+
+
+PROCESS_STATUS = (
+    "Uid:\t1001 1002 1003 1004\nGid:\t2001 2002 2003 2004\nGroups:\t2001 2005\n"
+    "CapEff:\t000000000000000a\nCapPrm:\t00000000000000ba\nNoNewPrivs:\t0\n"
+)
 
 
 class ProbeTests(unittest.TestCase):
@@ -167,8 +174,6 @@ class ProbeTests(unittest.TestCase):
         layout = self.elevated_layout("fuse-unprivileged-gnu", "deciding", "global")
         handoff = ProbeInput.from_manifest(layout.manifest)
         marker = b"stage-a-fixture:" + b"a" * 64
-        status = ("Uid:\t1001 1002 1003 1004\nGid:\t2001 2002 2003 2004\nGroups:\t2001 2005\n"
-                  "CapEff:\t000000000000000a\nCapPrm:\t00000000000000ba\nNoNewPrivs:\t0\n")
         with TemporaryDirectory() as directory:
             home = Path(directory)
             relative = home / layout.home_dirname
@@ -177,14 +182,20 @@ class ProbeTests(unittest.TestCase):
             (relative / "nested" / "witness").write_bytes(marker)
             metadata = home.lstat()
             with (
-                patch.dict("os.environ", {"HOME": str(home)}),
+                patch.dict("os.environ", {
+                    "HOME": str(home), "IRONAFS_OS_TEST_OUTSIDE_MNT_NS": "mnt:[101]",
+                    "IRONAFS_STAGE_A_OUTSIDE_PID_NS": "pid:[102]",
+                }),
                 patch.object(Path, "home", return_value=home / "unrelated"),
-                patch("probe.Path.read_text", return_value=status),
+                patch.object(Path, "read_text", return_value=PROCESS_STATUS) as status,
                 patch("probe.git_attribute", return_value="absent"),
                 patch("probe.git_alias", return_value="absent"),
-                patch("network.hosted_context", return_value={}),
+                patch("network.namespace_id", return_value="42"),
+                patch("network.os.readlink", side_effect=["mnt:[43]", "pid:[44]"]),
             ):
                 result = observe(handoff, Layout(handoff), "nextest")
+            status.assert_called_once()
+            self.assertEqual(result["hosted_context"]["sys_admin"], "absent")
             self.assertEqual(result.get("home_lookup"), {
                 "home_sha256": digest(os.fsencode(home)), "dev": metadata.st_dev, "ino": metadata.st_ino,
             })
@@ -194,6 +205,20 @@ class ProbeTests(unittest.TestCase):
             })
             for field in ("relative", "admitted_relative"):
                 self.assertEqual(result["assets"]["home"][field], f"candidate:{digest(marker)}")
+
+    def test_handling_identity_requires_each_process_status_field(self):
+        lines = PROCESS_STATUS.splitlines()
+        for missing in lines:
+            field = missing.split(":", 1)[0]
+            with (
+                self.subTest(field=field),
+                patch.object(Path, "read_text", return_value="\n".join(line for line in lines if line != missing)),
+            ):
+                if field == "CapEff":
+                    with self.assertRaises(FixtureError):
+                        effective_capabilities()
+                with self.assertRaises(FixtureError):
+                    handling_identity()
 
     def test_probe_requires_nonempty_inherited_home_in_scope(self):
         manifest = self.elevated_layout("fuse-unprivileged-musl", "deciding", "global").manifest
@@ -425,6 +450,67 @@ class ProbeTests(unittest.TestCase):
                 getxattr.assert_called_once_with(12, "system.posix_acl_access")
                 self.assertEqual(closed.call_args_list, [call(12), call(11), call(10)])
 
+    def test_root_home_inspection_refuses_a_request_and_propagates_acl_errors(self):
+        metadata = SimpleNamespace(st_dev=4, st_ino=5, st_uid=0, st_gid=3, st_mode=0o40700)
+        acl_error = OSError(errno.EOPNOTSUPP, "ACL read failed")
+        for request, error, expected in ((b'"x"', None, ValueError), (b"null", acl_error, OSError)):
+            with (
+                self.subTest(request=request),
+                patch("sys.argv", ["witness", "inspect", "b" * 20]),
+                patch("sys.stdin", SimpleNamespace(buffer=BytesIO(request))),
+                patch.dict("os.environ", {"HOME": "/synthetic"}),
+                patch("os.geteuid", return_value=0),
+                patch("os.open", side_effect=[10, 11]),
+                patch("os.close"),
+                patch("os.fstat", return_value=metadata),
+                patch("os.getxattr", create=True, return_value=b"acl", side_effect=error) as getxattr,
+                redirect_stdout(StringIO()) as output,
+            ):
+                with self.assertRaises(expected) as failure:
+                    exec(HOME_WITNESS, {})
+                self.assertEqual(output.getvalue(), "")
+                if error is None:
+                    self.assertEqual(str(failure.exception), "invalid inspection request")
+                    getxattr.assert_not_called()
+                else:
+                    self.assertIs(failure.exception, acl_error)
+
+    def test_inspect_home_rejects_failed_status_even_with_valid_output(self):
+        inspection = {"home_sha256": "d" * 64, "dev": 4, "ino": 5,
+                      "uid": 0, "gid": 0, "mode": 0o700, "acl": "none"}
+        for output in (b"", stable_json(inspection)):
+            with (
+                self.subTest(output=output),
+                patch("namespace_home.witness_control", return_value=(1, output)),
+                self.assertRaisesRegex(FixtureError, "^could not inspect the inherited home$"),
+            ):
+                inspect_home(self.layout)
+
+    def test_inspect_home_converts_invalid_json_to_fixture_error(self):
+        with (
+            patch("namespace_home.witness_control", return_value=(0, b"[")),
+            self.assertRaisesRegex(FixtureError, "^could not inspect the inherited home$"),
+        ):
+            inspect_home(self.layout)
+
+    def test_inspect_home_converts_json_recursion_error_to_fixture_error(self):
+        with (
+            patch("namespace_home.witness_control", return_value=(0, b"[]")),
+            patch("namespace_home.json.loads", side_effect=RecursionError),
+            self.assertRaisesRegex(FixtureError, "^could not inspect the inherited home$"),
+        ):
+            inspect_home(self.layout)
+
+    def test_inspect_home_rejects_duplicate_json_fields(self):
+        inspection = {"home_sha256": "d" * 64, "dev": 4, "ino": 5,
+                      "uid": 0, "gid": 0, "mode": 0o700, "acl": "none"}
+        duplicate = stable_json(inspection).rstrip()[:-1] + b',"mode":448}'
+        with (
+            patch("namespace_home.witness_control", return_value=(0, duplicate)),
+            self.assertRaisesRegex(FixtureError, "^could not inspect the inherited home$"),
+        ):
+            inspect_home(self.layout)
+
     def elevated_layout(self, context, phase, variant):
         admitted = {key: f"stage-a-fixture:{index:064x}" for index, key in enumerate(SELECTORS)}
         protected = {key: f"stage-a-fixture:{index + len(SELECTORS):064x}" for index, key in enumerate(SELECTORS)}
@@ -539,16 +625,24 @@ class ProbeTests(unittest.TestCase):
             home = root / "runner-home"
             home.mkdir()
             events = []
-            lookup = {"home_sha256": "d" * 64, "dev": 4, "ino": 5}
-            inspection = {**lookup, "uid": 0, "gid": 0, "mode": 0o700, "acl": "none"}
-            identity = {"uids": [1001] * 4, "gids": [1002] * 4, "groups": 0,
-                        "cap_eff": 0, "cap_prm": 0, "no_new_privs": 1}
+            fields = self.home_probe_fields()
+            inspection = {**fields["home_lookup"], "uid": 0, "gid": 0, "mode": 0o700, "acl": "none"}
 
             def inspect(operation, selected, request):
                 self.assertEqual((operation, selected, request), ("inspect", layout, None))
                 self.assertFalse((home / layout.home_dirname).exists())
                 events.append("inspect")
                 return 0, stable_json(inspection)
+
+            def start_handling(argv, selected, environment, deadline):
+                # The pending receipt exists only in measure() at this boundary.
+                result = sys._getframe(1).f_locals["result"]
+                self.assertEqual(
+                    (result.get("run"), result.get("challenge"), result.get("handling_invocation")),
+                    (manifest.run, manifest.challenge, {"reuid": 1001, "regid": 1002}),
+                )
+                self.assertEqual(events, ["inspect"])
+                return bounded_with_root_witness(argv, selected, environment, deadline)
 
             def launch(argv, selected, environment, deadline, *, elevated):
                 self.assertEqual((selected, environment, deadline, elevated), (layout, None, 25, True))
@@ -557,16 +651,7 @@ class ProbeTests(unittest.TestCase):
                 self.assertFalse(any(word.startswith("HOME=") for word in argv))
                 self.assertFalse((home / layout.home_dirname).exists())
                 events.append("handling")
-                (root / "observed-nextest.json").write_bytes(stable_json({
-                    "run": manifest.run, "challenge": manifest.challenge, "manifest": manifest.sha256,
-                    "entry": manifest.entry, "venue": manifest.venue, "context": manifest.context,
-                    "assets": {asset: dict.fromkeys(fields, "absent") for asset, fields in ASSET_FIELDS.items()},
-                    "network": None, "hosted_context": {
-                        "effective_uid": "1001", "network_namespace": "42", "mount_namespace": "mnt:[43]",
-                        "pid_namespace": "pid:[44]", "sys_admin": "absent",
-                    },
-                    "home_lookup": lookup, "handling_identity": identity,
-                }))
+                (root / "observed-nextest.json").write_bytes(stable_json({**self.fuse_observation(manifest), **fields}))
                 return 0
 
             with (
@@ -580,6 +665,7 @@ class ProbeTests(unittest.TestCase):
                 patch("fuse_context.os.getuid", return_value=1001),
                 patch("fuse_context.os.getgid", return_value=1002),
                 patch("namespace_home.witness_control", side_effect=inspect),
+                patch("run.bounded_with_root_witness", new=start_handling),
                 patch("run.bounded_process", side_effect=launch),
             ):
                 data, status, _, _ = measure(layout, root / "unused-manifest", root)
@@ -587,8 +673,73 @@ class ProbeTests(unittest.TestCase):
             self.assertEqual(status, 0)
             self.assertEqual(data["home_inspection"], {"before": inspection, "after": inspection})
             self.assertEqual(data["handling_invocation"], {"reuid": 1001, "regid": 1002})
-            self.assertEqual(data["home_lookup"], lookup)
-            self.assertEqual(data["handling_identity"], identity)
+            for name, value in fields.items():
+                self.assertEqual(data[name], value)
+
+    def test_observation_requires_exact_home_fields_in_scope(self):
+        layout = self.elevated_layout("fuse-unprivileged-gnu", "deciding", "global")
+        base = self.fuse_observation(layout.manifest)
+        fields = self.home_probe_fields()
+        valid = {**base, **fields}
+        with TemporaryDirectory() as directory, patch.object(
+            Layout, "root", new_callable=PropertyMock, return_value=Path(directory)
+        ):
+            path = layout.root / "observed-nextest.json"
+            path.write_bytes(stable_json(valid))
+            self.assertEqual(observation(layout, "nextest"), valid)
+            for name in fields:
+                with self.subTest(missing=name):
+                    path.write_bytes(stable_json({key: value for key, value in valid.items() if key != name}))
+                    with self.assertRaisesRegex(FixtureError, "^observation identity mismatch$"):
+                        observation(layout, "nextest")
+            path.write_bytes(stable_json({**valid, "handling_invocation": {"reuid": 1001, "regid": 1002}}))
+            with self.assertRaisesRegex(FixtureError, "^observation identity mismatch$"):
+                observation(layout, "nextest")
+            path.write_bytes(stable_json({**valid, "home_lookup": {**fields["home_lookup"], "ino": "5"}}))
+            with self.assertRaises(RecordError):
+                observation(layout, "nextest")
+
+    def test_observation_refuses_each_home_field_out_of_scope(self):
+        fields = self.home_probe_fields()
+        fields.update(
+            home_inspection={key: {**fields["home_lookup"], "uid": 0, "gid": 0,
+                                   "mode": 0o700, "acl": "none"} for key in ("before", "after")},
+            handling_invocation={"reuid": 1001, "regid": 1002},
+        )
+        with TemporaryDirectory() as directory, patch.object(
+            Layout, "root", new_callable=PropertyMock, return_value=Path(directory)
+        ):
+            for context, phase in (("fuse-unprivileged-gnu", "reachable"), ("fuse-unprivileged-musl", "omitted"),
+                                   ("fuse-invalid-gnu", "deciding")):
+                layout = self.elevated_layout(context, phase, "global")
+                base = self.fuse_observation(layout.manifest)
+                path = layout.root / "observed-nextest.json"
+                path.write_bytes(stable_json(base))
+                self.assertEqual(observation(layout, "nextest"), base)
+                for name, value in fields.items():
+                    with self.subTest(context=context, phase=phase, field=name):
+                        path.write_bytes(stable_json({**base, name: value}))
+                        with self.assertRaisesRegex(FixtureError, "^observation identity mismatch$"):
+                            observation(layout, "nextest")
+
+    def fuse_observation(self, manifest):
+        return {
+            "run": manifest.run, "challenge": manifest.challenge, "manifest": manifest.sha256,
+            "entry": manifest.entry, "venue": manifest.venue, "context": manifest.context,
+            "assets": {asset: dict.fromkeys(fields, "absent") for asset, fields in ASSET_FIELDS.items()},
+            "network": None, "hosted_context": {
+                "effective_uid": "1001", "network_namespace": "42",
+                "mount_namespace": "mnt:[43]", "pid_namespace": "pid:[44]",
+                "sys_admin": "absent" if manifest.context.startswith("fuse-unprivileged-") else "present",
+            },
+        }
+
+    def home_probe_fields(self):
+        return {
+            "home_lookup": {"home_sha256": "d" * 64, "dev": 4, "ino": 5},
+            "handling_identity": {"uids": [1001] * 4, "gids": [1002] * 4, "groups": 0,
+                                  "cap_eff": 0, "cap_prm": 0, "no_new_privs": 1},
+        }
 
     def test_hosted_push_publishes_only_the_entry_selected_by_each_manifest(self):
         bodies = ("push-nextest", "push-rustdoc")

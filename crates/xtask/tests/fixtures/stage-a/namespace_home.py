@@ -7,7 +7,7 @@ from contextlib import contextmanager
 import json
 
 from a1_timeout import CONTROL_SECONDS, control
-from fixtures import FixtureError, match, stable_json
+from fixtures import FixtureError, match, stable_json, strict_object
 from records import HOME_INSPECTION_FIELDS, SHA, checked_home_fields
 
 
@@ -120,7 +120,10 @@ def inspect_home(layout):
     status, output = witness_control("inspect", layout, None)
     if status != 0:
         raise FixtureError("could not inspect the inherited home")
-    inspection = json.loads(output)
+    try:
+        inspection = json.loads(output, object_pairs_hook=strict_object)
+    except (ValueError, RecursionError):
+        raise FixtureError("could not inspect the inherited home") from None
     checked_home_fields(inspection, HOME_INSPECTION_FIELDS)
     return inspection
 

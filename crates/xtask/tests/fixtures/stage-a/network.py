@@ -123,15 +123,26 @@ def observe(challenge):
 
 
 
+def process_status(*names):
+    fields = {}
+    for line in Path("/proc/self/status").read_text().splitlines():
+        name, separator, value = line.partition(":")
+        if not separator or name not in names:
+            continue
+        if name == "CapEff" and name in fields:
+            raise FixtureError("effective capability observation missing")
+        fields[name] = value
+    if fields.keys() != set(names):
+        raise FixtureError("process status field observation missing")
+    return fields
+
+
 def effective_capabilities():
-    matches = [line.split()[-1] for line in Path("/proc/self/status").read_text().splitlines()
-               if line.startswith("CapEff:")]
-    if len(matches) != 1:
-        raise FixtureError("effective capability observation missing")
-    return int(matches[0], 16)
+    value = process_status("CapEff")["CapEff"].split()
+    return int(value[-1] if value else "", 16)
 
 
-def hosted_context(label):
+def hosted_context(label, *, cap_eff=None):
     """Verify special hosted settings in the live observer context."""
     facts = {"effective_uid": str(os.geteuid()), "network_namespace": namespace_id()}
     if label == "privileged-gnu":
@@ -177,7 +188,7 @@ def hosted_context(label):
         outer_pid = os.environ["IRONAFS_STAGE_A_OUTSIDE_PID_NS"]
         if mount == outer_mount or pid == outer_pid:
             raise FixtureError("private FUSE test namespaces missing")
-        effective = effective_capabilities()
+        effective = effective_capabilities() if cap_eff is None else cap_eff
         if bool(effective & (1 << 21)) != (not label.startswith("fuse-unprivileged-")):
             raise FixtureError("unexpected FUSE CAP_SYS_ADMIN")
         facts["mount_namespace"] = mount

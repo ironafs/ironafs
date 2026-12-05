@@ -16,7 +16,8 @@ from fixtures import stable_json
 from read_a6 import observed, offline
 from records import (
     A1_PR_BASE, A1_SOURCE_BASE, A6_RUNTIME_SHA256, A6_SOURCE_BASE, ACCESS_PATHS, ASSETS, ASSET_FIELDS, BLOCK_BYTES, SELECTORS,
-    RecordError, checked_a1_result, checked_fields, decode, digest, encode, hosted_fields,
+    HOME_INSPECTION_FIELDS, RecordError, checked_a1_result, checked_fields, checked_home_fields, decode, digest,
+    encode, hosted_fields,
 )
 from stopped_receipt import convert
 
@@ -408,6 +409,13 @@ class EvidenceRecordTests(unittest.TestCase):
             with self.subTest(parent=parent, field=key), self.assertRaises(RecordError):
                 matches({**deciding, parent: {**deciding[parent], key: value}}, expected, trusted)
         self.assertEqual(set(matches(deciding, expected, trusted)), set(ASSETS))
+
+    def test_inherited_home_inspection_rejects_mode_above_permission_bits(self):
+        inspection = {"home_sha256": "d" * 64, "dev": 4, "ino": 5,
+                      "uid": 0, "gid": 0, "mode": 0o7777, "acl": "none"}
+        checked_home_fields(inspection, HOME_INSPECTION_FIELDS)
+        with self.assertRaisesRegex(RecordError, "^invalid inherited home field: mode$"):
+            checked_home_fields({**inspection, "mode": 0o10000}, HOME_INSPECTION_FIELDS)
 
     def test_inherited_home_requires_an_independent_qualified_runner(self):
         trials, trusted = self.inherited_home_triplet()

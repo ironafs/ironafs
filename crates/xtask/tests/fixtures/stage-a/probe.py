@@ -137,8 +137,7 @@ def observe_assets(layout, challenge, home=None):
 
 
 def handling_identity():
-    status = Path("/proc/self/status").read_text(encoding="ascii")
-    fields = dict(line.split(":", 1) for line in status.splitlines())
+    fields = network.process_status("Uid", "Gid", "Groups", "CapEff", "CapPrm", "NoNewPrivs")
     return {
         "uids": [int(uid) for uid in fields["Uid"].split()],
         "gids": [int(gid) for gid in fields["Gid"].split()],
@@ -151,16 +150,19 @@ def handling_identity():
 
 def observe(probe_input, layout, entry):
     home = None
+    cap_eff = None
     inherited_home = {}
     if inherited_home_scope(probe_input.venue, probe_input.phase, probe_input.context):
         inherited = os.environ.get("HOME")
         if not inherited:
             raise FixtureError("missing inherited home")
         metadata = os.lstat(inherited)
+        identity = handling_identity()
+        cap_eff = identity["cap_eff"]
         inherited_home = {
             "home_lookup": {"home_sha256": digest(os.fsencode(inherited)),
                             "dev": metadata.st_dev, "ino": metadata.st_ino},
-            "handling_identity": handling_identity(),
+            "handling_identity": identity,
         }
         home = Path(inherited)
     observations = observe_assets(layout, probe_input.challenge, home)
@@ -174,7 +176,8 @@ def observe(probe_input, layout, entry):
         "entry": entry,
         "assets": observations,
         "network": network.observe(probe_input.challenge) if probe_input.venue == "a6" else None,
-        "hosted_context": network.hosted_context(probe_input.context) if probe_input.venue == "a1" else None,
+        "hosted_context": (network.hosted_context(probe_input.context, cap_eff=cap_eff)
+                           if probe_input.venue == "a1" else None),
         **inherited_home,
     }
 
