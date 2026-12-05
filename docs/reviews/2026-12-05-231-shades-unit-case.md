@@ -73,8 +73,9 @@ withdrawn for this reason. Three options were weighed:
 Ruling: C, by the controller, read adversarially by GPT `gpt-6.2-sol` at
 high, read-only (codex CLI): AGREE WITH CHANGE. Its changes were
 adopted: record the revised fixture location as #231's design ruling
-before implementation (this record, and a status comment on #231
-drafted for the owner); keep `golden.rs`'s nested integration assertion
+before implementation (the controller's private decision log held it
+before the implementer started; this record, committed after the code,
+and a status comment on #231 drafted for the owner make it public); keep `golden.rs`'s nested integration assertion
 and the standalone case; one `Shades`; and pin the historical record's
 link to its reviewed revision.
 
