@@ -201,8 +201,8 @@ pub(crate) fn targets(manifest: &str) -> Result<Vec<String>, Violation> {
 
 /// Each `[[bin]]` table's `name` and `path`, in order: `targets` with
 /// each table's path beside its name. A path is read as `targets` reads a
-/// name, and refused in the same forms; a table without exactly one path is
-/// refused at its header's line.
+/// name, and refused in the same forms; a table with no path is refused at
+/// its header's line, and one with a second path at that second line.
 ///
 /// # Errors
 ///
@@ -522,10 +522,7 @@ pub(crate) fn within_limit(
     limit: u64,
 ) -> Result<Result<(), Violation>, Error> {
     for seed in seeds {
-        let size = fs::metadata(fuzz_dir.join(seed))
-            .map_err(Error::io("read tracked seed size"))?
-            .len();
-        if size > limit {
+        if seed_size(fuzz_dir, seed)? > limit {
             return Ok(Err(Violation::SeedOverLimit {
                 target: target.to_owned(),
                 limit,
@@ -533,6 +530,18 @@ pub(crate) fn within_limit(
         }
     }
     Ok(Ok(()))
+}
+
+/// A tracked seed's length in bytes, `seed` relative to `fuzz_dir`.
+///
+/// # Errors
+///
+/// Returns an error naming the seed if its size cannot be read.
+pub(crate) fn seed_size(fuzz_dir: &Path, seed: &Path) -> Result<u64, Error> {
+    let path = fuzz_dir.join(seed);
+    Ok(fs::metadata(&path)
+        .map_err(Error::path_io("read tracked seed size", &path))?
+        .len())
 }
 
 /// Replays one target's seeds with the engine limit `limit`, the engine's

@@ -27,7 +27,9 @@ use std::io::Write;
 use std::path::{Component, Path};
 
 use super::registry::{self, Bound, Classification, Refused, Registry, SiteTarget};
-use super::{FUZZ_DIR, MANIFEST, SEEDS, bin_paths, git_ls_files, plan, seed_list, seeds};
+use super::{
+    FUZZ_DIR, MANIFEST, SEEDS, bin_paths, git_ls_files, plan, seed_list, seed_size, seeds,
+};
 use crate::os::inventory::{self, split_cells};
 use crate::{Error, metadata};
 
@@ -766,12 +768,7 @@ fn check_seeds(
         };
         let mut sizes = Vec::new();
         for seed in &found {
-            let path = fuzz_dir.join(seed);
-            sizes.push(
-                fs::metadata(&path)
-                    .map_err(Error::path_io("read tracked seed size", &path))?
-                    .len(),
-            );
+            sizes.push(seed_size(fuzz_dir, seed)?);
         }
         violations.extend(
             seed_gaps(row.bound, &sizes)

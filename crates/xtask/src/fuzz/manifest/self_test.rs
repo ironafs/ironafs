@@ -466,6 +466,23 @@ const CASES: &[Case] = &[
         expect: |found| matches!(found, Violation::AppendixMismatch { id, .. } if id == "linux-udp6"),
     },
     Case {
+        name: "a site row with no appendix row",
+        when: When::Before,
+        change: |dir| {
+            edit(
+                dir,
+                ADR,
+                "| `mem-wipe` | `none` | — | Writes zeros locally (`zero`). |\n",
+                "",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| {
+            matches!(found, Violation::AppendixMismatch { id, what }
+                if id == "mem-wipe" && what == "it is not in the appendix")
+        },
+    },
+    Case {
         name: "an appendix row of three columns",
         when: When::Before,
         change: |dir| edit(dir, ADR, "`fixed_width 3` | |", "`fixed_width 3` |"),
