@@ -86,19 +86,16 @@ fn replay_not_stream_seqpacket() {
 }
 
 #[test]
-fn replay_credentials_failed() {
+fn replay_ucred_failed() {
     // A failed credential read also reported length 0: its failure comes
     // first.
-    assert_eq!(
-        replay_seed("credentials-failed"),
-        Err(Refusal::Failed(Some(9)))
-    );
+    assert_eq!(replay_seed("ucred-failed"), Err(Refusal::Failed(Some(9))));
 }
 
 #[test]
-fn replay_credentials_length_short() {
+fn replay_ucred_length_short() {
     assert_eq!(
-        replay_seed("credentials-length-short"),
+        replay_seed("ucred-length-short"),
         Err(Refusal::Length {
             returned: 8,
             expected: 12
@@ -107,9 +104,9 @@ fn replay_credentials_length_short() {
 }
 
 #[test]
-fn replay_credentials_length_long() {
+fn replay_ucred_length_long() {
     assert_eq!(
-        replay_seed("credentials-length-long"),
+        replay_seed("ucred-length-long"),
         Err(Refusal::Length {
             returned: 16,
             expected: 12
@@ -118,17 +115,11 @@ fn replay_credentials_length_long() {
 }
 
 #[test]
-fn replay_no_credentials_uid() {
-    assert_eq!(
-        replay_seed("no-credentials-uid"),
-        Err(Refusal::NoCredentials)
-    );
+fn replay_ucred_no_uid() {
+    assert_eq!(replay_seed("ucred-no-uid"), Err(Refusal::NoCredentials));
 }
 
 #[test]
-fn replay_no_credentials_gid() {
-    assert_eq!(
-        replay_seed("no-credentials-gid"),
-        Err(Refusal::NoCredentials)
-    );
+fn replay_ucred_no_gid() {
+    assert_eq!(replay_seed("ucred-no-gid"), Err(Refusal::NoCredentials));
 }
