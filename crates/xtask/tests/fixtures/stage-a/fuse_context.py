@@ -3,6 +3,7 @@
 
 """Replay selected #195 CI contexts in the H2 disposable test tree."""
 
+from contextlib import contextmanager
 import json
 import os
 import subprocess
@@ -53,15 +54,18 @@ def compile_test(workspace, target):
     return candidates[0]
 
 
-def isolated_test(layout, bounded):
+@contextmanager
+def isolated_test(layout):
     kind = mount_kind(layout.manifest.context)
     if kind not in PRIVILEGES:
         raise FixtureError("wrong native mount context")
     target = f"{os.uname().machine}-unknown-linux-" + layout.manifest.context.rsplit('-', 1)[-1]
     binary = compile_test(layout.work, target)
     privileges = [*PRIVILEGES[kind]]
+    invocation = None
     if kind == "fuse-unprivileged":
-        privileges.extend((f"--reuid={os.getuid()}", f"--regid={os.getgid()}", "--clear-groups"))
+        invocation = {"reuid": os.getuid(), "regid": os.getgid()}
+        privileges.extend((f"--reuid={invocation['reuid']}", f"--regid={invocation['regid']}", "--clear-groups"))
     privileges.extend(("--no-new-privs", "--inh-caps=-all", "--ambient-caps=-all", "--"))
     outside_mount = os.readlink("/proc/self/ns/mnt")
     outside_pid = os.readlink("/proc/self/ns/pid")
@@ -76,4 +80,4 @@ def isolated_test(layout, bounded):
             f"IRONAFS_OS_TEST_MOUNT_DIR={mount}",
             str(binary), "--ignored", "--exact", selected_case(layout.manifest.context),
         ]
-        return bounded(argv, layout, None, 25)
+        yield argv, invocation

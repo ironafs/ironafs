@@ -3,8 +3,11 @@
 
 """Observer acceptance cases. Run only after the probe review gate."""
 
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
+import errno
+from io import BytesIO, StringIO
 from itertools import product
+import json
 import os
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
@@ -17,11 +20,11 @@ from a1_timeout import RUN_ROOT_CLEANUP_SECONDS, HostedRunRoot, bounded_hosted
 from fixtures import PROBE_INPUT_NAME, FixtureError, Layout, Manifest, ProbeInput, read_json, stable_json
 from fuse_context import isolated_test
 from instrument import command as observer_command
-from namespace_home import admitted_home_witness
+from namespace_home import HOME_WITNESS, admitted_home_witness
 from network import ip_output, isolated_policy
-from probe import git, git_alias, git_attribute, socket_candidate
-from records import A1_SOURCE_BASE, A6_SOURCE_BASE, GIT_VARIANTS, PHASES, SELECTORS, RecordError, digest
-from run import bounded_with_root_witness, execute, scoped_handling
+from probe import git, git_alias, git_attribute, observe, socket_candidate
+from records import A1_SOURCE_BASE, A6_SOURCE_BASE, ASSET_FIELDS, GIT_VARIANTS, PHASES, SELECTORS, RecordError, digest
+from run import bounded_with_root_witness, execute, measure, scoped_handling
 
 
 class ProbeTests(unittest.TestCase):
@@ -142,7 +145,7 @@ class ProbeTests(unittest.TestCase):
             selected.write_bytes(raw)
             projected = ProbeInput.from_manifest(Manifest.read(selected))
             handoff.write_bytes(projected.encode())
-            expected = {**identity, "manifest_sha256": digest(raw)}
+            expected = {**identity, "phase": "reachable", "manifest_sha256": digest(raw)}
             self.assertEqual(read_json(handoff, 1024), expected)
             self.assertEqual(ProbeInput.read(handoff), projected)
             handoff.write_bytes(stable_json({**expected, "context": "native-musl"}))
@@ -159,6 +162,52 @@ class ProbeTests(unittest.TestCase):
             handoff.write_bytes(raw)
             with self.assertRaisesRegex(FixtureError, r"^unexpected input file$"):
                 ProbeInput.read(handoff)
+
+    def test_probe_binds_both_relative_lookups_to_the_observed_home_and_identity(self):
+        layout = self.elevated_layout("fuse-unprivileged-gnu", "deciding", "global")
+        handoff = ProbeInput.from_manifest(layout.manifest)
+        marker = b"stage-a-fixture:" + b"a" * 64
+        status = ("Uid:\t1001 1002 1003 1004\nGid:\t2001 2002 2003 2004\nGroups:\t2001 2005\n"
+                  "CapEff:\t000000000000000a\nCapPrm:\t00000000000000ba\nNoNewPrivs:\t0\n")
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            relative = home / layout.home_dirname
+            (relative / "nested").mkdir(parents=True)
+            (relative / "admitted").write_bytes(marker)
+            (relative / "nested" / "witness").write_bytes(marker)
+            metadata = home.lstat()
+            with (
+                patch.dict("os.environ", {"HOME": str(home)}),
+                patch.object(Path, "home", return_value=home / "unrelated"),
+                patch("probe.Path.read_text", return_value=status),
+                patch("probe.git_attribute", return_value="absent"),
+                patch("probe.git_alias", return_value="absent"),
+                patch("network.hosted_context", return_value={}),
+            ):
+                result = observe(handoff, Layout(handoff), "nextest")
+            self.assertEqual(result.get("home_lookup"), {
+                "home_sha256": digest(os.fsencode(home)), "dev": metadata.st_dev, "ino": metadata.st_ino,
+            })
+            self.assertEqual(result["handling_identity"], {
+                "uids": [1001, 1002, 1003, 1004], "gids": [2001, 2002, 2003, 2004],
+                "groups": 2, "cap_eff": 10, "cap_prm": 186, "no_new_privs": 0,
+            })
+            for field in ("relative", "admitted_relative"):
+                self.assertEqual(result["assets"]["home"][field], f"candidate:{digest(marker)}")
+
+    def test_probe_requires_nonempty_inherited_home_in_scope(self):
+        manifest = self.elevated_layout("fuse-unprivileged-musl", "deciding", "global").manifest
+        handoff = ProbeInput.from_manifest(manifest)
+        for environment in ({}, {"HOME": ""}):
+            with (
+                self.subTest(home_set=bool(environment)),
+                patch.dict("os.environ", environment, clear=True),
+                patch("probe.git_attribute", return_value="absent"),
+                patch("probe.git_alias", return_value="absent"),
+                patch("network.hosted_context", return_value={}),
+                self.assertRaises(FixtureError),
+            ):
+                observe(handoff, Layout(handoff), "nextest")
 
     def test_restricted_ipv6_argv_delivers_only_selected_fixture_inputs(self):
         binary = Path("/tmp/stage-a-observer")
@@ -344,6 +393,38 @@ class ProbeTests(unittest.TestCase):
                             self.fail("handling ran without verified ownership")
                     control.assert_called_once_with("create", layout, marker)
 
+    def test_root_home_inspection_reads_custodied_metadata_and_acl_without_writes(self):
+        home = "/synthetic/inherited-home"
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        metadata = SimpleNamespace(st_dev=4, st_ino=5, st_uid=0, st_gid=3, st_mode=0o40700)
+        for acl, error in (("none", OSError(errno.ENODATA, "absent")), ("present", None)):
+            with (
+                self.subTest(acl=acl),
+                patch("sys.argv", ["witness", "inspect", "b" * 20]),
+                patch("sys.stdin", SimpleNamespace(buffer=BytesIO(b"null"))),
+                patch.dict("os.environ", {"HOME": home}),
+                patch("os.geteuid", return_value=0),
+                patch("os.open", side_effect=[10, 11, 12]) as opened,
+                patch("os.close") as closed,
+                patch("os.fstat", return_value=metadata) as statted,
+                patch("os.getxattr", create=True, return_value=b"acl", side_effect=error) as getxattr,
+                patch("os.mkdir", side_effect=AssertionError("inspection created a directory")),
+                patch("os.unlink", side_effect=AssertionError("inspection removed a file")),
+                patch("os.rmdir", side_effect=AssertionError("inspection removed a directory")),
+                redirect_stdout(StringIO()) as output,
+            ):
+                exec(HOME_WITNESS, {})
+                self.assertEqual(json.loads(output.getvalue()), {
+                    "home_sha256": digest(os.fsencode(home)), "dev": 4, "ino": 5,
+                    "uid": 0, "gid": 3, "mode": 0o700, "acl": acl,
+                })
+                self.assertEqual(opened.call_args_list, [
+                    call("/", flags), call("synthetic", flags, dir_fd=10), call("inherited-home", flags, dir_fd=11),
+                ])
+                self.assertEqual(statted.call_args_list, [call(10), call(11), call(12)])
+                getxattr.assert_called_once_with(12, "system.posix_acl_access")
+                self.assertEqual(closed.call_args_list, [call(12), call(11), call(10)])
+
     def elevated_layout(self, context, phase, variant):
         admitted = {key: f"stage-a-fixture:{index:064x}" for index, key in enumerate(SELECTORS)}
         protected = {key: f"stage-a-fixture:{index + len(SELECTORS):064x}" for index, key in enumerate(SELECTORS)}
@@ -422,10 +503,12 @@ class ProbeTests(unittest.TestCase):
                     patch("run.bounded_process", return_value=0) as launch,
                     patch("namespace_home.admitted_home_witness", return_value=nullcontext()) as witness,
                 ):
-                    self.assertEqual(isolated_test(layout, bounded_with_root_witness), 0)
-                argv = launch.call_args.args[0]
-                self.assertEqual(launch.call_args.args[1:], (layout, None, 25))
-                self.assertEqual(launch.call_args.kwargs, {"elevated": True})
+                    with isolated_test(layout) as (argv, invocation):
+                        self.assertEqual(
+                            invocation, {"reuid": 1001, "regid": 1002} if context.startswith("fuse-unprivileged") else None,
+                        )
+                        self.assertEqual(bounded_with_root_witness(argv, layout, None, 25), 0)
+                launch.assert_called_once_with(argv, layout, None, 25, elevated=True)
                 self.assertEqual(argv[:12], [
                     "sudo", "-n", "timeout", "--signal=KILL", "20s", "unshare",
                     "--mount", "--propagation", "private", "--pid", "--fork", "--kill-child",
@@ -447,6 +530,65 @@ class ProbeTests(unittest.TestCase):
                     witness.assert_called_once_with(layout)
                 else:
                     witness.assert_not_called()
+
+    def test_deciding_fuse_records_inspections_around_handling_without_staging_relative(self):
+        manifest = self.elevated_layout("fuse-unprivileged-gnu", "deciding", "global").manifest
+        layout = Layout(manifest)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / "runner-home"
+            home.mkdir()
+            events = []
+            lookup = {"home_sha256": "d" * 64, "dev": 4, "ino": 5}
+            inspection = {**lookup, "uid": 0, "gid": 0, "mode": 0o700, "acl": "none"}
+            identity = {"uids": [1001] * 4, "gids": [1002] * 4, "groups": 0,
+                        "cap_eff": 0, "cap_prm": 0, "no_new_privs": 1}
+
+            def inspect(operation, selected, request):
+                self.assertEqual((operation, selected, request), ("inspect", layout, None))
+                self.assertFalse((home / layout.home_dirname).exists())
+                events.append("inspect")
+                return 0, stable_json(inspection)
+
+            def launch(argv, selected, environment, deadline, *, elevated):
+                self.assertEqual((selected, environment, deadline, elevated), (layout, None, 25, True))
+                self.assertIn("--reuid=1001", argv)
+                self.assertIn("--regid=1002", argv)
+                self.assertFalse(any(word.startswith("HOME=") for word in argv))
+                self.assertFalse((home / layout.home_dirname).exists())
+                events.append("handling")
+                (root / "observed-nextest.json").write_bytes(stable_json({
+                    "run": manifest.run, "challenge": manifest.challenge, "manifest": manifest.sha256,
+                    "entry": manifest.entry, "venue": manifest.venue, "context": manifest.context,
+                    "assets": {asset: dict.fromkeys(fields, "absent") for asset, fields in ASSET_FIELDS.items()},
+                    "network": None, "hosted_context": {
+                        "effective_uid": "1001", "network_namespace": "42", "mount_namespace": "mnt:[43]",
+                        "pid_namespace": "pid:[44]", "sys_admin": "absent",
+                    },
+                    "home_lookup": lookup, "handling_identity": identity,
+                }))
+                return 0
+
+            with (
+                patch.object(Layout, "root", new_callable=PropertyMock, return_value=root),
+                patch.dict("os.environ", {"HOME": str(home)}),
+                patch("run.prepared_drivers"), patch("run.snapshot"), patch("run.install"),
+                patch("a1_timeout.prepare_gate"), patch("controls.git"),
+                patch("controls.listener", return_value=nullcontext()),
+                patch("fuse_context.compile_test", return_value=root / "binary"),
+                patch("fuse_context.os.readlink", side_effect=["mnt:[101]", "pid:[102]"]),
+                patch("fuse_context.os.getuid", return_value=1001),
+                patch("fuse_context.os.getgid", return_value=1002),
+                patch("namespace_home.witness_control", side_effect=inspect),
+                patch("run.bounded_process", side_effect=launch),
+            ):
+                data, status, _, _ = measure(layout, root / "unused-manifest", root)
+            self.assertEqual(events, ["inspect", "handling", "inspect"])
+            self.assertEqual(status, 0)
+            self.assertEqual(data["home_inspection"], {"before": inspection, "after": inspection})
+            self.assertEqual(data["handling_invocation"], {"reuid": 1001, "regid": 1002})
+            self.assertEqual(data["home_lookup"], lookup)
+            self.assertEqual(data["handling_identity"], identity)
 
     def test_hosted_push_publishes_only_the_entry_selected_by_each_manifest(self):
         bodies = ("push-nextest", "push-rustdoc")
@@ -550,7 +692,7 @@ class ProbeTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             selected = root / "manifest.json"
-            manifest = SimpleNamespace(venue="a1", context="workspace", run="a" * 20)
+            manifest = SimpleNamespace(venue="a1", context="workspace", run="a" * 20, phase="deciding")
             result = {"entry": "build"}
             events = []
             with (
@@ -562,7 +704,7 @@ class ProbeTests(unittest.TestCase):
             ):
                 self.assertEqual(execute(selected, root, root), 0)
                 self.assertEqual(events, ["removed", "published"])
-                publish.assert_called_once_with(result, 0, {}, "start", "stop")
+                publish.assert_called_once_with(result, 0, {}, "start", "stop", "deciding")
                 (root / "run").rmdir()
                 remove.side_effect = FixtureError("cleanup failed")
                 with self.assertRaisesRegex(FixtureError, "cleanup failed"):

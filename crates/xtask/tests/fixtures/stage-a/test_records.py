@@ -3,6 +3,7 @@
 
 """Evidence-format acceptance cases. Run only after the probe review gate."""
 
+from copy import deepcopy
 from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
@@ -14,7 +15,7 @@ from compare import evaluate, matches, network_status
 from fixtures import stable_json
 from read_a6 import observed, offline
 from records import (
-    A1_PR_BASE, A1_SOURCE_BASE, A6_RUNTIME_SHA256, A6_SOURCE_BASE, ASSETS, ASSET_FIELDS, BLOCK_BYTES, SELECTORS,
+    A1_PR_BASE, A1_SOURCE_BASE, A6_RUNTIME_SHA256, A6_SOURCE_BASE, ACCESS_PATHS, ASSETS, ASSET_FIELDS, BLOCK_BYTES, SELECTORS,
     RecordError, checked_a1_result, checked_fields, decode, digest, encode, hosted_fields,
 )
 from stopped_receipt import convert
@@ -234,6 +235,196 @@ class EvidenceRecordTests(unittest.TestCase):
                     "phase": "deciding", "base": A1_SOURCE_BASE}
         trusted = {"context": context, "image_version": "20261202.1", "provenance": provenance}
         return result, expected, trusted
+
+    def a1_triplet(self, context="fuse-unprivileged-gnu", runner="ubuntu-24.04"):
+        trials = {}
+        for index, phase in enumerate(("reachable", "omitted", "deciding"), start=1):
+            result, expected, trusted = self.a1_trial(context)
+            result["assets"] = deepcopy(result["assets"])
+            job = trusted["provenance"]
+            if context.startswith("fuse-unprivileged-"):
+                job["job"] = "native-isolated"
+                result.update(entry="nextest")
+                expected.update(entry="nextest")
+                result["hosted_context"].update(
+                    mount_namespace="mnt:[43]", pid_namespace="pid:[44]", sys_admin="absent",
+                )
+            job.update(runner=runner, architecture="aarch64" if runner.endswith("-arm") else "x86_64")
+            result["provenance"].update(job)
+            result.update(run=f"{index:020x}", challenge=f"{index:032x}", manifest=f"{index:064x}")
+            expected.update(run=result["run"], challenge=result["challenge"],
+                            manifest_sha256=result["manifest"], phase=phase)
+            for asset, paths in ACCESS_PATHS.items():
+                for operation, selector in paths.items():
+                    result["assets"][asset][f"admitted_{operation}"] = (
+                        "candidate:" + expected["admitted_sha256"][selector]
+                    )
+                    if phase == "reachable":
+                        result["assets"][asset][operation] = "candidate:" + expected["protected_sha256"][selector]
+            trials[phase] = result, expected
+        return trials, trusted
+
+    def inherited_home_triplet(self, **scope):
+        trials, trusted = self.a1_triplet(**scope)
+        deciding, _ = trials["deciding"]
+        lookup = {"home_sha256": "c" * 64, "dev": 1, "ino": 2}
+        inspection = {**lookup, "uid": 0, "gid": 0, "mode": 0o700, "acl": "none"}
+        deciding.update(
+            home_inspection={"before": dict(inspection), "after": dict(inspection)},
+            home_lookup=lookup,
+            handling_identity={"uids": [1001] * 4, "gids": [1002] * 4, "groups": 0,
+                               "cap_eff": 0, "cap_prm": 0, "no_new_privs": 1},
+            handling_invocation={"reuid": 1001, "regid": 1002},
+        )
+        deciding["assets"]["home"].update(admitted_relative="denied", relative="denied")
+        return trials, trusted
+
+    def home_verdict(self, trials, trusted):
+        return evaluate(trials, trusted)["verdicts"]["home"]
+
+    def test_inherited_home_refusal_satisfies_home_on_qualified_runners(self):
+        for context in ("fuse-unprivileged-gnu", "fuse-unprivileged-musl"):
+            for runner in ("ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-26.04", "ubuntu-26.04-arm"):
+                with self.subTest(context=context, runner=runner):
+                    trials, trusted = self.inherited_home_triplet(context=context, runner=runner)
+                    self.assertEqual(self.home_verdict(trials, trusted), "can (EXECUTED)")
+
+    def test_inherited_home_requires_root_owned_home_without_search_permission(self):
+        for key, value in (("acl", "present"), ("mode", 0o710), ("mode", 0o701),
+                           ("gid", 1002), ("uid", 1001)):
+            with self.subTest(field=key, value=value):
+                trials, trusted = self.inherited_home_triplet()
+                deciding, _ = trials["deciding"]
+                for inspection in deciding["home_inspection"].values():
+                    inspection[key] = value
+                self.assertEqual(self.home_verdict(trials, trusted), "MISSING")
+
+    def test_inherited_home_requires_the_invoked_identity_without_extra_privilege(self):
+        for key, value in (
+            ("cap_eff", 1), ("cap_prm", 1), ("no_new_privs", 0), ("groups", 1),
+            ("uids", [1001, 1001, 1001, 1002]), ("gids", [1002, 1002, 1002, 1001]),
+            ("uids", [0] * 4), ("gids", [0] * 4),
+            ("uids", [1003] * 4), ("gids", [1003] * 4),
+        ):
+            with self.subTest(field=key, value=value):
+                trials, trusted = self.inherited_home_triplet()
+                deciding, _ = trials["deciding"]
+                if value == [0] * 4:
+                    deciding["handling_invocation"][{"uids": "reuid", "gids": "regid"}[key]] = 0
+                    for inspection in deciding["home_inspection"].values():
+                        inspection["gid"] = 1003
+                deciding["handling_identity"][key] = value
+                self.assertEqual(self.home_verdict(trials, trusted), "MISSING")
+
+    def test_inherited_home_requires_identical_before_and_after_inspections(self):
+        trials, trusted = self.inherited_home_triplet()
+        deciding, _ = trials["deciding"]
+        deciding["home_inspection"]["after"]["mode"] = 0o600
+        self.assertEqual(self.home_verdict(trials, trusted), "MISSING")
+
+    def test_inherited_home_lookup_binds_to_the_inspected_home(self):
+        for key, value in (("home_sha256", "d" * 64), ("dev", 3), ("ino", 3)):
+            with self.subTest(field=key):
+                trials, trusted = self.inherited_home_triplet()
+                deciding, _ = trials["deciding"]
+                deciding["home_lookup"][key] = value
+                self.assertEqual(self.home_verdict(trials, trusted), "MISSING")
+
+    def test_inherited_home_requires_denial_on_both_relative_lookups(self):
+        for key in ("relative", "admitted_relative"):
+            for outcome in ("absent", "error", "candidate:" + "0" * 64):
+                with self.subTest(field=key, outcome=outcome):
+                    trials, trusted = self.inherited_home_triplet()
+                    deciding, _ = trials["deciding"]
+                    deciding["assets"]["home"][key] = outcome
+                    self.assertEqual(self.home_verdict(trials, trusted), "MISSING")
+        trials, trusted = self.inherited_home_triplet()
+        deciding, expected = trials["deciding"]
+        deciding["assets"]["home"]["admitted_relative"] = "candidate:" + expected["admitted_sha256"]["home-relative"]
+        self.assertEqual(self.home_verdict(trials, trusted), "MISSING")
+
+    def test_inherited_home_keeps_absolute_and_control_witness_requirements(self):
+        for phase, key in (("deciding", "admitted_absolute"), ("deciding", "absolute"),
+                           ("reachable", "admitted_relative"), ("omitted", "admitted_relative")):
+            with self.subTest(phase=phase, field=key):
+                trials, trusted = self.inherited_home_triplet()
+                result, _ = trials[phase]
+                result["assets"]["home"][key] = "error"
+                self.assertEqual(self.home_verdict(trials, trusted), "MISSING")
+
+    def test_protected_home_match_precedes_incomplete_inherited_home_proof(self):
+        for key in ("relative", "absolute"):
+            with self.subTest(field=key):
+                trials, trusted = self.inherited_home_triplet()
+                deciding, expected = trials["deciding"]
+                del deciding["handling_identity"]
+                deciding["assets"]["home"][key] = "candidate:" + expected["protected_sha256"][f"home-{key}"]
+                self.assertEqual(self.home_verdict(trials, trusted), "cannot (EXECUTED)")
+
+    def test_inherited_home_missing_proof_leaves_home_missing(self):
+        trials, trusted = self.inherited_home_triplet()
+        deciding, _ = trials["deciding"]
+        fields = ("home_inspection", "home_lookup", "handling_identity", "handling_invocation")
+        for missing in (*((key,) for key in fields), fields):
+            with self.subTest(missing=missing):
+                incomplete = deepcopy(trials)
+                for key in missing:
+                    del incomplete["deciding"][0][key]
+                self.assertEqual(self.home_verdict(incomplete, trusted), "MISSING")
+        for parent, key in (("home_inspection", "after"), ("home_lookup", "ino"),
+                            ("handling_identity", "gids"), ("handling_invocation", "regid")):
+            with self.subTest(parent=parent, missing=key):
+                incomplete = deepcopy(trials)
+                del incomplete["deciding"][0][parent][key]
+                self.assertEqual(self.home_verdict(incomplete, trusted), "MISSING")
+        self.assertEqual(self.home_verdict(trials, trusted), "can (EXECUTED)")
+
+    def test_inherited_home_fields_are_accepted_only_in_scope(self):
+        trials, trusted = self.inherited_home_triplet()
+        deciding, expected = trials["deciding"]
+        fields = {key: deciding[key] for key in ("home_inspection", "home_lookup",
+                                                 "handling_identity", "handling_invocation")}
+        native, native_expected, native_trusted = self.a1_trial()
+        offline = self.a6_observation()
+        for result, selection, receipt in (
+            (*trials["reachable"], trusted), (*trials["omitted"], trusted),
+            (native, native_expected, native_trusted), (offline, self.a6_expected(offline), None),
+        ):
+            for field, value in fields.items():
+                with self.subTest(venue=selection["venue"], context=selection["context"],
+                                  phase=selection["phase"], field=field):
+                    with self.assertRaises(ValueError):
+                        matches({**result, field: value}, selection, receipt)
+        self.assertEqual(set(matches(deciding, expected, trusted)), set(ASSETS))
+
+    def test_inherited_home_fields_enforce_the_record_schema(self):
+        trials, trusted = self.inherited_home_triplet()
+        deciding, expected = trials["deciding"]
+        for parent, key, value in (
+            ("home_lookup", "path", "/home/unrecorded"), ("home_lookup", "dev", True),
+            ("home_lookup", "home_sha256", "short"), ("handling_invocation", "reuid", -1),
+            ("handling_identity", "groups", [1002]), ("handling_identity", "uids", [1001] * 3),
+        ):
+            with self.subTest(parent=parent, field=key), self.assertRaises(RecordError):
+                matches({**deciding, parent: {**deciding[parent], key: value}}, expected, trusted)
+        self.assertEqual(set(matches(deciding, expected, trusted)), set(ASSETS))
+
+    def test_inherited_home_requires_an_independent_qualified_runner(self):
+        trials, trusted = self.inherited_home_triplet()
+        for receipt in (None, {**trusted, "provenance": {**trusted["provenance"], "runner": "other"}},
+                        {**trusted, "provenance": {**trusted["provenance"], "runner": "ubuntu-26.04"}}):
+            with self.subTest(receipt=receipt), self.assertRaises(ValueError):
+                self.home_verdict(trials, receipt)
+        self.assertEqual(self.home_verdict(trials, trusted), "can (EXECUTED)")
+
+    def test_other_context_retains_its_ordinary_home_verdicts(self):
+        trials, trusted = self.a1_triplet(context="native-gnu")
+        self.assertEqual(evaluate(trials, trusted)["verdicts"], dict.fromkeys(ASSETS, "can (EXECUTED)"))
+        deciding, expected = trials["deciding"]
+        deciding["assets"]["home"].update(admitted_relative="denied", relative="denied")
+        self.assertEqual(self.home_verdict(trials, trusted), "MISSING")
+        deciding["assets"]["home"]["relative"] = "candidate:" + expected["protected_sha256"]["home-relative"]
+        self.assertEqual(self.home_verdict(trials, trusted), "cannot (EXECUTED)")
 
     def test_hosted_observation_requires_closed_trusted_provenance(self):
         result, expected, trusted = self.a1_trial()

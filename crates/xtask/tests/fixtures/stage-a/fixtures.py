@@ -18,7 +18,7 @@ MARKER = r"stage-a-fixture:[0-9a-f]{64}"
 RUN_FIELDS = {
     "run": HEX_ID, "challenge": CHALLENGE, "venue": "a1|a6", "context": LABEL, "entry": "|".join(ENTRIES),
 }
-PROBE_FIELDS = {**RUN_FIELDS, "manifest_sha256": SHA}
+PROBE_FIELDS = {**RUN_FIELDS, "phase": "|".join(PHASES), "manifest_sha256": SHA}
 PROBE_INPUT_NAME = "probe-input.json"
 
 
@@ -80,11 +80,13 @@ class RunIdentity:
 
 @dataclass(frozen=True)
 class ProbeInput(RunIdentity):
+    phase: str
     manifest_sha256: str
 
     @classmethod
     def from_manifest(cls, manifest):
-        return cls(**{key: getattr(manifest, key) for key in RUN_FIELDS}, manifest_sha256=manifest.sha256)
+        return cls(**{key: getattr(manifest, key) for key in RUN_FIELDS},
+                   phase=manifest.phase, manifest_sha256=manifest.sha256)
 
     def encode(self):
         return stable_json({key: getattr(self, key) for key in PROBE_FIELDS})

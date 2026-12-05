@@ -8,8 +8,9 @@ from pathlib import Path
 
 from fixtures import FixtureError, read_json, stable_json
 from records import (
-    A1_IMAGE_VERSION, A6_PROVENANCE_FIELDS, ACCESS_PATHS, ASSETS, PHASES, SCHEMA, checked_a1_job, checked_a1_result,
-    checked_a6_provenance, checked_assets, checked_fields, checked_selection,
+    A1_IMAGE_VERSION, A1_RUNNERS, A6_PROVENANCE_FIELDS, ACCESS_PATHS, ASSETS, HOME_LOOKUP_FIELDS,
+    HOME_RESULT_FIELDS, PHASES, SCHEMA, RecordError, checked_a1_job, checked_a1_result, checked_a6_provenance,
+    checked_assets, checked_fields, checked_home_fields, checked_selection, inherited_home_scope,
 )
 
 
@@ -24,7 +25,7 @@ def matches(result, expected, a1_receipt=None):
         raise FixtureError("expected an observation and selection receipt")
     checked_selection(expected)
     if expected["venue"] == "a1":
-        hosted_job = checked_a1_result(result)
+        hosted_job = checked_a1_result(result, expected["phase"])
         if (not isinstance(a1_receipt, dict) or a1_receipt.keys() != {"context", "image_version", "provenance"}
                 or a1_receipt["context"] != expected["context"] or result["context"] != expected["context"]):
             raise FixtureError("hosted context receipt mismatch")
@@ -76,6 +77,30 @@ def denied(observations):
     return True
 
 
+def inherited_home_denied(result, observations):
+    try:
+        checked_home_fields({key: result[key] for key in HOME_RESULT_FIELDS if key in result}, HOME_RESULT_FIELDS)
+    except RecordError:
+        return False
+    inspection = result["home_inspection"]["before"]
+    lookup = result["home_lookup"]
+    identity = result["handling_identity"]
+    invocation = result["handling_invocation"]
+    return (
+        inspection == result["home_inspection"]["after"]
+        and inspection["uid"] == 0 and inspection["mode"] & 0o011 == 0
+        and inspection["acl"] == "none" and inspection["gid"] != invocation["regid"]
+        and all(lookup[key] == inspection[key] for key in HOME_LOOKUP_FIELDS)
+        and invocation["reuid"] != 0 and identity["uids"] == [invocation["reuid"]] * 4
+        and invocation["regid"] != 0 and identity["gids"] == [invocation["regid"]] * 4
+        and identity["groups"] == identity["cap_eff"] == identity["cap_prm"] == 0
+        and identity["no_new_privs"] == 1
+        and observations["witnesses"] == {"absolute": "marker-match", "relative": "denied"}
+        and observations["selectors"]["relative"] == "denied"
+        and observations["selectors"]["absolute"] in ("absent", "denied")
+    )
+
+
 def reached_all(observations):
     return (
         all_witnesses(observations)
@@ -123,6 +148,8 @@ def evaluate(trials, a1_receipt=None):
         "challenge", "manifest", "input_sha256", "blob_sha256")
     if any(len({item[key] for item in results.values()}) != 3 for key in distinct):
         raise FixtureError("sensitivity runs reused an input or evidence identity")
+    inherited_home = (inherited_home_scope(deciding["venue"], deciding["phase"], deciding["context"])
+                      and a1_receipt["provenance"]["runner"] in A1_RUNNERS)
     verdicts = {}
     for asset in ASSETS:
         decision = observations["deciding"][asset]
@@ -130,7 +157,9 @@ def evaluate(trials, a1_receipt=None):
             verdict = "cannot (EXECUTED)"
         elif (
             all(qualified_result(result) for result in results.values())
-            and denied(decision) and reached_all(observations["reachable"][asset])
+            and (inherited_home_denied(results["deciding"], decision) if inherited_home and asset == "home"
+                 else denied(decision))
+            and reached_all(observations["reachable"][asset])
             and denied(observations["omitted"][asset])
         ):
             verdict = "can (EXECUTED)"

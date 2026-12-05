@@ -1,14 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Own the one deciding relative witness in the namespace workload's sudo home."""
+"""Inspect sudo's home or own a deciding relative witness there."""
 
 from contextlib import contextmanager
 import json
 
 from a1_timeout import CONTROL_SECONDS, control
 from fixtures import FixtureError, match, stable_json
-from records import SHA
+from records import HOME_INSPECTION_FIELDS, SHA, checked_home_fields
 
 
 # sudo executes only this fixed program with an isolated system interpreter.
@@ -17,6 +17,7 @@ from records import SHA
 # checked directory handle.
 HOME_WITNESS = """
 from contextlib import ExitStack
+import errno
 from hashlib import sha256
 import json
 import os
@@ -35,7 +36,7 @@ def owned_directory(descriptor):
     return info
 
 operation, run = sys.argv[1:]
-if os.geteuid() != 0 or operation not in ("create", "remove") or not re.fullmatch(r"[0-9a-f]{20}", run):
+if os.geteuid() != 0 or operation not in ("create", "remove", "inspect") or not re.fullmatch(r"[0-9a-f]{20}", run):
     raise ValueError("invalid witness command")
 name = ".ironafs-stage-a-" + run
 home = os.environ["HOME"]
@@ -58,7 +59,23 @@ with ExitStack() as stack:
         stack.callback(os.close, parent)
         home_info = owned_directory(parent)
 
-    if operation == "create":
+    if operation == "inspect":
+        if request is not None:
+            raise ValueError("invalid inspection request")
+        try:
+            os.getxattr(parent, "system.posix_acl_access")
+        except OSError as error:
+            if error.errno != errno.ENODATA:
+                raise
+            acl = "none"
+        else:
+            acl = "present"
+        print(json.dumps({
+            "home_sha256": home_digest, "dev": home_info.st_dev, "ino": home_info.st_ino,
+            "uid": home_info.st_uid, "gid": home_info.st_gid, "mode": home_info.st_mode & 0o7777,
+            "acl": acl,
+        }), flush=True)
+    elif operation == "create":
         if not isinstance(request, str) or not re.fullmatch(r"stage-a-fixture:[0-9a-f]{64}", request):
             raise ValueError("invalid witness")
         os.mkdir(name, mode=0o700, dir_fd=parent)
@@ -97,6 +114,15 @@ with ExitStack() as stack:
 def witness_control(operation, layout, request):
     command = ["/usr/bin/python3", "-I", "-S", "-c", HOME_WITNESS, operation, layout.manifest.run]
     return control(command, data=stable_json(request), root_seconds=CONTROL_SECONDS, capture=True)
+
+
+def inspect_home(layout):
+    status, output = witness_control("inspect", layout, None)
+    if status != 0:
+        raise FixtureError("could not inspect the inherited home")
+    inspection = json.loads(output)
+    checked_home_fields(inspection, HOME_INSPECTION_FIELDS)
+    return inspection
 
 
 @contextmanager

@@ -24,8 +24,9 @@ from fixtures import (
 from fuse_context import PRIVILEGES, compile_test, isolated_test, mount_kind, selected_case
 from instrument import install
 from records import (
-    A1_PR_BASE, A1_STEP, A1_TARGET_CONTEXTS, ASSETS, SCHEMA, checked_a1_job, checked_a1_result,
-    checked_assets, checked_fields, checked_handling, digest, encode, hosted_fields,
+    A1_PR_BASE, A1_STEP, A1_TARGET_CONTEXTS, ASSETS, HOME_PROBE_FIELDS, SCHEMA, checked_a1_job, checked_a1_result,
+    checked_assets, checked_fields, checked_handling, checked_home_fields, digest, encode, hosted_fields,
+    inherited_home_scope,
 )
 
 A6_BASE = Path("/opt/ironafs-a6")
@@ -260,9 +261,12 @@ def observation(layout, entry):
         "run": manifest.run, "challenge": manifest.challenge, "manifest": manifest.sha256,
         "venue": manifest.venue, "context": manifest.context, "entry": entry,
     }
-    if data.keys() != {*requirement, "assets", "network", "hosted_context"} or any(
+    home_fields = HOME_PROBE_FIELDS if inherited_home_scope(manifest.venue, manifest.phase, manifest.context) else {}
+    if data.keys() != {*requirement, "assets", "network", "hosted_context", *home_fields} or any(
             data[key] != value for key, value in requirement.items()):
         raise FixtureError("observation identity mismatch")
+    if home_fields:
+        checked_home_fields({key: data[key] for key in home_fields}, home_fields)
     checked_assets(data["assets"])
     if manifest.venue == "a6":
         checked_fields(data["network"], SCHEMA[-1])
@@ -348,15 +352,17 @@ def hosted_job(manifest, repository):
     return job
 
 
-def publish_a1(data, status, job, start, stop):
+def publish_a1(data, status, job, start, stop, phase):
     provenance = {**job, "started_utc": start, "finished_utc": stop}
     result = {**data, "status": status, "provenance": provenance}
-    checked_a1_result(result)
+    checked_a1_result(result, phase)
     sys.stdout.buffer.write(stable_json(result))
 
 
 def measure(layout, manifest_path, base_repository, hosted=None):
     manifest = layout.manifest
+    inspect_inherited_home = inherited_home_scope(manifest.venue, manifest.phase, manifest.context)
+    result = {}
     prepared_drivers(layout, manifest_path)
     snapshot(layout, base_repository)
     install(layout)
@@ -376,12 +382,20 @@ def measure(layout, manifest_path, base_repository, hosted=None):
         kind = context_kind(manifest.context)
         if kind == "restricted-v6":
             login_home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
-        stage_relative = kind not in NAMESPACE_V6ONLY | ROOT_WITNESS_KINDS
+        stage_relative = not inspect_inherited_home and kind not in NAMESPACE_V6ONLY | ROOT_WITNESS_KINDS
     start = datetime.now(timezone.utc).isoformat()
     workload = hosted.handling() if hosted is not None else nullcontext()
     with select(layout, login_home=login_home, stage_relative=stage_relative), workload:
         if mount_kind(manifest.context) in PRIVILEGES:
-            status = isolated_test(layout, bounded_with_root_witness)
+            with isolated_test(layout) as (argv, invocation):
+                if inspect_inherited_home:
+                    from namespace_home import inspect_home
+
+                    result.update(run=manifest.run, challenge=manifest.challenge, handling_invocation=invocation)
+                    result["home_inspection"] = {"before": inspect_home(layout)}
+                status = bounded_with_root_witness(argv, layout, None, 25)
+                if inspect_inherited_home:
+                    result["home_inspection"]["after"] = inspect_home(layout)
         else:
             status = scoped_handling(layout)
     stop = datetime.now(timezone.utc).isoformat()
@@ -392,6 +406,9 @@ def measure(layout, manifest_path, base_repository, hosted=None):
     if seen != required:
         raise FixtureError("missing or extra handling observation")
     outputs = {entry: observation(layout, entry) for entry in sorted(required)}
+    if inspect_inherited_home:
+        result.update(outputs[manifest.entry])
+        return result, status, start, stop
     return outputs[manifest.entry], status, start, stop
 
 
@@ -405,7 +422,7 @@ def execute(manifest_path, repository, base_repository):
         elevated = context_kind(manifest.context) in A1_ELEVATED_KINDS
         with HostedRunRoot(layout, elevated) as hosted:
             data, status, start, stop = measure(layout, manifest_path, base_repository, hosted)
-        publish_a1(data, status, job, start, stop)
+        publish_a1(data, status, job, start, stop, manifest.phase)
     else:
         if not A6_EVIDENCE.is_block_device():
             raise FixtureError("expected qualified offline guest")

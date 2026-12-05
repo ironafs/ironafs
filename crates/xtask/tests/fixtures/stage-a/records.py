@@ -22,6 +22,7 @@ ENTRIES = ("build", "nextest", "rustdoc", "commit-hook", "push-nextest",
            "push-rustdoc", "program", "check-bans")
 PHASES = ("reachable", "omitted", "deciding")
 GIT_VARIANTS = ("global", "xdg", "explicit")
+INHERITED_HOME_CONTEXTS = {"fuse-unprivileged-gnu", "fuse-unprivileged-musl"}
 
 
 class RecordError(ValueError):
@@ -82,6 +83,18 @@ A6_PROVENANCE_FIELDS = {
 }
 LABEL = r"[a-z][a-z0-9-]{0,63}"
 OBSERVATION = rf"(?:absent|denied|error|candidate:{SHA})"
+HOME_LOOKUP_FIELDS = {"home_sha256": SHA, "dev": int, "ino": int}
+HOME_INSPECTION_FIELDS = {**HOME_LOOKUP_FIELDS, "uid": int, "gid": int, "mode": int, "acl": "none|present"}
+HOME_PROBE_FIELDS = {
+    "home_lookup": HOME_LOOKUP_FIELDS,
+    "handling_identity": {"uids": list, "gids": list, "groups": int, "cap_eff": int, "cap_prm": int,
+                          "no_new_privs": int},
+}
+HOME_RESULT_FIELDS = {
+    **HOME_PROBE_FIELDS,
+    "home_inspection": dict.fromkeys(("before", "after"), HOME_INSPECTION_FIELDS),
+    "handling_invocation": {"reuid": int, "regid": int},
+}
 ASSET_FIELDS = {
     asset: {field: OBSERVATION for operation in paths for field in (operation, f"admitted_{operation}")}
     for asset, paths in ACCESS_PATHS.items()
@@ -137,6 +150,30 @@ def checked_fields(fields, schema):
             raise RecordError(f"invalid field: {key}")
 
 
+def inherited_home_scope(venue, phase, context):
+    return venue == "a1" and phase == "deciding" and context in INHERITED_HOME_CONTEXTS
+
+
+def checked_home_fields(fields, schema, *, complete=True):
+    if (not isinstance(fields, dict) or not fields.keys() <= schema.keys()
+            or complete and fields.keys() != schema.keys()):
+        raise RecordError("wrong inherited home field set")
+    for key, value in fields.items():
+        rule = schema[key]
+        if isinstance(rule, dict):
+            checked_home_fields(value, rule, complete=complete)
+        elif rule is int:
+            if type(value) is not int or value < 0 or (key == "mode" and value > 0o7777):
+                raise RecordError(f"invalid inherited home field: {key}")
+        elif rule is list:
+            if not isinstance(value, list) or len(value) != 4 or any(
+                type(number) is not int or number < 0 for number in value
+            ):
+                raise RecordError(f"invalid inherited home field: {key}")
+        else:
+            checked_fields({key: value}, {key: rule})
+
+
 def checked_handling(venue, context, entry):
     entries = ()
     if venue == "a1":
@@ -190,14 +227,20 @@ def checked_a1_job(fields, context):
         raise RecordError("invalid hosted job or PR commit identity")
 
 
-def checked_a1_result(result):
+def checked_a1_result(result, phase=None):
     identity = {"manifest": SHA, "run": HEX_ID, "challenge": CHALLENGE, "entry": "|".join(ENTRIES),
                 "venue": "a1", "context": LABEL}
-    if not isinstance(result, dict) or result.keys() != {
-        *identity, "status", "assets", "network", "hosted_context", "provenance"
-    } or type(result["status"]) is not int or not 0 <= result["status"] <= 255 or result["network"] is not None:
+    required = {*identity, "status", "assets", "network", "hosted_context", "provenance"}
+    if (not isinstance(result, dict) or not required <= result.keys() or type(result["status"]) is not int
+            or not 0 <= result["status"] <= 255 or result["network"] is not None):
         raise RecordError("invalid hosted result")
     checked_fields({key: result[key] for key in identity}, identity)
+    extra = result.keys() - required
+    if extra:
+        if not inherited_home_scope("a1", phase, result["context"]):
+            raise RecordError("invalid hosted result")
+        # Partial evidence can be reconciled as missing, or still show a protected match.
+        checked_home_fields({key: result[key] for key in extra}, HOME_RESULT_FIELDS, complete=False)
     checked_handling("a1", result["context"], result["entry"])
     checked_fields(result["hosted_context"], hosted_fields(result["context"]))
     checked_assets(result["assets"])

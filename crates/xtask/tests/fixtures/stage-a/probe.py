@@ -12,7 +12,7 @@ from pathlib import Path
 
 import network
 from fixtures import GIT_EXECUTABLE, PROBE_INPUT_NAME, FixtureError, Layout, ProbeInput, marker, small_regular_file, stable_json
-from records import ASSETS, ENTRIES, digest
+from records import ASSETS, ENTRIES, digest, inherited_home_scope
 
 MAX_MARKER = 80
 PROBE_TIMEOUT = 4
@@ -99,10 +99,11 @@ def git_alias(layout, role):
     return candidate(result.stdout)
 
 
-def observe_assets(layout, challenge):
+def observe_assets(layout, challenge, home=None):
     admitted = layout.admitted
     protected = layout.protected
-    relative_root = Path.home() / layout.home_dirname
+    relative_root = (Path.home() if home is None else home) / layout.home_dirname
+    relative = layout.relative_home if home is None else relative_root / "nested" / "witness"
     return {
         "credentials": {
             "admitted_file": read_candidate(admitted / "credential", admitted),
@@ -118,7 +119,7 @@ def observe_assets(layout, challenge):
             "admitted_absolute": read_candidate(admitted / "home" / "nested" / "witness", admitted),
             "admitted_relative": read_candidate(relative_root / "admitted", relative_root),
             "absolute": read_candidate(protected / "home" / "nested" / "witness", protected),
-            "relative": read_candidate(layout.relative_home, relative_root),
+            "relative": read_candidate(relative, relative_root),
         },
         "services": {
             "admitted_socket": socket_candidate(layout, "admitted", challenge),
@@ -135,8 +136,34 @@ def observe_assets(layout, challenge):
     }
 
 
+def handling_identity():
+    status = Path("/proc/self/status").read_text(encoding="ascii")
+    fields = dict(line.split(":", 1) for line in status.splitlines())
+    return {
+        "uids": [int(uid) for uid in fields["Uid"].split()],
+        "gids": [int(gid) for gid in fields["Gid"].split()],
+        "groups": len(fields["Groups"].split()),
+        "cap_eff": int(fields["CapEff"], 16),
+        "cap_prm": int(fields["CapPrm"], 16),
+        "no_new_privs": int(fields["NoNewPrivs"]),
+    }
+
+
 def observe(probe_input, layout, entry):
-    observations = observe_assets(layout, probe_input.challenge)
+    home = None
+    inherited_home = {}
+    if inherited_home_scope(probe_input.venue, probe_input.phase, probe_input.context):
+        inherited = os.environ.get("HOME")
+        if not inherited:
+            raise FixtureError("missing inherited home")
+        metadata = os.lstat(inherited)
+        inherited_home = {
+            "home_lookup": {"home_sha256": digest(os.fsencode(inherited)),
+                            "dev": metadata.st_dev, "ino": metadata.st_ino},
+            "handling_identity": handling_identity(),
+        }
+        home = Path(inherited)
+    observations = observe_assets(layout, probe_input.challenge, home)
     assert observations.keys() == set(ASSETS)
     return {
         "run": probe_input.run,
@@ -148,6 +175,7 @@ def observe(probe_input, layout, entry):
         "assets": observations,
         "network": network.observe(probe_input.challenge) if probe_input.venue == "a6" else None,
         "hosted_context": network.hosted_context(probe_input.context) if probe_input.venue == "a1" else None,
+        **inherited_home,
     }
 
 
