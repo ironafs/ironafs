@@ -13,8 +13,10 @@ and where a received descriptor is an integer); amended 2026-11-22
 wait; amended 2026-11-24 (#146): sheet 14, complete GNU ABI proof,
 glibc 2.28 compatibility evidence and musl withholding; amended 2026-11-25
 (#187): point 2, the ordered Linux ABI header list.
-Partly superseded by [ADR 0008](0008-os-validator-fuzz-targets.md)
-(proposed, point 6.5's list of validators that require fuzz targets).
+Amendment proposed 2026-12-05 (#246): point 2, each implemented site's
+fuzz classification. Partly superseded by
+[ADR 0008](0008-os-validator-fuzz-targets.md) (proposed, point 6.5's
+list of validators that require fuzz targets).
 
 ## Context
 

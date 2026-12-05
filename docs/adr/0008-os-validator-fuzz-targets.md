@@ -36,6 +36,10 @@ validators that require a fuzz target, as stated in the decision below.
    existing entries, the owned-fixture rule and the Miri rule stand.
    Each fuzzed validator takes owned result data into safe Rust. Its
    fixture can exercise the checks without making the foreign call.
+   One part is not yet so at the pin: the peer credential site's
+   socket-type checks are still inline in its wrapper. Their owned-result
+   boundary is proposed under #251, and the peer credential fixture
+   covers them only once #251 lands.
 
 ### Owned inputs and fixture bounds
 
