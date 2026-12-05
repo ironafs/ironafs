@@ -159,3 +159,54 @@ pub(crate) fn checked(read: Read) -> Result<PeerCredentials, PeerError> {
         gid: read.gid,
     })
 }
+
+/// What one socket-type read returned: the call's result, the length it
+/// reported back, the size of the value it was given, and the type it
+/// wrote.
+#[derive(Debug)]
+#[cfg_attr(
+    all(not(target_os = "linux"), not(test)),
+    expect(
+        dead_code,
+        reason = "used by the Linux site; the macOS part joins with its own"
+    )
+)]
+pub(crate) struct KindRead {
+    pub(crate) result: io::Result<()>,
+    pub(crate) returned: usize,
+    /// The site's proved size of the option's value (an `int`'s for
+    /// `SO_TYPE`), which the caller supplies: not input to check.
+    pub(crate) expected: usize,
+    pub(crate) kind: i32,
+}
+
+/// Nothing, only if the type read succeeded, reported exactly the value's
+/// size, and named `stream`, the site's proved constant for a stream
+/// socket. A datagram socket, a pair's included, is refused: a datagram
+/// socket of a pair can be connected to another peer without the kernel
+/// replacing the pair's credentials.
+///
+/// # Errors
+///
+/// In this order: [`PeerError::Failed`] with the call's error,
+/// [`PeerError::Length`], or [`PeerError::NotStream`] with the type read.
+#[cfg_attr(
+    all(not(target_os = "linux"), not(test)),
+    expect(
+        dead_code,
+        reason = "used by the Linux site; the macOS part joins with its own"
+    )
+)]
+pub(crate) fn stream_checked(read: KindRead, stream: i32) -> Result<(), PeerError> {
+    read.result.map_err(PeerError::Failed)?;
+    if read.returned != read.expected {
+        return Err(PeerError::Length {
+            returned: read.returned,
+            expected: read.expected,
+        });
+    }
+    if read.kind != stream {
+        return Err(PeerError::NotStream(read.kind));
+    }
+    Ok(())
+}
