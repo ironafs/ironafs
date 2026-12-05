@@ -13,8 +13,9 @@ case order from the [Ubuntu 24.04 experiment](https://github.com/ironafs/ironafs
 
 Before running a case, record the booted Ubuntu image digest, architecture,
 kernel and systemd version, and the distribution's installed package versions
-for `slurmctld`, `slurmd`, the client tools and the plugins. Record systemd
-as PID 1, the unified cgroup mount, enabled controllers, and the effective
+for `slurmctld`, `slurmd`, the client tools, the plugins and MUNGE. Verify the
+installed MUNGE unit before preparing the fixture that uses `auth/munge`.
+Record systemd as PID 1, the unified cgroup mount, enabled controllers, and the effective
 scheduler settings. Use `scontrol show config` with an allowlist of the
 hook, plugin and policy fields and `scontrol show node -o` for the isolated
 node's state. Record the shared `PrologEpilogTimeout`, `PrologTimeout`

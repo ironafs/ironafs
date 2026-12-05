@@ -23,6 +23,8 @@ observe() {
 }
 
 if [[ "${1:-}" == prepare ]]; then
+    dpkg-query -W slurmd slurmctld slurm-client slurm-wlm-basic-plugins munge
+    test "$(systemctl show munge.service --property=LoadState --value)" = loaded
     install -d -m 0755 "$root" "$root/bin" "$root/cases" "$root/jobs" /afs
     useradd --no-create-home --shell /usr/sbin/nologin m2h-submitter
     useradd --no-create-home --shell /usr/sbin/nologin m2h-observer
@@ -46,7 +48,6 @@ if [[ "${1:-}" == prepare ]]; then
     uname -srmo
     systemctl --version | sed -n '1p'
     cat /sys/fs/cgroup/{cgroup.controllers,cgroup.subtree_control}
-    dpkg-query -W slurmd slurmctld slurm-client slurm-wlm-basic-plugins
     for page in slurm.conf.5 cgroup.conf.5 srun.1 scontrol.1 sbatch.1; do
         manual="$(find /usr/share/man -name "$page.gz" -print -quit)"
         test -n "$manual"
