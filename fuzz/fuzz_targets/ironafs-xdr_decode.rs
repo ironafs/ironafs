@@ -13,7 +13,7 @@
 use ironafs_xdr as xdr;
 use libfuzzer_sys::fuzz_target;
 
-#[path = "../../crates/ironafs-xdr/tests/it/shaded.rs"]
+#[path = "../../crates/ironafs-xdr/src/encode/tests/shaded.rs"]
 #[expect(dead_code, reason = "only the integration properties use Shade::ALL")]
 mod shaded;
 

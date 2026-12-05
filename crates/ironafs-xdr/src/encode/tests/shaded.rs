@@ -1,8 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The `shade` and `shaded` fixtures shared by the golden, sizing and
-//! fuzz tests (XDR profile, section 10).
+//! The `shade` and `shaded` fixtures (XDR profile, section 10): one file
+//! with three includers, the encoder unit tests (`mod shaded` under
+//! `src/encode/tests.rs`), the integration suite (`tests/it/main.rs`) and
+//! the fuzz target (`fuzz/fuzz_targets/ironafs-xdr_decode.rs`), the last
+//! two by `#[path]`. It imports through its parent's alias, `super::xdr`,
+//! because the crate under test has a different path in each: the unit
+//! tests' parent binds `use crate as xdr` and the other two bind
+//! `use ironafs_xdr as xdr`.
 
 use super::xdr::{
     Classified, Decode, Decoder, Encode, Encoder, Error, Message, MessageType, Sizer,

@@ -18,6 +18,16 @@ use super::{
 };
 use crate::{Cap, Classified, Error, ErrorKind, Message, MessageType};
 
+// The crate under test, under the name the shared `shaded` fixture imports
+// through (`super::xdr`), as the integration suite and fuzz target bind it.
+use crate as xdr;
+
+#[expect(
+    dead_code,
+    reason = "the encoder cases use only part of the shared fixture"
+)]
+mod shaded;
+
 /// One observation at the shared output path's actual phase boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
