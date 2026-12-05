@@ -13,6 +13,10 @@ and where a received descriptor is an integer); amended 2026-11-22
 wait; amended 2026-11-24 (#146): sheet 14, complete GNU ABI proof,
 glibc 2.28 compatibility evidence and musl withholding; amended 2026-11-25
 (#187): point 2, the ordered Linux ABI header list.
+Amended 2026-12-05 (#246): point 2, each implemented site's fuzz
+classification. Partly superseded by
+[ADR 0008](0008-os-validator-fuzz-targets.md) (accepted 2026-12-05,
+point 6.5's list of validators that require fuzz targets).
 
 ## Context
 
@@ -556,6 +560,7 @@ header here. The cell does not replace any platform proof.
    C37, point 5's.
    *Test:* both clocks advance and never go back across reads; the stand-in
    returns each invalid `timespec` and a failure.
+   Fuzz classification is `ironafs-os_clock`.
 2. **`darwin-clock`.**
    *Interface:* as sheet 1.
    *Obligations:* none on memory (`safe fn`: an integer by value; an
@@ -636,6 +641,7 @@ header here. The cell does not replace any platform proof.
    daemon: `EPERM` and `ENOSYS` returned by errno-returning filters give
    the named refusal; an injected blocking provider gives the one wait
    event, and then the unit's start timeout.
+   Fuzz classification is `none`. The call fills opaque bytes and the wrapper checks count and status.
 9. **`darwin-random`.** `SecRandomCopyBytes`, decided by the owner
    (owner, 2026-11-20; Alternatives).
    *Obligations:* pointer and length from the caller's exclusive slice;
@@ -683,6 +689,7 @@ header here. The cell does not replace any platform proof.
     a planted marker from a child run without the controls, and then
     receives no image at all from a child run with them. An absent core
     file alone is not the pass condition.
+    Fuzz classification is `none`. The read-back is the process's own dump setting.
 12. **`linux-dontdump`.**
     *Interface:* a secret-buffer type that owns its memory, gives safe
     `&mut [u8]` access, and zeroes itself on drop with `wipe` (sheet 24),
@@ -705,6 +712,7 @@ header here. The cell does not replace any platform proof.
     exclusion fails closed: the buffer is not handed out.
     *Test:* the call succeeds on each supported kernel; the marker test of
     O26, point 5, with the first layer switched off in a test build.
+    Fuzz classification is `none`. The call applies memory advice and the wrapper checks status.
 13. **`linux-peercred`.**
     *Interface:* given a borrowed `UnixStream`, the peer's `pid`, `uid`
     and `gid` as IronAFS's own types, or an error. Safe Rust can wrap any
@@ -741,6 +749,7 @@ header here. The cell does not replace any platform proof.
     as a stream and refused; the stand-in returns a short length and an
     over-long length for each read, and a type other than
     `SOCK_STREAM`, each an error.
+    Fuzz classification is `ironafs-os_peercred`.
     *Revisit if* a site adds another descriptor type that carries peer
     credentials.
 14. **`linux-fdpass`.**
@@ -835,6 +844,7 @@ header here. The cell does not replace any platform proof.
     `SO_PASSPIDFD` (Linux 6.5 and later), a live receive on a socket on
     which a helper process has set the option (no site sets it) closes
     the pidfd the kernel installed, counted in `/proc/self/fd`.
+    Fuzz classification is `ironafs-os_fdpass`.
     *Constants, per target:* `SCM_PIDFD` (4) is named by glibc 2.39 and
     later in `<bits/socket.h>`, only under `_GNU_SOURCE`, which the row's
     check defines; older glibc headers and musl's (1.2.5 included) do not
@@ -881,6 +891,7 @@ header here. The cell does not replace any platform proof.
     path is mounted, and that nothing can swap it, is that step's policy.
     *Test:* in a disposable namespace or virtual machine: a mount that
     serves one request; each refusal; a failure without privilege.
+    Fuzz classification is `none`. `mount` reads wrapper-owned inputs and the wrapper checks status and errno.
 
     Sheets 16 to 20 serve the control endpoint (C43, C45, point 1). They
     were approved by the owner for this ADR before any IPC code (owner,
@@ -1167,6 +1178,7 @@ header here. The cell does not replace any platform proof.
     to the same port with `net.ipv6.bindv6only` at 0 and at 1; the port
     held by another socket; IPv6 disabled at boot; a sandbox that denies
     `AF_INET6`; a link-local address, refused with no socket created. macOS joins by amendment in M4.
+    Fuzz classification is `none`. The site opens and configures a socket.
 22. **`linux-statvfs`.**
     *Interface:* given a borrowed descriptor of the chunk store's own
     directory, the bytes available to an unprivileged user, or an error.
@@ -1182,6 +1194,7 @@ header here. The cell does not replace any platform proof.
     C20).
     *Test:* a tmpfs of known size, empty and full (a value under the
     floor); a descriptor on another filesystem measures that one.
+    Fuzz classification is `ironafs-os_statvfs`.
 23. **`linux-rtnetlink`.** Amended 2026-11-22: the bounded wait, the
     wake descriptor and non-blocking sends and receives. **Working.**
     Revisit this row if: point 5.6's check finds a declaration of the
@@ -1493,6 +1506,7 @@ header here. The cell does not replace any platform proof.
     *Test:* Miri runs the site's real block over every length from 0
     to 257, each buffer first filled with a non-zero pattern, and
     asserts that every byte of the whole slice is zero afterwards.
+    Fuzz classification is `none`. The site writes zeros locally.
     *Release gate (in place of point 5.6):* this site has no foreign
     item, so point 5.6's C check has nothing to check; its gate is a
     release-assembly check, run on each shipping target. It builds the
@@ -3253,3 +3267,9 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
   The [#159 review record](../reviews/2026-11-25-159-abi-headers.md)
   records the design and code findings, native controls, and the
   supersession sweep from the former rule recorded in the #118 review.
+- **Amendment, 2026-12-05 (#246): point 2, sheets 1, 8, 11 to 15, 21,
+  22 and 24.** The owner accepted it with ADR 0008, at `d0003ff3`.
+  Each implemented site's *Test* paragraph gives its fuzz
+  classification. [ADR 0008](0008-os-validator-fuzz-targets.md) records
+  the pinned source evidence, the supersession sweep, the Class S
+  review and the owner's decision.
