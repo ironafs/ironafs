@@ -6,3 +6,5 @@
 //! Integration tests for `ironafs-fuse`, through its public API.
 
 mod decode;
+mod decode_invariants;
+mod seed_replay;
