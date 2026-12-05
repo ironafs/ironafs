@@ -195,7 +195,7 @@ fn test_dir_lies_empty_under_the_directory_cargo_built_the_test_into() {
     let dir = test_dir("fixture-test-dir-under-target").unwrap();
 
     assert!(
-        dir.starts_with(&build),
+        dir.starts_with(build),
         "{} under {}",
         dir.display(),
         build.display()
