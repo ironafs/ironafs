@@ -52,9 +52,14 @@ name = "ironafs-fuzz"
 version = "0.0.0"
 dependencies = [
  "ironafs-config",
+ "ironafs-vfs",
  "ironafs-xdr",
  "libfuzzer-sys",
 ]
+
+[[package]]
+name = "ironafs-vfs"
+version = "0.0.0"
 
 [[package]]
 name = "ironafs-xdr"
