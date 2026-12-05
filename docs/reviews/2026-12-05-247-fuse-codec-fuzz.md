@@ -32,7 +32,7 @@ reviewed head `d004a1fe`, on `main` `19efd035`.
 - EXECUTED by the controller at `11217f87`: `cargo nextest run --locked
   -p ironafs-fuse` 91 passed; `cargo xtask fuzz` 33 seeds of 4 targets
   ran clean; Clippy and fmt pass.
-- MISSING: the Linux run, which CI gives once the pull request is open.
+- Linux: see Landing below.
 
 ## Seats
 
@@ -88,3 +88,31 @@ Named departures, judged justified: the helper returns both phase
 outcomes (the stable tests assert them); the stable tests are named for
 what they check; `settle` carries the lint expectation the fuzz crate's
 lints need.
+
+## Landing
+
+- **Merges of `main`.** #245 landed as `5916a9ab`. Merging it
+  (`a524d388`) conflicted only in
+  `docs/reviews/README.md`, where `main`'s #245 row
+  met the branch's copy of it; the branch's file was kept. #319 landed
+  as `7cd9c3e6` and touches only `docs/adr/`; its merge (`cc4b17b1`)
+  was clean. EXECUTED: after each merge, the diff against `main` is
+  byte-identical to the reviewed `d004a1fe..be270d39`.
+- **Whole-change read (step 8, `main` merged after review began).**
+  `glm:glm-5.4`, high, fresh session, base `5916a9ab`, head `a524d388`,
+  tree `e656fcd64f9866eefaa5a73da19aa3b4c8f2b243`: PASS, no findings. It
+  read the whole diff, the codec, the neighbouring targets and their
+  replays, `xtask fuzz` and the governing sections. Carried forward to
+  the landing head: the merge of `7cd9c3e6` changes no file of this
+  change, and this section is bookkeeping.
+- EXECUTED at `a524d388`, macOS 27.2.1 arm64, 2026-12-05: `cargo xtask
+  check` exit 0 (1,469 tests); `cargo --locked xtask fuzz` 33 seeds of
+  4 targets clean; in `fuzz/` (`rustc 1.101.0-nightly (f9ceb4a4d
+  2026-10-31)`, `cargo-fuzz 0.13.2`) fmt, Clippy with warnings denied,
+  `cargo deny --locked check` and `cargo fuzz build` exit 0; `cargo fuzz
+  run` of the three seeds at `-max_len=4097 -runs=0` exit 0.
+- EXECUTED at `a524d388`, Linux arm64 (a Debian container, the same
+  nightly and `cargo-fuzz`), 2026-12-05: `cargo fuzz build` exit 0;
+  `cargo fuzz run` of the three seeds at `-max_len=4097 -runs=0` exit 0.
+  The pull request's CI supplies the hosted Linux fuzz, lint and test
+  jobs.
