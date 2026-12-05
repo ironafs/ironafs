@@ -98,6 +98,24 @@ true; the pull request that lands this states it.
   `kind:` editorial. **Fixed** in this record, as the paragraph above
   now reads. Only an editorial minor was found, so the stop rule applies:
   fixed, recorded, no further round.
-- **Merge-resolution read.** It reads this commit too, so its verdict
-  is in the pull request's description, which becomes the squash
-  commit's message.
+- **Merge-resolution read.** `glm:glm-5.4`, high, fresh session,
+  `06cb2b80..2388ff9f` restricted to the two shared files and this
+  record, with both sides' diffs and the code the record describes:
+  no defect in the merge or the corrected paragraph; one editorial
+  minor, confirmed: the Evidence line pointed here for the Linux run,
+  which this section did not record. `origin:` introduced by
+  `2388ff9f`; `kind:` editorial. **Fixed** by the two EXECUTED lines
+  below. Editorial only, so the stop rule applies: fixed, recorded, no
+  further round.
+- EXECUTED at `2388ff9f`, macOS 27.2.1 arm64, 2026-12-05: `cargo xtask
+  check` exit 0 (1,474 tests); `cargo --locked xtask fuzz` 39 seeds of
+  6 targets clean, including the syntax file-cap pair at its existing
+  `-max_len=262145`; in `fuzz/` (`rustc 1.101.0-nightly (f9ceb4a4d
+  2026-10-31)`, `cargo-fuzz 0.13.2`) fmt, Clippy with warnings denied,
+  `cargo deny --locked check` and `cargo fuzz build` exit 0; `cargo fuzz
+  run` of the cell-name pair at `-max_len=255 -runs=0` exit 0.
+- EXECUTED at `2388ff9f`, Linux arm64 (a Debian container, the same
+  nightly and `cargo-fuzz`), 2026-12-05: `cargo fuzz build` exit 0;
+  `cargo fuzz run` of the cell-name pair at `-max_len=255 -runs=0` exit
+  0. The pull request's CI supplies the hosted Linux fuzz, lint and test
+  jobs.
