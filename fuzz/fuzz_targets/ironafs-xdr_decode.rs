@@ -14,7 +14,10 @@ use ironafs_xdr as xdr;
 use libfuzzer_sys::fuzz_target;
 
 #[path = "../../crates/ironafs-xdr/src/encode/tests/shaded.rs"]
-#[expect(dead_code, reason = "only the integration properties use Shade::ALL")]
+#[expect(
+    dead_code,
+    reason = "the target only decodes; Shade::ALL and the Shades wrapper serve the other includers"
+)]
 mod shaded;
 
 /// The test types, built from the integration tests' own file: it uses
