@@ -30,6 +30,8 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "=0.4.13"
 ironafs-config = { path = "../crates/ironafs-config", version = "=0.0.0" }
+ironafs-fuse = { path = "../crates/ironafs-fuse", version = "=0.0.0" }
+ironafs-vfs = { path = "../crates/ironafs-vfs", version = "=0.0.0" }
 ironafs-xdr = { path = "../crates/ironafs-xdr", version = "=0.0.0" }
 
 [[bin]]
@@ -47,8 +49,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ironafs-fuse_codec"
+path = "fuzz_targets/ironafs-fuse_codec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ironafs-os_fdpass"
 path = "fuzz_targets/ironafs-os_fdpass.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ironafs-vfs_name_linux"
+path = "fuzz_targets/ironafs-vfs_name_linux.rs"
 test = false
 doc = false
 bench = false

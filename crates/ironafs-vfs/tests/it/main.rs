@@ -7,3 +7,4 @@
 //! standard library is available.
 
 mod name;
+mod name_invariants;
