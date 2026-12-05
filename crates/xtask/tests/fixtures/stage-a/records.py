@@ -39,7 +39,7 @@ COMMIT = r"[0-9a-f]{40}"
 A1_SOURCE_BASE = "3c90e6b042bea559064519db6fa073f4026c5c7a"
 A6_SOURCE_BASE = "6077db799a625b32c9311aae1d155afb09683663"
 SOURCE_BASES = {"a1": A1_SOURCE_BASE, "a6": A6_SOURCE_BASE}
-A1_PR_BASE = "b658cefc7aae6762027f797cd69bc4f352fb8a12"
+A1_PR_BASE = "81b068b5ad33a9aa15442600b7ff1a5db2ab258a"
 A1_RUNNERS = {
     "ubuntu-24.04": "x86_64", "ubuntu-24.04-arm": "aarch64",
     "ubuntu-26.04": "x86_64", "ubuntu-26.04-arm": "aarch64",
