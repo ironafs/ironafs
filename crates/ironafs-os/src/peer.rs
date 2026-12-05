@@ -175,7 +175,8 @@ pub(crate) struct KindRead {
     pub(crate) result: io::Result<()>,
     pub(crate) returned: usize,
     /// The site's proved size of the option's value (an `int`'s for
-    /// `SO_TYPE`), which the caller supplies: not input to check.
+    /// `SO_TYPE`), which the caller supplies: not input to check. A wrong
+    /// value can admit a short read.
     pub(crate) expected: usize,
     pub(crate) kind: i32,
 }
@@ -185,6 +186,10 @@ pub(crate) struct KindRead {
 /// socket. A datagram socket, a pair's included, is refused: a datagram
 /// socket of a pair can be connected to another peer without the kernel
 /// replacing the pair's credentials.
+///
+/// The caller supplies the read's `expected` size and `stream` as the
+/// site's proved constants: a wrong one admits a short read or another
+/// type, so neither may come from the socket or its peer.
 ///
 /// # Errors
 ///
