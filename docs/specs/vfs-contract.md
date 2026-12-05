@@ -1334,8 +1334,8 @@ second subscription on one handle; a 4,097th lock in one context (5.2).
 `fuzz/fuzz_targets/ironafs-vfs_name_linux.rs`. It passes arbitrary bytes
 to `linux::decode` and asserts no panic, and that an accepted name's
 bytes equal the input and pass every rule of 5.2, point 2. Its 255-byte
-cap is `cap 255` in `fuzz/decoders.tsv` (pending #45). #75 adds the
-scheduled job.
+cap is `cap 255` in `fuzz/decoders.tsv`, enforced by
+`check-fuzz-manifest` and `xtask fuzz`. #75 adds the scheduled job.
 
 ### 10.5 Acceptance cases
 

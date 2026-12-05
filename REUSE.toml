@@ -4,11 +4,13 @@
 version = 1
 
 # Files whose format cannot carry a header (generated, JSON, front matter
-# that must come first, or fuzz seeds, which are raw input bytes).
+# that must come first, fuzz seeds, which are raw input bytes, or the fuzz
+# registry, a tab-separated file).
 [[annotations]]
 path = [
   "Cargo.lock",
   "fuzz/Cargo.lock",
+  "fuzz/decoders.tsv",
   "fuzz/seeds/**",
   ".claude/settings.json",
   ".claude/skills/**/SKILL.md",

@@ -119,6 +119,7 @@ the evidence that refutes it.
 | [2026-12-05-252-peercred-fuzz](2026-12-05-252-peercred-fuzz.md) | Issue #252: the peer credential fuzz target over both `linux-peercred` validators, its shared assertions and seeds |
 | [2026-12-05-253-clock-fuzz](2026-12-05-253-clock-fuzz.md) | Issue #253: the Linux clock conversion fuzz target, its shared assertions and seeds |
 | [2026-12-05-254-statvfs-fuzz](2026-12-05-254-statvfs-fuzz.md) | Issue #254: the statvfs free-space fuzz target, its shared assertions and seeds |
+| [2026-12-05-45-fuzz-registry](2026-12-05-45-fuzz-registry.md) | Issue #45: the fuzz registry `fuzz/decoders.tsv`, `check-fuzz-manifest` and registry-driven replay bounds |
 
 ADRs carry their review records in their own Review sections
 ([docs/adr/](../adr/README.md)).

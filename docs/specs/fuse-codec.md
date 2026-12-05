@@ -748,8 +748,8 @@ refused.
 `ironafs-fuse_codec` is added to the top-level `fuzz/` crate by #247.
 It decodes the input at each phase and asserts no panic, and that a
 decoded LOOKUP's name is the input's bytes before its NUL. Its
-4,096-byte harness budget is `cap 4096` in `fuzz/decoders.tsv` (pending
-#45). The budget bounds fuzz inputs only. The protocol limits are in
+4,096-byte harness budget is `cap 4096` in `fuzz/decoders.tsv`, enforced
+by `check-fuzz-manifest` and `xtask fuzz`. The budget bounds fuzz inputs only. The protocol limits are in
 5.2. #75 adds the scheduled job (section 13, Q5).
 
 ### 10.5 Acceptance cases
@@ -826,8 +826,9 @@ None yet. Section 13 lists what is to be observed.
   INIT, and what the device write and the mount then return.
 - **Q5. Fuzzing.** #247 adds `ironafs-fuse_codec` with the 4,096-byte
   harness budget for fuzz inputs only (10.4). Until then the property of
-  10.2 is the only random-input check. The registry is pending #45 and
-  the scheduled job is pending #75.
+  10.2 is the only random-input check. Its bound is registered in
+  `fuzz/decoders.tsv`, enforced by `check-fuzz-manifest` and `xtask
+  fuzz`; the scheduled job is pending #75.
 - **Q6. Register rows.** E73 and E72 overlap rows E62 and E63 of
   vfs-contract's register entries; when both land, the duplicates are
   merged into one row each.
