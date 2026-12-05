@@ -7,7 +7,7 @@ use std::fs;
 
 use std::path::Path;
 
-use super::{CARGO_TAG_SIGNATURE, Fixture, build_dir_of, remove_dir, test_dir};
+use super::{Fixture, build_dir_of, remove_dir, test_dir};
 
 #[test]
 fn fixture_writes_manifests_dependencies_and_files() {
@@ -244,53 +244,29 @@ fn test_dir_removes_a_directory_already_at_its_path_instead_of_reusing_it() {
 }
 
 #[test]
-fn build_dir_of_takes_the_nearest_directory_with_cargo_s_tag() {
-    let dir = test_dir("fixture-build-dir-of").unwrap();
-    let target = dir.join("target");
-    let triple = target.join("x86_64-unknown-linux-gnu");
-    fs::create_dir_all(&triple).unwrap();
-    fs::write(
-        target.join("CACHEDIR.TAG"),
-        format!("{CARGO_TAG_SIGNATURE}\n"),
-    )
-    .unwrap();
-    // A file of that name without the signature is not Cargo's tag.
-    fs::write(triple.join("CACHEDIR.TAG"), "Signature: other\n").unwrap();
-    let executable = triple.join("debug").join("deps").join("xtask-0123");
+fn build_dir_of_is_the_executable_s_own_directory() {
+    let executable = Path::new("/w/target/debug/build/xtask/0123/out/xtask-0123");
 
-    assert_eq!(build_dir_of(&executable).unwrap(), target);
-
-    fs::write(
-        triple.join("CACHEDIR.TAG"),
-        format!("{CARGO_TAG_SIGNATURE}\n"),
-    )
-    .unwrap();
-    assert_eq!(build_dir_of(&executable).unwrap(), triple);
-    remove_dir(&dir).unwrap();
+    assert_eq!(
+        build_dir_of(executable).unwrap(),
+        Path::new("/w/target/debug/build/xtask/0123/out")
+    );
 }
 
 #[test]
-fn build_dir_of_fails_rather_than_falling_back_when_no_directory_has_the_tag() {
-    // Nothing above this path exists but the filesystem root, which holds no
-    // tag Cargo wrote.
-    let executable = Path::new("/ironafs-xtask-no-such-directory")
-        .join("debug")
-        .join("deps")
-        .join("xtask-0123");
-
-    match build_dir_of(&executable) {
-        Err(crate::Error::PathIo {
-            operation,
-            path,
-            source,
-        }) => {
-            assert_eq!(
+fn build_dir_of_fails_rather_than_falling_back_when_the_executable_has_no_directory() {
+    for executable in [Path::new("xtask-0123"), Path::new("/")] {
+        match build_dir_of(executable) {
+            Err(crate::Error::PathIo {
                 operation,
-                "find the directory Cargo built the test executable into"
-            );
-            assert_eq!(path, executable);
-            assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+                path,
+                source,
+            }) => {
+                assert_eq!(operation, "find the directory of the test executable");
+                assert_eq!(path, executable);
+                assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+            }
+            other => panic!("expected no directory for {executable:?}, found {other:?}"),
         }
-        other => panic!("expected no build directory, found {other:?}"),
     }
 }
