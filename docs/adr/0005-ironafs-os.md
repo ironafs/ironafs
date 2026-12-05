@@ -13,10 +13,10 @@ and where a received descriptor is an integer); amended 2026-11-22
 wait; amended 2026-11-24 (#146): sheet 14, complete GNU ABI proof,
 glibc 2.28 compatibility evidence and musl withholding; amended 2026-11-25
 (#187): point 2, the ordered Linux ABI header list.
-Amendment proposed 2026-12-05 (#246): point 2, each implemented site's
-fuzz classification. Partly superseded by
-[ADR 0008](0008-os-validator-fuzz-targets.md) (proposed, point 6.5's
-list of validators that require fuzz targets).
+Amended 2026-12-05 (#246): point 2, each implemented site's fuzz
+classification. Partly superseded by
+[ADR 0008](0008-os-validator-fuzz-targets.md) (accepted 2026-12-05,
+point 6.5's list of validators that require fuzz targets).
 
 ## Context
 
@@ -3267,8 +3267,9 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
   The [#159 review record](../reviews/2026-11-25-159-abi-headers.md)
   records the design and code findings, native controls, and the
   supersession sweep from the former rule recorded in the #118 review.
-- **Proposed amendment (#246): point 2, sheets 1, 8, 11 to 15, 21, 22
-  and 24.** Each implemented site's *Test* paragraph gives its fuzz
+- **Amendment, 2026-12-05 (#246): point 2, sheets 1, 8, 11 to 15, 21,
+  22 and 24.** The owner accepted it with ADR 0008, at `d0003ff3`.
+  Each implemented site's *Test* paragraph gives its fuzz
   classification. [ADR 0008](0008-os-validator-fuzz-targets.md) records
-  the pinned source evidence, the supersession sweep and the Class S
-  review and owner decision as they are made.
+  the pinned source evidence, the supersession sweep, the Class S
+  review and the owner's decision.

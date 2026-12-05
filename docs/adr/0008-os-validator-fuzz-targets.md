@@ -3,7 +3,7 @@
 
 # 0008: Fuzz targets for the Linux clock, peer credential and filesystem figure validators
 
-Status: proposed (2026-12-05). Raised in issue #246. Class S.
+Status: accepted 2026-12-05 by the owner (#246). Class S.
 Partly supersedes [ADR 0005](0005-ironafs-os.md), point 6.5's list of
 validators that require a fuzz target, as stated in the decision below.
 
@@ -111,7 +111,9 @@ other counts are contracts for the named suppliers.
 
 ## Review
 
-The owner's decision is pending. Class S, reviewed on the strongest row
+The owner accepted this ADR and the #246 amendment of ADR 0005 on
+2026-12-05, at `d0003ff3`: "Accept ADR 0008 and the #246 amendment of
+ADR 0005 at d0003ff3". Class S, reviewed on the strongest row
 before any code. The design was written by `codex:gpt-6.2-sol` (high,
 codex CLI); fix round 1 and the round 2 wording fix were written by
 `claude-code:claude-opus-5-5`. No reviewing family wrote any of it.
@@ -179,7 +181,7 @@ Locations in this sweep refer to the pin.
 | ADR 0005, point 2, sheets 1, 8, 11–15, 21, 22 and 24 | Added the classifications to the Working *Test* paragraphs. The in-place amendment has a Review entry. |
 | ADR 0005, sheets 14 (806) and 23 (1284, 1439–1441), and its Review (3045) | The descriptor and route checks and the stand-in rules still apply. The historical review finding still stands. |
 | ADR 0005 (497, 1521, 1851, 2345–2346) and `sites.json:142` | These describe the existing DNS callback, its safety obligations or its Miri fixtures. |
-| `docs/adr/README.md`, index | Added ADR 0008. The 0005 entry's status now records the proposed amendment of point 2 and the proposed partial supersession by 0008. |
+| `docs/adr/README.md`, index | Added ADR 0008. The 0005 entry's status now records the amendment of point 2 and the partial supersession by 0008. |
 | `fuzz/fuzz_targets/ironafs-os_fdpass.rs:7`, `crates/ironafs-os/src/fdpass.rs:38–39` | The descriptor target remains on the list. Both descriptions still apply. |
 | `.github/workflows/ci.yml:637`, `crates/xtask/src/os.rs:562`, `crates/xtask/src/os/scan.rs:110`, `crates/xtask/src/os/inventory.rs:45,125` | The Miri job, the stand-in checks and the bounded-read inventory still apply. |
 | `crates/ironafs-os/src/`: `dump/tests.rs:5`, `stand_in_errno.rs:5`, `unix_nodump/abi.rs:40`, `linux_clock/abi.rs:27`, `linux_dontdump/abi.rs:14`, `linux_fdpass/abi.rs:80`, `linux_peercred/abi.rs:65`, `linux_random/abi.rs:22`, `linux_statvfs/abi.rs:76`, `linux_udp6/abi.rs:100`, and each site's `abi/stand_in.rs:4` or `:5` | These describe the unchanged Miri stand-ins. |
