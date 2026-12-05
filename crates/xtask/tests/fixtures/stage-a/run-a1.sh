@@ -23,10 +23,12 @@ case "$IRONAFS_STAGE_A_CONTEXT" in
             global|xdg|explicit) selected+=".$IRONAFS_STAGE_A_GIT_VARIANT" ;;
             *) exit 1 ;;
         esac
-        manifests=("$selected"/*.json)
-        test "${#manifests[@]}" -eq 3
+        found=("$selected"/*.json)
+        test "${#found[@]}" -eq 3
+        manifests=()
         for phase in reachable omitted deciding; do
             test -f "$selected/$phase.json"
+            manifests+=("$selected/$phase.json")
         done
         ;;
     *)
