@@ -127,6 +127,54 @@ impl fmt::Debug for Decoder<'_, '_> {
 /// A type nested deeper than [`DEPTH_MAX`], or larger inline than
 /// [`INLINE_MAX`], does not build here.
 ///
+/// A type exactly [`INLINE_MAX`] bytes inline builds:
+///
+/// ```
+/// # use ironafs_xdr::{Classified, Decode, Decoder, Error, Message, MessageType, decode};
+/// # struct Bulk<const N: usize>([u8; N]);
+/// # impl<const N: usize> Classified for Bulk<N> {
+/// #     const SECRET: bool = false;
+/// # }
+/// # impl<const N: usize> MessageType for Bulk<N> {
+/// #     const MESSAGE: Message = Message { name: "demo.bulk", cap: 4, budget: 0 };
+/// # }
+/// # impl<'a, const N: usize> Decode<'a> for Bulk<N> {
+/// #     const S_MIN: u64 = 4;
+/// #     const DEPTH: u32 = 1;
+/// #     const HEAP_RATIO: Option<u64> = Some(0);
+/// #     const RESERVATIONS: Option<u64> = Some(0);
+/// #     fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
+/// #         decoder.read_u32().map(|_| Self([0; N]))
+/// #     }
+/// # }
+/// type AtLimit = Bulk<256>;
+/// assert!(decode::<AtLimit>(&[0, 0, 0, 7]).is_ok());
+/// ```
+///
+/// and one a byte larger does not:
+///
+/// ```compile_fail,E0080
+/// # use ironafs_xdr::{Classified, Decode, Decoder, Error, Message, MessageType, decode};
+/// # struct Bulk<const N: usize>([u8; N]);
+/// # impl<const N: usize> Classified for Bulk<N> {
+/// #     const SECRET: bool = false;
+/// # }
+/// # impl<const N: usize> MessageType for Bulk<N> {
+/// #     const MESSAGE: Message = Message { name: "demo.bulk", cap: 4, budget: 0 };
+/// # }
+/// # impl<'a, const N: usize> Decode<'a> for Bulk<N> {
+/// #     const S_MIN: u64 = 4;
+/// #     const DEPTH: u32 = 1;
+/// #     const HEAP_RATIO: Option<u64> = Some(0);
+/// #     const RESERVATIONS: Option<u64> = Some(0);
+/// #     fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
+/// #         decoder.read_u32().map(|_| Self([0; N]))
+/// #     }
+/// # }
+/// type OverLimit = Bulk<257>;
+/// let _ = decode::<OverLimit>(&[0, 0, 0, 7]);
+/// ```
+///
 /// # Errors
 ///
 /// `MessageTooLarge` if the input is longer than the message's cap, before
@@ -153,6 +201,105 @@ pub fn decode<'a, T: Decode<'a> + MessageType>(input: &'a [u8]) -> Result<T, Err
 ///
 /// This is the test and fuzzing entry point (`docs/specs/xdr.md`, 5.2,
 /// point 9.2).
+///
+/// It checks the same limits as [`decode`] when it is compiled for `T`.
+/// Sixteen levels of nesting build:
+///
+/// ```
+/// # use ironafs_xdr::{Classified, Decode, Decoder, Error, Message, MessageType, decode_traced};
+/// # struct Level<T>(T);
+/// # impl<T> Classified for Level<T> {
+/// #     const SECRET: bool = false;
+/// # }
+/// # impl<T> MessageType for Level<T> {
+/// #     const MESSAGE: Message = Message { name: "demo.deep", cap: 4, budget: 0 };
+/// # }
+/// # impl<'a, T: Decode<'a>> Decode<'a> for Level<T> {
+/// #     const S_MIN: u64 = T::S_MIN;
+/// #     const DEPTH: u32 = T::DEPTH + 1;
+/// #     const HEAP_RATIO: Option<u64> = T::HEAP_RATIO;
+/// #     const RESERVATIONS: Option<u64> = T::RESERVATIONS;
+/// #     fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
+/// #         T::decode(decoder).map(Self)
+/// #     }
+/// # }
+/// # type Four<T> = Level<Level<Level<Level<T>>>>;
+/// type Sixteen = Four<Four<Four<Four<u32>>>>;
+/// assert!(decode_traced::<Sixteen>(&[0, 0, 0, 7], u64::MAX, &mut |_| {}).is_ok());
+/// ```
+///
+/// and seventeen do not:
+///
+/// ```compile_fail,E0080
+/// # use ironafs_xdr::{Classified, Decode, Decoder, Error, Message, MessageType, decode_traced};
+/// # struct Level<T>(T);
+/// # impl<T> Classified for Level<T> {
+/// #     const SECRET: bool = false;
+/// # }
+/// # impl<T> MessageType for Level<T> {
+/// #     const MESSAGE: Message = Message { name: "demo.deep", cap: 4, budget: 0 };
+/// # }
+/// # impl<'a, T: Decode<'a>> Decode<'a> for Level<T> {
+/// #     const S_MIN: u64 = T::S_MIN;
+/// #     const DEPTH: u32 = T::DEPTH + 1;
+/// #     const HEAP_RATIO: Option<u64> = T::HEAP_RATIO;
+/// #     const RESERVATIONS: Option<u64> = T::RESERVATIONS;
+/// #     fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
+/// #         T::decode(decoder).map(Self)
+/// #     }
+/// # }
+/// # type Four<T> = Level<Level<Level<Level<T>>>>;
+/// type Seventeen = Level<Four<Four<Four<Four<u32>>>>>;
+/// let _ = decode_traced::<Seventeen>(&[0, 0, 0, 7], u64::MAX, &mut |_| {});
+/// ```
+///
+/// A type exactly [`INLINE_MAX`] bytes inline builds:
+///
+/// ```
+/// # use ironafs_xdr::{Classified, Decode, Decoder, Error, Message, MessageType, decode_traced};
+/// # struct Bulk<const N: usize>([u8; N]);
+/// # impl<const N: usize> Classified for Bulk<N> {
+/// #     const SECRET: bool = false;
+/// # }
+/// # impl<const N: usize> MessageType for Bulk<N> {
+/// #     const MESSAGE: Message = Message { name: "demo.bulk", cap: 4, budget: 0 };
+/// # }
+/// # impl<'a, const N: usize> Decode<'a> for Bulk<N> {
+/// #     const S_MIN: u64 = 4;
+/// #     const DEPTH: u32 = 1;
+/// #     const HEAP_RATIO: Option<u64> = Some(0);
+/// #     const RESERVATIONS: Option<u64> = Some(0);
+/// #     fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
+/// #         decoder.read_u32().map(|_| Self([0; N]))
+/// #     }
+/// # }
+/// type AtLimit = Bulk<256>;
+/// assert!(decode_traced::<AtLimit>(&[0, 0, 0, 7], u64::MAX, &mut |_| {}).is_ok());
+/// ```
+///
+/// and one a byte larger does not:
+///
+/// ```compile_fail,E0080
+/// # use ironafs_xdr::{Classified, Decode, Decoder, Error, Message, MessageType, decode_traced};
+/// # struct Bulk<const N: usize>([u8; N]);
+/// # impl<const N: usize> Classified for Bulk<N> {
+/// #     const SECRET: bool = false;
+/// # }
+/// # impl<const N: usize> MessageType for Bulk<N> {
+/// #     const MESSAGE: Message = Message { name: "demo.bulk", cap: 4, budget: 0 };
+/// # }
+/// # impl<'a, const N: usize> Decode<'a> for Bulk<N> {
+/// #     const S_MIN: u64 = 4;
+/// #     const DEPTH: u32 = 1;
+/// #     const HEAP_RATIO: Option<u64> = Some(0);
+/// #     const RESERVATIONS: Option<u64> = Some(0);
+/// #     fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
+/// #         decoder.read_u32().map(|_| Self([0; N]))
+/// #     }
+/// # }
+/// type OverLimit = Bulk<257>;
+/// let _ = decode_traced::<OverLimit>(&[0, 0, 0, 7], u64::MAX, &mut |_| {});
+/// ```
 ///
 /// # Errors
 ///
@@ -196,6 +343,104 @@ const fn within_limits<'a, T: Decode<'a>>() {
 /// computation overflowed, or a product that overflows, is not proven
 /// (section 6, A8). The descriptor is the type's own, the one [`decode`]
 /// uses, so what is proven is what is decoded.
+///
+/// A message nested sixteen levels deep is proven, so its assertion builds:
+///
+/// ```
+/// # use ironafs_xdr::{Classified, Decode, Decoder, Error, Message, MessageType, proven};
+/// # struct Level<T>(T);
+/// # impl<T> Classified for Level<T> {
+/// #     const SECRET: bool = false;
+/// # }
+/// # impl<T> MessageType for Level<T> {
+/// #     const MESSAGE: Message = Message { name: "demo.deep", cap: 4, budget: 0 };
+/// # }
+/// # impl<'a, T: Decode<'a>> Decode<'a> for Level<T> {
+/// #     const S_MIN: u64 = T::S_MIN;
+/// #     const DEPTH: u32 = T::DEPTH + 1;
+/// #     const HEAP_RATIO: Option<u64> = T::HEAP_RATIO;
+/// #     const RESERVATIONS: Option<u64> = T::RESERVATIONS;
+/// #     fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
+/// #         T::decode(decoder).map(Self)
+/// #     }
+/// # }
+/// # type Four<T> = Level<Level<Level<Level<T>>>>;
+/// type Sixteen = Four<Four<Four<Four<u32>>>>;
+/// const _: () = assert!(proven::<Sixteen>());
+/// ```
+///
+/// and one of seventeen is not, so its assertion fails the build:
+///
+/// ```compile_fail,E0080
+/// # use ironafs_xdr::{Classified, Decode, Decoder, Error, Message, MessageType, proven};
+/// # struct Level<T>(T);
+/// # impl<T> Classified for Level<T> {
+/// #     const SECRET: bool = false;
+/// # }
+/// # impl<T> MessageType for Level<T> {
+/// #     const MESSAGE: Message = Message { name: "demo.deep", cap: 4, budget: 0 };
+/// # }
+/// # impl<'a, T: Decode<'a>> Decode<'a> for Level<T> {
+/// #     const S_MIN: u64 = T::S_MIN;
+/// #     const DEPTH: u32 = T::DEPTH + 1;
+/// #     const HEAP_RATIO: Option<u64> = T::HEAP_RATIO;
+/// #     const RESERVATIONS: Option<u64> = T::RESERVATIONS;
+/// #     fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
+/// #         T::decode(decoder).map(Self)
+/// #     }
+/// # }
+/// # type Four<T> = Level<Level<Level<Level<T>>>>;
+/// type Seventeen = Level<Four<Four<Four<Four<u32>>>>>;
+/// const _: () = assert!(proven::<Seventeen>());
+/// ```
+///
+/// Likewise a message exactly [`INLINE_MAX`] bytes inline:
+///
+/// ```
+/// # use ironafs_xdr::{Classified, Decode, Decoder, Error, Message, MessageType, proven};
+/// # struct Bulk<const N: usize>([u8; N]);
+/// # impl<const N: usize> Classified for Bulk<N> {
+/// #     const SECRET: bool = false;
+/// # }
+/// # impl<const N: usize> MessageType for Bulk<N> {
+/// #     const MESSAGE: Message = Message { name: "demo.bulk", cap: 4, budget: 0 };
+/// # }
+/// # impl<'a, const N: usize> Decode<'a> for Bulk<N> {
+/// #     const S_MIN: u64 = 4;
+/// #     const DEPTH: u32 = 1;
+/// #     const HEAP_RATIO: Option<u64> = Some(0);
+/// #     const RESERVATIONS: Option<u64> = Some(0);
+/// #     fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
+/// #         decoder.read_u32().map(|_| Self([0; N]))
+/// #     }
+/// # }
+/// type AtLimit = Bulk<256>;
+/// const _: () = assert!(proven::<AtLimit>());
+/// ```
+///
+/// and one a byte larger:
+///
+/// ```compile_fail,E0080
+/// # use ironafs_xdr::{Classified, Decode, Decoder, Error, Message, MessageType, proven};
+/// # struct Bulk<const N: usize>([u8; N]);
+/// # impl<const N: usize> Classified for Bulk<N> {
+/// #     const SECRET: bool = false;
+/// # }
+/// # impl<const N: usize> MessageType for Bulk<N> {
+/// #     const MESSAGE: Message = Message { name: "demo.bulk", cap: 4, budget: 0 };
+/// # }
+/// # impl<'a, const N: usize> Decode<'a> for Bulk<N> {
+/// #     const S_MIN: u64 = 4;
+/// #     const DEPTH: u32 = 1;
+/// #     const HEAP_RATIO: Option<u64> = Some(0);
+/// #     const RESERVATIONS: Option<u64> = Some(0);
+/// #     fn decode(decoder: &mut Decoder<'a, '_>) -> Result<Self, Error> {
+/// #         decoder.read_u32().map(|_| Self([0; N]))
+/// #     }
+/// # }
+/// type OverLimit = Bulk<257>;
+/// const _: () = assert!(proven::<OverLimit>());
+/// ```
 #[must_use]
 pub const fn proven<'a, T: Decode<'a> + MessageType>() -> bool {
     worst_case_fits::<T>(&T::MESSAGE)
