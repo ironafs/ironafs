@@ -15,14 +15,16 @@ Before running a case, record the booted Ubuntu image digest, architecture,
 kernel and systemd version, and the distribution's installed package versions
 for `slurmctld`, `slurmd`, the client tools, the plugins and MUNGE. Verify the
 installed MUNGE unit before preparing the fixture that uses `auth/munge`.
-Record systemd as PID 1, the unified cgroup mount, enabled controllers, and the effective
-scheduler settings. Use `scontrol show config` with an allowlist of the
-hook, plugin and policy fields and `scontrol show node -o` for the isolated
-node's state. Record the shared `PrologEpilogTimeout`, `PrologTimeout`
-and `EpilogTimeout` from the running scheduler. Each compute-node hook
-gets an explicit six-second override to match the 24.04 timeout. Check
-the two measured timeout cases against the guest daemon log. Verify the installed manuals for `slurm.conf(5)`,
-`cgroup.conf(5)`, `srun(1)`, `scontrol(1)` and `sbatch(1)`.
+Record systemd as PID 1, the unified cgroup mount, enabled controllers,
+and effective scheduler settings. Use `scontrol show config` with an
+allowlist of the hook, plugin and policy fields and `sinfo -h -N -o '%T'`
+for the isolated node's state. The fixture sets the shared
+`PrologEpilogTimeout` and the individual `PrologTimeout` and
+`EpilogTimeout` overrides to six seconds. Record the values the running
+scheduler displays and mark any unprinted fields missing. Check the
+two measured expiries against the guest daemon log. Verify the installed
+manuals for `slurm.conf(5)`, `cgroup.conf(5)`, `srun(1)`, `scontrol(1)` and
+`sbatch(1)`.
 
 Use `proctrack/cgroup`, `task/cgroup`, cgroup v2, and
 `PrologFlags=Contain` for the all-jobs profile. Use root-owned compute-node
