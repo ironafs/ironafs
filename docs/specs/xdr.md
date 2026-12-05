@@ -1715,10 +1715,10 @@ directly from the fuzz seed corpus (10.4).
 
 ### 10.4 Fuzz target
 
-`fuzz/fuzz_targets/ironafs-xdr_decode.rs`, named `<crate>_<subject>` under
-coding standards rule 20; where `fuzz/` sits rests on ADR 0004's
-assumption A12. It decodes arbitrary bytes as each test type of section 10
-and asserts:
+`ironafs-xdr_decode`, in `fuzz/fuzz_targets/ironafs-xdr_decode.rs`, is
+named `<crate>_<subject>` under coding standards rule 20; where `fuzz/`
+sits rests on ADR 0004's assumption A12. It decodes arbitrary bytes as
+each test type of section 10 and asserts:
 
 1. no panic, no overflow, no out-of-bounds access;
 2. for every input, accepted or rejected, the requested bytes the hook
@@ -1735,7 +1735,7 @@ Exact error kinds and offsets are asserted by the reject corpus (10.3),
 not here.
 
 Its seed corpus is the golden vectors and the reject corpus. Fuzzing runs
-on the Linux runner (ADR 0004, O47, point 4).
+on the Linux runner (ADR 0004, O47, point 4). #75 adds the scheduled job.
 
 The runner includes `shaded`. Its tracked seeds include G14, G15 and
 R9b. Their executable delivery under issue #59 is class I because it
@@ -1746,8 +1746,9 @@ decoder that chooses the default arm before validating `shade` would
 accept R9b and must fail that case's exact kind and offset assertion.
 
 The shared target's largest declared message cap is `test.every` at
-256 bytes. Its boundary seeds under `fuzz/seeds/ironafs-xdr_decode/`
-are `every-message-cap` (R10a) and `every-message-cap-plus-one` (R12a).
+256 bytes. Its bound is `cap 256` in `fuzz/decoders.tsv` (pending #45).
+Its boundary seeds under `fuzz/seeds/ironafs-xdr_decode/` are
+`every-message-cap` (R10a) and `every-message-cap-plus-one` (R12a).
 The prefix is a synthetic value of IronAFS's `every` test type. It uses the
 minimum signed and maximum unsigned integer and hyper values, TRUE,
 VIVID, bytes 0 through 99 for the fixed opaque, bytes 1 through 8 for
