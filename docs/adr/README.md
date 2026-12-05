@@ -17,6 +17,7 @@ decides anything that is hard to change later.
 | [0005](0005-ironafs-os.md) | `ironafs-os`, the crate for the operating-system calls that need `unsafe` | accepted 2026-11-21 (#101); amended 2026-11-22 (#152; #153); amended 2026-11-24 (#146) and 2026-11-25 (#187) |
 | [0006](0006-rx-unprotected-packets.md) | Rx: what an unprotected packet may change | accepted 2026-11-21 (#102) |
 | [0007](0007-fuse-sources-not-read.md) | The don't-copy rule for FUSE: the kernel's implementation is not read | accepted 2026-11-30 (#279) |
+| [0008](0008-os-validator-fuzz-targets.md) | Fuzz targets for the Linux clock, peer credential and filesystem figure validators | proposed 2026-12-05 (#246) |
 
 ## How an ADR is made
 
