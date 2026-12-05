@@ -7,6 +7,7 @@ use ironafs_test_support::{Property, Source};
 
 use super::{Arch, CaPin, DefinitionError, Digest, PackagePin, parse};
 use crate::cell::index::tests::any_digest;
+use crate::cell::runtime::tests::{committed, committed_definition, without_lines};
 
 const FILESERVER: &str = "openafs-fileserver";
 
@@ -17,7 +18,7 @@ fn errors(text: &str) -> Vec<DefinitionError> {
 
 #[test]
 fn parse_committed_pins_is_ok() {
-    let definition = parse(include_str!("../../../cell/pins.txt")).unwrap();
+    let definition = committed_definition();
 
     assert_eq!(
         definition.image.index.to_string(),
@@ -131,7 +132,7 @@ fn parse_trusted_yes_reports_insecure_option() {
 
 #[test]
 fn parse_bracketed_option_reports_insecure_option() {
-    let text = include_str!("../../../cell/pins.txt").replace(
+    let text = committed().replace(
         "snapshot https://",
         "snapshot [signed-by=/dev/null] https://",
     );
@@ -525,17 +526,6 @@ fn parse_ca_version_floating_reports_floating() {
             name: "ca-certificates".into()
         }]
     );
-}
-
-fn committed() -> String {
-    include_str!("../../../cell/pins.txt").to_owned()
-}
-
-/// `text` without the lines starting with `prefix`.
-fn without_lines(text: &str, prefix: &str) -> String {
-    text.lines()
-        .filter(|line| !line.starts_with(prefix))
-        .fold(String::new(), |kept, line| kept + line + "\n")
 }
 
 /// The 1-based number of the first line starting with `prefix`.

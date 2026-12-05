@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::path::PathBuf;
 
 #[cfg(unix)]
 use super::collect;
@@ -17,6 +18,7 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::definition::{Definition, parse};
+use crate::cell::state::RunDir;
 
 /// A [`Run`] that records every step and replays scripted results by step
 /// name, in order. A step with no scripted result left is answered by its
@@ -144,6 +146,22 @@ pub(in crate::cell) fn committed() -> String {
 /// The committed pin file, parsed.
 pub(in crate::cell) fn committed_definition() -> Definition {
     parse(&committed()).unwrap()
+}
+
+/// `text` without the lines starting with `prefix`.
+pub(in crate::cell) fn without_lines(text: &str, prefix: &str) -> String {
+    text.lines()
+        .filter(|line| !line.starts_with(prefix))
+        .fold(String::new(), |kept, line| kept + line + "\n")
+}
+
+/// A run directory `r1` under a fresh target directory for one test: the
+/// scratch directory is `cell-<subject>-<name>`, so each test module's runs
+/// keep their own. The target directory is returned first.
+pub(in crate::cell) fn run_dir(subject: &str, name: &str) -> (PathBuf, RunDir) {
+    let target = crate::fixture::test_dir(&format!("cell-{subject}-{name}")).unwrap();
+    let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
+    (target, dir)
 }
 
 #[test]

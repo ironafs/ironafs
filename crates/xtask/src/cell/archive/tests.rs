@@ -20,10 +20,12 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::ca::CaError;
-use crate::cell::definition::{Arch, Definition, Digest, parse};
+use crate::cell::definition::{Arch, Definition, Digest};
 use crate::cell::index::tests::{any_case, any_digest};
 use crate::cell::index::{Index, IndexError, parse_packages};
-use crate::cell::runtime::tests::{FakeRun, failed, no_such_image, ok};
+use crate::cell::runtime::tests::{
+    FakeRun, committed_definition, failed, no_such_image, ok, run_dir,
+};
 use crate::cell::runtime::{Ran, Step};
 use crate::cell::state::{RunDir, State, Unknown, down, teardown};
 
@@ -184,7 +186,7 @@ pub(in crate::cell) fn amd64_index() -> Index {
 /// The committed pins, with the fixture snapshot's release pinned in place
 /// of the real snapshot's.
 pub(in crate::cell) fn fixture_definition() -> Definition {
-    let mut definition = parse(include_str!("../../../cell/pins.txt")).unwrap();
+    let mut definition = committed_definition();
     definition.snapshot.release = Digest::parse_hex(RELEASE_SHA256).unwrap();
     definition
 }
@@ -329,7 +331,7 @@ fn trust_with(name: &'static str, ran: Ran) -> Vec<(&'static str, Ran)> {
 
 #[test]
 fn sources_has_signed_by_and_no_trusted() {
-    let definition = parse(include_str!("../../../cell/pins.txt")).unwrap();
+    let definition = committed_definition();
 
     assert_eq!(
         sources(&definition),
@@ -407,8 +409,7 @@ fn present() -> Ran {
 
 /// A run directory under a fresh target, holding a key file.
 fn keyed_run_dir(name: &str) -> (PathBuf, RunDir) {
-    let target = crate::fixture::test_dir(&format!("cell-archive-{name}")).unwrap();
-    let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
+    let (target, dir) = run_dir("archive", name);
     fs::create_dir(dir.root.join("keys")).unwrap();
     fs::write(dir.root.join("keys").join("rxkad.keytab"), b"key").unwrap();
     (target, dir)
@@ -575,7 +576,7 @@ fn cold_pull_failing_before_the_reference_appears_is_torn_down() {
     // Nothing was pulled, so the engine reports the image already gone.
     run.script("remove image", no_such_image());
 
-    let definition = parse(include_str!("../../../cell/pins.txt")).unwrap();
+    let definition = committed_definition();
     let prepared = prepare(
         &mut run,
         &definition,
@@ -684,7 +685,7 @@ fn ownership_not_written_means_nothing_is_pulled() {
     let (target, dir) = keyed_run_dir("unwritten");
     // The state file cannot be written once the run directory is gone.
     fs::remove_dir_all(&dir.root).unwrap();
-    let definition = parse(include_str!("../../../cell/pins.txt")).unwrap();
+    let definition = committed_definition();
     let mut run = FakeRun::strict();
     run.script("inspect base image", no_such_image());
     let mut state = State::default();
