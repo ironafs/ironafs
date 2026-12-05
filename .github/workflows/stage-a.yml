@@ -26,7 +26,7 @@ jobs:
     if: &measurement >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.repo.full_name == github.repository &&
-      github.event.pull_request.base.sha == '81b068b5ad33a9aa15442600b7ff1a5db2ab258a' &&
+      github.event.pull_request.base.sha == '19efd035ff17ba190ecfd460e530e26be00a749f' &&
       github.event.pull_request.head.ref == 'measure/282-stage-a'
     strategy:
       fail-fast: false
