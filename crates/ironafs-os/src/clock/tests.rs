@@ -9,6 +9,13 @@ use std::io;
 
 use super::{ClockError, OsClock, nanos};
 
+#[cfg(not(miri))]
+mod invariants;
+// The replay reads files from the checkout. The tests below run under Miri
+// isolation with in-memory inputs.
+#[cfg(not(miri))]
+mod seed_replay;
+
 #[test]
 fn nanos_joins_seconds_and_nanoseconds() {
     assert_eq!(nanos(OsClock::Boot, Ok((0, 0))), Ok(0));
