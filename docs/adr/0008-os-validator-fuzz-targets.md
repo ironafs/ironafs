@@ -111,7 +111,50 @@ other counts are contracts for the named suppliers.
 
 ## Review
 
-The non-author family review and owner decision are pending.
+The owner's decision is pending. Class S, reviewed on the strongest row
+before any code. The design was written by `codex:gpt-6.2-sol` (high,
+codex CLI); fix round 1 and the round 2 wording fix were written by
+`claude-code:claude-opus-5-5`. No reviewing family wrote any of it.
+
+| Round | Seat | Served model, effort | Range | Verdict |
+|---|---|---|---|---|
+| 1 | Design | `glm:glm-5.4`, max | `19efd035..8fd3b506` | PASS, two minor findings |
+| 1 | Design, second family | `deepseek:deepseek-flash`, max (uncalibrated on IronAFS) | `19efd035..8fd3b506` | PASS, no findings |
+| 1 | Security | `gemini:gemini-4-carbon-medium` (the pin; the envelope does not name the served model), artefact and sources inlined, no tools, one turn | `8fd3b506` | PASS, no findings |
+| 2 (fix round 1) | Verification at the finding seat | `glm:glm-5.4`, max | `8fd3b506..fa00d2cb` | PASS, one new minor finding |
+
+The repository-reading seats read a frozen clone. All ran off-peak. No
+lane reports quota headroom ("not reported").
+
+**Findings.**
+
+1. The 0005 index row omitted the partial supersession. `origin:`
+   pre-existing in the round 1 text; `kind:` consistency between parts.
+   Fixed in `fa00d2cb`: the row records the proposed amendment and the
+   proposed partial supersession. Verified.
+2. ADR 0005's status line did not record the amendment of point 2.
+   `origin:` round 1 text; `kind:` contract. Fixed in `fa00d2cb`: it says
+   "Amendment proposed", because the amendment holds only once the owner
+   accepts it; at acceptance the line becomes "amended". Verified.
+3. Decision 1 said every fuzzed validator takes owned data without the
+   foreign call, while at the pin the peer credential site's socket-type
+   checks are inline. Raised by the design seat as an uncertainty and
+   confirmed by the controller. `origin:` round 1 text; `kind:` contract.
+   Fixed in `fa00d2cb`: Decision 1 names the exception and #251. Verified.
+4. The sweep's README row did not list the annotated 0005 entry.
+   `origin:` introduced by fix round 1; `kind:` consistency between
+   parts. A minor wording finding: fixed in `379702ce` and recorded, with
+   no further round (the stop rule).
+
+Uncertainties the seats raised, checked by the controller: the
+`fixed_width 41` for peer credentials counts `Read.expected` as fuzzed
+and assumes #251 carries the returned length as a `usize`; #252 and #251
+re-check it when they land. The security seat's inlined text did not
+include the five `none` sites' sources; the two repository-reading seats
+checked them.
+
+Fix rounds: one, plus one recorded minor wording fix. No convergence note
+is due.
 
 **EXECUTED, 2026-12-05, arm64 macOS.** `cargo --locked xtask check-os`
 passed at the source pin. It matched 24 inventory rows to the ADR table
