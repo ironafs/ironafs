@@ -3,37 +3,50 @@
 
 //! The Linux name codec against an independent statement of what one path
 //! component is: every short name exhaustively, and random names around
-//! the length cap.
+//! the length cap, with replay of the tracked boundary seeds.
+
+use std::fs;
+use std::path::Path;
 
 use ironafs_test_support::{Exhaustive, Property, Source};
-use ironafs_vfs::linux;
+use ironafs_vfs::NameError;
 
-/// One Linux path component, stated without the crate's code or its
-/// constants: 1 to 255 bytes (Linux's `NAME_MAX`), no `/`, no NUL, and
-/// neither `.` nor `..`.
-fn is_component(bytes: &[u8]) -> bool {
-    (1..=255).contains(&bytes.len())
-        && bytes != b"."
-        && bytes != b".."
-        && !bytes.iter().any(|byte| *byte == b'/' || *byte == 0)
+use super::name_invariants::assert_codec;
+
+/// Reads a Linux name seed from the tracked corpus.
+///
+/// # Panics
+///
+/// Panics if the seed cannot be read.
+#[track_caller]
+fn read_seed(name: &str) -> Vec<u8> {
+    let directory =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/ironafs-vfs_name_linux");
+    fs::read(directory.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
 }
 
-#[track_caller]
-fn assert_codec(bytes: &[u8]) {
-    match linux::decode(bytes) {
-        Ok(name) => {
-            assert!(is_component(bytes), "accepted {bytes:?}");
-            assert_eq!(linux::encode(&name), bytes);
-        }
-        Err(_) => assert!(!is_component(bytes), "refused {bytes:?}"),
-    }
+#[test]
+fn linux_decode_seed_at_cap_preserves_non_utf8_bytes() {
+    let input = read_seed("name-at-cap");
+    assert_eq!(input.len(), 255);
+    assert_eq!(input.last(), Some(&0xff));
+    assert_eq!(assert_codec(&input), Ok(()));
+}
+
+#[test]
+fn linux_decode_seed_over_cap_returns_too_long() {
+    let input = read_seed("name-over-cap");
+    assert_eq!(input.len(), 256);
+    assert_eq!(assert_codec(&input), Err(NameError::TooLong));
 }
 
 #[test]
 fn linux_codec_accepts_exactly_the_components_of_up_to_two_bytes() {
     Exhaustive::new("every name of up to two bytes", 1 + 256 + 256 * 256).check(
         |source: &mut Source| source.bytes(0..=2),
-        |bytes| assert_codec(bytes),
+        |bytes| {
+            let _ = assert_codec(bytes);
+        },
     );
 }
 
@@ -66,6 +79,8 @@ fn linux_codec_accepts_exactly_the_components_around_the_cap() {
             }
             bytes
         },
-        |bytes| assert_codec(bytes),
+        |bytes| {
+            let _ = assert_codec(bytes);
+        },
     );
 }
