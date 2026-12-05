@@ -4,8 +4,6 @@
 //! Per-input invariants for the FUSE codec tests and fuzz target
 //! (fuse-codec.md 10.4).
 
-use core::mem::discriminant;
-
 use ironafs_fuse::init::InitConfig;
 use ironafs_fuse::request::{DecodeError, Header, Request};
 use ironafs_fuse::session::Session;
@@ -55,11 +53,87 @@ fn assert_same_decode(first: &Decoded<'_>, second: &Decoded<'_>) {
     let same = match (first, second) {
         (Ok((first_header, first)), Ok((second_header, second))) => {
             first_header == second_header
-                && match (first, second) {
-                    (Request::Lookup { name: first, .. }, Request::Lookup { name: second, .. }) => {
-                        first == second
+                && match first {
+                    Request::Init { reply } => matches!(
+                        second,
+                        Request::Init { reply: other } if reply.request() == other.request()
+                    ),
+                    Request::Destroy { reply: _ } => {
+                        matches!(second, Request::Destroy { reply: _ })
                     }
-                    _ => discriminant(first) == discriminant(second),
+                    Request::Lookup { name, reply: _ } => matches!(
+                        second,
+                        Request::Lookup { name: other, reply: _ } if name == other
+                    ),
+                    Request::Forget { nlookup } => {
+                        matches!(second, Request::Forget { nlookup: other } if nlookup == other)
+                    }
+                    Request::BatchForget(batch) => matches!(
+                        second,
+                        Request::BatchForget(other) if batch.iter().eq(other.iter())
+                    ),
+                    Request::Getattr { fh, reply: _ } => {
+                        matches!(second, Request::Getattr { fh: other, reply: _ } if fh == other)
+                    }
+                    Request::Statx {
+                        fh,
+                        flags,
+                        mask,
+                        reply: _,
+                    } => matches!(
+                        second,
+                        Request::Statx { fh: other_fh, flags: other_flags, mask: other_mask, reply: _ }
+                            if (fh, flags, mask) == (other_fh, other_flags, other_mask)
+                    ),
+                    Request::Readlink { reply: _ } => {
+                        matches!(second, Request::Readlink { reply: _ })
+                    }
+                    Request::Open { open, reply: _ } => {
+                        matches!(second, Request::Open { open: other, reply: _ } if open == other)
+                    }
+                    Request::Opendir { open, reply: _ } => matches!(
+                        second,
+                        Request::Opendir { open: other, reply: _ } if open == other
+                    ),
+                    Request::Read { read, reply: _ } => {
+                        matches!(second, Request::Read { read: other, reply: _ } if read == other)
+                    }
+                    Request::Readdir { read, reply: _ } => matches!(
+                        second,
+                        Request::Readdir { read: other, reply: _ } if read == other
+                    ),
+                    Request::Release { release, reply: _ } => matches!(
+                        second,
+                        Request::Release { release: other, reply: _ } if release == other
+                    ),
+                    Request::Releasedir { release, reply: _ } => matches!(
+                        second,
+                        Request::Releasedir { release: other, reply: _ } if release == other
+                    ),
+                    Request::Flush {
+                        fh,
+                        lock_owner,
+                        reply: _,
+                    } => matches!(
+                        second,
+                        Request::Flush { fh: other_fh, lock_owner: other_owner, reply: _ }
+                            if (fh, lock_owner) == (other_fh, other_owner)
+                    ),
+                    Request::Statfs { reply: _ } => matches!(second, Request::Statfs { reply: _ }),
+                    Request::Access { mask, reply: _ } => {
+                        matches!(second, Request::Access { mask: other, reply: _ } if mask == other)
+                    }
+                    Request::Interrupt { target } => {
+                        matches!(second, Request::Interrupt { target: other } if target == other)
+                    }
+                    Request::NotDecoded { opcode, reply: _ } => matches!(
+                        second,
+                        Request::NotDecoded { opcode: other, reply: _ } if opcode == other
+                    ),
+                    Request::Unknown { opcode, reply: _ } => matches!(
+                        second,
+                        Request::Unknown { opcode: other, reply: _ } if opcode == other
+                    ),
                 }
         }
         (Err(DecodeError::Frame(first)), Err(DecodeError::Frame(second))) => first == second,
@@ -69,6 +143,27 @@ fn assert_same_decode(first: &Decoded<'_>, second: &Decoded<'_>) {
         _ => false,
     };
     assert!(same, "the same input gave another result");
+}
+
+#[test]
+fn assert_same_decode_rejects_different_forget_nlookup() {
+    let header = Header {
+        opcode: ironafs_fuse::opcode::Opcode::Forget as u32,
+        unique: 1,
+        nodeid: 2,
+        uid: 0,
+        gid: 0,
+        pid: 0,
+    };
+    let first = Ok((header, Request::Forget { nlookup: 1 }));
+    let second = Ok((header, Request::Forget { nlookup: 2 }));
+
+    let panic = std::panic::catch_unwind(|| assert_same_decode(&first, &second))
+        .expect_err("different nlookup values must fail the comparison");
+    assert_eq!(
+        panic.downcast_ref::<&str>().copied(),
+        Some("the same input gave another result")
+    );
 }
 
 /// Checks that the decoded LOOKUP name is the wire body before its NUL.
