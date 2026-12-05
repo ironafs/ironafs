@@ -90,9 +90,21 @@ fn replay_peer_pidfd() {
     replay_seed("peer-pidfd");
 }
 
+/// The descriptor `picked-rules` delivers: its rules accept one
+/// `SCM_RIGHTS` descriptor with their data byte, the 63rd byte.
+const PICKED_DESCRIPTOR: i32 = 5;
+
+/// The trailing byte of `picked-rules-sentinel`: not zero, so it differs
+/// from the zero the reader supplies past an input's end.
+const SENTINEL: u8 = 0xA5;
+
 #[test]
 fn replay_picked_rules() {
-    replay_boundary("picked-rules", CAP);
+    let input = replay_boundary("picked-rules", CAP);
+    assert!(
+        check(&input).0 == Ok(PICKED_DESCRIPTOR),
+        "picked-rules did not hand out its descriptor"
+    );
 }
 
 /// The 63-byte seed with one sentinel byte after it: the model reads the
@@ -103,10 +115,14 @@ fn replay_picked_rules_sentinel() {
     let at_cap = replay_boundary("picked-rules", CAP);
     let past_cap = replay_boundary("picked-rules-sentinel", CAP + 1);
     assert!(
-        past_cap.starts_with(&at_cap),
-        "the sentinel seed is not picked-rules with one byte after it"
+        past_cap.starts_with(&at_cap) && past_cap.last() == Some(&SENTINEL),
+        "the sentinel seed is not picked-rules with the sentinel byte after it"
     );
     let at_cap: Outcome = check(&at_cap);
+    assert!(
+        at_cap.0 == Ok(PICKED_DESCRIPTOR),
+        "picked-rules did not hand out its descriptor"
+    );
     assert!(
         check(&past_cap) == at_cap,
         "the byte past the cap changed the outcome"
