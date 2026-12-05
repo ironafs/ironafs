@@ -64,14 +64,66 @@ fn parse_committed_pins_is_ok() {
     assert_eq!(kdc.local_file(), "krb5-kdc_1.21.3-5+deb13u1_amd64.deb");
 }
 
+/// The prefix of the committed amd64 `openafs-fileserver` line.
+const AMD64_FILESERVER: &str = "package amd64 openafs-fileserver ";
+
+/// The prefix of the committed amd64 `krb5-kdc` line.
+const AMD64_KDC: &str = "package amd64 krb5-kdc ";
+
+/// `text` with its one line starting with `prefix` changed by `change`,
+/// which must change it.
+#[track_caller]
+fn with_line(text: &str, prefix: &str, change: impl Fn(&str) -> String) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with(prefix))
+        .collect();
+    let [line] = lines.as_slice() else {
+        panic!("{} lines start with {prefix:?}", lines.len());
+    };
+    let changed = change(line);
+    assert_ne!(&changed, line);
+    planted(text, &format!("{line}\n"), &format!("{changed}\n"))
+}
+
+/// `text` with `from` replaced by `to`, where `from` occurs exactly once,
+/// so a plant changes only what it means to.
+#[track_caller]
+fn planted(text: &str, from: &str, to: &str) -> String {
+    assert_eq!(text.matches(from).count(), 1, "{from:?}");
+    text.replacen(from, to, 1)
+}
+
+/// The 1-based numbers of every line of `text` starting with `prefix`.
+fn lines_of(text: &str, prefix: &str) -> Vec<usize> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with(prefix))
+        .map(|(index, _)| index + 1)
+        .collect()
+}
+
+/// The committed pins with the amd64 `openafs-fileserver` version made a
+/// pattern.
+fn floating_fileserver(text: &str) -> String {
+    with_line(text, AMD64_FILESERVER, |line| {
+        planted(line, " 1.8.13.2-1 ", " 1.8.13.2-* ")
+    })
+}
+
+/// The committed pins with the amd64 `krb5-kdc` digest one digit short.
+fn short_kdc_digest(text: &str) -> String {
+    with_line(text, AMD64_KDC, |line| planted(line, "c7ea7c1 ", "c7ea7c "))
+}
+
 #[test]
 fn parse_version_with_star_reports_floating() {
+    let text = floating_fileserver(&committed());
+
     assert_eq!(
-        errors(include_str!(
-            "../../../tests/fixtures/cell/pins-floating.txt"
-        )),
+        errors(&text),
         vec![DefinitionError::FloatingVersion {
-            line: 15,
+            line: line_of(&text, AMD64_FILESERVER),
             name: FILESERVER.into()
         }]
     );
@@ -79,29 +131,41 @@ fn parse_version_with_star_reports_floating() {
 
 #[test]
 fn parse_short_digest_reports_bad_digest() {
+    let text = short_kdc_digest(&committed());
+
     assert_eq!(
-        errors(include_str!(
-            "../../../tests/fixtures/cell/pins-short-digest.txt"
-        )),
-        vec![DefinitionError::BadDigest { line: 11 }]
+        errors(&text),
+        vec![DefinitionError::BadDigest {
+            line: line_of(&text, AMD64_KDC)
+        }]
     );
 }
 
 #[test]
 fn parse_url_with_userinfo_reports_credentials() {
+    let text = with_line(&committed(), "snapshot ", |line| {
+        planted(line, "https://", "https://u:p@")
+    });
+
     assert_eq!(
-        errors(include_str!(
-            "../../../tests/fixtures/cell/pins-userinfo.txt"
-        )),
-        vec![DefinitionError::CredentialsInUrl { line: 7 }]
+        errors(&text),
+        vec![DefinitionError::CredentialsInUrl {
+            line: line_of(&text, "snapshot ")
+        }]
     );
 }
 
 #[test]
 fn parse_url_with_query_reports_credentials() {
+    let text = with_line(&committed(), "snapshot ", |line| {
+        planted(line, "/debian ", "/debian?token=x ")
+    });
+
     assert_eq!(
-        errors(include_str!("../../../tests/fixtures/cell/pins-query.txt")),
-        vec![DefinitionError::CredentialsInUrl { line: 7 }]
+        errors(&text),
+        vec![DefinitionError::CredentialsInUrl {
+            line: line_of(&text, "snapshot ")
+        }]
     );
 }
 
@@ -122,11 +186,15 @@ fn parse_non_https_url_with_userinfo_reports_credentials() {
 
 #[test]
 fn parse_trusted_yes_reports_insecure_option() {
+    let text = with_line(&committed(), "snapshot ", |line| {
+        format!("{line} trusted=yes")
+    });
+
     assert_eq!(
-        errors(include_str!(
-            "../../../tests/fixtures/cell/pins-trusted.txt"
-        )),
-        vec![DefinitionError::InsecureOption { line: 7 }]
+        errors(&text),
+        vec![DefinitionError::InsecureOption {
+            line: line_of(&text, "snapshot ")
+        }]
     );
 }
 
@@ -147,20 +215,31 @@ fn parse_bracketed_option_reports_insecure_option() {
 
 #[test]
 fn parse_missing_arm64_pin_reports_missing_arch() {
+    let text = without_lines(
+        &without_lines(&committed(), "image-platform arm64 "),
+        "package arm64 ",
+    );
+    // The arm64 platform and its seven packages.
+    assert_eq!(committed().lines().count() - text.lines().count(), 8);
+
     assert_eq!(
-        errors(include_str!(
-            "../../../tests/fixtures/cell/pins-no-arm64.txt"
-        )),
+        errors(&text),
         vec![DefinitionError::MissingArch { arch: "arm64" }]
     );
 }
 
 #[test]
 fn parse_fileserver_at_other_version_reports_required_pin_wrong() {
+    let text = with_line(&committed(), AMD64_FILESERVER, |line| {
+        planted(
+            &planted(line, " 1.8.13.2-1 ", " 1.8.14-1 "),
+            "_1.8.13.2-1_",
+            "_1.8.14-1_",
+        )
+    });
+
     assert_eq!(
-        errors(include_str!(
-            "../../../tests/fixtures/cell/pins-other-version.txt"
-        )),
+        errors(&text),
         vec![DefinitionError::RequiredPinWrong {
             arch: "amd64",
             name: FILESERVER,
@@ -187,22 +266,33 @@ fn parse_absent_required_package_reports_required_pin_wrong() {
 
 #[test]
 fn parse_real_looking_cell_reports_not_synthetic() {
+    let text = with_line(&committed(), "cell ", |line| {
+        planted(
+            line,
+            " test.ironafs.invalid TEST.IRONAFS.INVALID",
+            " example.org EXAMPLE.ORG",
+        )
+    });
+
     assert_eq!(
-        errors(include_str!(
-            "../../../tests/fixtures/cell/pins-real-cell.txt"
-        )),
-        vec![DefinitionError::NotSynthetic { line: 9 }]
+        errors(&text),
+        vec![DefinitionError::NotSynthetic {
+            line: line_of(&text, "cell ")
+        }]
     );
 }
 
 #[test]
 fn parse_duplicate_package_reports_duplicate() {
+    let text = with_line(&committed(), AMD64_KDC, |line| format!("{line}\n{line}"));
+    let lines = lines_of(&text, AMD64_KDC);
+    assert_eq!(lines.len(), 2);
+
+    // The second occurrence is the duplicate.
     assert_eq!(
-        errors(include_str!(
-            "../../../tests/fixtures/cell/pins-duplicate.txt"
-        )),
+        errors(&text),
         vec![DefinitionError::Duplicate {
-            line: 12,
+            line: lines[1],
             what: "package amd64 krb5-kdc".into()
         }]
     );
@@ -210,14 +300,16 @@ fn parse_duplicate_package_reports_duplicate() {
 
 #[test]
 fn parse_errors_are_all_reported_not_first_only() {
+    let text = floating_fileserver(&short_kdc_digest(&committed()));
+
     assert_eq!(
-        errors(include_str!(
-            "../../../tests/fixtures/cell/pins-two-errors.txt"
-        )),
+        errors(&text),
         vec![
-            DefinitionError::BadDigest { line: 11 },
+            DefinitionError::BadDigest {
+                line: line_of(&text, AMD64_KDC)
+            },
             DefinitionError::FloatingVersion {
-                line: 15,
+                line: line_of(&text, AMD64_FILESERVER),
                 name: FILESERVER.into()
             },
         ]
