@@ -113,6 +113,7 @@ the evidence that refutes it.
 | [2026-12-05-245-testing-alignment](2026-12-05-245-testing-alignment.md) | Issue #245: the testing guide and four fuzz contracts agree on D9's per-target bounds, the two pull-request replay paths, and what #45 and #75 each supply |
 | [2026-12-05-247-fuse-codec-fuzz](2026-12-05-247-fuse-codec-fuzz.md) | Issue #247: the FUSE codec fuzz target, its shared assertions, same-result check and boundary seeds |
 | [2026-12-05-248-vfs-name-fuzz](2026-12-05-248-vfs-name-fuzz.md) | Issue #248: the Linux VFS name fuzz target, its shared assertions and boundary seeds |
+| [2026-12-05-249-cell-name-fuzz](2026-12-05-249-cell-name-fuzz.md) | Issue #249: the cell-name fuzz target and the configuration file-cap seeds |
 
 ADRs carry their review records in their own Review sections
 ([docs/adr/](../adr/README.md)).
