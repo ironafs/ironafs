@@ -63,6 +63,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ironafs-os_statvfs"
+path = "fuzz_targets/ironafs-os_statvfs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ironafs-vfs_name_linux"
 path = "fuzz_targets/ironafs-vfs_name_linux.rs"
 test = false
