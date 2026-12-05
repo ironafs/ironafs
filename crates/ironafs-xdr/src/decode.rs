@@ -321,16 +321,42 @@ pub fn decode_traced<'a, T: Decode<'a> + MessageType>(
     )
 }
 
-/// Fails the build of an entry point for a type nested deeper than
-/// [`DEPTH_MAX`] or larger inline than [`INLINE_MAX`] (5.2, point 10), so
-/// no input is recursed into past the depth limit.
+/// Which profile limit (5.2, point 10) a type breaks, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProfileFit {
+    /// Within both limits.
+    Within,
+    /// Nested deeper than [`DEPTH_MAX`].
+    TooDeep,
+    /// Larger inline than [`INLINE_MAX`].
+    TooLarge,
+}
+
+/// Which profile limit `T` breaks: its nesting depth against
+/// [`DEPTH_MAX`], then its inline size against [`INLINE_MAX`]. The one
+/// statement of both limits, read by the entry points' build-time check
+/// ([`within_limits`]) and by [`proven`], so the three refuse the same
+/// types.
+const fn profile_fit<'a, T: Decode<'a>>() -> ProfileFit {
+    if T::DEPTH > DEPTH_MAX {
+        ProfileFit::TooDeep
+    } else if size_of::<T>() > INLINE_MAX {
+        ProfileFit::TooLarge
+    } else {
+        ProfileFit::Within
+    }
+}
+
+/// Fails the build of an entry point for a type that breaks a profile
+/// limit ([`profile_fit`]), naming the limit, so no input is recursed into
+/// past the depth limit.
 const fn within_limits<'a, T: Decode<'a>>() {
     const {
-        assert!(T::DEPTH <= DEPTH_MAX, "nested deeper than xdr.depth_max");
-        assert!(
-            size_of::<T>() <= INLINE_MAX,
-            "larger inline than xdr.inline_max"
-        );
+        match profile_fit::<T>() {
+            ProfileFit::Within => {}
+            ProfileFit::TooDeep => panic!("nested deeper than xdr.depth_max"),
+            ProfileFit::TooLarge => panic!("larger inline than xdr.inline_max"),
+        }
     }
 }
 
@@ -459,8 +485,7 @@ const fn worst_case_fits<'a, T: Decode<'a>>(message: &Message) -> bool {
         Some(worst) => worst <= message.budget,
         None => false,
     };
-    T::DEPTH <= DEPTH_MAX
-        && size_of::<T>() <= INLINE_MAX
+    matches!(profile_fit::<T>(), ProfileFit::Within)
         && heap_fits
         && reservations.checked_mul(cap).is_some()
 }
