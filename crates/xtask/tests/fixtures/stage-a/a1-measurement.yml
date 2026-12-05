@@ -23,19 +23,17 @@ env:
 
 jobs:
   native-isolated:
-    if: &measurement >-
+    if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.repo.full_name == github.repository &&
-      github.event.pull_request.base.sha == '19efd035ff17ba190ecfd460e530e26be00a749f' &&
+      github.event.pull_request.base.sha == '5916a9ab7e3fa3d7f30e4c21a97f0ca11de468a1' &&
       github.event.pull_request.head.ref == 'measure/282-stage-a'
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04, ubuntu-26.04-arm]
-        context: [restricted-v6-gnu, restricted-v6-musl, statvfs-gnu, statvfs-musl,
-                  namespace-v6only-zero-gnu, namespace-v6only-zero-musl,
-                  namespace-v6only-one-gnu, namespace-v6only-one-musl,
-                  fuse-getattr-gnu, fuse-getattr-musl, fuse-invalid-gnu, fuse-invalid-musl]
+        context: [fuse-unprivileged-gnu, fuse-unprivileged-musl]
+        git_variant: [global, xdg, explicit]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions:
@@ -44,6 +42,7 @@ jobs:
       IRONAFS_STAGE_A_HEAD: ${{ github.event.pull_request.head.sha }}
       IRONAFS_STAGE_A_RUNNER: ${{ matrix.runner }}
       IRONAFS_STAGE_A_CONTEXT: ${{ matrix.context }}
+      IRONAFS_STAGE_A_GIT_VARIANT: ${{ matrix.git_variant }}
     steps: &native-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,7 +74,7 @@ jobs:
         run: bash "$STAGE_A_DRIVER/run-a1.sh" python3
 
   core-and-fuzz:
-    if: *measurement
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -97,7 +96,7 @@ jobs:
     steps: *native-steps
 
   glibc-2-28:
-    if: *measurement
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:

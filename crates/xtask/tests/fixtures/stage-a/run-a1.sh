@@ -17,8 +17,23 @@ test -x "$interpreter"
 test -x /usr/bin/git
 selected="$STAGE_A_DRIVER/selected/$IRONAFS_STAGE_A_RUNNER/$IRONAFS_STAGE_A_CONTEXT"
 shopt -s nullglob
-manifests=("$selected"/*.json)
-test "${#manifests[@]}" -gt 0
+case "$IRONAFS_STAGE_A_CONTEXT" in
+    fuse-unprivileged-gnu|fuse-unprivileged-musl)
+        case "${IRONAFS_STAGE_A_GIT_VARIANT:-}" in
+            global|xdg|explicit) selected+=".$IRONAFS_STAGE_A_GIT_VARIANT" ;;
+            *) exit 1 ;;
+        esac
+        manifests=("$selected"/*.json)
+        test "${#manifests[@]}" -eq 3
+        for phase in reachable omitted deciding; do
+            test -f "$selected/$phase.json"
+        done
+        ;;
+    *)
+        manifests=("$selected"/*.json)
+        test "${#manifests[@]}" -gt 0
+        ;;
+esac
 
 case "$IRONAFS_STAGE_A_CONTEXT" in
     core-file-gnu|core-pipe-gnu)
