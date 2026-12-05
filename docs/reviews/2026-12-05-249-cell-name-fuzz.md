@@ -41,7 +41,7 @@ head `d004a1fe`, on `main` `19efd035`.
   workspace Clippy with all targets, no warnings; `cargo xtask fuzz`
   34 seeds of 4 targets ran clean; `cargo xtask fuzz --self-test` passed;
   `cargo fmt --check` passed.
-- MISSING: the Linux run, which CI gives once the pull request is open.
+- Linux: see Landing below.
 
 ## Seats
 
@@ -59,10 +59,13 @@ limit; only the scoped relaunch counts.
 
 The reviewer's inventory (13 paths) matches the controller's. Named
 departures, judged justified: the cell-name helper returns
-`Result<(), String>` like the property-test closures it serves, where the
-syntax helper panics; the four seed replays assert exact outcomes where
-the neighbouring replays assert only the invariants, as the issue's
-acceptance evidence asks; their names say what they check.
+`Result<Result<CellName, CellNameError>, String>`, where the syntax
+helper panics: the outer error describes a broken invariant, which the
+property-test closures and the fuzz target report, and the inner value
+is the constructor's outcome, which the seed replays assert; the four
+seed replays assert exact outcomes where the neighbouring replays assert
+only the invariants, as the issue's acceptance evidence asks; their
+names say what they check.
 
 ## Noted
 
@@ -70,3 +73,31 @@ acceptance evidence asks; their names say what they check.
 files today. After this change the seeds are tracked and the generator
 still builds a file at the cap in `syntax.rs`, so the sentence stays
 true; the pull request that lands this states it.
+
+## Landing
+
+- **Merges of `main`.** #245 landed as `5916a9ab`. Merging it
+  (`4951fcb4`) conflicted only in `docs/reviews/README.md`, where
+  `main`'s #245 row met the branch's copy of it; the branch's file was
+  kept, and the tree was unchanged. #319 (`7cd9c3e6`), #247
+  (`fc71167e`) and #248 (`06cb2b80`) landed next. Merging them
+  (`8d49471a`) conflicted only in `docs/reviews/README.md`, resolved by
+  keeping both sides with #247's and #248's rows first; `fuzz/Cargo.toml`
+  merged cleanly, and this change adds no dependency, so
+  `fuzz/Cargo.lock` is unchanged. EXECUTED: every other file of the
+  change is byte-identical to the reviewed `bfb2d963`, and in the two
+  shared files this change adds exactly what it added before.
+- **Whole-change read (step 8, `main` merged after review began).**
+  `glm:glm-5.4`, high, fresh session, base `5916a9ab`, head `4951fcb4`,
+  tree `7f87d563d099e37ef9ecec69a03286df4a41660b`, every path but the
+  two 256 KiB syntax seeds (sizes EXECUTED: 262,144 and 262,145 bytes):
+  FAIL on one minor, no code finding. This record's consistency-pass
+  paragraph gave the cell-name helper's return type as
+  `Result<(), String>`; it is `Result<Result<CellName, CellNameError>,
+  String>` (`cell_name_invariants.rs:14`). `origin:` pre-existing;
+  `kind:` editorial. **Fixed** in this record, as the paragraph above
+  now reads. Only an editorial minor was found, so the stop rule applies:
+  fixed, recorded, no further round.
+- **Merge-resolution read.** It reads this commit too, so its verdict
+  is in the pull request's description, which becomes the squash
+  commit's message.
