@@ -10,6 +10,13 @@ use std::io;
 
 use super::{KindRead, PeerCredentials, PeerError, Read, checked, stream_checked};
 
+#[cfg(not(miri))]
+mod invariants;
+// The replay reads files from the checkout. The tests below run under Miri
+// isolation with in-memory inputs.
+#[cfg(not(miri))]
+mod seed_replay;
+
 /// The size of Linux's `struct ucred`.
 const UCRED: usize = 12;
 
