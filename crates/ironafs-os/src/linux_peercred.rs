@@ -29,7 +29,7 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 
-use crate::peer::{PeerCredentials, PeerError, Read, checked};
+use crate::peer::{KindRead, PeerCredentials, PeerError, Read, checked, stream_checked};
 use abi::{SO_PEERCRED, SO_TYPE, SOCK_STREAM, SOL_SOCKET, socklen_t, ucred};
 
 #[cfg(test)]
@@ -97,7 +97,8 @@ pub fn peer_credentials(stream: &UnixStream) -> Result<PeerCredentials, PeerErro
 }
 
 /// Checks that `socket` is a stream socket: one `getsockopt(SO_TYPE)`
-/// call into a local `int`, which must succeed, report an `int`'s length
+/// call into a local `int`, whose result, reported length and type
+/// [`stream_checked`] checks: it must succeed, report an `int`'s length
 /// and read `SOCK_STREAM`.
 fn stream_type(socket: BorrowedFd<'_>) -> Result<(), PeerError> {
     let descriptor: c_int = socket.as_raw_fd();
@@ -121,21 +122,21 @@ fn stream_type(socket: BorrowedFd<'_>) -> Result<(), PeerError> {
     // behaviour. The call shares no state with other threads. The
     // declaration is in `abi`, proved by the ABI check.
     let status = unsafe { abi::getsockopt(descriptor, level, option, value, size) };
-    if status != 0 {
-        // At once, with no call in between, on the thread that made it.
-        return Err(PeerError::Failed(abi::last_error()));
-    }
-    let returned = usize::try_from(length).unwrap_or(usize::MAX);
-    if returned != INT_SIZE {
-        return Err(PeerError::Length {
-            returned,
+    // At once, with no call in between, on the thread that made it.
+    let result = if status == 0 {
+        Ok(())
+    } else {
+        Err(abi::last_error())
+    };
+    stream_checked(
+        KindRead {
+            result,
+            returned: usize::try_from(length).unwrap_or(usize::MAX),
             expected: INT_SIZE,
-        });
-    }
-    if kind != SOCK_STREAM {
-        return Err(PeerError::NotStream(kind));
-    }
-    Ok(())
+            kind,
+        },
+        SOCK_STREAM,
+    )
 }
 
 /// One `getsockopt(SO_PEERCRED)` call on `socket`, into `credentials` with
