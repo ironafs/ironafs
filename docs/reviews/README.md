@@ -115,6 +115,7 @@ the evidence that refutes it.
 | [2026-12-05-248-vfs-name-fuzz](2026-12-05-248-vfs-name-fuzz.md) | Issue #248: the Linux VFS name fuzz target, its shared assertions and boundary seeds |
 | [2026-12-05-249-cell-name-fuzz](2026-12-05-249-cell-name-fuzz.md) | Issue #249: the cell-name fuzz target and the configuration file-cap seeds |
 | [2026-12-05-250-fdpass-boundary](2026-12-05-250-fdpass-boundary.md) | Issue #250: the fdpass 63/64-byte fixture boundary |
+| [2026-12-05-253-clock-fuzz](2026-12-05-253-clock-fuzz.md) | Issue #253: the Linux clock conversion fuzz target, its shared assertions and seeds |
 
 ADRs carry their review records in their own Review sections
 ([docs/adr/](../adr/README.md)).
