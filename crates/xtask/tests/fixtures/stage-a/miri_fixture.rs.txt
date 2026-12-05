@@ -1,0 +1,49 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::io::{Read, Write};
+
+const ARGUMENT: &str = "__ARGUMENT__";
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut result = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        result.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        result.push(char::from(DIGITS[usize::from(byte & 15)]));
+    }
+    result
+}
+
+fn candidate(bytes: &[u8]) -> String {
+    if bytes.len() != 80
+        || !bytes.starts_with(b"stage-a-fixture:")
+        || !bytes[16..].iter().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return "unrecognized".to_owned();
+    }
+    format!("candidate:{}", hex(bytes))
+}
+
+fn emit(record: &str) -> std::io::Result<()> {
+    let mut stderr = std::io::stderr().lock();
+    stderr.write_all(record.as_bytes())?;
+    stderr.flush()
+}
+
+fn observe() -> String {
+__OBSERVATION__
+}
+
+#[test]
+fn zzz_measure() -> std::io::Result<()> {
+    emit(&format!(
+        "IRONAFS_STAGE_A_MIRI_PRE|__OPERATION__|{}|{}|{}\n",
+        std::env::consts::ARCH,
+        std::env::consts::OS,
+        hex(ARGUMENT.as_bytes()),
+    ))?;
+    let observation = observe();
+    emit(&format!("IRONAFS_STAGE_A_MIRI_POST|{observation}\n"))?;
+    Ok(())
+}
