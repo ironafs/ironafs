@@ -1,0 +1,42 @@
+# The fuzz registry (docs/specs/testing.md D9 and 5.5, point 5): each
+# workspace crate's classification, each declared decoder and OS site with
+# its fuzz target, and each target's one input-length bound. Tab-separated;
+# cargo xtask check-fuzz-manifest reads it, and cargo xtask fuzz takes each
+# target's engine limit from it. The site rows are ADR 0008's appendix.
+crate	ironafs-bans-canary	tooling	Planted calls linted by check-bans; never built into a shipped binary.
+crate	ironafs-cache	none	Holds no decoder of input from outside the process: StorePath validates names IronAFS writes in its own state directory.
+crate	ironafs-cli	none	Prints its version and reads no input.
+crate	ironafs-config	decoders
+crate	ironafs-crypto	none	An interface with no decoder yet.
+crate	ironafs-fuse	decoders
+crate	ironafs-os	sites
+crate	ironafs-rx	none	The Rpc interface only; the packet codec is not written.
+crate	ironafs-test-support	tooling	Test generators and helpers; never built into a shipped binary.
+crate	ironafs-time	none	Clock and randomness interfaces and time types; no decoder.
+crate	ironafs-vfs	decoders
+crate	ironafs-xdr	decoders
+crate	xtask	tooling	Repository automation; reads only the repository and tool output.
+decoder	ironafs-config	crates/ironafs-config/src/syntax.rs	parse	ironafs-config_syntax
+decoder	ironafs-config	crates/ironafs-config/src/cell_name.rs	new	ironafs-config_cell_name
+decoder	ironafs-fuse	crates/ironafs-fuse/src/session.rs	decode	ironafs-fuse_codec
+decoder	ironafs-vfs	crates/ironafs-vfs/src/name/linux.rs	decode	ironafs-vfs_name_linux
+decoder	ironafs-xdr	crates/ironafs-xdr/src/decode.rs	decode_traced	ironafs-xdr_decode
+site	linux-clock	ironafs-os_clock
+site	linux-random	none	Fills opaque bytes and handles count and status (`linux_random::getrandom`, `random::fill_with`).
+site	unix-nodump	none	Reads back the process's own dump setting (`unix_nodump::dumpable`, `dump::disable_with`).
+site	linux-dontdump	none	Applies memory advice and checks status (`linux_dontdump::dont_dump`).
+site	linux-peercred	ironafs-os_peercred
+site	linux-fdpass	ironafs-os_fdpass
+site	linux-mount	none	`linux_mount::mount` passes input strings only and checks status and errno. `mount_fuse` checks the input path before the call.
+site	linux-udp6	none	Opens and configures a socket (`linux_udp6::open`, `restrict`, `bind_to`).
+site	linux-statvfs	ironafs-os_statvfs
+site	mem-wipe	none	Writes zeros locally (`mem_wipe::wipe`, `zero`).
+target	ironafs-config_cell_name	cap	254
+target	ironafs-config_syntax	cap	262144
+target	ironafs-fuse_codec	cap	4096
+target	ironafs-os_clock	fixed_width	18
+target	ironafs-os_fdpass	cap	63
+target	ironafs-os_peercred	fixed_width	41
+target	ironafs-os_statvfs	fixed_width	16
+target	ironafs-vfs_name_linux	cap	255
+target	ironafs-xdr_decode	cap	256
