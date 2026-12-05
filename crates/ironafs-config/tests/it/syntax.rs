@@ -394,7 +394,7 @@ fn parse_near_definitions_cap_counts_every_implicit_table() {
 
 /// Comment lines of `line_bytes` bytes each, ending in LF, up to `total`
 /// bytes; the last line is shorter if it must be.
-fn comments(total: usize, line_bytes: usize) -> Vec<u8> {
+pub(super) fn comments(total: usize, line_bytes: usize) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(total);
     while bytes.len() < total {
         let room = total - bytes.len();
@@ -517,21 +517,4 @@ fn parse_refuses_bidirectional_controls_in_comments_keys_and_values() {
         assert_eq!(refused(&format!("a{control} = 1")), (kind, 1, 2));
         assert_eq!(refused(&format!("a = 1{control}")), (kind, 1, 6));
     }
-}
-
-#[test]
-fn parse_file_cap_at_and_one_above_in_comment_lines() {
-    let at_cap = comments(MAX_FILE_BYTES, 64);
-    assert_eq!(at_cap.len(), MAX_FILE_BYTES);
-    assert_eq!(
-        parse(&at_cap).map(|document| document.entries().count()),
-        Ok(0)
-    );
-    let over = comments(MAX_FILE_BYTES + 1, 64);
-    assert_eq!(over.len(), MAX_FILE_BYTES + 1);
-    let error = parse(&over).unwrap_err();
-    assert_eq!(
-        (error.kind(), error.position()),
-        (ironafs_config::SyntaxErrorKind::FileTooLarge, None)
-    );
 }

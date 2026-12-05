@@ -30,17 +30,19 @@ pub(crate) fn allowed_in_text(character: char) -> bool {
     !character.is_control() && !BIDI_CONTROLS.contains(&character)
 }
 
-/// Checks one input's parser invariants and repeats the parse.
+/// Checks one input's parser invariants, repeats the parse and returns the
+/// outcome so boundary tests can assert it exactly.
 ///
 /// # Panics
 ///
 /// Panics if the parser violates an invariant or the two results differ.
 #[track_caller]
-pub(super) fn check_input(input: &[u8]) {
+pub(super) fn check_input(input: &[u8]) -> Result<Document, SyntaxError> {
     let first = parse(input);
     let checked = check(input, &first);
     assert!(checked.is_ok(), "{checked:?}");
     assert!(parse(input) == first, "the same input gave another result");
+    first
 }
 
 /// Checks one call's outcome on `input`: a file over `MAX_FILE_BYTES` is
