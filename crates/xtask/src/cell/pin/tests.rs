@@ -30,11 +30,7 @@ const AMD64: &str = include_str!("../../../tests/fixtures/cell/print-uris-amd64.
 const ARM64: &str = include_str!("../../../tests/fixtures/cell/print-uris-arm64.txt");
 
 fn run_dir(name: &str) -> (std::path::PathBuf, RunDir) {
-    let target = std::env::temp_dir().join(format!(
-        "ironafs-xtask-cell-pin-{name}-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&target);
+    let target = crate::fixture::test_dir(&format!("cell-pin-{name}")).unwrap();
     let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
     (target, dir)
 }

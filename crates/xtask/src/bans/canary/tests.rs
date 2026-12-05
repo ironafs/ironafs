@@ -320,7 +320,7 @@ fn elsewhere_refuses_a_canary_member_outside_its_directory() {
 fn files_does_not_follow_a_link_and_tampered_refuses_it() {
     use super::files;
 
-    let root = std::env::temp_dir().join(format!("ironafs-xtask-canary-{}", std::process::id()));
+    let root = crate::fixture::test_dir("canary").unwrap();
     let dir = root.join(DIR);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(dir.join("Cargo.toml"), manifest()).unwrap();
@@ -349,7 +349,7 @@ fn files_does_not_follow_a_link_and_tampered_refuses_it() {
 fn files_does_not_follow_a_linked_directory_above_the_canary() {
     use super::files;
 
-    let root = std::env::temp_dir().join(format!("ironafs-xtask-canary-up-{}", std::process::id()));
+    let root = crate::fixture::test_dir("canary-up").unwrap();
     let linked = root.join("linked");
     let dir = linked.join("ironafs-bans-canary");
     std::fs::create_dir_all(dir.join("src")).unwrap();

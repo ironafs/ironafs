@@ -14,10 +14,7 @@ use crate::cell::runtime::tests::{FakeRun, failed, ok};
 
 /// A fresh target directory for one test, private to its process.
 fn target(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ironafs-xtask-cell-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    dir
+    crate::fixture::test_dir(&format!("cell-state-{name}")).unwrap()
 }
 
 /// A run directory holding a key file and these recorded objects.
@@ -158,6 +155,7 @@ fn down_with_no_run_is_noop() {
 
     assert_eq!(down(&mut run, &target, Unknown::Keep), Ok(None));
     assert_eq!(run.steps.len(), 0);
+    fs::remove_dir_all(&target).unwrap();
 }
 
 #[test]

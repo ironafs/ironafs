@@ -11,8 +11,7 @@ use super::{CARGO_TAG_SIGNATURE, Fixture, build_dir_of, remove_dir, test_dir};
 
 #[test]
 fn fixture_writes_manifests_dependencies_and_files() {
-    let dir = std::env::temp_dir().join(format!("ironafs-xtask-fixture-{}", std::process::id()));
-    remove_dir(&dir).unwrap();
+    let dir = test_dir("fixture").unwrap();
     let mut fixture = Fixture::default();
     fixture.add_crate("ironafs-time", &[]);
     fixture.add_crate("ironafs-xdr", &["ironafs-time", "helper", "bytes"]);
@@ -96,11 +95,7 @@ fn fixture_writes_manifests_dependencies_and_files() {
 
 #[test]
 fn remove_dependency_line_drops_only_that_line() {
-    let dir = std::env::temp_dir().join(format!(
-        "ironafs-xtask-fixture-remove-{}",
-        std::process::id()
-    ));
-    remove_dir(&dir).unwrap();
+    let dir = test_dir("fixture-remove").unwrap();
     let mut fixture = Fixture::default();
     fixture.add_crate("ironafs-time", &[]);
     fixture.add_crate("ironafs-xdr", &["ironafs-time"]);
@@ -122,9 +117,7 @@ fn remove_dependency_line_drops_only_that_line() {
 
 #[test]
 fn workspace_tail_follows_the_workspace_manifest() {
-    let dir =
-        std::env::temp_dir().join(format!("ironafs-xtask-fixture-tail-{}", std::process::id()));
-    remove_dir(&dir).unwrap();
+    let dir = test_dir("fixture-tail").unwrap();
     let mut fixture = Fixture::default();
     fixture.add_crate("ironafs-time", &[]);
     fixture.workspace_tail("\n[patch.crates-io]\nx = { path = \"crates/x\" }\n");
@@ -141,11 +134,7 @@ fn workspace_tail_follows_the_workspace_manifest() {
 
 #[test]
 fn outside_version_replaces_only_the_outside_crate_s_version() {
-    let dir = std::env::temp_dir().join(format!(
-        "ironafs-xtask-fixture-version-{}",
-        std::process::id()
-    ));
-    remove_dir(&dir).unwrap();
+    let dir = test_dir("fixture-version").unwrap();
     // The outside crate shares a workspace crate's name: only it changes.
     let mut fixture = Fixture::default();
     fixture.add_crate("helper", &[]);
@@ -169,11 +158,7 @@ fn outside_version_replaces_only_the_outside_crate_s_version() {
 
 #[test]
 fn third_party_tail_changes_only_the_third_party_crate_of_a_shared_name() {
-    let dir = std::env::temp_dir().join(format!(
-        "ironafs-xtask-fixture-third-party-tail-{}",
-        std::process::id()
-    ));
-    remove_dir(&dir).unwrap();
+    let dir = test_dir("fixture-third-party-tail").unwrap();
     let mut fixture = Fixture::default();
     fixture.add_crate("ironafs-disk", &[]);
     fixture.add_third_party("ironafs-disk", &[]);
@@ -189,11 +174,7 @@ fn third_party_tail_changes_only_the_third_party_crate_of_a_shared_name() {
 
 #[test]
 fn a_third_party_crate_sharing_a_workspace_crate_s_name_keeps_its_own_dependencies() {
-    let dir = std::env::temp_dir().join(format!(
-        "ironafs-xtask-fixture-shared-dependencies-{}",
-        std::process::id()
-    ));
-    remove_dir(&dir).unwrap();
+    let dir = test_dir("fixture-shared-dependencies").unwrap();
     let mut fixture = Fixture::default();
     fixture.add_crate("ironafs-disk", &[]);
     fixture.add_third_party("ironafs-disk", &["libc"]);
