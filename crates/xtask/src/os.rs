@@ -46,6 +46,7 @@
 mod allowlist;
 mod binding;
 mod contract;
+mod gaps;
 mod gate;
 pub(crate) mod inventory;
 mod operand;
@@ -183,6 +184,8 @@ pub(crate) enum Violation {
     },
     /// A file the compiler read for a target that this check did not scan.
     NotScanned { target: String, file: PathBuf },
+    /// The gaps found depart from the pinned list (`gaps`).
+    Gap(String),
     /// The copy departs from the ADR or from its own rules.
     Inventory(String),
     /// A target was not built as the allowlist requires.
@@ -250,7 +253,7 @@ impl fmt::Display for Violation {
                  went uncounted",
                 file.display()
             ),
-            Self::Inventory(problem) => write!(formatter, "{problem}"),
+            Self::Inventory(problem) | Self::Gap(problem) => write!(formatter, "{problem}"),
             Self::Target { target, what } => write!(formatter, "{target}: {what}"),
         }
     }
@@ -469,11 +472,8 @@ fn clause_problems(
 /// The clauses of the implemented rows this check does not yet establish,
 /// by row, clause and reason, with the targets each holds on: reported
 /// beside a passing result as gaps, never as held (`binding::unchecked`).
-pub(crate) fn unchecked(
-    inventory: &Inventory,
-    compiled: &Compiled,
-) -> BTreeMap<(String, String, &'static str), Vec<String>> {
-    let mut gaps: BTreeMap<(String, String, &'static str), Vec<String>> = BTreeMap::new();
+pub(crate) fn unchecked(inventory: &Inventory, compiled: &Compiled) -> gaps::Found {
+    let mut gaps = gaps::Found::new();
     for row in &inventory.rows {
         let Ok(contract) = Contract::read(&row.columns) else {
             continue;
@@ -1319,6 +1319,13 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     let (files, unreadable) = crate_files(crate_dir)?;
     violations.extend(unreadable);
     violations.extend(compare(&inventory, &files, &compiled));
+    let gaps = unchecked(&inventory, &compiled);
+    let built: BTreeSet<&str> = compiled.keys().map(String::as_str).collect();
+    violations.extend(
+        gaps::problems(&gaps, gaps::PINNED, &built)
+            .into_iter()
+            .map(Violation::Gap),
+    );
     if !violations.is_empty() {
         return Err(rules(&violations));
     }
@@ -1329,7 +1336,6 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         .filter(|row| row.code.is_some())
         .map(|row| row.id.as_str())
         .collect();
-    let gaps = unchecked(&inventory, &compiled);
     writeln!(
         output,
         "check-os: no unsafe outside {CRATE}; {} rows in sites.json match ADR 0005's table; \
@@ -1349,16 +1355,14 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
 
 /// Writes the gaps `unchecked` found: what the check has not established,
 /// so a passing run says what it does not prove.
-fn report_gaps(
-    gaps: &BTreeMap<(String, String, &'static str), Vec<String>>,
-    output: &mut impl Write,
-) -> Result<(), Error> {
+fn report_gaps(gaps: &gaps::Found, output: &mut impl Write) -> Result<(), Error> {
     if gaps.is_empty() {
         return Ok(());
     }
     writeln!(
         output,
-        "check-os: {} clauses of implemented rows are NOT yet checked (#180), not held:",
+        "check-os: {} clauses of implemented rows are NOT yet checked (#180), not held; each \
+         is on the pinned list (os::gaps):",
         gaps.len()
     )
     .map_err(Error::io("report check-os"))?;

@@ -15,6 +15,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::allowlist::{CRATE_ROOT_GUARD_SPAN, Cfg, allowlist_range, guard_of};
+use super::gaps;
 use super::gate::{self, BUILD_SCRIPT};
 use super::inventory::Inventory;
 use super::pin::{self, Pinned};
@@ -519,6 +520,8 @@ pub(super) fn run(
             .to_owned(),
     )?;
 
+    gap_cases(inventory, compiled, output)?;
+
     let mut emptied = compiled.clone();
     for files in emptied.values_mut() {
         files.retain(|file| file == Path::new("src/lib.rs"));
@@ -689,6 +692,60 @@ fn paired_write_case(
     } else {
         Err(failure(CASE, &found))
     }
+}
+
+/// The pinned list of gaps against the gaps this tree's copy has: it
+/// passes as committed; without its first entry the gap fails as unpinned;
+/// with an entry that is no gap the entry fails as stale.
+fn gap_cases(
+    inventory: &Inventory,
+    compiled: &BTreeMap<String, BTreeSet<PathBuf>>,
+    output: &mut impl Write,
+) -> Result<(), Error> {
+    const CASE: &str = "the pinned list of gaps";
+    let found = super::unchecked(inventory, compiled);
+    let built: BTreeSet<&str> = compiled.keys().map(String::as_str).collect();
+    let clean = gaps::problems(&found, gaps::PINNED, &built);
+    if !clean.is_empty() {
+        return Err(Error::self_test(CHECK, CASE, clean));
+    }
+    let without_first = gaps::PINNED.get(1..).unwrap_or_default();
+    let unpinned = gaps::problems(&found, without_first, &built);
+    let caught = !unpinned.is_empty()
+        && unpinned
+            .iter()
+            .all(|problem| problem.contains("which the pinned list of gaps does not hold"));
+    if !caught {
+        return Err(Error::self_test(
+            CHECK,
+            "a gap the pinned list does not hold",
+            unpinned,
+        ));
+    }
+    let mut stale = gaps::PINNED.to_vec();
+    stale.push(gaps::Gap {
+        row: "linux-clock",
+        clause: "proof(already_established)",
+        reason: super::binding::EVIDENCE,
+        targets: super::ALLOWLIST,
+    });
+    let stale_found = gaps::problems(&found, &stale, &built);
+    let caught = !stale_found.is_empty()
+        && stale_found.iter().all(|problem| {
+            problem.contains("`proof(already_established)`") && problem.contains("no longer a gap")
+        });
+    if !caught {
+        return Err(Error::self_test(
+            CHECK,
+            "a pinned entry that is no longer a gap",
+            stale_found,
+        ));
+    }
+    writeln!(
+        output,
+        "caught: a gap the pinned list does not hold, and a pinned entry that is no longer a gap"
+    )
+    .map_err(Error::io("report check-os self-test"))
 }
 
 /// Whether `found` is non-empty and every violation is a binding of row
