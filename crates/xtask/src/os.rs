@@ -48,6 +48,7 @@ mod binding;
 mod contract;
 mod gate;
 pub(crate) mod inventory;
+mod operand;
 pub(crate) mod pin;
 pub(crate) mod scan;
 mod self_test;
@@ -127,6 +128,8 @@ pub(crate) type Compiled = BTreeMap<String, BTreeSet<PathBuf>>;
 #[derive(Debug)]
 pub(crate) struct CrateFile {
     pub(crate) path: PathBuf,
+    /// Its source text, for what the tokens leave out (C string literals).
+    pub(crate) text: String,
     pub(crate) scan: Scan,
 }
 
@@ -373,6 +376,7 @@ pub(crate) fn compare(
                     found.entry(id).or_default().push(describe(&site.kind));
                     observed.entry(id).or_default().push(binding::Observed {
                         file: &file.path,
+                        line: site.line,
                         kind: &site.kind,
                         imports: &file.scan.imports,
                     });
@@ -388,17 +392,7 @@ pub(crate) fn compare(
                 continue;
             };
             let sites = observed.get(row.id.as_str()).map_or(&[][..], Vec::as_slice);
-            let mut what = binding::problems(contract, target, sites);
-            what.extend(binding::callback_problems(contract, target));
-            if let Some(code) = &row.code {
-                what.extend(binding::fact_problems(contract, target, code));
-                let module: Vec<(&Path, &Scan)> = files
-                    .iter()
-                    .filter(|file| read.contains(&file.path) && in_module(&file.path, &code.module))
-                    .map(|file| (file.path.as_path(), &file.scan))
-                    .collect();
-                what.extend(binding::safe_call_problems(contract, target, &module));
-            }
+            let what = clause_problems(row, contract, target, sites, files, read);
             violations.extend(what.into_iter().map(|what| Violation::Binding {
                 target: target.clone(),
                 id: row.id.clone(),
@@ -430,6 +424,45 @@ pub(crate) fn compare(
         }
     }
     violations
+}
+
+/// How an implemented row's code on `target` departs from its clauses:
+/// the site comparison, the callbacks, the ABI facts, the safe calls and
+/// the operand proofs.
+fn clause_problems(
+    row: &Row,
+    contract: &Contract,
+    target: &str,
+    sites: &[binding::Observed<'_>],
+    files: &[CrateFile],
+    read: &BTreeSet<PathBuf>,
+) -> Vec<String> {
+    let mut what = binding::problems(contract, target, sites);
+    what.extend(binding::callback_problems(contract, target));
+    if let Some(code) = &row.code {
+        what.extend(binding::fact_problems(contract, target, code));
+        let module: Vec<(&Path, &Scan)> = files
+            .iter()
+            .filter(|file| read.contains(&file.path) && in_module(&file.path, &code.module))
+            .map(|file| (file.path.as_path(), &file.scan))
+            .collect();
+        what.extend(binding::safe_call_problems(contract, target, &module));
+        let program = operand::Program {
+            module: files
+                .iter()
+                .filter(|file| read.contains(&file.path) && in_module(&file.path, &code.module))
+                .map(|file| operand::Unit {
+                    path: &file.path,
+                    text: &file.text,
+                    tokens: &file.scan.tokens,
+                    imports: &file.scan.imports,
+                })
+                .collect(),
+            long32: target.contains("windows"),
+        };
+        what.extend(operand::problems(contract, target, &program, sites));
+    }
+    what
 }
 
 /// The clauses of the implemented rows this check does not yet establish,
@@ -762,7 +795,7 @@ pub(crate) fn crate_files(crate_dir: &Path) -> Result<(Vec<CrateFile>, Vec<Viola
         match rust_source::tokens_with_strings(&text) {
             Ok(tokens) => {
                 let scan = scan::scan(&tokens, scan::place_of(&path));
-                files.push(CrateFile { path, scan });
+                files.push(CrateFile { path, text, scan });
             }
             Err(error) => violations.push(Violation::Unreadable {
                 file: path,

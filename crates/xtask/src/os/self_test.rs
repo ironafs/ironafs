@@ -122,6 +122,34 @@ const CASES: &[Case] = &[
         expect: &[|found| mismatch(found, "linux-clock: Miri stand-in")],
     },
     Case {
+        name: "the linux-random length refusal removed",
+        edits: &[replace(
+            "src/linux_random.rs",
+            "    if length < 0 || length > MAX_LENGTH {\n        return \
+             Piece::Failed(io::Error::other(\"a getrandom piece outside 0 to 256 bytes\"));\n    \
+             }\n",
+            "",
+        )],
+        expect: &[|found| {
+            matches!(found, Violation::Binding { id, what, .. }
+                if id == "linux-random"
+                    && (what.contains("at_least(0)") || what.contains("at_most(256)")))
+        }],
+    },
+    Case {
+        name: "the linux-dontdump length refusal removed",
+        edits: &[replace(
+            "src/linux_dontdump.rs",
+            "    if length != BLOCK {\n        return Err(io::Error::other(\n            \"a dont-dump \
+             range other than one 64 KiB block\",\n        ));\n    }\n",
+            "",
+        )],
+        expect: &[|found| {
+            matches!(found, Violation::Binding { id, what, .. }
+                if id == "linux-dontdump" && what.contains("eq(65536)"))
+        }],
+    },
+    Case {
         name: "a variadic call with fewer arguments than recorded (three after the number)",
         edits: &[replace(
             "src/linux_random.rs",
@@ -140,7 +168,10 @@ const CASES: &[Case] = &[
             WIPE_BLOCK,
             "unsafe { core::ptr::write_volatile(byte, 1) }",
         )],
-        expect: &[|found| mismatch(found, "mem-wipe")],
+        expect: &[
+            |found| mismatch(found, "mem-wipe"),
+            |found| binding(found, "mem-wipe"),
+        ],
     },
     Case {
         name: "a cfg spelled as a raw identifier in a file that holds a site",
@@ -652,12 +683,7 @@ fn paired_write_case(
     if problems.iter().any(|problem| !problem.contains(SUBSTITUTE)) {
         return Err(Error::self_test(CHECK, CASE, problems));
     }
-    let caught = bound_only(
-        &found,
-        "mem-wipe",
-        SUBSTITUTE,
-        "write blocks of `core::ptr::write_volatile`",
-    );
+    let caught = bound_only(&found, "mem-wipe", SUBSTITUTE, "core::ptr::write_volatile");
     if caught {
         Ok(())
     } else {
@@ -727,7 +753,7 @@ fn paired_case(
     if !problems.is_empty() {
         return Err(Error::self_test(CHECK, CASE, problems));
     }
-    if bound_only(&found, "linux-clock", "clock_settime", "`clock_gettime`") {
+    if bound_only(&found, "linux-clock", "clock_settime", "clock_gettime") {
         Ok(())
     } else {
         Err(failure(CASE, &found))
@@ -1431,6 +1457,7 @@ fn check_edited(
         files.push(CrateFile {
             path,
             scan: scan::scan(&tokens, place),
+            text,
         });
     }
     Ok(compare(inventory, &files, &compiled))

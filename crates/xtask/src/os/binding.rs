@@ -38,6 +38,8 @@ mod tests;
 pub(crate) struct Observed<'a> {
     /// The file, relative to the crate.
     pub(crate) file: &'a Path,
+    /// The line of its `unsafe`.
+    pub(crate) line: usize,
     pub(crate) kind: &'a SiteKind,
     pub(crate) imports: &'a Imports,
 }
@@ -388,7 +390,7 @@ fn arity_problems(
 
 /// A path written in a clause, normalized as `resolve` normalizes: `std`
 /// re-exports `core`'s items, so the two roots compare alike.
-fn normal(path: &str) -> String {
+pub(crate) fn normal(path: &str) -> String {
     let path = path.strip_prefix("::").unwrap_or(path);
     match path.strip_prefix("std::") {
         Some(rest) => format!("core::{rest}"),
@@ -398,7 +400,7 @@ fn normal(path: &str) -> String {
 
 /// The full path a path written in `file` stands for, or `None` if this
 /// check cannot tell.
-fn resolve(path: &str, file: &Path, imports: &Imports) -> Option<String> {
+pub(crate) fn resolve(path: &str, file: &Path, imports: &Imports) -> Option<String> {
     let rooted = path.starts_with("::");
     let path = path.strip_prefix("::").unwrap_or(path);
     let (first, rest) = match path.split_once("::") {
@@ -646,45 +648,16 @@ pub(crate) fn callback_problems(contract: &Contract, target: &str) -> Vec<String
 /// Why a clause of an implemented row is not yet checked.
 pub(crate) const EVIDENCE: &str = "evidence not yet checked";
 pub(crate) const SOURCE_RULE: &str = "source rule not yet checked";
-pub(crate) const OPERAND: &str = "operand predicate not yet checked";
-pub(crate) const ROLE: &str = "role assignment not yet checked";
 pub(crate) const ORIGIN: &str = "operand origin not yet checked";
-
-/// Whether a role's `arity` is one `arity_problems` checks: every role of
-/// its declaration has an `arity`, all with one count.
-fn role_arity_fixed(contract: &Contract, target: &str, arity: &Clause) -> bool {
-    let roles = contract.roles();
-    let Some(declaration) = arity
-        .name_at(0)
-        .and_then(|role| roles.get(role))
-        .and_then(|term| term.name_at(0))
-    else {
-        return false;
-    };
-    let role_names: Vec<&str> = roles
-        .iter()
-        .filter(|(_, term)| term.name == "call" && term.name_at(0) == Some(declaration))
-        .map(|(role, _)| *role)
-        .collect();
-    let arities: Vec<(&str, Option<u64>)> = contract
-        .on(Column::Foreign, target)
-        .into_iter()
-        .filter(|clause| clause.name == "arity")
-        .filter_map(|clause| clause.name_at(0).map(|name| (name, clause.number_at(1))))
-        .filter(|(name, _)| role_names.contains(name))
-        .collect();
-    let counts: BTreeSet<Option<u64>> = arities.iter().map(|(_, count)| *count).collect();
-    arities.len() == role_names.len() && counts.len() == 1
-}
 
 /// The clauses of the row on `target` this check does not yet establish,
 /// each with why: listed in `check-os`'s report as gaps, never counted as
-/// held.
+/// held. The operand restrictions, the roles and the `guarded_return` and
+/// `all_origins` origins are the operand proofs' (`operand`).
 // TODO(#180): check the named obligations' evidence records (proof,
-// reviewed, consumer_scope), the automatic source rules, the operand
-// predicates, the role assignment and the operand origins.
+// reviewed, consumer_scope), the automatic source rules, and the
+// successful_out, from_read, from_return and callback_param origins.
 pub(crate) fn unchecked(contract: &Contract, target: &str) -> Vec<(String, &'static str)> {
-    let roles = contract.roles();
     let mut found = Vec::new();
     for clause in contract.on(Column::Targets, target) {
         if clause.name == "consumer_scope" {
@@ -695,35 +668,21 @@ pub(crate) fn unchecked(contract: &Contract, target: &str) -> Vec<(String, &'sta
         let reason = match clause.name.as_str() {
             "proof" => EVIDENCE,
             "source_proof" => SOURCE_RULE,
-            "arg" | "pointee" | "operand_type" => OPERAND,
-            "arity"
-                if clause
-                    .name_at(0)
-                    .is_some_and(|name| roles.contains_key(name)) =>
-            {
-                if role_arity_fixed(contract, target, clause) {
-                    continue;
-                }
-                ROLE
-            }
             _ => continue,
         };
         found.push((clause.to_string(), reason));
     }
     for term in contract.on(Column::Counts, target) {
-        match term.name.as_str() {
-            "call" if term.operands.len() == 3 => found.push((term.to_string(), ROLE)),
-            "read" | "adopt" => {
-                for origin in term.clause_at(3).into_iter().flat_map(origins) {
-                    let reason = if origin.name == "reviewed" {
-                        EVIDENCE
-                    } else {
-                        ORIGIN
-                    };
-                    found.push((format!("{origin} in {term}"), reason));
-                }
-            }
-            _ => {}
+        if !matches!(term.name.as_str(), "read" | "adopt") {
+            continue;
+        }
+        for origin in term.clause_at(3).into_iter().flat_map(origins) {
+            let reason = match origin.name.as_str() {
+                "reviewed" => EVIDENCE,
+                "guarded_return" => continue,
+                _ => ORIGIN,
+            };
+            found.push((format!("{origin} in {term}"), reason));
         }
     }
     found

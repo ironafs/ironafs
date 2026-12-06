@@ -153,6 +153,8 @@ pub(crate) struct Scan {
     /// What the file's own imports bring into scope: each bound name with
     /// the path it stands for (`imports`).
     pub(crate) imports: Imports,
+    /// The file's tokens, strings kept, for the operand proofs (`operand`).
+    pub(crate) tokens: Vec<Token>,
     /// Every path the file names outside its `use` items, as written, and
     /// whether it is called there (`path_uses`).
     pub(crate) uses: Vec<PathUse>,
@@ -497,6 +499,7 @@ pub(crate) fn scan(tokens: &[Token], place: Place) -> Scan {
     let mut scan = Scan {
         imports: imports(tokens),
         uses: path_uses(tokens),
+        tokens: tokens.to_vec(),
         ..Scan::default()
     };
     let allowlist = if root { allowlist_range(tokens) } else { None };

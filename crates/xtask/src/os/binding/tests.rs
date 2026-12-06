@@ -38,6 +38,7 @@ fn check(contract: &Contract, target: &str, file: &str, source: &str, id: &str) 
         .filter(|site| site.id.as_deref() == Some(id))
         .map(|site| Observed {
             file: &file,
+            line: site.line,
             kind: &site.kind,
             imports: &scanned.imports,
         })
@@ -573,33 +574,28 @@ fn a_callback_fails_until_the_reader_can_find_one() {
 
 #[test]
 fn unchecked_lists_each_clause_not_yet_established_with_its_reason() {
-    use super::{EVIDENCE, OPERAND, ORIGIN, ROLE, SOURCE_RULE, unchecked};
+    use super::{EVIDENCE, ORIGIN, SOURCE_RULE, unchecked};
     let gaps = unchecked(&adr_contract("linux-udp6"), LINUX);
-    assert!(gaps.contains(&("proof(udp6_bound_and_owned)".to_owned(), EVIDENCE)));
-    assert!(gaps.contains(&("arg(socket, 0, eq(AF_INET6))".to_owned(), OPERAND)));
-    assert!(gaps.iter().any(|(clause, reason)| {
-        clause.starts_with("guarded_return(socket, at_least(0)) in adopt(") && *reason == ORIGIN
-    }));
-    assert!(
-        !gaps
-            .iter()
-            .any(|(clause, _)| clause.starts_with("decl(") || clause.starts_with("call(socket"))
-    );
+    assert_eq!(gaps, [("proof(udp6_bound_and_owned)".to_owned(), EVIDENCE)]);
     let fdpass = unchecked(&adr_contract("linux-fdpass"), LINUX);
     assert!(fdpass.iter().any(|(clause, reason)| {
         clause.starts_with("reviewed(fdpass_message_and_adoption) in adopt(") && *reason == EVIDENCE
     }));
-    let peer = unchecked(&adr_contract("linux-peercred"), LINUX);
-    assert!(peer.contains(&("call(getsockopt, stream_type, 1)".to_owned(), ROLE)));
     let clock = unchecked(&adr_contract("linux-clock"), LINUX);
-    assert!(clock.contains(&("source_proof(clock_private_site)".to_owned(), SOURCE_RULE)));
-    // The prctl roles share one arity, which is checked, so it is no gap.
-    let nodump = unchecked(&adr_contract("unix-nodump"), LINUX);
-    assert!(
-        !nodump
-            .iter()
-            .any(|(clause, _)| clause.starts_with("arity(")),
-        "{nodump:?}"
+    assert_eq!(
+        clock,
+        [("source_proof(clock_private_site)".to_owned(), SOURCE_RULE)]
     );
-    assert!(nodump.contains(&("call(prctl, set_dumpable, 1)".to_owned(), ROLE)));
+    let caller = unchecked(&adr_contract("windows-pipe-caller"), WINDOWS);
+    assert!(caller.iter().any(|(clause, reason)| {
+        clause.starts_with("successful_out(OpenThreadToken, 3) in adopt(") && *reason == ORIGIN
+    }));
+    assert!(caller.iter().any(|(clause, reason)| {
+        clause.starts_with("from_read(linked_token_handle) in adopt(") && *reason == ORIGIN
+    }));
+    let server = unchecked(&adr_contract("windows-pipe-server"), WINDOWS);
+    assert!(server.contains(&(
+        "consumer_scope(server_check_in_token_senders)".to_owned(),
+        EVIDENCE
+    )));
 }

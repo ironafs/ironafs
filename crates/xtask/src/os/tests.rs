@@ -75,6 +75,7 @@ const CLOCK: &str = "#[expect(unsafe_code, reason = \"linux-clock\")]\n\
 fn file(path: &str, source: &str) -> CrateFile {
     CrateFile {
         path: PathBuf::from(path),
+        text: source.to_owned(),
         scan: scan(
             &tokens_with_strings(source).unwrap(),
             super::scan::Place::Other,
@@ -343,8 +344,13 @@ fn compare_binds_an_implemented_row_s_code_to_its_clauses() {
             _ => "",
         })
         .collect();
+    // The restrictions on `clock_gettime` then govern no call either.
+    assert!(
+        what.contains(&"`arg(clock_gettime, 0, one_of(CLOCK_BOOTTIME, CLOCK_MONOTONIC))` governs no call this proof can find here"),
+        "{what:?}"
+    );
     assert_eq!(
-        what,
+        what[..4],
         [
             "declares `clock_settime`, which the row does not allow here (point 7.1)",
             "does not declare `clock_gettime`, which the row requires here",
