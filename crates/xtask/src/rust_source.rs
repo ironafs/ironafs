@@ -769,6 +769,37 @@ pub(crate) fn angle_closing(tokens: &[Token], open: usize) -> Option<usize> {
     None
 }
 
+/// An attribute that is exactly `#[cfg(test)]` or `#![cfg(test)]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CfgTest {
+    /// Whether it is the inner form, `#![cfg(test)]`.
+    pub(crate) inner: bool,
+    /// The index just past its `]`.
+    pub(crate) end: usize,
+}
+
+/// The attribute starting at `hash`, if it is exactly `#[cfg(test)]` or
+/// `#![cfg(test)]`, each word raw or not (`r#cfg` and `r#test` name the
+/// same as `cfg` and `test`). Anything else, `cfg(any(test))`,
+/// `cfg(not(test))` and `cfg(test, x)` included, is not.
+pub(crate) fn cfg_test_attribute(tokens: &[Token], hash: usize) -> Option<CfgTest> {
+    if punct(tokens.get(hash)) != Some('#') {
+        return None;
+    }
+    let inner = punct(tokens.get(hash + 1)) == Some('!');
+    let open = if inner { hash + 2 } else { hash + 1 };
+    let exact = punct(tokens.get(open)) == Some('[')
+        && ident(tokens.get(open + 1)) == Some("cfg")
+        && punct(tokens.get(open + 2)) == Some('(')
+        && ident(tokens.get(open + 3)) == Some("test")
+        && punct(tokens.get(open + 4)) == Some(')')
+        && punct(tokens.get(open + 5)) == Some(']');
+    exact.then_some(CfgTest {
+        inner,
+        end: open + 6,
+    })
+}
+
 /// Follows one bracket pair in the order of the iterator, starting at the
 /// first bracket. Reversing the iterator also reverses the pair.
 fn matching_bracket<'a>(

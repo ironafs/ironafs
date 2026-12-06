@@ -580,23 +580,6 @@ fn attribute_end(tokens: &[Token], start: usize) -> Option<usize> {
     closing(tokens, open).map(|close| close + 1)
 }
 
-/// Whether the attribute that starts at `start` is `#[cfg(test)]` or
-/// `#![cfg(test)]`.
-fn is_cfg_test(tokens: &[Token], start: usize) -> bool {
-    let open = if is_punct(tokens, start + 1, '!') {
-        start + 2
-    } else {
-        start + 1
-    };
-    is_punct(tokens, start, '#')
-        && is_punct(tokens, open, '[')
-        && is_ident(tokens, open + 1, "cfg")
-        && is_punct(tokens, open + 2, '(')
-        && is_ident(tokens, open + 3, "test")
-        && is_punct(tokens, open + 4, ')')
-        && is_punct(tokens, open + 5, ']')
-}
-
 /// A keyword at `index`: an identifier not written raw.
 fn keyword(tokens: &[Token], index: usize) -> Option<&str> {
     tokens
@@ -675,15 +658,15 @@ fn without_test_items(tokens: Vec<Token>) -> Vec<Token> {
     let mut removed = vec![false; tokens.len()];
     let mut index = 0;
     while index < tokens.len() {
-        if is_cfg_test(&tokens, index) {
-            if is_punct(&tokens, index + 1, '!') {
+        if let Some(gate) = rust_source::cfg_test_attribute(&tokens, index) {
+            if gate.inner {
                 if at_file_level(&tokens, index) {
                     return Vec::new();
                 }
                 index += 1;
                 continue;
             }
-            let mut end = attribute_end(&tokens, index).unwrap_or(tokens.len());
+            let mut end = gate.end;
             if !starts_item(&tokens, end) {
                 index = end;
                 continue;

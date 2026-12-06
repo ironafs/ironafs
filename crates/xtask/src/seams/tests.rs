@@ -896,3 +896,53 @@ fn split_list_crosses_a_nested_group_through_closing_with_exact_ranges() {
         [(2, 3), (4, 18), (19, 20)]
     );
 }
+
+#[test]
+fn test_items_keep_their_recorded_result_for_each_gate_form() {
+    use crate::rust_source::{Token, TokenKind};
+    let kept = |source: &str| -> String {
+        super::without_test_items(crate::rust_source::tokens(source).unwrap())
+            .iter()
+            .map(|token: &Token| match &token.kind {
+                TokenKind::Ident(word) => word.clone(),
+                TokenKind::PathSep => "::".to_owned(),
+                TokenKind::Punct(c) => c.to_string(),
+                TokenKind::Str(text) => format!("{text:?}"),
+                TokenKind::Lifetime => "'_".to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let keep = "fn keep ( ) { }";
+    for (source, expected) in [
+        ("#[cfg(test)] mod tests;\nfn keep() {}", keep.to_owned()),
+        ("#![cfg(test)]\nfn keep() {}", String::new()),
+        ("#[r#cfg(test)] mod tests;\nfn keep() {}", keep.to_owned()),
+        ("#[cfg(r#test)] mod tests;\nfn keep() {}", keep.to_owned()),
+        (
+            "#[cfg(any(test))] mod tests;\nfn keep() {}",
+            format!("# [ cfg ( any ( test ) ) ] mod tests ; {keep}"),
+        ),
+        (
+            "#[cfg(any(test, feature = \"x\"))] mod tests;\nfn keep() {}",
+            format!("# [ cfg ( any ( test , feature = ) ) ] mod tests ; {keep}"),
+        ),
+        (
+            "mod m { #![cfg(test)] fn gone() {} }\nfn keep() {}",
+            format!("mod m {{ # ! [ cfg ( test ) ] fn gone ( ) {{ }} }} {keep}"),
+        ),
+        ("#[cfg(test)] pub mod tests;\nfn keep() {}", keep.to_owned()),
+        (
+            "#[allow(x)] #[cfg(test)] mod tests;\nfn keep() {}",
+            format!("# [ allow ( x ) ] {keep}"),
+        ),
+        (
+            "#[cfg(test)] #[allow(x)] mod tests;\nfn keep() {}",
+            keep.to_owned(),
+        ),
+        ("#![cfg(test)] mod tests;\nfn keep() {}", String::new()),
+        ("#[cfg(test)] mod tests {}\nfn keep() {}", keep.to_owned()),
+    ] {
+        assert_eq!(kept(source), expected, "{source}");
+    }
+}

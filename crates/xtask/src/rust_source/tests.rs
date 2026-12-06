@@ -4,8 +4,8 @@
 //! Tests for the Rust token reader and the `std` paths it finds.
 
 use super::{
-    LexError, Token, TokenKind, angle_closing, closing, core_shadows, ends_arrow, opening, punct,
-    std_paths, tokens, tokens_with_strings, use_items, use_paths,
+    CfgTest, LexError, Token, TokenKind, angle_closing, cfg_test_attribute, closing, core_shadows,
+    ends_arrow, opening, punct, std_paths, tokens, tokens_with_strings, use_items, use_paths,
 };
 
 fn idents(source: &str) -> Vec<String> {
@@ -722,6 +722,38 @@ fn angle_closing_is_none_when_unclosed_or_not_at_an_angle() {
         assert_eq!(angle_closing(&read, 1), None, "{source}");
     }
     assert_eq!(angle_closing(&tokens("S<T>").unwrap(), 0), None);
+}
+
+#[test]
+fn cfg_test_attribute_reads_exactly_cfg_test() {
+    let read = |source: &str| cfg_test_attribute(&tokens(source).unwrap(), 0);
+    assert_eq!(
+        read("#[cfg(test)] mod tests;"),
+        Some(CfgTest {
+            inner: false,
+            end: 7
+        })
+    );
+    assert_eq!(
+        read("#![cfg(test)]"),
+        Some(CfgTest {
+            inner: true,
+            end: 8
+        })
+    );
+    assert!(read("#[r#cfg(test)]").is_some());
+    assert!(read("#[cfg(r#test)]").is_some());
+    for source in [
+        "#[cfg(any(test))]",
+        "#[cfg(any(test, feature = \"x\"))]",
+        "#[cfg(not(test))]",
+        "#[cfg(test, x)]",
+        "#[cfg(test)",
+        "#[cfg_attr(test, x)]",
+        "cfg(test)",
+    ] {
+        assert_eq!(read(source), None, "{source}");
+    }
 }
 
 /// The tokens marked as following a literal, written out.
