@@ -151,7 +151,7 @@ pub(super) fn run(
         "a gap the pinned list does not hold, and a pinned entry that is no longer a gap",
         "both diagnostics",
     )?;
-    Ok(ran)
+    Ok(ran + operand_cases(root, originals, inventory, compiled, output)?)
 }
 
 /// The clause problem of `problems` holding `expected`, or the self-test
@@ -257,7 +257,11 @@ fn code_plant(
 ) -> Result<String, Error> {
     let (files, compiled) = planted_files(originals, plant.edits, compiled)?;
     let changed = recorded(inventory, plant.row, &files);
-    let problems = clause_problems(plant.name, plant.row, compare(&changed, &files, &compiled))?;
+    let problems = clause_problems(
+        plant.name,
+        plant.row,
+        compare(&changed, &files, &compiled).violations,
+    )?;
     expect(plant.name, &problems, plant.expected)
 }
 
@@ -291,7 +295,7 @@ fn other_target(
     {
         row.status.insert(DARWIN.to_owned(), Status::Implemented);
     }
-    let found: Vec<Violation> = compare(&changed, &files, &compiled);
+    let found: Vec<Violation> = compare(&changed, &files, &compiled).violations;
     // Every violation is this row's on Darwin: nothing else is changed.
     let elsewhere: Vec<String> = found
         .iter()
@@ -332,7 +336,7 @@ fn unestablished(
             *cell = cell.replacen(from, to, 1);
         }
     }
-    let violations = compare(&changed, &files, &compiled);
+    let violations = compare(&changed, &files, &compiled).violations;
     if !violations.is_empty() {
         return Err(Error::self_test(
             CHECK,
@@ -434,10 +438,7 @@ fn impl_count() -> Result<String, Error> {
     let sites: Vec<Observed<'_>> = scanned
         .sites
         .iter()
-        .map(|site| Observed {
-            file,
-            kind: &site.kind,
-        })
+        .map(|site| Observed { file, site })
         .collect();
     let modules = Modules::new(
         "x86_64-pc-windows-msvc",
@@ -571,7 +572,28 @@ pub(crate) fn row23_problems(
     cells: [String; 5],
     files: &[CrateFile],
 ) -> Result<Vec<String>, Error> {
-    let empty = empty_code("linux_rtnetlink");
+    let mut empty = empty_code("linux_rtnetlink");
+    // The historical fixture also uses the same clause contract. Its
+    // missing declarations and counts are checked independently.
+    empty.constants = [
+        "AF_NETLINK",
+        "SOCK_RAW",
+        "SOCK_CLOEXEC",
+        "NETLINK_ROUTE",
+        "MSG_DONTWAIT",
+        "MSG_TRUNC",
+        "EFD_CLOEXEC",
+        "EFD_NONBLOCK",
+        "POLLIN",
+        "RTMGRP_LINK",
+        "RTMGRP_IPV4_IFADDR",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    empty.structs = ["sockaddr", "sockaddr_nl", "msghdr", "pollfd"]
+        .map(str::to_owned)
+        .to_vec();
+    empty.aliases = ["socklen_t", "nfds_t"].map(str::to_owned).to_vec();
     let inventory = Inventory {
         rows: vec![Row {
             number: "23".to_owned(),
@@ -586,7 +608,8 @@ pub(crate) fn row23_problems(
         &inventory,
         files,
         &BTreeMap::from([(LINUX_GNU.to_owned(), read)]),
-    );
+    )
+    .violations;
     // A fixture's grammar faults are its problems too, as `file:line:
     // rule`; anything else departs from what the case plants.
     let (rules, found): (Vec<Violation>, Vec<Violation>) = found
@@ -594,7 +617,7 @@ pub(crate) fn row23_problems(
         .partition(|violation| matches!(violation, Violation::Rule { .. }));
     let mut problems = clause_problems("row 23", "linux-rtnetlink", found)?;
     problems.extend(rules.iter().map(ToString::to_string));
-    // The fixture's record names no C facts; the ABI check is not the case.
+    // Keep the historical fixture focused on its declaration and count faults.
     Ok(problems
         .into_iter()
         .filter(|problem| !problem.contains("which no ABI assertion of the row proves here"))
@@ -700,6 +723,623 @@ fn gap_cases(
             CHECK,
             "a pinned entry that is no longer a gap",
             stale_found,
+        ));
+    }
+    Ok(())
+}
+
+const SOCKET_SOURCE: &str = "src/linux_udp6.rs";
+const DUMP_SOURCE: &str = "src/linux_dontdump.rs";
+const DOMAIN: &str = "    let domain: c_int = AF_INET6;";
+const GUARD: &str = "    if length != BLOCK {\n        return Err(io::Error::other(\n            \"a dont-dump range other than one 64 KiB block\",\n        ));\n    }";
+const MADVISE: &str = "    let status = unsafe { abi::madvise(address, length, advice) };";
+
+const OPERAND_PLANTS: &[Plant] = &[
+    Plant {
+        name: "operand_outside_shapes",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            DOMAIN,
+            "    let domain: c_int = core::convert::identity(AF_INET6);",
+        )],
+        expected: crate::os::operand::VALUE_PROOF,
+    },
+    Plant {
+        name: "local_rebound",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            DOMAIN,
+            "    let domain: c_int = AF_INET6;\n    let domain: c_int = 2;",
+        )],
+        expected: crate::os::operand::LOCAL_REBOUND,
+    },
+    Plant {
+        name: "local_pattern_shadow",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            DOMAIN,
+            "    let domain: c_int = AF_INET6;\n    if let Some(domain) = Some(2) { _ = domain; }",
+        )],
+        expected: crate::os::operand::LOCAL_REBOUND,
+    },
+    Plant {
+        name: "constant_local_shadow",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            DOMAIN,
+            "    let mut AF_INET6: c_int = 2;\n    let domain: c_int = AF_INET6;",
+        )],
+        expected: crate::os::grammar::BINDING_SHADOWS,
+    },
+    Plant {
+        name: "constant_pattern_shadow",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            DOMAIN,
+            "    let domain: c_int = AF_INET6;\n    if let Some(mut AF_INET6) = Some(2) { _ = AF_INET6; }",
+        )],
+        expected: crate::os::grammar::BINDING_SHADOWS,
+    },
+    Plant {
+        name: "call_operand_mutates",
+        row: "linux-peercred",
+        edits: &[replace(
+            "src/linux_peercred.rs",
+            "    // shares no state with other threads. The declaration is in `abi`,\n    // proved by the ABI check.\n    let status = unsafe { abi::getsockopt(descriptor, level, option, value, size) };",
+            "    // shares no state with other threads. The declaration is in `abi`,\n    // proved by the ABI check.\n    let status = unsafe { abi::getsockopt(descriptor, { *size = 1; level }, option, value, size) };",
+        )],
+        expected: scan::BLOCK_BODY,
+    },
+    Plant {
+        name: "intervening_mutation",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            DOMAIN,
+            "    let mut domain: c_int = AF_INET6;\n    domain = 2;",
+        )],
+        expected: crate::os::operand::TYPE_WITNESS,
+    },
+    Plant {
+        name: "guard_after_call",
+        row: "linux-dontdump",
+        edits: &[
+            replace(DUMP_SOURCE, GUARD, ""),
+            replace(
+                DUMP_SOURCE,
+                MADVISE,
+                "    let status = unsafe { abi::madvise(address, length, advice) };\n    if length != BLOCK { return Err(io::Error::other(\"length\")); }",
+            ),
+        ],
+        expected: crate::os::operand::VALUE_PROOF,
+    },
+    Plant {
+        name: "guard_in_loop",
+        row: "linux-dontdump",
+        edits: &[replace(
+            DUMP_SOURCE,
+            GUARD,
+            "    while memory.is_empty() { if length != BLOCK { return Err(io::Error::other(\"length\")); } break; }",
+        )],
+        expected: crate::os::operand::LOCAL_USE,
+    },
+    Plant {
+        name: "guard_in_closure",
+        row: "linux-dontdump",
+        edits: &[replace(
+            DUMP_SOURCE,
+            GUARD,
+            "    core::hint::black_box(|| { if length != BLOCK { return Err(io::Error::other(\"length\")); } Ok(()) });",
+        )],
+        expected: crate::os::operand::LOCAL_USE,
+    },
+    Plant {
+        name: "guard_in_inner_block",
+        row: "linux-dontdump",
+        edits: &[replace(
+            DUMP_SOURCE,
+            GUARD,
+            "    if memory.is_empty() { if length != BLOCK { return Err(io::Error::other(\"length\")); } }",
+        )],
+        expected: crate::os::operand::LOCAL_USE,
+    },
+    Plant {
+        name: "guard_then_rebind",
+        row: "linux-dontdump",
+        edits: &[replace(
+            DUMP_SOURCE,
+            "    let advice: c_int = MADV_DONTDUMP;",
+            "    let length: usize = 0;\n    let advice: c_int = MADV_DONTDUMP;",
+        )],
+        expected: crate::os::operand::LOCAL_REBOUND,
+    },
+    Plant {
+        name: "caller_supplied_value",
+        row: "linux-udp6",
+        edits: &[
+            replace(
+                SOCKET_SOURCE,
+                "fn open() -> io::Result<OwnedFd> {\n    let domain: c_int = AF_INET6;",
+                "fn open(domain: c_int) -> io::Result<OwnedFd> {",
+            ),
+            replace(
+                SOCKET_SOURCE,
+                "let socket = open().map_err",
+                "let socket = open(2).map_err",
+            ),
+        ],
+        expected: crate::os::operand::VALUE_PROOF,
+    },
+    Plant {
+        name: "archive_conditional_return",
+        row: "linux-dontdump",
+        edits: &[replace(
+            DUMP_SOURCE,
+            GUARD,
+            "    if length != BLOCK { if memory.is_empty() { return Err(io::Error::other(\"length\")); } }",
+        )],
+        expected: crate::os::operand::LOCAL_USE,
+    },
+    Plant {
+        name: "archive_else_refusal",
+        row: "linux-dontdump",
+        edits: &[replace(
+            DUMP_SOURCE,
+            GUARD,
+            "    if memory.is_empty() {} else if length != BLOCK { return Err(io::Error::other(\"length\")); }",
+        )],
+        expected: crate::os::operand::LOCAL_USE,
+    },
+    Plant {
+        name: "archive_negated_disjunction",
+        row: "linux-dontdump",
+        edits: &[replace(
+            DUMP_SOURCE,
+            GUARD,
+            "    if !(memory.is_empty() || length != BLOCK) { return Err(io::Error::other(\"length\")); }",
+        )],
+        expected: crate::os::operand::LOCAL_USE,
+    },
+    Plant {
+        name: "archive_nested_disjunction",
+        row: "linux-dontdump",
+        edits: &[replace(
+            DUMP_SOURCE,
+            GUARD,
+            "    if !memory.is_empty() && (memory.is_empty() || length != BLOCK) { return Err(io::Error::other(\"length\")); }",
+        )],
+        expected: crate::os::operand::LOCAL_USE,
+    },
+    Plant {
+        name: "archive_late_bound_shadow",
+        row: "linux-dontdump",
+        edits: &[replace(
+            DUMP_SOURCE,
+            GUARD,
+            "    let limit: usize = 1_000_000;\n    if length > limit { return Err(io::Error::other(\"length\")); }\n    let limit: usize = BLOCK;",
+        )],
+        expected: crate::os::operand::LOCAL_USE,
+    },
+    Plant {
+        name: "archive_compound_assignment",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            DOMAIN,
+            "    let mut domain: c_int = AF_INET6;\n    domain |= 0x400;",
+        )],
+        expected: crate::os::operand::TYPE_WITNESS,
+    },
+    Plant {
+        name: "archive_delayed_assignment",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            DOMAIN,
+            "    let domain: c_int;\n    domain = 2;",
+        )],
+        expected: crate::os::operand::TYPE_WITNESS,
+    },
+    Plant {
+        name: "archive_if_let_decoy",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            DOMAIN,
+            "    let domain: c_int = 2;\n    if let Some([domain, _]) = Some([AF_INET6, 0]) { _ = domain; }",
+        )],
+        expected: crate::os::operand::LOCAL_REBOUND,
+    },
+    Plant {
+        name: "archive_other_size_of",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            "const NAME_LENGTH: socklen_t = SOCKADDR_IN6_SIZE;",
+            "const NAME_LENGTH: socklen_t = core::mem::size_of::<sockaddr_in6>() as socklen_t;",
+        )],
+        expected: crate::os::operand::VALUE_PROOF,
+    },
+    Plant {
+        name: "archive_decoy_in_unsafe",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            "unsafe { abi::socket(domain, kind, protocol) }",
+            "unsafe { (domain, kind, protocol); abi::socket(domain, kind, protocol) }",
+        )],
+        expected: scan::BLOCK_BODY,
+    },
+    Plant {
+        name: "volatile_nonzero",
+        row: "mem-wipe",
+        edits: &[replace(
+            "src/mem_wipe.rs",
+            "write_volatile(byte, 0)",
+            "write_volatile(byte, 1)",
+        )],
+        expected: crate::os::operand::PREDICATE,
+    },
+    Plant {
+        name: "bits_missing_flag",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            "SOCK_DGRAM | SOCK_CLOEXEC",
+            "SOCK_DGRAM",
+        )],
+        expected: crate::os::operand::PREDICATE,
+    },
+];
+
+fn operand_cases(
+    root: &Path,
+    originals: &BTreeMap<PathBuf, String>,
+    inventory: &Inventory,
+    compiled: &Compiled,
+    output: &mut impl Write,
+) -> Result<usize, Error> {
+    operand_positives(root, output)?;
+    let (files, compiled) = planted_files(originals, &[], compiled)?;
+    let clean = compare(inventory, &files, &compiled);
+    if !clean.violations.is_empty() {
+        return Err(super::failure(
+            "operand cases, unplanted",
+            &clean.violations,
+        ));
+    }
+    production_operand_keys(&clean.records, &compiled)?;
+    let mut failures = Vec::new();
+    for plant in OPERAND_PLANTS {
+        let (files, built) = planted_files(originals, plant.edits, &compiled)?;
+        let changed = recorded(inventory, plant.row, &files);
+        let found = compare(&changed, &files, &built).violations;
+        let matching = operand_diagnostic(plant, inventory, &built, &found);
+        let message = match matching {
+            Some(problem) => format!("caught: {}: {problem}", plant.name),
+            None if found.is_empty() => {
+                failures.push(format!("{}: expected {}", plant.name, plant.expected));
+                format!("admitted: {}", plant.name)
+            }
+            None => {
+                failures.push(format!("{}: {:?}", plant.name, found));
+                format!(
+                    "unexpected: {}: {}",
+                    plant.name,
+                    found
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                )
+            }
+        };
+        writeln!(output, "{message}").map_err(Error::io("report check-os operand cases"))?;
+    }
+    for (name, from, to, subject) in [
+        (
+            "row23_send_missing_dontwait",
+            "const SEND_FLAGS: c_int = MSG_DONTWAIT;",
+            "const SEND_FLAGS: c_int = 0;",
+            "call sendto occurrence 1, operand 3, `arg(sendto, 3, eq(MSG_DONTWAIT))`",
+        ),
+        (
+            "row23_receive_missing_dontwait",
+            "const RECEIVE_FLAGS: c_int = MSG_DONTWAIT;",
+            "const RECEIVE_FLAGS: c_int = 0;",
+            "call recvmsg occurrence 1, operand 2, `arg(recvmsg, 2, eq(MSG_DONTWAIT))`",
+        ),
+    ] {
+        let problems = settled(root, &[replace("src/linux_rtnetlink.rs", from, to)])?;
+        let matching = problems.iter().find(|problem| {
+            problem.contains(subject)
+                && has_operand_location(
+                    problem,
+                    "src/linux_rtnetlink.rs",
+                    crate::os::operand::PREDICATE,
+                )
+        });
+        let message = match matching {
+            Some(problem) => format!("caught: {name}: {problem}"),
+            None if problems.is_empty() => {
+                failures.push(format!("{name}: expected a flag mismatch at {subject}"));
+                format!("admitted: {name}")
+            }
+            None => {
+                failures.push(format!("{name}: {problems:?}"));
+                format!("unexpected: {name}: {problems:?}")
+            }
+        };
+        writeln!(output, "{message}").map_err(Error::io("report check-os operand cases"))?;
+    }
+    if failures.is_empty() {
+        Ok(OPERAND_PLANTS.len() + 2)
+    } else {
+        Err(Error::self_test(CHECK, "operand plants", failures))
+    }
+}
+
+/// An operand plant must find the intended diagnostic on every target
+/// that builds the row. The two Part A reasons are source rules.
+fn operand_diagnostic<'a>(
+    plant: &Plant,
+    inventory: &Inventory,
+    built: &Compiled,
+    violations: &'a [Violation],
+) -> Option<&'a Violation> {
+    let file = plant.edits.first()?.file;
+    if matches!(
+        plant.expected,
+        crate::os::grammar::BINDING_SHADOWS | scan::BLOCK_BODY
+    ) {
+        return violations.iter().find(|problem| matches!(problem,
+            Violation::Rule { file: path, what, .. } if path == Path::new(file) && *what == plant.expected));
+    }
+    let operation = match (plant.row, plant.name) {
+        ("linux-dontdump", _) => "call madvise occurrence 1, operand 1,",
+        ("linux-udp6", "archive_other_size_of") => "call bind occurrence 1, operand 2,",
+        ("linux-udp6", "bits_missing_flag") => "call socket occurrence 1, operand 1,",
+        ("linux-udp6", _) => "call socket occurrence 1, operand 0,",
+        ("mem-wipe", _) => "write core::ptr::write_volatile occurrence 1, operand 1,",
+        _ => return None,
+    };
+    let row = inventory.rows.iter().find(|row| row.id == plant.row)?;
+    let mut targets: BTreeSet<_> = built
+        .keys()
+        .filter(|target| row.implemented_on(target))
+        .collect();
+    let mut first = None;
+    for problem in violations {
+        let Violation::Binding { id, target, what } = problem else {
+            return None;
+        };
+        if id != &row.id
+            || !what.contains(operation)
+            || !has_operand_location(what, file, plant.expected)
+            || !targets.remove(target)
+        {
+            return None;
+        }
+        first.get_or_insert(problem);
+    }
+    targets.is_empty().then_some(first).flatten()
+}
+
+fn has_operand_location(what: &str, file: &str, reason: &str) -> bool {
+    what.rsplit_once(" at ").is_some_and(|(_, location)| {
+        location
+            .strip_prefix(file)
+            .and_then(|location| location.strip_prefix(':'))
+            .and_then(|location| location.split_once(": "))
+            .is_some_and(|(position, why)| {
+                why == reason
+                    && position.split_once(':').is_some_and(|(line, column)| {
+                        line.parse::<usize>().is_ok_and(|line| line > 0)
+                            && column.parse::<usize>().is_ok_and(|column| column > 0)
+                    })
+            })
+    })
+}
+
+const OPERAND_FIXTURE: &[(&str, &str)] = &[
+    ("lib.rs.txt", "src/lib.rs"),
+    ("operand_fixture.rs.txt", "src/operand_fixture.rs"),
+    ("abi.rs.txt", "src/operand_fixture/abi.rs"),
+];
+
+fn scalar_fixture(root: &Path, edits: &[Edit]) -> Result<crate::os::Comparison, Error> {
+    let files = fixture(root, "operand-scalars", OPERAND_FIXTURE, edits)?;
+    let mut code = empty_code("operand_fixture");
+    code.constants.push("TARGET_VALUE".to_owned());
+    let inventory = Inventory {
+        rows: vec![Row {
+            number: "1".to_owned(),
+            id: "operand-fixture".to_owned(),
+            columns: [
+                "`targets(linux)`",
+                "`decl(atoms)`, `decl(aliased)`, `decl(bounded)`, `decl(choices)`, \
+                 `arg(atoms, 0, eq(core::sync::atomic::Ordering::SeqCst))`, \
+                 `arg(atoms, 1, eq(10))`, `arg(aliased, 0, eq(TARGET_VALUE))`, \
+                 `operand_type(aliased, every, core::ffi::c_long)`, \
+                 `arg(bounded, 0, at_least(0))`, `arg(bounded, 0, at_most(256))`, \
+                 `arg(bounded, 1, eq(12))`, `operand_type(bounded, after(0), core::ffi::c_int)`, \
+                 `arg(choices, 0, one_of(1, 3))`",
+                "`items(c_library)`",
+                "`items(C, unsafe)`",
+                "`call(atoms, 1)`, `call(aliased, 1)`, `call(bounded, 1)`, `call(choices, 1)`",
+            ]
+            .map(str::to_owned),
+            status: BTreeMap::from([(LINUX_GNU.to_owned(), Status::Implemented)]),
+            code: Some(record_of("operand-fixture", &code, &files)),
+        }],
+    };
+    let read = OPERAND_FIXTURE
+        .iter()
+        .map(|(_, path)| PathBuf::from(path))
+        .collect();
+    Ok(compare(
+        &inventory,
+        &files,
+        &BTreeMap::from([(LINUX_GNU.to_owned(), read)]),
+    ))
+}
+
+fn operand_positives(root: &Path, output: &mut impl Write) -> Result<(), Error> {
+    const CASE: &str = "scalar fixture proof records";
+    let compared = scalar_fixture(root, &[])?;
+    if !compared.violations.is_empty() {
+        return Err(super::failure(CASE, &compared.violations));
+    }
+    let expected = [
+        (
+            "integer_and_variant",
+            "call atoms",
+            &[
+                (0, "arg(atoms, 0, eq(core::sync::atomic::Ordering::SeqCst))"),
+                (1, "arg(atoms, 1, eq(10))"),
+            ][..],
+        ),
+        (
+            "target_constant_and_alias",
+            "call aliased",
+            &[
+                (0, "arg(aliased, 0, eq(TARGET_VALUE))"),
+                (0, "operand_type(aliased, every, core::ffi::c_long)"),
+            ][..],
+        ),
+        (
+            "local_scalar_and_refusal",
+            "call bounded",
+            &[
+                (0, "arg(bounded, 0, at_least(0))"),
+                (0, "arg(bounded, 0, at_most(256))"),
+                (1, "arg(bounded, 1, eq(12))"),
+                (1, "operand_type(bounded, after(0), core::ffi::c_int)"),
+            ][..],
+        ),
+        (
+            "exhaustive_enum_value_set",
+            "call choices",
+            &[(0, "arg(choices, 0, one_of(1, 3))")][..],
+        ),
+    ];
+    let mut wanted = BTreeSet::new();
+    for (function, operation, clauses) in expected {
+        let prefix =
+            format!("operand-fixture|{LINUX_GNU}|operand_fixture::{function}|{operation}|1");
+        wanted.insert(format!("{prefix}|-|-"));
+        wanted.extend(
+            clauses
+                .iter()
+                .map(|(index, clause)| format!("{prefix}|{index}|{clause}")),
+        );
+    }
+    expect_proof_keys(CASE, &compared.records, &wanted)?;
+    for (name, _, _) in expected {
+        writeln!(output, "passed: {name}").map_err(Error::io("report check-os operand cases"))?;
+    }
+    Ok(())
+}
+
+/// The slice's operation and clause keys, with target groups expanded on
+/// each lane. The group comes first, then row, function, operation,
+/// ordinal, operand index and clause.
+const PRODUCTION_OPERANDS: &str = "\
+linux|linux-clock|linux_clock::read|call clock_gettime|1|-|-
+linux|linux-clock|linux_clock::read|call clock_gettime|1|0|arg(clock_gettime, 0, one_of(CLOCK_BOOTTIME, CLOCK_MONOTONIC))
+linux|linux-dontdump|linux_dontdump::dont_dump|call madvise|1|-|-
+linux|linux-dontdump|linux_dontdump::dont_dump|call madvise|1|1|arg(madvise, 1, eq(65536))
+linux|linux-dontdump|linux_dontdump::dont_dump|call madvise|1|2|arg(madvise, 2, eq(MADV_DONTDUMP))
+linux_gnu|linux-fdpass|linux_fdpass::receive_message|call recvmsg|1|-|-
+linux_gnu|linux-fdpass|linux_fdpass::receive_message|call recvmsg|1|2|arg(recvmsg, 2, eq(MSG_CMSG_CLOEXEC))
+linux_gnu|linux-fdpass|linux_fdpass::send_message|call sendmsg|1|-|-
+linux_gnu|linux-fdpass|linux_fdpass::send_message|call sendmsg|1|2|arg(sendmsg, 2, eq(MSG_NOSIGNAL))
+linux|linux-mount|linux_mount::mount|call mount|1|-|-
+linux|linux-mount|linux_mount::mount|call mount|1|3|arg(mount, 3, bits(MS_NOSUID, MS_NODEV))
+linux|linux-random|linux_random::getrandom|call syscall|1|-|-
+linux|linux-random|linux_random::getrandom|call syscall|1|0|arg(syscall, 0, eq(SYS_getrandom))
+linux|linux-udp6|linux_udp6::bind_to|call bind|1|-|-
+linux|linux-udp6|linux_udp6::bind_to|call bind|1|2|arg(bind, 2, eq(size_of(sockaddr_in6)))
+linux|linux-udp6|linux_udp6::open|call socket|1|-|-
+linux|linux-udp6|linux_udp6::open|call socket|1|0|arg(socket, 0, eq(AF_INET6))
+linux|linux-udp6|linux_udp6::open|call socket|1|1|arg(socket, 1, bits(SOCK_DGRAM, SOCK_CLOEXEC))
+linux|linux-udp6|linux_udp6::open|call socket|1|2|arg(socket, 2, eq(0))
+linux|linux-udp6|linux_udp6::restrict|call setsockopt|1|-|-
+linux|linux-udp6|linux_udp6::restrict|call setsockopt|1|1|arg(setsockopt, 1, eq(IPPROTO_IPV6))
+linux|linux-udp6|linux_udp6::restrict|call setsockopt|1|2|arg(setsockopt, 2, eq(IPV6_V6ONLY))
+linux|linux-udp6|linux_udp6::restrict|call setsockopt|1|4|arg(setsockopt, 4, eq(size_of(core::ffi::c_int)))
+all|mem-wipe|mem_wipe::zero|write core::ptr::write_volatile|1|-|-
+all|mem-wipe|mem_wipe::zero|write core::ptr::write_volatile|1|1|arg(core::ptr::write_volatile, 1, eq(0))
+all|mem-wipe|mem_wipe::zero|write core::ptr::write_volatile|1|1|operand_type(core::ptr::write_volatile, 1, u8)
+linux|unix-nodump|unix_nodump::zero_core_limit|call setrlimit|1|-|-
+linux|unix-nodump|unix_nodump::zero_core_limit|call setrlimit|1|0|arg(setrlimit, 0, eq(RLIMIT_CORE))";
+
+fn production_operand_keys(
+    records: &[crate::os::operand::Record],
+    compiled: &Compiled,
+) -> Result<(), Error> {
+    const CASE: &str = "production scalar proof records";
+    let mut wanted = BTreeSet::new();
+    for entry in PRODUCTION_OPERANDS.lines() {
+        let Some((group, rest)) = entry.split_once('|') else {
+            return Err(Error::self_test(
+                CHECK,
+                CASE,
+                vec![format!("invalid entry {entry}")],
+            ));
+        };
+        let Some((row, subject)) = rest.split_once('|') else {
+            return Err(Error::self_test(
+                CHECK,
+                CASE,
+                vec![format!("invalid entry {entry}")],
+            ));
+        };
+        let targets = crate::os::contract::group(group).ok_or_else(|| {
+            Error::self_test(CHECK, CASE, vec![format!("unknown target group {group}")])
+        })?;
+        for &target in targets
+            .iter()
+            .filter(|target| compiled.contains_key(**target))
+        {
+            wanted.insert(format!("{row}|{target}|{subject}"));
+        }
+    }
+    expect_proof_keys(CASE, records, &wanted)
+}
+
+fn expect_proof_keys(
+    case: &'static str,
+    records: &[crate::os::operand::Record],
+    wanted: &BTreeSet<String>,
+) -> Result<(), Error> {
+    let mut held = BTreeSet::new();
+    for record in records {
+        if !held.insert(record.key()) {
+            return Err(Error::self_test(
+                CHECK,
+                case,
+                vec![format!("duplicate record {record}")],
+            ));
+        }
+    }
+    if *wanted != held {
+        return Err(Error::self_test(
+            CHECK,
+            case,
+            wanted
+                .difference(&held)
+                .map(|key| format!("missing {key}"))
+                .chain(
+                    held.difference(wanted)
+                        .map(|key| format!("unexpected {key}")),
+                )
+                .collect(),
         ));
     }
     Ok(())

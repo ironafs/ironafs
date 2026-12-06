@@ -1,0 +1,175 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::{Integer, Literal, Operand, Values, indices};
+use crate::abi::DataModel;
+use crate::rust_source::tokens_with_strings;
+use std::collections::BTreeSet;
+
+#[test]
+fn selectors_every_and_after_expand_actual_indices() {
+    let every = Operand::Name("every".to_owned());
+    let after = Operand::Clause(super::Clause {
+        name: "after".to_owned(),
+        operands: vec![Operand::Number(0)],
+    });
+    assert_eq!(indices(Some(&every), 4), Some(0..4));
+    assert_eq!(indices(Some(&after), 4), Some(1..4));
+    assert_eq!(indices(Some(&after), 1), None);
+    assert_eq!(indices(Some(&every), 0), None);
+    assert_eq!(indices(Some(&Operand::Number(u64::MAX)), 4), None);
+}
+
+#[test]
+fn literal_signed_endpoint_and_target_width_are_checked() {
+    let scalar = Integer::of("core::ffi::c_long", DataModel::Lp64).unwrap();
+    let narrower = Integer::of("core::ffi::c_long", DataModel::Llp64).unwrap();
+    let tokens = tokens_with_strings("-0x8000_0000_0000_0000i64").unwrap();
+    let literal = Literal::read(&tokens).unwrap();
+    assert_eq!(literal.value(scalar), Some(i128::from(i64::MIN)));
+    assert_eq!(literal.value(narrower), None);
+    assert!(Integer::of("core::ffi::c_char", DataModel::Lp64).is_none());
+}
+
+#[test]
+fn value_set_when_narrowed_keeps_noncontiguous_members() {
+    let mut values = Values::Set(BTreeSet::from([1, 3, 6]));
+    assert!(values.narrow(2, 6));
+    assert!(values.included_in(&BTreeSet::from([3, 6])));
+    assert!(!values.contains(4));
+    assert!(!values.narrow(4, 5));
+}
+
+#[test]
+fn call_trailing_dropped_literal_preserves_its_operand_position() {
+    let file = super::CrateFile::read(
+        "src/site.rs".into(),
+        r#"
+fn site() {
+    #[expect(unsafe_code, reason = "site")]
+    let () = unsafe { f(2i32, b'x') };
+}
+"#,
+    )
+    .unwrap();
+    let site = file.scan.sites.first().unwrap();
+    let span = site.call.as_ref().unwrap();
+    assert_eq!(span.arguments.len(), 2);
+    let function = super::enclosing(&file, site.at).unwrap();
+    let call = super::Call::read(&file, function, site.at, span).unwrap();
+    let fault = with_reader(&file, |reader| {
+        reader.atom(&call, span.arguments[1], false).err().unwrap()
+    });
+    assert_eq!(fault.reason, super::OPERAND_FORM);
+}
+
+#[test]
+fn binding_walk_when_patterns_and_closures_rebind_records_each_name() {
+    let source = r#"
+fn site() {
+    let length: i32 = 1;
+    for length in [2] { f(length); }
+    f(|length| g(length));
+    match choice { length => f(length), }
+    #[expect(unsafe_code, reason = "site")]
+    let () = unsafe { f(length) };
+}
+"#;
+    let file = super::CrateFile::read("src/site.rs".into(), source).unwrap();
+    let site = file.scan.sites.first().unwrap();
+    let function = super::enclosing(&file, site.at).unwrap();
+    let call = super::Call::read(&file, function, site.at, site.call.as_ref().unwrap()).unwrap();
+    let lines: Vec<_> = call
+        .bindings("length")
+        .iter()
+        .map(|at| file.tokens[*at].line)
+        .collect();
+    assert_eq!(lines, [3, 4, 5, 6]);
+}
+
+#[test]
+fn refusal_endpoints_one_step_outside_fail_the_bound() {
+    for (lower, upper, predicate, limit) in
+        [("-2", "257", "at_least", 0), ("-1", "258", "at_most", 256)]
+    {
+        let file = super::CrateFile::read(
+            "src/site.rs".into(),
+            &format!(
+                r#"
+fn site(input: i32) -> i32 {{
+    let length: i32 = identity(input);
+    if length <= {lower} || length >= {upper} {{ return 1; }}
+    #[expect(unsafe_code, reason = "site")]
+    let () = unsafe {{ f(length) }};
+    0
+}}
+"#,
+            ),
+        )
+        .unwrap();
+        let clause = super::Clause {
+            name: "arg".to_owned(),
+            operands: vec![
+                Operand::Name("f".to_owned()),
+                Operand::Number(0),
+                Operand::Clause(super::Clause {
+                    name: predicate.to_owned(),
+                    operands: vec![Operand::Number(limit)],
+                }),
+            ],
+        };
+        assert_eq!(check_operand(&file, &clause), Err(super::PREDICATE));
+    }
+}
+
+#[test]
+fn operand_type_same_width_primitive_fails_the_ffi_endpoint() {
+    let file = super::CrateFile::read(
+        "src/site.rs".into(),
+        r#"
+fn site() {
+    let number: i64 = 46;
+    #[expect(unsafe_code, reason = "site")]
+    let () = unsafe { f(number) };
+}
+"#,
+    )
+    .unwrap();
+    let clause = super::Clause {
+        name: "operand_type".to_owned(),
+        operands: vec![
+            Operand::Name("f".to_owned()),
+            Operand::Number(0),
+            Operand::Name("core::ffi::c_long".to_owned()),
+        ],
+    };
+    assert_eq!(check_operand(&file, &clause), Err(super::PREDICATE));
+}
+
+#[track_caller]
+fn check_operand(file: &super::CrateFile, clause: &super::Clause) -> Result<(), &'static str> {
+    let site = file.scan.sites.first().unwrap();
+    let span = site.call.as_ref().unwrap();
+    let function = super::enclosing(file, site.at).unwrap();
+    let call = super::Call::read(file, function, site.at, span).unwrap();
+    with_reader(file, |reader| {
+        let fact = reader.atom(&call, span.arguments[0], false).unwrap();
+        reader.meets(file, clause, &fact)
+    })
+}
+
+fn with_reader<T>(file: &super::CrateFile, check: impl FnOnce(&super::Reader<'_, '_>) -> T) -> T {
+    let code = crate::os::self_test::empty_fixture_code("site");
+    let modules = super::Modules::new(
+        "x86_64-unknown-linux-gnu",
+        [(file.path.as_path(), &file.scan.facts, super::Class::Row)],
+        BTreeSet::new(),
+    );
+    check(&super::Reader {
+        row: "site",
+        target: "x86_64-unknown-linux-gnu",
+        code: &code,
+        files: &[file],
+        modules: &modules,
+    })
+}

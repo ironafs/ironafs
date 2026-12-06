@@ -28,8 +28,9 @@ use std::path::Path;
 use super::contract::{Clause, Column, Contract, Operand, origins};
 use super::grammar::Def;
 use super::inventory::Code;
+use super::operand::{self, Reader, Record};
 use super::resolve::{Class, Listed, Modules, Target, listed, module_path, normal};
-use super::scan::{Scan, SiteKind};
+use super::scan::{Scan, Site, SiteKind};
 
 #[cfg(test)]
 mod tests;
@@ -39,7 +40,7 @@ mod tests;
 pub(crate) struct Observed<'a> {
     /// The file, relative to the crate.
     pub(crate) file: &'a Path,
-    pub(crate) kind: &'a SiteKind,
+    pub(crate) site: &'a Site,
 }
 
 /// One file a target compiles, with what it holds and whether it is a
@@ -89,11 +90,22 @@ pub(crate) fn problems(
     sites: &[Observed<'_>],
     modules: &Modules<'_>,
 ) -> Vec<String> {
+    checked(contract, target, sites, modules, None)
+}
+
+/// Compare operation identities once, then apply the selected operand obligations.
+pub(crate) fn checked(
+    contract: &Contract,
+    target: &str,
+    sites: &[Observed<'_>],
+    modules: &Modules<'_>,
+    operands: Option<(&Reader<'_, '_>, &mut Vec<Record>)>,
+) -> Vec<String> {
     let mut found = coverage_problems(contract, target);
     let declared: Vec<&str> = contract.declarations(target);
     let mut held: BTreeSet<&str> = BTreeSet::new();
     for site in sites {
-        let SiteKind::Extern { abi, link, items } = site.kind else {
+        let SiteKind::Extern { abi, link, items } = &site.site.kind else {
             continue;
         };
         if items.is_empty() {
@@ -136,6 +148,11 @@ pub(crate) fn problems(
     }
     found.extend(count_problems(&required, &identities));
     found.extend(arity_problems(contract, target, &identities));
+    if let Some((reader, records)) = operands
+        && found.is_empty()
+    {
+        reader.check(contract, &identities, &mut found, records);
+    }
     found
 }
 
@@ -316,7 +333,7 @@ fn link_problems(contract: &Contract, target: &str, link: Option<&str>) -> Vec<S
 pub(crate) fn declared_paths(sites: &[Observed<'_>]) -> BTreeMap<String, String> {
     let mut paths = BTreeMap::new();
     for site in sites {
-        let SiteKind::Extern { items, .. } = site.kind else {
+        let SiteKind::Extern { items, .. } = &site.site.kind else {
             continue;
         };
         let Some(module) = module_path(site.file) else {
@@ -345,6 +362,16 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
+    pub(crate) fn verb(self) -> &'static str {
+        match self {
+            Self::Call => "call",
+            Self::Read => "read",
+            Self::Adopt => "adopt",
+            Self::Write => "write",
+            Self::Impl => "impl",
+        }
+    }
+
     /// `count` sites of this kind, in words.
     fn counted(self, count: u64) -> String {
         let noun = match self {
@@ -430,7 +457,7 @@ fn identity(
     decls: &BTreeMap<String, String>,
     required: &BTreeMap<(Kind, String), u64>,
 ) -> Result<Option<(Kind, String)>, String> {
-    match site.kind {
+    match &site.site.kind {
         SiteKind::Block { operation, .. } => {
             let resolved = modules.resolve(operation, site.file).map_err(|why| {
                 format!("holds a block of `{operation}`, whose path does not resolve: {why}")
@@ -632,7 +659,7 @@ fn arity_problems(
             continue;
         };
         for (site, (kind, name)) in identities {
-            let SiteKind::Block { arguments, .. } = site.kind else {
+            let SiteKind::Block { arguments, .. } = &site.site.kind else {
                 continue;
             };
             if *kind == Kind::Call && name == declaration {
@@ -1127,7 +1154,11 @@ pub(crate) const OPERAND: &str = "operand predicate not yet checked (Part B, #34
 // reviewed, consumer_scope) and the automatic source rules.
 // TODO(#348): check the operand predicates, the roles and the guarded
 // returns.
-pub(crate) fn unchecked(contract: &Contract, target: &str) -> Vec<(String, &'static str)> {
+pub(crate) fn unchecked(
+    row: &str,
+    contract: &Contract,
+    target: &str,
+) -> Vec<(String, &'static str)> {
     let mut found = Vec::new();
     for clause in contract.on(Column::Targets, target) {
         if clause.name == "consumer_scope" {
@@ -1138,7 +1169,11 @@ pub(crate) fn unchecked(contract: &Contract, target: &str) -> Vec<(String, &'sta
         let reason = match clause.name.as_str() {
             "proof" => EVIDENCE,
             "source_proof" => SOURCE_RULE,
-            "arg" | "pointee" | "operand_type" => OPERAND,
+            "arg" | "pointee" | "operand_type"
+                if !operand::enforces(row, contract, target, clause) =>
+            {
+                OPERAND
+            }
             _ => continue,
         };
         found.push((clause.to_string(), reason));

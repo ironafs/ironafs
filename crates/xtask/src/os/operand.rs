@@ -1,0 +1,1580 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Operand proofs from the complete source spans of resolved site calls.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::Path;
+
+use super::CrateFile;
+use super::binding::{Kind, Observed};
+use super::contract::{Clause, Column, Contract, Operand};
+use super::grammar::{self, Def, Item, Shape, Span};
+use super::inventory::Code;
+use super::resolve::{self, Class, Listed, Modules, Resolved, Target};
+use super::scan::{CallSpan, plain_path};
+use crate::abi::{self, CType, DataModel};
+use crate::rust_source::{Token, closing, ident, integer_literal, punct};
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) const CALL_FORM: &str = "call is outside the admitted outer statement forms";
+pub(crate) const OPERAND_FORM: &str = "operand is outside the admitted atom forms";
+pub(crate) const TYPE_WITNESS: &str = "no admitted type witness";
+pub(crate) const VALUE_PROOF: &str = "no admitted value proof";
+pub(crate) const LOCAL_REBOUND: &str = "proof local is rebound";
+pub(crate) const LOCAL_USE: &str = "proof local has an unadmitted use";
+pub(crate) const REFUSAL_WINDOW: &str = "statement after refusal is outside the admitted forms";
+pub(crate) const EMPTY_BOUND: &str = "refusals leave no representable operand value";
+pub(crate) const SELECTOR: &str = "operand selector is empty, out of range or overflows";
+pub(crate) const ABI_IDENTITY: &str = "no unique applicable ABI declaration";
+pub(crate) const PREDICATE: &str = "proved operand does not meet the clause";
+
+const VOLATILE: &str = "core::ptr::write_volatile";
+const MAX_DECLARATIONS: usize = 16;
+
+/// Which restrictions belong to this reader. Use the same selection for
+/// checking a clause and for deciding whether to report a gap.
+pub(crate) fn enforces(row: &str, contract: &Contract, target: &str, clause: &Clause) -> bool {
+    let Some(operation) = clause.name_at(0) else {
+        return false;
+    };
+    if !matches!(clause.name.as_str(), "arg" | "operand_type")
+        || contract
+            .on(Column::Foreign, target)
+            .into_iter()
+            .any(|term| term.name == "safe_call" && term.name_at(0) == Some(operation))
+        || contract.on(Column::Counts, target).into_iter().any(|term| {
+            matches!(term.name.as_str(), "call" | "read" | "adopt")
+                && term.operands.len() >= 3
+                && term.name_at(1) == Some(operation)
+        })
+    {
+        return false;
+    }
+    if clause
+        .clause_at(2)
+        .is_some_and(|predicate| matches!(predicate.name.as_str(), "null" | "non_null"))
+    {
+        return false;
+    }
+    // The remaining arguments of this variadic call are the array helper's
+    // outputs. The grouped type obligation includes all seven operands.
+    let helper_clause = match (clause.name.as_str(), clause.operands.get(1)) {
+        ("arg", Some(Operand::Number(2 | 3))) => true,
+        ("operand_type", Some(Operand::Name(selector))) => selector == "every",
+        _ => false,
+    };
+    !(array_call(row, operation) && helper_clause)
+}
+
+fn array_call(row: &str, operation: &str) -> bool {
+    row == "linux-random" && operation == "syscall"
+}
+
+/// A proved operation or selected operand clause on one target.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Record {
+    pub(crate) row: String,
+    pub(crate) target: String,
+    pub(crate) function: String,
+    pub(crate) operation: String,
+    pub(crate) ordinal: usize,
+    pub(crate) subject: Option<usize>,
+    pub(crate) clause: Option<String>,
+    pub(crate) proof: &'static str,
+    pub(crate) location: String,
+}
+
+impl Record {
+    pub(crate) fn key(&self) -> String {
+        let subject = self
+            .subject
+            .map_or_else(|| "-".to_owned(), |index| index.to_string());
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}",
+            self.row,
+            self.target,
+            self.function,
+            self.operation,
+            self.ordinal,
+            subject,
+            self.clause.as_deref().unwrap_or("-")
+        )
+    }
+}
+
+impl fmt::Display for Record {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}|{}|{}", self.key(), self.proof, self.location)
+    }
+}
+
+/// Target-selected source and the row's contract with the ABI check.
+pub(crate) struct Reader<'a, 'm> {
+    pub(crate) row: &'a str,
+    pub(crate) target: &'a str,
+    pub(crate) code: &'a Code,
+    pub(crate) files: &'a [&'a CrateFile],
+    pub(crate) modules: &'a Modules<'m>,
+}
+
+impl Reader<'_, '_> {
+    pub(crate) fn check(
+        &self,
+        contract: &Contract,
+        identities: &[(&Observed<'_>, (Kind, String))],
+        problems: &mut Vec<String>,
+        records: &mut Vec<Record>,
+    ) {
+        let clauses: Vec<_> = contract
+            .on(Column::Foreign, self.target)
+            .into_iter()
+            .filter(|clause| enforces(self.row, contract, self.target, clause))
+            .collect();
+        let seen: BTreeSet<_> = identities
+            .iter()
+            .map(|(_, (_, operation))| operation.as_str())
+            .collect();
+        for clause in &clauses {
+            if clause
+                .name_at(0)
+                .is_some_and(|name| !seen.contains(resolve::normal(name).as_str()))
+            {
+                problems.push(format!(
+                    "has no resolved occurrence for operand clause `{clause}`"
+                ));
+            }
+        }
+        let mut ordinals = BTreeMap::new();
+        for (site, (kind, operation)) in identities {
+            let applicable: Vec<_> = clauses
+                .iter()
+                .copied()
+                .filter(|clause| {
+                    clause
+                        .name_at(0)
+                        .is_some_and(|name| resolve::normal(name) == *operation)
+                })
+                .collect();
+            if applicable.is_empty() {
+                continue;
+            }
+            let Some(file) = self
+                .files
+                .iter()
+                .copied()
+                .find(|file| file.path == site.file)
+            else {
+                problems.push(format!("cannot find the source file of `{operation}`"));
+                continue;
+            };
+            let function = enclosing(file, site.site.at);
+            let name = function
+                .and_then(|item| item.name.as_deref())
+                .unwrap_or("<unknown>");
+            let module = resolve::module_path(&file.path).unwrap_or_default();
+            let qualified = if module.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{module}::{name}")
+            };
+            let operation_label = format!("{} {operation}", kind.verb());
+            let ordinal = ordinals
+                .entry((qualified.clone(), operation_label.clone()))
+                .or_insert(0);
+            *ordinal += 1;
+            let full_label = format!("{qualified}, {operation_label} occurrence {ordinal}");
+            let call = function
+                .zip(site.site.call.as_ref())
+                .and_then(|(function, span)| Call::read(file, function, site.site.at, span));
+            let Some(call) = call else {
+                problems.push(format!(
+                    "{} at {}: {CALL_FORM}",
+                    full_label,
+                    file.location(site.site.at)
+                ));
+                continue;
+            };
+            let record = |subject, clause, proof, at| Record {
+                row: self.row.to_owned(),
+                target: self.target.to_owned(),
+                function: qualified.clone(),
+                operation: operation_label.clone(),
+                ordinal: *ordinal,
+                subject,
+                clause,
+                proof,
+                location: file.location(at),
+            };
+            match self.prove_call(&call, applicable, &full_label, operation, record) {
+                Ok(proved) => records.extend(proved),
+                Err(faults) => problems.extend(faults),
+            }
+        }
+    }
+
+    fn prove_call(
+        &self,
+        call: &Call<'_>,
+        applicable: Vec<&Clause>,
+        full_label: &str,
+        operation: &str,
+        record: impl Fn(Option<usize>, Option<String>, &'static str, usize) -> Record,
+    ) -> Result<Vec<Record>, Vec<String>> {
+        let file = call.file;
+        let mut selected = BTreeMap::<usize, Vec<&Clause>>::new();
+        let mut problems = Vec::new();
+        let mut records = Vec::new();
+        for clause in applicable {
+            if let Some(indices) = indices(clause.operands.get(1), call.span.arguments.len()) {
+                for index in indices {
+                    selected.entry(index).or_default().push(clause);
+                }
+            } else {
+                problems.push(format!(
+                    "{full_label}, `{clause}` at {}: {SELECTOR}",
+                    file.location(call.span.callee.0)
+                ));
+            }
+        }
+        let mut byte_pointer = false;
+        let mut deferred = false;
+        for (index, &span) in call.span.arguments.iter().enumerate() {
+            let clauses = selected.get(&index).map_or(&[][..], Vec::as_slice);
+            let fail = |clause: Option<&Clause>, fault: Fault| {
+                let clause = clause.map_or_else(|| "type witness".to_owned(), ToString::to_string);
+                format!(
+                    "{full_label}, operand {index}, `{clause}` at {}: {}",
+                    file.location(fault.at),
+                    fault.reason
+                )
+            };
+            if array_call(self.row, operation)
+                && (1..=6).contains(&index)
+                && clauses.is_empty()
+                && call.array_output_name(span)
+            {
+                deferred = true;
+                continue;
+            }
+            let fact = self.atom(
+                call,
+                span,
+                operation == VOLATILE && index == 1 && byte_pointer,
+            );
+            if index == 0 {
+                byte_pointer = fact.as_ref().is_ok_and(|fact| {
+                    matches!(&fact.ty, Type::Pointer { mutable: true, to }
+                        if matches!(to.as_ref(), Type::Named(name) if name == "u8"))
+                });
+            }
+            match fact {
+                Err(fault) => {
+                    problems.push(fail(clauses.first().copied(), fault));
+                }
+                Ok(fact) => {
+                    for clause in clauses {
+                        match self.meets(file, clause, &fact) {
+                            Ok(()) => records.push(record(
+                                Some(index),
+                                Some(clause.to_string()),
+                                fact.proof,
+                                span.0,
+                            )),
+                            Err(reason) => {
+                                problems.push(fail(Some(clause), Fault::at(span.0, reason)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        let proof = if deferred {
+            "call form with deferred operands"
+        } else {
+            "closed call"
+        };
+        records.insert(0, record(None, None, proof, call.span.callee.0));
+        Ok(records)
+    }
+
+    fn file_in(&self, module: &str) -> Option<&CrateFile> {
+        self.files
+            .iter()
+            .copied()
+            .find(|file| resolve::module_path(&file.path).as_deref() == Some(module))
+    }
+
+    fn declaration(&self, resolved: &Resolved) -> Option<(&CrateFile, &Item)> {
+        let Target::Item { module, name, .. } = &resolved.target else {
+            return None;
+        };
+        let file = self.file_in(module)?;
+        let item = file
+            .scan
+            .facts
+            .parsed
+            .items
+            .iter()
+            .find(|item| item.name.as_ref() == Some(name))?;
+        Some((file, item))
+    }
+
+    fn abi_files(&self) -> impl Iterator<Item = &CrateFile> {
+        self.files
+            .iter()
+            .copied()
+            .filter(|file| super::in_module_directory(&file.path, &self.code.module))
+    }
+
+    /// Resolve a C name through the declarations that check-abi selects.
+    fn abi_item(&self, name: &str, kind: &grammar::Kind) -> Option<Resolved> {
+        let mut files = self
+            .abi_files()
+            .filter(|file| file.scan.facts.defined.contains_key(name));
+        let file = files.next()?;
+        if files.next().is_some() {
+            return None;
+        }
+        let resolved = self.modules.resolve(name, &file.path).ok()?;
+        let (defined, item) = self.declaration(&resolved)?;
+        (defined.path == file.path && &item.kind == kind).then_some(resolved)
+    }
+
+    fn read_type(&self, file: &CrateFile, span: Span, depth: usize) -> Option<Type> {
+        if depth >= MAX_DECLARATIONS {
+            return None;
+        }
+        let (start, end) = span;
+        match punct(file.tokens.get(start)) {
+            Some('*') => {
+                let mutable = match word(&file.tokens, start + 1)? {
+                    "mut" => true,
+                    "const" => false,
+                    _ => return None,
+                };
+                let to = self.read_type(file, (start + 2, end), depth + 1)?;
+                if matches!(to, Type::Reference { .. })
+                    || matches!(&to, Type::Named(name) if name == "core::ffi::CStr")
+                {
+                    return None;
+                }
+                return Some(Type::Pointer {
+                    mutable,
+                    to: Box::new(to),
+                });
+            }
+            Some('&') => {
+                let mutable = word(&file.tokens, start + 1) == Some("mut");
+                let to =
+                    self.read_type(file, (start + 1 + usize::from(mutable), end), depth + 1)?;
+                return Some(Type::Reference {
+                    mutable,
+                    to: Box::new(to),
+                });
+            }
+            _ => {}
+        }
+        let path = path_at(&file.tokens, span)?;
+        self.named_type(file, &path, depth)
+    }
+
+    fn named_type(&self, file: &CrateFile, path: &str, depth: usize) -> Option<Type> {
+        let resolved = self.modules.resolve(path, &file.path).ok()?;
+        self.resolved_type(resolved, depth)
+    }
+
+    fn resolved_type(&self, resolved: Resolved, depth: usize) -> Option<Type> {
+        match &resolved.target {
+            Target::Item { def: Def::Type, .. } => {
+                let (file, item) = self.declaration(&resolved)?;
+                if item.generics.is_some() || !unconditional(file, &item.attrs) {
+                    return None;
+                }
+                let start = item.keyword + 2;
+                (punct(file.tokens.get(start)) == Some('=')).then_some(())?;
+                self.read_type(file, (start + 1, item.end - 1), depth + 1)
+            }
+            Target::Item {
+                def: Def::Enum(_), ..
+            } if self.unit_enum(&resolved).is_some() => Some(Type::Enum(resolved.path)),
+            Target::Item {
+                def: Def::Struct(Shape::Braced),
+                ..
+            } => {
+                let (file, item) = self.declaration(&resolved)?;
+                (item.generics.is_none()
+                    && super::in_module_directory(&file.path, &self.code.module)
+                    && Self::repr_c(file, item))
+                .then_some(Type::Struct(resolved.path))
+            }
+            Target::Primitive if abi::scalar(&resolved.path, self.model()).is_some() => {
+                Some(Type::Named(resolved.path))
+            }
+            Target::External
+                if resolved
+                    .path
+                    .strip_prefix("core::ffi::")
+                    .is_some_and(|name| {
+                        name == "c_void"
+                            || (name.starts_with("c_") && abi::scalar(name, self.model()).is_some())
+                    }) =>
+            {
+                Some(Type::Named(resolved.path))
+            }
+            Target::External
+                if matches!(resolved.path.as_str(), "core::ffi::CStr" | "std::ffi::CStr") =>
+            {
+                Some(Type::Named("core::ffi::CStr".to_owned()))
+            }
+            Target::External
+                if resolve::listed(&resolved.path) == Some(Listed::Type)
+                    && resolved.path == "core::sync::atomic::Ordering" =>
+            {
+                Some(Type::Enum(resolved.path))
+            }
+            _ => None,
+        }
+    }
+
+    fn repr_c(file: &CrateFile, item: &Item) -> bool {
+        unconditional(file, &item.attrs)
+            && item
+                .attrs
+                .iter()
+                .filter(|attr| word(&file.tokens, attr.open + 1) == Some("repr"))
+                .map(|attr| {
+                    grammar::text(
+                        file.tokens
+                            .get(attr.open + 1..attr.close)
+                            .unwrap_or_default(),
+                    )
+                })
+                .eq(["repr(C)".to_owned()])
+    }
+
+    fn unit_enum<'a>(&'a self, resolved: &'a Resolved) -> Option<&'a BTreeMap<String, Shape>> {
+        let Target::Item {
+            def: Def::Enum(variants),
+            ..
+        } = &resolved.target
+        else {
+            return None;
+        };
+        let (file, item) = self.declaration(resolved)?;
+        let details = file.scan.facts.enum_variants.get(&item.start)?;
+        (details.complete
+            && item.generics.is_none()
+            && unconditional(file, &item.attrs)
+            && details
+                .variant_attrs
+                .values()
+                .all(|attrs| unconditional(file, attrs))
+            && variants.values().all(|shape| *shape == Shape::Unit))
+        .then_some(variants)
+    }
+
+    fn model(&self) -> DataModel {
+        DataModel::of(self.target)
+    }
+
+    fn scalar(&self, ty: &Type) -> Option<Integer> {
+        let Type::Named(path) = ty else { return None };
+        Integer::of(path, self.model())
+    }
+
+    fn constant(&self, resolved: &Resolved, depth: usize) -> Option<(Type, Option<i128>)> {
+        if depth >= MAX_DECLARATIONS
+            || !matches!(
+                resolved.target,
+                Target::Item {
+                    def: Def::Const,
+                    ..
+                }
+            )
+        {
+            return None;
+        }
+        let (file, item) = self.declaration(resolved)?;
+        if self.modules.class_of(&file.path) != Some(Class::Row)
+            || !unconditional(file, &item.attrs)
+        {
+            return None;
+        }
+        let (equals, end) = item.initializer?;
+        (punct(file.tokens.get(item.keyword + 2)) == Some(':')).then_some(())?;
+        let ty = self.read_type(file, (item.keyword + 3, equals), depth + 1)?;
+        let value = self
+            .scalar(&ty)
+            .and_then(|scalar| self.expression(file, (equals + 1, end), scalar, depth + 1));
+        Some((ty, value))
+    }
+
+    fn expression(
+        &self,
+        file: &CrateFile,
+        span: Span,
+        scalar: Integer,
+        depth: usize,
+    ) -> Option<i128> {
+        let tokens = file.tokens.get(span.0..span.1)?;
+        let terms = tokens.split(|token| punct(Some(token)) == Some('|'));
+        let value = terms
+            .map(|term| {
+                let atoms = term.split(|token| punct(Some(token)) == Some('*'));
+                let mut values = atoms.map(|atom| self.integer_atom(file, atom, scalar, depth));
+                let first = values.next()??;
+                values.try_fold(first, |product, value| {
+                    scalar.in_range(product.checked_mul(value?)?)
+                })
+            })
+            .try_fold(0, |bits, term| scalar.in_range(bits | term?))?;
+        Some(value)
+    }
+
+    fn integer_atom(
+        &self,
+        file: &CrateFile,
+        tokens: &[Token],
+        scalar: Integer,
+        depth: usize,
+    ) -> Option<i128> {
+        if let Some(literal) = Literal::read(tokens) {
+            return literal.value(scalar);
+        }
+        let path = path_at(tokens, (0, tokens.len()))?;
+        let resolved = self.modules.resolve(&path, &file.path).ok()?;
+        let (ty, value) = self.constant(&resolved, depth)?;
+        (self.scalar(&ty)?.rust == scalar.rust).then_some(value?)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Type {
+    Named(String),
+    Enum(String),
+    Struct(String),
+    Pointer { mutable: bool, to: Box<Self> },
+    Reference { mutable: bool, to: Box<Self> },
+}
+
+impl Type {
+    fn by_value(&self) -> bool {
+        match self {
+            Self::Named(name) => !matches!(name.as_str(), "core::ffi::c_void" | "core::ffi::CStr"),
+            Self::Enum(_) | Self::Pointer { .. } => true,
+            Self::Struct(_) | Self::Reference { .. } => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Integer {
+    rust: &'static str,
+    min: i128,
+    max: i128,
+}
+
+impl Integer {
+    fn of(path: &str, model: DataModel) -> Option<Self> {
+        let name = path.rsplit("::").next()?;
+        let (_, bytes) = abi::scalar(name, model)?;
+        let unsigned = abi::unsigned(name)?;
+        let bits = bytes.checked_mul(8)?;
+        let rust = match (name, bytes, unsigned) {
+            ("usize", _, _) => "usize",
+            ("isize", _, _) => "isize",
+            (_, 1, false) => "i8",
+            (_, 1, true) => "u8",
+            (_, 2, false) => "i16",
+            (_, 2, true) => "u16",
+            (_, 4, false) => "i32",
+            (_, 4, true) => "u32",
+            (_, 8, false) => "i64",
+            (_, 8, true) => "u64",
+            _ => return None,
+        };
+        let magnitude = 1_i128.checked_shl(u32::try_from(bits - usize::from(!unsigned)).ok()?)?;
+        Some(Self {
+            rust,
+            min: if unsigned { 0 } else { -magnitude },
+            max: magnitude - 1,
+        })
+    }
+
+    fn in_range(self, value: i128) -> Option<i128> {
+        (self.min..=self.max).contains(&value).then_some(value)
+    }
+}
+
+struct Literal<'a> {
+    magnitude: u128,
+    negative: bool,
+    suffix: Option<&'a str>,
+}
+
+impl<'a> Literal<'a> {
+    fn read(tokens: &'a [Token]) -> Option<Self> {
+        let (token, negative) = match tokens {
+            [token] => (token, false),
+            [sign, token] if punct(Some(sign)) == Some('-') => (token, true),
+            _ => return None,
+        };
+        let (magnitude, _, suffix) = integer_literal(ident(Some(token))?)?;
+        (!token.raw && !token.after_literal).then_some(Self {
+            magnitude,
+            negative,
+            suffix,
+        })
+    }
+
+    fn value(&self, scalar: Integer) -> Option<i128> {
+        if self.suffix.is_some_and(|suffix| suffix != scalar.rust)
+            || self.negative && scalar.min >= 0
+        {
+            return None;
+        }
+        let magnitude = i128::try_from(self.magnitude).ok()?;
+        scalar.in_range(if self.negative { -magnitude } else { magnitude })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Values {
+    Unknown,
+    Range { min: i128, max: i128 },
+    Set(BTreeSet<i128>),
+    Variant(String),
+}
+
+impl Values {
+    fn exact(value: i128) -> Self {
+        Self::Range {
+            min: value,
+            max: value,
+        }
+    }
+
+    fn narrow(&mut self, min: i128, max: i128) -> bool {
+        match self {
+            Self::Range {
+                min: low,
+                max: high,
+            } => {
+                *low = (*low).max(min);
+                *high = (*high).min(max);
+                low <= high
+            }
+            Self::Set(values) => {
+                values.retain(|value| (min..=max).contains(value));
+                !values.is_empty()
+            }
+            _ => false,
+        }
+    }
+
+    fn bounds(&self) -> Option<(i128, i128)> {
+        match self {
+            Self::Range { min, max } => Some((*min, *max)),
+            Self::Set(values) => Some((*values.first()?, *values.last()?)),
+            _ => None,
+        }
+    }
+
+    fn contains(&self, value: i128) -> bool {
+        match self {
+            Self::Range { min, max } => (*min..=*max).contains(&value),
+            Self::Set(values) => values.contains(&value),
+            _ => false,
+        }
+    }
+
+    fn included_in(&self, allowed: &BTreeSet<i128>) -> bool {
+        match self {
+            Self::Set(values) => values.is_subset(allowed),
+            Self::Range { min, max } => {
+                max.checked_sub(*min)
+                    .and_then(|span| span.checked_add(1))
+                    .and_then(|size| usize::try_from(size).ok())
+                    == Some(allowed.range(*min..=*max).count())
+            }
+            _ => false,
+        }
+    }
+}
+
+struct Fact {
+    ty: Type,
+    values: Values,
+    proof: &'static str,
+}
+
+#[derive(Debug)]
+struct Fault {
+    at: usize,
+    reason: &'static str,
+}
+
+impl Fault {
+    fn at(at: usize, reason: &'static str) -> Self {
+        Self { at, reason }
+    }
+}
+
+fn word(tokens: &[Token], at: usize) -> Option<&str> {
+    let token = tokens.get(at)?;
+    (!token.raw).then(|| ident(Some(token))).flatten()
+}
+
+fn path_at(tokens: &[Token], (start, end): Span) -> Option<String> {
+    if start >= end
+        || tokens
+            .get(start..end)?
+            .iter()
+            .any(|token| token.raw || token.after_literal)
+    {
+        return None;
+    }
+    let (path, after) = plain_path(tokens, start)?;
+    (after == end).then_some(path)
+}
+
+fn unconditional(file: &CrateFile, attrs: &[grammar::Attr]) -> bool {
+    attrs.iter().all(|attr| {
+        matches!(
+            word(&file.tokens, attr.open + 1),
+            Some("doc" | "derive" | "expect" | "repr")
+        )
+    })
+}
+
+fn enclosing(file: &CrateFile, at: usize) -> Option<&Item> {
+    file.scan.facts.parsed.items.iter().find(|item| {
+        item.kind == grammar::Kind::Fn
+            && item
+                .body
+                .is_some_and(|(open, close)| open < at && at < close)
+    })
+}
+
+fn indices(selector: Option<&Operand>, count: usize) -> Option<std::ops::Range<usize>> {
+    let range = match selector? {
+        Operand::Number(index) => {
+            let index = usize::try_from(*index).ok()?;
+            index..index.checked_add(1)?
+        }
+        Operand::Name(name) if name == "every" => 0..count,
+        Operand::Clause(after) if after.name == "after" => {
+            let [Operand::Number(index)] = after.operands.as_slice() else {
+                return None;
+            };
+            usize::try_from(*index).ok()?.checked_add(1)?..count
+        }
+        _ => return None,
+    };
+    (!range.is_empty() && range.end <= count).then_some(range)
+}
+
+struct Call<'a> {
+    file: &'a CrateFile,
+    function: &'a Item,
+    span: &'a CallSpan,
+    before: Vec<Span>,
+}
+
+impl<'a> Call<'a> {
+    fn read(
+        file: &'a CrateFile,
+        function: &'a Item,
+        at: usize,
+        span: &'a CallSpan,
+    ) -> Option<Self> {
+        let (open, close) = function.body?;
+        let tokens = &file.tokens;
+        if function.generics.is_some()
+            || function.params?.0 != function.keyword + 2
+            || function.vis != grammar::Vis::Private
+            || function
+                .attrs
+                .last()
+                .map_or(function.start, |attr| attr.close + 1)
+                != function.keyword
+            || closing(tokens, at + 1)? != span.end
+            || span.callee.0 != at + 2
+        {
+            return None;
+        }
+        let mut before = Vec::new();
+        let mut start = open + 1;
+        while start <= at {
+            let head = strip_attributes(tokens, start, close)?;
+            let bound = word(tokens, head) == Some("let")
+                && (head + 3 == at && file.grammar.binding_spans.contains(&(head + 1))
+                    || head + 4 == at
+                        && punct(tokens.get(head + 1)) == Some('(')
+                        && punct(tokens.get(head + 2)) == Some(')'))
+                && punct(tokens.get(at - 1)) == Some('=');
+            if (head == at && span.end + 1 == close)
+                || (bound && punct(tokens.get(span.end + 1)) == Some(';'))
+            {
+                if tokens
+                    .get(span.end)
+                    .is_some_and(|token| token.after_literal)
+                {
+                    return None;
+                }
+                return Some(Self {
+                    file,
+                    function,
+                    span,
+                    before,
+                });
+            }
+            let end = statement_end(tokens, head, close)?;
+            if end <= head || end > at {
+                return None;
+            }
+            before.push((head, end));
+            start = end;
+        }
+        None
+    }
+
+    fn bindings(&self, name: &str) -> Vec<usize> {
+        self.file
+            .grammar
+            .binding_spans
+            .range(self.function.keyword..self.function.end)
+            .copied()
+            .filter(|at| word(&self.file.tokens, *at) == Some(name))
+            .collect()
+    }
+
+    fn uses(
+        &self,
+        name: &str,
+        start: usize,
+        operand: usize,
+        admitted: &BTreeSet<usize>,
+    ) -> Result<(), Fault> {
+        self.uses_in(name, (start, operand), admitted)?;
+        self.uses_in(name, (operand + 1, self.span.end), admitted)
+    }
+
+    fn uses_in(
+        &self,
+        name: &str,
+        (start, end): Span,
+        admitted: &BTreeSet<usize>,
+    ) -> Result<(), Fault> {
+        if let Some(at) = (start..end)
+            .find(|at| ident(self.file.tokens.get(*at)) == Some(name) && !admitted.contains(at))
+        {
+            return Err(Fault::at(at, LOCAL_USE));
+        }
+        Ok(())
+    }
+
+    /// An argument in the deferred variadic tail still has to be a
+    /// single identifier bound by an outer let pattern before the call.
+    fn array_output_name(&self, (start, end): Span) -> bool {
+        let tokens = &self.file.tokens;
+        if start + 1 != end || tokens.get(end).is_some_and(|token| token.after_literal) {
+            return false;
+        }
+        let Some(name) = word(tokens, start) else {
+            return false;
+        };
+        let bindings = self.bindings(name);
+        let [binding] = bindings.as_slice() else {
+            return false;
+        };
+        self.before.iter().any(|&(start, end)| {
+            word(tokens, start) == Some("let")
+                && *binding > start
+                && grammar::first_at_depth(tokens, start + 1, end, &['='])
+                    .is_some_and(|equals| *binding < equals)
+        })
+    }
+
+    fn parameter(&self, at: usize) -> Option<Span> {
+        let (open, _) = self.function.params?;
+        self.file
+            .grammar
+            .parameter_spans
+            .get(&open)?
+            .iter()
+            .copied()
+            .find(|(start, end)| *start == at && at + 2 < *end)
+            .and_then(|(start, end)| {
+                (punct(self.file.tokens.get(start + 1)) == Some(':')).then_some((start + 2, end))
+            })
+    }
+
+    fn local(&self, at: usize) -> Option<(Local, usize)> {
+        let index = self.before.iter().position(|(start, _)| *start + 1 == at)?;
+        let local = Local::read(&self.file.tokens, *self.before.get(index)?)?;
+        Some((local, index))
+    }
+}
+
+/// The start of the statement after admitted outer attributes.
+fn strip_attributes(tokens: &[Token], mut at: usize, end: usize) -> Option<usize> {
+    while punct(tokens.get(at)) == Some('#') {
+        let attr = grammar::attribute(tokens, at)?;
+        if attr.inner || attr.close >= end || word(tokens, attr.open + 1) != Some("expect") {
+            return None;
+        }
+        at = attr.close + 1;
+    }
+    Some(at)
+}
+
+fn is_name(tokens: &[Token], at: usize) -> bool {
+    word(tokens, at)
+        .is_some_and(|name| name != "_" && !name.starts_with(|ch: char| ch.is_ascii_digit()))
+}
+
+/// Delimit a statement, skipping every nested delimiter group whole.
+/// Only an outer control expression or block can end without a semicolon.
+fn statement_end(tokens: &[Token], head: usize, limit: usize) -> Option<usize> {
+    let block = if punct(tokens.get(head)) == Some('{') {
+        Some(head)
+    } else if matches!(
+        word(tokens, head),
+        Some("if" | "while" | "for" | "loop" | "match" | "unsafe")
+    ) {
+        grammar::first_at_depth(tokens, head + 1, limit, &['{', ';'])
+            .filter(|open| punct(tokens.get(*open)) == Some('{'))
+    } else {
+        None
+    };
+    if let Some(open) = block {
+        let mut end = closing(tokens, open)? + 1;
+        while word(tokens, end) == Some("else") {
+            let open = if word(tokens, end + 1) == Some("if") {
+                grammar::first_at_depth(tokens, end + 2, limit, &['{'])?
+            } else {
+                end + 1
+            };
+            if punct(tokens.get(open)) != Some('{') {
+                return None;
+            }
+            end = closing(tokens, open)? + 1;
+        }
+        match punct(tokens.get(end)) {
+            Some(';') => return Some(end + 1),
+            Some(
+                '.' | '?' | '+' | '-' | '*' | '/' | '%' | '&' | '|' | '^' | '<' | '>' | '=' | '['
+                | '(',
+            ) => {}
+            _ if word(tokens, end) != Some("as") => return Some(end),
+            _ => {}
+        }
+    }
+    grammar::first_at_depth(tokens, head, limit, &[';']).map(|semi| semi + 1)
+}
+
+struct Local {
+    ty: Span,
+    init: Span,
+    end: usize,
+}
+
+impl Local {
+    fn read(tokens: &[Token], (start, end): Span) -> Option<Self> {
+        let name = start + 1;
+        let first = name + 2;
+        if word(tokens, start) != Some("let")
+            || !is_name(tokens, name)
+            || punct(tokens.get(name + 1)) != Some(':')
+            || punct(tokens.get(end - 1)) != Some(';')
+        {
+            return None;
+        }
+        let equals = grammar::first_at_depth(tokens, first, end - 1, &['='])?;
+        (first < equals && equals + 1 < end - 1).then_some(Self {
+            ty: (first, equals),
+            init: (equals + 1, end - 1),
+            end,
+        })
+    }
+}
+
+impl Reader<'_, '_> {
+    fn atom(&self, call: &Call<'_>, span: Span, infer_byte: bool) -> Result<Fact, Fault> {
+        let file = call.file;
+        let at = span.0;
+        if file
+            .tokens
+            .get(span.1)
+            .is_some_and(|token| token.after_literal)
+        {
+            return Err(Fault::at(at, OPERAND_FORM));
+        }
+        if let Some(literal) = file.tokens.get(at..span.1).and_then(Literal::read) {
+            let suffix = literal.suffix.or(infer_byte.then_some("u8"));
+            let ty = Type::Named(
+                suffix
+                    .ok_or_else(|| Fault::at(at, TYPE_WITNESS))?
+                    .to_owned(),
+            );
+            let value = self
+                .scalar(&ty)
+                .and_then(|scalar| literal.value(scalar))
+                .ok_or_else(|| Fault::at(at, VALUE_PROOF))?;
+            return Ok(Fact {
+                ty,
+                values: Values::exact(value),
+                proof: "integer",
+            });
+        }
+        let path = path_at(&file.tokens, span).ok_or_else(|| Fault::at(at, OPERAND_FORM))?;
+        if !path.contains("::") {
+            let bindings = call.bindings(&path);
+            if !bindings.is_empty() {
+                return self.local(call, at, &path, &bindings);
+            }
+        }
+        let resolved = self
+            .modules
+            .resolve(&path, &file.path)
+            .map_err(|_| Fault::at(at, TYPE_WITNESS))?;
+        if let Some((ty, value)) = self.constant(&resolved, 0)
+            && ty.by_value()
+        {
+            return Ok(Fact {
+                ty,
+                values: value.map_or(Values::Unknown, Values::exact),
+                proof: "constant",
+            });
+        }
+        if let Some(enum_path) = self.variant(&resolved) {
+            return Ok(Fact {
+                ty: Type::Enum(enum_path),
+                values: Values::Variant(resolved.path),
+                proof: "unit variant",
+            });
+        }
+        Err(Fault::at(at, TYPE_WITNESS))
+    }
+
+    fn variant(&self, resolved: &Resolved) -> Option<String> {
+        let (parent, _) = resolved.path.rsplit_once("::")?;
+        match &resolved.target {
+            Target::External
+                if resolve::listed(&resolved.path) == Some(Listed::Variant(Shape::Unit)) =>
+            {
+                Some(parent.to_owned())
+            }
+            Target::Variant(Shape::Unit) => {
+                let parent = self.modules.resolve(parent, Path::new("src/lib.rs")).ok()?;
+                self.unit_enum(&parent)?;
+                Some(parent.path)
+            }
+            _ => None,
+        }
+    }
+
+    fn local(
+        &self,
+        call: &Call<'_>,
+        operand: usize,
+        name: &str,
+        bindings: &[usize],
+    ) -> Result<Fact, Fault> {
+        let file = call.file;
+        let (declaration, previous) = match bindings {
+            [only] => (*only, None),
+            [first, second] if call.parameter(*first).is_some() => (*second, Some(*first)),
+            [_, second, ..] => return Err(Fault::at(*second, LOCAL_REBOUND)),
+            _ => return Err(Fault::at(operand, TYPE_WITNESS)),
+        };
+        if let Some(param) = call.parameter(declaration) {
+            let ty = self
+                .read_type(file, param, 0)
+                .filter(Type::by_value)
+                .ok_or_else(|| Fault::at(declaration, TYPE_WITNESS))?;
+            call.uses(name, param.1, operand, &BTreeSet::new())?;
+            return Ok(Fact {
+                ty,
+                values: Values::Unknown,
+                proof: "parameter type",
+            });
+        }
+        let (local, index) = call.local(declaration).ok_or_else(|| {
+            Fault::at(
+                declaration,
+                if previous.is_some() {
+                    LOCAL_REBOUND
+                } else {
+                    TYPE_WITNESS
+                },
+            )
+        })?;
+        let ty = self
+            .read_type(file, local.ty, 0)
+            .filter(Type::by_value)
+            .ok_or_else(|| Fault::at(declaration, TYPE_WITNESS))?;
+        if let Some(previous) = previous {
+            self.pointer_shadow(call, previous, declaration, name, &local, &ty)?;
+        }
+        let Some(scalar) = self.scalar(&ty) else {
+            call.uses(name, local.end, operand, &BTreeSet::new())?;
+            return Ok(Fact {
+                ty,
+                values: Values::Unknown,
+                proof: "local type",
+            });
+        };
+        let (values, proof) = if let Some(value) = self.expression(file, local.init, scalar, 0) {
+            (Values::exact(value), "local integer")
+        } else if let Some(set) = self.enum_match(call, local.init, scalar) {
+            (Values::Set(set), "enum match")
+        } else {
+            (Values::Unknown, "local type")
+        };
+        let mut fact = Fact { ty, values, proof };
+        self.refusals(call, operand, (name, local.end, index), scalar, &mut fact)?;
+        Ok(fact)
+    }
+
+    fn pointer_shadow(
+        &self,
+        call: &Call<'_>,
+        previous: usize,
+        declared: usize,
+        name: &str,
+        local: &Local,
+        ty: &Type,
+    ) -> Result<(), Fault> {
+        let fail = || Fault::at(declared, LOCAL_REBOUND);
+        let param = call.parameter(previous).ok_or_else(fail)?;
+        let Type::Reference { mutable, to } =
+            self.read_type(call.file, param, 0).ok_or_else(fail)?
+        else {
+            return Err(fail());
+        };
+        let tokens = &call.file.tokens;
+        let init = tokens.get(local.init.0..local.init.1).ok_or_else(fail)?;
+        let exact =
+            *ty == Type::Pointer {
+                mutable,
+                to: to.clone(),
+            } && init.len() == 1
+                && word(init, 0) == Some(name);
+        let c_str = !mutable
+            && *to == Type::Named("core::ffi::CStr".to_owned())
+            && *ty
+                == Type::Pointer {
+                    mutable: false,
+                    to: Box::new(Type::Named("core::ffi::c_char".to_owned())),
+                }
+            && init.len() == 5
+            && word(init, 0) == Some(name)
+            && punct(init.get(1)) == Some('.')
+            && word(init, 2) == Some("as_ptr")
+            && punct(init.get(3)) == Some('(')
+            && punct(init.get(4)) == Some(')');
+        if !(exact || c_str)
+            || tokens
+                .get(local.init.1)
+                .is_some_and(|token| token.after_literal)
+        {
+            return Err(fail());
+        }
+        let (open, _) = call.function.body.ok_or_else(fail)?;
+        // Apart from the new declaration, only the initializer may use
+        // the parameter. The new binding takes effect after that use.
+        call.uses_in(
+            name,
+            (open + 1, local.end),
+            &BTreeSet::from([declared, local.init.0]),
+        )
+    }
+
+    fn enum_match(
+        &self,
+        call: &Call<'_>,
+        (start, end): Span,
+        scalar: Integer,
+    ) -> Option<BTreeSet<i128>> {
+        let file = call.file;
+        let tokens = &file.tokens;
+        let input = word(tokens, start + 1)?;
+        let open = start + 2;
+        let [param] = call.bindings(input).try_into().ok()?;
+        if word(tokens, start) != Some("match")
+            || punct(tokens.get(open)) != Some('{')
+            || closing(tokens, open)? + 1 != end
+        {
+            return None;
+        }
+        let Type::Enum(enum_path) = self.read_type(file, call.parameter(param)?, 0)? else {
+            return None;
+        };
+        let resolved = self.modules.resolve(&enum_path, &file.path).ok()?;
+        let variants = self.unit_enum(&resolved)?;
+        let arms = file.grammar.match_arm_spans.get(&start)?;
+        if variants.len() < 2 || arms.len() != variants.len() {
+            return None;
+        }
+        let mut seen = BTreeSet::new();
+        let mut values = BTreeSet::new();
+        for arm in arms {
+            let path = path_at(tokens, arm.pattern)?;
+            let resolved = self.modules.resolve(&path, &file.path).ok()?;
+            let (parent, name) = resolved.path.rsplit_once("::")?;
+            if resolved.target != Target::Variant(Shape::Unit)
+                || parent != enum_path
+                || !variants.contains_key(name)
+                || !seen.insert(name.to_owned())
+            {
+                return None;
+            }
+            values.insert(self.integer_atom(
+                file,
+                tokens.get(arm.expression.0..arm.expression.1)?,
+                scalar,
+                0,
+            )?);
+        }
+        Some(values)
+    }
+
+    fn refusals(
+        &self,
+        call: &Call<'_>,
+        operand: usize,
+        local: (&str, usize, usize),
+        scalar: Integer,
+        fact: &mut Fact,
+    ) -> Result<(), Fault> {
+        let (name, end, index) = local;
+        let mut admitted = BTreeSet::new();
+        let mut guarded = false;
+        // Keep a separate window error so an actual illegal use can name
+        // its token, including one inside an opaque/nested statement.
+        let mut window_error = None;
+        for &statement in call.before.iter().skip(index + 1) {
+            if let Some(guard) = Refusal::read(&call.file.tokens, statement) {
+                if guard.name == name {
+                    let comparisons = guard
+                        .tests
+                        .iter()
+                        .map(|test| self.complement(call, test, scalar))
+                        .collect::<Option<Vec<_>>>();
+                    if let Some(comparisons) = comparisons {
+                        if fact.values == Values::Unknown {
+                            fact.values = Values::Range {
+                                min: scalar.min,
+                                max: scalar.max,
+                            };
+                        }
+                        for (test, (min, max)) in guard.tests.iter().zip(comparisons) {
+                            if !fact.values.narrow(min, max) {
+                                return Err(Fault::at(test.at, EMPTY_BOUND));
+                            }
+                            admitted.insert(test.at);
+                        }
+                        guarded = true;
+                        fact.proof = "refusal";
+                        continue;
+                    }
+                } else if guarded && self.other_refusal(call, &guard) {
+                    continue;
+                }
+            }
+            if guarded && !self.exact_local(call.file, statement) {
+                window_error.get_or_insert(statement.0);
+            }
+        }
+        call.uses(name, end, operand, &admitted)?;
+        if let Some(at) = window_error {
+            return Err(Fault::at(at, REFUSAL_WINDOW));
+        }
+        Ok(())
+    }
+
+    fn exact_local(&self, file: &CrateFile, statement: Span) -> bool {
+        Local::read(&file.tokens, statement).is_some_and(|local| {
+            self.read_type(file, local.ty, 0)
+                .and_then(|ty| self.scalar(&ty))
+                .and_then(|scalar| self.expression(file, local.init, scalar, 0))
+                .is_some()
+        })
+    }
+
+    fn other_refusal(&self, call: &Call<'_>, guard: &Refusal<'_>) -> bool {
+        let bindings = call.bindings(guard.name);
+        let [declaration] = bindings.as_slice() else {
+            return false;
+        };
+        call.local(*declaration).is_some_and(|(local, _)| {
+            guard.tests.first().is_some_and(|test| local.end <= test.at)
+                && self
+                    .read_type(call.file, local.ty, 0)
+                    .and_then(|ty| self.scalar(&ty))
+                    .is_some_and(|scalar| {
+                        guard
+                            .tests
+                            .iter()
+                            .all(|test| self.complement(call, test, scalar).is_some())
+                    })
+        })
+    }
+
+    fn complement(&self, call: &Call<'_>, test: &Test, scalar: Integer) -> Option<(i128, i128)> {
+        let tokens = call.file.tokens.get(test.value.0..test.value.1)?;
+        if Literal::read(tokens).is_none() {
+            let path = path_at(tokens, (0, tokens.len()))?;
+            if !path.contains("::") && !call.bindings(&path).is_empty() {
+                return None;
+            }
+        }
+        let value = self.integer_atom(call.file, tokens, scalar, 0)?;
+        Some(match test.operator {
+            Compare::Lt => (value, scalar.max),
+            Compare::Le => (value.checked_add(1)?, scalar.max),
+            Compare::Gt => (scalar.min, value),
+            Compare::Ge => (scalar.min, value.checked_sub(1)?),
+            Compare::Ne => (value, value),
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Compare {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Ne,
+}
+
+struct Test {
+    at: usize,
+    operator: Compare,
+    value: Span,
+}
+
+struct Refusal<'a> {
+    name: &'a str,
+    tests: Vec<Test>,
+}
+
+impl<'a> Refusal<'a> {
+    fn read(tokens: &'a [Token], (start, end): Span) -> Option<Self> {
+        if word(tokens, start) != Some("if") {
+            return None;
+        }
+        let open = grammar::first_at_depth(tokens, start + 1, end, &['{'])?;
+        let close = closing(tokens, open)?;
+        if !(close + 1 == end || close + 2 == end && punct(tokens.get(close + 1)) == Some(';'))
+            || word(tokens, open + 1) != Some("return")
+            || open + 3 >= close
+            || grammar::first_at_depth(tokens, open + 2, close, &[';'])? + 1 != close
+        {
+            return None;
+        }
+        let at = start + 1;
+        let name = word(tokens, at)?;
+        let first_bar = grammar::first_at_depth(tokens, at, open, &['|']);
+        let mut tests = vec![Self::test(tokens, (at, first_bar.unwrap_or(open)), name)?];
+        if let Some(bar) = first_bar {
+            if !joint(tokens, bar, '|', '|') {
+                return None;
+            }
+            tests.push(Self::test(tokens, (bar + 2, open), name)?);
+        }
+        Some(Self { name, tests })
+    }
+
+    fn test(tokens: &[Token], (at, end): Span, name: &str) -> Option<Test> {
+        if word(tokens, at) != Some(name) {
+            return None;
+        }
+        let op = at + 1;
+        let (operator, width) = match punct(tokens.get(op))? {
+            '<' if joint(tokens, op, '<', '=') => (Compare::Le, 2),
+            '>' if joint(tokens, op, '>', '=') => (Compare::Ge, 2),
+            '!' if joint(tokens, op, '!', '=') => (Compare::Ne, 2),
+            '<' => (Compare::Lt, 1),
+            '>' => (Compare::Gt, 1),
+            _ => return None,
+        };
+        (op + width < end).then_some(Test {
+            at,
+            operator,
+            value: (op + width, end),
+        })
+    }
+}
+
+fn joint(tokens: &[Token], at: usize, first: char, second: char) -> bool {
+    let a = tokens.get(at);
+    let b = tokens.get(at + 1);
+    punct(a) == Some(first)
+        && punct(b) == Some(second)
+        && a.zip(b).is_some_and(|(a, b)| a.start + 1 == b.start)
+}
+
+impl Reader<'_, '_> {
+    fn meets(&self, file: &CrateFile, clause: &Clause, fact: &Fact) -> Result<(), &'static str> {
+        if clause.name == "operand_type" {
+            let name = clause.name_at(2).ok_or(TYPE_WITNESS)?;
+            let expected = self.expected_type(file, name).ok_or(TYPE_WITNESS)?;
+            return (fact.ty == expected).then_some(()).ok_or(PREDICATE);
+        }
+        let predicate = clause.clause_at(2).ok_or(VALUE_PROOF)?;
+        if let Values::Variant(actual) = &fact.values {
+            let mut equal = false;
+            for name in &predicate.operands {
+                let Operand::Name(name) = name else {
+                    return Err(VALUE_PROOF);
+                };
+                let resolved = self
+                    .modules
+                    .resolve(name, &file.path)
+                    .map_err(|_| VALUE_PROOF)?;
+                let expected_enum = self.variant(&resolved).ok_or(VALUE_PROOF)?;
+                if !matches!(&fact.ty, Type::Enum(name) if *name == expected_enum) {
+                    return Err(VALUE_PROOF);
+                }
+                equal |= *actual == resolved.path;
+            }
+            let holds = match predicate.name.as_str() {
+                "eq" | "one_of" => equal,
+                "ne" => !equal,
+                _ => return Err(VALUE_PROOF),
+            };
+            return holds.then_some(()).ok_or(PREDICATE);
+        }
+        let (min, max) = fact.values.bounds().ok_or(VALUE_PROOF)?;
+        let scalar = self.scalar(&fact.ty).ok_or(VALUE_PROOF)?;
+        let mut expected = predicate
+            .operands
+            .iter()
+            .map(|operand| self.clause_value(file, operand));
+        let mut first = || expected.next().ok_or(VALUE_PROOF)?;
+        let holds = match predicate.name.as_str() {
+            "eq" => {
+                let value = first()?;
+                min == value && max == value
+            }
+            "ne" => !fact.values.contains(first()?),
+            "at_least" => min >= first()?,
+            "at_most" => max <= first()?,
+            "one_of" => fact
+                .values
+                .included_in(&expected.collect::<Result<BTreeSet<_>, _>>()?),
+            "bits" => {
+                let bits = expected.try_fold(0, |bits, value| {
+                    let value = scalar.in_range(value?).ok_or(VALUE_PROOF)?;
+                    Ok(bits | value)
+                })?;
+                min == bits && max == bits
+            }
+            _ => return Err(VALUE_PROOF),
+        };
+        holds.then_some(()).ok_or(PREDICATE)
+    }
+
+    fn clause_value(&self, file: &CrateFile, operand: &Operand) -> Result<i128, &'static str> {
+        match operand {
+            Operand::Number(value) => Ok(i128::from(*value)),
+            Operand::Name(name) => {
+                if !self.code.constants.iter().any(|entry| entry == name)
+                    && !self.code.expressions.iter().any(|(entry, _)| entry == name)
+                {
+                    return Err(ABI_IDENTITY);
+                }
+                let resolved = self
+                    .abi_item(name, &grammar::Kind::Const)
+                    .ok_or(ABI_IDENTITY)?;
+                let (_, value) = self.constant(&resolved, 0).ok_or(VALUE_PROOF)?;
+                let value = value.ok_or(VALUE_PROOF)?;
+                let declarations = self.abi_declarations()?;
+                let mut matches = declarations
+                    .constants
+                    .iter()
+                    .filter(|(declared, _)| declared == name);
+                let (_, declared) = matches.next().ok_or(ABI_IDENTITY)?;
+                (matches.next().is_none() && declared.parse::<i128>() == Ok(value))
+                    .then_some(value)
+                    .ok_or(ABI_IDENTITY)
+            }
+            Operand::Clause(clause) if clause.name == "size_of" => {
+                let name = clause.name_at(0).ok_or(ABI_IDENTITY)?;
+                let ty = self.expected_type(file, name).ok_or(ABI_IDENTITY)?;
+                let size = match ty {
+                    Type::Named(path) => {
+                        abi::scalar(path.rsplit("::").next().ok_or(ABI_IDENTITY)?, self.model())
+                            .map(|(_, size)| size)
+                            .ok_or(ABI_IDENTITY)?
+                    }
+                    Type::Struct(path) => {
+                        self.struct_size(path.rsplit("::").next().ok_or(ABI_IDENTITY)?)?
+                    }
+                    _ => return Err(ABI_IDENTITY),
+                };
+                i128::try_from(size).map_err(|_| ABI_IDENTITY)
+            }
+            _ => Err(VALUE_PROOF),
+        }
+    }
+
+    fn abi_declarations(&self) -> Result<abi::Declarations, &'static str> {
+        abi::row_declarations(
+            self.abi_files()
+                .map(|file| (file.path.as_path(), file.tokens.as_slice())),
+            self.target,
+        )
+        .map_err(|_| ABI_IDENTITY)
+    }
+
+    fn struct_size(&self, name: &str) -> Result<usize, &'static str> {
+        let declarations = self.abi_declarations()?;
+        // The shared layout resolves names inside this view, so distinct
+        // declarations must never compete for the same lookup name.
+        let mut names = BTreeSet::new();
+        if !declarations
+            .structs
+            .iter()
+            .map(|item| &item.name)
+            .chain(declarations.aliases.iter().map(|(name, _)| name))
+            .all(|name| names.insert(name))
+        {
+            return Err(ABI_IDENTITY);
+        }
+        abi::layout(
+            &CType::Named(name.to_owned()),
+            &declarations,
+            self.model(),
+            0,
+        )
+        .map(|(size, _)| size)
+        .map_err(|_| ABI_IDENTITY)
+    }
+
+    fn expected_type(&self, file: &CrateFile, name: &str) -> Option<Type> {
+        if name.contains("::") || resolve::PRIMITIVES.contains(&name) {
+            return self.named_type(file, name, 0);
+        }
+        let kind = if self.code.structs.iter().any(|entry| entry == name) {
+            grammar::Kind::Struct(Shape::Braced)
+        } else if self.code.aliases.iter().any(|entry| entry == name) {
+            grammar::Kind::Type
+        } else {
+            return None;
+        };
+        let resolved = self.abi_item(name, &kind)?;
+        self.resolved_type(resolved, 0)
+    }
+}

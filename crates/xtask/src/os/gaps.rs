@@ -110,36 +110,6 @@ pub(crate) const PINNED: &[Gap] = &[
     // TODO(#348): the operand predicates, the roles and the guarded
     // returns; each entry leaves as the operand check establishes it.
     Gap {
-        row: "linux-clock",
-        clause: "arg(clock_gettime, 0, one_of(CLOCK_BOOTTIME, CLOCK_MONOTONIC))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-dontdump",
-        clause: "arg(madvise, 1, eq(65536))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-dontdump",
-        clause: "arg(madvise, 2, eq(MADV_DONTDUMP))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-fdpass",
-        clause: "arg(recvmsg, 2, eq(MSG_CMSG_CLOEXEC))",
-        reason: OPERAND,
-        group: "linux_gnu",
-    },
-    Gap {
-        row: "linux-fdpass",
-        clause: "arg(sendmsg, 2, eq(MSG_NOSIGNAL))",
-        reason: OPERAND,
-        group: "linux_gnu",
-    },
-    Gap {
         row: "linux-fdpass",
         clause: "pointee(recvmsg, 1, type(msghdr))",
         reason: OPERAND,
@@ -158,12 +128,6 @@ pub(crate) const PINNED: &[Gap] = &[
                  1)",
         reason: OPERAND,
         group: "linux_gnu",
-    },
-    Gap {
-        row: "linux-mount",
-        clause: "arg(mount, 3, bits(MS_NOSUID, MS_NODEV))",
-        reason: OPERAND,
-        group: "linux",
     },
     Gap {
         row: "linux-mount",
@@ -233,12 +197,6 @@ pub(crate) const PINNED: &[Gap] = &[
     },
     Gap {
         row: "linux-random",
-        clause: "arg(syscall, 0, eq(SYS_getrandom))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-random",
         clause: "arg(syscall, 2, at_least(0))",
         reason: OPERAND,
         group: "linux",
@@ -264,48 +222,6 @@ pub(crate) const PINNED: &[Gap] = &[
     Gap {
         row: "linux-statvfs",
         clause: "pointee(fstatvfs, 1, type(statvfs))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-udp6",
-        clause: "arg(bind, 2, eq(size_of(sockaddr_in6)))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-udp6",
-        clause: "arg(setsockopt, 1, eq(IPPROTO_IPV6))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-udp6",
-        clause: "arg(setsockopt, 2, eq(IPV6_V6ONLY))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-udp6",
-        clause: "arg(setsockopt, 4, eq(size_of(core::ffi::c_int)))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-udp6",
-        clause: "arg(socket, 0, eq(AF_INET6))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-udp6",
-        clause: "arg(socket, 1, bits(SOCK_DGRAM, SOCK_CLOEXEC))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-udp6",
-        clause: "arg(socket, 2, eq(0))",
         reason: OPERAND,
         group: "linux",
     },
@@ -351,20 +267,8 @@ pub(crate) const PINNED: &[Gap] = &[
     },
     Gap {
         row: "mem-wipe",
-        clause: "arg(core::ptr::write_volatile, 1, eq(0))",
-        reason: OPERAND,
-        group: "all",
-    },
-    Gap {
-        row: "mem-wipe",
         clause: "arg(core::sync::atomic::compiler_fence, 0, \
                  eq(core::sync::atomic::Ordering::SeqCst))",
-        reason: OPERAND,
-        group: "all",
-    },
-    Gap {
-        row: "mem-wipe",
-        clause: "operand_type(core::ptr::write_volatile, 1, u8)",
         reason: OPERAND,
         group: "all",
     },
@@ -383,12 +287,6 @@ pub(crate) const PINNED: &[Gap] = &[
     Gap {
         row: "unix-nodump",
         clause: "arg(set_dumpable, 1, eq(0))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "unix-nodump",
-        clause: "arg(setrlimit, 0, eq(RLIMIT_CORE))",
         reason: OPERAND,
         group: "linux",
     },

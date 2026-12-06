@@ -50,6 +50,7 @@ mod gaps;
 mod gate;
 pub(crate) mod grammar;
 pub(crate) mod inventory;
+pub(crate) mod operand;
 pub(crate) mod pin;
 mod resolve;
 pub(crate) mod scan;
@@ -132,6 +133,8 @@ pub(crate) type Compiled = BTreeMap<String, BTreeSet<PathBuf>>;
 pub(crate) struct CrateFile {
     pub(crate) path: PathBuf,
     pub(crate) scan: Scan,
+    pub(crate) tokens: Vec<rust_source::Token>,
+    line_starts: Vec<usize>,
     /// What the row grammar finds in it, reported if it is a row's file.
     pub(crate) grammar: grammar::Checked,
 }
@@ -146,11 +149,39 @@ impl CrateFile {
         let module = top_module(&path).unwrap_or_default();
         let top = resolve::module_path(&path).as_deref() == Some(module.as_str());
         let grammar = grammar::check(&tokens, &scan.facts, !scan.sites.is_empty(), &module, top);
+        let line_starts = std::iter::once(0)
+            .chain(
+                text.chars()
+                    .enumerate()
+                    .filter_map(|(at, ch)| (ch == '\n').then_some(at + 1)),
+            )
+            .collect();
         Ok(Self {
             path,
             scan,
+            tokens,
+            line_starts,
             grammar,
         })
+    }
+
+    fn location(&self, at: usize) -> String {
+        self.tokens.get(at).map_or_else(
+            || format!("{}:1:1", self.path.display()),
+            |token| {
+                let start = self
+                    .line_starts
+                    .get(token.line.saturating_sub(1))
+                    .copied()
+                    .unwrap_or(0);
+                format!(
+                    "{}:{}:{}",
+                    self.path.display(),
+                    token.line,
+                    token.start.saturating_sub(start) + 1
+                )
+            },
+        )
     }
 }
 
@@ -404,6 +435,7 @@ struct Bound<'a> {
     files: &'a [CrateFile],
     read: &'a BTreeSet<PathBuf>,
     modules: &'a Modules<'a>,
+    admitted: bool,
 }
 
 /// The departures of each row implemented on the context's target from its
@@ -413,13 +445,9 @@ fn row_bindings(
     contracts: &BTreeMap<&str, Result<Contract, Vec<String>>>,
     observed: &BTreeMap<&str, Vec<binding::Observed<'_>>>,
     context: &Bound<'_>,
+    records: &mut Vec<operand::Record>,
 ) -> Vec<Violation> {
-    let Bound {
-        target,
-        files,
-        read,
-        modules,
-    } = *context;
+    let target = context.target;
     let mut violations = Vec::new();
     for row in inventory
         .rows
@@ -428,9 +456,7 @@ fn row_bindings(
     {
         let sites = observed.get(row.id.as_str()).map_or(&[][..], Vec::as_slice);
         let what = match contracts.get(row.id.as_str()) {
-            Some(Ok(contract)) => {
-                clause_problems(row, contract, target, sites, files, read, modules)
-            }
+            Some(Ok(contract)) => clause_problems(row, contract, sites, context, records),
             Some(Err(problems)) => problems
                 .iter()
                 .map(|problem| format!("has clauses this check cannot read: {problem}"))
@@ -570,6 +596,13 @@ fn name_rules(
     found
 }
 
+/// Violations and established operand proofs from one comparison.
+#[derive(Debug, Default)]
+pub(crate) struct Comparison {
+    pub(crate) violations: Vec<Violation>,
+    pub(crate) records: Vec<operand::Record>,
+}
+
 /// Compares the crate's files with the copy, for each target in
 /// `compiled`, which maps a target to the files (relative to the crate)
 /// the compiler read for it.
@@ -577,29 +610,12 @@ pub(crate) fn compare(
     inventory: &Inventory,
     files: &[CrateFile],
     compiled: &BTreeMap<String, BTreeSet<PathBuf>>,
-) -> Vec<Violation> {
+) -> Comparison {
     let mut violations = Vec::new();
+    let mut records = Vec::new();
     let row_modules = row_modules(inventory);
     let closed = closed_modules(&row_modules);
-    for file in files {
-        // A row's own file is held to the grammar too.
-        let grammar = row_file(&file.path, &row_modules).map(|_| &file.grammar.problems);
-        violations.extend(
-            file.scan
-                .problems
-                .iter()
-                .chain(grammar.into_iter().flatten())
-                .map(|problem| Violation::Rule {
-                    file: file.path.clone(),
-                    line: problem.line,
-                    what: problem.what,
-                }),
-        );
-        let compiled_somewhere = compiled.values().any(|set| set.contains(&file.path));
-        violations.extend(site_violations(inventory, file, compiled_somewhere));
-    }
-    violations.extend(stand_in_mismatches(inventory, files));
-    violations.extend(glibc_only_mismatch(inventory, files));
+    violations.extend(file_violations(inventory, files, compiled, &row_modules));
     let scanned: BTreeSet<&PathBuf> = files.iter().map(|file| &file.path).collect();
     // The table governs the binding; the copy's cells are held equal to
     // it. A row whose cells do not read fails here too wherever it is
@@ -618,7 +634,17 @@ pub(crate) fn compare(
             });
         }
         let modules = target_modules(target, files, read, &row_modules, &closed);
-        resolved_rules.extend(name_rules(&modules, files, read, &row_modules));
+        let names = name_rules(&modules, files, read, &row_modules);
+        let admitted = names.is_empty()
+            && files
+                .iter()
+                .filter(|file| read.contains(&file.path))
+                .all(|file| {
+                    file.scan.problems.is_empty()
+                        && (row_file(&file.path, &row_modules).is_none()
+                            || file.grammar.problems.is_empty())
+                });
+        resolved_rules.extend(names);
         // A test file or a stand-in is never compiled into a target's
         // library; one that is would be read as neither a row's file nor
         // a shared one.
@@ -637,7 +663,8 @@ pub(crate) fn compare(
                     found.entry(id).or_default().push(describe(&site.kind));
                     observed.entry(id).or_default().push(binding::Observed {
                         file: &file.path,
-                        kind: &site.kind,
+
+                        site,
                     });
                 }
             }
@@ -647,8 +674,15 @@ pub(crate) fn compare(
             files,
             read,
             modules: &modules,
+            admitted,
         };
-        violations.extend(row_bindings(inventory, &contracts, &observed, &context));
+        violations.extend(row_bindings(
+            inventory,
+            &contracts,
+            &observed,
+            &context,
+            &mut records,
+        ));
         violations.extend(
             found
                 .iter()
@@ -679,6 +713,38 @@ pub(crate) fn compare(
             .into_iter()
             .map(|(file, line, what)| Violation::Rule { file, line, what }),
     );
+    Comparison {
+        violations,
+        records,
+    }
+}
+
+fn file_violations(
+    inventory: &Inventory,
+    files: &[CrateFile],
+    compiled: &Compiled,
+    row_modules: &BTreeMap<String, bool>,
+) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    for file in files {
+        // A row's own file is held to the grammar too.
+        let grammar = row_file(&file.path, row_modules).map(|_| &file.grammar.problems);
+        violations.extend(
+            file.scan
+                .problems
+                .iter()
+                .chain(grammar.into_iter().flatten())
+                .map(|problem| Violation::Rule {
+                    file: file.path.clone(),
+                    line: problem.line,
+                    what: problem.what,
+                }),
+        );
+        let compiled_somewhere = compiled.values().any(|set| set.contains(&file.path));
+        violations.extend(site_violations(inventory, file, compiled_somewhere));
+    }
+    violations.extend(stand_in_mismatches(inventory, files));
+    violations.extend(glibc_only_mismatch(inventory, files));
     violations
 }
 
@@ -687,22 +753,47 @@ pub(crate) fn compare(
 fn clause_problems(
     row: &Row,
     contract: &Contract,
-    target: &str,
     sites: &[binding::Observed<'_>],
-    files: &[CrateFile],
-    read: &BTreeSet<PathBuf>,
-    modules: &Modules<'_>,
+    context: &Bound<'_>,
+    records: &mut Vec<operand::Record>,
 ) -> Vec<String> {
-    let compiled: Vec<binding::Compiled<'_>> = files
+    let Bound {
+        target,
+        files,
+        read,
+        modules,
+        admitted,
+    } = *context;
+    let files: Vec<&CrateFile> = files
         .iter()
         .filter(|file| read.contains(&file.path))
+        .collect();
+    let compiled: Vec<binding::Compiled<'_>> = files
+        .iter()
         .map(|file| binding::Compiled {
             path: file.path.as_path(),
             scan: &file.scan,
             row: modules.class_of(&file.path) == Some(Class::Row),
         })
         .collect();
-    let mut what = binding::problems(contract, target, sites, modules);
+    let reader = row
+        .code
+        .as_ref()
+        .filter(|_| admitted)
+        .map(|code| operand::Reader {
+            row: &row.id,
+            target,
+            code,
+            files: &files,
+            modules,
+        });
+    let mut what = binding::checked(
+        contract,
+        target,
+        sites,
+        modules,
+        reader.as_ref().map(|reader| (reader, records)),
+    );
     what.extend(binding::callback_problems(contract, target));
     what.extend(binding::origin_problems(contract, target));
     what.extend(binding::safe_call_problems(
@@ -728,7 +819,7 @@ pub(crate) fn unchecked(inventory: &Inventory, compiled: &Compiled) -> gaps::Fou
             continue;
         };
         for target in compiled.keys().filter(|target| row.implemented_on(target)) {
-            for (clause, reason) in binding::unchecked(&contract, target) {
+            for (clause, reason) in binding::unchecked(&row.id, &contract, target) {
                 gaps.entry((row.id.clone(), clause, reason))
                     .or_default()
                     .push(target.clone());
@@ -1569,7 +1660,8 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     violations.extend(musl_key_violations(crate_dir, &keys)?);
     let (files, unreadable) = crate_files(crate_dir)?;
     violations.extend(unreadable);
-    violations.extend(compare(&inventory, &files, &compiled));
+    let compared = compare(&inventory, &files, &compiled);
+    violations.extend(compared.violations);
     let gaps = unchecked(&inventory, &compiled);
     let built: BTreeSet<&str> = compiled.keys().map(String::as_str).collect();
     violations.extend(
@@ -1601,7 +1693,16 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         unlisted.join(", ")
     )
     .map_err(Error::io("report check-os"))?;
-    report_gaps(&gaps, output)
+    report_gaps(&gaps, output)?;
+    report_records(&compared.records, output)
+}
+
+fn report_records(records: &[operand::Record], output: &mut impl Write) -> Result<(), Error> {
+    for record in records {
+        writeln!(output, "check-os operand: {record}")
+            .map_err(Error::io("report check-os operand proof"))?;
+    }
+    Ok(())
 }
 
 /// Writes the gaps `unchecked` found: what the check has not established,
