@@ -3406,4 +3406,5 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
   server pid check's source count and runtime order. The design passed
   review in round 3. The amendment's corrections address four minor
   findings and include two consequential edits, all verified.
-  Owner acceptance of this text is pending (point 7).
+  The owner accepted this text on 2026-12-05, before any of its code,
+  at file SHA-256 `8e1681cf1a28` (point 7).
