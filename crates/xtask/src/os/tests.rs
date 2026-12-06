@@ -11,6 +11,8 @@ use super::scan::{ExternItem, scan};
 use super::{CrateFile, Violation, compare};
 use crate::rust_source::tokens_with_strings;
 
+mod rtnetlink;
+
 const LINUX: &str = "x86_64-unknown-linux-gnu";
 const WINDOWS: &str = "x86_64-pc-windows-msvc";
 

@@ -214,6 +214,10 @@ impl Program<'_> {
                 {
                     continue;
                 }
+                // A local of the same name is no use of the function.
+                if self.local_named(unit, at, name) {
+                    continue;
+                }
                 let Some(close) = matching(tokens, at + 1, '(', ')') else {
                     return Err(format!(
                         "`{name}` is used without being called, at line {}",
@@ -231,6 +235,27 @@ impl Program<'_> {
             return Err(format!("`{name}` has no caller this proof can read"));
         }
         Ok(calls)
+    }
+
+    /// Whether `name` at `at` is a local: bound there by `let`, or a
+    /// parameter or earlier `let` of the function that holds it.
+    fn local_named(&self, unit: usize, at: usize, name: &str) -> bool {
+        let tokens = self.tokens(unit);
+        let before = at
+            .checked_sub(1)
+            .and_then(|before| ident(tokens.get(before)));
+        if matches!(before, Some("let" | "mut")) {
+            return true;
+        }
+        let Some(function) = self.function_at(unit, at) else {
+            return false;
+        };
+        function.params.iter().any(|(param, ..)| param == name)
+            || (function.open..at).any(|index| {
+                ident(tokens.get(index)) == Some("let")
+                    && encloses(tokens, index, at)
+                    && let_of(tokens, index, name).is_some()
+            })
     }
 
     /// The call of `site`: the call inside the `unsafe` block at its line.
@@ -1904,7 +1929,12 @@ fn meets(
     bounds: (Option<i128>, Option<i128>),
     place: Place,
 ) -> Result<(), String> {
-    let expected = |operand: Option<&Operand>| expected_value(prover, operand, place);
+    // When the predicate's value cannot be read, the operand's own value
+    // is still named, so the report shows what the call passes.
+    let expected = |operand: Option<&Operand>| {
+        expected_value(prover, operand, place)
+            .map_err(|why| format!("{why}; the operand is {}", show(value)))
+    };
     match predicate.name.as_str() {
         "eq" => {
             let want = expected(predicate.operands.first())?;
