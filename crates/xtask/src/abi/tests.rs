@@ -983,7 +983,7 @@ fn row_code(module: &str, headers: &[&str], defines: &[&str]) -> crate::os::inve
         qualified: Vec::new(),
         extern_blocks: Vec::new(),
         blocks: Vec::new(),
-        impls: 0,
+        impls: Vec::new(),
         structs: Vec::new(),
         constants: Vec::new(),
         aliases: Vec::new(),
