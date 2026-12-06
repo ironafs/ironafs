@@ -24,8 +24,8 @@ const DECLARATIONS: &[&str] = &[
     "check-seams: declaration ironafs-cache::Disk | crates/ironafs-cache/src/disk.rs:1",
 ];
 
-pub(in crate::seams) fn run(output: &mut impl Write) -> Result<(), Error> {
-    let dir = fixture::fresh_dir(&std::env::temp_dir(), "check-seams-census")?;
+pub(in crate::seams) fn run(target_dir: &Path, output: &mut impl Write) -> Result<(), Error> {
+    let dir = fixture::fresh_dir(target_dir, "check-seams-census")?;
     let result = plants(&dir);
     let cleanup = fixture::remove_dir(&dir);
     result?;

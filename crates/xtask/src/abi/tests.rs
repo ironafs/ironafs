@@ -662,11 +662,7 @@ fn row_of(
     unread: &[&str],
     target: &str,
 ) -> Result<Declarations, String> {
-    let root = std::env::temp_dir().join(format!(
-        "ironafs-xtask-abi-row-{name}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::fixture::test_dir(&format!("abi-row-{name}")).unwrap();
     let mut read = std::collections::BTreeSet::new();
     for (path, text) in files {
         let file = std::path::Path::new("src").join("row").join(path);
@@ -702,7 +698,7 @@ fn at_file(file: &str) -> String {
 
 #[test]
 fn row_file_domains_select_declarations_and_identifiers_by_identity() {
-    let root = crate::fixture::fresh_dir(&std::env::temp_dir(), "abi-row-domains").unwrap();
+    let root = crate::fixture::test_dir("abi-row-domains").unwrap();
     let mut read = std::collections::BTreeSet::new();
     for (path, source) in [
         ("src/row/abi.rs", "const DECLARED: u8 = 1;"),
@@ -969,10 +965,8 @@ fn row_files(
     std::path::PathBuf,
     std::collections::BTreeSet<std::path::PathBuf>,
 ) {
-    let root =
-        std::env::temp_dir().join(format!("ironafs-xtask-abi-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("src")).unwrap();
+    let root = crate::fixture::test_dir(&format!("abi-{name}")).unwrap();
+    std::fs::create_dir(root.join("src")).unwrap();
     let file = std::path::Path::new("src").join(format!("{module}.rs"));
     std::fs::write(root.join(&file), text).unwrap();
     (root, [file].into_iter().collect())
