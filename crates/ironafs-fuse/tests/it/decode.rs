@@ -5,28 +5,11 @@
 //! (fuse-codec.md 10.2): it never panics, and what it accepts it reports
 //! faithfully.
 
-use ironafs_fuse::init::InitConfig;
 use ironafs_fuse::request::{DecodeError, Header, Request};
 use ironafs_fuse::session::Session;
 use ironafs_test_support::{Property, Source};
 
-/// Answers and finishes an INIT at 7.`minor`, through the public API.
-fn settle(session: &mut Session, minor: u32) {
-    let body = [7u32, minor, 4096, 0].map(u32::to_le_bytes).concat();
-    let init = [
-        &56u32.to_le_bytes()[..],
-        &26u32.to_le_bytes(),
-        &[0; 32],
-        &body,
-    ]
-    .concat();
-    let Ok((_, Request::Init { reply })) = session.decode(&init) else {
-        panic!("init refused");
-    };
-    let config = InitConfig::new(4096, 131_072, 12, 9, 1).unwrap();
-    session.finish(reply.answer(&config).0).unwrap();
-    assert_eq!(session.minor(), Some(minor));
-}
+use super::decode_invariants::{assert_lookup_name, settle};
 
 #[test]
 fn decode_never_panics_on_any_bytes() {
@@ -109,10 +92,7 @@ fn decode_reports_framed_requests_faithfully() {
                     assert_eq!(header, framed.header);
                     if let Request::Lookup { name, reply } = request {
                         assert_eq!(reply.unique(), framed.header.unique);
-                        assert_eq!(
-                            Some(name.as_bytes()),
-                            framed.body.split_last().map(|(_, name)| name)
-                        );
+                        assert_lookup_name(&bytes, name.as_bytes());
                     }
                 }
                 Err(DecodeError::Request(error)) => assert_eq!(error.header, framed.header),

@@ -3,13 +3,17 @@
 
 //! The fuzz step: replays every tracked seed of every fuzz target once,
 //! through cargo-fuzz on the fuzz crate's pinned nightly (coding standards
-//! rule 20; ADR 0004, O47).
+//! rule 20; ADR 0004, O47), with the engine limit of the target's one bound
+//! in the fuzz registry (testing.md D9). A target with no bound is a
+//! violation and is not replayed.
 //!
 //! A reproducer is never printed: the engine's output is captured and
 //! never written out, and a failure is reported by its target and the
 //! failing seed's digest, from `git hash-object` (ADR 0004, O30). When it
 //! runs given files, the engine writes no artefact of its own.
 
+pub(crate) mod manifest;
+pub(crate) mod registry;
 mod self_test;
 
 use std::fmt;
@@ -20,6 +24,7 @@ use std::path::{Path, PathBuf};
 use crate::fixture;
 use crate::metadata;
 use crate::{Command, Error};
+use registry::Registry;
 
 #[cfg(test)]
 mod tests;
@@ -40,6 +45,11 @@ pub(crate) enum Violation {
     /// A line of the manifest that declares a target, or a `[[bin]]` table,
     /// whose name this reader cannot read: refused, never skipped.
     UnreadableTarget { line: usize },
+    /// A `[[bin]]` table whose path this reader cannot read, or that has
+    /// none or two.
+    UnreadablePath { line: usize },
+    /// A target declares no input-length bound in the fuzz registry.
+    NoBound { target: String },
     /// The manifest leaves Cargo free to find targets it declares nowhere.
     AutoBins,
     /// A target has no tracked seed.
@@ -72,6 +82,17 @@ impl fmt::Display for Violation {
                 "{FUZZ_DIR}/{MANIFEST}:{line}: a fuzz target whose name this check cannot read, \
                  so it would not be replayed: declare each target as a [[bin]] table with one \
                  line name = \"<crate>_<subject>\""
+            ),
+            Self::UnreadablePath { line } => write!(
+                formatter,
+                "{FUZZ_DIR}/{MANIFEST}:{line}: a fuzz target whose path this check cannot read: \
+                 give each [[bin]] table one line path = \"fuzz_targets/<target>.rs\""
+            ),
+            Self::NoBound { target } => write!(
+                formatter,
+                "{target}: no input-length bound in {}, so it was not replayed: give it one \
+                 target row (testing.md D9)",
+                registry::FILE
             ),
             Self::AutoBins => write!(
                 formatter,
@@ -176,6 +197,63 @@ pub(crate) fn targets(manifest: &str) -> Result<Vec<String>, Violation> {
     }
     close_bin(bin, &mut names)?;
     Ok(names)
+}
+
+/// Each `[[bin]]` table's `name` and `path`, in order: `targets` with
+/// each table's path beside its name. A path is read as `targets` reads a
+/// name, and refused in the same forms; a table with no path is refused at
+/// its header's line, and one with a second path at that second line.
+///
+/// # Errors
+///
+/// Returns the first line it refuses.
+pub(crate) fn bin_paths(manifest: &str) -> Result<Vec<(String, String)>, Violation> {
+    let names = targets(manifest)?;
+    let paths = paths(manifest).map_err(|refused| match refused {
+        Violation::UnreadableTarget { line } => Violation::UnreadablePath { line },
+        other => other,
+    })?;
+    // `targets` accepted the same tables, so the counts agree.
+    Ok(names.into_iter().zip(paths).collect())
+}
+
+/// The `path` of each `[[bin]]` table, in order; a refusal is reported as
+/// an unreadable target at its line.
+fn paths(manifest: &str) -> Result<Vec<String>, Violation> {
+    let mut paths = Vec::new();
+    // The current `[[bin]]` table: its header's line, and its path if read.
+    let mut bin: Option<(usize, Option<String>)> = None;
+    for (line, text) in (1..).zip(manifest.lines()) {
+        let text = text.trim();
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        if text.starts_with('[') {
+            close_bin(bin.take(), &mut paths)?;
+            let header = text.split('#').next().unwrap_or_default().trim();
+            if header == "[[bin]]" {
+                bin = Some((line, None));
+            }
+            continue;
+        }
+        let Some((_, path)) = &mut bin else {
+            continue;
+        };
+        let refused = Violation::UnreadableTarget { line };
+        let key = text.split('=').next().unwrap_or_default().trim();
+        if key.trim_matches(|c| c == '"' || c == '\'') != "path" {
+            continue;
+        }
+        if key != "path" || path.is_some() {
+            return Err(refused);
+        }
+        let value = text
+            .split_once('=')
+            .map_or("", |(_, value)| value.trim_start());
+        *path = Some(quoted_name(value).ok_or(refused)?.to_owned());
+    }
+    close_bin(bin, &mut paths)?;
+    Ok(paths)
 }
 
 /// Records the name of a finished `[[bin]]` table, or refuses a table
@@ -396,19 +474,15 @@ pub(crate) fn in_fuzz_crate(fuzz_dir: &Path) -> Command {
     command
 }
 
-/// The whole-file cap in config-syntax.md §5.2 or the largest message cap
-/// in xdr.md §10.4, with one extra byte for the boundary (testing.md D9).
-fn engine_limit(target: &str) -> Option<u64> {
-    let cap = match target {
-        "ironafs-config_syntax" => 262_144,
-        "ironafs-xdr_decode" => 256,
-        _ => return None,
-    };
-    Some(cap + 1)
-}
-
-/// Assembles a replay invocation with the tracked seed paths and engine options.
-fn replay_command(fuzz_dir: &Path, target: &str, seeds: &[PathBuf], artefacts: &Path) -> Command {
+/// Assembles a replay invocation with the tracked seed paths and engine
+/// options, `limit` the target's engine limit from its registered bound.
+fn replay_command(
+    fuzz_dir: &Path,
+    target: &str,
+    seeds: &[PathBuf],
+    artefacts: &Path,
+    limit: u64,
+) -> Command {
     let mut prefix = artefacts.as_os_str().to_owned();
     prefix.push("/");
     let mut artefact_prefix = std::ffi::OsString::from("-artifact_prefix=");
@@ -418,38 +492,73 @@ fn replay_command(fuzz_dir: &Path, target: &str, seeds: &[PathBuf], artefacts: &
         .args(["fuzz", "run", target])
         .args(seeds)
         .arg("--")
-        .arg(artefact_prefix);
-    if let Some(limit) = engine_limit(target) {
-        command.arg(format!("-max_len={limit}"));
-    }
+        .arg(artefact_prefix)
+        .arg(format!("-max_len={limit}"));
     command
 }
 
-/// Replays one target's seeds, the engine's output captured, never shown.
+/// The engine limit of `target`'s registered bound (testing.md D9): N+1
+/// for `cap N`, N for `fixed_width N`.
+pub(crate) fn engine_limit(registry: &Registry, target: &str) -> Result<u64, Violation> {
+    registry
+        .bound(target)
+        .map(registry::Bound::engine_limit)
+        .ok_or_else(|| Violation::NoBound {
+            target: target.to_owned(),
+        })
+}
+
+/// Whether every seed fits `limit` at its original length. The engine
+/// applies its limit to each explicit file too, so a seed over it would be
+/// truncated, and a truncated replay must not count as executing it.
+///
+/// # Errors
+///
+/// Returns an error if a seed's size cannot be read.
+pub(crate) fn within_limit(
+    fuzz_dir: &Path,
+    target: &str,
+    seeds: &[PathBuf],
+    limit: u64,
+) -> Result<Result<(), Violation>, Error> {
+    for seed in seeds {
+        if seed_size(fuzz_dir, seed)? > limit {
+            return Ok(Err(Violation::SeedOverLimit {
+                target: target.to_owned(),
+                limit,
+            }));
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// A tracked seed's length in bytes, `seed` relative to `fuzz_dir`.
+///
+/// # Errors
+///
+/// Returns an error naming the seed if its size cannot be read.
+pub(crate) fn seed_size(fuzz_dir: &Path, seed: &Path) -> Result<u64, Error> {
+    let path = fuzz_dir.join(seed);
+    Ok(fs::metadata(&path)
+        .map_err(Error::path_io("read tracked seed size", &path))?
+        .len())
+}
+
+/// Replays one target's seeds with the engine limit `limit`, the engine's
+/// output captured, never shown.
 fn replay(
     fuzz_dir: &Path,
     target: &str,
     seeds: &[PathBuf],
     artefacts: &Path,
+    limit: u64,
 ) -> Result<Result<(), Violation>, Error> {
-    // The engine applies its limit to each explicit file too. Check the
-    // original lengths so a truncated replay cannot count as executing it.
-    if let Some(limit) = engine_limit(target) {
-        for seed in seeds {
-            let size = fs::metadata(fuzz_dir.join(seed))
-                .map_err(Error::io("read tracked seed size"))?
-                .len();
-            if size > limit {
-                return Ok(Err(Violation::SeedOverLimit {
-                    target: target.to_owned(),
-                    limit,
-                }));
-            }
-        }
+    if let Err(violation) = within_limit(fuzz_dir, target, seeds, limit)? {
+        return Ok(Err(violation));
     }
     fs::create_dir_all(artefacts)
         .map_err(Error::path_io("create artefact directory", artefacts))?;
-    let output = replay_command(fuzz_dir, target, seeds, artefacts)
+    let output = replay_command(fuzz_dir, target, seeds, artefacts, limit)
         .output()
         .map_err(Error::io("run cargo fuzz run"))?;
     let mut log = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -480,6 +589,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     let manifest = fs::read_to_string(&manifest_path)
         .map_err(Error::path_io("read fuzz manifest", &manifest_path))?;
     let targets = plan(&manifest).map_err(|violation| rules(&[violation]))?;
+    let registry = read_registry(&workspace.root)?;
     // The lock file is used as committed: a stale one fails here, before
     // cargo-fuzz, which has no --locked, could rewrite it.
     let status = in_fuzz_crate(&fuzz_dir)
@@ -497,22 +607,45 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
 
     let artefacts = fixture::fresh_dir(&workspace.target_dir, CHECK)?;
     // Removed whatever the replay returned, an error included.
-    let result = replay_all(&fuzz_dir, &targets, &artefacts, output);
+    let result = replay_all(&fuzz_dir, &targets, &registry, &artefacts, output);
     fixture::remove_dir(&artefacts)?;
     result
 }
 
-/// Replays every seed of each of `targets`, each target's artefacts under
-/// `artefacts`, and reports.
+/// Reads the fuzz registry under `root`; a refused line fails the step.
+///
+/// # Errors
+///
+/// Returns why the registry could not be read, or every refused line.
+pub(crate) fn read_registry(root: &Path) -> Result<Registry, Error> {
+    let path = root.join(registry::FILE);
+    let text = fs::read_to_string(&path).map_err(Error::path_io("read fuzz registry", &path))?;
+    registry::parse(&text).map_err(|refused| Error::Rules {
+        check: CHECK,
+        violations: refused.iter().map(ToString::to_string).collect(),
+    })
+}
+
+/// Replays every seed of each of `targets`, with the engine limit of the
+/// bound `registry` declares for it, each target's artefacts under
+/// `artefacts`, and reports. A target with no bound is not replayed.
 fn replay_all(
     fuzz_dir: &Path,
     targets: &[String],
+    registry: &Registry,
     artefacts: &Path,
     output: &mut impl Write,
 ) -> Result<(), Error> {
     let mut violations = Vec::new();
     let mut replayed = 0_usize;
     for target in targets {
+        let limit = match engine_limit(registry, target) {
+            Ok(limit) => limit,
+            Err(violation) => {
+                violations.push(violation);
+                continue;
+            }
+        };
         let seeds = match seeds(fuzz_dir, target)? {
             Ok(seeds) => seeds,
             Err(violation) => {
@@ -526,7 +659,7 @@ fn replay_all(
             });
             continue;
         }
-        match replay(fuzz_dir, target, &seeds, &artefacts.join(target))? {
+        match replay(fuzz_dir, target, &seeds, &artefacts.join(target), limit)? {
             Ok(()) => {
                 replayed += seeds.len();
                 writeln!(output, "{CHECK}: {target}: {} seeds ran clean", seeds.len())

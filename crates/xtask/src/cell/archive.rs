@@ -15,6 +15,7 @@ use super::definition::{Arch, Definition, DefinitionError, Digest};
 use super::index::{self, Index, IndexError};
 use super::runtime::{Ran, Run, Step, checked_output, require_success, run_bytes, run_step};
 use super::state::{Object, RunDir, State, image_absent};
+use crate::files::Staging;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -911,7 +912,7 @@ pub(crate) fn prepare(
     def: &Definition,
     arch: Arch,
     dir: &RunDir,
-    state: &mut State,
+    state: &mut State<impl Staging>,
     container: &str,
 ) -> Result<Index, Failure> {
     let digest = def

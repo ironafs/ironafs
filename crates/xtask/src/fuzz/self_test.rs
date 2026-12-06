@@ -9,13 +9,18 @@
 //! report holds the target and digest but none of the reproducer's bytes;
 //! that, in a planted git repository, the seed reader returns exactly the
 //! tracked regular files and refuses an untracked, changed, deleted or
-//! linked entry, and git names a seed by its digest; and that the
-//! repository's own manifest names targets that each have a tracked seed.
+//! linked entry, git names a seed by its digest, and a seed over its
+//! target's registered bound is refused; that a target with no bound is
+//! refused; and that the repository's own manifest names targets that each
+//! have a tracked seed.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::{CHECK, MANIFEST, Violation, git_digest, git_in, plan, seeds, verdict};
+use super::{
+    CHECK, MANIFEST, Violation, engine_limit, git_digest, git_in, plan, registry, seeds, verdict,
+    within_limit,
+};
 use crate::Error;
 use crate::fixture::{self, write_file};
 
@@ -93,6 +98,15 @@ const CASES: &[Case] = &[
             plan("[package]\nname = \"ironafs-fuzz\"\n\n[[bin]]\nname = \"one_a\"\n").map(|_| ())
         },
         expect: |found| *found == Violation::AutoBins,
+    },
+    Case {
+        name: "a target with no bound in the registry",
+        result: || {
+            let registry = registry::parse("target\tother_target\tcap\t1\n")
+                .map_err(|_| Violation::NoTargets)?;
+            engine_limit(&registry, TARGET).map(|_| ())
+        },
+        expect: |found| matches!(found, Violation::NoBound { target } if target == TARGET),
     },
     Case {
         name: "a target with no tracked seed",
@@ -199,6 +213,39 @@ fn planted_repository(
         return Err(failure("a planted seed's digest from git", None));
     }
     report(format!("passed: {clean}, and a seed's digest from git"))?;
+
+    // The planted seeds are three bytes long: within `cap 3` (limit 4),
+    // over `fixed_width 2` (limit 2).
+    let limit_of = |row: &str| {
+        registry::parse(row)
+            .ok()
+            .and_then(|registry| engine_limit(&registry, TARGET).ok())
+            .ok_or_else(|| failure("a planted registry row", None))
+    };
+    let fits = "seeds within their registered bound";
+    if within_limit(
+        &fuzz_dir,
+        TARGET,
+        &planted_seeds(),
+        limit_of("target\tplanted_target\tcap\t3\n")?,
+    )? != Ok(())
+    {
+        return Err(failure(fits, None));
+    }
+    report(format!("passed: {fits}"))?;
+    let over = "a seed over its registered bound";
+    match within_limit(
+        &fuzz_dir,
+        TARGET,
+        &planted_seeds(),
+        limit_of("target\tplanted_target\tfixed_width\t2\n")?,
+    )? {
+        Err(found @ Violation::SeedOverLimit { limit: 2, .. }) => {
+            report(format!("caught: {over}: {found}"))?;
+        }
+        Err(found) => return Err(failure(over, Some(&found))),
+        Ok(()) => return Err(failure(over, None)),
+    }
 
     let stray = "seeds/planted_target/stray";
     write_file(&fuzz_dir.join(stray), "stray")?;

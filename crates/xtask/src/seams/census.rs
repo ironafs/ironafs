@@ -14,10 +14,10 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::{CHECK, SEAMS, attribute_end, closing, is_punct, item_end, keyword, line};
+use super::{CHECK, SEAMS, attribute_end, is_punct, item_end, keyword, line};
 use crate::Error;
 use crate::metadata::{self, Member, Target, Workspace};
-use crate::rust_source::{self, Token, TokenKind, ident, punct};
+use crate::rust_source::{self, Token, TokenKind, angle_closing, closing, ident, punct};
 
 #[derive(Clone, Copy)]
 struct Root<'a> {
@@ -359,7 +359,8 @@ impl Census<'_> {
                     continue;
                 }
                 Some("use") => {
-                    let end = item_end(tokens, at);
+                    // Delimiters are validated: only an item the file ends inside has no end.
+                    let end = item_end(tokens, at).unwrap_or(tokens.len());
                     self.imports(scope, file, tokens, at, end)?;
                     at = end;
                     continue;
@@ -376,7 +377,8 @@ impl Census<'_> {
                             .uncertain_imports
                             .insert(name.to_owned());
                     }
-                    at = item_end(tokens, at);
+                    // Delimiters are validated: only an item the file ends inside has no end.
+                    at = item_end(tokens, at).unwrap_or(tokens.len());
                     continue;
                 }
                 Some("struct" | "enum" | "union" | "type") => {
@@ -431,7 +433,8 @@ impl Census<'_> {
                     format!("macro definition may shadow {name}!"),
                 );
             }
-            return Ok(Some(item_end(tokens, at)));
+            // Delimiters are validated: only an item the file ends inside has no end.
+            return Ok(Some(item_end(tokens, at).unwrap_or(tokens.len())));
         }
         if let Some(name) = macro_name(tokens, at)
             && let Some(end) = closing(tokens, at + 2)
@@ -779,7 +782,7 @@ impl Census<'_> {
         let tokens = &source.tokens;
         let mut next = at + 1;
         if is_punct(tokens, next, '<') {
-            let Some(end) = angles(tokens, next) else {
+            let Some(end) = angle_closing(tokens, next) else {
                 return Ok(());
             };
             next = end + 1;
@@ -1106,30 +1109,6 @@ fn one_line(text: &str) -> String {
     text.replace(['\n', '\r', '\t'], " ")
 }
 
-fn angles(tokens: &[Token], open: usize) -> Option<usize> {
-    let mut depth = 0_usize;
-    let mut at = open;
-    while let Some(token) = tokens.get(at) {
-        match punct(Some(token)) {
-            Some('<') => depth += 1,
-            Some('>')
-                if !at
-                    .checked_sub(1)
-                    .is_some_and(|previous| is_punct(tokens, previous, '-')) =>
-            {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(at);
-                }
-            }
-            Some('(' | '[' | '{') => at = closing(tokens, at)?,
-            _ => {}
-        }
-        at += 1;
-    }
-    None
-}
-
 fn explicit_import_path(item: &[Token]) -> Option<Vec<String>> {
     let (terminator, tokens) = item.get(1..)?.split_last()?;
     let (segments, remainder) = tokens.as_chunks::<2>();
@@ -1162,7 +1141,7 @@ fn trait_path(tokens: &[Token], mut at: usize) -> (Vec<String>, usize) {
         at += 1;
     }
     if is_punct(tokens, at, '<')
-        && let Some(end) = angles(tokens, at)
+        && let Some(end) = angle_closing(tokens, at)
     {
         at = end + 1;
     }
@@ -1253,7 +1232,7 @@ fn item_body(tokens: &[Token], mut at: usize) -> Option<usize> {
         match punct(Some(token)) {
             Some('{') => return Some(at),
             Some(';' | '}' | ')' | ']') => return None,
-            Some('<') => at = angles(tokens, at)?,
+            Some('<') => at = angle_closing(tokens, at)?,
             Some('(' | '[') => at = closing(tokens, at)?,
             _ => {}
         }

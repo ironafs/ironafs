@@ -16,6 +16,16 @@ fn fake_digest(seed: &Path) -> Option<String> {
     (seed == Path::new("seeds/t/b")).then(|| DIGEST.to_owned())
 }
 
+/// A registry with the bounds the replay tests use.
+fn registry() -> super::Registry {
+    super::registry::parse(
+        "target\tironafs-xdr_decode\tcap\t256\n\
+         target\tironafs-config_syntax\tcap\t262144\n\
+         target\tironafs-os_clock\tfixed_width\t18\n",
+    )
+    .unwrap()
+}
+
 fn seeds() -> Vec<PathBuf> {
     vec![PathBuf::from("seeds/t/a"), PathBuf::from("seeds/t/b")]
 }
@@ -203,8 +213,15 @@ fn fuzz_crate_commands_run_on_the_crate_s_own_toolchain() {
 fn assert_replay_args(target: &str, limit: Option<&str>) {
     use std::ffi::OsStr;
 
-    let command =
-        super::replay_command(Path::new("fuzz"), target, &seeds(), Path::new("artefacts"));
+    let registry = registry();
+    let engine_limit = super::engine_limit(&registry, target).unwrap();
+    let command = super::replay_command(
+        Path::new("fuzz"),
+        target,
+        &seeds(),
+        Path::new("artefacts"),
+        engine_limit,
+    );
     let mut expected = vec![
         "fuzz",
         "run",
@@ -233,19 +250,66 @@ fn replay_passes_the_configuration_file_cap_plus_one() {
 }
 
 #[test]
-fn replay_preserves_arguments_for_targets_without_a_declared_cap() {
-    assert_replay_args("ironafs-os_fdpass", None);
-    assert_replay_args("other-target", None);
+fn replay_passes_a_fixed_width_bound_as_is() {
+    assert_replay_args("ironafs-os_clock", Some("-max_len=18"));
+}
+
+#[test]
+fn a_target_without_a_registered_bound_has_no_engine_limit() {
+    assert_eq!(
+        super::engine_limit(&registry(), "other-target"),
+        Err(Violation::NoBound {
+            target: "other-target".to_owned()
+        })
+    );
+}
+
+#[test]
+fn bin_paths_reads_each_bin_name_and_path_in_order() {
+    let manifest = "[package]\nautobins = false\n\n[[bin]]\nname = \"one_a\"\npath = \"fuzz_targets/one_a.rs\"\n\n\
+                    [dependencies]\npath = \"not-a-target\"\n\n[[bin]]\npath='b.rs' # second\nname = \"two_b\"\n";
+    assert_eq!(
+        super::bin_paths(manifest),
+        Ok(vec![
+            ("one_a".to_owned(), "fuzz_targets/one_a.rs".to_owned()),
+            ("two_b".to_owned(), "b.rs".to_owned()),
+        ])
+    );
+}
+
+#[test]
+fn bin_paths_refuses_a_table_without_one_readable_path() {
+    for (manifest, line) in [
+        (
+            "[[bin]]\nname = \"one_a\"\n\n[[bin]]\nname = \"two_b\"\npath = \"b.rs\"\n",
+            1,
+        ),
+        (
+            "[[bin]]\nname = \"one_a\"\npath = \"a.rs\"\npath = \"b.rs\"\n",
+            4,
+        ),
+        ("[[bin]]\nname = \"one_a\"\npath = a.rs\n", 3),
+        ("[[bin]]\nname = \"one_a\"\n\"path\" = \"a.rs\"\n", 3),
+        ("[[bin]]\nname = \"one_a\"\npath = \"\"\n", 3),
+    ] {
+        assert_eq!(
+            super::bin_paths(manifest),
+            Err(Violation::UnreadablePath { line }),
+            "{manifest}"
+        );
+    }
+    // A name it cannot read is refused as `targets` refuses it.
+    assert_eq!(
+        super::bin_paths("[[bin]]\nname = one_a\npath = \"a.rs\"\n"),
+        Err(Violation::UnreadableTarget { line: 2 })
+    );
 }
 
 #[test]
 fn replay_refuses_a_seed_that_the_engine_would_truncate() {
     use std::fs;
 
-    let executable = std::env::current_exe().unwrap();
-    let build_dir = executable.parent().unwrap();
-    let dir = crate::fixture::fresh_dir(build_dir, "fuzz-seed-length").unwrap();
-    fs::create_dir_all(&dir).unwrap();
+    let dir = crate::fixture::test_dir("fuzz-seed-length").unwrap();
     let seed = PathBuf::from("synthetic-seed");
     let seed_path = dir.join(&seed);
     let file = fs::File::create(&seed_path).unwrap();
@@ -256,11 +320,12 @@ fn replay_refuses_a_seed_that_the_engine_would_truncate() {
     for (target, limit) in [
         ("ironafs-xdr_decode", 257),
         ("ironafs-config_syntax", 262_145),
+        ("ironafs-os_clock", 18),
     ] {
         file.set_len(limit).unwrap();
-        let at = super::replay(&dir, target, std::slice::from_ref(&seed), &artefacts);
+        let at = super::replay(&dir, target, std::slice::from_ref(&seed), &artefacts, limit);
         file.set_len(limit + 1).unwrap();
-        let above = super::replay(&dir, target, std::slice::from_ref(&seed), &artefacts);
+        let above = super::replay(&dir, target, std::slice::from_ref(&seed), &artefacts, limit);
         results.push((target, limit, at, above));
     }
     drop(file);
