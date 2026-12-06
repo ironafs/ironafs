@@ -82,6 +82,7 @@ families wrote none of the plan, the edits or the issue.
 | Whole-change read (`docs/workflow.md` §3, step 8) | Required seat, fresh session, with the consistency pass as a named item | `glm:glm-5.4`, high | `911c21e4..7ce49352`, the whole substantive diff | PASS, four minor findings |
 | Fixes of the whole-change read | none | | the commit after `7ce49352` | not verified: minor findings only; under the stop rule they were fixed, recorded here, and review stopped |
 | Final verification | Second family, review mode, at the controller's request | `deepseek:deepseek-flash`, high | `c2038b59..2a559dc0`: fix round 2, this record and the whole-change read's fixes | PASS, no findings |
+| Final security verification | Security, inlined, no tools, at the controller's request | `gemini:gemini-4-carbon-medium` | `c2038b59..4180fd62`: its own minor's fix and everything after it | PASS, no findings; 3,604 thinking tokens, low beside its earlier reviews, so the second family's PASS over the same changes is the corroboration |
 
 No lane reports quota headroom ("not reported").
 
