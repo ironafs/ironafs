@@ -5,13 +5,33 @@
 
 use std::fs::{self, File};
 
-use super::host::engine_info;
+use super::host::{engine_info, host_acl_allowed};
 use super::installer::{Listener, stop};
 use super::{Decision, Observation, Probe, Trace, classify, probe_receipts};
 use crate::cell::runtime::Engine;
 use crate::cell::runtime::tests::{FakeRun, failed, ok};
 
 const CONTAINER_ID: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const HOST_ACL_WITH_DEFAULT: &str = "user::rwx\ngroup::r-x\nother::r-x\n\
+default:user::rwx\ndefault:user:runner:rwx\ndefault:group::r-x\ndefault:mask::rwx\n\
+default:other::r-x\n\n";
+
+#[test]
+fn host_acl_default_entries_on_strict_ancestor_are_allowed() {
+    assert!(host_acl_allowed(HOST_ACL_WITH_DEFAULT, false));
+}
+
+#[test]
+fn host_acl_default_entries_on_backing_directory_are_refused() {
+    assert!(!host_acl_allowed(HOST_ACL_WITH_DEFAULT, true));
+}
+
+#[test]
+fn host_acl_named_access_entry_and_mask_are_refused_on_any_component() {
+    let acl = "user::rwx\nuser:nobody:r-x\ngroup::r-x\nmask::r-x\nother::r-x\n\n";
+    assert!(!host_acl_allowed(acl, false));
+    assert!(!host_acl_allowed(acl, true));
+}
 
 #[test]
 fn listener_state_preserves_podman_started_at_exactly() {

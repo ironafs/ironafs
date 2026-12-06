@@ -40,6 +40,25 @@ fn acl_entry(line: &str, prefix: &str) -> bool {
     })
 }
 
+pub(super) fn host_acl_allowed(acl: &str, is_backing: bool) -> bool {
+    let is_default = |line: &str| line.starts_with("default:");
+    // New entries in the backing directory would inherit its default ACL.
+    if is_backing && acl.lines().any(is_default) {
+        return false;
+    }
+    let mut entries = acl
+        .lines()
+        .filter(|line| !line.is_empty() && !is_default(line));
+    entries.next().is_some_and(|line| acl_entry(line, "user::"))
+        && entries
+            .next()
+            .is_some_and(|line| acl_entry(line, "group::"))
+        && entries
+            .next()
+            .is_some_and(|line| acl_entry(line, "other::"))
+        && entries.next().is_none()
+}
+
 /// Checks every lexical component on dedicated Linux hosts before any mount or write.
 pub(super) fn guard(path: &Path, uid: &str) -> Result<(), Failure> {
     let name = path
@@ -87,16 +106,7 @@ pub(super) fn guard(path: &Path, uid: &str) -> Result<(), Failure> {
             return Err(missing("host filesystem"));
         }
         let acl = host_output("getfacl", &["-cp", "--", name])?;
-        let mut entries = acl.lines().filter(|line| !line.is_empty());
-        if !entries.next().is_some_and(|line| acl_entry(line, "user::"))
-            || !entries
-                .next()
-                .is_some_and(|line| acl_entry(line, "group::"))
-            || !entries
-                .next()
-                .is_some_and(|line| acl_entry(line, "other::"))
-            || entries.next().is_some()
-        {
+        if !host_acl_allowed(&acl, component == path) {
             return Err(missing("host ACL"));
         }
     }
