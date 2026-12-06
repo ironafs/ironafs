@@ -377,7 +377,21 @@ fn check_operand(file: &super::CrateFile, clause: &super::Clause) -> Result<(), 
         let fact = reader
             .atom(&call, span.arguments[0], false)
             .map_err(|fault| fault.reason)?;
-        reader.meets(file, clause, &fact)
+        if clause.name == "pointee" {
+            let pointee = reader
+                .pointee(&call, span.arguments[0].0, &fact.ty)
+                .map_err(|fault| fault.reason)?;
+            reader
+                .meets_pointee(
+                    &call,
+                    span.arguments[0].0,
+                    clause.clause_at(2).unwrap(),
+                    &pointee,
+                )
+                .map_err(|fault| fault.reason)
+        } else {
+            reader.meets(file, clause, &fact)
+        }
     })
 }
 
@@ -395,4 +409,151 @@ fn with_reader<T>(file: &super::CrateFile, check: impl FnOnce(&super::Reader<'_,
         &[file],
         &modules,
     ))
+}
+
+#[test]
+fn pointee_integer_cast_preserves_object_type_and_value() {
+    let source = "
+        let mut object: i32 = 12;
+        let pointer: *mut core::ffi::c_void = (&raw mut object).cast();
+    ";
+    assert_eq!(
+        check_pointee(source, "type", Operand::Name("i32".into())),
+        Ok(())
+    );
+    assert_eq!(check_pointee(source, "eq", Operand::Number(12)), Ok(()));
+}
+
+#[test]
+fn pointee_without_a_closed_borrow_fails_with_an_annotated_type() {
+    for source in [
+        "let pointer: *const i32 = core::ptr::null();",
+        "let pointer: *const i32 = core::ptr::without_provenance(4);",
+        "let object: i32 = 12; let pointer: *const i32 = (&raw const object).cast().cast();",
+    ] {
+        assert_eq!(
+            check_pointee(source, "type", Operand::Name("i32".into())),
+            Err("no admitted pointee provenance"),
+        );
+    }
+}
+
+#[test]
+fn pointee_c_string_requires_the_complete_unescaped_ascii_literal() {
+    for (init, expected) in [
+        (r#"c"fuse".as_ptr()"#, Ok(())),
+        (r#"c"fuse" /* source comment */ .as_ptr()"#, Ok(())),
+        (
+            r#"c"fu\x73e".as_ptr()"#,
+            Err("no admitted pointee provenance"),
+        ),
+        (
+            r#"cr"fuse".as_ptr()"#,
+            Err("no admitted pointee provenance"),
+        ),
+        (
+            r#"c"fuse\0tail".as_ptr()"#,
+            Err("no admitted pointee provenance"),
+        ),
+        (
+            r#"c"fuse".as_ptr().cast()"#,
+            Err("no admitted pointee provenance"),
+        ),
+    ] {
+        let source = format!("let pointer: *const core::ffi::c_char = {init};");
+        assert_eq!(
+            check_pointee(&source, "c_string", Operand::Text("fuse".into())),
+            expected,
+            "{init}",
+        );
+    }
+}
+
+fn check_pointee(body: &str, predicate: &str, value: Operand) -> Result<(), &'static str> {
+    let source = format!(
+        r#"
+fn site() {{
+    {body}
+    #[expect(unsafe_code, reason = "site")]
+    let () = unsafe {{ f(pointer) }};
+}}
+"#,
+    );
+    let file = super::CrateFile::read("src/lib.rs".into(), &source).unwrap();
+    let clause = super::Clause {
+        name: "pointee".to_owned(),
+        operands: vec![
+            Operand::Name("f".to_owned()),
+            Operand::Number(0),
+            Operand::Clause(super::Clause {
+                name: predicate.to_owned(),
+                operands: vec![value],
+            }),
+        ],
+    };
+    check_operand(&file, &clause)
+}
+
+#[test]
+fn pointee_selectors_report_each_selected_operand() {
+    let file = super::CrateFile::read(
+        "src/lib.rs".into(),
+        r#"
+fn site(first: &i32, second: &i32) {
+    let p: *const i32 = first;
+    let q: *const i32 = second;
+    #[expect(unsafe_code, reason = "site")]
+    let () = unsafe { f(p, q) };
+}
+"#,
+    )
+    .unwrap();
+    let contract = super::Contract::read(
+        &[
+            "`targets(linux)`",
+            "`decl(f)`, `pointee(f, every, type(i32))`, `pointee(f, after(0), type(i32))`",
+            "`items(c_library)`",
+            "`items(C, unsafe)`",
+            "`call(f, 1)`",
+        ]
+        .map(str::to_owned),
+    )
+    .unwrap();
+    let site = file.scan.sites.first().unwrap();
+    let span = site.call.as_ref().unwrap();
+    let function = super::enclosing(&file, site.at).unwrap();
+    let call = super::Call::read(&file, function, site.at, span).unwrap();
+    let clauses = contract
+        .on(super::Column::Foreign, "x86_64-unknown-linux-gnu")
+        .into_iter()
+        .filter(|clause| clause.name == "pointee")
+        .collect();
+    let proved = with_reader(&file, |reader| {
+        reader.prove_call(&call, clauses, "site", "f", |subject, clause, proof, at| {
+            super::Record {
+                row: "site".to_owned(),
+                target: "x86_64-unknown-linux-gnu".to_owned(),
+                function: "site".to_owned(),
+                operation: "call f".to_owned(),
+                ordinal: 1,
+                subject,
+                clause,
+                proof,
+                location: file.location(at),
+            }
+        })
+    })
+    .unwrap();
+    assert_eq!(
+        proved
+            .iter()
+            .map(|record| (record.subject, record.clause.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            (None, None),
+            (Some(0), Some("pointee(f, every, type(i32))")),
+            (Some(1), Some("pointee(f, every, type(i32))")),
+            (Some(1), Some("pointee(f, after(0), type(i32))")),
+        ]
+    );
 }

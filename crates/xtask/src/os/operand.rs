@@ -3,7 +3,7 @@
 
 //! Operand proofs from the complete source spans of resolved site calls.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
@@ -16,7 +16,7 @@ use super::inventory::Code;
 use super::resolve::{self, Class, Listed, Modules, Resolved, Target};
 use super::scan::{CallSpan, plain_path};
 use crate::abi::{self, CType, DataModel};
-use crate::rust_source::{Token, closing, ident, integer_literal, punct, punct_pair};
+use crate::rust_source::{Token, TokenKind, closing, ident, integer_literal, punct, punct_pair};
 
 #[cfg(test)]
 mod tests;
@@ -24,6 +24,8 @@ mod tests;
 pub(crate) const CALL_FORM: &str = "call is outside the admitted outer statement forms";
 pub(crate) const OPERAND_FORM: &str = "operand is outside the admitted atom forms";
 pub(crate) const TYPE_WITNESS: &str = "no admitted type witness";
+pub(crate) const POINTEE_PROVENANCE: &str = "no admitted pointee provenance";
+pub(crate) const OBJECT_FORM: &str = "object is outside the admitted initializer forms";
 pub(crate) const VALUE_PROOF: &str = "no admitted value proof";
 pub(crate) const LOCAL_DECLARATION: &str = "proof local is mutable or uninitialized";
 pub(crate) const LOCAL_REBOUND: &str = "proof local is rebound";
@@ -43,7 +45,7 @@ pub(crate) fn enforces(row: &str, contract: &Contract, target: &str, clause: &Cl
     let Some(operation) = clause.name_at(0) else {
         return false;
     };
-    if !matches!(clause.name.as_str(), "arg" | "operand_type")
+    if !matches!(clause.name.as_str(), "arg" | "operand_type" | "pointee")
         || contract
             .on(Column::Foreign, target)
             .into_iter()
@@ -123,6 +125,7 @@ pub(crate) struct Reader<'a, 'm> {
     files: &'a [&'a CrateFile],
     modules: &'a Modules<'m>,
     constants: RefCell<BTreeMap<(String, usize), Constant>>,
+    declarations: OnceCell<Result<abi::Declarations, &'static str>>,
 }
 
 type Constant = (Type, Result<i128, &'static str>);
@@ -142,6 +145,7 @@ impl<'a, 'm> Reader<'a, 'm> {
             files,
             modules,
             constants: RefCell::default(),
+            declarations: OnceCell::new(),
         }
     }
 }
@@ -269,14 +273,8 @@ impl Reader<'_, '_> {
         let mut deferred = false;
         for (index, &span) in call.span.arguments.iter().enumerate() {
             let clauses = selected.get(&index).map_or(&[][..], Vec::as_slice);
-            let fail = |clause: Option<&Clause>, fault: Fault| {
-                let clause = clause.map_or_else(|| "type witness".to_owned(), ToString::to_string);
-                format!(
-                    "{full_label}, operand {index}, `{clause}` at {}: {}",
-                    file.location(fault.at),
-                    fault.reason
-                )
-            };
+            let fail =
+                |clause, fault: &Fault| call.operand_problem(full_label, index, clause, fault);
             if array_call(self.row, operation)
                 && (1..=6).contains(&index)
                 && clauses.is_empty()
@@ -298,20 +296,44 @@ impl Reader<'_, '_> {
             }
             match fact {
                 Err(fault) => {
-                    problems.push(fail(clauses.first().copied(), fault));
+                    problems.push(fail(clauses.first().copied(), &fault));
                 }
                 Ok(fact) => {
+                    let pointee_clause = clauses.iter().find(|clause| clause.name == "pointee");
+                    let pointee = pointee_clause.and_then(|clause| {
+                        match self.pointee(call, span.0, &fact.ty) {
+                            Ok(pointee) => Some(pointee),
+                            Err(fault) => {
+                                problems.push(fail(Some(clause), &fault));
+                                None
+                            }
+                        }
+                    });
                     for clause in clauses {
-                        match self.meets(file, clause, &fact) {
+                        let (result, proof) = if clause.name == "pointee" {
+                            let Some(pointee) = &pointee else { continue };
+                            let result = clause
+                                .clause_at(2)
+                                .ok_or_else(|| Fault::at(span.0, VALUE_PROOF))
+                                .and_then(|predicate| {
+                                    self.meets_pointee(call, span.0, predicate, pointee)
+                                });
+                            (result, pointee.proof())
+                        } else {
+                            (
+                                self.meets(file, clause, &fact)
+                                    .map_err(|reason| Fault::at(span.0, reason)),
+                                fact.proof,
+                            )
+                        };
+                        match result {
                             Ok(()) => records.push(record(
                                 Some(index),
                                 Some(clause.to_string()),
-                                fact.proof,
+                                proof,
                                 span.0,
                             )),
-                            Err(reason) => {
-                                problems.push(fail(Some(clause), Fault::at(span.0, reason)));
-                            }
+                            Err(fault) => problems.push(fail(Some(clause), &fault)),
                         }
                     }
                 }
@@ -904,6 +926,21 @@ impl<'a> Call<'a> {
         None
     }
 
+    fn operand_problem(
+        &self,
+        label: &str,
+        index: usize,
+        clause: Option<&Clause>,
+        fault: &Fault,
+    ) -> String {
+        let clause = clause.map_or_else(|| "type witness".to_owned(), ToString::to_string);
+        format!(
+            "{label}, operand {index}, `{clause}` at {}: {}",
+            self.file.location(fault.at),
+            fault.reason
+        )
+    }
+
     fn bindings(&self, name: &str) -> Vec<usize> {
         self.file
             .grammar
@@ -975,18 +1012,22 @@ impl<'a> Call<'a> {
             })
     }
 
-    fn local(&self, at: usize) -> Result<(Local, usize), &'static str> {
+    fn local_statement(&self, at: usize) -> Option<(usize, Span)> {
         let tokens = &self.file.tokens;
-        let (index, &(start, end)) = self
-            .before
+        self.before
             .iter()
+            .copied()
             .enumerate()
             .find(|&(_, (start, _))| {
-                word(tokens, *start) == Some("let")
-                    && (*start + 1 == at
-                        || *start + 2 == at && word(tokens, *start + 1) == Some("mut"))
+                word(tokens, start) == Some("let")
+                    && (start + 1 == at
+                        || start + 2 == at && word(tokens, start + 1) == Some("mut"))
             })
-            .ok_or(TYPE_WITNESS)?;
+    }
+
+    fn local(&self, at: usize) -> Result<(Local, usize), &'static str> {
+        let tokens = &self.file.tokens;
+        let (index, (start, end)) = self.local_statement(at).ok_or(TYPE_WITNESS)?;
         if at == start + 2
             || punct(tokens.get(at + 1)) == Some(';')
             || punct(tokens.get(at + 1)) == Some(':')
@@ -1066,19 +1107,44 @@ struct Local {
 impl Local {
     fn read(tokens: &[Token], (start, end): Span) -> Option<Self> {
         let name = start + 1;
-        let first = name + 2;
-        if word(tokens, start) != Some("let")
-            || !is_name(tokens, name)
-            || punct(tokens.get(name + 1)) != Some(':')
-            || punct(tokens.get(end - 1)) != Some(';')
-        {
+        if word(tokens, start) != Some("let") || !is_name(tokens, name) {
             return None;
         }
-        let equals = grammar::first_at_depth(tokens, first, end - 1, &['='])?;
-        (first < equals && equals + 1 < end - 1).then_some(Self {
-            ty: (first, equals),
-            init: (equals + 1, end - 1),
+        let initializer = Initializer::read(tokens, name, end)?;
+        Some(Self {
+            ty: initializer.ty?,
+            init: initializer.expr,
             end,
+        })
+    }
+}
+
+struct Initializer {
+    ty: Option<Span>,
+    expr: Span,
+}
+
+impl Initializer {
+    fn read(tokens: &[Token], name: usize, end: usize) -> Option<Self> {
+        if punct(tokens.get(end.checked_sub(1)?)) != Some(';') {
+            return None;
+        }
+        let delimiter = name + 1;
+        let (ty, equals) = match punct(tokens.get(delimiter))? {
+            ':' => {
+                let first = delimiter + 1;
+                let equals = grammar::first_at_depth(tokens, first, end - 1, &['='])?;
+                if equals == first {
+                    return None;
+                }
+                (Some((first, equals)), equals)
+            }
+            '=' => (None, delimiter),
+            _ => return None,
+        };
+        (equals + 1 < end - 1).then_some(Self {
+            ty,
+            expr: (equals + 1, end - 1),
         })
     }
 }
@@ -1365,7 +1431,12 @@ impl Reader<'_, '_> {
         // Keep a separate window error so an actual illegal use can name
         // its token, including one inside an opaque/nested statement.
         let mut window_error = None;
-        for &statement in call.before.iter().skip(index + 1) {
+        for &statement in call
+            .before
+            .iter()
+            .skip(index + 1)
+            .take_while(|(_, end)| *end <= operand)
+        {
             if let Some(guard) = Refusal::read(&call.file.tokens, statement) {
                 if guard.name == name {
                     let comparisons = guard
@@ -1468,6 +1539,429 @@ impl Reader<'_, '_> {
     }
 }
 
+enum Pointee<'a> {
+    Integer(Type, Values),
+    Struct(StructLiteral<'a>),
+    Array([StructLiteral<'a>; 2]),
+    Reference(&'a Type),
+    CString(&'a Type, &'a str),
+}
+
+impl Pointee<'_> {
+    const fn proof(&self) -> &'static str {
+        match self {
+            Self::Integer(..) => "raw borrow of local integer",
+            Self::Struct(_) => "raw borrow of local struct",
+            Self::Array(_) => "raw borrow of local array",
+            Self::Reference(_) => "reference parameter",
+            Self::CString(..) => "C string literal",
+        }
+    }
+
+    fn ty(&self) -> Option<&Type> {
+        match self {
+            Self::Integer(ty, _) => Some(ty),
+            Self::Reference(ty) | Self::CString(ty, _) => Some(ty),
+            Self::Struct(object) => Some(&object.ty),
+            Self::Array(_) => None,
+        }
+    }
+}
+
+struct StructLiteral<'a> {
+    ty: Type,
+    layout: &'a abi::Struct,
+    offsets: Vec<usize>,
+    fields: BTreeMap<usize, Span>,
+}
+
+impl StructLiteral<'_> {
+    fn field(&self, name: &str) -> Option<(&CType, Span)> {
+        self.layout
+            .fields
+            .iter()
+            .zip(&self.offsets)
+            .find(|((field, _), _)| field == name)
+            .and_then(|((_, ty), offset)| Some((ty, *self.fields.get(offset)?)))
+    }
+}
+
+struct Borrow<'a> {
+    name: &'a str,
+    at: usize,
+    cast: bool,
+    mutable: bool,
+}
+
+impl<'a> Borrow<'a> {
+    fn read(tokens: &'a [Token], (start, end): Span, mutable: bool) -> Option<Self> {
+        let cast = end.checked_sub(start)? == 10
+            && punct(tokens.get(start)) == Some('(')
+            && punct(tokens.get(start + 5)) == Some(')')
+            && method(tokens.get(start + 6..end)?, "cast");
+        if !cast && end - start != 4 {
+            return None;
+        }
+        let borrow = start + usize::from(cast);
+        let at = borrow + 3;
+        let mode = if mutable { "mut" } else { "const" };
+        (punct(tokens.get(borrow)) == Some('&')
+            && word(tokens, borrow + 1) == Some("raw")
+            && word(tokens, borrow + 2) == Some(mode)
+            && is_name(tokens, at))
+        .then_some(Self {
+            name: word(tokens, at)?,
+            at,
+            cast,
+            mutable,
+        })
+    }
+}
+
+fn method(tokens: &[Token], name: &str) -> bool {
+    tokens.len() == 4
+        && punct(tokens.first()) == Some('.')
+        && word(tokens, 1) == Some(name)
+        && punct(tokens.get(2)) == Some('(')
+        && punct(tokens.get(3)) == Some(')')
+}
+
+/// A list with all parts present. The delimiter reader permits one trailing comma.
+fn object_parts(tokens: &[Token], start: usize, end: usize) -> Option<Vec<Span>> {
+    let parts = grammar::split(tokens, start, end);
+    let mut next = start;
+    for &(first, last) in &parts {
+        if next != first {
+            return None;
+        }
+        next = last + usize::from(last < end);
+    }
+    (next == end).then_some(parts)
+}
+
+impl Reader<'_, '_> {
+    fn pointee<'a>(
+        &'a self,
+        call: &Call<'a>,
+        at: usize,
+        ty: &'a Type,
+    ) -> Result<Pointee<'a>, Fault> {
+        let missing = || Fault::at(at, POINTEE_PROVENANCE);
+        let Type::Pointer { mutable, to } = ty else {
+            return Err(missing());
+        };
+        let tokens = &call.file.tokens;
+        let name = word(tokens, at).ok_or_else(missing)?;
+        let [declaration] = call.bindings(name).try_into().map_err(|_| missing())?;
+        let (local, _) = call.local(declaration).map_err(|_| missing())?;
+        let (start, end) = local.init;
+        if tokens
+            .get(start..=end)
+            .ok_or_else(missing)?
+            .iter()
+            .any(|token| token.after_literal)
+        {
+            return Err(missing());
+        }
+        if let Some(borrow) = Borrow::read(tokens, local.init, *mutable) {
+            return self.borrowed_object(call, &borrow, to);
+        }
+        if end - start == 1
+            && let Some(parameter) = word(tokens, start)
+        {
+            let [binding] = call.bindings(parameter).try_into().map_err(|_| missing())?;
+            let param_type = call.parameter(binding).ok_or_else(missing)?;
+            let reference = Type::Reference {
+                mutable: *mutable,
+                to: to.clone(),
+            };
+            if self.read_type(call.file, param_type, 0) != Some(reference) {
+                return Err(missing());
+            }
+            let (open, _) = call.function.body.ok_or_else(missing)?;
+            call.uses_in(
+                parameter,
+                (open + 1, call.span.end),
+                &BTreeSet::from([start]),
+            )?;
+            if let Type::Struct(path) = to.as_ref() {
+                self.struct_size(path)
+                    .map_err(|reason| Fault::at(start, reason))?;
+            }
+            return Ok(Pointee::Reference(to));
+        }
+        if !mutable
+            && matches!(to.as_ref(), Type::Named(name) if name == "core::ffi::c_char")
+            && let Some(TokenKind::CStr(text)) = tokens.get(start).map(|token| &token.kind)
+            && method(tokens.get(start + 1..end).ok_or_else(missing)?, "as_ptr")
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii() && !matches!(byte, 0 | b'"' | b'\\' | b'\r'))
+        {
+            return Ok(Pointee::CString(to, text));
+        }
+        Err(missing())
+    }
+
+    fn borrowed_object<'a>(
+        &'a self,
+        call: &Call<'a>,
+        borrow: &Borrow<'_>,
+        to: &Type,
+    ) -> Result<Pointee<'a>, Fault> {
+        let bindings = call.bindings(borrow.name);
+        let declaration = match bindings.as_slice() {
+            [only] => *only,
+            [_, second, ..] => return Err(Fault::at(*second, LOCAL_REBOUND)),
+            [] => return Err(Fault::at(borrow.at, OBJECT_FORM)),
+        };
+        let file = call.file;
+        let tokens = &file.tokens;
+        let invalid = || Fault::at(declaration, OBJECT_FORM);
+        let (_, (start, end)) = call.local_statement(declaration).ok_or_else(invalid)?;
+        if end > borrow.at || borrow.mutable && declaration != start + 2 {
+            return Err(invalid());
+        }
+        call.uses_in(
+            borrow.name,
+            (end, call.span.end),
+            &BTreeSet::from([borrow.at]),
+        )?;
+        let init = Initializer::read(tokens, declaration, end).ok_or_else(invalid)?;
+        if let Some(annotation) = init.ty {
+            let ty = self.read_type(file, annotation, 0).ok_or_else(invalid)?;
+            let scalar = self.scalar(&ty).ok_or_else(invalid)?;
+            let value = self
+                .expression(file, init.expr, scalar, 0)
+                .map_err(|reason| Fault::at(init.expr.0, reason))?;
+            if !borrow.cast && ty != *to {
+                return Err(invalid());
+            }
+            return Ok(Pointee::Integer(ty, Values::exact(value)));
+        }
+        let (start, end) = init.expr;
+        if punct(tokens.get(start)) == Some('[') {
+            if !borrow.cast
+                || closing(tokens, start) != Some(end - 1)
+                || tokens.get(start).is_some_and(|token| token.after_literal)
+                || tokens.get(end).is_some_and(|token| token.after_literal)
+            {
+                return Err(invalid());
+            }
+            let [first, second] = object_parts(tokens, start + 1, end - 1)
+                .and_then(|parts| parts.try_into().ok())
+                .ok_or_else(invalid)?;
+            let first = self.struct_literal(file, first)?;
+            let second = self.struct_literal(file, second)?;
+            if first.ty != *to || second.ty != *to {
+                return Err(invalid());
+            }
+            return Ok(Pointee::Array([first, second]));
+        }
+        let object = self.struct_literal(file, init.expr)?;
+        if !borrow.cast && object.ty != *to {
+            return Err(invalid());
+        }
+        Ok(Pointee::Struct(object))
+    }
+
+    fn struct_literal(
+        &self,
+        file: &CrateFile,
+        (start, end): Span,
+    ) -> Result<StructLiteral<'_>, Fault> {
+        let tokens = &file.tokens;
+        let invalid = || Fault::at(start, OBJECT_FORM);
+        let open = grammar::first_at_depth(tokens, start, end, &['{']).ok_or_else(invalid)?;
+        if closing(tokens, open) != Some(end - 1)
+            || tokens.get(open).is_some_and(|token| token.after_literal)
+            || tokens.get(end).is_some_and(|token| token.after_literal)
+        {
+            return Err(invalid());
+        }
+        let path = path_at(tokens, (start, open)).ok_or_else(invalid)?;
+        // A literal names the constructor, which must be a resolved struct.
+        let ty = self.named_type(file, &path, 0).ok_or_else(invalid)?;
+        let Type::Struct(path) = &ty else {
+            return Err(invalid());
+        };
+        let (declarations, layout) = self
+            .abi_struct(path)
+            .map_err(|reason| Fault::at(start, reason))?;
+        let (_, _, offsets) = abi::struct_layout(layout, declarations, self.model(), 0)
+            .map_err(|_| Fault::at(start, ABI_IDENTITY))?;
+        let parts = object_parts(tokens, open + 1, end - 1).ok_or_else(invalid)?;
+        let mut fields = BTreeMap::new();
+        for (at, end) in parts {
+            let name = word(tokens, at).ok_or_else(invalid)?;
+            let (index, _) = layout
+                .fields
+                .iter()
+                .enumerate()
+                .find(|(_, (field, _))| field == name)
+                .ok_or_else(invalid)?;
+            let offset = offsets.get(index).ok_or_else(invalid)?;
+            if punct(tokens.get(at + 1)) != Some(':')
+                || at + 2 >= end
+                || tokens
+                    .get(at..at + 2)
+                    .ok_or_else(invalid)?
+                    .iter()
+                    .any(|token| token.after_literal)
+                || fields.insert(*offset, (at + 2, end)).is_some()
+            {
+                return Err(invalid());
+            }
+        }
+        if fields.len() != layout.fields.len() {
+            return Err(invalid());
+        }
+        Ok(StructLiteral {
+            ty,
+            layout,
+            offsets,
+            fields,
+        })
+    }
+
+    fn meets_pointee(
+        &self,
+        call: &Call<'_>,
+        at: usize,
+        predicate: &Clause,
+        pointee: &Pointee<'_>,
+    ) -> Result<(), Fault> {
+        let file = call.file;
+        let fault = |reason| Fault::at(at, reason);
+        let agrees = |holds: bool| holds.then_some(()).ok_or_else(|| fault(PREDICATE));
+        match (predicate.name.as_str(), pointee) {
+            ("type", _) => {
+                let expected = predicate
+                    .name_at(0)
+                    .and_then(|name| self.expected_type(file, name))
+                    .ok_or_else(|| fault(ABI_IDENTITY))?;
+                agrees(pointee.ty() == Some(&expected))
+            }
+            ("eq", Pointee::Integer(ty, values)) => self
+                .scalar(ty)
+                .ok_or(VALUE_PROOF)
+                .and_then(|scalar| self.meets_integer(file, predicate, scalar, values))
+                .map_err(fault),
+            ("c_string", Pointee::CString(_, actual)) => {
+                let [Operand::Text(expected)] = predicate.operands.as_slice() else {
+                    return Err(fault(VALUE_PROOF));
+                };
+                agrees(actual == expected)
+            }
+            ("length", Pointee::Array(entries)) => {
+                let [Operand::Number(count)] = predicate.operands.as_slice() else {
+                    return Err(fault(VALUE_PROOF));
+                };
+                agrees(usize::try_from(*count) == Ok(entries.len()))
+            }
+            ("fields", Pointee::Struct(object)) => self.meets_fields(call, predicate, object),
+            ("every_field", Pointee::Array(entries)) => {
+                let [Operand::Name(name), Operand::Clause(test)] = predicate.operands.as_slice()
+                else {
+                    return Err(fault(VALUE_PROOF));
+                };
+                for entry in entries {
+                    let (scalar, values, field) = self.field_values(call, entry, name)?;
+                    self.meets_integer(file, test, scalar, &values)
+                        .map_err(|reason| Fault::at(field, reason))?;
+                }
+                Ok(())
+            }
+            _ => Err(fault(VALUE_PROOF)),
+        }
+    }
+
+    fn meets_fields(
+        &self,
+        call: &Call<'_>,
+        predicate: &Clause,
+        object: &StructLiteral<'_>,
+    ) -> Result<(), Fault> {
+        for pair in predicate.operands.chunks(2) {
+            let [Operand::Name(name), expected] = pair else {
+                return Err(Fault::at(call.span.callee.0, VALUE_PROOF));
+            };
+            let (scalar, values, at) = self.field_values(call, object, name)?;
+            let result = match expected {
+                Operand::Clause(test) if test.name == "one_of" => {
+                    self.meets_integer(call.file, test, scalar, &values)
+                }
+                _ => self.clause_value(call.file, expected).and_then(|value| {
+                    (values.bounds() == Some((value, value)))
+                        .then_some(())
+                        .ok_or(PREDICATE)
+                }),
+            };
+            result.map_err(|reason| Fault::at(at, reason))?;
+        }
+        Ok(())
+    }
+
+    fn field_values(
+        &self,
+        call: &Call<'_>,
+        object: &StructLiteral<'_>,
+        name: &str,
+    ) -> Result<(Integer, Values, usize), Fault> {
+        let (ty, (at, end)) = object
+            .field(name)
+            .ok_or_else(|| Fault::at(call.span.callee.0, ABI_IDENTITY))?;
+        let fail = || Fault::at(at, VALUE_PROOF);
+        let declarations = self
+            .abi_declarations()
+            .map_err(|reason| Fault::at(at, reason))?;
+        let scalar = self.field_scalar(ty, declarations, 0).ok_or_else(fail)?;
+        let tokens = &call.file.tokens;
+        if tokens.get(end).is_some_and(|token| token.after_literal) {
+            return Err(fail());
+        }
+        if at + 1 == end
+            && let Some(name) = word(tokens, at)
+        {
+            let bindings = call.bindings(name);
+            if !bindings.is_empty() {
+                let fact = self.local(call, at, name, &bindings)?;
+                if self
+                    .scalar(&fact.ty)
+                    .is_some_and(|found| found.rust == scalar.rust)
+                    && fact.values.bounds().is_some()
+                {
+                    return Ok((scalar, fact.values, at));
+                }
+                return Err(fail());
+            }
+        }
+        let value = self
+            .integer_atom(call.file, tokens.get(at..end).ok_or_else(fail)?, scalar, 0)
+            .map_err(|reason| Fault::at(at, reason))?;
+        Ok((scalar, Values::exact(value), at))
+    }
+
+    fn field_scalar(
+        &self,
+        ty: &CType,
+        declarations: &abi::Declarations,
+        depth: usize,
+    ) -> Option<Integer> {
+        let CType::Named(name) = ty else {
+            return None;
+        };
+        if depth >= MAX_DECLARATIONS {
+            return None;
+        }
+        match abi::resolve(name, declarations).ok()? {
+            abi::Resolved::Scalar(name) => Integer::of(name, self.model()),
+            abi::Resolved::Alias(_, aliased) => self.field_scalar(aliased, declarations, depth + 1),
+            abi::Resolved::Struct(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Compare {
     Lt,
@@ -1567,34 +2061,53 @@ impl Reader<'_, '_> {
             };
             return holds.then_some(()).ok_or(PREDICATE);
         }
-        let (min, max) = fact.values.bounds().ok_or(VALUE_PROOF)?;
         let scalar = self.scalar(&fact.ty).ok_or(VALUE_PROOF)?;
-        let mut expected = predicate
-            .operands
-            .iter()
-            .map(|operand| self.clause_value(file, operand));
+        self.meets_integer(file, predicate, scalar, &fact.values)
+    }
+
+    fn meets_integer(
+        &self,
+        file: &CrateFile,
+        predicate: &Clause,
+        scalar: Integer,
+        values: &Values,
+    ) -> Result<(), &'static str> {
+        let (min, max) = values.bounds().ok_or(VALUE_PROOF)?;
+        let mut expected = predicate.operands.iter().map(|operand| match operand {
+            Operand::Clause(bits) if bits.name == "bits" => self.clause_bits(file, bits, scalar),
+            _ => self.clause_value(file, operand),
+        });
         let mut first = || expected.next().ok_or(VALUE_PROOF)?;
         let holds = match predicate.name.as_str() {
             "eq" => {
                 let value = first()?;
                 min == value && max == value
             }
-            "ne" => !fact.values.contains(first()?),
+            "ne" => !values.contains(first()?),
             "at_least" => min >= first()?,
             "at_most" => max <= first()?,
-            "one_of" => fact
-                .values
-                .included_in(&expected.collect::<Result<BTreeSet<_>, _>>()?),
+            "one_of" => values.included_in(&expected.collect::<Result<BTreeSet<_>, _>>()?),
             "bits" => {
-                let bits = expected.try_fold(0, |bits, value| {
-                    let value = scalar.in_range(value?).ok_or(VALUE_PROOF)?;
-                    Ok(bits | value)
-                })?;
+                let bits = self.clause_bits(file, predicate, scalar)?;
                 min == bits && max == bits
             }
             _ => return Err(VALUE_PROOF),
         };
         holds.then_some(()).ok_or(PREDICATE)
+    }
+
+    fn clause_bits(
+        &self,
+        file: &CrateFile,
+        clause: &Clause,
+        scalar: Integer,
+    ) -> Result<i128, &'static str> {
+        clause.operands.iter().try_fold(0, |bits, operand| {
+            let value = scalar
+                .in_range(self.clause_value(file, operand)?)
+                .ok_or(VALUE_PROOF)?;
+            Ok(bits | value)
+        })
     }
 
     fn clause_value(&self, file: &CrateFile, operand: &Operand) -> Result<i128, &'static str> {
@@ -1625,14 +2138,15 @@ impl Reader<'_, '_> {
                 let name = clause.name_at(0).ok_or(ABI_IDENTITY)?;
                 let ty = self.expected_type(file, name).ok_or(ABI_IDENTITY)?;
                 let size = match ty {
-                    Type::Named(path) => {
-                        abi::scalar(path.rsplit("::").next().ok_or(ABI_IDENTITY)?, self.model())
-                            .map(|(_, size)| size)
-                            .ok_or(ABI_IDENTITY)?
-                    }
-                    Type::Struct(path) => {
-                        self.struct_size(path.rsplit("::").next().ok_or(ABI_IDENTITY)?)?
-                    }
+                    Type::Named(path) => abi::layout(
+                        &CType::Named(path),
+                        self.abi_declarations()?,
+                        self.model(),
+                        0,
+                    )
+                    .map(|(size, _)| size)
+                    .map_err(|_| ABI_IDENTITY)?,
+                    Type::Struct(path) => self.struct_size(&path)?,
                     _ => return Err(ABI_IDENTITY),
                 };
                 i128::try_from(size).map_err(|_| ABI_IDENTITY)
@@ -1641,32 +2155,67 @@ impl Reader<'_, '_> {
         }
     }
 
-    fn abi_declarations(&self) -> Result<abi::Declarations, &'static str> {
-        abi::row_declarations(
-            self.abi_files()
-                .map(|file| (file.path.as_path(), file.tokens.as_slice())),
-            self.target,
-        )
-        .map_err(|_| ABI_IDENTITY)
+    fn abi_declarations(&self) -> Result<&abi::Declarations, &'static str> {
+        self.declarations
+            .get_or_init(|| {
+                let declarations = abi::row_declarations(
+                    self.abi_files()
+                        .map(|file| (file.path.as_path(), file.tokens.as_slice())),
+                    self.target,
+                )
+                .map_err(|_| ABI_IDENTITY)?;
+                // The shared layout uses unqualified names inside this view.
+                let mut names = BTreeSet::new();
+                for structure in &declarations.structs {
+                    let selected = self
+                        .abi_item(&structure.name, &grammar::Kind::Struct(Shape::Braced))
+                        .ok_or(ABI_IDENTITY)?;
+                    self.resolved_type(selected, 0).ok_or(ABI_IDENTITY)?;
+                    if !names.insert(&structure.name) {
+                        return Err(ABI_IDENTITY);
+                    }
+                }
+                if !declarations
+                    .aliases
+                    .iter()
+                    .all(|(name, _)| names.insert(name))
+                {
+                    return Err(ABI_IDENTITY);
+                }
+                Ok(declarations)
+            })
+            .as_ref()
+            .map_err(|reason| *reason)
     }
 
-    fn struct_size(&self, name: &str) -> Result<usize, &'static str> {
+    fn abi_struct(&self, path: &str) -> Result<(&abi::Declarations, &abi::Struct), &'static str> {
         let declarations = self.abi_declarations()?;
-        // The shared layout resolves names inside this view, so distinct
-        // declarations must never compete for the same lookup name.
-        let mut names = BTreeSet::new();
-        if !declarations
-            .structs
-            .iter()
-            .map(|item| &item.name)
-            .chain(declarations.aliases.iter().map(|(name, _)| name))
-            .all(|name| names.insert(name))
-        {
+        let name = path.rsplit("::").next().ok_or(ABI_IDENTITY)?;
+        let selected = self
+            .abi_item(name, &grammar::Kind::Struct(Shape::Braced))
+            .ok_or(ABI_IDENTITY)?;
+        if selected.path != path {
             return Err(ABI_IDENTITY);
         }
+        if !matches!(
+            abi::resolve(name, declarations),
+            Ok(abi::Resolved::Struct(_))
+        ) {
+            return Err(ABI_IDENTITY);
+        }
+        let structure = declarations
+            .structs
+            .iter()
+            .find(|item| item.name == name)
+            .ok_or(ABI_IDENTITY)?;
+        Ok((declarations, structure))
+    }
+
+    fn struct_size(&self, path: &str) -> Result<usize, &'static str> {
+        let (declarations, structure) = self.abi_struct(path)?;
         abi::layout(
-            &CType::Named(name.to_owned()),
-            &declarations,
+            &CType::Named(structure.name.clone()),
+            declarations,
             self.model(),
             0,
         )

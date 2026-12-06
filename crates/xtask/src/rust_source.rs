@@ -39,6 +39,8 @@ pub(crate) enum TokenKind {
     /// written (escapes are not decoded). Only `tokens_with_strings` keeps
     /// strings; `tokens` drops every literal.
     Str(String),
+    /// The undecoded contents of a non-raw C string literal.
+    CStr(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,7 +144,7 @@ fn read_text(file: &Path) -> Result<Result<String, String>, Error> {
 /// Returns the line of an unterminated comment or literal, a literal with
 /// a suffix, a shebang line, or a frontmatter fence.
 pub(crate) fn tokens(source: &str) -> Result<Vec<Token>, LexError> {
-    lex(source, false)
+    lex(source, false, false)
 }
 
 /// Splits Rust source into tokens as `tokens` does, but keeps the text of
@@ -154,16 +156,23 @@ pub(crate) fn tokens(source: &str) -> Result<Vec<Token>, LexError> {
 ///
 /// As `tokens`.
 pub(crate) fn tokens_with_strings(source: &str) -> Result<Vec<Token>, LexError> {
-    lex(source, true)
+    lex(source, true, false)
 }
 
-fn lex(source: &str, strings: bool) -> Result<Vec<Token>, LexError> {
+/// Keeps plain C strings in addition to the literals kept by
+/// `tokens_with_strings`, for the operand reader.
+pub(crate) fn tokens_with_c_strings(source: &str) -> Result<Vec<Token>, LexError> {
+    lex(source, true, true)
+}
+
+fn lex(source: &str, strings: bool, c_strings: bool) -> Result<Vec<Token>, LexError> {
     let mut lexer = Lexer {
         chars: source.chars().collect(),
         position: 0,
         line: 1,
         tokens: Vec::new(),
         strings,
+        c_strings,
         token_start: 0,
         after_literal: false,
     };
@@ -194,6 +203,7 @@ struct Lexer {
     tokens: Vec<Token>,
     /// Whether plain and raw string literals are kept as tokens.
     strings: bool,
+    c_strings: bool,
 }
 
 impl Lexer {
@@ -297,7 +307,7 @@ impl Lexer {
                     self.advance();
                     let start = self.position;
                     self.quoted('"', "unterminated string", line)?;
-                    self.keep_string(start, self.position.saturating_sub(1), line);
+                    self.keep_string(start, self.position.saturating_sub(1), line, TokenKind::Str);
                     self.literal_end(line)?;
                 }
                 '\'' => self.quote_or_lifetime(line)?,
@@ -319,7 +329,13 @@ impl Lexer {
 
     /// Keeps the characters from `start` to `end` as a string token, if
     /// this lexer keeps strings.
-    fn keep_string(&mut self, start: usize, end: usize, line: usize) {
+    fn keep_string(
+        &mut self,
+        start: usize,
+        end: usize,
+        line: usize,
+        kind: fn(String) -> TokenKind,
+    ) {
         if self.strings {
             let text: String = self
                 .chars
@@ -327,7 +343,7 @@ impl Lexer {
                 .unwrap_or_default()
                 .iter()
                 .collect();
-            self.push(TokenKind::Str(text), line);
+            self.push(kind(text), line);
         }
     }
 
@@ -416,7 +432,7 @@ impl Lexer {
             ("r" | "br" | "cr", Some('"' | '#'), _) if self.raw_string_follows() => {
                 let (start, end) = self.raw_string(line)?;
                 if word == "r" {
-                    self.keep_string(start, end, line);
+                    self.keep_string(start, end, line, TokenKind::Str);
                 }
                 self.literal_end(line)
             }
@@ -446,8 +462,22 @@ impl Lexer {
             }
             ("b" | "c", Some('"'), _) => {
                 self.advance();
+                let start = self.position;
                 self.quoted('"', "unterminated string", line)?;
-                self.literal_end(line)
+                let keep = self.c_strings && word == "c";
+                if keep {
+                    self.keep_string(
+                        start,
+                        self.position.saturating_sub(1),
+                        line,
+                        TokenKind::CStr,
+                    );
+                }
+                self.literal_end(line)?;
+                // Here the literal has its own token. A dropped literal
+                // following it must still mark the next token.
+                self.after_literal = !keep;
+                Ok(())
             }
             ("b", Some('\''), _) => {
                 self.advance();
@@ -632,6 +662,7 @@ pub(crate) fn attributes_before(tokens: &[Token], at: usize) -> Vec<String> {
                 TokenKind::PathSep => "::".to_owned(),
                 TokenKind::Punct(next) => next.to_string(),
                 TokenKind::Str(text) => format!("{text:?}"),
+                TokenKind::CStr(text) => format!("c{text:?}"),
                 TokenKind::Lifetime => "'_".to_owned(),
             })
             .collect();

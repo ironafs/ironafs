@@ -22,9 +22,10 @@ use crate::os::binding::{self, Observed};
 use crate::os::contract::Contract;
 use crate::os::gaps;
 use crate::os::inventory::{self, Block, BlockKind, Code, ExternBlock, Inventory, Row, Status};
+use crate::os::operand::{LOCAL_USE, OBJECT_FORM, POINTEE_PROVENANCE, PREDICATE, VALUE_PROOF};
 use crate::os::resolve::{Class, Modules};
 use crate::os::scan::{self, ExternItem, SiteKind};
-use crate::os::{CrateFile, Violation, compare};
+use crate::os::{Comparison, CrateFile, Violation, compare};
 use crate::rust_source::tokens_with_strings;
 
 /// The compiled sets of a check-os run.
@@ -477,6 +478,7 @@ fn impl_count() -> Result<String, Error> {
 
 /// The settled row 23 fixture's files: (fixture file, crate path).
 pub(crate) const SETTLED: &[(&str, &str)] = &[
+    ("lib.rs.txt", "src/lib.rs"),
     ("linux_rtnetlink.rs.txt", "src/linux_rtnetlink.rs"),
     ("abi.rs.txt", "src/linux_rtnetlink/abi.rs"),
 ];
@@ -568,10 +570,7 @@ pub(crate) fn settled_cells(root: &Path) -> Result<[String; 5], Error> {
 
 /// The clause problems the comparison finds for row 23 implemented on
 /// Linux, under `cells`, with a record of exactly the fixture's sites.
-pub(crate) fn row23_problems(
-    cells: [String; 5],
-    files: &[CrateFile],
-) -> Result<Vec<String>, Error> {
+fn compare_row23(cells: [String; 5], files: &[CrateFile]) -> Comparison {
     let mut empty = empty_code("linux_rtnetlink");
     // The historical fixture also uses the same clause contract. Its
     // missing declarations and counts are checked independently.
@@ -604,12 +603,15 @@ pub(crate) fn row23_problems(
         }],
     };
     let read: BTreeSet<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
-    let found = compare(
+    compare(
         &inventory,
         files,
         &BTreeMap::from([(LINUX_GNU.to_owned(), read)]),
     )
-    .violations;
+}
+
+fn row23_problems(compared: Comparison) -> Result<Vec<String>, Error> {
+    let found = compared.violations;
     // A fixture's grammar faults are its problems too, as `file:line:
     // rule`; anything else departs from what the case plants.
     let (rules, found): (Vec<Violation>, Vec<Violation>) = found
@@ -656,7 +658,7 @@ pub(crate) const HISTORICAL_MISSES: &[&str] = &[
 /// The settled fixture's clause problems with `plants`.
 pub(crate) fn settled(root: &Path, plants: &[Edit]) -> Result<Vec<String>, Error> {
     let files = fixture(root, "rtnetlink-settled", SETTLED, plants)?;
-    row23_problems(settled_cells(root)?, &files)
+    row23_problems(compare_row23(settled_cells(root)?, &files))
 }
 
 /// Row 23 as it stood at `bcd0495`, held to the amended row, fails naming
@@ -664,7 +666,7 @@ pub(crate) fn settled(root: &Path, plants: &[Edit]) -> Result<Vec<String>, Error
 pub(crate) fn historical(root: &Path) -> Result<String, Error> {
     const NAME: &str = "row 23 as it stood at bcd0495";
     let files = fixture(root, "rtnetlink-bcd0495", HISTORICAL, &[])?;
-    let problems = row23_problems(adr_cells(root)?, &files)?;
+    let problems = row23_problems(compare_row23(adr_cells(root)?, &files))?;
     let clean = settled(root, &[])?;
     if !clean.is_empty() {
         return Err(Error::self_test(
@@ -797,7 +799,7 @@ const OPERAND_PLANTS: &[Plant] = &[
         expected: scan::BLOCK_BODY,
     },
     Plant {
-        name: "intervening_mutation",
+        name: "scalar_intervening_mutation",
         row: "linux-udp6",
         edits: &[replace(
             SOCKET_SOURCE,
@@ -860,7 +862,7 @@ const OPERAND_PLANTS: &[Plant] = &[
         expected: crate::os::operand::LOCAL_REBOUND,
     },
     Plant {
-        name: "caller_supplied_value",
+        name: "caller_supplied_scalar",
         row: "linux-udp6",
         edits: &[
             replace(
@@ -998,6 +1000,224 @@ const OPERAND_PLANTS: &[Plant] = &[
     },
 ];
 
+const OBJECT_SOURCE: &str = "src/operand_fixture.rs";
+const OBJECT: &str = "    let mut value = object { first: 0, second: 0 };";
+const LENGTH: &str = "    let mut length: u32 = 8;";
+const SIZE_BORROW: &str = "    let size: *mut u32 = &raw mut length;";
+
+/// The object fixture uses one operation-wide contract even though row 13's
+/// production predicates are assigned to two different roles.
+const OBJECT_PLANTS: &[(&str, &[Edit], usize, &str)] = &[
+    (
+        "archive_post_borrow_mutation",
+        &[replace(
+            OBJECT_SOURCE,
+            SIZE_BORROW,
+            "    let size: *mut u32 = &raw mut length;\n    length = 1;",
+        )],
+        2,
+        LOCAL_USE,
+    ),
+    (
+        "caller_supplied_value",
+        &[
+            replace(
+                OBJECT_SOURCE,
+                "fn local_struct_cast_and_size() -> c_int {",
+                "fn local_struct_cast_and_size(length: &mut u32) -> c_int {",
+            ),
+            replace(OBJECT_SOURCE, LENGTH, ""),
+            replace(
+                OBJECT_SOURCE,
+                SIZE_BORROW,
+                "    let size: *mut u32 = length;",
+            ),
+        ],
+        2,
+        VALUE_PROOF,
+    ),
+    (
+        "opaque_pointer_provenance",
+        &[replace(
+            OBJECT_SOURCE,
+            "    let pointer: *mut c_void = (&raw mut value).cast();",
+            "    let pointer: *mut c_void = core::convert::identity((&raw mut value).cast());",
+        )],
+        1,
+        POINTEE_PROVENANCE,
+    ),
+    (
+        "helper_supplied_value",
+        &[replace(
+            OBJECT_SOURCE,
+            OBJECT,
+            "    let mut value = make_object();",
+        )],
+        1,
+        OBJECT_FORM,
+    ),
+    (
+        "field_write_through_pointer",
+        &[replace(
+            OBJECT_SOURCE,
+            SIZE_BORROW,
+            "    let size: *mut u32 = &raw mut length;\n    unsafe { (*pointer.cast::<object>()).first = 1; }",
+        )],
+        1,
+        scan::BLOCK_BODY,
+    ),
+    (
+        "field_write_by_other_function",
+        &[replace(
+            OBJECT_SOURCE,
+            SIZE_BORROW,
+            "    let size: *mut u32 = &raw mut length;\n    change(&mut value);",
+        )],
+        1,
+        LOCAL_USE,
+    ),
+    (
+        "wrong_object_size",
+        &[replace(
+            OBJECT_SOURCE,
+            LENGTH,
+            "    let mut length: u32 = 4;",
+        )],
+        2,
+        PREDICATE,
+    ),
+];
+
+const POINTER_PLANTS: &[(&str, &str, &[Edit], &str, &str)] = &[
+    (
+        "intervening_mutation",
+        "linux-udp6",
+        &[
+            replace(
+                SOCKET_SOURCE,
+                "let address: *const sockaddr = (&raw const socket_name).cast();",
+                "let address: *const sockaddr = (&raw const socket_name).cast();\n    socket_name.sin6_scope_id = 1;",
+            ),
+            replace(
+                SOCKET_SOURCE,
+                "let socket_name = sockaddr_in6",
+                "let mut socket_name = sockaddr_in6",
+            ),
+        ],
+        "call bind occurrence 1, operand 1,",
+        LOCAL_USE,
+    ),
+    (
+        "wrong_pointee_type",
+        "linux-udp6",
+        &[replace(
+            SOCKET_SOURCE,
+            "let on: c_int = ON;",
+            "let on: i32 = 1;",
+        )],
+        "call setsockopt occurrence 1, operand 3,",
+        PREDICATE,
+    ),
+    (
+        "wrong_field_value",
+        "linux-udp6",
+        &[replace(
+            SOCKET_SOURCE,
+            "sin6_scope_id: 0,",
+            "sin6_scope_id: 1,",
+        )],
+        "call bind occurrence 1, operand 1,",
+        PREDICATE,
+    ),
+    (
+        "wrong_c_string",
+        "linux-mount",
+        &[replace(
+            "src/linux_mount.rs",
+            "c\"fuse\".as_ptr()",
+            "c\"fuse3\".as_ptr()",
+        )],
+        "call mount occurrence 1, operand 2,",
+        PREDICATE,
+    ),
+    (
+        "null_pointee_type",
+        "linux-statvfs",
+        &[replace(
+            "src/linux_statvfs.rs",
+            "let buffer: *mut statvfs = figures;",
+            "let buffer: *mut statvfs = core::ptr::null_mut();",
+        )],
+        "call fstatvfs occurrence 1, operand 1,",
+        POINTEE_PROVENANCE,
+    ),
+];
+
+fn object_cases(
+    root: &Path,
+    originals: &BTreeMap<PathBuf, String>,
+    inventory: &Inventory,
+    compiled: &Compiled,
+    output: &mut impl Write,
+    failures: &mut Vec<String>,
+) -> Result<usize, Error> {
+    for &(name, edits, operand, reason) in OBJECT_PLANTS {
+        let found = scalar_fixture(root, edits)?.violations;
+        let subject = format!("call inspect occurrence 1, operand {operand},");
+        let matching = found.iter().find(|problem| match problem {
+            Violation::Rule { file, what, .. } => {
+                file == Path::new(OBJECT_SOURCE) && *what == reason
+            }
+            Violation::Binding { id, target, what } => {
+                id == "operand-fixture"
+                    && target == LINUX_GNU
+                    && what.contains(&subject)
+                    && has_operand_location(what, OBJECT_SOURCE, reason)
+            }
+            _ => false,
+        });
+        report_plant(name, reason, matching, &found, output, failures)?;
+    }
+    for &(name, row, edits, subject, reason) in POINTER_PLANTS {
+        let (files, built) = planted_files(originals, edits, compiled)?;
+        let changed = recorded(inventory, row, &files);
+        let found = compare(&changed, &files, &built).violations;
+        let matching = target_diagnostic(
+            row,
+            subject,
+            edits.first().map_or("", |edit| edit.file),
+            reason,
+            inventory,
+            &built,
+            &found,
+        );
+        report_plant(name, reason, matching, &found, output, failures)?;
+    }
+    Ok(OBJECT_PLANTS.len() + POINTER_PLANTS.len())
+}
+
+fn report_plant(
+    name: &str,
+    reason: &str,
+    matching: Option<&Violation>,
+    found: &[Violation],
+    output: &mut impl Write,
+    failures: &mut Vec<String>,
+) -> Result<(), Error> {
+    let message = match matching {
+        Some(problem) => format!("caught: {name}: {problem}"),
+        None if found.is_empty() => {
+            failures.push(format!("{name}: expected {reason}"));
+            format!("admitted: {name}")
+        }
+        None => {
+            failures.push(format!("{name}: {found:?}"));
+            format!("unexpected: {name}: {found:?}")
+        }
+    };
+    writeln!(output, "{message}").map_err(Error::io("report check-os operand cases"))
+}
+
 fn operand_cases(
     root: &Path,
     originals: &BTreeMap<PathBuf, String>,
@@ -1015,32 +1235,37 @@ fn operand_cases(
         ));
     }
     production_operand_keys(&clean.records, &compiled)?;
+    writeln!(
+        output,
+        "passed: {} production operand proof keys",
+        clean.records.len()
+    )
+    .map_err(Error::io("report check-os operand cases"))?;
+    for name in [
+        "local_integer_borrow",
+        "reference_const_and_mut_type",
+        "literal_c_string",
+    ] {
+        writeln!(output, "passed: {name}").map_err(Error::io("report check-os operand cases"))?;
+    }
+    settled_operand_keys(root)?;
+    writeln!(output, "passed: settled_row23_object_operands")
+        .map_err(Error::io("report check-os operand cases"))?;
+
     let mut failures = Vec::new();
     for plant in OPERAND_PLANTS {
         let (files, built) = planted_files(originals, plant.edits, &compiled)?;
         let changed = recorded(inventory, plant.row, &files);
         let found = compare(&changed, &files, &built).violations;
         let matching = operand_diagnostic(plant, inventory, &built, &found);
-        let message = match matching {
-            Some(problem) => format!("caught: {}: {problem}", plant.name),
-            None if found.is_empty() => {
-                failures.push(format!("{}: expected {}", plant.name, plant.expected));
-                format!("admitted: {}", plant.name)
-            }
-            None => {
-                failures.push(format!("{}: {:?}", plant.name, found));
-                format!(
-                    "unexpected: {}: {}",
-                    plant.name,
-                    found
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(" | ")
-                )
-            }
-        };
-        writeln!(output, "{message}").map_err(Error::io("report check-os operand cases"))?;
+        report_plant(
+            plant.name,
+            plant.expected,
+            matching,
+            &found,
+            output,
+            &mut failures,
+        )?;
     }
     for (name, from, to, subject) in [
         (
@@ -1078,8 +1303,9 @@ fn operand_cases(
         };
         writeln!(output, "{message}").map_err(Error::io("report check-os operand cases"))?;
     }
+    let objects = object_cases(root, originals, inventory, &compiled, output, &mut failures)?;
     if failures.is_empty() {
-        Ok(OPERAND_PLANTS.len() + 2)
+        Ok(OPERAND_PLANTS.len() + 2 + objects)
     } else {
         Err(Error::self_test(CHECK, "operand plants", failures))
     }
@@ -1109,7 +1335,27 @@ fn operand_diagnostic<'a>(
         ("mem-wipe", _) => "write core::ptr::write_volatile occurrence 1, operand 1,",
         _ => return None,
     };
-    let row = inventory.rows.iter().find(|row| row.id == plant.row)?;
+    target_diagnostic(
+        plant.row,
+        operation,
+        file,
+        plant.expected,
+        inventory,
+        built,
+        violations,
+    )
+}
+
+fn target_diagnostic<'a>(
+    row: &str,
+    subject: &str,
+    file: &str,
+    reason: &str,
+    inventory: &Inventory,
+    built: &Compiled,
+    violations: &'a [Violation],
+) -> Option<&'a Violation> {
+    let row = inventory.rows.iter().find(|entry| entry.id == row)?;
     let mut targets: BTreeSet<_> = built
         .keys()
         .filter(|target| row.implemented_on(target))
@@ -1120,8 +1366,8 @@ fn operand_diagnostic<'a>(
             return None;
         };
         if id != &row.id
-            || !what.contains(operation)
-            || !has_operand_location(what, file, plant.expected)
+            || !what.contains(subject)
+            || !has_operand_location(what, file, reason)
             || !targets.remove(target)
         {
             return None;
@@ -1157,22 +1403,24 @@ fn scalar_fixture(root: &Path, edits: &[Edit]) -> Result<crate::os::Comparison, 
     let files = fixture(root, "operand-scalars", OPERAND_FIXTURE, edits)?;
     let mut code = empty_code("operand_fixture");
     code.constants.push("TARGET_VALUE".to_owned());
+    code.structs.push("object".to_owned());
     let inventory = Inventory {
         rows: vec![Row {
             number: "1".to_owned(),
             id: "operand-fixture".to_owned(),
             columns: [
                 "`targets(linux)`",
-                "`decl(atoms)`, `decl(aliased)`, `decl(bounded)`, `decl(choices)`, \
+                "`decl(atoms)`, `decl(aliased)`, `decl(bounded)`, `decl(choices)`, `decl(inspect)`, \
                  `arg(atoms, 0, eq(core::sync::atomic::Ordering::SeqCst))`, \
                  `arg(atoms, 1, eq(10))`, `arg(aliased, 0, eq(TARGET_VALUE))`, \
                  `operand_type(aliased, every, core::ffi::c_long)`, \
                  `arg(bounded, 0, at_least(0))`, `arg(bounded, 0, at_most(256))`, \
                  `arg(bounded, 1, eq(12))`, `operand_type(bounded, after(0), core::ffi::c_int)`, \
-                 `arg(choices, 0, one_of(1, 3))`",
+                 `arg(choices, 0, one_of(1, 3))`, \
+                 `pointee(inspect, 1, type(object))`, `pointee(inspect, 2, eq(size_of(object)))`",
                 "`items(c_library)`",
                 "`items(C, unsafe)`",
-                "`call(atoms, 1)`, `call(aliased, 1)`, `call(bounded, 1)`, `call(choices, 1)`",
+                "`call(atoms, 1)`, `call(aliased, 1)`, `call(bounded, 1)`, `call(choices, 1)`, `call(inspect, 1)`",
             ]
             .map(str::to_owned),
             status: BTreeMap::from([(LINUX_GNU.to_owned(), Status::Implemented)]),
@@ -1191,7 +1439,7 @@ fn scalar_fixture(root: &Path, edits: &[Edit]) -> Result<crate::os::Comparison, 
 }
 
 fn operand_positives(root: &Path, output: &mut impl Write) -> Result<(), Error> {
-    const CASE: &str = "scalar fixture proof records";
+    const CASE: &str = "operand fixture proof records";
     let compared = scalar_fixture(root, &[])?;
     if !compared.violations.is_empty() {
         return Err(super::failure(CASE, &compared.violations));
@@ -1228,6 +1476,14 @@ fn operand_positives(root: &Path, output: &mut impl Write) -> Result<(), Error> 
             "call choices",
             &[(0, "arg(choices, 0, one_of(1, 3))")][..],
         ),
+        (
+            "local_struct_cast_and_size",
+            "call inspect",
+            &[
+                (1, "pointee(inspect, 1, type(object))"),
+                (2, "pointee(inspect, 2, eq(size_of(object)))"),
+            ][..],
+        ),
     ];
     let mut wanted = BTreeSet::new();
     for (function, operation, clauses) in expected {
@@ -1247,6 +1503,78 @@ fn operand_positives(root: &Path, output: &mut impl Write) -> Result<(), Error> 
     Ok(())
 }
 
+/// The settled fixture checks every local operand proof. Role and origin
+/// keys will be added with their reader.
+fn settled_operand_keys(root: &Path) -> Result<(), Error> {
+    const CASE: &str = "settled row 23 operand proof records";
+    let files = fixture(root, "rtnetlink-settled", SETTLED, &[])?;
+    let compared = compare_row23(settled_cells(root)?, &files);
+    let expected = [
+        (
+            "open",
+            "socket",
+            &[
+                "0|arg(socket, 0, eq(AF_NETLINK))",
+                "1|arg(socket, 1, bits(SOCK_RAW, SOCK_CLOEXEC))",
+                "2|arg(socket, 2, eq(NETLINK_ROUTE))",
+            ][..],
+        ),
+        (
+            "bind_to",
+            "bind",
+            &[
+                "1|pointee(bind, 1, type(sockaddr_nl))",
+                "1|pointee(bind, 1, fields(nl_family, AF_NETLINK, nl_groups, one_of(0, bits(RTMGRP_LINK, RTMGRP_IPV4_IFADDR))))",
+                "2|arg(bind, 2, eq(size_of(sockaddr_nl)))",
+            ][..],
+        ),
+        (
+            "send_to",
+            "sendto",
+            &[
+                "3|arg(sendto, 3, eq(MSG_DONTWAIT))",
+                "4|pointee(sendto, 4, type(sockaddr_nl))",
+                "4|pointee(sendto, 4, fields(nl_family, AF_NETLINK, nl_pid, 0, nl_groups, 0))",
+                "5|arg(sendto, 5, eq(size_of(sockaddr_nl)))",
+            ][..],
+        ),
+        (
+            "receive_message",
+            "recvmsg",
+            &[
+                "1|pointee(recvmsg, 1, type(msghdr))",
+                "2|arg(recvmsg, 2, eq(MSG_DONTWAIT))",
+            ][..],
+        ),
+        (
+            "wake_socket",
+            "eventfd",
+            &[
+                "0|arg(eventfd, 0, eq(0))",
+                "1|arg(eventfd, 1, bits(EFD_CLOEXEC, EFD_NONBLOCK))",
+            ][..],
+        ),
+        (
+            "wait",
+            "poll",
+            &[
+                "0|pointee(poll, 0, length(2))",
+                "0|pointee(poll, 0, every_field(events, eq(POLLIN)))",
+                "1|arg(poll, 1, eq(2))",
+                "2|arg(poll, 2, at_least(0))",
+            ][..],
+        ),
+    ];
+    let mut wanted = BTreeSet::new();
+    for (function, operation, clauses) in expected {
+        let prefix =
+            format!("linux-rtnetlink|{LINUX_GNU}|linux_rtnetlink::{function}|call {operation}|1");
+        wanted.insert(format!("{prefix}|-|-"));
+        wanted.extend(clauses.iter().map(|clause| format!("{prefix}|{clause}")));
+    }
+    expect_proof_keys(CASE, &compared.records, &wanted)
+}
+
 /// The slice's operation and clause keys, with target groups expanded on
 /// each lane. The group comes first, then row, function, operation,
 /// ordinal, operand index and clause.
@@ -1258,14 +1586,21 @@ linux|linux-dontdump|linux_dontdump::dont_dump|call madvise|1|1|arg(madvise, 1, 
 linux|linux-dontdump|linux_dontdump::dont_dump|call madvise|1|2|arg(madvise, 2, eq(MADV_DONTDUMP))
 linux_gnu|linux-fdpass|linux_fdpass::receive_message|call recvmsg|1|-|-
 linux_gnu|linux-fdpass|linux_fdpass::receive_message|call recvmsg|1|2|arg(recvmsg, 2, eq(MSG_CMSG_CLOEXEC))
+linux_gnu|linux-fdpass|linux_fdpass::receive_message|call recvmsg|1|1|pointee(recvmsg, 1, type(msghdr))
 linux_gnu|linux-fdpass|linux_fdpass::send_message|call sendmsg|1|-|-
 linux_gnu|linux-fdpass|linux_fdpass::send_message|call sendmsg|1|2|arg(sendmsg, 2, eq(MSG_NOSIGNAL))
+linux_gnu|linux-fdpass|linux_fdpass::send_message|call sendmsg|1|1|pointee(sendmsg, 1, type(msghdr))
 linux|linux-mount|linux_mount::mount|call mount|1|-|-
 linux|linux-mount|linux_mount::mount|call mount|1|3|arg(mount, 3, bits(MS_NOSUID, MS_NODEV))
+linux|linux-mount|linux_mount::mount|call mount|1|2|pointee(mount, 2, c_string(\"fuse\"))
 linux|linux-random|linux_random::getrandom|call syscall|1|-|-
 linux|linux-random|linux_random::getrandom|call syscall|1|0|arg(syscall, 0, eq(SYS_getrandom))
+linux|linux-statvfs|linux_statvfs::query|call fstatvfs|1|-|-
+linux|linux-statvfs|linux_statvfs::query|call fstatvfs|1|1|pointee(fstatvfs, 1, type(statvfs))
 linux|linux-udp6|linux_udp6::bind_to|call bind|1|-|-
 linux|linux-udp6|linux_udp6::bind_to|call bind|1|2|arg(bind, 2, eq(size_of(sockaddr_in6)))
+linux|linux-udp6|linux_udp6::bind_to|call bind|1|1|pointee(bind, 1, type(sockaddr_in6))
+linux|linux-udp6|linux_udp6::bind_to|call bind|1|1|pointee(bind, 1, fields(sin6_family, AF_INET6, sin6_scope_id, 0))
 linux|linux-udp6|linux_udp6::open|call socket|1|-|-
 linux|linux-udp6|linux_udp6::open|call socket|1|0|arg(socket, 0, eq(AF_INET6))
 linux|linux-udp6|linux_udp6::open|call socket|1|1|arg(socket, 1, bits(SOCK_DGRAM, SOCK_CLOEXEC))
@@ -1274,17 +1609,20 @@ linux|linux-udp6|linux_udp6::restrict|call setsockopt|1|-|-
 linux|linux-udp6|linux_udp6::restrict|call setsockopt|1|1|arg(setsockopt, 1, eq(IPPROTO_IPV6))
 linux|linux-udp6|linux_udp6::restrict|call setsockopt|1|2|arg(setsockopt, 2, eq(IPV6_V6ONLY))
 linux|linux-udp6|linux_udp6::restrict|call setsockopt|1|4|arg(setsockopt, 4, eq(size_of(core::ffi::c_int)))
+linux|linux-udp6|linux_udp6::restrict|call setsockopt|1|3|pointee(setsockopt, 3, eq(1))
+linux|linux-udp6|linux_udp6::restrict|call setsockopt|1|3|pointee(setsockopt, 3, type(core::ffi::c_int))
 all|mem-wipe|mem_wipe::zero|write core::ptr::write_volatile|1|-|-
 all|mem-wipe|mem_wipe::zero|write core::ptr::write_volatile|1|1|arg(core::ptr::write_volatile, 1, eq(0))
 all|mem-wipe|mem_wipe::zero|write core::ptr::write_volatile|1|1|operand_type(core::ptr::write_volatile, 1, u8)
 linux|unix-nodump|unix_nodump::zero_core_limit|call setrlimit|1|-|-
-linux|unix-nodump|unix_nodump::zero_core_limit|call setrlimit|1|0|arg(setrlimit, 0, eq(RLIMIT_CORE))";
+linux|unix-nodump|unix_nodump::zero_core_limit|call setrlimit|1|0|arg(setrlimit, 0, eq(RLIMIT_CORE))
+linux|unix-nodump|unix_nodump::zero_core_limit|call setrlimit|1|1|pointee(setrlimit, 1, fields(rlim_cur, 0, rlim_max, 0))";
 
 fn production_operand_keys(
     records: &[crate::os::operand::Record],
     compiled: &Compiled,
 ) -> Result<(), Error> {
-    const CASE: &str = "production scalar proof records";
+    const CASE: &str = "production operand proof records";
     let mut wanted = BTreeSet::new();
     for entry in PRODUCTION_OPERANDS.lines() {
         let Some((group, rest)) = entry.split_once('|') else {

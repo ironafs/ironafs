@@ -111,29 +111,11 @@ pub(crate) const PINNED: &[Gap] = &[
     // returns; each entry leaves as the operand check establishes it.
     Gap {
         row: "linux-fdpass",
-        clause: "pointee(recvmsg, 1, type(msghdr))",
-        reason: OPERAND,
-        group: "linux_gnu",
-    },
-    Gap {
-        row: "linux-fdpass",
-        clause: "pointee(sendmsg, 1, type(msghdr))",
-        reason: OPERAND,
-        group: "linux_gnu",
-    },
-    Gap {
-        row: "linux-fdpass",
         clause: "role(received_fd) in adopt(std::os::fd::OwnedFd::from_raw_fd, received_fd, \
                  std::os::fd::OwnedFd, reviewed(fdpass_message_and_adoption), \
                  1)",
         reason: OPERAND,
         group: "linux_gnu",
-    },
-    Gap {
-        row: "linux-mount",
-        clause: "pointee(mount, 2, c_string(\"fuse\"))",
-        reason: OPERAND,
-        group: "linux",
     },
     Gap {
         row: "linux-peercred",
@@ -220,41 +202,11 @@ pub(crate) const PINNED: &[Gap] = &[
         group: "linux",
     },
     Gap {
-        row: "linux-statvfs",
-        clause: "pointee(fstatvfs, 1, type(statvfs))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
         row: "linux-udp6",
         clause: "guarded_return(socket, \
                  at_least(0)) in adopt(std::os::fd::OwnedFd::from_raw_fd, \
                  udp_socket, std::os::fd::OwnedFd, guarded_return(socket, \
                  at_least(0)), 1)",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-udp6",
-        clause: "pointee(bind, 1, fields(sin6_family, AF_INET6, sin6_scope_id, 0))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-udp6",
-        clause: "pointee(bind, 1, type(sockaddr_in6))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-udp6",
-        clause: "pointee(setsockopt, 3, eq(1))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-udp6",
-        clause: "pointee(setsockopt, 3, type(core::ffi::c_int))",
         reason: OPERAND,
         group: "linux",
     },
@@ -299,12 +251,6 @@ pub(crate) const PINNED: &[Gap] = &[
     Gap {
         row: "unix-nodump",
         clause: "operand_type(set_dumpable, after(0), core::ffi::c_ulong)",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "unix-nodump",
-        clause: "pointee(setrlimit, 1, fields(rlim_cur, 0, rlim_max, 0))",
         reason: OPERAND,
         group: "linux",
     },

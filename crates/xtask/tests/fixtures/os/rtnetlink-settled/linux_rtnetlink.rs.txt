@@ -24,37 +24,23 @@ const SEND_FLAGS: c_int = MSG_DONTWAIT;
 const RECEIVE_FLAGS: c_int = MSG_DONTWAIT;
 const WAIT_MS: c_int = 1000;
 
+enum Mode {
+    Notify,
+    Request,
+}
+
 fn notify() -> io::Result<OwnedFd> {
-    bound(GROUPS)
+    bound(Mode::Notify)
 }
 
 fn request_socket() -> io::Result<OwnedFd> {
-    bound(0)
+    bound(Mode::Request)
 }
 
-fn bound(groups: u32) -> io::Result<OwnedFd> {
+fn bound(mode: Mode) -> io::Result<OwnedFd> {
     let socket = open()?;
-    let local = local_name(groups);
-    bind_to(socket.as_fd(), &local)?;
+    bind_to(socket.as_fd(), mode)?;
     Ok(socket)
-}
-
-fn local_name(groups: u32) -> sockaddr_nl {
-    sockaddr_nl {
-        nl_family: FAMILY,
-        nl_pad: 0,
-        nl_pid: 0,
-        nl_groups: groups,
-    }
-}
-
-fn kernel() -> sockaddr_nl {
-    sockaddr_nl {
-        nl_family: FAMILY,
-        nl_pad: 0,
-        nl_pid: 0,
-        nl_groups: 0,
-    }
 }
 
 fn open() -> io::Result<OwnedFd> {
@@ -87,9 +73,19 @@ fn adopt(descriptor: c_int) -> OwnedFd {
     }
 }
 
-fn bind_to(socket: BorrowedFd<'_>, local: &sockaddr_nl) -> io::Result<()> {
+fn bind_to(socket: BorrowedFd<'_>, mode: Mode) -> io::Result<()> {
     let descriptor: c_int = socket.as_raw_fd();
-    let address: *const sockaddr = (&raw const *local).cast();
+    let groups: u32 = match mode {
+        Mode::Notify => GROUPS,
+        Mode::Request => 0,
+    };
+    let local = sockaddr_nl {
+        nl_family: FAMILY,
+        nl_pad: 0,
+        nl_pid: 0,
+        nl_groups: groups,
+    };
+    let address: *const sockaddr = (&raw const local).cast();
     let length: socklen_t = NAME_LENGTH;
     #[expect(unsafe_code, reason = "linux-rtnetlink")]
     let status = unsafe { abi::bind(descriptor, address, length) };
@@ -99,17 +95,18 @@ fn bind_to(socket: BorrowedFd<'_>, local: &sockaddr_nl) -> io::Result<()> {
     Ok(())
 }
 
-fn send(socket: BorrowedFd<'_>, request: &[u8]) -> io::Result<isize> {
-    let target = kernel();
-    send_to(socket, request, &target)
-}
-
-fn send_to(socket: BorrowedFd<'_>, request: &[u8], target: &sockaddr_nl) -> io::Result<isize> {
+fn send_to(socket: BorrowedFd<'_>, request: &[u8]) -> io::Result<isize> {
     let descriptor: c_int = socket.as_raw_fd();
     let buffer: *const c_void = request.as_ptr().cast();
     let length: usize = request.len();
     let flags: c_int = SEND_FLAGS;
-    let address: *const sockaddr = (&raw const *target).cast();
+    let target = sockaddr_nl {
+        nl_family: FAMILY,
+        nl_pad: 0,
+        nl_pid: 0,
+        nl_groups: 0,
+    };
+    let address: *const sockaddr = (&raw const target).cast();
     let address_length: socklen_t = NAME_LENGTH;
     #[expect(unsafe_code, reason = "linux-rtnetlink")]
     let count = unsafe { abi::sendto(descriptor, buffer, length, flags, address, address_length) };

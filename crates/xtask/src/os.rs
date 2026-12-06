@@ -144,7 +144,7 @@ impl CrateFile {
     /// the check reads every file of the crate: tokens, then sites by the
     /// place its path gives it.
     pub(crate) fn read(path: PathBuf, text: &str) -> Result<Self, rust_source::LexError> {
-        let tokens = rust_source::tokens_with_strings(text)?;
+        let tokens = rust_source::tokens_with_c_strings(text)?;
         let scan = scan::scan(&tokens, scan::place_of(&path));
         let module = top_module(&path).unwrap_or_default();
         let top = resolve::module_path(&path).as_deref() == Some(module.as_str());

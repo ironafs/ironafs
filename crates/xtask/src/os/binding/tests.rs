@@ -776,7 +776,6 @@ fn unchecked_lists_each_clause_not_yet_established_with_its_reason() {
     let gaps = unchecked("linux-udp6", &adr_contract("linux-udp6"), LINUX);
     for expected in [
         ("proof(udp6_bound_and_owned)", EVIDENCE),
-        ("pointee(bind, 1, type(sockaddr_in6))", OPERAND),
         (
             "role(udp_socket) in adopt(std::os::fd::OwnedFd::from_raw_fd, udp_socket, \
              std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)",
@@ -793,11 +792,23 @@ fn unchecked_lists_each_clause_not_yet_established_with_its_reason() {
             "{expected:?}: {gaps:?}"
         );
     }
-    assert_eq!(gaps.len(), 7, "{gaps:?}");
+    assert_eq!(gaps.len(), 3, "{gaps:?}");
     let fdpass = unchecked("linux-fdpass", &adr_contract("linux-fdpass"), LINUX);
     assert!(fdpass.iter().any(|(clause, reason)| {
         clause.starts_with("reviewed(fdpass_message_and_adoption) in adopt(") && *reason == EVIDENCE
     }));
+    let peercred = unchecked("linux-peercred", &adr_contract("linux-peercred"), LINUX);
+    for clause in [
+        "pointee(peer_credentials, 3, type(ucred))",
+        "pointee(peer_credentials, 4, eq(size_of(ucred)))",
+        "pointee(stream_type, 3, type(core::ffi::c_int))",
+        "pointee(stream_type, 4, eq(size_of(core::ffi::c_int)))",
+    ] {
+        assert!(
+            peercred.contains(&(clause.to_owned(), OPERAND)),
+            "{peercred:?}"
+        );
+    }
     let clock = unchecked("linux-clock", &adr_contract("linux-clock"), LINUX);
     assert_eq!(
         clock,

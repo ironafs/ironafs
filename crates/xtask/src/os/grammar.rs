@@ -356,6 +356,7 @@ pub(crate) fn text(tokens: &[Token]) -> String {
             TokenKind::PathSep => "::".to_owned(),
             TokenKind::Punct(next) => next.to_string(),
             TokenKind::Str(text) => format!("{text:?}"),
+            TokenKind::CStr(text) => format!("c{text:?}"),
             TokenKind::Lifetime => "'_".to_owned(),
         })
         .collect()
@@ -2340,7 +2341,7 @@ impl Walk<'_> {
             return Ok(at);
         }
         match &token.kind {
-            TokenKind::Str(_) => Ok(at + 1),
+            TokenKind::Str(_) | TokenKind::CStr(_) => Ok(at + 1),
             TokenKind::Punct('-') => match ident(tokens.get(at + 1)) {
                 Some(word) if numeric(word) => Ok(at + 2),
                 _ => Err(PATTERN_FORM),
@@ -2578,6 +2579,7 @@ fn closed_scrutinee(tokens: &[Token], from: usize, open: usize) -> bool {
             },
             TokenKind::PathSep
             | TokenKind::Str(_)
+            | TokenKind::CStr(_)
             | TokenKind::Punct(
                 '.' | '?' | '&' | '*' | '!' | '-' | '+' | '/' | '%' | '<' | '>' | '=' | '^',
             ) => {}

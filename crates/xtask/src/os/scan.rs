@@ -953,7 +953,7 @@ fn call_body(body: &[Token], start: usize) -> Option<(String, Vec<String>, CallS
                 continue;
             }
             TokenKind::Punct(next @ ('&' | '-')) => next.to_string(),
-            TokenKind::Punct(_) | TokenKind::Lifetime => return None,
+            TokenKind::Punct(_) | TokenKind::Lifetime | TokenKind::CStr(_) => return None,
         };
         argument.push(text);
     }
