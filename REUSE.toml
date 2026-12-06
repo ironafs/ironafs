@@ -22,6 +22,8 @@ path = [
   "crates/xtask/tests/fixtures/cell/print-uris-*.txt",
   "crates/xtask/tests/fixtures/cell/packages-*.txt",
   "crates/xtask/tests/fixtures/cell/release-*.txt",
+  "crates/xtask/tests/fixtures/stage-a/selected/miri/**/*.json",
+  "crates/xtask/tests/fixtures/stage-a/miri-shapes/*/*.json",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Adrian Ana <adrian@adrianana.com>"
