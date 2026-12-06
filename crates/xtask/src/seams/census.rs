@@ -359,7 +359,7 @@ impl Census<'_> {
                     continue;
                 }
                 Some("use") => {
-                    // `validate_delimiters` ran on this source, so the end is known.
+                    // Delimiters are validated: only an item the file ends inside has no end.
                     let end = item_end(tokens, at).unwrap_or(tokens.len());
                     self.imports(scope, file, tokens, at, end)?;
                     at = end;
@@ -377,7 +377,7 @@ impl Census<'_> {
                             .uncertain_imports
                             .insert(name.to_owned());
                     }
-                    // `validate_delimiters` ran on this source, so the end is known.
+                    // Delimiters are validated: only an item the file ends inside has no end.
                     at = item_end(tokens, at).unwrap_or(tokens.len());
                     continue;
                 }
@@ -433,7 +433,7 @@ impl Census<'_> {
                     format!("macro definition may shadow {name}!"),
                 );
             }
-            // `validate_delimiters` ran on this source, so the end is known.
+            // Delimiters are validated: only an item the file ends inside has no end.
             return Ok(Some(item_end(tokens, at).unwrap_or(tokens.len())));
         }
         if let Some(name) = macro_name(tokens, at)

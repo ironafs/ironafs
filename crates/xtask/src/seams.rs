@@ -558,7 +558,7 @@ fn is_punct(tokens: &[Token], index: usize, character: char) -> bool {
 /// zero, or the block that closes it. It never runs past a closing
 /// delimiter it did not open, so it never takes the enclosing one. `None`
 /// if a delimiter in it does not close (unclosed, or crossed with another
-/// kind): the item's end cannot be established.
+/// kind) or the file ends first: the item's end cannot be established.
 fn item_end(tokens: &[Token], start: usize) -> Option<usize> {
     let mut index = start;
     while let Some(token) = tokens.get(index) {
@@ -581,7 +581,8 @@ fn item_end(tokens: &[Token], start: usize) -> Option<usize> {
             _ => index += 1,
         }
     }
-    Some(tokens.len())
+    // The file ended before the item did.
+    None
 }
 
 /// The index just past an attribute that starts at `start` (`#[...]` or
@@ -695,11 +696,11 @@ fn without_test_items(tokens: Vec<Token>) -> Vec<Token> {
             while let Some(next) = attribute_end(&tokens, end) {
                 end = next;
             }
-            // An item whose end cannot be established is kept: what it
-            // gates is read as non-test code, never a suffix dropped.
+            // An item whose end cannot be established is kept, and so is
+            // everything after it: read as non-test code, never a suffix
+            // dropped, and never scanned again for another test item.
             let Some(end) = item_end(&tokens, end) else {
-                index = gate.end;
-                continue;
+                break;
             };
             for flag in removed.iter_mut().take(end).skip(index) {
                 *flag = true;
@@ -1284,12 +1285,13 @@ fn split_list(
             // A pattern at the argument's own level (`if let`, `while let`,
             // a let chain, a `for` loop) can hold a `|` the tokens cannot
             // tell from a closure's (`2.. | 0`): the argument is refused.
-            // A `match`'s patterns stand inside its braces, skipped whole;
-            // `for<` is a closure's binder, whose `<` is refused below.
+            // Every `for` is, a closure's `for<...>` binder included, since
+            // a loop's pattern can start with `<` too. A `match`'s patterns
+            // stand inside its braces, skipped whole.
             TokenKind::Ident(word)
                 if !token.raw
                     && context == Context::Expression
-                    && (word == "let" || (word == "for" && !is_punct(tokens, at + 1, '<'))) =>
+                    && matches!(word.as_str(), "let" | "for") =>
             {
                 return Err(PATTERN);
             }

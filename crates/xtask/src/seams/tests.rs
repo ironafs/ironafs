@@ -1291,9 +1291,10 @@ fn split_list_refuses_each_unsplittable_form() {
         args("clock, x as u8 + f::<u8>(), &request.arrival"),
         items(&["clock", "x as u8 + f :: < u8 > ( )", "& request . arrival"])
     );
+    // Every `for` is refused, a closure's binder included.
     assert_eq!(
         args("clock, for<'a> |x: &'a u8| x, &request.arrival"),
-        unplaced
+        Err("a pattern (after `let` or `for`) in an argument, whose `|` the reader cannot place")
     );
     assert_eq!(args("clock, <a, b>::c, &request.arrival"), unplaced);
     assert_eq!(
@@ -1681,4 +1682,42 @@ fn split_list_skips_attributes_on_a_closure_s_parameters() {
     let found = super::split_list(&tokens, 1, close, super::List::Arguments).unwrap();
     assert_eq!(found.len(), 4);
     assert!(found.iter().all(|item| !item.attributed));
+}
+
+#[test]
+fn deadline_check_refuses_every_for_in_an_argument() {
+    // `for <() as Bound>::START.. | 0 in [0u8] {}` is a loop whose pattern
+    // starts with `<`, then a closure: three arguments for rustc --edition
+    // 2024, which the reader merged through the pattern's `|`.
+    for arguments in [
+        "clock, for <() as Bound>::START.. | 0 in r {}, |y| y, &request.arrival, d",
+        "clock, for <() as Bound>::START.. | 0 in r {}, |y| y, &bad, &request.arrival",
+        // A closure binder is refused too: a `for` is not told apart.
+        "clock, for<'a> |x: &'a u8| x, y, &request.arrival, d",
+    ] {
+        let found = deadline_check(FIVE, arguments);
+        assert!(only_unsplit(&found, 7), "{arguments}: {found:?}");
+    }
+}
+
+#[test]
+fn test_items_whose_end_is_not_established_keep_the_rest_in_linear_work() {
+    // Many nested test items whose braces never close: the first item
+    // whose end cannot be established keeps everything from it on, read
+    // once.
+    let source = "fn keep() {}\n".to_owned() + &"#[cfg(test)] mod a { ".repeat(300);
+    let tokens = crate::rust_source::tokens(&source).unwrap();
+    let total = tokens.len();
+    let before = crate::rust_source::steps();
+    let kept = super::without_test_items(tokens);
+    let steps = crate::rust_source::steps() - before;
+    assert_eq!(kept.len(), total);
+    assert!(steps <= 4 * total, "{steps} steps over {total} tokens");
+    // An item that runs to the end of the file without its terminator has
+    // no established end either: it is kept.
+    let unterminated = crate::rust_source::tokens("#[cfg(test)] fn f()").unwrap();
+    assert_eq!(
+        super::without_test_items(unterminated.clone()),
+        unterminated
+    );
 }
