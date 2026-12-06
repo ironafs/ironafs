@@ -274,9 +274,9 @@ class MiriCollectionTests(unittest.TestCase):
 
     def test_creation_instant_selects_held_path_at_millisecond_precision(self):
         refs = self.collection_inputs()
-        self.set_creation(refs, created_at="2026-12-06T18:38:05.108Z")
+        self.set_creation(refs, created_at="2026-12-06T20:53:59.569Z")
         self.collector.collect(self.root, "before", refs)
-        for index, time in enumerate(("2026-12-06T18:38:05.109Z", "2026-12-06T18:38:05.109000001Z")):
+        for index, time in enumerate(("2026-12-06T20:53:59.570Z", "2026-12-06T20:53:59.570000001Z")):
             with self.subTest(time=time):
                 self.set_creation(refs, created_at=time)
                 with self.assertRaisesRegex(ValueError, "held-run evidence requires"):
@@ -430,14 +430,14 @@ class MiriCollectionTests(unittest.TestCase):
 
     def test_packet_binds_one_mode_and_only_the_twelve_d_trials(self):
         refs = self.collection_inputs()
-        self.set_creation(refs, created_at="2026-12-06T18:40:00Z")
+        self.set_creation(refs, created_at="2026-12-06T21:00:00Z")
         delivery = self.archive("delivery.json", {"request": {"payload": {}}})
         trigger = self.archive("trigger.json", {"run": self.run, "delivery": delivery})
         for mode in ("qualification-only", "earlier-stop-measurement"):
             packet = self.d_packet(refs, mode)
             refs["dispatch_receipt"] = self.archive("dispatch.json", {
                 "run": self.run, "packet": self.archive("packet.json", packet), "trigger_evidence": trigger,
-                "created_utc": "2026-12-06T18:40:00Z"})
+                "created_utc": "2026-12-06T21:00:00Z"})
             selected, verified_mode, selections, qualifications, _ = self.collector.packet_evidence(self.root, refs, self.run)
             self.assertEqual((selected, verified_mode, len(selections)), (tuple(PREREQUISITES), mode, 12))
             self.assertEqual(qualifications, {})  # A packet without the separate review supplies no frozen credit.
@@ -460,10 +460,10 @@ class MiriCollectionTests(unittest.TestCase):
         self.identity["key"][3] = "home-relative"
         job["name"] = "miri-measurement (x86_64-unknown-linux-gnu, home-relative, deciding)"
         job["steps"].insert(0, {"number": 2, "name": PRIMARY_CHECKOUT, "conclusion": "success"})
-        job.update(started_at="2026-12-06T18:42:00Z", completed_at="2026-12-06T18:44:00Z")
-        checkout["recorded_utc"] = "2026-12-06T18:42:01Z"
+        job.update(started_at="2026-12-06T21:02:00Z", completed_at="2026-12-06T21:04:00Z")
+        checkout["recorded_utc"] = "2026-12-06T21:02:01Z"
         refs = self.collection_inputs([job])
-        created = "2026-12-06T18:40:00Z"
+        created = "2026-12-06T21:00:00Z"
         self.set_creation(refs, created_at=created)
         target, selector = self.identity["key"][2:]
         item = {"target": target, "selector": selector, "phase": "deciding"}
@@ -493,7 +493,7 @@ class MiriCollectionTests(unittest.TestCase):
             "held_merge_sha": merge, "held_merge_object": self.archive("merge.commit", raw_merge)}) | {"member": ""}
         refs["dispatch_receipt"] = dispatch
         refs["ci_equivalence"] = self.archive("ci.json", {"base_commit": EVENT_BASE, "ci_yml_sha256": EVENT_CI_SHA256})
-        now = "2026-12-06T18:41:00Z"
+        now = "2026-12-06T21:01:00Z"
         comment = self.archive("comment.json", {"id": 10})
         readback = self.archive("readback.json", {"schema_version": 1, "kind": "held_authorization_readback",
                                 "comment_id": 10, "comment": comment, "observed_utc": now}) | {"member": ""}
@@ -551,7 +551,7 @@ class MiriCollectionTests(unittest.TestCase):
                     if gap == "held_merge_object":
                         dispatch[gap] = self.archive("wrong.commit", b"synthetic wrong merge\n")
                     elif gap == "created_utc":
-                        dispatch[gap] = "2026-12-06T18:40:00.001Z"
+                        dispatch[gap] = "2026-12-06T21:00:00.001Z"
                     else:
                         trigger = self.collector.read_reference(self.root, dispatch[gap])
                         dispatch[gap] = self.archive("wrong-trigger.json", trigger | {"run": self.run | {"attempt": 2}})
@@ -580,18 +580,18 @@ class MiriCollectionTests(unittest.TestCase):
 
     def test_intake_timestamp_is_sampled_at_write_after_held_record(self):
         refs, _ = self.held_deciding_inputs()
-        clock = "2026-12-06T18:45:00.001Z"
+        clock = "2026-12-06T21:05:00.001Z"
         writes = {}
         write_record = self.collector.write_record
 
         def timed_write(root, name, record):
             nonlocal clock
             if record["kind"] == "held_run_evidence":
-                clock = "2026-12-06T18:45:00.002Z"
+                clock = "2026-12-06T21:05:00.002Z"
             reference = write_record(root, name, record)
             writes[record["kind"]] = clock
             if record["kind"] == "held_run_evidence":
-                clock = "2026-12-06T18:45:00.003Z"
+                clock = "2026-12-06T21:05:00.003Z"
             return reference
 
         with (patch.object(self.collector, "now", side_effect=lambda: clock),
