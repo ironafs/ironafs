@@ -90,6 +90,10 @@ families wrote none of the plan, the edits or the issue.
 | Fixes of the whole-change read | none | | the commit after `7ce49352` | not verified: minor findings only; under the stop rule they were fixed, recorded here, and review stopped |
 | Final verification | Second family, review mode, at the controller's request | `deepseek:deepseek-flash`, high | `c2038b59..2a559dc0`: fix round 2, this record and the whole-change read's fixes | PASS, no findings |
 | Final security verification | Security, inlined, no tools, at the controller's request | `gemini:gemini-4-carbon-medium` | `c2038b59..4180fd62`: its own minor's fix and everything after it | PASS, no findings; 3,604 thinking tokens, low beside its earlier reviews, so the second family's PASS over the same changes is the corroboration |
+| Pre-landing public text 1 | Public text, inlined, no tools (the owner's Neon High direction) | `gemini:gemini-4-neon-high` | the pull request body and handoffs at `ce439c1b`, with this record and the specification diff | FAIL, one major and six minor |
+| Pre-landing public text 2 | Public text, research mode | `deepseek:deepseek-flash`, high | the same | FAIL, three major and two minor |
+| Pre-landing fix verification | Each seat's own findings, same session (DeepSeek) and inlined (Neon) | `deepseek:deepseek-flash`, high; `gemini:gemini-4-neon-high` | `ce439c1b..33cf76c9` and the new body | DeepSeek: its five fixed, KA23 unchanged in meaning, three new (record bookkeeping); Neon: two minor left |
+| Pre-landing final verification | DeepSeek, same session | `deepseek:deepseek-flash`, high | the batch after `33cf76c9` | see below |
 
 No lane reports quota headroom ("not reported").
 
@@ -145,10 +149,11 @@ remained after fix round 1, so fix round 2 fixed them and review stopped.
 Because the change completed two fix rounds, `docs/workflow.md` §3, step
 8's whole-change read in a fresh session followed: PASS with four minor
 findings, fixed as above and, under the stop rule, not verified again.
-Fix round 2 and these fixes have no scoped verification at their finding
-seats; the whole-change read covered fix round 2's diff in full, and
-DeepSeek's final verification of `c2038b59..2a559dc0` covered both:
-PASS, no findings.
+Review rounds stopped there under the stop rule. The whole-change read
+covered fix round 2's diff in full; DeepSeek's final verification of
+`c2038b59..2a559dc0` covered fix round 2 and these fixes, PASS, no
+findings; and Gemini's final security verification later covered its own
+minor's fix (seats table).
 
 ## Evidence
 
@@ -224,7 +229,8 @@ minor. Confirmed at source and fixed in one batch:
 - The body's evidence said the checks ran "at the head", though the head
   had since merged `main`: it now names `588d4f1c` and the final pre-merge
   tree, and the post-merge run below. Its hit count is given at the head
-  (147); 146 at `7ce49352` is correct but stale.
+  (148, after this batch's KA23 wording, which contains "skew"); 146 at
+  `7ce49352` is correct but stale.
 - The body said the fix round 2 fixes were "not verified again", while
   the final DeepSeek and Gemini verifications below covered them: it now
   says review stopped under the stop rule and the later verifications
@@ -232,7 +238,9 @@ minor. Confirmed at source and fixed in one batch:
   DeepSeek's corroboration are stated.
 - The body's file list omitted `docs/reviews/README.md`; it said the
   change's own diff was unchanged by the merge, though this record gained
-  a paragraph on the merge: it now says the specification diff is.
+  a paragraph on the merge: it now says the specification diff was
+  unchanged by the merge, and that this batch's KA23 rewording is the one
+  specification edit since, verified below.
 - The #81 handoff said O50, point 3 was applied and that every listed
   point was amended on 2026-11-21: it now gives which points were amended
   and that O12, point 3 and O50, point 3 are cited for the KDC check,
@@ -242,7 +250,14 @@ minor. Confirmed at source and fixed in one batch:
   have made GLM a writer of the change; it is now the controller's own
   wording, with the same meaning.
 
-Verification of this batch: see the seats table.
+Verification of this batch, over `ce439c1b..33cf76c9` and the new pull
+request body, each seat in its own session: DeepSeek found its five
+findings fixed and KA23's new clause the same in meaning (same key,
+sample and cause) and no longer the reviewer's text, and raised three
+more on this record's bookkeeping; Gemini Neon High found its findings
+fixed but two (the hit count after the rewording, and the claim that the
+specification diff was unchanged), both minor. All five were fixed in
+`the commit after 33cf76c9` and verified (seats table).
 
 - EXECUTED, macOS 27.2.1 arm64, 2026-12-05, after the merge of `main`
   (`ce439c1b`): `cargo xtask check` exit 0, 1,568 tests passed; `reuse
