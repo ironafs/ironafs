@@ -55,11 +55,3 @@ jobs:
           elif ! grep -q '^decision=' "$IRONAFS_CELL_MEASUREMENT_EVIDENCE"; then
             printf 'decision=inconclusive\nmissing=harness did not finish\n' | tee -a "$IRONAFS_CELL_MEASUREMENT_EVIDENCE"
           fi
-      - name: Upload the measurement evidence
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: cell-isolation-${{ matrix.runner }}
-          path: cell-isolation-evidence.txt
-          retention-days: 3
-          if-no-files-found: error
