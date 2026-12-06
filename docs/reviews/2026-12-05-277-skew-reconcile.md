@@ -142,7 +142,9 @@ the whole-change read covered fix round 2's diff in full.
 ## Evidence
 
 - **Re-check (step 1).** Between `eaab3eb` and `911c21e4` the cited
-  files changed only by ADR 0007's notes; every line the issue cites
+  ADR text and both specifications changed only by ADR 0007's notes,
+  and `docs/specs/README.md` gained rows for other specifications
+  (both #277 rows unchanged); every line the issue cites
   moved by a fixed shift with its text unchanged, and the issue's
   search gives the same hits at both revisions apart from line
   numbers. No contradiction between the landed ADR text and the issue.
