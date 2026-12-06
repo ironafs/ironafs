@@ -785,12 +785,17 @@ fn clause_problems(
         target,
         sites,
         modules,
-        reader.as_ref().map(|reader| (reader, records)),
+        reader.as_ref().map(|reader| (reader, &mut *records)),
     );
     what.extend(binding::callback_problems(contract, target));
     what.extend(binding::origin_problems(contract, target));
     what.extend(binding::safe_call_problems(
-        contract, target, &compiled, modules, sites,
+        contract,
+        target,
+        &compiled,
+        modules,
+        sites,
+        reader.as_ref().map(|reader| (reader, records)),
     ));
     let Some(code) = &row.code else {
         what.push("is implemented here, but its code is not recorded".to_owned());
@@ -812,7 +817,7 @@ pub(crate) fn unchecked(inventory: &Inventory, compiled: &Compiled) -> gaps::Fou
             continue;
         };
         for target in compiled.keys().filter(|target| row.implemented_on(target)) {
-            for (clause, reason) in binding::unchecked(&row.id, &contract, target) {
+            for (clause, reason) in binding::unchecked(&contract, target) {
                 gaps.entry((row.id.clone(), clause, reason))
                     .or_default()
                     .push(target.clone());

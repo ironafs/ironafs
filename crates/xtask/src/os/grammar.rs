@@ -327,7 +327,7 @@ pub(crate) enum Vis {
 }
 
 /// The visibility at `at`, and where the item goes on after it.
-fn visibility(tokens: &[Token], at: usize) -> (Vis, usize) {
+pub(crate) fn visibility(tokens: &[Token], at: usize) -> (Vis, usize) {
     if !keyword(tokens, at, "pub") {
         return (Vis::Private, at);
     }

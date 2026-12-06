@@ -612,6 +612,7 @@ fn a_safe_call_is_called_and_never_escapes() {
             }],
             &modules,
             &[],
+            None,
         )
     };
     assert_eq!(check(WIPE), [] as [String; 0]);
@@ -688,6 +689,7 @@ fn a_safe_call_s_name_in_a_shared_file_fails() {
         ],
         &modules,
         &[],
+        None,
     );
     assert_eq!(
         found,
@@ -721,6 +723,7 @@ fn a_declared_safe_item_is_not_called_by_its_own_declaration() {
             }],
             &modules,
             &sites,
+            None,
         )
     };
     let declared = "#[expect(unsafe_code, reason = \"darwin-clock\")]\n\
@@ -773,7 +776,7 @@ fn a_callback_fails_until_the_reader_can_find_one() {
 #[test]
 fn unchecked_lists_each_clause_not_yet_established_with_its_reason() {
     use super::{EVIDENCE, OPERAND, SOURCE_RULE, unchecked};
-    let gaps = unchecked("linux-udp6", &adr_contract("linux-udp6"), LINUX);
+    let gaps = unchecked(&adr_contract("linux-udp6"), LINUX);
     for expected in [
         ("proof(udp6_bound_and_owned)", EVIDENCE),
         (
@@ -793,11 +796,11 @@ fn unchecked_lists_each_clause_not_yet_established_with_its_reason() {
         );
     }
     assert_eq!(gaps.len(), 3, "{gaps:?}");
-    let fdpass = unchecked("linux-fdpass", &adr_contract("linux-fdpass"), LINUX);
+    let fdpass = unchecked(&adr_contract("linux-fdpass"), LINUX);
     assert!(fdpass.iter().any(|(clause, reason)| {
         clause.starts_with("reviewed(fdpass_message_and_adoption) in adopt(") && *reason == EVIDENCE
     }));
-    let peercred = unchecked("linux-peercred", &adr_contract("linux-peercred"), LINUX);
+    let peercred = unchecked(&adr_contract("linux-peercred"), LINUX);
     for clause in [
         "pointee(peer_credentials, 3, type(ucred))",
         "pointee(peer_credentials, 4, eq(size_of(ucred)))",
@@ -809,28 +812,20 @@ fn unchecked_lists_each_clause_not_yet_established_with_its_reason() {
             "{peercred:?}"
         );
     }
-    let clock = unchecked("linux-clock", &adr_contract("linux-clock"), LINUX);
+    let clock = unchecked(&adr_contract("linux-clock"), LINUX);
     assert_eq!(
         clock,
         [("source_proof(clock_private_site)".to_owned(), SOURCE_RULE),]
     );
     // Other origins are refused, never listed.
-    let caller = unchecked(
-        "windows-pipe-caller",
-        &adr_contract("windows-pipe-caller"),
-        WINDOWS,
-    );
+    let caller = unchecked(&adr_contract("windows-pipe-caller"), WINDOWS);
     assert!(
         !caller
             .iter()
             .any(|(clause, _)| clause.starts_with("successful_out")),
         "{caller:?}"
     );
-    let server = unchecked(
-        "windows-pipe-server",
-        &adr_contract("windows-pipe-server"),
-        WINDOWS,
-    );
+    let server = unchecked(&adr_contract("windows-pipe-server"), WINDOWS);
     assert!(server.contains(&(
         "consumer_scope(server_check_in_token_senders)".to_owned(),
         EVIDENCE
@@ -926,6 +921,7 @@ fn a_safe_call_use_off_the_list_fails() {
             }],
             &modules,
             &[],
+            None,
         );
         assert!(
             found.iter().any(|problem| problem.contains(
@@ -1048,6 +1044,7 @@ fn a_role_s_arity_binds_a_safe_call_s_direct_calls() {
         }],
         &modules,
         &sites,
+        None,
     );
     assert!(
         found

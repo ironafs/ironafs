@@ -22,6 +22,7 @@ use crate::os::binding::{self, Observed};
 use crate::os::contract::Contract;
 use crate::os::gaps;
 use crate::os::inventory::{self, Block, BlockKind, Code, ExternBlock, Inventory, Row, Status};
+use crate::os::operand::array_output::{EXTRA_CALL, HELPER_BODY, INDIRECT_USE, OUTPUT_FORM};
 use crate::os::operand::{LOCAL_USE, OBJECT_FORM, POINTEE_PROVENANCE, PREDICATE, VALUE_PROOF};
 use crate::os::resolve::{Class, Modules};
 use crate::os::scan::{self, ExternItem, SiteKind};
@@ -1304,11 +1305,234 @@ fn operand_cases(
         writeln!(output, "{message}").map_err(Error::io("report check-os operand cases"))?;
     }
     let objects = object_cases(root, originals, inventory, &compiled, output, &mut failures)?;
+    let boundaries = boundary_cases(root, originals, inventory, &compiled, output, &mut failures)?;
     if failures.is_empty() {
-        Ok(OPERAND_PLANTS.len() + 2 + objects)
+        boundary_keys(root, output)?;
+        Ok(OPERAND_PLANTS.len() + 2 + objects + boundaries)
     } else {
         Err(Error::self_test(CHECK, "operand plants", failures))
     }
+}
+
+const RANDOM_SOURCE: &str = "src/linux_random.rs";
+const HELPER_CALL: &str = "= arguments(piece) else {";
+const HELPER_TAIL: &str = "    Some([address, length, FLAGS, 0, 0, 0])";
+const FENCE: &str = "core::sync::atomic::compiler_fence";
+const FENCE_ARG: &str =
+    "arg(core::sync::atomic::compiler_fence, 0, eq(core::sync::atomic::Ordering::SeqCst))";
+
+const ARRAY_PLANTS: &[(&str, Edit, &str, &str)] = &[
+    (
+        "array_helper_second_call",
+        replace(
+            RANDOM_SOURCE,
+            "    let Some([address",
+            "    let _ = arguments(piece);\n    let Some([address",
+        ),
+        "call syscall occurrence 1",
+        EXTRA_CALL,
+    ),
+    (
+        "array_helper_cross_file_call",
+        replace(
+            "src/linux_random/number.rs",
+            "pub(super) use x86_64::SYS_getrandom;",
+            "pub(super) use x86_64::SYS_getrandom;\n\nfn other(piece: &mut [u8]) {\n    let _ = super::arguments(piece);\n}",
+        ),
+        "call syscall occurrence 1",
+        EXTRA_CALL,
+    ),
+    (
+        "array_helper_function_value",
+        replace(
+            RANDOM_SOURCE,
+            "    let Some([address",
+            "    let _helper = arguments;\n    let Some([address",
+        ),
+        "call syscall occurrence 1",
+        INDIRECT_USE,
+    ),
+    (
+        "archive_helper_early_some",
+        replace(
+            RANDOM_SOURCE,
+            HELPER_TAIL,
+            "    if piece.is_empty() { return Some([address, length, 1, 0, 0, 0]); }\n    Some([address, length, FLAGS, 0, 0, 0])",
+        ),
+        "call syscall occurrence 1",
+        HELPER_BODY,
+    ),
+    (
+        "archive_helper_trailing_method",
+        replace(
+            RANDOM_SOURCE,
+            HELPER_CALL,
+            "= arguments(piece).or(Some([0, 0, 1, 0, 0, 0])) else {",
+        ),
+        "call syscall occurrence 1",
+        OUTPUT_FORM,
+    ),
+    (
+        "array_helper_lower_bound",
+        replace(RANDOM_SOURCE, "if length < 0 ||", "if length < -1 ||"),
+        "operand 2, `arg(syscall, 2, at_least(0))`",
+        PREDICATE,
+    ),
+    (
+        "array_helper_upper_bound",
+        replace(
+            RANDOM_SOURCE,
+            "const MAX_LENGTH: c_long = 256;",
+            "const MAX_LENGTH: c_long = 257;",
+        ),
+        "operand 2, `arg(syscall, 2, at_most(256))`",
+        PREDICATE,
+    ),
+    (
+        "array_helper_nonzero_flags",
+        replace(
+            RANDOM_SOURCE,
+            "const FLAGS: c_long = 0;",
+            "const FLAGS: c_long = 1;",
+        ),
+        "operand 3, `arg(syscall, 3, eq(0))`",
+        PREDICATE,
+    ),
+];
+
+const SAFE_FIXTURE: &[(&str, &str)] = &[
+    ("lib.rs.txt", "src/lib.rs"),
+    ("fence.rs.txt", "src/fence.rs"),
+    ("other.rs.txt", "src/other.rs"),
+];
+const OTHER_FENCE: &str = "core::sync::atomic::compiler_fence(Ordering::SeqCst);";
+
+fn safe_fixture(root: &Path, edits: &[Edit]) -> Result<Comparison, Error> {
+    let files = fixture(root, "safe-calls", SAFE_FIXTURE, edits)?;
+    let row = |module: &str, foreign: String| Row {
+        number: if module == "fence" { "1" } else { "2" }.to_owned(),
+        id: module.to_owned(),
+        columns: [
+            "`targets(linux)`".to_owned(),
+            foreign,
+            "`none()`".to_owned(),
+            "`none()`".to_owned(),
+            "`none()`".to_owned(),
+        ],
+        status: BTreeMap::from([(LINUX_GNU.to_owned(), Status::Implemented)]),
+        code: Some(record_of(module, &empty_code(module), &files)),
+    };
+    let inventory = Inventory {
+        rows: vec![
+            row("fence", format!("`safe_call({FENCE})`, `{FENCE_ARG}`")),
+            row("other", "`source_proof(other_file)`".to_owned()),
+        ],
+    };
+    let read = SAFE_FIXTURE
+        .iter()
+        .map(|(_, path)| PathBuf::from(path))
+        .collect();
+    Ok(compare(
+        &inventory,
+        &files,
+        &BTreeMap::from([(LINUX_GNU.to_owned(), read)]),
+    ))
+}
+
+fn boundary_cases(
+    root: &Path,
+    originals: &BTreeMap<PathBuf, String>,
+    inventory: &Inventory,
+    compiled: &Compiled,
+    output: &mut impl Write,
+    failures: &mut Vec<String>,
+) -> Result<usize, Error> {
+    for (name, edit, subject, reason) in ARRAY_PLANTS {
+        let (files, built) = planted_files(originals, std::slice::from_ref(edit), compiled)?;
+        let changed = recorded(inventory, "linux-random", &files);
+        let found = compare(&changed, &files, &built).violations;
+        let matching = target_diagnostic(
+            "linux-random",
+            subject,
+            edit.file,
+            reason,
+            inventory,
+            &built,
+            &found,
+        );
+        report_plant(name, reason, matching, &found, output, failures)?;
+    }
+    let clean = safe_fixture(root, &[])?;
+    if !clean.violations.is_empty() {
+        return Err(super::failure(
+            "safe call fixture, unplanted",
+            &clean.violations,
+        ));
+    }
+    for (name, replacement, reason) in [
+        (
+            "safe_call_second_file",
+            "core::sync::atomic::compiler_fence(Ordering::Relaxed);",
+            PREDICATE,
+        ),
+        (
+            "archive_safe_match_first_arm",
+            "core::sync::atomic::compiler_fence(match true { true => Ordering::SeqCst, false => Ordering::Relaxed });",
+            crate::os::operand::OPERAND_FORM,
+        ),
+        (
+            "archive_safe_cast",
+            "core::sync::atomic::compiler_fence(Ordering::SeqCst as Ordering);",
+            crate::os::operand::OPERAND_FORM,
+        ),
+        (
+            "safe_call_nested_statement",
+            "if true { core::sync::atomic::compiler_fence(Ordering::SeqCst); }",
+            crate::os::operand::CALL_FORM,
+        ),
+    ] {
+        let found =
+            safe_fixture(root, &[replace("src/other.rs", OTHER_FENCE, replacement)])?.violations;
+        let matching = found.iter().find(|problem| matches!(problem,
+            Violation::Binding { id, target, what }
+            if id == "fence" && target == LINUX_GNU
+                && what.contains(&format!("other::second, safe_call {FENCE} occurrence 1"))
+                && (reason == crate::os::operand::CALL_FORM || what.contains(&format!("operand 0, `{FENCE_ARG}`")))
+                && has_operand_location(what, "src/other.rs", reason)));
+        report_plant(name, reason, matching, &found, output, failures)?;
+    }
+    Ok(ARRAY_PLANTS.len() + 4)
+}
+
+fn boundary_keys(root: &Path, output: &mut impl Write) -> Result<(), Error> {
+    for (name, edits, other_calls) in [
+        ("standalone_safe_call_all_files", vec![], 1),
+        (
+            "two_safe_calls_one_line",
+            vec![replace(
+                "src/other.rs",
+                OTHER_FENCE,
+                "core::sync::atomic::compiler_fence(Ordering::SeqCst); core::sync::atomic::compiler_fence(Ordering::SeqCst);",
+            )],
+            2,
+        ),
+    ] {
+        let compared = safe_fixture(root, &edits)?;
+        if !compared.violations.is_empty() {
+            return Err(super::failure(name, &compared.violations));
+        }
+        let mut wanted = BTreeSet::new();
+        for (function, calls) in [("fence::first", 1), ("other::second", other_calls)] {
+            for ordinal in 1..=calls {
+                let key = format!("fence|{LINUX_GNU}|{function}|safe_call {FENCE}|{ordinal}");
+                wanted.extend([format!("{key}|-|-"), format!("{key}|0|{FENCE_ARG}")]);
+            }
+        }
+        expect_proof_keys(name, &compared.records, &wanted)?;
+        writeln!(output, "passed: {name}").map_err(Error::io("report check-os operand cases"))?;
+    }
+    writeln!(output, "passed: closed_array_output")
+        .map_err(Error::io("report check-os operand cases"))
 }
 
 /// An operand plant must find the intended diagnostic on every target
@@ -1595,6 +1819,16 @@ linux|linux-mount|linux_mount::mount|call mount|1|3|arg(mount, 3, bits(MS_NOSUID
 linux|linux-mount|linux_mount::mount|call mount|1|2|pointee(mount, 2, c_string(\"fuse\"))
 linux|linux-random|linux_random::getrandom|call syscall|1|-|-
 linux|linux-random|linux_random::getrandom|call syscall|1|0|arg(syscall, 0, eq(SYS_getrandom))
+linux|linux-random|linux_random::getrandom|call syscall|1|2|arg(syscall, 2, at_least(0))
+linux|linux-random|linux_random::getrandom|call syscall|1|2|arg(syscall, 2, at_most(256))
+linux|linux-random|linux_random::getrandom|call syscall|1|3|arg(syscall, 3, eq(0))
+linux|linux-random|linux_random::getrandom|call syscall|1|0|operand_type(syscall, every, core::ffi::c_long)
+linux|linux-random|linux_random::getrandom|call syscall|1|1|operand_type(syscall, every, core::ffi::c_long)
+linux|linux-random|linux_random::getrandom|call syscall|1|2|operand_type(syscall, every, core::ffi::c_long)
+linux|linux-random|linux_random::getrandom|call syscall|1|3|operand_type(syscall, every, core::ffi::c_long)
+linux|linux-random|linux_random::getrandom|call syscall|1|4|operand_type(syscall, every, core::ffi::c_long)
+linux|linux-random|linux_random::getrandom|call syscall|1|5|operand_type(syscall, every, core::ffi::c_long)
+linux|linux-random|linux_random::getrandom|call syscall|1|6|operand_type(syscall, every, core::ffi::c_long)
 linux|linux-statvfs|linux_statvfs::query|call fstatvfs|1|-|-
 linux|linux-statvfs|linux_statvfs::query|call fstatvfs|1|1|pointee(fstatvfs, 1, type(statvfs))
 linux|linux-udp6|linux_udp6::bind_to|call bind|1|-|-
@@ -1614,6 +1848,8 @@ linux|linux-udp6|linux_udp6::restrict|call setsockopt|1|3|pointee(setsockopt, 3,
 all|mem-wipe|mem_wipe::zero|write core::ptr::write_volatile|1|-|-
 all|mem-wipe|mem_wipe::zero|write core::ptr::write_volatile|1|1|arg(core::ptr::write_volatile, 1, eq(0))
 all|mem-wipe|mem_wipe::zero|write core::ptr::write_volatile|1|1|operand_type(core::ptr::write_volatile, 1, u8)
+all|mem-wipe|mem_wipe::wipe|safe_call core::sync::atomic::compiler_fence|1|-|-
+all|mem-wipe|mem_wipe::wipe|safe_call core::sync::atomic::compiler_fence|1|0|arg(core::sync::atomic::compiler_fence, 0, eq(core::sync::atomic::Ordering::SeqCst))
 linux|unix-nodump|unix_nodump::zero_core_limit|call setrlimit|1|-|-
 linux|unix-nodump|unix_nodump::zero_core_limit|call setrlimit|1|0|arg(setrlimit, 0, eq(RLIMIT_CORE))
 linux|unix-nodump|unix_nodump::zero_core_limit|call setrlimit|1|1|pointee(setrlimit, 1, fields(rlim_cur, 0, rlim_max, 0))";

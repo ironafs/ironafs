@@ -30,7 +30,7 @@ use super::grammar::Def;
 use super::inventory::Code;
 use super::operand::{self, Reader, Record};
 use super::resolve::{Class, Listed, Modules, Target, listed, module_path, normal};
-use super::scan::{Scan, Site, SiteKind};
+use super::scan::{PathUse, Scan, Site, SiteKind};
 
 #[cfg(test)]
 mod tests;
@@ -50,6 +50,14 @@ pub(crate) struct Compiled<'a> {
     pub(crate) path: &'a Path,
     pub(crate) scan: &'a Scan,
     pub(crate) row: bool,
+}
+
+/// One direct safe call resolved by the scan of all compiled files.
+pub(crate) struct SafeCall<'a> {
+    pub(crate) file: &'a Path,
+    pub(crate) usage: &'a PathUse,
+    pub(crate) operation: String,
+    pub(crate) item: &'a str,
 }
 
 /// The clause kinds of each column this check establishes, refuses or
@@ -960,9 +968,11 @@ pub(crate) fn safe_call_problems(
     files: &[Compiled<'_>],
     modules: &Modules<'_>,
     sites: &[Observed<'_>],
+    operands: Option<(&Reader<'_, '_>, &mut Vec<Record>)>,
 ) -> Vec<String> {
     let decls = declared_paths(sites);
     let mut found = Vec::new();
+    let mut occurrences = Vec::new();
     for clause in contract.on(Column::Foreign, target) {
         if clause.name != "safe_call" {
             continue;
@@ -988,14 +998,16 @@ pub(crate) fn safe_call_problems(
         }
         let arity = safe_call_arity(contract, target, item);
         let short = item.rsplit("::").next().unwrap_or(item);
-        let mut calls = 0;
+        let start = occurrences.len();
+        let reader = operands.as_ref().map(|(reader, _)| *reader);
+        let unproved = safe_call_restrictions(reader, contract, target, item);
         for file in files {
             if !file.row {
-                for line in file.scan.words.get(short).into_iter().flatten() {
+                for &(line, at) in file.scan.words.get(short).into_iter().flatten() {
+                    let location = safe_call_location(reader, file.path, line, at);
                     found.push(format!(
-                        "names `{short}` at {}:{line}, a shared file, whose uses this check \
-                         cannot resolve, so `{clause}` cannot hold there",
-                        file.path.display()
+                        "names `{short}` at {location}, a shared file, whose uses this check \
+                         cannot resolve, so `{clause}` cannot hold there{unproved}"
                     ));
                 }
                 continue;
@@ -1004,7 +1016,7 @@ pub(crate) fn safe_call_problems(
                 if usage.path.rsplit("::").next() != Some(short) {
                     continue;
                 }
-                let at = format!("{}:{}", file.path.display(), usage.line);
+                let at = safe_call_location(reader, file.path, usage.line, usage.callee.0);
                 match modules.resolve(&usage.path, file.path) {
                     Err(why) => found.push(format!(
                         "names `{}` at {at}, whose path does not resolve ({why}), so `{clause}` \
@@ -1019,20 +1031,17 @@ pub(crate) fn safe_call_problems(
                             ));
                             continue;
                         }
-                        calls += 1;
-                        let passed = usage.arguments.and_then(|count| u64::try_from(count).ok());
-                        for expected in &arity {
-                            if passed != Some(*expected) {
-                                found.push(format!(
-                                    "calls `{item}` at {at} with {} arguments where the row \
-                                     requires {expected}",
-                                    passed.map_or_else(
-                                        || "unreadable".to_owned(),
-                                        |count| count.to_string()
-                                    )
-                                ));
-                            }
-                        }
+                        found.extend(safe_call_arity_problems(item, &at, usage, &arity));
+                        occurrences.push(SafeCall {
+                            file: file.path,
+                            usage,
+                            operation: if item.contains("::") {
+                                resolved.path
+                            } else {
+                                item.to_owned()
+                            },
+                            item,
+                        });
                     }
                     Ok(resolved)
                         if resolved.target == Target::External
@@ -1048,13 +1057,73 @@ pub(crate) fn safe_call_problems(
                 }
             }
         }
-        if calls == 0 {
+        if occurrences.len() == start {
             found.push(format!(
                 "never calls `{item}`, which `{clause}` requires here"
             ));
         }
     }
+    if let Some((reader, records)) = operands {
+        reader.check_safe_calls(contract, &occurrences, &mut found, records);
+    }
     found
+}
+
+fn safe_call_location(
+    reader: Option<&Reader<'_, '_>>,
+    path: &Path,
+    line: usize,
+    at: usize,
+) -> String {
+    reader.and_then(|reader| reader.source(path)).map_or_else(
+        || format!("{}:{line}", path.display()),
+        |file| file.location(at),
+    )
+}
+
+fn safe_call_restrictions(
+    reader: Option<&Reader<'_, '_>>,
+    contract: &Contract,
+    target: &str,
+    item: &str,
+) -> String {
+    if reader.is_none() {
+        return String::new();
+    }
+    let restrictions: Vec<_> = contract
+        .on(Column::Foreign, target)
+        .into_iter()
+        .filter(|clause| {
+            clause.name_at(0) == Some(item) && operand::enforces(contract, target, clause)
+        })
+        .map(ToString::to_string)
+        .collect();
+    if restrictions.is_empty() {
+        String::new()
+    } else {
+        format!("; unproved restrictions: {}", restrictions.join(", "))
+    }
+}
+
+fn safe_call_arity_problems<'a>(
+    item: &'a str,
+    at: &'a str,
+    usage: &PathUse,
+    arity: &'a [u64],
+) -> impl Iterator<Item = String> + 'a {
+    let passed = usage
+        .call
+        .as_ref()
+        .and_then(|call| u64::try_from(call.arguments.len()).ok());
+    arity
+        .iter()
+        .filter(move |&&expected| passed != Some(expected))
+        .map(move |expected| {
+            format!(
+                "calls `{item}` at {at} with {} arguments where the row requires {expected}",
+                passed.map_or_else(|| "unreadable".to_owned(), |count| count.to_string())
+            )
+        })
 }
 
 /// The arities the row gives the safe-call item `item` on `target`: its
@@ -1154,11 +1223,7 @@ pub(crate) const OPERAND: &str = "operand predicate not yet checked (Part B, #34
 // reviewed, consumer_scope) and the automatic source rules.
 // TODO(#348): check the operand predicates, the roles and the guarded
 // returns.
-pub(crate) fn unchecked(
-    row: &str,
-    contract: &Contract,
-    target: &str,
-) -> Vec<(String, &'static str)> {
+pub(crate) fn unchecked(contract: &Contract, target: &str) -> Vec<(String, &'static str)> {
     let mut found = Vec::new();
     for clause in contract.on(Column::Targets, target) {
         if clause.name == "consumer_scope" {
@@ -1169,9 +1234,7 @@ pub(crate) fn unchecked(
         let reason = match clause.name.as_str() {
             "proof" => EVIDENCE,
             "source_proof" => SOURCE_RULE,
-            "arg" | "pointee" | "operand_type"
-                if !operand::enforces(row, contract, target, clause) =>
-            {
+            "arg" | "pointee" | "operand_type" if !operand::enforces(contract, target, clause) => {
                 OPERAND
             }
             _ => continue,

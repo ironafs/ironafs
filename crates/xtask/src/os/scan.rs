@@ -165,8 +165,8 @@ pub(crate) struct Scan {
     pub(crate) glibc_imports: Vec<GatedImport>,
     /// The file's depth-zero items and imports (`grammar::facts`).
     pub(crate) facts: Facts,
-    /// Every identifier the file holds, raw or not, with its lines.
-    pub(crate) words: BTreeMap<String, Vec<usize>>,
+    /// Every identifier the file holds, raw or not, with its line and token index.
+    pub(crate) words: BTreeMap<String, Vec<(usize, usize)>>,
     /// Every path the file names outside its `use` items, as written, and
     /// whether it is called there (`path_uses`).
     pub(crate) uses: Vec<PathUse>,
@@ -177,8 +177,8 @@ pub(crate) struct Scan {
 pub(crate) struct PathUse {
     pub(crate) path: String,
     pub(crate) called: bool,
-    /// For a call, how many arguments it passes.
-    pub(crate) arguments: Option<usize>,
+    pub(crate) callee: Span,
+    pub(crate) call: Option<CallSpan>,
     pub(crate) line: usize,
 }
 
@@ -215,11 +215,8 @@ fn path_uses(
                         path
                     },
                     called: calls_at(tokens, end),
-                    arguments: if calls_at(tokens, end) {
-                        argument_count(tokens, end)
-                    } else {
-                        None
-                    },
+                    callee: (at, end),
+                    call: direct_call(tokens, (at, end)),
                     line: token.line,
                 });
                 at = end.max(at + 1);
@@ -266,30 +263,37 @@ fn calls_at(tokens: &[Token], end: usize) -> bool {
     punct(tokens.get(end)) == Some('(')
 }
 
-/// How many arguments the call whose `(` is at `open` passes: its
-/// top-level commas, plus one unless it is empty (a trailing comma adds
-/// none).
-fn argument_count(tokens: &[Token], open: usize) -> Option<usize> {
+/// The direct call starting at the callee, split at top-level commas.
+fn direct_call(tokens: &[Token], callee: Span) -> Option<CallSpan> {
+    let open = callee.1;
     let close = matching(tokens, open, '(', ')')?;
     // A character, byte or C string literal leaves no token, only its mark
     // on the token after it.
     let literal_last = tokens.get(close).is_some_and(|token| token.after_literal);
-    if close == open + 1 {
-        return Some(usize::from(literal_last));
-    }
-    let mut count = 1;
+    let mut arguments = Vec::new();
+    let mut first = open + 1;
     let mut at = open + 1;
     while at < close {
         match punct(tokens.get(at)) {
             Some('(' | '[' | '{') => at = crate::rust_source::closing(tokens, at)?,
             // An angle may hold commas of its own (`g::<A, B>`): not read.
             Some('<') => return None,
-            Some(',') if at + 1 < close || literal_last => count += 1,
+            Some(',') => {
+                arguments.push((first, at));
+                first = at + 1;
+            }
             _ => {}
         }
         at += 1;
     }
-    Some(count)
+    if first < close || literal_last {
+        arguments.push((first, close));
+    }
+    Some(CallSpan {
+        callee,
+        arguments,
+        end: close + 1,
+    })
 }
 
 /// An import of the crate root behind a glibc-only or glibc-or-test gate.
@@ -558,10 +562,13 @@ pub(crate) fn scan(tokens: &[Token], place: Place) -> Scan {
         .filter(|item| item.kind == Kind::Use)
         .map(|item| (item.keyword, item.end))
         .collect();
-    let mut words: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for token in tokens {
+    let mut words: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
+    for (at, token) in tokens.iter().enumerate() {
         if let Some(word) = ident(Some(token)) {
-            words.entry(word.to_owned()).or_default().push(token.line);
+            words
+                .entry(word.to_owned())
+                .or_default()
+                .push((token.line, at));
         }
     }
     let mut scan = Scan {

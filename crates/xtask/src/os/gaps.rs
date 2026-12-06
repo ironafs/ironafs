@@ -178,30 +178,6 @@ pub(crate) const PINNED: &[Gap] = &[
         group: "linux",
     },
     Gap {
-        row: "linux-random",
-        clause: "arg(syscall, 2, at_least(0))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-random",
-        clause: "arg(syscall, 2, at_most(256))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-random",
-        clause: "arg(syscall, 3, eq(0))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-random",
-        clause: "operand_type(syscall, every, core::ffi::c_long)",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
         row: "linux-udp6",
         clause: "guarded_return(socket, \
                  at_least(0)) in adopt(std::os::fd::OwnedFd::from_raw_fd, \
@@ -216,13 +192,6 @@ pub(crate) const PINNED: &[Gap] = &[
                  std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)",
         reason: OPERAND,
         group: "linux",
-    },
-    Gap {
-        row: "mem-wipe",
-        clause: "arg(core::sync::atomic::compiler_fence, 0, \
-                 eq(core::sync::atomic::Ordering::SeqCst))",
-        reason: OPERAND,
-        group: "all",
     },
     Gap {
         row: "unix-nodump",

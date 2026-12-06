@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Operand proofs from the complete source spans of resolved site calls.
+//! Operand proofs from the complete source spans of resolved calls.
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,7 +9,7 @@ use std::fmt;
 use std::path::Path;
 
 use super::CrateFile;
-use super::binding::{Kind, Observed};
+use super::binding::{Kind, Observed, SafeCall};
 use super::contract::{Clause, Column, Contract, Operand};
 use super::grammar::{self, Def, Item, Shape, Span};
 use super::inventory::Code;
@@ -17,6 +17,8 @@ use super::resolve::{self, Class, Listed, Modules, Resolved, Target};
 use super::scan::{CallSpan, plain_path};
 use crate::abi::{self, CType, DataModel};
 use crate::rust_source::{Token, TokenKind, closing, ident, integer_literal, punct, punct_pair};
+
+pub(crate) mod array_output;
 
 #[cfg(test)]
 mod tests;
@@ -41,15 +43,11 @@ const MAX_DECLARATIONS: usize = 16;
 
 /// Which restrictions belong to this reader. Use the same selection for
 /// checking a clause and for deciding whether to report a gap.
-pub(crate) fn enforces(row: &str, contract: &Contract, target: &str, clause: &Clause) -> bool {
+pub(crate) fn enforces(contract: &Contract, target: &str, clause: &Clause) -> bool {
     let Some(operation) = clause.name_at(0) else {
         return false;
     };
     if !matches!(clause.name.as_str(), "arg" | "operand_type" | "pointee")
-        || contract
-            .on(Column::Foreign, target)
-            .into_iter()
-            .any(|term| term.name == "safe_call" && term.name_at(0) == Some(operation))
         || contract.on(Column::Counts, target).into_iter().any(|term| {
             matches!(term.name.as_str(), "call" | "read" | "adopt")
                 && term.operands.len() >= 3
@@ -58,25 +56,13 @@ pub(crate) fn enforces(row: &str, contract: &Contract, target: &str, clause: &Cl
     {
         return false;
     }
-    if clause
+    !clause
         .clause_at(2)
         .is_some_and(|predicate| matches!(predicate.name.as_str(), "null" | "non_null"))
-    {
-        return false;
-    }
-    // The remaining arguments of this variadic call are the array helper's
-    // outputs. The grouped type obligation includes all seven operands.
-    let helper_clause = match (clause.name.as_str(), clause.operands.get(1)) {
-        ("arg", Some(Operand::Number(2 | 3))) => true,
-        ("operand_type", Some(Operand::Name(selector))) => selector == "every",
-        _ => false,
-    };
-    !(array_call(row, operation) && helper_clause)
-}
-
-fn array_call(row: &str, operation: &str) -> bool {
-    // TODO(#348): remove when the array-output shape lands.
-    row == "linux-random" && operation == "syscall"
+        || contract
+            .on(Column::Foreign, target)
+            .into_iter()
+            .any(|term| term.name == "safe_call" && term.name_at(0) == Some(operation))
 }
 
 /// A proved operation or selected operand clause on one target.
@@ -130,6 +116,15 @@ pub(crate) struct Reader<'a, 'm> {
 
 type Constant = (Type, Result<i128, &'static str>);
 
+struct Occurrence<'a> {
+    file: &'a Path,
+    at: usize,
+    span: Option<&'a CallSpan>,
+    operation: &'a str,
+    subject: &'a str,
+    verb: &'static str,
+}
+
 impl<'a, 'm> Reader<'a, 'm> {
     pub(crate) fn new(
         row: &'a str,
@@ -158,10 +153,16 @@ impl Reader<'_, '_> {
         problems: &mut Vec<String>,
         records: &mut Vec<Record>,
     ) {
-        let clauses: Vec<_> = contract
-            .on(Column::Foreign, self.target)
-            .into_iter()
-            .filter(|clause| enforces(self.row, contract, self.target, clause))
+        let foreign = contract.on(Column::Foreign, self.target);
+        let clauses: Vec<_> = foreign
+            .iter()
+            .copied()
+            .filter(|clause| enforces(contract, self.target, clause))
+            .filter(|clause| {
+                !foreign
+                    .iter()
+                    .any(|term| term.name == "safe_call" && term.name_at(0) == clause.name_at(0))
+            })
             .collect();
         let seen: BTreeSet<_> = identities
             .iter()
@@ -177,30 +178,78 @@ impl Reader<'_, '_> {
                 ));
             }
         }
+        let calls = identities
+            .iter()
+            .map(|(site, (kind, operation))| Occurrence {
+                file: site.file,
+                at: site.site.at,
+                span: site.site.call.as_ref(),
+                operation,
+                subject: operation,
+                verb: kind.verb(),
+            });
+        self.check_calls(calls, &clauses, problems, records);
+    }
+
+    pub(crate) fn check_safe_calls(
+        &self,
+        contract: &Contract,
+        calls: &[SafeCall<'_>],
+        problems: &mut Vec<String>,
+        records: &mut Vec<Record>,
+    ) {
+        let clauses: Vec<_> = contract
+            .on(Column::Foreign, self.target)
+            .into_iter()
+            .filter(|clause| enforces(contract, self.target, clause))
+            .collect();
+        let calls = calls.iter().map(|call| Occurrence {
+            file: call.file,
+            at: call.usage.callee.0,
+            span: call.usage.call.as_ref(),
+            operation: &call.operation,
+            subject: call.item,
+            verb: "safe_call",
+        });
+        self.check_calls(calls, &clauses, problems, records);
+    }
+
+    fn check_calls<'a>(
+        &self,
+        calls: impl Iterator<Item = Occurrence<'a>>,
+        clauses: &[&Clause],
+        problems: &mut Vec<String>,
+        records: &mut Vec<Record>,
+    ) {
         let mut ordinals = BTreeMap::new();
-        for (site, (kind, operation)) in identities {
+        for Occurrence {
+            file,
+            at,
+            span,
+            operation,
+            subject,
+            verb,
+        } in calls
+        {
+            let direct = verb == "safe_call";
+            let subject = resolve::normal(subject);
             let applicable: Vec<_> = clauses
                 .iter()
                 .copied()
                 .filter(|clause| {
                     clause
                         .name_at(0)
-                        .is_some_and(|name| resolve::normal(name) == *operation)
+                        .is_some_and(|name| resolve::normal(name) == subject)
                 })
                 .collect();
-            if applicable.is_empty() {
+            if applicable.is_empty() && !direct {
                 continue;
             }
-            let Some(file) = self
-                .files
-                .iter()
-                .copied()
-                .find(|file| file.path == site.file)
-            else {
+            let Some(file) = self.source(file) else {
                 problems.push(format!("cannot find the source file of `{operation}`"));
                 continue;
             };
-            let function = enclosing(file, site.site.at);
+            let function = enclosing(file, at);
             let name = function
                 .and_then(|item| item.name.as_deref())
                 .unwrap_or("<unknown>");
@@ -210,20 +259,24 @@ impl Reader<'_, '_> {
             } else {
                 format!("{module}::{name}")
             };
-            let operation_label = format!("{} {operation}", kind.verb());
+            let operation_label = format!("{verb} {operation}");
             let ordinal = ordinals
                 .entry((qualified.clone(), operation_label.clone()))
                 .or_insert(0);
             *ordinal += 1;
             let full_label = format!("{qualified}, {operation_label} occurrence {ordinal}");
-            let call = function
-                .zip(site.site.call.as_ref())
-                .and_then(|(function, span)| Call::read(file, function, site.site.at, span));
+            let call = function.zip(span).and_then(|(function, span)| {
+                if direct {
+                    Call::read_safe(file, function, span)
+                } else {
+                    Call::read(file, function, at, span)
+                }
+            });
             let Some(call) = call else {
                 problems.push(format!(
                     "{} at {}: {CALL_FORM}",
                     full_label,
-                    file.location(site.site.at)
+                    file.location(at)
                 ));
                 continue;
             };
@@ -243,6 +296,10 @@ impl Reader<'_, '_> {
                 Err(faults) => problems.extend(faults),
             }
         }
+    }
+
+    pub(crate) fn source(&self, path: &Path) -> Option<&CrateFile> {
+        self.files.iter().copied().find(|file| file.path == path)
     }
 
     fn prove_call(
@@ -270,24 +327,27 @@ impl Reader<'_, '_> {
             }
         }
         let mut byte_pointer = false;
-        let mut deferred = false;
+        let mut outputs = BTreeMap::new();
         for (index, &span) in call.span.arguments.iter().enumerate() {
             let clauses = selected.get(&index).map_or(&[][..], Vec::as_slice);
             let fail =
-                |clause, fault: &Fault| call.operand_problem(full_label, index, clause, fault);
-            if array_call(self.row, operation)
-                && (1..=6).contains(&index)
-                && clauses.is_empty()
-                && call.array_output_name(span)
-            {
-                deferred = true;
-                continue;
-            }
-            let fact = self.atom(
-                call,
-                span,
-                operation == VOLATILE && index == 1 && byte_pointer,
-            );
+                |clause, fault: &Fault| fault.operand_problem(file, full_label, index, clause);
+            let fact = match self.array_operand(call, span, &mut outputs) {
+                Some(Ok(fact)) => Ok(fact),
+                Some(Err((source, fault))) => {
+                    return Err(vec![fault.operand_problem(
+                        source,
+                        full_label,
+                        index,
+                        clauses.first().copied(),
+                    )]);
+                }
+                None => self.atom(
+                    call,
+                    span,
+                    operation == VOLATILE && index == 1 && byte_pointer,
+                ),
+            };
             if index == 0 {
                 byte_pointer = fact.as_ref().is_ok_and(|fact| {
                     matches!(&fact.ty, Type::Pointer { mutable: true, to }
@@ -342,12 +402,7 @@ impl Reader<'_, '_> {
         if !problems.is_empty() {
             return Err(problems);
         }
-        let proof = if deferred {
-            "call form with deferred operands"
-        } else {
-            "closed call"
-        };
-        records.insert(0, record(None, None, proof, call.span.callee.0));
+        records.insert(0, record(None, None, "closed call", call.span.callee.0));
         Ok(records)
     }
 
@@ -804,6 +859,20 @@ impl Fault {
     fn at(at: usize, reason: &'static str) -> Self {
         Self { at, reason }
     }
+    fn operand_problem(
+        &self,
+        file: &CrateFile,
+        label: &str,
+        index: usize,
+        clause: Option<&Clause>,
+    ) -> String {
+        let clause = clause.map_or_else(|| "type witness".to_owned(), ToString::to_string);
+        format!(
+            "{label}, operand {index}, `{clause}` at {}: {}",
+            file.location(self.at),
+            self.reason
+        )
+    }
 }
 
 fn word(tokens: &[Token], at: usize) -> Option<&str> {
@@ -875,21 +944,33 @@ impl<'a> Call<'a> {
         at: usize,
         span: &'a CallSpan,
     ) -> Option<Self> {
-        let (open, close) = function.body?;
-        let tokens = &file.tokens;
-        if function.generics.is_some()
-            || function.params?.0 != function.keyword + 2
-            || function.vis != grammar::Vis::Private
-            || function
-                .attrs
-                .last()
-                .map_or(function.start, |attr| attr.close + 1)
-                != function.keyword
-            || closing(tokens, at + 1)? != span.end
+        if function.vis != grammar::Vis::Private
+            || closing(&file.tokens, at + 1)? != span.end
             || span.callee.0 != at + 2
         {
             return None;
         }
+        Self::read_outer(file, function, at, span, false)
+    }
+
+    fn read_safe(file: &'a CrateFile, function: &'a Item, span: &'a CallSpan) -> Option<Self> {
+        let call = Self::read_outer(file, function, span.callee.0, span, true)?;
+        let path = path_at(&file.tokens, span.callee)?;
+        (path.contains("::") || call.bindings(&path).is_empty()).then_some(call)
+    }
+
+    fn read_outer(
+        file: &'a CrateFile,
+        function: &'a Item,
+        at: usize,
+        span: &'a CallSpan,
+        direct: bool,
+    ) -> Option<Self> {
+        if !plain_function(file, function) {
+            return None;
+        }
+        let (open, close) = function.body?;
+        let tokens = &file.tokens;
         let mut before = Vec::new();
         let mut start = open + 1;
         while start <= at {
@@ -900,13 +981,14 @@ impl<'a> Call<'a> {
                         && punct(tokens.get(head + 1)) == Some('(')
                         && punct(tokens.get(head + 2)) == Some(')'))
                 && punct(tokens.get(at - 1)) == Some('=');
-            if (head == at && span.end + 1 == close)
-                || (bound && punct(tokens.get(span.end + 1)) == Some(';'))
-            {
-                if tokens
-                    .get(span.end)
-                    .is_some_and(|token| token.after_literal)
-                {
+            let complete = if direct {
+                head == at && punct(tokens.get(span.end)) == Some(';')
+            } else {
+                (head == at && span.end + 1 == close)
+                    || (bound && punct(tokens.get(span.end + 1)) == Some(';'))
+            };
+            if complete {
+                if tokens.get(at)?.after_literal || tokens.get(span.end)?.after_literal {
                     return None;
                 }
                 return Some(Self {
@@ -926,29 +1008,8 @@ impl<'a> Call<'a> {
         None
     }
 
-    fn operand_problem(
-        &self,
-        label: &str,
-        index: usize,
-        clause: Option<&Clause>,
-        fault: &Fault,
-    ) -> String {
-        let clause = clause.map_or_else(|| "type witness".to_owned(), ToString::to_string);
-        format!(
-            "{label}, operand {index}, `{clause}` at {}: {}",
-            self.file.location(fault.at),
-            fault.reason
-        )
-    }
-
     fn bindings(&self, name: &str) -> Vec<usize> {
-        self.file
-            .grammar
-            .binding_spans
-            .range(self.function.keyword..self.function.end)
-            .copied()
-            .filter(|at| word(&self.file.tokens, *at) == Some(name))
-            .collect()
+        bindings(self.file, self.function, name)
     }
 
     fn uses(
@@ -976,26 +1037,31 @@ impl<'a> Call<'a> {
         Ok(())
     }
 
-    /// An argument in the deferred variadic tail still has to be a
-    /// single identifier bound by an outer let pattern before the call.
-    fn array_output_name(&self, (start, end): Span) -> bool {
+    /// A single identifier bound by a destructuring let before the call.
+    fn pattern_binding(&self, (start, end): Span) -> Option<(&str, usize, usize, Span)> {
         let tokens = &self.file.tokens;
         if start + 1 != end || tokens.get(end).is_some_and(|token| token.after_literal) {
-            return false;
+            return None;
         }
-        let Some(name) = word(tokens, start) else {
-            return false;
-        };
+        let name = word(tokens, start)?;
         let bindings = self.bindings(name);
         let [binding] = bindings.as_slice() else {
-            return false;
+            return None;
         };
-        self.before.iter().any(|&(start, end)| {
-            word(tokens, start) == Some("let")
-                && *binding > start
-                && grammar::first_at_depth(tokens, start + 1, end, &['='])
-                    .is_some_and(|equals| *binding < equals)
-        })
+        if self.local_statement(*binding).is_some() {
+            return None;
+        }
+        self.before
+            .iter()
+            .copied()
+            .enumerate()
+            .find(|&(_, (start, end))| {
+                word(tokens, start) == Some("let")
+                    && *binding > start
+                    && grammar::first_at_depth(tokens, start + 1, end, &['='])
+                        .is_some_and(|equals| *binding < equals)
+            })
+            .map(|(index, statement)| (name, *binding, index, statement))
     }
 
     fn parameter(&self, at: usize) -> Option<Span> {
@@ -1041,6 +1107,28 @@ impl<'a> Call<'a> {
 }
 
 /// The start of the statement after admitted outer attributes.
+fn plain_function(file: &CrateFile, function: &Item) -> bool {
+    let start = function
+        .attrs
+        .last()
+        .map_or(function.start, |attr| attr.close + 1);
+    function.kind == grammar::Kind::Fn
+        && function.generics.is_none()
+        && function
+            .params
+            .is_some_and(|(open, _)| open == function.keyword + 2)
+        && grammar::visibility(&file.tokens, start).1 == function.keyword
+}
+
+fn bindings(file: &CrateFile, function: &Item, name: &str) -> Vec<usize> {
+    file.grammar
+        .binding_spans
+        .range(function.keyword..function.end)
+        .copied()
+        .filter(|at| word(&file.tokens, *at) == Some(name))
+        .collect()
+}
+
 fn strip_attributes(tokens: &[Token], mut at: usize, end: usize) -> Option<usize> {
     while punct(tokens.get(at)) == Some('#') {
         let attr = grammar::attribute(tokens, at)?;
@@ -1982,18 +2070,23 @@ struct Refusal<'a> {
     tests: Vec<Test>,
 }
 
+fn return_body(tokens: &[Token], open: usize) -> Option<usize> {
+    let close = closing(tokens, open)?;
+    (punct(tokens.get(open)) == Some('{')
+        && word(tokens, open + 1) == Some("return")
+        && open + 3 < close
+        && grammar::first_at_depth(tokens, open + 2, close, &[';'])? + 1 == close)
+        .then_some(close)
+}
+
 impl<'a> Refusal<'a> {
     fn read(tokens: &'a [Token], (start, end): Span) -> Option<Self> {
         if word(tokens, start) != Some("if") {
             return None;
         }
         let open = grammar::first_at_depth(tokens, start + 1, end, &['{'])?;
-        let close = closing(tokens, open)?;
-        if !(close + 1 == end || close + 2 == end && punct(tokens.get(close + 1)) == Some(';'))
-            || word(tokens, open + 1) != Some("return")
-            || open + 3 >= close
-            || grammar::first_at_depth(tokens, open + 2, close, &[';'])? + 1 != close
-        {
+        let close = return_body(tokens, open)?;
+        if !(close + 1 == end || close + 2 == end && punct(tokens.get(close + 1)) == Some(';')) {
             return None;
         }
         let at = start + 1;
