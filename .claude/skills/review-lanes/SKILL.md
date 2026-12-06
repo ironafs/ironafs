@@ -63,10 +63,11 @@ first, step 1 below). In short:
   same defect at the seat's pin.
 - DeepSeek runs off-peak only. Check `agy models` before pinning a Gemini
   id; ids change.
-- Gemini runs Neon first; Carbon at the same effort takes a hard case, or
-  a seat Neon cannot do (refusal, stall, no verdict, an important question
-  left open), with the reason recorded. Every Neon verdict carries
-  "uncalibrated on IronAFS" until #48's calibration passes.
+- Gemini runs Neon first. Carbon at the same effort only in the two cases
+  `docs/workflow.md` §2 "Gemini: Neon first" gives (a void or INCONCLUSIVE
+  Neon run; a reason named before dispatch), recorded. Every Gemini
+  verdict, Neon or Carbon, carries "uncalibrated on IronAFS" until a
+  calibration in the snapshot read mode passes (#48).
 - A resumed codex session does not keep its model: pass `-m` and the effort
   again on every `codex exec resume`, and read the served model from the
   lane's log.
@@ -182,17 +183,19 @@ Check it against the stop rule below before the next fix round is
 written; no fix round past the second is written or dispatched before the
 owner's answer.
 
-For Gemini, run agy in a snapshot clone that holds only tracked files, under
-an operating-system sandbox profile that refuses the rest of the
-maintainer's home and the controller's scratch area (agy's own `--sandbox`
-does not confine reads). agy's login is done once inside that sandbox.
-Before the first run, and after any agy update, run a canary: a file inside
-the snapshot is readable, and a planted file outside it is refused and its
-content appears nowhere in the output. Point the brief at the snapshot's
-files; inline only what lies outside the repository (primary sources),
-split at file boundaries under a measured size (about 100 KB); a file over
-the cap is never sent truncated. Send nothing private, and no memory
-notes. After the run, check its tool reads stayed inside the snapshot.
+For a Gemini seat, follow `docs/workflow.md` §2, "How a Gemini seat reads":
+export the pinned commit's tree without git metadata into the seat's input
+directory (`git archive <commit> | tar -x -C <input>`), add the range's
+diff and any uncommitted artefact, and record the commit, the tree id and
+each added file's SHA-256. Run agy under the operating-system sandbox
+profile that allows only the input directory (read), the output directory
+and agy's configuration directory; agy's login is done once inside that
+sandbox. Run the canary first when agy, the profile or the launcher has
+changed since the last pass; a failed or skipped canary stops the seat.
+The brief forbids web tools; inline only primary sources from outside the
+repository, split at file boundaries under a measured size (about 100 KB),
+never truncated. Send nothing private, and no memory notes. A judgement
+seat gets its anonymous brief inlined only, with no input directory.
 
 Every run has an explicit timeout, and its transcript is kept as the record
 of which files the lane opened.
@@ -203,10 +206,11 @@ Check before believing any verdict. A run that fails any check is void, never
 a pass:
 
 - **Served model and effort:** they are the ones pinned, read from the lane's
-  own log (the codex transcript header or rollout, the GLM gate line, the
-  Gemini envelope plus the pinned id), not from the flags passed. Unknown
-  provenance is INCONCLUSIVE; a default effort can silently mean no
-  reasoning.
+  own log (the codex transcript header or rollout, the GLM gate line), not
+  from the flags passed. Unknown provenance is INCONCLUSIVE; a default
+  effort can silently mean no reasoning. Gemini's envelope does not name
+  the served model: the record gives the requested pin with "served model
+  unattested", which by itself does not make the run INCONCLUSIVE.
 - **Completion:** the turn completed. A stream with no completion event is
   void, even if it holds a well-formed "PASS".
 - **Check code and end marker:** both were echoed.
@@ -220,7 +224,10 @@ a pass:
   given or opened (the transcript's tool reads, or the inlined parts). An
   unexplained gap is INCONCLUSIVE.
 - **Unchanged input:** for a working-tree review, the reviewed tree id or file
-  hash still matches.
+  hash still matches; for a Gemini seat, the input directory's tree id and
+  file hashes match the record.
+- **Gemini confinement:** no web search or fetch in the transcript, and no
+  tool read outside the input directory; either makes the run void.
 - **Implementer reports:** read which tests actually ran. A sandbox without
   network access can report "passed" with the deciding socket test never
   run. Grant network access only to an implementer run that needs it, set

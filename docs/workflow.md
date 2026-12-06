@@ -264,28 +264,65 @@ every other model pin in this file, `AI.md` and the skills.
   no eligible family is available at that tier, the change waits (the stop
   rule). Every required review starts at the standard tier or above. Light
   models only take optional helper seats and research gathering.
-- **Gemini: Neon first** (owner's decision, 2026-12-06). Every Gemini seat
-  runs on the Neon pin the table gives. Carbon at the same effort
-  (`gemini-4-carbon-medium` where the table gives Neon medium,
-  `gemini-4-carbon-high` where it gives Neon high) takes the seat for a
-  hard case, or when a Neon run cannot do the job (it refuses, stalls,
-  returns no verdict, or leaves an important question unresolved); the
-  record names the reason. A review conversation already held on Carbon
-  may finish on Carbon. The Neon pins were adopted before a calibration on
-  IronAFS material: until one passes (#48), every Neon verdict carries
-  "uncalibrated on IronAFS" (below), and the change records the departure
-  from "Changing a pin". Neon's first counted code-review seat is a live
-  trial, recorded in its review record.
-- **How a Gemini seat reads.** A Gemini seat reads the change in a
-  snapshot clone that holds only tracked files, run under an
-  operating-system sandbox that refuses every other file of the
-  maintainer's home and the controller's scratch area. agy's own `--sandbox`
-  does not confine reads, so the operating-system sandbox is required. The
-  controller checks with a canary that a file outside the snapshot is
-  refused, before the first run and after any agy update. Gemini has no web
-  access in a seat; primary sources outside the repository are inlined.
+- **Gemini: Neon first** (owner's decision, 2026-12-06). Every Gemini
+  review, verification, refutation and judgement seat, and Gemini
+  implementation, runs on the Neon pin the table gives; the light rows
+  (Flash, Argon) are unchanged.
+  - **Carbon fallback.** The controller dispatches Carbon at the same
+    effort (`gemini-4-carbon-medium` for Neon medium, `gemini-4-carbon-high`
+    for Neon high) in two cases, and records which: (a) a Neon run was void
+    or INCONCLUSIVE ("Did it run?", the `review-lanes` skill: a refusal, a
+    stall, no verdict, an output limit); (b) before dispatch, the
+    controller names a reason the seat needs Carbon (for example, Neon
+    missed a defect of the same kind on the same artefact, recorded).
+    Where Neon is unavailable at its pin, Carbon at the same effort counts
+    as the family's availability for the seat (including the judgement
+    seat's filter). A Neon verdict that completed stays in the record, and
+    its findings are dispositioned like any other; only the Carbon run
+    counts for the seat. A review conversation already held on Carbon may
+    finish on Carbon.
+  - **Calibration.** No Gemini pin is calibrated on IronAFS material in
+    the mode below (a snapshot read): Carbon Medium's calibrations covered
+    inlined text without tools. Until a calibration passes for a pin, an
+    effort, a seat kind and this read mode (#48), every Gemini verdict,
+    Neon or Carbon, carries "uncalibrated on IronAFS". This decision is the
+    owner's exception to "Changing a pin" below, dated here.
+  - **First counted code seats.** Neon High held a required read on #57
+    with the owner's approval; #180's Part A code review holds it as a
+    counted code seat under the owner's live-trial exception, and its
+    review record gives Neon's findings, misses and cost beside the other
+    seats'.
+- **How a Gemini seat reads.** agy's own `--sandbox` does not confine
+  reads, so every Gemini seat except the judgement seat and implementation
+  runs under an operating-system sandbox that refuses every file read and
+  write except three places: the seat's input directory (read only), its
+  output directory, and agy's own configuration directory (the owner
+  accepted that the model can read agy's login and transcripts there).
+  - **Input directory.** The controller fills it before the run: the
+    pinned commit's tree exported without its git metadata (so it holds no
+    history and no other refs), the diff of the range under review, and
+    any uncommitted artefact the seat reviews; the record gives the commit,
+    the tree id and each added file's SHA-256. Primary sources outside the
+    repository are inlined in the brief, split at file boundaries under a
+    measured size (about 100 KB); one that cannot be inlined whole sends
+    the seat to another family.
+  - **Canary.** Before the first run, and after any change to agy, the
+    sandbox profile or the launcher, the controller runs a canary: a file
+    in the input directory is readable, and a planted file outside it is
+    refused, with its content nowhere in the output. A canary that fails,
+    or does not run, stops every Gemini seat until one passes.
+  - **No web.** The brief forbids web tools, and a run whose transcript
+    shows a web search or fetch is void. The transcript records the tool
+    calls the lane reports; the sandbox, not the transcript, is what
+    confines reads.
+  - **Judgement seats** get the anonymous brief inlined only, with no
+    input directory, so no repository record can show who took a side.
+    Gemini implementation keeps its own procedure (the implementer row
+    above).
 - **Fix verification** runs at the pin of the seat whose finding it
-  verifies, scoped to the fix's diff.
+  verifies, scoped to the fix's diff. A Gemini finding raised on Carbon is
+  verified on Carbon; on Neon it is verified on Neon, and on Carbon only in
+  case (a) or (b) above.
 - **Research has two steps.** Gathering (web searches, reading sources,
   collecting facts) runs on a light or standard tier and ends in a dossier
   that gives, for each claim, its source, a short excerpt, its uncertainty
@@ -304,7 +341,10 @@ every other model pin in this file, `AI.md` and the skills.
 - **Changing a pin** needs a recorded benchmark: known defects and clean
   cases, misses, false findings, refusals and cost, a pass threshold, and a
   comparison with the current pin. Check `agy models` and the other lanes'
-  model lists before pinning; ids change.
+  model lists before pinning; ids change. Only the owner can change a pin
+  without one; that decision is dated in this section, and the pin's
+  verdicts carry "uncalibrated on IronAFS" until a calibration passes (the
+  Gemini pins, 2026-12-06).
 - **Uncalibrated pins.** Until a pin has passed a calibration on IronAFS
   material (known defects planted in IronAFS code or documents, measured as
   "Changing a pin" requires), every verdict from it is recorded with
