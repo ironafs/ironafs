@@ -4,12 +4,11 @@
     {
       "row": 1,
       "id": "linux-clock",
-      "targets": "Linux, glibc and musl",
-      "foreign_item": "`int clock_gettime(clockid_t, struct timespec *)`, called with `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC` only",
-      "linked_from": "the C library",
-      "declared": "`unsafe fn`",
-      "blocks": "one, in one private function taking the clock id",
-      "open": false,
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(clock_gettime, \"int(clockid_t, struct timespec *)\")`, `arg(clock_gettime, 0, one_of(CLOCK_BOOTTIME, CLOCK_MONOTONIC))`, `source_proof(clock_private_site)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(clock_gettime, 1)`",
       "status": {
         "x86_64-unknown-linux-gnu": "implemented",
         "aarch64-unknown-linux-gnu": "implemented",
@@ -70,12 +69,11 @@
     {
       "row": 2,
       "id": "darwin-clock",
-      "targets": "macOS",
-      "foreign_item": "`uint64_t clock_gettime_nsec_np(clockid_t)`, called with `CLOCK_MONOTONIC_RAW` and `CLOCK_UPTIME_RAW` only",
-      "linked_from": "libSystem",
-      "declared": "`safe fn`",
-      "blocks": "none",
-      "open": false,
+      "targets": "`targets(macos)`",
+      "foreign_item": "`decl(clock_gettime_nsec_np, \"uint64_t(clockid_t)\")`, `safe_call(clock_gettime_nsec_np)`, `arg(clock_gettime_nsec_np, 0, one_of(CLOCK_MONOTONIC_RAW, CLOCK_UPTIME_RAW))`",
+      "linked_from": "`items(libSystem)`",
+      "declared": "`items(C, safe)`",
+      "blocks": "`none()`",
       "status": {
         "aarch64-apple-darwin": "approved"
       }
@@ -83,12 +81,11 @@
     {
       "row": 3,
       "id": "windows-tick",
-      "targets": "Windows",
-      "foreign_item": "`ULONGLONG GetTickCount64(void)`",
-      "linked_from": "Kernel32.dll",
-      "declared": "`safe fn`",
-      "blocks": "none",
-      "open": false,
+      "targets": "`targets(windows)`",
+      "foreign_item": "`decl(GetTickCount64, \"ULONGLONG(void)\")`, `safe_call(GetTickCount64)`",
+      "linked_from": "`items(raw_dylib(\"Kernel32.dll\"))`",
+      "declared": "`items(system, safe)`",
+      "blocks": "`none()`",
       "status": {
         "x86_64-pc-windows-msvc": "approved",
         "aarch64-pc-windows-msvc": "approved"
@@ -97,12 +94,11 @@
     {
       "row": 4,
       "id": "windows-awake",
-      "targets": "Windows",
-      "foreign_item": "`VOID QueryUnbiasedInterruptTimePrecise(PULONGLONG)`",
-      "linked_from": "see point 5.4",
-      "declared": "`unsafe fn`",
-      "blocks": "one",
-      "open": false,
+      "targets": "`targets(windows)`",
+      "foreign_item": "`decl(QueryUnbiasedInterruptTimePrecise, \"VOID(PULONGLONG)\")`",
+      "linked_from": "`pending(windows_link_5_4)`",
+      "declared": "`items(system, unsafe)`",
+      "blocks": "`call(QueryUnbiasedInterruptTimePrecise, 1)`",
       "status": {
         "x86_64-pc-windows-msvc": "approved",
         "aarch64-pc-windows-msvc": "approved"
@@ -111,12 +107,11 @@
     {
       "row": 5,
       "id": "darwin-oslog",
-      "targets": "macOS",
-      "foreign_item": "two functions of IronAFS's own C shim (point 4): create the log handles once; emit one entry (level, event id, public text, private text)",
-      "linked_from": "the shim, linked statically; it calls libSystem",
-      "declared": "`unsafe fn`",
-      "blocks": "one per function",
-      "open": false,
+      "targets": "`targets(macos)`",
+      "foreign_item": "`decl(ironafs_os_log_init)`, `decl(ironafs_os_log_emit)`, `proof(log_handles_once)`, `proof(log_entry_fields)`",
+      "linked_from": "`items(static_shim(\"ironafs_oslog\", libSystem))`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(ironafs_os_log_init, 1)`, `call(ironafs_os_log_emit, 1)`",
       "status": {
         "aarch64-apple-darwin": "approved"
       }
@@ -124,12 +119,11 @@
     {
       "row": 6,
       "id": "windows-dns",
-      "targets": "Windows",
-      "foreign_item": "`DNS_STATUS DnsQueryEx(PDNS_QUERY_REQUEST, PDNS_QUERY_RESULT, PDNS_QUERY_CANCEL)`, called asynchronously with a completion routine and a cancel handle (point 3.2); `DNS_STATUS DnsCancelQuery(PDNS_QUERY_CANCEL)`; `VOID DnsFree(PVOID, DNS_FREE_TYPE)`, called with `DnsFreeRecordList` only; one Rust `extern \"system\"` function passed as the completion routine",
-      "linked_from": "Dnsapi.dll",
-      "declared": "`unsafe fn`",
-      "blocks": "one per call (three); one that takes back the context's reference (`Arc::from_raw`); one per read of memory Windows wrote (the result, a record header, SRV data, MX data, a wide string: five); and two `unsafe impl` (`Send` and `Sync` for the query block)",
-      "open": false,
+      "targets": "`targets(windows)`",
+      "foreign_item": "`decl(DnsQueryEx, \"DNS_STATUS(PDNS_QUERY_REQUEST, PDNS_QUERY_RESULT, PDNS_QUERY_CANCEL)\")`, `decl(DnsCancelQuery, \"DNS_STATUS(PDNS_QUERY_CANCEL)\")`, `decl(DnsFree, \"VOID(PVOID, DNS_FREE_TYPE)\")`, `callback(crate::windows_dns::complete, system)`, `arg(DnsFree, 1, eq(DnsFreeRecordList))`, `proof(windows_dns_async_args)`, `proof(windows_dns_read_lifetimes)`",
+      "linked_from": "`items(raw_dylib(\"Dnsapi.dll\"))`",
+      "declared": "`items(system, unsafe)`",
+      "blocks": "`call(DnsQueryEx, 1)`, `call(DnsCancelQuery, 1)`, `call(DnsFree, 1)`, `adopt(std::sync::Arc::from_raw, dns_context, Arc<crate::windows_dns::QueryBlock>, all_origins(callback_param(crate::windows_dns::complete, 0), from_return(std::sync::Arc::into_raw)), 1)`, `read(core::ptr::read_unaligned, result, abi_type(DNS_QUERY_RESULT), reviewed(windows_dns_read_lifetimes), 1)`, `read(core::ptr::read_unaligned, record_header, abi_type(DNS_RECORDW_header), reviewed(windows_dns_read_lifetimes), 1)`, `read(core::ptr::read_unaligned, srv_data, abi_type(DNS_SRV_DATAW), reviewed(windows_dns_read_lifetimes), 1)`, `read(core::ptr::read_unaligned, mx_data, abi_type(DNS_MX_DATAW), reviewed(windows_dns_read_lifetimes), 1)`, `read(core::ptr::read_unaligned, wide_string, u16, reviewed(windows_dns_read_lifetimes), 1)`, `impl(core::marker::Send, crate::windows_dns::QueryBlock, 1)`, `impl(core::marker::Sync, crate::windows_dns::QueryBlock, 1)`",
       "status": {
         "x86_64-pc-windows-msvc": "approved",
         "aarch64-pc-windows-msvc": "approved"
@@ -138,12 +132,11 @@
     {
       "row": 7,
       "id": "darwin-dns",
-      "targets": "macOS",
-      "foreign_item": "`DNSServiceQueryRecord`, `DNSServiceRefSockFD`, `DNSServiceProcessResult`, `DNSServiceRefDeallocate`, and `int poll(struct pollfd *, nfds_t, int)` on that one descriptor; one Rust `extern \"C\"` function passed as the reply callback (point 3.3)",
-      "linked_from": "libSystem",
-      "declared": "`unsafe fn`",
-      "blocks": "one per call (five), and two in the callback (the context, the rdata)",
-      "open": false,
+      "targets": "`targets(macos)`",
+      "foreign_item": "`decl(DNSServiceQueryRecord)`, `decl(DNSServiceRefSockFD)`, `decl(DNSServiceProcessResult)`, `decl(DNSServiceRefDeallocate)`, `decl(poll, \"int(struct pollfd *, nfds_t, int)\")`, `callback(crate::darwin_dns::reply, C)`, `arg(poll, 1, eq(1))`, `pointee(poll, 0, length(1))`, `proof(darwin_dns_poll_fd)`, `proof(darwin_dns_callback)`",
+      "linked_from": "`items(libSystem)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(DNSServiceQueryRecord, 1)`, `call(DNSServiceRefSockFD, 1)`, `call(DNSServiceProcessResult, 1)`, `call(DNSServiceRefDeallocate, 1)`, `call(poll, 1)`, `read(shared_collector_ref, callback_context, crate::darwin_dns::Collector, callback_param(crate::darwin_dns::reply, 10), 1)`, `read(core::ptr::read_unaligned, callback_rdata, u8, callback_param(crate::darwin_dns::reply, 8), 1)`",
       "status": {
         "aarch64-apple-darwin": "approved"
       }
@@ -151,12 +144,11 @@
     {
       "row": 8,
       "id": "linux-random",
-      "targets": "Linux, glibc and musl",
-      "foreign_item": "`long syscall(long, ...)` called with `SYS_getrandom`, the caller's buffer, a length of at most 256 and flags 0 only, every argument passed at register width",
-      "linked_from": "the C library",
-      "declared": "`unsafe fn`",
-      "blocks": "one",
-      "open": false,
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(syscall, \"long(long, ...)\")`, `arg(syscall, 0, eq(SYS_getrandom))`, `arg(syscall, 2, at_least(0))`, `arg(syscall, 2, at_most(256))`, `arg(syscall, 3, eq(0))`, `arity(syscall, 7)`, `operand_type(syscall, every, core::ffi::c_long)`, `proof(getrandom_buffer)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(syscall, 1)`",
       "status": {
         "x86_64-unknown-linux-gnu": "implemented",
         "aarch64-unknown-linux-gnu": "implemented",
@@ -225,12 +217,11 @@
     {
       "row": 9,
       "id": "darwin-random",
-      "targets": "macOS",
-      "foreign_item": "`int SecRandomCopyBytes(SecRandomRef, size_t, void *)` with a NULL `rnd` (`kSecRandomDefault`) only",
-      "linked_from": "Security.framework",
-      "declared": "`unsafe fn`",
-      "blocks": "one",
-      "open": false,
+      "targets": "`targets(macos)`",
+      "foreign_item": "`decl(SecRandomCopyBytes, \"int(SecRandomRef, size_t, void *)\")`, `arg(SecRandomCopyBytes, 0, null())`",
+      "linked_from": "`items(framework(\"Security\"))`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(SecRandomCopyBytes, 1)`",
       "status": {
         "aarch64-apple-darwin": "approved"
       }
@@ -238,12 +229,11 @@
     {
       "row": 10,
       "id": "windows-random",
-      "targets": "Windows",
-      "foreign_item": "`NTSTATUS BCryptGenRandom(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, ULONG)` with a NULL handle and `BCRYPT_USE_SYSTEM_PREFERRED_RNG` only",
-      "linked_from": "Bcrypt.dll",
-      "declared": "`unsafe fn`",
-      "blocks": "one",
-      "open": false,
+      "targets": "`targets(windows)`",
+      "foreign_item": "`decl(BCryptGenRandom, \"NTSTATUS(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, ULONG)\")`, `arg(BCryptGenRandom, 0, null())`, `arg(BCryptGenRandom, 3, eq(BCRYPT_USE_SYSTEM_PREFERRED_RNG))`",
+      "linked_from": "`items(raw_dylib(\"Bcrypt.dll\"))`",
+      "declared": "`items(system, unsafe)`",
+      "blocks": "`call(BCryptGenRandom, 1)`",
       "status": {
         "x86_64-pc-windows-msvc": "approved",
         "aarch64-pc-windows-msvc": "approved"
@@ -252,12 +242,11 @@
     {
       "row": 11,
       "id": "unix-nodump",
-      "targets": "Linux, macOS",
-      "foreign_item": "`int setrlimit(int, const struct rlimit *)` with `RLIMIT_CORE` and `{0, 0}` only; on Linux also `int prctl(int, ...)` with `PR_SET_DUMPABLE` and 0 only, and `PR_GET_DUMPABLE` for the read-back",
-      "linked_from": "the C library; libSystem",
-      "declared": "`unsafe fn`",
-      "blocks": "one per call: one on macOS (`setrlimit`), three on Linux (`setrlimit`, and `prctl` to set and to read back)",
-      "open": false,
+      "targets": "`targets(linux, macos)`",
+      "foreign_item": "`decl(setrlimit, \"int(int, const struct rlimit *)\")`, `arg(setrlimit, 0, eq(RLIMIT_CORE))`, `pointee(setrlimit, 1, fields(rlim_cur, 0, rlim_max, 0))`, `on(linux, decl(prctl, \"int(int, ...)\"))`, `on(linux, arg(set_dumpable, 0, eq(PR_SET_DUMPABLE)))`, `on(linux, arg(set_dumpable, 1, eq(0)))`, `on(linux, arg(get_dumpable, 0, eq(PR_GET_DUMPABLE)))`, `on(linux, arity(set_dumpable, 5))`, `on(linux, arity(get_dumpable, 5))`, `on(linux, operand_type(set_dumpable, after(0), core::ffi::c_ulong))`, `on(linux, operand_type(get_dumpable, after(0), core::ffi::c_ulong))`, `on(linux, proof(dumpable_readback))`",
+      "linked_from": "`on(linux, items(c_library))`, `on(macos, items(libSystem))`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(setrlimit, 1)`, `on(linux, call(prctl, set_dumpable, 1))`, `on(linux, call(prctl, get_dumpable, 1))`",
       "status": {
         "x86_64-unknown-linux-gnu": "implemented",
         "aarch64-unknown-linux-gnu": "implemented",
@@ -348,12 +337,11 @@
     {
       "row": 12,
       "id": "linux-dontdump",
-      "targets": "Linux",
-      "foreign_item": "`int madvise(void *, size_t, int)` with `MADV_DONTDUMP` only, on the crate's own secret buffers, allocated in safe Rust with 64 KiB alignment and size (sheet 12)",
-      "linked_from": "the C library",
-      "declared": "`unsafe fn`",
-      "blocks": "one",
-      "open": false,
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(madvise, \"int(void *, size_t, int)\")`, `arg(madvise, 1, eq(65536))`, `arg(madvise, 2, eq(MADV_DONTDUMP))`, `proof(dontdump_owned_aligned_buffer)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(madvise, 1)`",
       "status": {
         "x86_64-unknown-linux-gnu": "implemented",
         "aarch64-unknown-linux-gnu": "implemented",
@@ -412,12 +400,11 @@
     {
       "row": 13,
       "id": "linux-peercred",
-      "targets": "Linux",
-      "foreign_item": "`int getsockopt(int, int, int, void *, socklen_t *)` with `SOL_SOCKET` and `SO_TYPE` (into an `int`, which must be `SOCK_STREAM`), then `SOL_SOCKET` and `SO_PEERCRED` (into a `struct ucred`), only, on a borrowed `UnixStream`",
-      "linked_from": "the C library",
-      "declared": "`unsafe fn`",
-      "blocks": "two (one per option)",
-      "open": false,
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(getsockopt, \"int(int, int, int, void *, socklen_t *)\")`, `arg(stream_type, 1, eq(SOL_SOCKET))`, `arg(stream_type, 2, eq(SO_TYPE))`, `arg(peer_credentials, 1, eq(SOL_SOCKET))`, `arg(peer_credentials, 2, eq(SO_PEERCRED))`, `pointee(stream_type, 3, type(core::ffi::c_int))`, `pointee(stream_type, 4, eq(size_of(core::ffi::c_int)))`, `pointee(peer_credentials, 3, type(ucred))`, `pointee(peer_credentials, 4, eq(size_of(ucred)))`, `abi_names(SOCK_STREAM)`, `proof(linux_peercred_borrow_and_outputs)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(getsockopt, stream_type, 1)`, `call(getsockopt, peer_credentials, 1)`",
       "status": {
         "x86_64-unknown-linux-gnu": "implemented",
         "aarch64-unknown-linux-gnu": "implemented",
@@ -522,12 +509,11 @@
     {
       "row": 14,
       "id": "linux-fdpass",
-      "targets": "Linux, glibc (withheld on musl, sheet 14)",
-      "foreign_item": "`ssize_t sendmsg(int, const struct msghdr *, int)` and `ssize_t recvmsg(int, struct msghdr *, int)` carrying exactly one `SCM_RIGHTS` descriptor and one data byte, with `MSG_NOSIGNAL` on send and `MSG_CMSG_CLOEXEC` on receive; each received descriptor becomes an `OwnedFd` at once (L7, point 1), a pidfd the kernel installed with `SCM_PIDFD` included, which is then closed (sheet 14)",
-      "linked_from": "the C library",
-      "declared": "`unsafe fn`",
-      "blocks": "one per call (two), and one that adopts a received descriptor (`OwnedFd::from_raw_fd`)",
-      "open": false,
+      "targets": "`targets(linux_gnu)`, `withheld(linux_musl, sheet14)`",
+      "foreign_item": "`decl(sendmsg, \"ssize_t(int, const struct msghdr *, int)\")`, `decl(recvmsg, \"ssize_t(int, struct msghdr *, int)\")`, `arg(sendmsg, 2, eq(MSG_NOSIGNAL))`, `arg(recvmsg, 2, eq(MSG_CMSG_CLOEXEC))`, `abi_names(SOL_SOCKET, SCM_RIGHTS, MSG_CTRUNC)`, `qualified_abi_name(SCM_PIDFD, sheet14)`, `pointee(sendmsg, 1, type(msghdr))`, `pointee(recvmsg, 1, type(msghdr))`, `proof(fdpass_message_and_adoption)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(sendmsg, 1)`, `call(recvmsg, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, received_fd, std::os::fd::OwnedFd, reviewed(fdpass_message_and_adoption), 1)`",
       "status": {
         "x86_64-unknown-linux-gnu": "implemented",
         "aarch64-unknown-linux-gnu": "implemented",
@@ -688,12 +674,11 @@
     {
       "row": 15,
       "id": "linux-mount",
-      "targets": "Linux",
-      "foreign_item": "`int mount(const char *, const char *, const char *, unsigned long, const void *)` for type `fuse` with `MS_NOSUID` and `MS_NODEV`, and the options `fd=`, `rootmode=`, `user_id=`, `group_id=` and `allow_other` (L7, point 1)",
-      "linked_from": "the C library",
-      "declared": "`unsafe fn`",
-      "blocks": "one",
-      "open": false,
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(mount, \"int(const char *, const char *, const char *, unsigned long, const void *)\")`, `pointee(mount, 2, c_string(\"fuse\"))`, `arg(mount, 3, bits(MS_NOSUID, MS_NODEV))`, `proof(fuse_mount_options)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(mount, 1)`",
       "status": {
         "x86_64-unknown-linux-gnu": "implemented",
         "aarch64-unknown-linux-gnu": "implemented",
@@ -754,12 +739,11 @@
     {
       "row": 16,
       "id": "darwin-peercred",
-      "targets": "macOS",
-      "foreign_item": "`int getsockopt(int, int, int, void *, socklen_t *)` with `SOL_LOCAL` and `LOCAL_PEERCRED` only, on a borrowed `UnixStream`, into a `struct xucred` (C43, point 4; control endpoint)",
-      "linked_from": "libSystem",
-      "declared": "`unsafe fn`",
-      "blocks": "one",
-      "open": false,
+      "targets": "`targets(macos)`",
+      "foreign_item": "`decl(getsockopt, \"int(int, int, int, void *, socklen_t *)\")`, `arg(getsockopt, 1, eq(SOL_LOCAL))`, `arg(getsockopt, 2, eq(LOCAL_PEERCRED))`, `pointee(getsockopt, 3, type(xucred))`, `pointee(getsockopt, 4, eq(size_of(xucred)))`, `proof(darwin_peercred_borrow_and_output)`",
+      "linked_from": "`items(libSystem)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(getsockopt, 1)`",
       "status": {
         "aarch64-apple-darwin": "approved"
       }
@@ -767,12 +751,11 @@
     {
       "row": 17,
       "id": "windows-pipe-create",
-      "targets": "Windows",
-      "foreign_item": "`CreateNamedPipeW` for the one control pipe, with a `SECURITY_ATTRIBUTES` naming a self-relative security descriptor built in safe Rust; the returned handle adopted as an `OwnedHandle` (C43, point 4)",
-      "linked_from": "see point 5.4",
-      "declared": "`unsafe fn`",
-      "blocks": "one for the call; one that adopts the handle (`OwnedHandle::from_raw_handle`)",
-      "open": false,
+      "targets": "`targets(windows)`",
+      "foreign_item": "`decl(CreateNamedPipeW)`, `proof(control_pipe_name)`, `proof(control_pipe_security_attributes)`",
+      "linked_from": "`pending(windows_link_5_4)`",
+      "declared": "`items(system, unsafe)`",
+      "blocks": "`call(CreateNamedPipeW, 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, new_pipe, std::os::windows::io::OwnedHandle, guarded_return(CreateNamedPipeW, ne(INVALID_HANDLE_VALUE)), 1)`",
       "status": {
         "x86_64-pc-windows-msvc": "approved",
         "aarch64-pc-windows-msvc": "approved"
@@ -781,12 +764,11 @@
     {
       "row": 18,
       "id": "windows-pipe-io",
-      "targets": "Windows",
-      "foreign_item": "overlapped `ConnectNamedPipe`, `ReadFile`, `WriteFile` and `CancelIoEx` on a pipe instance the driver owns (sheet 18); `DisconnectNamedPipe`; and the completion calls of the fixed driver, whose family the driver's own design chooses (sheet 18; an open owner decision, the pipe completion method). No completion routine (`ReadFileEx`, an APC) is used",
-      "linked_from": "see point 5.4",
-      "declared": "`unsafe fn`",
-      "blocks": "one per call; the count is fixed with the completion family, before code (point 7)",
-      "open": true,
+      "targets": "`targets(windows)`",
+      "foreign_item": "`decl(ConnectNamedPipe)`, `decl(ReadFile)`, `decl(WriteFile)`, `decl(CancelIoEx)`, `decl(DisconnectNamedPipe)`, `proof(overlapped_owned_instance)`",
+      "linked_from": "`pending(windows_link_5_4)`",
+      "declared": "`items(system, unsafe)`",
+      "blocks": "`pending(pipe_completion_owner)`",
       "status": {
         "x86_64-pc-windows-msvc": "approved",
         "aarch64-pc-windows-msvc": "approved"
@@ -795,12 +777,11 @@
     {
       "row": 19,
       "id": "windows-pipe-caller",
-      "targets": "Windows",
-      "foreign_item": "`ImpersonateNamedPipeClient`, `OpenThreadToken` (with `TOKEN_QUERY` and `OpenAsSelf` true only), `RevertToSelf`, `GetTokenInformation` (classes `TokenUser`, `TokenStatistics`, `TokenImpersonationLevel`, `TokenElevationType`, `TokenLinkedToken` only), `CheckTokenMembership` (an explicit token handle and the built-in Administrators SID only), and `GetCurrentThread` (`safe fn`); optionally `GetNamedPipeClientProcessId`, for diagnostics only (C41, point 1)",
-      "linked_from": "see point 5.4",
-      "declared": "`unsafe fn` (`GetCurrentThread`: `safe fn`)",
-      "blocks": "one per call; one per adopted token handle (two); one per bounded read of a returned token structure or SID",
-      "open": false,
+      "targets": "`targets(windows)`",
+      "foreign_item": "`decl(ImpersonateNamedPipeClient)`, `decl(OpenThreadToken)`, `decl(RevertToSelf)`, `decl(GetTokenInformation)`, `decl(CheckTokenMembership)`, `decl(GetCurrentThread)`, `safe_call(GetCurrentThread)`, `arg(OpenThreadToken, 1, eq(TOKEN_QUERY))`, `arg(OpenThreadToken, 2, eq(TRUE))`, `operand_type(OpenThreadToken, 2, core::ffi::c_int)`, `arg(caller_length, 1, one_of(TokenUser, TokenStatistics, TokenImpersonationLevel, TokenElevationType, TokenLinkedToken))`, `arg(caller_length, 2, null())`, `arg(caller_length, 3, eq(0))`, `arg(caller_data, 2, non_null())`, `arg(caller_data, 3, at_least(1))`, `arg(caller_data, 3, at_most(1024))`, `arg(CheckTokenMembership, 0, non_null())`, `arg(caller_data, 1, one_of(TokenUser, TokenStatistics, TokenImpersonationLevel, TokenElevationType, TokenLinkedToken))`, `proof(caller_token_pair)`, `proof(caller_admin_membership)`, `proof(caller_token_reads)`",
+      "linked_from": "`pending(windows_link_5_4)`",
+      "declared": "`unsafe_items(system)`, `safe(GetCurrentThread, system)`",
+      "blocks": "`call(ImpersonateNamedPipeClient, 1)`, `call(OpenThreadToken, 1)`, `call(RevertToSelf, 1)`, `call(GetTokenInformation, caller_length, 1)`, `call(GetTokenInformation, caller_data, 1)`, `call(CheckTokenMembership, 1)`, `read(core::ptr::read_unaligned, token_user_sid_pointer, abi_type(PSID), reviewed(caller_token_reads, at(crate::windows_pipe_caller::read_token_user_sid_pointer)), 1)`, `read(core::ptr::read_unaligned, sid_byte, u8, reviewed(caller_token_reads), 1)`, `read(core::ptr::read_unaligned, authentication_id, abi_type(LUID), reviewed(caller_token_reads), 1)`, `read(core::ptr::read_unaligned, impersonation_level, abi_integer(SECURITY_IMPERSONATION_LEVEL), reviewed(caller_token_reads, at(crate::windows_pipe_caller::read_impersonation_level)), 1)`, `read(core::ptr::read_unaligned, elevation_type, abi_integer(TOKEN_ELEVATION_TYPE), reviewed(caller_token_reads, at(crate::windows_pipe_caller::read_elevation_type)), 1)`, `read(core::ptr::read_unaligned, linked_token_handle, abi_type(HANDLE), reviewed(caller_token_reads, at(crate::windows_pipe_caller::read_linked_token_handle)), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, caller_token, std::os::windows::io::OwnedHandle, successful_out(OpenThreadToken, 3), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, linked_token, std::os::windows::io::OwnedHandle, from_read(linked_token_handle), 1)`",
       "status": {
         "x86_64-pc-windows-msvc": "approved",
         "aarch64-pc-windows-msvc": "approved"
@@ -809,12 +790,11 @@
     {
       "row": 20,
       "id": "windows-pipe-server",
-      "targets": "Windows (in `afs`, the session agents and any token sender)",
-      "foreign_item": "`GetNamedPipeServerProcessId` (twice), `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` only, `OpenProcessToken` with `TOKEN_QUERY` only, `GetTokenInformation` (`TokenUser` only) (C43, points 1, 2 and 4)",
-      "linked_from": "see point 5.4",
-      "declared": "`unsafe fn`",
-      "blocks": "one per call; one per adopted handle (two); one bounded SID read",
-      "open": false,
+      "targets": "`targets(windows)`, `consumer_scope(server_check_in_token_senders)`",
+      "foreign_item": "`decl(GetNamedPipeServerProcessId)`, `decl(OpenProcess)`, `decl(OpenProcessToken)`, `decl(GetTokenInformation)`, `arg(OpenProcess, 0, eq(PROCESS_QUERY_LIMITED_INFORMATION))`, `arg(OpenProcessToken, 1, eq(TOKEN_QUERY))`, `arg(server_length, 1, eq(TokenUser))`, `arg(server_length, 2, null())`, `arg(server_length, 3, eq(0))`, `arg(server_data, 2, non_null())`, `arg(server_data, 3, at_least(1))`, `arg(server_data, 3, at_most(1024))`, `arg(server_data, 1, eq(TokenUser))`, `proof(server_token_pair)`, `proof(server_token_reads)`, `proof(server_pid_twice)`, `proof(server_check_in_token_senders)`",
+      "linked_from": "`pending(windows_link_5_4)`",
+      "declared": "`items(system, unsafe)`",
+      "blocks": "`call(GetNamedPipeServerProcessId, 1)`, `call(OpenProcess, 1)`, `call(OpenProcessToken, 1)`, `call(GetTokenInformation, server_length, 1)`, `call(GetTokenInformation, server_data, 1)`, `read(core::ptr::read_unaligned, token_user_sid_pointer, abi_type(PSID), reviewed(server_token_reads), 1)`, `read(core::ptr::read_unaligned, sid_byte, u8, reviewed(server_token_reads), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, server_process, std::os::windows::io::OwnedHandle, guarded_return(OpenProcess, non_null()), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, server_token, std::os::windows::io::OwnedHandle, successful_out(OpenProcessToken, 2), 1)`",
       "status": {
         "x86_64-pc-windows-msvc": "approved",
         "aarch64-pc-windows-msvc": "approved"
@@ -823,12 +803,11 @@
     {
       "row": 21,
       "id": "linux-udp6",
-      "targets": "Linux, glibc and musl",
-      "foreign_item": "`int socket(int, int, int)` with `AF_INET6`, `SOCK_DGRAM \\| SOCK_CLOEXEC` and 0 only; `int setsockopt(int, int, int, const void *, socklen_t)` with `IPPROTO_IPV6`, `IPV6_V6ONLY` and the value 1 only; `int bind(int, const struct sockaddr *, socklen_t)` with a wrapper-built `struct sockaddr_in6`; the descriptor adopted as an `OwnedFd` and returned as a `std::net::UdpSocket` (C30, point 1; C34, point 2)",
-      "linked_from": "the C library",
-      "declared": "`unsafe fn`",
-      "blocks": "one per call (three); one that adopts the descriptor (`OwnedFd::from_raw_fd`)",
-      "open": false,
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(socket, \"int(int, int, int)\")`, `decl(setsockopt, \"int(int, int, int, const void *, socklen_t)\")`, `decl(bind, \"int(int, const struct sockaddr *, socklen_t)\")`, `arg(socket, 0, eq(AF_INET6))`, `arg(socket, 1, bits(SOCK_DGRAM, SOCK_CLOEXEC))`, `arg(socket, 2, eq(0))`, `arg(setsockopt, 1, eq(IPPROTO_IPV6))`, `arg(setsockopt, 2, eq(IPV6_V6ONLY))`, `pointee(setsockopt, 3, eq(1))`, `pointee(setsockopt, 3, type(core::ffi::c_int))`, `arg(setsockopt, 4, eq(size_of(core::ffi::c_int)))`, `pointee(bind, 1, type(sockaddr_in6))`, `pointee(bind, 1, fields(sin6_family, AF_INET6, sin6_scope_id, 0))`, `arg(bind, 2, eq(size_of(sockaddr_in6)))`, `proof(udp6_bound_and_owned)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(socket, 1)`, `call(setsockopt, 1)`, `call(bind, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, udp_socket, std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)`",
       "status": {
         "x86_64-unknown-linux-gnu": "implemented",
         "aarch64-unknown-linux-gnu": "implemented",
@@ -949,12 +928,11 @@
     {
       "row": 22,
       "id": "linux-statvfs",
-      "targets": "Linux, glibc and musl",
-      "foreign_item": "`int fstatvfs(int, struct statvfs *)` on a borrowed descriptor of the chunk store's directory (C27, point 3)",
-      "linked_from": "the C library",
-      "declared": "`unsafe fn`",
-      "blocks": "one",
-      "open": false,
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(fstatvfs, \"int(int, struct statvfs *)\")`, `pointee(fstatvfs, 1, type(statvfs))`, `proof(statvfs_chunk_store_descriptor)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(fstatvfs, 1)`",
       "status": {
         "x86_64-unknown-linux-gnu": "implemented",
         "aarch64-unknown-linux-gnu": "implemented",
@@ -1015,12 +993,11 @@
     {
       "row": 23,
       "id": "linux-rtnetlink",
-      "targets": "Linux, glibc and musl",
-      "foreign_item": "`socket` with `AF_NETLINK`, `SOCK_RAW \\| SOCK_CLOEXEC` and `NETLINK_ROUTE` only; `bind` with a wrapper-built `struct sockaddr_nl` (the fixed group set on the notify socket, none on the request socket); `ssize_t sendto(int, const void *, size_t, int, const struct sockaddr *, socklen_t)` to the kernel's address only, with `MSG_DONTWAIT` only; `ssize_t recvmsg(int, struct msghdr *, int)` with `MSG_DONTWAIT` only, a `struct sockaddr_nl` for the sender and `MSG_TRUNC` checked; `int eventfd(unsigned int, int)` with 0 and `EFD_CLOEXEC \\| EFD_NONBLOCK` only, for the wake descriptor; `int poll(struct pollfd *, nfds_t, int)` on exactly two entries, one route socket and its wake descriptor, `POLLIN` requested on each, with a timeout of 0 or more only; each descriptor adopted as an `OwnedFd` (C23, point 2; amended 2026-11-22)",
-      "linked_from": "the C library",
-      "declared": "`unsafe fn`",
-      "blocks": "one per call (six); one that adopts a descriptor, a route socket's or the wake descriptor's (one private function)",
-      "open": false,
+      "targets": "`targets(linux)`, `pending(netlink_group_set)`",
+      "foreign_item": "`decl(socket)`, `decl(bind)`, `decl(sendto, \"ssize_t(int, const void *, size_t, int, const struct sockaddr *, socklen_t)\")`, `decl(recvmsg, \"ssize_t(int, struct msghdr *, int)\")`, `decl(eventfd, \"int(unsigned int, int)\")`, `decl(poll, \"int(struct pollfd *, nfds_t, int)\")`, `arg(socket, 0, eq(AF_NETLINK))`, `arg(socket, 1, bits(SOCK_RAW, SOCK_CLOEXEC))`, `arg(socket, 2, eq(NETLINK_ROUTE))`, `arg(sendto, 3, eq(MSG_DONTWAIT))`, `pointee(sendto, 4, type(sockaddr_nl))`, `pointee(sendto, 4, fields(nl_family, AF_NETLINK, nl_pid, 0, nl_groups, 0))`, `arg(sendto, 5, eq(size_of(sockaddr_nl)))`, `arg(recvmsg, 2, eq(MSG_DONTWAIT))`, `arg(eventfd, 0, eq(0))`, `arg(eventfd, 1, bits(EFD_CLOEXEC, EFD_NONBLOCK))`, `arg(poll, 1, eq(2))`, `arg(poll, 2, at_least(0))`, `pointee(poll, 0, length(2))`, `pointee(poll, 0, every_field(events, eq(POLLIN)))`, `pointee(bind, 1, type(sockaddr_nl))`, `pointee(bind, 1, fields(nl_family, AF_NETLINK))`, `arg(bind, 2, eq(size_of(sockaddr_nl)))`, `pointee(recvmsg, 1, type(msghdr))`, `proof(netlink_bind_groups)`, `abi_names(MSG_TRUNC)`, `proof(netlink_receive_and_truncation)`, `proof(netlink_poll_roles)`, `proof(netlink_descriptor_adoption)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(socket, 1)`, `call(bind, 1)`, `call(sendto, 1)`, `call(recvmsg, 1)`, `call(eventfd, 1)`, `call(poll, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, route_or_wake_fd, std::os::fd::OwnedFd, all_origins(guarded_return(socket, at_least(0)), guarded_return(eventfd, at_least(0))), 1)`",
       "status": {
         "x86_64-unknown-linux-gnu": "approved",
         "aarch64-unknown-linux-gnu": "approved",
@@ -1031,12 +1008,11 @@
     {
       "row": 24,
       "id": "mem-wipe",
-      "targets": "every target",
-      "foreign_item": "none: no foreign call. `core::ptr::write_volatile` of a zero byte through each `&mut u8` of the caller's slice, then `core::sync::atomic::compiler_fence(SeqCst)` (O28, point 2)",
-      "linked_from": "none",
-      "declared": "none",
-      "blocks": "one (the volatile write, in a loop of safe code)",
-      "open": false,
+      "targets": "`targets(all)`",
+      "foreign_item": "`arg(core::ptr::write_volatile, 1, eq(0))`, `operand_type(core::ptr::write_volatile, 1, u8)`, `safe_call(core::sync::atomic::compiler_fence)`, `arg(core::sync::atomic::compiler_fence, 0, eq(core::sync::atomic::Ordering::SeqCst))`, `source_proof(wipe_exclusive_slice_and_order)`",
+      "linked_from": "`none()`",
+      "declared": "`none()`",
+      "blocks": "`write(core::ptr::write_volatile, 1)`",
       "status": {
         "x86_64-unknown-linux-gnu": "implemented",
         "aarch64-unknown-linux-gnu": "implemented",

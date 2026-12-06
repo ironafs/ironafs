@@ -41,9 +41,9 @@ const PLANTED_MANIFEST: &str = "[package]\nname = \"planted-fuzz\"\nautobins = f
 [[bin]]\nname = \"ironafs-os_clock\"\npath = \"fuzz_targets/ironafs-os_clock.rs\"\n";
 
 const PLANTED_SITES: &str = r#"{"rows": [
-{"row": 1, "id": "linux-clock", "targets": "", "foreign_item": "", "linked_from": "", "declared": "", "blocks": "", "open": false, "status": {"x86_64-unknown-linux-gnu": "implemented"}},
-{"row": 2, "id": "darwin-clock", "targets": "", "foreign_item": "", "linked_from": "", "declared": "", "blocks": "", "open": false, "status": {"aarch64-apple-darwin": "approved"}},
-{"row": 3, "id": "mem-wipe", "targets": "", "foreign_item": "", "linked_from": "", "declared": "", "blocks": "", "open": false, "status": {"x86_64-unknown-linux-gnu": "implemented", "aarch64-apple-darwin": "approved"}}
+{"row": 1, "id": "linux-clock", "targets": "", "foreign_item": "", "linked_from": "", "declared": "", "blocks": "", "status": {"x86_64-unknown-linux-gnu": "implemented"}},
+{"row": 2, "id": "darwin-clock", "targets": "", "foreign_item": "", "linked_from": "", "declared": "", "blocks": "", "status": {"aarch64-apple-darwin": "approved"}},
+{"row": 3, "id": "mem-wipe", "targets": "", "foreign_item": "", "linked_from": "", "declared": "", "blocks": "", "status": {"x86_64-unknown-linux-gnu": "implemented", "aarch64-apple-darwin": "approved"}}
 ]}
 "#;
 

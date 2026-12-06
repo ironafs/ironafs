@@ -1,0 +1,393 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Tests for the row clause reader: every row of the repository's ADR, and
+//! planted departures from the grammar and from the clauses' meaning.
+
+use std::path::Path;
+
+use super::super::inventory::adr_rows;
+use super::{Column, Contract};
+
+fn adr_text() -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::fs::read_to_string(root.join("docs/adr/0005-ironafs-os.md")).unwrap()
+}
+
+fn row_cells(id: &str) -> [String; 5] {
+    adr_rows(&adr_text())
+        .into_iter()
+        .find(|row| row.id == id)
+        .unwrap()
+        .columns
+}
+
+fn contract(id: &str) -> Contract {
+    Contract::read(&row_cells(id)).unwrap()
+}
+
+#[test]
+fn every_row_of_the_adr_reads() {
+    let rows = adr_rows(&adr_text());
+    assert_eq!(rows.len(), 24);
+    for row in rows {
+        if let Err(problems) = Contract::read(&row.columns) {
+            panic!("row {} ({}): {problems:?}", row.number, row.id);
+        }
+    }
+}
+
+#[test]
+fn targets_expand_to_the_point_5_3_triples_with_withheld_ones_apart() {
+    let fdpass = contract("linux-fdpass");
+    assert_eq!(
+        fdpass.domain().into_iter().collect::<Vec<_>>(),
+        [
+            "aarch64-unknown-linux-gnu",
+            "aarch64-unknown-linux-musl",
+            "x86_64-unknown-linux-gnu",
+            "x86_64-unknown-linux-musl",
+        ]
+    );
+    assert_eq!(
+        fdpass.withheld_by("x86_64-unknown-linux-musl"),
+        Some("sheet14")
+    );
+    assert_eq!(fdpass.withheld_by("x86_64-unknown-linux-gnu"), None);
+    assert_eq!(contract("mem-wipe").domain().len(), 7);
+    assert_eq!(
+        contract("unix-nodump")
+            .domain()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [
+            "aarch64-apple-darwin",
+            "aarch64-unknown-linux-gnu",
+            "aarch64-unknown-linux-musl",
+            "x86_64-unknown-linux-gnu",
+            "x86_64-unknown-linux-musl",
+        ]
+    );
+}
+
+#[test]
+fn on_limits_a_clause_to_its_group() {
+    let nodump = contract("unix-nodump");
+    assert_eq!(
+        nodump.declarations("x86_64-unknown-linux-gnu"),
+        ["setrlimit", "prctl"]
+    );
+    assert_eq!(nodump.declarations("aarch64-apple-darwin"), ["setrlimit"]);
+    let link = |target| {
+        nodump
+            .on(Column::Link, target)
+            .into_iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(link("x86_64-unknown-linux-musl"), ["items(c_library)"]);
+    assert_eq!(link("aarch64-apple-darwin"), ["items(libSystem)"]);
+}
+
+#[test]
+fn pending_names_the_prerequisites_that_refuse_implementation() {
+    let target = "x86_64-unknown-linux-gnu";
+    assert_eq!(
+        contract("linux-rtnetlink").pending(target),
+        ["netlink_group_set"]
+    );
+    assert_eq!(
+        contract("windows-pipe-io").pending("x86_64-pc-windows-msvc"),
+        ["windows_link_5_4", "pipe_completion_owner"]
+    );
+    assert_eq!(contract("linux-clock").pending(target), [] as [&str; 0]);
+}
+
+#[test]
+fn only_rows_declaring_on_linux_may_name_linux_headers() {
+    assert!(contract("linux-clock").declares_on_linux());
+    assert!(contract("linux-fdpass").declares_on_linux());
+    assert!(!contract("mem-wipe").declares_on_linux());
+    assert!(!contract("darwin-clock").declares_on_linux());
+}
+
+/// Replaces `from` with `to` in column `column` of row `id`, and returns
+/// the problems the reader finds; the plant must change the cell.
+#[track_caller]
+fn planted(id: &str, column: usize, from: &str, to: &str) -> Vec<String> {
+    let mut cells = row_cells(id);
+    let cell = cells.get_mut(column).unwrap();
+    let changed = cell.replacen(from, to, 1);
+    assert_ne!(*cell, changed, "the plant changed nothing: {from}");
+    *cell = changed;
+    Contract::read(&cells).unwrap_err()
+}
+
+/// Each plant: its name, the row, the column, the text it replaces, the
+/// replacement and a phrase the problems found must include.
+const PLANTS: &[(&str, &str, usize, &str, &str, &str)] = &[
+    (
+        "an unknown clause",
+        "linux-clock",
+        1,
+        "`source_proof(clock_private_site)`",
+        "`source_proof(clock_private_site)`, `frobnicate(clock_gettime)`",
+        "`frobnicate` is no clause",
+    ),
+    (
+        "an unknown clause on an approved-only row",
+        "darwin-clock",
+        4,
+        "`none()`",
+        "`calls(clock_gettime_nsec_np, 1)`",
+        "`calls` is no clause",
+    ),
+    (
+        "text left over after a span",
+        "linux-clock",
+        4,
+        "`call(clock_gettime, 1)`",
+        "`call(clock_gettime, 1)` only",
+        "text left over",
+    ),
+    (
+        "a comma without its space between spans",
+        "linux-clock",
+        1,
+        "`, `arg(",
+        "`,`arg(",
+        "text left over",
+    ),
+    (
+        "two clauses in one span",
+        "linux-clock",
+        4,
+        "`call(clock_gettime, 1)`",
+        "`call(clock_gettime, 1), call(clock_gettime, 1)`",
+        "text left over",
+    ),
+    (
+        "a second space between operands",
+        "linux-clock",
+        4,
+        "call(clock_gettime, 1)",
+        "call(clock_gettime,  1)",
+        "expected a name",
+    ),
+    (
+        "a duplicate clause",
+        "linux-clock",
+        4,
+        "`call(clock_gettime, 1)`",
+        "`call(clock_gettime, 1)`, `call(clock_gettime, 1)`",
+        "is given twice",
+    ),
+    (
+        "a wrong operand kind",
+        "linux-clock",
+        4,
+        "call(clock_gettime, 1)",
+        "call(clock_gettime, one)",
+        "is a count",
+    ),
+    (
+        "a zero count",
+        "linux-clock",
+        4,
+        "call(clock_gettime, 1)",
+        "call(clock_gettime, 0)",
+        "count of at least one",
+    ),
+    (
+        "an unknown target group",
+        "linux-clock",
+        0,
+        "targets(linux)",
+        "targets(unix)",
+        "target group of point 5.3",
+    ),
+    (
+        "two targets clauses",
+        "linux-clock",
+        0,
+        "`targets(linux)`",
+        "`targets(linux_gnu)`, `targets(linux_musl)`",
+        "exactly one `targets` clause",
+    ),
+    (
+        "a group named twice",
+        "linux-fdpass",
+        0,
+        "withheld(linux_musl, sheet14)",
+        "withheld(linux, sheet14)",
+        "a second time",
+    ),
+    (
+        "an on outside the row's targets",
+        "unix-nodump",
+        2,
+        "on(macos, items(libSystem))",
+        "on(windows, items(libSystem))",
+        "outside the row's targets",
+    ),
+    (
+        "two link origins on one target",
+        "linux-clock",
+        2,
+        "`items(c_library)`",
+        "`items(c_library)`, `on(linux_gnu, items(libSystem))`",
+        "exactly one `items` or `pending` clause",
+    ),
+    (
+        "a declaration default with none",
+        "linux-clock",
+        3,
+        "`items(C, unsafe)`",
+        "`items(C, unsafe)`, `none()`",
+        "exactly one `items` or `unsafe_items` clause",
+    ),
+    (
+        "a link for a row that declares nothing",
+        "mem-wipe",
+        2,
+        "none()",
+        "items(c_library)",
+        "only `none()`",
+    ),
+    (
+        "an unknown calling convention",
+        "linux-clock",
+        3,
+        "items(C, unsafe)",
+        "items(stdcall, unsafe)",
+        "is one of C, system",
+    ),
+    (
+        "a call of an item not declared",
+        "linux-clock",
+        4,
+        "call(clock_gettime, 1)",
+        "call(clock_settime, 1)",
+        "does not declare on",
+    ),
+    (
+        "a restriction on nothing the row defines",
+        "linux-clock",
+        1,
+        "arg(clock_gettime, 0,",
+        "arg(clock_settime, 0,",
+        "restricts an operation the row neither",
+    ),
+    (
+        "two exact predicates on one operand",
+        "linux-random",
+        1,
+        "`arg(syscall, 3, eq(0))`",
+        "`arg(syscall, 3, eq(0))`, `arg(syscall, 3, eq(1))`",
+        "conflicts with",
+    ),
+    (
+        "bounds that leave no value, in their own clauses",
+        "linux-random",
+        1,
+        "`arg(syscall, 2, at_least(0))`",
+        "`arg(syscall, 2, at_least(512))`",
+        "leave no value",
+    ),
+    (
+        "a role named twice",
+        "linux-peercred",
+        4,
+        "call(getsockopt, peer_credentials, 1)",
+        "call(getsockopt, stream_type, 2)",
+        "already names",
+    ),
+    (
+        "a safe call of an item declared unsafe",
+        "darwin-clock",
+        3,
+        "items(C, safe)",
+        "items(C, unsafe)",
+        "does not declare safe",
+    ),
+    (
+        "a reviewed origin with no proof",
+        "linux-fdpass",
+        4,
+        "reviewed(fdpass_message_and_adoption)",
+        "reviewed(fdpass_messages)",
+        "names nothing the row defines",
+    ),
+    (
+        "eq in a fields value slot",
+        "linux-udp6",
+        1,
+        "fields(sin6_family, AF_INET6,",
+        "fields(sin6_family, eq(AF_INET6),",
+        "bare number or constant",
+    ),
+    (
+        "eq among one_of's alternatives",
+        "windows-pipe-caller",
+        1,
+        "arg(caller_length, 1, one_of(TokenUser,",
+        "arg(caller_length, 1, one_of(eq(TokenUser),",
+        "bare number or constant",
+    ),
+    (
+        "a field given twice",
+        "linux-rtnetlink",
+        1,
+        "fields(nl_family, AF_NETLINK, nl_pid, 0, nl_groups, 0)",
+        "fields(nl_family, AF_NETLINK, nl_pid, 0, nl_pid, 0)",
+        "one plain name given once",
+    ),
+    (
+        "a negative bound",
+        "linux-rtnetlink",
+        1,
+        "at_least(0)",
+        "at_least(-1)",
+        "expected a name",
+    ),
+    (
+        "a clause of another column",
+        "linux-clock",
+        2,
+        "items(c_library)",
+        "decl(clock_gettime)",
+        "is no clause of the Link column",
+    ),
+];
+
+#[test]
+fn the_grammar_refuses_each_planted_departure() {
+    for (name, id, column, from, to, expected) in PLANTS {
+        let found = planted(id, *column, from, to);
+        assert!(
+            found.iter().any(|problem| problem.contains(expected)),
+            "{name}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn the_settled_group_union_and_bare_alternatives_read() {
+    let mut cells = row_cells("linux-rtnetlink");
+    let foreign = cells.get_mut(1).unwrap();
+    *foreign = foreign.replacen(
+        "nl_groups, 0)",
+        "nl_groups, one_of(0, bits(RTMGRP_LINK, RTMGRP_IPV4_IFADDR)))",
+        1,
+    );
+    assert!(Contract::read(&cells).is_ok());
+    let foreign = cells.get_mut(1).unwrap();
+    *foreign = foreign.replacen("one_of(0, bits(", "one_of(eq(0), bits(", 1);
+    let found = Contract::read(&cells).unwrap_err();
+    assert!(
+        found
+            .iter()
+            .any(|problem| problem.contains("bare number or constant")),
+        "{found:?}"
+    );
+}

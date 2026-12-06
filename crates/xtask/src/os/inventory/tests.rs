@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use super::{BlockKind, Status, adr_binding_problems, adr_rows, parse, problems};
+use super::{BlockKind, Status, adr_rows, parse, problems, split_cells};
 
 fn repository_file(path: &str) -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -31,13 +31,18 @@ fn the_repository_copy_matches_the_adr_table_and_its_own_rules() {
 }
 
 #[test]
-fn adr_rows_read_all_twenty_four_rows_with_escaped_bars_kept() {
+fn adr_rows_read_all_twenty_four_rows() {
     let rows = adr_rows(&adr_text());
     assert_eq!(rows.len(), 24);
     assert_eq!(rows.first().map(|row| row.id.as_str()), Some("linux-clock"));
     assert_eq!(rows.last().map(|row| row.id.as_str()), Some("mem-wipe"));
     let udp6 = rows.iter().find(|row| row.id == "linux-udp6").unwrap();
-    assert!(udp6.columns[1].contains("`SOCK_DGRAM \\| SOCK_CLOEXEC`"));
+    assert!(udp6.columns[1].contains("`arg(socket, 1, bits(SOCK_DGRAM, SOCK_CLOEXEC))`"));
+}
+
+#[test]
+fn split_cells_keeps_escaped_bars() {
+    assert_eq!(split_cells("| a \\| b | c |"), ["a \\| b", "c"]);
 }
 
 #[test]
@@ -63,7 +68,7 @@ fn parse_reads_statuses_and_the_code_of_implemented_rows() {
         .iter()
         .find(|row| row.id == "windows-pipe-io")
         .unwrap();
-    assert!(pipe_io.open && pipe_io.code.is_none());
+    assert!(pipe_io.code.is_none());
 }
 
 #[test]
@@ -200,7 +205,11 @@ fn problems_name_each_planted_departure() {
     let cases: [(&str, String, &str); 9] = [
         (
             "a text column changed",
-            text.replacen("called with `CLOCK_BOOTTIME`", "called with `CLOCK_REALTIME`", 1),
+            text.replacen(
+                "one_of(CLOCK_BOOTTIME, CLOCK_MONOTONIC)",
+                "one_of(CLOCK_REALTIME, CLOCK_MONOTONIC)",
+                1,
+            ),
             "differs from the ADR's row",
         ),
         (
@@ -231,13 +240,13 @@ fn problems_name_each_planted_departure() {
             "its code is not recorded",
         ),
         (
-            "an open row implemented",
+            "a row with an open prerequisite implemented",
             text.replacen(
-                "\"open\": true,\n      \"status\": {\n        \"x86_64-pc-windows-msvc\": \"approved\"",
-                "\"open\": true,\n      \"status\": {\n        \"x86_64-pc-windows-msvc\": \"implemented\"",
+                "`pending(pipe_completion_owner)`\",\n      \"status\": {\n        \"x86_64-pc-windows-msvc\": \"approved\"",
+                "`pending(pipe_completion_owner)`\",\n      \"status\": {\n        \"x86_64-pc-windows-msvc\": \"implemented\"",
                 1,
             ),
-            "the ADR leaves this row open",
+            "`pending(pipe_completion_owner)` leaves a prerequisite open",
         ),
         (
             "a call of a function the row does not declare",
@@ -285,110 +294,6 @@ fn assert_caught(text: &str, cases: &[(&str, String, &str)]) {
             found.iter().any(|problem| problem.contains(*expected)),
             "{name}: {found:?}"
         );
-    }
-}
-
-#[test]
-fn problems_bind_the_recorded_code_to_the_adr_row() {
-    let text = inventory_text();
-    let cases: [(&str, String, &str); 9] = [
-        (
-            "a same-named write of another path, the last segment kept, recorded alike",
-            text.replacen(
-                "\"operation\": \"core::ptr::write_volatile\"",
-                "\"operation\": \"crate::shadow::write_volatile\"",
-                1,
-            ),
-            "cannot hold `crate::shadow::write_volatile(byte, 0)`",
-        ),
-        (
-            "the volatile write swapped for an unsafe impl, recorded alike",
-            text.replacen(
-                "\"blocks\": [\n          {\n            \"kind\": \"write\",\n            \"operation\": \"core::ptr::write_volatile\",\n            \"arguments\": [\n              \"byte\",\n              \"0\"\n            ]\n          }\n        ],\n        \"impls\": 0",
-                "\"blocks\": [],\n        \"impls\": 1",
-                1,
-            ),
-            "records 1 unsafe impls; the ADR's row names none",
-        ),
-        (
-            "the volatile write removed, recorded alike",
-            text.replacen(
-                "\"blocks\": [\n          {\n            \"kind\": \"write\",\n            \"operation\": \"core::ptr::write_volatile\",\n            \"arguments\": [\n              \"byte\",\n              \"0\"\n            ]\n          }\n        ],",
-                "\"blocks\": [],",
-                1,
-            ),
-            "no write block of zero is recorded",
-        ),
-        (
-            "a syscall call with three variadic arguments, recorded alike",
-            text.replacen(
-                "\"flags\",\n              \"unused3\",\n              \"unused4\",\n              \"unused5\"",
-                "\"flags\"",
-                1,
-            ),
-            "calls syscall with 4 arguments",
-        ),
-        (
-            "a volatile write of a value other than zero",
-            text.replacen("\"byte\",\n              \"0\"", "\"byte\",\n              \"1\"", 1),
-            "cannot hold `core::ptr::write_volatile(byte, 1)`",
-        ),
-        (
-            "a declaration and its call, both recorded, that the ADR does not name",
-            text.replacen("\"name\": \"clock_gettime\"", "\"name\": \"clock_settime\"", 1)
-                .replacen(
-                    "\"operation\": \"abi::clock_gettime\"",
-                    "\"operation\": \"abi::clock_settime\"",
-                    1,
-                ),
-            "declares `clock_settime`, which the ADR's row does not name",
-        ),
-        (
-            "a link the ADR's row does not name",
-            text.replacen("\"link\": null", "\"link\": \"name=rt\"", 1),
-            "an extern block linked as",
-        ),
-        (
-            "a second block where the ADR's row says one",
-            text.replacen(
-                "\"blocks\": [\n          {\n            \"kind\": \"write\"",
-                "\"blocks\": [\n          {\n            \"kind\": \"write\", \"operation\": \"core::ptr::write_volatile\", \"arguments\": [\"byte\", \"0\"]\n          },\n          {\n            \"kind\": \"write\"",
-                1,
-            ),
-            "holds 2 unsafe blocks;",
-        ),
-        (
-            "the open flag differing from the ADR",
-            text.replacen("\"open\": true", "\"open\": false", 1),
-            "an open owner decision",
-        ),
-    ];
-    assert_caught(&text, &cases);
-}
-
-#[test]
-fn a_row_that_adopts_one_descriptor_holds_exactly_one_adoption() {
-    let inventory = parse(&inventory_text()).unwrap();
-    for id in ["linux-udp6", "linux-fdpass"] {
-        let row = inventory.rows.iter().find(|row| row.id == id).unwrap();
-        let code = row.code.clone().unwrap();
-        assert_eq!(adr_binding_problems(row, &code), [] as [String; 0], "{id}");
-        let adoption = code
-            .blocks
-            .iter()
-            .find(|block| block.kind == BlockKind::Adopt)
-            .cloned()
-            .unwrap();
-        let mut none = code.clone();
-        none.blocks.retain(|block| block.kind != BlockKind::Adopt);
-        let mut two = code.clone();
-        two.blocks.push(adoption);
-        for (case, planted, held) in [("none", none, 0), ("two", two, 2)] {
-            let found = adr_binding_problems(row, &planted);
-            let expected =
-                format!("{id}: holds {held} adoptions; the ADR's row adopts one descriptor");
-            assert!(found.contains(&expected), "{id}, {case}: {found:?}");
-        }
     }
 }
 
@@ -559,41 +464,119 @@ fn none_means_an_empty_mirror_even_for_a_row_without_code() {
 }
 
 #[test]
-fn linux_header_eligibility_uses_the_approved_targets_outside_parentheses() {
+fn linux_header_eligibility_reads_the_parsed_targets_and_declarations() {
     let inventory = parse(&inventory_text()).unwrap();
     let adr = adr_text();
-    for (scope, covers_linux) in [
-        ("macOS", false),
-        ("macOS (references macOS, Linux, and Windows)", false),
+    for (id, column, from, to, eligible) in [
         (
-            "macOS (references other targets (GNU, Linux, and Windows))",
+            "linux-clock",
+            0,
+            "`targets(linux)`",
+            "`targets(macos)`",
             false,
         ),
-        ("Li(qualifier)nux, macOS", false),
-        ("Linux (with a qualifier), macOS", true),
-        ("macOS (with a qualifier), Linux", true),
+        (
+            "unix-nodump",
+            0,
+            "`targets(linux, macos)`",
+            "`targets(macos, linux)`",
+            true,
+        ),
     ] {
         let mut changed = inventory.clone();
-        let row = changed
-            .rows
-            .iter_mut()
-            .find(|row| row.id == "unix-nodump")
-            .unwrap();
-        assert_eq!(row.columns[0], "Linux, macOS");
-        assert_eq!(
-            row.code.as_ref().unwrap().headers,
-            ["sys/resource.h", "sys/prctl.h"]
+        let row = changed.rows.iter_mut().find(|row| row.id == id).unwrap();
+        let site = format!(
+            "row {} ({id}) Linux ABI headers: expected `none`",
+            row.number
         );
-        row.columns[0] = scope.to_owned();
-        let changed_adr = adr.replace(" | Linux, macOS | ", &format!(" | {scope} | "));
+        let number = row.number.clone();
+        let cell = &mut row.columns[column];
+        let original = cell.clone();
+        *cell = cell.replacen(from, to, 1);
+        assert_ne!(*cell, original, "{from}");
+        let changed_adr = adr.replacen(&original, cell, 1);
         let found = problems(&changed, &changed_adr);
-        if covers_linux {
-            assert_eq!(found, [] as [String; 0], "{scope}");
-        } else {
-            assert_eq!(found.len(), 1, "{scope}: {found:?}");
-            assert!(found[0].contains("row 11 (unix-nodump) Linux ABI headers: expected `none`"));
-        }
+        assert!(
+            !found
+                .iter()
+                .any(|problem| problem.starts_with(&format!("ADR row {number} "))
+                    && !problem.contains("Linux ABI headers")),
+            "{to}: the plant must still read: {found:?}"
+        );
+        let refused = found.iter().any(|problem| problem.contains(&site));
+        assert_eq!(refused, !eligible, "{to}: {found:?}");
     }
+    // A row that declares nothing, here the wipe, names no headers.
+    let changed_adr = with_adr_headers(&adr, "mem-wipe", "`string.h`");
+    assert!(
+        problems(&inventory, &changed_adr)
+            .iter()
+            .any(|problem| problem.contains("row 24 (mem-wipe) Linux ABI headers: expected `none`"))
+    );
+}
+
+#[test]
+fn statuses_cover_exactly_the_row_s_targets() {
+    let text = inventory_text();
+    let cases: [(&str, String, &str); 3] = [
+        (
+            "a status missing for a covered target",
+            text.replacen(
+                ",\n        \"aarch64-apple-darwin\": \"approved\"\n      },\n      \"code\": {\n        \"module\": \"unix_nodump\"",
+                "\n      },\n      \"code\": {\n        \"module\": \"unix_nodump\"",
+                1,
+            ),
+            "unix-nodump: no status for aarch64-apple-darwin, which the ADR's row covers",
+        ),
+        (
+            "a status outside the row's targets",
+            text.replacen(
+                "\"status\": {\n        \"aarch64-apple-darwin\": \"approved\"\n      }",
+                "\"status\": {\n        \"aarch64-apple-darwin\": \"approved\",\n        \"x86_64-pc-windows-msvc\": \"approved\"\n      }",
+                1,
+            ),
+            "darwin-clock: a status for x86_64-pc-windows-msvc, which the ADR's row does not cover",
+        ),
+        (
+            "a withheld target implemented",
+            text.replacen(
+                "\"x86_64-unknown-linux-musl\": \"approved\",\n        \"aarch64-unknown-linux-musl\": \"approved\"",
+                "\"x86_64-unknown-linux-musl\": \"implemented\",\n        \"aarch64-unknown-linux-musl\": \"approved\"",
+                1,
+            ),
+            "linux-fdpass: implemented on x86_64-unknown-linux-musl, which the ADR's row withholds under sheet14",
+        ),
+    ];
+    assert_caught(&text, &cases);
+}
+
+#[test]
+fn a_clause_the_grammar_refuses_is_reported_from_the_adr_row() {
+    let inventory = parse(&inventory_text()).unwrap();
+    let adr = adr_text();
+    let mut changed = inventory.clone();
+    let row = changed
+        .rows
+        .iter_mut()
+        .find(|row| row.id == "darwin-clock")
+        .unwrap();
+    let cell = &mut row.columns[4];
+    assert_eq!(cell, "`none()`");
+    *cell = "`calls(clock_gettime_nsec_np, 1)`".to_owned();
+    let changed_adr = adr.replacen(
+        "| `items(C, safe)` | `none()` | `none` |",
+        "| `items(C, safe)` | `calls(clock_gettime_nsec_np, 1)` | `none` |",
+        1,
+    );
+    assert_ne!(changed_adr, adr);
+    let found = problems(&changed, &changed_adr);
+    assert_eq!(
+        found,
+        [
+            "ADR row 2 (darwin-clock) Site counts: `calls(clock_gettime_nsec_np, 1)`: `calls` is no \
+          clause of the Site counts column"
+        ]
+    );
 }
 
 #[test]
@@ -604,4 +587,43 @@ fn a_misordered_row_does_not_get_compared_to_the_wrong_approved_headers() {
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found[0].contains("row 2 (darwin-clock) differs from the ADR's row 1"));
     assert!(found[1].contains("row 1 (linux-clock) differs from the ADR's row 2"));
+}
+
+#[test]
+fn recorded_code_is_bound_to_the_items_and_writes_the_clauses_name() {
+    let text = inventory_text();
+    let cases: [(&str, String, &str); 3] = [
+        (
+            "a declaration and its call, both recorded, that the ADR does not name",
+            text.replacen("\"name\": \"clock_gettime\"", "\"name\": \"clock_settime\"", 1)
+                .replacen(
+                    "\"operation\": \"abi::clock_gettime\"",
+                    "\"operation\": \"abi::clock_settime\"",
+                    1,
+                ),
+            "linux-clock: declares `clock_settime`, which the ADR's row does not name (point \
+             7.1), on aarch64-unknown-linux-gnu",
+        ),
+        (
+            "a same-named write of another path, recorded alike",
+            text.replacen(
+                "\"operation\": \"core::ptr::write_volatile\"",
+                "\"operation\": \"crate::shadow::write_volatile\"",
+                1,
+            ),
+            "mem-wipe: a block calls `crate::shadow::write_volatile`, which the ADR's row does \
+             not name",
+        ),
+        (
+            "an item declared only for another target of the row",
+            text.replacen(
+                "\"aarch64-apple-darwin\": \"approved\"\n      },\n      \"code\": {\n        \"module\": \"unix_nodump\"",
+                "\"aarch64-apple-darwin\": \"implemented\"\n      },\n      \"code\": {\n        \"module\": \"unix_nodump\"",
+                1,
+            ),
+            "unix-nodump: declares `prctl`, which the ADR's row does not name (point 7.1), on \
+             aarch64-apple-darwin",
+        ),
+    ];
+    assert_caught(&text, &cases);
 }

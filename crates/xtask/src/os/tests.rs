@@ -24,7 +24,6 @@ fn row(id: &str, implemented: bool, code: Option<Code>) -> Row {
         number: "1".into(),
         id: id.into(),
         columns: Default::default(),
-        open: false,
         status: BTreeMap::from([(LINUX.to_owned(), status)]),
         code,
     }

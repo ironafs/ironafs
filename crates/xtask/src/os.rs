@@ -40,6 +40,7 @@
 //!   `check-abi` proves each library's declarations on its own target.
 
 mod allowlist;
+mod contract;
 mod gate;
 pub(crate) mod inventory;
 pub(crate) mod pin;

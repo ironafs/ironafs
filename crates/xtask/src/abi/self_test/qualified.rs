@@ -35,7 +35,6 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         number: "14".to_owned(),
         id: "linux-fdpass".to_owned(),
         columns: Default::default(),
-        open: false,
         status: BTreeMap::new(),
         code: None,
     };
