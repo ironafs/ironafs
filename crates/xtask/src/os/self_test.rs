@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use super::allowlist::{CRATE_ROOT_GUARD_SPAN, Cfg, allowlist_range, guard_of};
 use super::gate::{self, BUILD_SCRIPT};
+use super::grammar;
 use super::inventory::Inventory;
 use super::pin::{self, Pinned};
 use super::scan::{self, BLOCK_BODY, CFG, CORE, TARGET_ENV};
@@ -29,18 +30,22 @@ use crate::pure::toolchain_targets;
 use crate::rust_source::tokens_with_strings;
 use crate::{Command, Error, fixture};
 
+pub(super) mod clauses;
+mod forms;
+
 const CHECK: &str = "check-os";
 
 /// One edit of the crate's files: replace `from` by `to` in `file`, or,
 /// with `from` empty, add `file` holding `to`, compiled for `compiled_on`.
-struct Edit {
+/// A fixture's plants are edits too, compiled for nothing.
+pub(crate) struct Edit {
     file: &'static str,
     from: &'static str,
     to: &'static str,
     compiled_on: &'static [&'static str],
 }
 
-const fn replace(file: &'static str, from: &'static str, to: &'static str) -> Edit {
+pub(crate) const fn replace(file: &'static str, from: &'static str, to: &'static str) -> Edit {
     Edit {
         file,
         from,
@@ -64,7 +69,11 @@ const fn replace_compiled(
     }
 }
 
-const fn add(file: &'static str, to: &'static str, compiled_on: &'static [&'static str]) -> Edit {
+pub(crate) const fn add(
+    file: &'static str,
+    to: &'static str,
+    compiled_on: &'static [&'static str],
+) -> Edit {
     Edit {
         file,
         from: "",
@@ -94,6 +103,10 @@ fn mismatch(violation: &Violation, row: &str) -> bool {
     matches!(violation, Violation::Mismatch { id, .. } if id == row)
 }
 
+fn binding(violation: &Violation, row: &str) -> bool {
+    matches!(violation, Violation::Binding { id, .. } if id == row)
+}
+
 fn rule(violation: &Violation, rule: &str) -> bool {
     matches!(violation, Violation::Rule { what, .. } if *what == rule)
 }
@@ -118,13 +131,66 @@ const CASES: &[Case] = &[
         expect: &[|found| mismatch(found, "linux-clock: Miri stand-in")],
     },
     Case {
+        name: "a block that calls a same-named function of another module",
+        edits: &[replace(
+            "src/linux_random.rs",
+            "unsafe { abi::syscall(",
+            "unsafe { self::other::syscall(",
+        )],
+        expect: &[
+            |found| {
+                matches!(found, Violation::Binding { id, what, .. }
+                if id == "linux-random"
+                    && what.contains("`self::other::syscall`, whose path does not resolve"))
+            },
+            |found| binding(found, "linux-random"),
+            |found| mismatch(found, "linux-random"),
+        ],
+    },
+    Case {
+        name: "a block that calls through a renaming import",
+        edits: &[
+            replace(
+                "src/linux_random.rs",
+                "use number::SYS_getrandom;\n",
+                "use number::SYS_getrandom;\nuse abi::syscall as raw;\n",
+            ),
+            replace(
+                "src/linux_random.rs",
+                "unsafe { abi::syscall(",
+                "unsafe { raw(",
+            ),
+        ],
+        expect: &[
+            |found| {
+                matches!(found, Violation::Binding { id, what, .. }
+                if id == "linux-random" && what.contains("`raw`, whose path does not resolve"))
+            },
+            |found| rule(found, grammar::USE_RENAME),
+            |found| binding(found, "linux-random"),
+            |found| mismatch(found, "linux-random"),
+        ],
+    },
+    Case {
+        name: "a function-scoped use that shadows the site's module path",
+        edits: &[replace(
+            "src/linux_random.rs",
+            "    let number: c_long = SYS_getrandom;\n",
+            "    use self::other as abi;\n    let number: c_long = SYS_getrandom;\n",
+        )],
+        expect: &[|found| rule(found, grammar::USE_SCOPE)],
+    },
+    Case {
         name: "a variadic call with fewer arguments than recorded (three after the number)",
         edits: &[replace(
             "src/linux_random.rs",
             SYSCALL,
             "abi::syscall(number, address, length, flags)",
         )],
-        expect: &[|found| mismatch(found, "linux-random")],
+        expect: &[
+            |found| mismatch(found, "linux-random"),
+            |found| binding(found, "linux-random"),
+        ],
     },
     Case {
         name: "a volatile write of a value other than zero",
@@ -133,6 +199,7 @@ const CASES: &[Case] = &[
             WIPE_BLOCK,
             "unsafe { core::ptr::write_volatile(byte, 1) }",
         )],
+        // The value itself is an operand predicate (#348).
         expect: &[|found| mismatch(found, "mem-wipe")],
     },
     Case {
@@ -142,7 +209,11 @@ const CASES: &[Case] = &[
             "use super::timespec;",
             "use super::timespec;\n\n#[r#cfg(target_arch = \"x86_64\")]\nconst PLANTED: u8 = 0;",
         )],
-        expect: &[|found| rule(found, CFG)],
+        expect: &[
+            |found| rule(found, CFG),
+            |found| rule(found, grammar::RAW),
+            |found| rule(found, grammar::CFG_FORM),
+        ],
     },
     Case {
         name: "a Miri stand-in compiled for a target",
@@ -154,7 +225,10 @@ const CASES: &[Case] = &[
         )],
         expect: &[
             |found| rule(found, super::STAND_IN_COMPILED),
+            // The wrapper's call still resolves to `foreign`: a cfg pair is
+            // resolved from the target triple, never the compiled files.
             |found| mismatch(found, "linux-clock: Miri stand-in"),
+            |found| rule(found, super::TEST_COMPILED),
         ],
     },
     Case {
@@ -194,7 +268,10 @@ const CASES: &[Case] = &[
                 "abi::clock_settime(",
             ),
         ],
-        expect: &[|found| mismatch(found, "linux-clock")],
+        expect: &[
+            |found| mismatch(found, "linux-clock"),
+            |found| binding(found, "linux-clock"),
+        ],
     },
     Case {
         name: "a foreign function added to an existing extern block",
@@ -203,7 +280,10 @@ const CASES: &[Case] = &[
             "-> c_int;\n}",
             "-> c_int;\n    pub(super) fn clock_getres(clockid: c_int, res: *mut timespec) -> c_int;\n}",
         )],
-        expect: &[|found| mismatch(found, "linux-clock")],
+        expect: &[
+            |found| mismatch(found, "linux-clock"),
+            |found| binding(found, "linux-clock"),
+        ],
     },
     Case {
         name: "code for a row that is only approved",
@@ -228,7 +308,10 @@ const CASES: &[Case] = &[
             "unsafe { abi::syscall(number, address, length, flags, unused3, unused4, unused5) }",
             "-1",
         )],
-        expect: &[|found| mismatch(found, "linux-random")],
+        expect: &[
+            |found| mismatch(found, "linux-random"),
+            |found| binding(found, "linux-random"),
+        ],
     },
     Case {
         name: "a second foreign call in a block, its id and the counts unchanged",
@@ -240,6 +323,7 @@ const CASES: &[Case] = &[
         expect: &[
             |found| rule(found, BLOCK_BODY),
             |found| mismatch(found, "linux-random"),
+            |found| binding(found, "linux-random"),
         ],
     },
     Case {
@@ -252,6 +336,7 @@ const CASES: &[Case] = &[
         expect: &[
             |found| rule(found, BLOCK_BODY),
             |found| mismatch(found, "mem-wipe"),
+            |found| binding(found, "mem-wipe"),
         ],
     },
     Case {
@@ -260,6 +345,7 @@ const CASES: &[Case] = &[
         expect: &[
             |found| matches!(found, Violation::Unnamed { file, .. } if file == Path::new("src/mem_wipe.rs")),
             |found| mismatch(found, "mem-wipe"),
+            |found| binding(found, "mem-wipe"),
         ],
     },
     Case {
@@ -268,6 +354,7 @@ const CASES: &[Case] = &[
         expect: &[
             |found| matches!(found, Violation::OutsideModule { id, .. } if id == "mem-wipe"),
             |found| mismatch(found, "mem-wipe"),
+            |found| binding(found, "mem-wipe"),
         ],
     },
     Case {
@@ -279,7 +366,11 @@ const CASES: &[Case] = &[
              write_volatile(byte: *mut u8, value: u8) {\n            let _ = (byte, value);\n        \
              }\n    }\n}\n\nfn zero(byte: &mut u8) {",
         )],
-        expect: &[|found| rule(found, CORE)],
+        expect: &[
+            |found| rule(found, CORE),
+            |found| rule(found, grammar::INLINE_MOD),
+            |found| rule(found, grammar::RESERVED),
+        ],
     },
     Case {
         name: "a site in a file no target compiles",
@@ -293,7 +384,10 @@ const CASES: &[Case] = &[
             "use super::timespec;",
             "use super::timespec;\n\n#[cfg(target_arch = \"x86_64\")]\nconst PLANTED: u8 = 0;",
         )],
-        expect: &[|found| rule(found, CFG)],
+        expect: &[
+            |found| rule(found, CFG),
+            |found| rule(found, grammar::CFG_FORM),
+        ],
     },
     Case {
         name: "a site in a C library's declaration file",
@@ -309,7 +403,9 @@ const CASES: &[Case] = &[
             // The library file now holds a site, so its own cfg attributes
             // are refused too, and the glibc build's sites differ.
             |found| rule(found, CFG),
+            |found| rule(found, grammar::CFG_FORM),
             |found| mismatch(found, "linux-fdpass"),
+            |found| binding(found, "linux-fdpass"),
         ],
     },
     Case {
@@ -323,6 +419,7 @@ const CASES: &[Case] = &[
         expect: &[
             |found| rule(found, super::scan::LIBRARY_SITE),
             |found| mismatch(found, "linux-fdpass"),
+            |found| binding(found, "linux-fdpass"),
         ],
     },
     Case {
@@ -332,7 +429,11 @@ const CASES: &[Case] = &[
             "#[cfg(target_env = \"musl\")]\nmod musl;",
             "#[cfg(target_env = \"musl\")]\nmod gnu;",
         )],
-        expect: &[|found| rule(found, TARGET_ENV)],
+        expect: &[
+            |found| rule(found, TARGET_ENV),
+            |found| rule(found, grammar::P1_FORM),
+            |found| rule(found, grammar::DEFINED_TWICE),
+        ],
     },
     Case {
         name: "target_env outside the crate root's allowlist",
@@ -341,7 +442,10 @@ const CASES: &[Case] = &[
             "#[cfg(target_arch = \"aarch64\")]\nmod aarch64;",
             "#[cfg(target_arch = \"aarch64\")]\nmod aarch64;\n#[cfg(target_env = \"musl\")]\nmod musl;",
         )],
-        expect: &[|found| rule(found, TARGET_ENV)],
+        expect: &[
+            |found| rule(found, TARGET_ENV),
+            |found| rule(found, grammar::P1_FORM),
+        ],
     },
     Case {
         name: "a row withheld on musl left in the musl build",
@@ -438,17 +542,13 @@ pub(super) fn run(
     }
     report(output, "passed: the crate's own files".to_owned())?;
 
-    for case in CASES {
+    for case in CASES.iter().chain(forms::FORMS) {
         let found = check_edited(&originals, case.edits, inventory, compiled)?;
-        let as_planted = case.expect.iter().all(|expect| found.iter().any(expect))
-            && found
-                .iter()
-                .all(|violation| case.expect.iter().any(|expect| expect(violation)));
-        match found.first() {
-            Some(first) if as_planted => report(output, format!("caught: {}: {first}", case.name))?,
-            _ => return Err(failure(case.name, &found)),
-        }
+        let line = caught_as_planted(case, &found)?;
+        report(output, line)?;
     }
+
+    let positive = forms::positive(output)?;
 
     paired_case(&originals, &adr, inventory, compiled)?;
     report(
@@ -466,6 +566,8 @@ pub(super) fn run(
             .to_owned(),
     )?;
 
+    let clauses = clauses::run(root, &originals, &adr, inventory, compiled, output)?;
+
     let mut emptied = compiled.clone();
     for files in emptied.values_mut() {
         files.retain(|file| file == Path::new("src/lib.rs"));
@@ -473,11 +575,13 @@ pub(super) fn run(
     let found = check_edited(&originals, &[], inventory, &emptied)?;
     let mismatch = |found: &Violation| matches!(found, Violation::Mismatch { .. });
     let not_compiled = |found: &Violation| matches!(found, Violation::NotCompiled { .. });
+    let unbound = |found: &Violation| matches!(found, Violation::Binding { .. });
     let as_planted = found.iter().any(mismatch)
         && found.iter().any(not_compiled)
+        && found.iter().any(unbound)
         && found
             .iter()
-            .all(|found| mismatch(found) || not_compiled(found));
+            .all(|found| mismatch(found) || not_compiled(found) || unbound(found));
     if !as_planted {
         return Err(failure("a build that read only the crate root", &found));
     }
@@ -516,16 +620,31 @@ pub(super) fn run(
     report(
         output,
         format!(
-            "check-os --self-test: the crate's own files passed and {} planted cases failed as \
-             planted",
-            CASES.len() + 5 + TARGET_CASES + musl + cases
+            "check-os --self-test: the crate's own files and {positive} accepted forms passed, \
+             and {} planted cases failed as planted",
+            CASES.len() + forms::FORMS.len() + 5 + TARGET_CASES + musl + cases + clauses
         ),
     )
 }
 
+/// The report line of a planted `case` that `found` exactly what it
+/// expects, or the failure naming it.
+fn caught_as_planted(case: &Case, found: &[Violation]) -> Result<String, Error> {
+    let caught = case.expect.iter().all(|expect| found.iter().any(expect))
+        && found
+            .iter()
+            .all(|violation| case.expect.iter().any(|expect| expect(violation)));
+    match found.first() {
+        Some(first) if caught => Ok(format!("caught: {}: {first}", case.name)),
+        _ => Err(failure(case.name, found)),
+    }
+}
+
 /// For each musl target the check built (its standard library installed,
 /// as in each native musl CI lane), a site planted for that target alone:
-/// the comparison of that target's own build with the copy must catch it.
+/// the comparison of that target's own build with the copy must catch it,
+/// with nothing but that target's mismatch and binding problems of the
+/// row.
 /// The input is synthetic: the planted file is added to the file list that
 /// target's real build produced, not compiled by a build of its own.
 /// Returns how many it planted.
@@ -552,6 +671,7 @@ fn musl_cases(
         let caught = !found.is_empty()
             && found.iter().all(|violation| {
                 matches!(violation, Violation::Mismatch { target: found, id, .. }
+                    | Violation::Binding { target: found, id, .. }
                     if found == target && id == "mem-wipe")
             });
         if !caught {
@@ -597,8 +717,8 @@ fn musl_key_case(
 
 /// The wipe's write changed in the code and in `sites.json` alike to a
 /// same-named write elsewhere (`shadow::write_volatile`, the last segment
-/// kept), so the two agree: the comparison finds nothing, and only the
-/// binding of a write block to `core`'s own volatile write refuses it.
+/// kept), so the two agree: only the binding of the write block to the
+/// row's `write(core::ptr::write_volatile, 1)` refuses it.
 fn paired_write_case(
     originals: &BTreeMap<PathBuf, String>,
     adr: &str,
@@ -621,24 +741,39 @@ fn paired_write_case(
         }
     }
     let found = check_edited(originals, &edits, &changed, compiled)?;
-    if !found.is_empty() {
-        return Err(failure(CASE, &found));
-    }
+    // The copy's own rule binds a write block to `core`'s volatile write
+    // too; nothing else of the copy departs.
     let problems = super::inventory::problems(&changed, adr);
-    let caught = !problems.is_empty()
-        && problems
-            .iter()
-            .all(|problem| problem.contains(SUBSTITUTE) || problem.contains("no write block"));
+    if problems.iter().any(|problem| !problem.contains(SUBSTITUTE)) {
+        return Err(Error::self_test(CHECK, CASE, problems));
+    }
+    let caught = bound_only(&found, "mem-wipe", SUBSTITUTE, "core::ptr::write_volatile");
     if caught {
         Ok(())
     } else {
-        Err(Error::self_test(CHECK, CASE, problems))
+        Err(failure(CASE, &found))
     }
+}
+
+/// Whether every violation in `found` is a binding of row `id` to its
+/// clauses naming the planted `added` or the required `missing`, and both
+/// are named: the code and the copy agree, so only the binding catches it,
+/// both ways.
+fn bound_only(found: &[Violation], id: &str, added: &str, missing: &str) -> bool {
+    let binding = |violation: &Violation, name: &str| {
+        matches!(violation, Violation::Binding { id: row, what, .. }
+            if row == id && what.contains(name))
+    };
+    found
+        .iter()
+        .all(|violation| binding(violation, added) || binding(violation, missing))
+        && found.iter().any(|violation| binding(violation, added))
+        && found.iter().any(|violation| binding(violation, missing))
 }
 
 /// A change made to the code and to `sites.json` alike, so the two agree:
 /// `clock_settime` declared and called in place of `clock_gettime`. Only
-/// the binding of the copy to the ADR's own row can catch it.
+/// the binding of the code to the ADR's own row can catch it.
 fn paired_case(
     originals: &BTreeMap<PathBuf, String>,
     adr: &str,
@@ -655,7 +790,12 @@ fn paired_case(
         replace(
             "src/linux_clock/abi.rs",
             "use foreign::clock_gettime;",
-            "use foreign::clock_settime as clock_gettime;",
+            "use foreign::clock_settime;",
+        ),
+        replace(
+            "src/linux_clock/abi.rs",
+            "use stand_in::clock_gettime;",
+            "use stand_in::clock_settime;",
         ),
         replace(
             "src/linux_clock.rs",
@@ -683,18 +823,14 @@ fn paired_case(
         }
     }
     let found = check_edited(originals, &edits, &changed, compiled)?;
-    if !found.is_empty() {
-        return Err(failure(CASE, &found));
-    }
     let problems = super::inventory::problems(&changed, adr);
-    let caught = !problems.is_empty()
-        && problems
-            .iter()
-            .all(|problem| problem.contains("clock_settime") && problem.contains("does not name"));
-    if caught {
+    if !problems.is_empty() {
+        return Err(Error::self_test(CHECK, CASE, problems));
+    }
+    if bound_only(&found, "linux-clock", "clock_settime", "clock_gettime") {
         Ok(())
     } else {
-        Err(Error::self_test(CHECK, CASE, problems))
+        Err(failure(CASE, &found))
     }
 }
 
@@ -1355,49 +1491,60 @@ fn check_edited(
     inventory: &Inventory,
     compiled: &BTreeMap<String, BTreeSet<PathBuf>>,
 ) -> Result<Vec<Violation>, Error> {
-    let mut texts = originals.clone();
-    let mut compiled = compiled.clone();
+    let (files, compiled) = planted_files(originals, edits, compiled)?;
+    Ok(compare(inventory, &files, &compiled))
+}
+
+/// Applies `edits` to `texts`: each replaces its one `from` in its file, or
+/// adds its file. An edit whose text is not found fails: it would plant
+/// nothing.
+pub(crate) fn apply(texts: &mut BTreeMap<PathBuf, String>, edits: &[Edit]) -> Result<(), Error> {
     for edit in edits {
         let path = PathBuf::from(edit.file);
         if edit.from.is_empty() {
-            texts.insert(path.clone(), edit.to.to_owned());
-            for target in edit.compiled_on {
-                if let Some(files) = compiled.get_mut(*target) {
-                    files.insert(path.clone());
-                }
-            }
+            texts.insert(path, edit.to.to_owned());
             continue;
-        }
-        for target in edit.compiled_on {
-            if let Some(files) = compiled.get_mut(*target) {
-                files.insert(path.clone());
-            }
         }
         let text = texts
             .get_mut(&path)
-            .filter(|text| text.contains(edit.from))
+            .filter(|text| text.matches(edit.from).count() == 1)
             .ok_or(Error::self_test(
                 CHECK,
                 edit.file,
                 vec![format!(
-                    "the text to plant over is not in the file: {}",
+                    "the text to plant over is not in the file once: {}",
                     edit.from
                 )],
             ))?;
         *text = text.replacen(edit.from, edit.to, 1);
     }
+    Ok(())
+}
+
+/// The crate's files with `edits` planted, scanned, and the compiled sets
+/// with the files the edits compile.
+fn planted_files(
+    originals: &BTreeMap<PathBuf, String>,
+    edits: &[Edit],
+    compiled: &BTreeMap<String, BTreeSet<PathBuf>>,
+) -> Result<(Vec<CrateFile>, super::Compiled), Error> {
+    let mut texts = originals.clone();
+    let mut compiled = compiled.clone();
+    for edit in edits {
+        for target in edit.compiled_on {
+            if let Some(files) = compiled.get_mut(*target) {
+                files.insert(PathBuf::from(edit.file));
+            }
+        }
+    }
+    apply(&mut texts, edits)?;
     let mut files = Vec::new();
     for (path, text) in texts {
-        let tokens = tokens_with_strings(&text).map_err(|error| {
+        files.push(CrateFile::read(path, &text).map_err(|error| {
             Error::self_test(CHECK, "reading a planted file", vec![error.to_string()])
-        })?;
-        let place = scan::place_of(&path);
-        files.push(CrateFile {
-            path,
-            scan: scan::scan(&tokens, place),
-        });
+        })?);
     }
-    Ok(compare(inventory, &files, &compiled))
+    Ok((files, compiled))
 }
 
 /// Writes a small tree, `ironafs-os` and another crate, and proves the

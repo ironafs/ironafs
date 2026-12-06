@@ -128,13 +128,22 @@ fn exclude_with(
 fn dont_dump(memory: &mut [u8]) -> io::Result<()> {
     let address: *mut c_void = memory.as_mut_ptr().cast();
     let length: usize = memory.len();
+    // `exclude_with` passes nothing but one whole block; refusing any other
+    // length here makes the length hold at the site.
+    // TODO(#348): check-os to check the length there.
+    if length != BLOCK {
+        return Err(io::Error::other(
+            "a dont-dump range other than one 64 KiB block",
+        ));
+    }
     let advice: c_int = MADV_DONTDUMP;
     #[expect(unsafe_code, reason = "linux-dontdump")]
     // SAFETY: `madvise(2)` with `MADV_DONTDUMP` marks the pages of the range
     // to be left out of a core dump; it reads and writes no byte of them,
     // so it cannot change memory Rust sees. `address` and `length` come
     // from `memory`, an exclusive borrow of a whole 64 KiB block
-    // (`exclude_with` passes nothing else), live for the call:
+    // (`exclude_with` passes nothing else, and the length is checked
+    // above), live for the call:
     // the start is 64 KiB aligned and the length a multiple of 64 KiB, so
     // the range is page-aligned for every page size of the allowlisted
     // targets and lies inside mapped memory this process owns. A bad range
