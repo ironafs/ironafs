@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use super::{Kind, Object, RunDir, State, Unknown, down, teardown};
 use crate::cell::Failure;
 use crate::cell::runtime::tests::{FakeRun, failed, ok};
+use crate::files::Disk;
+use crate::files::tests::{Call, Fault, Faults};
 
 /// A fresh target directory for one test, private to its process.
 fn target(name: &str) -> PathBuf {
@@ -114,7 +116,8 @@ fn teardown_other_failure_is_reported_and_rest_still_run() {
     assert_eq!(
         State::load(&dir).unwrap(),
         State {
-            objects: vec![Object::Container("c2".to_owned())]
+            objects: vec![Object::Container("c2".to_owned())],
+            staging: Disk,
         }
     );
     assert!(!dir.root.join("keys").exists());
@@ -284,7 +287,8 @@ fn state_load_reads_a_pulled_base_image_as_owned() {
     assert_eq!(
         State::load(&dir).unwrap(),
         State {
-            objects: vec![Object::Pulled(BASE.to_owned())]
+            objects: vec![Object::Pulled(BASE.to_owned())],
+            staging: Disk,
         }
     );
     fs::remove_dir_all(&target).unwrap();
@@ -310,7 +314,8 @@ fn state_load_reads_an_older_digest_image_row_as_owner_unknown() {
                 Object::OwnerUnknown(BASE.to_owned()),
                 Object::Container("ironafs-cell-r1-builder".to_owned()),
                 Object::Image("ironafs-cell:r1".to_owned()),
-            ]
+            ],
+            staging: Disk,
         }
     );
     fs::remove_dir_all(&target).unwrap();
@@ -394,7 +399,8 @@ fn record_that_cannot_be_written_records_nothing() {
     assert_eq!(
         state,
         State {
-            objects: vec![Object::Container("c".to_owned())]
+            objects: vec![Object::Container("c".to_owned())],
+            staging: Disk,
         }
     );
     fs::remove_dir_all(&target).unwrap();
@@ -468,7 +474,13 @@ fn state_round_trips_every_kind_through_the_state_file() {
         format!("container c\nnetwork n\nimage ironafs-cell:r1\npulled {BASE}\nimage {BASE}\n")
     );
     assert_eq!(State::load(&dir).unwrap(), state);
-    assert_eq!(state, State { objects });
+    assert_eq!(
+        state,
+        State {
+            objects,
+            staging: Disk
+        }
+    );
     fs::remove_dir_all(&target).unwrap();
 }
 
@@ -525,5 +537,254 @@ fn teardown_removes_containers_then_networks_then_images_each_in_reverse() {
             os(&["rmi", "i1"]),
         ]
     );
+    fs::remove_dir_all(&target).unwrap();
+}
+
+/// The state file text the prior records of [`prior_through`] make.
+fn prior_text() -> String {
+    format!("container c\npulled {BASE}\n")
+}
+
+/// A keyed run directory holding a container and a pulled base image,
+/// recorded through `faults` as its first two writes.
+fn prior_through(target: &Path, faults: &Faults) -> (RunDir, State<Faults>) {
+    let dir = RunDir::create(target, "r1".to_owned()).unwrap();
+    fs::create_dir(dir.root.join("keys")).unwrap();
+    let mut state = State::with_staging(faults.clone());
+    state
+        .record(&dir, Object::Container("c".to_owned()))
+        .unwrap();
+    state.record(&dir, Object::Pulled(BASE.to_owned())).unwrap();
+    (dir, state)
+}
+
+/// The run directory's entries, sorted.
+fn entries(dir: &RunDir) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(&dir.root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The planted failure of a state write, at `path`.
+fn planted_at(path: &Path) -> Failure {
+    Failure::Io {
+        operation: "write the cell state file",
+        path: path.to_path_buf(),
+        error: "planted staging failure".to_owned(),
+    }
+}
+
+#[test]
+fn record_after_prior_records_publishes_all_of_them_before_returning() {
+    let target = target("record-after-prior");
+    let (dir, mut state) = prior_through(&target, &Faults::new());
+
+    state.record(&dir, Object::Image("i".to_owned())).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(dir.state_file()).unwrap(),
+        format!("{}image i\n", prior_text())
+    );
+    assert_eq!(State::load(&dir).unwrap(), state);
+    assert_eq!(
+        state,
+        State {
+            objects: vec![
+                Object::Container("c".to_owned()),
+                Object::Pulled(BASE.to_owned()),
+                Object::Image("i".to_owned()),
+            ],
+            staging: Disk,
+        }
+    );
+    fs::remove_dir_all(&target).unwrap();
+}
+
+/// Records an image after the prior records with `fault` on its write,
+/// and checks that the file, what loads from it and the record are as
+/// before. Returns the error and the staging log.
+#[track_caller]
+fn record_unpublished(
+    name: &str,
+    fault: Fault,
+) -> (Failure, Vec<crate::files::tests::Op>, PathBuf) {
+    let target = target(name);
+    let faults = Faults::new().fail(3, fault);
+    let (dir, mut state) = prior_through(&target, &faults);
+    let before = state.clone();
+
+    let result = state.record(&dir, Object::Image("i".to_owned()));
+
+    assert_eq!(fs::read_to_string(dir.state_file()).unwrap(), prior_text());
+    assert_eq!(State::load(&dir).unwrap(), before);
+    assert_eq!(state, before);
+    assert_eq!(entries(&dir), ["keys", "state.txt"]);
+    assert_eq!(faults.unused(), []);
+    let failure = result.unwrap_err();
+    let state_file = dir.state_file();
+    fs::remove_dir_all(&target).unwrap();
+    (failure, faults.log(), state_file)
+}
+
+#[test]
+fn record_create_failure_leaves_bytes_reload_and_memory_as_before() {
+    let (failure, log, _) = record_unpublished("record-create-fails", Fault::Create);
+
+    let create = log.iter().find(|op| op.write == 3).unwrap();
+    assert_eq!(failure, planted_at(&create.path));
+    assert_eq!(
+        log.iter()
+            .filter(|op| op.write == 3)
+            .map(|op| (op.call, op.done))
+            .collect::<Vec<_>>(),
+        [(Call::Create, false)]
+    );
+}
+
+#[test]
+fn record_write_failure_leaves_bytes_reload_and_memory_as_before() {
+    let (failure, log, _) = record_unpublished("record-write-fails", Fault::Write);
+
+    let create = log.iter().find(|op| op.write == 3).unwrap();
+    // The write's own error text is the system's, and differs by platform.
+    let Failure::Io {
+        operation, path, ..
+    } = failure
+    else {
+        panic!("{failure:?}");
+    };
+    assert_eq!(
+        (operation, path),
+        ("write the cell state file", create.path.clone())
+    );
+    assert_eq!(
+        log.iter()
+            .filter(|op| op.write == 3)
+            .map(|op| (op.call, op.done))
+            .collect::<Vec<_>>(),
+        [(Call::Create, true), (Call::Remove, true)]
+    );
+}
+
+#[test]
+fn record_rename_failure_leaves_bytes_reload_and_memory_as_before() {
+    let (failure, log, state_file) = record_unpublished("record-rename-fails", Fault::Rename);
+
+    assert_eq!(failure, planted_at(&state_file));
+    assert_eq!(
+        log.iter()
+            .filter(|op| op.write == 3)
+            .map(|op| (op.call, op.done))
+            .collect::<Vec<_>>(),
+        [
+            (Call::Create, true),
+            (Call::Rename, false),
+            (Call::Remove, true)
+        ]
+    );
+}
+
+#[test]
+fn record_whose_cleanup_fails_after_publication_keeps_the_published_object() {
+    let target = target("published-cleanup");
+    let faults = Faults::new().fail(3, Fault::RemoveAfterRename);
+    let (dir, mut state) = prior_through(&target, &faults);
+    let prior = fs::read_to_string(dir.state_file()).unwrap();
+
+    let result = state.record(&dir, Object::Image("i".to_owned()));
+
+    // The rename took effect: the file names the object.
+    assert_eq!(
+        fs::read_to_string(dir.state_file()).unwrap(),
+        format!("{prior}image i\n")
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(State::load(&dir).unwrap(), state);
+    assert_eq!(faults.unused(), [(3, Fault::RemoveAfterRename)]);
+    assert!(faults.log().iter().all(|op| op.call != Call::Remove));
+    fs::remove_dir_all(&target).unwrap();
+}
+
+/// Two containers recorded through `faults`, the second of which teardown
+/// fails to remove.
+fn two_containers(target: &Path, faults: &Faults) -> (RunDir, State<Faults>, FakeRun) {
+    let dir = RunDir::create(target, "r1".to_owned()).unwrap();
+    fs::create_dir(dir.root.join("keys")).unwrap();
+    let mut state = State::with_staging(faults.clone());
+    for name in ["c1", "c2"] {
+        state
+            .record(&dir, Object::Container(name.to_owned()))
+            .unwrap();
+    }
+    let mut run = FakeRun::strict();
+    run.script("remove container", failed(1, b"Error: device busy\n"));
+    run.script("remove container", ok(b""));
+    (dir, state, run)
+}
+
+/// The removal failure [`two_containers`] scripts.
+fn busy() -> Failure {
+    Failure::Step {
+        name: "remove container",
+        code: Some(1),
+        detail: "Error: device busy".to_owned(),
+    }
+}
+
+#[test]
+fn teardown_rewrite_that_is_not_published_keeps_the_old_record_and_reports_it() {
+    let target = target("rewrite-unpublished");
+    let faults = Faults::new().fail(3, Fault::Rename);
+    let (dir, state, mut run) = two_containers(&target, &faults);
+
+    let result = teardown(&mut run, &dir, &state);
+
+    assert_eq!(
+        result,
+        Err(Failure::Teardown(vec![
+            busy(),
+            planted_at(&dir.state_file())
+        ]))
+    );
+    // The rewrite was not published: the old record, naming both, stays.
+    assert_eq!(
+        fs::read_to_string(dir.state_file()).unwrap(),
+        "container c1\ncontainer c2\n"
+    );
+    assert!(!dir.root.join("keys").exists());
+    assert_eq!(faults.unused(), []);
+
+    // A later teardown finds c1 already gone and removes c2.
+    run.script("remove container", ok(b""));
+    run.script(
+        "remove container",
+        failed(1, b"Error: No such container: c1\n"),
+    );
+    assert_eq!(
+        down(&mut run, &target, Unknown::Keep),
+        Ok(Some("r1".to_owned()))
+    );
+    assert!(!dir.root.exists());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn teardown_rewrite_attempts_no_cleanup_after_publication() {
+    let target = target("rewrite-published");
+    let faults = Faults::new().fail(3, Fault::RemoveAfterRename);
+    let (dir, state, mut run) = two_containers(&target, &faults);
+
+    let result = teardown(&mut run, &dir, &state);
+
+    assert_eq!(result, Err(Failure::Teardown(vec![busy()])));
+    assert_eq!(
+        fs::read_to_string(dir.state_file()).unwrap(),
+        "container c2\n"
+    );
+    assert_eq!(faults.unused(), [(3, Fault::RemoveAfterRename)]);
+    assert!(faults.log().iter().all(|op| op.call != Call::Remove));
     fs::remove_dir_all(&target).unwrap();
 }

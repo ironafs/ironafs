@@ -15,6 +15,7 @@ use crate::args::CellCommand;
 use crate::cell::archive::tests::fixture_definition;
 use crate::cell::definition::{Definition, parse};
 use crate::cell::pin::tests::{AMD64, ARM64, script_pin};
+use crate::files::Disk;
 use crate::metadata::Workspace;
 
 fn step_failure(name: &'static str) -> Failure {
@@ -419,13 +420,17 @@ fn pin_with_failed_start(
     let workspace = workspace(&scratch, Some(&committed()));
     let mut started = None;
 
-    let result = pin_command(&workspace, || {
-        Ok(|dir: &Path| -> Result<FakeRun, Failure> {
-            started = Some(dir.to_path_buf());
-            sabotage(dir);
-            Err(not_started())
-        })
-    });
+    let result = pin_command(
+        &workspace,
+        || {
+            Ok(|dir: &Path| -> Result<FakeRun, Failure> {
+                started = Some(dir.to_path_buf());
+                sabotage(dir);
+                Err(not_started())
+            })
+        },
+        Disk,
+    );
 
     (result, started.unwrap(), scratch)
 }
