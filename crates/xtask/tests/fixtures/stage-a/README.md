@@ -162,19 +162,42 @@ and a `run_receipt.json`. The receipt cites the SHA-256 of each file's
 exact bytes and accounts for planned and discovered phases. Preserve the
 original source bytes and add the new files to the next pinned archive.
 
-For held-run intake supply `ci_at_base` and `ci_equivalence_index` refs to
-the actual event-base CI bytes and archived reviewed equivalence registry.
-The receipt cites the matching row in `equivalent-revisions-r3.json` and
-the packet's verified recheck and both review receipts. Supply `held_run`
-with the held-run input fields from the design except `run`,
+For a packet using CI equivalence, supply `ci_at_base` and
+`ci_equivalence_index` refs to the actual event-base CI bytes and archived
+reviewed equivalence registry. The receipt cites the matching row in
+`equivalent-revisions-r3.json` and the packet's recheck and both review
+receipts. A pinned-path packet has `ci_equivalence: null` and uses neither
+request field. Either CI path can use held-run evidence.
+
+Supply `held_run` with the held-run input fields from the design except `run`,
 `dispatch_receipt`, and `deciding_jobs`, which the collector supplies. For
 each evidenced deciding job, add `held_checkout` to its `jobs` binding.
 Give `checkout_step_number`, `event_payload` (whole original event),
 `checkout_log` (line range evidence in the primary checkout step), and
-`driver_checkout` (line range citing the pre-fixture capture). The collector
-writes a separate `held-run-evidence.json` bound to the frozen dispatch
-receipt. If held evidence fails to bind, retain the ordinary run receipt
-and comparisons for review.
+`driver_checkout` (line range citing the pre-fixture capture). These log
+references and the complete `runner_log` step range address the same
+original GitHub job log. Its manifest `source` binds `run_id`, `attempt`,
+`job_id`, the original download request, and `steps` as `{number, locator}`
+rows with distinct, ordered, nonoverlapping ranges.
+
+For each original API response, its manifest `source.request` cites the
+retained request record, which gives `endpoint`, `query`, and the complete
+`response` reference. Page request records also give `next_page`, with
+null for the terminal page. For a ZIP member use `source.members` keyed
+by exact member name. Bind later-attempt pending and review responses in
+their source metadata with `attempt` and the matching `run_api` ref.
+The pending-observation time source binds `observed_utc`, `run_api` and
+`pending_deployments` at capture. Keep the manifest-listed settings
+read-backs, synchronization measurements, and rehearsal records with
+the original release evidence. The collector accepts the literal Stage A
+workflow matrix forms and a rehearsal with a matching matrix and no-op
+shell steps.
+
+The collector writes `held-run-evidence.json` only after verifying the
+complete original bindings, including request scope and pagination,
+dispatch and release order, and later-attempt non-execution. If held
+evidence fails to bind, retain the ordinary run receipt and comparisons
+for review.
 
 At the authorization read-back, the collector records the time against the
 original response bytes. Pass an archive-relative complete response path

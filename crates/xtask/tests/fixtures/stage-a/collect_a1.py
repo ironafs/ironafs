@@ -5,7 +5,6 @@
 
 from dataclasses import dataclass
 from datetime import timedelta
-import hashlib
 from io import BytesIO
 import json
 from pathlib import Path, PurePosixPath
@@ -25,7 +24,7 @@ from records import (
 
 ARCHIVE_LIMIT = 64 * 1024 * 1024
 WORKFLOW = ".github/workflows/stage-a.yml"
-HELD_ADOPTED_UTC = "2026-12-06T18:38:15Z"
+HELD_ADOPTED_UTC = "2026-12-06T18:38:05.109Z"
 CHECKOUT_ACTION = "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 CAPTURE_STEP = "Capture original event and pre-fixture checkout"
 MEASUREMENT_STEPS = {"Run reviewed manifests for this runner and context", "Run reviewed manifests in the legacy C runtime"}
@@ -108,12 +107,14 @@ class Archive:
         if digest(raw) != expected_sha256:
             raise FixtureError("archive manifest digest mismatch")
         self.files = {}
+        self.metadata = {}
         for row in json.loads(raw.decode("utf-8"), object_pairs_hook=strict_object)["files"]:
             name = archive_path(row["archive_path"])
             if (name in self.files or not match(row["sha256"], SHA) or type(row["size"]) is not int
                     or row["size"] < 0):
                 raise FixtureError("invalid archive manifest entry")
             self.files[name] = row["sha256"], row["size"]
+            self.metadata[name] = row
 
     def bytes(self, reference):
         closed(reference, REFERENCE_FIELDS)
@@ -163,6 +164,15 @@ class Archive:
             else:
                 raise FixtureError("unresolved JSON pointer")
         return value
+
+    def source(self, reference):
+        self.bytes(reference)
+        source = self.metadata[archive_path(reference["path"])].get("source", {})
+        if reference["member"]:
+            source = source.get("members", {}).get(reference["member"], {})
+        if not isinstance(source, dict):
+            raise FixtureError("invalid original archive source metadata")
+        return source
 
     def log_records(self, reference):
         for index, line in self.text_lines(reference):
@@ -561,46 +571,6 @@ def jobs_for_attempt(archive, pages, run):
     return jobs, references
 
 
-def page_responses(archive, pages):
-    if not isinstance(pages, list) or not pages:
-        raise FixtureError("missing held-run response pages")
-    ordered = {}
-    for row in pages:
-        closed(row, {"page", "response"})
-        number = id_value(row["page"])
-        if number in ordered:
-            raise FixtureError("duplicate held-run response page")
-        archive.json(row["response"], whole=True)
-        ordered[number] = row["response"]
-    if set(ordered) != set(range(1, len(pages) + 1)):
-        raise FixtureError("held-run response pages contain a gap")
-    return [ordered[number] for number in sorted(ordered)]
-
-
-def merge_evidence(archive, receipt, packet):
-    ref = receipt["held_merge_object"]
-    if ref["locator"] != "":
-        raise FixtureError("expected the whole held merge body")
-    raw = archive.bytes(ref)
-    merge = hashlib.sha1(f"commit {len(raw)}\0".encode("ascii") + raw).hexdigest()
-    headers = raw.split(b"\n\n", 1)[0].splitlines()
-    trees = [line[5:].decode("ascii") for line in headers if line.startswith(b"tree ")]
-    parents = [line[7:].decode("ascii") for line in headers if line.startswith(b"parent ")]
-    if (merge != receipt["held_merge_sha"] or trees != [packet["expected_checkout_tree"]]
-            or len(parents) != 2 or parents != packet["expected_checkout_parents"]
-            or not all(match(value, COMMIT) for value in (*trees, *parents)) or parents[0] != A1_PR_BASE):
-        raise FixtureError("held merge does not match the approved tree and ordered parents")
-    return merge, trees[0], parents
-
-
-def pending_observation(archive, value):
-    closed(value, {"run_api", "pending_deployments", "observed_utc", "observed_utc_source"})
-    utc_key(value["observed_utc"])
-    archive.json(value["run_api"], whole=True)
-    archive.json(value["pending_deployments"], whole=True)
-    archive.bytes(value["observed_utc_source"])
-
-
 def original_event_fields(event, repository):
     pull = event["pull_request"]
     base, head = pull["base"], pull["head"]
@@ -613,16 +583,70 @@ def original_event_fields(event, repository):
             "workflow_ref": f"{repository}/{WORKFLOW}@refs/pull/308/merge"}
 
 
-def deciding_checkout(archive, group, expected):
+def bind_checkout_source(archive, key, job, runner_log, row, primary, capture):
+    from held_validation import interval, original_request
+
+    def extent(locator):
+        result = re.fullmatch(r"L([1-9][0-9]{0,8})-L([1-9][0-9]{0,8})", locator)
+        if result is None or int(result[1]) > int(result[2]):
+            raise FixtureError("checkout source does not name an exact step line range")
+        return int(result[1]), int(result[2])
+
+    full = {**runner_log, "member": runner_log["member"] or "", "locator": ""}
+    source = archive.source(full)
+    if (source.get("run_id"), source.get("attempt"), source.get("job_id")) != (
+        key["run_id"], key["attempt"], key["job_id"],
+    ):
+        raise FixtureError("checkout source is not the actual run, attempt and job log")
+    endpoint = f"/repos/{key['repository']}/actions/jobs/{key['job_id']}/logs"
+    original_request(archive, full, endpoint, {})
+    ranges = {}
+    for step in source["steps"]:
+        closed(step, {"number", "locator"})
+        number = id_value(step["number"])
+        if number in ranges or not any(item["number"] == number for item in job["steps"]):
+            raise FixtureError("checkout source has ambiguous API step ranges")
+        ranges[number] = extent(step["locator"])
+    ordered = [ranges[number] for number in sorted(ranges)]
+    if any(left[1] >= right[0] for left, right in zip(ordered, ordered[1:])):
+        raise FixtureError("checkout source step ranges overlap or are reversed")
+    for step, citation in ((primary, row["checkout_log"]), (capture, row["driver_checkout"]),
+                           (key["step_number"], runner_log)):
+        if ((citation["member"] or "") != full["member"]
+                or not all(citation[field] == full[field] for field in ("path", "sha256"))):
+            raise FixtureError("checkout source is not the original deciding job log")
+        start, end = extent(citation["locator"])
+        limits = ranges.get(step)
+        if not limits or not limits[0] <= start <= end <= limits[1]:
+            raise FixtureError("checkout source is outside its bound primary, capture or measurement step")
+        if step == key["step_number"] and (start, end) != limits:
+            raise FixtureError("measurement source does not contain the complete bound step")
+        steps = [item for item in job["steps"] if item["number"] == step]
+        if len(steps) != 1 or not steps[0].get("started_at") or not steps[0].get("completed_at"):
+            raise FixtureError("checkout source has no unique timed API step")
+        bounds = steps[0]
+        low = interval(bounds["started_at"])[0]
+        high = interval(bounds["completed_at"])[1]
+        for _, line in archive.text_lines(citation):
+            try:
+                stamp = interval(line.split(b" ", 1)[0].decode("ascii"))[0]
+            except ValueError as error:
+                raise FixtureError("checkout source line lacks an original GitHub timestamp") from error
+            if not low <= stamp < high:
+                raise FixtureError("checkout source line is outside the bound API step time")
+    for number in (primary, capture):
+        if not any(step["number"] == number and step.get("conclusion") == "success" for step in job["steps"]):
+            raise FixtureError("primary checkout or pre-fixture capture did not succeed")
+
+
+def deciding_checkout(archive, group, expected, delivered, payloads):
     key, logs, binding, job, hosted = group
     row = closed(binding["held_checkout"], {"checkout_step_number", "event_payload", "checkout_log", "driver_checkout"})
     primary = min(step["number"] for step in job["steps"] if step["name"] == CHECKOUT_ACTION)
     capture = min(step["number"] for step in job["steps"] if step["name"] == CAPTURE_STEP)
     if id_value(row["checkout_step_number"]) != primary or not primary < capture < key["step_number"]:
         raise FixtureError("evidence does not identify the primary checkout and pre-fixture capture")
-    for field in ("checkout_log", "driver_checkout"):
-        if not match(row[field]["locator"], r"L[1-9][0-9]*-L[1-9][0-9]*"):
-            raise FixtureError("checkout source must locate the original log lines")
+    bind_checkout_source(archive, key, job, binding["runner_log"], row, primary, capture)
     merge, tree, parents = expected
     fetched = [m.group(1).decode("ascii") for _, line in archive.text_lines(row["checkout_log"])
                if b" fetch " in line
@@ -636,9 +660,11 @@ def deciding_checkout(archive, group, expected):
     matrix = closed(driver["matrix"], {"runner", "context", "entry", "git_variant"})
     event_bytes = archive.bytes(row["event_payload"])
     event = archive.json(row["event_payload"], whole=True)
+    delivery, operator = delivered
     phase = logs.get("checkout")
     if (driver["event_sha256"] != digest(event_bytes)
-            or original_event_fields(event, key["repository"]) != driver["event"]
+            or original_event_fields(event, key["repository"]) != driver["event"] or driver["event"] != delivery
+            or id_value(event["sender"]["id"]) != operator
             or [driver["github_sha"], driver["checkout_sha"], driver["checkout_tree"], driver["checkout_parents"]]
                != [merge, merge, tree, parents]
             or phase is None or any(driver[field] != phase.value[field] for field in HEADERS["checkout"])
@@ -646,57 +672,34 @@ def deciding_checkout(archive, group, expected):
             or job["name"] != a1_job_name(driver["provenance"]["job"], matrix["runner"], matrix["context"],
                                          matrix["entry"], matrix["git_variant"])):
         raise FixtureError("pre-fixture evidence does not corroborate the deciding checkout")
+    selected = [logged.value["planned_phase_key"] for slot, logged in logs.items()
+                if isinstance(slot, tuple) and slot[0] == "selection_used"]
+    if not selected or any(payloads.get(stable_json(plan)) != driver["provenance"]["payload_sha256"] for plan in selected):
+        raise FixtureError("deciding checkout payload does not bind its approved planned phases")
     return {"job_id": key["job_id"], **row}
 
 
-def held_run_evidence(archive, run, api, receipt_ref, receipt, packet, inputs, groups):
+def held_run_evidence(archive, run, api, api_ref, receipt_ref, receipt, packet, inputs, groups, workflow_ref,
+                      job_pages, jobs, collected_jobs):
+    from held_validation import commit_object, verified_held_sources
+
     closed(inputs, {"dispatch_log_entry", "settings", "clock", "workflow_run_pages", "latest_run", "later_attempts",
                     "authorization", "fresh_pending", "deployment_review"})
-    if run["attempt"] != 1 or utc_key(api["created_at"]) < utc_key(HELD_ADOPTED_UTC) or receipt is None:
-        raise FixtureError("held evidence requires a post-adoption attempt-one dispatch receipt")
+    if run["attempt"] != 1 or receipt is None:
+        raise FixtureError("held evidence requires an attempt-one dispatch receipt")
     if utc_key(receipt["created_utc"]) != utc_key(api["created_at"]):
         raise FixtureError("held receipt creation time differs from the archived API run")
-    expected = merge_evidence(archive, receipt, packet)
-    journal = archive.json(inputs["dispatch_log_entry"], whole=True)
-    if (journal["kind"] != "dispatch_log_entry" or journal["run"] != run or journal["dispatch_receipt"] != receipt_ref
-            or journal["held_merge_sha"] != expected[0] or journal["created_utc"] != receipt["created_utc"]):
-        raise FixtureError("held journal does not bind the same immutable receipt and merge")
-    for field, kind in (("settings", "dispatch_settings"), ("clock", "dispatch_clock")):
-        value = archive.json(inputs[field], whole=True)
-        if value["kind"] != kind or value["run_id"] != run["run_id"] or value["attempt"] != 1:
-            raise FixtureError("held settings or clock evidence belongs to another attempt")
-    page_responses(archive, inputs["workflow_run_pages"])
-    latest = archive.json(inputs["latest_run"], whole=True)
-    if latest["id"] != run["run_id"]:
-        raise FixtureError("latest-run response belongs to another run")
-    seen = set()
-    for later in inputs["later_attempts"]:
-        closed(later, {"attempt", "run_api", "jobs_pages", "pending_deployments", "review_history"})
-        attempt = id_value(later["attempt"])
-        response = archive.json(later["run_api"], whole=True)
-        if attempt <= 1 or attempt in seen or response["id"] != run["run_id"] or response["run_attempt"] != attempt:
-            raise FixtureError("ambiguous later-attempt evidence")
-        seen.add(attempt)
-        jobs_for_attempt(archive, page_responses(archive, later["jobs_pages"]), {**run, "attempt": attempt})
-        archive.json(later["pending_deployments"], whole=True)
-        archive.json(later["review_history"], whole=True)
-    latest_attempt = id_value(latest["run_attempt"])
-    if len(seen) != latest_attempt - 1 or any(attempt > latest_attempt for attempt in seen):
-        raise FixtureError("held evidence does not account for all later attempts")
-    authorization = closed(inputs["authorization"], {"comment", "readback"})
-    readback = closed(authorization["readback"], {"observed_utc", "source"})
-    capture = checked_record(archive.json(readback["source"], whole=True), "held_authorization_readback",
-                             {"observed_utc", "comment_id", "comment"})
-    comment = archive.json(authorization["comment"], whole=True)
-    utc_key(capture["observed_utc"])
-    if (capture["comment"] != authorization["comment"] or capture["comment_id"] != id_value(comment["id"])
-            or capture["observed_utc"] != readback["observed_utc"]):
-        raise FixtureError("authorization source does not establish the read-back")
-    pending_observation(archive, inputs["fresh_pending"])
-    review = closed(inputs["deployment_review"], {"history", "approval"})
-    if not review["approval"].startswith("/") or review["history"]["locator"] != "":
-        raise FixtureError("owner approval must select a row in the original review history")
-    archive.json({**review["history"], "locator": review["approval"]})
+    expected = commit_object(archive, receipt["held_merge_object"])
+    merge, tree, parents = expected
+    if (merge != receipt["held_merge_sha"] or tree != packet["expected_checkout_tree"]
+            or parents != packet["expected_checkout_parents"] or parents != [A1_PR_BASE, api["head_sha"]]):
+        raise FixtureError("held merge does not match the approved tree and ordered parents")
+    delivery, payloads = verified_held_sources(archive, inputs, run, api, api_ref, receipt, receipt_ref, packet, workflow_ref,
+                                              job_pages, jobs, A1_PR_BASE)
+    for job_id, job in jobs.items():
+        if job_id not in collected_jobs and any(step["name"] in MEASUREMENT_STEPS and step.get("conclusion") != "skipped"
+                                                for step in job.get("steps", [])):
+            raise FixtureError("measurement job has no bound source log")
     deciding = {}
     for group in groups.values():
         phase_key, logs = group[:2]
@@ -704,7 +707,7 @@ def held_run_evidence(archive, run, api, receipt_ref, receipt, packet, inputs, g
             job_id = phase_key["job_id"]
             if job_id in deciding:
                 raise FixtureError("one matrix child has conflicting deciding phases")
-            deciding[job_id] = deciding_checkout(archive, group, expected)
+            deciding[job_id] = deciding_checkout(archive, group, expected, delivery, payloads)
     ordered = {**inputs, "later_attempts": evidence_order(inputs["later_attempts"]),
                "workflow_run_pages": evidence_order(inputs["workflow_run_pages"])}
     return evidence("held_run_evidence", run=run, dispatch_receipt=receipt_ref, **ordered,
@@ -765,6 +768,11 @@ def collect(root, manifest_sha256, request_path, output, compare):
     api = archive.json(request["run_api"], whole=True)
     if api["event"] != "pull_request" or api["path"].split("@", 1)[0] != WORKFLOW:
         raise FixtureError("not the Stage A measurement workflow")
+    try:
+        created = utc_key(api.get("created_at"))
+    except ValueError as error:
+        raise FixtureError("the archived API run requires a valid created_at in UTC") from error
+    held_path = created >= utc_key(HELD_ADOPTED_UTC)
     run = {"repository": api["repository"]["full_name"], "workflow": "a1",
            "run_id": id_value(api["id"]), "attempt": id_value(api["run_attempt"])}
     for field in ("workflow_at_head", "method"):
@@ -784,8 +792,10 @@ def collect(root, manifest_sha256, request_path, output, compare):
         for field in ("selection_index", "frozen_manifest"):
             if packet[field] != request[field]:
                 raise FixtureError("archive input differs from the dispatch packet")
-        if {"ci_equivalence_index", "ci_at_base"} & optional:
+        if packet["ci_equivalence"] is not None or {"ci_equivalence_index", "ci_at_base"} & optional:
             try:
+                if packet["ci_equivalence"] is None or not {"ci_equivalence_index", "ci_at_base"} <= optional:
+                    raise FixtureError("CI-equivalence sources do not match the packet's selected CI path")
                 ci_sources = ci_equivalence_sources(archive, packet, request["ci_equivalence_index"], request["ci_at_base"])
             except (ValueError, KeyError, TypeError, OSError) as error:
                 ci_error = error
@@ -920,9 +930,11 @@ def collect(root, manifest_sha256, request_path, output, compare):
     if ci_error is not None:
         raise ci_error
     if request.get("held_run") is not None:
-        if not ci_sources:
-            raise FixtureError("held run requires the reviewed event-base CI-equivalence citation")
-        held = held_run_evidence(archive, run, api, request["dispatch_receipt"], dispatch, packet, request["held_run"], groups)
+        if not held_path:
+            raise FixtureError("held evidence requires a post-adoption run")
+        held = held_run_evidence(archive, run, api, request["run_api"], request["dispatch_receipt"], dispatch, packet,
+                                 request["held_run"], groups, request["workflow_at_head"], request["jobs_pages"], jobs,
+                                 collected_jobs)
         write_record(archive, output, "held-run-evidence.json", held)
     return receipt
 

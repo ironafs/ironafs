@@ -5,7 +5,6 @@
 
 from itertools import product
 from pathlib import Path
-import re
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -31,20 +30,15 @@ class CandidateTests(unittest.TestCase):
         self.assertNotIn(b"&& false", active)
         self.assertNotIn(b"needs:", active)
 
+    def matrix_children(self, workflow):
+        from workflow_matrix import workflow_children
+
+        return {(job, *(matrix[axis] for axis in ("runner", "context", "entry", "git_variant")))
+                for job, matrix in workflow_children(workflow.encode())}
+
     def test_matrix_has_one_child_per_required_entry_point_and_variant(self):
         workflow = (HERE / "a1-measurement.yml").read_text()
-        jobs = dict(re.findall(r"^  ([a-z][a-z-0-9]+):\n(.*?)(?=^  [a-z][a-z-0-9]+:\n|\Z)",
-                               workflow.split("\njobs:\n")[1], re.M | re.S))
-        actual = set()
-        for key, block in jobs.items():
-            axes = []
-            for axis in ("runner", "context", "entry", "git_variant"):
-                values = re.search(rf"^        {axis}: \[([^\]]+)\]", block, re.M)
-                self.assertIsNotNone(values, (key, axis))
-                axes.append([part.strip() for part in values[1].split(",")])
-            if key == "glibc-2-28":
-                self.assertIn("exclude:\n          - context: glibc-2-28-fuse\n            entry: rustdoc", block)
-            actual.update((key, *row) for row in product(*axes) if row[1:3] != ("glibc-2-28-fuse", "rustdoc"))
+        actual = self.matrix_children(workflow)
 
         variants = ("global", "xdg", "explicit")
         runners = ("ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-26.04", "ubuntu-26.04-arm")
@@ -60,6 +54,29 @@ class CandidateTests(unittest.TestCase):
                     | set(product(("glibc-2-28",), runners[:2], ("glibc-2-28-fuse",), h2[:1], variants)))
         self.assertEqual(actual, expected)
         self.assertEqual(len(actual), 249)
+
+    def test_matrix_detects_additional_glibc_include_and_exclude(self):
+        workflow = (HERE / "a1-measurement.yml").read_text()
+        expected = self.matrix_children(workflow)
+        extra_exclude = workflow.replace("        include:\n", "          - context: glibc-2-28\n            entry: rustdoc\n        include:\n")
+        removed = ("glibc-2-28", "ubuntu-24.04", "glibc-2-28", "rustdoc", "global")
+        self.assertIn(removed, expected)
+        self.assertNotIn(removed, self.matrix_children(extra_exclude))
+        inserted = workflow.replace("        include:\n", "        include:\n          - runner: ubuntu-24.04\n"
+                                    "            context: glibc-2-28-fuse\n            entry: rustdoc\n"
+                                    "            git_variant: global\n            image: test-image\n")
+        self.assertIn(("glibc-2-28", "ubuntu-24.04", "glibc-2-28-fuse", "rustdoc", "global"),
+                      self.matrix_children(inserted))
+
+    def test_held_admission_rejects_a_quoted_environment_override(self):
+        from workflow_matrix import verify_admission
+
+        workflow = (HERE / "a1-measurement.yml").read_bytes()
+        verify_admission(workflow, A1_PR_BASE)
+        changed = workflow.replace(b"    environment: stage-a-282\n",
+                                   b'    environment: stage-a-282\n    "environment": unprotected\n', 1)
+        with self.assertRaisesRegex(FixtureError, "job property"):
+            verify_admission(changed, A1_PR_BASE)
 
     def test_candidates_reproduce_exact_manifest_bytes_for_distinct_phases(self):
         slots = [("native-workspace", "ubuntu-24.04", "workspace", "rustdoc", "xdg"),

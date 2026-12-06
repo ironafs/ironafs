@@ -257,33 +257,48 @@ class CollectionTests(unittest.TestCase):
         self.files.append({"archive_path": name, "sha256": digest(data), "size": len(data)})
         return {"path": name, "member": "", "locator": "", "sha256": digest(data)}
 
-    def prepare(self, mutate=lambda _log: None, held_run=False):
+    def prepare(self, mutate=lambda _log: None, held_run=False, held_mutation=None, pinned=False):
         repo = "example/ironafs"
         workflow, run_id, runner = ".github/workflows/stage-a.yml", 15, "ubuntu-24.04"
         context, entry, phase_asset = "workspace", "rustdoc", "private-material"
         identity = {"kind": "baseline", "key": [runner, context, entry, "global", phase_asset]}
-        commit = f"tree {TREE}\nparent {BASE}\nparent {HEAD}\n\nfixture\n".encode()
+        from held_test_fixture import api as held_api, requested, stage_input, workflow as held_workflow
+
+        ancestry = f"tree {TREE}\nparent {BASE}\n\nfixture head\n".encode()
+        head = sha1(f"commit {len(ancestry)}\0".encode() + ancestry).hexdigest() if held_run else HEAD
+        commit = f"tree {TREE}\nparent {BASE}\nparent {head}\n\nfixture\n".encode()
         merge = sha1(f"commit {len(commit)}\0".encode() + commit).hexdigest() if held_run else MERGE
-        api = self.archive("run.json", {"id": run_id, "run_attempt": 1, "event": "pull_request", "path": workflow,
-                                        "repository": {"full_name": repo}, "created_at": "2026-12-06T18:38:15Z"})
+        endpoint = f"/repos/{repo}/actions/runs/{run_id}/attempts/1"
+        run_api = held_api(repo, run_id, head)
+        if held_mutation == "missing_created_at":
+            del run_api["created_at"]
+        elif held_mutation == "malformed_created_at":
+            run_api["created_at"] = "2026-12-06T18:38:05.109"
+        api = requested(self, "run.json", run_api, endpoint) if held_run else self.archive("run.json", run_api)
         job = {"id": 25, "run_id": run_id, "run_attempt": 1, "labels": [runner],
                "name": "native-workspace (ubuntu-24.04, workspace, rustdoc, global)", "started_at": "2026-12-06T19:34:00Z",
                "completed_at": "2026-12-06T19:45:00Z", "steps": [
-                   {"number": 2, "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"},
+                   {"number": 2, "conclusion": "success", "started_at": "2026-12-06T19:34:05Z",
+                    "completed_at": "2026-12-06T19:34:15Z", "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"},
                    {"number": 3, "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"},
-                   {"number": 4, "name": "Capture original event and pre-fixture checkout"},
-                   {"number": 5, "name": "Run reviewed manifests for this runner and context", "conclusion": "success"},
+                   {"number": 4, "conclusion": "success", "started_at": "2026-12-06T19:34:19Z",
+                    "completed_at": "2026-12-06T19:34:24Z", "name": "Capture original event and pre-fixture checkout"},
+                   {"number": 5, "started_at": "2026-12-06T19:34:30Z",
+                    "completed_at": "2026-12-06T19:36:00Z", "name": "Run reviewed manifests for this runner and context", "conclusion": "success"},
                ]}
-        page = self.archive("jobs.json", {"total_count": 1, "jobs": [job]})
+        jobs = {"total_count": 1, "jobs": [job]}
+        page = requested(self, "jobs.json", jobs, f"{endpoint}/jobs", {"page": 1}) if held_run else self.archive("jobs.json", jobs)
+        workflow_bytes = held_workflow(BASE) if held_run else (HERE / "a1-measurement.yml").read_bytes()
+        payload_sha = digest(stable_json({workflow: digest(workflow_bytes)})) if held_run else "a" * 64
         trusted = {
-            "repository": repo, "pull_request": "308", "base": BASE, "head": HEAD, "checkout": merge,
+            "repository": repo, "pull_request": "308", "base": BASE, "head": head, "checkout": merge,
             "runner": runner, "architecture": "x86_64", "job": "native-workspace", "run_id": str(run_id), "attempt": "1",
-            "step": "run-reviewed-manifests", "payload_sha256": "a" * 64, "initiator": "owner", "operator": "github-actions",
+            "step": "run-reviewed-manifests", "payload_sha256": payload_sha, "initiator": "owner", "operator": "github-actions",
         }
         held = self.archive("hosted.json", {"provenance": trusted, "context": context, "image_version": "20261206.1"})
         plan = self.archive("plan.md", b"synthetic plan fixture\n")
         method = self.archive("compare.py", (HERE / "compare.py").read_bytes())
-        workflow_ref = self.archive("stage-a.yml", (HERE / "a1-measurement.yml").read_bytes())
+        workflow_ref = self.archive("stage-a.yml", workflow_bytes)
         selections, markers = [], []
         for index, phase in enumerate(PHASES, start=1):
             subrun = f"{index:020x}"
@@ -319,10 +334,10 @@ class CollectionTests(unittest.TestCase):
                     "observed_utc": STAMP, "assets": assets, "attempted_paths": probe.attempted_paths(layout)}
             self.log.extend([
                 evidence("checkout", **binding, provenance=trusted, github_sha=merge, checkout_sha=merge,
-                         checkout_tree=TREE, checkout_parents=[BASE, HEAD],
+                         checkout_tree=TREE, checkout_parents=[BASE, head],
                          event={"name": "pull_request", "action": "reopened", "repository": repo, "pull_request": 308,
                                 "head_ref": "measure/282-stage-a", "base_ref": "main", "head_repository": repo,
-                                "base_repository": repo, "pr_head": HEAD, "event_base": BASE,
+                                "base_repository": repo, "pr_head": head, "event_base": BASE,
                                 "workflow_ref": f"{repo}/{workflow}@refs/pull/308/merge"}),
                 used,
                 evidence("phase_start", **binding, started_utc=start),
@@ -346,69 +361,12 @@ class CollectionTests(unittest.TestCase):
             "jobs": [{"job_api": {**page, "locator": "/jobs/0"}, "runner_log": log, "hosted_job": held, "step_number": 5}],
         }
         if held_run:
-            self.add_held_inputs(inputs, repo, run_id, merge, commit)
+            stage_input(self, inputs, repo, run_id, head, BASE, TREE, merge, commit, ancestry, held_mutation, pinned)
         request = self.root / "request.json"
         request.write_bytes(evidence_json(inputs))
         manifest = stable_json({"files": self.files})
         (self.root / "MANIFEST.json").write_bytes(manifest)
         return digest(manifest), request
-
-    def add_held_inputs(self, inputs, repo, run_id, merge, commit):
-        run_key = {"repository": repo, "workflow": "a1", "run_id": run_id, "attempt": 1}
-        ci = self.archive("ci-at-base.yml", b"fixture CI bytes\n")
-        review = self.archive("equivalent.md", b"fixture recheck\n")
-        gl, ds = [self.archive(f"{name}.json", {"reviewer": name}) for name in ("gl", "ds")]
-
-        def citation(ref):
-            return {"citation": ref["path"], "sha256": ref["sha256"]}
-
-        registry = self.archive("equivalent-revisions-r3.json", {"equivalent_revisions": [{
-            "base_commit": BASE, "ci_yml_sha256": ci["sha256"], "recheck": citation(review),
-            "receipts": [citation(gl), citation(ds)],
-        }]})
-        packet = self.archive("packet.json", evidence(
-            "dispatch_packet", workflow="a1", selection_index=inputs["selection_index"], frozen_manifest=inputs["frozen_manifest"],
-            expected_checkout_tree=TREE, expected_checkout_parents=[BASE, HEAD],
-            ci_equivalence={"recheck": review, "family_review_approvals": [gl, ds]},
-        ))
-        created = "2026-12-06T18:38:15Z"
-        dispatch = self.archive("dispatch.json", evidence(
-            "dispatch_receipt", run=run_key, packet=packet, held_merge_sha=merge,
-            held_merge_object=self.archive("merge.object", commit), created_utc=created,
-        ))
-        journal = self.archive("journal.json", evidence("dispatch_log_entry", run=run_key, dispatch_receipt=dispatch,
-                                                        held_merge_sha=merge, created_utc=created))
-        payload = self.archive("event.json", {"action": "reopened", "number": 308, "repository": {"full_name": repo},
-            "pull_request": {"number": 308, "base": {"sha": BASE, "ref": "main", "repo": {"full_name": repo}},
-                             "head": {"sha": HEAD, "ref": "measure/282-stage-a", "repo": {"full_name": repo}}}})
-        checkout = self.archive("checkout.log", f"/usr/bin/git fetch origin +{merge}:refs/remotes/pull/308/merge\n".encode())
-        raw = next(row for row in self.log if row["kind"] == "checkout")
-        driver = evidence("driver_checkout", **{k: v for k, v in raw.items() if k not in ("kind", "schema_version", "phase", "subrun_id")},
-                          event_sha256=payload["sha256"], matrix={"runner": "ubuntu-24.04", "context": "workspace",
-                                                                  "entry": "rustdoc", "git_variant": "global"})
-        driver_ref = self.archive("capture.log", EVIDENCE_PREFIX.encode() + stable_json(driver))
-        inputs["jobs"][0]["held_checkout"] = {"checkout_step_number": 2, "event_payload": payload,
-            "checkout_log": {**checkout, "locator": "L1-L1"}, "driver_checkout": {**driver_ref, "locator": "L1-L1"}}
-        latest = self.archive("latest.json", {"id": run_id, "run_attempt": 2})
-        jobs2 = self.archive("jobs2.json", {"total_count": 0, "jobs": []})
-        pending = self.archive("pending.json", [])
-        history = self.archive("history.json", [{"state": "approved"}])
-        comment = self.archive("comment.json", {"id": 31})
-        observed = "2026-12-06T18:40:00Z"
-        readback = self.archive("readback.json", evidence("held_authorization_readback", comment=comment,
-                                                         comment_id=31, observed_utc=observed))
-        inputs.update(dispatch_receipt=dispatch, ci_at_base=ci, ci_equivalence_index=registry, held_run={
-            "dispatch_log_entry": journal,
-            "settings": self.archive("settings.json", evidence("dispatch_settings", run_id=run_id, attempt=1)),
-            "clock": self.archive("clock.json", evidence("dispatch_clock", run_id=run_id, attempt=1)),
-            "workflow_run_pages": [{"page": 1, "response": self.archive("workflow.list.json", {"workflow_runs": []})}],
-            "latest_run": latest, "later_attempts": [{"attempt": 2, "run_api": latest,
-                "jobs_pages": [{"page": 1, "response": jobs2}], "pending_deployments": pending, "review_history": pending}],
-            "authorization": {"comment": comment, "readback": {"observed_utc": observed, "source": readback}},
-            "fresh_pending": {"run_api": inputs["run_api"], "pending_deployments": pending, "observed_utc": observed,
-                              "observed_utc_source": readback},
-            "deployment_review": {"history": history, "approval": "/0"},
-        })
 
     def collect(self, prepared, directory="intake"):
         from collect_a1 import collect
@@ -503,7 +461,14 @@ class CollectionTests(unittest.TestCase):
         held = json.loads((self.root / "intake/held-run-evidence.json").read_bytes())
         self.assertEqual((held["schema_version"], held["kind"], held["run"]), (1, "held_run_evidence", receipt["run"]))
         self.assertEqual(held["dispatch_receipt"], receipt["dispatch_receipt"])
-        self.assertEqual(held["later_attempts"][0]["attempt"], 2)
+        self.assertEqual([page["page"] for page in held["workflow_run_pages"]], [1, 2])
+        fresh = held["fresh_pending"]
+        self.assertEqual(self.output(fresh["run_api"])["status"], "waiting")
+        self.assertEqual(self.output(fresh["observed_utc_source"])["pending_deployments"], fresh["pending_deployments"])
+        retry, = held["later_attempts"]
+        self.assertEqual(retry["attempt"], 2)
+        skipped, = self.output(retry["jobs_pages"][0]["response"])["jobs"]
+        self.assertEqual((skipped["conclusion"], skipped["steps"], skipped["started_at"]), ("skipped", [], None))
         job, = held["deciding_jobs"]
         self.assertEqual((job["job_id"], job["checkout_step_number"], job["event_payload"]["path"]), (25, 2, "event.json"))
 
@@ -523,6 +488,69 @@ class CollectionTests(unittest.TestCase):
             self.collect(prepared, "different-ci")
         self.assertTrue((self.root / "different-ci/run-receipt.json").is_file())
         self.assertFalse((self.root / "different-ci/held-run-evidence.json").exists())
+
+    def assert_held_rejected(self, mutation, reason):
+        with self.assertRaisesRegex(FixtureError, reason):
+            self.collect(self.prepare(held_run=True, held_mutation=mutation))
+        self.assertTrue((self.root / "intake/run-receipt.json").is_file())
+        self.assertFalse((self.root / "intake/held-run-evidence.json").exists())
+
+    def test_held_rejects_fresh_pending_for_another_run(self):
+        self.assert_held_rejected("fresh_run", "pending")
+
+    def test_held_rejects_authorization_readback_as_pending_time_source(self):
+        self.assert_held_rejected("fresh_source", "pending")
+
+    def test_held_rejects_fresh_pending_before_owner_authorization(self):
+        self.assert_held_rejected("early_fresh", "pending.*order")
+
+    def test_held_rejects_listing_without_all_pages_to_terminal(self):
+        self.assert_held_rejected("truncated_listing", "pagination")
+
+    def test_held_rejects_listing_that_starts_after_packet_approval(self):
+        self.assert_held_rejected("wrong_run_query", "query")
+
+    def test_held_rejects_operator_with_review_permission(self):
+        self.assert_held_rejected("settings", "settings")
+
+    def test_held_rejects_clock_step_in_original_evidence(self):
+        self.assert_held_rejected("clock", "clock")
+
+    def test_held_rejects_substitute_checkout_log_with_matching_sha(self):
+        self.assert_held_rejected("unrelated_checkout", "checkout.*source")
+
+    def test_held_rejects_capture_outside_its_api_step_time(self):
+        self.assert_held_rejected("capture_outside_step", "checkout source.*API step time")
+
+    def test_held_rejects_later_attempt_with_executed_job(self):
+        self.assert_held_rejected("retry_executed", "later attempt")
+
+    def test_held_rejects_the_previous_skeleton_fixture_shape(self):
+        self.assert_held_rejected("skeleton", "settings")
+
+    def test_held_accepts_the_pinned_ci_path_without_equivalence_inputs(self):
+        receipt = self.collect(self.prepare(held_run=True, pinned=True))
+        self.assertTrue((self.root / "intake/held-run-evidence.json").is_file())
+        self.assertFalse(any(row["source"]["path"] == "equivalent-revisions-r3.json" for row in receipt["sources"]))
+
+    def test_exact_adoption_instant_uses_held_path(self):
+        with patch("held_test_fixture.CREATED", "2026-12-06T18:38:05.109Z"):
+            self.collect(self.prepare(held_run=True, pinned=True))
+        self.assertTrue((self.root / "intake/held-run-evidence.json").is_file())
+
+    def test_one_millisecond_before_adoption_cannot_use_held_path(self):
+        with patch("held_test_fixture.CREATED", "2026-12-06T18:38:05.108Z"):
+            self.assert_held_rejected(None, "post-adoption")
+
+    def test_missing_created_at_fails_even_without_held_inputs(self):
+        with self.assertRaisesRegex(FixtureError, "valid created_at"):
+            self.collect(self.prepare(held_mutation="missing_created_at"))
+        self.assertFalse((self.root / "intake").exists())
+
+    def test_malformed_created_at_fails_even_without_held_inputs(self):
+        with self.assertRaisesRegex(FixtureError, "valid created_at"):
+            self.collect(self.prepare(held_mutation="malformed_created_at"))
+        self.assertFalse((self.root / "intake").exists())
 
 
 if __name__ == "__main__":
