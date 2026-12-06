@@ -121,7 +121,7 @@ keeps its baseline red.
 | Code 1 | Security review | `codex:gpt-6.2-sol`, xhigh, read-only (codex CLI) | `5c5b1fd1..0dfd07dd` | FAIL, one blocker, three major, two minor |
 | Code 2 (fix round 1) | Verification at the security seat | `codex:gpt-6.2-sol`, xhigh, read-only (codex CLI) | `0dfd07dd..873f9f0c` | FAIL, one major introduced by the fix, one minor |
 | Code 3 (fix round 2) | Verification at the security seat | `codex:gpt-6.2-sol`, xhigh, read-only (codex CLI) | `873f9f0c..d51198c4` | FAIL, one major introduced by the fix |
-| Refutation | Deferral of security findings 1-3 | [model and effort: controller to fill] | `5c5b1fd1..0dfd07dd` | 1, 2 and 3 STAND, on conditions |
+| Refutation | Deferral of security findings 1-3 | `glm:glm-5.4`, max | `5c5b1fd1..0dfd07dd` | 1, 2 and 3 STAND, on conditions |
 | Refutation | Deferral of the Windows major | `glm:glm-5.4`, max | `d51198c4` | STANDS, on conditions |
 
 Neither reviewing family wrote any of the design or the code. Every run
