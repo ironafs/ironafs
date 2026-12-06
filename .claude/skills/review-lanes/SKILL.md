@@ -31,7 +31,7 @@ Use "Seats by class" in `docs/workflow.md` §2; it is authoritative, and
 `AI.md` explains it. Required seats always come from a family that did
 not write the change, as §2 defines it (any of its retained text or code,
 or the design or contract it was built from), counting outside contributors' declared tools. Security reviews go to GPT read-only, a Claude seat, GLM or Gemini
-(at `gemini-4-neon-high`), whichever family wrote none of the
+(at `gemini-4-neon-high`, or `gemini-4-carbon-high` under the fallback), whichever family wrote none of the
 change under the same rule, never to DeepSeek. Embargoed security
 work goes only to the Anthropic and OpenAI lanes until disclosure
 (`docs/workflow.md` §2). A same-family review is an extra
@@ -53,7 +53,8 @@ first, step 1 below). In short:
 | Claude | Haiku (helpers), Sonnet (gathering) | Opus 5.5 | Opus 5.5 | Mythos 5.2 (`fable` alias, serves `claude-mythos-5-2`) |
 
 - Light models never hold a required review seat. Fix verification uses the
-  pin of the seat whose finding it verifies.
+  pin of the seat whose finding it verifies (for Gemini, with the Carbon
+  fallback of `docs/workflow.md` §2).
 - Research gathering stays light or standard; a load-bearing question's
   view is formed on the strongest tier, reading the gathered dossier
   inlined, without web access; any other view on the standard tier. Claude Code
@@ -65,9 +66,11 @@ first, step 1 below). In short:
   id; ids change.
 - Gemini runs Neon first. Carbon at the same effort only in the two cases
   `docs/workflow.md` §2 "Gemini: Neon first" gives (a void or INCONCLUSIVE
-  Neon run; a reason named before dispatch), recorded. Every Gemini
-  verdict, Neon or Carbon, carries "uncalibrated on IronAFS" until a
-  calibration in the snapshot read mode passes (#48).
+  Neon run; a reason recorded before the seat's first Gemini run), with
+  the record linking both runs; where Neon is unavailable, Carbon at the
+  same effort counts as Gemini's availability. Every Gemini verdict, Neon
+  or Carbon, carries "uncalibrated on IronAFS" until a calibration passes
+  for that pin, effort, kind of seat and way of reading (#48).
 - A resumed codex session does not keep its model: pass `-m` and the effort
   again on every `codex exec resume`, and read the served model from the
   lane's log.
@@ -86,7 +89,8 @@ it concerns, both quoted from their sources, never written by you.
    the controller argued a position, and any family unavailable at the
    pin `docs/workflow.md` §2, "Model routing", assigns to this seat.
    Security disputes: only GPT read-only, Claude, GLM or
-   Gemini (at `gemini-4-neon-high`).
+   Gemini (at `gemini-4-neon-high`, or `gemini-4-carbon-high` under the
+   fallback).
    Embargoed work: only Anthropic and OpenAI, and nothing about the dispute
    goes elsewhere. Then take the first remaining in the order GLM, GPT
    read-only, DeepSeek, Gemini, Claude. None left: the change waits and the
@@ -183,19 +187,17 @@ Check it against the stop rule below before the next fix round is
 written; no fix round past the second is written or dispatched before the
 owner's answer.
 
-For a Gemini seat, follow `docs/workflow.md` §2, "How a Gemini seat reads":
-export the pinned commit's tree without git metadata into the seat's input
-directory (`git archive <commit> | tar -x -C <input>`), add the range's
-diff and any uncommitted artefact, and record the commit, the tree id and
-each added file's SHA-256. Run agy under the operating-system sandbox
-profile that allows only the input directory (read), the output directory
-and agy's configuration directory; agy's login is done once inside that
-sandbox. Run the canary first when agy, the profile or the launcher has
-changed since the last pass; a failed or skipped canary stops the seat.
-The brief forbids web tools; inline only primary sources from outside the
-repository, split at file boundaries under a measured size (about 100 KB),
-never truncated. Send nothing private, and no memory notes. A judgement
-seat gets its anonymous brief inlined only, with no input directory.
+For a Gemini review, verification, refutation or judgement seat, follow
+`docs/workflow.md` §2, "How a Gemini seat reads". Build the input
+directory (`git archive <tree> | tar -x -C <input>`, then the diff and any
+uncommitted artefact; empty for a judgement seat), check it against
+`git ls-tree`, and record the tree id and file hashes. Run agy under the
+sandbox profile; agy's login is done once inside it. Run the canary first
+whenever agy, the profile or the launcher changed since its last pass, and
+keep its transcript. The brief forbids web tools; inline primary sources
+the seat needs (for a judgement seat, all of its evidence), split at file
+boundaries under a measured size (about 100 KB), never truncated. Send
+nothing private, and no memory notes.
 
 Every run has an explicit timeout, and its transcript is kept as the record
 of which files the lane opened.
@@ -208,9 +210,9 @@ a pass:
 - **Served model and effort:** they are the ones pinned, read from the lane's
   own log (the codex transcript header or rollout, the GLM gate line), not
   from the flags passed. Unknown provenance is INCONCLUSIVE; a default
-  effort can silently mean no reasoning. Gemini's envelope does not name
-  the served model: the record gives the requested pin with "served model
-  unattested", which by itself does not make the run INCONCLUSIVE.
+  effort can silently mean no reasoning. For Gemini, the envelope plus the
+  pinned id, as before; a Carbon run is checked against the Carbon pin of
+  the fallback that dispatched it.
 - **Completion:** the turn completed. A stream with no completion event is
   void, even if it holds a well-formed "PASS".
 - **Check code and end marker:** both were echoed.
@@ -226,8 +228,9 @@ a pass:
 - **Unchanged input:** for a working-tree review, the reviewed tree id or file
   hash still matches; for a Gemini seat, the input directory's tree id and
   file hashes match the record.
-- **Gemini confinement:** no web search or fetch in the transcript, and no
-  tool read outside the input directory; either makes the run void.
+- **Gemini confinement** (sandboxed seats only): no web search or fetch in
+  the transcript, and no tool read outside the input directory; either
+  makes the run void.
 - **Implementer reports:** read which tests actually ran. A sandbox without
   network access can report "passed" with the deciding socket test never
   run. Grant network access only to an implementer run that needs it, set
