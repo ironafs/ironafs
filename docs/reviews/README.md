@@ -110,6 +110,7 @@ the evidence that refutes it.
 | [2026-11-30-285-package-limit](2026-11-30-285-package-limit.md) | Issue #285: `cell pin` refuses a package over the installer's limit, with one shared comparison |
 | [2026-11-30-adr-0007-n31-sweep-hits](2026-11-30-adr-0007-n31-sweep-hits.md) | Issue #279: every hit of ADR 0007's ADR 0004 number searches, by path, line and group |
 | [2026-12-01-48-deepseek-calibration](2026-12-01-48-deepseek-calibration.md) | [#48](https://github.com/ironafs/ironafs/issues/48): 24 verified DeepSeek runs; both comparisons inconclusive following confirmed control defects |
+| [2026-12-05-227-state-publication](2026-12-05-227-state-publication.md) | Issue #227: a test cell state record is published, and readable, before its engine step, and an error means it was not |
 | [2026-12-05-245-testing-alignment](2026-12-05-245-testing-alignment.md) | Issue #245: the testing guide and four fuzz contracts agree on D9's per-target bounds, the two pull-request replay paths, and what #45 and #75 each supply |
 | [2026-12-05-247-fuse-codec-fuzz](2026-12-05-247-fuse-codec-fuzz.md) | Issue #247: the FUSE codec fuzz target, its shared assertions, same-result check and boundary seeds |
 | [2026-12-05-248-vfs-name-fuzz](2026-12-05-248-vfs-name-fuzz.md) | Issue #248: the Linux VFS name fuzz target, its shared assertions and boundary seeds |
