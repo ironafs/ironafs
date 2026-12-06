@@ -315,13 +315,15 @@ fn crate_private(tokens: &[Token], keyword: usize) -> bool {
 }
 
 /// Whether the `=` at `index` ends the head of a type alias: `type Name =`
-/// or `type Name<...> =`.
+/// or `type Name<...> =`. The `>` of an arrow in a bound (`Fn() -> T`)
+/// closes no angle bracket.
 fn previous_alias(tokens: &[Token], index: usize) -> bool {
     let mut depth = 0_usize;
     let mut at = index;
     while let Some(before) = at.checked_sub(1) {
         at = before;
         match tokens.get(at).map(|token| &token.kind) {
+            Some(TokenKind::Punct('>')) if rust_source::ends_arrow(tokens, at) => {}
             Some(TokenKind::Punct('>')) => depth += 1,
             Some(TokenKind::Punct('<')) => depth = depth.saturating_sub(1),
             Some(TokenKind::Ident(word)) if depth == 0 && word == "type" => return true,

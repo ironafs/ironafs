@@ -270,3 +270,29 @@ fn check_before_the_home_crate_exists_still_reads_every_file() {
         (vec![Violation::NothingScanned], 0)
     );
 }
+
+#[test]
+fn check_reports_a_guarded_name_in_an_alias_with_an_arrow_bound() {
+    let workspace = workspace("grants-alias-arrow", |root| {
+        vec![member(
+            root,
+            "ironafs-proto",
+            &[(
+                "src/grants.rs",
+                "pub(crate) struct Rights(u32);\npub(crate) fn evaluate() {}\n\
+                 pub type Wrapped<F: Fn() -> u8> = (Rights, F);\n\
+                 pub type Mask<T> = (Rights, T);\n",
+            )],
+        )]
+    });
+    let renamed = |line| Violation::Renamed {
+        file: PathBuf::from("crates/ironafs-proto/src/grants.rs"),
+        line,
+        name: "Rights",
+    };
+    assert_eq!(
+        check(&workspace, &TEST).unwrap().0,
+        [renamed(3), renamed(4)]
+    );
+    fs::remove_dir_all(&workspace.root).unwrap();
+}
