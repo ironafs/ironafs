@@ -19,7 +19,10 @@ no specification and no file of this change but the review index, so no
 contract it relies on changed, and its own diff against `main` is line
 for line the reviewed diff `911c21e4..2c883806`. Under `docs/workflow.md`
 §3 step 8 the whole-change read below still covers the candidate and is
-not repeated.
+not repeated. It later merged `main` `44e3d530` (#230: `ironafs-xdr`'s
+`decode.rs` and its review record) as `3cf4b758`, with no conflict and
+again no ADR, specification or file of this change but the review index;
+the same holds.
 
 ## The change
 
