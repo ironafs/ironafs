@@ -21,6 +21,7 @@ use crate::os::binding::{self, Observed};
 use crate::os::contract::Contract;
 use crate::os::gaps;
 use crate::os::inventory::{self, Block, BlockKind, Code, ExternBlock, Inventory, Row, Status};
+use crate::os::resolve::Modules;
 use crate::os::scan::{self, ExternItem, SiteKind, place_of};
 use crate::os::{CrateFile, Violation, compare};
 use crate::rust_source::tokens_with_strings;
@@ -416,11 +417,13 @@ fn impl_count() -> Result<String, Error> {
         .map(|site| Observed {
             file,
             line: site.line,
+            at: site.at,
             kind: &site.kind,
             imports: &scanned.imports,
         })
         .collect();
-    let problems = binding::problems(&contract, "x86_64-pc-windows-msvc", &sites);
+    let modules = Modules::new([(file, &scanned.imports)]);
+    let problems = binding::problems(&contract, "x86_64-pc-windows-msvc", &sites, &modules);
     expect(
         NAME,
         &problems,

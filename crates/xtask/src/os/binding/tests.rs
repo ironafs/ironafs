@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::contract::Contract;
 use super::super::inventory::adr_rows;
+use super::super::resolve::Modules;
 use super::super::scan::{Place, Scan, scan};
 use super::{Observed, problems};
 use crate::rust_source::tokens_with_strings;
@@ -39,12 +40,14 @@ fn check(contract: &Contract, target: &str, file: &str, source: &str, id: &str) 
         .map(|site| Observed {
             file: &file,
             line: site.line,
+            at: site.at,
             kind: &site.kind,
             imports: &scanned.imports,
         })
         .collect();
     assert!(!sites.is_empty() || source.is_empty(), "no sites of {id}");
-    problems(contract, target, &sites)
+    let modules = Modules::new([(file.as_path(), &scanned.imports)]);
+    problems(contract, target, &sites, &modules)
 }
 
 const UDP6: &str = "use std::os::fd::{FromRawFd, OwnedFd};\n\
@@ -170,7 +173,7 @@ fn departures() -> Vec<(&'static str, String, &'static str)> {
                 "use std::os::fd::{FromRawFd, OwnedFd};\n",
                 "use std::os::fd::*;\n",
             ),
-            "holds a block of `OwnedFd::from_raw_fd`, which no term of the row allows here",
+            "holds a block of `OwnedFd::from_raw_fd`, whose path this check cannot resolve",
         ),
     ]
 }
@@ -290,7 +293,7 @@ fn arity_on_a_declaration_fixes_each_of_its_calls() {
          unsafe extern \"C\" { fn syscall(number: c_long, ...) -> c_long; }\n\
          fn f() {\n\
          #[expect(unsafe_code, reason = \"linux-random\")]\n\
-         let n = unsafe { abi::syscall(number, address, length, flags, unused3, unused4, unused5) };\n\
+         let n = unsafe { syscall(number, address, length, flags, unused3, unused4, unused5) };\n\
          }\n";
     let contract = adr_contract("linux-random");
     let random = |source: &str| {
@@ -517,11 +520,9 @@ fn a_safe_call_is_called_and_never_escapes() {
     let contract = adr_contract("mem-wipe");
     let check = |source: &str| {
         let scanned = read(source);
-        safe_call_problems(
-            &contract,
-            MACOS,
-            &[(Path::new("src/mem_wipe.rs"), &scanned)],
-        )
+        let file = Path::new("src/mem_wipe.rs");
+        let modules = Modules::new([(file, &scanned.imports)]);
+        safe_call_problems(&contract, MACOS, &[(file, &scanned)], &modules, &[])
     };
     assert_eq!(check(WIPE), [] as [String; 0]);
     assert_eq!(

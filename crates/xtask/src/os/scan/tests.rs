@@ -5,7 +5,7 @@
 
 use super::{
     BLOCK_BODY, CFG, EXTERN_FORM, EXTERN_ITEM, ExternItem, HIDDEN, IMPL_FORM, LIBRARY_SITE, LINK,
-    OUTSIDE, Place, Scan, Site, SiteKind, TARGET_ENV, TWO_NAMES, UNSAFE_ITEM, outside_crate, scan,
+    OUTSIDE, Place, Scan, SiteKind, TARGET_ENV, TWO_NAMES, UNSAFE_ITEM, outside_crate, scan,
 };
 use crate::rust_source::tokens_with_strings;
 
@@ -57,12 +57,16 @@ fn scan_reads_a_named_extern_block_and_block_with_their_items_and_operation() {
     let found = read(CLOCK, false);
     assert_eq!(found.problems, []);
     assert_eq!(
-        found.sites,
+        found
+            .sites
+            .iter()
+            .map(|site| (site.id.clone(), site.line, site.kind.clone()))
+            .collect::<Vec<_>>(),
         [
-            Site {
-                id: Some("linux-clock".into()),
-                line: 7,
-                kind: SiteKind::Extern {
+            (
+                Some("linux-clock".into()),
+                7,
+                SiteKind::Extern {
                     abi: "C".into(),
                     link: None,
                     items: vec![
@@ -76,15 +80,15 @@ fn scan_reads_a_named_extern_block_and_block_with_their_items_and_operation() {
                         },
                     ],
                 },
-            },
-            Site {
-                id: Some("linux-clock".into()),
-                line: 16,
-                kind: SiteKind::Block {
+            ),
+            (
+                Some("linux-clock".into()),
+                16,
+                SiteKind::Block {
                     operation: "clock_gettime".into(),
                     arguments: vec!["id".into(), "time".into()],
                 },
-            },
+            ),
         ]
     );
 }
@@ -480,7 +484,8 @@ fn scan_reads_the_names_a_file_s_imports_bind() {
     );
     assert_eq!(names.get("ptr"), Some(&Some("core::ptr".to_owned())));
     assert_eq!(names.get("Twice"), Some(&None));
-    assert_eq!(names.get("File"), None);
+    // A scoped `use` poisons the name for the whole file.
+    assert_eq!(names.get("File"), Some(&None));
     assert!(!found.imports.opaque);
     assert!(read("use super::*;\n", false).imports.opaque);
     assert!(read("use std::fs::File as Other;\n", false).imports.opaque);

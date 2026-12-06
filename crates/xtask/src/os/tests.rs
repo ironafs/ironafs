@@ -25,10 +25,25 @@ fn row(id: &str, implemented: bool, code: Option<Code>) -> Row {
     Row {
         number: "1".into(),
         id: id.into(),
-        columns: Default::default(),
+        columns: if implemented {
+            clock_columns()
+        } else {
+            Default::default()
+        },
         status: BTreeMap::from([(LINUX.to_owned(), status)]),
         code,
     }
+}
+
+/// The clause cells of a row for `clock_gettime`, as point 2 writes them.
+fn clock_columns() -> [String; 5] {
+    [
+        "`targets(linux)`".into(),
+        "`decl(clock_gettime, \"int(clockid_t, struct timespec *)\")`".into(),
+        "`items(c_library)`".into(),
+        "`items(C, unsafe)`".into(),
+        "`call(clock_gettime, 1)`".into(),
+    ]
 }
 
 fn clock_code() -> Code {
@@ -93,6 +108,17 @@ fn compiled(paths: &[&str]) -> BTreeMap<String, BTreeSet<PathBuf>> {
     ])
 }
 
+/// The clause problems among `found`, in order.
+fn binding_problems(found: &[Violation]) -> Vec<&str> {
+    found
+        .iter()
+        .filter_map(|violation| match violation {
+            Violation::Binding { what, .. } => Some(what.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn compare_passes_code_equal_to_the_implemented_rows_on_each_target() {
     let files = [file("src/linux_clock.rs", CLOCK)];
@@ -107,9 +133,17 @@ fn compare_fails_a_row_implemented_but_missing_from_a_target() {
     let files = [file("src/linux_clock.rs", CLOCK)];
     let found = compare(&inventory(), &files, &compiled(&[]));
     assert!(
-        matches!(found.as_slice(), [Violation::NotCompiled { .. }, Violation::NotCompiled { .. }, Violation::Mismatch { target, id, found, .. }]
+        matches!(found.as_slice(), [Violation::NotCompiled { .. }, Violation::NotCompiled { .. }, .., Violation::Mismatch { target, id, found, .. }]
             if target == LINUX && id == "linux-clock" && found.is_empty()),
         "{found:?}"
+    );
+    // The row's clauses fail too: nothing compiled declares or calls it.
+    assert_eq!(
+        binding_problems(&found),
+        [
+            "does not declare `clock_gettime`, which the row requires here",
+            "holds 0 call blocks of `clock_gettime` where the row requires 1",
+        ]
     );
 }
 
@@ -139,8 +173,17 @@ fn compare_fails_a_swapped_declaration_with_the_same_block_count() {
     let files = [file("src/linux_clock.rs", &swapped)];
     let found = compare(&inventory(), &files, &compiled(&["src/linux_clock.rs"]));
     assert!(
-        matches!(found.as_slice(), [Violation::Mismatch { id, .. }] if id == "linux-clock"),
+        matches!(found.as_slice(), [.., Violation::Mismatch { id, .. }] if id == "linux-clock"),
         "{found:?}"
+    );
+    assert_eq!(
+        binding_problems(&found),
+        [
+            "declares `clock_settime`, which the row does not allow here (point 7.1)",
+            "does not declare `clock_gettime`, which the row requires here",
+            "holds 0 call blocks of `clock_gettime` where the row requires 1",
+            "holds 1 call block of `clock_settime`, which the row does not count here",
+        ]
     );
 }
 

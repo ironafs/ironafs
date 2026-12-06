@@ -10,24 +10,23 @@
 //! calling convention (Declarations), each extern block's link (Link),
 //! and the exact count of each kind of site by its identity (Site counts):
 //! call blocks by the declaration they call, write, read and adoption
-//! blocks by the resolved path of their operation, and unsafe impls by
-//! their resolved trait and self type. A role's count is part of its
-//! operation's total here; which block serves which role, and the operand
-//! restrictions, are the operand proofs' to establish. `arity` is checked
-//! where it fixes every call block of a declaration alike.
+//! blocks by the canonical path of their operation, and unsafe impls by
+//! their canonical trait and self type (`resolve`). A role's count is part
+//! of its operation's total here; which block serves which role, the role
+//! arities and the operand restrictions are the operand proofs'.
 //!
-//! A path is resolved through the site's own file: a name its file-scope
-//! imports bind, a path from a crate root (`core`, `std`, `alloc`,
-//! `crate`), the standard prelude's `Send` and `Sync`, or an item of the
-//! file's own module. A file with a glob or renaming import resolves no
-//! name it does not bind plainly. A path that does not resolve matches no
-//! term, so it fails as an operation the row does not allow.
+//! Every clause is either established here or in the operand proofs,
+//! refused (`callback_problems`, `origin_problems`, a pending
+//! prerequisite, a form this check does not read), or listed as a gap
+//! (`unchecked`); a clause of a kind this check does not know fails
+//! (`coverage_problems`). A path that does not resolve fails.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path};
+use std::path::Path;
 
 use super::contract::{Clause, Column, Contract, Operand, origins};
 use super::inventory::Code;
+use super::resolve::{Modules, module_path, normal};
 use super::scan::{Imports, Scan, SiteKind};
 
 #[cfg(test)]
@@ -40,40 +39,76 @@ pub(crate) struct Observed<'a> {
     pub(crate) file: &'a Path,
     /// The line of its `unsafe`.
     pub(crate) line: usize,
+    /// The index of its `unsafe` among the file's tokens.
+    pub(crate) at: usize,
     pub(crate) kind: &'a SiteKind,
     pub(crate) imports: &'a Imports,
 }
 
-/// The prelude names a site may use without importing them.
-const PRELUDE: &[(&str, &str)] = &[
-    ("Send", "core::marker::Send"),
-    ("Sync", "core::marker::Sync"),
+/// The clause kinds of each column this check establishes, refuses or
+/// lists; anything else fails (`coverage_problems`).
+const KNOWN: &[(Column, &[&str])] = &[
+    (Column::Targets, &["targets", "withheld", "consumer_scope"]),
+    (
+        Column::Foreign,
+        &[
+            "decl",
+            "callback",
+            "safe_call",
+            "arg",
+            "pointee",
+            "arity",
+            "operand_type",
+            "source_proof",
+            "proof",
+            "abi_names",
+            "qualified_abi_name",
+        ],
+    ),
+    (Column::Link, &["items", "none"]),
+    (
+        Column::Declarations,
+        &["items", "unsafe_items", "safe", "none"],
+    ),
+    (
+        Column::Counts,
+        &["call", "read", "adopt", "write", "impl", "none"],
+    ),
 ];
 
 /// How the row's code on `target` departs from its clauses.
-pub(crate) fn problems(contract: &Contract, target: &str, sites: &[Observed<'_>]) -> Vec<String> {
-    let mut found = Vec::new();
+pub(crate) fn problems(
+    contract: &Contract,
+    target: &str,
+    sites: &[Observed<'_>],
+    modules: &Modules<'_>,
+) -> Vec<String> {
+    let mut found = coverage_problems(contract, target);
     let declared: Vec<&str> = contract.declarations(target);
     let mut held: BTreeSet<&str> = BTreeSet::new();
     for site in sites {
-        if let SiteKind::Extern { abi, link, items } = site.kind {
-            for item in items {
-                if !held.insert(&item.name) {
-                    found.push(format!("declares `{}` twice", item.name));
-                }
-                if !declared.contains(&item.name.as_str()) {
-                    found.push(format!(
-                        "declares `{}`, which the row does not allow here (point 7.1)",
-                        item.name
-                    ));
-                    continue;
-                }
-                found.extend(declaration_problems(
-                    contract, target, &item.name, item.safe, abi,
-                ));
-            }
-            found.extend(link_problems(contract, target, link.as_deref()));
+        let SiteKind::Extern { abi, link, items } = site.kind else {
+            continue;
+        };
+        if items.is_empty() {
+            found.extend(empty_block_problems(contract, target, abi));
         }
+        for item in items {
+            if !held.insert(&item.name) {
+                found.push(format!("declares `{}` twice", item.name));
+            }
+            if !declared.contains(&item.name.as_str()) {
+                found.push(format!(
+                    "declares `{}`, which the row does not allow here (point 7.1)",
+                    item.name
+                ));
+                continue;
+            }
+            found.extend(declaration_problems(
+                contract, target, &item.name, item.safe, abi,
+            ));
+        }
+        found.extend(link_problems(contract, target, link.as_deref()));
     }
     for name in &declared {
         if !held.contains(name) {
@@ -82,9 +117,72 @@ pub(crate) fn problems(contract: &Contract, target: &str, sites: &[Observed<'_>]
             ));
         }
     }
-    found.extend(count_problems(contract, target, sites, &held));
-    found.extend(arity_problems(contract, target, sites, &held));
+    let decls = declared_paths(sites);
+    let (required, mut term_problems) = required_counts(contract, target);
+    found.append(&mut term_problems);
+    let mut identities = Vec::new();
+    for site in sites {
+        match identity(site, modules, &decls, &required) {
+            Ok(Some(key)) => identities.push((site, key)),
+            Ok(None) => {}
+            Err(problem) => found.push(problem),
+        }
+    }
+    found.extend(count_problems(&required, &identities));
+    found.extend(arity_problems(contract, target, &identities));
     found
+}
+
+/// Every clause of the row on `target` is of a kind this check knows; a
+/// pending prerequisite refuses implementation (points 2 and 6.7).
+fn coverage_problems(contract: &Contract, target: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for (column, kinds) in KNOWN {
+        for clause in contract.on(*column, target) {
+            if clause.name == "pending" {
+                found.push(format!(
+                    "names `{clause}`, a prerequisite still open, so the row cannot be \
+                     implemented (point 6.7)"
+                ));
+            } else if !kinds.contains(&clause.name.as_str()) {
+                found.push(format!(
+                    "names `{clause}`, a clause of the {} column this check does not establish",
+                    column.heading()
+                ));
+            }
+        }
+    }
+    found
+}
+
+/// The calling convention and safety the Declarations cell gives on
+/// `target` to the items it does not refine: `Err` if no single clause
+/// gives them.
+fn default_declaration(contract: &Contract, target: &str) -> Result<(String, bool), String> {
+    let defaults: Vec<&Clause> = contract
+        .on(Column::Declarations, target)
+        .into_iter()
+        .filter(|clause| matches!(clause.name.as_str(), "items" | "unsafe_items"))
+        .collect();
+    let [clause] = defaults.as_slice() else {
+        return Err(format!(
+            "has {} Declarations defaults here, where the row gives exactly one",
+            defaults.len()
+        ));
+    };
+    let abi = clause
+        .name_at(0)
+        .ok_or_else(|| format!("names `{clause}` without a calling convention"))?;
+    let safe = match (clause.name.as_str(), clause.name_at(1)) {
+        ("items", Some("safe")) => true,
+        ("unsafe_items", None) | ("items", Some("unsafe")) => false,
+        _ => {
+            return Err(format!(
+                "names `{clause}`, a safety this check does not read"
+            ));
+        }
+    };
+    Ok((abi.to_owned(), safe))
 }
 
 /// The safety and calling convention the row's Declarations cell gives
@@ -96,26 +194,22 @@ fn declaration_problems(
     safe: bool,
     abi: &str,
 ) -> Vec<String> {
-    let clauses = contract.on(Column::Declarations, target);
-    let refined = clauses
-        .iter()
-        .find(|clause| clause.name == "safe" && clause.name_at(0) == Some(name));
-    let expected = match refined {
-        Some(clause) => clause.name_at(1).map(|abi| (abi, true)),
-        None => clauses
-            .iter()
-            .find_map(|clause| match clause.name.as_str() {
-                "items" => clause
-                    .name_at(0)
-                    .map(|abi| (abi, clause.name_at(1) == Some("safe"))),
-                "unsafe_items" => clause.name_at(0).map(|abi| (abi, false)),
-                _ => None,
-            }),
+    let refinements: Vec<&Clause> = contract
+        .on(Column::Declarations, target)
+        .into_iter()
+        .filter(|clause| clause.name == "safe" && clause.name_at(0) == Some(name))
+        .collect();
+    let expected = match refinements.as_slice() {
+        [] => default_declaration(contract, target),
+        [clause] => clause
+            .name_at(1)
+            .map(|abi| (abi.to_owned(), true))
+            .ok_or_else(|| format!("names `{clause}` without a calling convention")),
+        _ => Err(format!("refines `{name}` more than once here")),
     };
-    let Some((expected_abi, expected_safe)) = expected else {
-        return vec![format!(
-            "declares `{name}`, which no Declarations clause covers here"
-        )];
+    let (expected_abi, expected_safe) = match expected {
+        Ok(expected) => expected,
+        Err(problem) => return vec![problem],
     };
     let mut found = Vec::new();
     if expected_abi != abi {
@@ -133,14 +227,57 @@ fn declaration_problems(
     found
 }
 
+/// An extern block that declares nothing still has its calling convention
+/// checked, and is refused on a row that declares nothing.
+fn empty_block_problems(contract: &Contract, target: &str, abi: &str) -> Vec<String> {
+    if contract.declarations(target).is_empty() {
+        return vec!["has an extern block, where the row declares nothing here".to_owned()];
+    }
+    match default_declaration(contract, target) {
+        Ok((expected, _)) if expected == abi => Vec::new(),
+        Ok((expected, _)) => vec![format!(
+            "has an empty extern \"{abi}\" block, where the row gives `{expected}`"
+        )],
+        Err(problem) => vec![problem],
+    }
+}
+
 const fn safety(safe: bool) -> &'static str {
     if safe { "safe" } else { "unsafe" }
 }
 
-/// An extern block's `#[link]` against the origin the Link cell gives on
-/// `target`: the C library and libSystem are linked by default, with no
-/// `#[link]`; a raw DLL, a framework and the static shim each by its own
-/// name and kind.
+/// The `#[link]` arguments a link origin requires: none for the C
+/// library and libSystem, which are linked by default; the name and kind
+/// for a raw DLL, a framework and the static shim.
+fn expected_link(origin: &Clause) -> Result<Option<BTreeSet<String>>, String> {
+    let link = |name: &str, kind: &str| {
+        Some(BTreeSet::from([
+            format!("name={name}"),
+            format!("kind={kind}"),
+        ]))
+    };
+    match origin.operands.as_slice() {
+        [Operand::Name(name)] if matches!(name.as_str(), "c_library" | "libSystem") => Ok(None),
+        [Operand::Clause(kind)] => match (kind.name.as_str(), kind.operands.as_slice()) {
+            ("raw_dylib", [Operand::Text(name)]) => Ok(link(name, "raw-dylib")),
+            ("framework", [Operand::Text(name)]) => Ok(link(name, "framework")),
+            ("static_shim", [Operand::Text(name), Operand::Name(system)])
+                if system == "libSystem" =>
+            {
+                Ok(link(name, "static"))
+            }
+            _ => Err(format!(
+                "names the link origin `{origin}`, which this check does not read"
+            )),
+        },
+        _ => Err(format!(
+            "names the link origin `{origin}`, which this check does not read"
+        )),
+    }
+}
+
+/// An extern block's `#[link]` against the one link origin the Link cell
+/// gives on `target`.
 fn link_problems(contract: &Contract, target: &str, link: Option<&str>) -> Vec<String> {
     let origins: Vec<&Clause> = contract
         .on(Column::Link, target)
@@ -149,31 +286,13 @@ fn link_problems(contract: &Contract, target: &str, link: Option<&str>) -> Vec<S
         .collect();
     let [origin] = origins.as_slice() else {
         return vec![format!(
-            "has an extern block linked as {link:?}, where the row gives no link origin here"
+            "has an extern block linked as {link:?}, where the row gives no single link origin \
+             here"
         )];
     };
-    let expected: Option<BTreeSet<String>> = match origin.operands.first() {
-        Some(Operand::Name(_)) => None,
-        Some(Operand::Clause(kind)) => {
-            let library = match kind.operands.first() {
-                Some(Operand::Text(library)) => library.clone(),
-                _ => String::new(),
-            };
-            let kind = match kind.name.as_str() {
-                "raw_dylib" => "raw-dylib",
-                "framework" => "framework",
-                _ => "static",
-            };
-            Some(BTreeSet::from([
-                format!("name={library}"),
-                format!("kind={kind}"),
-            ]))
-        }
-        _ => {
-            return vec![format!(
-                "has a link origin `{origin}` this check does not read"
-            )];
-        }
+    let expected = match expected_link(origin) {
+        Ok(expected) => expected,
+        Err(problem) => return vec![problem],
     };
     let found: Option<BTreeSet<String>> =
         link.map(|link| link.split(';').map(str::to_owned).collect());
@@ -186,9 +305,32 @@ fn link_problems(contract: &Contract, target: &str, link: Option<&str>) -> Vec<S
     }
 }
 
+/// The canonical path of each foreign item the row's extern blocks
+/// declare, with its name.
+pub(crate) fn declared_paths(sites: &[Observed<'_>]) -> BTreeMap<String, String> {
+    let mut paths = BTreeMap::new();
+    for site in sites {
+        let SiteKind::Extern { items, .. } = site.kind else {
+            continue;
+        };
+        let Some(module) = module_path(site.file) else {
+            continue;
+        };
+        for item in items {
+            let path = if module.is_empty() {
+                format!("crate::{}", item.name)
+            } else {
+                format!("crate::{module}::{}", item.name)
+            };
+            paths.insert(path, item.name.clone());
+        }
+    }
+    paths
+}
+
 /// The kinds of counted site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Kind {
+pub(crate) enum Kind {
     Call,
     Read,
     Adopt,
@@ -212,88 +354,121 @@ impl Kind {
 }
 
 /// The exact counts the Site counts cell requires on `target`, by kind and
-/// identity, against the sites found: both directions, so a missing, an
-/// extra and a miscounted operation each fail.
-fn count_problems(
+/// identity, and the terms it cannot read.
+fn required_counts(
     contract: &Contract,
     target: &str,
-    sites: &[Observed<'_>],
-    held: &BTreeSet<&str>,
-) -> Vec<String> {
+) -> (BTreeMap<(Kind, String), u64>, Vec<String>) {
     let mut required: BTreeMap<(Kind, String), u64> = BTreeMap::new();
+    let mut problems = Vec::new();
     for term in contract.on(Column::Counts, target) {
-        let (kind, key) = match term.name.as_str() {
-            "call" => (Kind::Call, term.name_at(0).map(str::to_owned)),
-            "read" => (Kind::Read, term.name_at(0).map(normal)),
-            "adopt" => (Kind::Adopt, term.name_at(0).map(normal)),
-            "write" => (Kind::Write, term.name_at(0).map(normal)),
-            "impl" => (
-                Kind::Impl,
-                term.name_at(0)
-                    .zip(term.name_at(1))
-                    .map(|(trait_path, self_type)| {
-                        impl_key(&normal(trait_path), &normal(self_type))
-                    }),
-            ),
+        let key = match term.name.as_str() {
+            "call" => term.name_at(0).map(|name| (Kind::Call, name.to_owned())),
+            "read" | "adopt" | "write" => {
+                let kind = match term.name.as_str() {
+                    "read" => Kind::Read,
+                    "adopt" => Kind::Adopt,
+                    _ => Kind::Write,
+                };
+                match term.name_at(0) {
+                    Some(path) if path.contains("::") => Some((kind, normal(path))),
+                    _ => {
+                        problems.push(format!(
+                            "names `{term}`, whose operation is no path this check can bind"
+                        ));
+                        continue;
+                    }
+                }
+            }
+            "impl" => term
+                .name_at(0)
+                .zip(term.name_at(1))
+                .map(|(trait_path, self_type)| {
+                    (
+                        Kind::Impl,
+                        impl_key(&normal(trait_path), &normal(self_type)),
+                    )
+                }),
+            // `none()` requires nothing; `pending` and unknown kinds are
+            // `coverage_problems`'.
             _ => continue,
         };
         let count = match term.operands.last() {
-            Some(Operand::Number(count)) => *count,
-            _ => 0,
+            Some(Operand::Number(count)) => Some(*count),
+            _ => None,
         };
-        if let Some(key) = key {
-            *required.entry((kind, key)).or_default() += count;
+        match (key, count) {
+            (Some(key), Some(count)) => *required.entry(key).or_default() += count,
+            _ => problems.push(format!("names `{term}`, which this check cannot count")),
         }
     }
-    let mut observed: BTreeMap<(Kind, String), u64> = BTreeMap::new();
-    let mut found = Vec::new();
-    for site in sites {
-        let identity = match site.kind {
-            SiteKind::Block { operation, .. } => {
-                let callee = operation.rsplit("::").next().unwrap_or_default();
-                let identity = if held.contains(callee) {
-                    Some((Kind::Call, callee.to_owned()))
-                } else {
-                    let resolved = resolve(operation, site.file, site.imports);
-                    [Kind::Write, Kind::Read, Kind::Adopt]
-                        .into_iter()
-                        .find_map(|kind| {
-                            let key = (kind, resolved.clone()?);
-                            required.contains_key(&key).then_some(key)
-                        })
-                };
-                identity.or_else(|| {
-                    found.push(format!(
+    (required, problems)
+}
+
+/// What a site is, by kind and canonical identity: a call of one of the
+/// row's declarations, or a write, read or adoption a term names, or an
+/// unsafe impl; `Err` if it resolves to nothing or to nothing the row
+/// allows.
+fn identity(
+    site: &Observed<'_>,
+    modules: &Modules<'_>,
+    decls: &BTreeMap<String, String>,
+    required: &BTreeMap<(Kind, String), u64>,
+) -> Result<Option<(Kind, String)>, String> {
+    match site.kind {
+        SiteKind::Block { operation, .. } => {
+            let Some(canonical) = modules.canonical(operation, site.file, site.imports) else {
+                return Err(format!(
+                    "holds a block of `{operation}`, whose path this check cannot resolve (an \
+                     unreadable, renaming, glob or scoped import)"
+                ));
+            };
+            if let Some(name) = decls.get(&canonical) {
+                return Ok(Some((Kind::Call, name.clone())));
+            }
+            [Kind::Write, Kind::Read, Kind::Adopt]
+                .into_iter()
+                .map(|kind| (kind, canonical.clone()))
+                .find(|key| required.contains_key(key))
+                .map(Some)
+                .ok_or_else(|| {
+                    format!(
                         "holds a block of `{operation}`, which no term of the row allows here \
                          (point 7.1)"
-                    ));
-                    None
+                    )
                 })
-            }
-            SiteKind::Impl {
-                trait_path,
-                self_type,
-            } => {
-                let resolved = resolve(trait_path, site.file, site.imports)
-                    .zip(resolve(self_type, site.file, site.imports))
-                    .map(|(trait_path, self_type)| (Kind::Impl, impl_key(&trait_path, &self_type)));
-                resolved
-                    .filter(|key| required.contains_key(key))
-                    .or_else(|| {
-                        found.push(format!(
-                        "holds an unsafe impl of `{trait_path}` for `{self_type}`, which no term \
-                         of the row allows here (point 7.1)"
-                    ));
-                        None
-                    })
-            }
-            SiteKind::Extern { .. } | SiteKind::StandInFn => None,
-        };
-        if let Some(key) = identity {
-            *observed.entry(key).or_default() += 1;
         }
+        SiteKind::Impl {
+            trait_path,
+            self_type,
+        } => {
+            let key = modules
+                .canonical(trait_path, site.file, site.imports)
+                .zip(modules.canonical(self_type, site.file, site.imports))
+                .map(|(trait_path, self_type)| (Kind::Impl, impl_key(&trait_path, &self_type)));
+            key.filter(|key| required.contains_key(key)).map(Some).ok_or_else(|| {
+                format!(
+                    "holds an unsafe impl of `{trait_path}` for `{self_type}`, which no term of \
+                     the row allows here (point 7.1)"
+                )
+            })
+        }
+        SiteKind::Extern { .. } | SiteKind::StandInFn => Ok(None),
     }
-    for (key, count) in &required {
+}
+
+/// The counts found against the counts required, both ways, so a missing,
+/// an extra and a miscounted operation each fail.
+fn count_problems(
+    required: &BTreeMap<(Kind, String), u64>,
+    identities: &[(&Observed<'_>, (Kind, String))],
+) -> Vec<String> {
+    let mut observed: BTreeMap<&(Kind, String), u64> = BTreeMap::new();
+    for (_, key) in identities {
+        *observed.entry(key).or_default() += 1;
+    }
+    let mut found = Vec::new();
+    for (key, count) in required {
         let held_count = observed.get(key).copied().unwrap_or_default();
         if held_count != *count {
             found.push(format!(
@@ -304,7 +479,7 @@ fn count_problems(
         }
     }
     for (key, count) in &observed {
-        if !required.contains_key(key) {
+        if !required.contains_key(*key) {
             found.push(format!(
                 "holds {} of `{}`, which the row does not count here",
                 key.0.counted(*count),
@@ -319,64 +494,93 @@ fn impl_key(trait_path: &str, self_type: &str) -> String {
     format!("{trait_path} for {self_type}")
 }
 
-/// `arity` where it fixes every call block of a declaration alike: on the
-/// declaration itself, or on each of its roles with one count. A role
-/// arity that differs between roles needs the role of each block, which
-/// the operand proofs establish.
+/// `arity` on a declaration: every call block of it has that many
+/// arguments. An `arity` on a call role is the operand proofs' (they assign
+/// each block its role); on anything else, or with two counts for one
+/// declaration, it fails.
 fn arity_problems(
     contract: &Contract,
     target: &str,
-    sites: &[Observed<'_>],
-    held: &BTreeSet<&str>,
+    identities: &[(&Observed<'_>, (Kind, String))],
 ) -> Vec<String> {
-    let roles = contract.roles();
-    let mut by_declaration: BTreeMap<&str, BTreeSet<u64>> = BTreeMap::new();
-    let mut with_arity: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut whole: BTreeSet<&str> = BTreeSet::new();
-    for clause in contract.on(Column::Foreign, target) {
-        let (Some(operation), Some(count)) = (
-            clause.name_at(0).filter(|_| clause.name == "arity"),
-            clause.number_at(1),
-        ) else {
-            continue;
-        };
-        let declaration = match roles.get(operation) {
-            Some(term) if term.name == "call" => {
-                let declaration = term.name_at(0).unwrap_or_default();
-                *with_arity.entry(declaration).or_default() += 1;
-                declaration
+    let role_terms: BTreeMap<&str, &Clause> = contract
+        .on(Column::Counts, target)
+        .into_iter()
+        .filter_map(|term| match term.name.as_str() {
+            "call" | "read" | "adopt" if term.operands.len() >= 3 => {
+                term.name_at(1).map(|role| (role, term))
             }
-            Some(_) => continue,
-            None => {
-                whole.insert(operation);
-                operation
-            }
-        };
-        by_declaration.entry(declaration).or_default().insert(count);
-    }
+            _ => None,
+        })
+        .collect();
+    let declared = contract.declarations(target);
     let mut found = Vec::new();
-    for (declaration, counts) in by_declaration {
-        let role_count = roles
-            .values()
-            .filter(|term| term.name == "call" && term.name_at(0) == Some(declaration))
-            .count();
-        let every_role = role_count > 0 && with_arity.get(declaration) == Some(&role_count);
-        let fixed = whole.contains(declaration) || every_role;
-        let Some(expected) = counts.first().filter(|_| fixed && counts.len() == 1) else {
+    let mut by_declaration: BTreeMap<&str, BTreeSet<u64>> = BTreeMap::new();
+    // The call roles of each declaration given an arity.
+    let mut roles_with_arity: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for clause in contract.on(Column::Foreign, target) {
+        if clause.name != "arity" {
+            continue;
+        }
+        let (Some(operation), Some(count)) = (clause.name_at(0), clause.number_at(1)) else {
+            found.push(format!("names `{clause}`, which this check cannot read"));
             continue;
         };
-        for site in sites {
-            let SiteKind::Block {
-                operation,
-                arguments,
-            } = site.kind
-            else {
+        match role_terms.get(operation) {
+            Some(term) if term.name == "call" => {
+                let Some(declaration) = term.name_at(0) else {
+                    found.push(format!("names `{clause}` for a role of no declaration"));
+                    continue;
+                };
+                roles_with_arity
+                    .entry(declaration)
+                    .or_default()
+                    .insert(operation);
+                by_declaration.entry(declaration).or_default().insert(count);
+            }
+            Some(term) => found.push(format!(
+                "names `{clause}` for the role of `{term}`, which is no call"
+            )),
+            None if declared.contains(&operation) => {
+                by_declaration.entry(operation).or_default().insert(count);
+            }
+            None => found.push(format!(
+                "names `{clause}` for an operation that is no declaration or call role here"
+            )),
+        }
+    }
+    // A role's arity binds every call of its declaration only when every
+    // call role of that declaration has the same one; roles of differing
+    // arities would need each call's role, which this check does not prove.
+    for (declaration, with_arity) in &roles_with_arity {
+        let all: BTreeSet<&str> = role_terms
+            .iter()
+            .filter(|(_, term)| term.name == "call" && term.name_at(0) == Some(declaration))
+            .map(|(role, _)| *role)
+            .collect();
+        if all != *with_arity {
+            found.push(format!(
+                "gives an arity to some call roles of `{declaration}` but not all, which this \
+                 check cannot bind to each call"
+            ));
+            by_declaration.remove(declaration);
+        }
+    }
+    for (declaration, counts) in by_declaration {
+        let [expected] = counts.iter().copied().collect::<Vec<_>>()[..] else {
+            found.push(format!(
+                "gives `{declaration}` or its roles more than one arity, which this check cannot \
+                 bind to each call"
+            ));
+            continue;
+        };
+        for (site, (kind, name)) in identities {
+            let SiteKind::Block { arguments, .. } = site.kind else {
                 continue;
             };
-            let callee = operation.rsplit("::").next().unwrap_or_default();
-            if callee == declaration && held.contains(callee) {
+            if *kind == Kind::Call && name == declaration {
                 let length = u64::try_from(arguments.len()).unwrap_or(u64::MAX);
-                if length != *expected {
+                if length != expected {
                     found.push(format!(
                         "calls `{declaration}` with {length} arguments where the row requires \
                          {expected}"
@@ -388,73 +592,78 @@ fn arity_problems(
     found
 }
 
-/// A path written in a clause, normalized as `resolve` normalizes: `std`
-/// re-exports `core`'s items, so the two roots compare alike.
-pub(crate) fn normal(path: &str) -> String {
-    let path = path.strip_prefix("::").unwrap_or(path);
-    match path.strip_prefix("std::") {
-        Some(rest) => format!("core::{rest}"),
-        None => path.to_owned(),
-    }
-}
-
-/// The full path a path written in `file` stands for, or `None` if this
-/// check cannot tell.
-pub(crate) fn resolve(path: &str, file: &Path, imports: &Imports) -> Option<String> {
-    let rooted = path.starts_with("::");
-    let path = path.strip_prefix("::").unwrap_or(path);
-    let (first, rest) = match path.split_once("::") {
-        Some((first, rest)) => (first, Some(rest)),
-        None => (path, None),
-    };
-    let base = if rooted || matches!(first, "core" | "std" | "alloc" | "crate") {
-        first.to_owned()
-    } else if let Some(bound) = imports.names.get(first) {
-        bound.clone()?
-    } else if let Some((_, prelude)) = PRELUDE.iter().find(|(name, _)| *name == first) {
-        (*prelude).to_owned()
-    } else if imports.opaque {
-        return None;
-    } else {
-        let module = module_path(file)?;
-        if module.is_empty() {
-            format!("crate::{first}")
-        } else {
-            format!("crate::{module}::{first}")
-        }
-    };
-    let full = match rest {
-        Some(rest) => format!("{base}::{rest}"),
-        None => base,
-    };
-    Some(normal(&full))
-}
-
-/// The module path of a file of the crate: `src/linux_udp6/abi.rs` is
-/// `linux_udp6::abi`, `src/lib.rs` the crate root (empty).
-fn module_path(file: &Path) -> Option<String> {
-    let inside = file.strip_prefix("src").ok()?;
-    let mut parts = Vec::new();
-    for component in inside.components() {
-        let Component::Normal(part) = component else {
-            return None;
-        };
-        parts.push(part.to_str()?.to_owned());
-    }
-    let last = parts.pop()?;
-    let stem = last.strip_suffix(".rs")?;
-    if !(parts.is_empty() && stem == "lib") {
-        parts.push(stem.to_owned());
-    }
-    Some(parts.join("::"))
-}
-
-/// The named C constants and types a row's restrictions and ABI-name
-/// clauses use, against the facts its record holds for the ABI check
-/// (point 5): each named constant among the constants `check-abi` asserts
-/// on every implemented target, each named C type among its structs and
-/// aliases, and each qualified name among its qualified constants.
+/// The named C constants and types the row's clauses use, against the
+/// facts its record holds for the ABI check (point 5): each named constant
+/// among the constants `check-abi` asserts on every implemented target,
+/// each named C type among its structs and aliases, and each qualified
+/// name among its qualified constants. Every predicate, type and origin
+/// form is read; one this reader does not know fails.
 pub(crate) fn fact_problems(contract: &Contract, target: &str, code: &Code) -> Vec<String> {
+    let mut named = Names::default();
+    for clause in contract.on(Column::Foreign, target) {
+        named.within = clause.to_string();
+        match clause.name.as_str() {
+            "abi_names" => named.constants(&clause.operands),
+            "qualified_abi_name" => match clause.operands.as_slice() {
+                [Operand::Name(name), Operand::Name(_)] => {
+                    named.constant(name);
+                    if !code.qualified.iter().any(|qualified| qualified == name) {
+                        named.problems.push(format!(
+                            "names `{name}` in `{clause}`, which the record does not qualify for \
+                             the ABI check (`qualified`)"
+                        ));
+                    }
+                }
+                _ => named
+                    .problems
+                    .push(format!("names `{clause}`, which this check cannot read")),
+            },
+            "arg" | "pointee" => match clause.clause_at(2) {
+                Some(predicate) => named.predicate(predicate),
+                None => named
+                    .problems
+                    .push(format!("names `{clause}` without a predicate")),
+            },
+            "operand_type" => named.typed(clause.name_at(2)),
+            _ => {}
+        }
+    }
+    for term in contract.on(Column::Counts, target) {
+        if !matches!(term.name.as_str(), "read" | "adopt") {
+            continue;
+        }
+        named.within = term.to_string();
+        if term.name == "read" {
+            match term.operands.get(2) {
+                Some(Operand::Name(name)) => named.typed(Some(name)),
+                Some(Operand::Clause(kind))
+                    if matches!(kind.name.as_str(), "abi_type" | "abi_integer") =>
+                {
+                    named.typed(kind.name_at(0));
+                }
+                _ => named
+                    .problems
+                    .push(format!("names `{term}` with a type this check cannot read")),
+            }
+        }
+        match term.clause_at(3) {
+            Some(origin) => {
+                for origin in origins(origin) {
+                    if origin.name == "guarded_return" {
+                        match origin.clause_at(1) {
+                            Some(predicate) => named.predicate(predicate),
+                            None => named
+                                .problems
+                                .push(format!("names `{origin}` without a predicate")),
+                        }
+                    }
+                }
+            }
+            None => named
+                .problems
+                .push(format!("names `{term}` without an origin")),
+        }
+    }
     let constants: BTreeSet<&str> = code
         .constants
         .iter()
@@ -467,44 +676,21 @@ pub(crate) fn fact_problems(contract: &Contract, target: &str, code: &Code) -> V
         .chain(&code.aliases)
         .map(String::as_str)
         .collect();
-    let mut found = Vec::new();
-    for clause in contract.on(Column::Foreign, target) {
-        let mut named = Names::default();
-        match clause.name.as_str() {
-            "abi_names" => named.constants.extend(names(&clause.operands)),
-            "qualified_abi_name" => {
-                if let Some(name) = clause.name_at(0) {
-                    named.constants.push(name);
-                    if !code.qualified.iter().any(|qualified| qualified == name) {
-                        found.push(format!(
-                            "names `{name}` in `{clause}`, which the record does not qualify for \
-                             the ABI check (`qualified`)"
-                        ));
-                    }
-                }
-            }
-            "arg" | "pointee" => {
-                if let Some(predicate) = clause.clause_at(2) {
-                    named.predicate(predicate);
-                }
-            }
-            _ => continue,
+    let mut found = named.problems;
+    for (name, within) in named.constants {
+        if !constants.contains(name.as_str()) {
+            found.push(format!(
+                "names the C constant `{name}` in `{within}`, which no ABI assertion of the row \
+                 proves here (point 5)"
+            ));
         }
-        for name in named.constants {
-            if !constants.contains(name) {
-                found.push(format!(
-                    "names the C constant `{name}` in `{clause}`, which no ABI assertion of the \
-                     row proves here (point 5)"
-                ));
-            }
-        }
-        for name in named.types {
-            if !types.contains(name) {
-                found.push(format!(
-                    "names the C type `{name}` in `{clause}`, which no ABI assertion of the row \
-                     proves here (point 5)"
-                ));
-            }
+    }
+    for (name, within) in named.types {
+        if !types.contains(name.as_str()) {
+            found.push(format!(
+                "names the C type `{name}` in `{within}`, which no ABI assertion of the row \
+                 proves here (point 5)"
+            ));
         }
     }
     found
@@ -515,106 +701,175 @@ const PRIMITIVES: &[&str] = &[
     "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
 ];
 
-/// The C constants and types a predicate names: plain names, not paths
-/// (a path is a Rust item, such as `core::ffi::c_int`).
+/// The crates a Rust path in a clause may start from without a C fact.
+const RUST_ROOTS: &[&str] = &["core::", "std::", "alloc::"];
+
+/// The C constants and types the clauses name, in order, and the forms
+/// this reader could not read.
 #[derive(Default)]
-struct Names<'a> {
-    constants: Vec<&'a str>,
-    types: Vec<&'a str>,
+struct Names {
+    /// Each constant named, with the clause or term that names it.
+    constants: Vec<(String, String)>,
+    /// Each C type named, with the clause or term that names it.
+    types: Vec<(String, String)>,
+    problems: Vec<String>,
+    /// The clause or term being read.
+    within: String,
 }
 
-impl<'a> Names<'a> {
-    fn predicate(&mut self, predicate: &'a Clause) {
+impl Names {
+    fn predicate(&mut self, predicate: &Clause) {
         match predicate.name.as_str() {
             "eq" | "ne" => self.value(predicate.operands.first()),
             "one_of" => {
                 for member in &predicate.operands {
-                    self.member(member);
+                    self.value(Some(member));
                 }
             }
-            "bits" => self.constants.extend(names(&predicate.operands)),
+            "bits" => self.constants(&predicate.operands),
             "type" => self.typed(predicate.name_at(0)),
             "fields" => {
                 for value in predicate.operands.iter().skip(1).step_by(2) {
-                    self.member(value);
+                    self.value(Some(value));
                 }
             }
-            "every_field" => {
-                if let Some(inner) = predicate.clause_at(1) {
-                    self.predicate(inner);
-                }
-            }
-            _ => {}
+            "every_field" => match predicate.clause_at(1) {
+                Some(inner) => self.predicate(inner),
+                None => self
+                    .problems
+                    .push(format!("names `{predicate}` without a predicate")),
+            },
+            // Numbers, a text or nothing: no C fact.
+            "at_least" | "at_most" | "length" | "c_string" | "null" | "non_null" => {}
+            _ => self.problems.push(format!(
+                "names the predicate `{predicate}`, which this check's ABI-fact reader does not \
+                 read"
+            )),
         }
     }
 
-    fn value(&mut self, value: Option<&'a Operand>) {
+    fn value(&mut self, value: Option<&Operand>) {
         match value {
-            Some(Operand::Clause(size)) if size.name == "size_of" => self.typed(size.name_at(0)),
-            Some(other) => self.member(other),
-            None => {}
+            Some(Operand::Clause(clause)) if clause.name == "size_of" => {
+                self.typed(clause.name_at(0));
+            }
+            Some(Operand::Clause(clause)) => self.predicate(clause),
+            Some(Operand::Name(name)) => self.constant(name),
+            Some(Operand::Number(_)) => {}
+            Some(Operand::Text(_)) | None => self
+                .problems
+                .push("a value this check's ABI-fact reader does not read".to_owned()),
         }
     }
 
-    fn member(&mut self, member: &'a Operand) {
-        match member {
-            Operand::Name(name) if !name.contains("::") => self.constants.push(name),
-            Operand::Clause(inner) => self.predicate(inner),
-            _ => {}
+    fn constants(&mut self, operands: &[Operand]) {
+        for operand in operands {
+            match operand {
+                Operand::Name(name) => self.constant(name),
+                other => self
+                    .problems
+                    .push(format!("names `{other:?}`, which is no constant")),
+            }
         }
     }
 
-    fn typed(&mut self, name: Option<&'a str>) {
-        if let Some(name) = name.filter(|name| !name.contains("::") && !PRIMITIVES.contains(name)) {
-            self.types.push(name);
+    /// A plain name is a C constant; a path from a Rust crate is a Rust
+    /// item; any other path fails, since no ABI fact binds it.
+    fn constant(&mut self, name: &str) {
+        if !name.contains("::") {
+            self.constants.push((name.to_owned(), self.within.clone()));
+        } else if !RUST_ROOTS.iter().any(|root| name.starts_with(root)) {
+            self.problems.push(format!(
+                "names `{name}`, a path no ABI fact of the row can bind"
+            ));
+        }
+    }
+
+    fn typed(&mut self, name: Option<&str>) {
+        match name {
+            Some(name) if PRIMITIVES.contains(&name) => {}
+            Some(name) if !name.contains("::") => {
+                self.types.push((name.to_owned(), self.within.clone()));
+            }
+            Some(name) if RUST_ROOTS.iter().any(|root| name.starts_with(root)) => {}
+            Some(name) if name.starts_with("crate::") => {}
+            Some(name) => self.problems.push(format!(
+                "names the type `{name}`, a path no ABI fact of the row can bind"
+            )),
+            None => self
+                .problems
+                .push("a type this check cannot read".to_owned()),
         }
     }
 }
 
-/// The plain names among `operands`.
-fn names(operands: &[Operand]) -> impl Iterator<Item = &str> {
-    operands.iter().filter_map(|operand| match operand {
-        Operand::Name(name) if !name.contains("::") => Some(name.as_str()),
-        _ => None,
-    })
-}
-
-/// Each `safe_call` of the row on `target` against the module's files
-/// the target compiles: the item is called there at least once, and
-/// named only to be called, so no use escapes as a function value. A
-/// declared item is matched by its name, a Rust item by its resolved path.
+/// Each `safe_call` of the row on `target` against every file of the crate
+/// the target compiles: the item is called at least once, and every use of
+/// its name is a call of it or of another item, by canonical path. A use
+/// that does not resolve, and a renaming import of the name, fail.
 pub(crate) fn safe_call_problems(
     contract: &Contract,
     target: &str,
     files: &[(&Path, &Scan)],
+    modules: &Modules<'_>,
+    sites: &[Observed<'_>],
 ) -> Vec<String> {
+    let decls = declared_paths(sites);
     let mut found = Vec::new();
     for clause in contract.on(Column::Foreign, target) {
-        let Some(item) = clause.name_at(0).filter(|_| clause.name == "safe_call") else {
+        if clause.name != "safe_call" {
+            continue;
+        }
+        let Some(item) = clause.name_at(0) else {
+            found.push(format!("names `{clause}`, which this check cannot read"));
             continue;
         };
-        let declared = !item.contains("::");
-        let wanted = normal(item);
+        let wanted: BTreeSet<String> = if item.contains("::") {
+            BTreeSet::from([normal(item)])
+        } else {
+            decls
+                .iter()
+                .filter(|(_, name)| name.as_str() == item)
+                .map(|(path, _)| path.clone())
+                .collect()
+        };
+        if wanted.is_empty() {
+            found.push(format!(
+                "has no declaration of `{item}`, which `{clause}` calls"
+            ));
+            continue;
+        }
+        let short = item.rsplit("::").next().unwrap_or(item);
         let mut calls = 0;
         for (file, scan) in files {
+            if scan.imports.renamed.iter().any(|name| name == short) {
+                found.push(format!(
+                    "renames `{short}` in {}, so `{clause}` cannot read its uses there",
+                    file.display()
+                ));
+            }
             for usage in &scan.uses {
-                let matches = if declared {
-                    usage.path.rsplit("::").next() == Some(item)
-                } else {
-                    resolve(&usage.path, file, &scan.imports).as_deref() == Some(wanted.as_str())
-                };
-                if !matches {
+                if usage.path.rsplit("::").next() != Some(short) {
                     continue;
                 }
-                if usage.called {
-                    calls += 1;
-                } else {
-                    found.push(format!(
-                        "names `{item}` without calling it, at {}:{}, so `{clause}` cannot hold \
-                         for that use",
-                        file.display(),
-                        usage.line
-                    ));
+                let at = format!("{}:{}", file.display(), usage.line);
+                match modules.canonical(&usage.path, file, &scan.imports) {
+                    None => found.push(format!(
+                        "names `{}` at {at}, which this check cannot resolve, so `{clause}` \
+                         cannot hold for that use",
+                        usage.path
+                    )),
+                    Some(canonical) if wanted.contains(&canonical) => {
+                        if usage.called {
+                            calls += 1;
+                        } else {
+                            found.push(format!(
+                                "names `{item}` without calling it, at {at}, so `{clause}` cannot \
+                                 hold for that use"
+                            ));
+                        }
+                    }
+                    Some(_) => {}
                 }
             }
         }
@@ -649,9 +904,9 @@ pub(crate) fn callback_problems(contract: &Contract, target: &str) -> Vec<String
 /// implemented row: every origin of a read (reads are not assigned to their
 /// roles, so a role's origin cannot be bound to its site), and an
 /// adoption's `successful_out`, `from_read`, `from_return` and
-/// `callback_param`. Each fails rather than passing unseen; `reviewed` is
-/// evidence (`unchecked`) and an adoption's `guarded_return` the operand
-/// proofs' (`operand`).
+/// `callback_param`. Each fails rather than passing unseen, as does an
+/// origin operand this check cannot read; `reviewed` is evidence
+/// (`unchecked`) and an adoption's `guarded_return` the operand proofs'.
 pub(crate) fn origin_problems(contract: &Contract, target: &str) -> Vec<String> {
     let mut found = Vec::new();
     for term in contract.on(Column::Counts, target) {
@@ -660,7 +915,13 @@ pub(crate) fn origin_problems(contract: &Contract, target: &str) -> Vec<String> 
             "adopt" => false,
             _ => continue,
         };
-        for origin in term.clause_at(3).into_iter().flat_map(origins) {
+        let alternatives = term.clause_at(3).map_or_else(Vec::new, origins);
+        if alternatives.is_empty() {
+            found.push(format!(
+                "names `{term}`, whose origin this check cannot read"
+            ));
+        }
+        for origin in alternatives {
             let refused = match origin.name.as_str() {
                 "reviewed" => false,
                 "guarded_return" => read,

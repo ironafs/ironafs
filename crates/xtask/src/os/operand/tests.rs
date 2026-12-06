@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use super::super::binding::Observed;
 use super::super::contract::Contract;
 use super::super::inventory::adr_rows;
+use super::super::resolve::Modules;
 use super::super::scan::{Place as FilePlace, Scan, scan};
 use super::{Program, Unit, problems};
 use crate::rust_source::tokens_with_strings;
@@ -51,8 +52,13 @@ pub(super) fn prove(
                 imports: &scanned.imports,
             })
             .collect(),
-        long32: target.contains("windows"),
+        target,
     };
+    let modules = Modules::new(
+        scans
+            .iter()
+            .map(|(path, _, scanned)| (path.as_path(), &scanned.imports)),
+    );
     let sites: Vec<Observed<'_>> = scans
         .iter()
         .flat_map(|(path, _, scanned)| {
@@ -63,12 +69,13 @@ pub(super) fn prove(
                 .map(move |site| Observed {
                     file: path,
                     line: site.line,
+                    at: site.at,
                     kind: &site.kind,
                     imports: &scanned.imports,
                 })
         })
         .collect();
-    problems(contract, target, &program, &sites)
+    problems(contract, target, &program, &sites, &modules)
 }
 
 /// The real source of a file of `ironafs-os`.

@@ -39,7 +39,7 @@
 //! name a module behind the same form.
 
 use super::allowlist::allowlist_range;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::rust_source::{Token, TokenKind, core_shadows, ident, matching, punct, use_items};
 
@@ -119,12 +119,13 @@ pub(crate) enum SiteKind {
 /// 6.5): `#[expect(unsafe_code, reason = "<site id>: Miri stand-in")]`.
 pub(crate) const STAND_IN: &str = ": Miri stand-in";
 
-/// One site, its name (`None` if it carries no named expectation) and the
-/// line of its `unsafe`.
+/// One site, its name (`None` if it carries no named expectation), the
+/// line of its `unsafe` and that token's index in the file's tokens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Site {
     pub(crate) id: Option<String>,
     pub(crate) line: usize,
+    pub(crate) at: usize,
     pub(crate) kind: SiteKind,
 }
 
@@ -174,7 +175,8 @@ fn path_uses(tokens: &[Token]) -> Vec<PathUse> {
     let mut found = Vec::new();
     let mut at = 0;
     while let Some(token) = tokens.get(at) {
-        if ident(Some(token)) == Some("use") && !token.raw {
+        if ident(Some(token)) == Some("use") && !token.raw && punct(tokens.get(at + 1)) != Some('<')
+        {
             at = tokens
                 .get(at..)
                 .unwrap_or_default()
@@ -183,17 +185,24 @@ fn path_uses(tokens: &[Token]) -> Vec<PathUse> {
                 .map_or(tokens.len(), |offset| at + offset + 1);
             continue;
         }
-        let after_path = at
-            .checked_sub(1)
-            .and_then(|before| tokens.get(before))
-            .is_some_and(|before| {
-                matches!(before.kind, TokenKind::PathSep) || punct(Some(before)) == Some('.')
-            });
-        match plain_path(tokens, at).filter(|_| !after_path) {
+        let before = at.checked_sub(1).and_then(|before| tokens.get(before));
+        let after_path = before.is_some_and(|before| {
+            matches!(before.kind, TokenKind::PathSep) || punct(Some(before)) == Some('.')
+        });
+        // The name an item declares is no use of it.
+        let declared = ident(before).is_some_and(|word| DECLARING.contains(&word));
+        // `<T as Trait>::f` names `f` through a type no import binds: the
+        // path is kept with that mark, so it resolves to nothing.
+        let qualified = punct(before) == Some('>') && matches!(token.kind, TokenKind::PathSep);
+        match plain_path(tokens, at).filter(|_| !after_path && !declared) {
             Some((path, end)) => {
                 found.push(PathUse {
-                    path,
-                    called: punct(tokens.get(end)) == Some('('),
+                    path: if qualified {
+                        format!("<qualified>{path}")
+                    } else {
+                        path
+                    },
+                    called: calls_at(tokens, end),
                     line: token.line,
                 });
                 at = end.max(at + 1);
@@ -204,41 +213,120 @@ fn path_uses(tokens: &[Token]) -> Vec<PathUse> {
     found
 }
 
+/// Keywords after which a name is declared, not used.
+const DECLARING: &[&str] = &[
+    "fn", "struct", "enum", "union", "trait", "type", "const", "static", "mod",
+];
+
+/// Whether a call opens at `end`, right after a path: `(`, or a turbofish
+/// `::<..>` and then `(`.
+fn calls_at(tokens: &[Token], end: usize) -> bool {
+    if punct(tokens.get(end)) == Some('(') {
+        return true;
+    }
+    let turbofish = matches!(
+        tokens.get(end).map(|token| &token.kind),
+        Some(TokenKind::PathSep)
+    ) && punct(tokens.get(end + 1)) == Some('<');
+    turbofish
+        && matching(tokens, end + 1, '<', '>')
+            .is_some_and(|close| punct(tokens.get(close + 1)) == Some('('))
+}
+
 /// The names a file's file-scope `use` items bind, each with the path it
-/// stands for: `None` where the file binds the name more than once. A file
-/// with a glob or renaming import is `opaque`: a name it does not bind
-/// plainly may come from the glob, so it resolves to nothing.
+/// stands for: `None` where the file binds the name more than once, or a
+/// `use` inside a function, block or inline module binds it too. A file
+/// with a glob or renaming import, at any depth, is `opaque`: a name it
+/// does not bind plainly may come from the glob, so it resolves to nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Imports {
     pub(crate) names: BTreeMap<String, Option<String>>,
     pub(crate) opaque: bool,
+    /// The original names a renaming import binds under another name.
+    pub(crate) renamed: Vec<String>,
+    /// Each name file-scope plain `use` items bind more than once, with
+    /// every path they bind it to: `cfg`-gated alternatives, of which the
+    /// resolver keeps the one whose module the target compiles.
+    pub(crate) alternatives: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// Reads what a file's file-scope `use` items bind.
 fn imports(tokens: &[Token]) -> Imports {
     let mut found = Imports::default();
-    for item in use_items(tokens).into_iter().filter(|item| item.depth == 0) {
+    for item in use_items(tokens) {
         if item.glob || item.renamed || !item.plain {
             found.opaque = true;
-            continue;
         }
-        for path in item.paths {
-            let Some(name) = path.last().cloned() else {
+        for path in &item.paths {
+            // `a::b as c` is read as the segments `a`, `b`, `as`, `c`.
+            let source = path.as_slice();
+            let Some(bound) = path.last().filter(|bound| bound.as_str() != "*") else {
                 continue;
             };
-            let full = path.join("::");
+            // A `use` inside a function, block or inline module shadows a
+            // file-scope name within that scope only, and a renaming or
+            // unreadable one binds what this reader does not follow: every
+            // such name is poisoned for the whole file.
+            let poisoned = item.depth > 0 || !item.plain;
+            let full = source.join("::");
+            if poisoned {
+                found.alternatives.remove(bound.as_str());
+            } else if let Some(Some(earlier)) = found.names.get(bound.as_str())
+                && *earlier != full
+            {
+                found
+                    .alternatives
+                    .entry(bound.clone())
+                    .or_default()
+                    .extend([earlier.clone(), full.clone()]);
+            } else if let Some(set) = found.alternatives.get_mut(bound.as_str()) {
+                set.insert(full.clone());
+            }
             found
                 .names
-                .entry(name)
-                .and_modify(|bound| {
-                    if bound.as_deref() != Some(full.as_str()) {
-                        *bound = None;
+                .entry(bound.clone())
+                .and_modify(|value| {
+                    if poisoned || value.as_deref() != Some(full.as_str()) {
+                        *value = None;
                     }
                 })
-                .or_insert(Some(full));
+                .or_insert((!poisoned).then_some(full));
+        }
+    }
+    // A rename `a::b as c` binds `c`, which the tree reader does not
+    // report: it is read here, poisoned, and `b` recorded as renamed.
+    for (at, token) in tokens.iter().enumerate() {
+        if ident(Some(token)) != Some("as") || token.raw || !in_use_item(tokens, at) {
+            continue;
+        }
+        if let Some(alias) = ident(tokens.get(at + 1)) {
+            found.names.insert(alias.to_owned(), None);
+            found.alternatives.remove(alias);
+        }
+        if let Some(original) = at
+            .checked_sub(1)
+            .and_then(|before| ident(tokens.get(before)))
+        {
+            found.renamed.push(original.to_owned());
         }
     }
     found
+}
+
+/// Whether the token at `at` lies inside a `use` item: after a `use` (not
+/// `use<..>`) with no `;` between.
+pub(crate) fn in_use_item(tokens: &[Token], at: usize) -> bool {
+    let before = tokens.get(..at).unwrap_or_default();
+    before
+        .iter()
+        .enumerate()
+        .rev()
+        .take_while(|(_, token)| punct(Some(token)) != Some(';'))
+        .any(|(index, token)| {
+            ident(Some(token)) == Some("use")
+                && !token.raw
+                && punct(tokens.get(index + 1)) != Some('<')
+        })
 }
 
 /// An import of the crate root behind a glibc-only or glibc-or-test gate.
@@ -624,6 +712,7 @@ fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize>
         scan.sites.push(Site {
             id: id.clone(),
             line,
+            at: index,
             kind,
         });
     };
@@ -823,7 +912,7 @@ fn impl_header(tokens: &[Token]) -> Option<(String, String)> {
 
 /// The path of identifiers joined by `::` starting at `at`, and where it
 /// ends: at the first token that does not continue it.
-fn plain_path(tokens: &[Token], mut at: usize) -> Option<(String, usize)> {
+pub(crate) fn plain_path(tokens: &[Token], mut at: usize) -> Option<(String, usize)> {
     let mut path = String::new();
     if matches!(
         tokens.get(at).map(|token| &token.kind),

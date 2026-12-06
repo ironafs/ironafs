@@ -544,7 +544,9 @@ pub(crate) fn use_items(tokens: &[Token]) -> Vec<UseItem> {
             Some('}') => depth = depth.saturating_sub(1),
             _ => {}
         }
-        if ident(Some(token)) != Some("use") || token.raw {
+        // `use<..>` is a precise-capturing bound, not an import.
+        if ident(Some(token)) != Some("use") || token.raw || punct(tokens.get(at + 1)) == Some('<')
+        {
             continue;
         }
         let end = tokens

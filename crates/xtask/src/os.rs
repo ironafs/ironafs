@@ -51,6 +51,7 @@ mod gate;
 pub(crate) mod inventory;
 mod operand;
 pub(crate) mod pin;
+mod resolve;
 pub(crate) mod scan;
 mod self_test;
 
@@ -67,6 +68,7 @@ use crate::rust_source;
 use crate::{Command, Error};
 use contract::Contract;
 use inventory::{Inventory, Row};
+use resolve::Modules;
 use scan::{Scan, SiteKind};
 
 #[cfg(test)]
@@ -356,11 +358,12 @@ pub(crate) fn compare(
     violations.extend(glibc_only_mismatch(inventory, files));
     let scanned: BTreeSet<&PathBuf> = files.iter().map(|file| &file.path).collect();
     // The table governs the binding; the copy's cells are held equal to
-    // it, and a row whose cells do not read is reported by the inventory.
-    let contracts: BTreeMap<&str, Contract> = inventory
+    // it. A row whose cells do not read fails here too wherever it is
+    // implemented, so the comparison never passes a row it cannot read.
+    let contracts: BTreeMap<&str, Result<Contract, Vec<String>>> = inventory
         .rows
         .iter()
-        .filter_map(|row| Some((row.id.as_str(), Contract::read(&row.columns).ok()?)))
+        .map(|row| (row.id.as_str(), Contract::read(&row.columns)))
         .collect();
     for (target, read) in compiled {
         for path in read.iter().filter(|path| !scanned.contains(path)) {
@@ -380,6 +383,7 @@ pub(crate) fn compare(
                     observed.entry(id).or_default().push(binding::Observed {
                         file: &file.path,
                         line: site.line,
+                        at: site.at,
                         kind: &site.kind,
                         imports: &file.scan.imports,
                     });
@@ -391,11 +395,15 @@ pub(crate) fn compare(
             .iter()
             .filter(|row| row.implemented_on(target))
         {
-            let Some(contract) = contracts.get(row.id.as_str()) else {
-                continue;
-            };
             let sites = observed.get(row.id.as_str()).map_or(&[][..], Vec::as_slice);
-            let what = clause_problems(row, contract, target, sites, files, read);
+            let what = match contracts.get(row.id.as_str()) {
+                Some(Ok(contract)) => clause_problems(row, contract, target, sites, files, read),
+                Some(Err(problems)) => problems
+                    .iter()
+                    .map(|problem| format!("has clauses this check cannot read: {problem}"))
+                    .collect(),
+                None => vec!["has no clauses this check can find".to_owned()],
+            };
             violations.extend(what.into_iter().map(|what| Violation::Binding {
                 target: target.clone(),
                 id: row.id.clone(),
@@ -440,17 +448,24 @@ fn clause_problems(
     files: &[CrateFile],
     read: &BTreeSet<PathBuf>,
 ) -> Vec<String> {
-    let mut what = binding::problems(contract, target, sites);
+    let compiled: Vec<(&Path, &Scan)> = files
+        .iter()
+        .filter(|file| read.contains(&file.path))
+        .map(|file| (file.path.as_path(), &file.scan))
+        .collect();
+    let modules = Modules::new(compiled.iter().map(|(path, scan)| (*path, &scan.imports)));
+    let mut what = binding::problems(contract, target, sites, &modules);
     what.extend(binding::callback_problems(contract, target));
     what.extend(binding::origin_problems(contract, target));
-    if let Some(code) = &row.code {
+    what.extend(binding::safe_call_problems(
+        contract, target, &compiled, &modules, sites,
+    ));
+    let Some(code) = &row.code else {
+        what.push("is implemented here, but its code is not recorded".to_owned());
+        return what;
+    };
+    {
         what.extend(binding::fact_problems(contract, target, code));
-        let module: Vec<(&Path, &Scan)> = files
-            .iter()
-            .filter(|file| read.contains(&file.path) && in_module(&file.path, &code.module))
-            .map(|file| (file.path.as_path(), &file.scan))
-            .collect();
-        what.extend(binding::safe_call_problems(contract, target, &module));
         let program = operand::Program {
             module: files
                 .iter()
@@ -462,9 +477,11 @@ fn clause_problems(
                     imports: &file.scan.imports,
                 })
                 .collect(),
-            long32: target.contains("windows"),
+            target,
         };
-        what.extend(operand::problems(contract, target, &program, sites));
+        what.extend(operand::problems(
+            contract, target, &program, sites, &modules,
+        ));
     }
     what
 }
@@ -475,6 +492,8 @@ fn clause_problems(
 pub(crate) fn unchecked(inventory: &Inventory, compiled: &Compiled) -> gaps::Found {
     let mut gaps = gaps::Found::new();
     for row in &inventory.rows {
+        // A row whose clauses do not read has no gaps to list: the
+        // comparison fails it on every target it is implemented on.
         let Ok(contract) = Contract::read(&row.columns) else {
             continue;
         };

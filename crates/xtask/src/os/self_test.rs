@@ -124,6 +124,62 @@ const CASES: &[Case] = &[
         expect: &[|found| mismatch(found, "linux-clock: Miri stand-in")],
     },
     Case {
+        name: "a block that calls a same-named function of another module",
+        edits: &[replace(
+            "src/linux_random.rs",
+            "unsafe { abi::syscall(",
+            "unsafe { self::other::syscall(",
+        )],
+        expect: &[
+            |found| {
+                matches!(found, Violation::Binding { id, what, .. }
+                if id == "linux-random"
+                    && what.contains("`self::other::syscall`, which no term of the row allows"))
+            },
+            |found| binding(found, "linux-random"),
+            |found| mismatch(found, "linux-random"),
+        ],
+    },
+    Case {
+        name: "a block that calls through a renaming import",
+        edits: &[
+            replace(
+                "src/linux_random.rs",
+                "use number::SYS_getrandom;\n",
+                "use number::SYS_getrandom;\nuse abi::syscall as raw;\n",
+            ),
+            replace(
+                "src/linux_random.rs",
+                "unsafe { abi::syscall(",
+                "unsafe { raw(",
+            ),
+        ],
+        expect: &[
+            |found| {
+                matches!(found, Violation::Binding { id, what, .. }
+                if id == "linux-random" && what.contains("`raw`, whose path this check cannot resolve"))
+            },
+            |found| binding(found, "linux-random"),
+            |found| mismatch(found, "linux-random"),
+        ],
+    },
+    Case {
+        name: "a function-scoped use that shadows the site's module path",
+        edits: &[replace(
+            "src/linux_random.rs",
+            "use number::SYS_getrandom;\n",
+            "use number::SYS_getrandom;\nfn shadow() {\n    use self::other as abi;\n}\n",
+        )],
+        expect: &[
+            |found| {
+                matches!(found, Violation::Binding { id, what, .. }
+                if id == "linux-random"
+                    && what.contains("`abi::syscall`, whose path this check cannot resolve"))
+            },
+            |found| binding(found, "linux-random"),
+        ],
+    },
+    Case {
         name: "the linux-random length refusal removed",
         edits: &[replace(
             "src/linux_random.rs",
@@ -195,6 +251,9 @@ const CASES: &[Case] = &[
         expect: &[
             |found| rule(found, super::STAND_IN_COMPILED),
             |found| mismatch(found, "linux-clock: Miri stand-in"),
+            // With both `cfg`-gated `use` items' modules compiled, the
+            // wrapper's call resolves to neither: the row fails closed.
+            |found| binding(found, "linux-clock"),
         ],
     },
     Case {

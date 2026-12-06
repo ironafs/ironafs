@@ -27,12 +27,14 @@
 //!
 //! Anything else is unproved, and an unproved restriction fails.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::binding::{Observed, normal, resolve};
+use super::binding::{self, Observed};
 use super::contract::{Clause, Column, Contract, Operand, origins};
-use super::scan::{Imports, SiteKind};
+use super::resolve::{Modules, module_path, normal, resolve};
+use super::scan::{self, Imports, SiteKind};
 use crate::rust_source::{Token, TokenKind, ident, matching, punct};
 
 #[cfg(test)]
@@ -53,12 +55,15 @@ pub(crate) struct Unit<'a> {
 pub(crate) struct Program<'a> {
     /// The row's module's files the target compiles.
     pub(crate) module: Vec<Unit<'a>>,
-    /// Whether `c_long` is 32 bits wide (Windows).
-    pub(crate) long32: bool,
+    /// The target's triple, for its C type widths and `c_char` sign.
+    pub(crate) target: &'a str,
 }
 
 /// How deep a proof may follow helpers, callers and constants.
 const DEPTH: usize = 12;
+
+/// How many expressions one proof may read before it gives up.
+const STEPS: usize = 20_000;
 
 /// What a value is known to be.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,17 +97,39 @@ struct Place {
     at: usize,
 }
 
+/// One parameter of a function: its name, its type's token range, and
+/// whether it is `mut`; `None` for a pattern this reader does not read,
+/// which keeps its slot so later parameters keep their indices.
+type Param = Option<Slot>;
+
+/// A read parameter: its name, its type's token range, and whether it is
+/// `mut`.
+type Slot = (String, usize, usize, bool);
+
 /// A function of a unit: its name, parameters and body.
 #[derive(Clone, Debug)]
 struct Function {
     name: String,
+    /// Visible outside its module, or a method of an `impl` or `trait`:
+    /// its callers are not all in the module, so none is read.
     public: bool,
-    /// Each parameter: its name and its type's token range.
-    params: Vec<(String, usize, usize)>,
+    params: Vec<Param>,
     /// The return type's token range, if any.
     returns: Option<(usize, usize)>,
     open: usize,
     close: usize,
+}
+
+impl Function {
+    /// The index of the parameter `name`, with its slot.
+    fn param(&self, name: &str) -> Option<(usize, &Slot)> {
+        self.params.iter().enumerate().find_map(|(index, param)| {
+            param
+                .as_ref()
+                .filter(|(param, ..)| param == name)
+                .map(|param| (index, param))
+        })
+    }
 }
 
 /// A call found in the source: its unit, where `unsafe` or the callee
@@ -114,9 +141,85 @@ struct Call {
     arguments: Vec<(usize, usize)>,
 }
 
+/// Qualifiers that may stand between a visibility and `fn`.
+const FN_QUALIFIERS: &[&str] = &["const", "async", "unsafe", "extern", "safe"];
+
 impl Program<'_> {
     fn tokens(&self, unit: usize) -> &[Token] {
         self.module.get(unit).map_or(&[], |unit| unit.tokens)
+    }
+
+    /// Whether `c_long` is 32 bits wide on the target (Windows).
+    fn long32(&self) -> bool {
+        self.target.contains("windows")
+    }
+
+    /// Whether `c_char` is unsigned on the target (Linux on ARM).
+    fn char_unsigned(&self) -> bool {
+        self.target.starts_with("aarch64") && self.target.contains("linux")
+    }
+
+    /// The integer type `path` (canonical) names on the target: a
+    /// primitive or a `core::ffi` C type.
+    fn int_type(&self, path: &str) -> Option<(u32, bool)> {
+        int_bits(path, self.long32(), self.char_unsigned())
+    }
+
+    /// The one item of the module declared `keyword name` at the top level
+    /// of the file of `crate::module::name` (canonical), as its unit and the
+    /// index of its keyword; an error if there is none or more than one.
+    fn item(&self, path: &str, keyword: &str) -> Result<(usize, usize), String> {
+        let (module, name) = path
+            .strip_prefix("crate::")
+            .map(|rest| rest.rsplit_once("::").unwrap_or(("", rest)))
+            .ok_or_else(|| format!("`{path}` is no item of this crate"))?;
+        let mut found = Vec::new();
+        for (unit, file) in self.module.iter().enumerate() {
+            if module_path(file.path).as_deref() != Some(module) {
+                continue;
+            }
+            let tokens = file.tokens;
+            let mut depth = 0_i32;
+            for (at, token) in tokens.iter().enumerate() {
+                match punct(Some(token)) {
+                    Some('{') => depth += 1,
+                    Some('}') => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0
+                    && ident(Some(token)) == Some(keyword)
+                    && !token.raw
+                    && ident(tokens.get(at + 1)) == Some(name)
+                {
+                    found.push((unit, at));
+                }
+            }
+        }
+        match found.as_slice() {
+            [one] => Ok(*one),
+            [] => Err(format!("`{path}` is no `{keyword}` of the module")),
+            _ => Err(format!("`{path}` is declared more than once")),
+        }
+    }
+
+    /// The canonical path of the one top-level `struct` or `type` named
+    /// `name` among the module's files, as a clause names it.
+    fn module_type(&self, name: &str) -> Option<String> {
+        let mut found = BTreeSet::new();
+        for file in &self.module {
+            let module = module_path(file.path)?;
+            let path = if module.is_empty() {
+                format!("crate::{name}")
+            } else {
+                format!("crate::{module}::{name}")
+            };
+            if self.item(&path, "struct").is_ok() || self.item(&path, "type").is_ok() {
+                found.insert(path);
+            }
+        }
+        let mut found = found.into_iter();
+        let first = found.next()?;
+        found.next().is_none().then_some(first)
     }
 
     /// Every function of a unit.
@@ -154,17 +257,18 @@ impl Program<'_> {
             let Some(body) = body.filter(|index| punct(tokens.get(*index)) == Some('{')) else {
                 continue;
             };
+            let header_end = (params_close + 1..body)
+                .find(|index| ident(tokens.get(*index)) == Some("where"))
+                .unwrap_or(body);
             let returns = (punct(tokens.get(params_close + 1)) == Some('-')
                 && punct(tokens.get(params_close + 2)) == Some('>'))
-            .then_some((params_close + 3, body));
+            .then_some((params_close + 3, header_end));
             let Some(close) = matching(tokens, body, '{', '}') else {
                 continue;
             };
-            let public =
-                (at.saturating_sub(4)..at).any(|before| ident(tokens.get(before)) == Some("pub"));
             found.push(Function {
                 name: name.to_owned(),
-                public,
+                public: visible(tokens, at) || in_impl(tokens, at),
                 params,
                 returns,
                 open: body,
@@ -182,7 +286,8 @@ impl Program<'_> {
             .max_by_key(|function| function.open)
     }
 
-    /// The private function of the module named `name`, if exactly one.
+    /// The private function of the module named `name`, if exactly one
+    /// function of the module has that name and it is private.
     fn private_function(&self, name: &str) -> Option<(usize, Function)> {
         let mut found = (0..self.module.len()).flat_map(|unit| {
             self.functions(unit)
@@ -194,29 +299,67 @@ impl Program<'_> {
         (found.next().is_none() && !first.1.public).then_some(first)
     }
 
+    /// The canonical path of a function of `unit` named `name`.
+    fn function_path(&self, unit: usize, name: &str) -> Option<String> {
+        let module = module_path(self.module.get(unit)?.path)?;
+        Some(if module.is_empty() {
+            format!("crate::{name}")
+        } else {
+            format!("crate::{module}::{name}")
+        })
+    }
+
     /// Every direct call of the private function `name` in the module, or
-    /// why its callers cannot all be read: a use that is no call lets it
-    /// escape as a function value.
-    fn callers(&self, name: &str) -> Result<Vec<Call>, String> {
+    /// why its callers cannot all be read: no single private function of
+    /// that name, a use that is no call, an import of it, or a path naming
+    /// it that does not resolve.
+    fn callers(&self, name: &str, modules: &Modules<'_>) -> Result<Vec<Call>, String> {
+        let (home, _) = self.private_function(name).ok_or_else(|| {
+            format!(
+                "`{name}` is not one private function of the module, so its callers are unknown"
+            )
+        })?;
+        let wanted = self.function_path(home, name);
         let mut calls = Vec::new();
         for unit in 0..self.module.len() {
             let tokens = self.tokens(unit);
+            let file = self.module.get(unit).ok_or("no file")?;
             for (at, token) in tokens.iter().enumerate() {
                 if ident(Some(token)) != Some(name) {
                     continue;
                 }
                 let before = at.checked_sub(1).and_then(|before| tokens.get(before));
-                if ident(before) == Some("fn") {
+                if ident(before) == Some("fn") || punct(before) == Some('.') {
                     continue;
                 }
-                if punct(before) == Some('.')
-                    || matches!(before.map(|token| &token.kind), Some(TokenKind::PathSep))
-                {
-                    continue;
+                if scan::in_use_item(tokens, at) {
+                    return Err(format!(
+                        "`{name}` is imported or re-exported at line {}, so its callers are \
+                         unknown",
+                        token.line
+                    ));
                 }
                 // A local of the same name is no use of the function.
                 if self.local_named(unit, at, name) {
                     continue;
+                }
+                let start = path_start(tokens, at);
+                let Some((path, _)) = path_at(tokens, start) else {
+                    return Err(format!(
+                        "`{name}` is named at line {} in a path this proof does not read",
+                        token.line
+                    ));
+                };
+                match modules.canonical(&path, file.path, file.imports) {
+                    None => {
+                        return Err(format!(
+                            "`{path}` at line {} does not resolve, so the callers of `{name}` \
+                             are unknown",
+                            token.line
+                        ));
+                    }
+                    Some(canonical) if Some(&canonical) != wanted.as_ref() => continue,
+                    Some(_) => {}
                 }
                 let Some(close) = matching(tokens, at + 1, '(', ')') else {
                     return Err(format!(
@@ -226,7 +369,7 @@ impl Program<'_> {
                 };
                 calls.push(Call {
                     unit,
-                    at,
+                    at: start,
                     arguments: split_arguments(tokens, at + 2, close),
                 });
             }
@@ -238,7 +381,7 @@ impl Program<'_> {
     }
 
     /// Whether `name` at `at` is a local: bound there by `let`, or a
-    /// parameter or earlier `let` of the function that holds it.
+    /// parameter or earlier finished `let` of the function that holds it.
     fn local_named(&self, unit: usize, at: usize, name: &str) -> bool {
         let tokens = self.tokens(unit);
         let before = at
@@ -250,92 +393,207 @@ impl Program<'_> {
         let Some(function) = self.function_at(unit, at) else {
             return false;
         };
-        function.params.iter().any(|(param, ..)| param == name)
+        function.param(name).is_some()
             || (function.open..at).any(|index| {
                 ident(tokens.get(index)) == Some("let")
                     && encloses(tokens, index, at)
-                    && let_of(tokens, index, name).is_some()
+                    && matches!(let_of(tokens, index, name), Some(Binding::Let { init, .. }) if init.1 < at)
             })
     }
 
-    /// The call of `site`: the call inside the `unsafe` block at its line.
+    /// The call of `site`: its `unsafe` block, whose whole body is one call
+    /// of a path, with an optional `;`.
     fn site_call(&self, site: &Observed<'_>) -> Option<Call> {
         let unit = self.module.iter().position(|unit| unit.path == site.file)?;
         let tokens = self.tokens(unit);
-        let at = tokens.iter().position(|token| {
-            token.line == site.line && ident(Some(token)) == Some("unsafe") && !token.raw
-        })?;
+        let at = site.at;
+        if ident(tokens.get(at)) != Some("unsafe") {
+            return None;
+        }
         let open = at + 1;
         let close = matching(tokens, open, '{', '}')?;
-        let paren = (open + 1..close).find(|index| punct(tokens.get(*index)) == Some('('))?;
+        let (_, paren) = path_at(tokens, open + 1)?;
         let end = matching(tokens, paren, '(', ')')?;
-        Some(Call {
+        let rest = close.checked_sub(end + 1)?;
+        let anchored = rest == 0 || (rest == 1 && punct(tokens.get(end + 1)) == Some(';'));
+        anchored.then(|| Call {
             unit,
             at,
             arguments: split_arguments(tokens, paren + 1, end),
         })
     }
 
-    /// Every call of the safe item `item` (resolved) in the module.
-    fn safe_calls(&self, item: &str) -> Vec<Call> {
+    /// Every call of the safe item `item` (canonical) in the module, or why
+    /// a use of its name cannot be read as one.
+    fn safe_calls(&self, item: &str, modules: &Modules<'_>) -> Result<Vec<Call>, String> {
         let wanted = normal(item);
+        let short = item.rsplit("::").next().unwrap_or(item);
         let mut calls = Vec::new();
         for (index, unit) in self.module.iter().enumerate() {
             let tokens = unit.tokens;
-            let mut at = 0;
-            while at < tokens.len() {
-                let Some((path, end)) = path_at(tokens, at) else {
-                    at += 1;
+            for (at, token) in tokens.iter().enumerate() {
+                if ident(Some(token)) != Some(short) || scan::in_use_item(tokens, at) {
                     continue;
-                };
-                let resolved = resolve(&path, unit.path, unit.imports);
-                if resolved.as_deref() == Some(wanted.as_str())
-                    && let Some(close) = matching(tokens, end, '(', ')')
-                {
-                    calls.push(Call {
-                        unit: index,
-                        at,
-                        arguments: split_arguments(tokens, end + 1, close),
-                    });
                 }
-                at = end.max(at + 1);
+                let before = at.checked_sub(1).and_then(|before| tokens.get(before));
+                if punct(before) == Some('.') || ident(before).is_some_and(|word| word == "fn") {
+                    continue;
+                }
+                let start = path_start(tokens, at);
+                let Some((path, end)) = path_at(tokens, start) else {
+                    return Err(format!(
+                        "`{short}` at line {} is in a path this proof does not read",
+                        token.line
+                    ));
+                };
+                match modules.canonical(&path, unit.path, unit.imports) {
+                    None => {
+                        return Err(format!("`{path}` at line {} does not resolve", token.line));
+                    }
+                    Some(canonical) if canonical != wanted => {}
+                    Some(_) => match matching(tokens, end, '(', ')') {
+                        Some(close) => calls.push(Call {
+                            unit: index,
+                            at: start,
+                            arguments: split_arguments(tokens, end + 1, close),
+                        }),
+                        None => {
+                            return Err(format!(
+                                "`{path}` at line {} is no direct call this proof can read",
+                                token.line
+                            ));
+                        }
+                    },
+                }
             }
         }
-        calls
+        Ok(calls)
     }
 }
 
-/// The parameters between `start` and `end`: `name: Type` pairs, with
-/// `self` forms and patterns left out.
-fn parameters(tokens: &[Token], start: usize, end: usize) -> Vec<(String, usize, usize)> {
-    split_arguments(tokens, start, end)
-        .into_iter()
-        .filter_map(|(from, to)| {
-            let mut name_at = from;
-            if ident(tokens.get(name_at)) == Some("mut") {
-                name_at += 1;
+/// Whether the `fn` at `at` is declared visible outside its module: `pub`
+/// before it, past any qualifiers and `pub(..)` scope.
+fn visible(tokens: &[Token], at: usize) -> bool {
+    let mut index = at;
+    while let Some(before) = index.checked_sub(1) {
+        let token = tokens.get(before);
+        if ident(token).is_some_and(|word| FN_QUALIFIERS.contains(&word))
+            || matches!(token.map(|token| &token.kind), Some(TokenKind::Str(_)))
+        {
+            index = before;
+            continue;
+        }
+        if punct(token) == Some(')') {
+            // `pub(crate)`, `pub(super)`, `pub(in ..)`.
+            let open = (0..before)
+                .rev()
+                .find(|index| punct(tokens.get(*index)) == Some('('));
+            return open.is_some_and(|open| {
+                open.checked_sub(1)
+                    .is_some_and(|word| ident(tokens.get(word)) == Some("pub"))
+            });
+        }
+        return ident(token) == Some("pub");
+    }
+    false
+}
+
+/// Whether the item at `at` stands inside an `impl` or `trait` block.
+fn in_impl(tokens: &[Token], at: usize) -> bool {
+    let mut depth = 0_usize;
+    for index in (0..at).rev() {
+        match punct(tokens.get(index)) {
+            Some('}') => depth += 1,
+            Some('{') if depth > 0 => depth -= 1,
+            Some('{') => {
+                let opener = (0..index)
+                    .rev()
+                    .find(|before| matches!(punct(tokens.get(*before)), Some(';' | '{' | '}')));
+                let header = opener.map_or(0, |opener| opener + 1)..index;
+                if header
+                    .clone()
+                    .any(|word| matches!(ident(tokens.get(word)), Some("impl" | "trait")))
+                {
+                    return true;
+                }
             }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Where the path that holds the name at `at` starts: back over `seg::`.
+fn path_start(tokens: &[Token], at: usize) -> usize {
+    let mut start = at;
+    while start >= 2
+        && matches!(
+            tokens.get(start - 1).map(|token| &token.kind),
+            Some(TokenKind::PathSep)
+        )
+        && ident(tokens.get(start - 2)).is_some()
+    {
+        start -= 2;
+    }
+    if start >= 1
+        && matches!(
+            tokens.get(start - 1).map(|token| &token.kind),
+            Some(TokenKind::PathSep)
+        )
+    {
+        start -= 1;
+    }
+    start
+}
+
+/// The parameters between `start` and `end`, one slot each: `name: Type`
+/// or `mut name: Type`; any other pattern keeps an empty slot.
+fn parameters(tokens: &[Token], start: usize, end: usize) -> Vec<Param> {
+    split_types(tokens, start, end)
+        .into_iter()
+        .map(|(from, to)| {
+            let mutable = ident(tokens.get(from)) == Some("mut");
+            let name_at = if mutable { from + 1 } else { from };
             let name = ident(tokens.get(name_at))?;
             (punct(tokens.get(name_at + 1)) == Some(':')
                 && !matches!(
                     tokens.get(name_at + 2).map(|token| &token.kind),
                     Some(TokenKind::PathSep)
-                ))
-            .then(|| (name.to_owned(), name_at + 2, to))
+                )
+                && name != "self")
+                .then(|| (name.to_owned(), name_at + 2, to, mutable))
         })
         .collect()
 }
 
-/// The ranges between top-level commas in `start..end`.
+/// The ranges between top-level commas of an expression list in
+/// `start..end`: only `()`, `[]` and `{}` nest, since `<` and `>` compare
+/// and shift in an expression.
 fn split_arguments(tokens: &[Token], start: usize, end: usize) -> Vec<(usize, usize)> {
+    split_at_commas(tokens, start, end, false)
+}
+
+/// The ranges between top-level commas of a list of types (parameters,
+/// fields), where `<` and `>` nest too (but not `->`).
+fn split_types(tokens: &[Token], start: usize, end: usize) -> Vec<(usize, usize)> {
+    split_at_commas(tokens, start, end, true)
+}
+
+fn split_at_commas(
+    tokens: &[Token],
+    start: usize,
+    end: usize,
+    angles: bool,
+) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let mut depth = 0_i32;
     let mut from = start;
     for at in start..end {
         match punct(tokens.get(at)) {
-            Some('(' | '[' | '{' | '<') => depth += 1,
-            Some('>') if matches!(punct(tokens.get(at.wrapping_sub(1))), Some('=' | '-')) => {}
-            Some(')' | ']' | '}' | '>') => depth -= 1,
+            Some('(' | '[' | '{') => depth += 1,
+            Some(')' | ']' | '}') => depth -= 1,
+            Some('<') if angles => depth += 1,
+            Some('>') if angles && punct(tokens.get(at.wrapping_sub(1))) != Some('-') => depth -= 1,
             Some(',') if depth == 0 => {
                 found.push((from, at));
                 from = at + 1;
@@ -350,7 +608,7 @@ fn split_arguments(tokens: &[Token], start: usize, end: usize) -> Vec<(usize, us
 }
 
 /// The path of identifiers joined by `::` at `at` (not after `.` or `::`),
-/// and the index after it.
+/// and the index after it: `scan`'s path reader.
 fn path_at(tokens: &[Token], at: usize) -> Option<(String, usize)> {
     let before = at.checked_sub(1).and_then(|before| tokens.get(before));
     if punct(before) == Some('.')
@@ -358,29 +616,7 @@ fn path_at(tokens: &[Token], at: usize) -> Option<(String, usize)> {
     {
         return None;
     }
-    let mut path = String::new();
-    let mut index = at;
-    if matches!(
-        tokens.get(index).map(|token| &token.kind),
-        Some(TokenKind::PathSep)
-    ) {
-        path.push_str("::");
-        index += 1;
-    }
-    loop {
-        let word = ident(tokens.get(index))?;
-        path.push_str(word);
-        index += 1;
-        let continues = matches!(
-            tokens.get(index).map(|token| &token.kind),
-            Some(TokenKind::PathSep)
-        ) && ident(tokens.get(index + 1)).is_some();
-        if !continues {
-            return Some((path, index));
-        }
-        path.push_str("::");
-        index += 1;
-    }
+    scan::plain_path(tokens, at)
 }
 
 /// An integer literal's value and its suffix type, if it is one.
@@ -410,38 +646,49 @@ fn literal(word: &str) -> Option<(i128, Option<&'static str>)> {
 
 /// Whether `path` names a primitive integer type (`u8` .. `isize`).
 fn primitive(path: &str) -> bool {
-    !path.contains("::") && path.starts_with(['u', 'i']) && int_range(path, false).is_some()
+    !path.contains("::") && path.starts_with(['u', 'i']) && int_bits(path, false, false).is_some()
 }
 
-/// The range of values an integer type holds, by its resolved name.
-fn int_range(name: &str, long32: bool) -> Option<(i128, i128)> {
-    let bits = |bits: u32, signed: bool| {
-        if signed {
-            let half = 1_i128 << (bits - 1);
-            (-half, half - 1)
-        } else {
-            (0, (1_i128 << bits) - 1)
-        }
-    };
-    let short = name.rsplit("::").next().unwrap_or(name);
-    Some(match short {
-        "u8" | "c_uchar" => bits(8, false),
-        "i8" | "c_schar" | "c_char" => bits(8, true),
-        "u16" | "c_ushort" => bits(16, false),
-        "i16" | "c_short" => bits(16, true),
-        "u32" | "c_uint" => bits(32, false),
-        "i32" | "c_int" => bits(32, true),
-        "u64" | "usize" | "c_ulonglong" => bits(64, false),
-        "i64" | "isize" | "c_longlong" => bits(64, true),
-        "c_long" => bits(if long32 { 32 } else { 64 }, true),
-        "c_ulong" => bits(if long32 { 32 } else { 64 }, false),
+/// The width and signedness of an integer type: a primitive by its name,
+/// a C type by its `core::ffi` path.
+fn int_bits(path: &str, long32: bool, char_unsigned: bool) -> Option<(u32, bool)> {
+    let c_type = path.strip_prefix("core::ffi::");
+    let name = c_type.unwrap_or(path);
+    if c_type.is_none() && path.contains("::") {
+        return None;
+    }
+    Some(match (name, c_type.is_some()) {
+        ("u8", false) | ("c_uchar", true) => (8, false),
+        ("i8", false) | ("c_schar", true) => (8, true),
+        ("c_char", true) => (8, !char_unsigned),
+        ("u16", false) | ("c_ushort", true) => (16, false),
+        ("i16", false) | ("c_short", true) => (16, true),
+        ("u32", false) | ("c_uint", true) => (32, false),
+        ("i32", false) | ("c_int", true) => (32, true),
+        ("u64" | "usize", false) | ("c_ulonglong", true) => (64, false),
+        ("i64" | "isize", false) | ("c_longlong", true) => (64, true),
+        ("c_long", true) => (if long32 { 32 } else { 64 }, true),
+        ("c_ulong", true) => (if long32 { 32 } else { 64 }, false),
         _ => return None,
     })
+}
+
+/// The range of values an integer type of `bits` and sign holds.
+fn int_range((bits, signed): (u32, bool)) -> (i128, i128) {
+    if signed {
+        let half = 1_i128 << (bits - 1);
+        (-half, half - 1)
+    } else {
+        (0, (1_i128 << bits) - 1)
+    }
 }
 
 /// The proofs' reader of one row's code on one target.
 struct Prover<'a, 'b> {
     program: &'b Program<'a>,
+    modules: &'b Modules<'a>,
+    /// How many expressions this proof has read (bounded by [`STEPS`]).
+    steps: Cell<usize>,
 }
 
 impl Prover<'_, '_> {
@@ -449,6 +696,11 @@ impl Prover<'_, '_> {
     fn eval(&self, place: Place, depth: usize) -> Val {
         if depth > DEPTH {
             return Val::unknown("too deep to follow");
+        }
+        let steps = self.steps.get() + 1;
+        self.steps.set(steps);
+        if steps > STEPS {
+            return Val::unknown("too many expressions to follow");
         }
         let mut parser = Parser {
             prover: self,
@@ -482,7 +734,7 @@ impl Prover<'_, '_> {
             if let Some(binding) = self.let_binding(place.unit, &function, place.at, name) {
                 return binding;
             }
-            if let Some(index) = function.params.iter().position(|(param, ..)| param == name) {
+            if let Some((index, _)) = function.param(name) {
                 return Binding::Param {
                     function,
                     index,
@@ -490,7 +742,7 @@ impl Prover<'_, '_> {
                 };
             }
         }
-        self.constant(name)
+        self.constant(place.unit, name)
     }
 
     /// The last `let` of `name` in `function` before `at` whose block
@@ -524,37 +776,71 @@ impl Prover<'_, '_> {
         })
     }
 
-    /// The module's `const` named `name`, if exactly one is compiled.
-    fn constant(&self, name: &str) -> Binding {
+    /// The one top-level `const` named `name` among the row module's
+    /// files, as a clause names it.
+    fn module_constant(&self, name: &str) -> Binding {
         let mut found = Vec::new();
         for (unit, file) in self.program.module.iter().enumerate() {
-            let tokens = file.tokens;
-            for (at, token) in tokens.iter().enumerate() {
-                if ident(Some(token)) != Some("const") || ident(tokens.get(at + 1)) != Some(name) {
-                    continue;
-                }
-                if punct(tokens.get(at + 2)) != Some(':') {
-                    continue;
-                }
-                let Some(equals) =
-                    (at + 3..tokens.len()).find(|index| punct(tokens.get(*index)) == Some('='))
-                else {
-                    continue;
-                };
-                let Some(end) = statement_end(tokens, equals + 1) else {
-                    continue;
-                };
-                found.push(Binding::Const {
-                    unit,
-                    ty: (at + 3, equals),
-                    init: (equals + 1, end),
-                });
+            let Some(module) = module_path(file.path) else {
+                continue;
+            };
+            let path = if module.is_empty() {
+                format!("crate::{name}")
+            } else {
+                format!("crate::{module}::{name}")
+            };
+            if self.program.item(&path, "const").is_ok() && !found.contains(&path) {
+                found.push(path);
             }
+            let _ = unit;
         }
-        match found.len() {
-            1 => found.pop().unwrap_or(Binding::None),
-            0 => Binding::None,
+        match found.as_slice() {
+            [path] => self.constant(0, path),
+            [] => Binding::None,
             _ => Binding::Ambiguous,
+        }
+    }
+
+    /// The `const` that `path`, written in `unit`, names: resolved to its
+    /// canonical path, then the one top-level `const` of that name in that
+    /// module's file, read as `const NAME: Type = value;`.
+    fn constant(&self, unit: usize, path: &str) -> Binding {
+        let Some(file) = self.program.module.get(unit) else {
+            return Binding::None;
+        };
+        let Some(canonical) = self.modules.canonical(path, file.path, file.imports) else {
+            return Binding::None;
+        };
+        let (unit, at) = match self.program.item(&canonical, "const") {
+            Ok(found) => found,
+            Err(why) if why.contains("more than once") => return Binding::Ambiguous,
+            Err(_) => return Binding::None,
+        };
+        let tokens = self.program.tokens(unit);
+        if punct(tokens.get(at + 2)) != Some(':') {
+            return Binding::None;
+        }
+        let Some(end) = statement_end(tokens, at + 3) else {
+            return Binding::None;
+        };
+        // The type ends at the first `=` of the statement at depth zero.
+        let mut depth = 0_i32;
+        let equals = (at + 3..end).find(|index| {
+            match punct(tokens.get(*index)) {
+                Some('(' | '[' | '{' | '<') => depth += 1,
+                Some(')' | ']' | '}' | '>') => depth -= 1,
+                Some('=') => return depth == 0,
+                _ => {}
+            }
+            false
+        });
+        let Some(equals) = equals else {
+            return Binding::None;
+        };
+        Binding::Const {
+            unit,
+            ty: (at + 3, equals),
+            init: (equals + 1, end),
         }
     }
 
@@ -611,7 +897,7 @@ impl Prover<'_, '_> {
                 function.name
             ));
         }
-        let calls = match self.program.callers(&function.name) {
+        let calls = match self.program.callers(&function.name, self.modules) {
             Ok(calls) => calls,
             Err(why) => return Val::unknown(why),
         };
@@ -892,7 +1178,7 @@ impl Prover<'_, '_> {
                 index,
                 unit,
             } => {
-                let (_, from, to) = function.params.get(index)?;
+                let (_, from, to, _) = function.params.get(index)?.as_ref()?;
                 self.type_path(unit, (*from, *to))
             }
             _ => None,
@@ -923,7 +1209,7 @@ impl Prover<'_, '_> {
             return Some(path);
         }
         let file = self.program.module.get(unit)?;
-        resolve(&path, file.path, file.imports)
+        self.modules.canonical(&path, file.path, file.imports)
     }
 
     /// The size of a type, by its resolved path or name (`size_of`).
@@ -937,36 +1223,32 @@ impl Prover<'_, '_> {
         if depth > DEPTH {
             return None;
         }
-        let short = path.rsplit("::").next().unwrap_or(path);
-        if let Some((low, high)) = int_range(short, self.program.long32) {
-            let size = i128::from((high - low + 1).ilog2() / 8);
+        if let Some((bits, _)) = self.program.int_type(path) {
+            let size = i128::from(bits / 8);
             return Some((size, size));
         }
-        if path.contains("::") && !path.starts_with("crate::") {
-            return None;
-        }
-        for (unit, file) in self.program.module.iter().enumerate() {
-            let tokens = file.tokens;
-            for (at, token) in tokens.iter().enumerate() {
-                let keyword = ident(Some(token));
-                if ident(tokens.get(at + 1)) != Some(short) {
-                    continue;
+        let alias = self.program.item(path, "type").ok();
+        let structure = self.program.item(path, "struct").ok();
+        match (alias, structure) {
+            (Some((unit, at)), None) => {
+                let tokens = self.program.tokens(unit);
+                if punct(tokens.get(at + 2)) != Some('=') {
+                    return None;
                 }
-                if keyword == Some("type") && punct(tokens.get(at + 2)) == Some('=') {
-                    let end = statement_end(tokens, at + 3)?;
-                    let target = self.type_path(unit, (at + 3, end))?;
-                    return self.layout(&target, depth + 1);
-                }
-                if keyword == Some("struct") && punct(tokens.get(at + 2)) == Some('{') {
-                    if !repr_c(tokens, at) {
-                        return None;
-                    }
-                    let close = matching(tokens, at + 2, '{', '}')?;
-                    return self.struct_layout(unit, at + 3, close, depth);
-                }
+                let end = statement_end(tokens, at + 3)?;
+                let target = self.type_path(unit, (at + 3, end))?;
+                self.layout(&target, depth + 1)
             }
+            (None, Some((unit, at))) => {
+                let tokens = self.program.tokens(unit);
+                if punct(tokens.get(at + 2)) != Some('{') || !repr_c(tokens, at) {
+                    return None;
+                }
+                let close = matching(tokens, at + 2, '{', '}')?;
+                self.struct_layout(unit, at + 3, close, depth)
+            }
+            _ => None,
         }
-        None
     }
 
     /// The layout of a C struct's fields between `start` and `end`.
@@ -980,13 +1262,13 @@ impl Prover<'_, '_> {
         let tokens = self.program.tokens(unit);
         let mut size = 0_i128;
         let mut align = 1_i128;
-        for (from, to) in split_arguments(tokens, start, end) {
+        for (from, to) in split_types(tokens, start, end) {
             let colon = (from..to).find(|index| punct(tokens.get(*index)) == Some(':'))?;
             let (field_size, field_align) = self.field_layout(unit, colon + 1, to, depth)?;
             align = align.max(field_align);
-            size = round_up(size, field_align) + field_size;
+            size = round_up(size, field_align)?.checked_add(field_size)?;
         }
-        Some((round_up(size, align), align))
+        Some((round_up(size, align)?, align))
     }
 
     fn field_layout(
@@ -1011,8 +1293,10 @@ impl Prover<'_, '_> {
             ) else {
                 return None;
             };
-            let count = count.into_iter().next()?;
-            return Some((element * count, align));
+            let [count] = count.into_iter().collect::<Vec<_>>()[..] else {
+                return None;
+            };
+            return Some((element.checked_mul(count)?, align));
         }
         if punct(tokens.get(start)) == Some('*') {
             return Some((8, 8));
@@ -1023,9 +1307,12 @@ impl Prover<'_, '_> {
 }
 
 /// `value` rounded up to a multiple of `align` (at least 1).
-fn round_up(value: i128, align: i128) -> i128 {
+fn round_up(value: i128, align: i128) -> Option<i128> {
     let align = align.max(1);
-    (value + align - 1) / align * align
+    value
+        .checked_add(align - 1)?
+        .checked_div(align)?
+        .checked_mul(align)
 }
 
 /// Whether the struct whose keyword is at `at` carries `#[repr(C...)]`.
@@ -1034,8 +1321,15 @@ fn repr_c(tokens: &[Token], at: usize) -> bool {
         .rev()
         .find(|index| matches!(punct(tokens.get(*index)), Some(';' | '}')))
         .map_or(0, |index| index + 1);
+    // Exactly `#[repr(C)]`: no `packed`, `align` or other form.
     (start..at).any(|index| {
-        ident(tokens.get(index)) == Some("repr") && ident(tokens.get(index + 2)) == Some("C")
+        ident(tokens.get(index)) == Some("repr")
+            && punct(tokens.get(index + 1)) == Some('(')
+            && ident(tokens.get(index + 2)) == Some("C")
+            && punct(tokens.get(index + 3)) == Some(')')
+            && punct(tokens.get(index + 4)) == Some(']')
+    }) && !(start..at).any(|index| {
+        ident(tokens.get(index)) == Some("repr") && ident(tokens.get(index + 2)) != Some("C")
     })
 }
 
@@ -1299,24 +1593,21 @@ impl Parser<'_, '_, '_> {
 
     /// The range of an integer type or of an alias of one.
     fn alias_range(&self, resolved: &str) -> Option<(i128, i128)> {
-        let long32 = self.prover.program.long32;
-        if let Some(range) = int_range(resolved, long32) {
-            return Some(range);
-        }
-        let size = self.prover.size_of(resolved, self.depth + 1)?;
-        // An alias of an integer type: the module's aliases name unsigned
-        // types for lengths and families; a signed alias is refused.
-        let short = resolved.rsplit("::").next().unwrap_or(resolved);
-        for unit in &self.prover.program.module {
-            let tokens = unit.tokens;
-            for (at, token) in tokens.iter().enumerate() {
-                if ident(Some(token)) == Some("type") && ident(tokens.get(at + 1)) == Some(short) {
-                    let target = ident(tokens.get(at + 3))?;
-                    return int_range(target, long32);
-                }
+        let program = self.prover.program;
+        let mut path = resolved.to_owned();
+        for _ in 0..DEPTH {
+            if let Some(bits) = program.int_type(&path) {
+                return Some(int_range(bits));
             }
+            // An alias of the module: `type Name = Target;`, followed.
+            let (unit, at) = program.item(&path, "type").ok()?;
+            let tokens = program.tokens(unit);
+            if punct(tokens.get(at + 2)) != Some('=') {
+                return None;
+            }
+            let end = statement_end(tokens, at + 3)?;
+            path = self.prover.type_path(unit, (at + 3, end))?;
         }
-        let _ = size;
         None
     }
 
@@ -1411,15 +1702,29 @@ impl Parser<'_, '_, '_> {
         }
         if path.contains("::") {
             // A constant through its module, or a path such as an enum
-            // variant.
-            let file = self.prover.program.module.get(self.place.unit);
-            let short = path.rsplit("::").next().unwrap_or_default();
-            if let Binding::Const { .. } = self.prover.constant(short) {
-                return self.prover.value_of(self.place, short, self.depth + 1);
-            }
-            return match file.and_then(|file| resolve(&path, file.path, file.imports)) {
-                Some(resolved) => Val::Path(resolved),
-                None => Val::unknown(format!("`{path}` does not resolve")),
+            // variant: by its canonical path, never its last segment.
+            return match self.prover.constant(self.place.unit, &path) {
+                Binding::Const { unit, init, .. } => self.prover.eval(
+                    Place {
+                        unit,
+                        start: init.0,
+                        end: init.1,
+                        at: init.0,
+                    },
+                    self.depth + 1,
+                ),
+                Binding::Ambiguous => Val::unknown(format!("`{path}` is defined more than once")),
+                _ => {
+                    let file = self.prover.program.module.get(self.place.unit);
+                    match file.and_then(|file| {
+                        self.prover
+                            .modules
+                            .canonical(&path, file.path, file.imports)
+                    }) {
+                        Some(resolved) => Val::Path(resolved),
+                        None => Val::unknown(format!("`{path}` does not resolve")),
+                    }
+                }
             };
         }
         let value = self.prover.value_of(self.place, &path, self.depth + 1);
@@ -1427,8 +1732,12 @@ impl Parser<'_, '_, '_> {
             // A path of an imported item (an enum variant re-exported).
             let file = self.prover.program.module.get(self.place.unit);
             if let Some(resolved) = file
-                .filter(|file| file.imports.names.contains_key(&path))
-                .and_then(|file| resolve(&path, file.path, file.imports))
+                .filter(|file| matches!(file.imports.names.get(&path), Some(Some(_))))
+                .and_then(|file| {
+                    self.prover
+                        .modules
+                        .canonical(&path, file.path, file.imports)
+                })
             {
                 return Val::Path(resolved);
             }
@@ -1631,7 +1940,8 @@ impl Prover<'_, '_> {
                     let declared = function
                         .params
                         .get(index)
-                        .and_then(|(_, from, to)| self.reference_target(unit, (*from, *to)));
+                        .and_then(Option::as_ref)
+                        .and_then(|(_, from, to, _)| self.reference_target(unit, (*from, *to)));
                     Ok((
                         declared,
                         vec![(place, Object::Referent { function, index })],
@@ -1686,7 +1996,8 @@ impl Prover<'_, '_> {
                         let declared = function
                             .params
                             .get(index)
-                            .and_then(|(_, from, to)| self.reference_target(unit, (*from, *to)));
+                            .and_then(Option::as_ref)
+                            .and_then(|(_, from, to, _)| self.reference_target(unit, (*from, *to)));
                         Ok((
                             declared,
                             vec![(place, Object::Referent { function, index })],
@@ -1784,7 +2095,7 @@ impl Prover<'_, '_> {
             ));
         }
         let mut objects = Vec::new();
-        for call in self.program.callers(&function.name)? {
+        for call in self.program.callers(&function.name, self.modules)? {
             let (start, end) = *call
                 .arguments
                 .get(index)
@@ -2067,7 +2378,7 @@ fn expected_value(
             Ok(Val::Path(normal(name)))
         }
         // The module's constant itself, never a same-named local in scope.
-        Some(Operand::Name(name)) => match prover.constant(name) {
+        Some(Operand::Name(name)) => match prover.module_constant(name) {
             Binding::Const { unit, init, .. } => match prover.eval(
                 Place {
                     unit,
@@ -2089,13 +2400,12 @@ fn expected_value(
         },
         Some(Operand::Clause(size)) if size.name == "size_of" => {
             let ty = size.name_at(0).unwrap_or_default();
-            let path = if ty.contains("::") {
-                normal(ty)
+            let path = if ty.contains("::") || primitive(ty) {
+                Some(normal(ty))
             } else {
-                ty.to_owned()
+                prover.program.module_type(ty)
             };
-            prover
-                .size_of(&path, 1)
+            path.and_then(|path| prover.size_of(&path, 1))
                 .map(Val::int)
                 .ok_or_else(|| format!("the size of `{ty}` is unknown here"))
         }
@@ -2139,20 +2449,22 @@ struct Governed {
     calls: Vec<Call>,
 }
 
-/// The operand proofs for a row on a target: each restriction against
-/// each call it governs, the role of each call, and the origins of the
-/// adoptions.
-pub(crate) fn problems(
-    contract: &Contract,
+/// The row's call blocks by declaration, and by canonical safe path.
+type SiteCalls<'c> = (BTreeMap<&'c str, Vec<Call>>, BTreeMap<String, Vec<Call>>);
+
+/// The call blocks of the row's sites: by the declaration each calls, or
+/// by the canonical path of the safe operation it names. A site whose call
+/// or callee cannot be read fails.
+fn site_calls<'c>(
+    contract: &'c Contract,
     target: &str,
     program: &Program<'_>,
     sites: &[Observed<'_>],
-) -> Vec<String> {
-    let prover = Prover { program };
-    let mut found = Vec::new();
+    modules: &Modules<'_>,
+    found: &mut Vec<String>,
+) -> SiteCalls<'c> {
+    let decls = binding::declared_paths(sites);
     let declared: Vec<&str> = contract.declarations(target);
-    let roles = contract.roles();
-    // Each call block, by the declaration it calls.
     let mut by_declaration: BTreeMap<&str, Vec<Call>> = BTreeMap::new();
     let mut by_path: BTreeMap<String, Vec<Call>> = BTreeMap::new();
     for site in sites {
@@ -2167,13 +2479,45 @@ pub(crate) fn problems(
             ));
             continue;
         };
-        let callee = operation.rsplit("::").next().unwrap_or_default();
-        if let Some(name) = declared.iter().find(|name| **name == callee) {
+        let Some(canonical) = modules.canonical(operation, site.file, site.imports) else {
+            found.push(format!(
+                "has a site at {}:{} whose callee `{operation}` does not resolve",
+                site.file.display(),
+                site.line
+            ));
+            continue;
+        };
+        let declaration = decls
+            .get(&canonical)
+            .and_then(|name| declared.iter().find(|declared| **declared == name.as_str()));
+        if let Some(name) = declaration {
             by_declaration.entry(name).or_default().push(call);
-        } else if let Some(resolved) = resolve(operation, site.file, site.imports) {
-            by_path.entry(resolved).or_default().push(call);
+        } else {
+            by_path.entry(canonical).or_default().push(call);
         }
     }
+    (by_declaration, by_path)
+}
+
+/// The operand proofs for a row on a target: each restriction against
+/// each call it governs, the role of each call, and the origins of the
+/// adoptions.
+pub(crate) fn problems(
+    contract: &Contract,
+    target: &str,
+    program: &Program<'_>,
+    sites: &[Observed<'_>],
+    modules: &Modules<'_>,
+) -> Vec<String> {
+    let prover = Prover {
+        program,
+        modules,
+        steps: Cell::new(0),
+    };
+    let mut found = Vec::new();
+    let roles = contract.roles();
+    let (by_declaration, by_path) =
+        site_calls(contract, target, program, sites, modules, &mut found);
     let restrictions: Vec<&Clause> = contract
         .on(Column::Foreign, target)
         .into_iter()
@@ -2207,7 +2551,13 @@ pub(crate) fn problems(
                     calls: calls.clone(),
                 },
                 None => Governed {
-                    calls: program.safe_calls(operation),
+                    calls: match program.safe_calls(operation, modules) {
+                        Ok(calls) => calls,
+                        Err(why) => {
+                            found.push(format!("cannot read the calls `{clause}` governs: {why}"));
+                            continue;
+                        }
+                    },
                 },
             }
         } else if roles.contains_key(operation) {
@@ -2215,7 +2565,13 @@ pub(crate) fn problems(
             continue;
         } else {
             Governed {
-                calls: program.safe_calls(operation),
+                calls: match program.safe_calls(operation, modules) {
+                    Ok(calls) => calls,
+                    Err(why) => {
+                        found.push(format!("cannot read the calls `{clause}` governs: {why}"));
+                        continue;
+                    }
+                },
             }
         };
         if governed.calls.is_empty() {
@@ -2582,7 +2938,7 @@ fn literal_type(prover: &Prover<'_, '_>, call: &Call, index: usize) -> Option<St
             index,
             unit,
         } => {
-            let (_, from, to) = function.params.get(index)?;
+            let (_, from, to, _) = function.params.get(index)?.as_ref()?;
             prover.reference_target(unit, (*from, *to))
         }
         Binding::Let {
@@ -2693,7 +3049,7 @@ fn edges(prover: &Prover<'_, '_>, adoption: &Call) -> Result<Vec<Place>, String>
             }
             prover
                 .program
-                .callers(&function.name)?
+                .callers(&function.name, prover.modules)?
                 .into_iter()
                 .map(|call| {
                     let &(from, to) = call
