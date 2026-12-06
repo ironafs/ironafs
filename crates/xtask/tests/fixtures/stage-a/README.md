@@ -37,8 +37,9 @@ identity and its digest are bound before any hosted measurement.
    in `records.py` separately pin the reviewed PR event base. Update that
    literal in the active workflow, its template and `records.py` together
    when preparing a packet against a new event base.
-   Before the probe, the driver checks the event's repository and refs, the
-   active workflow bytes, and the standard merge checkout. It checks the
+   Before the probe, the driver requires a `reopened` event and checks its
+   repository and refs, the active workflow's admission rules and bytes, and
+   the standard merge checkout. It checks the
    checkout against `GITHUB_SHA` and its two ordered parents against the PR
    event's base and head. Each job names the required-reviewer environment
    `stage-a-282` and requires attempt 1. The H2 matrix covers the 66 required
@@ -136,6 +137,11 @@ On the independent intake workstation, retain the raw run API record,
 complete attempt-specific job pages, workflow bytes at the measured head,
 measurement-step logs and independent job receipts. Include the controller's
 frozen selection index, selection files, fixture manifest and their sources.
+The archived run's `created_at` determines which admission rules apply.
+At or after the pinned adoption instant, intake requires a `reopened` event
+and the reopened-only workflow. Earlier runs use the workflow bytes retained
+at their measured head under the historical intake rules.
+`a1-measurement-earlier.yml` preserves the earlier workflow for tests.
 Use a local archive with a `MANIFEST.json` whose `files` list gives each
 `archive_path`, `size` and `sha256`. Supply its independently retained SHA-256
 to the intake command.

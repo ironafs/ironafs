@@ -6,7 +6,7 @@ name: Stage A measurement
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened]
+    types: [reopened]
 
 permissions: {}
 
@@ -27,7 +27,7 @@ jobs:
     if: &measurement >-
       github.run_attempt == '1' &&
       github.event.number == 308 &&
-      (github.event.action == 'synchronize' || github.event.action == 'reopened') &&
+      github.event.action == 'reopened' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.repo.full_name == github.repository &&
       github.event.pull_request.base.sha == '67a11eb7cd25ba883c34d27cb6c7c6d91bfc5010' &&

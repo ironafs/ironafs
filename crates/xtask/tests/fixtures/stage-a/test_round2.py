@@ -94,6 +94,20 @@ class CandidateTests(unittest.TestCase):
         with self.assertRaisesRegex(FixtureError, "job property"):
             verify_admission(changed, A1_PR_BASE)
 
+    def test_held_admission_requires_reopened_in_the_trigger_and_condition(self):
+        from workflow_matrix import verify_admission
+
+        workflow = (HERE / "a1-measurement.yml").read_bytes()
+        changes = (
+            (b"types: [reopened]", b"types: [opened, synchronize, reopened]", "trigger"),
+            (b"github.event.action == 'reopened'",
+             b"(github.event.action == 'synchronize' || github.event.action == 'reopened')", "condition"),
+        )
+        verify_admission(workflow, A1_PR_BASE)
+        for original, replacement, reason in changes:
+            with self.subTest(reason=reason), self.assertRaisesRegex(FixtureError, reason):
+                verify_admission(workflow.replace(original, replacement, 1), A1_PR_BASE)
+
     def test_candidates_reproduce_exact_manifest_bytes_for_distinct_phases(self):
         slots = [("native-workspace", "ubuntu-24.04", "workspace", "rustdoc", "xdg"),
                  ("glibc-2-28", "ubuntu-24.04-arm", "glibc-2-28-fuse", "nextest", "explicit")]

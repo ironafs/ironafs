@@ -63,6 +63,51 @@ class RunnerEvidenceTests(unittest.TestCase):
                         with self.assertRaises(FixtureError):
                             run.checkout_identity(HERE, event_sha, BASE, HEAD)
 
+    def test_hosted_checkout_requires_reopened(self):
+        repo, ref = "example/ironafs", "refs/pull/308/merge"
+        event = {"number": 308, "repository": {"full_name": repo}, "pull_request": {
+            "number": 308,
+            "base": {"sha": BASE, "ref": "main", "repo": {"full_name": repo}},
+            "head": {"sha": HEAD, "ref": "measure/282-stage-a", "repo": {"full_name": repo}},
+        }}
+        checkout = {"github_sha": MERGE, "checkout_sha": MERGE, "checkout_tree": TREE,
+                    "checkout_parents": [BASE, HEAD]}
+        with TemporaryDirectory() as scratch:
+            path = Path(scratch) / "event.json"
+            variables = {
+                "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "pull_request", "GITHUB_RUN_ATTEMPT": "1",
+                "RUNNER_ENVIRONMENT": "github-hosted", "IRONAFS_STAGE_A_CONTEXT": "workspace",
+                "GITHUB_EVENT_PATH": str(path), "GITHUB_REPOSITORY": repo, "GITHUB_REF": ref,
+                "GITHUB_WORKFLOW_REF": f"{repo}/{run.A1_WORKFLOW_PATH}@{ref}", "IRONAFS_STAGE_A_HEAD": HEAD,
+                "GITHUB_SHA": MERGE, "RUNNER_ARCH": "X64", "IRONAFS_STAGE_A_RUNNER": "ubuntu-24.04",
+                "GITHUB_JOB": "native-workspace", "GITHUB_RUN_ID": "15", "GITHUB_TRIGGERING_ACTOR": "owner",
+            }
+            with (
+                patch.dict("run.os.environ", variables, clear=True),
+                patch("run.checkout_identity", return_value=checkout),
+                patch("run.os.uname", return_value=SimpleNamespace(machine="x86_64")),
+            ):
+                path.write_bytes(evidence_json({**event, "action": "reopened"}))
+                identity, _ = run.hosted_checkout(HERE.parents[4], "workspace")
+                self.assertEqual(identity["event"]["action"], "reopened")
+                for action in ("synchronize", "opened"):
+                    path.write_bytes(evidence_json({**event, "action": action}))
+                    with self.subTest(action=action), self.assertRaisesRegex(FixtureError, "hosted pull_request event"):
+                        run.hosted_checkout(HERE.parents[4], "workspace")
+
+    def test_hosted_payload_refuses_matching_earlier_workflow_and_template(self):
+        old = (HERE / "a1-measurement-earlier.yml").read_bytes()
+        read = run.small_regular_file
+
+        def earlier_workflows(path, cap):
+            if path.name in ("stage-a.yml", "a1-measurement.yml"):
+                return old
+            return read(path, cap)
+
+        with patch("run.small_regular_file", side_effect=earlier_workflows):
+            with self.assertRaisesRegex(FixtureError, "reopened.*trigger"):
+                run.payload_digest(HERE.parents[4])
+
     def test_probe_records_utc_at_the_end_of_the_observation(self):
         handoff = ProbeInput.from_manifest(self.manifest())
         assets = {asset: dict.fromkeys(fields, "absent") for asset, fields in ASSET_FIELDS.items()}
@@ -257,7 +302,8 @@ class CollectionTests(unittest.TestCase):
         self.files.append({"archive_path": name, "sha256": digest(data), "size": len(data)})
         return {"path": name, "member": "", "locator": "", "sha256": digest(data)}
 
-    def prepare(self, mutate=lambda _log: None, held_run=False, held_mutation=None, pinned=False):
+    def prepare(self, mutate=lambda _log: None, held_run=False, held_mutation=None, pinned=False, *,
+                action="reopened", created_at=None, workflow_bytes=None):
         repo = "example/ironafs"
         workflow, run_id, runner = ".github/workflows/stage-a.yml", 15, "ubuntu-24.04"
         context, entry, phase_asset = "workspace", "rustdoc", "private-material"
@@ -271,13 +317,13 @@ class CollectionTests(unittest.TestCase):
         endpoint = f"/repos/{repo}/actions/runs/{run_id}/attempts/1"
         run_api = held_api(repo, run_id, head)
         if not held_run:
-            run_api["created_at"] = "2026-12-06T18:38:05Z"
+            run_api["created_at"] = created_at or "2026-12-06T18:38:05Z"
         if held_mutation == "missing_created_at":
             del run_api["created_at"]
         elif held_mutation == "malformed_created_at":
             run_api["created_at"] = "2026-12-06T20:53:59.570"
         api = requested(self, "run.json", run_api, endpoint) if held_run else self.archive("run.json", run_api)
-        job_hour = "22" if held_run else "19"
+        job_hour = "22" if held_run or created_at else "19"
         job = {"id": 25, "run_id": run_id, "run_attempt": 1, "labels": [runner],
                "name": "native-workspace (ubuntu-24.04, workspace, rustdoc, global)", "started_at": f"2026-12-06T{job_hour}:34:00Z",
                "completed_at": f"2026-12-06T{job_hour}:45:00Z", "steps": [
@@ -291,7 +337,8 @@ class CollectionTests(unittest.TestCase):
                ]}
         jobs = {"total_count": 1, "jobs": [job]}
         page = requested(self, "jobs.json", jobs, f"{endpoint}/jobs", {"page": 1}) if held_run else self.archive("jobs.json", jobs)
-        workflow_bytes = held_workflow(BASE) if held_run else (HERE / "a1-measurement.yml").read_bytes()
+        if workflow_bytes is None:
+            workflow_bytes = held_workflow(BASE) if held_run else (HERE / "a1-measurement-earlier.yml").read_bytes()
         payload_sha = digest(stable_json({workflow: digest(workflow_bytes)})) if held_run else "a" * 64
         trusted = {
             "repository": repo, "pull_request": "308", "base": BASE, "head": head, "checkout": merge,
@@ -338,7 +385,7 @@ class CollectionTests(unittest.TestCase):
             self.log.extend([
                 evidence("checkout", **binding, provenance=trusted, github_sha=merge, checkout_sha=merge,
                          checkout_tree=TREE, checkout_parents=[BASE, head],
-                         event={"name": "pull_request", "action": "reopened", "repository": repo, "pull_request": 308,
+                         event={"name": "pull_request", "action": action, "repository": repo, "pull_request": 308,
                                 "head_ref": "measure/282-stage-a", "base_ref": "main", "head_repository": repo,
                                 "base_repository": repo, "pr_head": head, "event_base": BASE,
                                 "workflow_ref": f"{repo}/{workflow}@refs/pull/308/merge"}),
@@ -592,6 +639,10 @@ class CollectionTests(unittest.TestCase):
         with self.rehearsal_workflow_with(b"jobs:\n", b'defaults:\n  "run":\n    shell: bash -c \'exit 7\' {0}\njobs:\n'):
             self.assert_held_rejected(None, "rehearsal.*no-op")
 
+    def test_held_rejects_earlier_rehearsal_trigger(self):
+        with self.rehearsal_workflow_with(b"types: [reopened]", b"types: [opened, synchronize, reopened]"):
+            self.assert_held_rejected(None, "rehearsal.*no-op")
+
     def test_held_accepts_normalized_packet_approval_template(self):
         self.assert_held_accepted("approval_wording")
 
@@ -652,6 +703,33 @@ class CollectionTests(unittest.TestCase):
         with patch("held_test_fixture.CREATED", "2026-12-06T20:53:59.570Z"):
             self.collect(self.prepare(held_run=True, pinned=True))
         self.assertTrue((self.root / "intake/held-run-evidence.json").is_file())
+
+    def test_earlier_synchronize_qualifies_with_the_original_workflow(self):
+        receipt = self.collect(self.prepare(action="synchronize", created_at="2026-12-06T20:53:59.569Z"))
+        self.assertEqual(receipt["workflow_at_head"]["sha256"],
+                         "31975994de0b8e6efc2167b1932331fa546418f9a8e18cf92c38dc6e5b8f7d38")
+        item, = receipt["comparisons"]
+        deciding = self.output(item["observation"])["phases"]["deciding"]
+        self.assertEqual(deciding["status"], "success")
+        self.assertEqual(deciding["provenance"]["checkout_tree"], TREE)
+
+    def test_held_workflow_refuses_earlier_bytes_without_held_receipt(self):
+        with self.assertRaisesRegex(FixtureError, "reopened.*trigger"):
+            self.collect(self.prepare(created_at="2026-12-06T20:53:59.570Z"))
+
+    def assert_held_checkout_refuses_action(self, action):
+        active = (HERE / "a1-measurement.yml").read_bytes()
+        with self.assertRaisesRegex(FixtureError, "held checkout requires a reopened event"):
+            self.collect(self.prepare(action=action, created_at="2026-12-06T20:53:59.570Z", workflow_bytes=active))
+
+    def test_held_checkout_refuses_synchronize_without_held_receipt(self):
+        self.assert_held_checkout_refuses_action("synchronize")
+
+    def test_held_checkout_refuses_opened_without_held_receipt(self):
+        self.assert_held_checkout_refuses_action("opened")
+
+    def test_held_packet_refuses_synchronize_as_the_expected_trigger(self):
+        self.assert_held_rejected("synchronize_dispatch", "held expected trigger")
 
     def test_one_millisecond_before_adoption_cannot_use_held_path(self):
         with patch("held_test_fixture.CREATED", "2026-12-06T20:53:59.569Z"):

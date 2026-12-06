@@ -21,6 +21,7 @@ from records import (
     a1_job_key, a1_job_name,
     checked_a1_job, checked_a1_result, checked_fields, digest, evidence, hosted_fields, inherited_home_scope, utc_key, utc_now,
 )
+from workflow_matrix import verify_admission
 
 ARCHIVE_LIMIT = 64 * 1024 * 1024
 WORKFLOW = ".github/workflows/stage-a.yml"
@@ -352,10 +353,12 @@ def phase_groups(archive, binding, jobs, run):
                logs, binding, job, hosted)
 
 
-def checkout_provenance(record, hosted, key):
+def checkout_provenance(record, hosted, key, *, held_path):
     trusted = hosted["provenance"]
     event = closed(record["event"], {"name", "action", "repository", "pull_request", "head_ref", "base_ref",
                                      "head_repository", "base_repository", "pr_head", "event_base", "workflow_ref"})
+    if held_path and event["action"] != "reopened":
+        raise FixtureError("held checkout requires a reopened event")
     name, base, head, checkout = (trusted[field] for field in ("repository", "base", "head", "checkout"))
     if (record["provenance"] != trusted or not match(record["checkout_tree"], COMMIT)
             or record["checkout_parents"] != [base, head] or record["github_sha"] != checkout
@@ -433,7 +436,7 @@ def empty_phase(selection):
                           "observed_utc", "observed_utc_source")) | {"selection": selection, "operations": []}
 
 
-def normalize_phase(plan, selected, group):
+def normalize_phase(plan, selected, group, *, held_path):
     selection, selection_ref = selected
     data = empty_phase(selection_ref)
     if group is None:
@@ -453,7 +456,7 @@ def normalize_phase(plan, selected, group):
         sourced["selection"] = selection_ref
     if used:
         sourced["selection_used"] = used.source
-    provenance = checkout_provenance(checkout.value, hosted, key) if checkout else None
+    provenance = checkout_provenance(checkout.value, hosted, key, held_path=held_path) if checkout else None
     if provenance and (launch is None or checkout.line < launch.line):
         data["provenance"] = provenance
         for field in provenance.keys() - {"job_id", "image_build"}:
@@ -670,7 +673,7 @@ def deciding_checkout(archive, group, expected, delivered, payloads):
             or [driver["github_sha"], driver["checkout_sha"], driver["checkout_tree"], driver["checkout_parents"]]
                != [merge, merge, tree, parents]
             or phase is None or any(driver[field] != phase.value[field] for field in HEADERS["checkout"])
-            or checkout_provenance(driver, hosted, key) is None
+            or checkout_provenance(driver, hosted, key, held_path=True) is None
             or job["name"] != a1_job_name(driver["provenance"]["job"], matrix["runner"], matrix["context"],
                                          matrix["entry"], matrix["git_variant"])):
         raise FixtureError("pre-fixture evidence does not corroborate the deciding checkout")
@@ -780,7 +783,9 @@ def collect(root, manifest_sha256, request_path, output, compare):
     for field in ("workflow_at_head", "method"):
         if request[field]["locator"] != "":
             raise FixtureError("expected a whole-file source")
-        archive.bytes(request[field])
+        raw = archive.bytes(request[field])
+        if field == "workflow_at_head" and held_path:
+            verify_admission(raw, A1_PR_BASE)
     method_bytes = small_regular_file(Path(__file__).with_name("compare.py"), ARCHIVE_LIMIT)
     if digest(method_bytes) != digest(archive.bytes(request["method"])):
         raise FixtureError("archive cites a different intake method")
@@ -862,7 +867,9 @@ def collect(root, manifest_sha256, request_path, output, compare):
             candidates = triplet.get(phase, [])
             for plan, group in candidates:
                 selection = selected.get(stable_json(plan), (None, None))
-                data, result, passed_phase, complete_phase, provenance = normalize_phase(plan, selection, group)
+                data, result, passed_phase, complete_phase, provenance = normalize_phase(
+                    plan, selection, group, held_path=held_path,
+                )
                 state = "unknown"
                 if group:
                     if "probe_emission" in group[1]:

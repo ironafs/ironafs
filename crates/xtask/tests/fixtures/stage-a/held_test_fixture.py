@@ -28,12 +28,16 @@ def timestamp(clock):
 def workflow(base, inert=False):
     step = "true\n        name: Rehearsal step" if inert else "bash run-a1.sh python3"
     return (f"""name: Stage A
+on:
+  pull_request:
+    branches: [main]
+    types: [reopened]
 jobs:
   native-workspace:
     if: >-
       github.run_attempt == '1' &&
       github.event.number == 308 &&
-      (github.event.action == 'synchronize' || github.event.action == 'reopened') &&
+      github.event.action == 'reopened' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.repo.full_name == github.repository &&
       github.event.pull_request.base.sha == '{base}' &&
@@ -96,8 +100,9 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
         **original_event["pull_request"], "state": "open", "merge_commit_sha": merge,
     }, f"/repos/{repo}/pulls/308")
     workflow_ref = inputs["workflow_at_head"]
+    expected_action = "synchronize" if mutation == "synchronize_dispatch" else "reopened"
     expected = io.archive("expected.json", evidence(
-        "held_trigger_expected", event="pull_request", action="reopened", pull_request=308, pr_head=head,
+        "held_trigger_expected", event="pull_request", action=expected_action, pull_request=308, pr_head=head,
         expected_event_base=base, head_ref="measure/282-stage-a", base_ref="main", workflow_id=WORKFLOW_ID,
         workflow_path=WORKFLOW_PATH, preapproval_pr=preapproval_pr, preapproval_merge_object=merge_ref,
         reviewed_merge_object=None, reviewed_head_ancestry=[io.archive("head.object", ancestry)],
@@ -153,7 +158,7 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
     approval = io.archive("approval.json", evidence("approval_receipt", packet=packet, owner_message=owner_msg,
                                                     verbatim_approval=approved_text, owner_message_utc=APPROVED,
                                                     recorded_utc=timestamp("53:54")))
-    event_binding = {"run": run, "event_id": "dispatch-1", "dispatch_step_id": "synchronize-1"}
+    event_binding = {"run": run, "event_id": "dispatch-1", "dispatch_step_id": "reopen-1"}
     source = io.archive("dispatch-event.json", {**event_binding, "event_sequence": 1})
     written, appended = timestamp("54:27"), timestamp("54:30")
     dispatch = io.archive("dispatch.json", evidence(

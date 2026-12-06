@@ -302,11 +302,14 @@ def publish_a6(data, status):
 
 
 def payload_digest(repository):
+    from workflow_matrix import verify_admission
+
     source = repository / A1_DRIVER_PATH
     names = (*DRIVER, "run.py", "run-a1.sh", "install-nextest.sh", "a1-measurement.yml",
-             "a1_timeout.py", "a1-gate.c", "namespace_home.py")
+             "a1_timeout.py", "a1-gate.c", "namespace_home.py", "workflow_matrix.py")
     entries = {name: digest(small_regular_file(source / name, 32768)) for name in names}
     active = small_regular_file(repository / A1_WORKFLOW_PATH, 32768)
+    verify_admission(active, A1_PR_BASE)
     if digest(active) != entries["a1-measurement.yml"]:
         raise FixtureError("active workflow differs from the reviewed template")
     entries[A1_WORKFLOW_PATH] = digest(active)
@@ -348,7 +351,7 @@ def hosted_checkout(repository, context):
     name = env["GITHUB_REPOSITORY"]
     ref = f"refs/pull/{number}/merge"
     if (type(number) is not int or number != 308 or pull["number"] != number or env["GITHUB_REF"] != ref
-            or event["action"] not in ("synchronize", "reopened")
+            or event["action"] != "reopened"
             or env["GITHUB_WORKFLOW_REF"] != f"{name}/{A1_WORKFLOW_PATH}@{ref}"
             or event["repository"]["full_name"] != name
             or base["repo"]["full_name"] != name or proposed["repo"]["full_name"] != name

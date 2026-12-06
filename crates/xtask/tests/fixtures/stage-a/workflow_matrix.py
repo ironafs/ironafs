@@ -11,6 +11,7 @@ from fixtures import FixtureError
 JOB_PROPERTIES = {
     "name", "if", "environment", "strategy", "runs-on", "timeout-minutes", "permissions", "env", "steps", "container",
 }
+REOPENED_TRIGGER = "on:\n  pull_request:\n    branches: [main]\n    types: [reopened]\n"
 
 
 def job_blocks(workflow):
@@ -104,10 +105,14 @@ def workflow_children(workflow):
 
 
 def verify_admission(workflow, base):
+    header = workflow.decode("utf-8").partition("\njobs:\n")[0]
+    triggers = re.findall(r"""^(?:on|"on"|'on') *:[^\n]*(?:\n +[^\n]*)*""", header, re.M)
+    if triggers != [REOPENED_TRIGGER.removesuffix("\n")]:
+        raise FixtureError("workflow must use the reopened-only pull_request trigger")
     clauses = {
         "github.run_attempt == '1'",
         "github.event.number == 308",
-        "(github.event.action == 'synchronize' || github.event.action == 'reopened')",
+        "github.event.action == 'reopened'",
         "github.event.pull_request.head.repo.full_name == github.repository",
         "github.event.pull_request.base.repo.full_name == github.repository",
         f"github.event.pull_request.base.sha == '{base}'",

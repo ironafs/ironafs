@@ -12,7 +12,7 @@ from collect_a1 import WORKFLOW, archive_path, checked_record, closed, id_value,
 from fixtures import FixtureError, match, stable_json
 from owner_text import approves_packet, authorizes_release, matches_deployment_review
 from records import COMMIT, SHA, digest, utc_key
-from workflow_matrix import job_blocks, verify_admission, workflow_children
+from workflow_matrix import REOPENED_TRIGGER, job_blocks, verify_admission, workflow_children
 
 OWNER_ID = 48739539
 ENVIRONMENT = "stage-a-282"
@@ -232,8 +232,8 @@ def verify_inert_workflow(workflow):
     header, separator, _ = text.partition("\njobs:\n")
     require(separator and re.fullmatch(
         r"(?:name: [A-Za-z0-9][A-Za-z0-9 ._()-]*\n)?"
-        r"(?:on:\n  pull_request:\n    branches: \[main\]\n    types: \[opened, synchronize, reopened\]\n)?"
-        r"(?:permissions: \{\}\n)?", header + "\n"), error)
+        + re.escape(REOPENED_TRIGGER)
+        + r"(?:permissions: \{\}\n)?", header + "\n"), error)
     for block in job_blocks(text.encode("ascii")).values():
         properties = re.findall(r"^    ([a-z][a-z-]*):([^\n]*\n(?:      [^\n]*\n)*)", block, re.M)
         require("".join(f"    {key}:{value}" for key, value in properties) == block.removeprefix("\n"), error)
@@ -302,7 +302,7 @@ def validate_preapproval(archive, packet, expected, api, base):
     repository = api["repository"]["full_name"]
     head = api["head_sha"]
     require(packet["repository"] == repository and expected["event"] == "pull_request"
-            and expected["action"] in ("synchronize", "reopened") and id_value(expected["pull_request"]) == 308
+            and expected["action"] == "reopened" and id_value(expected["pull_request"]) == 308
             and expected["workflow_id"] == api["workflow_id"] and expected["workflow_path"] == api["path"] == WORKFLOW
             and expected["pr_head"] == head and expected["expected_event_base"] == base
             and expected["head_ref"] == "measure/282-stage-a" and expected["base_ref"] == "main",
@@ -580,7 +580,6 @@ def verified_held_sources(archive, inputs, run, api, api_ref, receipt, receipt_r
     validate_preapproval(archive, packet, expected, api, base)
     workflow = whole_file(archive, packet["workflow_file"])
     require(workflow == whole_file(archive, workflow_ref), "reviewed and run-head workflow bytes differ")
-    verify_admission(workflow, base)
     expected_payload = payload_expectations(archive, packet, workflow)
     settings = verify_settings(archive, inputs["settings"], run, api, observed)
     check_rehearsal(archive, settings, workflow, base, run["run_id"])
