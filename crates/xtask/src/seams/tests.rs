@@ -879,17 +879,10 @@ fn closing_gives_fixed_endpoints_on_the_forms_seams_reads() {
 
 #[test]
 fn test_items_keep_their_recorded_result_for_each_gate_form() {
-    use crate::rust_source::{Token, TokenKind};
     let kept = |source: &str| -> String {
         super::without_test_items(crate::rust_source::tokens(source).unwrap())
             .iter()
-            .map(|token: &Token| match &token.kind {
-                TokenKind::Ident(word) => word.clone(),
-                TokenKind::PathSep => "::".to_owned(),
-                TokenKind::Punct(c) => c.to_string(),
-                TokenKind::Str(text) => format!("{text:?}"),
-                TokenKind::Lifetime => "'_".to_owned(),
-            })
+            .map(spelt)
             .collect::<Vec<_>>()
             .join(" ")
     };
@@ -1148,8 +1141,7 @@ fn split_list_reads_operators_after_a_dropped_literal() {
 /// A source read as the workspace walk reads it: strings kept by the
 /// reader, then dropped by `workspace_tokens`.
 fn workspace_read(case: &'static str, source: &str) -> Vec<crate::rust_source::Token> {
-    let dir = crate::fixture::fresh_dir(&std::env::temp_dir(), case).unwrap();
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::fixture::test_dir(case).unwrap();
     let file = dir.join("lib.rs");
     std::fs::write(&file, source).unwrap();
     let read = super::census::Source::read(&file).unwrap().unwrap();
@@ -1191,6 +1183,22 @@ fn split_list_reads_a_logical_or_as_an_operator() {
     assert_eq!(
         args("clock, a || b, &request.arrival, d"),
         items(&["clock", "a | | b", "& request . arrival", "d"])
+    );
+}
+
+#[test]
+fn split_list_reads_bars_apart_as_an_operator_and_a_closure() {
+    // `a | (|b, c| d)`: the two bars do not touch, so they are not `||`.
+    // One argument for rustc --edition 2024.
+    assert_eq!(
+        args("clock, a | |b, c| d, &request.arrival, d"),
+        items(&["clock", "a | | b , c | d", "& request . arrival", "d"])
+    );
+    // `a | "s" | b` then `c | d`: the bar after a literal is an operator.
+    // Two arguments for rustc --edition 2024.
+    assert_eq!(
+        args("clock, a | \"s\" | b, c | d, &request.arrival, d"),
+        items(&["clock", "a | | b", "c | d", "& request . arrival", "d"])
     );
 }
 
@@ -1387,7 +1395,11 @@ const SUPPORTED: &[(&str, &str)] = &[
     (FOUR, "clock, || x, &request.arrival, d"),
     (FIVE, "clock, a || b, |c| c, &request.arrival, d"),
     (FOUR, "clock, a ||| b, c | d, &request.arrival, d"),
+    (FOUR, "clock, a |||| b, &request.arrival, d"),
     (FOUR, "clock, a <<<T as X<A, B>>::C, &request.arrival, d"),
+    (FOUR, "clock, a | |b, c| d, &request.arrival, d"),
+    (FIVE, "clock, a | \"s\" | b, c | d, &request.arrival, d"),
+    (FOUR, "clock, |a| - \"x\" > \"y\", &request.arrival, d"),
 ];
 
 #[test]
@@ -1425,50 +1437,148 @@ fn deadline_check_finds_a_misplaced_from_behind_a_run() {
         deadline_check(FIVE, "clock, a ||| b, c | d, &request.arrival, &bad, d"),
         bad_from_on_the_call()
     );
+    // The recorded arrival stands before `&bad`, so a split that adds or
+    // removes an argument puts it in `from`'s place and the call passes.
     assert_eq!(
-        deadline_check(FOUR, "clock, a |||| b, &bad, d"),
+        deadline_check(FIVE, "clock, a |||| b, &request.arrival, &bad, d"),
         bad_from_on_the_call()
     );
     assert_eq!(
-        deadline_check(FOUR, "clock, a <<<T as X<A, B>>::C, &bad, d"),
+        deadline_check(
+            FIVE,
+            "clock, a <<<T as X<A, B>>::C, &request.arrival, &bad, d"
+        ),
+        bad_from_on_the_call()
+    );
+    // Two bars apart are an operator and a closure's `|`, not `||`.
+    assert_eq!(
+        deadline_check(FIVE, "clock, a | |b, c| d, &request.arrival, &bad, d"),
         bad_from_on_the_call()
     );
 }
 
-/// Whether `found` is exactly one refusal of a list, on `line`.
-fn only_unsplit(found: &[Violation], line: usize) -> bool {
-    matches!(found, [Violation::UnsplitList { line: at, .. }] if *at == line)
+/// Whether `found` is exactly one refusal of a list, on `line`, for
+/// `reason`.
+fn only_unsplit(found: &[Violation], line: usize, reason: &str) -> bool {
+    matches!(
+        found,
+        [Violation::UnsplitList { line: at, reason: why, .. }] if *at == line && *why == reason
+    )
 }
+
+const PARAMETER_ATTRIBUTE: &str =
+    "an attribute on a parameter, which could remove it in a configuration the check does not read";
+const ARGUMENT_ATTRIBUTE: &str = "an attribute on an argument at or before `from`";
+const BINDING: &str = "a parameter whose pattern is not one of the forms the reader reads as a \
+                       binding (it assumes an identifier pattern is a binding)";
+const OPEN_CALL: &str = "a call whose parentheses do not close";
+const PATTERN: &str =
+    "a pattern (after `let` or `for`) in an argument, whose `|` the reader cannot place";
 
 #[test]
 fn deadline_check_refuses_each_unsplittable_list_before_reading_from() {
     // Parameters: refused on the definition's line, and nothing read from
-    // them (no `NoFrom`, no call checked).
-    for parameters in [
-        "clock: &dyn Clock, #[cfg(feature = \"x\")] extra: u8, from: &Stamp, d: Duration",
-        "clock: &dyn Clock, #[cfg_attr(feature = \"x\", cfg(any()))] extra: u8, from: &Stamp, \
-         d: Duration",
-        "clock: &dyn Clock, #[r#cfg(x)] extra: u8, from: &Stamp, d: Duration",
-        "clock: &dyn Clock, #[allow(unused)] extra: u8, from: &Stamp, d: Duration",
-        "clock: &dyn Clock, extra: u8, from: &Stamp, #[cfg(x)] d: Duration",
-        "clock: &dyn Clock, p: A<B, from: &Stamp, d: Duration",
-        "clock: &dyn Clock, S<T> { a }: S<T>, from: &Stamp, d: Duration",
+    // them: no `NoFrom` (each list is also tried without a `from`), and no
+    // call checked (each call is also tried with `&bad` as its `from`).
+    for (parameters, reason) in [
+        (
+            "clock: &dyn Clock, #[cfg(feature = \"x\")] extra: u8, from: &Stamp, d: Duration",
+            PARAMETER_ATTRIBUTE,
+        ),
+        (
+            "clock: &dyn Clock, #[cfg_attr(feature = \"x\", cfg(any()))] extra: u8, \
+             from: &Stamp, d: Duration",
+            PARAMETER_ATTRIBUTE,
+        ),
+        (
+            "clock: &dyn Clock, #[r#cfg(x)] extra: u8, from: &Stamp, d: Duration",
+            PARAMETER_ATTRIBUTE,
+        ),
+        (
+            "clock: &dyn Clock, #[allow(unused)] extra: u8, from: &Stamp, d: Duration",
+            PARAMETER_ATTRIBUTE,
+        ),
+        (
+            "clock: &dyn Clock, extra: u8, from: &Stamp, #[cfg(x)] d: Duration",
+            PARAMETER_ATTRIBUTE,
+        ),
+        // Not Rust (an attribute cannot stand on a type), refused as well:
+        // an attribute anywhere at the parameter's own level.
+        (
+            "clock: &dyn Clock, extra: #[allow(x)] u8, from: &Stamp, d: Duration",
+            PARAMETER_ATTRIBUTE,
+        ),
+        (
+            "clock: &dyn Clock, extra: u8, #[allow(x)] from: &Stamp, d: Duration",
+            PARAMETER_ATTRIBUTE,
+        ),
+        (
+            "clock: &dyn Clock, p: A<B, from: &Stamp, d: Duration",
+            "an angle bracket that is not closed inside the list",
+        ),
+        (
+            "clock: &dyn Clock, S<T> { a }: S<T>, from: &Stamp, d: Duration",
+            "a `<` in a parameter's pattern",
+        ),
     ] {
-        let found = deadline_check(parameters, "clock, extra, &request.arrival, d");
-        assert!(only_unsplit(&found, 2), "{parameters}: {found:?}");
+        let without_from = parameters.replace("from: &Stamp, ", "");
+        for (parameters, arguments) in [
+            (parameters, "clock, extra, &request.arrival, d"),
+            (parameters, "clock, extra, &bad, d"),
+            (without_from.as_str(), "clock, extra, &bad"),
+        ] {
+            let found = deadline_check(parameters, arguments);
+            assert!(
+                only_unsplit(&found, 2, reason),
+                "{parameters} / {arguments}: {found:?}"
+            );
+        }
     }
-    // Arguments: refused on the call's line, before `from` is read.
-    for arguments in [
-        "clock, #[cfg(feature = \"x\")] e, &request.arrival, d",
-        "clock, #[cfg_attr(feature = \"x\", cfg(any()))] e, &request.arrival, d",
-        "clock, e, #[allow(x)] &request.arrival, d",
-        "clock, x as Alias<A, B>, &request.arrival, d",
-        "clock, <a, b>::c, &request.arrival, d",
-        "clock, a -> b, &request.arrival, d",
-        "clock, |a, b a, &request.arrival, d",
+    // Arguments: refused on the call's line, before `from` is read (each
+    // is also tried with `&bad` as its `from`, which would be reported if
+    // it were read).
+    for (arguments, reason) in [
+        (
+            "clock, #[cfg(feature = \"x\")] e, &request.arrival, d",
+            ARGUMENT_ATTRIBUTE,
+        ),
+        (
+            "clock, #[cfg_attr(feature = \"x\", cfg(any()))] e, &request.arrival, d",
+            ARGUMENT_ATTRIBUTE,
+        ),
+        (
+            "clock, e, #[allow(x)] &request.arrival, d",
+            ARGUMENT_ATTRIBUTE,
+        ),
+        // An attribute inside an argument, not at its start.
+        (
+            "clock, x + #[allow(x)] y, &request.arrival, d",
+            ARGUMENT_ATTRIBUTE,
+        ),
+        (
+            "clock, x as Alias<A, B>, &request.arrival, d",
+            "a cast whose type may hold generic arguments",
+        ),
+        (
+            "clock, <a, b>::c, &request.arrival, d",
+            "a `<` the reader cannot place",
+        ),
+        (
+            "clock, a -> b, &request.arrival, d",
+            "an arrow outside a closure's return type",
+        ),
+        (
+            "clock, |a, b a, &request.arrival, d",
+            "a closure whose parameters do not close",
+        ),
     ] {
-        let found = deadline_check(FOUR, arguments);
-        assert!(only_unsplit(&found, 7), "{arguments}: {found:?}");
+        for arguments in [
+            arguments.to_owned(),
+            arguments.replace("&request.arrival", "&bad"),
+        ] {
+            let found = deadline_check(FOUR, &arguments);
+            assert!(only_unsplit(&found, 7, reason), "{arguments}: {found:?}");
+        }
     }
     // An attribute after `from` cannot move it.
     assert_eq!(
@@ -1561,7 +1671,7 @@ fn deadline_check_refuses_a_pattern_before_from() {
             "clock: &dyn Clock, x: X, y: Y, z: Z, from: &Stamp",
             arguments,
         );
-        assert!(only_unsplit(&found, 7), "{arguments}: {found:?}");
+        assert!(only_unsplit(&found, 7, PATTERN), "{arguments}: {found:?}");
     }
 }
 
@@ -1605,7 +1715,7 @@ fn deadline_check_reads_a_parameter_s_binding_from_its_pattern() {
         "clock: &dyn Clock, S { from }: S, d: Duration",
     ] {
         let found = deadline_check(parameters, "clock, pair, d");
-        assert!(only_unsplit(&found, 2), "{parameters}: {found:?}");
+        assert!(only_unsplit(&found, 2, BINDING), "{parameters}: {found:?}");
     }
 }
 
@@ -1617,10 +1727,14 @@ fn split_list_reads_unreadable_lists_in_linear_work() {
     let tokens = crate::rust_source::tokens(&source).unwrap();
     let before = crate::rust_source::steps();
     let mut refused = 0;
+    // Every token of every list, its parentheses included: the least the
+    // matchers must visit, so a counter that stopped counting fails too.
+    let mut listed = 0;
     for open in
         (0..tokens.len()).filter(|at| crate::rust_source::punct(tokens.get(*at)) == Some('('))
     {
         let close = crate::rust_source::closing(&tokens, open).unwrap();
+        listed += close - open + 1;
         if super::split_list(&tokens, open, close, super::List::Parameters).is_err() {
             refused += 1;
         }
@@ -1628,8 +1742,8 @@ fn split_list_reads_unreadable_lists_in_linear_work() {
     let steps = crate::rust_source::steps() - before;
     assert_eq!(refused, 400);
     assert!(
-        steps <= 4 * tokens.len(),
-        "{steps} steps over {} tokens",
+        listed <= steps && steps <= 4 * tokens.len(),
+        "{steps} steps over {} tokens, {listed} in the lists",
         tokens.len()
     );
 }
@@ -1645,7 +1759,52 @@ fn deadline_check_refuses_a_call_whose_parentheses_do_not_close() {
                   pub fn serve(clock: &dyn Clock, request: &Request, d: Duration) {\n\
                   \x20   deadline_after(clock, x, &request.arrival, d\n";
     let found = check(&[core_file(source)], SAMPLING);
-    assert!(only_unsplit(&found, 7), "{found:?}");
+    assert!(only_unsplit(&found, 7, OPEN_CALL), "{found:?}");
+    // Crossed delimiters in a call close nothing either.
+    let found = deadline_check(FOUR, "clock, [x), &request.arrival, d]");
+    assert!(only_unsplit(&found, 7, OPEN_CALL), "{found:?}");
+}
+
+#[test]
+fn deadline_check_fails_a_sampling_function_whose_parameters_do_not_close() {
+    // No definition is read from a parameter list that does not close or
+    // whose delimiters cross: the listed sampling function is missing, and
+    // its calls are checked against no `from` position. The check fails,
+    // though not with a refusal naming the list.
+    let missing = || {
+        vec![
+            Violation::Missing {
+                path: "core_crate::time::deadline_after",
+            },
+            Violation::Allowance {
+                file: PathBuf::from("src/time.rs"),
+                line: 1,
+                on: "another function",
+            },
+            Violation::Outside {
+                file: PathBuf::from("src/time.rs"),
+                line: 4,
+                name: "boot_after",
+            },
+            Violation::BadFrom {
+                file: PathBuf::from("src/time.rs"),
+                line: 7,
+            },
+        ]
+    };
+    assert_eq!(
+        deadline_check(
+            "clock: &dyn Clock, [x), from: &Stamp, d: Duration]",
+            "clock, x, &request.arrival, d"
+        ),
+        missing()
+    );
+    let unclosed = sampling(FOUR, "clock, x, &request.arrival, d").replacen(
+        "d: Duration) ->",
+        "d: Duration ->",
+        1,
+    );
+    assert_eq!(check(&[core_file(&unclosed)], SAMPLING), missing());
 }
 
 #[test]
@@ -1673,6 +1832,13 @@ fn split_list_keeps_a_final_literal_argument_and_a_spaced_comparison() {
         args("clock, b = \"a\" > \"b\", &request.arrival"),
         items(&["clock", "b = >", "& request . arrival"])
     );
+    // After a closure's parameters, `- "x" >` is a negation and a
+    // comparison in its body, not a return type's arrow. One argument for
+    // rustc --edition 2024.
+    assert_eq!(
+        args("clock, |a| - \"x\" > \"y\", &request.arrival"),
+        items(&["clock", "| a | - >", "& request . arrival"])
+    );
 }
 
 #[test]
@@ -1699,7 +1865,7 @@ fn deadline_check_refuses_every_for_in_an_argument() {
         "clock, for<'a> |x: &'a u8| x, y, &request.arrival, d",
     ] {
         let found = deadline_check(FIVE, arguments);
-        assert!(only_unsplit(&found, 7), "{arguments}: {found:?}");
+        assert!(only_unsplit(&found, 7, PATTERN), "{arguments}: {found:?}");
     }
 }
 
@@ -1711,11 +1877,23 @@ fn test_items_whose_end_is_not_established_keep_the_rest_in_linear_work() {
     let source = "fn keep() {}\n".to_owned() + &"#[cfg(test)] mod a { ".repeat(300);
     let tokens = crate::rust_source::tokens(&source).unwrap();
     let total = tokens.len();
+    // The first test item's `{`: the walk for its end reads from there to
+    // the end of the file at least once.
+    let first_brace = tokens
+        .iter()
+        .enumerate()
+        .skip(6)
+        .find(|(_, token)| crate::rust_source::punct(Some(token)) == Some('{'))
+        .map(|(at, _)| at)
+        .unwrap();
     let before = crate::rust_source::steps();
     let kept = super::without_test_items(tokens);
     let steps = crate::rust_source::steps() - before;
     assert_eq!(kept.len(), total);
-    assert!(steps <= 4 * total, "{steps} steps over {total} tokens");
+    assert!(
+        total - first_brace <= steps && steps <= 4 * total,
+        "{steps} steps over {total} tokens"
+    );
     // An item that runs to the end of the file without its terminator has
     // no established end either: it is kept.
     let unterminated = crate::rust_source::tokens("#[cfg(test)] fn f()").unwrap();

@@ -143,6 +143,18 @@ fn guard_locators_use_the_shared_backward_matcher() {
         Err("no attribute stands directly before compile_error!")
     );
     assert_eq!(allowlist_range(&stray), None);
+    // A bracketed group inside the guard itself does not end it early.
+    let nested_guard = read("#[cfg(not(a([b])))] compile_error!(\"x\");");
+    assert_eq!(super::guard_attribute(&nested_guard), Ok(0..15));
+    assert_eq!(allowlist_range(&nested_guard), Some(0..15));
+    // A guard whose parentheses do not close inside its brackets is no
+    // attribute: the brackets alone balancing is not enough.
+    let crossed = read("#[cfg(not(x)] compile_error!(\"x\");");
+    assert_eq!(
+        super::guard_attribute(&crossed),
+        Err("no attribute stands directly before compile_error!")
+    );
+    assert_eq!(allowlist_range(&crossed), None);
     // A parenthesis before compile_error! is no attribute.
     let parenthesis = read("#(x) compile_error!(\"x\");");
     assert_eq!(

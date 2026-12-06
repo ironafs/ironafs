@@ -740,8 +740,16 @@ fn cfg_test_attribute_reads_exactly_cfg_test() {
             end: 8
         })
     );
-    assert!(read("#[r#cfg(test)]").is_some());
-    assert!(read("#[cfg(r#test)]").is_some());
+    for source in ["#[r#cfg(test)]", "#[cfg(r#test)]"] {
+        assert_eq!(
+            read(source),
+            Some(CfgTest {
+                inner: false,
+                end: 7
+            }),
+            "{source}"
+        );
+    }
     for source in [
         "#[cfg(any(test))]",
         "#[cfg(any(test, feature = \"x\"))]",
@@ -836,13 +844,19 @@ fn matchers_visit_each_token_once() {
     let read = tokens("f(a, [b, {c}], (d)) <T, (U, V)>").unwrap();
     let before = super::steps();
     assert_eq!(closing(&read, 1), Some(15));
+    // Each of the 15 tokens from `(` to `)` once: no fewer (a counter
+    // that stopped counting), no more.
     let forward = super::steps() - before;
-    assert!(forward <= 15, "{forward} steps");
+    assert_eq!(forward, 15, "{forward} steps");
     let before = super::steps();
     assert_eq!(opening(&read, 15), Some(1));
-    assert!(super::steps() - before <= 15);
+    assert_eq!(super::steps() - before, 15);
     let before = super::steps();
     assert_eq!(angle_closing(&read, 16), Some(read.len() - 1));
     // The angle's own walk, and once more for each group it skips.
-    assert!(super::steps() - before <= 2 * (read.len() - 16));
+    let angle = super::steps() - before;
+    assert!(
+        read.len() - 16 <= angle && angle <= 2 * (read.len() - 16),
+        "{angle} steps"
+    );
 }

@@ -121,6 +121,9 @@ fn root_no_std_wants_the_unconditional_inner_attribute_at_the_start() {
     assert_eq!(root("macro_rules! m { () => { #![no_std] } }\n"), None);
     assert_eq!(root("#![no_std, no_main]\n"), None);
     assert_eq!(root("#![no_std\n"), None);
+    // An attribute whose delimiters cross closes nothing: the list ends
+    // there, and a `#![no_std]` inside it is not one of the root's.
+    assert_eq!(root("#![a(] #![no_std] )]\n"), None);
     assert_eq!(root(""), None);
 }
 

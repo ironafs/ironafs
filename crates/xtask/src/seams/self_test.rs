@@ -146,7 +146,9 @@ const LIST_FORMS: &[(&str, ListForm)] = &[
         "a parameter type holding a const-generic block",
         ListForm::Parameter("kind: Arr<{ N > 1 }, u8>"),
     ),
-    ("comparisons", ListForm::Argument("a < b && c > e")),
+    // Two arguments, with the comma between the `<` and the `>`: read as
+    // brackets they would join, and `from` would move.
+    ("comparisons", ListForm::Leading("a < b, c > e")),
     ("a shift", ListForm::Argument("a << b")),
     (
         "a turbofish holding an arrow and a comma",
@@ -185,6 +187,8 @@ enum ListForm {
     Parameter(&'static str),
     /// The argument before `from` in a call.
     Argument(&'static str),
+    /// Both arguments before `from` in a call, the clock's place included.
+    Leading(&'static str),
 }
 
 /// The control with a list form written in, its `from` right, or (with
@@ -206,6 +210,7 @@ fn list_form(form: ListForm, misplaced: bool) -> String {
             )
         }
         ListForm::Argument(argument) => with_call(&format!("clock, {argument}, {rest}")),
+        ListForm::Leading(arguments) => with_call(&format!("{arguments}, {rest}")),
     }
 }
 
@@ -232,11 +237,22 @@ fn time_error_enum() -> Fixture {
     vec![fixtures::time_error_enum()]
 }
 
+/// Whether `found` is a refusal of a list for `reason`: each list plant
+/// must be refused for its own reason, not for another one the same list
+/// also meets.
+fn unsplit(found: &Violation, reason: &str) -> bool {
+    matches!(found, Violation::UnsplitList { reason: why, .. } if *why == reason)
+}
+
+const PARAMETER_ATTRIBUTE: &str =
+    "an attribute on a parameter, which could remove it in a configuration the check does not read";
+const ARGUMENT_ATTRIBUTE: &str = "an attribute on an argument at or before `from`";
+
 const CASES: &[Case] = &[
     Case {
         name: "a `#[cfg]` on a sampling function's parameter",
         files: || core(&with_parameter("#[cfg(planted)] kind: ClockKind")),
-        kind: |found| matches!(found, Violation::UnsplitList { .. }),
+        kind: |found| unsplit(found, PARAMETER_ATTRIBUTE),
         at: Some("deadline_after"),
     },
     Case {
@@ -246,7 +262,7 @@ const CASES: &[Case] = &[
                 "#[cfg_attr(planted, cfg(any()))] kind: ClockKind",
             ))
         },
-        kind: |found| matches!(found, Violation::UnsplitList { .. }),
+        kind: |found| unsplit(found, PARAMETER_ATTRIBUTE),
         at: Some("deadline_after"),
     },
     Case {
@@ -256,7 +272,7 @@ const CASES: &[Case] = &[
                 "clock, #[cfg(planted)] ClockKind::Boot, &request.arrival, d",
             ))
         },
-        kind: |found| matches!(found, Violation::UnsplitList { .. }),
+        kind: |found| unsplit(found, ARGUMENT_ATTRIBUTE),
         at: Some("planted"),
     },
     Case {
@@ -266,7 +282,7 @@ const CASES: &[Case] = &[
                 "clock, #[cfg_attr(planted, cfg(any()))] ClockKind::Boot, &request.arrival, d",
             ))
         },
-        kind: |found| matches!(found, Violation::UnsplitList { .. }),
+        kind: |found| unsplit(found, ARGUMENT_ATTRIBUTE),
         at: Some("planted"),
     },
     Case {
@@ -276,19 +292,19 @@ const CASES: &[Case] = &[
                 "clock, kind as Planted<A, B>, &request.arrival, d",
             ))
         },
-        kind: |found| matches!(found, Violation::UnsplitList { .. }),
+        kind: |found| unsplit(found, super::CAST),
         at: Some("Planted"),
     },
     Case {
         name: "an unplaced `<` in a call's arguments",
         files: || core(&with_call("clock, <planted, b>::c, &request.arrival, d")),
-        kind: |found| matches!(found, Violation::UnsplitList { .. }),
+        kind: |found| unsplit(found, super::UNPLACED),
         at: Some("planted"),
     },
     Case {
         name: "an unmatched angle bracket in a sampling function's parameters",
         files: || core(&with_parameter("kind: Planted<ClockKind")),
-        kind: |found| matches!(found, Violation::UnsplitList { .. }),
+        kind: |found| unsplit(found, super::ANGLE_UNCLOSED),
         at: Some("deadline_after"),
     },
     Case {
@@ -1038,22 +1054,42 @@ fn renamed_members() -> Vec<Member> {
     ]
 }
 
+/// A recorded limit: its name, and its whole planted source.
+type Limit = (&'static str, fn() -> String);
+
 /// The recorded limits (5.3, point 2, "Limits"): a forged `from` with a
 /// count equal to `now`'s and an earlier instant, written through each of
-/// the two field names the check trusts. They pass, and the self-test
-/// fails if either stops passing, so the limits stay as written.
-const LIMITS: &[(&str, &str)] = &[
+/// the two field names the check trusts, and a constant named `from`. They
+/// pass, and the self-test fails if one stops passing, so the limits stay
+/// as written.
+const LIMITS: &[Limit] = &[
     (
         "a forged equal-count `from` through a forged `.arrival` (recorded limit)",
-        "pub fn forged_request(clock: &dyn Clock, kept: Stamp, d: Duration) -> Result<Deadline, DeadlineError> {\n    let forged = Request { arrival: Stamp { boot: earlier, ..kept } };\n    deadline_after(clock, ClockKind::Boot, &forged.arrival, d)\n}\n",
+        || {
+            format!(
+                "{CONTROL}\npub fn forged_request(clock: &dyn Clock, kept: Stamp, d: Duration) -> Result<Deadline, DeadlineError> {{\n    let forged = Request {{ arrival: Stamp {{ boot: earlier, ..kept }} }};\n    deadline_after(clock, ClockKind::Boot, &forged.arrival, d)\n}}\n"
+            )
+        },
     ),
     (
         "a forged equal-count `from` through a forged `Reply` (recorded limit)",
-        "pub fn forged_reply(clock: &dyn Clock, kept: Stamp, d: Duration) -> Option<Deadline> {\n    let reply = Reply { bytes: Vec::new(), first_sent: Some(Stamp { boot: earlier, ..kept }), via };\n    deadline_after(clock, ClockKind::Boot, reply.first_sent.as_ref()?, d).ok()\n}\n",
+        || {
+            format!(
+                "{CONTROL}\npub fn forged_reply(clock: &dyn Clock, kept: Stamp, d: Duration) -> Option<Deadline> {{\n    let reply = Reply {{ bytes: Vec::new(), first_sent: Some(Stamp {{ boot: earlier, ..kept }}), via }};\n    deadline_after(clock, ClockKind::Boot, reply.first_sent.as_ref()?, d).ok()\n}}\n"
+            )
+        },
     ),
     (
         "a constant named `from` beside the sampling function, read as its binding (recorded limit)",
-        "#[expect(non_upper_case_globals, reason = \"the planted limit\")]\nconst from: &Stamp = &Stamp::ZERO;\n",
+        // A constant of a type with one value is an irrefutable pattern, so
+        // the parameter compiles (rustc --edition 2024); a constant of
+        // `&Stamp` would be a refutable pattern, which the compiler rejects.
+        || {
+            format!(
+                "{}\n#[expect(non_upper_case_globals, reason = \"the planted limit\")]\nconst from: () = ();\n",
+                CONTROL.replace("    from: &Stamp,\n", "    from: (),\n")
+            )
+        },
     ),
 ];
 
@@ -1207,7 +1243,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     report("caught: a pure crate renames a dependency, and only the pure one".to_owned())?;
 
     for (name, source) in LIMITS {
-        let files = read(name, core(&format!("{CONTROL}\n{source}")))?;
+        let files = read(name, core(&source()))?;
         let found = check(&files, SAMPLING);
         if files.is_empty() || !found.is_empty() {
             return Err(failure(name, &found));
