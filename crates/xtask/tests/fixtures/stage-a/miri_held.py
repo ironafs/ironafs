@@ -15,7 +15,7 @@ from miri_compare import exact_hex
 from miri_custody import now, utc
 from miri_freeze import is_record, whole
 
-ADOPTED_UTC = "2026-12-06T18:38:15Z"
+ADOPTED_UTC = "2026-12-06T18:38:05.109Z"
 PRIMARY_CHECKOUT_NUMBER = 2
 PRIMARY_CHECKOUT = "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 

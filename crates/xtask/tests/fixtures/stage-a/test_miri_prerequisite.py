@@ -3,6 +3,7 @@
 
 """Earlier-stop evidence uses synthetic, bounded observations."""
 
+from hashlib import sha256
 from pathlib import Path
 import sys
 import tempfile
@@ -11,11 +12,12 @@ from unittest.mock import patch
 
 from miri_catalog import SOURCE_PATH, source_delta
 from miri_archive import read_reference, write_record
-from miri_artifacts import envelope
-from miri_freeze import agreeing_shapes, freeze, qualification_diagnostic
-from miri_records import FIXTURE_TEST, SELECTOR_OP, parse_trial
-from miri_run import bounded_capture, ordered_trial_output
-from miri_prerequisite import prerequisite_shape, route_selection
+from miri_artifacts import RunnerEvidence, envelope
+from miri_freeze import APPROVAL_PREFIX, agreeing_shapes, freeze, qualification_diagnostic, verify_freeze
+from miri_records import FIXTURE_TEST, HOST_CARGO, HOST_TARGET, MiriError, SELECTOR_OP, parse_trial
+from miri_route import checked_route
+from miri_run import RunnerError, bounded_capture, ordered_trial_output, run_prerequisite
+from miri_prerequisite import prerequisite_shape, route_selection, verify_prerequisite_controls
 
 
 def parse_prerequisite(output, selected, baseline, status, snapshot):
@@ -130,6 +132,158 @@ class PrerequisiteTests(unittest.TestCase):
             self.assertEqual(row["prerequisite"], "account-fallback")
             self.assertEqual(row["qualification_diagnostics"], [record[0] for record in group.values()])
             self.assertEqual(read_reference(root, row["shape"]), envelope("miri_prerequisite_shape", **shape))
+
+    def test_verify_freeze_checks_exact_lanes_time_sources_order_and_frozen_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            frozen_at = "2026-12-06T19:15:00.123456700Z"
+            reviewed_at = "2026-12-06T19:15:00.123456800Z"
+            approved_at = "2026-12-06T19:15:00.123456900Z"
+            prior = write_record(root, "prior.json", {"run": 500})
+            prior_api = write_record(root, "run.json", {"updated_at": "2026-12-06T19:14:00Z"})
+            freeze_source = write_record(root, "freeze-time.json", {"recorded_utc": frozen_at})
+            review_source = write_record(root, "review-time.json", {"recorded_utc": reviewed_at})
+            packet = write_record(root, "packet.json", {})
+            shape = {"error": "synthetic", "frames": ["fixture"], "site": {}, "terminal": "synthetic abort"}
+            group = {}
+            for i, phase in enumerate(("reachable", "omitted", "deciding")):
+                diagnostic = envelope("miri_prerequisite_diagnostic", **shape,
+                                      phase_key={"phase": phase, "job_id": i + 1, "subrun_id": str(i) * 20})
+                group[phase] = (write_record(root, f"{phase}.json", diagnostic), diagnostic, {})
+            identity = ("x86_64-unknown-linux-gnu", "home-relative")
+            with patch("miri_freeze.prior_rows", return_value=({"run_api": prior_api}, {identity: group})):
+                reference = freeze(root, prior, frozen_at, freeze_source, "freeze")
+                line = f"{APPROVAL_PREFIX} {reference['sha256']}"
+                review = envelope("selection_review", packet=packet, reviewed_head="1" * 40, selection_index=None,
+                                  verdict="PASS", prior_review=None, recorded_utc=reviewed_at,
+                                  review_time_source=review_source,
+                                  lane_outputs=[write_record(root, "lane-record.json", {"text": line}) | {"locator": "/text"}])
+                self.assertEqual(verify_freeze(root, reference, review, packet, approved_at)[identity][2], shape)
+                review_log = root / "review.log"
+                raw = (reviewed_at + "\n").encode()
+                review_log.write_bytes(raw)
+                time_line = {"path": "review.log", "member": "", "locator": "L1-L1", "sha256": sha256(raw).hexdigest()}
+                self.assertEqual(verify_freeze(root, reference, review | {"review_time_source": time_line}, packet,
+                                               approved_at)[identity][2], shape)
+                for i, text in enumerate((line + "0", line + "\n" + line, f"{APPROVAL_PREFIX} deadbeef")):
+                    ref = write_record(root, f"wrong-lane-{i}.json", {"text": text}) | {"locator": "/text"}
+                    with self.assertRaisesRegex(ValueError, "exact qualification freeze"):
+                        verify_freeze(root, reference, review | {"lane_outputs": [ref]}, packet, approved_at)
+                with self.assertRaisesRegex(ValueError, "precede approval"):
+                    verify_freeze(root, reference, review, packet, reviewed_at)
+                with self.assertRaisesRegex(ValueError, "precede approval"):
+                    verify_freeze(root, reference, review | {"recorded_utc": "2026-12-06T19:15:00.123456600Z"},
+                                  packet, approved_at)
+                wrong_shape = write_record(root, "wrong-shape.json", envelope(
+                    "miri_prerequisite_shape", **(shape | {"terminal": "altered"})))
+                freeze_record = read_reference(root, reference)
+                freeze_record["rows"][0]["shape"] = wrong_shape
+                changed = write_record(root, "wrong-freeze.json", freeze_record)
+                changed_lane = write_record(root, "changed-lane.json", {
+                    "text": f"{APPROVAL_PREFIX} {changed['sha256']}"}) | {"locator": "/text"}
+                with self.assertRaisesRegex(ValueError, "differs from the original"):
+                    verify_freeze(root, changed, review | {"lane_outputs": [changed_lane]}, packet, approved_at)
+                altered_time = review | {"review_time_source": freeze_source}
+                with self.assertRaisesRegex(ValueError, "review time"):
+                    verify_freeze(root, reference, altered_time, packet, approved_at)
+
+    def test_checked_route_rejects_conflicting_labels_and_mismatched_routes(self):
+        d_label, file_label = "stage-a-282-miri-d", "stage-a-282-miri-file"
+        route = {"selectors": ["home-relative", "service-socket"], "miri_evidence_mode": "qualification-only"}
+
+        def event(*labels):
+            return {"pull_request": {"labels": [{"name": label} for label in labels]}}
+
+        self.assertEqual(checked_route(event(d_label), route, "service-socket"), "qualification-only")
+        for labels, selector in (((d_label, file_label), "service-socket"), ((file_label,), "home-relative"),
+                                 ((), "home-relative"), ((d_label,), "credential-file")):
+            with self.subTest(labels=labels, selector=selector), self.assertRaises(MiriError):
+                checked_route(event(*labels), route, selector)
+        with self.assertRaisesRegex(MiriError, "labels"):
+            checked_route({"pull_request": {"labels": ""}}, {
+                "selectors": ["credential-variable", "service-variable", "credential-file", "private-file"]}, "private-file")
+
+    def test_run_prerequisite_records_actual_control_handoffs_and_capture_in_both_modes(self):
+        from miri_run import OPERATION_FRAMES
+
+        argument = ".ironafs-stage-a-miri-0123456789abcdef0123/input"
+        selector, target = "home-relative", "aarch64-unknown-linux-gnu"
+        _, _, (line, col) = source_delta(selector, argument)
+        marker = b"stage-a-fixture:" + b"a" * 64
+        selected = {"selector": selector, "target": target, "phase": "deciding", "run": "1" * 20,
+                    "argument": argument, "admitted_marker": marker.decode(), "call_line": line, "call_col": col}
+        hosted = {"base": "a" * 40, "head": "b" * 40, "checkout": "c" * 40, "checkout_tree": "d" * 40,
+                  "run_id": "9", "attempt": "1", "job": "miri-measurement", "image_version": "20261201.1",
+                  "payload_sha256": "0" * 64}
+        scope = {"target": target, "selector": selector, "phase": "deciding", "operation": "file", "argument": argument.encode(),
+                 "snapshot_sha256": "1" * 64, "input_sha256": "2" * 64, "challenge_sha256": "3" * 64,
+                 "run_id": "9", "attempt": "1", "image_version": hosted["image_version"], "checkout": hosted["checkout"],
+                 "source_path": SOURCE_PATH, "call_line": line, "call_col": col}
+        receipt = {"hosted": hosted, "run": selected["run"], "selected_manifest_sha256": "4" * 64,
+                   "source_sha256": "5" * 64, "base_tree": "e" * 40, "snapshot_tree": "f" * 40,
+                   "compiler_sha256": "6" * 64, "miri_sha256": "7" * 64,
+                   "toolchain_manifest_sha256": "8" * 64, "baseline_names_sha256": "9" * 64}
+        baseline = {"names": ("alpha",), "sha256": "b" * 64}
+        error = "error: unsupported operation: `getpwuid_r` not available when isolation is enabled"
+        frames = ["std::env::home_dir", "zzz_stage_a_miri::observe", "zzz_stage_a_miri::zzz_measure"]
+        terminal = "error: aborting due to 1 previous error"
+        frozen = {"error": error, "frames": frames, "site": {"file": SOURCE_PATH, "line": line, "column": col}, "terminal": terminal}
+        for mode, shape, digest, status in (("qualification-only", None, None, "success"),
+                                            ("earlier-stop-measurement", frozen, "e" * 64, "success"),
+                                            ("earlier-stop-measurement", frozen | {"terminal": "different"}, "e" * 64, "failure"),
+                                            ("earlier-stop-measurement", frozen, "invalid", "reject"),
+                                            ("unrecognized", frozen, "e" * 64, "reject")):
+            with self.subTest(mode=mode, status=status), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                home, work = root / "home", root / "workspace"
+                home.mkdir()
+                work.mkdir()
+                path = home / argument
+                evidence = RunnerEvidence({"GITHUB_RUN_ID": "9", "GITHUB_RUN_ATTEMPT": "1",
+                                           "IRONAFS_STAGE_A_MIRI_JOB_ID": "10", "RUNNER_TEMP": tmp})
+                begin = (f"test alpha ... ok\ntest {FIXTURE_TEST} ... "
+                         f"IRONAFS_STAGE_A_MIRI_PRE|file|aarch64|linux|{argument.encode().hex()}|home-absent\n").encode()
+                output = begin + (f"{error}\n  0: {frames[0]}\n  1: {frames[1]}\n"
+                                  f"    at {work / SOURCE_PATH}:{line}:{col}\n  2: {frames[2]}\n{terminal}\n").encode()
+
+                def native(argv, cwd, env, deadline, *, observe_launch):
+                    observe_launch(argv, cwd, env)
+                    self.assertIn(HOST_TARGET, argv)
+                    result = b"candidate:" + path.read_bytes().hex().encode() if path.exists() else b"absent"
+                    return 0, {"stdout": (f"test {FIXTURE_TEST} ... ok\n"
+                                          "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out\n").encode(),
+                               "stderr": (f"IRONAFS_STAGE_A_MIRI_PRE|file|x86_64|linux|{argument.encode().hex()}|home-present\n".encode()
+                                          + OPERATION_FRAMES["post"] + result + b"\n"),
+                               "pre_stdout_offset": None, "post_stdout_offset": None, "ambiguous_order": False}
+
+                def interpreted(argv, cwd, env, tree, *, observe_launch, phase_capture):
+                    observe_launch(argv, cwd, env)
+                    self.assertIn(target, argv)
+                    self.assertFalse(path.exists())
+                    child = f"import os; os.write(1, {output!r}); raise SystemExit(1)"
+                    return bounded_capture([sys.executable, "-c", child], cwd, {}, 5, 4096, phase_capture=phase_capture)
+
+                with (patch.dict("miri_run.os.environ", {"HOME": str(home)}, clear=True),
+                      patch("miri_run.HOSTED_HOME", home), patch("miri_run.verify_snapshot"),
+                      patch("miri_run.checked_toolchain_manifest", return_value=receipt["toolchain_manifest_sha256"]),
+                      patch("miri_run.command_output_split", side_effect=native) as native_calls,
+                      patch("miri_run.checked_trial_command", side_effect=interpreted)):
+                    args = (selected, scope, receipt, baseline, work, "f" * 40, HOST_CARGO, {}, mode, shape, digest, evidence)
+                    if status == "reject":
+                        with self.assertRaisesRegex(RunnerError, "evidence mode"):
+                            run_prerequisite(*args)
+                        native_calls.assert_not_called()
+                        continue
+                    result = run_prerequisite(*args)
+                self.assertEqual(native_calls.call_count, 2)
+                self.assertTrue(verify_prerequisite_controls(result, sha256(marker).hexdigest()))
+                self.assertEqual((result["miri_evidence_mode"], result["status"]), (mode, status))
+                self.assertEqual(result["trial"]["qualification_shape_sha256"], digest)
+                diagnostic, capture = qualification_diagnostic(evidence.root, result["diagnostic"],
+                                                               evidence.phase_key(selected), selector)
+                self.assertEqual(diagnostic["observed_utc"], result["observed_utc"])
+                self.assertEqual(capture["capture_stamp"]["byte_offset"], len(begin))
+                self.assertFalse(path.exists())
 
     def test_route_requires_one_mode_for_all_selected_prerequisites(self):
         self.assertEqual(route_selection({"selectors": ["home-relative", "service-socket"],

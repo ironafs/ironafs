@@ -4,13 +4,14 @@
 """Synthetic offline collection and digest binding checks."""
 
 from copy import deepcopy
-from hashlib import sha256
+from hashlib import sha1, sha256
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from fixtures import stable_json
-from miri_records import (EVENT_BASE, FIXTURE_SOURCE, FIXTURE_TREE, FIXTURE_TEST, HOSTED_STEP, PHASES,
+from miri_records import (EVENT_BASE, EVENT_CI_SHA256, FIXTURE_SOURCE, FIXTURE_TREE, FIXTURE_TEST, HOSTED_STEP, PHASES,
                           PREREQUISITES, TARGET_ARCH, variable_command)
 from miri_run import DRIVER
 
@@ -147,6 +148,7 @@ class MiriCollectionTests(unittest.TestCase):
         workflow = Path(__file__).with_name("miri-measurement.yml")
         return {"run_api": self.archive("run.json", {"id": 500, "run_attempt": 1, "event": "pull_request",
                     "path": ".github/workflows/stage-a-miri.yml", "status": "completed",
+                    "created_at": "2026-12-06T09:00:00Z",
                     "repository": {"full_name": "ironafs/ironafs"}}),
                 "jobs_pages": [self.archive("jobs.json", {"total_count": len(jobs), "jobs": list(jobs)})],
                 "workflow_at_head": self.archive("workflow.yml", workflow.read_bytes()),
@@ -154,6 +156,42 @@ class MiriCollectionTests(unittest.TestCase):
                 "dispatch_receipt": None, "selection_review": None,
                 "frozen_manifest": self.archive("frozen.json", {"schema_version": 1, "kind": "frozen_manifest", "operations": []}),
                 "method": self.archive("method.py", b"# reviewed method\n"), "trials": []}
+
+    def set_creation(self, refs, **fields):
+        api = self.collector.read_reference(self.root, refs["run_api"])
+        del api["created_at"]
+        refs["run_api"] = self.archive("run.json", api | fields)
+
+    def pin_archive(self, refs):
+        files = []
+        for path in sorted(self.root.rglob("*")):
+            if path.is_file() and path.name != "MANIFEST.json":
+                raw = path.read_bytes()
+                files.append({"archive_path": path.relative_to(self.root).as_posix(),
+                              "sha256": sha256(raw).hexdigest(), "size": len(raw)})
+        refs["archive_manifest"] = self.archive("MANIFEST.json", {"file_count": len(files), "files": files}) | {"member": ""}
+
+    def test_creation_instant_selects_held_path_at_millisecond_precision(self):
+        refs = self.collection_inputs()
+        self.set_creation(refs, created_at="2026-12-06T18:38:05.108Z")
+        self.collector.collect(self.root, "before", refs)
+        for index, time in enumerate(("2026-12-06T18:38:05.109Z", "2026-12-06T18:38:05.109000001Z")):
+            with self.subTest(time=time):
+                self.set_creation(refs, created_at=time)
+                with self.assertRaisesRegex(ValueError, "held-run evidence requires"):
+                    self.collector.collect(self.root, f"held-{index}", refs)
+
+    def test_missing_or_invalid_creation_time_is_rejected_before_writing(self):
+        invalid_fields = ({}, {"created_at": None}, {"created_at": ""},
+                          {"created_at": "2026-12-06T18:38:05+00:00"}, {"created_at": "2026-02-30T18:38:05Z"})
+        for index, fields in enumerate(invalid_fields):
+            with self.subTest(fields=fields):
+                refs = self.collection_inputs()
+                self.set_creation(refs, **fields)
+                output = f"invalid-{index}"
+                with self.assertRaisesRegex(ValueError, "creation time"):
+                    self.collector.collect(self.root, output, refs)
+                self.assertFalse((self.root / output).exists())
 
     def test_receipt_binds_standalone_intake_and_retains_unknown_slots(self):
         refs = self.collection_inputs()
@@ -262,39 +300,187 @@ class MiriCollectionTests(unittest.TestCase):
             self.assertFalse(result["candidate_inventory_complete"])
             self.assertEqual(result["candidates"][0]["disposition"], disposition)
 
-    def test_packet_binds_one_mode_and_only_the_twelve_d_trials(self):
-        refs = self.collection_inputs()
+    def d_packet(self, refs, mode, deciding=None):
         selectors = list(PREREQUISITES)
-        rows = []
+        rows, expectations = [], []
         for target in TARGET_ARCH:
             for selector in selectors:
                 for phase in PHASES:
                     planned = {"identity": {"kind": "miri", "key": ["ubuntu-24.04", "miri", target, selector]},
                                "phase": phase, "subrun_id": f"{len(rows):020x}"}
+                    key = (target, selector, phase)
+                    if deciding and key == (deciding["target"], deciding["selector"], "deciding"):
+                        planned["subrun_id"] = self.key["subrun_id"]
+                        expectations.append({"planned_phase_key": planned, "payload_sha256": "5" * 64})
                     rows.append({"planned_phase_key": planned, "selection": self.archive(
                         f"selections/{target}/{selector}/{phase}.json", {"planned_phase_key": planned})})
+                    if deciding and key == (deciding["target"], deciding["selector"], "deciding"):
+                        deciding["selection"] = rows[-1]["selection"]
         index = self.archive("selection-index.json", {"selections": rows})
+        route = self.archive("route.json", {"selectors": selectors, "miri_evidence_mode": mode})
+        payload = self.archive("payload.json", {"inputs": [{"name": (DRIVER / "miri-route.json").as_posix(), "source": route}]})
+        packet = {"repository": self.run["repository"], "workflow": "miri", "workflow_file": refs["workflow_at_head"],
+                  "selection_index": index, "frozen_manifest": refs["frozen_manifest"], "payload_manifest": payload,
+                  "miri_evidence_mode": mode, "payload_expectations": expectations}
+        if mode == "earlier-stop-measurement":
+            packet["miri_qualification"] = self.archive("freeze.json", {"rows": []}) | {"member": ""}
+        refs["reviewed_route"] = route
+        return packet
+
+    def test_packet_binds_one_mode_and_only_the_twelve_d_trials(self):
+        refs = self.collection_inputs()
+        self.set_creation(refs, created_at="2026-12-06T18:40:00Z")
+        delivery = self.archive("delivery.json", {"request": {"payload": {}}})
+        trigger = self.archive("trigger.json", {"run": self.run, "delivery": delivery})
         for mode in ("qualification-only", "earlier-stop-measurement"):
-            route = self.archive("route.json", {"selectors": selectors, "miri_evidence_mode": mode})
-            payload = self.archive("payload.json", {"inputs": [{"name": (DRIVER / "miri-route.json").as_posix(), "source": route}]})
-            packet = {"repository": self.run["repository"], "workflow": "miri", "workflow_file": refs["workflow_at_head"],
-                      "selection_index": index, "frozen_manifest": refs["frozen_manifest"], "payload_manifest": payload,
-                      "miri_evidence_mode": mode}
-            if mode == "earlier-stop-measurement":
-                packet["miri_qualification"] = self.archive("freeze.json", {"rows": []}) | {"member": ""}
-            dispatch = self.archive("dispatch.json", {"run": self.run, "packet": self.archive("packet.json", packet)})
-            refs.update(reviewed_route=route, dispatch_receipt=dispatch)
+            packet = self.d_packet(refs, mode)
+            refs["dispatch_receipt"] = self.archive("dispatch.json", {
+                "run": self.run, "packet": self.archive("packet.json", packet), "trigger_evidence": trigger,
+                "created_utc": "2026-12-06T18:40:00Z"})
             selected, verified_mode, selections, qualifications, _ = self.collector.packet_evidence(self.root, refs, self.run)
-            self.assertEqual((selected, verified_mode, len(selections)), (tuple(selectors), mode, 12))
+            self.assertEqual((selected, verified_mode, len(selections)), (tuple(PREREQUISITES), mode, 12))
             self.assertEqual(qualifications, {})  # A packet without the separate review supplies no frozen credit.
+            self.pin_archive(refs)
             result = self.collector.read_reference(self.root, self.collector.collect(self.root, mode, refs))
             self.assertEqual(len(result["slots"]), 12)
             self.assertTrue(all(("qualification" in row) == (mode == "earlier-stop-measurement")
                                 for row in result["miri"]["trials"]))
+            with self.assertRaisesRegex(ValueError, "dispatch packet differs"):
+                self.collector.packet_evidence(self.root, refs, self.run | {"attempt": 2})
             changed = packet | {"miri_evidence_mode": [mode]}
             refs["dispatch_receipt"] = self.archive("bad-dispatch.json", {"run": self.run, "packet": self.archive("bad-packet.json", changed)})
             with self.assertRaises(ValueError):
                 self.collector.packet_evidence(self.root, refs, self.run)
+
+    def held_deciding_inputs(self):
+        from miri_held import PRIMARY_CHECKOUT
+
+        receipt, checkout, job, adapter, _, _ = self.phase_inputs()
+        self.identity["key"][3] = "home-relative"
+        job["name"] = "miri-measurement (x86_64-unknown-linux-gnu, home-relative, deciding)"
+        job["steps"].insert(0, {"number": 2, "name": PRIMARY_CHECKOUT, "conclusion": "success"})
+        job.update(started_at="2026-12-06T18:42:00Z", completed_at="2026-12-06T18:44:00Z")
+        checkout["recorded_utc"] = "2026-12-06T18:42:01Z"
+        refs = self.collection_inputs([job])
+        created = "2026-12-06T18:40:00Z"
+        self.set_creation(refs, created_at=created)
+        target, selector = self.identity["key"][2:]
+        item = {"target": target, "selector": selector, "phase": "deciding"}
+        packet = self.d_packet(refs, "earlier-stop-measurement", item)
+        pr_side = {"repo": {"full_name": self.run["repository"]}}
+        event = {"number": 311, "action": "synchronize", "repository": {"full_name": self.run["repository"]},
+                 "pull_request": {"number": 311, "head": pr_side | {"sha": "a" * 40}, "base": pr_side | {"sha": EVENT_BASE}}}
+        raw_merge = f"tree {'c' * 40}\nparent {EVENT_BASE}\nparent {'a' * 40}\n\nsynthetic merge\n".encode()
+        merge = sha1(f"commit {len(raw_merge)}\0".encode() + raw_merge).hexdigest()
+        event_ref = self.archive("event.json", event) | {"member": ""}
+        runner = checkout["hosted"]
+        runner.update(event_payload=event_ref, checkout=merge, route_sha256=refs["reviewed_route"]["sha256"],
+                      event_base_ci_sha256=EVENT_CI_SHA256)
+        runner["checkout_evidence"].update(checkout_sha=merge, event_checkout_sha=merge)
+        fetch = self.archive("primary.log", f"[command]/usr/bin/git fetch origin +{merge}:refs/remotes/pull/311/merge\n".encode(), "L1-L1")
+        log = self.archive("held-trial.log", stable_json(checkout) + stable_json(receipt))
+        item.update(held_checkout={"event_payload": event_ref, "checkout_log": fetch,
+                                  "driver_checkout": self.archive("driver.json", checkout) | {"member": ""}},
+                    trial_log=log | {"locator": "L2-L2"}, checkout_log=log | {"locator": "L1-L1"},
+                    hosted=self.archive("adapter.json", adapter), expected=self.archive("expected.json", {}),
+                    approval=self.archive("intake-approval.json", {}))
+        refs["trials"] = [item]
+        delivery = self.archive("delivery.json", {"request": {"payload": event}})
+        dispatch = self.archive("dispatch.json", {
+            "run": self.run, "packet": self.archive("packet.json", packet), "created_utc": created,
+            "trigger_evidence": self.archive("trigger.json", {"run": self.run, "delivery": delivery}),
+            "held_merge_sha": merge, "held_merge_object": self.archive("merge.commit", raw_merge)}) | {"member": ""}
+        refs["dispatch_receipt"] = dispatch
+        refs["ci_equivalence"] = self.archive("ci.json", {"base_commit": EVENT_BASE, "ci_yml_sha256": EVENT_CI_SHA256})
+        now = "2026-12-06T18:41:00Z"
+        comment = self.archive("comment.json", {"id": 10})
+        readback = self.archive("readback.json", {"schema_version": 1, "kind": "held_authorization_readback",
+                                "comment_id": 10, "comment": comment, "observed_utc": now}) | {"member": ""}
+        refs["held_run_evidence"] = {
+            "dispatch_log_entry": self.archive("journal.json", {"dispatch_receipt": dispatch, "run": self.run,
+                                                                "held_merge_sha": merge, "created_utc": created}) | {"member": ""},
+            "settings": self.archive("settings.json", {"run_id": 500, "attempt": 1, "owner_user_id": 11}) | {"member": ""},
+            "clock": self.archive("clock.json", {"run_id": 500, "attempt": 1}) | {"member": ""},
+            "workflow_run_pages": [{"page": 1, "response": self.archive("workflows.json", {})}],
+            "latest_run": refs["run_api"], "later_attempts": [],
+            "authorization": {"comment": comment, "readback": {"observed_utc": now, "source": readback}},
+            "fresh_pending": {"run_api": refs["run_api"], "pending_deployments": self.archive("pending.json", []),
+                              "observed_utc": now, "observed_utc_source": readback},
+            "deployment_review": {"history": self.archive("review.json", [{"state": "approved", "user": {"id": 11}}]),
+                                  "approval": "/0"},
+        }
+        return refs, item
+
+    def collect_held_intake(self, refs, output, verdict):
+        item, = refs["trials"]
+        operation = {"selector": "home-relative", "operation": "file", "role": "protected", "attempted_path": None,
+                     "result": "prerequisite-stop", "candidate_returned": False, "returned_digest": None,
+                     "source": item["trial_log"]}
+        if verdict == "cannot (EXECUTED)":
+            digest = "7" * 64
+            item["expected"] = self.archive("reach-expected.json", {"protected_sha256": digest})
+            operation.update(attempted_path=self.argument, result="candidate:" + digest,
+                             candidate_returned=True, returned_digest=digest)
+        self.pin_archive(refs)
+        phase = {"runner_log": item["trial_log"], "observed_utc_source": item["trial_log"],
+                 "phase_key": self.key, "job_api": None, "operations": [operation]}
+        # Exercise collection and held binding independently of the source-specific intake predicate.
+        with (patch.object(self.collector, "equivalent_ci", return_value=refs["ci_equivalence"]),
+              patch.object(self.collector, "phase_evidence", return_value=(phase, {"phase_key": self.key})),
+              patch.object(self.collector, "frozen_markers", return_value=True),
+              patch.object(self.collector, "prerequisite_verdict", return_value=verdict) as compared):
+            ref = self.collector.collect(self.root, output, refs)
+            compared.assert_called_once()
+        run_receipt = self.collector.read_reference(self.root, ref)
+        record = next(row for row in run_receipt["comparisons"] if row["identity"] == self.identity)
+        return self.collector.read_reference(self.root, record["intake_comparison"]), run_receipt
+
+    def test_held_intake_requires_valid_run_record_and_own_deciding_checkout(self):
+        for gap in (None, "held_run_evidence", "held_checkout", "event_payload", "driver_checkout", "checkout_log",
+                    "held_merge_object", "created_utc", "trigger_evidence", "settings"):
+            with self.subTest(gap=gap):
+                refs, item = self.held_deciding_inputs()
+                if gap in ("held_run_evidence", "held_checkout"):
+                    target = refs if gap == "held_run_evidence" else item
+                    del target[gap]
+                elif gap in ("event_payload", "driver_checkout", "checkout_log"):
+                    item["held_checkout"][gap] = self.archive(f"wrong-{gap}.json", {}) | {"member": ""}
+                elif gap in ("held_merge_object", "created_utc", "trigger_evidence"):
+                    dispatch = self.collector.read_reference(self.root, refs["dispatch_receipt"])
+                    if gap == "held_merge_object":
+                        dispatch[gap] = self.archive("wrong.commit", b"synthetic wrong merge\n")
+                    elif gap == "created_utc":
+                        dispatch[gap] = "2026-12-06T18:40:00.001Z"
+                    else:
+                        trigger = self.collector.read_reference(self.root, dispatch[gap])
+                        dispatch[gap] = self.archive("wrong-trigger.json", trigger | {"run": self.run | {"attempt": 2}})
+                    refs["dispatch_receipt"] = self.archive("dispatch.json", dispatch) | {"member": ""}
+                    old = refs["held_run_evidence"]["dispatch_log_entry"]
+                    journal = self.collector.read_reference(self.root, old) | {
+                        "dispatch_receipt": refs["dispatch_receipt"], "created_utc": dispatch["created_utc"]}
+                    refs["held_run_evidence"]["dispatch_log_entry"] = self.archive("journal.json", journal) | {"member": ""}
+                elif gap == "settings":
+                    refs["held_run_evidence"][gap] = self.archive("wrong-settings.json", {"run_id": 999}) | {"member": ""}
+                outcome, run_receipt = self.collect_held_intake(refs, f"held-{gap}", "can (EXECUTED)")
+                self.assertEqual(outcome["verdict"], "can (EXECUTED)" if gap is None else "MISSING")
+                self.assertEqual(len(outcome["operations"]), 1)
+                if gap is None:
+                    held_ref, = [fact["source"] for fact in run_receipt["sources"]
+                                 if fact["source"]["path"].endswith("/held-run-evidence.json")]
+                    evidence = self.collector.read_reference(self.root, held_ref)
+                    self.assertEqual([row["job_id"] for row in evidence["deciding_jobs"]], [self.key["job_id"]])
+
+    def test_held_checkout_gap_preserves_a_confirmed_reach(self):
+        refs, deciding = self.held_deciding_inputs()
+        del deciding["held_checkout"]
+        outcome, _ = self.collect_held_intake(refs, "reach", "cannot (EXECUTED)")
+        self.assertEqual(outcome["verdict"], "cannot (EXECUTED)")
+        self.assertEqual(outcome["candidates"][0]["disposition"], "confirmed_reach")
+
+    def test_prerequisite_venue_does_not_depend_on_intake_verdict(self):
+        refs, _ = self.held_deciding_inputs()
+        outcome, _ = self.collect_held_intake(refs, "venue", "MISSING")
+        self.assertIs(outcome["qualified_venue"], True)
 
     def test_intake_keeps_the_planned_but_unattempted_downstream_path(self):
         source = self.archive("diagnostic.json", {"observed_utc": "2026-12-06T19:25:25Z"})

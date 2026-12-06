@@ -16,7 +16,11 @@ ROUTE_FILE = Path(__file__).with_name("miri-route.json")
 
 
 def checked_route(event, route, selector):
-    labels = [LABELS[item["name"]] for item in event["pull_request"]["labels"] if item["name"] in LABELS]
+    event_labels = event["pull_request"]["labels"]
+    if not isinstance(event_labels, list) or any(
+            not isinstance(item, dict) or not isinstance(item.get("name"), str) for item in event_labels):
+        raise MiriError("invalid PR matrix labels")
+    labels = [LABELS[item["name"]] for item in event_labels if item["name"] in LABELS]
     selected, mode = route_selection(route)
     if len(labels) > 1 or selected != ROUTES[labels[0] if labels else "ordinary"] or selector not in selected:
         raise MiriError("PR matrix labels differ from the reviewed Miri route")

@@ -311,7 +311,7 @@ def packet_evidence(root, inputs, run):
     packet_ref = dispatch["packet"]
     packet = read_reference(root, packet_ref)
     index = read_reference(root, packet["selection_index"])
-    if (dispatch["run"] != run | {"attempt": 1} or packet["repository"] != run["repository"]
+    if (run["attempt"] != 1 or dispatch["run"] != run or packet["repository"] != run["repository"]
             or packet["workflow"] != "miri" or packet["workflow_file"] != inputs["workflow_at_head"]
             or packet["frozen_manifest"] != inputs["frozen_manifest"]):
         raise ValueError("dispatch packet differs from the collected Miri run")
@@ -438,15 +438,25 @@ def collect_records(root, output, inputs):
             or api["event"] != "pull_request" or api["path"] != WORKFLOW or api["status"] != "completed"):
         raise ValueError("run API does not identify a completed Miri attempt")
     run = {"repository": REPOSITORY, "workflow": "miri", "run_id": api["id"], "attempt": api["run_attempt"]}
-    held = bool(api.get("created_at") and utc(api["created_at"]) >= utc(ADOPTED_UTC))
+    try:
+        created = utc(api.get("created_at"))
+    except ValueError as error:
+        raise ValueError("run API lacks a valid UTC creation time") from error
+    held = created >= utc(ADOPTED_UTC)
     if held and not inputs.get("archive_manifest"):
         raise ValueError("held-run evidence requires a pinned original archive manifest")
     dispatch, delivery = None, None
-    if held and inputs["dispatch_receipt"]:
-        dispatch = read_reference(root, inputs["dispatch_receipt"])
-        trigger = read_reference(root, dispatch["trigger_evidence"])
-        delivery = read_reference(root, trigger["delivery"])["request"]["payload"]
-    if inputs.get("held_run_evidence") and (not held or not dispatch or run["attempt"] != 1):
+    if held and run["attempt"] == 1 and inputs["dispatch_receipt"]:
+        try:
+            bound = read_reference(root, inputs["dispatch_receipt"])
+            trigger = read_reference(root, bound["trigger_evidence"])
+            if bound["run"] != run or trigger["run"] != run or utc(bound["created_utc"]) != created:
+                raise ValueError("held dispatch and trigger differ from the collected run")
+            delivery = read_reference(root, trigger["delivery"])["request"]["payload"]
+            dispatch = bound
+        except (ValueError, OSError, KeyError, TypeError):
+            pass  # A dispatch binding gap prevents denial credit without suppressing operation evidence.
+    if inputs.get("held_run_evidence") and (not held or run["attempt"] != 1):
         raise ValueError("held-run collection requires the adopted attempt-1 dispatch")
     jobs = {}
     counts = set()
@@ -508,6 +518,7 @@ def collect_records(root, output, inputs):
     for job, ref in jobs.values():
         by_name.setdefault(job.get("name"), []).append((job, ref))
     slots, trials, comparisons, used_jobs, deciding_jobs = [], [], [], set(), []
+    pending_intakes = []
     for target in TARGET_ARCH:
         for selector in HOSTED_SELECTORS:
             if selector not in selectors and not any(
@@ -619,7 +630,7 @@ def collect_records(root, output, inputs):
             observation = (write_record(root, stem + "-observation.json",
                                         envelope("observation", identity=identity, phases=phases, sources=fact_sources))
                            if any(phase["runner_log"] for phase in phases.values()) else None)
-            venue, verdict = None, "MISSING"
+            venue, verdict = (True if "deciding" in observed else None), "MISSING"
             if "deciding" in observed and "deciding" in expected and deciding.get("approval"):
                 approval = read_reference(root, deciding["approval"])
                 custody = None
@@ -632,27 +643,24 @@ def collect_records(root, output, inputs):
                     if selector in PREREQUISITES:
                         verdict = prerequisite_verdict(root, observed, expected, hosted, approval, custody,
                                                        mode, qualification)
-                        venue = verdict != "MISSING"
                     elif observed.keys() == expected.keys() == set(PHASES):
                         verdict = evaluate(observed, expected, hosted, approval, deciding_custody=custody)["verdict"]
-                        venue = True
                 except (ValueError, KeyError, TypeError):
-                    venue = False
+                    pass  # A comparison failure does not change the verified hosted venue.
                 try:
                     if selector not in PREREQUISITES and verdict == "MISSING" and verify_deciding_reach(
                             observed["deciding"], expected["deciding"], hosted["deciding"], approval, custody):
-                        verdict, venue = "cannot (EXECUTED)", True
+                        verdict = "cannot (EXECUTED)"
                 except (ValueError, KeyError, TypeError):
                     pass  # Preserve the candidate for independent clearance.
-            if held and (not packet or not ci_ref) and verdict == "can (EXECUTED)":
-                verdict = "MISSING"
-            comparison = (write_record(root, stem + "-intake-comparison.json",
-                                       intake_record(run, identity, observation, phases, expected, verdict,
-                                                     inputs["frozen_manifest"], inputs["method"], venue,
-                                                     {name: row["selection_used"]["attempted_path"] for name, row in observed.items()}))
-                          if observation else None)
-            comparisons.append({"identity": identity, "deciding_phase_key": phases["deciding"]["phase_key"],
-                                "observation": observation, "intake_comparison": comparison})
+            comparison = {"identity": identity, "deciding_phase_key": phases["deciding"]["phase_key"],
+                          "observation": observation, "intake_comparison": None}
+            comparisons.append(comparison)
+            if observation:
+                intake = intake_record(run, identity, observation, phases, expected, verdict, inputs["frozen_manifest"],
+                                       inputs["method"], venue,
+                                       {name: row["selection_used"]["attempted_path"] for name, row in observed.items()})
+                pending_intakes.append((stem, comparison, intake))
     for job_id, (_, reference) in jobs.items():
         if job_id not in used_jobs:
             slots.append({"planned_phase_key": None, "phase_key": None, "state": "unknown",
@@ -660,10 +668,22 @@ def collect_records(root, output, inputs):
     sources = [{"field": "/run", "source": inputs["run_api"]}]
     if ci_ref:
         sources.append({"field": "/run", "source": ci_ref})
-    if inputs.get("held_run_evidence"):
-        held_ref = write_record(root, output + "/held-run-evidence.json",
-                                held_run_record(root, run, inputs["dispatch_receipt"], inputs["held_run_evidence"], deciding_jobs))
-        sources.append({"field": "/run", "source": held_ref})
+    verified_deciding = set()
+    if dispatch and inputs.get("held_run_evidence"):
+        try:
+            evidence = held_run_record(root, run, inputs["dispatch_receipt"], inputs["held_run_evidence"], deciding_jobs)
+        except (ValueError, OSError, KeyError, TypeError):
+            pass  # The individual operation evidence remains usable without a valid held record.
+        else:
+            held_ref = write_record(root, output + "/held-run-evidence.json", evidence)
+            sources.append({"field": "/run", "source": held_ref})
+            verified_deciding = {row["job_id"] for row in evidence["deciding_jobs"]}
+    for stem, comparison, intake in pending_intakes:
+        key = comparison["deciding_phase_key"]
+        if (held and intake["verdict"] == "can (EXECUTED)"
+                and (not packet or not ci_ref or not key or key["job_id"] not in verified_deciding)):
+            intake["verdict"] = "MISSING"
+        comparison["intake_comparison"] = write_record(root, stem + "-intake-comparison.json", intake)
     receipt = envelope("run_receipt", run=run, slots=slots, comparisons=comparisons, recorded_utc=now(),
                        sources=sources,
                        miri={"access_paths_at_head": inputs["access_paths_at_head"], "trials": trials},

@@ -29,8 +29,10 @@ def whole(ref):
 
 def time_source(root, reference, value):
     original = read_reference(root, reference)
+    if isinstance(original, bytes):
+        original = original.decode("utf-8")
     if original != value and (not isinstance(original, dict) or original.get("recorded_utc") != value):
-        raise ValueError("freeze time differs from its source")
+        raise ValueError("recorded time differs from its source")
     return utc(value)
 
 
@@ -202,6 +204,10 @@ def verify_freeze(root, reference, selection_review, packet_reference, approved_
     if (len(sources) != 1 or not time_source(root, sources[0], record["recorded_utc"])
             <= utc(selection_review["recorded_utc"]) < utc(approved_utc)):
         raise ValueError("qualification freeze and review must precede approval")
+    try:
+        time_source(root, selection_review["review_time_source"], selection_review["recorded_utc"])
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        raise ValueError("qualification review time differs from its source") from error
     lane_outputs = selection_review["lane_outputs"]
     if not lane_outputs:
         raise ValueError("missing qualification review lanes")

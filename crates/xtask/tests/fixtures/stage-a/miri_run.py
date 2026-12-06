@@ -732,7 +732,17 @@ def source_snapshot(work, selected, base_tree):
                                "delta_sha256": selected["source_sha256"]})).hexdigest(), tree
 
 
+def check_prerequisite_mode(mode, shape, shape_digest):
+    if mode == "qualification-only" and shape is None and shape_digest is None:
+        return
+    if (mode == "earlier-stop-measurement" and shape is not None and isinstance(shape_digest, str)
+            and re.fullmatch(r"[0-9a-f]{64}", shape_digest)):
+        return
+    raise RunnerError("prerequisite shape and digest differ from the reviewed evidence mode")
+
+
 def run_prerequisite(selected, scope, receipt, baseline, work, tree, cargo, capture, mode, shape, shape_digest, evidence):
+    check_prerequisite_mode(mode, shape, shape_digest)
     selector, target = selected["selector"], selected["target"]
     argument = scope["argument"]
     context = variable_context({**scope, "argument_sha256": sha256(argument).hexdigest()}, receipt["hosted"], receipt)
@@ -868,8 +878,7 @@ def run_one(selection_path, event_base_checkout, fixture_checkout, emit, capture
           "recorded_utc": now()})
     if mode:
         shape, shape_digest = frozen_prerequisite_shape(repository, selected)
-        if (shape is None) != (mode == "qualification-only"):
-            raise RunnerError("prerequisite shape presence differs from the reviewed mode")
+        check_prerequisite_mode(mode, shape, shape_digest)
     else:
         shape, shape_digest = qualification_shape(repository, selected)
     if git_read(["rev-parse", "--verify", "HEAD"], fixture_checkout).decode("ascii").strip() != FIXTURE_SOURCE:
