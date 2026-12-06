@@ -669,8 +669,10 @@ encoding is the simulator's specification's.
      a `#![cfg(test)]` inside a module leave out nothing, since the token
      reader cannot find their ends for certain: what they gate is read
      as non-test code; a `#[cfg(test)]` item is left out only where its
-     end is established, so one holding a delimiter that does not close,
-     or crosses another kind, is kept and read as non-test code too; on a
+     end is established, so where one holds a delimiter that does not
+     close, or crosses another kind, or the file ends before the item
+     does, that item and everything after it are kept and read as non-test
+     code too, in one pass; on a
      sampling function's parameter, or a call's argument up to `from`, any
      attribute is refused, below). It matches the two constructors by
      name, so a `use` rename of the type changes nothing. In `ironafs-time` the
@@ -751,7 +753,9 @@ encoding is the simulator's specification's.
        level (after `let` or `for`: an `if let`, a `while let`, a let
        chain, a `for` loop), whose `|` the reader cannot tell from a
        closure's, as in `if let 2.. | 0 = n` (a `match`'s patterns stand
-       inside its braces and are skipped with them); a parameter whose
+       inside its braces and are skipped with them), every `for` included,
+       since a loop's pattern can start with `<` as a closure's `for<...>`
+       binder does, so a closure with a binder is refused too; a parameter whose
        pattern binds names the reader does not establish (it reads `name`,
        `mut name`, `ref name`, `ref mut name`, a `self` form, `_` and `()`,
        each from the pattern before the parameter's `:`); crossed
