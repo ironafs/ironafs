@@ -171,37 +171,69 @@ specification uses:
 >    generated definitions, or live-cell captures holding credentials or
 >    private data.
 
-ADR 0004, O12, point 2, and O40, point 2 (**Working**), as they stand:
+ADR 0004, O12, points 1, 2, 4 and 5 (**Working**), points 1 and 2 as
+amended on 2026-11-21 ([ADR 0004](../adr/0004-architecture.md),
+"Review"):
 
-> 2. `afs diagnose` checks: clock skew against servers and the KDC; […]
+> 1. `afs status` shows: version, cells, per-server state (up or down, last
+>    contact, round-trip time, callbacks held, revalidation mode), cache
+>    occupancy, pending stores and conflicts, the active security protocol,
+>    the families the callback service listens on (C34, point 2), and the
+>    caller's own token state. It never shows key material. A user
+>    gets all of this in the user projection (O16): server state only as
+>    the caller's own credential context observed it, and the caller's own
+>    cache use and pending stores. Machine-wide per-server state and
+>    counters are in the administrator's projection.
+> 2. `afs diagnose` checks: clock skew; tokens; DNS and cell discovery;
+>    reachability of the volume location and file servers; callback
+>    reachability; cache disk health and storage protection (O27); and the
+>    OS layer's own state (FUSE mount flags, FSKit extension enablement, the
+>    SMB route and its configuration). Clock skew:
+>    - against a fileserver, an absolute skew above 60 seconds is a
+>      warning. A fileserver's time is used only from a call whose reply
+>      time field is qualified under N31; without such a call the check
+>      says "not measured" and shows no value (O40, point 2);
+>    - against the KDC, it is part of the authentication chain of point 3,
+>      from the first release that authenticates (M2b in the plan, O50).
 >
-> 2. Server times are converted at receipt. Clock skew is detected and warned
->    about.
+> […]
+>
+> 4. Every read command has a versioned `--json` form (O36).
+> 5. In the user projection, `afs diagnose` contacts and reports only the
+>    cells and servers of the caller's own credential context. Checks of
+>    other cells and servers are in the administrator's projection.
 
-ADR 0004, O50, point 1 (**Working**), the bullet that applies:
+(Point 3, `afs diagnose tokens`, is cited in section 2 and 5.7, point
+7: it is not this specification's.)
+
+ADR 0004, O40, point 2 (**Working**), as amended on 2026-11-21:
+
+> 2. Server times are converted at receipt. Skew against a fileserver is
+>    measured only from a call whose reply time field is qualified under
+>    N31; then an absolute skew above 60 seconds is warned about (O12,
+>    point 2). Without such a call the skew is "not measured", and no
+>    value is shown.
+
+ADR 0004, O50, point 1 (**Working**), the bullets that apply, the skew
+bullet (the third in the ADR) as amended on 2026-11-21:
 
 > - XDR; Rx with the null security class; volume location and file-service
 >   reads; callbacks with their trust and NAT rules.
+>
+> […]
+>
+> - […] `afs status` and the core `afs diagnose` checks (O12), with the
+>   fileserver skew check only on evidence qualified under N31, and
+>   otherwise "not measured" (O12, point 2; O40, point 2); […]
 
-**The amendment this specification depends on.** The owner decided on
-2026-11-20 that an absolute skew above 60 seconds is a warning, and that
-the fileserver check is kept for M2a only on evidence that qualifies
-under N31; otherwise it is "not measured" for M2a. Issue #53 amends O12,
-point 2, O40, point 2, and O50, point 1, to that rule. Its point 3, as
-proposed and not yet accepted:
-
-> **Fileserver skew only on qualified evidence** (O12, point 2; O40,
-> point 2; O50, point 1): above 60 seconds absolute is a warning; a
-> fileserver's time is used only from a call qualified under N31,
-> otherwise "not measured"; KDC skew moves to M2b's authentication
-> diagnostics.
-
-Section 5.7 rests on that amendment. Until #53 is accepted, 5.7's "not
-measured" departs from O40, point 2's present text ("Clock skew is
-detected and warned about") and from O12, point 2's skew check against
-servers; so this specification does not leave draft before #53 is
-accepted, and if #53 is accepted with other words, 5.7 is revised to
-them (section 11).
+**The skew rule.** O12, point 2, O40, point 2, and O50, points 1 and 3,
+carry the owner's decision of 2026-11-20, as amended on 2026-11-21
+([ADR 0004](../adr/0004-architecture.md), "Review", "Fileserver skew
+only on qualified evidence"). Section 5.7 implements the fileserver
+part, and 5.9 the output; the KDC part is not this specification's
+(section 2). The amendment decides when a server's time may be used. It
+is not evidence for any wire fact: the gate of 5.7, point 1, opens only
+on evidence qualified under N31.
 
 [ADR 0006](../adr/0006-rx-unprotected-packets.md), decision 2, point 4
 (**Working**), the whole point:
@@ -298,8 +330,9 @@ is broken.
      server's time may do to it (5.7, point 6);
    - the file-service read procedures that grant promises: the VL and FS
      read specification (#65);
-   - the KDC's clock skew: M2b's authentication diagnostics (the
-     amendment of #53, point 3);
+   - the KDC's clock skew: `afs diagnose tokens`, as part of the
+     authentication chain, from the first release that authenticates
+     (ADR 0004, O12, points 2 and 3; O50, point 3: M2b in the plan);
    - giving promises up when the client stops: not done in M2a `[OWN]`.
      The registry names a procedure for it (`GiveUpCallBacks`, 147)
      `[K1 rx/RXAFS.txt: UNVERIFIED]`; callbacks never persist across a
@@ -335,8 +368,9 @@ is broken.
 5. A failed keepalive lowers trust (callbacks.md, 5.6, point 11) and
    brings the next one forward, with a doubling gap.
 6. A server's time is used for diagnostics only. In this version it is
-   not measured. Once a revision qualifies the time call under N31, the
-   skew is measured with its round-trip uncertainty and warned about
+   not measured. Once a revision qualifies, under N31, the call's number,
+   its reply's time field and its availability without authentication,
+   the skew is measured with its round-trip uncertainty and warned about
    above 60 seconds. A server's time never sets the system clock, never
    feeds a deadline, never raises or lowers trust, and can only shorten
    a promise's lifetime, never lengthen it.
@@ -506,7 +540,7 @@ Other limits `[OWN]`:
 | `ka.conn_idle` | 120 s | the idle time the keepalive connection is opened with ([rx.md](rx.md), 5.6, point 2: an outgoing connection retires after the idle time its user set) | twice `ka.interval`: the longest wait between a keepalive's outcome and the next send is `ka.interval` (5.6, point 5), so a connection in use never retires idle; one that does is a local outcome (5.6, point 8) |
 | `ka.calls_per_conn` | 4 calls | keepalives on one keepalive connection before it is closed | [rx.md](rx.md), 5.6, point 3: a keepalive takes only a channel that has carried no call, and a connection has four |
 | `ka.identity_share` | 2 048 pairs | live keepalive connections plus their reserved retired identities, all keys together | half of `rx.identity_bound` ([rx.md](rx.md), 5.2): keepalives for many servers can never take the identities that data calls need |
-| `ka.skew.warn` | 60 s | the absolute skew above which a warning is given (5.7, point 4) | the owner's decision of 2026-11-20 (the amendment of #53, point 3) |
+| `ka.skew.warn` | 60 s | the measured absolute skew above which a warning is given (5.7, point 4); a sample of exactly 60 s gives none | ADR 0004, O12, point 2, and O40, point 2, as amended on 2026-11-21 (the owner's decision of 2026-11-20) |
 | `ka.skew.rtt_max` | 2 s | the longest round trip, on the awake clock, of a keepalive whose server time is sampled | a sample's uncertainty is its round trip; two seconds keeps it far below `ka.skew.warn` |
 | `ka.skew.sample_max` | 300 s | the oldest skew sample that may shorten a promise's lifetime (5.7, point 6) | five keepalive intervals: a sample older than that may describe a clock since corrected, and an old sample can only shorten, so it is dropped rather than trusted |
 | `ka.skew.event_min` | 3 600 s | the least time between two skew events for one key | a server that flaps across the threshold, or lies, costs at most one event per key per hour |
@@ -854,7 +888,8 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      this specification names no code with another meaning. A server
      that answers the keepalive with "unknown procedure" (−455 in the
      registry's rxgen table, `[K1 errors.html: UNVERIFIED]`) never gives
-     the client trust, and is shown so in `afs status` (5.9).
+     the client trust: `afs status` shows the server in bounded
+   revalidation, and `afs diagnose` names the cause (5.9).
    For a local outcome: trust is not lowered by it and `ka_failures` is
    unchanged; it is counted by kind (5.9); the connection is closed if
    Rx retired or fenced it, so the next keepalive opens a new one
@@ -909,20 +944,25 @@ point 7). Then, in order; the first failure decides `[OWN]`:
 
 ### 5.7 Server time
 
-1. **The evidence gate** (the owner's decision of 2026-11-20; the
-   amendment of #53, point 3). A fileserver's time is read only if all
-   of these are qualified (N31, point 1): the keepalive procedure's
-   number; the reply's time fields, with their widths, signedness, units,
-   epoch and granularity; and that the procedure is answered over the
-   null security class, without authentication, by the target servers
-   of the capture matrix (#51). In this version none is: the number is
-   UNVERIFIED (5.1.2), the fields are MISSING (5.1.4), and the
-   availability is MISSING (Q1). So, for M2a, **server time is not
-   measured**: no server time is decoded, `skew` is "not measured" for
-   every K, and `afs diagnose` and `afs status` say "not measured" with
-   the reason (5.9). The capture-backed version opens the gate only if
-   the lab's fixtures qualify all three; otherwise "not measured" stays
-   for M2a and the check moves to M2b (section 13, Q7).
+1. **The evidence gate** (ADR 0004, O12, point 2, O40, point 2, and O50,
+   point 1, as amended on 2026-11-21, on the owner's decision of
+   2026-11-20). A fileserver's time is read only if all of these are
+   qualified (N31, point 1), each on its own evidence: the keepalive
+   procedure's number; the reply's time fields, with their widths,
+   signedness, units, epoch and granularity (O12, point 2's "reply time
+   field"); and that the procedure is answered over the null security
+   class, without authentication, by the target servers of the capture
+   matrix (#51). None stands in for another: a keepalive that completes
+   and raises trust (5.6, point 6) shows only that a reply arrived, a
+   qualified number qualifies no field, and the amendment qualifies none
+   of the three. In this version none is: the number is UNVERIFIED
+   (5.1.2), the fields are MISSING (5.1.4), and the availability is
+   MISSING (Q1). So **server time is not measured**: no server time is
+   decoded, `skew` is "not measured" for every K, `afs diagnose` says
+   "not measured" with the reason and shows no value, and `afs status`
+   shows no skew (5.9; O12, point 1). The capture-backed version opens
+   the gate only if the lab's fixtures qualify all three; otherwise the
+   check stays "not measured" (section 13, Q7).
 2. **Leads, not facts.** A published reference page says a client may
    set its clock from a fileserver's, every five minutes, and recommends
    NTP instead `[L1 afsd(8), "DESCRIPTION", "-nosettime": UNVERIFIED]`;
@@ -948,13 +988,19 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      never caused by the round trip;
    - the sample, its sign and its uncertainty (w2 − w1 + g) are kept in
      `skew`, replacing the last.
-4. **The warning** (the owner's decision; the amendment of #53, point
-   3). A sample whose absolute skew is above `ka.skew.warn` puts K's
-   `skew` in warning; a later sample at or below it takes it out. Each
-   change emits one `ServerClockSkew` event, at most one per
-   `ka.skew.event_min` per K (5.9). `afs diagnose` reports each K in
-   warning, with the sample's age and uncertainty. A warning changes
-   nothing but diagnostics.
+4. **The warning** (ADR 0004, O12, point 2, and O40, point 2, as
+   amended on 2026-11-21). A sample whose absolute value is above
+   `ka.skew.warn` puts K's `skew` in warning; a sample of exactly
+   `ka.skew.warn` does not, and a later sample at or below it takes it
+   out. The comparison is made on the measured sample of point 3, never
+   on an estimate of the true offset, and on its magnitude in
+   nanoseconds (section 6, point 7), so −`ka.skew.warn` and
+   +`ka.skew.warn` are treated alike. Each change emits one
+   `ServerClockSkew` event, at most one per `ka.skew.event_min` per K
+   (5.9); a change within `ka.skew.event_min` of K's last event changes
+   `skew` and emits nothing. `afs diagnose` reports each K in warning,
+   with the sample's age and uncertainty. A warning changes nothing but
+   diagnostics.
 5. **What a server's time never does** `[OWN]`, under C37, points 1 and
    6, and C24, point 7:
    - it never sets or slews the system clock (C37, point 6);
@@ -994,8 +1040,10 @@ point 7). Then, in order; the first failure decides `[OWN]`:
    the cap or longer than the expiry read against the client's own
    clock. This point binds #82's conversion of the expiry and
    callbacks.md's lifetime rule (section 13, Q8).
-7. **The KDC's clock** is not this specification's: its skew is M2b's
-   (the amendment of #53, point 3).
+7. **The KDC's clock** is not this specification's: its skew is checked
+   by `afs diagnose tokens`, as part of the authentication chain, from
+   the first release that authenticates (ADR 0004, O12, points 2 and 3;
+   O50, point 3).
 
 ### 5.8 Time fields
 
@@ -1037,17 +1085,31 @@ and, once measured, the skew.
   per `ka.report_interval`; one `ServerClockSkew` per 5.7, point 4. Each
   is a fixed-size record; the count of keys bounds them (C39, point 3).
 - **`afs status`** (C32, point 6; O12, point 1), per known server and
-  family: trust and its remaining time, the age of the last keepalive
-  reply that raised it and its round trip, the revalidation mode
-  (callbacks.md, 5.9), consecutive failures, and the skew: "not
-  measured" in this version, else the last sample with its age, sign and
-  uncertainty. In the user projection only as O12, point 1, allows.
-- **`afs diagnose`** (O12, point 2, as #53 amends it): per K, whether
-  keepalives earn trust, and the server's clock skew, "not measured" in
-  this version, with the reason "server time not qualified". A keepalive
-  that succeeds shows that the client's own calls and their replies get
-  through; it does not show that the server's calls to the client do
-  (callbacks.md, 10.5, TC5), and the output says so.
+  family, in the administrator's projection: the revalidation mode
+  (callbacks.md, 5.9), trust and its remaining time (C32, point 6's
+  state), and, as this specification's part of the last contact and
+  round-trip time, the age of the last keepalive reply that raised trust
+  and its round trip. It shows no skew: skew is a check of `afs
+  diagnose` (O12, point 2). The keepalive's fields are per K, not per
+  credential context (5.6, point 4), so they are machine-wide state; in
+  the user projection a server appears only as the caller's own
+  credential context observed it (O12, point 1): the revalidation mode
+  its own entries are served under.
+- **`afs diagnose`** (O12, points 2, 4 and 5, and O40, point 2; O12,
+  point 2, and O40, point 2, as amended on 2026-11-21): per K, whether
+  keepalives earn trust, with the consecutive failures and the kind of
+  the last failed outcome (5.6, point 8), and the server's clock skew.
+  While 5.7, point 1's gate is closed, the skew is "not measured", with
+  the reason "server time not qualified", and no value, sign, age or
+  uncertainty; the `--json` form carries the state and the reason and no
+  numeric skew field. Once the gate is open: "no sample yet", with no
+  value, until K's first sample; then the last sample with its sign, age
+  and uncertainty, and whether it is in warning (5.7, point 4). In the
+  user projection, only the servers of the caller's own credential
+  context (O12, point 5). A keepalive that succeeds shows that the
+  client's own calls and their replies get through; it does not show
+  that the server's calls to the client do (callbacks.md, 10.5, TC5),
+  and the output says so.
 
 ## 6. Arithmetic
 
@@ -1080,7 +1142,9 @@ Every value read from a reply is untrusted (coding standards rule 2).
    so no difference of two valid wall times overflows, and the result is
    saturated to `i64` nanoseconds when stored. S + g, and any lifetime
    shortened by D (5.7, point 6), use checked arithmetic; an overflow
-   takes no sample, or grants no promise.
+   takes no sample, or grants no promise. The warning's comparison (5.7,
+   point 4) takes the stored sample's magnitude as an unsigned value, so
+   a saturated minimum compares without overflow.
 8. **The identity share** counts keepalive connections and reserved
    pairs as `u32`s bounded by `ka.identity_share`; a count that would
    pass it opens nothing (5.6, point 4).
@@ -1105,8 +1169,8 @@ Every value read from a reply is untrusted (coding standards rule 2).
 5. **No server answers the keepalive** (it lacks the procedure, needs
    authentication, or is down): the client never trusts it, and serves
    its data under bounded revalidation for as long as that lasts. This
-   is the documented outcome, not a fault (C32, point 2), and `afs
-   status` shows it (5.9).
+   is the documented outcome, not a fault (C32, point 2): `afs status`
+   shows its revalidation mode, and `afs diagnose` its cause (5.9).
 
 ## 8. Security
 
@@ -1138,7 +1202,7 @@ cannot see it (ADR 0004, O23; ADR 0006, "Context").
 | Invariant (section 1) | Kept by | Test that fails if it is broken |
 |---|---|---|
 | Constraint 4: no panics, checked arithmetic, byte limits | 5.2; 5.4; section 6; 7, point 2 | the fuzz target (10.4); the reject corpus (10.3); KA20 |
-| C6, points 1 and 4; N31, points 1 and 2 | every wire fact labelled; layouts MISSING; nothing coded from an UNVERIFIED fact; server time not measured | review of this specification; the capture-backed version (Q1); KA16 |
+| C6, points 1 and 4; N31, points 1 and 2 | every wire fact labelled; layouts MISSING; nothing coded from an UNVERIFIED fact; server time read only through 5.7, point 1's gate | review of this specification; the capture-backed version (Q1); KA16 |
 | C23, point 2: the network generation | 5.6, point 6, condition 5; point 5's early cause | KA6 |
 | C24, point 7: trust raised only by a reply to the client's own call, matched by its random identity | 5.6, point 6 | KA2, KA3, KA4 |
 | C26, point 2: expiry counted from the send on the boot clock | 5.7, point 6 (no server time lengthens it) | KA18 |
@@ -1151,7 +1215,8 @@ cannot see it (ADR 0004, O23; ADR 0006, "Context").
 | C37, points 1, 4, 5 and 6 | 5.6, point 5 (boot-clock due times); 5.6, point 6, condition 7; 5.7, point 5 | KA5, KA17 |
 | C38, points 1 to 4 | 5.8; 5.4, point 3; section 6, point 7 | the converter's tests (#82); KA19 |
 | N5, points 2 and 3: an rxnull reply is a hint, which raises no floor or pin | 5.6, point 6 (trust only, under C24, point 7); 5.7, point 5 | KA16 |
-| O12, point 2, and O40, point 2, as #53 amends them | 5.7, points 1 and 4; 5.9 | KA16, KA19 |
+| O12, point 2, O40, point 2, and O50, point 1, as amended on 2026-11-21: a fileserver's time only from a qualified reply time field; a warning above 60 seconds of measured absolute skew; otherwise "not measured" with no value | 5.7, points 1, 3 and 4; 5.9 | KA16, KA19 |
+| O12, points 1, 4 and 5: the keepalive's part of what `afs status` shows (revalidation mode, trust, last contact, round trip), the `--json` form, the user projection | 5.9 | KA15, KA16 |
 | ADR 0006 D2.1 and D2.4: the keepalive's identity | 5.5, point 2; 5.6, point 4 | KA3, KA12 |
 | ADR 0006 D1.5 and D1.6: an ABORT only lowers, never advances | 5.6, points 7 and 8 | KA9 |
 
@@ -1269,26 +1334,70 @@ bounded revalidation.
   keepalive, and a network generation that flaps every second. At most
   one keepalive per K per `ka.min_gap`, the gap doubling; the identity
   pairs held by K stay within 5.2's bound.
-- **KA15 Status.** `afs status` shows trust, its remaining time, the
-  last reply's age and round trip, failures, and skew "not measured".
-- **KA16 Server time not measured.** The simulated server's keepalive
-  replies carry a time 3 hours ahead of the client. No skew is shown
-  but "not measured"; no event; no deadline, trust, lifetime or clock
-  changes.
+- **KA15 Status.** In the administrator's projection, `afs status` shows
+  for K its revalidation mode, trust and its remaining time, and the age
+  and round trip of the last reply that raised trust. It shows no skew
+  field and no "not measured" text, in the human and the `--json` forms,
+  before and after a skew sample exists. In the user projection, for a
+  caller whose context holds a promise from the server, it shows only
+  the revalidation mode that caller's entries are served under; for a
+  caller whose context has not called the server, nothing of it.
+- **KA16 Server time not measured.** With 5.7, point 1's gate closed
+  (WT5 has no converter entry), the simulated server's keepalive replies
+  state a time 3 hours ahead of the client. Keepalives raise trust as in
+  KA2. `afs diagnose` shows the skew "not measured" with its reason and
+  no value, sign, age or uncertainty, in the human and the `--json`
+  forms; no skew warning is set and no `ServerClockSkew` event is
+  emitted; `afs status` shows no skew. Compared with a run whose server
+  states the client's own time, no trust instant, `lowerings`, fence
+  value, due time, deadline or promise lifetime differs, and the
+  client's clock is never set or slewed (KA17). The same holds when the
+  procedure number and the availability are qualified and the time field
+  is not.
 - **KA17 No clock setting.** In any run, the simulated client's wall
   clock is never set or slewed by the client.
 - **KA18 Lifetimes only shorten** (the capture-backed version, once the
-  expiry's form is known and the gate has passed). The simulated server
-  states a time 10 minutes behind the client and grants an absolute
-  expiry: the lifetime is not lengthened. The same server 10 minutes
-  ahead: the lifetime is shortened by 10 minutes. A lifetime that falls
-  to 0 grants no promise.
-- **KA19 Skew warning** (once the gate has passed). Samples of 59, 61
-  and 59 seconds ahead, with a round trip of 1 second: the warning
-  starts at the second and ends at the third, one event each, then no
-  further event within `ka.skew.event_min` though the server flaps; a
-  sample with a round trip of 3 seconds is skipped; a time inside the
-  send-to-receive window gives 0.
+  expiry's form is known and the gate has passed). The inputs are the
+  server's clock offset O, the read instant and the round trip, as in
+  KA19 (the server reads its clock at w1 + 0.5 s, w2 − w1 = 1 s, g = 1
+  s); the expected D is the measured sample of 5.7, point 3, not O. The
+  simulated server grants an absolute expiry. With O = −601.5 s (a
+  measured sample of −600 s, the server behind) the lifetime is not
+  lengthened. With O = +600.5 s (a measured sample, and so D, of +600
+  s) the lifetime is shortened by 600 s. A lifetime that falls to 0 or
+  below grants no promise.
+- **KA19 Skew warning** (the capture-backed version, only if 5.7, point
+  1's gate passes). The numbers assume a WT5 granularity g of 1 second;
+  if the qualified row's g differs, that version restates the inputs so
+  that the expected samples below are unchanged. Each keepalive is sent
+  at client wall time w1, a whole second, and received at w2, both
+  stamps of one episode; the simulated server reads its clock once, at
+  the client's wall instant the row names, with its clock offset O from
+  the client's, and states S, that reading cut to whole seconds. The
+  inputs (O, the read instant, the round trip) and the expected measured
+  sample of 5.7, point 3, are stated separately; the steps run in order,
+  each the next keepalive to K. Steps 6 to 9 are consecutive
+  keepalives, each within `ka.interval` of the last, so all are within
+  `ka.skew.event_min` of step 5's event; no suspend occurs, so the awake
+  and wall round trips are equal.
+
+  | Step | O (input) | Server reads at | w2 − w1 | S | Measured sample | Result |
+  |---|---|---|---|---|---|---|
+  | 1 | +59.5 s | w1 + 0.5 s | 1 s | w1 + 60 s | +59 s | no warning, no event |
+  | 2 | +60.5 s | w1 + 0.5 s | 1 s | w1 + 61 s | +60 s | no warning, no event: exactly 60 s |
+  | 3 | +60.5 s | w1 + 0.5 s | 1 s − 1 ns | w1 + 61 s | +60 s + 1 ns | warning starts, one event |
+  | 4 | +61.5 s | w1 + 0.5 s | 1 s | w1 + 62 s | +61 s | still in warning, no event |
+  | 5 | +60.5 s, sent more than `ka.skew.event_min` after step 3's event | w1 + 0.5 s | 1 s | w1 + 61 s | +60 s | warning ends, one event |
+  | 6 | −61.5 s | w1 + 0.5 s | 1 s | w1 − 61 s | −60 s | no warning, no event: exactly 60 s behind |
+  | 7 | −62.5 s | w1 + 0.5 s | 1 s | w1 − 62 s | −61 s | warning starts; no event (5.7, point 4) |
+  | 8 | +61.0 s | w1 + 1 s | 2 s | w1 + 62 s | +60 s | warning ends; no event; a true offset of 61 s measured at 60 s is not warned |
+  | 9 | +61.5 s | w1 + 1 s | 2 s + 1 ns | none | no sample: round trip above `ka.skew.rtt_max` | `skew` unchanged |
+  | 10 | 0 s | w1 + 0.5 s | 1 s | w1 | 0 | no warning: the intervals overlap |
+
+  At each step `afs diagnose` shows the measured sample, never O, with
+  its sign, age and uncertainty (w2 − w1 + g). No step changes a trust
+  instant, a due time, a deadline, a promise lifetime or the client's
+  clock.
 - **KA21 Raise against a racing lowering.** Under the simulator's
   interleaving search, a keepalive's reply is handled while a status
   call to the same server ends with `Timeout` on another thread, in
@@ -1357,11 +1466,16 @@ From the working decisions this rests on:
 - ADR 0004, C38: "the wire time table (C6) shows a field whose published
   definition this rule cannot represent."
 - ADR 0004, O12: "support cases show a recurring failure neither command
-  names."
-- ADR 0004, O40: "the specification work for the file service (C6) shows
-  a server behaviour that contradicts a point here."
+  names, or the 60-second skew warning of point 2 proves too early or too
+  late in use" (as amended on 2026-11-21).
+- ADR 0004, O40: "the specification work for the file service (C6)
+  shows a server behaviour that contradicts a point here, or evidence
+  qualified under N31 establishes, or rules out, a fileserver call whose
+  reply carries the server's time" (as amended on 2026-11-21).
 - ADR 0004, O50: "a phase's gate fails, a specification route proves
-  unavailable, or an rxgk trigger in point 9 opens a scheduling review."
+  unavailable, an rxgk trigger in point 9 opens a scheduling review, or a
+  firm decision is found to need, in an earlier phase, work this order
+  schedules later" (as amended on 2026-11-21).
 - ADR 0006, decision 2, point 1: "a supported server mishandles a random
   epoch or connection id, or relies on connection ids unique beyond
   their connection's life."
@@ -1370,8 +1484,6 @@ From the working decisions this rests on:
   that is decided by its own change, with that evidence."
 - Assumption A14: the callback specification's test TC2 refutes it
   (callbacks.md, 5.8, point 3); then 5.6, point 9's bound does not hold.
-- Issue #53 is accepted with words other than those quoted in section
-  1, or not accepted.
 
 This specification's own choices:
 
@@ -1405,7 +1517,7 @@ This specification's own choices:
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) row `[DES-011]` (ports and services), re-read on 2026-11-21. The record has no row on keepalives or a server's time; its clock rows (`[DES-012]` to `[DES-017]`, `[DES-019]`) are C37's and C38's | 5.1 |
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A13, A14; C6, C16, C18, C23, C24, C26, C30, C32, C37, C38, C39, C46 ([part 1](../adr/0004-architecture-1-core.md)); O1, O12, O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N3, N5, N9, N31 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md): decision 1, points 5, 6 and 9; decision 2, points 1, 2 and 4 | 1, 5.5, 5.6, 8, 9 |
-| D3 | DECISION | the amendment of ADR 0004 in issue #53, point 3 (proposed, not yet accepted), and the owner's decision of 2026-11-20 it carries | 1, 5.2, 5.7 |
+| D3 | DECISION | the amendment of ADR 0004 of 2026-11-21 ([overview](../adr/0004-architecture.md), "Review", its bullet "Fileserver skew only on qualified evidence"), and the owner's decision of 2026-11-20 it carries | 1, 2, 5.2, 5.7, 5.9 |
 | D4 | DECISION | [callbacks.md](callbacks.md): 5.1.4, 5.4, 5.6 (points 1 to 6, 9 to 11 and 14), 5.8, 5.9, section 6, 10.5 and section 13; [rx.md](rx.md): 5.2, 5.6, 5.7, 5.12 and section 7; [xdr.md](xdr.md): 5.2 and 5.4 | 2, 5, 6, 7 |
 | D5 | DECISION | the VL and FS read specification (#65): its 5.1.1 (framing, services) and section 2, point 3 (procedures not used; its sentence on the time procedure is superseded by this specification, section 13, Q10) | 5.1 |
 | D6 | DECISION | the seams specification (#71): its 5.3, points 1 and 2 (`Stamp`, `Deadline`, episodes, the sampling function) and 5.4, point 1 (`Reply`, `ReplyEvidence`, the trust conditions) | 4, 5.6, 5.7, 6 |
@@ -1496,14 +1608,16 @@ server release, date, scenario and the evidence label EXECUTED.
   specification names the value "none" for the keepalive only, so no
   credential context's connection can carry a keepalive and no keepalive
   connection carries a context's call.
-- **Q7. Server time in M2a.** In this version server time is "not
-  measured" (5.7, point 1). If the capture-backed version qualifies the
-  procedure, its fields and its unauthenticated availability, the skew
-  check of 5.7, points 3 and 4, is turned on for M2a in that version.
-  Otherwise the check moves to M2b, as the conditional item M2b-34 of
-  the plan (#41), which is opened as its own issue then.
-  Recommendation: decide at the end of the lab's first campaign, on its
-  fixtures only.
+- **Q7. Server time once the lab has reported.** In this version server
+  time is "not measured" (5.7, point 1). If the capture-backed version
+  qualifies all three of 5.7, point 1's items, it opens the gate, and the
+  skew check of 5.7, points 3 and 4, runs in M2a (ADR 0004, O50, point
+  1); opening the gate also fires O40's "Revisit if" ("establishes"). If
+  it does not, the check stays "not measured" (O12, point 2; O40, point
+  2); evidence that rules the call out fires O40's "Revisit if" as well,
+  and whether a later phase measures a server's time another way is
+  decided then, with the plan (#41). Recommendation: decide at the end of
+  the lab's first campaign, on its fixtures only.
 - **Q8. The form of a promise's expiry.** Whether it is a duration or a
   time on the server's clock is the callback specification's Q1. 5.7,
   point 6, bounds either case; #82's row for it, and callbacks.md, 5.1.4,
