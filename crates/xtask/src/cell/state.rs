@@ -5,12 +5,12 @@
 //! run creates, and teardown from that record alone.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::runtime::{Run, Step, require_success};
 use super::{Failure, finish};
-use crate::files;
+use crate::files::{self, Disk};
 
 #[cfg(test)]
 mod tests;
@@ -464,20 +464,12 @@ fn remove_dir(dir: &Path, failures: &mut Vec<Failure>) {
     }
 }
 
-/// Writes `contents` to `path` through a staged file and a rename, so a
-/// reader sees the old contents or the new, never a partial file. The
-/// staged name is unique to this process and call, so concurrent runs
-/// never share it.
+/// Writes `contents` to `path` through a staged file and a rename
+/// ([`files::replace_staged`]), so a reader sees the old contents or the
+/// new, never a partial file. An error means the rename did not take
+/// effect, on the local filesystems the target directory is expected on.
 fn write_replacing(path: &Path, contents: &str, operation: &'static str) -> Result<(), Failure> {
-    let directory = path.parent().unwrap_or_else(|| Path::new("."));
-    let tag = path
-        .file_name()
-        .map_or_else(|| "file".into(), |name| name.to_string_lossy());
-    files::write_staged(
-        directory,
-        &tag,
-        |file| file.write_all(contents.as_bytes()),
-        |staged| fs::rename(staged, path).map_err(Failure::io(operation, path)),
-        |_, staged, error| Failure::io(operation, staged)(error),
-    )
+    files::replace_staged(&Disk, path, contents.as_bytes(), |_, path, error| {
+        Failure::io(operation, path)(error)
+    })
 }
