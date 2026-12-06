@@ -76,7 +76,7 @@ table and points 2, 6 and 7 (point 6.6).
 
 | Round | GLM `glm-5.4` high, 5 slices by path | Gemini `gemini-4-neon-high`, code seat | Gemini `gemini-4-neon-high`, security seat |
 |---|---|---|---|
-| 1, at `c7ddcf11` | FAIL: 1 blocker and 2 majors, all three refuted; the rest minors | FAIL: 4 blockers, 3 majors, 5 minors | FAIL: 5 blockers, 2 majors, 4 minors |
+| 1, at `c7ddcf11` | FAIL: 1 blocker and 2 majors (the blocker and one major refuted, the other major confirmed); the rest minors | FAIL: 4 blockers, 3 majors, 5 minors | FAIL: 5 blockers, 2 majors, 4 minors |
 | 2, fix round 1, `c7ddcf11..465bdcf6` | 4 slices PASS; 1 slice FAIL on the refuted blocker only | FAIL: 2 blockers, 1 minor | FAIL: 1 blocker, 1 major |
 | 3, fix round 2, `465bdcf6..08b8313f` | PASS (1 minor) | PASS | PASS |
 
@@ -112,6 +112,23 @@ operators and bracketed groups, non-empty and ending on an operand; an
 impl header is read whole or refused; items nested past one body are
 read as uses.
 
+## Whole-change read
+
+Two fix rounds were completed, so `docs/workflow.md` §3 step 8 required a
+whole-change read: GLM `glm-5.4` high, in six fresh sessions, read
+`5d2aa803..be90a8f0` (the branch with `main` merged), split by path. All
+six passed, one after a turn cap and a resume in the same session; they
+raised minors only, fixed as recorded without a further round. Two are
+recorded and not changed here: the `length < 0` half of the
+`linux_random.rs` guard cannot fire (it is the design's refusal form for
+`at_least(0)`), and approved-only row 7 (`darwin-dns`) has a read whose
+operation is written without `::`, which this check refuses; it is
+settled when that row is implemented. One minor on ADR 0005's text: point
+2's prose does not itself define every clause name the table uses
+(`arity`, `operand_type`, `guarded_return`, `callback_param`,
+`successful_out`); changing accepted ADR text needs its own amendment
+(point 7.2), so it is recorded for one.
+
 ## The Neon High live trial
 
 `gemini-4-neon-high` held the counted second code seat (the owner's
@@ -119,14 +136,14 @@ exception, under `docs/workflow.md` §2 as amended by #349). Compared with
 GLM on the same range: Neon found every round-1 blocker that was
 confirmed, most of which GLM did not report, and found the two blockers
 fix round 1 introduced, which GLM's slices passed; GLM found the
-plant-coverage and consistency minors Neon did not, and raised the three
+plant-coverage and consistency minors Neon did not, and raised the two
 claims that were refuted. Both are recorded "uncalibrated on IronAFS"
 (#48).
 
 ## Checks
 
 At the final head: `cargo xtask check` (including `check-os` and its
-self-test, 134 planted cases), `cargo nextest run --workspace` (1,721
+self-test, 135 planted cases), `cargo nextest run --workspace` (1,727
 tests), `cargo test --doc --workspace`, and `cargo clippy --all-targets
 --workspace` with `--target` for Linux, macOS and Windows, all clean.
 
