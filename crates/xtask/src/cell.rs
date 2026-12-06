@@ -30,6 +30,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::args::CellCommand;
+use crate::files::Staging;
 use crate::metadata::{self, Workspace};
 use crate::{Error, check, files};
 use runtime::{Engine, EngineRun, Run};
@@ -283,7 +284,7 @@ fn dispatch<R: Run, S: FnOnce(&Path) -> Result<R, Failure>>(
 ) -> Result<(), Error> {
     match command {
         CellCommand::Pin => {
-            let pins = pin_command(workspace, engine).map_err(Error::Cell)?;
+            let pins = pin_command(workspace, engine, files::Disk).map_err(Error::Cell)?;
             output
                 .write_all(pins.as_bytes())
                 .map_err(Error::io("write the pin file"))
@@ -309,10 +310,12 @@ fn host_engine() -> Result<impl FnOnce(&Path) -> Result<EngineRun, Failure>, Fai
 /// must still parse with every required pin. The pin file is the
 /// workspace's ([`definition::load`]). `engine` is chosen before the run
 /// directory is created, and started in it; a run directory whose engine
-/// does not start is removed again.
+/// does not start is removed again. The run's state file is written
+/// through `staging`.
 fn pin_command<R: Run, S: FnOnce(&Path) -> Result<R, Failure>>(
     workspace: &Workspace,
     engine: impl FnOnce() -> Result<S, Failure>,
+    staging: impl Staging + Clone,
 ) -> Result<String, Failure> {
     let (text, definition) = definition::load(&workspace.root)?;
     let start = engine()?;
@@ -327,7 +330,7 @@ fn pin_command<R: Run, S: FnOnce(&Path) -> Result<R, Failure>>(
             return finish(Err(failure), removed);
         }
     };
-    let mut state = State::default();
+    let mut state = State::with_staging(staging);
     let result = pin::pin(&mut engine, &definition, &dir, &mut state);
     let torn_down = state::teardown(&mut engine, &dir, &state);
     let packages = finish(result, torn_down)?;

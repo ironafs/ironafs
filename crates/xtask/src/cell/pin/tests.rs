@@ -13,16 +13,19 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::archive::tests::{
-    AMD64_PACKAGES, amd64_index, fixture_definition, md5_of, packages, script_cold_start,
-    script_synthetic_trust, script_trust, trust_results,
+    AMD64_PACKAGES, amd64_index, base_image, fixture_definition, md5_of, packages,
+    script_cold_start, script_synthetic_trust, script_trust, trust_results,
 };
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin, hex_bytes, parse};
 use crate::cell::index::parse_packages;
 use crate::cell::index::tests::any_digest;
 use crate::cell::install::PACKAGE_LIMIT;
 use crate::cell::runtime::Ran;
-use crate::cell::runtime::tests::{FakeRun, committed, failed, ok, run_dir, without_lines};
+use crate::cell::runtime::tests::{
+    FakeRun, committed, failed, no_such_image, ok, os, run_dir, without_lines,
+};
 use crate::cell::state::{State, teardown};
+use crate::files::tests::{Fault, Faults};
 
 const SNAPSHOT: &str = "https://snapshot.debian.org/archive/debian/20261120T023438Z";
 /// The fixture closure, as apt prints it for each architecture.
@@ -798,22 +801,16 @@ fn pin_teardown_removes_its_builders_and_only_the_base_it_pulled() {
     pin(&mut run, &definition, &dir, &mut state).unwrap();
     teardown(&mut run, &dir, &State::load(&dir).unwrap()).unwrap();
 
-    let removals: Vec<Vec<&str>> = run
-        .steps
-        .iter()
-        .filter(|step| step.name.starts_with("remove "))
-        .map(|step| step.args.iter().map(|arg| arg.to_str().unwrap()).collect())
-        .collect();
     assert_eq!(
-        removals,
+        run.removals(),
         [
-            vec!["rm", "-f", "ironafs-cell-r1-pin-arm64"],
-            vec!["rm", "-f", "ironafs-cell-r1-pin-amd64"],
-            vec![
+            os(&["rm", "-f", "ironafs-cell-r1-pin-arm64"]),
+            os(&["rm", "-f", "ironafs-cell-r1-pin-amd64"]),
+            os(&[
                 "rmi",
                 "docker.io/library/debian@sha256:\
                  e529717ccc8118a0b9d38525f2b4e78cf150dbe470ad60d733c7c0023cabc3b0"
-            ],
+            ]),
         ]
     );
     assert_eq!(run.unused(), Vec::<&str>::new());
@@ -1007,4 +1004,94 @@ fn parse_print_uris_any_text_gives_rows_or_a_refusal() {
                 }
             },
         );
+}
+
+/// Pins the fixture definition with the run's `nth` state write failing
+/// its rename, after scripting the amd64 builder and `arm64` for the arm64
+/// one. Returns the result, the engine, the record and the saved state
+/// file's text, all before any teardown.
+fn pin_with_unpublished_record(
+    name: &str,
+    nth: usize,
+    arm64: &[&'static str],
+) -> (
+    Result<Vec<PackagePin>, Failure>,
+    FakeRun,
+    State<Faults>,
+    String,
+) {
+    let definition = fixture_definition();
+    let (target, dir) = run_dir("pin", name);
+    let mut run = FakeRun::strict();
+    script_cold_start(&mut run);
+    script_trust(&mut run, &definition, Arch::Amd64);
+    run.script("apt-get print uris", ok(AMD64.as_bytes()));
+    run.script("inspect base image", no_such_image());
+    run.script_ok(arm64);
+    let mut state = State::with_staging(Faults::new().fail(nth, Fault::Rename));
+
+    let result = pin(&mut run, &definition, &dir, &mut state);
+
+    let saved = fs::read_to_string(dir.root.join("state.txt")).unwrap();
+    assert_eq!(State::load(&dir).unwrap(), state);
+    assert_eq!(
+        result,
+        Err(Failure::Io {
+            operation: "write the cell state file",
+            path: dir.root.join("state.txt"),
+            error: "planted staging failure".to_owned(),
+        })
+    );
+    fs::remove_dir_all(&target).unwrap();
+    (result, run, state, saved)
+}
+
+#[test]
+fn pin_unpublished_arm64_pull_record_leaves_memory_and_saved_state_at_the_amd64_records() {
+    let definition = fixture_definition();
+
+    let (_, run, _, saved) = pin_with_unpublished_record("unpublished-pull", 3, &[]);
+
+    assert_eq!(
+        saved,
+        format!(
+            "pulled {}\ncontainer ironafs-cell-r1-pin-amd64\n",
+            base_image(&definition, Arch::Amd64)
+        )
+    );
+    assert_eq!(
+        run.names()
+            .iter()
+            .filter(|name| **name == "pull image")
+            .count(),
+        1
+    );
+    assert_eq!(run.names().last(), Some(&"inspect base image"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
+}
+
+#[test]
+fn pin_unpublished_arm64_container_record_leaves_memory_and_saved_state_with_the_arm64_base() {
+    let definition = fixture_definition();
+
+    let (_, run, _, saved) =
+        pin_with_unpublished_record("unpublished-container", 4, &["pull image"]);
+
+    assert_eq!(
+        saved,
+        format!(
+            "pulled {}\ncontainer ironafs-cell-r1-pin-amd64\npulled {}\n",
+            base_image(&definition, Arch::Amd64),
+            base_image(&definition, Arch::Arm64)
+        )
+    );
+    assert_eq!(
+        run.names()
+            .iter()
+            .filter(|name| **name == "start builder")
+            .count(),
+        1
+    );
+    assert_eq!(run.names().last(), Some(&"pull image"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
 }

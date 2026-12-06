@@ -24,10 +24,11 @@ use crate::cell::definition::{Arch, Definition, Digest};
 use crate::cell::index::tests::{any_case, any_digest};
 use crate::cell::index::{Index, IndexError, parse_packages};
 use crate::cell::runtime::tests::{
-    FakeRun, committed_definition, failed, no_such_image, ok, run_dir,
+    FakeRun, committed_definition, failed, no_such_image, ok, os, run_dir,
 };
 use crate::cell::runtime::{Ran, Step};
-use crate::cell::state::{RunDir, State, Unknown, down, teardown};
+use crate::cell::state::{Object, RunDir, State, Unknown, down, teardown};
+use crate::files::tests::{Call, Fault, Faults};
 
 /// The steps [`prepare`] runs once the builder has started, in order.
 pub(in crate::cell) const TRUST_STEPS: [&str; 14] = [
@@ -435,18 +436,6 @@ fn prepare_then_teardown_from_disk(
     (prepared, teardown(run, dir, &recorded))
 }
 
-fn removals(run: &FakeRun) -> Vec<Vec<OsString>> {
-    run.steps
-        .iter()
-        .filter(|step| step.name.starts_with("remove "))
-        .map(|step| step.args.clone())
-        .collect()
-}
-
-fn os(args: &[&str]) -> Vec<OsString> {
-    args.iter().map(OsString::from).collect()
-}
-
 #[test]
 fn prepare_inspects_the_exact_base_reference_first() {
     let (target, dir) = keyed_run_dir("inspect-args");
@@ -494,7 +483,7 @@ fn warm_base_image_survives_a_successful_run() {
         ]
         .concat()
     );
-    assert_eq!(removals(&run), [os(&["rm", "-f", BUILDER])]);
+    assert_eq!(run.removals(), [os(&["rm", "-f", BUILDER])]);
     assert_eq!(run.unused(), Vec::<&str>::new());
     assert!(!dir.root.exists());
     fs::remove_dir_all(&target).unwrap();
@@ -529,7 +518,7 @@ fn warm_base_image_survives_a_builder_failure() {
             "{failing}: {prepared:?}"
         );
         assert_eq!(torn_down, Ok(()));
-        assert_eq!(removals(&run), [os(&["rm", "-f", BUILDER])], "{failing}");
+        assert_eq!(run.removals(), [os(&["rm", "-f", BUILDER])], "{failing}");
         assert_eq!(run.unused(), Vec::<&str>::new());
         assert!(!dir.root.exists());
         fs::remove_dir_all(&target).unwrap();
@@ -559,7 +548,7 @@ fn cold_base_image_pulled_by_the_run_is_removed_once() {
         .concat()
     );
     assert_eq!(
-        removals(&run),
+        run.removals(),
         [os(&["rm", "-f", BUILDER]), os(&["rmi", BASE])]
     );
     assert_eq!(run.unused(), Vec::<&str>::new());
@@ -601,7 +590,7 @@ fn cold_pull_failing_before_the_reference_appears_is_torn_down() {
         })
     ));
     assert_eq!(torn_down, Ok(()));
-    assert_eq!(removals(&run), [os(&["rmi", BASE])]);
+    assert_eq!(run.removals(), [os(&["rmi", BASE])]);
     assert_eq!(run.unused(), Vec::<&str>::new());
     assert!(!dir.root.exists());
     fs::remove_dir_all(&target).unwrap();
@@ -625,7 +614,7 @@ fn cold_pull_interrupted_after_the_reference_appears_is_removed() {
         })
     ));
     assert_eq!(torn_down, Ok(()));
-    assert_eq!(removals(&run), [os(&["rmi", BASE])]);
+    assert_eq!(run.removals(), [os(&["rmi", BASE])]);
     assert_eq!(run.unused(), Vec::<&str>::new());
     assert!(!dir.root.exists());
     fs::remove_dir_all(&target).unwrap();
@@ -730,7 +719,7 @@ fn failed_base_removal_is_reported_after_the_rest_and_retried() {
         }]))
     );
     assert_eq!(
-        removals(&run),
+        run.removals(),
         [os(&["rm", "-f", BUILDER]), os(&["rmi", BASE])]
     );
     assert!(!dir.root.join("keys").exists());
@@ -746,7 +735,7 @@ fn failed_base_removal_is_reported_after_the_rest_and_retried() {
         Ok(())
     );
     assert_eq!(
-        removals(&run),
+        run.removals(),
         [
             os(&["rm", "-f", BUILDER]),
             os(&["rmi", BASE]),
@@ -2453,4 +2442,241 @@ pub(in crate::cell) fn run_script(
         .current_dir(cwd)
         .output()
         .unwrap()
+}
+
+/// The base image the cell pulls for `arch` under `definition`, by its
+/// platform digest.
+pub(in crate::cell) fn base_image(definition: &Definition, arch: Arch) -> String {
+    let (_, digest) = definition
+        .image
+        .platforms
+        .iter()
+        .find(|(pinned, _)| *pinned == arch)
+        .unwrap();
+    format!("{}@sha256:{digest}", definition.image.repository)
+}
+
+/// An earlier run's pulled base image, recorded before the attempts.
+const OTHER: &str = "docker.io/library/other@sha256:\
+                     0000000000000000000000000000000000000000000000000000000000000000";
+
+/// The state file text of the prior records [`prior_through`] writes.
+fn prior_text() -> String {
+    format!("container earlier\npulled {OTHER}\n")
+}
+
+/// A keyed run directory holding a container and another base image,
+/// recorded through `faults` as its first two writes.
+fn prior_through(name: &str, faults: &Faults) -> (PathBuf, RunDir, State<Faults>) {
+    let (target, dir) = keyed_run_dir(name);
+    let mut state = State::with_staging(faults.clone());
+    state
+        .record(&dir, Object::Container("earlier".to_owned()))
+        .unwrap();
+    state
+        .record(&dir, Object::Pulled(OTHER.to_owned()))
+        .unwrap();
+    (target, dir, state)
+}
+
+/// Prepares the amd64 builder after the prior records.
+fn prepare_after_prior(
+    run: &mut FakeRun,
+    dir: &RunDir,
+    state: &mut State<Faults>,
+) -> Result<(), Failure> {
+    prepare(run, &fixture_definition(), Arch::Amd64, dir, state, BUILDER).map(|_| ())
+}
+
+/// The planted failure of the state write to `dir`'s state file.
+fn planted_rename(dir: &RunDir) -> Failure {
+    Failure::Io {
+        operation: "write the cell state file",
+        path: dir.root.join("state.txt"),
+        error: "planted staging failure".to_owned(),
+    }
+}
+
+/// The removals of the prior records alone, in teardown's order.
+fn prior_removals() -> Vec<Vec<OsString>> {
+    vec![os(&["rm", "-f", "earlier"]), os(&["rmi", OTHER])]
+}
+
+/// The removals a full teardown of the prior records and the prepared
+/// builder makes, in teardown's order.
+fn prior_and_builder_removals() -> Vec<Vec<OsString>> {
+    vec![
+        os(&["rm", "-f", BUILDER]),
+        os(&["rm", "-f", "earlier"]),
+        os(&["rmi", BASE]),
+        os(&["rmi", OTHER]),
+    ]
+}
+
+#[test]
+fn prepare_unpublished_pull_record_pulls_nothing_and_teardown_removes_only_prior_objects() {
+    // Once torn down from the record in memory, once from the saved file.
+    for from_disk in [false, true] {
+        let name = if from_disk {
+            "unpublished-pull-disk"
+        } else {
+            "unpublished-pull"
+        };
+        let (target, dir, mut state) = prior_through(name, &Faults::new().fail(3, Fault::Rename));
+        let mut run = FakeRun::strict();
+        run.script("inspect base image", no_such_image());
+        run.script_ok(&["remove container", "remove image"]);
+
+        let prepared = prepare_after_prior(&mut run, &dir, &mut state);
+
+        assert_eq!(prepared, Err(planted_rename(&dir)));
+        assert_eq!(run.names(), ["inspect base image"]);
+        // The saved bytes are the prior records', and memory is what they
+        // load to.
+        assert_eq!(
+            fs::read_to_string(dir.root.join("state.txt")).unwrap(),
+            prior_text()
+        );
+        assert_eq!(State::load(&dir).unwrap(), state);
+        let torn_down = if from_disk {
+            teardown(&mut run, &dir, &State::load(&dir).unwrap())
+        } else {
+            teardown(&mut run, &dir, &state)
+        };
+        assert_eq!(torn_down, Ok(()));
+        assert_eq!(run.removals(), prior_removals());
+        assert!(!dir.root.exists());
+        fs::remove_dir_all(&target).unwrap();
+    }
+}
+
+#[test]
+fn prepare_unpublished_container_record_starts_nothing_and_teardown_removes_the_pulled_base() {
+    let (target, dir, mut state) = prior_through(
+        "unpublished-container",
+        &Faults::new().fail(4, Fault::Rename),
+    );
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", no_such_image());
+    run.script_ok(&[
+        "pull image",
+        "remove container",
+        "remove image",
+        "remove image",
+    ]);
+
+    let prepared = prepare_after_prior(&mut run, &dir, &mut state);
+
+    assert_eq!(prepared, Err(planted_rename(&dir)));
+    assert_eq!(run.names(), ["inspect base image", "pull image"]);
+    let saved = format!("{}pulled {BASE}\n", prior_text());
+    assert_eq!(
+        fs::read_to_string(dir.root.join("state.txt")).unwrap(),
+        saved
+    );
+    assert_eq!(State::load(&dir).unwrap(), state);
+    assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
+    assert_eq!(
+        run.removals(),
+        [
+            os(&["rm", "-f", "earlier"]),
+            os(&["rmi", BASE]),
+            os(&["rmi", OTHER])
+        ]
+    );
+    assert!(!dir.root.exists());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn prepare_pull_record_makes_no_cleanup_call_after_publication_and_pulls() {
+    let faults = Faults::new().fail(3, Fault::RemoveAfterRename);
+    let (target, dir, mut state) = prior_through("published-pull-cleanup", &faults);
+    let prior = prior_text();
+    let mut run = FakeRun::strict();
+    script_cold_start(&mut run);
+    script_committed_trust(&mut run);
+    run.script_ok(&[
+        "remove container",
+        "remove container",
+        "remove image",
+        "remove image",
+    ]);
+
+    let prepared = prepare_after_prior(&mut run, &dir, &mut state);
+    let saved = fs::read_to_string(dir.root.join("state.txt")).unwrap();
+
+    // The pull's record was published after the prior records.
+    assert!(
+        saved.starts_with(&format!("{prior}pulled {BASE}\n")),
+        "{saved}"
+    );
+    assert_eq!(prepared, Ok(()));
+    assert!(run.names().contains(&"pull image"), "{:?}", run.names());
+    assert_eq!(
+        saved,
+        format!("{prior}pulled {BASE}\ncontainer {BUILDER}\n")
+    );
+    assert_eq!(faults.unused(), [(3, Fault::RemoveAfterRename)]);
+    assert!(faults.log().iter().all(|op| op.call != Call::Remove));
+    assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
+    assert_eq!(run.removals(), prior_and_builder_removals());
+    assert!(!dir.root.exists());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn prepare_container_record_makes_no_cleanup_call_after_publication_and_starts() {
+    let faults = Faults::new().fail(4, Fault::RemoveAfterRename);
+    let (target, dir, mut state) = prior_through("published-container-cleanup", &faults);
+    let prior = prior_text();
+    let mut run = FakeRun::strict();
+    script_cold_start(&mut run);
+    script_committed_trust(&mut run);
+    run.script_ok(&[
+        "remove container",
+        "remove container",
+        "remove image",
+        "remove image",
+    ]);
+
+    let prepared = prepare_after_prior(&mut run, &dir, &mut state);
+    let saved = fs::read_to_string(dir.root.join("state.txt")).unwrap();
+
+    // The container's record was published after the pull's.
+    assert_eq!(
+        saved,
+        format!("{prior}pulled {BASE}\ncontainer {BUILDER}\n")
+    );
+    assert_eq!(prepared, Ok(()));
+    assert!(run.names().contains(&"start builder"), "{:?}", run.names());
+    assert_eq!(faults.unused(), [(4, Fault::RemoveAfterRename)]);
+    assert!(faults.log().iter().all(|op| op.call != Call::Remove));
+    assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
+    assert_eq!(run.removals(), prior_and_builder_removals());
+    assert!(!dir.root.exists());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn prepare_records_are_readable_when_the_pull_and_the_start_are_issued() {
+    let (target, dir, mut state) = prior_through("readable", &Faults::new());
+    let mut run = FakeRun::strict();
+    script_cold_start(&mut run);
+    script_committed_trust(&mut run);
+    run.read_at("pull image", dir.root.join("state.txt"));
+    run.read_at("start builder", dir.root.join("state.txt"));
+
+    assert_eq!(prepare_after_prior(&mut run, &dir, &mut state), Ok(()));
+
+    let prior = prior_text();
+    assert_eq!(
+        run.read("pull image"),
+        Some(format!("{prior}pulled {BASE}\n").into_bytes())
+    );
+    assert_eq!(
+        run.read("start builder"),
+        Some(format!("{prior}pulled {BASE}\ncontainer {BUILDER}\n").into_bytes())
+    );
+    fs::remove_dir_all(&target).unwrap();
 }

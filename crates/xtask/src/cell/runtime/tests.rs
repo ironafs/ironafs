@@ -5,10 +5,12 @@
 //! registry credentials, and reporting a failed step; and the `FakeRun`
 //! double and the helpers the other cell modules' tests share.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 #[cfg(unix)]
 use super::collect;
@@ -23,13 +25,16 @@ use crate::cell::state::RunDir;
 /// A [`Run`] that records every step and replays scripted results by step
 /// name, in order. A step with no scripted result left is answered by its
 /// [responder](FakeRun::respond), if it has one; otherwise it succeeds
-/// with no output, unless the fake is [strict](FakeRun::strict).
+/// with no output, unless the fake is [strict](FakeRun::strict). It can
+/// also read a file when a named step first runs ([`FakeRun::read_at`]).
 #[derive(Debug, Default)]
 pub(in crate::cell) struct FakeRun {
     pub(in crate::cell) steps: Vec<Step>,
     scripted: BTreeMap<&'static str, VecDeque<Ran>>,
     responders: BTreeMap<&'static str, fn(&Step) -> Ran>,
     strict: bool,
+    reads: BTreeMap<&'static str, PathBuf>,
+    read: BTreeMap<&'static str, Option<Vec<u8>>>,
 }
 
 impl FakeRun {
@@ -73,6 +78,36 @@ impl FakeRun {
         self.steps.iter().find(|step| step.name == name).unwrap()
     }
 
+    /// Reads `path` when the first step called `name` runs, before the
+    /// step's result is answered; [`FakeRun::read`] returns what was read.
+    pub(in crate::cell) fn read_at(&mut self, name: &'static str, path: PathBuf) {
+        self.reads.insert(name, path);
+    }
+
+    /// The bytes read for the step `name` ([`FakeRun::read_at`]), or
+    /// `None` if the file was missing then.
+    ///
+    /// # Panics
+    ///
+    /// If no step called `name` ran.
+    #[track_caller]
+    pub(in crate::cell) fn read(&self, name: &str) -> Option<Vec<u8>> {
+        self.read
+            .get(name)
+            .unwrap_or_else(|| panic!("no step {name} ran"))
+            .clone()
+    }
+
+    /// The arguments of each teardown step that ran, in order: the steps
+    /// [`TEARDOWN_STEPS`] names.
+    pub(in crate::cell) fn removals(&self) -> Vec<Vec<OsString>> {
+        self.steps
+            .iter()
+            .filter(|step| TEARDOWN_STEPS.contains(&step.name))
+            .map(|step| step.args.clone())
+            .collect()
+    }
+
     /// The names of scripted results no step has taken yet.
     pub(in crate::cell) fn unused(&self) -> Vec<&'static str> {
         self.scripted
@@ -84,6 +119,11 @@ impl FakeRun {
 
 impl Run for FakeRun {
     fn run(&mut self, step: &Step) -> Result<Ran, Failure> {
+        if let Some(path) = self.reads.get(step.name)
+            && !self.read.contains_key(step.name)
+        {
+            self.read.insert(step.name, fs::read(path).ok());
+        }
         self.steps.push(step.clone());
         let scripted = self
             .scripted
@@ -96,6 +136,26 @@ impl Run for FakeRun {
             None if self.strict => panic!("unscripted step {}: {:?}", step.name, step.args),
             None => Ok(ok(b"")),
         }
+    }
+}
+
+/// The names of the steps teardown runs, one per kind of object it
+/// removes.
+const TEARDOWN_STEPS: [&str; 3] = ["remove container", "remove network", "remove image"];
+
+/// `args` as a step's arguments.
+pub(in crate::cell) fn os(args: &[&str]) -> Vec<OsString> {
+    args.iter().map(OsString::from).collect()
+}
+
+/// A [`FakeRun`] a test can still read after handing it to code that
+/// consumes its engine.
+#[derive(Clone, Debug, Default)]
+pub(in crate::cell) struct SharedRun(pub(in crate::cell) Rc<RefCell<FakeRun>>);
+
+impl Run for SharedRun {
+    fn run(&mut self, step: &Step) -> Result<Ran, Failure> {
+        self.0.borrow_mut().run(step)
     }
 }
 
@@ -559,4 +619,23 @@ fn read_capped_keeps_output_up_to_the_limit() {
         read_capped(None::<&[u8]>, 10, || {}).unwrap(),
         Some(Vec::new())
     );
+}
+
+#[test]
+fn fake_run_reads_a_file_when_a_named_step_first_runs() {
+    let (target, dir) = run_dir("runtime", "read-at");
+    let path = dir.root.join("seen.txt");
+    let mut run = FakeRun::default();
+    run.read_at("first", path.clone());
+    run.read_at("missing", dir.root.join("absent.txt"));
+    fs::write(&path, b"before").unwrap();
+
+    run.run(&Step::new("first", ["a"])).unwrap();
+    fs::write(&path, b"after").unwrap();
+    run.run(&Step::new("first", ["b"])).unwrap();
+    run.run(&Step::new("missing", ["c"])).unwrap();
+
+    assert_eq!(run.read("first"), Some(b"before".to_vec()));
+    assert_eq!(run.read("missing"), None);
+    fs::remove_dir_all(&target).unwrap();
 }
