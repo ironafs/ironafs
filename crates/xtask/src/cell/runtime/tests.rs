@@ -5,10 +5,12 @@
 //! registry credentials, and reporting a failed step; and the `FakeRun`
 //! double and the helpers the other cell modules' tests share.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 #[cfg(unix)]
 use super::collect;
@@ -124,6 +126,17 @@ impl Run for FakeRun {
             None if self.strict => panic!("unscripted step {}: {:?}", step.name, step.args),
             None => Ok(ok(b"")),
         }
+    }
+}
+
+/// A [`FakeRun`] a test can still read after handing it to code that
+/// consumes its engine.
+#[derive(Clone, Debug, Default)]
+pub(in crate::cell) struct SharedRun(pub(in crate::cell) Rc<RefCell<FakeRun>>);
+
+impl Run for SharedRun {
+    fn run(&mut self, step: &Step) -> Result<Ran, Failure> {
+        self.0.borrow_mut().run(step)
     }
 }
 

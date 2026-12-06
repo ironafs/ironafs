@@ -24,7 +24,9 @@ use crate::cell::definition::{Arch, Definition, Digest, PackagePin};
 use crate::cell::index::parse_packages;
 use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{FakeRun, ok, run_dir};
-use crate::cell::state::State;
+use crate::cell::state::RunDir;
+use crate::cell::state::{State, Unknown, down, teardown};
+use crate::files::tests::{Call, Fault, Faults};
 
 const BASE: &str = "base-files 13.8+deb13u1\ndebianutils 5.23.2\nlibc6 2.41-12\n";
 const OK: &str = include_str!("../../../tests/fixtures/cell/dpkg-query-ok.txt");
@@ -1258,5 +1260,149 @@ fn install_unreadable_configuration_after_the_install_names_that_step() {
     );
     assert!(!run.names().contains(&"commit image"));
     assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+/// The committed amd64 base image, by its platform digest.
+const BASE_IMAGE: &str = "docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99";
+
+/// The state file text once the install's prepare has recorded its two
+/// objects.
+fn prepared_text() -> String {
+    format!("pulled {BASE_IMAGE}\ncontainer ironafs-cell-r1-builder\n")
+}
+
+/// Every removal the engine ran, as its arguments.
+fn removals(run: &FakeRun) -> Vec<Vec<&str>> {
+    run.steps
+        .iter()
+        .filter(|step| ["remove container", "remove image"].contains(&step.name))
+        .map(|step| step.args.iter().map(|arg| arg.to_str().unwrap()).collect())
+        .collect()
+}
+
+/// Installs with the image record's write (the run's third) failing its
+/// rename, and checks the outcome before any teardown. Returns the run
+/// directory, the engine with the teardown removals scripted, and the
+/// record.
+fn install_with_unpublished_image(
+    name: &str,
+) -> (std::path::PathBuf, RunDir, FakeRun, State<Faults>) {
+    let definition = fixture_definition();
+    let (target, dir) = run_dir("install", name);
+    let mut run = FakeRun::strict();
+    script_until_download(&mut run, &definition);
+    script_clean_after_staging(&mut run, &definition, Some("commit image"));
+    run.script_ok(&["remove container", "remove image"]);
+    let mut state = State::with_staging(Faults::new().fail(3, Fault::Rename));
+
+    let installed = install(&mut run, &definition, Arch::Amd64, &dir, &mut state);
+
+    assert_eq!(
+        installed,
+        Err(Failure::Io {
+            operation: "write the cell state file",
+            path: dir.root.join("state.txt"),
+            error: "planted staging failure".to_owned(),
+        })
+    );
+    assert_eq!(run.names().last(), Some(&"list sources before commit"));
+    assert_eq!(
+        fs::read_to_string(dir.root.join("state.txt")).unwrap(),
+        prepared_text()
+    );
+    assert_eq!(State::load(&dir).unwrap(), state);
+    (target, dir, run, state)
+}
+
+#[test]
+fn install_unpublished_image_record_commits_nothing_and_teardown_removes_the_builder_and_base() {
+    let (target, dir, mut run, state) = install_with_unpublished_image("unpublished-image");
+
+    assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
+
+    assert_eq!(
+        removals(&run),
+        [
+            vec!["rm", "-f", "ironafs-cell-r1-builder"],
+            vec!["rmi", BASE_IMAGE]
+        ]
+    );
+    assert!(!run.names().contains(&"commit image"));
+    assert!(!dir.root.exists());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn install_unpublished_image_record_is_recovered_by_down_without_the_image() {
+    let (target, dir, mut run, _) = install_with_unpublished_image("unpublished-image-down");
+
+    assert_eq!(
+        down(&mut run, &target, Unknown::Keep),
+        Ok(Some("r1".to_owned()))
+    );
+
+    assert_eq!(
+        removals(&run),
+        [
+            vec!["rm", "-f", "ironafs-cell-r1-builder"],
+            vec!["rmi", BASE_IMAGE]
+        ]
+    );
+    assert!(!dir.root.exists());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn install_image_record_whose_cleanup_fails_after_publication_still_commits() {
+    let definition = fixture_definition();
+    let (target, dir) = run_dir("install", "published-image-cleanup");
+    let mut run = clean_engine(&definition);
+    run.script_ok(&["remove container", "remove image", "remove image"]);
+    let faults = Faults::new().fail(3, Fault::RemoveAfterRename);
+    let mut state = State::with_staging(faults.clone());
+
+    let installed = install(&mut run, &definition, Arch::Amd64, &dir, &mut state);
+    let saved = fs::read_to_string(dir.root.join("state.txt")).unwrap();
+
+    // The image's record was published after prepare's two.
+    assert_eq!(saved, format!("{}image ironafs-cell:r1\n", prepared_text()));
+    assert_eq!(installed, Ok("ironafs-cell:r1".to_owned()));
+    assert!(run.names().contains(&"commit image"), "{:?}", run.names());
+    assert_eq!(faults.unused(), [(3, Fault::RemoveAfterRename)]);
+    assert!(faults.log().iter().all(|op| op.call != Call::Remove));
+    assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
+    assert_eq!(
+        removals(&run),
+        [
+            vec!["rm", "-f", "ironafs-cell-r1-builder"],
+            vec!["rmi", "ironafs-cell:r1"],
+            vec!["rmi", BASE_IMAGE],
+        ]
+    );
+    assert!(!dir.root.exists());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn install_image_record_is_readable_when_the_commit_is_issued() {
+    let definition = fixture_definition();
+    let (target, dir) = run_dir("install", "readable");
+    let mut run = clean_engine(&definition);
+    run.read_at("commit image", dir.root.join("state.txt"));
+
+    install(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        run.read("commit image"),
+        Some(format!("{}image ironafs-cell:r1\n", prepared_text()).into_bytes())
+    );
     fs::remove_dir_all(&target).unwrap();
 }
