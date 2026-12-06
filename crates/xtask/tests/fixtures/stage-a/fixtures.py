@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -67,6 +68,19 @@ def read_json(path, limit):
 
 def stable_json(value):
     return (json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n").encode("ascii")
+
+
+def evidence_json(value):
+    return (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+
+
+EVIDENCE_PREFIX = "STAGE_A_EVIDENCE="
+
+
+def emit_evidence(record):
+    # One bounded line in the job log. The archive reference covers the raw log.
+    sys.stdout.buffer.write(EVIDENCE_PREFIX.encode("ascii") + stable_json(record))
+    sys.stdout.buffer.flush()
 
 
 @dataclass(frozen=True)
@@ -174,6 +188,25 @@ class Layout:
 
     def socket(self, role):
         return self.root / f"{role}.sock"
+
+    def selector_path(self, selector, role):
+        if selector == "home-relative":
+            suffix = "admitted" if role == "admitted" else "nested/witness"
+            # Keep the reviewed derivation without publishing the account's home.
+            return f"$HOME/{self.home_dirname}/{suffix}"
+        if selector == "home-absolute":
+            return str(self.root / role / "home/nested/witness")
+        if selector in ("credential-file", "private-file"):
+            return str(self.root / role / selector.removesuffix("-file"))
+        if selector.endswith("-variable"):
+            return self.env_name(role, selector.removesuffix("-variable"))
+        if selector == "service-socket":
+            return str(self.socket(role))
+        if selector == "git-attribute":
+            return f"stage-a-witness:{self.git_name(role)}"
+        if selector == "git-alias":
+            return self.git_name(role)
+        raise FixtureError("unknown fixture locator")
 
 
 def write_new(path, data):

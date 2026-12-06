@@ -318,6 +318,7 @@ class ProbeTests(unittest.TestCase):
                 patch("controls.listener", return_value=nullcontext()),
                 patch("run.scoped_handling", side_effect=handling) as run_handling,
                 patch("run.observation"),
+                patch("run.publish_probe"),
                 patch("run.publish_a1"),
             ):
                 self.assertEqual(execute(selected, root, root), 0)
@@ -678,12 +679,11 @@ class ProbeTests(unittest.TestCase):
 
     def test_observation_requires_exact_home_fields_in_scope(self):
         layout = self.elevated_layout("fuse-unprivileged-gnu", "deciding", "global")
-        base = self.fuse_observation(layout.manifest)
         fields = self.home_probe_fields()
-        valid = {**base, **fields}
         with TemporaryDirectory() as directory, patch.object(
             Layout, "root", new_callable=PropertyMock, return_value=Path(directory)
         ):
+            valid = {**self.fuse_observation(layout.manifest), **fields}
             path = layout.root / "observed-nextest.json"
             path.write_bytes(stable_json(valid))
             self.assertEqual(observation(layout, "nextest"), valid)
@@ -723,10 +723,14 @@ class ProbeTests(unittest.TestCase):
                             observation(layout, "nextest")
 
     def fuse_observation(self, manifest):
+        from probe import attempted_paths
+
         return {
             "run": manifest.run, "challenge": manifest.challenge, "manifest": manifest.sha256,
             "entry": manifest.entry, "venue": manifest.venue, "context": manifest.context,
             "assets": {asset: dict.fromkeys(fields, "absent") for asset, fields in ASSET_FIELDS.items()},
+            "attempted_paths": attempted_paths(Layout(manifest)),
+            "observed_utc": "2026-12-06T12:00:00Z",
             "network": None, "hosted_context": {
                 "effective_uid": "1001", "network_namespace": "42",
                 "mount_namespace": "mnt:[43]", "pid_namespace": "pid:[44]",
@@ -764,6 +768,7 @@ class ProbeTests(unittest.TestCase):
                         patch("run.install"), patch("run.command"), patch("run.scratch_git"),
                         patch("run.select", return_value=nullcontext()), patch("run.scoped_handling", return_value=0),
                         patch("run.observation", side_effect=lambda _layout, body: body) as inspect,
+                        patch("run.publish_probe"),
                         patch("run.publish_a1") as publish,
                     ):
                         self.assertEqual(execute(selected, root, root), 0)
@@ -851,26 +856,30 @@ class ProbeTests(unittest.TestCase):
                 patch("run.Manifest.read", return_value=manifest), patch("run.hosted_job", return_value={}),
                 patch("run.measure", return_value=(result, 0, "start", "stop")),
                 patch("a1_timeout.HostedRunRoot.remove", side_effect=lambda: events.append("removed")) as remove,
+                patch("run.publish_probe", side_effect=lambda *_args: events.append("observed")),
                 patch("run.publish_a1", side_effect=lambda *_args: events.append("published")) as publish,
             ):
                 self.assertEqual(execute(selected, root, root), 0)
-                self.assertEqual(events, ["removed", "published"])
+                self.assertEqual(events, ["observed", "removed", "published"])
                 publish.assert_called_once_with(result, 0, {}, "start", "stop", "deciding")
                 (root / "run").rmdir()
                 remove.side_effect = FixtureError("cleanup failed")
                 with self.assertRaisesRegex(FixtureError, "cleanup failed"):
                     execute(selected, root, root)
                 publish.assert_called_once()
+                self.assertEqual(events[-1], "observed")
 
     def test_ordinary_hosted_handling_rejects_a_surviving_process_group(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            layout = SimpleNamespace(root=root, work=root)
+            manifest = SimpleNamespace(run="a" * 20, phase="deciding", entry="nextest")
+            layout = SimpleNamespace(root=root, work=root, manifest=manifest)
             for signalled, group_error in ((False, None), (False, ProcessLookupError()), (True, None)):
                 with self.subTest(signalled=signalled, group_error=group_error):
                     (root / "handling.log").unlink(missing_ok=True)
                     with (
                         patch("a1_timeout.subprocess.Popen") as launch,
+                        patch("a1_timeout.emit_evidence"),
                         patch("a1_timeout.os.killpg", side_effect=group_error) as check_group,
                     ):
                         launch.return_value.pid = 1234
@@ -888,8 +897,10 @@ class ProbeTests(unittest.TestCase):
     def test_ordinary_hosted_timeout_does_not_certify_settlement(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            layout = SimpleNamespace(root=root, work=root)
-            with patch("a1_timeout.subprocess.Popen") as launch, patch("a1_timeout.reap_group") as reap:
+            manifest = SimpleNamespace(run="a" * 20, phase="deciding", entry="nextest")
+            layout = SimpleNamespace(root=root, work=root, manifest=manifest)
+            with (patch("a1_timeout.subprocess.Popen") as launch, patch("a1_timeout.reap_group") as reap,
+                  patch("a1_timeout.emit_evidence")):
                 launch.return_value.wait.side_effect = TimeoutExpired("test", 5)
                 with self.assertRaisesRegex(FixtureError, "timeout left workload settlement unverified"):
                     bounded_hosted(["test"], layout, None, 5)

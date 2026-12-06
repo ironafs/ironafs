@@ -28,14 +28,21 @@ identity and its digest are bound before any hosted measurement.
    code. Evidence carries the selected manifest digest for comparison with
    the independently retained receipt.
 2. For A1 put the selected manifests under
-   `selected/<runner-label>/<context>/` in this directory. The workflow uses
+   `selected/<runner-label>/<context>/` in this directory. The unprivileged
+   FUSE contexts append `.<git-variant>` to the context directory. The workflow uses
    the default PR checkout, with credentials persistence off, and a second
-   read-only checkout of the pinned source at 1212656. The job gate pins the
-   reviewed PR event base separately, at the same SHA for this measurement.
+   read-only checkout of the pinned fixture source at
+   `3c90e6b042bea559064519db6fa073f4026c5c7a`. The job gate and `A1_PR_BASE`
+   in `records.py` separately pin the reviewed PR event base. Update that
+   literal in the active workflow, its template and `records.py` together
+   when preparing a packet against a new event base.
    Before the probe, the driver checks the event's repository and refs, the
    active workflow bytes, and the standard merge checkout. It checks the
    checkout against `GITHUB_SHA` and its two ordered parents against the PR
-   event's base and head.
+   event's base and head. Each job names the required-reviewer environment
+   `stage-a-282` and requires attempt 1. The current selected inventory is
+   the native unprivileged FUSE Git triplets. The core and legacy-C-runtime
+   jobs have no selections in this inventory and remain disabled.
 
    Freeze the selected manifests and their catalog receipts before finalizing
    the measurement commit. Once its exact head and workflow bytes are
@@ -52,7 +59,7 @@ identity and its digest are bound before any hosted measurement.
    hosted image build even for a container job. Independently verify that the
    merge commit's ordered parents match the approved event base and head.
 
-   Supply a JSON job receipt to `compare.py --a1-receipt`. Its fields are
+   Retain an independent JSON job receipt. Its fields are
    `context`, `image_version` and `provenance`. The latter contains the independently
    retained string fields `repository`, `pull_request`, `base`, `head`,
    `checkout`, `runner`, `architecture`, `job`, `step`,
@@ -60,10 +67,9 @@ identity and its digest are bound before any hosted measurement.
    Use `run-reviewed-manifests` for the step ID and `github-actions` for
    the operator. The comparator checks each observation against this same
    receipt and its catalog selection receipt. Retain the job receipt
-   independently of the three observations. The comparison output carries
-   the verified job receipt with the subruns. Each observation records its
-   own handling times and telemetry. Batch the inputs per run so each job
-   fits its deadline.
+   independently of the three observations. New held runs use the offline
+   collection procedure below with that same job receipt. Batch the inputs
+   per run so each job fits its deadline.
 3. For A6 put one selected manifest on a new read-only ISO as `manifest.json`.
    The frozen guest uses the qualified 6077db7 public workspace.
    Put the exact reviewed `guest-start.sh` at the root of the NoCloud ISO as
@@ -94,6 +100,48 @@ identity and its digest are bound before any hosted measurement.
    Use separate manifests for `push-nextest` and `push-rustdoc` in each venue.
    Each run checks both named bodies and publishes the observation for
    the entry selected by its manifest.
+
+## Offline A1 collection
+
+The runner writes bounded `STAGE_A_EVIDENCE=` JSON lines to the measurement
+step log. The checkout and `selection_used` lines precede fixture execution.
+The timeout wrapper writes `phase_start`, `phase_execution` and, for H2
+rustdoc, `deadline`. The named body supplies the `observed_utc` in
+`probe_emission`. The separate `runner_result` follows cleanup. The
+home-relative paths use a `$HOME` derivation with the synthetic suffix.
+
+On the independent intake workstation, retain the raw run API record,
+complete attempt-specific job pages, workflow bytes at the measured head,
+measurement-step logs and independent job receipts. Include the controller's
+frozen selection index, selection files, fixture manifest and their sources.
+Use a local archive with a `MANIFEST.json` whose `files` list gives each
+`archive_path`, `size` and `sha256`. Supply its independently retained SHA-256
+to the intake command.
+
+```sh
+python3 compare.py --si-l ARCHIVE MANIFEST_SHA256 REQUEST OUTPUT
+```
+
+Use a new `OUTPUT` directory inside `ARCHIVE`. The JSON `REQUEST` supplies
+references named `run_api`, `workflow_at_head`, `selection_index`,
+`frozen_manifest`, `method` (the reviewed `compare.py` bytes),
+`dispatch_receipt` and `selection_review`. Use null for unavailable dispatch
+and review receipts. Supply `jobs_pages` as the array of attempt listing
+references. Each entry in `jobs` has `job_api` (a JSON Pointer into one of
+those pages), `runner_log` (the archived step log or its line range in the
+job log), `hosted_job` (the independent job receipt), and the numeric
+`step_number`. References carry `path`, `member`, `locator` and `sha256`.
+ZIP references carry the enclosing archive's digest. Bind the source logs
+to the correct job and step when assembling the request. List each planned
+operation's `expected_outcomes` using `absent`, `denied` or `marker-match`.
+
+The command writes standalone `observation` and `intake_comparison` records
+and a `run_receipt.json` last. The receipt cites the SHA-256 of each file's
+exact bytes and accounts for planned and discovered phases. Preserve the
+original source bytes and add the new files to the next pinned archive.
+The held-run checkout and release checks use the archived primary
+checkout-step log and the controller's dispatch and release proof.
+The three-pair interface to `compare.py` still accepts the fixture receipts.
 
 ## Handling and context coverage
 

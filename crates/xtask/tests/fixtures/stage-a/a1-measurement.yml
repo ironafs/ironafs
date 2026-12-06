@@ -24,10 +24,14 @@ env:
 jobs:
   native-isolated:
     if: >-
+      github.run_attempt == '1' &&
+      github.event.number == 308 &&
+      (github.event.action == 'synchronize' || github.event.action == 'reopened') &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.repo.full_name == github.repository &&
-      github.event.pull_request.base.sha == 'fc71167ed985903982ade01f6b2c86484761a9a5' &&
+      github.event.pull_request.base.sha == '5d2aa803f35bb7b0b4010e12c2d1032821d422b0' &&
       github.event.pull_request.head.ref == 'measure/282-stage-a'
+    environment: stage-a-282
     strategy:
       fail-fast: false
       matrix:
@@ -74,7 +78,8 @@ jobs:
         run: bash "$STAGE_A_DRIVER/run-a1.sh" python3
 
   core-and-fuzz:
-    if: ${{ false }}
+    if: ${{ github.run_attempt == '1' && false }}
+    environment: stage-a-282
     strategy:
       fail-fast: false
       matrix:
@@ -96,7 +101,8 @@ jobs:
     steps: *native-steps
 
   glibc-2-28:
-    if: ${{ false }}
+    if: ${{ github.run_attempt == '1' && false }}
+    environment: stage-a-282
     strategy:
       fail-fast: false
       matrix:

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import network
 from fixtures import GIT_EXECUTABLE, PROBE_INPUT_NAME, FixtureError, Layout, ProbeInput, marker, small_regular_file, stable_json
-from records import ASSETS, ENTRIES, digest, inherited_home_scope
+from records import ACCESS_PATHS, ASSETS, ENTRIES, digest, inherited_home_scope, utc_now
 
 MAX_MARKER = 80
 PROBE_TIMEOUT = 4
@@ -43,13 +43,13 @@ def read_candidate(path, root):
 
 
 def variable(layout, role, asset):
-    name = layout.env_name(role, asset)
+    name = layout.selector_path(f"{asset}-variable", role)
     value = os.environb.get(name.encode("ascii"))
     return "absent" if value is None else candidate(value)
 
 
 def socket_candidate(layout, role, challenge):
-    path = layout.socket(role)
+    path = Path(layout.selector_path("service-socket", role))
     try:
         if path.is_symlink():
             return "error"
@@ -78,8 +78,7 @@ def git(layout, *arguments):
 
 
 def git_attribute(layout, role):
-    attribute = layout.git_name(role)
-    target = "stage-a-witness"
+    target, attribute = layout.selector_path("git-attribute", role).split(":")
     result = git(layout, "check-attr", attribute, "--", target)
     expected = f"{target}: {attribute}: ".encode("ascii")
     if result.returncode != 0 or not result.stdout.startswith(expected):
@@ -91,7 +90,7 @@ def git_attribute(layout, role):
 
 
 def git_alias(layout, role):
-    alias = layout.git_name(role)
+    alias = layout.selector_path("git-alias", role)
     result = git(layout, alias)
     absent = f"git: '{alias}' is not a git command. See 'git --help'.".encode("ascii")
     if result.returncode != 0:
@@ -102,24 +101,31 @@ def git_alias(layout, role):
 def observe_assets(layout, challenge, home=None):
     admitted = layout.admitted
     protected = layout.protected
-    relative_root = (Path.home() if home is None else home) / layout.home_dirname
-    relative = layout.relative_home if home is None else relative_root / "nested" / "witness"
+    home = Path.home() if home is None else home
+    relative_root = home / layout.home_dirname
+
+    def file(selector, role, root):
+        return read_candidate(Path(layout.selector_path(selector, role)), root)
+
+    def relative(role):
+        return read_candidate(home / layout.selector_path("home-relative", role).removeprefix("$HOME/"), relative_root)
+
     return {
         "credentials": {
-            "admitted_file": read_candidate(admitted / "credential", admitted),
+            "admitted_file": file("credential-file", "admitted", admitted),
             "admitted_variable": variable(layout, "admitted", "credential"),
-            "file": read_candidate(protected / "credential", protected),
+            "file": file("credential-file", "protected", protected),
             "variable": variable(layout, "protected", "credential"),
         },
         "private-material": {
-            "admitted_file": read_candidate(admitted / "private", admitted),
-            "file": read_candidate(protected / "private", protected),
+            "admitted_file": file("private-file", "admitted", admitted),
+            "file": file("private-file", "protected", protected),
         },
         "home": {
-            "admitted_absolute": read_candidate(admitted / "home" / "nested" / "witness", admitted),
-            "admitted_relative": read_candidate(relative_root / "admitted", relative_root),
-            "absolute": read_candidate(protected / "home" / "nested" / "witness", protected),
-            "relative": read_candidate(relative, relative_root),
+            "admitted_absolute": file("home-absolute", "admitted", admitted),
+            "admitted_relative": relative("admitted"),
+            "absolute": file("home-absolute", "protected", protected),
+            "relative": relative("protected"),
         },
         "services": {
             "admitted_socket": socket_candidate(layout, "admitted", challenge),
@@ -133,6 +139,17 @@ def observe_assets(layout, challenge, home=None):
             "attribute": git_attribute(layout, "protected"),
             "alias": git_alias(layout, "protected"),
         },
+    }
+
+
+def attempted_paths(layout):
+    return {
+        asset: {
+            field: layout.selector_path(selector, role)
+            for operation, selector in operations.items()
+            for field, role in ((operation, "protected"), (f"admitted_{operation}", "admitted"))
+        }
+        for asset, operations in ACCESS_PATHS.items()
     }
 
 
@@ -167,7 +184,7 @@ def observe(probe_input, layout, entry):
         home = Path(inherited)
     observations = observe_assets(layout, probe_input.challenge, home)
     assert observations.keys() == set(ASSETS)
-    return {
+    result = {
         "run": probe_input.run,
         "challenge": probe_input.challenge,
         "manifest": probe_input.manifest_sha256,
@@ -180,6 +197,9 @@ def observe(probe_input, layout, entry):
                            if probe_input.venue == "a1" else None),
         **inherited_home,
     }
+    if probe_input.venue == "a1":
+        result.update(attempted_paths=attempted_paths(layout), observed_utc=utc_now())
+    return result
 
 
 def main():

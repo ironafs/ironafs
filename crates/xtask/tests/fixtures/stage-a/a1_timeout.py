@@ -14,7 +14,8 @@ import sys
 import time
 from pathlib import Path
 
-from fixtures import FixtureError, match, small_regular_file
+from fixtures import FixtureError, emit_evidence, match, small_regular_file
+from records import evidence, utc_now
 
 CGROUP = Path("/sys/fs/cgroup")
 MANAGER = "/usr/bin/systemctl"
@@ -197,7 +198,7 @@ def prepare_gate(layout):
         raise FixtureError("could not prepare hosted containment gate")
 
 
-def launch_gated(argv, layout, env, timeout, log, group, ready):
+def launch_gated(argv, layout, env, timeout, log, group, ready, limit):
     gate = release = confirmation = None
     process = None
     released = False
@@ -222,9 +223,11 @@ def launch_gated(argv, layout, env, timeout, log, group, ready):
         released = True
         ready()
         os.write(release, b"1")
+        limit["applied"] = True
         try:
             return process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
+            limit["expired"] = True
             return 124
     finally:
         try:
@@ -249,14 +252,47 @@ def launch_gated(argv, layout, env, timeout, log, group, ready):
 
 
 def bounded_hosted(argv, layout, env, timeout, elevated=False, service=None):
+    manifest = layout.manifest
+    binding = {"subrun_id": manifest.run, "phase": manifest.phase}
+    rustdoc = manifest.entry == "rustdoc"
+    if rustdoc and (argv[:3] != ["cargo", "test", "--doc"] or timeout != 300 or elevated or service):
+        raise FixtureError("rustdoc requires the reviewed 300-second wait")
+    result = {"started_utc": None, "completed_utc": None, "status": "unknown", "exit_code": None}
+    limit = {"seconds": timeout, "applied": False, "expired": False}
+
+    def starting():
+        result["started_utc"] = utc_now()
+        emit_evidence(evidence("phase_start", **binding, started_utc=result["started_utc"]))
+
+    try:
+        status = wait_hosted(argv, layout, env, timeout, elevated, service, limit, starting)
+        state = "timeout" if limit["expired"] else "success" if status == 0 else "failure"
+        result.update(completed_utc=utc_now(), status=state, exit_code=status)
+        return status
+    except KeyboardInterrupt:
+        result["status"] = "cancelled"
+        raise
+    except (ValueError, OSError, subprocess.SubprocessError):
+        result["status"] = "timeout" if limit["expired"] else "failure"
+        raise
+    finally:
+        if rustdoc:
+            emit_evidence(evidence("deadline", **binding, **limit))
+        emit_evidence(evidence("phase_execution", **binding, **result))
+
+
+def wait_hosted(argv, layout, env, timeout, elevated, service, limit, starting):
     with (layout.root / "handling.log").open("xb") as log:
         if elevated:
-            return bounded_elevated(argv, layout, env, timeout, log, service)
+            return bounded_elevated(argv, layout, env, timeout, log, service, limit, starting)
+        starting()
         process = subprocess.Popen(argv, cwd=layout.work, env=env, stdout=log, stderr=subprocess.STDOUT,
                                    start_new_session=True)
+        limit["applied"] = True
         try:
             status = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
+            limit["expired"] = True
             reap_group(process)
             # Nextest can put its tests in separate groups. Reaping its
             # launcher alone after a timeout cannot certify they all exited.
@@ -270,7 +306,7 @@ def bounded_hosted(argv, layout, env, timeout, elevated=False, service=None):
         raise FixtureError("hosted handling retained a live process group")
 
 
-def bounded_elevated(argv, layout, env, timeout, log, service):
+def bounded_elevated(argv, layout, env, timeout, log, service, limit, starting):
     group = current_cgroup("self") / owned_name()
     service_cgroup = CGROUP / "system.slice" / service if service else None
     if service:
@@ -291,12 +327,15 @@ def bounded_elevated(argv, layout, env, timeout, log, service):
     def ready():
         nonlocal release_attempted
         release_attempted = True
+        starting()
 
     try:
-        status = launch_gated(argv, layout, env, timeout, log, group, ready)
+        status = launch_gated(argv, layout, env, timeout, log, group, ready, limit)
     finally:
         if service and release_attempted:
             status = confirm_service_stop(service, service_cgroup, status)
+            if status == 124:
+                limit["expired"] = True
     return status
 
 

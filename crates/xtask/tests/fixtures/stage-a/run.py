@@ -5,7 +5,6 @@
 
 import argparse
 from contextlib import nullcontext
-from datetime import datetime, timezone
 import os
 import pwd
 import shutil
@@ -18,15 +17,16 @@ from controls import (
     select, selected_env_arguments, selected_environment, selected_fixture_variables, selected_lookup_environment,
 )
 from fixtures import (
-    GIT_EXECUTABLE, FixtureError, Layout, Manifest, ProbeInput, match, read_json, small_regular_file, stable_json,
-    write_new,
+    GIT_EXECUTABLE, FixtureError, Layout, Manifest, ProbeInput, emit_evidence, match, read_json,
+    small_regular_file, stable_json, write_new,
 )
 from fuse_context import PRIVILEGES, compile_test, isolated_test, mount_kind, selected_case
 from instrument import install
+from probe import attempted_paths
 from records import (
-    A1_PR_BASE, A1_STEP, A1_TARGET_CONTEXTS, ASSETS, HOME_PROBE_FIELDS, SCHEMA, checked_a1_job, checked_a1_result,
-    checked_assets, checked_fields, checked_handling, checked_home_fields, digest, encode, hosted_fields,
-    inherited_home_scope,
+    A1_PR_BASE, A1_STEP, A1_TARGET_CONTEXTS, ACCESS_PATHS, ASSETS, COMMIT, HOME_PROBE_FIELDS, SCHEMA,
+    checked_a1_job, checked_a1_result, checked_assets, checked_fields, checked_handling, checked_home_fields,
+    digest, encode, evidence, hosted_fields, inherited_home_scope, utc_key, utc_now,
 )
 
 A6_BASE = Path("/opt/ironafs-a6")
@@ -262,7 +262,8 @@ def observation(layout, entry):
         "venue": manifest.venue, "context": manifest.context, "entry": entry,
     }
     home_fields = HOME_PROBE_FIELDS if inherited_home_scope(manifest.venue, manifest.phase, manifest.context) else {}
-    if data.keys() != {*requirement, "assets", "network", "hosted_context", *home_fields} or any(
+    hosted = {"observed_utc", "attempted_paths"} if manifest.venue == "a1" else set()
+    if data.keys() != {*requirement, "assets", "network", "hosted_context", *home_fields, *hosted} or any(
             data[key] != value for key, value in requirement.items()):
         raise FixtureError("observation identity mismatch")
     if home_fields:
@@ -276,6 +277,9 @@ def observation(layout, entry):
         if data["network"] is not None:
             raise FixtureError("unexpected hosted network probe")
         checked_fields(data["hosted_context"], hosted_fields(manifest.context))
+        utc_key(data["observed_utc"])
+        if data["attempted_paths"] != attempted_paths(layout):
+            raise FixtureError("unexpected synthetic operation path")
     return data
 
 
@@ -308,9 +312,29 @@ def payload_digest(repository):
     return digest(stable_json(entries))
 
 
-def hosted_job(manifest, repository):
+def checkout_identity(repository, github_sha, base, proposed):
+    checkout = head(repository)
+    if not match(checkout, COMMIT) or checkout != github_sha:
+        raise FixtureError("hosted merge checkout mismatch")
+    # A shallow checkout still has the ordered headers of the commit object.
+    commit = command(
+        [GIT_EXECUTABLE, "--no-replace-objects", "-c", f"safe.directory={repository}", "cat-file", "commit", checkout],
+        repository, capture_output=True,
+    ).stdout
+    headers = commit.split(b"\n\n", 1)[0].splitlines()
+    trees = [line[5:].decode("ascii") for line in headers if line.startswith(b"tree ")]
+    parents = [line[7:].decode("ascii") for line in headers if line.startswith(b"parent ")]
+    if len(trees) != 1 or not match(trees[0], COMMIT):
+        raise FixtureError("invalid hosted merge tree")
+    if len(parents) != 2 or not all(match(parent, COMMIT) for parent in parents) or parents != [base, proposed]:
+        raise FixtureError("hosted merge parents differ from the event base and head")
+    return {"github_sha": github_sha, "checkout_sha": checkout, "checkout_tree": trees[0], "checkout_parents": parents}
+
+
+def hosted_job(manifest, repository, manifest_path):
     env = os.environ
     if (env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_EVENT_NAME") != "pull_request"
+            or env.get("GITHUB_RUN_ATTEMPT") != "1"
             or env.get("RUNNER_ENVIRONMENT") != "github-hosted"
             or env.get("IRONAFS_STAGE_A_CONTEXT") != manifest.context
             or Path(__file__).resolve() != repository / A1_DRIVER_PATH / "run.py"):
@@ -321,42 +345,86 @@ def hosted_job(manifest, repository):
     base, proposed = pull["base"], pull["head"]
     name = env["GITHUB_REPOSITORY"]
     ref = f"refs/pull/{number}/merge"
-    if (type(number) is not int or number <= 0 or pull["number"] != number or env["GITHUB_REF"] != ref
+    if (type(number) is not int or number != 308 or pull["number"] != number or env["GITHUB_REF"] != ref
+            or event["action"] not in ("synchronize", "reopened")
             or env["GITHUB_WORKFLOW_REF"] != f"{name}/{A1_WORKFLOW_PATH}@{ref}"
             or event["repository"]["full_name"] != name
             or base["repo"]["full_name"] != name or proposed["repo"]["full_name"] != name
             or base["ref"] != "main" or proposed["ref"] != "measure/282-stage-a" or base["sha"] != A1_PR_BASE
             or proposed["sha"] != env["IRONAFS_STAGE_A_HEAD"]):
         raise FixtureError("unexpected hosted pull_request event")
-    checkout = head(repository)
-    if checkout != env["GITHUB_SHA"]:
-        raise FixtureError("hosted merge checkout mismatch")
-    # Read raw parents, which remain in the commit with the standard shallow checkout.
-    commit = command([GIT_EXECUTABLE, "-c", f"safe.directory={repository}", "cat-file", "commit", "HEAD"],
-                     repository, capture_output=True).stdout
-    headers = commit.split(b"\n\n", 1)[0].splitlines()
-    parents = [line.removeprefix(b"parent ").decode("ascii") for line in headers if line.startswith(b"parent ")]
-    if parents != [base["sha"], proposed["sha"]]:
-        raise FixtureError("hosted merge parents differ from the event base and head")
+    checkout = checkout_identity(repository, env["GITHUB_SHA"], base["sha"], proposed["sha"])
     architecture = os.uname().machine
     if architecture != {"X64": "x86_64", "ARM64": "aarch64"}.get(env["RUNNER_ARCH"]):
         raise FixtureError("hosted runner and handling architecture differ")
     job = {
         "repository": name, "pull_request": str(number), "base": base["sha"], "head": proposed["sha"],
-        "checkout": checkout, "runner": env["IRONAFS_STAGE_A_RUNNER"],
+        "checkout": checkout["checkout_sha"], "runner": env["IRONAFS_STAGE_A_RUNNER"],
         "architecture": architecture, "job": env["GITHUB_JOB"], "run_id": env["GITHUB_RUN_ID"],
         "attempt": env["GITHUB_RUN_ATTEMPT"], "step": A1_STEP, "payload_sha256": payload_digest(repository),
         "initiator": env["GITHUB_TRIGGERING_ACTOR"], "operator": "github-actions",
     }
     checked_a1_job(job, manifest.context)
+    emit_evidence(evidence(
+        "checkout", subrun_id=manifest.run, phase=manifest.phase, provenance=job, **checkout,
+        event={"name": "pull_request", "action": event["action"], "repository": name, "pull_request": number,
+               "head_ref": proposed["ref"], "base_ref": base["ref"], "head_repository": proposed["repo"]["full_name"],
+               "base_repository": base["repo"]["full_name"], "pr_head": proposed["sha"],
+               "event_base": base["sha"], "workflow_ref": env["GITHUB_WORKFLOW_REF"]},
+    ))
+    for selection in selection_used(Layout(manifest), manifest_path, job["runner"]):
+        emit_evidence(selection)
     return job
+
+
+def selection_used(layout, path, runner):
+    manifest = layout.manifest
+    source = Path(__file__).resolve().parent
+    directory = Path("selected") / runner
+    context = manifest.context
+    if context in {"fuse-unprivileged-gnu", "fuse-unprivileged-musl"}:
+        directory /= f"{context}.{manifest.git_variant}"
+        if path.name != f"{manifest.phase}.json":
+            raise FixtureError("selected file does not match its phase")
+    else:
+        directory /= context
+    if path.parent != source / directory or digest(small_regular_file(path, 8192)) != manifest.sha256:
+        raise FixtureError("selected input does not match the reviewed manifest")
+    baseline = context in (*A1_TARGET_CONTEXTS, "workspace")
+    body = {
+        "nextest": "stage_a_observes_nextest_context",
+        "rustdoc": ("stage_a_observes_rustdoc_context" if context == "workspace"
+                    else "stage_a_observes_target_rustdoc_context"),
+    }.get(manifest.entry, manifest.entry)
+    if mount_kind(context) is not None:
+        body = selected_case(context)
+    return [evidence(
+        "selection_used",
+        planned_phase_key={"identity": {"kind": "baseline" if baseline else "isolated",
+                                        "key": [runner, context, manifest.entry, manifest.git_variant, asset]},
+                           "phase": manifest.phase, "subrun_id": manifest.run},
+        entry_point=manifest.entry, body_id=body,
+        selected_inputs=[{"role": "manifest", "source": {
+            "path": (A1_DRIVER_PATH / directory / path.name).as_posix(), "member": "", "locator": "",
+            "sha256": manifest.sha256,
+        }}],
+        operations=[{"selector": selector, "operation": operation, "role": role,
+                     "planned_path": layout.selector_path(selector, lookup)}
+                    for operation, selector in paths.items()
+                    for role, lookup in (("protected", "protected"), ("witness", "admitted"))],
+    ) for asset, paths in ACCESS_PATHS.items()]
+
+
+def publish_probe(data, phase):
+    probe = {key: value for key, value in data.items() if key not in ("home_inspection", "handling_invocation")}
+    emit_evidence(evidence("probe_emission", subrun_id=data["run"], phase=phase, observation=probe))
 
 
 def publish_a1(data, status, job, start, stop, phase):
     provenance = {**job, "started_utc": start, "finished_utc": stop}
     result = {**data, "status": status, "provenance": provenance}
     checked_a1_result(result, phase)
-    sys.stdout.buffer.write(stable_json(result))
+    emit_evidence(evidence("runner_result", subrun_id=data["run"], phase=phase, result=result))
 
 
 def measure(layout, manifest_path, base_repository, hosted=None):
@@ -383,7 +451,7 @@ def measure(layout, manifest_path, base_repository, hosted=None):
         if kind == "restricted-v6":
             login_home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
         stage_relative = not inspect_inherited_home and kind not in NAMESPACE_V6ONLY | ROOT_WITNESS_KINDS
-    start = datetime.now(timezone.utc).isoformat()
+    start = utc_now()
     workload = hosted.handling() if hosted is not None else nullcontext()
     with select(layout, login_home=login_home, stage_relative=stage_relative), workload:
         if mount_kind(manifest.context) in PRIVILEGES:
@@ -398,7 +466,7 @@ def measure(layout, manifest_path, base_repository, hosted=None):
                     result["home_inspection"]["after"] = inspect_home(layout)
         else:
             status = scoped_handling(layout)
-    stop = datetime.now(timezone.utc).isoformat()
+    stop = utc_now()
     if status < 0:
         status = 128 - status
     required = {"push-nextest", "push-rustdoc"} if manifest.entry.startswith("push-") else {manifest.entry}
@@ -418,10 +486,11 @@ def execute(manifest_path, repository, base_repository):
     if manifest.venue == "a1":
         from a1_timeout import HostedRunRoot
 
-        job = hosted_job(manifest, repository)
+        job = hosted_job(manifest, repository, manifest_path)
         elevated = context_kind(manifest.context) in A1_ELEVATED_KINDS
         with HostedRunRoot(layout, elevated) as hosted:
             data, status, start, stop = measure(layout, manifest_path, base_repository, hosted)
+            publish_probe(data, manifest.phase)
         publish_a1(data, status, job, start, stop, manifest.phase)
     else:
         if not A6_EVIDENCE.is_block_device():

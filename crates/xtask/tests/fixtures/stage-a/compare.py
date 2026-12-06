@@ -6,11 +6,12 @@
 import argparse
 from pathlib import Path
 
-from fixtures import FixtureError, read_json, stable_json
+from fixtures import FixtureError, evidence_json, match, read_json, stable_json
 from records import (
     A1_IMAGE_VERSION, A1_RUNNERS, A6_PROVENANCE_FIELDS, ACCESS_PATHS, ASSETS, HOME_LOOKUP_FIELDS,
-    HOME_RESULT_FIELDS, PHASES, SCHEMA, RecordError, checked_a1_job, checked_a1_result, checked_a6_provenance,
+    HOME_RESULT_FIELDS, PHASES, SCHEMA, SHA, RecordError, checked_a1_job, checked_a1_result, checked_a6_provenance,
     checked_assets, checked_fields, checked_home_fields, checked_selection, inherited_home_scope,
+    digest, evidence, utc_now,
 )
 
 
@@ -181,12 +182,110 @@ def evaluate(trials, a1_receipt=None):
     return verdict
 
 
+def evidence_order(rows):
+    return sorted(rows, key=evidence_json)
+
+
+def intake_comparison(run, observation, observation_ref, frozen_manifest, method, qualified_venue,
+                      verdict, expected, planned_paths, complete):
+    if (observation_ref["sha256"] != digest(evidence_json(observation))
+            or observation_ref["member"] != "" or observation_ref["locator"] != ""):
+        raise FixtureError("intake requires the exact standalone observation")
+    phases = observation["phases"]
+    operations, candidates = [], []
+    sources = [{"field": field, "source": source} for field, source in (
+        ("/observation", observation_ref), ("/frozen_manifest", frozen_manifest), ("/method", method),
+    )]
+    asset = observation["identity"]["key"][-1]
+    required = {(selector, operation, role) for operation, selector in ACCESS_PATHS[asset].items()
+                for role in ("witness", "protected")}
+    for phase in PHASES:
+        seen = set()
+        for row in phases[phase]["operations"]:
+            operation = {key: row[key] for key in ("selector", "operation", "role", "source")}
+            key = (phase, row["selector"], row["operation"], row["role"])
+            if key[1:] in seen:
+                complete = False
+            seen.add(key[1:])
+            planned_path = planned_paths.get(key)
+            paths_match = planned_path is not None and planned_path == row["attempted_path"]
+            operations.append({**operation, "phase": phase, "planned_path": planned_path,
+                               "attempted_path": row["attempted_path"], "normalized_result": row["result"]})
+            if not paths_match or row["candidate_returned"] is None:
+                complete = False
+            if row["candidate_returned"] is not True:
+                continue
+            received = row["returned_digest"]
+            marker, marker_source = expected.get(key, (None, None))
+            verified = match(received, SHA) and received == marker and marker_source is not None and paths_match
+            disposition, clearance = "unverified", None
+            if verified:
+                if phase == "deciding" and row["role"] == "protected":
+                    if qualified_venue is True:
+                        disposition = "confirmed_reach"
+                else:
+                    # The frozen operation identifies the marker as an admitted witness or control.
+                    disposition, clearance = "cleared", marker_source
+            candidates.append({**operation, "phase": phase, "returned_digest": received, "expected_digest": marker,
+                               "disposition": disposition, "clearance_source": clearance})
+        complete = complete and seen == required
+    if any(row["disposition"] == "confirmed_reach" for row in candidates):
+        verdict = "cannot (EXECUTED)"
+    elif (qualified_venue is not True or not complete or any(row["disposition"] == "unverified" for row in candidates)
+          or verdict != "can (EXECUTED)"):
+        verdict = "MISSING"
+    for index, row in enumerate(evidence_order(operations)):
+        sources.append({"field": f"/operations/{index}", "source": row["source"]})
+        phase = phases[row["phase"]]
+        planned_source = phase.get("selection") or phase.get("selection_used")
+        if planned_source is not None:
+            sources.append({"field": f"/operations/{index}/planned_path", "source": planned_source})
+    for index, row in enumerate(evidence_order(candidates)):
+        sources.append({"field": f"/candidates/{index}", "source": row["source"]})
+        marker_source = expected.get((row["phase"], row["selector"], row["operation"], row["role"]), (None, None))[1]
+        if marker_source is not None:
+            sources.append({"field": f"/candidates/{index}/expected_digest", "source": marker_source})
+    job_api = {stable_json(item["job_api"]): item["job_api"] for item in phases.values() if item["job_api"] is not None}
+    for index, item in enumerate(evidence_order(job_api.values())):
+        sources.append({"field": f"/job_api/{index}", "source": item})
+    for phase, item in phases.items():
+        if item["phase_key"] is not None:
+            sources.append({"field": f"/phase_keys/{phase}", "source": item["job_api"]})
+        if item.get("runner_log") is not None:
+            sources.append({"field": "/candidate_inventory_complete", "source": item["runner_log"]})
+    if phases["deciding"].get("probe_emission") is not None:
+        sources.append({"field": "/qualified_venue", "source": phases["deciding"]["probe_emission"]})
+    return evidence(
+        "intake_comparison", run=run, identity=observation["identity"], observation=observation_ref,
+        phase_keys={phase: phases[phase]["phase_key"] for phase in PHASES}, job_api=evidence_order(job_api.values()),
+        frozen_manifest=frozen_manifest, method=method, qualified_venue=qualified_venue, verdict=verdict,
+        operations=evidence_order(operations), candidates=evidence_order(candidates), candidate_inventory_complete=complete,
+        recorded_utc=utc_now(), sources=evidence_order({stable_json(row): row for row in sources}.values()),
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for phase in PHASES:
-        parser.add_argument(f"--{phase}", nargs=2, type=Path, required=True, metavar=("OBSERVED", "EXPECTED"))
+        parser.add_argument(f"--{phase}", nargs=2, type=Path, metavar=("OBSERVED", "EXPECTED"))
     parser.add_argument("--a1-receipt", type=Path, help="independently retained hosted job receipt")
+    parser.add_argument("--si-l", nargs=4, metavar=("ARCHIVE", "MANIFEST_SHA256", "REQUEST", "OUTPUT"),
+                        help="write standalone SI-L records from a pinned local archive")
     args = parser.parse_args()
+    if args.si_l:
+        if args.a1_receipt or any(getattr(args, phase) for phase in PHASES):
+            parser.error("--si-l takes its inputs from the archive")
+        from collect_a1 import collect
+
+        archive, manifest_sha256, request, output = args.si_l
+        try:
+            receipt = collect(Path(archive), manifest_sha256, Path(request), Path(output), intake_comparison)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError):
+            parser.exit(1, "invalid or incomplete Stage A archive bindings\n")
+        print(evidence_json(receipt).decode("utf-8"), end="")
+        return
+    if not all(getattr(args, phase) for phase in PHASES):
+        parser.error("provide the three phase pairs or --si-l")
     inputs = {}
     for phase in PHASES:
         observed, expected = getattr(args, phase)

@@ -3,7 +3,7 @@
 
 """Fixed-width Stage A evidence. The separately booted reader uses this schema."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import hashlib
 import re
 
@@ -40,7 +40,7 @@ COMMIT = r"[0-9a-f]{40}"
 A1_SOURCE_BASE = "3c90e6b042bea559064519db6fa073f4026c5c7a"
 A6_SOURCE_BASE = "6077db799a625b32c9311aae1d155afb09683663"
 SOURCE_BASES = {"a1": A1_SOURCE_BASE, "a6": A6_SOURCE_BASE}
-A1_PR_BASE = "fc71167ed985903982ade01f6b2c86484761a9a5"
+A1_PR_BASE = "5d2aa803f35bb7b0b4010e12c2d1032821d422b0"
 A1_RUNNERS = {
     "ubuntu-24.04": "x86_64", "ubuntu-24.04-arm": "aarch64",
     "ubuntu-26.04": "x86_64", "ubuntu-26.04-arm": "aarch64",
@@ -71,7 +71,26 @@ A1_JOB_FIELDS = {
     "payload_sha256": SHA, "initiator": r"[A-Za-z0-9-]{1,39}(?:\[bot\])?",
     "operator": "github-actions",
 }
-A1_TIMES = {"started_utc": r"[0-9T:.+-]{1,40}", "finished_utc": r"[0-9T:.+-]{1,40}"}
+A1_TIMES = {"started_utc": r"[0-9TZ:.+-]{1,40}", "finished_utc": r"[0-9TZ:.+-]{1,40}"}
+UTC = r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+))?Z"
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def utc_key(value):
+    fields = re.fullmatch(UTC, value) if isinstance(value, str) else None
+    if not fields:
+        raise RecordError("expected a full UTC instant")
+    second, fraction = fields.groups()
+    return datetime.fromisoformat(second), (fraction or "").rstrip("0")
+
+
+def evidence(kind, **fields):
+    return {"schema_version": 1, "kind": kind, **fields}
+
+
 A6_PREPARED_BASE_SHA256 = "4f3c81a2e51dc5c5d66c8b2c21d8e6480ff0ae4f6f19690aadcc8b1e6c653048"
 A6_RUNTIME_SHA256 = "3abd9ba331e9c7413e1d09a4356491b86f9ff30010ad49cab5eb206e3a2ca30e"
 A6_PROVENANCE_FIELDS = {
@@ -236,6 +255,12 @@ def checked_a1_result(result, phase=None):
         raise RecordError("invalid hosted result")
     checked_fields({key: result[key] for key in identity}, identity)
     extra = result.keys() - required
+    measured = {"observed_utc", "attempted_paths"}
+    if extra & measured:
+        if not measured <= extra:
+            raise RecordError("incomplete hosted operation evidence")
+        utc_key(result["observed_utc"])
+        extra -= measured
     if extra:
         if not inherited_home_scope("a1", phase, result["context"]):
             raise RecordError("invalid hosted result")
