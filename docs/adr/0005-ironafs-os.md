@@ -17,6 +17,7 @@ Amended 2026-12-05 (#246): point 2, each implemented site's fuzz
 classification. Partly superseded by
 [ADR 0008](0008-os-validator-fuzz-targets.md) (accepted 2026-12-05,
 point 6.5's list of validators that require fuzz targets).
+Amended 2026-12-05 (#180): point 2, the row clauses and sheets 19 and 20.
 
 ## Context
 
@@ -229,7 +230,7 @@ point 6.5's list of validators that require fuzz targets).
   | Windows | pipe security | `FILE_APPEND_DATA` and `FILE_CREATE_PIPE_INSTANCE` are the same bit, so `FILE_GENERIC_WRITE` must not be granted; with no descriptor the default grants read to Everyone and the anonymous account | [Named Pipe Security and Access Rights](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights); CONFIRMED 2026-11-20 (same) |
   | Windows | `ImpersonateNamedPipeClient` | impersonates "the security context of the last message read from the pipe"; error 1368, `ERROR_CANNOT_IMPERSONATE`: "Unable to impersonate using a named pipe until data has been read from that pipe"; on failure "no client requests should be executed" | [ImpersonateNamedPipeClient](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-impersonatenamedpipeclient), [System Error Codes 1300-1699](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1300-1699-); CONFIRMED 2026-11-20 (same, and a second family's check) |
   | Windows | token classes | `TokenUser`; `TOKEN_STATISTICS.AuthenticationId`, "an LUID assigned to the session this token represents"; `TokenLinkedToken` returns a handle that must be closed; at `SecurityAnonymous` the server "cannot impersonate or identify the client" | [TOKEN_INFORMATION_CLASS](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ne-winnt-token_information_class), [TOKEN_STATISTICS](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-token_statistics), [Impersonation Levels](https://learn.microsoft.com/en-us/windows/win32/secauthz/impersonation-levels); CONFIRMED 2026-11-20 (same) |
-  | Windows | `GetNamedPipeServerProcessId`, `GetNamedPipeClientProcessId` | return a process id; a process id alone proves nothing, and it can be reused before a handle to the process is opened | [GetNamedPipeServerProcessId](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getnamedpipeserverprocessid), [Process Handles and Identifiers](https://learn.microsoft.com/en-us/windows/win32/procthread/process-handles-and-identifiers); CONFIRMED 2026-11-20 (same) |
+  | Windows | `GetNamedPipeServerProcessId` | returns a process id; a process id alone proves nothing, and it can be reused before a handle to the process is opened | [GetNamedPipeServerProcessId](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getnamedpipeserverprocessid), [Process Handles and Identifiers](https://learn.microsoft.com/en-us/windows/win32/procthread/process-handles-and-identifiers); CONFIRMED 2026-11-20 (same) |
   | Windows | overlapped I/O and `CancelIoEx` | an overlapped operation's `OVERLAPPED` structure and buffer must stay valid until the operation completes, a cancelled one included | [Synchronous and Overlapped I/O](https://learn.microsoft.com/en-us/windows/win32/ipc/synchronous-and-overlapped-input-and-output), [CancelIoEx](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex); cited by a second family's check, not read here: UNVERIFIED |
 
   `OpenThreadToken`, `RevertToSelf`, `GetTokenInformation`,
@@ -463,11 +464,12 @@ cells.
 
 - **Targets.** `targets` selects groups from point 5.3. `linux_gnu`
   and `linux_musl` each select their two triples, `linux` selects both
-  groups, `macos` and `windows` select their own triples, and `all`
-  selects the whole list. `withheld` names a group that stays
-  approved-only under the named sheet. The inventory gives one status
-  for each applicable or explicitly withheld triple, within that
-  domain. Row 14 is applicable on GNU and withheld on musl.
+  groups. `macos` and `windows` select the triples point 5.3 lists
+  for them (one and two respectively). `all` selects the whole list.
+  `withheld` names a group that stays approved-only under the named
+  sheet. The inventory gives one status for each applicable or
+  explicitly withheld triple within that domain. Row 14 is applicable
+  on GNU and withheld on musl.
 - **Foreign items, calls and restrictions.** `decl` names one foreign
   item and gives its C signature where stated here. Point 5 applies to
   every declaration. `callback` names an exact local Rust function and
@@ -523,10 +525,9 @@ implementation statuses and code observations are used. The check
 compares the observed code with the inventory and the implemented
 code with the table. Every required item and operation must be found,
 and every item and operation found must be allowed on that target.
-An approved-only target has no implementation. The checker
-specification gives the full grammar, source proof forms and named
-proof definitions, including the evidence required for each. The
-sheets and the ABI and platform checks still apply.
+An approved-only target has no implementation. Point 2 and its sheets
+govern the requirements. The checker's own specification serves only
+to implement them. The ABI and platform checks still apply.
 
 `pending` names a known prerequisite for implementation. The settled
 clauses still apply. Row 18's completion family, its calls and its
@@ -2503,10 +2504,11 @@ decision and a change to this point (point 7).
    reviewed by a non-author family before code, the code reviewed, a
    security review, and the reviewer given this ADR's table to check the
    change against. A change elsewhere in the crate takes its own class.
-7. **The inventory is checked.** A machine-readable copy of this ADR's
-   table (site ids, block counts, and the "Foreign item" and "Linked
-   from" columns), kept in the crate, holds every row of the table and
-   is checked against it by review, so the copy matches the full table.
+7. **The inventory is checked.** A machine-readable copy kept in the
+   crate holds every row's site id and five text cells ("Targets",
+   "Foreign items, calls and restrictions", "Link", "Declarations"
+   and "Site counts"). The inventory check compares the five cells
+   with the table exactly, as point 2 requires.
    `cargo xtask check` compares the code with the copy: the site ids,
    the `unsafe` blocks and `unsafe impl`s found in the crate, and each
    `extern` block's item names, link names and library, per target,
