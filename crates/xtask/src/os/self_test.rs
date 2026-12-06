@@ -15,7 +15,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::allowlist::{CRATE_ROOT_GUARD_SPAN, Cfg, allowlist_range, guard_of};
-use super::gaps;
 use super::gate::{self, BUILD_SCRIPT};
 use super::inventory::Inventory;
 use super::pin::{self, Pinned};
@@ -29,6 +28,8 @@ use crate::metadata::{self, Workspace};
 use crate::pure::toolchain_targets;
 use crate::rust_source::tokens_with_strings;
 use crate::{Command, Error, fixture};
+
+pub(super) mod clauses;
 
 const CHECK: &str = "check-os";
 
@@ -520,7 +521,7 @@ pub(super) fn run(
             .to_owned(),
     )?;
 
-    gap_cases(inventory, compiled, output)?;
+    let clauses = clauses::run(root, &originals, &adr, inventory, compiled, output)?;
 
     let mut emptied = compiled.clone();
     for files in emptied.values_mut() {
@@ -576,7 +577,7 @@ pub(super) fn run(
         format!(
             "check-os --self-test: the crate's own files passed and {} planted cases failed as \
              planted",
-            CASES.len() + 5 + TARGET_CASES + musl + cases
+            CASES.len() + 5 + TARGET_CASES + musl + cases + clauses
         ),
     )
 }
@@ -692,60 +693,6 @@ fn paired_write_case(
     } else {
         Err(failure(CASE, &found))
     }
-}
-
-/// The pinned list of gaps against the gaps this tree's copy has: it
-/// passes as committed; without its first entry the gap fails as unpinned;
-/// with an entry that is no gap the entry fails as stale.
-fn gap_cases(
-    inventory: &Inventory,
-    compiled: &BTreeMap<String, BTreeSet<PathBuf>>,
-    output: &mut impl Write,
-) -> Result<(), Error> {
-    const CASE: &str = "the pinned list of gaps";
-    let found = super::unchecked(inventory, compiled);
-    let built: BTreeSet<&str> = compiled.keys().map(String::as_str).collect();
-    let clean = gaps::problems(&found, gaps::PINNED, &built);
-    if !clean.is_empty() {
-        return Err(Error::self_test(CHECK, CASE, clean));
-    }
-    let without_first = gaps::PINNED.get(1..).unwrap_or_default();
-    let unpinned = gaps::problems(&found, without_first, &built);
-    let caught = !unpinned.is_empty()
-        && unpinned
-            .iter()
-            .all(|problem| problem.contains("which the pinned list of gaps does not hold"));
-    if !caught {
-        return Err(Error::self_test(
-            CHECK,
-            "a gap the pinned list does not hold",
-            unpinned,
-        ));
-    }
-    let mut stale = gaps::PINNED.to_vec();
-    stale.push(gaps::Gap {
-        row: "linux-clock",
-        clause: "proof(already_established)",
-        reason: super::binding::EVIDENCE,
-        targets: super::ALLOWLIST,
-    });
-    let stale_found = gaps::problems(&found, &stale, &built);
-    let caught = !stale_found.is_empty()
-        && stale_found.iter().all(|problem| {
-            problem.contains("`proof(already_established)`") && problem.contains("no longer a gap")
-        });
-    if !caught {
-        return Err(Error::self_test(
-            CHECK,
-            "a pinned entry that is no longer a gap",
-            stale_found,
-        ));
-    }
-    writeln!(
-        output,
-        "caught: a gap the pinned list does not hold, and a pinned entry that is no longer a gap"
-    )
-    .map_err(Error::io("report check-os self-test"))
 }
 
 /// Whether `found` is non-empty and every violation is a binding of row
@@ -1474,6 +1421,17 @@ fn check_edited(
     inventory: &Inventory,
     compiled: &BTreeMap<String, BTreeSet<PathBuf>>,
 ) -> Result<Vec<Violation>, Error> {
+    let (files, compiled) = planted_files(originals, edits, compiled)?;
+    Ok(compare(inventory, &files, &compiled))
+}
+
+/// The crate's files with `edits` planted, scanned, and the compiled sets
+/// with the files the edits compile.
+fn planted_files(
+    originals: &BTreeMap<PathBuf, String>,
+    edits: &[Edit],
+    compiled: &BTreeMap<String, BTreeSet<PathBuf>>,
+) -> Result<(Vec<CrateFile>, super::Compiled), Error> {
     let mut texts = originals.clone();
     let mut compiled = compiled.clone();
     for edit in edits {
@@ -1517,7 +1475,7 @@ fn check_edited(
             text,
         });
     }
-    Ok(compare(inventory, &files, &compiled))
+    Ok((files, compiled))
 }
 
 /// Writes a small tree, `ironafs-os` and another crate, and proves the

@@ -7,159 +7,23 @@
 //! the notify group set, with the regression plan's departures planted in
 //! it. The sources are fixtures (`tests/fixtures/os/`), never compiled.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use super::super::inventory::{
-    Block, BlockKind, Code, ExternBlock, Inventory, Row, Status, adr_rows, problems,
+use super::super::inventory::{Status, parse, problems};
+use super::super::self_test::clauses::{
+    FixturePlant, HISTORICAL, SETTLED, adr_cells, fixture, record_of, row23_problems,
 };
-use super::super::scan::{ExternItem, SiteKind, place_of, scan};
-use super::super::{CrateFile, Violation, compare};
-use crate::rust_source::tokens_with_strings;
 
-const LINUX: &str = "x86_64-unknown-linux-gnu";
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
 
 fn repository(path: &str) -> String {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    std::fs::read_to_string(root.join(path)).unwrap()
+    std::fs::read_to_string(root().join(path)).unwrap()
 }
 
-/// Row 23's five cells as the repository's ADR writes them.
-fn adr_cells() -> [String; 5] {
-    adr_rows(&repository("docs/adr/0005-ironafs-os.md"))
-        .into_iter()
-        .find(|row| row.id == "linux-rtnetlink")
-        .unwrap()
-        .columns
-}
-
-/// The fixture contract: the ADR's row with the notify group set settled
-/// (no `pending`, and the bound socket's groups zero or the exact union).
-fn settled_cells() -> [String; 5] {
-    let mut cells = adr_cells();
-    cells[0] = cells[0].replace(", `pending(netlink_group_set)`", "");
-    cells[1] = cells[1].replace(
-        "`pointee(bind, 1, fields(nl_family, AF_NETLINK))`",
-        "`pointee(bind, 1, fields(nl_family, AF_NETLINK, nl_groups, one_of(0, bits(RTMGRP_LINK, \
-         RTMGRP_IPV4_IFADDR))))`",
-    );
-    assert_ne!(cells, adr_cells());
-    cells
-}
-
-/// The fixture's files at the crate paths they stand for, `plants`
-/// (file, from, to) applied.
-fn fixture(dir: &str, files: &[(&str, &str)], plants: &[(&str, &str, &str)]) -> Vec<CrateFile> {
-    files
-        .iter()
-        .map(|(fixture, path)| {
-            let mut text = repository(&format!("crates/xtask/tests/fixtures/os/{dir}/{fixture}"));
-            for (file, from, to) in plants {
-                if file == path {
-                    assert!(text.contains(from), "the plant changed nothing: {from}");
-                    text = text.replacen(from, to, 1);
-                }
-            }
-            let path = PathBuf::from(path);
-            let scan = scan(&tokens_with_strings(&text).unwrap(), place_of(&path));
-            CrateFile { path, text, scan }
-        })
-        .collect()
-}
-
-/// A record of exactly the sites the files hold, so the comparison of
-/// code with the copy passes and only the clauses can fail.
-fn record(files: &[CrateFile]) -> Code {
-    let mut extern_blocks = Vec::new();
-    let mut blocks = Vec::new();
-    for site in files.iter().flat_map(|file| &file.scan.sites) {
-        match &site.kind {
-            SiteKind::Extern { abi, link, items } => extern_blocks.push(ExternBlock {
-                abi: abi.clone(),
-                link: link.clone(),
-                items: items
-                    .iter()
-                    .map(|item| ExternItem {
-                        name: item.name.clone(),
-                        safe: item.safe,
-                    })
-                    .collect(),
-            }),
-            SiteKind::Block {
-                operation,
-                arguments,
-            } => blocks.push(Block {
-                kind: if operation.ends_with("from_raw_fd") {
-                    BlockKind::Adopt
-                } else {
-                    BlockKind::Call
-                },
-                operation: operation.clone(),
-                arguments: arguments.clone(),
-            }),
-            SiteKind::Impl { .. } | SiteKind::StandInFn => {}
-        }
-    }
-    Code {
-        module: "linux_rtnetlink".to_owned(),
-        headers: Vec::new(),
-        defines: Vec::new(),
-        expressions: Vec::new(),
-        qualified: Vec::new(),
-        extern_blocks,
-        blocks,
-        impls: Vec::new(),
-        structs: Vec::new(),
-        constants: Vec::new(),
-        aliases: Vec::new(),
-        stand_in: None,
-    }
-}
-
-/// The clause problems the comparison finds for row 23 on Linux.
-fn clause_problems(cells: [String; 5], files: &[CrateFile]) -> Vec<String> {
-    let inventory = Inventory {
-        rows: vec![Row {
-            number: "23".to_owned(),
-            id: "linux-rtnetlink".to_owned(),
-            columns: cells,
-            status: BTreeMap::from([(LINUX.to_owned(), Status::Implemented)]),
-            code: Some(record(files)),
-        }],
-    };
-    let read: BTreeSet<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
-    let found = compare(
-        &inventory,
-        files,
-        &BTreeMap::from([(LINUX.to_owned(), read)]),
-    );
-    let mut what = Vec::new();
-    for violation in found {
-        match violation {
-            Violation::Binding {
-                target,
-                id,
-                what: problem,
-            } if target == LINUX && id == "linux-rtnetlink" => {
-                what.push(problem);
-            }
-            other => panic!("not a clause problem: {other}"),
-        }
-    }
-    what
-}
-
-const SETTLED: &[(&str, &str)] = &[
-    ("linux_rtnetlink.rs.txt", "src/linux_rtnetlink.rs"),
-    ("abi.rs.txt", "src/linux_rtnetlink/abi.rs"),
-];
-
-fn settled(plants: &[(&str, &str, &str)]) -> Vec<String> {
-    let files = fixture("rtnetlink-settled", SETTLED, plants);
-    // The fixture's record states its own C facts.
-    let mut problems = clause_problems(settled_cells(), &files);
-    problems.retain(|problem| !problem.contains("which no ABI assertion of the row proves here"));
-    problems
+fn settled(plants: &[FixturePlant]) -> Vec<String> {
+    super::super::self_test::clauses::settled(&root(), plants).unwrap()
 }
 
 #[test]
@@ -169,10 +33,9 @@ fn a_conforming_route_monitor_meets_the_settled_row() {
 
 #[test]
 fn the_real_adr_s_pending_group_set_refuses_the_same_source() {
-    let files = fixture("rtnetlink-settled", SETTLED, &[]);
+    let files = fixture(&root(), "rtnetlink-settled", SETTLED, &[]).unwrap();
     let adr = repository("docs/adr/0005-ironafs-os.md");
-    let mut inventory =
-        super::super::inventory::parse(&repository("crates/ironafs-os/sites.json")).unwrap();
+    let mut inventory = parse(&repository("crates/ironafs-os/sites.json")).unwrap();
     let row = inventory
         .rows
         .iter_mut()
@@ -181,11 +44,25 @@ fn the_real_adr_s_pending_group_set_refuses_the_same_source() {
     for status in row.status.values_mut() {
         *status = Status::Implemented;
     }
-    row.code = Some(record(&files));
+    let mut code = inventory
+        .rows
+        .iter()
+        .find(|row| row.id == "linux-clock")
+        .and_then(|row| row.code.clone())
+        .unwrap();
+    "linux_rtnetlink".clone_into(&mut code.module);
+    code.headers.clear();
+    let row = inventory
+        .rows
+        .iter_mut()
+        .find(|row| row.id == "linux-rtnetlink")
+        .unwrap();
+    row.code = Some(record_of("linux-rtnetlink", &code, &files));
     let found = problems(&inventory, &adr);
     assert!(
         found.iter().any(|problem| problem.contains(
-            "linux-rtnetlink: implemented on x86_64-unknown-linux-gnu, but `pending(netlink_group_set)` leaves a prerequisite open"
+            "linux-rtnetlink: implemented on x86_64-unknown-linux-gnu, but \
+             `pending(netlink_group_set)` leaves a prerequisite open"
         )),
         "{found:?}"
     );
@@ -193,10 +70,7 @@ fn the_real_adr_s_pending_group_set_refuses_the_same_source() {
 
 /// The regression plan's departures planted in the conforming source:
 /// name, plants, and a phrase the problems must include.
-/// One planted source change: file, from, to.
-type Plant = (&'static str, &'static str, &'static str);
-
-const DEPARTURES: &[(&str, &[Plant], &str)] = &[
+const DEPARTURES: &[(&str, &[FixturePlant], &str)] = &[
     (
         "an excluded extra flag",
         &[(
@@ -318,17 +192,8 @@ fn each_departure_from_the_settled_row_is_named() {
 
 #[test]
 fn the_historical_route_monitor_misses_two_calls_and_both_flags() {
-    let files = fixture(
-        "rtnetlink-bcd0495",
-        &[
-            ("linux_rtnetlink.rs.txt", "src/linux_rtnetlink.rs"),
-            ("abi.rs.txt", "src/linux_rtnetlink/abi.rs"),
-            ("abi/foreign.rs.txt", "src/linux_rtnetlink/abi/foreign.rs"),
-            ("abi/gnu.rs.txt", "src/linux_rtnetlink/abi/gnu.rs"),
-        ],
-        &[],
-    );
-    let found = clause_problems(adr_cells(), &files);
+    let files = fixture(&root(), "rtnetlink-bcd0495", HISTORICAL, &[]).unwrap();
+    let found = row23_problems(adr_cells(&root()).unwrap(), &files).unwrap();
     for expected in [
         "does not declare `eventfd`, which the row requires here",
         "does not declare `poll`, which the row requires here",
