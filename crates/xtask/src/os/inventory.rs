@@ -594,7 +594,7 @@ fn validate_headers(headers: &[String]) -> Result<(), String> {
 }
 
 /// The trimmed cells of a Markdown table line, or nothing if it is not one.
-fn split_cells(line: &str) -> Vec<String> {
+pub(crate) fn split_cells(line: &str) -> Vec<String> {
     let Some(inner) = line
         .strip_prefix('|')
         .and_then(|rest| rest.strip_suffix('|'))

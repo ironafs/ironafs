@@ -1746,7 +1746,8 @@ decoder that chooses the default arm before validating `shade` would
 accept R9b and must fail that case's exact kind and offset assertion.
 
 The shared target's largest declared message cap is `test.every` at
-256 bytes. Its bound is `cap 256` in `fuzz/decoders.tsv` (pending #45).
+256 bytes. Its bound is `cap 256` in `fuzz/decoders.tsv`, enforced by
+`check-fuzz-manifest` and `xtask fuzz`.
 Its boundary seeds under `fuzz/seeds/ironafs-xdr_decode/` are
 `every-message-cap` (R10a) and `every-message-cap-plus-one` (R12a).
 The prefix is a synthetic value of IronAFS's `every` test type. It uses the

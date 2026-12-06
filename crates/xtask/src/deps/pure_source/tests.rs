@@ -240,8 +240,7 @@ fn member(root: &Path, name: &str, files: &[(&str, &str)]) -> Member {
 }
 
 fn workspace(name: &str, members: impl FnOnce(&Path) -> Vec<Member>) -> Workspace {
-    let root = std::env::temp_dir().join(format!("ironafs-xtask-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = crate::fixture::test_dir(&format!("pure-source-{name}")).unwrap();
     Workspace {
         target_dir: root.join("target"),
         members: members(&root),
@@ -348,6 +347,7 @@ fn scan_fails_ironafs_client_without_a_library_or_with_unreadable_source() {
             Violation::NoLibrary("ironafs-client".into()),
         ]
     );
+    fs::remove_dir_all(&broken.root).unwrap();
 
     let unreadable = workspace("client-unreadable", |root| {
         vec![member(
@@ -462,4 +462,27 @@ fn scan_fails_ironafs_client_with_no_library_source() {
     assert_eq!(violations, [Violation::NoSource("ironafs-client".into())]);
     assert_eq!(scanned, [] as [PathBuf; 0]);
     fs::remove_dir_all(&workspace.root).unwrap();
+}
+
+#[test]
+fn gates_every_test_module_keeps_its_recorded_result_on_each_form() {
+    for (source, expected) in [
+        ("#[cfg(test)] mod tests;", true),
+        ("#![cfg(test)] mod tests;", false),
+        ("#[r#cfg(test)] mod tests;", true),
+        ("#[cfg(r#test)] mod tests;", true),
+        ("#[cfg(any(test))] mod tests;", false),
+        ("#[cfg(any(test, feature = \"x\"))] mod tests;", false),
+        ("#[cfg(test)] pub mod tests;", false),
+        ("#[allow(x)] #[cfg(test)] mod tests;", true),
+        ("#[cfg(test)] #[allow(x)] mod tests;", false),
+        ("#[cfg(test)] mod tests {}", true),
+        ("fn f() {}", false),
+    ] {
+        assert_eq!(
+            gates_every_test_module(&tokens(source).unwrap()),
+            expected,
+            "{source}"
+        );
+    }
 }

@@ -8,6 +8,7 @@
 //! and the cell name.
 
 mod cell_name;
+mod cell_name_invariants;
 mod invariants;
 mod seed_replay;
 mod syntax;

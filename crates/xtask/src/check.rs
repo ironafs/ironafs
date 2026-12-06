@@ -42,6 +42,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         crate::bans::run(self_test, output)?;
         crate::deps::run(self_test, output)?;
         crate::fuzz_deny::run(self_test, output)?;
+        crate::fuzz::manifest::run(self_test, output)?;
         crate::grants::run(self_test, output)?;
         crate::pure::run(self_test, output)?;
         crate::seams::run(self_test, output)?;

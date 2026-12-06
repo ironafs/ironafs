@@ -60,6 +60,7 @@ version = "0.0.0"
 dependencies = [
  "ironafs-config",
  "ironafs-fuse",
+ "ironafs-vfs",
  "ironafs-xdr",
  "libfuzzer-sys",
 ]

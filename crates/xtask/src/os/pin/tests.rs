@@ -60,8 +60,7 @@ fn pin_cargo_names_the_pinned_compiler_and_no_wrapper() {
 
 #[test]
 fn has_target_looks_for_the_target_s_library_in_the_pinned_sysroot() {
-    let sysroot = std::env::temp_dir().join(format!("ironafs-xtask-pin-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&sysroot);
+    let sysroot = crate::fixture::test_dir("os-pin").unwrap();
     std::fs::create_dir_all(sysroot.join("bin")).unwrap();
     std::fs::create_dir_all(sysroot.join("lib/rustlib/x86_64-unknown-linux-musl/lib")).unwrap();
     let pinned = Pinned {

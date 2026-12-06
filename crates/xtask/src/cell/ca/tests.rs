@@ -10,17 +10,13 @@ use super::{
 };
 use ironafs_test_support::{Property, Source};
 
-use crate::cell::definition::{CaPin, Definition, Digest, parse};
+use crate::cell::definition::{CaPin, Digest};
 use crate::cell::index::parse_packages;
+use crate::cell::runtime::tests::committed_definition;
 use crate::cell::{archive, install};
 
-/// The committed pin file, parsed.
-fn committed() -> Definition {
-    parse(include_str!("../../../cell/pins.txt")).unwrap()
-}
-
 fn pin() -> CaPin {
-    committed().ca
+    committed_definition().ca
 }
 
 fn small_pin() -> CaPin {
@@ -130,7 +126,7 @@ fn check_index_refuses_a_record_other_than_pinned() {
 
 #[test]
 fn apt_options_scope_the_bundle_to_the_snapshot_host() {
-    let definition = committed();
+    let definition = committed_definition();
 
     assert_eq!(
         apt_options(&definition),

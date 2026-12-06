@@ -13,31 +13,26 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::archive::tests::{
-    AMD64_PACKAGES, amd64_index, fixture_definition, md5_of, packages, script_cold_start,
-    script_synthetic_trust, script_trust, trust_results,
+    AMD64_PACKAGES, amd64_index, base_image, fixture_definition, md5_of, packages,
+    script_cold_start, script_synthetic_trust, script_trust, trust_results,
 };
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin, hex_bytes, parse};
 use crate::cell::index::parse_packages;
 use crate::cell::index::tests::any_digest;
 use crate::cell::install::PACKAGE_LIMIT;
 use crate::cell::runtime::Ran;
-use crate::cell::runtime::tests::{FakeRun, failed, ok};
-use crate::cell::state::{RunDir, State, teardown};
+use crate::cell::runtime::tests::{
+    FakeRun, committed, failed, no_such_image, ok, os, run_dir, without_lines,
+};
+use crate::cell::state::{State, teardown};
+use crate::files::tests::{Fault, Faults};
 
-const PINS: &str = include_str!("../../../cell/pins.txt");
 const SNAPSHOT: &str = "https://snapshot.debian.org/archive/debian/20261120T023438Z";
-const AMD64: &str = include_str!("../../../tests/fixtures/cell/print-uris-amd64.txt");
-const ARM64: &str = include_str!("../../../tests/fixtures/cell/print-uris-arm64.txt");
-
-fn run_dir(name: &str) -> (std::path::PathBuf, RunDir) {
-    let target = std::env::temp_dir().join(format!(
-        "ironafs-xtask-cell-pin-{name}-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&target);
-    let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
-    (target, dir)
-}
+/// The fixture closure, as apt prints it for each architecture.
+pub(in crate::cell) const AMD64: &str =
+    include_str!("../../../tests/fixtures/cell/print-uris-amd64.txt");
+pub(in crate::cell) const ARM64: &str =
+    include_str!("../../../tests/fixtures/cell/print-uris-arm64.txt");
 
 /// The arm64 lines in reverse order, so the output's order is the sort's.
 fn arm64_reversed() -> String {
@@ -65,7 +60,12 @@ fn as_md5(text: &str, md5: impl Fn(usize) -> bool) -> String {
 
 /// Scripts a clean prepare of both builders against the fixture snapshot,
 /// then the two print steps' results.
-fn script_pin(run: &mut FakeRun, definition: &Definition, amd64: Ran, arm64: Ran) {
+pub(in crate::cell) fn script_pin(
+    run: &mut FakeRun,
+    definition: &Definition,
+    amd64: Ran,
+    arm64: Ran,
+) {
     for (arch, printed) in [(Arch::Amd64, amd64), (Arch::Arm64, arm64)] {
         script_cold_start(run);
         script_trust(run, definition, arch);
@@ -79,7 +79,7 @@ fn script_pin(run: &mut FakeRun, definition: &Definition, amd64: Ran, arm64: Ran
 #[track_caller]
 fn pin_once(name: &str, amd64: &str, arm64: &str) -> String {
     let definition = fixture_definition();
-    let (target, dir) = run_dir(name);
+    let (target, dir) = run_dir("pin", name);
     let mut run = FakeRun::strict();
     script_pin(
         &mut run,
@@ -98,9 +98,7 @@ fn pin_once(name: &str, amd64: &str, arm64: &str) -> String {
 
 /// The committed pin file with its package lines removed.
 fn without_packages() -> String {
-    PINS.lines()
-        .filter(|line| !line.starts_with("package "))
-        .fold(String::new(), |text, line| text + line + "\n")
+    without_lines(&committed(), "package ")
 }
 
 #[test]
@@ -316,7 +314,7 @@ fn resolve_the_ca_package_is_refused_though_the_index_lists_it() {
 #[test]
 fn pin_closure_holding_the_ca_package_is_refused_before_rendering() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("bootstrap");
+    let (target, dir) = run_dir("pin", "bootstrap");
     let mut run = FakeRun::default();
     let with_ca = format!("{AMD64}{}", ca_row());
     script_pin(
@@ -591,7 +589,7 @@ fn script_shared_package(run: &mut FakeRun, definition: &Definition, size: u64) 
 #[test]
 fn pin_resolves_an_architecture_independent_package_once_as_all() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("shared");
+    let (target, dir) = run_dir("pin", "shared");
     let mut run = FakeRun::strict();
     let sha256 = script_shared_package(&mut run, &definition, 2000);
 
@@ -627,7 +625,7 @@ fn pin_resolves_an_architecture_independent_package_once_as_all() {
 #[test]
 fn pin_package_at_the_package_limit_is_pinned() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("at-limit");
+    let (target, dir) = run_dir("pin", "at-limit");
     let mut run = FakeRun::strict();
     let sha256 = script_shared_package(&mut run, &definition, PACKAGE_LIMIT);
 
@@ -648,7 +646,7 @@ fn pin_package_at_the_package_limit_is_pinned() {
 #[test]
 fn pin_package_over_the_package_limit_is_refused_naming_its_size_and_the_limit() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("over-limit");
+    let (target, dir) = run_dir("pin", "over-limit");
     let mut run = FakeRun::strict();
     let size = PACKAGE_LIMIT + 1;
     script_shared_package(&mut run, &definition, size);
@@ -670,7 +668,7 @@ fn pin_package_over_the_package_limit_is_refused_naming_its_size_and_the_limit()
 #[test]
 fn pin_print_warning_on_stderr_with_a_zero_exit_is_refused() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("stderr");
+    let (target, dir) = run_dir("pin", "stderr");
     let mut run = FakeRun::default();
     let mut warned = ok(AMD64.as_bytes());
     warned.stderr = b"W: Some packages could not be authenticated\n".to_vec();
@@ -692,7 +690,7 @@ fn pin_print_warning_on_stderr_with_a_zero_exit_is_refused() {
 #[test]
 fn pin_print_failure_is_a_failed_step() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("print-fails");
+    let (target, dir) = run_dir("pin", "print-fails");
     let mut run = FakeRun::default();
     script_pin(
         &mut run,
@@ -715,7 +713,7 @@ fn pin_print_failure_is_a_failed_step() {
 #[test]
 fn pin_print_output_not_utf8_reports_its_line() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("not-utf8");
+    let (target, dir) = run_dir("pin", "not-utf8");
     let mut run = FakeRun::default();
     let output = [AMD64.as_bytes(), b"'\xff'\n"].concat();
     script_pin(&mut run, &definition, ok(&output), ok(ARM64.as_bytes()));
@@ -738,7 +736,7 @@ fn pin_output_is_sorted_and_stable() {
     assert_eq!(first, second);
     // The fixtures hold exactly the committed closure, so the committed
     // file is reproduced byte for byte.
-    assert_eq!(first, PINS);
+    assert_eq!(first, committed());
 }
 
 #[test]
@@ -750,14 +748,14 @@ fn pin_md5_rows_resolve_to_the_same_pins() {
         &as_md5(ARM64, |index| index % 2 == 1),
     );
 
-    assert_eq!(md5, PINS);
-    assert_eq!(mixed, PINS);
+    assert_eq!(md5, committed());
+    assert_eq!(mixed, committed());
 }
 
 #[test]
 fn pin_checks_the_archive_signature_before_resolving() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("signature");
+    let (target, dir) = run_dir("pin", "signature");
     let mut run = FakeRun::strict();
     script_cold_start(&mut run);
     for (name, ran) in trust_results(&definition, Arch::Amd64) {
@@ -787,7 +785,7 @@ fn pin_checks_the_archive_signature_before_resolving() {
 #[test]
 fn pin_teardown_removes_its_builders_and_only_the_base_it_pulled() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("teardown");
+    let (target, dir) = run_dir("pin", "teardown");
     let mut run = FakeRun::strict();
     // The engine already holds the amd64 base, and not the arm64 one.
     run.script("inspect base image", ok(b"linux/amd64\n"));
@@ -803,22 +801,16 @@ fn pin_teardown_removes_its_builders_and_only_the_base_it_pulled() {
     pin(&mut run, &definition, &dir, &mut state).unwrap();
     teardown(&mut run, &dir, &State::load(&dir).unwrap()).unwrap();
 
-    let removals: Vec<Vec<&str>> = run
-        .steps
-        .iter()
-        .filter(|step| step.name.starts_with("remove "))
-        .map(|step| step.args.iter().map(|arg| arg.to_str().unwrap()).collect())
-        .collect();
     assert_eq!(
-        removals,
+        run.removals(),
         [
-            vec!["rm", "-f", "ironafs-cell-r1-pin-arm64"],
-            vec!["rm", "-f", "ironafs-cell-r1-pin-amd64"],
-            vec![
+            os(&["rm", "-f", "ironafs-cell-r1-pin-arm64"]),
+            os(&["rm", "-f", "ironafs-cell-r1-pin-amd64"]),
+            os(&[
                 "rmi",
                 "docker.io/library/debian@sha256:\
                  e529717ccc8118a0b9d38525f2b4e78cf150dbe470ad60d733c7c0023cabc3b0"
-            ],
+            ]),
         ]
     );
     assert_eq!(run.unused(), Vec::<&str>::new());
@@ -829,7 +821,7 @@ fn pin_teardown_removes_its_builders_and_only_the_base_it_pulled() {
 #[test]
 fn render_keeps_every_other_line_and_places_packages_once() {
     let definition = fixture_definition();
-    let text = PINS.replace(
+    let text = committed().replace(
         "cell test.ironafs.invalid",
         "# a note\ncell test.ironafs.invalid",
     );
@@ -843,7 +835,10 @@ fn render_keeps_every_other_line_and_places_packages_once() {
 fn render_with_no_package_lines_appends_them() {
     let definition = fixture_definition();
 
-    assert_eq!(render(&without_packages(), &definition.packages), PINS);
+    assert_eq!(
+        render(&without_packages(), &definition.packages),
+        committed()
+    );
 }
 
 #[test]
@@ -891,7 +886,7 @@ fn render_writes_every_line_it_keeps_with_a_newline_ending() {
     let terminated = format!("{}# last\n", without_packages());
     let unterminated = format!("{}# last", without_packages());
 
-    assert_eq!(render(&crlf, &definition.packages), PINS);
+    assert_eq!(render(&crlf, &definition.packages), committed());
     assert_eq!(
         render(&unterminated, &definition.packages),
         render(&terminated, &definition.packages)
@@ -1009,4 +1004,94 @@ fn parse_print_uris_any_text_gives_rows_or_a_refusal() {
                 }
             },
         );
+}
+
+/// Pins the fixture definition with the run's `nth` state write failing
+/// its rename, after scripting the amd64 builder and `arm64` for the arm64
+/// one. Returns the result, the engine, the record and the saved state
+/// file's text, all before any teardown.
+fn pin_with_unpublished_record(
+    name: &str,
+    nth: usize,
+    arm64: &[&'static str],
+) -> (
+    Result<Vec<PackagePin>, Failure>,
+    FakeRun,
+    State<Faults>,
+    String,
+) {
+    let definition = fixture_definition();
+    let (target, dir) = run_dir("pin", name);
+    let mut run = FakeRun::strict();
+    script_cold_start(&mut run);
+    script_trust(&mut run, &definition, Arch::Amd64);
+    run.script("apt-get print uris", ok(AMD64.as_bytes()));
+    run.script("inspect base image", no_such_image());
+    run.script_ok(arm64);
+    let mut state = State::with_staging(Faults::new().fail(nth, Fault::Rename));
+
+    let result = pin(&mut run, &definition, &dir, &mut state);
+
+    let saved = fs::read_to_string(dir.root.join("state.txt")).unwrap();
+    assert_eq!(State::load(&dir).unwrap(), state);
+    assert_eq!(
+        result,
+        Err(Failure::Io {
+            operation: "write the cell state file",
+            path: dir.root.join("state.txt"),
+            error: "planted staging failure".to_owned(),
+        })
+    );
+    fs::remove_dir_all(&target).unwrap();
+    (result, run, state, saved)
+}
+
+#[test]
+fn pin_unpublished_arm64_pull_record_leaves_memory_and_saved_state_at_the_amd64_records() {
+    let definition = fixture_definition();
+
+    let (_, run, _, saved) = pin_with_unpublished_record("unpublished-pull", 3, &[]);
+
+    assert_eq!(
+        saved,
+        format!(
+            "pulled {}\ncontainer ironafs-cell-r1-pin-amd64\n",
+            base_image(&definition, Arch::Amd64)
+        )
+    );
+    assert_eq!(
+        run.names()
+            .iter()
+            .filter(|name| **name == "pull image")
+            .count(),
+        1
+    );
+    assert_eq!(run.names().last(), Some(&"inspect base image"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
+}
+
+#[test]
+fn pin_unpublished_arm64_container_record_leaves_memory_and_saved_state_with_the_arm64_base() {
+    let definition = fixture_definition();
+
+    let (_, run, _, saved) =
+        pin_with_unpublished_record("unpublished-container", 4, &["pull image"]);
+
+    assert_eq!(
+        saved,
+        format!(
+            "pulled {}\ncontainer ironafs-cell-r1-pin-amd64\npulled {}\n",
+            base_image(&definition, Arch::Amd64),
+            base_image(&definition, Arch::Arm64)
+        )
+    );
+    assert_eq!(
+        run.names()
+            .iter()
+            .filter(|name| **name == "start builder")
+            .count(),
+        1
+    );
+    assert_eq!(run.names().last(), Some(&"pull image"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
 }

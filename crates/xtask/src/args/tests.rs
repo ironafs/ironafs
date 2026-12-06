@@ -110,6 +110,14 @@ fn parse_routes_rule_checks_with_and_without_self_test() {
             Task::CheckFuzzDeny { self_test: true },
         ),
         (
+            &["check-fuzz-manifest"][..],
+            Task::CheckFuzzManifest { self_test: false },
+        ),
+        (
+            &["check-fuzz-manifest", "--self-test"][..],
+            Task::CheckFuzzManifest { self_test: true },
+        ),
+        (
             &["check-grants"][..],
             Task::CheckGrants { self_test: false },
         ),
@@ -153,6 +161,10 @@ fn parse_routes_rule_checks_with_and_without_self_test() {
         ),
         (
             &["check-fuzz-deny", "--all"][..],
+            UsageError::UnexpectedArgument("--all".into()),
+        ),
+        (
+            &["check-fuzz-manifest", "--all"][..],
             UsageError::UnexpectedArgument("--all".into()),
         ),
         (

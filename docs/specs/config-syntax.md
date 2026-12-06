@@ -430,15 +430,15 @@ parsed document only, not the raw input: a comment's characters are left
 to the rejection tests of §10.3. Its seeds include the line cap at its
 value and one above. Its checks are the property tests' own, from
 `crates/ironafs-config/tests/it/invariants.rs`. Its whole-file bound is
-`cap 262144` in `fuzz/decoders.tsv` (pending #45). Today an integration
-test builds the files at the cap and one above. Track the 262,144- and
+`cap 262144` in `fuzz/decoders.tsv`, enforced by `check-fuzz-manifest`
+and `xtask fuzz`. Today an integration test builds the files at the cap and one above. Track the 262,144- and
 262,145-byte fixtures as seeds under D9 (testing.md, 5.2.1), accepting
 their cost in the repository and on each replay and scheduled run.
 
 `ironafs-config_cell_name` is added by #249. It passes arbitrary bytes to
 the constructor of §5.7. Its raw-input bound is `cap 254` in
-`fuzz/decoders.tsv` (pending #45), allowing 253 bytes for the name and
-one for the final dot. #75 adds the scheduled job for both targets.
+`fuzz/decoders.tsv`, enforced by `check-fuzz-manifest` and `xtask fuzz`,
+allowing 253 bytes for the name and one for the final dot. #75 adds the scheduled job for both targets.
 
 ### 10.5 Acceptance cases
 

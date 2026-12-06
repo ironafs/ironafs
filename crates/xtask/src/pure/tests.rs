@@ -121,6 +121,9 @@ fn root_no_std_wants_the_unconditional_inner_attribute_at_the_start() {
     assert_eq!(root("macro_rules! m { () => { #![no_std] } }\n"), None);
     assert_eq!(root("#![no_std, no_main]\n"), None);
     assert_eq!(root("#![no_std\n"), None);
+    // An attribute whose delimiters cross closes nothing: the list ends
+    // there, and a `#![no_std]` inside it is not one of the root's.
+    assert_eq!(root("#![a(] #![no_std] )]\n"), None);
     assert_eq!(root(""), None);
 }
 
@@ -386,8 +389,7 @@ fn library_names_refuse_a_hash_that_does_not_open_an_attribute() {
 #[cfg(unix)]
 #[test]
 fn package_files_list_every_file_and_follow_no_link() {
-    let root = std::env::temp_dir().join(format!("ironafs-xtask-package-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = crate::fixture::test_dir("pure-package").unwrap();
     for path in [
         "ext.rs",
         "src/lib.rs",
@@ -434,8 +436,7 @@ fn first_error_prefers_the_compiler_s_own_line() {
 
 #[test]
 fn config_files_skip_the_target_directory_git_and_nested_checkouts() {
-    let root = std::env::temp_dir().join(format!("ironafs-xtask-configs-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = crate::fixture::test_dir("pure-configs").unwrap();
     for (path, contents) in [
         (".cargo/config.toml", ""),
         ("crates/a/.cargo/config", ""),

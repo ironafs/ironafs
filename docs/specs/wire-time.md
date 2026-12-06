@@ -96,15 +96,18 @@ refusal:
 > 4. **A failure never looks like success:** never an empty or short
 >    listing, zero bytes or a made-up attribute.
 
-ADR 0004, O40, point 2 (**Working**):
+ADR 0004, O40, point 2 (**Working**), as amended on 2026-11-21
+([ADR 0004](../adr/0004-architecture.md), "Review"):
 
-> 2. Server times are converted at receipt. Clock skew is detected and warned
->    about.
+> 2. Server times are converted at receipt. Skew against a fileserver is
+>    measured only from a call whose reply time field is qualified under
+>    N31; then an absolute skew above 60 seconds is warned about (O12,
+>    point 2). Without such a call the skew is "not measured", and no
+>    value is shown.
 
-The second sentence of O40, point 2, is amended for M2a by issue #53
-(proposed, not yet accepted): a fileserver's time is used only from a
-call qualified under N31, otherwise "not measured". The keepalive
-specification (S2) rests on that amendment, and so does row WT5 here.
+The keepalive specification (S2) carries the skew rule, and row WT5 here
+is the field it reads once its gate passes (S2, 5.7, point 1). The
+amendment is not evidence for WT5's layout, which stays MISSING (5.1.1).
 
 ADR 0004, N31, points 1 and 2 (**Firm**); point 2 partly superseded by
 [ADR 0007](../adr/0007-fuse-sources-not-read.md), decision 3, for the
@@ -174,13 +177,14 @@ is broken.
    promise's expiry in a reply and again in a break, and a fileserver's
    own time in the keepalive's reply. M2a converts three of them, the two
    modification times and the reply's expiry; the break's expiry is never
-   read, and the server's time is defined but not read in M2a. It sends
+   read, and the server's time is defined but not read until the
+   keepalive specification's gate passes (S2, 5.7, point 1). It sends
    none.
 2. Only one of them feeds a deadline: the promise's expiry, which becomes
    a duration, cut to the callback specification's cap and counted on
    the boot clock from the request's send. The modification times are
-   attributes. The server's time is diagnostics only, and in M2a it is
-   not even read.
+   attributes. The server's time is diagnostics only, and it is not read
+   until that gate passes.
 3. Every conversion happens once, in one module of `ironafs-proto`,
    after the XDR decode, from the raw words, by the row's width,
    signedness, epoch and granularity. It never sign-extends by accident,
@@ -260,7 +264,7 @@ in 5.2.
 | WT2 | `WallTime`, as WT1 | as WT1: which of WT1 and WT2 a layer shows as the modification time is the contract specification's (#67) | no, as WT1 | as WT1 | as WT1 | as WT1 |
 | WT3 | a span, if the capture shows a span; if it shows a timestamp, `WallTime`, turned into a span as point 5 below says | the promise's lifetime: cut to `cb.promise.lifetime_max` and counted from the request's send on the boot clock (S1, 5.1.4 and section 6, point 5) `[ADR 0004 C26.2: Working]` | **yes, the only row that is.** The deadline is on the boot clock, counted from the boot instant of the request's send stamp. Wall time enters only if the expiry is a timestamp, and only to turn it into a span: the expiry minus the wall time of the same send stamp (5.3, point 5), which C37, point 1, allows for an AFS timestamp. No deadline is held or compared on wall time `[ADR 0004 C37.1: Working]` | point 6 below; a lifetime of 0 or less grants no promise (S1, 5.1.4) | no promise is granted (S1, 5.1.4: "A value the conversion cannot represent grants no promise"), and so for every failure of section 6, point 7; the reply's other values stand | S3's reply decoder calls `wire_time` for WT3 with the call's `Reply` send stamp (S7) at receipt (5.3, point 9), and hands S1 the converted span or the refusal, with the promise record's other words unread |
 | WT4 | not converted | none: a break only suspends, so nothing it carries can grant, extend or shorten a promise (S1, 5.1.3, point 1) | no | not read | none: the words are bounded by the message cap and not read | the callback service's request decoder (S1); never `wire_time` |
-| WT5 | `WallTime` | diagnostics only: the skew sample and its warning (S2, 5.7, points 3 and 4). In M2a it is not read: server time is "not measured" (S2, 5.7, point 1) | no: it never feeds a deadline, never raises or lowers trust, never sets the clock, and can only shorten a promise (S2, 5.7, points 5 and 6) `[ADR 0004 C37.6: Working]` | point 6 below | no sample is taken; `skew` keeps its last state; counted as `time_refused`; the reply stays valid (S2, 5.8) | the keepalive reply decoder (S2, 5.4), then `wire_time`, only once S2's gate has passed |
+| WT5 | `WallTime` | diagnostics only: the skew sample and its warning (S2, 5.7, points 3 and 4; ADR 0004, O12, point 2). It is read only once S2's gate has passed (S2, 5.7, point 1); until then server time is "not measured" and no value is shown (O40, point 2) | no: it never feeds a deadline, never raises or lowers trust, never sets the clock, and can only shorten a promise (S2, 5.7, points 5 and 6) `[ADR 0004 C37.6: Working]` | point 6 below | no sample is taken; `skew` keeps its last state; counted as `time_refused`; the reply stays valid (S2, 5.8) | the keepalive reply decoder (S2, 5.4), then `wire_time`, only once S2's gate has passed |
 
 ### 5.2 Fields that look like times, and reserved rows
 
@@ -339,9 +343,9 @@ specification's. Each is `[OWN]` under C38 unless it names its source.
    plus g); the sample is handed to the converter by S2, which owns its
    age test, and the converter reads no sample state itself (point 10).
    Then the callback specification cuts it to `cb.promise.lifetime_max`
-   (S1, section 6, point 5). In M2a no sample exists (S2, 5.7, point 1),
-   so no D is ever applied; section 13, Q3, states what that leaves and
-   Q4 the order of the steps.
+   (S1, section 6, point 5). While S2's gate is closed no sample exists
+   (S2, 5.7, point 1), so no D is applied; section 13, Q3, states what
+   that leaves and Q4 the order of the steps.
 6. **No era is guessed.** A 32-bit seconds field converts to exactly
    one instant, the one its row's signedness gives:
    - signed: 1901-12-13T20:45:52Z to 2038-01-19T03:14:07Z, for an epoch
@@ -505,9 +509,11 @@ Also checked, and found consistent:
   Both compare an AFS timestamp with the client's wall clock, which C37,
   point 1, allows ("only for AFS timestamps"); neither builds a deadline
   on wall time.
-- The second sentence of O40, point 2 (skew detected and warned about),
-  against S2's "not measured": S2 already records it as resting on the
-  amendment of issue #53, and leaves draft only after #53 is decided.
+- O40, point 2, as amended on 2026-11-21, against S2's gate: S2, 5.7,
+  point 1, reads a server's time only when the procedure, its reply's
+  time field and its availability without authentication are each
+  qualified under N31. That is O40's condition with two more, both
+  needed before any reply's time is read, so the two agree.
 - S1, S2 and S3 each name "#82" as the owner of the conversion and
   hand it raw words; none converts a time itself.
 
@@ -591,11 +597,11 @@ their content (ADR 0004, N5, point 2).
 
 | Threat | What stops it |
 |---|---|
-| A huge or far-future expiry that makes the client trust cached data for a long time | the span is cut to `cb.promise.lifetime_max` (S1, 5.1.4), so no expiry buys more than the cap. Not fully stopped if the expiry is a timestamp: read against a client clock that lags the server's, a promise can outlast the server's grant by the lag, within the cap; in M2a no skew sample exists to correct it (section 13, Q3) |
+| A huge or far-future expiry that makes the client trust cached data for a long time | the span is cut to `cb.promise.lifetime_max` (S1, 5.1.4), so no expiry buys more than the cap. Not fully stopped if the expiry is a timestamp: read against a client clock that lags the server's, a promise can outlast the server's grant by the lag, within the cap; while S2's gate is closed no skew sample exists to correct it (section 13, Q3) |
 | A negative, zero or wrapped expiry | no promise is granted; the file is revalidated (5.4, point 2) |
 | A value that wraps or sign-extends in conversion to look like a different time | explicit widening by the row's signedness, checked conversions, no `as` casts, no era guessing (5.3, points 3, 4 and 6) |
 | A lying modification time | it is an attribute only: never compared for cache validity, never incarnation evidence, never a deadline (5.1.2) |
-| A lying server time | diagnostics only, and not read in M2a (WT5; S2, 5.7) |
+| A lying server time | diagnostics only, and not read until S2's gate passes (WT5; S2, 5.7, point 1) |
 | A server time used to set or slew the client's clock | the client never sets the system clock `[ADR 0004 C37.6: Working]` |
 | A peer's Rx epoch read as its start time, to forge a restart | no specification reads an epoch as a time (5.2.1) |
 | A crash from a hostile value | no panic; checked arithmetic (sections 6 and 7); property tests over every word value (10.2) |
@@ -617,6 +623,7 @@ their content (ADR 0004, N5, point 2).
 | C38, point 5: tests at 2038, 2106, before 1970 and zero; simulator in 2039 and 2107 | section 10 | 10.1 to 10.5 |
 | C46, points 1 and 4: out of range; no made-up attribute | 5.1.2; section 7 | 10.5, T6 |
 | O40, point 2: converted at receipt | 5.3, point 9 | 10.5, T6 |
+| O40, point 2, as amended on 2026-11-21: a fileserver's time only from a qualified reply time field, otherwise "not measured" with no value | 5.1.1 and 5.1.2, WT5; S2, 5.7, point 1 | S2's KA16 (not measured) and KA19 (a qualified field read and warned on) |
 | N31, points 1 and 2 | every MISSING cell; section 12 | review; the capture-backed revision (Q1) |
 
 ## 10. Tests
@@ -734,9 +741,9 @@ From the working decisions this rests on:
 - ADR 0004, C46: "a layer's error mapping cannot express a contract
   error without losing what the user needs to act on it."
 - ADR 0004, O40: "the specification work for the file service (C6)
-  shows a server behaviour that contradicts a point here."
-- Issue #53 is accepted with words other than those quoted in section
-  1, or not accepted.
+  shows a server behaviour that contradicts a point here, or evidence
+  qualified under N31 establishes, or rules out, a fileserver call whose
+  reply carries the server's time" (as amended on 2026-11-21).
 
 This specification's own choices:
 
@@ -762,9 +769,9 @@ This specification's own choices:
 | S6 | DECISION | The volume incarnation specification, `volume-incarnation.md` (#78), draft of 2026-11-21: section 2 (point 3), 5.1.1, 5.7 (point 3) and 13 (Q2) | 5.1, 5.2 |
 | S7 | DECISION | The seams specification, `seams-and-scheduling.md` (#71), draft of 2026-11-21 (the seam types revision): 5.3, points 1 and 2 (`Stamp`, `Deadline`, `DeadlineError` and its three values, `FromAfterNow`'s rule), and 5.4 (`Reply` and its optional `first_sent`) | 2, 5.3, 5.5 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) row `[DES-019]`, recomputed on 2026-11-21; rows `[DES-051]` and `[DES-063]`, cited only for the reserved rows WR2 and WR4, as leads | 1, 5.2, 5.3, 10 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C3, C6, C26, C32, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O40 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N25, N31 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 5, 7, 8, 9, 11 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C3, C6, C26, C32, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O12, O40 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N25, N31 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 5, 7, 8, 9, 11 |
 | D2 | DECISION | ADR 0006 (Rx unprotected packets), decision 2, point 1, as S4, 5.6, point 1, applies it | 5.2 |
-| D3 | DECISION | The amendment of ADR 0004 in issue #53, point 3 (proposed, not yet accepted) | 1, 5.5 |
+| D3 | DECISION | The amendment of ADR 0004 of 2026-11-21 ([overview](../adr/0004-architecture.md), "Review", its bullet "Fileserver skew only on qualified evidence") | 1, 5.1.2, 5.5, 9, 11 |
 | D4 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 6, 7, 10, 12 |
 | O | OWN | every point tagged `[OWN]`, and 5.3, with its reason in place | 5, 6, 7 |
 
@@ -832,10 +839,10 @@ and the evidence label EXECUTED.
   first").
 - **Q3. A timestamp expiry while the server's time is not measured.**
   If Q1 shows WT3 is a timestamp, 5.3, point 5, reads it against the
-  client's wall clock. With the server's time "not measured" in M2a (S2,
-  5.7, point 1), there is no D: a client whose clock is behind the
-  server's by X relies on each promise for up to X longer than the
-  server granted it, and the only bound is `cb.promise.lifetime_max`
+  client's wall clock. While the server's time is "not measured" (S2,
+  5.7, point 1; O40, point 2), there is no D: a client whose clock is
+  behind the server's by X relies on each promise for up to X longer
+  than the server granted it, and the only bound is `cb.promise.lifetime_max`
   (7 200 s), whatever X is. The same holds after S2's gate opens
   whenever no sample, or no sample younger than `ka.skew.sample_max`,
   exists, and a fresh sample still leaves up to its uncertainty (5.3,
@@ -882,3 +889,4 @@ and the evidence label EXECUTED.
 ## 14. Review
 
 [Review record](../reviews/2026-11-21-m2a-07-wire-time.md).
+Reconciliation record: [2026-12-05-277-skew-reconcile](../reviews/2026-12-05-277-skew-reconcile.md).

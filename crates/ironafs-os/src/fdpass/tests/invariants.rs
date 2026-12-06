@@ -108,11 +108,11 @@ fn delivers(rules: &Rules, received: &Received) -> Option<(usize, bool)> {
 
 /// One run's outcome: the integer handed out or the error's kind, and the
 /// log once the result is dropped.
-type Outcome = (Result<i32, Discriminant<FdPassError>>, Log);
+pub(super) type Outcome = (Result<i32, Discriminant<FdPassError>>, Log);
 
 /// Checks one input once.
 #[track_caller]
-fn check(input: &[u8]) -> Outcome {
+pub(super) fn check(input: &[u8]) -> Outcome {
     let mut bytes = Bytes(input);
     let rules = rules(&mut bytes);
     let received = received(&mut bytes);

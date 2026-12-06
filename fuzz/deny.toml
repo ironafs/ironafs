@@ -50,7 +50,8 @@ allow-build-scripts = [
   # jobserver.
   { crate = "libc@0.2.191" },
   # In the lock file through jobserver on Windows only, where fuzzing never
-  # runs; probes the compiler for cfg flags.
+  # runs; reads CARGO_CFG_SANITIZE and emits the getrandom_msan cfg, and
+  # runs no compiler.
   { crate = "getrandom@0.4.3" },
 ]
 
