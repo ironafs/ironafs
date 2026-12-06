@@ -1515,3 +1515,133 @@ fn split_list_marks_only_own_level_attributes() {
         []
     );
 }
+
+#[test]
+fn split_list_reads_a_leading_bar_of_a_pattern() {
+    // `if let | Some(_) = o { a } else { b }`, then a closure: two
+    // arguments (EXECUTED with rustc --edition 2024).
+    assert_eq!(
+        args("clock, if let | Some(_) = o { a } else { b }, |y| y, &request.arrival, d"),
+        items(&[
+            "clock",
+            "if let | Some ( _ ) = o { a } else { b }",
+            "| y | y",
+            "& request . arrival",
+            "d"
+        ])
+    );
+    assert_eq!(
+        args("clock, if t && let | Some(_) | None = o { a } else { b }, |y| y, &request.arrival"),
+        items(&[
+            "clock",
+            "if t & & let | Some ( _ ) | None = o { a } else { b }",
+            "| y | y",
+            "& request . arrival"
+        ])
+    );
+    assert_eq!(
+        args("clock, for | _ in r {}, |y| y, &request.arrival"),
+        items(&[
+            "clock",
+            "for | _ in r { }",
+            "| y | y",
+            "& request . arrival"
+        ])
+    );
+}
+
+#[test]
+fn deadline_check_finds_a_misplaced_from_behind_a_pattern_bar() {
+    assert_eq!(
+        deadline_check(
+            FIVE,
+            "clock, if let | Some(_) = o { a } else { b }, |y| y, &request.arrival, d"
+        ),
+        []
+    );
+    assert_eq!(
+        deadline_check(
+            FIVE,
+            "clock, if let | Some(_) = o { a } else { b }, |y| y, &bad, &request.arrival"
+        ),
+        bad_from_on_the_call()
+    );
+}
+
+#[test]
+fn split_list_reads_unreadable_lists_in_linear_work() {
+    // Many short lists whose angle bracket never closes inside them: each
+    // is refused after reading no further than its own end.
+    let source = "f(p: A<B); ".repeat(400);
+    let tokens = crate::rust_source::tokens(&source).unwrap();
+    let before = crate::rust_source::steps();
+    let mut refused = 0;
+    for open in
+        (0..tokens.len()).filter(|at| crate::rust_source::punct(tokens.get(*at)) == Some('('))
+    {
+        let close = crate::rust_source::closing(&tokens, open).unwrap();
+        if super::split_list(&tokens, open, close, super::List::Parameters).is_err() {
+            refused += 1;
+        }
+    }
+    let steps = crate::rust_source::steps() - before;
+    assert_eq!(refused, 400);
+    assert!(
+        steps <= 4 * tokens.len(),
+        "{steps} steps over {} tokens",
+        tokens.len()
+    );
+}
+
+#[test]
+fn deadline_check_refuses_a_call_whose_parentheses_do_not_close() {
+    let source = "#[expect(clippy::disallowed_methods, reason = \"the one sampling function\")]\n\
+                  pub fn deadline_after(clock: &dyn Clock, x: X, from: &Stamp, d: Duration) -> \
+                  Result<Deadline, DeadlineError> {\n\
+                  \x20   let now = clock.sample().map_err(DeadlineError::Clock)?;\n\
+                  \x20   Deadline::boot_after(&now, from, d)\n\
+                  }\n\
+                  pub fn serve(clock: &dyn Clock, request: &Request, d: Duration) {\n\
+                  \x20   deadline_after(clock, x, &request.arrival, d\n";
+    let found = check(&[core_file(source)], SAMPLING);
+    assert!(only_unsplit(&found, 7), "{found:?}");
+}
+
+#[test]
+fn deadline_check_reads_from_by_position_past_an_unnamed_parameter() {
+    // `(): ()` binds no name and still takes a position (EXECUTED with
+    // rustc --edition 2024).
+    let parameters = "clock: &dyn Clock, (): (), from: &Stamp, d: Duration";
+    assert_eq!(
+        deadline_check(parameters, "clock, (), &request.arrival, d"),
+        []
+    );
+    assert_eq!(
+        deadline_check(parameters, "clock, (), &bad, &request.arrival"),
+        bad_from_on_the_call()
+    );
+}
+
+#[test]
+fn split_list_keeps_a_final_literal_argument_and_a_spaced_comparison() {
+    assert_eq!(args("from, \"x\""), items(&["from", ""]));
+    assert_eq!(args("\"x\""), items(&[""]));
+    assert_eq!(args("from, x,"), items(&["from", "x"]));
+    // `b = "a" > "b"` is an assignment of a comparison, not an arrow.
+    assert_eq!(
+        args("clock, b = \"a\" > \"b\", &request.arrival"),
+        items(&["clock", "b = >", "& request . arrival"])
+    );
+}
+
+#[test]
+fn split_list_skips_attributes_on_a_closure_s_parameters() {
+    // Accepted by rustc --edition 2024: the attribute is the closure's
+    // parameter's, inside one argument, and moves no argument.
+    let source = "f(clock, |#[allow(unused_variables)] a, b| b, &request.arrival, d)";
+    let tokens = crate::rust_source::tokens(source).unwrap();
+    let close = crate::rust_source::closing(&tokens, 1).unwrap();
+    let found = super::split_list(&tokens, 1, close, super::List::Arguments).unwrap();
+    assert_eq!(found.len(), 4);
+    assert!(found.iter().all(|item| !item.attributed));
+}

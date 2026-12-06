@@ -1018,10 +1018,17 @@ const CLOSURE_OPEN: &str = "a closure whose parameters do not close";
 const RETURN_TYPE: &str = "a closure return type without its block";
 const ARROW: &str = "an arrow outside a closure's return type";
 
+/// The tokens before `close`: a matcher reading a list's item never reads
+/// past the list's end, so a list it cannot read costs no more than its
+/// own length.
+fn within(tokens: &[Token], close: usize) -> &[Token] {
+    tokens.get(..close).unwrap_or(tokens)
+}
+
 /// The index just past the bracketed group at `at`, which must close
 /// before `close`.
 fn group_end(tokens: &[Token], at: usize, close: usize) -> Result<usize, &'static str> {
-    closing(tokens, at)
+    closing(within(tokens, close), at)
         .filter(|end| *end < close)
         .map(|end| end + 1)
         .ok_or(UNCLOSED)
@@ -1030,7 +1037,7 @@ fn group_end(tokens: &[Token], at: usize, close: usize) -> Result<usize, &'stati
 /// The index just past the angle bracket at `at` in a type, which must
 /// close before `close`.
 fn angle_end(tokens: &[Token], at: usize, close: usize) -> Result<usize, &'static str> {
-    rust_source::angle_closing(tokens, at)
+    rust_source::angle_closing(within(tokens, close), at)
         .filter(|end| *end < close)
         .map(|end| end + 1)
         .ok_or(ANGLE_UNCLOSED)
@@ -1046,7 +1053,7 @@ fn after_path_separator(tokens: &[Token], at: usize) -> bool {
 /// after it: its `>` must close inside the list, hold no comma at its own
 /// level (a qualified path's type is one type), and be followed by `::`.
 fn qualified_end(tokens: &[Token], at: usize, close: usize) -> Result<usize, &'static str> {
-    let end = rust_source::angle_closing(tokens, at)
+    let end = rust_source::angle_closing(within(tokens, close), at)
         .filter(|end| *end < close)
         .ok_or(UNPLACED)?;
     let mut index = at + 1;
@@ -1083,7 +1090,7 @@ fn closure_end(tokens: &[Token], at: usize, close: usize) -> Result<(usize, bool
                 continue;
             }
             Some('#') if is_punct(tokens, index + 1, '[') => {
-                index = attribute_end(tokens, index)
+                index = attribute_end(within(tokens, close), index)
                     .filter(|end| *end <= close)
                     .ok_or(UNCLOSED)?;
                 continue;
@@ -1102,7 +1109,7 @@ fn closure_end(tokens: &[Token], at: usize, close: usize) -> Result<(usize, bool
         index += 1;
     }
     index += 1;
-    if !(is_punct(tokens, index, '-') && is_punct(tokens, index + 1, '>')) {
+    if !(is_punct(tokens, index, '-') && rust_source::ends_arrow(tokens, index + 1)) {
         return Ok((index, false));
     }
     index += 2;
@@ -1136,9 +1143,9 @@ fn joins(tokens: &[Token], standalone: Option<usize>, at: usize) -> bool {
 
 /// The items of the list between the delimiters at `open` and `close`,
 /// split at the commas the compiler splits it at, each in its original
-/// position (an empty item keeps its place; a trailing one is no item); or
-/// why the reader cannot split it so (the seams and scheduling
-/// specification, 5.3, point 2). Bracketed groups are skipped whole. In a
+/// position (an empty item keeps its place; a trailing one is no item
+/// unless a literal stands there); or why the reader cannot split it so
+/// (the seams and scheduling specification, 5.3, point 2). Bracketed groups are skipped whole. In a
 /// parameter's type, a turbofish, a qualified path and a closure's
 /// parameter and return types, `<` and `>` are brackets (not an arrow's
 /// `>`); elsewhere in an expression they are operators, and so is a `|`
@@ -1178,7 +1185,7 @@ fn split_list(
             }
             TokenKind::Punct('#') if is_punct(tokens, at + 1, '[') => {
                 attributed = true;
-                at = attribute_end(tokens, at)
+                at = attribute_end(within(tokens, close), at)
                     .filter(|end| *end <= close)
                     .ok_or(UNCLOSED)?;
                 standalone = None;
@@ -1255,6 +1262,17 @@ fn split_list(
                     at += 1;
                     continue;
                 }
+                // After `let` or `for` a pattern starts, and its leading
+                // `|` (`if let | A = x`, `for | a in r`) starts no
+                // closure: no closure can follow either keyword.
+                if at
+                    .checked_sub(1)
+                    .is_some_and(|before| matches!(keyword(tokens, before), Some("let" | "for")))
+                {
+                    operand_end = false;
+                    at += 1;
+                    continue;
+                }
                 let (next, block) = closure_end(tokens, at, close)?;
                 at = next;
                 operand_end = block;
@@ -1274,7 +1292,9 @@ fn split_list(
         standalone = None;
         at += 1;
     }
-    if start < close {
+    // A last item holding only a literal has no token, but the list's
+    // closer is marked as following it.
+    if start < close || tokens.get(close).is_some_and(|token| token.after_literal) {
         items.push(Item {
             range: (start, close),
             attributed,
@@ -1494,7 +1514,11 @@ fn deadline_built_from_a_fresh_sample(
                     .iter()
                     .filter_map(|range| parameter_name(&file.tokens, *range))
                     .collect();
-                from = names.iter().position(|name| *name == "from");
+                // By position among all the parameters: one that binds no
+                // name (`(): ()`) still takes a place.
+                from = params
+                    .iter()
+                    .position(|range| parameter_name(&file.tokens, *range) == Some("from"));
                 if from.is_none() {
                     violations.push(Violation::NoFrom {
                         file: file.path.clone(),
@@ -1613,7 +1637,15 @@ fn deadline_built_from_a_fresh_sample(
                         line: at_line,
                     });
                 } else if is_punct(tokens, index + 1, '(') {
-                    let close = closing(tokens, index + 1).unwrap_or(tokens.len());
+                    let Some(close) = closing(tokens, index + 1) else {
+                        violations.push(Violation::UnsplitList {
+                            file: shown,
+                            line: at_line,
+                            list: "the arguments of a call of the sampling function",
+                            reason: "a call whose parentheses do not close",
+                        });
+                        continue;
+                    };
                     let arguments = match split_list(tokens, index + 1, close, List::Arguments) {
                         Ok(arguments) => arguments,
                         Err(reason) => {
