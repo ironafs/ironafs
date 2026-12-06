@@ -37,7 +37,7 @@ impl Gap {
 }
 
 /// The gaps of the implemented rows.
-// TODO(#180): each entry leaves with the check that establishes it.
+// TODO(#343): each entry leaves with the check that establishes it.
 pub(crate) const PINNED: &[Gap] = &[
     Gap {
         row: "linux-clock",

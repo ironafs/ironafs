@@ -948,7 +948,7 @@ pub(crate) const SOURCE_RULE: &str = "source rule not yet checked";
 /// held. The operand restrictions, the roles and an adoption's
 /// `guarded_return` are the operand proofs' (`operand`); the other origins
 /// are refused (`origin_problems`).
-// TODO(#180): check the named obligations' evidence records (proof,
+// TODO(#343): check the named obligations' evidence records (proof,
 // reviewed, consumer_scope) and the automatic source rules.
 pub(crate) fn unchecked(contract: &Contract, target: &str) -> Vec<(String, &'static str)> {
     let mut found = Vec::new();

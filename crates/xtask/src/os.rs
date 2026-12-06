@@ -1388,7 +1388,7 @@ fn report_gaps(gaps: &gaps::Found, output: &mut impl Write) -> Result<(), Error>
     }
     writeln!(
         output,
-        "check-os: {} clauses of implemented rows are NOT yet checked (#180), not held; each \
+        "check-os: {} clauses of implemented rows are NOT yet checked (#343), not held; each \
          is on the pinned list (os::gaps):",
         gaps.len()
     )
