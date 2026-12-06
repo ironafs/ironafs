@@ -543,6 +543,52 @@ class CollectionTests(unittest.TestCase):
     def test_held_rejects_a_different_deployment_review_environment(self):
         self.assert_held_rejected("wrong_review_environment", "deployment review")
 
+    def rehearsal_workflow_with(self, original, replacement):
+        from held_test_fixture import workflow
+
+        def changed(base, inert=False):
+            raw = workflow(base, inert)
+            if inert:
+                self.assertEqual(raw.count(original), 1)
+                return raw.replace(original, replacement)
+            return raw
+
+        return patch("held_test_fixture.workflow", side_effect=changed)
+
+    def reject_rehearsal_step(self, step):
+        with self.rehearsal_workflow_with(b"      - run: true\n        name: Rehearsal step\n", step):
+            self.assert_held_rejected(None, "rehearsal.*no-op")
+
+    def test_held_accepts_named_no_op_rehearsal_steps(self):
+        with self.rehearsal_workflow_with(
+            b"      - run: true\n        name: Rehearsal step\n",
+            b"      - name: Rehearsal step\n        run: true\n      - run: true\n        name: Second step\n",
+        ):
+            self.assert_held_accepted()
+
+    def test_held_rejects_custom_rehearsal_step_shell(self):
+        self.reject_rehearsal_step(b"      - run: true\n        name: Rehearsal step\n        shell: bash -c 'exit 7' {0}\n")
+
+    def test_held_rejects_rehearsal_step_env(self):
+        self.reject_rehearsal_step(b"      - run: true\n        name: Rehearsal step\n        env:\n          MARKER: rehearsal\n")
+
+    def test_held_rejects_rehearsal_step_uses(self):
+        self.reject_rehearsal_step(b'      - name: Rehearsal step\n        "uses": example/action@v1\n')
+
+    def test_held_rejects_unknown_rehearsal_step_key(self):
+        self.reject_rehearsal_step(b"      - run: true\n        name: Rehearsal step\n        unknown: value\n")
+
+    def test_held_rejects_multiline_rehearsal_run(self):
+        self.reject_rehearsal_step(b"      - run: true\n          extra argument\n        name: Rehearsal step\n")
+
+    def test_held_rejects_rehearsal_job_env(self):
+        with self.rehearsal_workflow_with(b"    steps:\n", b"    env:\n      MARKER: rehearsal\n    steps:\n"):
+            self.assert_held_rejected(None, "rehearsal.*no-op")
+
+    def test_held_rejects_rehearsal_workflow_shell_default(self):
+        with self.rehearsal_workflow_with(b"jobs:\n", b'defaults:\n  "run":\n    shell: bash -c \'exit 7\' {0}\njobs:\n'):
+            self.assert_held_rejected(None, "rehearsal.*no-op")
+
     def test_held_accepts_normalized_packet_approval_template(self):
         self.assert_held_accepted("approval_wording")
 

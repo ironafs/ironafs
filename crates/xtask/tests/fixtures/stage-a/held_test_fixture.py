@@ -26,6 +26,7 @@ def timestamp(clock):
 
 
 def workflow(base, inert=False):
+    step = "true\n        name: Rehearsal step" if inert else "bash run-a1.sh python3"
     return (f"""name: Stage A
 jobs:
   native-workspace:
@@ -46,7 +47,7 @@ jobs:
         git_variant: [global]
     runs-on: ubuntu-24.04
     steps:
-      - run: {'true' if inert else 'bash run-a1.sh python3'}
+      - run: {step}
 """).encode()
 
 

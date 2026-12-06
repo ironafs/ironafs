@@ -12,7 +12,7 @@ from collect_a1 import WORKFLOW, archive_path, checked_record, closed, id_value,
 from fixtures import FixtureError, match, stable_json
 from owner_text import approves_packet, authorizes_release, matches_deployment_review
 from records import COMMIT, SHA, digest, utc_key
-from workflow_matrix import verify_admission, workflow_children
+from workflow_matrix import job_blocks, verify_admission, workflow_children
 
 OWNER_ID = 48739539
 ENVIRONMENT = "stage-a-282"
@@ -36,6 +36,15 @@ RECEIPT_FIELDS = {"run", "packet", "approval_receipt", "trigger_evidence", "even
                   "held_merge_sha", "held_merge_object"}
 LOG_FIELDS = {"sequence", "previous_entry_sha256", "event_id", "dispatch_step_id", "event_source",
               "run", "packet_sha256", "dispatch_receipt", "recorded_utc", "append_source", "held_merge_sha", "created_utc"}
+REHEARSAL_STEP_NAME = r"name: [A-Za-z0-9][A-Za-z0-9 ._()-]*\n"
+REHEARSAL_JOB_PROPERTIES = {
+    "name": r" [A-Za-z0-9][A-Za-z0-9 ._,()${}-]*\n",
+    "if": r"(?: \*measurement\n| (?:&measurement )?>-\n(?:      [^\n]+\n)+)",
+    "environment": r" stage-a-282\n",
+    "strategy": r"\n(?:      fail-fast: false\n)?      matrix:\n(?:        [^\n]+\n)+",
+    "runs-on": r" (?:ubuntu-[0-9]+\.[0-9]+(?:-arm)?|\$\{\{ matrix\.runner \}\})\n",
+    "steps": rf"\n(?:      - (?:{REHEARSAL_STEP_NAME}        run: true\n|run: true\n        {REHEARSAL_STEP_NAME}))+",
+}
 
 
 def require(condition, error):
@@ -213,6 +222,26 @@ def verify_clock(archive, ref, run):
     return clock
 
 
+def verify_inert_workflow(workflow):
+    # Consume the whole literal YAML subset, including the workflow header,
+    # so defaults cannot change how an otherwise safe step executes.
+    error = "rehearsal must use the literal no-op workflow form"
+    require(re.fullmatch(rb"[\x20-\x7e\n]*", workflow), error)
+    lines = [line for line in workflow.decode("ascii").split("\n") if line.strip() and not line.lstrip().startswith("#")]
+    text = "\n".join(lines) + "\n"
+    header, separator, _ = text.partition("\njobs:\n")
+    require(separator and re.fullmatch(
+        r"(?:name: [A-Za-z0-9][A-Za-z0-9 ._()-]*\n)?"
+        r"(?:on:\n  pull_request:\n    branches: \[main\]\n    types: \[opened, synchronize, reopened\]\n)?"
+        r"(?:permissions: \{\}\n)?", header + "\n"), error)
+    for block in job_blocks(text.encode("ascii")).values():
+        properties = re.findall(r"^    ([a-z][a-z-]*):([^\n]*\n(?:      [^\n]*\n)*)", block, re.M)
+        require("".join(f"    {key}:{value}" for key, value in properties) == block.removeprefix("\n"), error)
+        require(REHEARSAL_JOB_PROPERTIES.keys() - {"name"} <= {key for key, _ in properties}, error)
+        for key, value in properties:
+            require(key in REHEARSAL_JOB_PROPERTIES and re.fullmatch(REHEARSAL_JOB_PROPERTIES[key], value), error)
+
+
 def check_rehearsal(archive, settings, workflow, base, production_run):
     ref = settings["single_release_rehearsal"]
     fields = {"repository_id", "run_id", "attempt", "reviewed_workflow", "rehearsal_workflow", "eligible_jobs",
@@ -224,17 +253,13 @@ def check_rehearsal(archive, settings, workflow, base, production_run):
             "invalid rehearsal run, repository or archive location")
     reviewed = whole_file(archive, rehearsal["reviewed_workflow"])
     inert = whole_file(archive, rehearsal["rehearsal_workflow"])
+    verify_inert_workflow(inert)
     actual = workflow_children(reviewed)
     require(reviewed == workflow and reviewed != inert
             and sorted((job, sorted(matrix.items())) for job, matrix in actual)
                 == sorted((job, sorted(matrix.items())) for job, matrix in workflow_children(inert)),
             "rehearsal has different reviewed bytes or matrix children")
     verify_admission(inert, base)
-    # Accept the inert rehearsal form carrying only successful, no-op shell steps.
-    for line in inert.decode("utf-8").splitlines():
-        stripped = line.lstrip()
-        if re.match(r"(?:- )?(?:uses|run|steps):", stripped):
-            require(stripped in ("steps:", "- run: true"), "rehearsal includes an executable measurement path")
     expected = {}
     for entry in refs(rehearsal["eligible_jobs"]):
         closed(entry, {"job_key", "job_id", "matrix"})
