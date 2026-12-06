@@ -273,11 +273,11 @@ class MiriCollectionTests(unittest.TestCase):
                               "sha256": sha256(raw).hexdigest(), "size": len(raw)})
         refs["archive_manifest"] = self.archive("MANIFEST.json", {"file_count": len(files), "files": files}) | {"member": ""}
 
-    def test_creation_instant_selects_held_path_at_millisecond_precision(self):
+    def test_creation_second_selects_held_path_from_start_of_adoption_second(self):
         refs = self.collection_inputs()
-        self.set_creation(refs, created_at="2026-12-06T20:53:59.569Z")
+        self.set_creation(refs, created_at="2026-12-06T20:53:58Z")
         self.collector.collect(self.root, "before", refs)
-        for index, time in enumerate(("2026-12-06T20:53:59.570Z", "2026-12-06T20:53:59.570000001Z")):
+        for index, time in enumerate(("2026-12-06T20:53:59Z", "2026-12-06T20:54:00Z")):
             with self.subTest(time=time):
                 self.set_creation(refs, created_at=time)
                 with self.assertRaisesRegex(ValueError, "held-run evidence requires"):
@@ -295,8 +295,8 @@ class MiriCollectionTests(unittest.TestCase):
                     self.collector.collect(self.root, output, refs)
                 self.assertFalse((self.root / output).exists())
 
-    def test_collection_requires_the_workflow_bytes_for_the_creation_instant(self):
-        for held, creation in ((False, "2026-12-06T20:53:59.569Z"), (True, "2026-12-06T20:53:59.570Z")):
+    def test_collection_requires_the_workflow_bytes_for_the_creation_second(self):
+        for held, creation in ((False, "2026-12-06T20:53:58Z"), (True, "2026-12-06T20:53:59Z")):
             with self.subTest(held=held):
                 refs = self.collection_inputs(held=held)
                 self.set_creation(refs, created_at=creation)

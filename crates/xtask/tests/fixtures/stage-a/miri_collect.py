@@ -471,7 +471,8 @@ def collect_records(root, output, inputs):
         created = utc(api.get("created_at"))
     except ValueError as error:
         raise ValueError("run API lacks a valid UTC creation time") from error
-    held = created >= utc(ADOPTED_UTC)
+    # The run API reports whole seconds, so hold the entire adoption second.
+    held = created[0] >= utc(ADOPTED_UTC)[0]
     if held and not inputs.get("archive_manifest"):
         raise ValueError("held-run evidence requires a pinned original archive manifest")
     dispatch, delivery = None, None
