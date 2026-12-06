@@ -51,9 +51,12 @@ jobs:
 
 
 def api(repo, run_id, head, *, attempt=1, status="completed"):
-    return {"id": run_id, "run_attempt": attempt, "repository": {"full_name": repo, "id": REPOSITORY_ID},
+    repository = {"full_name": repo, "id": REPOSITORY_ID, "name": repo.split("/")[1], "node_id": "R_fixture",
+                  "url": f"https://api.github.com/repos/{repo}", "private": False}
+    actor = {"id": OPERATOR, "login": "dispatch-operator", "node_id": "U_fixture", "type": "User"}
+    return {"id": run_id, "run_attempt": attempt, "repository": repository,
             "event": "pull_request", "path": WORKFLOW_PATH, "workflow_id": WORKFLOW_ID, "head_sha": head,
-            "created_at": CREATED, "status": status, "actor": {"id": OPERATOR}}
+            "created_at": CREATED, "status": status, "actor": actor}
 
 
 def requested(io, name, data, endpoint, query=None, *, source=None, next_page=None):
@@ -77,8 +80,12 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
 
     def pending(label, stamp, *, wrong_run=False):
         current = api(repo, run_id + wrong_run, head, status="waiting")
+        if mutation == "api_extras":
+            current["repository"]["description"] = "Description at pending capture"
+            current["actor"]["avatar_url"] = "https://example.org/avatar-at-pending"
         snapshot = requested(io, f"{label}-run.json", current, f"{prefix}/attempts/1")
-        deployments = requested(io, f"{label}-deployments.json", [{"environment": ENV}], f"{prefix}/pending_deployments")
+        environment = {**ENV, "url": f"https://api.github.com/repos/{repo}/environments/{ENV['name']}"}
+        deployments = requested(io, f"{label}-deployments.json", [{"environment": environment}], f"{prefix}/pending_deployments")
         binding = {"run_api": snapshot, "pending_deployments": deployments, "observed_utc": stamp}
         return {**binding, "observed_utc_source": io.archive(f"{label}-capture.json", binding)}
 
@@ -124,6 +131,12 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
         ci_equivalence=None if pinned else {"recheck": recheck, "family_review_approvals": reviews},
     ))
     approved_text = f"Approve dispatch packet {packet['sha256']}"
+    if mutation == "approval_wording":
+        approved_text = f"The dispatch packet with SHA-256 `{packet['sha256']}` is hereby approved."
+    elif mutation == "approval_url":
+        approved_text = f"I approve dispatch packet [archive](example.org/{packet['sha256']})."
+    elif mutation == "approval_visible_link":
+        approved_text = f"Approved dispatch packet [`{packet['sha256']}`](example.org/artifact)."
     message = {"channel": "controller", "message_id": "approval-1", "author_id": OWNER,
                "text": approved_text, "sent_utc": APPROVED}
     identity = io.archive("owner-identity.json", evidence(
@@ -193,6 +206,14 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
 
     owner_text = (f"Authorize release {repo} pull/308 run {run_id} attempt 1 {ENV['name']} environment {ENV['id']} "
                   f"sequence 1 receipt {dispatch['sha256']}")
+    if mutation in ("authorization_wording", "authorization_conflict", "authorization_url"):
+        sha = dispatch["sha256"]
+        receipt_text = f"[{sha}](https://example.org/dispatch)" if mutation != "authorization_url" else f"[receipt](example.org/{sha})"
+        owner_text = (f"I authorize the release for **{repo}** PR #308.\n\n"
+                      f"- Run ID: `{run_id}`\n- Attempt: 1\n- Environment: `{ENV['name']}` (ID {ENV['id']})\n"
+                      f"- Dispatch sequence: 1\n- Dispatch receipt SHA-256: {receipt_text}\n")
+        if mutation == "authorization_conflict":
+            owner_text += "- Run ID: 99\n"
     comment = requested(io, "comment.json", {"id": 31, "user": {"id": OWNER}, "body": owner_text,
         "created_at": timestamp("39:00"), "updated_at": timestamp("39:00"), "issue_url": f"https://api.github.com/repos/{repo}/issues/308"},
         f"/repos/{repo}/issues/comments/31")
@@ -202,10 +223,20 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
                     wrong_run=mutation == "fresh_run")
     if mutation in ("fresh_source", "skeleton"):
         fresh["observed_utc_source"] = readback
-    history = requested(io, "history.json", [{"state": "approved", "user": {"id": OWNER}, "environments": [ENV],
+    reviewed_environment = {**ENV, "node_id": "EN_fixture", "created_at": timestamp("37:00"),
+                            "protection_rules": [{"type": "required_reviewers"}]}
+    if mutation == "wrong_review_environment":
+        reviewed_environment = {**ENV, "id": ENV["id"] + 1}
+    history = requested(io, "history.json", [{"state": "approved", "user": {"id": OWNER}, "environments": [reviewed_environment],
         "comment": f"31 {digest(owner_text.encode())}"}], f"{prefix}/approvals")
 
-    latest_row = api(repo, run_id, head, attempt=2)
+    listed_row = {**api(repo, run_id, head, status="waiting"), "updated_at": timestamp("39:10"), "conclusion": None}
+    latest_row = {**api(repo, run_id, head, attempt=2), "updated_at": "2026-12-06T19:52:00Z", "conclusion": "skipped"}
+    if mutation == "api_extras":
+        listed_row["repository"]["description"] = "Description at workflow listing"
+        latest_row["actor"]["avatar_url"] = "https://example.org/avatar"
+    if mutation == "wrong_listing_id":
+        listed_row["id"] = run_id + 2
     latest = requested(io, "latest.json", latest_row, prefix)
     old_run = {**latest_row, "id": run_id + 1, "head_sha": "b" * 40, "created_at": timestamp("38:40")}
     endpoint = f"/repos/{repo}/actions/workflows/{WORKFLOW_ID}/runs"
@@ -215,7 +246,7 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
     listing = [
         {"page": 1, "response": requested(io, "runs-1.json", {"total_count": 2, "workflow_runs": [old_run]},
                                           endpoint, {**run_query, "page": 1}, next_page=2)},
-        {"page": 2, "response": requested(io, "runs-2.json", {"total_count": 2, "workflow_runs": [latest_row]},
+        {"page": 2, "response": requested(io, "runs-2.json", {"total_count": 2, "workflow_runs": [listed_row]},
                                           endpoint, {**run_query, "page": 2})},
     ]
     if mutation == "truncated_listing":
@@ -223,6 +254,8 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
     retry = requested(io, "retry.json", latest_row, f"{prefix}/attempts/2")
     retry_job = {"id": 26, "run_id": run_id, "run_attempt": 2, "status": "completed", "conclusion": "skipped",
                  "started_at": None, "steps": []}
+    if mutation in ("skipped_without_steps", "api_extras"):
+        del retry_job["steps"]
     if mutation == "retry_executed":
         retry_job.update(conclusion="success", started_at="2026-12-06T19:50:00Z",
                          steps=[{"status": "completed", "conclusion": "success"}])

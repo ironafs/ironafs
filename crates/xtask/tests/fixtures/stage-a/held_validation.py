@@ -10,6 +10,7 @@ import re
 
 from collect_a1 import WORKFLOW, archive_path, checked_record, closed, id_value, original_event_fields, planned_key
 from fixtures import FixtureError, match, stable_json
+from owner_text import approves_packet, names_release
 from records import COMMIT, SHA, digest, utc_key
 from workflow_matrix import verify_admission, workflow_children
 
@@ -121,13 +122,22 @@ def before(left, right, left_error=0, right_error=0, *, inclusive=False):
     return end <= start if inclusive else end < start
 
 
+def same_named_id(response, expected, name):
+    return (isinstance(response, dict) and type(response.get("id")) is int and response["id"] == id_value(expected["id"])
+            and isinstance(response.get(name), str) and response[name] == expected[name])
+
+
+def same_run_identity(response, api):
+    return (id_value(response["id"]) == id_value(api["id"])
+            and id_value(response["workflow_id"]) == id_value(api["workflow_id"])
+            and same_named_id(response.get("repository"), api["repository"], "full_name")
+            and id_value(response["actor"]["id"]) == id_value(api["actor"]["id"])
+            and all(response.get(field) == api[field] for field in ("path", "event", "head_sha"))
+            and utc_key(response["created_at"]) == utc_key(api["created_at"]))
+
+
 def same_run(response, api, attempt):
-    fields = ("id", "repository", "workflow_id", "path", "event", "head_sha", "created_at", "actor")
-    return (id_value(response["id"]) == api["id"] and id_value(response["workflow_id"]) == api["workflow_id"]
-            and id_value(response["repository"]["id"]) == api["repository"]["id"]
-            and id_value(response["actor"]["id"]) == api["actor"]["id"]
-            and type(response.get("run_attempt")) is int and response["run_attempt"] == attempt
-            and all(response.get(field) == api[field] for field in fields))
+    return id_value(response["run_attempt"]) == attempt and same_run_identity(response, api)
 
 
 def pending_observation(archive, snapshot, api, endpoint, environment):
@@ -140,7 +150,7 @@ def pending_observation(archive, snapshot, api, endpoint, environment):
     capture = archive.json(snapshot["observed_utc_source"])
     require(same_run(run, api, 1) and run.get("status") == "waiting"
             and isinstance(deployments, list) and len(deployments) == 1
-            and deployments[0].get("environment") == environment and id_value(deployments[0]["environment"]["id"])
+            and same_named_id(deployments[0].get("environment"), environment, "name")
             and isinstance(capture, dict) and all(capture.get(field) == snapshot[field] for field in fields),
             "pending response, capture timestamp or waiting environment does not bind the held attempt")
     return stamp
@@ -340,7 +350,6 @@ def packet_approval(archive, receipt):
     source_meta = archive.metadata[archive_path(identity_ref["path"])]
     author = identity["author_id"]
     sha = receipt["packet"]["sha256"]
-    explicit = rf"(?i:approve|i approve) (?i:(?:the )?dispatch packet) (?:{sha}|`{sha}`)"
     require(source_meta.get("pin") == "owner_identity"
             and (type(author) is int and author > 0 or isinstance(author, str) and author.strip())
             and message["author_id"] == principal.get("author_id") == established.get("author_id") == author
@@ -350,7 +359,7 @@ def packet_approval(archive, receipt):
             and approval["packet"] == receipt["packet"] and message["packet_sha256"] == receipt["packet"]["sha256"]
             and all(original.get(field) == message[field] for field in ("message_id", "author_id", "sent_utc", "text"))
             and message["text"] == approval["verbatim_approval"]
-            and match(message["text"].strip(), explicit)
+            and approves_packet(message["text"], sha)
             and utc_key(message["sent_utc"]) == utc_key(approval["owner_message_utc"])
             and before(identity["recorded_utc"], message["sent_utc"])
             and before(message["sent_utc"], approval["recorded_utc"], inclusive=True)
@@ -403,12 +412,12 @@ def verify_authorization(archive, inputs, receipt, receipt_ref, run, stop, env, 
     comment_id = id_value(capture["comment_id"])
     comment = api_response(archive, authorization["comment"], f"/repos/{run['repository']}/issues/comments/{comment_id}")
     body = comment["body"]
-    expected = (f"Authorize release {run['repository']} pull/308 run {run['run_id']} attempt 1 {env['name']} "
-                f"environment {env['id']} sequence {receipt['event_sequence']} receipt {receipt_ref['sha256']}")
     authorized = comment["created_at"]
     require(capture["comment"] == authorization["comment"] and id_value(comment["id"]) == comment_id
             and capture["observed_utc"] == readback["observed_utc"] and comment["user"]["id"] == OWNER_ID
-            and utc_key(authorized) == utc_key(comment["updated_at"]) and isinstance(body, str) and body.strip() == expected
+            and utc_key(authorized) == utc_key(comment["updated_at"])
+            and names_release(body, run["repository"], 308, run["run_id"], 1, env["name"], env["id"],
+                              receipt["event_sequence"], receipt_ref["sha256"])
             and comment["issue_url"] == f"https://api.github.com/repos/{run['repository']}/issues/308",
             "held authorization read-back, PR, owner or exact receipt binding differs")
     deployment = closed(inputs["deployment_review"], {"history", "approval"})
@@ -416,7 +425,9 @@ def verify_authorization(archive, inputs, receipt, receipt_ref, run, stop, env, 
     require(isinstance(history, list) and len(history) == 1 and deployment["approval"] == "/0",
             "held deployment review does not locate one complete approval")
     row = history[0]
-    require(row["user"]["id"] == OWNER_ID and row["state"] == "approved" and row["environments"] == [env]
+    environments = row["environments"]
+    require(row["user"]["id"] == OWNER_ID and row["state"] == "approved"
+            and isinstance(environments, list) and len(environments) == 1 and same_named_id(environments[0], env, "name")
             and row["comment"] == f"{comment_id} {digest(body.encode('utf-8'))}", "held deployment review does not bind owner authorization")
     released = row.get("submitted_at")
     if released is not None:
@@ -452,7 +463,7 @@ def verify_runs(archive, inputs, api, endpoint, repo, approved, upper):
                     {"event": "pull_request", "created": f"{approved}..{upper}"}, "workflow_runs")
     candidates = []
     for row in listing.values():
-        require(row.get("repository") == api["repository"] and row.get("event") == "pull_request"
+        require(same_named_id(row.get("repository"), api["repository"], "full_name") and row.get("event") == "pull_request"
                 and row.get("path") == api["path"] and row.get("workflow_id") == api["workflow_id"]
                 and utc_key(approved) <= utc_key(row["created_at"]) <= utc_key(upper),
                 "workflow listing contains an unrelated run or an out-of-window creation")
@@ -460,7 +471,9 @@ def verify_runs(archive, inputs, api, endpoint, repo, approved, upper):
             candidates.append(row)
     latest = api_response(archive, inputs["latest_run"], endpoint)
     count = id_value(latest["run_attempt"])
-    require(candidates == [latest] and same_run(latest, api, count) and latest["status"] == "completed",
+    require(len(candidates) == 1 and same_run_identity(candidates[0], latest)
+            and id_value(candidates[0]["run_attempt"]) <= count and same_run(latest, api, count)
+            and latest["status"] == "completed",
             "workflow listing does not identify one unique completed bound run")
     expected = set(range(2, count + 1))
     for entry in inputs["later_attempts"]:
@@ -481,7 +494,7 @@ def verify_runs(archive, inputs, api, endpoint, repo, approved, upper):
         require(same_run(response, api, attempt) and response["status"] == "completed" and pending == reviews == []
                 and all(job.get("run_id") == api["id"] and type(job.get("run_attempt")) is int
                         and job["run_attempt"] == attempt and job.get("status") == "completed" and job.get("conclusion") == "skipped"
-                        and job.get("steps") == [] and "started_at" in job and job["started_at"] is None for job in jobs.values()),
+                        and job.get("steps", []) == [] and "started_at" in job and job["started_at"] is None for job in jobs.values()),
                 "later attempt reached the environment or executed a job")
     require(not expected, "held evidence omits a later attempt")
 
@@ -519,7 +532,10 @@ def verified_held_sources(archive, inputs, run, api, api_ref, receipt, receipt_r
             "attempt-one API snapshot does not establish the completed run")
     listing = pages(archive, [{"page": number, "response": ref} for number, ref in enumerate(job_pages, 1)],
                     f"{endpoint}/attempts/1/jobs", {}, "jobs")
-    require(listing == jobs, "attempt-one pagination does not match the deciding jobs")
+    require(listing.keys() == jobs.keys() and all(
+        all(listing[job_id][key] == job[key] for key in ("run_id", "run_attempt", "name"))
+        for job_id, job in jobs.items()
+    ), "attempt-one pagination does not match the deciding jobs")
     starts = []
     for job in jobs.values():
         if job.get("conclusion") != "skipped":

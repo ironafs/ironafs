@@ -17,6 +17,10 @@ from records import A1_PR_BASE, digest
 
 
 HERE = Path(__file__).resolve().parent
+GLIBC_IMAGES = {
+    "ubuntu-24.04": "docker.io/library/almalinux:8@sha256:974135fa35c47f8406ae9f81e8479fe0c372bdd64244a48770848466ceb694ce",
+    "ubuntu-24.04-arm": "docker.io/library/almalinux:8@sha256:34a85f19e05e28243249d45dd3842621741a43b110865ca80575c9b4e083cc29",
+}
 
 
 class CandidateTests(unittest.TestCase):
@@ -33,8 +37,13 @@ class CandidateTests(unittest.TestCase):
     def matrix_children(self, workflow):
         from workflow_matrix import workflow_children
 
-        return {(job, *(matrix[axis] for axis in ("runner", "context", "entry", "git_variant")))
-                for job, matrix in workflow_children(workflow.encode())}
+        return {(job, tuple(sorted(matrix.items()))) for job, matrix in workflow_children(workflow.encode())}
+
+    def expected_child(self, job, runner, context, entry, variant, *, image=None):
+        matrix = {"runner": runner, "context": context, "entry": entry, "git_variant": variant}
+        if job == "glibc-2-28":
+            matrix["image"] = image or GLIBC_IMAGES[runner]
+        return job, tuple(sorted(matrix.items()))
 
     def test_matrix_has_one_child_per_required_entry_point_and_variant(self):
         workflow = (HERE / "a1-measurement.yml").read_text()
@@ -52,21 +61,28 @@ class CandidateTests(unittest.TestCase):
                     | set(product(("core-and-fuzz",), runners[:1], ("core-file-gnu", "core-pipe-gnu", "privileged-gnu"), h2[:1], variants))
                     | set(product(("glibc-2-28",), runners[:2], ("glibc-2-28",), h2, variants))
                     | set(product(("glibc-2-28",), runners[:2], ("glibc-2-28-fuse",), h2[:1], variants)))
-        self.assertEqual(actual, expected)
+        self.assertEqual(actual, {self.expected_child(*child) for child in expected})
         self.assertEqual(len(actual), 249)
 
     def test_matrix_detects_additional_glibc_include_and_exclude(self):
         workflow = (HERE / "a1-measurement.yml").read_text()
         expected = self.matrix_children(workflow)
         extra_exclude = workflow.replace("        include:\n", "          - context: glibc-2-28\n            entry: rustdoc\n        include:\n")
-        removed = ("glibc-2-28", "ubuntu-24.04", "glibc-2-28", "rustdoc", "global")
+        removed = self.expected_child("glibc-2-28", "ubuntu-24.04", "glibc-2-28", "rustdoc", "global")
         self.assertIn(removed, expected)
         self.assertNotIn(removed, self.matrix_children(extra_exclude))
         inserted = workflow.replace("        include:\n", "        include:\n          - runner: ubuntu-24.04\n"
                                     "            context: glibc-2-28-fuse\n            entry: rustdoc\n"
                                     "            git_variant: global\n            image: test-image\n")
-        self.assertIn(("glibc-2-28", "ubuntu-24.04", "glibc-2-28-fuse", "rustdoc", "global"),
-                      self.matrix_children(inserted))
+        added = self.expected_child("glibc-2-28", "ubuntu-24.04", "glibc-2-28-fuse", "rustdoc", "global", image="test-image")
+        self.assertIn(added, self.matrix_children(inserted))
+
+    def test_matrix_detects_changed_glibc_include_image_digest(self):
+        workflow = (HERE / "a1-measurement.yml").read_text()
+        digest = GLIBC_IMAGES["ubuntu-24.04"].split("sha256:")[1]
+        self.assertIn(digest, workflow)
+        changed = workflow.replace(digest, "0" * 64, 1)
+        self.assertNotEqual(self.matrix_children(workflow), self.matrix_children(changed))
 
     def test_held_admission_rejects_a_quoted_environment_override(self):
         from workflow_matrix import verify_admission
@@ -109,6 +125,37 @@ class CandidateTests(unittest.TestCase):
             pin.write_bytes(original + b"\n")
             with self.assertRaises(FixtureError):
                 catalog.pinned_inventory(pin, digest(original))
+
+
+class OwnerTextTests(unittest.TestCase):
+    def test_owner_text_associates_the_decision_and_exact_digest_with_the_packet(self):
+        from owner_text import approves_packet
+
+        sha = "a" * 64
+        for text in (f"Approved. Dispatch packet SHA-256: `{sha}`.",
+                     f"I confirm my approval of the packet `{sha}`.",
+                     f"I’ve approved the dispatch packet `{sha}`."):
+            with self.subTest(text=text):
+                self.assertTrue(approves_packet(text, sha))
+        for text in (f"I approve the rehearsal. Dispatch packet SHA-256: `{sha}`.",
+                     f"I approve the packet if the rehearsal passes: `{sha}`.",
+                     f"I approve packet a{sha}.", f"I approve packet {sha} or {'b' * 64}."):
+            with self.subTest(text=text):
+                self.assertFalse(approves_packet(text, sha))
+
+    def test_owner_text_rejects_alternate_numbers_and_wrong_environment_name(self):
+        from owner_text import names_release
+
+        sha = "a" * 64
+        body = ("I hereby authorize the deployment of https://github.com/example/ironafs/pull/308.\n"
+                f"Run: 15\nAttempt: 1\nEnvironment name: stage-a-282\nEnvironment ID: 64\nDispatch sequence: 1\nReceipt SHA-256: `{sha}`")
+        required = ("example/ironafs", 308, 15, 1, "stage-a-282", 64, 1, sha)
+        self.assertTrue(names_release(body, *required))
+        prose = body.replace("https://github.com/example/ironafs/pull/308.", "PR #308. Repository: example/ironafs.")
+        self.assertTrue(names_release(prose.replace("stage-a-282\n", "stage-a-282.\n"), *required))
+        self.assertFalse(names_release(body.replace("Attempt: 1", "Attempt: 1 or 2"), *required))
+        wrong = body.replace("Environment name: stage-a-282", "Environment name: another-env (see stage-a-282 for context)")
+        self.assertFalse(names_release(wrong, *required))
 
 
 class HeldEvidenceTests(unittest.TestCase):

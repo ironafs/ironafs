@@ -308,8 +308,10 @@ def phase_groups(archive, binding, jobs, run):
     job = archive.json(binding["job_api"])
     job_id = id_value(job["id"])
     step_number = id_value(binding["step_number"])
-    if jobs.get(job_id) != job or len([step for step in job["steps"] if step["number"] == step_number
-                                      and step["name"] in MEASUREMENT_STEPS]) != 1:
+    actual = jobs.get(job_id)
+    steps = [step for step in job["steps"] if step["number"] == step_number and step["name"] in MEASUREMENT_STEPS]
+    if (actual is None or any(job[field] != actual[field] for field in ("run_id", "run_attempt", "name"))
+            or len(steps) != 1):
         raise FixtureError("runner log doesn't cite the attempt's measurement step")
     hosted = closed(archive.json(binding["hosted_job"], whole=True), {"context", "image_version", "provenance"})
     trusted = hosted["provenance"]

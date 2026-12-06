@@ -528,6 +528,54 @@ class CollectionTests(unittest.TestCase):
     def test_held_rejects_the_previous_skeleton_fixture_shape(self):
         self.assert_held_rejected("skeleton", "settings")
 
+    def assert_held_accepted(self, mutation=None):
+        self.collect(self.prepare(held_run=True, held_mutation=mutation))
+        return json.loads((self.root / "intake/held-run-evidence.json").read_bytes())
+
+    def test_held_accepts_github_repository_actor_and_environment_metadata(self):
+        self.assert_held_accepted("api_extras")
+
+    def test_held_accepts_full_environment_object_in_deployment_review(self):
+        evidence = self.assert_held_accepted()
+        history = self.output(evidence["deployment_review"]["history"])
+        self.assertIn("protection_rules", history[0]["environments"][0])
+
+    def test_held_rejects_a_different_deployment_review_environment(self):
+        self.assert_held_rejected("wrong_review_environment", "deployment review")
+
+    def test_held_accepts_unambiguous_passive_packet_approval(self):
+        self.assert_held_accepted("approval_wording")
+
+    def test_held_accepts_packet_digest_in_visible_markdown_link_label(self):
+        self.assert_held_accepted("approval_visible_link")
+
+    def test_held_accepts_release_authorization_with_labeled_facts(self):
+        self.assert_held_accepted("authorization_wording")
+
+    def test_held_rejects_approval_digest_only_in_url(self):
+        self.assert_held_rejected("approval_url", "owner approval")
+
+    def test_held_rejects_release_receipt_digest_only_in_url(self):
+        self.assert_held_rejected("authorization_url", "authorization")
+
+    def test_held_rejects_release_authorization_with_conflicting_run_id(self):
+        self.assert_held_rejected("authorization_conflict", "authorization")
+
+    def test_held_accepts_skipped_later_attempt_job_without_steps_field(self):
+        evidence = self.assert_held_accepted("skipped_without_steps")
+        retry, = evidence["later_attempts"]
+        skipped, = self.output(retry["jobs_pages"][0]["response"])["jobs"]
+        self.assertNotIn("steps", skipped)
+
+    def test_held_accepts_waiting_listing_and_later_completed_run(self):
+        evidence = self.assert_held_accepted()
+        listed, = self.output(evidence["workflow_run_pages"][1]["response"])["workflow_runs"]
+        self.assertEqual(listed["status"], "waiting")
+        self.assertEqual(self.output(evidence["latest_run"])["status"], "completed")
+
+    def test_held_rejects_listing_with_different_run_id_for_same_head(self):
+        self.assert_held_rejected("wrong_listing_id", "unique completed bound run")
+
     def test_held_accepts_the_pinned_ci_path_without_equivalence_inputs(self):
         receipt = self.collect(self.prepare(held_run=True, pinned=True))
         self.assertTrue((self.root / "intake/held-run-evidence.json").is_file())
