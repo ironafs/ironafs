@@ -335,8 +335,10 @@ enum ProfileFit {
 /// Which profile limit `T` breaks: its nesting depth against
 /// [`DEPTH_MAX`], then its inline size against [`INLINE_MAX`]. The one
 /// statement of both limits, read by the entry points' build-time check
-/// ([`within_limits`]) and by [`proven`], so the three refuse the same
-/// types.
+/// ([`within_limits`]) and by [`proven`], so the three agree on which
+/// types break the depth or inline-size limit. `proven` also refuses a
+/// type whose heap or reservation bound does not fit its message, which
+/// the entry points do not check at build time.
 const fn profile_fit<'a, T: Decode<'a>>() -> ProfileFit {
     if T::DEPTH > DEPTH_MAX {
         ProfileFit::TooDeep
