@@ -265,8 +265,10 @@ met:
   publication guarantees that a later `State::load` reads it there. The
   Windows path is a residual, not verified. The test cell's venues are
   Linux.
-- **Cross-reference.** Met: the drafted class S state-reader issue
-  carries the residual; its number is filled here when it is filed.
+- **Cross-reference.** Met: a drafted class S issue on the Windows
+  readability residual carries it, separate from the drafted issue on
+  the state reader's contract; its number is filled here when it is
+  filed.
 - **The unconditional claims qualified.** "The unconditional claims in
   files.rs:139-147 and state.rs:330-344 must be qualified to Unix/to the
   stated assumption." Met in `d3915536`: `Staging::make_readable`,
@@ -276,9 +278,10 @@ met:
 Tracking, drafted and not yet filed: a class S issue on engine-side
 ownership proof before deletion (finding 1); a class S issue on
 identities and ordering for teardown retries (finding 2); a class S
-state-reader issue on complete-record validation, the dangling link read
-as empty, no-follow bounded reads, and the Windows readability residual
-(finding 3 and the Windows major); and a comment for #269, whose
+issue on the state reader's contract: complete-record validation, the
+dangling link read as empty, and no-follow bounded reads (finding 3); a
+class S issue on the Windows readability residual (the Windows major);
+and a comment for #269, whose
 containment contracts fit the run-directory and state-file path trust.
 Also drafted: a follow-up for the forced hook install's cleanup after a
 successful rename (WC2).
