@@ -284,25 +284,11 @@ fn crate_private(tokens: &[Token], keyword: usize) -> bool {
             Some(TokenKind::Ident(word)) if QUALIFIERS.contains(&word.as_str()) => {}
             Some(TokenKind::Punct(';' | '{' | '}' | ']')) | None => return true,
             Some(TokenKind::Punct(')')) => {
-                let mut depth = 0_usize;
-                loop {
-                    match tokens.get(at).map(|token| &token.kind) {
-                        Some(TokenKind::Punct(')')) => depth += 1,
-                        Some(TokenKind::Punct('(')) => {
-                            depth = depth.saturating_sub(1);
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        None => return false,
-                        Some(_) => {}
-                    }
-                    let Some(before) = at.checked_sub(1) else {
-                        return false;
-                    };
-                    at = before;
-                }
-                return at
+                // `pub(...)`: the `(` this `)` closes, then `pub`.
+                let Some(open) = rust_source::opening(tokens, at) else {
+                    return false;
+                };
+                return open
                     .checked_sub(1)
                     .and_then(|before| tokens.get(before))
                     .is_some_and(
@@ -316,7 +302,8 @@ fn crate_private(tokens: &[Token], keyword: usize) -> bool {
 
 /// Whether the `=` at `index` ends the head of a type alias: `type Name =`
 /// or `type Name<...> =`. The `>` of an arrow in a bound (`Fn() -> T`)
-/// closes no angle bracket.
+/// closes no angle bracket, and a bracketed group in the head is skipped
+/// whole.
 fn previous_alias(tokens: &[Token], index: usize) -> bool {
     let mut depth = 0_usize;
     let mut at = index;
@@ -325,6 +312,15 @@ fn previous_alias(tokens: &[Token], index: usize) -> bool {
         match tokens.get(at).map(|token| &token.kind) {
             Some(TokenKind::Punct('>')) if rust_source::ends_arrow(tokens, at) => {}
             Some(TokenKind::Punct('>')) => depth += 1,
+            // A bracketed group in the head (a bound's `Fn(..)`, a const
+            // default's block) is skipped whole: its `<` and `>` are not
+            // the head's.
+            Some(TokenKind::Punct(')' | ']' | '}')) if depth > 0 => {
+                let Some(open) = rust_source::opening(tokens, at) else {
+                    return false;
+                };
+                at = open;
+            }
             Some(TokenKind::Punct('<')) => depth = depth.saturating_sub(1),
             Some(TokenKind::Ident(word)) if depth == 0 && word == "type" => return true,
             Some(TokenKind::Ident(_)) if depth > 0 => {}

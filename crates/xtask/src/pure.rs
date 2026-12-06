@@ -546,19 +546,11 @@ fn inner_attributes(tokens: &[Token]) -> Vec<Range<usize>> {
         && punct(tokens.get(index + 2)) == Some('[')
     {
         let start = index + 3;
-        let mut depth = 1_usize;
-        let mut at = start;
-        while depth > 0 {
-            match tokens.get(at).map(|token| &token.kind) {
-                Some(TokenKind::Punct('[')) => depth += 1,
-                Some(TokenKind::Punct(']')) => depth -= 1,
-                Some(_) => {}
-                None => return found,
-            }
-            at += 1;
-        }
-        found.push(start..at - 1);
-        index = at;
+        let Some(close) = rust_source::closing(tokens, index + 2) else {
+            return found;
+        };
+        found.push(start..close);
+        index = close + 1;
     }
     found
 }

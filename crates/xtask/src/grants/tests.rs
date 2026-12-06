@@ -296,3 +296,31 @@ fn check_reports_a_guarded_name_in_an_alias_with_an_arrow_bound() {
     );
     fs::remove_dir_all(&workspace.root).unwrap();
 }
+
+#[test]
+fn check_reports_a_guarded_name_in_an_alias_with_a_braced_const_default() {
+    let workspace = workspace("grants-alias-const-default", |root| {
+        vec![member(
+            root,
+            "ironafs-proto",
+            &[(
+                "src/grants.rs",
+                "pub(crate) struct Rights(u32);\npub(crate) fn evaluate() {}\n\
+                 pub type Defaulted<const N: usize = { match 1 < 2 { true => 1, _ => 0 } }> = \
+                 (Rights, [u8; N]);\n\
+                 pub type Both<F: Fn() -> u8, const N: usize = { match 1 < 2 { true => 1, _ => 0 } }> \
+                 = (Rights, F, [u8; N]);\n",
+            )],
+        )]
+    });
+    let renamed = |line| Violation::Renamed {
+        file: PathBuf::from("crates/ironafs-proto/src/grants.rs"),
+        line,
+        name: "Rights",
+    };
+    assert_eq!(
+        check(&workspace, &TEST).unwrap().0,
+        [renamed(3), renamed(4)]
+    );
+    fs::remove_dir_all(&workspace.root).unwrap();
+}

@@ -699,14 +699,15 @@ pub(crate) fn ident(token: Option<&Token>) -> Option<&str> {
     }
 }
 
-/// The index of the bracket that closes the `left` bracket at `open`,
-/// counting nested pairs of the same kind; `None` if it is not closed or
-/// `open` holds no `left` bracket.
+/// The index of the `right` bracket that closes the `left` bracket at
+/// `open`, as `closing` finds it (every kind's nesting checked); `None` if
+/// it is not closed, `open` holds no `left` bracket, or the two are not a
+/// delimiter pair.
 pub(crate) fn matching(tokens: &[Token], open: usize, left: char, right: char) -> Option<usize> {
-    if punct(tokens.get(open)) != Some(left) {
+    if punct(tokens.get(open)) != Some(left) || delimiters(left) != Some((left, right)) {
         return None;
     }
-    matching_bracket(tokens.iter().enumerate().skip(open), left, right)
+    closing(tokens, open)
 }
 
 /// The two characters of the delimiter pair `bracket` belongs to.
@@ -720,25 +721,29 @@ fn delimiters(bracket: char) -> Option<(char, char)> {
 }
 
 /// The index of the `)`, `]` or `}` that closes the delimiter at `open`,
-/// nested pairs of the same kind counted; `None` if `open` holds no `(`,
-/// `[` or `{`, or it is never closed. Only its own kind counts: a `{` is
-/// never closed by a `)`.
+/// with the nesting of every delimiter kind checked on the way; `None` if
+/// `open` holds no `(`, `[` or `{`, it is never closed, or a closer of
+/// another kind than the innermost open one comes first (`( [ ) ]`).
 pub(crate) fn closing(tokens: &[Token], open: usize) -> Option<usize> {
-    let (left, right) = delimiters(punct(tokens.get(open))?)?;
-    matching(tokens, open, left, right)
+    let found = punct(tokens.get(open))?;
+    let (left, _) = delimiters(found)?;
+    if found != left {
+        return None;
+    }
+    matching_bracket(tokens.iter().enumerate().skip(open), false)
 }
 
 /// The index of the `(`, `[` or `{` that opens the delimiter at `close`,
-/// walking back with nested pairs of the same kind counted, so never the
-/// nearest opener of a nested pair; `None` if `close` holds no `)`, `]` or
-/// `}`, or it is never opened.
+/// walking back with the nesting of every delimiter kind checked, so never
+/// the nearest opener of a nested pair; `None` if `close` holds no `)`,
+/// `]` or `}`, it is never opened, or the nesting crosses.
 pub(crate) fn opening(tokens: &[Token], close: usize) -> Option<usize> {
     let found = punct(tokens.get(close))?;
-    let (left, right) = delimiters(found)?;
+    let (_, right) = delimiters(found)?;
     if found != right {
         return None;
     }
-    matching_bracket(tokens.iter().enumerate().take(close + 1).rev(), right, left)
+    matching_bracket(tokens.iter().enumerate().take(close + 1).rev(), true)
 }
 
 /// The index of the `>` that closes the `<` at `open` in a type or a
@@ -753,6 +758,7 @@ pub(crate) fn angle_closing(tokens: &[Token], open: usize) -> Option<usize> {
     let mut depth = 0_usize;
     let mut at = open;
     while let Some(token) = tokens.get(at) {
+        step();
         match punct(Some(token)) {
             Some('<') => depth += 1,
             Some('>') if !ends_arrow(tokens, at) => {
@@ -762,6 +768,8 @@ pub(crate) fn angle_closing(tokens: &[Token], open: usize) -> Option<usize> {
                 }
             }
             Some('(' | '[' | '{') => at = closing(tokens, at)?,
+            // A closer here closes nothing opened inside the angle.
+            Some(')' | ']' | '}') => return None,
             _ => {}
         }
         at += 1;
@@ -800,27 +808,57 @@ pub(crate) fn cfg_test_attribute(tokens: &[Token], hash: usize) -> Option<CfgTes
     })
 }
 
-/// Follows one bracket pair in the order of the iterator, starting at the
-/// first bracket. Reversing the iterator also reverses the pair.
+/// Follows the delimiter the iterator starts on to its partner, keeping a
+/// stack of every delimiter kind opened since: a delimiter that does not
+/// close the innermost open one ends the walk with `None`, as does running
+/// out. `backward` walks a reversed iterator, so closers open and openers
+/// close.
 fn matching_bracket<'a>(
     tokens: impl Iterator<Item = (usize, &'a Token)>,
-    opening: char,
-    closing: char,
+    backward: bool,
 ) -> Option<usize> {
-    let mut depth = 0_usize;
+    let mut open: Vec<char> = Vec::new();
     for (index, token) in tokens {
-        match punct(Some(token)) {
-            Some(next) if next == opening => depth += 1,
-            Some(next) if next == closing => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(index);
-                }
-            }
-            _ => {}
+        step();
+        let Some(found) = punct(Some(token)) else {
+            continue;
+        };
+        let Some((left, right)) = delimiters(found) else {
+            continue;
+        };
+        let (starts, ends) = if backward {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        if found == starts {
+            open.push(ends);
+        } else if open.pop()? != found {
+            return None;
+        } else if open.is_empty() {
+            return Some(index);
         }
     }
     None
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tokens the bracket matchers have visited on this thread.
+    static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one token visited by a bracket matcher, for the tests that show
+/// a reader's work stays linear; nothing outside the tests reads it.
+fn step() {
+    #[cfg(test)]
+    STEPS.with(|steps| steps.set(steps.get() + 1));
+}
+
+/// The tokens the bracket matchers have visited on this thread so far.
+#[cfg(test)]
+pub(crate) fn steps() -> usize {
+    STEPS.with(std::cell::Cell::get)
 }
 
 /// The character of a punctuation token.
@@ -931,15 +969,19 @@ fn closes_angle_path(tokens: &[Token], close: usize) -> bool {
 }
 
 /// Whether the `>` at `at` is the second character of an arrow, `->` or
-/// `=>`: it closes no angle bracket. The `>` of `>=` and both of `>>` are
-/// not.
+/// `=>`, the two characters touching in the source: it closes no angle
+/// bracket. The `>` of `>=`, both of `>>`, and a `>` after a `=` that a
+/// space or a dropped literal separates (`b = "a" > "b"`) are not.
 pub(crate) fn ends_arrow(tokens: &[Token], at: usize) -> bool {
+    let Some(before) = at.checked_sub(1) else {
+        return false;
+    };
     punct(tokens.get(at)) == Some('>')
-        && matches!(
-            at.checked_sub(1)
-                .and_then(|before| punct(tokens.get(before))),
-            Some('-' | '=')
-        )
+        && matches!(punct(tokens.get(before)), Some('-' | '='))
+        && tokens
+            .get(before)
+            .zip(tokens.get(at))
+            .is_some_and(|(first, second)| second.start == first.start + 1)
 }
 
 /// Logical operators separate comparisons, as in `a < b && c > ::name`.

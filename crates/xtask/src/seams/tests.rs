@@ -841,49 +841,37 @@ fn census_keeps_an_impl_with_a_braced_match_in_its_generics() {
     );
 }
 
-/// The forward matcher `seams` used before it took `rust_source::closing`,
-/// kept here as the reference the shared one must agree with.
-fn reference_closing(tokens: &[crate::rust_source::Token], open: usize) -> Option<usize> {
-    use crate::rust_source::{TokenKind, punct};
-    let (opener, closer) = match punct(tokens.get(open))? {
-        '(' => ('(', ')'),
-        '[' => ('[', ']'),
-        '{' => ('{', '}'),
-        _ => return None,
-    };
-    let mut depth = 0_usize;
-    for (index, token) in tokens.iter().enumerate().skip(open) {
-        match &token.kind {
-            TokenKind::Punct(character) if *character == opener => depth += 1,
-            TokenKind::Punct(character) if *character == closer => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(index);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 #[test]
-fn seams_closing_callers_see_the_shared_matcher() {
-    for source in [
-        CONTROL,
-        "fn f() { let a = [1, (2, {3})]; m!{ ( ] } }",
-        "{ ) } ( } ) [ ( ] )",
-        "( ( unclosed",
-    ] {
-        let tokens = crate::rust_source::tokens(source).unwrap();
-        for at in 0..tokens.len() {
-            assert_eq!(
-                crate::rust_source::closing(&tokens, at),
-                reference_closing(&tokens, at),
-                "{source} at {at}"
-            );
-        }
-    }
+fn closing_gives_fixed_endpoints_on_the_forms_seams_reads() {
+    let source = "f(a, g(b, [c, {d, e}]), h) { m!(x); [y] }";
+    let tokens = crate::rust_source::tokens(source).unwrap();
+    // Each opener and the index of its closer, written out.
+    let found: Vec<(usize, Option<usize>)> = (0..tokens.len())
+        .filter(|at| {
+            matches!(
+                crate::rust_source::punct(tokens.get(*at)),
+                Some('(' | '[' | '{')
+            )
+        })
+        .map(|at| (at, crate::rust_source::closing(&tokens, at)))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (1, Some(20)),
+            (5, Some(17)),
+            (8, Some(16)),
+            (11, Some(15)),
+            (21, Some(31)),
+            (24, Some(26)),
+            (28, Some(30)),
+        ]
+    );
+    // An unclosed opener, and crossed delimiters, have no closer.
+    let unclosed = crate::rust_source::tokens("( ( unclosed").unwrap();
+    assert_eq!(crate::rust_source::closing(&unclosed, 0), None);
+    let crossed = crate::rust_source::tokens("f( [ ) ]").unwrap();
+    assert_eq!(crate::rust_source::closing(&crossed, 1), None);
 }
 
 #[test]

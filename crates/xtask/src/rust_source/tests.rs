@@ -663,9 +663,8 @@ fn closing_pairs_each_delimiter_with_its_own_kind_and_nesting() {
         ("( ( a ) )", 4),
         ("[ [ ] ]", 3),
         ("{ { } }", 3),
-        // Only its own kind closes it, never a `)`.
-        ("{ ) }", 2),
-        ("( } )", 2),
+        ("( [ { } ] )", 5),
+        ("{ ( [ ] ) [ ] }", 7),
     ] {
         assert_eq!(
             closing(&tokens(source).unwrap(), 0),
@@ -688,7 +687,7 @@ fn opening_matches_with_nesting_never_the_nearest() {
     let last = read.len() - 1;
     assert_eq!(opening(&read, last), Some(1));
     assert_eq!(opening(&tokens("( ( ) )").unwrap(), 3), Some(0));
-    assert_eq!(opening(&tokens("{ ( } )").unwrap(), 2), Some(0));
+    assert_eq!(opening(&tokens("( [ { } ] )").unwrap(), 5), Some(0));
 }
 
 #[test]
@@ -783,4 +782,67 @@ fn tokens_mark_the_token_after_every_literal() {
 #[test]
 fn tokens_mark_a_raw_identifier_after_a_literal() {
     assert_eq!(marked(&tokens("m!('a' r#x)").unwrap()), ["x"]);
+}
+
+#[test]
+fn closing_and_opening_refuse_crossed_delimiters_both_ways() {
+    // Every delimiter kind's nesting is checked, not only the pair asked
+    // for: a closer of another kind than the innermost open one ends the
+    // walk.
+    for source in ["( [ ) ]", "{ ) }", "( } )", "[ ( ] )"] {
+        let read = tokens(source).unwrap();
+        assert_eq!(closing(&read, 0), None, "{source}: forward");
+        assert_eq!(opening(&read, read.len() - 1), None, "{source}: backward");
+    }
+    let read = tokens("( [ ) ]").unwrap();
+    assert_eq!(closing(&read, 1), None);
+    assert_eq!(opening(&read, 2), None);
+}
+
+#[test]
+fn ends_arrow_needs_touching_characters() {
+    // `b = "a" > "b"`: the dropped string leaves `=` and `>` apart in the
+    // source, so the `>` is a comparison, through either reader.
+    for read in [
+        tokens("b = \"a\" > \"b\"").unwrap(),
+        tokens_with_strings("b = \"a\" > \"b\"")
+            .unwrap()
+            .into_iter()
+            .filter(|token| !matches!(token.kind, TokenKind::Str(_)))
+            .collect(),
+    ] {
+        let at = nth_punct(&read, '>', 0);
+        assert!(!ends_arrow(&read, at));
+    }
+    for (source, expected) in [("a = > b", false), ("a - > b", false), ("a -> b", true)] {
+        let read = tokens(source).unwrap();
+        assert_eq!(
+            ends_arrow(&read, nth_punct(&read, '>', 0)),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn angle_closing_is_none_on_a_stray_closer() {
+    for source in ["S<T)>", "S<T]>", "S<T}>"] {
+        assert_eq!(angle_closing(&tokens(source).unwrap(), 1), None, "{source}");
+    }
+}
+
+#[test]
+fn matchers_visit_each_token_once() {
+    let read = tokens("f(a, [b, {c}], (d)) <T, (U, V)>").unwrap();
+    let before = super::steps();
+    assert_eq!(closing(&read, 1), Some(15));
+    let forward = super::steps() - before;
+    assert!(forward <= 15, "{forward} steps");
+    let before = super::steps();
+    assert_eq!(opening(&read, 15), Some(1));
+    assert!(super::steps() - before <= 15);
+    let before = super::steps();
+    assert_eq!(angle_closing(&read, 16), Some(read.len() - 1));
+    // The angle's own walk, and once more for each group it skips.
+    assert!(super::steps() - before <= 2 * (read.len() - 16));
 }

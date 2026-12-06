@@ -692,7 +692,7 @@ fn read_functions(body: &[Token], found: &mut Declarations) -> Option<()> {
                 }
             }
         }
-        let returns = if punct(body.get(at)) == Some('-') && punct(body.get(at + 1)) == Some('>') {
+        let returns = if punct(body.get(at)) == Some('-') && rust_source::ends_arrow(body, at + 1) {
             let (returned, next) = read_type(body, at + 2)?;
             at = next;
             Some(returned)
