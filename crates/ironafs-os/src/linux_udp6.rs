@@ -82,8 +82,8 @@ pub fn udp6_socket(address: Ipv6Addr, port: u16) -> Result<UdpSocket, Udp6Error>
     }
     let socket = open().map_err(|error| socket_error(RULES, error))?;
     restrict(socket.as_fd()).map_err(Udp6Error::IpV6Only)?;
-    let name = name(address, port);
-    bind_to(socket.as_fd(), &name).map_err(|error| bind_error(RULES, error))?;
+    let socket_name = name(address, port);
+    bind_to(socket.as_fd(), &socket_name).map_err(|error| bind_error(RULES, error))?;
     Ok(UdpSocket::from(socket))
 }
 
@@ -164,17 +164,17 @@ fn restrict(socket: BorrowedFd<'_>) -> io::Result<()> {
     Ok(())
 }
 
-/// Binds `socket` to `name`.
-fn bind_to(socket: BorrowedFd<'_>, name: &sockaddr_in6) -> io::Result<()> {
+/// Binds `socket` to `socket_name`.
+fn bind_to(socket: BorrowedFd<'_>, socket_name: &sockaddr_in6) -> io::Result<()> {
     let descriptor: c_int = socket.as_raw_fd();
-    let address: *const sockaddr = (&raw const *name).cast();
+    let address: *const sockaddr = (&raw const *socket_name).cast();
     let length: socklen_t = NAME_LENGTH;
     #[expect(unsafe_code, reason = "linux-udp6")]
     // SAFETY: `bind(2)` reads `addrlen` bytes at `addr`, here one `struct
     // sockaddr_in6` (`ipv6(7)`), whose family field it reads first, and
-    // writes nothing of ours. `address` points to `name`, borrowed from
-    // the caller's local for the call, and `length` is its size, so the
-    // call reads only memory it may read, and nothing keeps the pointer
+    // writes nothing of ours. `address` points to `socket_name`, borrowed
+    // from the caller's local for the call, and `length` is its size, so
+    // the call reads only memory it may read, and nothing keeps the pointer
     // afterwards. The cast to `struct sockaddr *` is how `bind`'s callers
     // pass every address (`bind(2)`): the kernel reads the bytes by the
     // family. `descriptor` is borrowed from the caller's `OwnedFd` for the
