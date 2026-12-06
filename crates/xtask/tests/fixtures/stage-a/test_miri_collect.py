@@ -477,6 +477,29 @@ class MiriCollectionTests(unittest.TestCase):
         self.assertEqual(outcome["verdict"], "cannot (EXECUTED)")
         self.assertEqual(outcome["candidates"][0]["disposition"], "confirmed_reach")
 
+    def test_intake_timestamp_is_sampled_at_write_after_held_record(self):
+        refs, _ = self.held_deciding_inputs()
+        clock = "2026-12-06T18:45:00.001Z"
+        writes = {}
+        write_record = self.collector.write_record
+
+        def timed_write(root, name, record):
+            nonlocal clock
+            if record["kind"] == "held_run_evidence":
+                clock = "2026-12-06T18:45:00.002Z"
+            reference = write_record(root, name, record)
+            writes[record["kind"]] = clock
+            if record["kind"] == "held_run_evidence":
+                clock = "2026-12-06T18:45:00.003Z"
+            return reference
+
+        with (patch.object(self.collector, "now", side_effect=lambda: clock),
+              patch.object(self.collector, "write_record", side_effect=timed_write)):
+            intake, _ = self.collect_held_intake(refs, "timed", "can (EXECUTED)")
+        self.assertEqual(intake["verdict"], "can (EXECUTED)")
+        self.assertGreaterEqual(intake["recorded_utc"], writes["held_run_evidence"])
+        self.assertEqual(intake["recorded_utc"], writes["intake_comparison"])
+
     def test_prerequisite_venue_does_not_depend_on_intake_verdict(self):
         refs, _ = self.held_deciding_inputs()
         outcome, _ = self.collect_held_intake(refs, "venue", "MISSING")

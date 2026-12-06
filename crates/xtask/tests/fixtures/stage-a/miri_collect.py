@@ -281,7 +281,7 @@ def intake_record(run, identity, observation, phases, expected, verdict, frozen,
     return envelope("intake_comparison", run=run, identity=identity, observation=observation,
                     phase_keys=keys, job_api=jobs, frozen_manifest=frozen, method=method, qualified_venue=venue,
                     verdict=verdict, operations=operations, candidates=candidates,
-                    candidate_inventory_complete=complete, recorded_utc=now(),
+                    candidate_inventory_complete=complete,
                     sources=[{"field": f"/{field}/{i}", "source": row["source"]}
                              for field, rows in (("operations", operations), ("candidates", candidates))
                              for i, row in enumerate(rows)])
@@ -683,6 +683,7 @@ def collect_records(root, output, inputs):
         if (held and intake["verdict"] == "can (EXECUTED)"
                 and (not packet or not ci_ref or not key or key["job_id"] not in verified_deciding)):
             intake["verdict"] = "MISSING"
+        intake["recorded_utc"] = now()
         comparison["intake_comparison"] = write_record(root, stem + "-intake-comparison.json", intake)
     receipt = envelope("run_receipt", run=run, slots=slots, comparisons=comparisons, recorded_utc=now(),
                        sources=sources,
