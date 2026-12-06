@@ -201,12 +201,17 @@ fn test_dir_lies_empty_under_the_directory_cargo_built_the_test_into() {
         build.display()
     );
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
-    // A target directory set for this run is the one in use. Cargo resolves
-    // a relative one from the directory it was started in, which this test
-    // does not know, so only an absolute one is compared.
+    // A target directory set for this run is the one in use, unless a
+    // separate build directory holds the executable instead. Only a build
+    // directory set in the environment is seen: one set by `build.build-dir`
+    // in a configuration file or by `--config` is not, and such a run fails
+    // here. Cargo resolves a relative target directory from the directory it
+    // was started in, which this test does not know, so only an absolute one
+    // is compared.
     if let Some(target) = std::env::var_os("CARGO_TARGET_DIR")
         .map(std::path::PathBuf::from)
         .filter(|target| target.is_absolute())
+        .filter(|_| std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none())
     {
         let target = fs::canonicalize(target).unwrap();
         assert!(
