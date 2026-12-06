@@ -668,9 +668,12 @@ encoding is the simulator's specification's.
      but an item, such as a field, a variant, an arm or a parameter, and
      a `#![cfg(test)]` inside a module leave out nothing, since the token
      reader cannot find their ends for certain: what they gate is read
-     as non-test code; on a sampling function's parameter, or a call's
-     argument up to `from`, any attribute is refused, below). It matches the two constructors by name, so a `use`
-     rename of the type changes nothing. In `ironafs-time` the
+     as non-test code; a `#[cfg(test)]` item is left out only where its
+     end is established, so one holding a delimiter that does not close,
+     or crosses another kind, is kept and read as non-test code too; on a
+     sampling function's parameter, or a call's argument up to `from`, any
+     attribute is refused, below). It matches the two constructors by
+     name, so a `use` rename of the type changes nothing. In `ironafs-time` the
      constructors' names may appear only where they are defined, so no
      helper there can hand the constructors to other crates. It fails
      unless all of these hold:
@@ -744,8 +747,17 @@ encoding is the simulator's specification's.
        start of an operand that is not a qualified path (its `>` followed
        by `::`, with no comma at its own level); a `<` in a parameter's
        pattern outside a turbofish; an arrow at an argument's own level
-       outside a closure's return type; and a bracket, angle or closure
-       parameter list left open.
+       outside a closure's return type; a pattern at an argument's own
+       level (after `let` or `for`: an `if let`, a `while let`, a let
+       chain, a `for` loop), whose `|` the reader cannot tell from a
+       closure's, as in `if let 2.. | 0 = n` (a `match`'s patterns stand
+       inside its braces and are skipped with them); a parameter whose
+       pattern binds names the reader does not establish (it reads `name`,
+       `mut name`, `ref name`, `ref mut name`, a `self` form, `_` and `()`,
+       each from the pattern before the parameter's `:`); crossed
+       delimiters, such as `( [ ) ]`, which no matcher pairs; a call whose
+       parentheses do not close; and a bracket, angle or closure parameter
+       list left open.
      - **The allowance sits on the sampling function only.** Both
        constructors are also on the lint's disallowed-paths list, which
        flags every use of the paths and knows nothing of the rule above;
