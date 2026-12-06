@@ -566,6 +566,8 @@ pub(crate) fn use_paths(tokens: &[Token]) -> Vec<SourcePath> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct UseItem {
     pub(crate) line: usize,
+    /// The span of the import tree.
+    pub(crate) tree: (usize, usize),
     pub(crate) paths: Vec<Vec<String>>,
     pub(crate) attributes: Vec<String>,
     pub(crate) depth: usize,
@@ -610,6 +612,7 @@ pub(crate) fn use_items(tokens: &[Token]) -> Vec<UseItem> {
             });
         items.push(UseItem {
             line: token.line,
+            tree: (at + 1, end),
             paths: found
                 .iter()
                 .map(|path| path.split("::").map(str::to_owned).collect())

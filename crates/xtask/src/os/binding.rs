@@ -11,10 +11,8 @@
 //! and the exact count of each kind of site by its identity (Site counts):
 //! call blocks by the declaration they call, write, read and adoption
 //! blocks by the canonical path of their operation, and unsafe impls by
-//! their canonical trait and self type (`resolve`). A role's count is part
-//! of its operation's total here; which block serves which role, and the
-//! operand restrictions, are listed as gaps until the operand predicates
-//! are checked.
+//! their canonical trait and self type (`resolve`). Operand predicates
+//! and source origins identify roles, each with its own required count.
 //!
 //! Every clause is either established here, refused (`callback_problems`,
 //! `origin_problems`, a pending prerequisite, a form this check does not
@@ -27,7 +25,7 @@ use std::path::Path;
 
 use super::contract::{Clause, Column, Contract, Operand, origins};
 use super::grammar::Def;
-use super::inventory::Code;
+use super::inventory::{Code, Row};
 use super::operand::{self, Reader, Record};
 use super::resolve::{Class, Listed, Modules, Target, listed, module_path, normal};
 use super::scan::{PathUse, Scan, Site, SiteKind};
@@ -107,7 +105,7 @@ pub(crate) fn checked(
     target: &str,
     sites: &[Observed<'_>],
     modules: &Modules<'_>,
-    operands: Option<(&Reader<'_, '_>, &mut Vec<Record>)>,
+    operands: Option<(&Reader<'_, '_>, &mut Vec<Record>, Reviewed<'_>)>,
 ) -> Vec<String> {
     let mut found = coverage_problems(contract, target);
     let declared: Vec<&str> = contract.declarations(target);
@@ -156,10 +154,17 @@ pub(crate) fn checked(
     }
     found.extend(count_problems(&required, &identities));
     found.extend(arity_problems(contract, target, &identities));
-    if let Some((reader, records)) = operands
+    if let Some((reader, records, reviewed)) = operands
         && found.is_empty()
     {
-        reader.check(contract, &identities, &mut found, records);
+        found.extend(role_problems(
+            contract,
+            target,
+            &identities,
+            reader,
+            &reviewed,
+            records,
+        ));
     }
     found
 }
@@ -582,14 +587,413 @@ fn count_problems(
     found
 }
 
+pub(super) fn role_name(term: &Clause) -> Option<&str> {
+    match term.name.as_str() {
+        "call" if term.operands.len() == 3 => term.name_at(1),
+        "adopt" | "read" => term.name_at(1),
+        _ => None,
+    }
+}
+
+/// Current evidence is supplied by the caller for the whole implemented
+/// group, even when this run only built part of that group.
+pub(crate) type CurrentEvidence = BTreeSet<(String, String, String)>;
+
+pub(super) struct Reviewed<'a> {
+    pub(super) row: &'a Row,
+    pub(super) current: &'a CurrentEvidence,
+}
+
+impl Reviewed<'_> {
+    fn current_for(&self, obligation: &str) -> bool {
+        let mut targets = self
+            .row
+            .status
+            .keys()
+            .filter(|target| self.row.implemented_on(target))
+            .peekable();
+        targets.peek().is_some()
+            && targets.all(|target| {
+                self.current
+                    .contains(&(self.row.id.clone(), target.clone(), obligation.to_owned()))
+            })
+    }
+}
+
+fn missing_review(origin: &Clause, reviewed: Option<&Reviewed<'_>>) -> bool {
+    origin.name == "reviewed"
+        && !origin
+            .name_at(0)
+            .is_some_and(|name| reviewed.is_some_and(|reviewed| reviewed.current_for(name)))
+}
+
+struct Role<'a> {
+    term: &'a Clause,
+    name: &'a str,
+    restrictions: Vec<&'a Clause>,
+    origins: Vec<&'a Clause>,
+    count: u64,
+}
+
+impl<'a> Role<'a> {
+    fn operands(&self) -> Vec<&'a Clause> {
+        self.restrictions
+            .iter()
+            .copied()
+            .filter(|clause| clause.name != "arity")
+            .collect()
+    }
+}
+
+struct RoleGroup<'a> {
+    roles: Vec<Role<'a>>,
+    required: u64,
+    assigned: u64,
+    location: Option<String>,
+}
+
+fn role_problems(
+    contract: &Contract,
+    target: &str,
+    sites: &[(&Observed<'_>, (Kind, String))],
+    reader: &Reader<'_, '_>,
+    reviewed: &Reviewed<'_>,
+    records: &mut Vec<Record>,
+) -> Vec<String> {
+    let foreign = contract.on(Column::Foreign, target);
+    let counts = contract.on(Column::Counts, target);
+    let terms: Vec<_> = counts
+        .iter()
+        .copied()
+        .filter(|term| role_name(term).is_some())
+        .collect();
+    let operations: BTreeSet<_> = terms
+        .iter()
+        .filter_map(|term| term.name_at(0))
+        .map(normal)
+        .collect();
+    let producers: BTreeSet<_> = terms
+        .iter()
+        .filter_map(|term| term.clause_at(3))
+        .flat_map(origins)
+        .filter(|origin| origin.name == "guarded_return")
+        .filter_map(|origin| origin.name_at(0))
+        .collect();
+    let mut problems = Vec::new();
+    reader.check(
+        contract,
+        sites,
+        &operations.iter().map(String::as_str).collect(),
+        &producers,
+        &mut problems,
+        records,
+    );
+    for operation in operations {
+        let mut ordinals = operand::Ordinals::new();
+        let mut calls = Vec::new();
+        for (site, (kind, _)) in sites
+            .iter()
+            .filter(|(_, (kind, name))| *kind != Kind::Impl && *name == operation)
+        {
+            match reader.role_call(site, *kind, &operation, &mut ordinals) {
+                Ok(call) => calls.push((*kind, call)),
+                Err(problem) => problems.push(problem),
+            }
+        }
+        let applicable = terms.iter().copied().filter(|term| {
+            term.name_at(0)
+                .is_some_and(|name| normal(name) == operation)
+        });
+        let mut groups = group_roles(reader, &calls, applicable, &foreign, &mut problems);
+        let common: Vec<_> = foreign
+            .iter()
+            .copied()
+            .filter(|clause| {
+                clause
+                    .name_at(0)
+                    .is_some_and(|name| normal(name) == operation)
+                    && operand::enforces(contract, target, clause)
+            })
+            .collect();
+        for (kind, call) in calls {
+            match reader.prove(&call, common.clone()) {
+                Ok(proved) => {
+                    records.extend(proved);
+                    match assign_role(reader, &call, kind, &mut groups, sites, reviewed) {
+                        Ok(proved) => records.extend(proved),
+                        Err(failure) => problems.extend(failure),
+                    }
+                }
+                Err(failure) => problems.extend(failure.problems),
+            }
+        }
+        for group in groups
+            .iter()
+            .filter(|group| group.required != group.assigned)
+        {
+            problems.push(format!(
+                "`{operation}` roles {} at {}: assigned {} occurrences, expected {}",
+                group_names(group),
+                group.location.as_deref().unwrap_or("<unknown>"),
+                group.assigned,
+                group.required
+            ));
+        }
+    }
+    problems
+}
+
+fn group_roles<'a>(
+    reader: &Reader<'_, '_>,
+    calls: &[(Kind, operand::CheckedCall<'_>)],
+    terms: impl Iterator<Item = &'a Clause>,
+    foreign: &[&'a Clause],
+    problems: &mut Vec<String>,
+) -> Vec<RoleGroup<'a>> {
+    let mut groups = BTreeMap::<_, RoleGroup<'_>>::new();
+    let location = calls.first().map(|(_, call)| call.location().to_owned());
+    for term in terms {
+        let Some(name) = role_name(term) else {
+            continue;
+        };
+        let restrictions: Vec<_> = foreign
+            .iter()
+            .copied()
+            .filter(|clause| {
+                clause.name_at(0) == Some(name)
+                    && matches!(
+                        clause.name.as_str(),
+                        "arg" | "pointee" | "operand_type" | "arity"
+                    )
+            })
+            .collect();
+        let origin_clauses = term.clause_at(3).map_or_else(Vec::new, origins);
+        let Some(Operand::Number(count)) = term.operands.last() else {
+            continue;
+        };
+        let Some((_, first)) = calls.iter().find(|(kind, _)| term.name == kind.verb()) else {
+            // The structural count or call-form check already failed.
+            continue;
+        };
+        let signatures: Vec<_> = calls
+            .iter()
+            .filter(|(kind, _)| term.name == kind.verb())
+            .map(|(_, call)| reader.role_signature(call, &restrictions, term))
+            .collect();
+        let signature = (term.name.as_str(), signatures);
+        let group = groups.entry(signature).or_insert_with(|| RoleGroup {
+            roles: Vec::new(),
+            required: 0,
+            assigned: 0,
+            location: location.clone(),
+        });
+        if let Some(total) = group.required.checked_add(*count) {
+            group.required = total;
+            group.roles.push(Role {
+                term,
+                name,
+                restrictions,
+                origins: origin_clauses,
+                count: *count,
+            });
+        } else {
+            problems.push(format!(
+                "role count overflows for `{term}` at {}",
+                first.location()
+            ));
+        }
+    }
+    groups.into_values().collect()
+}
+
+fn assign_role(
+    reader: &Reader<'_, '_>,
+    call: &operand::CheckedCall<'_>,
+    kind: Kind,
+    groups: &mut [RoleGroup<'_>],
+    sites: &[(&Observed<'_>, (Kind, String))],
+    reviewed: &Reviewed<'_>,
+) -> Result<Vec<Record>, Vec<String>> {
+    let mut matched = Vec::new();
+    let mut undecided = Vec::new();
+    let mut rejected = Vec::new();
+    for group in groups {
+        let Some(role) = group
+            .roles
+            .first()
+            .filter(|role| role.term.name == kind.verb())
+        else {
+            continue;
+        };
+        match assess_role(reader, call, role, kind, sites) {
+            Ok(proved) => matched.push((group, proved)),
+            Err(failure) => {
+                let diagnosis = format!("{}: {}", group_names(group), failure.problems.join("; "));
+                if failure.excluded {
+                    rejected.push(diagnosis);
+                } else {
+                    undecided.push(diagnosis);
+                }
+            }
+        }
+    }
+    if undecided.is_empty()
+        && let [(group, proved)] = matched.as_mut_slice()
+    {
+        let mut index = group.assigned;
+        group.assigned += 1;
+        // Identical signatures share a count. Give their records
+        // deterministic terms by consuming the declared quotas.
+        let selected = group.roles.iter().enumerate().find(|(_, role)| {
+            if index < role.count {
+                true
+            } else {
+                index -= role.count;
+                false
+            }
+        });
+        let mut records = Vec::new();
+        if let Some((index, role)) = selected {
+            if index != 0 {
+                *proved = reader
+                    .prove(call, role.operands())
+                    .map_err(|failure| failure.problems)?;
+            }
+            records.extend(proved.drain(..).skip(1));
+            emit_assignment(call, role, reviewed, &mut records);
+        }
+        return Ok(records);
+    }
+    let reason = match matched.as_slice() {
+        [] => {
+            let reason = if undecided.is_empty() {
+                "meets no role"
+            } else {
+                "role assignment unproved"
+            };
+            rejected.extend(undecided);
+            format!("{reason}: {}", rejected.join("; "))
+        }
+        [(group, _)] => format!(
+            "role uniqueness unproved: {} holds; {}",
+            group_names(group),
+            undecided.join("; ")
+        ),
+        _ => {
+            let overlap = matched
+                .iter()
+                .map(|(group, _)| group_predicates(group))
+                .collect::<Vec<_>>()
+                .join("; ");
+            format!("meets multiple distinct roles: {overlap}")
+        }
+    };
+    Err(vec![format!(
+        "{} at {}: {reason}",
+        call.label,
+        call.location()
+    )])
+}
+
+fn group_predicates(group: &RoleGroup<'_>) -> String {
+    let predicates = group
+        .roles
+        .first()
+        .into_iter()
+        .flat_map(|role| {
+            role.restrictions
+                .iter()
+                .chain(&role.origins)
+                .map(ToString::to_string)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{} ({predicates})", group_names(group))
+}
+
+fn group_names(group: &RoleGroup<'_>) -> String {
+    group
+        .roles
+        .iter()
+        .map(|role| role.name)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn assess_role(
+    reader: &Reader<'_, '_>,
+    call: &operand::CheckedCall<'_>,
+    role: &Role<'_>,
+    kind: Kind,
+    sites: &[(&Observed<'_>, (Kind, String))],
+) -> Result<Vec<Record>, operand::CallFailures> {
+    let arity = role
+        .restrictions
+        .iter()
+        .filter(|clause| clause.name == "arity")
+        .find(|clause| {
+            clause.number_at(1).and_then(|n| usize::try_from(n).ok()) != Some(call.arity())
+        });
+    if let Some(clause) = arity {
+        return Err(operand::CallFailures {
+            excluded: true,
+            problems: vec![format!("arity does not meet `{clause}`")],
+        });
+    }
+    let proof = reader.prove(call, role.operands());
+    if role.origins.is_empty() || proof.as_ref().is_err_and(|failure| failure.excluded) {
+        return proof;
+    }
+    let source = if kind == Kind::Adopt {
+        reader.adoption(call, role.term, &role.origins, sites)
+    } else {
+        Err(operand::CallFailures {
+            excluded: false,
+            problems: vec![format!("unsupported origin proof for `{}`", role.term)],
+        })
+    };
+    match source {
+        Ok(()) => proof,
+        Err(mut origin) => {
+            if let Err(operands) = proof {
+                origin.problems.extend(operands.problems);
+            }
+            Err(origin)
+        }
+    }
+}
+
+fn emit_assignment(
+    call: &operand::CheckedCall<'_>,
+    role: &Role<'_>,
+    reviewed: &Reviewed<'_>,
+    records: &mut Vec<Record>,
+) {
+    let mut proof = "operand predicates";
+    for origin in &role.origins {
+        match origin.name.as_str() {
+            "reviewed" => {
+                if missing_review(origin, Some(reviewed)) {
+                    return;
+                }
+                proof = "reviewed adopter handoff and current evidence";
+            }
+            "guarded_return" => {
+                proof = "guarded adopter";
+                records.push(call.assignment(origin.to_string(), role.term, "guarded producer"));
+            }
+            _ => return,
+        }
+    }
+    records.push(call.assignment(format!("role({})", role.name), role.term, proof));
+}
+
 fn impl_key(trait_path: &str, self_type: &str) -> String {
     format!("{trait_path} for {self_type}")
 }
 
-/// `arity` on a declaration, or on every call role of one alike: every
-/// call block of that declaration has that many arguments. An `arity` on
-/// some call roles of a declaration only, roles of differing arities, an
-/// `arity` on a read, adoption or write role, or on anything else fails.
+/// A declaration's `arity` applies to every call block of that
+/// declaration. Role-specific arity is checked with the role predicates.
 fn arity_problems(
     contract: &Contract,
     target: &str,
@@ -608,8 +1012,7 @@ fn arity_problems(
     let declared = contract.declarations(target);
     let mut found = Vec::new();
     let mut by_declaration: BTreeMap<&str, BTreeSet<u64>> = BTreeMap::new();
-    // The call roles of each declaration given an arity.
-    let mut roles_with_arity: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut by_role = BTreeMap::<&str, BTreeSet<u64>>::new();
     for clause in contract.on(Column::Foreign, target) {
         if clause.name != "arity" {
             continue;
@@ -619,20 +1022,9 @@ fn arity_problems(
             continue;
         };
         match role_terms.get(operation) {
-            Some(term) if term.name == "call" => {
-                let Some(declaration) = term.name_at(0) else {
-                    found.push(format!("names `{clause}` for a role of no declaration"));
-                    continue;
-                };
-                roles_with_arity
-                    .entry(declaration)
-                    .or_default()
-                    .insert(operation);
-                by_declaration.entry(declaration).or_default().insert(count);
+            Some(_) => {
+                by_role.entry(operation).or_default().insert(count);
             }
-            Some(term) => found.push(format!(
-                "names `{clause}` for the role of `{term}`, which is no call"
-            )),
             None if declared.contains(&operation) => {
                 by_declaration.entry(operation).or_default().insert(count);
             }
@@ -641,21 +1033,24 @@ fn arity_problems(
             )),
         }
     }
-    // A role's arity binds every call of its declaration only when every
-    // call role of that declaration has the same one; roles of differing
-    // arities would need each call's role, which this check does not prove.
-    for (declaration, with_arity) in &roles_with_arity {
-        let all: BTreeSet<&str> = role_terms
-            .iter()
-            .filter(|(_, term)| term.name == "call" && term.name_at(0) == Some(declaration))
-            .map(|(role, _)| *role)
-            .collect();
-        if all != *with_arity {
-            found.push(format!(
-                "gives an arity to some call roles of `{declaration}` but not all, which this \
-                 check cannot bind to each call"
-            ));
-            by_declaration.remove(declaration);
+    for (role, term) in &role_terms {
+        let Some(declaration) = term.name_at(0).filter(|_| term.name == "call") else {
+            continue;
+        };
+        if let Some(counts) = by_role.get(role) {
+            for &count in counts {
+                if role_terms
+                    .iter()
+                    .filter(|(_, term)| term.name == "call" && term.name_at(0) == Some(declaration))
+                    .all(|(role, _)| {
+                        by_role
+                            .get(role)
+                            .is_some_and(|counts| counts.contains(&count))
+                    })
+                {
+                    by_declaration.entry(declaration).or_default().insert(count);
+                }
+            }
         }
     }
     for (declaration, counts) in by_declaration {
@@ -1169,13 +1564,9 @@ pub(crate) fn callback_problems(contract: &Contract, target: &str) -> Vec<String
         .collect()
 }
 
-/// The read and adoption origins this check cannot establish on an
-/// implemented row: every origin of a read (reads are not assigned to their
-/// roles, so a role's origin cannot be bound to its site), and an
-/// adoption's `successful_out`, `from_read`, `from_return` and
-/// `callback_param`. Each fails rather than passing unseen, as does an
-/// origin operand this check cannot read; `reviewed` is evidence and an
-/// adoption's `guarded_return` an operand gap (`unchecked`).
+/// Refuse origin kinds outside the admitted source proofs.
+/// A guarded descriptor return and the reviewed fdpass handoff are
+/// established by the role check.
 pub(crate) fn origin_problems(contract: &Contract, target: &str) -> Vec<String> {
     let mut found = Vec::new();
     for term in contract.on(Column::Counts, target) {
@@ -1215,15 +1606,16 @@ pub(crate) const OPERAND: &str = "operand predicate not yet checked (Part B, #34
 
 /// The clauses of the row on `target` this check does not yet establish,
 /// each with why: listed in `check-os`'s report as gaps, never counted as
-/// held. The evidence and source rules are #343's; the operand
-/// restrictions (`arg`, `pointee`, `operand_type`), which block serves
-/// which role, and an adoption's `guarded_return` origin are the operand
-/// predicates' (#348); the other origins are refused (`origin_problems`).
+/// held. The reviewed adopter's role requires current evidence for its
+/// whole group before the checker reports it as established.
 // TODO(#343): check the named obligations' evidence records (proof,
 // reviewed, consumer_scope) and the automatic source rules.
-// TODO(#348): check the operand predicates, the roles and the guarded
-// returns.
-pub(crate) fn unchecked(contract: &Contract, target: &str) -> Vec<(String, &'static str)> {
+// TODO(#348): release the received_fd role when its evidence is current.
+pub(super) fn unchecked(
+    contract: &Contract,
+    target: &str,
+    reviewed: Option<&Reviewed<'_>>,
+) -> Vec<(String, &'static str)> {
     let mut found = Vec::new();
     for clause in contract.on(Column::Targets, target) {
         if clause.name == "consumer_scope" {
@@ -1242,25 +1634,23 @@ pub(crate) fn unchecked(contract: &Contract, target: &str) -> Vec<(String, &'sta
         found.push((clause.to_string(), reason));
     }
     for term in contract.on(Column::Counts, target) {
-        let roled = match term.name.as_str() {
-            "call" => term.operands.len() >= 3,
-            "read" | "adopt" => true,
-            _ => false,
-        };
-        if roled && let Some(role) = term.name_at(1) {
+        if let Some(role) = role_name(term)
+            && term
+                .clause_at(3)
+                .into_iter()
+                .flat_map(origins)
+                .any(|origin| missing_review(origin, reviewed))
+            && term.name == "adopt"
+        {
             found.push((format!("role({role}) in {term}"), OPERAND));
         }
         if term.name != "adopt" && term.name != "read" {
             continue;
         }
-        // The other origins are refused (`origin_problems`), never listed.
+        // Evidence is listed separately from the checked source edge.
         for origin in term.clause_at(3).into_iter().flat_map(origins) {
-            match origin.name.as_str() {
-                "reviewed" => found.push((format!("{origin} in {term}"), EVIDENCE)),
-                "guarded_return" if term.name == "adopt" => {
-                    found.push((format!("{origin} in {term}"), OPERAND));
-                }
-                _ => {}
+            if origin.name == "reviewed" {
+                found.push((format!("{origin} in {term}"), EVIDENCE));
             }
         }
     }

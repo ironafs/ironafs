@@ -264,7 +264,7 @@ fn calls_at(tokens: &[Token], end: usize) -> bool {
 }
 
 /// The direct call starting at the callee, split at top-level commas.
-fn direct_call(tokens: &[Token], callee: Span) -> Option<CallSpan> {
+pub(super) fn direct_call(tokens: &[Token], callee: Span) -> Option<CallSpan> {
     let open = callee.1;
     let close = matching(tokens, open, '(', ')')?;
     // A character, byte or C string literal leaves no token, only its mark

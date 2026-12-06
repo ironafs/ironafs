@@ -776,56 +776,37 @@ fn a_callback_fails_until_the_reader_can_find_one() {
 #[test]
 fn unchecked_lists_each_clause_not_yet_established_with_its_reason() {
     use super::{EVIDENCE, OPERAND, SOURCE_RULE, unchecked};
-    let gaps = unchecked(&adr_contract("linux-udp6"), LINUX);
-    for expected in [
-        ("proof(udp6_bound_and_owned)", EVIDENCE),
-        (
-            "role(udp_socket) in adopt(std::os::fd::OwnedFd::from_raw_fd, udp_socket, \
-             std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)",
-            OPERAND,
-        ),
-        (
-            "guarded_return(socket, at_least(0)) in adopt(std::os::fd::OwnedFd::from_raw_fd, \
-             udp_socket, std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)",
-            OPERAND,
-        ),
-    ] {
-        assert!(
-            gaps.contains(&(expected.0.to_owned(), expected.1)),
-            "{expected:?}: {gaps:?}"
-        );
-    }
-    assert_eq!(gaps.len(), 3, "{gaps:?}");
-    let fdpass = unchecked(&adr_contract("linux-fdpass"), LINUX);
+    let gaps = unchecked(&adr_contract("linux-udp6"), LINUX, None);
+    assert_eq!(gaps, [("proof(udp6_bound_and_owned)".to_owned(), EVIDENCE)]);
+    let fdpass = unchecked(&adr_contract("linux-fdpass"), LINUX, None);
     assert!(fdpass.iter().any(|(clause, reason)| {
         clause.starts_with("reviewed(fdpass_message_and_adoption) in adopt(") && *reason == EVIDENCE
     }));
-    let peercred = unchecked(&adr_contract("linux-peercred"), LINUX);
-    for clause in [
-        "pointee(peer_credentials, 3, type(ucred))",
-        "pointee(peer_credentials, 4, eq(size_of(ucred)))",
-        "pointee(stream_type, 3, type(core::ffi::c_int))",
-        "pointee(stream_type, 4, eq(size_of(core::ffi::c_int)))",
-    ] {
-        assert!(
-            peercred.contains(&(clause.to_owned(), OPERAND)),
-            "{peercred:?}"
-        );
-    }
-    let clock = unchecked(&adr_contract("linux-clock"), LINUX);
+    assert!(fdpass.iter().any(|(clause, reason)| {
+        clause.starts_with("role(received_fd) in adopt(") && *reason == OPERAND
+    }));
+    let peercred = unchecked(&adr_contract("linux-peercred"), LINUX, None);
+    assert_eq!(
+        peercred,
+        [(
+            "proof(linux_peercred_borrow_and_outputs)".to_owned(),
+            EVIDENCE
+        )]
+    );
+    let clock = unchecked(&adr_contract("linux-clock"), LINUX, None);
     assert_eq!(
         clock,
         [("source_proof(clock_private_site)".to_owned(), SOURCE_RULE),]
     );
     // Other origins are refused, never listed.
-    let caller = unchecked(&adr_contract("windows-pipe-caller"), WINDOWS);
+    let caller = unchecked(&adr_contract("windows-pipe-caller"), WINDOWS, None);
     assert!(
         !caller
             .iter()
             .any(|(clause, _)| clause.starts_with("successful_out")),
         "{caller:?}"
     );
-    let server = unchecked(&adr_contract("windows-pipe-server"), WINDOWS);
+    let server = unchecked(&adr_contract("windows-pipe-server"), WINDOWS, None);
     assert!(server.contains(&(
         "consumer_scope(server_check_in_token_senders)".to_owned(),
         EVIDENCE

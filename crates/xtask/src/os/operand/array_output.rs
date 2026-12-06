@@ -6,12 +6,11 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use super::{
-    Call, Fact, Fault, Initializer, Reader, TYPE_WITNESS, Type, Values, bindings, is_name, method,
-    object_parts, plain_function, plain_path, return_body, word,
+    Call, Fact, Fault, Initializer, Reader, TYPE_WITNESS, Type, Values, bindings, is_name,
+    literal_free, method, object_parts, plain_function, plain_path, return_body, word,
 };
 use crate::os::CrateFile;
 use crate::os::grammar::{self, Item, Span};
-use crate::os::resolve::{Class, Resolved};
 use crate::rust_source::{Token, closing, punct, punct_pair};
 
 pub(crate) const OUTPUT_FORM: &str = "array helper output binding is outside the admitted form";
@@ -96,7 +95,13 @@ impl Reader<'_, '_> {
         let values = self
             .array_body(file, helper)
             .map_err(|fault| (file, fault))?;
-        self.sole_array_use(file, callee, &resolved)?;
+        self.helper_uses(
+            file,
+            &BTreeSet::from([callee]),
+            &resolved,
+            EXTRA_CALL,
+            INDIRECT_USE,
+        )?;
         let (open, _) = call.function.body.ok_or_else(fail)?;
         let param = word(&file.tokens, operand).ok_or_else(fail)?;
         call.uses_in(param, (open + 1, call.span.end), &BTreeSet::from([operand]))
@@ -216,12 +221,6 @@ impl Reader<'_, '_> {
         ])
     }
 
-    fn path_is(&self, file: &CrateFile, path: &str, wanted: &str) -> bool {
-        self.modules
-            .resolve(path, &file.path)
-            .is_ok_and(|found| found.path == wanted)
-    }
-
     fn byte_slice_parameter(file: &CrateFile, function: &Item) -> Option<usize> {
         let (open, _) = function.params?;
         let &[(name, end)] = file.grammar.parameter_spans.get(&open)?.as_slice() else {
@@ -305,63 +304,6 @@ impl Reader<'_, '_> {
         };
         read() == Some(true)
     }
-
-    fn sole_array_use(
-        &self,
-        defining: &CrateFile,
-        caller: usize,
-        helper: &Resolved,
-    ) -> Result<(), (&CrateFile, Fault)> {
-        let name = helper.path.rsplit("::").next().unwrap_or(&helper.path);
-        for &file in self.files {
-            if self.modules.class_of(&file.path) != Some(Class::Row) {
-                if let Some(&(_, at)) = file.scan.words.get(name).and_then(|uses| uses.first()) {
-                    return Err((file, Fault::at(at, INDIRECT_USE)));
-                }
-                continue;
-            }
-            for import in &file.scan.facts.imports {
-                if import.name == name
-                    && import.in_effect(self.target)
-                    && !self
-                        .modules
-                        .resolve(&import.name, &file.path)
-                        .is_ok_and(|found| found != *helper)
-                {
-                    let at = file
-                        .scan
-                        .words
-                        .get(name)
-                        .into_iter()
-                        .flatten()
-                        .find(|&&(line, _)| line == import.line)
-                        .map_or(0, |&(_, at)| at);
-                    return Err((file, Fault::at(at, INDIRECT_USE)));
-                }
-            }
-            for usage in &file.scan.uses {
-                let at = usage.callee.0;
-                if usage.path.rsplit("::").next() != Some(name)
-                    || (file.path == defining.path && at == caller)
-                    || file.grammar.binding_spans.contains(&at)
-                {
-                    continue;
-                }
-                match self.modules.resolve(&usage.path, &file.path) {
-                    Ok(found) if found != *helper => {}
-                    Ok(_) if usage.called => return Err((file, Fault::at(at, EXTRA_CALL))),
-                    _ => return Err((file, Fault::at(at, INDIRECT_USE))),
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-fn literal_free(tokens: &[Token], (start, end): Span) -> bool {
-    tokens
-        .get(start..end)
-        .is_some_and(|tokens| tokens.iter().all(|token| !token.after_literal))
 }
 
 fn sole_argument(tokens: &[Token], open: usize) -> Option<Span> {

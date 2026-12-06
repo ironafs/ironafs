@@ -107,8 +107,7 @@ pub(crate) const PINNED: &[Gap] = &[
         reason: EVIDENCE,
         group: "linux",
     },
-    // TODO(#348): the operand predicates, the roles and the guarded
-    // returns; each entry leaves as the operand check establishes it.
+    // TODO(#348): remove when the handoff evidence is current on both GNU targets.
     Gap {
         row: "linux-fdpass",
         clause: "role(received_fd) in adopt(std::os::fd::OwnedFd::from_raw_fd, received_fd, \
@@ -116,124 +115,6 @@ pub(crate) const PINNED: &[Gap] = &[
                  1)",
         reason: OPERAND,
         group: "linux_gnu",
-    },
-    Gap {
-        row: "linux-peercred",
-        clause: "arg(peer_credentials, 1, eq(SOL_SOCKET))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-peercred",
-        clause: "arg(peer_credentials, 2, eq(SO_PEERCRED))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-peercred",
-        clause: "arg(stream_type, 1, eq(SOL_SOCKET))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-peercred",
-        clause: "arg(stream_type, 2, eq(SO_TYPE))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-peercred",
-        clause: "pointee(peer_credentials, 3, type(ucred))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-peercred",
-        clause: "pointee(peer_credentials, 4, eq(size_of(ucred)))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-peercred",
-        clause: "pointee(stream_type, 3, type(core::ffi::c_int))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-peercred",
-        clause: "pointee(stream_type, 4, eq(size_of(core::ffi::c_int)))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-peercred",
-        clause: "role(peer_credentials) in call(getsockopt, peer_credentials, 1)",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-peercred",
-        clause: "role(stream_type) in call(getsockopt, stream_type, 1)",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-udp6",
-        clause: "guarded_return(socket, \
-                 at_least(0)) in adopt(std::os::fd::OwnedFd::from_raw_fd, \
-                 udp_socket, std::os::fd::OwnedFd, guarded_return(socket, \
-                 at_least(0)), 1)",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "linux-udp6",
-        clause: "role(udp_socket) in adopt(std::os::fd::OwnedFd::from_raw_fd, udp_socket, \
-                 std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "unix-nodump",
-        clause: "arg(get_dumpable, 0, eq(PR_GET_DUMPABLE))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "unix-nodump",
-        clause: "arg(set_dumpable, 0, eq(PR_SET_DUMPABLE))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "unix-nodump",
-        clause: "arg(set_dumpable, 1, eq(0))",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "unix-nodump",
-        clause: "operand_type(get_dumpable, after(0), core::ffi::c_ulong)",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "unix-nodump",
-        clause: "operand_type(set_dumpable, after(0), core::ffi::c_ulong)",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "unix-nodump",
-        clause: "role(get_dumpable) in call(prctl, get_dumpable, 1)",
-        reason: OPERAND,
-        group: "linux",
-    },
-    Gap {
-        row: "unix-nodump",
-        clause: "role(set_dumpable) in call(prctl, set_dumpable, 1)",
-        reason: OPERAND,
-        group: "linux",
     },
 ];
 

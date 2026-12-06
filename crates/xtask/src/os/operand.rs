@@ -18,6 +18,7 @@ use super::scan::{CallSpan, plain_path};
 use crate::abi::{self, CType, DataModel};
 use crate::rust_source::{Token, TokenKind, closing, ident, integer_literal, punct, punct_pair};
 
+pub(crate) mod adoption;
 pub(crate) mod array_output;
 
 #[cfg(test)]
@@ -38,6 +39,8 @@ pub(crate) const SELECTOR: &str = "operand selector is empty, out of range or ov
 pub(crate) const ABI_IDENTITY: &str = "no unique applicable ABI declaration";
 pub(crate) const PREDICATE: &str = "proved operand does not meet the clause";
 
+const PARTIAL_PREDICATE: &str = "operand values overlap the clause without proving it";
+
 const VOLATILE: &str = "core::ptr::write_volatile";
 const MAX_DECLARATIONS: usize = 16;
 
@@ -47,13 +50,7 @@ pub(crate) fn enforces(contract: &Contract, target: &str, clause: &Clause) -> bo
     let Some(operation) = clause.name_at(0) else {
         return false;
     };
-    if !matches!(clause.name.as_str(), "arg" | "operand_type" | "pointee")
-        || contract.on(Column::Counts, target).into_iter().any(|term| {
-            matches!(term.name.as_str(), "call" | "read" | "adopt")
-                && term.operands.len() >= 3
-                && term.name_at(1) == Some(operation)
-        })
-    {
+    if !matches!(clause.name.as_str(), "arg" | "operand_type" | "pointee") {
         return false;
     }
     !clause
@@ -63,10 +60,14 @@ pub(crate) fn enforces(contract: &Contract, target: &str, clause: &Clause) -> bo
             .on(Column::Foreign, target)
             .into_iter()
             .any(|term| term.name == "safe_call" && term.name_at(0) == Some(operation))
+        || contract
+            .on(Column::Counts, target)
+            .into_iter()
+            .any(|term| super::binding::role_name(term) == Some(operation))
 }
 
 /// A proved operation or selected operand clause on one target.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Record {
     pub(crate) row: String,
     pub(crate) target: String,
@@ -74,6 +75,7 @@ pub(crate) struct Record {
     pub(crate) operation: String,
     pub(crate) ordinal: usize,
     pub(crate) subject: Option<usize>,
+    subject_name: Option<String>,
     pub(crate) clause: Option<String>,
     pub(crate) proof: &'static str,
     pub(crate) location: String,
@@ -81,9 +83,10 @@ pub(crate) struct Record {
 
 impl Record {
     pub(crate) fn key(&self) -> String {
-        let subject = self
-            .subject
-            .map_or_else(|| "-".to_owned(), |index| index.to_string());
+        let subject = self.subject_name.clone().unwrap_or_else(|| {
+            self.subject
+                .map_or_else(|| "-".to_owned(), |index| index.to_string())
+        });
         format!(
             "{}|{}|{}|{}|{}|{}|{}",
             self.row,
@@ -116,12 +119,47 @@ pub(crate) struct Reader<'a, 'm> {
 
 type Constant = (Type, Result<i128, &'static str>);
 
-struct Occurrence<'a> {
+pub(super) type Ordinals = BTreeMap<(String, String), usize>;
+
+pub(super) struct CheckedCall<'a> {
+    call: Call<'a>,
+    operation: String,
+    pub(super) label: String,
+    record: Record,
+}
+
+impl CheckedCall<'_> {
+    pub(super) fn arity(&self) -> usize {
+        self.call.span.arguments.len()
+    }
+
+    pub(super) fn location(&self) -> &str {
+        &self.record.location
+    }
+
+    pub(super) fn assignment(&self, subject: String, term: &Clause, proof: &'static str) -> Record {
+        Record {
+            subject_name: Some(subject),
+            clause: Some(term.to_string()),
+            proof,
+            ..self.record.clone()
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct CallFailures {
+    pub(super) excluded: bool,
+    pub(super) problems: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+struct Occurrence<'a, 'n> {
     file: &'a Path,
     at: usize,
     span: Option<&'a CallSpan>,
-    operation: &'a str,
-    subject: &'a str,
+    operation: &'n str,
+    subject: &'n str,
     verb: &'static str,
 }
 
@@ -150,6 +188,8 @@ impl Reader<'_, '_> {
         &self,
         contract: &Contract,
         identities: &[(&Observed<'_>, (Kind, String))],
+        role_operations: &BTreeSet<&str>,
+        producers: &BTreeSet<&str>,
         problems: &mut Vec<String>,
         records: &mut Vec<Record>,
     ) {
@@ -162,6 +202,13 @@ impl Reader<'_, '_> {
                 !foreign
                     .iter()
                     .any(|term| term.name == "safe_call" && term.name_at(0) == clause.name_at(0))
+                    && !contract
+                        .on(Column::Counts, self.target)
+                        .into_iter()
+                        .any(|term| {
+                            super::binding::role_name(term)
+                                .is_some_and(|role| clause.name_at(0) == Some(role))
+                        })
             })
             .collect();
         let seen: BTreeSet<_> = identities
@@ -178,17 +225,17 @@ impl Reader<'_, '_> {
                 ));
             }
         }
-        let calls = identities
-            .iter()
-            .map(|(site, (kind, operation))| Occurrence {
+        let calls = identities.iter().filter_map(|(site, (kind, operation))| {
+            (!role_operations.contains(operation.as_str())).then_some(Occurrence {
                 file: site.file,
                 at: site.site.at,
                 span: site.site.call.as_ref(),
                 operation,
                 subject: operation,
                 verb: kind.verb(),
-            });
-        self.check_calls(calls, &clauses, problems, records);
+            })
+        });
+        self.check_calls(calls, &clauses, producers, problems, records);
     }
 
     pub(crate) fn check_safe_calls(
@@ -211,28 +258,21 @@ impl Reader<'_, '_> {
             subject: call.item,
             verb: "safe_call",
         });
-        self.check_calls(calls, &clauses, problems, records);
+        self.check_calls(calls, &clauses, &BTreeSet::new(), problems, records);
     }
 
-    fn check_calls<'a>(
+    fn check_calls<'a, 'n>(
         &self,
-        calls: impl Iterator<Item = Occurrence<'a>>,
+        calls: impl Iterator<Item = Occurrence<'a, 'n>>,
         clauses: &[&Clause],
+        producers: &BTreeSet<&str>,
         problems: &mut Vec<String>,
         records: &mut Vec<Record>,
     ) {
         let mut ordinals = BTreeMap::new();
-        for Occurrence {
-            file,
-            at,
-            span,
-            operation,
-            subject,
-            verb,
-        } in calls
-        {
-            let direct = verb == "safe_call";
-            let subject = resolve::normal(subject);
+        for occurrence in calls {
+            let direct = occurrence.verb == "safe_call";
+            let subject = resolve::normal(occurrence.subject);
             let applicable: Vec<_> = clauses
                 .iter()
                 .copied()
@@ -242,60 +282,294 @@ impl Reader<'_, '_> {
                         .is_some_and(|name| resolve::normal(name) == subject)
                 })
                 .collect();
-            if applicable.is_empty() && !direct {
+            if applicable.is_empty() && !direct && !producers.contains(occurrence.operation) {
                 continue;
             }
-            let Some(file) = self.source(file) else {
-                problems.push(format!("cannot find the source file of `{operation}`"));
-                continue;
-            };
-            let function = enclosing(file, at);
-            let name = function
-                .and_then(|item| item.name.as_deref())
-                .unwrap_or("<unknown>");
-            let module = resolve::module_path(&file.path).unwrap_or_default();
-            let qualified = if module.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{module}::{name}")
-            };
-            let operation_label = format!("{verb} {operation}");
-            let ordinal = ordinals
-                .entry((qualified.clone(), operation_label.clone()))
-                .or_insert(0);
-            *ordinal += 1;
-            let full_label = format!("{qualified}, {operation_label} occurrence {ordinal}");
-            let call = function.zip(span).and_then(|(function, span)| {
-                if direct {
+            match self.checked_call(occurrence, &mut ordinals) {
+                Ok(call) => match self.prove(&call, applicable) {
+                    Ok(proved) => records.extend(proved),
+                    Err(failures) => problems.extend(failures.problems),
+                },
+                Err(problem) => problems.push(problem),
+            }
+        }
+    }
+
+    pub(super) fn role_call<'a>(
+        &'a self,
+        site: &Observed<'a>,
+        kind: Kind,
+        operation: &str,
+        ordinals: &mut Ordinals,
+    ) -> Result<CheckedCall<'a>, String> {
+        self.checked_call(
+            Occurrence {
+                file: site.file,
+                at: site.site.at,
+                span: site.site.call.as_ref(),
+                operation,
+                subject: operation,
+                verb: kind.verb(),
+            },
+            ordinals,
+        )
+    }
+
+    fn checked_call<'a>(
+        &'a self,
+        occurrence: Occurrence<'a, '_>,
+        ordinals: &mut Ordinals,
+    ) -> Result<CheckedCall<'a>, String> {
+        let Occurrence {
+            file,
+            at,
+            span,
+            operation,
+            verb,
+            ..
+        } = occurrence;
+        let file = self
+            .source(file)
+            .ok_or_else(|| format!("cannot find the source file of `{operation}`"))?;
+        let function = enclosing(file, at);
+        let name = function
+            .and_then(|item| item.name.as_deref())
+            .unwrap_or("<unknown>");
+        let module = resolve::module_path(&file.path).unwrap_or_default();
+        let qualified = if module.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{module}::{name}")
+        };
+        let operation_label = format!("{verb} {operation}");
+        let ordinal = ordinals
+            .entry((qualified.clone(), operation_label.clone()))
+            .or_default();
+        *ordinal += 1;
+        let label = format!("{qualified}, {operation_label} occurrence {ordinal}");
+        let call = function
+            .zip(span)
+            .and_then(|(function, span)| {
+                if verb == "safe_call" {
                     Call::read_safe(file, function, span)
                 } else {
                     Call::read(file, function, at, span)
                 }
-            });
-            let Some(call) = call else {
-                problems.push(format!(
-                    "{} at {}: {CALL_FORM}",
-                    full_label,
-                    file.location(at)
-                ));
-                continue;
-            };
-            let record = |subject, clause, proof, at| Record {
+            })
+            .ok_or_else(|| format!("{label} at {}: {CALL_FORM}", file.location(at)))?;
+        let location = file.location(call.span.callee.0);
+        Ok(CheckedCall {
+            call,
+            operation: operation.to_owned(),
+            label,
+            record: Record {
                 row: self.row.to_owned(),
                 target: self.target.to_owned(),
-                function: qualified.clone(),
-                operation: operation_label.clone(),
+                function: qualified,
+                operation: operation_label,
                 ordinal: *ordinal,
+                subject: None,
+                subject_name: None,
+                clause: None,
+                proof: "closed call",
+                location,
+            },
+        })
+    }
+
+    pub(super) fn prove(
+        &self,
+        site: &CheckedCall<'_>,
+        clauses: Vec<&Clause>,
+    ) -> Result<Vec<Record>, CallFailures> {
+        self.prove_call(
+            &site.call,
+            clauses,
+            &site.label,
+            &site.operation,
+            |subject, clause, proof, at| Record {
                 subject,
                 clause,
                 proof,
-                location: file.location(at),
-            };
-            match self.prove_call(&call, applicable, &full_label, operation, record) {
-                Ok(proved) => records.extend(proved),
-                Err(faults) => problems.extend(faults),
+                location: site.call.file.location(at),
+                ..site.record.clone()
+            },
+        )
+    }
+
+    pub(super) fn role_signature(
+        &self,
+        call: &CheckedCall<'_>,
+        restrictions: &[&Clause],
+        term: &Clause,
+    ) -> BTreeSet<String> {
+        let file = call.call.file;
+        let mut signature: BTreeSet<_> = restrictions
+            .iter()
+            .map(|clause| {
+                let parts = clause
+                    .operands
+                    .iter()
+                    .skip(1)
+                    .map(|operand| self.signature_operand(file, operand))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{}({parts})", clause.name)
+            })
+            .collect();
+        if let Some(owner) = term.name_at(2) {
+            signature.insert(format!("owner({})", self.signature_name(file, owner)));
+        } else if let Some(owner) = term.clause_at(2) {
+            signature.insert(self.signature_clause(file, owner));
+        }
+        if let Some(origin) = term.clause_at(3) {
+            signature.insert(self.signature_clause(file, origin));
+        }
+        signature
+    }
+
+    fn signature_operand(&self, file: &CrateFile, operand: &Operand) -> String {
+        match operand {
+            Operand::Name(name) => self.signature_name(file, name),
+            Operand::Clause(clause) => self.signature_clause(file, clause),
+            Operand::Number(number) => number.to_string(),
+            Operand::Text(text) => format!("{text:?}"),
+        }
+    }
+
+    fn signature_name(&self, file: &CrateFile, name: &str) -> String {
+        // Keep the identity of constants and variants, and canonicalize
+        // aliases to the same type endpoint as the predicate reader.
+        if let Some(ty) = self.expected_type(file, name) {
+            format!("{ty:?}")
+        } else {
+            let item = self
+                .abi_item(name, &grammar::Kind::Const)
+                .or_else(|| self.modules.resolve(name, &file.path).ok());
+            item.map_or_else(|| resolve::normal(name), |item| item.path)
+        }
+    }
+
+    fn signature_clause(&self, file: &CrateFile, clause: &Clause) -> String {
+        let canonical = |operand: &Operand| self.signature_operand(file, operand);
+        let literal_name = |operand: &Operand| match operand {
+            Operand::Name(name) => name.clone(),
+            _ => canonical(operand),
+        };
+        let mut parts: Vec<_> = if clause.name == "fields" {
+            clause
+                .operands
+                .chunks(2)
+                .filter_map(|pair| {
+                    let [field, expected] = pair else { return None };
+                    Some(format!("{}, {}", literal_name(field), canonical(expected)))
+                })
+                .collect()
+        } else {
+            clause
+                .operands
+                .iter()
+                .enumerate()
+                .map(|(index, operand)| {
+                    if index == 0
+                        && matches!(
+                            clause.name.as_str(),
+                            "reviewed" | "every_field" | "guarded_return"
+                        )
+                    {
+                        literal_name(operand)
+                    } else {
+                        canonical(operand)
+                    }
+                })
+                .collect()
+        };
+        if matches!(
+            clause.name.as_str(),
+            "one_of" | "bits" | "fields" | "all_origins"
+        ) {
+            parts.sort_unstable();
+            parts.dedup();
+        }
+        format!("{}({})", clause.name, parts.join(", "))
+    }
+
+    fn path_is(&self, file: &CrateFile, path: &str, wanted: &str) -> bool {
+        self.modules
+            .resolve(path, &file.path)
+            .is_ok_and(|found| found.path == wanted)
+    }
+
+    /// Close a private helper's uses on the compiler-selected program.
+    fn helper_uses(
+        &self,
+        defining: &CrateFile,
+        callers: &BTreeSet<usize>,
+        helper: &Resolved,
+        extra: &'static str,
+        indirect: &'static str,
+    ) -> Result<(), (&CrateFile, Fault)> {
+        let name = helper.path.rsplit("::").next().unwrap_or(&helper.path);
+        for &file in self.files {
+            let shared = self.modules.class_of(&file.path) != Some(Class::Row);
+            let occurrences = file.scan.words.get(name).map_or(&[][..], Vec::as_slice);
+            for import in &file.scan.facts.imports {
+                if import.name == name
+                    && import.in_effect(self.target)
+                    && !self
+                        .modules
+                        .resolve(&import.name, &file.path)
+                        .is_ok_and(|found| found != *helper)
+                {
+                    let at = occurrences
+                        .iter()
+                        .find(|&&(line, _)| line == import.line)
+                        .map_or(0, |&(_, at)| at);
+                    return Err((file, Fault::at(at, indirect)));
+                }
+            }
+            if shared {
+                for import in crate::rust_source::use_items(&file.tokens) {
+                    let (start, end) = import.tree;
+                    let candidate = occurrences
+                        .iter()
+                        .map(|&(_, at)| at)
+                        .find(|at| (start..end).contains(at));
+                    let names_helper = import.paths.iter().any(|path| {
+                        let Some((last, prefix)) = path.split_last() else { return false };
+                        if last == name {
+                            return !self.modules.resolve(&path.join("::"), &file.path)
+                                .is_ok_and(|found| found != *helper);
+                        }
+                        if last == "*" {
+                            let module_path = self.modules.resolve(&prefix.join("::"), &file.path);
+                            return matches!(module_path, Ok(Resolved { target: Target::Module(module), .. })
+                                if matches!(&helper.target, Target::Item { module: owner, .. } if module == *owner));
+                        }
+                        false
+                    });
+                    if names_helper || candidate.is_some() && (import.depth != 0 || !import.plain) {
+                        return Err((file, Fault::at(candidate.unwrap_or(start), indirect)));
+                    }
+                }
+            }
+            for usage in &file.scan.uses {
+                let at = usage.callee.0;
+                if usage.path.rsplit("::").next() != Some(name)
+                    || (file.path == defining.path && callers.contains(&at))
+                    || (usage.path == name && file.grammar.binding_spans.contains(&at))
+                    || (usage.path == name && plain_binding(file, at, name))
+                {
+                    continue;
+                }
+                match self.modules.resolve(&usage.path, &file.path) {
+                    Ok(found) if found != *helper => {}
+                    Ok(_) if usage.called => return Err((file, Fault::at(at, extra))),
+                    _ => return Err((file, Fault::at(at, indirect))),
+                }
             }
         }
+        Ok(())
     }
 
     pub(crate) fn source(&self, path: &Path) -> Option<&CrateFile> {
@@ -309,10 +583,10 @@ impl Reader<'_, '_> {
         full_label: &str,
         operation: &str,
         record: impl Fn(Option<usize>, Option<String>, &'static str, usize) -> Record,
-    ) -> Result<Vec<Record>, Vec<String>> {
+    ) -> Result<Vec<Record>, CallFailures> {
         let file = call.file;
         let mut selected = BTreeMap::<usize, Vec<&Clause>>::new();
-        let mut problems = Vec::new();
+        let mut failure = CallFailures::default();
         let mut records = Vec::new();
         for clause in applicable {
             if let Some(indices) = indices(clause.operands.get(1), call.span.arguments.len()) {
@@ -320,7 +594,7 @@ impl Reader<'_, '_> {
                     selected.entry(index).or_default().push(clause);
                 }
             } else {
-                problems.push(format!(
+                failure.problems.push(format!(
                     "{full_label}, `{clause}` at {}: {SELECTOR}",
                     file.location(call.span.callee.0)
                 ));
@@ -335,12 +609,13 @@ impl Reader<'_, '_> {
             let fact = match self.array_operand(call, span, &mut outputs) {
                 Some(Ok(fact)) => Ok(fact),
                 Some(Err((source, fault))) => {
-                    return Err(vec![fault.operand_problem(
+                    failure.problems.push(fault.operand_problem(
                         source,
                         full_label,
                         index,
                         clauses.first().copied(),
-                    )]);
+                    ));
+                    return Err(failure);
                 }
                 None => self.atom(
                     call,
@@ -354,53 +629,53 @@ impl Reader<'_, '_> {
                         if matches!(to.as_ref(), Type::Named(name) if name == "u8"))
                 });
             }
-            match fact {
+            let fact = match fact {
+                Ok(fact) => fact,
                 Err(fault) => {
-                    problems.push(fail(clauses.first().copied(), &fault));
+                    failure
+                        .problems
+                        .push(fail(clauses.first().copied(), &fault));
+                    continue;
                 }
-                Ok(fact) => {
-                    let pointee_clause = clauses.iter().find(|clause| clause.name == "pointee");
-                    let pointee = pointee_clause.and_then(|clause| {
-                        match self.pointee(call, span.0, &fact.ty) {
-                            Ok(pointee) => Some(pointee),
-                            Err(fault) => {
-                                problems.push(fail(Some(clause), &fault));
-                                None
-                            }
-                        }
-                    });
-                    for clause in clauses {
-                        let (result, proof) = if clause.name == "pointee" {
-                            let Some(pointee) = &pointee else { continue };
-                            let result = clause
-                                .clause_at(2)
-                                .ok_or_else(|| Fault::at(span.0, VALUE_PROOF))
-                                .and_then(|predicate| {
-                                    self.meets_pointee(call, span.0, predicate, pointee)
-                                });
-                            (result, pointee.proof())
-                        } else {
-                            (
-                                self.meets(file, clause, &fact)
-                                    .map_err(|reason| Fault::at(span.0, reason)),
-                                fact.proof,
-                            )
-                        };
-                        match result {
-                            Ok(()) => records.push(record(
-                                Some(index),
-                                Some(clause.to_string()),
-                                proof,
-                                span.0,
-                            )),
-                            Err(fault) => problems.push(fail(Some(clause), &fault)),
-                        }
+            };
+            let pointee = clauses
+                .iter()
+                .find(|clause| clause.name == "pointee")
+                .and_then(|clause| match self.pointee(call, span.0, &fact.ty) {
+                    Ok(pointee) => Some(pointee),
+                    Err(fault) => {
+                        failure.problems.push(fail(Some(clause), &fault));
+                        None
+                    }
+                });
+            for clause in clauses {
+                let (result, proof) = if clause.name == "pointee" {
+                    let Some(pointee) = &pointee else { continue };
+                    let result = clause
+                        .clause_at(2)
+                        .ok_or_else(|| Fault::at(span.0, VALUE_PROOF))
+                        .and_then(|predicate| self.meets_pointee(call, span.0, predicate, pointee));
+                    (result, pointee.proof())
+                } else {
+                    (
+                        self.meets(file, clause, &fact)
+                            .map_err(|reason| Fault::at(span.0, reason)),
+                        fact.proof,
+                    )
+                };
+                match result {
+                    Ok(()) => {
+                        records.push(record(Some(index), Some(clause.to_string()), proof, span.0));
+                    }
+                    Err(fault) => {
+                        failure.excluded |= fault.reason == PREDICATE;
+                        failure.problems.push(fail(Some(clause), &fault));
                     }
                 }
             }
         }
-        if !problems.is_empty() {
-            return Err(problems);
+        if !failure.problems.is_empty() {
+            return Err(failure);
         }
         records.insert(0, record(None, None, "closed call", call.span.callee.0));
         Ok(records)
@@ -870,9 +1145,83 @@ impl Fault {
         format!(
             "{label}, operand {index}, `{clause}` at {}: {}",
             file.location(self.at),
-            self.reason
+            if self.reason == PARTIAL_PREDICATE {
+                PREDICATE
+            } else {
+                self.reason
+            }
         )
     }
+}
+
+/// A contradicted requirement excludes the conjunction even if another
+/// requirement remains unproved.
+fn conjunction(checks: impl Iterator<Item = Result<(), Fault>>) -> Result<(), Fault> {
+    let mut unproved = None;
+    for fault in checks.filter_map(Result::err) {
+        if fault.reason == PREDICATE {
+            return Err(fault);
+        }
+        unproved.get_or_insert(fault);
+    }
+    unproved.map_or(Ok(()), Err)
+}
+
+fn literal_free(tokens: &[Token], (start, end): Span) -> bool {
+    tokens
+        .get(start..end)
+        .is_some_and(|tokens| tokens.iter().all(|token| !token.after_literal))
+}
+
+/// Resolve an unqualified spelling to a plain parameter or outer local
+/// declared before this use.
+fn plain_binding(file: &CrateFile, at: usize, name: &str) -> bool {
+    let Some(function) = enclosing(file, at) else {
+        return false;
+    };
+    let Some((params, _)) = function.params else {
+        return false;
+    };
+    let Some((open, close)) = function.body else {
+        return false;
+    };
+    if file
+        .grammar
+        .parameter_spans
+        .get(&params)
+        .is_some_and(|params| {
+            params.iter().any(|&(start, _)| {
+                let binding = start + usize::from(word(&file.tokens, start) == Some("mut"));
+                word(&file.tokens, binding) == Some(name)
+                    && punct(file.tokens.get(binding + 1)) == Some(':')
+                    && file.grammar.binding_spans.contains(&binding)
+            })
+        })
+    {
+        return true;
+    }
+    let mut start = open + 1;
+    while start < at {
+        let Some(head) = strip_attributes(&file.tokens, start, close) else {
+            return false;
+        };
+        let Some(end) = statement_end(&file.tokens, head, close) else {
+            return false;
+        };
+        if end > at {
+            return false;
+        }
+        let binding = head + 1 + usize::from(word(&file.tokens, head + 1) == Some("mut"));
+        if word(&file.tokens, head) == Some("let")
+            && word(&file.tokens, binding) == Some(name)
+            && file.grammar.binding_spans.contains(&binding)
+            && Initializer::read(&file.tokens, binding, end).is_some()
+        {
+            return true;
+        }
+        start = end;
+    }
+    false
 }
 
 fn word(tokens: &[Token], at: usize) -> Option<&str> {
@@ -1953,12 +2302,11 @@ impl Reader<'_, '_> {
                 else {
                     return Err(fault(VALUE_PROOF));
                 };
-                for entry in entries {
+                conjunction(entries.iter().map(|entry| {
                     let (scalar, values, field) = self.field_values(call, entry, name)?;
                     self.meets_integer(file, test, scalar, &values)
-                        .map_err(|reason| Fault::at(field, reason))?;
-                }
-                Ok(())
+                        .map_err(|reason| Fault::at(field, reason))
+                }))
             }
             _ => Err(fault(VALUE_PROOF)),
         }
@@ -1970,7 +2318,7 @@ impl Reader<'_, '_> {
         predicate: &Clause,
         object: &StructLiteral<'_>,
     ) -> Result<(), Fault> {
-        for pair in predicate.operands.chunks(2) {
+        conjunction(predicate.operands.chunks(2).map(|pair| {
             let [Operand::Name(name), expected] = pair else {
                 return Err(Fault::at(call.span.callee.0, VALUE_PROOF));
             };
@@ -1982,12 +2330,15 @@ impl Reader<'_, '_> {
                 _ => self.clause_value(call.file, expected).and_then(|value| {
                     (values.bounds() == Some((value, value)))
                         .then_some(())
-                        .ok_or(PREDICATE)
+                        .ok_or(if values.contains(value) {
+                            PARTIAL_PREDICATE
+                        } else {
+                            PREDICATE
+                        })
                 }),
             };
-            result.map_err(|reason| Fault::at(at, reason))?;
-        }
-        Ok(())
+            result.map_err(|reason| Fault::at(at, reason))
+        }))
     }
 
     fn field_values(
@@ -2171,22 +2522,41 @@ impl Reader<'_, '_> {
             _ => self.clause_value(file, operand),
         });
         let mut first = || expected.next().ok_or(VALUE_PROOF)?;
-        let holds = match predicate.name.as_str() {
+        let (holds, possible) = match predicate.name.as_str() {
             "eq" => {
                 let value = first()?;
-                min == value && max == value
+                (min == value && max == value, values.contains(value))
             }
-            "ne" => !values.contains(first()?),
-            "at_least" => min >= first()?,
-            "at_most" => max <= first()?,
-            "one_of" => values.included_in(&expected.collect::<Result<BTreeSet<_>, _>>()?),
+            "ne" => {
+                let value = first()?;
+                (!values.contains(value), min != value || max != value)
+            }
+            "at_least" => {
+                let bound = first()?;
+                (min >= bound, max >= bound)
+            }
+            "at_most" => {
+                let bound = first()?;
+                (max <= bound, min <= bound)
+            }
+            "one_of" => {
+                let allowed = expected.collect::<Result<BTreeSet<_>, _>>()?;
+                (
+                    values.included_in(&allowed),
+                    allowed.iter().any(|&value| values.contains(value)),
+                )
+            }
             "bits" => {
                 let bits = self.clause_bits(file, predicate, scalar)?;
-                min == bits && max == bits
+                (min == bits && max == bits, values.contains(bits))
             }
             _ => return Err(VALUE_PROOF),
         };
-        holds.then_some(()).ok_or(PREDICATE)
+        holds.then_some(()).ok_or(if possible {
+            PARTIAL_PREDICATE
+        } else {
+            PREDICATE
+        })
     }
 
     fn clause_bits(

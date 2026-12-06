@@ -339,7 +339,7 @@ fn site(input: i32) -> i32 {{
                 }),
             ],
         };
-        assert_eq!(check_operand(&file, &clause), Err(super::PREDICATE));
+        assert_eq!(check_operand(&file, &clause), Err(super::PARTIAL_PREDICATE));
     }
 }
 
@@ -537,6 +537,7 @@ fn site(first: &i32, second: &i32) {
                 operation: "call f".to_owned(),
                 ordinal: 1,
                 subject,
+                subject_name: None,
                 clause,
                 proof,
                 location: file.location(at),

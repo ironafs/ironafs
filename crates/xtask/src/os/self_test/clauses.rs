@@ -1219,6 +1219,352 @@ fn report_plant(
     writeln!(output, "{message}").map_err(Error::io("report check-os operand cases"))
 }
 
+const ROLE_FIXTURE: &[(&str, &str)] = &[
+    ("lib.rs.txt", "src/lib.rs"),
+    ("roles.rs.txt", "src/roles.rs"),
+];
+
+fn role_fixture(root: &Path, edits: &[Edit], second: &str) -> Result<Comparison, Error> {
+    let files = fixture(root, "roles", ROLE_FIXTURE, edits)?;
+    let inventory = Inventory {
+        rows: vec![Row {
+            number: "1".to_owned(),
+            id: "roles".to_owned(),
+            columns: [
+                "`targets(linux)`".to_owned(),
+                format!("`decl(choose)`, `arg(left, 0, one_of(1, 2))`, `arg(right, 0, {second})`"),
+                "`items(c_library)`".to_owned(),
+                "`items(C, unsafe)`".to_owned(),
+                "`call(choose, left, 1)`, `call(choose, right, 1)`".to_owned(),
+            ],
+            status: BTreeMap::from([(LINUX_GNU.to_owned(), Status::Implemented)]),
+            code: Some(record_of("roles", &empty_code("roles"), &files)),
+        }],
+    };
+    let read = ROLE_FIXTURE
+        .iter()
+        .map(|(_, path)| PathBuf::from(path))
+        .collect();
+    Ok(compare(
+        &inventory,
+        &files,
+        &BTreeMap::from([(LINUX_GNU.to_owned(), read)]),
+    ))
+}
+
+fn role_cases(
+    root: &Path,
+    originals: &BTreeMap<PathBuf, String>,
+    inventory: &Inventory,
+    compiled: &Compiled,
+    output: &mut impl Write,
+    failures: &mut Vec<String>,
+) -> Result<usize, Error> {
+    let clean = role_fixture(root, &[], "one_of(2, 3)")?;
+    if !clean.violations.is_empty() {
+        return Err(super::failure("roles, unplanted", &clean.violations));
+    }
+    writeln!(output, "passed: distinct roles, unplanted")
+        .map_err(Error::io("report check-os role cases"))?;
+    let role_plants = [
+        ("no_role_matches", "choose(4_i32)", "meets no role"),
+        (
+            "distinct_roles_overlap",
+            "choose(2_i32)",
+            "meets multiple distinct roles",
+        ),
+        (
+            "role_second_occurrence",
+            "choose(3_i32)",
+            "assigned 2 occurrences",
+        ),
+    ];
+    for (name, replacement, reason) in role_plants {
+        let found = role_fixture(
+            root,
+            &[replace("src/roles.rs", "choose(1_i32)", replacement)],
+            "one_of(2, 3)",
+        )?
+        .violations;
+        let matching = found.iter().find(|problem| {
+            matches!(problem,
+            Violation::Binding { id, target, what } if id == "roles" && target == LINUX_GNU
+                && what.contains(reason) && what.contains("src/roles.rs:"))
+        });
+        report_plant(name, reason, matching, &found, output, failures)?;
+    }
+    let ambiguous = role_fixture(root, &[
+        replace("src/roles.rs", "fn first() -> i32 {", "fn first(input: i32) -> i32 {\n    let value: i32 = input;\n    if value < 1 || value > 2 { return 0; }"),
+        replace("src/roles.rs", "choose(1_i32)", "choose(value)"),
+    ], "one_of(2, 3)")?.violations;
+    let reason = "role uniqueness unproved";
+    let matching = ambiguous.iter().find(|problem| matches!(problem,
+        Violation::Binding { id, target, what } if id == "roles" && target == LINUX_GNU
+            && what.contains(reason) && what.contains("src/roles.rs:") && what.contains("left holds")));
+    report_plant(
+        "role_uniqueness_unproved",
+        reason,
+        matching,
+        &ambiguous,
+        output,
+        failures,
+    )?;
+    for plant in ORIGIN_PLANTS {
+        let (files, built) = planted_files(originals, plant.edits, compiled)?;
+        let changed = recorded(inventory, plant.row, &files);
+        let found = compare(&changed, &files, &built).violations;
+        let matching = found.iter().find(|problem| {
+            matches!(problem,
+            Violation::Binding { id, target, what } if id == plant.row && target == LINUX_GNU
+                && plant.edits.first().is_some_and(|edit| has_operand_location(what, edit.file, plant.expected)))
+        });
+        report_plant(
+            plant.name,
+            plant.expected,
+            matching,
+            &found,
+            output,
+            failures,
+        )?;
+    }
+    Ok(role_plants.len() + ORIGIN_PLANTS.len() + 1 + reviewed_plants(root, output, failures)?)
+}
+
+fn reviewed_plants(
+    root: &Path,
+    output: &mut impl Write,
+    failures: &mut Vec<String>,
+) -> Result<usize, Error> {
+    let plants = [
+        (
+            "fdpass_adopter_second_call_with_synthetic_evidence",
+            &[replace(
+                FDPASS_SOURCE,
+                FDPASS_HANDOFF,
+                "    let _ = adopt(0_i32);\n    accept(&RULES, received, adopt)",
+            )][..],
+            REVIEW_TERM,
+            FDPASS_SOURCE,
+            "reviewed adopter has an extra caller",
+        ),
+        (
+            "reviewed_adopter_misplaced_evidence",
+            &[][..],
+            REVIEW_AT_OTHER,
+            FDPASS_SOURCE,
+            "reviewed origin is outside the admitted fdpass form",
+        ),
+        (
+            "reviewed_adopter_renaming_import",
+            &[replace(
+                "src/fdpass.rs",
+                "fn unrelated()",
+                "use crate::linux_fdpass::{\n    adopt as alias,\n};\n\nfn unrelated()",
+            )][..],
+            REVIEW_TERM,
+            "src/fdpass.rs",
+            "reviewed adopter has an indirect or unresolved use",
+        ),
+    ];
+    for (name, edits, term, file, reason) in plants {
+        let (compared, _) = reviewed_fixture(root, edits, term, true, false)?;
+        let matching = compared.violations.iter().find(|problem| {
+            matches!(problem,
+            Violation::Binding { id, target, what } if id == "linux-fdpass" && target == LINUX_GNU
+                && has_operand_location(what, file, reason))
+        });
+        report_plant(
+            name,
+            reason,
+            matching,
+            &compared.violations,
+            output,
+            failures,
+        )?;
+    }
+    Ok(plants.len())
+}
+
+const UDP_ADOPT: &str = "Ok(adopt(descriptor))";
+const FDPASS_SOURCE: &str = "src/linux_fdpass.rs";
+const FDPASS_HANDOFF: &str = "    accept(&RULES, received, adopt)";
+
+const ORIGIN_PLANTS: &[Plant] = &[
+    Plant {
+        name: "helper_second_call",
+        row: "linux-udp6",
+        edits: &[replace(
+            "src/linux_udp6/abi.rs",
+            "use core::ffi::{c_char, c_int};",
+            "use core::ffi::{c_char, c_int};\n\nfn second(descriptor: c_int) { let _ = super::adopt(descriptor); }",
+        )],
+        expected: "guarded adopter has an extra caller",
+    },
+    Plant {
+        name: "helper_function_pointer",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            "    let socket = open().map_err(|error| socket_error(RULES, error))?;",
+            "    let other = adopt;\n    let socket = open().map_err(|error| socket_error(RULES, error))?;",
+        )],
+        expected: "guarded adopter has an indirect or unresolved use",
+    },
+    Plant {
+        name: "guarded_return_wrong_origin",
+        row: "linux-udp6",
+        edits: &[replace(SOCKET_SOURCE, UDP_ADOPT, "Ok(adopt(0_i32))")],
+        expected: "guarded producer does not forward its bound result",
+    },
+    Plant {
+        name: "guarded_return_weak_guard",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            "if descriptor < 0 {",
+            "if descriptor < -1 {",
+        )],
+        expected: "producer refusal does not prove the required bound",
+    },
+    Plant {
+        name: "guarded_return_different_guard",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            "if descriptor < 0 {",
+            "if protocol < 0 {",
+        )],
+        expected: "producer refusal guards a different binding",
+    },
+    Plant {
+        name: "fdpass_adopter_second_call",
+        row: "linux-fdpass",
+        edits: &[replace(
+            FDPASS_SOURCE,
+            FDPASS_HANDOFF,
+            "    let _ = adopt(0_i32);\n    accept(&RULES, received, adopt)",
+        )],
+        expected: "reviewed adopter has an extra caller",
+    },
+];
+
+const REVIEW_FIXTURE: &[(&str, &str)] = &[
+    ("lib.rs.txt", "src/lib.rs"),
+    ("fdpass.rs.txt", "src/fdpass.rs"),
+    ("linux_fdpass.rs.txt", FDPASS_SOURCE),
+];
+const REVIEW_OBLIGATION: &str = "fdpass_message_and_adoption";
+const ADOPT_OPERATION: &str = "adopt std::os::fd::OwnedFd::from_raw_fd";
+const REVIEW_TERM: &str = "adopt(std::os::fd::OwnedFd::from_raw_fd, received_fd, std::os::fd::OwnedFd, reviewed(fdpass_message_and_adoption), 1)";
+const REVIEW_AT_OTHER: &str = "adopt(std::os::fd::OwnedFd::from_raw_fd, received_fd, std::os::fd::OwnedFd, reviewed(fdpass_message_and_adoption, at(crate::fdpass::unrelated)), 1)";
+
+fn reviewed_fixture(
+    root: &Path,
+    edits: &[Edit],
+    term: &str,
+    current: bool,
+    both_targets: bool,
+) -> Result<(Comparison, gaps::Found), Error> {
+    let files = fixture(root, "reviewed-adopter", REVIEW_FIXTURE, edits)?;
+    let mut status = BTreeMap::from([(LINUX_GNU.to_owned(), Status::Implemented)]);
+    if both_targets {
+        status.insert("aarch64-unknown-linux-gnu".to_owned(), Status::Implemented);
+    }
+    let inventory = Inventory {
+        rows: vec![Row {
+            number: "14".to_owned(),
+            id: "linux-fdpass".to_owned(),
+            columns: [
+                "`targets(linux_gnu)`".to_owned(),
+                format!("`proof({REVIEW_OBLIGATION})`"),
+                "`none()`".to_owned(),
+                "`none()`".to_owned(),
+                format!("`{term}`"),
+            ],
+            status,
+            code: Some(record_of(
+                "linux-fdpass",
+                &empty_code("linux_fdpass"),
+                &files,
+            )),
+        }],
+    };
+    let read = REVIEW_FIXTURE
+        .iter()
+        .map(|(_, path)| PathBuf::from(path))
+        .collect();
+    let evidence = current
+        .then(|| {
+            (
+                "linux-fdpass".to_owned(),
+                LINUX_GNU.to_owned(),
+                REVIEW_OBLIGATION.to_owned(),
+            )
+        })
+        .into_iter()
+        .collect();
+    let compiled = BTreeMap::from([(LINUX_GNU.to_owned(), read)]);
+    Ok((
+        crate::os::compare_with_evidence(&inventory, &files, &compiled, &evidence),
+        crate::os::unchecked_with_evidence(&inventory, &compiled, &evidence),
+    ))
+}
+
+fn role_keys(root: &Path, output: &mut impl Write) -> Result<(), Error> {
+    let same = role_fixture(
+        root,
+        &[replace("src/roles.rs", "choose(3_i32)", "choose(2_i32)")],
+        "one_of(2, 1)",
+    )?;
+    let prefix = |function| format!("roles|{LINUX_GNU}|roles::{function}|call choose|1");
+    let wanted = BTreeSet::from([
+        format!("{}|-|-", prefix("first")),
+        format!("{}|0|arg(left, 0, one_of(1, 2))", prefix("first")),
+        format!("{}|role(left)|call(choose, left, 1)", prefix("first")),
+        format!("{}|-|-", prefix("second")),
+        format!("{}|0|arg(right, 0, one_of(2, 1))", prefix("second")),
+        format!("{}|role(right)|call(choose, right, 1)", prefix("second")),
+    ]);
+    if !same.violations.is_empty() {
+        return Err(super::failure(
+            "identical_predicates_share_count",
+            &same.violations,
+        ));
+    }
+    expect_proof_keys("identical_predicates_share_count", &same.records, &wanted)?;
+    let adopted = format!("linux-fdpass|{LINUX_GNU}|linux_fdpass::adopt|{ADOPT_OPERATION}|1");
+    for (case, current, both_targets) in [
+        ("reviewed_adopter_handoff", true, false),
+        ("reviewed_adopter_awaits_evidence", false, false),
+        ("reviewed_adopter_requires_whole_group", true, true),
+    ] {
+        let (compared, gaps) = reviewed_fixture(root, &[], REVIEW_TERM, current, both_targets)?;
+        let has_operand_gap = gaps.contains_key(&(
+            "linux-fdpass".to_owned(),
+            format!("role(received_fd) in {REVIEW_TERM}"),
+            binding::OPERAND,
+        ));
+        if has_operand_gap == (current && !both_targets) {
+            return Err(Error::self_test(
+                CHECK,
+                case,
+                vec![format!("wrong role gap: {gaps:?}")],
+            ));
+        }
+        if !compared.violations.is_empty() {
+            return Err(super::failure(case, &compared.violations));
+        }
+        let mut wanted = BTreeSet::from([format!("{adopted}|-|-")]);
+        if current && !both_targets {
+            wanted.insert(format!("{adopted}|role(received_fd)|{REVIEW_TERM}"));
+        }
+        expect_proof_keys(case, &compared.records, &wanted)?;
+        writeln!(output, "passed: {case}").map_err(Error::io("report check-os role cases"))?;
+    }
+    writeln!(output, "passed: identical_predicates_share_count")
+        .map_err(Error::io("report check-os role cases"))
+}
+
 fn operand_cases(
     root: &Path,
     originals: &BTreeMap<PathBuf, String>,
@@ -1242,6 +1588,10 @@ fn operand_cases(
         clean.records.len()
     )
     .map_err(Error::io("report check-os operand cases"))?;
+    if compiled.contains_key(LINUX_GNU) {
+        writeln!(output, "passed: single_guarded_adoption")
+            .map_err(Error::io("report check-os role cases"))?;
+    }
     for name in [
         "local_integer_borrow",
         "reference_const_and_mut_type",
@@ -1250,8 +1600,11 @@ fn operand_cases(
         writeln!(output, "passed: {name}").map_err(Error::io("report check-os operand cases"))?;
     }
     settled_operand_keys(root)?;
-    writeln!(output, "passed: settled_row23_object_operands")
-        .map_err(Error::io("report check-os operand cases"))?;
+    writeln!(
+        output,
+        "passed: settled_row23_all_operands; distinct_guarded_origin_roles"
+    )
+    .map_err(Error::io("report check-os operand cases"))?;
 
     let mut failures = Vec::new();
     for plant in OPERAND_PLANTS {
@@ -1306,9 +1659,11 @@ fn operand_cases(
     }
     let objects = object_cases(root, originals, inventory, &compiled, output, &mut failures)?;
     let boundaries = boundary_cases(root, originals, inventory, &compiled, output, &mut failures)?;
+    let roles = role_cases(root, originals, inventory, &compiled, output, &mut failures)?;
     if failures.is_empty() {
+        role_keys(root, output)?;
         boundary_keys(root, output)?;
-        Ok(OPERAND_PLANTS.len() + 2 + objects + boundaries)
+        Ok(OPERAND_PLANTS.len() + 2 + objects + boundaries + roles)
     } else {
         Err(Error::self_test(CHECK, "operand plants", failures))
     }
@@ -1796,6 +2151,78 @@ fn settled_operand_keys(root: &Path) -> Result<(), Error> {
         wanted.insert(format!("{prefix}|-|-"));
         wanted.extend(clauses.iter().map(|clause| format!("{prefix}|{clause}")));
     }
+    let adopt = format!("linux-rtnetlink|{LINUX_GNU}|linux_rtnetlink::adopt|{ADOPT_OPERATION}|1");
+    let term = "adopt(std::os::fd::OwnedFd::from_raw_fd, route_or_wake_fd, std::os::fd::OwnedFd, all_origins(guarded_return(socket, at_least(0)), guarded_return(eventfd, at_least(0))), 1)";
+    wanted.insert(format!("{adopt}|-|-"));
+    for subject in [
+        "role(route_or_wake_fd)",
+        "guarded_return(socket, at_least(0))",
+        "guarded_return(eventfd, at_least(0))",
+    ] {
+        wanted.insert(format!("{adopt}|{subject}|{term}"));
+    }
+    if !compared.violations.is_empty() {
+        return Err(super::failure(CASE, &compared.violations));
+    }
+    expect_proof_keys(CASE, &compared.records, &wanted)?;
+    distinct_guarded_roles(root, wanted, term)
+}
+
+fn distinct_guarded_roles(
+    root: &Path,
+    mut wanted: BTreeSet<String>,
+    original: &str,
+) -> Result<(), Error> {
+    const CASE: &str = "distinct_guarded_origin_roles";
+    let files = fixture(
+        root,
+        "rtnetlink-settled",
+        SETTLED,
+        &[
+            replace(
+                "src/linux_rtnetlink.rs",
+                "    Ok(adopt(descriptor))\n}\n\nfn adopt",
+                "    Ok(adopt_wake(descriptor))\n}\n\nfn adopt",
+            ),
+            replace(
+                "src/linux_rtnetlink.rs",
+                "fn bind_to(",
+                "fn adopt_wake(descriptor: c_int) -> OwnedFd {\n    #[expect(unsafe_code, reason = \"linux-rtnetlink\")]\n    unsafe { OwnedFd::from_raw_fd(descriptor) }\n}\n\nfn bind_to(",
+            ),
+        ],
+    )?;
+    let [targets, foreign, link, declaration, counts] = settled_cells(root)?;
+    let mut terms = Vec::new();
+    wanted.retain(|key| !key.contains("|adopt std::"));
+    for (role, producer, function) in [
+        ("route_fd", "socket", "adopt"),
+        ("wake_fd", "eventfd", "adopt_wake"),
+    ] {
+        let origin = format!("guarded_return({producer}, at_least(0))");
+        let term = format!(
+            "adopt(std::os::fd::OwnedFd::from_raw_fd, {role}, std::os::fd::OwnedFd, {origin}, 1)"
+        );
+        let prefix =
+            format!("linux-rtnetlink|{LINUX_GNU}|linux_rtnetlink::{function}|{ADOPT_OPERATION}|1");
+        wanted.insert(format!("{prefix}|-|-"));
+        wanted.insert(format!("{prefix}|role({role})|{term}"));
+        wanted.insert(format!("{prefix}|{origin}|{term}"));
+        terms.push(term);
+    }
+    let replacement = terms.join("`, `");
+    let compared = compare_row23(
+        [
+            targets,
+            foreign,
+            link,
+            declaration,
+            counts.replace(original, &replacement),
+        ],
+        &files,
+    );
+    if !compared.violations.is_empty() {
+        return Err(super::failure(CASE, &compared.violations));
+    }
     expect_proof_keys(CASE, &compared.records, &wanted)
 }
 
@@ -1803,6 +2230,37 @@ fn settled_operand_keys(root: &Path) -> Result<(), Error> {
 /// each lane. The group comes first, then row, function, operation,
 /// ordinal, operand index and clause.
 const PRODUCTION_OPERANDS: &str = "\
+linux|unix-nodump|unix_nodump::set_not_dumpable|call prctl|1|-|-
+linux|unix-nodump|unix_nodump::set_not_dumpable|call prctl|1|0|arg(set_dumpable, 0, eq(PR_SET_DUMPABLE))
+linux|unix-nodump|unix_nodump::set_not_dumpable|call prctl|1|1|arg(set_dumpable, 1, eq(0))
+linux|unix-nodump|unix_nodump::set_not_dumpable|call prctl|1|1|operand_type(set_dumpable, after(0), core::ffi::c_ulong)
+linux|unix-nodump|unix_nodump::set_not_dumpable|call prctl|1|2|operand_type(set_dumpable, after(0), core::ffi::c_ulong)
+linux|unix-nodump|unix_nodump::set_not_dumpable|call prctl|1|3|operand_type(set_dumpable, after(0), core::ffi::c_ulong)
+linux|unix-nodump|unix_nodump::set_not_dumpable|call prctl|1|4|operand_type(set_dumpable, after(0), core::ffi::c_ulong)
+linux|unix-nodump|unix_nodump::set_not_dumpable|call prctl|1|role(set_dumpable)|call(prctl, set_dumpable, 1)
+linux|unix-nodump|unix_nodump::dumpable|call prctl|1|-|-
+linux|unix-nodump|unix_nodump::dumpable|call prctl|1|0|arg(get_dumpable, 0, eq(PR_GET_DUMPABLE))
+linux|unix-nodump|unix_nodump::dumpable|call prctl|1|1|operand_type(get_dumpable, after(0), core::ffi::c_ulong)
+linux|unix-nodump|unix_nodump::dumpable|call prctl|1|2|operand_type(get_dumpable, after(0), core::ffi::c_ulong)
+linux|unix-nodump|unix_nodump::dumpable|call prctl|1|3|operand_type(get_dumpable, after(0), core::ffi::c_ulong)
+linux|unix-nodump|unix_nodump::dumpable|call prctl|1|4|operand_type(get_dumpable, after(0), core::ffi::c_ulong)
+linux|unix-nodump|unix_nodump::dumpable|call prctl|1|role(get_dumpable)|call(prctl, get_dumpable, 1)
+linux|linux-peercred|linux_peercred::stream_type|call getsockopt|1|-|-
+linux|linux-peercred|linux_peercred::stream_type|call getsockopt|1|1|arg(stream_type, 1, eq(SOL_SOCKET))
+linux|linux-peercred|linux_peercred::stream_type|call getsockopt|1|2|arg(stream_type, 2, eq(SO_TYPE))
+linux|linux-peercred|linux_peercred::stream_type|call getsockopt|1|3|pointee(stream_type, 3, type(core::ffi::c_int))
+linux|linux-peercred|linux_peercred::stream_type|call getsockopt|1|4|pointee(stream_type, 4, eq(size_of(core::ffi::c_int)))
+linux|linux-peercred|linux_peercred::stream_type|call getsockopt|1|role(stream_type)|call(getsockopt, stream_type, 1)
+linux|linux-peercred|linux_peercred::read|call getsockopt|1|-|-
+linux|linux-peercred|linux_peercred::read|call getsockopt|1|1|arg(peer_credentials, 1, eq(SOL_SOCKET))
+linux|linux-peercred|linux_peercred::read|call getsockopt|1|2|arg(peer_credentials, 2, eq(SO_PEERCRED))
+linux|linux-peercred|linux_peercred::read|call getsockopt|1|3|pointee(peer_credentials, 3, type(ucred))
+linux|linux-peercred|linux_peercred::read|call getsockopt|1|4|pointee(peer_credentials, 4, eq(size_of(ucred)))
+linux|linux-peercred|linux_peercred::read|call getsockopt|1|role(peer_credentials)|call(getsockopt, peer_credentials, 1)
+linux_gnu|linux-fdpass|linux_fdpass::adopt|adopt std::os::fd::OwnedFd::from_raw_fd|1|-|-
+linux|linux-udp6|linux_udp6::adopt|adopt std::os::fd::OwnedFd::from_raw_fd|1|-|-
+linux|linux-udp6|linux_udp6::adopt|adopt std::os::fd::OwnedFd::from_raw_fd|1|role(udp_socket)|adopt(std::os::fd::OwnedFd::from_raw_fd, udp_socket, std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)
+linux|linux-udp6|linux_udp6::adopt|adopt std::os::fd::OwnedFd::from_raw_fd|1|guarded_return(socket, at_least(0))|adopt(std::os::fd::OwnedFd::from_raw_fd, udp_socket, std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)
 linux|linux-clock|linux_clock::read|call clock_gettime|1|-|-
 linux|linux-clock|linux_clock::read|call clock_gettime|1|0|arg(clock_gettime, 0, one_of(CLOCK_BOOTTIME, CLOCK_MONOTONIC))
 linux|linux-dontdump|linux_dontdump::dont_dump|call madvise|1|-|-

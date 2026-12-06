@@ -436,6 +436,7 @@ struct Bound<'a> {
     read: &'a BTreeSet<PathBuf>,
     modules: &'a Modules<'a>,
     admitted: bool,
+    evidence: &'a binding::CurrentEvidence,
 }
 
 /// The departures of each row implemented on the context's target from its
@@ -611,6 +612,15 @@ pub(crate) fn compare(
     files: &[CrateFile],
     compiled: &BTreeMap<String, BTreeSet<PathBuf>>,
 ) -> Comparison {
+    compare_with_evidence(inventory, files, compiled, &binding::CurrentEvidence::new())
+}
+
+pub(crate) fn compare_with_evidence(
+    inventory: &Inventory,
+    files: &[CrateFile],
+    compiled: &BTreeMap<String, BTreeSet<PathBuf>>,
+    evidence: &binding::CurrentEvidence,
+) -> Comparison {
     let mut violations = Vec::new();
     let mut records = Vec::new();
     let row_modules = row_modules(inventory);
@@ -674,6 +684,7 @@ pub(crate) fn compare(
             read,
             modules: &modules,
             admitted,
+            evidence,
         };
         violations.extend(row_bindings(
             inventory,
@@ -762,6 +773,7 @@ fn clause_problems(
         read,
         modules,
         admitted,
+        evidence,
     } = *context;
     let files: Vec<&CrateFile> = files
         .iter()
@@ -785,7 +797,16 @@ fn clause_problems(
         target,
         sites,
         modules,
-        reader.as_ref().map(|reader| (reader, &mut *records)),
+        reader.as_ref().map(|reader| {
+            (
+                reader,
+                &mut *records,
+                binding::Reviewed {
+                    row,
+                    current: evidence,
+                },
+            )
+        }),
     );
     what.extend(binding::callback_problems(contract, target));
     what.extend(binding::origin_problems(contract, target));
@@ -809,6 +830,14 @@ fn clause_problems(
 /// by row, clause and reason, with the targets each holds on: reported
 /// beside a passing result as gaps, never as held (`binding::unchecked`).
 pub(crate) fn unchecked(inventory: &Inventory, compiled: &Compiled) -> gaps::Found {
+    unchecked_with_evidence(inventory, compiled, &binding::CurrentEvidence::new())
+}
+
+fn unchecked_with_evidence(
+    inventory: &Inventory,
+    compiled: &Compiled,
+    evidence: &binding::CurrentEvidence,
+) -> gaps::Found {
     let mut gaps = gaps::Found::new();
     for row in &inventory.rows {
         // A row whose clauses do not read has no gaps to list: the
@@ -816,8 +845,12 @@ pub(crate) fn unchecked(inventory: &Inventory, compiled: &Compiled) -> gaps::Fou
         let Ok(contract) = Contract::read(&row.columns) else {
             continue;
         };
+        let reviewed = binding::Reviewed {
+            row,
+            current: evidence,
+        };
         for target in compiled.keys().filter(|target| row.implemented_on(target)) {
-            for (clause, reason) in binding::unchecked(&contract, target) {
+            for (clause, reason) in binding::unchecked(&contract, target, Some(&reviewed)) {
                 gaps.entry((row.id.clone(), clause, reason))
                     .or_default()
                     .push(target.clone());
@@ -1658,9 +1691,10 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     violations.extend(musl_key_violations(crate_dir, &keys)?);
     let (files, unreadable) = crate_files(crate_dir)?;
     violations.extend(unreadable);
-    let compared = compare(&inventory, &files, &compiled);
+    let evidence = binding::CurrentEvidence::new();
+    let compared = compare_with_evidence(&inventory, &files, &compiled, &evidence);
     violations.extend(compared.violations);
-    let gaps = unchecked(&inventory, &compiled);
+    let gaps = unchecked_with_evidence(&inventory, &compiled, &evidence);
     let built: BTreeSet<&str> = compiled.keys().map(String::as_str).collect();
     violations.extend(
         gaps::problems(&gaps, gaps::PINNED, &built)
