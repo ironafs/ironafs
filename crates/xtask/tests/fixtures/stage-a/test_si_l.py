@@ -543,14 +543,26 @@ class CollectionTests(unittest.TestCase):
     def test_held_rejects_a_different_deployment_review_environment(self):
         self.assert_held_rejected("wrong_review_environment", "deployment review")
 
-    def test_held_accepts_unambiguous_passive_packet_approval(self):
+    def test_held_accepts_normalized_packet_approval_template(self):
         self.assert_held_accepted("approval_wording")
 
-    def test_held_accepts_packet_digest_in_visible_markdown_link_label(self):
-        self.assert_held_accepted("approval_visible_link")
+    def test_held_rejects_packet_digest_in_visible_markdown_link_label(self):
+        self.assert_held_rejected("approval_visible_link", "owner approval")
 
-    def test_held_accepts_release_authorization_with_labeled_facts(self):
-        self.assert_held_accepted("authorization_wording")
+    def test_held_accepts_normalized_release_authorization_and_deployment_review_templates(self):
+        evidence = self.assert_held_accepted("authorization_wording")
+        authorization = self.output(evidence["authorization"]["comment"])["body"]
+        history = self.output(evidence["deployment_review"]["history"])
+        self.assertEqual(history[0]["comment"], f" \n31\t{digest(authorization.encode('utf-8')).upper()}. \n")
+
+    def test_held_accepts_normalized_deployment_review_with_plain_authorization(self):
+        self.assert_held_accepted("review_wording")
+
+    def test_held_rejects_deployment_review_with_wrong_auth_digest(self):
+        self.assert_held_rejected("review_wrong_digest", "deployment review")
+
+    def test_held_rejects_deployment_review_with_extra_words(self):
+        self.assert_held_rejected("review_extra_text", "deployment review")
 
     def test_held_rejects_approval_digest_only_in_url(self):
         self.assert_held_rejected("approval_url", "owner approval")
@@ -566,6 +578,12 @@ class CollectionTests(unittest.TestCase):
         retry, = evidence["later_attempts"]
         skipped, = self.output(retry["jobs_pages"][0]["response"])["jobs"]
         self.assertNotIn("steps", skipped)
+
+    def test_held_accepts_skipped_later_attempt_job_without_started_at(self):
+        evidence = self.assert_held_accepted("skipped_without_start")
+        retry, = evidence["later_attempts"]
+        skipped, = self.output(retry["jobs_pages"][0]["response"])["jobs"]
+        self.assertNotIn("started_at", skipped)
 
     def test_held_accepts_waiting_listing_and_later_completed_run(self):
         evidence = self.assert_held_accepted()

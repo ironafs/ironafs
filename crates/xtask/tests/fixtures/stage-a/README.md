@@ -199,6 +199,43 @@ dispatch and release order, and later-attempt non-execution. If held
 evidence fails to bind, retain the ordinary run receipt and comparisons
 for review.
 
+### Held-run owner replies
+
+Use the exact reply supplied by the controller. The collector applies Unicode
+NFC, trims leading and trailing whitespace, collapses internal whitespace runs
+to one space, case-folds, and removes one optional trailing period. It then
+requires an exact match to a template below. Replies must be plain text with
+the actual values in place of the placeholders. URLs, Markdown code spans,
+and extra words fail validation. Each digest must match `[0-9a-f]{64}` after
+case-folding and must equal the bound digest.
+
+Packet approval uses the SHA-256 of the exact dispatch packet bytes.
+
+```text
+approve dispatch packet <packet_sha256>
+i approve dispatch packet <packet_sha256>
+approve the dispatch packet <packet_sha256>
+i approve the dispatch packet <packet_sha256>
+```
+
+Release authorization uses the original PR comment and the SHA-256 of the
+exact dispatch receipt bytes.
+
+```text
+approve release <repository> pull/308 run <run_id> attempt 1 <environment_name> environment <environment_id> sequence <dispatch_sequence> receipt <receipt_sha256>
+i approve release <repository> pull/308 run <run_id> attempt 1 <environment_name> environment <environment_id> sequence <dispatch_sequence> receipt <receipt_sha256>
+authorize release <repository> pull/308 run <run_id> attempt 1 <environment_name> environment <environment_id> sequence <dispatch_sequence> receipt <receipt_sha256>
+i authorize release <repository> pull/308 run <run_id> attempt 1 <environment_name> environment <environment_id> sequence <dispatch_sequence> receipt <receipt_sha256>
+```
+
+The deployment-review comment gives the PR authorization comment ID and
+the SHA-256 of its original body encoded as UTF-8. Hash the body as read back,
+before applying any normalization.
+
+```text
+<comment_id> <sha256>
+```
+
 At the authorization read-back, the collector records the time against the
 original response bytes. Pass an archive-relative complete response path
 while retaining the response in the archive.

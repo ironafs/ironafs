@@ -10,7 +10,7 @@ import re
 
 from collect_a1 import WORKFLOW, archive_path, checked_record, closed, id_value, original_event_fields, planned_key
 from fixtures import FixtureError, match, stable_json
-from owner_text import approves_packet, names_release
+from owner_text import approves_packet, authorizes_release, matches_deployment_review
 from records import COMMIT, SHA, digest, utc_key
 from workflow_matrix import verify_admission, workflow_children
 
@@ -416,8 +416,8 @@ def verify_authorization(archive, inputs, receipt, receipt_ref, run, stop, env, 
     require(capture["comment"] == authorization["comment"] and id_value(comment["id"]) == comment_id
             and capture["observed_utc"] == readback["observed_utc"] and comment["user"]["id"] == OWNER_ID
             and utc_key(authorized) == utc_key(comment["updated_at"])
-            and names_release(body, run["repository"], 308, run["run_id"], 1, env["name"], env["id"],
-                              receipt["event_sequence"], receipt_ref["sha256"])
+            and authorizes_release(body, run["repository"], 308, run["run_id"], 1, env["name"], env["id"],
+                                   receipt["event_sequence"], receipt_ref["sha256"])
             and comment["issue_url"] == f"https://api.github.com/repos/{run['repository']}/issues/308",
             "held authorization read-back, PR, owner or exact receipt binding differs")
     deployment = closed(inputs["deployment_review"], {"history", "approval"})
@@ -428,7 +428,8 @@ def verify_authorization(archive, inputs, receipt, receipt_ref, run, stop, env, 
     environments = row["environments"]
     require(row["user"]["id"] == OWNER_ID and row["state"] == "approved"
             and isinstance(environments, list) and len(environments) == 1 and same_named_id(environments[0], env, "name")
-            and row["comment"] == f"{comment_id} {digest(body.encode('utf-8'))}", "held deployment review does not bind owner authorization")
+            and matches_deployment_review(row["comment"], comment_id, digest(body.encode("utf-8"))),
+            "held deployment review does not bind owner authorization")
     released = row.get("submitted_at")
     if released is not None:
         require(before(released, stop, inclusive=True), "held release is not proved before the first actual start")
@@ -494,7 +495,7 @@ def verify_runs(archive, inputs, api, endpoint, repo, approved, upper):
         require(same_run(response, api, attempt) and response["status"] == "completed" and pending == reviews == []
                 and all(job.get("run_id") == api["id"] and type(job.get("run_attempt")) is int
                         and job["run_attempt"] == attempt and job.get("status") == "completed" and job.get("conclusion") == "skipped"
-                        and job.get("steps", []) == [] and "started_at" in job and job["started_at"] is None for job in jobs.values()),
+                        and job.get("steps", []) == [] and job.get("started_at") is None for job in jobs.values()),
                 "later attempt reached the environment or executed a job")
     require(not expected, "held evidence omits a later attempt")
 

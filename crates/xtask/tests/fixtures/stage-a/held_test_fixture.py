@@ -132,7 +132,7 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
     ))
     approved_text = f"Approve dispatch packet {packet['sha256']}"
     if mutation == "approval_wording":
-        approved_text = f"The dispatch packet with SHA-256 `{packet['sha256']}` is hereby approved."
+        approved_text = f" \nI APPROVE\tTHE DISPATCH PACKET {packet['sha256'].upper()}. \n"
     elif mutation == "approval_url":
         approved_text = f"I approve dispatch packet [archive](example.org/{packet['sha256']})."
     elif mutation == "approval_visible_link":
@@ -206,14 +206,12 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
 
     owner_text = (f"Authorize release {repo} pull/308 run {run_id} attempt 1 {ENV['name']} environment {ENV['id']} "
                   f"sequence 1 receipt {dispatch['sha256']}")
-    if mutation in ("authorization_wording", "authorization_conflict", "authorization_url"):
-        sha = dispatch["sha256"]
-        receipt_text = f"[{sha}](https://example.org/dispatch)" if mutation != "authorization_url" else f"[receipt](example.org/{sha})"
-        owner_text = (f"I authorize the release for **{repo}** PR #308.\n\n"
-                      f"- Run ID: `{run_id}`\n- Attempt: 1\n- Environment: `{ENV['name']}` (ID {ENV['id']})\n"
-                      f"- Dispatch sequence: 1\n- Dispatch receipt SHA-256: {receipt_text}\n")
-        if mutation == "authorization_conflict":
-            owner_text += "- Run ID: 99\n"
+    if mutation == "authorization_wording":
+        owner_text = " \nI " + owner_text.upper().replace(" ATTEMPT ", "\t\nATTEMPT ") + ". \n"
+    elif mutation == "authorization_conflict":
+        owner_text += ". Run ID: 99"
+    elif mutation == "authorization_url":
+        owner_text = owner_text.replace(dispatch["sha256"], f"https://example.org/({dispatch['sha256']})")
     comment = requested(io, "comment.json", {"id": 31, "user": {"id": OWNER}, "body": owner_text,
         "created_at": timestamp("39:00"), "updated_at": timestamp("39:00"), "issue_url": f"https://api.github.com/repos/{repo}/issues/308"},
         f"/repos/{repo}/issues/comments/31")
@@ -227,8 +225,16 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
                             "protection_rules": [{"type": "required_reviewers"}]}
     if mutation == "wrong_review_environment":
         reviewed_environment = {**ENV, "id": ENV["id"] + 1}
+    review_digest = digest(owner_text.encode("utf-8"))
+    review_comment = f"31 {review_digest}"
+    if mutation in ("authorization_wording", "review_wording"):
+        review_comment = f" \n31\t{review_digest.upper()}. \n"
+    elif mutation == "review_wrong_digest":
+        review_comment = "31 " + "0" * 64
+    elif mutation == "review_extra_text":
+        review_comment += " approved"
     history = requested(io, "history.json", [{"state": "approved", "user": {"id": OWNER}, "environments": [reviewed_environment],
-        "comment": f"31 {digest(owner_text.encode())}"}], f"{prefix}/approvals")
+        "comment": review_comment}], f"{prefix}/approvals")
 
     listed_row = {**api(repo, run_id, head, status="waiting"), "updated_at": timestamp("39:10"), "conclusion": None}
     latest_row = {**api(repo, run_id, head, attempt=2), "updated_at": "2026-12-06T19:52:00Z", "conclusion": "skipped"}
@@ -256,6 +262,8 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
                  "started_at": None, "steps": []}
     if mutation in ("skipped_without_steps", "api_extras"):
         del retry_job["steps"]
+    if mutation == "skipped_without_start":
+        del retry_job["started_at"]
     if mutation == "retry_executed":
         retry_job.update(conclusion="success", started_at="2026-12-06T19:50:00Z",
                          steps=[{"status": "completed", "conclusion": "success"}])

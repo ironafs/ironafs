@@ -128,34 +128,69 @@ class CandidateTests(unittest.TestCase):
 
 
 class OwnerTextTests(unittest.TestCase):
-    def test_owner_text_associates_the_decision_and_exact_digest_with_the_packet(self):
+    def test_each_packet_template_accepts_case_whitespace_and_a_trailing_period(self):
+        from owner_text import approves_packet
+
+        sha = "abcd0123" * 8
+        for form in ("approve dispatch packet", "i approve dispatch packet",
+                     "approve the dispatch packet", "i approve the dispatch packet"):
+            plain = f"{form} {sha}"
+            variant = " \n" + "\t \u00a0".join(plain.upper().split()) + ".  \n"
+            with self.subTest(form=form):
+                self.assertTrue(approves_packet(plain, sha))
+                self.assertTrue(approves_packet(variant, sha))
+
+    def test_packet_rejects_negation_attribution_urls_markup_and_extra_words(self):
         from owner_text import approves_packet
 
         sha = "a" * 64
-        for text in (f"Approved. Dispatch packet SHA-256: `{sha}`.",
-                     f"I confirm my approval of the packet `{sha}`.",
-                     f"I’ve approved the dispatch packet `{sha}`."):
-            with self.subTest(text=text):
-                self.assertTrue(approves_packet(text, sha))
-        for text in (f"I approve the rehearsal. Dispatch packet SHA-256: `{sha}`.",
-                     f"I approve the packet if the rehearsal passes: `{sha}`.",
-                     f"I approve packet a{sha}.", f"I approve packet {sha} or {'b' * 64}."):
+        for text in (f"I approve the release, not the dispatch packet {sha}",
+                     f"The packet is approved by the reviewer {sha}",
+                     f"Approve dispatch packet https://example.org/({sha})",
+                     f"Approve dispatch packet [{sha}]",
+                     f"Approve dispatch packet `{sha}`",
+                     f"Approve dispatch packet {sha} immediately",
+                     f"Approve dispatch packet {sha}..",
+                     f"Approve dispatch packet {sha[:-1]}",
+                     f"Approve dispatch packet a{sha}",
+                     f"Approve dispatch packet {'b' * 64}"):
             with self.subTest(text=text):
                 self.assertFalse(approves_packet(text, sha))
 
-    def test_owner_text_rejects_alternate_numbers_and_wrong_environment_name(self):
-        from owner_text import names_release
+    def test_each_release_template_accepts_case_whitespace_and_a_trailing_period(self):
+        from owner_text import authorizes_release
+
+        sha = "abcd0123" * 8
+        fields = f"release example/ironafs pull/308 run 15 attempt 1 stage-a-282 environment 64 sequence 1 receipt {sha}"
+        required = ("example/ironafs", 308, 15, 1, "stage-a-282", 64, 1, sha)
+        for form in ("approve", "i approve", "authorize", "i authorize"):
+            plain = f"{form} {fields}"
+            variant = "\t " + " \n\t".join(plain.upper().split()) + ". \n"
+            with self.subTest(form=form):
+                self.assertTrue(authorizes_release(plain, *required))
+                self.assertTrue(authorizes_release(variant, *required))
+
+    def test_release_normalizes_unicode_to_nfc(self):
+        from owner_text import authorizes_release
 
         sha = "a" * 64
-        body = ("I hereby authorize the deployment of https://github.com/example/ironafs/pull/308.\n"
-                f"Run: 15\nAttempt: 1\nEnvironment name: stage-a-282\nEnvironment ID: 64\nDispatch sequence: 1\nReceipt SHA-256: `{sha}`")
+        body = f"Authorize release example/cafe\u0301 pull/308 run 15 attempt 1 stage-a-282 environment 64 sequence 1 receipt {sha}"
+        self.assertTrue(authorizes_release(body, "example/caf\u00e9", 308, 15, 1, "stage-a-282", 64, 1, sha))
+
+    def test_release_rejects_negation_urls_wrong_digest_and_extra_words(self):
+        from owner_text import authorizes_release
+
+        sha = "a" * 64
+        fields = "example/ironafs pull/308 run 15 attempt 1 stage-a-282 environment 64 sequence 1 receipt"
         required = ("example/ironafs", 308, 15, 1, "stage-a-282", 64, 1, sha)
-        self.assertTrue(names_release(body, *required))
-        prose = body.replace("https://github.com/example/ironafs/pull/308.", "PR #308. Repository: example/ironafs.")
-        self.assertTrue(names_release(prose.replace("stage-a-282\n", "stage-a-282.\n"), *required))
-        self.assertFalse(names_release(body.replace("Attempt: 1", "Attempt: 1 or 2"), *required))
-        wrong = body.replace("Environment name: stage-a-282", "Environment name: another-env (see stage-a-282 for context)")
-        self.assertFalse(names_release(wrong, *required))
+        for text in (f"I authorize the deployment, not the release {fields} {sha}",
+                     f"Authorize release {fields} https://example.org/({sha})",
+                     f"Authorize release {fields} [{sha}]",
+                     f"Authorize release {fields} {'b' * 64}",
+                     f"Authorize release {fields} {sha} please",
+                     f"Authorize release {fields.replace('run 15', 'run 16')} {sha}"):
+            with self.subTest(text=text):
+                self.assertFalse(authorizes_release(text, *required))
 
 
 class HeldEvidenceTests(unittest.TestCase):
