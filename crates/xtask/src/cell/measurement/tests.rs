@@ -55,7 +55,7 @@ fn listener_state_preserves_podman_started_at_exactly() {
 }
 
 #[track_caller]
-fn trace_evidence<T>(
+pub(super) fn trace_evidence<T>(
     name: &str,
     engine: Engine,
     fake: FakeRun,

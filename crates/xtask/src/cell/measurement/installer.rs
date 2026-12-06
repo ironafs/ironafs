@@ -8,6 +8,9 @@ use std::time::Duration;
 
 use super::*;
 
+#[cfg(all(test, unix))]
+mod tests;
+
 const LISTENER: &str = r"
 use strict;
 use warnings;
@@ -258,19 +261,30 @@ printf '101\n'
 "#;
 
 const SERVICE_PROBE: &str = r#"set -eu
-path=/etc/init.d/ironafs-measure-policy
-test -d /etc/init.d
-test ! -L /etc/init.d
-test "$(stat -c %u /etc/init.d)" = 0
-test -z "$(find /etc/init.d -maxdepth 0 -perm /022 -print)"
+dir=/etc/init.d
+path=$dir/ironafs-measure-policy
+initd=present
+probe_written=no
+trap '
+    if test "$probe_written" = yes; then rm -f -- "$path"; fi
+    if test "$initd" = created; then rmdir -- "$dir" 2>/dev/null || :; fi
+' EXIT
+if test ! -e "$dir" && test ! -L "$dir"; then
+    mkdir -m 0755 -- "$dir"
+    initd=created
+fi
+test -d "$dir"
+test ! -L "$dir"
+test "$(stat -c %u "$dir")" = 0
+test -z "$(find "$dir" -maxdepth 0 -perm /022 -print)"
 test ! -e "$path"
 test ! -L "$path"
-trap 'rm -f -- "$path"' EXIT
+probe_written=yes
 printf '#!/bin/sh\nprintf "unexpected start\\n"\nexit 1\n' > "$path"
 chmod 0755 "$path"
 status=0
 invoke-rc.d --disclose-deny ironafs-measure-policy start >&2 || status=$?
-printf '%s\n' "$status"
+printf '%s\n%s\n' "$status" "$initd"
 "#;
 
 const MOUNT_PROBE: &str = r#"set -eu
@@ -664,7 +678,11 @@ impl Candidate<'_> {
                 &["sh", "-c", SERVICE_PROBE],
             ),
         )?;
-        if denied.trim() != "101" {
+        let Some((status, initd @ ("created" | "present"))) = denied.trim().split_once('\n') else {
+            return Err(missing("service start probe output"));
+        };
+        run.note("service_probe_initd", format_args!("{case} {initd}"))?;
+        if status != "101" {
             return Err(missing("service start request was not denied by policy"));
         }
         run.note(

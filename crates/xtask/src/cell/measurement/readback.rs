@@ -7,10 +7,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 const INVENTORY_LIMIT: usize = 100_000;
 const NAME_BYTES_LIMIT: usize = 16 << 20;
 const SELECTED_LIMIT: u64 = 64 << 20;
 const FILE_LIMIT: u64 = 16 << 20;
+const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 const STATUS: &str = "var/lib/dpkg/status";
 const POLICY: &str = "usr/sbin/policy-rc.d";
 const EMPTY: &[&str] = &[
@@ -66,6 +70,12 @@ struct Entry {
     kind: u8,
     mode: u64,
     bytes: Vec<u8>,
+}
+
+impl Entry {
+    fn json(&self) -> Option<json::Value> {
+        json::parse(std::str::from_utf8(&self.bytes).ok()?).ok()
+    }
 }
 
 #[derive(Default)]
@@ -216,13 +226,13 @@ fn end_records(read: &mut impl Read) -> io::Result<()> {
 
 fn require_ancestors(
     entries: &BTreeMap<String, Entry>,
-    is_selected: &impl Fn(&str) -> bool,
+    is_selected: &impl Fn(&str, Option<u64>) -> bool,
     is_ancestor: Select,
 ) -> io::Result<()> {
     for selected_path in entries.keys() {
         let mut part = selected_path.as_str();
         while let Some((parent, _)) = part.rsplit_once('/') {
-            if (is_selected(parent) || is_ancestor(parent))
+            if (is_selected(parent, None) || is_ancestor(parent))
                 && entries.get(parent).is_none_or(|entry| entry.kind != b'5')
             {
                 return Err(bad());
@@ -235,7 +245,7 @@ fn require_ancestors(
 
 fn inventory(
     input: &mut dyn Read,
-    is_selected: impl Fn(&str) -> bool,
+    is_selected: impl Fn(&str, Option<u64>) -> bool,
     is_ancestor: Select,
 ) -> io::Result<Inventory> {
     let mut read = input.take(STREAM_LIMIT + 1);
@@ -298,12 +308,13 @@ fn inventory(
                 link.as_deref()
                     .unwrap_or(field(header.get(157..257).ok_or_else(bad)?)?),
             )?;
-            if is_selected(target) || is_ancestor(target) {
+            if is_selected(target, None) || is_ancestor(target) {
                 return Err(bad());
             }
         }
-        if is_selected(path) || is_ancestor(path) {
-            if (is_ancestor(path) && !is_selected(path) && kind != b'5')
+        let keep = is_selected(path, Some(size));
+        if keep || is_ancestor(path) {
+            if (is_ancestor(path) && !keep && kind != b'5')
                 || !matches!(kind, 0 | b'0' | b'5')
                 || size > FILE_LIMIT
                 || (kind == b'5' && size != 0)
@@ -338,7 +349,7 @@ fn inventory(
 fn stream<R: Run>(
     run: &mut Trace<R>,
     step: &Step,
-    is_selected: impl Fn(&str) -> bool + Send,
+    is_selected: impl Fn(&str, Option<u64>) -> bool + Send,
     is_ancestor: Select,
 ) -> Result<Inventory, Failure> {
     let mut validated = None;
@@ -394,6 +405,71 @@ fn offline_config(value: &json::Value, arch: Arch, base: &Base) -> bool {
             })
 }
 
+fn oci_index_platform(
+    run: &mut impl Run,
+    entries: &BTreeMap<String, Entry>,
+    arch: Arch,
+    id: &str,
+    verifier: &str,
+) -> Result<Option<&'static str>, Failure> {
+    let index = entries.get("index.json").and_then(Entry::json);
+    let Some([descriptor]) = index
+        .as_ref()
+        .and_then(|index| index.get("manifests"))
+        .and_then(json::Value::as_array)
+    else {
+        return Ok(None);
+    };
+    if let Some(platform) = descriptor.get("platform") {
+        let matches = platform.get("os").and_then(json::Value::as_str) == Some("linux")
+            && platform.get("architecture").and_then(json::Value::as_str) == Some(arch.debian());
+        return Ok(matches.then_some("descriptor"));
+    }
+
+    let Some(digest) = descriptor
+        .get("digest")
+        .and_then(json::Value::as_str)
+        .and_then(|text| text.strip_prefix("sha256:"))
+        .and_then(Digest::parse_hex)
+    else {
+        return Ok(None);
+    };
+    let Some(blob) = entries
+        .get(&format!("blobs/sha256/{digest}"))
+        .filter(|entry| entry.kind == b'0')
+    else {
+        return Ok(None);
+    };
+    if descriptor
+        .get("mediaType")
+        .is_some_and(|value| value.as_str() != Some(OCI_MANIFEST))
+        || descriptor.get("size").is_some_and(|value| {
+            !matches!(value, json::Value::Number(size) if size.parse::<usize>() == Ok(blob.bytes.len()))
+        })
+        || measure_bytes(run, "hash offline image manifest", verifier, &blob.bytes)? != digest
+    {
+        return Ok(None);
+    }
+    let Some(manifest) = blob.json() else {
+        return Ok(None);
+    };
+    let matches = matches!(manifest.get("schemaVersion"), Some(json::Value::Number(version)) if version == "2")
+        && manifest
+            .get("mediaType")
+            .is_none_or(|value| value.as_str() == Some(OCI_MANIFEST))
+        && manifest
+            .get("layers")
+            .and_then(json::Value::as_array)
+            .is_some()
+        && manifest
+            .get("config")
+            .and_then(|config| config.get("digest"))
+            .and_then(json::Value::as_str)
+            .and_then(|text| text.strip_prefix("sha256:"))
+            == Some(id);
+    Ok(matches.then_some("manifest-config"))
+}
+
 pub(super) fn image_save<R: Run>(
     run: &mut Trace<R>,
     base: &Base,
@@ -406,8 +482,15 @@ pub(super) fn image_save<R: Run>(
     let saved = stream(
         run,
         &step,
-        |path| {
-            matches!(path, "manifest.json" | "oci-layout" | "index.json") || config_path(path, id)
+        |path, size| {
+            // The manifest blob can come before the index, among the layer blobs.
+            matches!(path, "manifest.json" | "oci-layout" | "index.json")
+                || config_path(path, id)
+                || (size.is_none_or(|size| size <= FILE_LIMIT)
+                    && path
+                        .strip_prefix("blobs/sha256/")
+                        .and_then(Digest::parse_hex)
+                        .is_some())
         },
         |_| false,
     )?;
@@ -416,11 +499,7 @@ pub(super) fn image_save<R: Run>(
     } else if saved.entries.contains_key("manifest.json") {
         run.note("image_save_form", "docker-archive")?;
     }
-    let manifest = saved
-        .entries
-        .get("manifest.json")
-        .and_then(|entry| std::str::from_utf8(&entry.bytes).ok())
-        .and_then(|text| json::parse(text).ok());
+    let manifest = saved.entries.get("manifest.json").and_then(Entry::json);
     let Some([row]) = manifest.as_ref().and_then(json::Value::as_array) else {
         return Ok(Observation::Missing);
     };
@@ -433,9 +512,7 @@ pub(super) fn image_save<R: Run>(
         return Ok(Observation::Missing);
     };
     let digest = measure_bytes(run, "hash offline base config", verifier, &config.bytes)?;
-    let image_config = std::str::from_utf8(&config.bytes)
-        .ok()
-        .and_then(|text| json::parse(text).ok());
+    let image_config = config.json();
     if Digest::parse_hex(id) != Some(digest)
         || image_config
             .as_ref()
@@ -448,27 +525,9 @@ pub(super) fn image_save<R: Run>(
         format_args!("linux/{}", arch.debian()),
     )?;
     if saved.entries.contains_key("oci-layout") {
-        let index = saved
-            .entries
-            .get("index.json")
-            .and_then(|entry| std::str::from_utf8(&entry.bytes).ok())
-            .and_then(|text| json::parse(text).ok());
-        let explicit = index
-            .as_ref()
-            .and_then(|index| index.get("manifests"))
-            .and_then(json::Value::as_array)
-            .is_some_and(|entries| {
-                let [descriptor] = entries else {
-                    return false;
-                };
-                descriptor.get("platform").is_some_and(|platform| {
-                    platform.get("os").and_then(json::Value::as_str) == Some("linux")
-                        && platform.get("architecture").and_then(json::Value::as_str)
-                            == Some(arch.debian())
-                })
-            });
-        run.note("oci_index_platform_verified", explicit)?;
-        if !explicit {
+        let basis = oci_index_platform(run, &saved.entries, arch, id, verifier)?;
+        run.note("oci_index_platform_verified", basis.unwrap_or("false"))?;
+        if basis.is_none() {
             return Ok(Observation::Missing);
         }
     }
@@ -527,7 +586,7 @@ fn view<R: Run>(
     let archive = stream(
         run,
         &Step::new("export stopped readback view", ["export", id]),
-        selected,
+        |path, _| selected(path),
         ancestor,
     )?;
     Ok((id.to_owned(), archive))
