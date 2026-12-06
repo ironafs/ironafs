@@ -656,7 +656,7 @@ fn gap_cases(
         row: "linux-clock",
         clause: "proof(already_established)",
         reason: binding::EVIDENCE,
-        targets: crate::os::ALLOWLIST,
+        group: "all",
     });
     let stale_found = gaps::problems(&found, &stale, &built);
     let caught = !stale_found.is_empty()

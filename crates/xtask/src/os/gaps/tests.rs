@@ -16,7 +16,7 @@ fn found_as(pinned: &[Gap]) -> Found {
         found
             .entry((gap.row.to_owned(), gap.clause.to_owned(), gap.reason))
             .or_default()
-            .extend(gap.targets.iter().map(|target| (*target).to_owned()));
+            .extend(gap.targets().iter().map(|target| (*target).to_owned()));
     }
     found
 }
@@ -74,5 +74,48 @@ fn an_entry_that_is_no_longer_a_gap_fails_on_the_targets_built() {
     assert_eq!(
         problems(&found, PINNED, &BTreeSet::from(["aarch64-apple-darwin"])),
         [] as [String; 0]
+    );
+}
+
+#[test]
+fn an_entry_on_no_group_of_point_5_3_fails() {
+    let mut pinned = PINNED.to_vec();
+    if let Some(first) = pinned.first_mut() {
+        first.group = "linux_gnux";
+    }
+    let found = problems(&found_as(PINNED), &pinned, &built());
+    assert!(
+        found.iter().any(|problem| problem
+            == "the pinned list of gaps gives `linux-clock` `source_proof(clock_private_site)` \
+                the targets `linux_gnux`, no group of ADR 0005 point 5.3"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn an_entry_pinned_twice_fails() {
+    let mut pinned = PINNED.to_vec();
+    pinned.extend(PINNED.first().copied());
+    let found = problems(&found_as(PINNED), &pinned, &built());
+    assert!(
+        found.iter().any(|problem| problem
+            == "the pinned list of gaps holds `linux-clock` `source_proof(clock_private_site)` \
+                (source rule not yet checked) twice"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_gap_found_twice_on_one_target_fails() {
+    let mut found = found_as(PINNED);
+    if let Some(targets) = found.values_mut().next() {
+        targets.push("x86_64-unknown-linux-gnu".to_owned());
+    }
+    let found_problems = problems(&found, PINNED, &built());
+    assert!(
+        found_problems.iter().any(|problem| problem
+            == "x86_64-unknown-linux-gnu: `linux-clock` has `source_proof(clock_private_site)` \
+                not yet checked (source rule not yet checked) twice"),
+        "{found_problems:?}"
     );
 }

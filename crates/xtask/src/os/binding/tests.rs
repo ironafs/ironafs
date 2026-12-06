@@ -551,7 +551,56 @@ fn a_safe_call_is_called_and_never_escapes() {
         "use core::sync::atomic::{Ordering, compiler_fence};",
         "use core::sync::atomic::Ordering;\nuse crate::fences::compiler_fence;",
     );
-    assert_eq!(check(&shadow).len(), 1);
+    assert_eq!(
+        check(&shadow),
+        ["never calls `core::sync::atomic::compiler_fence`, which \
+          `safe_call(core::sync::atomic::compiler_fence)` requires here"]
+    );
+}
+
+#[test]
+fn a_declared_safe_item_is_not_called_by_its_own_declaration() {
+    use super::safe_call_problems;
+    let contract = adr_contract("darwin-clock");
+    let check = |source: &str| {
+        let file = Path::new("src/darwin_clock.rs");
+        let scanned = read(source);
+        let sites: Vec<Observed<'_>> = scanned
+            .sites
+            .iter()
+            .map(|site| Observed {
+                file,
+                line: site.line,
+                at: site.at,
+                kind: &site.kind,
+                imports: &scanned.imports,
+            })
+            .collect();
+        let modules = Modules::new([(file, &scanned.imports)]);
+        safe_call_problems(&contract, MACOS, &[(file, &scanned)], &modules, &sites)
+    };
+    let declared = "#[expect(unsafe_code, reason = \"darwin-clock\")]\n\
+         unsafe extern \"C\" { safe fn clock_gettime_nsec_np(id: c_uint) -> u64; }\n";
+    assert_eq!(
+        check(declared),
+        [
+            "never calls `clock_gettime_nsec_np`, which `safe_call(clock_gettime_nsec_np)` \
+          requires here"
+        ]
+    );
+    let called =
+        format!("{declared}fn now() -> u64 {{ clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }}\n");
+    assert_eq!(check(&called), [] as [String; 0]);
+    // A same-named function of another module is no call of the item.
+    let elsewhere =
+        format!("{declared}fn now() -> u64 {{ other::clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }}\n");
+    assert_eq!(
+        check(&elsewhere),
+        [
+            "never calls `clock_gettime_nsec_np`, which `safe_call(clock_gettime_nsec_np)` \
+          requires here"
+        ]
+    );
 }
 
 #[test]

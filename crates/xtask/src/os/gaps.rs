@@ -14,37 +14,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::binding::{EVIDENCE, SOURCE_RULE};
+use super::contract::group;
 
 #[cfg(test)]
 mod tests;
 
-/// One pinned gap.
+/// One pinned gap: its targets are a group of ADR 0005 point 5.3
+/// (`contract::group`), so the list names no triple the check does not use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Gap {
     pub(crate) row: &'static str,
     pub(crate) clause: &'static str,
     pub(crate) reason: &'static str,
-    pub(crate) targets: &'static [&'static str],
+    pub(crate) group: &'static str,
 }
 
-const LINUX: &[&str] = &[
-    "aarch64-unknown-linux-gnu",
-    "aarch64-unknown-linux-musl",
-    "x86_64-unknown-linux-gnu",
-    "x86_64-unknown-linux-musl",
-];
-
-const LINUX_GNU: &[&str] = &["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
-
-const ALL: &[&str] = &[
-    "aarch64-apple-darwin",
-    "aarch64-pc-windows-msvc",
-    "aarch64-unknown-linux-gnu",
-    "aarch64-unknown-linux-musl",
-    "x86_64-pc-windows-msvc",
-    "x86_64-unknown-linux-gnu",
-    "x86_64-unknown-linux-musl",
-];
+impl Gap {
+    /// The triples of the gap's group; none if it names no group.
+    pub(crate) fn targets(&self) -> &'static [&'static str] {
+        group(self.group).unwrap_or_default()
+    }
+}
 
 /// The gaps of the implemented rows.
 // TODO(#180): each entry leaves with the check that establishes it.
@@ -53,68 +43,68 @@ pub(crate) const PINNED: &[Gap] = &[
         row: "linux-clock",
         clause: "source_proof(clock_private_site)",
         reason: SOURCE_RULE,
-        targets: LINUX,
+        group: "linux",
     },
     Gap {
         row: "linux-dontdump",
         clause: "proof(dontdump_owned_aligned_buffer)",
         reason: EVIDENCE,
-        targets: LINUX,
+        group: "linux",
     },
     Gap {
         row: "linux-fdpass",
         clause: "proof(fdpass_message_and_adoption)",
         reason: EVIDENCE,
-        targets: LINUX_GNU,
+        group: "linux_gnu",
     },
     Gap {
         row: "linux-fdpass",
         clause: "reviewed(fdpass_message_and_adoption) in adopt(std::os::fd::OwnedFd::from_raw_fd, \
                  received_fd, std::os::fd::OwnedFd, reviewed(fdpass_message_and_adoption), 1)",
         reason: EVIDENCE,
-        targets: LINUX_GNU,
+        group: "linux_gnu",
     },
     Gap {
         row: "linux-mount",
         clause: "proof(fuse_mount_options)",
         reason: EVIDENCE,
-        targets: LINUX,
+        group: "linux",
     },
     Gap {
         row: "linux-peercred",
         clause: "proof(linux_peercred_borrow_and_outputs)",
         reason: EVIDENCE,
-        targets: LINUX,
+        group: "linux",
     },
     Gap {
         row: "linux-random",
         clause: "proof(getrandom_buffer)",
         reason: EVIDENCE,
-        targets: LINUX,
+        group: "linux",
     },
     Gap {
         row: "linux-statvfs",
         clause: "proof(statvfs_chunk_store_descriptor)",
         reason: EVIDENCE,
-        targets: LINUX,
+        group: "linux",
     },
     Gap {
         row: "linux-udp6",
         clause: "proof(udp6_bound_and_owned)",
         reason: EVIDENCE,
-        targets: LINUX,
+        group: "linux",
     },
     Gap {
         row: "mem-wipe",
         clause: "source_proof(wipe_exclusive_slice_and_order)",
         reason: SOURCE_RULE,
-        targets: ALL,
+        group: "all",
     },
     Gap {
         row: "unix-nodump",
         clause: "proof(dumpable_readback)",
         reason: EVIDENCE,
-        targets: LINUX,
+        group: "linux",
     },
 ];
 
@@ -126,16 +116,40 @@ pub(crate) type Found = BTreeMap<(String, String, &'static str), Vec<String>>;
 /// ways, one diagnostic per gap and target.
 pub(crate) fn problems(found: &Found, pinned: &[Gap], built: &BTreeSet<&str>) -> Vec<String> {
     let mut problems = Vec::new();
+    // The list itself: each entry once, on a group of point 5.3.
+    let mut entries = BTreeSet::new();
+    for gap in pinned {
+        if group(gap.group).is_none() {
+            problems.push(format!(
+                "the pinned list of gaps gives `{}` `{}` the targets `{}`, no group of ADR 0005 \
+                 point 5.3",
+                gap.row, gap.clause, gap.group
+            ));
+        }
+        if !entries.insert((gap.row, gap.clause, gap.reason)) {
+            problems.push(format!(
+                "the pinned list of gaps holds `{}` `{}` ({}) twice",
+                gap.row, gap.clause, gap.reason
+            ));
+        }
+    }
     let pinned_on = |row: &str, clause: &str, reason: &str, target: &str| {
         pinned.iter().any(|gap| {
             gap.row == row
                 && gap.clause == clause
                 && gap.reason == reason
-                && gap.targets.contains(&target)
+                && gap.targets().contains(&target)
         })
     };
     for ((row, clause, reason), targets) in found {
+        let mut seen = BTreeSet::new();
         for target in targets {
+            if !seen.insert(target) {
+                problems.push(format!(
+                    "{target}: `{row}` has `{clause}` not yet checked ({reason}) twice"
+                ));
+                continue;
+            }
             if !pinned_on(row, clause, reason, target) {
                 problems.push(format!(
                     "{target}: `{row}` has `{clause}` not yet checked ({reason}), which the pinned \
@@ -146,7 +160,11 @@ pub(crate) fn problems(found: &Found, pinned: &[Gap], built: &BTreeSet<&str>) ->
         }
     }
     for gap in pinned {
-        for target in gap.targets.iter().filter(|target| built.contains(*target)) {
+        for target in gap
+            .targets()
+            .iter()
+            .filter(|target| built.contains(*target))
+        {
             let still = found
                 .get(&(gap.row.to_owned(), gap.clause.to_owned(), gap.reason))
                 .is_some_and(|targets| targets.iter().any(|found| found == target));

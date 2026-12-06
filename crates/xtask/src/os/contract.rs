@@ -367,7 +367,7 @@ impl Contract {
             self.check_target(target, problems);
         }
         self.check_roles(&decls, problems);
-        self.check_references(&decls, problems);
+        self.check_references(problems);
     }
 
     /// Every operand 0 of the clauses named `name` in `column`, through `on`.
@@ -400,7 +400,7 @@ impl Contract {
         let expected_link = if declares {
             links == 1 && !link_none
         } else {
-            links == 0 && link_none
+            link.len() == 1 && link_none
         };
         if !expected_link {
             problems.push(format!(
@@ -462,7 +462,37 @@ impl Contract {
                 ));
             }
         }
+        self.check_counts_on(target, problems);
+    }
+
+    /// The Site counts cell on one target: some term, `none()` alone, no
+    /// write or impl counted twice, and calls only of items declared there.
+    fn check_counts_on(&self, target: &str, problems: &mut Vec<String>) {
         let counts = self.on(Column::Counts, target);
+        if counts.is_empty() {
+            problems.push(format!(
+                "{}: on {target}, the row gives no Site counts, not even `none()`",
+                Column::Counts.heading()
+            ));
+        }
+        let mut counted = BTreeSet::new();
+        for clause in counts
+            .iter()
+            .filter(|clause| matches!(clause.name.as_str(), "write" | "impl"))
+        {
+            let identity = (
+                clause.name.as_str(),
+                clause.name_at(0),
+                (clause.name == "impl").then(|| clause.name_at(1)).flatten(),
+            );
+            if !counted.insert(identity) {
+                problems.push(format!(
+                    "{}: on {target}, `{clause}` counts `{}` twice",
+                    Column::Counts.heading(),
+                    clause.name_at(0).unwrap_or_default()
+                ));
+            }
+        }
         if counts.iter().any(|clause| clause.name == "none") && counts.len() > 1 {
             problems.push(format!(
                 "{}: on {target}, `none()` stands alone",
@@ -558,37 +588,61 @@ impl Contract {
     }
 
     /// The names a restriction, a safe call, an origin or a declaration
-    /// refinement uses: each defined by another clause of the row.
-    fn check_references(&self, decls: &[&str], problems: &mut Vec<String>) {
-        let roles = self.roles();
-        let proofs = self.all_named(Column::Foreign, "proof");
-        let callbacks = self.all_named(Column::Foreign, "callback");
-        let safe_calls = self.all_named(Column::Foreign, "safe_call");
-        let writes: Vec<&str> = self
-            .all_terms()
-            .into_iter()
+    /// refinement uses: each defined by another clause of the row on every
+    /// target where the clause applies, so a clause scoped to a target
+    /// that does not define what it names fails.
+    fn check_references(&self, problems: &mut Vec<String>) {
+        let mut found = BTreeSet::new();
+        for target in self.domain() {
+            self.check_references_on(target, &mut found);
+        }
+        problems.extend(found);
+        self.check_adoption_owners(problems);
+        self.check_restriction_conflicts(problems);
+    }
+
+    /// `check_references` on one target.
+    fn check_references_on(&self, target: &str, found: &mut BTreeSet<String>) {
+        let decls = self.declarations(target);
+        let foreign = self.on(Column::Foreign, target);
+        let terms = self.on(Column::Counts, target);
+        let named = |name: &str| -> Vec<&str> {
+            foreign
+                .iter()
+                .filter(|clause| clause.name == name)
+                .filter_map(|clause| clause.name_at(0))
+                .collect()
+        };
+        let proofs = named("proof");
+        let callbacks = named("callback");
+        let safe_calls = named("safe_call");
+        let roles: BTreeSet<&str> = terms
+            .iter()
+            .filter_map(|clause| match clause.name.as_str() {
+                "call" if clause.operands.len() == 3 => clause.name_at(1),
+                "read" | "adopt" => clause.name_at(1),
+                _ => None,
+            })
+            .collect();
+        let writes: Vec<&str> = terms
+            .iter()
             .filter(|clause| clause.name == "write")
             .filter_map(|clause| clause.name_at(0))
             .collect();
         let heading = Column::Foreign.heading();
         let operations = |name: &str| {
             decls.contains(&name)
-                || roles.contains_key(name)
+                || roles.contains(name)
                 || safe_calls.contains(&name)
                 || writes.contains(&name)
         };
-        for clause in self.cell(Column::Foreign) {
-            let clause = if clause.name == "on" {
-                clause.clause_at(1).unwrap_or(clause)
-            } else {
-                clause
-            };
+        for clause in &foreign {
             match clause.name.as_str() {
                 "arg" | "pointee" | "arity" | "operand_type" => {
                     if !clause.name_at(0).is_some_and(operations) {
-                        problems.push(format!(
-                            "{heading}: `{clause}` restricts an operation the row neither \
-                             declares, counts by role, calls safely nor writes with"
+                        found.insert(format!(
+                            "{heading}: on {target}, `{clause}` restricts an operation the row \
+                             neither declares, counts by role, calls safely nor writes with there"
                         ));
                     }
                 }
@@ -596,47 +650,55 @@ impl Contract {
                     let Some(name) = clause.name_at(0) else {
                         continue;
                     };
-                    let path = name.contains("::");
-                    if !path && !decls.contains(&name) {
-                        problems.push(format!(
-                            "{heading}: `{clause}` names an item the row does not declare"
+                    if !name.contains("::") && !decls.contains(&name) {
+                        found.insert(format!(
+                            "{heading}: on {target}, `{clause}` names an item the row does not \
+                             declare there"
                         ));
-                    }
-                    if !path && !self.declared_safe_everywhere(name) {
-                        problems.push(format!(
-                            "{heading}: `{clause}` calls an item the row does not declare safe"
+                    } else if !name.contains("::") && !self.declared_safe_on(target, name) {
+                        found.insert(format!(
+                            "{heading}: on {target}, `{clause}` calls an item the row does not \
+                             declare safe"
                         ));
                     }
                 }
                 _ => {}
             }
         }
-        for clause in self.cell(Column::Declarations) {
-            let clause = if clause.name == "on" {
-                clause.clause_at(1).unwrap_or(clause)
-            } else {
-                clause
-            };
+        for clause in self.on(Column::Declarations, target) {
             if clause.name == "safe" && !clause.name_at(0).is_some_and(|name| decls.contains(&name))
             {
-                problems.push(format!(
-                    "{}: `{clause}` names an item the row does not declare",
+                found.insert(format!(
+                    "{}: on {target}, `{clause}` names an item the row does not declare there",
                     Column::Declarations.heading()
                 ));
             }
         }
-        let reads: Vec<&str> = self
-            .all_terms()
-            .into_iter()
+        self.check_origins_on(target, &decls, &proofs, &callbacks, found);
+    }
+
+    /// Each read and adoption origin on one target names what the row
+    /// defines there; a `from_read` never names its own term's role.
+    fn check_origins_on(
+        &self,
+        target: &str,
+        decls: &[&str],
+        proofs: &[&str],
+        callbacks: &[&str],
+        found: &mut BTreeSet<String>,
+    ) {
+        let terms = self.on(Column::Counts, target);
+        let reads: Vec<&str> = terms
+            .iter()
             .filter(|clause| clause.name == "read")
             .filter_map(|clause| clause.name_at(1))
             .collect();
-        for term in self.all_terms() {
-            let origin = match term.name.as_str() {
-                "read" | "adopt" => term.clause_at(3),
-                _ => None,
-            };
-            for origin in origin.into_iter().flat_map(origins) {
+        for term in &terms {
+            if !matches!(term.name.as_str(), "read" | "adopt") {
+                continue;
+            }
+            let own_role = term.name_at(1);
+            for origin in term.clause_at(3).map_or_else(Vec::new, origins) {
                 let fine = match origin.name.as_str() {
                     "reviewed" => origin.name_at(0).is_some_and(|name| proofs.contains(&name)),
                     "callback_param" => origin
@@ -645,19 +707,22 @@ impl Contract {
                     "guarded_return" | "successful_out" => {
                         origin.name_at(0).is_some_and(|name| decls.contains(&name))
                     }
-                    "from_read" => origin.name_at(0).is_some_and(|name| reads.contains(&name)),
-                    _ => true,
+                    // Another read's role: never the term's own.
+                    "from_read" => origin
+                        .name_at(0)
+                        .is_some_and(|name| reads.contains(&name) && Some(name) != own_role),
+                    "from_return" => true,
+                    _ => false,
                 };
                 if !fine {
-                    problems.push(format!(
-                        "{}: `{term}`'s origin `{origin}` names nothing the row defines",
+                    found.insert(format!(
+                        "{}: on {target}, `{term}`'s origin `{origin}` names nothing the row \
+                         defines there",
                         Column::Counts.heading()
                     ));
                 }
             }
         }
-        self.check_adoption_owners(problems);
-        self.check_restriction_conflicts(problems);
     }
 
     /// Each `adopt` term's owning type is the type its method belongs to.
@@ -685,28 +750,53 @@ impl Contract {
         }
     }
 
-    /// Whether every declaration default that covers `name` makes it safe.
-    fn declared_safe_everywhere(&self, name: &str) -> bool {
-        self.domain().into_iter().all(|target| {
-            let declared = self.on(Column::Declarations, target);
-            let refined = declared
+    /// Whether the row's declarations on `target` make `name` safe.
+    fn declared_safe_on(&self, target: &str, name: &str) -> bool {
+        let declared = self.on(Column::Declarations, target);
+        declared
+            .iter()
+            .any(|clause| clause.name == "safe" && clause.name_at(0) == Some(name))
+            || declared
                 .iter()
-                .any(|clause| clause.name == "safe" && clause.name_at(0) == Some(name));
-            let all_safe = declared
-                .iter()
-                .any(|clause| clause.name == "items" && clause.name_at(1) == Some("safe"));
-            refined || all_safe || !self.declarations(target).contains(&name)
-        })
+                .any(|clause| clause.name == "items" && clause.name_at(1) == Some("safe"))
     }
 
-    /// Two exact predicates on one operand, or bounds that leave no value.
+    /// On each target: a clause given twice (through `on` too), two exact
+    /// predicates on one operand, an operand bounded twice from one side,
+    /// bounds that leave no value, an exact number outside its bounds, two
+    /// arities for one operation, two refinements of one declaration.
     fn check_restriction_conflicts(&self, problems: &mut Vec<String>) {
         let heading = Column::Foreign.heading();
+        let mut found = BTreeSet::new();
         for target in self.domain() {
+            for column in COLUMNS {
+                let clauses = self.on(column, target);
+                for (index, clause) in clauses.iter().enumerate() {
+                    if clauses.get(..index).unwrap_or_default().contains(clause) {
+                        found.insert(format!(
+                            "{}: on {target}, `{clause}` is given twice",
+                            column.heading()
+                        ));
+                    }
+                }
+            }
             let mut exact: BTreeMap<(&str, u64), &Clause> = BTreeMap::new();
             let mut lower: BTreeMap<(&str, u64), u64> = BTreeMap::new();
             let mut upper: BTreeMap<(&str, u64), u64> = BTreeMap::new();
+            let mut arities: BTreeMap<&str, u64> = BTreeMap::new();
             for clause in self.on(Column::Foreign, target) {
+                if clause.name == "arity" {
+                    if let Some(operation) = clause.name_at(0)
+                        && arities
+                            .insert(operation, clause.number_at(1).unwrap_or_default())
+                            .is_some()
+                    {
+                        found.insert(format!(
+                            "{heading}: on {target}, the row gives `{operation}` an arity twice"
+                        ));
+                    }
+                    continue;
+                }
                 if clause.name != "arg" {
                     continue;
                 }
@@ -716,33 +806,61 @@ impl Contract {
                     continue;
                 };
                 let key = (operation, index);
-                match predicate.name.as_str() {
-                    "at_least" => {
-                        lower.insert(key, predicate.number_at(0).unwrap_or_default());
-                    }
-                    "at_most" => {
-                        upper.insert(key, predicate.number_at(0).unwrap_or_default());
-                    }
+                let (bounds, side) = match predicate.name.as_str() {
+                    "at_least" => (&mut lower, "below"),
+                    "at_most" => (&mut upper, "above"),
                     _ => {
                         if let Some(earlier) = exact.insert(key, clause)
                             && earlier != clause
                         {
-                            problems.push(format!(
+                            found.insert(format!(
                                 "{heading}: `{clause}` conflicts with `{earlier}` on {target}"
                             ));
                         }
+                        continue;
                     }
+                };
+                if bounds
+                    .insert(key, predicate.number_at(0).unwrap_or_default())
+                    .is_some()
+                {
+                    found.insert(format!(
+                        "{heading}: on {target}, the row bounds operand {index} of `{operation}` \
+                         from {side} twice"
+                    ));
                 }
             }
-            for (key, low) in &lower {
-                if upper.get(key).is_some_and(|high| high < low) {
-                    problems.push(format!(
+            let keys: BTreeSet<&(&str, u64)> = lower.keys().chain(upper.keys()).collect();
+            for key in keys {
+                let low = lower.get(key).copied().unwrap_or(0);
+                let high = upper.get(key).copied().unwrap_or(u64::MAX);
+                let exact_number = exact
+                    .get(key)
+                    .and_then(|clause| clause.clause_at(2))
+                    .filter(|predicate| predicate.name == "eq")
+                    .and_then(|predicate| predicate.number_at(0));
+                let empty = high < low || exact_number.is_some_and(|n| n < low || n > high);
+                if empty {
+                    found.insert(format!(
                         "{heading}: the bounds on operand {} of `{}` leave no value on {target}",
                         key.1, key.0
                     ));
                 }
             }
+            let mut refined = BTreeSet::new();
+            for clause in self.on(Column::Declarations, target) {
+                if clause.name == "safe"
+                    && let Some(name) = clause.name_at(0)
+                    && !refined.insert(name)
+                {
+                    found.insert(format!(
+                        "{}: on {target}, the row refines `{name}` twice",
+                        Column::Declarations.heading()
+                    ));
+                }
+            }
         }
+        problems.extend(found);
     }
 }
 
@@ -1240,7 +1358,7 @@ fn pointee_predicate(operand: Option<&Operand>) -> Check {
                 let Operand::Name(field) = field else {
                     return Err("a field is a name".to_owned());
                 };
-                if field.contains("::") || !seen.insert(field) {
+                if field.contains("::") || field.contains('<') || !seen.insert(field) {
                     return Err(format!(
                         "the field {field} is not one plain name given once"
                     ));

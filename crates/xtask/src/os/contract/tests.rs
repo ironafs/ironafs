@@ -120,7 +120,8 @@ fn planted(id: &str, column: usize, from: &str, to: &str) -> Vec<String> {
     let changed = cell.replacen(from, to, 1);
     assert_ne!(*cell, changed, "the plant changed nothing: {from}");
     *cell = changed;
-    Contract::read(&cells).unwrap_err()
+    // A plant the reader accepts gives no problem, and fails its case.
+    Contract::read(&cells).err().unwrap_or_default()
 }
 
 /// Each plant: its name, the row, the column, the text it replaces, the
@@ -366,17 +367,107 @@ const PLANTS: &[(&str, &str, usize, &str, &str, &str)] = &[
         "decl(clock_gettime)",
         "is no clause of the Link column",
     ),
+    (
+        "a restriction scoped to a target that does not declare its operation",
+        "unix-nodump",
+        1,
+        "`on(linux, arity(get_dumpable, 5))`",
+        "`on(macos, arity(get_dumpable, 5))`",
+        "on aarch64-apple-darwin, `arity(get_dumpable, 5)` restricts an operation",
+    ),
+    (
+        "a lower bound given twice",
+        "linux-random",
+        1,
+        "`arg(syscall, 2, at_least(0))`",
+        "`arg(syscall, 2, at_least(512))`, `arg(syscall, 2, at_least(0))`",
+        "bounds operand 2 of `syscall` from below twice",
+    ),
+    (
+        "an exact value outside the operand's bounds",
+        "linux-random",
+        1,
+        "`arg(syscall, 3, eq(0))`",
+        "`arg(syscall, 3, eq(0))`, `arg(syscall, 2, eq(300))`",
+        "leave no value",
+    ),
+    (
+        "one restriction given twice",
+        "linux-random",
+        1,
+        "`arg(syscall, 3, eq(0))`",
+        "`arg(syscall, 3, eq(0))`, `on(linux, arg(syscall, 3, eq(0)))`",
+        "is given twice",
+    ),
+    (
+        "a target with no Site counts",
+        "unix-nodump",
+        4,
+        "`call(setrlimit, 1)`",
+        "`on(linux, call(setrlimit, 1))`",
+        "on aarch64-apple-darwin, the row gives no Site counts",
+    ),
+    (
+        "a write counted twice",
+        "mem-wipe",
+        4,
+        "`write(core::ptr::write_volatile, 1)`",
+        "`write(core::ptr::write_volatile, 1)`, `write(core::ptr::write_volatile, 2)`",
+        "counts `core::ptr::write_volatile` twice",
+    ),
+    (
+        "a declaration refined safe twice",
+        "windows-pipe-caller",
+        3,
+        "`safe(GetCurrentThread, system)`",
+        "`safe(GetCurrentThread, system)`, `safe(GetCurrentThread, C)`",
+        "refines `GetCurrentThread` twice",
+    ),
+    (
+        "an arity given twice",
+        "linux-random",
+        1,
+        "`arity(syscall, 7)`",
+        "`arity(syscall, 7)`, `arity(syscall, 8)`",
+        "gives `syscall` an arity twice",
+    ),
+    (
+        "a row declaring nothing with `none()` twice",
+        "mem-wipe",
+        2,
+        "`none()`",
+        "`none()`, `none()`",
+        "is given twice",
+    ),
+    (
+        "a field name with a generic",
+        "linux-rtnetlink",
+        1,
+        "fields(nl_family, AF_NETLINK, nl_pid",
+        "fields(nl_family<u16>, AF_NETLINK, nl_pid",
+        "one plain name",
+    ),
+    (
+        "a read whose origin is its own role",
+        "windows-pipe-caller",
+        4,
+        "sid_byte, u8, reviewed(caller_token_reads)",
+        "sid_byte, u8, from_read(sid_byte)",
+        "names nothing the row defines",
+    ),
 ];
 
 #[test]
 fn the_grammar_refuses_each_planted_departure() {
-    for (name, id, column, from, to, expected) in PLANTS {
-        let found = planted(id, *column, from, to);
-        assert!(
-            found.iter().any(|problem| problem.contains(expected)),
-            "{name}: {found:?}"
-        );
-    }
+    let missed: Vec<String> = PLANTS
+        .iter()
+        .filter_map(|(name, id, column, from, to, expected)| {
+            let found = planted(id, *column, from, to);
+            (!found.iter().any(|problem| problem.contains(expected)))
+                .then(|| format!("{name}: {found:?}"))
+        })
+        .collect();
+    assert!(missed.is_empty(), "{missed:#?}");
 }
 
 #[test]

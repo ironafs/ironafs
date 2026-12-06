@@ -494,10 +494,10 @@ fn impl_key(trait_path: &str, self_type: &str) -> String {
     format!("{trait_path} for {self_type}")
 }
 
-/// `arity` on a declaration: every call block of it has that many
-/// arguments. An `arity` on a call role is the operand proofs' (they assign
-/// each block its role); on anything else, or with two counts for one
-/// declaration, it fails.
+/// `arity` on a declaration, or on every call role of one alike: every
+/// call block of that declaration has that many arguments. An `arity` on
+/// some call roles of a declaration only, roles of differing arities, an
+/// `arity` on a read, adoption or write role, or on anything else fails.
 fn arity_problems(
     contract: &Contract,
     target: &str,
