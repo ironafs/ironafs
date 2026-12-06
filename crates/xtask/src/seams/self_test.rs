@@ -1051,6 +1051,10 @@ const LIMITS: &[(&str, &str)] = &[
         "a forged equal-count `from` through a forged `Reply` (recorded limit)",
         "pub fn forged_reply(clock: &dyn Clock, kept: Stamp, d: Duration) -> Option<Deadline> {\n    let reply = Reply { bytes: Vec::new(), first_sent: Some(Stamp { boot: earlier, ..kept }), via };\n    deadline_after(clock, ClockKind::Boot, reply.first_sent.as_ref()?, d).ok()\n}\n",
     ),
+    (
+        "a constant named `from` beside the sampling function, read as its binding (recorded limit)",
+        "#[expect(non_upper_case_globals, reason = \"the planted limit\")]\nconst from: &Stamp = &Stamp::ZERO;\n",
+    ),
 ];
 
 /// Where a violation is, if it has a line.
