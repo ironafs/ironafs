@@ -222,8 +222,23 @@ fn path_uses(
 }
 
 /// The index of the name every item of `parsed` declares, and those of the
-/// items inside its impls, traits and extern blocks.
+/// items inside its impls, traits and extern blocks, one level deep: Rust
+/// nests none of those in another, so a name nested deeper is read as a
+/// use, and nothing here recurses on the file's nesting.
 fn declared_names(tokens: &[Token], parsed: &Parsed) -> BTreeSet<usize> {
+    let mut found = item_names(tokens, parsed);
+    for item in &parsed.items {
+        if let (Kind::Impl(_) | Kind::Trait | Kind::ExternBlock, Some((open, close))) =
+            (&item.kind, item.body)
+        {
+            found.extend(item_names(tokens, &items(tokens, open + 1, close)));
+        }
+    }
+    found
+}
+
+/// The index of the name each item of `parsed` declares.
+fn item_names(tokens: &[Token], parsed: &Parsed) -> BTreeSet<usize> {
     let mut found = BTreeSet::new();
     for item in &parsed.items {
         if let Some(name) = &item.name
@@ -231,11 +246,6 @@ fn declared_names(tokens: &[Token], parsed: &Parsed) -> BTreeSet<usize> {
                 .find(|at| ident(tokens.get(*at)) == Some(name.as_str()))
         {
             found.insert(at);
-        }
-        if let (Kind::Impl(_) | Kind::Trait | Kind::ExternBlock, Some((open, close))) =
-            (&item.kind, item.body)
-        {
-            found.extend(declared_names(tokens, &items(tokens, open + 1, close)));
         }
     }
     found

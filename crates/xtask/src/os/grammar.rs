@@ -1571,16 +1571,20 @@ impl Walk<'_> {
         }
     }
 
-    /// Whether the impl `item`, read as inherent, has a `for` in its
-    /// header: a trait path this check could not read.
+    /// Whether the impl `item`, read as inherent, has a `for` anywhere in
+    /// its header before its `where` clause: a trait path, or a
+    /// higher-ranked binder, this check could not read.
     fn names_a_trait(&self, item: &Item) -> bool {
         let tokens = self.tokens;
         let start = item
             .generics
             .and_then(|open| angle_closing(tokens, open))
             .map_or(item.keyword + 1, |close| close + 1);
-        let end = item.body.map_or(item.end, |(open, _)| open);
-        (start..end).any(|at| keyword(tokens, at, "for") && punct(tokens.get(at + 1)) != Some('<'))
+        let body = item.body.map_or(item.end, |(open, _)| open);
+        let end = (start..body)
+            .find(|at| keyword(tokens, *at, "where"))
+            .unwrap_or(body);
+        (start..end).any(|at| keyword(tokens, at, "for"))
     }
 
     /// The `{` of each braced variant of the enum whose body is `open` to
@@ -1730,6 +1734,13 @@ impl Walk<'_> {
         for item in &facts.parsed.items {
             if let Some(name) = &item.name {
                 lines.entry(name.clone()).or_insert(item.line);
+            }
+            if let (Kind::ExternBlock, Some((open, close))) = (&item.kind, item.body) {
+                for declared in items(self.tokens, open + 1, close).items {
+                    if let Some(name) = declared.name {
+                        lines.entry(name).or_insert(declared.line);
+                    }
+                }
             }
         }
         for import in &facts.imports {
@@ -2456,6 +2467,12 @@ impl Walk<'_> {
 /// bracketed groups only, so no brace of its own can stand before the
 /// arms' block.
 fn closed_scrutinee(tokens: &[Token], from: usize, open: usize) -> bool {
+    // Never empty, and the brace taken for the arms follows an operand: a
+    // `{` after an operator (`x + {}`) would be a block of the scrutinee,
+    // and the arms' block another one after it.
+    if from >= open || !operand_end(tokens, open) {
+        return false;
+    }
     let mut at = from;
     while at < open {
         let Some(token) = tokens.get(at) else {

@@ -483,3 +483,96 @@ fn the_reserved_names_match_the_resolver_s_lists() {
         );
     }
 }
+
+/// The rules `source` breaks, each with its line.
+fn lined(source: &str) -> Vec<(usize, &'static str)> {
+    let tokens = tokens_with_strings(source).unwrap();
+    check(&tokens, &facts(&tokens), false, "linux_random", false)
+        .problems
+        .into_iter()
+        .map(|problem| (problem.line, problem.what))
+        .collect()
+}
+
+#[test]
+fn a_match_scrutinee_is_never_empty_nor_holds_a_brace() {
+    each_breaks(&[
+        (
+            "fn f() {\n    match {} {\n        _ => {}\n    }\n}\n",
+            MATCH_SCRUTINEE,
+        ),
+        (
+            "fn f() {\n    match x + {} {\n        _ => {}\n    }\n}\n",
+            MATCH_SCRUTINEE,
+        ),
+        (
+            "fn f() {\n    match - {\n        _ => {}\n    }\n}\n",
+            MATCH_SCRUTINEE,
+        ),
+    ]);
+    assert_eq!(
+        whats(
+            "fn f() {\n    match x.y()? {\n        _ => {}\n    }\n    match a[0] {\n        _ => {}\n    }\n}\n"
+        ),
+        [] as [&str; 0]
+    );
+}
+
+#[test]
+fn an_impl_header_is_read_whole_or_refused() {
+    each_breaks(&[
+        (
+            "struct T;\nimpl Trait::<> for <T as Tr>::Assoc {}\n",
+            IMPL_HEADER,
+        ),
+        (
+            "struct T;\nimpl for<'a> Trait::<'a> for T {}\n",
+            IMPL_HEADER,
+        ),
+    ]);
+    assert_eq!(
+        whats(
+            "struct T;\nimpl Clone for T where for<'a> T: Copy {}\nimpl T where for<'a> T: Copy {}\n"
+        ),
+        [] as [&str; 0]
+    );
+}
+
+#[test]
+fn an_extern_item_s_diagnostic_carries_its_line() {
+    assert_eq!(
+        lined("unsafe extern \"C\" {\n    fn f();\n    fn u8();\n}\n"),
+        [(3, RESERVED)]
+    );
+}
+
+#[test]
+fn lint_only_reads_exactly_the_lint_attribute() {
+    let read = |source: &str| {
+        let tokens = tokens_with_strings(source).unwrap();
+        let attr = super::attribute(&tokens, 0).unwrap();
+        (
+            super::text(tokens.get(attr.open + 1..attr.close).unwrap()),
+            attr.close - attr.open - 1,
+            super::lint_only(&tokens, attr),
+        )
+    };
+    let exact = read("#[cfg_attr(not(miri), expect(dead_code, reason = \"x\"))]");
+    assert_eq!(
+        exact,
+        (
+            "cfg_attr(not(miri),expect(dead_code,reason=\"x\"))".to_owned(),
+            16,
+            true
+        )
+    );
+    for near in [
+        "#[cfg_attr((not(miri)), expect(dead_code, reason = \"x\"))]",
+        "#[cfg_attr(not(miri), expect(dead_code, unused, reason = \"x\"))]",
+        "#[cfg_attr(not(test), expect(dead_code, reason = \"x\"))]",
+        "#[cfg_attr(not(miri), expect(dead_code, reason = x))]",
+        "#[cfg_attr(not(miri), allow(dead_code, reason = \"x\"))]",
+    ] {
+        assert!(!read(near).2, "{near}");
+    }
+}

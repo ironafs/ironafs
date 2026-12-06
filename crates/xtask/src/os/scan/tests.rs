@@ -565,3 +565,27 @@ fn argument_counts_see_dropped_literals_and_refuse_angles() {
     assert_eq!(count("f(x, y,)"), Some(2));
     assert_eq!(count("f(g::<u8, u16>(x))"), None);
 }
+
+#[test]
+fn names_of_items_nested_past_one_body_are_uses() {
+    let found = read(
+        "impl A {\n    impl B {\n        fn compiler_fence() {}\n    }\n}\n",
+        false,
+    );
+    assert!(
+        found
+            .uses
+            .iter()
+            .any(|usage| usage.path == "compiler_fence"),
+        "{:?}",
+        found.uses
+    );
+    // Deep nesting is read without recursing into it.
+    let deep = format!("{}{}", "impl A {\n".repeat(20_000), "}\n".repeat(20_000));
+    assert!(
+        read(&deep, false)
+            .uses
+            .iter()
+            .any(|usage| usage.path == "A")
+    );
+}

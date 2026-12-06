@@ -1034,3 +1034,42 @@ fn a_role_s_arity_binds_a_safe_call_s_direct_calls() {
         "{found:?}"
     );
 }
+
+#[test]
+fn a_crate_type_resolves_to_a_row_file_s_struct_or_fails_with_why() {
+    use super::fact_problems;
+    let lib = read("mod windows_dns;\n");
+    let dns = read("pub(crate) struct QueryBlock {}\n");
+    let modules = Modules::new(
+        WINDOWS,
+        [
+            (Path::new("src/lib.rs"), &lib.facts, Class::Shared),
+            (Path::new("src/windows_dns.rs"), &dns.facts, Class::Row),
+        ],
+        BTreeSet::new(),
+    );
+    let fits = windows_row(
+        "`decl(Query)`, `pointee(Query, 0, type(crate::windows_dns::QueryBlock))`",
+        "`call(Query, 1)`",
+    )
+    .unwrap();
+    let found = fact_problems(&fits, WINDOWS, &recorded_code("linux-clock"), &modules);
+    assert!(
+        !found
+            .iter()
+            .any(|problem| problem.contains("crate::windows_dns")),
+        "{found:?}"
+    );
+    let missing = windows_row(
+        "`decl(Query)`, `pointee(Query, 0, type(crate::windows_dns::Nowhere))`",
+        "`call(Query, 1)`",
+    )
+    .unwrap();
+    let found = fact_problems(&missing, WINDOWS, &recorded_code("linux-clock"), &modules);
+    assert!(
+        found
+            .iter()
+            .any(|problem| problem.contains("(`crate::windows_dns::Nowhere` names no item there)")),
+        "{found:?}"
+    );
+}

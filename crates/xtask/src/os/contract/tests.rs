@@ -491,81 +491,132 @@ fn the_settled_group_union_and_bare_alternatives_read() {
     );
 }
 
+/// Clause forms the grammar refuses: name, row, column, the text replaced,
+/// its replacement, and the diagnostic the problems must hold.
+const CLAUSE_FORMS: &[(&str, &str, usize, &str, &str, &str)] = &[
+    (
+        "an unknown link origin",
+        "linux-clock",
+        2,
+        "`items(c_library)`",
+        "`items(dylib(\"x\"))`",
+        "`dylib` is no link origin",
+    ),
+    (
+        "a static shim on another system",
+        "linux-clock",
+        2,
+        "`items(c_library)`",
+        "`items(static_shim(\"x\", libc))`",
+        "operand 1 of `static_shim` is one of libSystem",
+    ),
+    (
+        "a raw DLL with no text",
+        "linux-clock",
+        2,
+        "`items(c_library)`",
+        "`items(raw_dylib(x))`",
+        "operand 0 of `raw_dylib` is a quoted text",
+    ),
+    (
+        "a framework with no text",
+        "linux-clock",
+        2,
+        "`items(c_library)`",
+        "`items(framework())`",
+        "`framework` takes 1 operands, found 0",
+    ),
+    (
+        "a static shim with no text",
+        "linux-clock",
+        2,
+        "`items(c_library)`",
+        "`items(static_shim(x, libSystem))`",
+        "operand 0 of `static_shim` is a quoted text",
+    ),
+    (
+        "abi_names with no constant",
+        "linux-clock",
+        1,
+        "`source_proof(clock_private_site)`",
+        "`source_proof(clock_private_site)`, `abi_names()`",
+        "`abi_names` names at least one constant",
+    ),
+    (
+        "an operand_type selector that is no number, every or after(n)",
+        "linux-clock",
+        1,
+        "`source_proof(clock_private_site)`",
+        "`source_proof(clock_private_site)`, `operand_type(clock_gettime, sideways, u8)`",
+        "the selector is an index, `every` or `after(index)`",
+    ),
+    (
+        "an unknown origin",
+        "linux-udp6",
+        4,
+        "guarded_return(socket, at_least(0))",
+        "unknown(socket)",
+        "`unknown` is no origin",
+    ),
+    (
+        "all_origins with one origin",
+        "linux-udp6",
+        4,
+        "guarded_return(socket, at_least(0))",
+        "all_origins(guarded_return(socket, at_least(0)))",
+        "`all_origins` names at least two origins",
+    ),
+    (
+        "all_origins holding another all_origins",
+        "linux-udp6",
+        4,
+        "guarded_return(socket, at_least(0))",
+        "all_origins(guarded_return(socket, at_least(0)), all_origins(guarded_return(socket, \
+         at_least(0)), guarded_return(socket, at_least(0))))",
+        "`all_origins` holds no other `all_origins`",
+    ),
+    (
+        "reviewed with a second operand other than at(function)",
+        "linux-fdpass",
+        4,
+        "reviewed(fdpass_message_and_adoption)",
+        "reviewed(fdpass_message_and_adoption, here(adopt))",
+        "`reviewed`'s second operand is `at(function)`",
+    ),
+    (
+        "a read type that is neither a path nor abi_type or abi_integer",
+        "windows-dns",
+        4,
+        "abi_type(DNS_QUERY_RESULT)",
+        "sized(DNS_QUERY_RESULT)",
+        "a read's type is a path, `abi_type(name)` or `abi_integer(name)`",
+    ),
+    (
+        "a call role that is no name",
+        "linux-clock",
+        4,
+        "`call(clock_gettime, 1)`",
+        "`call(clock_gettime, 2, 1)`",
+        "operand 1 of `call` is one plain name",
+    ),
+    (
+        "a write with a role",
+        "mem-wipe",
+        4,
+        "`write(core::ptr::write_volatile, 1)`",
+        "`write(core::ptr::write_volatile, zero, 1)`",
+        "`write` takes 2 operands, found 3",
+    ),
+];
+
 #[test]
 fn clause_forms_this_check_does_not_read_are_refused() {
-    for (name, id, column, from, to) in [
-        (
-            "an unknown link origin",
-            "linux-clock",
-            2,
-            "`items(c_library)`",
-            "`items(dylib(\"x\"))`",
-        ),
-        (
-            "a static shim on another system",
-            "linux-clock",
-            2,
-            "`items(c_library)`",
-            "`items(static_shim(\"x\", libc))`",
-        ),
-        (
-            "a raw DLL with no text",
-            "linux-clock",
-            2,
-            "`items(c_library)`",
-            "`items(raw_dylib(x))`",
-        ),
-        (
-            "a framework with no text",
-            "linux-clock",
-            2,
-            "`items(c_library)`",
-            "`items(framework())`",
-        ),
-        (
-            "a static shim with no text",
-            "linux-clock",
-            2,
-            "`items(c_library)`",
-            "`items(static_shim(x, libSystem))`",
-        ),
-        (
-            "abi_names with no constant",
-            "linux-clock",
-            1,
-            "`source_proof(clock_private_site)`",
-            "`source_proof(clock_private_site)`, `abi_names()`",
-        ),
-        (
-            "an operand_type selector that is no number, every or after(n)",
-            "linux-clock",
-            1,
-            "`source_proof(clock_private_site)`",
-            "`source_proof(clock_private_site)`, `operand_type(clock_gettime, sideways, u8)`",
-        ),
-        (
-            "an unknown origin",
-            "linux-udp6",
-            4,
-            "guarded_return(socket, at_least(0))",
-            "unknown(socket)",
-        ),
-        (
-            "a call role that is no name",
-            "linux-clock",
-            4,
-            "`call(clock_gettime, 1)`",
-            "`call(clock_gettime, 2, 1)`",
-        ),
-        (
-            "a write with a role",
-            "mem-wipe",
-            4,
-            "`write(core::ptr::write_volatile, 1)`",
-            "`write(core::ptr::write_volatile, zero, 1)`",
-        ),
-    ] {
-        assert!(!planted(id, column, from, to).is_empty(), "{name}");
+    for (name, id, column, from, to, expected) in CLAUSE_FORMS {
+        let found = planted(id, *column, from, to);
+        assert!(
+            found.iter().any(|problem| problem.contains(expected)),
+            "{name}: {found:?}"
+        );
     }
 }
 

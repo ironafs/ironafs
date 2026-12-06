@@ -768,23 +768,21 @@ fn crate_type_problems(named: &[(String, String)], modules: &Modules<'_>) -> Vec
         // A crate path a clause names as a type must be a struct, union or
         // alias at depth zero of a row's own file.
         let resolved = modules.resolve(path, std::path::Path::new("src/lib.rs"));
-        let row_type = match &resolved {
+        let why = match &resolved {
             Ok(resolved) => match &resolved.target {
                 Target::Item {
                     module,
                     def: Def::Struct(_) | Def::Union | Def::Type,
                     ..
-                } => modules.module_class(module) == Some(Class::Row),
-                _ => false,
+                } if modules.module_class(module) == Some(Class::Row) => continue,
+                _ => format!("it resolves to `{}`", resolved.path),
             },
-            Err(_) => false,
+            Err(why) => why.clone(),
         };
-        if !row_type {
-            found.push(format!(
-                "names the type `{path}` in `{within}`, which is no struct, union or alias of a \
-                 row's own file here"
-            ));
-        }
+        found.push(format!(
+            "names the type `{path}` in `{within}`, which is no struct, union or alias of a \
+             row's own file here ({why})"
+        ));
     }
     found
 }
