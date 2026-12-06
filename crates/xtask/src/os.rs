@@ -439,6 +439,7 @@ fn clause_problems(
 ) -> Vec<String> {
     let mut what = binding::problems(contract, target, sites);
     what.extend(binding::callback_problems(contract, target));
+    what.extend(binding::origin_problems(contract, target));
     if let Some(code) = &row.code {
         what.extend(binding::fact_problems(contract, target, code));
         let module: Vec<(&Path, &Scan)> = files

@@ -574,7 +574,7 @@ fn a_callback_fails_until_the_reader_can_find_one() {
 
 #[test]
 fn unchecked_lists_each_clause_not_yet_established_with_its_reason() {
-    use super::{EVIDENCE, ORIGIN, SOURCE_RULE, unchecked};
+    use super::{EVIDENCE, SOURCE_RULE, unchecked};
     let gaps = unchecked(&adr_contract("linux-udp6"), LINUX);
     assert_eq!(gaps, [("proof(udp6_bound_and_owned)".to_owned(), EVIDENCE)]);
     let fdpass = unchecked(&adr_contract("linux-fdpass"), LINUX);
@@ -586,16 +586,61 @@ fn unchecked_lists_each_clause_not_yet_established_with_its_reason() {
         clock,
         [("source_proof(clock_private_site)".to_owned(), SOURCE_RULE)]
     );
+    // Origins are refused or proved, never listed.
     let caller = unchecked(&adr_contract("windows-pipe-caller"), WINDOWS);
-    assert!(caller.iter().any(|(clause, reason)| {
-        clause.starts_with("successful_out(OpenThreadToken, 3) in adopt(") && *reason == ORIGIN
-    }));
-    assert!(caller.iter().any(|(clause, reason)| {
-        clause.starts_with("from_read(linked_token_handle) in adopt(") && *reason == ORIGIN
-    }));
+    assert!(
+        !caller
+            .iter()
+            .any(|(clause, _)| clause.starts_with("successful_out")),
+        "{caller:?}"
+    );
     let server = unchecked(&adr_contract("windows-pipe-server"), WINDOWS);
     assert!(server.contains(&(
         "consumer_scope(server_check_in_token_senders)".to_owned(),
         EVIDENCE
     )));
+}
+
+/// A Windows row written for the test with every origin form, as `rows`
+/// with an implemented target would carry them.
+fn origins_contract() -> Contract {
+    Contract::read(&[
+        "`targets(windows)`".to_owned(),
+        "`decl(Open)`, `decl(Query)`, `callback(crate::m::done, system)`, `proof(reads)`".to_owned(),
+        "`items(raw_dylib(\"K.dll\"))`".to_owned(),
+        "`items(system, unsafe)`".to_owned(),
+        "`call(Open, 1)`, `call(Query, 1)`, \
+         `read(core::ptr::read_unaligned, value, u8, guarded_return(Query, non_null()), 1)`, \
+         `read(core::ptr::read_unaligned, checked, u8, reviewed(reads), 1)`, \
+         `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, token, std::os::windows::io::OwnedHandle, successful_out(Open, 2), 1)`, \
+         `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, linked, std::os::windows::io::OwnedHandle, from_read(value), 1)`, \
+         `adopt(std::sync::Arc::from_raw, context, Arc<crate::m::Block>, all_origins(callback_param(crate::m::done, 0), from_return(std::sync::Arc::into_raw)), 1)`"
+            .to_owned(),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn origins_this_check_cannot_establish_fail_on_an_implemented_row() {
+    let found = super::origin_problems(&origins_contract(), WINDOWS);
+    for expected in [
+        "names the origin `guarded_return(Query, non_null())` of the read `read(core::ptr::read_unaligned, value,",
+        "names the origin `successful_out(Open, 2)` of the adoption",
+        "names the origin `from_read(value)` of the adoption",
+        "names the origin `callback_param(crate::m::done, 0)` of the adoption",
+        "names the origin `from_return(std::sync::Arc::into_raw)` of the adoption",
+    ] {
+        assert!(
+            found.iter().any(|problem| problem.starts_with(expected)),
+            "{expected}: {found:#?}"
+        );
+    }
+    // `reviewed` is evidence, listed as a gap, not refused here.
+    assert!(
+        !found
+            .iter()
+            .any(|problem| problem.contains("reviewed(reads)")),
+        "{found:#?}"
+    );
+    assert_eq!(found.len(), 5, "{found:#?}");
 }

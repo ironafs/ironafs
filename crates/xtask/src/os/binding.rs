@@ -645,18 +645,50 @@ pub(crate) fn callback_problems(contract: &Contract, target: &str) -> Vec<String
         .collect()
 }
 
+/// The read and adoption origins this check cannot establish on an
+/// implemented row: every origin of a read (reads are not assigned to their
+/// roles, so a role's origin cannot be bound to its site), and an
+/// adoption's `successful_out`, `from_read`, `from_return` and
+/// `callback_param`. Each fails rather than passing unseen; `reviewed` is
+/// evidence (`unchecked`) and an adoption's `guarded_return` the operand
+/// proofs' (`operand`).
+pub(crate) fn origin_problems(contract: &Contract, target: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for term in contract.on(Column::Counts, target) {
+        let read = match term.name.as_str() {
+            "read" => true,
+            "adopt" => false,
+            _ => continue,
+        };
+        for origin in term.clause_at(3).into_iter().flat_map(origins) {
+            let refused = match origin.name.as_str() {
+                "reviewed" => false,
+                "guarded_return" => read,
+                _ => true,
+            };
+            if refused {
+                found.push(format!(
+                    "names the origin `{origin}` of the {} `{term}`, which this check cannot \
+                     establish",
+                    if read { "read" } else { "adoption" }
+                ));
+            }
+        }
+    }
+    found
+}
+
 /// Why a clause of an implemented row is not yet checked.
 pub(crate) const EVIDENCE: &str = "evidence not yet checked";
 pub(crate) const SOURCE_RULE: &str = "source rule not yet checked";
-pub(crate) const ORIGIN: &str = "operand origin not yet checked";
 
 /// The clauses of the row on `target` this check does not yet establish,
 /// each with why: listed in `check-os`'s report as gaps, never counted as
-/// held. The operand restrictions, the roles and the `guarded_return` and
-/// `all_origins` origins are the operand proofs' (`operand`).
+/// held. The operand restrictions, the roles and an adoption's
+/// `guarded_return` are the operand proofs' (`operand`); the other origins
+/// are refused (`origin_problems`).
 // TODO(#180): check the named obligations' evidence records (proof,
-// reviewed, consumer_scope), the automatic source rules, and the
-// successful_out, from_read, from_return and callback_param origins.
+// reviewed, consumer_scope) and the automatic source rules.
 pub(crate) fn unchecked(contract: &Contract, target: &str) -> Vec<(String, &'static str)> {
     let mut found = Vec::new();
     for clause in contract.on(Column::Targets, target) {
@@ -676,13 +708,12 @@ pub(crate) fn unchecked(contract: &Contract, target: &str) -> Vec<(String, &'sta
         if !matches!(term.name.as_str(), "read" | "adopt") {
             continue;
         }
+        // The other origins are proved (`operand`) or refused
+        // (`origin_problems`), never listed.
         for origin in term.clause_at(3).into_iter().flat_map(origins) {
-            let reason = match origin.name.as_str() {
-                "reviewed" => EVIDENCE,
-                "guarded_return" => continue,
-                _ => ORIGIN,
-            };
-            found.push((format!("{origin} in {term}"), reason));
+            if origin.name == "reviewed" {
+                found.push((format!("{origin} in {term}"), EVIDENCE));
+            }
         }
     }
     found
