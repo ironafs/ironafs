@@ -7,7 +7,18 @@ Issue [#231](https://github.com/ironafs/ironafs/issues/231), findings
 R39 and R38 of the consistency rescan. Class I, tests only. Its other
 two parts, R16 (one ledger byte-bound reader) and R44 (one caller-buffer
 postcondition), landed earlier in `dd6f00b1` (#261). The branch starts
-from `main` `911c21e4`.
+from `main` `911c21e4`. Before its pull request it merged `main`
+`9e95be1b` (#177) as `2529e368`; the only conflict was this index's
+rows, both kept. This change's own diff against `main` is line for line
+the reviewed diff `911c21e4..a3c84642`, hunk positions aside.
+
+Step 3's contract re-check on the merged tree: #177 changed xtask's test
+scratch directories, including `crates/xtask/src/fuzz/tests.rs`, and no
+ADR, specification, `ironafs-xdr` file or fuzz target; no contract this
+change relies on changed. Because the branch merged `main` after
+substantive review began, `docs/workflow.md` §3 step 8 requires a
+whole-change read in a fresh session before landing; it is recorded
+under "Whole-change read" below.
 
 ## The change
 
