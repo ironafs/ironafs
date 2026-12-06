@@ -98,6 +98,16 @@ impl FakeRun {
             .clone()
     }
 
+    /// The arguments of each teardown step that ran, in order: the steps
+    /// [`TEARDOWN_STEPS`] names.
+    pub(in crate::cell) fn removals(&self) -> Vec<Vec<OsString>> {
+        self.steps
+            .iter()
+            .filter(|step| TEARDOWN_STEPS.contains(&step.name))
+            .map(|step| step.args.clone())
+            .collect()
+    }
+
     /// The names of scripted results no step has taken yet.
     pub(in crate::cell) fn unused(&self) -> Vec<&'static str> {
         self.scripted
@@ -127,6 +137,15 @@ impl Run for FakeRun {
             None => Ok(ok(b"")),
         }
     }
+}
+
+/// The names of the steps teardown runs, one per kind of object it
+/// removes.
+const TEARDOWN_STEPS: [&str; 3] = ["remove container", "remove network", "remove image"];
+
+/// `args` as a step's arguments.
+pub(in crate::cell) fn os(args: &[&str]) -> Vec<OsString> {
+    args.iter().map(OsString::from).collect()
 }
 
 /// A [`FakeRun`] a test can still read after handing it to code that

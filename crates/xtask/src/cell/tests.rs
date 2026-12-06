@@ -5,6 +5,7 @@
 //! result with its teardown's, and the text of the shell scripts the
 //! builder runs.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -540,23 +541,6 @@ impl PinRun {
         )
     }
 
-    /// Every removal the engine ran, as its arguments.
-    fn removals(&self) -> Vec<Vec<String>> {
-        self.run
-            .0
-            .borrow()
-            .steps
-            .iter()
-            .filter(|step| ["remove container", "remove image"].contains(&step.name))
-            .map(|step| {
-                step.args
-                    .iter()
-                    .map(|arg| arg.to_str().unwrap().to_owned())
-                    .collect()
-            })
-            .collect()
-    }
-
     /// The run directories left under the target directory.
     fn runs(&self) -> Vec<String> {
         let mut runs: Vec<String> = fs::read_dir(self.workspace.target_dir.join("xtask-cell"))
@@ -576,12 +560,12 @@ impl PinRun {
     }
 }
 
-fn rm(name: String) -> Vec<String> {
-    vec!["rm".to_owned(), "-f".to_owned(), name]
+fn rm(name: String) -> Vec<OsString> {
+    vec!["rm".into(), "-f".into(), name.into()]
 }
 
-fn rmi(name: String) -> Vec<String> {
-    vec!["rmi".to_owned(), name]
+fn rmi(name: String) -> Vec<OsString> {
+    vec!["rmi".into(), name.into()]
 }
 
 #[test]
@@ -613,7 +597,7 @@ fn pin_command_unpublished_arm64_pull_record_tears_down_only_the_amd64_objects()
         )
     );
     assert_eq!(
-        pin.removals(),
+        pin.run.0.borrow().removals(),
         [rm(pin.container("amd64")), rmi(pin.base(Arch::Amd64))]
     );
     assert_eq!(pin.run.0.borrow().unused(), Vec::<&str>::new());
@@ -650,7 +634,7 @@ fn pin_command_unpublished_arm64_container_record_tears_down_both_bases_and_the_
         )
     );
     assert_eq!(
-        pin.removals(),
+        pin.run.0.borrow().removals(),
         [
             rm(pin.container("amd64")),
             rmi(pin.base(Arch::Arm64)),
@@ -700,17 +684,8 @@ fn pin_command_unpublished_record_after_a_failed_prior_removal_leaves_only_prior
         down(&mut later, &pin.workspace.target_dir, Unknown::Keep),
         Ok(Some(pin.id.clone()))
     );
-    assert_eq!(
-        later
-            .steps
-            .iter()
-            .map(|step| step.args.clone())
-            .collect::<Vec<_>>(),
-        [vec![
-            std::ffi::OsString::from("rmi"),
-            pin.base(Arch::Amd64).into()
-        ]]
-    );
+    assert_eq!(later.removals(), [rmi(pin.base(Arch::Amd64))]);
+    assert_eq!(later.names(), ["remove image"]);
     assert_eq!(pin.runs(), ["latest"]);
     fs::remove_dir_all(&pin.scratch).unwrap();
 }
@@ -741,7 +716,7 @@ fn pin_command_records_make_no_cleanup_call_after_publication_and_pin() {
 
     assert_eq!(result, Ok(pin.pins.clone()));
     assert_eq!(
-        pin.removals(),
+        pin.run.0.borrow().removals(),
         [
             rm(pin.container("arm64")),
             rm(pin.container("amd64")),

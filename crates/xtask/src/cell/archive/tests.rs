@@ -24,7 +24,7 @@ use crate::cell::definition::{Arch, Definition, Digest};
 use crate::cell::index::tests::{any_case, any_digest};
 use crate::cell::index::{Index, IndexError, parse_packages};
 use crate::cell::runtime::tests::{
-    FakeRun, committed_definition, failed, no_such_image, ok, run_dir,
+    FakeRun, committed_definition, failed, no_such_image, ok, os, run_dir,
 };
 use crate::cell::runtime::{Ran, Step};
 use crate::cell::state::{Object, RunDir, State, Unknown, down, teardown};
@@ -436,18 +436,6 @@ fn prepare_then_teardown_from_disk(
     (prepared, teardown(run, dir, &recorded))
 }
 
-fn removals(run: &FakeRun) -> Vec<Vec<OsString>> {
-    run.steps
-        .iter()
-        .filter(|step| step.name.starts_with("remove "))
-        .map(|step| step.args.clone())
-        .collect()
-}
-
-fn os(args: &[&str]) -> Vec<OsString> {
-    args.iter().map(OsString::from).collect()
-}
-
 #[test]
 fn prepare_inspects_the_exact_base_reference_first() {
     let (target, dir) = keyed_run_dir("inspect-args");
@@ -495,7 +483,7 @@ fn warm_base_image_survives_a_successful_run() {
         ]
         .concat()
     );
-    assert_eq!(removals(&run), [os(&["rm", "-f", BUILDER])]);
+    assert_eq!(run.removals(), [os(&["rm", "-f", BUILDER])]);
     assert_eq!(run.unused(), Vec::<&str>::new());
     assert!(!dir.root.exists());
     fs::remove_dir_all(&target).unwrap();
@@ -530,7 +518,7 @@ fn warm_base_image_survives_a_builder_failure() {
             "{failing}: {prepared:?}"
         );
         assert_eq!(torn_down, Ok(()));
-        assert_eq!(removals(&run), [os(&["rm", "-f", BUILDER])], "{failing}");
+        assert_eq!(run.removals(), [os(&["rm", "-f", BUILDER])], "{failing}");
         assert_eq!(run.unused(), Vec::<&str>::new());
         assert!(!dir.root.exists());
         fs::remove_dir_all(&target).unwrap();
@@ -560,7 +548,7 @@ fn cold_base_image_pulled_by_the_run_is_removed_once() {
         .concat()
     );
     assert_eq!(
-        removals(&run),
+        run.removals(),
         [os(&["rm", "-f", BUILDER]), os(&["rmi", BASE])]
     );
     assert_eq!(run.unused(), Vec::<&str>::new());
@@ -602,7 +590,7 @@ fn cold_pull_failing_before_the_reference_appears_is_torn_down() {
         })
     ));
     assert_eq!(torn_down, Ok(()));
-    assert_eq!(removals(&run), [os(&["rmi", BASE])]);
+    assert_eq!(run.removals(), [os(&["rmi", BASE])]);
     assert_eq!(run.unused(), Vec::<&str>::new());
     assert!(!dir.root.exists());
     fs::remove_dir_all(&target).unwrap();
@@ -626,7 +614,7 @@ fn cold_pull_interrupted_after_the_reference_appears_is_removed() {
         })
     ));
     assert_eq!(torn_down, Ok(()));
-    assert_eq!(removals(&run), [os(&["rmi", BASE])]);
+    assert_eq!(run.removals(), [os(&["rmi", BASE])]);
     assert_eq!(run.unused(), Vec::<&str>::new());
     assert!(!dir.root.exists());
     fs::remove_dir_all(&target).unwrap();
@@ -731,7 +719,7 @@ fn failed_base_removal_is_reported_after_the_rest_and_retried() {
         }]))
     );
     assert_eq!(
-        removals(&run),
+        run.removals(),
         [os(&["rm", "-f", BUILDER]), os(&["rmi", BASE])]
     );
     assert!(!dir.root.join("keys").exists());
@@ -747,7 +735,7 @@ fn failed_base_removal_is_reported_after_the_rest_and_retried() {
         Ok(())
     );
     assert_eq!(
-        removals(&run),
+        run.removals(),
         [
             os(&["rm", "-f", BUILDER]),
             os(&["rmi", BASE]),
@@ -2556,7 +2544,7 @@ fn prepare_unpublished_pull_record_pulls_nothing_and_teardown_removes_only_prior
             teardown(&mut run, &dir, &state)
         };
         assert_eq!(torn_down, Ok(()));
-        assert_eq!(removals(&run), prior_removals());
+        assert_eq!(run.removals(), prior_removals());
         assert!(!dir.root.exists());
         fs::remove_dir_all(&target).unwrap();
     }
@@ -2589,7 +2577,7 @@ fn prepare_unpublished_container_record_starts_nothing_and_teardown_removes_the_
     assert_eq!(State::load(&dir).unwrap(), state);
     assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
     assert_eq!(
-        removals(&run),
+        run.removals(),
         [
             os(&["rm", "-f", "earlier"]),
             os(&["rmi", BASE]),
@@ -2632,7 +2620,7 @@ fn prepare_pull_record_makes_no_cleanup_call_after_publication_and_pulls() {
     assert_eq!(faults.unused(), [(3, Fault::RemoveAfterRename)]);
     assert!(faults.log().iter().all(|op| op.call != Call::Remove));
     assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
-    assert_eq!(removals(&run), prior_and_builder_removals());
+    assert_eq!(run.removals(), prior_and_builder_removals());
     assert!(!dir.root.exists());
     fs::remove_dir_all(&target).unwrap();
 }
@@ -2665,7 +2653,7 @@ fn prepare_container_record_makes_no_cleanup_call_after_publication_and_starts()
     assert_eq!(faults.unused(), [(4, Fault::RemoveAfterRename)]);
     assert!(faults.log().iter().all(|op| op.call != Call::Remove));
     assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
-    assert_eq!(removals(&run), prior_and_builder_removals());
+    assert_eq!(run.removals(), prior_and_builder_removals());
     assert!(!dir.root.exists());
     fs::remove_dir_all(&target).unwrap();
 }

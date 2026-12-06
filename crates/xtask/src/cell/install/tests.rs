@@ -23,7 +23,7 @@ use crate::cell::archive::{
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin};
 use crate::cell::index::parse_packages;
 use crate::cell::runtime::Ran;
-use crate::cell::runtime::tests::{FakeRun, ok, run_dir};
+use crate::cell::runtime::tests::{FakeRun, ok, os, run_dir};
 use crate::cell::state::RunDir;
 use crate::cell::state::{State, Unknown, down, teardown};
 use crate::files::tests::{Call, Fault, Faults};
@@ -1272,15 +1272,6 @@ fn prepared_text() -> String {
     format!("pulled {BASE_IMAGE}\ncontainer ironafs-cell-r1-builder\n")
 }
 
-/// Every removal the engine ran, as its arguments.
-fn removals(run: &FakeRun) -> Vec<Vec<&str>> {
-    run.steps
-        .iter()
-        .filter(|step| ["remove container", "remove image"].contains(&step.name))
-        .map(|step| step.args.iter().map(|arg| arg.to_str().unwrap()).collect())
-        .collect()
-}
-
 /// Installs with the image record's write (the run's third) failing its
 /// rename, and checks the outcome before any teardown. Returns the run
 /// directory, the engine with the teardown removals scripted, and the
@@ -1322,10 +1313,10 @@ fn install_unpublished_image_record_commits_nothing_and_teardown_removes_the_bui
     assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
 
     assert_eq!(
-        removals(&run),
+        run.removals(),
         [
-            vec!["rm", "-f", "ironafs-cell-r1-builder"],
-            vec!["rmi", BASE_IMAGE]
+            os(&["rm", "-f", "ironafs-cell-r1-builder"]),
+            os(&["rmi", BASE_IMAGE])
         ]
     );
     assert!(!run.names().contains(&"commit image"));
@@ -1343,10 +1334,10 @@ fn install_unpublished_image_record_is_recovered_by_down_without_the_image() {
     );
 
     assert_eq!(
-        removals(&run),
+        run.removals(),
         [
-            vec!["rm", "-f", "ironafs-cell-r1-builder"],
-            vec!["rmi", BASE_IMAGE]
+            os(&["rm", "-f", "ironafs-cell-r1-builder"]),
+            os(&["rmi", BASE_IMAGE])
         ]
     );
     assert!(!dir.root.exists());
@@ -1373,11 +1364,11 @@ fn install_image_record_makes_no_cleanup_call_after_publication_and_commits() {
     assert!(faults.log().iter().all(|op| op.call != Call::Remove));
     assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
     assert_eq!(
-        removals(&run),
+        run.removals(),
         [
-            vec!["rm", "-f", "ironafs-cell-r1-builder"],
-            vec!["rmi", "ironafs-cell:r1"],
-            vec!["rmi", BASE_IMAGE],
+            os(&["rm", "-f", "ironafs-cell-r1-builder"]),
+            os(&["rmi", "ironafs-cell:r1"]),
+            os(&["rmi", BASE_IMAGE]),
         ]
     );
     assert!(!dir.root.exists());
