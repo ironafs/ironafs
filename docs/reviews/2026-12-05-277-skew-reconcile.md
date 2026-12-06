@@ -81,6 +81,7 @@ families wrote none of the plan, the edits or the issue.
 | Fix round 2 | none | | `c2038b59..588d4f1c` | not verified: only minor findings remained, so under the stop rule they were fixed, recorded here, and review stopped |
 | Whole-change read (`docs/workflow.md` §3, step 8) | Required seat, fresh session, with the consistency pass as a named item | `glm:glm-5.4`, high | `911c21e4..7ce49352`, the whole substantive diff | PASS, four minor findings |
 | Fixes of the whole-change read | none | | the commit after `7ce49352` | not verified: minor findings only; under the stop rule they were fixed, recorded here, and review stopped |
+| Final verification | Second family, review mode, at the controller's request | `deepseek:deepseek-flash`, high | `c2038b59..2a559dc0`: fix round 2, this record and the whole-change read's fixes | PASS, no findings |
 
 No lane reports quota headroom ("not reported").
 
@@ -136,8 +137,10 @@ remained after fix round 1, so fix round 2 fixed them and review stopped.
 Because the change completed two fix rounds, `docs/workflow.md` §3, step
 8's whole-change read in a fresh session followed: PASS with four minor
 findings, fixed as above and, under the stop rule, not verified again.
-Fix round 2 and these fixes have no scoped verification of their own;
-the whole-change read covered fix round 2's diff in full.
+Fix round 2 and these fixes have no scoped verification at their finding
+seats; the whole-change read covered fix round 2's diff in full, and
+DeepSeek's final verification of `c2038b59..2a559dc0` covered both:
+PASS, no findings.
 
 ## Evidence
 
