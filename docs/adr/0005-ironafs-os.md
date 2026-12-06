@@ -448,10 +448,97 @@ not allowed. Rows 21 to 23 are the M2a sweep's further needs (owner,
 owner, 2026-11-20). Row 24 is the owner's cryptography decision
 (2026-11-20): the wipe that O28, point 2, needs. A *site* is one `unsafe extern` block, one `unsafe` block or
 one `unsafe impl`; its id is the text of its
-`#[expect(unsafe_code, reason = "…")]`. The `unsafe` blocks column counts the
+`#[expect(unsafe_code, reason = "…")]`. The Site counts column counts the
 `unsafe` blocks as written in the source (a private function called from
 two places is one block). Each row's safe interface, obligations and test
 are in its sheet below the table, under the same number.
+
+Each of the five text cells after the site id is a list of clauses.
+Write one clause in each code span, with a comma and a space between
+spans. A clause has a name and ordered operands, with one spelling for
+each operator. An unknown, duplicate or conflicting clause, a wrong
+operand kind or any text left over fails the check, on approved-only
+rows too. The inventory keeps an exact text mirror of each of the five
+cells.
+
+- **Targets.** `targets` selects groups from point 5.3. `linux_gnu`
+  and `linux_musl` each select their two triples, `linux` selects both
+  groups, `macos` and `windows` select their own triples, and `all`
+  selects the whole list. `withheld` names a group that stays
+  approved-only under the named sheet. The inventory gives one status
+  for each applicable or explicitly withheld triple, within that
+  domain. Row 14 is applicable on GNU and withheld on musl.
+- **Foreign items, calls and restrictions.** `decl` names one foreign
+  item and gives its C signature where stated here. Point 5 applies to
+  every declaration. `callback` names an exact local Rust function and
+  its ABI. `safe_call` requires a direct use of the resolved item,
+  with the row's restrictions holding for every use, even on a row
+  with zero unsafe call blocks.
+- **Link and declarations.** `items` sets the link origin in the Link
+  cell and the ABI and safety in the Declarations cell. A declaration
+  default applies only to foreign items. `unsafe_items` sets the
+  default for the foreign items other than the ones named by `safe`.
+  The link kind and library must be known for each item and target,
+  including when point 5.4 supplies the evidence. `on` limits its
+  clause to the named target group.
+- **Site counts.** `call`, `read`, `adopt`, `write` and `impl`
+  give exact source counts of the stated operations or impls.
+  The foreign items and their linking are checked in their extern
+  blocks separately. A kind with no applicable term has count zero
+  unless the count is pending. Role names are local to the row. When
+  an operation serves several roles, the resolved operations and
+  their predicates must assign the sites to the roles uniquely.
+  Sites with identical predicates share one counted role. The
+  count in source and the number of times an operation must run
+  are separate obligations. An optional declaration and its use,
+  when expressly allowed, are one choice.
+
+`arg` and `pointee` constrain the actual operand or the object it
+points to. Operand indices start at zero. A count operand and the
+length of the object it describes are separate requirements.
+`bits` gives the exact bit union. In `fields`, each field occurs
+once and its value is a bare scalar or approved constant for equality,
+or a `one_of` set. The members of `one_of` are bare exact values
+or exact `bits` unions. `eq` is a predicate and is used in neither
+value slot. `every_field(field, predicate)` applies its predicate to
+the named field of every entry. A named C constant requires proof
+of its value for the target under point 5. `abi_names` names the
+additional C constants used by a reviewed obligation.
+`qualified_abi_name` requires the named assertion and the separate
+absence evidence as the named sheet directs.
+
+`source_proof` names an automatic source rule. `proof` names an
+obligation with specified evidence, and `reviewed` binds such an
+obligation to the actual operand of a matched operation. A site must
+still meet its stated operation, type, count and automatic predicates.
+Each named obligation requires its own current evidence for the source
+and target in question, including each required kind of execution.
+The block's role and the origin of its operands must be established
+from the code and the stated evidence. An annotation cannot supply
+either. A `consumer_scope` requires proof at the named caller
+boundaries as well as at the wrapper.
+
+The table determines the requirements before the inventory's
+implementation statuses and code observations are used. The check
+compares the observed code with the inventory and the implemented
+code with the table. Every required item and operation must be found,
+and every item and operation found must be allowed on that target.
+An approved-only target has no implementation. The checker
+specification gives the full grammar, source proof forms and named
+proof definitions, including the evidence required for each. The
+sheets and the ABI and platform checks still apply.
+
+`pending` names a known prerequisite for implementation. The settled
+clauses still apply. Row 18's completion family, its calls and its
+source count require the owner's decision before code (point 7).
+`ConnectNamedPipe`, `ReadFile`, `WriteFile` and `CancelIoEx` use
+overlapped I/O on the instance the driver owns (sheet 18).
+There is no completion routine (`ReadFileEx`, an APC). Row 23's
+calls and their stated arguments are fixed. The notify group set
+requires its own amendment before implementation. That amendment
+gives the exact group union for the notify socket in the cell,
+with zero groups for the request socket. The socket role must
+agree with the selected group value.
 
 The **Linux ABI headers** cell gives the ordered list of direct,
 row-specific C includes for point 5.6's Linux proof. It also governs
@@ -490,32 +577,32 @@ row may have no proof inputs yet, as for row 23. Before that row's
 Linux implementation is written, its amendment must name each needed
 header here. The cell does not replace any platform proof.
 
-| # | Site id | Targets | Foreign item, as the OS documents it | Linked from | Declared | `unsafe` blocks | Linux ABI headers |
+| # | Site id | Targets | Foreign items, calls and restrictions | Link | Declarations | Site counts | Linux ABI headers |
 |---|---|---|---|---|---|---|---|
-| 1 | `linux-clock` | Linux, glibc and musl | `int clock_gettime(clockid_t, struct timespec *)`, called with `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC` only | the C library | `unsafe fn` | one, in one private function taking the clock id | `time.h` |
-| 2 | `darwin-clock` | macOS | `uint64_t clock_gettime_nsec_np(clockid_t)`, called with `CLOCK_MONOTONIC_RAW` and `CLOCK_UPTIME_RAW` only | libSystem | `safe fn` | none | `none` |
-| 3 | `windows-tick` | Windows | `ULONGLONG GetTickCount64(void)` | Kernel32.dll | `safe fn` | none | `none` |
-| 4 | `windows-awake` | Windows | `VOID QueryUnbiasedInterruptTimePrecise(PULONGLONG)` | see point 5.4 | `unsafe fn` | one | `none` |
-| 5 | `darwin-oslog` | macOS | two functions of IronAFS's own C shim (point 4): create the log handles once; emit one entry (level, event id, public text, private text) | the shim, linked statically; it calls libSystem | `unsafe fn` | one per function | `none` |
-| 6 | `windows-dns` | Windows | `DNS_STATUS DnsQueryEx(PDNS_QUERY_REQUEST, PDNS_QUERY_RESULT, PDNS_QUERY_CANCEL)`, called asynchronously with a completion routine and a cancel handle (point 3.2); `DNS_STATUS DnsCancelQuery(PDNS_QUERY_CANCEL)`; `VOID DnsFree(PVOID, DNS_FREE_TYPE)`, called with `DnsFreeRecordList` only; one Rust `extern "system"` function passed as the completion routine | Dnsapi.dll | `unsafe fn` | one per call (three); one that takes back the context's reference (`Arc::from_raw`); one per read of memory Windows wrote (the result, a record header, SRV data, MX data, a wide string: five); and two `unsafe impl` (`Send` and `Sync` for the query block) | `none` |
-| 7 | `darwin-dns` | macOS | `DNSServiceQueryRecord`, `DNSServiceRefSockFD`, `DNSServiceProcessResult`, `DNSServiceRefDeallocate`, and `int poll(struct pollfd *, nfds_t, int)` on that one descriptor; one Rust `extern "C"` function passed as the reply callback (point 3.3) | libSystem | `unsafe fn` | one per call (five), and two in the callback (the context, the rdata) | `none` |
-| 8 | `linux-random` | Linux, glibc and musl | `long syscall(long, ...)` called with `SYS_getrandom`, the caller's buffer, a length of at most 256 and flags 0 only, every argument passed at register width | the C library | `unsafe fn` | one | `errno.h`, `unistd.h`, `sys/syscall.h` |
-| 9 | `darwin-random` | macOS | `int SecRandomCopyBytes(SecRandomRef, size_t, void *)` with a NULL `rnd` (`kSecRandomDefault`) only | Security.framework | `unsafe fn` | one | `none` |
-| 10 | `windows-random` | Windows | `NTSTATUS BCryptGenRandom(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, ULONG)` with a NULL handle and `BCRYPT_USE_SYSTEM_PREFERRED_RNG` only | Bcrypt.dll | `unsafe fn` | one | `none` |
-| 11 | `unix-nodump` | Linux, macOS | `int setrlimit(int, const struct rlimit *)` with `RLIMIT_CORE` and `{0, 0}` only; on Linux also `int prctl(int, ...)` with `PR_SET_DUMPABLE` and 0 only, and `PR_GET_DUMPABLE` for the read-back | the C library; libSystem | `unsafe fn` | one per call: one on macOS (`setrlimit`), three on Linux (`setrlimit`, and `prctl` to set and to read back) | `sys/resource.h`, `sys/prctl.h` |
-| 12 | `linux-dontdump` | Linux | `int madvise(void *, size_t, int)` with `MADV_DONTDUMP` only, on the crate's own secret buffers, allocated in safe Rust with 64 KiB alignment and size (sheet 12) | the C library | `unsafe fn` | one | `sys/mman.h` |
-| 13 | `linux-peercred` | Linux | `int getsockopt(int, int, int, void *, socklen_t *)` with `SOL_SOCKET` and `SO_TYPE` (into an `int`, which must be `SOCK_STREAM`), then `SOL_SOCKET` and `SO_PEERCRED` (into a `struct ucred`), only, on a borrowed `UnixStream` | the C library | `unsafe fn` | two (one per option) | `sys/socket.h` |
-| 14 | `linux-fdpass` | Linux, glibc (withheld on musl, sheet 14) | `ssize_t sendmsg(int, const struct msghdr *, int)` and `ssize_t recvmsg(int, struct msghdr *, int)` carrying exactly one `SCM_RIGHTS` descriptor and one data byte, with `MSG_NOSIGNAL` on send and `MSG_CMSG_CLOEXEC` on receive; each received descriptor becomes an `OwnedFd` at once (L7, point 1), a pidfd the kernel installed with `SCM_PIDFD` included, which is then closed (sheet 14) | the C library | `unsafe fn` | one per call (two), and one that adopts a received descriptor (`OwnedFd::from_raw_fd`) | `sys/socket.h`, `sys/uio.h` |
-| 15 | `linux-mount` | Linux | `int mount(const char *, const char *, const char *, unsigned long, const void *)` for type `fuse` with `MS_NOSUID` and `MS_NODEV`, and the options `fd=`, `rootmode=`, `user_id=`, `group_id=` and `allow_other` (L7, point 1) | the C library | `unsafe fn` | one | `sys/mount.h` |
-| 16 | `darwin-peercred` | macOS | `int getsockopt(int, int, int, void *, socklen_t *)` with `SOL_LOCAL` and `LOCAL_PEERCRED` only, on a borrowed `UnixStream`, into a `struct xucred` (C43, point 4; control endpoint) | libSystem | `unsafe fn` | one | `none` |
-| 17 | `windows-pipe-create` | Windows | `CreateNamedPipeW` for the one control pipe, with a `SECURITY_ATTRIBUTES` naming a self-relative security descriptor built in safe Rust; the returned handle adopted as an `OwnedHandle` (C43, point 4) | see point 5.4 | `unsafe fn` | one for the call; one that adopts the handle (`OwnedHandle::from_raw_handle`) | `none` |
-| 18 | `windows-pipe-io` | Windows | overlapped `ConnectNamedPipe`, `ReadFile`, `WriteFile` and `CancelIoEx` on a pipe instance the driver owns (sheet 18); `DisconnectNamedPipe`; and the completion calls of the fixed driver, whose family the driver's own design chooses (sheet 18; an open owner decision, the pipe completion method). No completion routine (`ReadFileEx`, an APC) is used | see point 5.4 | `unsafe fn` | one per call; the count is fixed with the completion family, before code (point 7) | `none` |
-| 19 | `windows-pipe-caller` | Windows | `ImpersonateNamedPipeClient`, `OpenThreadToken` (with `TOKEN_QUERY` and `OpenAsSelf` true only), `RevertToSelf`, `GetTokenInformation` (classes `TokenUser`, `TokenStatistics`, `TokenImpersonationLevel`, `TokenElevationType`, `TokenLinkedToken` only), `CheckTokenMembership` (an explicit token handle and the built-in Administrators SID only), and `GetCurrentThread` (`safe fn`); optionally `GetNamedPipeClientProcessId`, for diagnostics only (C41, point 1) | see point 5.4 | `unsafe fn` (`GetCurrentThread`: `safe fn`) | one per call; one per adopted token handle (two); one per bounded read of a returned token structure or SID | `none` |
-| 20 | `windows-pipe-server` | Windows (in `afs`, the session agents and any token sender) | `GetNamedPipeServerProcessId` (twice), `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` only, `OpenProcessToken` with `TOKEN_QUERY` only, `GetTokenInformation` (`TokenUser` only) (C43, points 1, 2 and 4) | see point 5.4 | `unsafe fn` | one per call; one per adopted handle (two); one bounded SID read | `none` |
-| 21 | `linux-udp6` | Linux, glibc and musl | `int socket(int, int, int)` with `AF_INET6`, `SOCK_DGRAM \| SOCK_CLOEXEC` and 0 only; `int setsockopt(int, int, int, const void *, socklen_t)` with `IPPROTO_IPV6`, `IPV6_V6ONLY` and the value 1 only; `int bind(int, const struct sockaddr *, socklen_t)` with a wrapper-built `struct sockaddr_in6`; the descriptor adopted as an `OwnedFd` and returned as a `std::net::UdpSocket` (C30, point 1; C34, point 2) | the C library | `unsafe fn` | one per call (three); one that adopts the descriptor (`OwnedFd::from_raw_fd`) | `errno.h`, `sys/socket.h`, `netinet/in.h` |
-| 22 | `linux-statvfs` | Linux, glibc and musl | `int fstatvfs(int, struct statvfs *)` on a borrowed descriptor of the chunk store's directory (C27, point 3) | the C library | `unsafe fn` | one | `sys/statvfs.h` |
-| 23 | `linux-rtnetlink` | Linux, glibc and musl | `socket` with `AF_NETLINK`, `SOCK_RAW \| SOCK_CLOEXEC` and `NETLINK_ROUTE` only; `bind` with a wrapper-built `struct sockaddr_nl` (the fixed group set on the notify socket, none on the request socket); `ssize_t sendto(int, const void *, size_t, int, const struct sockaddr *, socklen_t)` to the kernel's address only, with `MSG_DONTWAIT` only; `ssize_t recvmsg(int, struct msghdr *, int)` with `MSG_DONTWAIT` only, a `struct sockaddr_nl` for the sender and `MSG_TRUNC` checked; `int eventfd(unsigned int, int)` with 0 and `EFD_CLOEXEC \| EFD_NONBLOCK` only, for the wake descriptor; `int poll(struct pollfd *, nfds_t, int)` on exactly two entries, one route socket and its wake descriptor, `POLLIN` requested on each, with a timeout of 0 or more only; each descriptor adopted as an `OwnedFd` (C23, point 2; amended 2026-11-22) | the C library | `unsafe fn` | one per call (six); one that adopts a descriptor, a route socket's or the wake descriptor's (one private function) | `none` |
-| 24 | `mem-wipe` | every target | none: no foreign call. `core::ptr::write_volatile` of a zero byte through each `&mut u8` of the caller's slice, then `core::sync::atomic::compiler_fence(SeqCst)` (O28, point 2) | none | none | one (the volatile write, in a loop of safe code) | `none` |
+| 1 | `linux-clock` | `targets(linux)` | `decl(clock_gettime, "int(clockid_t, struct timespec *)")`, `arg(clock_gettime, 0, one_of(CLOCK_BOOTTIME, CLOCK_MONOTONIC))`, `source_proof(clock_private_site)` | `items(c_library)` | `items(C, unsafe)` | `call(clock_gettime, 1)` | `time.h` |
+| 2 | `darwin-clock` | `targets(macos)` | `decl(clock_gettime_nsec_np, "uint64_t(clockid_t)")`, `safe_call(clock_gettime_nsec_np)`, `arg(clock_gettime_nsec_np, 0, one_of(CLOCK_MONOTONIC_RAW, CLOCK_UPTIME_RAW))` | `items(libSystem)` | `items(C, safe)` | `none()` | `none` |
+| 3 | `windows-tick` | `targets(windows)` | `decl(GetTickCount64, "ULONGLONG(void)")`, `safe_call(GetTickCount64)` | `items(raw_dylib("Kernel32.dll"))` | `items(system, safe)` | `none()` | `none` |
+| 4 | `windows-awake` | `targets(windows)` | `decl(QueryUnbiasedInterruptTimePrecise, "VOID(PULONGLONG)")` | `pending(windows_link_5_4)` | `items(system, unsafe)` | `call(QueryUnbiasedInterruptTimePrecise, 1)` | `none` |
+| 5 | `darwin-oslog` | `targets(macos)` | `decl(ironafs_os_log_init)`, `decl(ironafs_os_log_emit)`, `proof(log_handles_once)`, `proof(log_entry_fields)` | `items(static_shim("ironafs_oslog", libSystem))` | `items(C, unsafe)` | `call(ironafs_os_log_init, 1)`, `call(ironafs_os_log_emit, 1)` | `none` |
+| 6 | `windows-dns` | `targets(windows)` | `decl(DnsQueryEx, "DNS_STATUS(PDNS_QUERY_REQUEST, PDNS_QUERY_RESULT, PDNS_QUERY_CANCEL)")`, `decl(DnsCancelQuery, "DNS_STATUS(PDNS_QUERY_CANCEL)")`, `decl(DnsFree, "VOID(PVOID, DNS_FREE_TYPE)")`, `callback(crate::windows_dns::complete, system)`, `arg(DnsFree, 1, eq(DnsFreeRecordList))`, `proof(windows_dns_async_args)`, `proof(windows_dns_read_lifetimes)` | `items(raw_dylib("Dnsapi.dll"))` | `items(system, unsafe)` | `call(DnsQueryEx, 1)`, `call(DnsCancelQuery, 1)`, `call(DnsFree, 1)`, `adopt(std::sync::Arc::from_raw, dns_context, Arc<crate::windows_dns::QueryBlock>, all_origins(callback_param(crate::windows_dns::complete, 0), from_return(std::sync::Arc::into_raw)), 1)`, `read(core::ptr::read_unaligned, result, abi_type(DNS_QUERY_RESULT), reviewed(windows_dns_read_lifetimes), 1)`, `read(core::ptr::read_unaligned, record_header, abi_type(DNS_RECORDW_header), reviewed(windows_dns_read_lifetimes), 1)`, `read(core::ptr::read_unaligned, srv_data, abi_type(DNS_SRV_DATAW), reviewed(windows_dns_read_lifetimes), 1)`, `read(core::ptr::read_unaligned, mx_data, abi_type(DNS_MX_DATAW), reviewed(windows_dns_read_lifetimes), 1)`, `read(core::ptr::read_unaligned, wide_string, u16, reviewed(windows_dns_read_lifetimes), 1)`, `impl(core::marker::Send, crate::windows_dns::QueryBlock, 1)`, `impl(core::marker::Sync, crate::windows_dns::QueryBlock, 1)` | `none` |
+| 7 | `darwin-dns` | `targets(macos)` | `decl(DNSServiceQueryRecord)`, `decl(DNSServiceRefSockFD)`, `decl(DNSServiceProcessResult)`, `decl(DNSServiceRefDeallocate)`, `decl(poll, "int(struct pollfd *, nfds_t, int)")`, `callback(crate::darwin_dns::reply, C)`, `arg(poll, 1, eq(1))`, `pointee(poll, 0, length(1))`, `proof(darwin_dns_poll_fd)`, `proof(darwin_dns_callback)` | `items(libSystem)` | `items(C, unsafe)` | `call(DNSServiceQueryRecord, 1)`, `call(DNSServiceRefSockFD, 1)`, `call(DNSServiceProcessResult, 1)`, `call(DNSServiceRefDeallocate, 1)`, `call(poll, 1)`, `read(shared_collector_ref, callback_context, crate::darwin_dns::Collector, callback_param(crate::darwin_dns::reply, 10), 1)`, `read(core::ptr::read_unaligned, callback_rdata, u8, callback_param(crate::darwin_dns::reply, 8), 1)` | `none` |
+| 8 | `linux-random` | `targets(linux)` | `decl(syscall, "long(long, ...)")`, `arg(syscall, 0, eq(SYS_getrandom))`, `arg(syscall, 2, at_least(0))`, `arg(syscall, 2, at_most(256))`, `arg(syscall, 3, eq(0))`, `arity(syscall, 7)`, `operand_type(syscall, every, core::ffi::c_long)`, `proof(getrandom_buffer)` | `items(c_library)` | `items(C, unsafe)` | `call(syscall, 1)` | `errno.h`, `unistd.h`, `sys/syscall.h` |
+| 9 | `darwin-random` | `targets(macos)` | `decl(SecRandomCopyBytes, "int(SecRandomRef, size_t, void *)")`, `arg(SecRandomCopyBytes, 0, null())` | `items(framework("Security"))` | `items(C, unsafe)` | `call(SecRandomCopyBytes, 1)` | `none` |
+| 10 | `windows-random` | `targets(windows)` | `decl(BCryptGenRandom, "NTSTATUS(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, ULONG)")`, `arg(BCryptGenRandom, 0, null())`, `arg(BCryptGenRandom, 3, eq(BCRYPT_USE_SYSTEM_PREFERRED_RNG))` | `items(raw_dylib("Bcrypt.dll"))` | `items(system, unsafe)` | `call(BCryptGenRandom, 1)` | `none` |
+| 11 | `unix-nodump` | `targets(linux, macos)` | `decl(setrlimit, "int(int, const struct rlimit *)")`, `arg(setrlimit, 0, eq(RLIMIT_CORE))`, `pointee(setrlimit, 1, fields(rlim_cur, 0, rlim_max, 0))`, `on(linux, decl(prctl, "int(int, ...)"))`, `on(linux, arg(set_dumpable, 0, eq(PR_SET_DUMPABLE)))`, `on(linux, arg(set_dumpable, 1, eq(0)))`, `on(linux, arg(get_dumpable, 0, eq(PR_GET_DUMPABLE)))`, `on(linux, arity(set_dumpable, 5))`, `on(linux, arity(get_dumpable, 5))`, `on(linux, operand_type(set_dumpable, after(0), core::ffi::c_ulong))`, `on(linux, operand_type(get_dumpable, after(0), core::ffi::c_ulong))`, `on(linux, proof(dumpable_readback))` | `on(linux, items(c_library))`, `on(macos, items(libSystem))` | `items(C, unsafe)` | `call(setrlimit, 1)`, `on(linux, call(prctl, set_dumpable, 1))`, `on(linux, call(prctl, get_dumpable, 1))` | `sys/resource.h`, `sys/prctl.h` |
+| 12 | `linux-dontdump` | `targets(linux)` | `decl(madvise, "int(void *, size_t, int)")`, `arg(madvise, 1, eq(65536))`, `arg(madvise, 2, eq(MADV_DONTDUMP))`, `proof(dontdump_owned_aligned_buffer)` | `items(c_library)` | `items(C, unsafe)` | `call(madvise, 1)` | `sys/mman.h` |
+| 13 | `linux-peercred` | `targets(linux)` | `decl(getsockopt, "int(int, int, int, void *, socklen_t *)")`, `arg(stream_type, 1, eq(SOL_SOCKET))`, `arg(stream_type, 2, eq(SO_TYPE))`, `arg(peer_credentials, 1, eq(SOL_SOCKET))`, `arg(peer_credentials, 2, eq(SO_PEERCRED))`, `pointee(stream_type, 3, type(core::ffi::c_int))`, `pointee(stream_type, 4, eq(size_of(core::ffi::c_int)))`, `pointee(peer_credentials, 3, type(ucred))`, `pointee(peer_credentials, 4, eq(size_of(ucred)))`, `abi_names(SOCK_STREAM)`, `proof(linux_peercred_borrow_and_outputs)` | `items(c_library)` | `items(C, unsafe)` | `call(getsockopt, stream_type, 1)`, `call(getsockopt, peer_credentials, 1)` | `sys/socket.h` |
+| 14 | `linux-fdpass` | `targets(linux_gnu)`, `withheld(linux_musl, sheet14)` | `decl(sendmsg, "ssize_t(int, const struct msghdr *, int)")`, `decl(recvmsg, "ssize_t(int, struct msghdr *, int)")`, `arg(sendmsg, 2, eq(MSG_NOSIGNAL))`, `arg(recvmsg, 2, eq(MSG_CMSG_CLOEXEC))`, `abi_names(SOL_SOCKET, SCM_RIGHTS, MSG_CTRUNC)`, `qualified_abi_name(SCM_PIDFD, sheet14)`, `pointee(sendmsg, 1, type(msghdr))`, `pointee(recvmsg, 1, type(msghdr))`, `proof(fdpass_message_and_adoption)` | `items(c_library)` | `items(C, unsafe)` | `call(sendmsg, 1)`, `call(recvmsg, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, received_fd, std::os::fd::OwnedFd, reviewed(fdpass_message_and_adoption), 1)` | `sys/socket.h`, `sys/uio.h` |
+| 15 | `linux-mount` | `targets(linux)` | `decl(mount, "int(const char *, const char *, const char *, unsigned long, const void *)")`, `pointee(mount, 2, c_string("fuse"))`, `arg(mount, 3, bits(MS_NOSUID, MS_NODEV))`, `proof(fuse_mount_options)` | `items(c_library)` | `items(C, unsafe)` | `call(mount, 1)` | `sys/mount.h` |
+| 16 | `darwin-peercred` | `targets(macos)` | `decl(getsockopt, "int(int, int, int, void *, socklen_t *)")`, `arg(getsockopt, 1, eq(SOL_LOCAL))`, `arg(getsockopt, 2, eq(LOCAL_PEERCRED))`, `pointee(getsockopt, 3, type(xucred))`, `pointee(getsockopt, 4, eq(size_of(xucred)))`, `proof(darwin_peercred_borrow_and_output)` | `items(libSystem)` | `items(C, unsafe)` | `call(getsockopt, 1)` | `none` |
+| 17 | `windows-pipe-create` | `targets(windows)` | `decl(CreateNamedPipeW)`, `proof(control_pipe_name)`, `proof(control_pipe_security_attributes)` | `pending(windows_link_5_4)` | `items(system, unsafe)` | `call(CreateNamedPipeW, 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, new_pipe, std::os::windows::io::OwnedHandle, guarded_return(CreateNamedPipeW, ne(INVALID_HANDLE_VALUE)), 1)` | `none` |
+| 18 | `windows-pipe-io` | `targets(windows)` | `decl(ConnectNamedPipe)`, `decl(ReadFile)`, `decl(WriteFile)`, `decl(CancelIoEx)`, `decl(DisconnectNamedPipe)`, `proof(overlapped_owned_instance)` | `pending(windows_link_5_4)` | `items(system, unsafe)` | `pending(pipe_completion_owner)` | `none` |
+| 19 | `windows-pipe-caller` | `targets(windows)` | `decl(ImpersonateNamedPipeClient)`, `decl(OpenThreadToken)`, `decl(RevertToSelf)`, `decl(GetTokenInformation)`, `decl(CheckTokenMembership)`, `decl(GetCurrentThread)`, `safe_call(GetCurrentThread)`, `arg(OpenThreadToken, 1, eq(TOKEN_QUERY))`, `arg(OpenThreadToken, 2, eq(TRUE))`, `operand_type(OpenThreadToken, 2, core::ffi::c_int)`, `arg(caller_length, 1, one_of(TokenUser, TokenStatistics, TokenImpersonationLevel, TokenElevationType, TokenLinkedToken))`, `arg(caller_length, 2, null())`, `arg(caller_length, 3, eq(0))`, `arg(caller_data, 2, non_null())`, `arg(caller_data, 3, at_least(1))`, `arg(caller_data, 3, at_most(1024))`, `arg(CheckTokenMembership, 0, non_null())`, `arg(caller_data, 1, one_of(TokenUser, TokenStatistics, TokenImpersonationLevel, TokenElevationType, TokenLinkedToken))`, `proof(caller_token_pair)`, `proof(caller_admin_membership)`, `proof(caller_token_reads)` | `pending(windows_link_5_4)` | `unsafe_items(system)`, `safe(GetCurrentThread, system)` | `call(ImpersonateNamedPipeClient, 1)`, `call(OpenThreadToken, 1)`, `call(RevertToSelf, 1)`, `call(GetTokenInformation, caller_length, 1)`, `call(GetTokenInformation, caller_data, 1)`, `call(CheckTokenMembership, 1)`, `read(core::ptr::read_unaligned, token_user_sid_pointer, abi_type(PSID), reviewed(caller_token_reads, at(crate::windows_pipe_caller::read_token_user_sid_pointer)), 1)`, `read(core::ptr::read_unaligned, sid_byte, u8, reviewed(caller_token_reads), 1)`, `read(core::ptr::read_unaligned, authentication_id, abi_type(LUID), reviewed(caller_token_reads), 1)`, `read(core::ptr::read_unaligned, impersonation_level, abi_integer(SECURITY_IMPERSONATION_LEVEL), reviewed(caller_token_reads, at(crate::windows_pipe_caller::read_impersonation_level)), 1)`, `read(core::ptr::read_unaligned, elevation_type, abi_integer(TOKEN_ELEVATION_TYPE), reviewed(caller_token_reads, at(crate::windows_pipe_caller::read_elevation_type)), 1)`, `read(core::ptr::read_unaligned, linked_token_handle, abi_type(HANDLE), reviewed(caller_token_reads, at(crate::windows_pipe_caller::read_linked_token_handle)), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, caller_token, std::os::windows::io::OwnedHandle, successful_out(OpenThreadToken, 3), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, linked_token, std::os::windows::io::OwnedHandle, from_read(linked_token_handle), 1)` | `none` |
+| 20 | `windows-pipe-server` | `targets(windows)`, `consumer_scope(server_check_in_token_senders)` | `decl(GetNamedPipeServerProcessId)`, `decl(OpenProcess)`, `decl(OpenProcessToken)`, `decl(GetTokenInformation)`, `arg(OpenProcess, 0, eq(PROCESS_QUERY_LIMITED_INFORMATION))`, `arg(OpenProcessToken, 1, eq(TOKEN_QUERY))`, `arg(server_length, 1, eq(TokenUser))`, `arg(server_length, 2, null())`, `arg(server_length, 3, eq(0))`, `arg(server_data, 2, non_null())`, `arg(server_data, 3, at_least(1))`, `arg(server_data, 3, at_most(1024))`, `arg(server_data, 1, eq(TokenUser))`, `proof(server_token_pair)`, `proof(server_token_reads)`, `proof(server_pid_twice)`, `proof(server_check_in_token_senders)` | `pending(windows_link_5_4)` | `items(system, unsafe)` | `call(GetNamedPipeServerProcessId, 1)`, `call(OpenProcess, 1)`, `call(OpenProcessToken, 1)`, `call(GetTokenInformation, server_length, 1)`, `call(GetTokenInformation, server_data, 1)`, `read(core::ptr::read_unaligned, token_user_sid_pointer, abi_type(PSID), reviewed(server_token_reads), 1)`, `read(core::ptr::read_unaligned, sid_byte, u8, reviewed(server_token_reads), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, server_process, std::os::windows::io::OwnedHandle, guarded_return(OpenProcess, non_null()), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, server_token, std::os::windows::io::OwnedHandle, successful_out(OpenProcessToken, 2), 1)` | `none` |
+| 21 | `linux-udp6` | `targets(linux)` | `decl(socket, "int(int, int, int)")`, `decl(setsockopt, "int(int, int, int, const void *, socklen_t)")`, `decl(bind, "int(int, const struct sockaddr *, socklen_t)")`, `arg(socket, 0, eq(AF_INET6))`, `arg(socket, 1, bits(SOCK_DGRAM, SOCK_CLOEXEC))`, `arg(socket, 2, eq(0))`, `arg(setsockopt, 1, eq(IPPROTO_IPV6))`, `arg(setsockopt, 2, eq(IPV6_V6ONLY))`, `pointee(setsockopt, 3, eq(1))`, `pointee(setsockopt, 3, type(core::ffi::c_int))`, `arg(setsockopt, 4, eq(size_of(core::ffi::c_int)))`, `pointee(bind, 1, type(sockaddr_in6))`, `pointee(bind, 1, fields(sin6_family, AF_INET6, sin6_scope_id, 0))`, `arg(bind, 2, eq(size_of(sockaddr_in6)))`, `proof(udp6_bound_and_owned)` | `items(c_library)` | `items(C, unsafe)` | `call(socket, 1)`, `call(setsockopt, 1)`, `call(bind, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, udp_socket, std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)` | `errno.h`, `sys/socket.h`, `netinet/in.h` |
+| 22 | `linux-statvfs` | `targets(linux)` | `decl(fstatvfs, "int(int, struct statvfs *)")`, `pointee(fstatvfs, 1, type(statvfs))`, `proof(statvfs_chunk_store_descriptor)` | `items(c_library)` | `items(C, unsafe)` | `call(fstatvfs, 1)` | `sys/statvfs.h` |
+| 23 | `linux-rtnetlink` | `targets(linux)`, `pending(netlink_group_set)` | `decl(socket)`, `decl(bind)`, `decl(sendto, "ssize_t(int, const void *, size_t, int, const struct sockaddr *, socklen_t)")`, `decl(recvmsg, "ssize_t(int, struct msghdr *, int)")`, `decl(eventfd, "int(unsigned int, int)")`, `decl(poll, "int(struct pollfd *, nfds_t, int)")`, `arg(socket, 0, eq(AF_NETLINK))`, `arg(socket, 1, bits(SOCK_RAW, SOCK_CLOEXEC))`, `arg(socket, 2, eq(NETLINK_ROUTE))`, `arg(sendto, 3, eq(MSG_DONTWAIT))`, `pointee(sendto, 4, type(sockaddr_nl))`, `pointee(sendto, 4, fields(nl_family, AF_NETLINK, nl_pid, 0, nl_groups, 0))`, `arg(sendto, 5, eq(size_of(sockaddr_nl)))`, `arg(recvmsg, 2, eq(MSG_DONTWAIT))`, `arg(eventfd, 0, eq(0))`, `arg(eventfd, 1, bits(EFD_CLOEXEC, EFD_NONBLOCK))`, `arg(poll, 1, eq(2))`, `arg(poll, 2, at_least(0))`, `pointee(poll, 0, length(2))`, `pointee(poll, 0, every_field(events, eq(POLLIN)))`, `pointee(bind, 1, type(sockaddr_nl))`, `pointee(bind, 1, fields(nl_family, AF_NETLINK))`, `arg(bind, 2, eq(size_of(sockaddr_nl)))`, `pointee(recvmsg, 1, type(msghdr))`, `proof(netlink_bind_groups)`, `abi_names(MSG_TRUNC)`, `proof(netlink_receive_and_truncation)`, `proof(netlink_poll_roles)`, `proof(netlink_descriptor_adoption)` | `items(c_library)` | `items(C, unsafe)` | `call(socket, 1)`, `call(bind, 1)`, `call(sendto, 1)`, `call(recvmsg, 1)`, `call(eventfd, 1)`, `call(poll, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, route_or_wake_fd, std::os::fd::OwnedFd, all_origins(guarded_return(socket, at_least(0)), guarded_return(eventfd, at_least(0))), 1)` | `none` |
+| 24 | `mem-wipe` | `targets(all)` | `arg(core::ptr::write_volatile, 1, eq(0))`, `operand_type(core::ptr::write_volatile, 1, u8)`, `safe_call(core::sync::atomic::compiler_fence)`, `arg(core::sync::atomic::compiler_fence, 0, eq(core::sync::atomic::Ordering::SeqCst))`, `source_proof(wipe_exclusive_slice_and_order)` | `none()` | `none()` | `write(core::ptr::write_volatile, 1)` | `none` |
 
 - **The boot clock** is `CLOCK_BOOTTIME`, `CLOCK_MONOTONIC_RAW` and
   `GetTickCount64`. **The awake clock** is `CLOCK_MONOTONIC`,
@@ -1086,22 +1173,37 @@ header here. The cell does not replace any platform proof.
       return, `RevertToSelf` is called on every path, each error path
       included; if it returns zero the process aborts, because a thread
       left under a caller's token must run nothing else.
-    - Each `GetTokenInformation` call uses a wrapper-owned buffer aligned
-      for the class's structure: one call for the size, one with a buffer
-      of that size, the returned length checked. The size is checked
-      against `MAX_TOKEN_INFO_LEN` = 1,024 bytes (confirmed by the owner,
-      2026-11-20; the classes
-      read are far smaller) before the buffer is allocated; a larger size
-      is an error. A SID
-      is copied out through raw pointers after its revision, its
-      sub-authority count (at most 15) and its total length are checked
-      against the buffer, and a SID pointer inside a returned structure
-      must point inside that same buffer; no Rust reference to memory
-      Windows wrote is formed.
-    - A level below identification is an error (`CallerUnknown`). The
-      linked token's handle, when the elevation type says there is one, is
-      adopted as an `OwnedHandle` at once, and only its statistics are
-      read (C41, point 1).
+    - **Token information.** One safe path pairs the size and data
+      queries, in that order, on the same handle and class. The size
+      query passes NULL and zero for the buffer and its length. Both
+      queries start with a zero returned-length local. The size query
+      must report insufficient buffer and a length from the ABI-proved
+      minimum for that class through `MAX_TOKEN_INFO_LEN` = 1,024
+      bytes. The wrapper allocates its own initialized buffer of that
+      size with the class's ABI-proved alignment. The data query must
+      succeed and return a length from that minimum through the
+      allocated length. Only that returned span is usable. Establish
+      that the call wrote each value the wrapper reads.
+    - **The SID.** Read only `TOKEN_USER.User.Sid`, as a raw pointer,
+      once the ABI-proved pointer field fits wholly in the returned
+      span. The SID must also fit in that span, apart from the fixed
+      `TOKEN_USER` record. Derive the byte addresses from the original
+      allocation and checked offsets. Check that the header fits
+      before reading it, then check the revision, sub-authority count
+      (at most 15) and full length before copying the SID. Use the same
+      bounded byte read site for the header and the copy. Form no Rust
+      reference to memory Windows wrote.
+    - **Source sites.** The six unsafe call blocks include one size
+      query and one data query, shared by the permitted classes.
+      The other unsafe blocks are the two handle adoptions and the
+      six bounded reads in the table. Read only
+      `TOKEN_STATISTICS.AuthenticationId` from a statistics result.
+      Read the impersonation level and elevation type as ABI-proved
+      integers and validate them before using either value.
+      A level below identification is an error (`CallerUnknown`).
+      When the elevation type says there is a linked token, read its
+      handle field once and adopt the valid handle as an `OwnedHandle`
+      at once. Only its statistics are read (C41, point 1).
     - **Administrators** (owner, 2026-11-20): `CheckTokenMembership` with the captured
       token's handle (never NULL, which would test the daemon's own
       thread) and the built-in Administrators SID, built as constant
@@ -1113,13 +1215,23 @@ header here. The cell does not replace any platform proof.
     forced failure of each step in the stand-in, each showing the thread
     reverted; impersonation attempted before the prefix read, recording
     whether each supported release answers 1368 (UNVERIFIED until run).
+    The stand-in also exercises query order and class, the buffer cap
+    and alignment, a short or excessive returned length, an out-of-span
+    or overlapping SID pointer, an invalid SID revision or count, and a
+    SID that extends past the returned span. Check immediate, one-time
+    handle adoption and cleanup on failure. The Windows runs must show
+    that the values read are initialized and that the returned SID has
+    the required layout.
 20. **`windows-pipe-server`.**
     *Interface:* given the client's borrowed pipe handle and the pinned
-    service SID, "the server is the service" or an error. It runs in the
-    sender before any credential is read or sent (C43, point 1).
+    service SID, "the server is the service" or an error. It runs in
+    `afs`, the session agents and any other token sender before any
+    credential is read or sent (C43, point 1).
     *Obligations:*
-    - The pid out value is a zero-initialised local. The process handle
-      is opened with `PROCESS_QUERY_LIMITED_INFORMATION` only and adopted
+    - One source call block for `GetNamedPipeServerProcessId` is used
+      for both pid observations on the same pipe. The pid out value is
+      a zero-initialised local. The process handle is opened with
+      `PROCESS_QUERY_LIMITED_INFORMATION` only and adopted
       as an `OwnedHandle`, and is **held open until the pid has been read
       a second time from the same pipe handle and found equal**, so the
       pid cannot be reused between the two reads. The interval before
@@ -1128,8 +1240,12 @@ header here. The cell does not replace any platform proof.
       the owner accepted on 2026-11-20, and the Windows gate must show how it is closed (for
       example that a pipe whose server has exited fails the second read)
       before the row ships.
-    - The token is opened with `TOKEN_QUERY` only, adopted at once, and
-      read under sheet 19's buffer rules. SIDs are compared as bytes in
+    - The token is opened with `TOKEN_QUERY` only and adopted at once.
+      The one size query block and the one data query block both use
+      `TokenUser` and follow sheet 19's token information rules. The
+      only read blocks are one bounded read of the
+      `TOKEN_USER.User.Sid` pointer field and one bounded SID byte
+      read under sheet 19's SID rules. SIDs are compared as bytes in
       safe Rust.
     - Any failure, access denied on the service's process included, is
       "not the service", and the sender sends nothing. The check is made
@@ -1139,7 +1255,10 @@ header here. The cell does not replace any platform proof.
     gate to show that an unprivileged caller can make the check); a pipe
     of the same name held by another user's process; the server exiting
     and being replaced between connect and check; the stand-in changes
-    the pid between the reads. The residual interval before
+    the pid between the reads. Exercise the applicable token buffer,
+    SID and ownership cases of sheet 19, including the layout on
+    Windows. The sender tests cover the check on connection and
+    reconnect before credential activity. The residual interval before
     `OpenProcess` has its own case, because a changed pid does not
     exercise it. Its setup: the pipe's server exits after the first read
     and another process is observed, independently of the check (by the
@@ -3273,3 +3392,9 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
   classification. [ADR 0008](0008-os-validator-fuzz-targets.md) records
   the pinned source evidence, the supersession sweep, the Class S
   review and the owner's decision.
+- **Amended 2026-12-05 (#180): point 2, the row clauses and sheets 19
+  and 20.** The clauses state the requirements checked against the
+  source. The two sheets fix the token query and read sites and state
+  the server pid check's source count and runtime order. The design
+  passed review in round 3, with two minor corrections verified.
+  Owner acceptance of this text is pending (point 7).
