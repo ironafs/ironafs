@@ -48,8 +48,11 @@ pub(crate) trait Staging {
 
     /// Makes `file` readable and writable by its owner, through its handle
     /// and so whatever its path now names. On Unix this sets the mode to
-    /// 0o600, which the umask does not mask; elsewhere a new file is
-    /// already readable by the account that made it, and nothing is done.
+    /// 0o600, which the umask does not mask. Elsewhere nothing is done and
+    /// nothing is checked: on Windows the file keeps the access list it
+    /// inherits from its directory, and one that allows creating, writing
+    /// and renaming but denies reading leaves a file that cannot be read
+    /// back.
     ///
     /// # Errors
     ///
@@ -138,10 +141,12 @@ pub(crate) fn write_staged<E>(
 /// [`write_staged`] names it, and renames it into place, so a reader sees
 /// the old contents or the new, never a partial file. Once written, the
 /// staged file is made readable by its owner through the handle that
-/// created it ([`Staging::make_readable`]), so a file that is published can
-/// be read back by the account that wrote it whatever the umask, and no
-/// path is opened again between the creation and the rename. If that
-/// fails, so does the write, before anything is published. The staged
+/// created it ([`Staging::make_readable`]), and no path is opened again
+/// between the creation and the rename. If that fails, so does the write,
+/// before anything is published. On Unix a file that is published can
+/// therefore be read back by the account that wrote it whatever the umask;
+/// on Windows nothing establishes or checks that, and a published file is
+/// readable only if the access list it inherits allows it. The staged
 /// file is removed only if the rename did not take effect: after
 /// one that did, the staged name no longer holds the file, and removing it
 /// could only remove something else's.

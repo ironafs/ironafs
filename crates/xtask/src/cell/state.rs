@@ -327,8 +327,12 @@ impl<S: Staging> State<S> {
     /// before the object is created, so an interruption leaves nothing
     /// unrecorded.
     ///
-    /// Published means a later [`State::load`] on this host reads it. The
-    /// file is not synced to stable storage, so a crash of the host can
+    /// Published means the state file was replaced. On Unix a later
+    /// [`State::load`] on this host, by the same account, reads it. On
+    /// Windows that holds only if the access list the file inherits from
+    /// the run directory lets its owner read it, which nothing establishes
+    /// or checks ([`files::Staging::make_readable`]). The file is not
+    /// synced to stable storage, so a crash of the host can
     /// lose a record; that errs safe, since a lost record leaks an object
     /// and never makes teardown remove one that was not recorded. The
     /// result follows the rename's report ([`Staging::rename`]), which is
@@ -341,7 +345,8 @@ impl<S: Staging> State<S> {
     /// Returns [`Failure::Io`] if the state file was not replaced: the
     /// saved file, what [`State::load`] reads from it, and this record are
     /// then as they were, and the object must not be created. `Ok` means
-    /// the file read back now names it.
+    /// the replaced file names it, and, with the limits above, that a
+    /// later load reads it.
     pub(crate) fn record(&mut self, dir: &RunDir, object: Object) -> Result<(), Failure> {
         self.objects.push(object);
         let saved = self.save(dir);
@@ -535,7 +540,8 @@ fn remove_dir(dir: &Path, failures: &mut Vec<Failure>) {
 /// rename ([`files::replace_staged`]), so a reader sees the old contents or
 /// the new, never a partial file. An error means the rename did not take
 /// effect, on the local filesystems the target directory is expected on;
-/// nothing is synced to stable storage ([`State::record`]).
+/// nothing is synced to stable storage, and readability is established on
+/// Unix only ([`State::record`]).
 fn write_replacing(
     staging: &impl Staging,
     path: &Path,
