@@ -50,6 +50,11 @@ pub(crate) struct Token {
     /// Whether the token is a raw identifier, written with `r#`: then a
     /// keyword's spelling is only a name.
     pub(crate) raw: bool,
+    /// Whether a literal, kept as a `TokenKind::Str` or dropped, stands
+    /// directly before this token (comments between allowed). A literal is
+    /// an operand, so a reader that must tell an operator from the start of
+    /// an operand can still see one where the literal left no token.
+    pub(crate) after_literal: bool,
 }
 
 /// Where and why the source could not be read as tokens.
@@ -160,6 +165,7 @@ fn lex(source: &str, strings: bool) -> Result<Vec<Token>, LexError> {
         tokens: Vec::new(),
         strings,
         token_start: 0,
+        after_literal: false,
     };
     // The compiler drops a byte order mark at the start of a file.
     if lexer.at(0) == Some('\u{feff}') {
@@ -183,6 +189,8 @@ struct Lexer {
     position: usize,
     line: usize,
     token_start: usize,
+    /// Set when a literal ends, taken by the next token pushed.
+    after_literal: bool,
     tokens: Vec<Token>,
     /// Whether plain and raw string literals are kept as tokens.
     strings: bool,
@@ -208,6 +216,7 @@ impl Lexer {
             line,
             raw: false,
             start: self.token_start,
+            after_literal: std::mem::take(&mut self.after_literal),
         });
     }
 
@@ -258,8 +267,10 @@ impl Lexer {
 
     /// Refuses an identifier character directly after a literal that has
     /// just closed. The compiler reads it as the literal's suffix; this
-    /// reader could read it as the prefix of another literal.
-    fn literal_end(&self, line: usize) -> Result<(), LexError> {
+    /// reader could read it as the prefix of another literal. The next
+    /// token is marked as following a literal.
+    fn literal_end(&mut self, line: usize) -> Result<(), LexError> {
+        self.after_literal = true;
         if self.at(0).is_some_and(identifier_like) {
             Err(LexError {
                 line,
@@ -429,6 +440,7 @@ impl Lexer {
                     line,
                     raw: true,
                     start: self.token_start,
+                    after_literal: std::mem::take(&mut self.after_literal),
                 });
                 Ok(())
             }
@@ -588,13 +600,9 @@ pub(crate) fn use_items(tokens: &[Token]) -> Vec<UseItem> {
 pub(crate) fn attributes_before(tokens: &[Token], at: usize) -> Vec<String> {
     let mut start = at;
     // A visibility: `pub`, or `pub(...)`, its parenthesis matched with
-    // nesting counted, as `os::scan::allowlist_range` matches its bracket.
+    // nesting counted.
     if start > 0 && punct(tokens.get(start - 1)) == Some(')') {
-        let close = start - 1;
-        let open = (0..close)
-            .rev()
-            .find(|&open| matching(tokens, open, '(', ')') == Some(close));
-        if let Some(open) = open
+        if let Some(open) = opening(tokens, start - 1)
             && open > 0
             && ident(tokens.get(open - 1)) == Some("pub")
         {
@@ -607,11 +615,7 @@ pub(crate) fn attributes_before(tokens: &[Token], at: usize) -> Vec<String> {
     while start > 0 && punct(tokens.get(start - 1)) == Some(']') {
         // The `[` this `]` closes, with nested brackets counted (as in
         // `#[doc = stringify!([x])]`), never the nearest `[`.
-        let close = start - 1;
-        let Some(open) = (0..close)
-            .rev()
-            .find(|&open| matching(tokens, open, '[', ']') == Some(close))
-        else {
+        let Some(open) = opening(tokens, start - 1) else {
             break;
         };
         if open == 0 || punct(tokens.get(open - 1)) != Some('#') {
@@ -695,19 +699,74 @@ pub(crate) fn ident(token: Option<&Token>) -> Option<&str> {
     }
 }
 
-/// The index of the bracket that closes the `opening` bracket at `open`,
+/// The index of the bracket that closes the `left` bracket at `open`,
 /// counting nested pairs of the same kind; `None` if it is not closed or
-/// `open` holds no `opening` bracket.
-pub(crate) fn matching(
-    tokens: &[Token],
-    open: usize,
-    opening: char,
-    closing: char,
-) -> Option<usize> {
-    if punct(tokens.get(open)) != Some(opening) {
+/// `open` holds no `left` bracket.
+pub(crate) fn matching(tokens: &[Token], open: usize, left: char, right: char) -> Option<usize> {
+    if punct(tokens.get(open)) != Some(left) {
         return None;
     }
-    matching_bracket(tokens.iter().enumerate().skip(open), opening, closing)
+    matching_bracket(tokens.iter().enumerate().skip(open), left, right)
+}
+
+/// The two characters of the delimiter pair `bracket` belongs to.
+fn delimiters(bracket: char) -> Option<(char, char)> {
+    match bracket {
+        '(' | ')' => Some(('(', ')')),
+        '[' | ']' => Some(('[', ']')),
+        '{' | '}' => Some(('{', '}')),
+        _ => None,
+    }
+}
+
+/// The index of the `)`, `]` or `}` that closes the delimiter at `open`,
+/// nested pairs of the same kind counted; `None` if `open` holds no `(`,
+/// `[` or `{`, or it is never closed. Only its own kind counts: a `{` is
+/// never closed by a `)`.
+pub(crate) fn closing(tokens: &[Token], open: usize) -> Option<usize> {
+    let (left, right) = delimiters(punct(tokens.get(open))?)?;
+    matching(tokens, open, left, right)
+}
+
+/// The index of the `(`, `[` or `{` that opens the delimiter at `close`,
+/// walking back with nested pairs of the same kind counted, so never the
+/// nearest opener of a nested pair; `None` if `close` holds no `)`, `]` or
+/// `}`, or it is never opened.
+pub(crate) fn opening(tokens: &[Token], close: usize) -> Option<usize> {
+    let found = punct(tokens.get(close))?;
+    let (left, right) = delimiters(found)?;
+    if found != right {
+        return None;
+    }
+    matching_bracket(tokens.iter().enumerate().take(close + 1).rev(), right, left)
+}
+
+/// The index of the `>` that closes the `<` at `open` in a type or a
+/// generic argument list: `<` and `>` counted, a `>` that ends an arrow
+/// not counted, and `(...)`, `[...]` and `{...}` skipped whole. `None` if
+/// `open` holds no `<`, a group inside it is never closed, or the angle is
+/// never closed.
+pub(crate) fn angle_closing(tokens: &[Token], open: usize) -> Option<usize> {
+    if punct(tokens.get(open)) != Some('<') {
+        return None;
+    }
+    let mut depth = 0_usize;
+    let mut at = open;
+    while let Some(token) = tokens.get(at) {
+        match punct(Some(token)) {
+            Some('<') => depth += 1,
+            Some('>') if !ends_arrow(tokens, at) => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            Some('(' | '[' | '{') => at = closing(tokens, at)?,
+            _ => {}
+        }
+        at += 1;
+    }
+    None
 }
 
 /// Follows one bracket pair in the order of the iterator, starting at the
@@ -826,14 +885,8 @@ fn closes_angle_path(tokens: &[Token], close: usize) -> bool {
                 }
             }
             Some(',') if depth == 1 => crossed_comma = true,
-            Some(end @ (')' | ']' | '}')) => {
-                let start = match end {
-                    ')' => '(',
-                    ']' => '[',
-                    _ => '{',
-                };
-                let before = tokens.iter().take(at + 1).enumerate().rev();
-                let Some(open) = matching_bracket(before, end, start) else {
+            Some(')' | ']' | '}') => {
+                let Some(open) = opening(tokens, at) else {
                     return false;
                 };
                 cursor = open;
@@ -846,14 +899,16 @@ fn closes_angle_path(tokens: &[Token], close: usize) -> bool {
     false
 }
 
-/// Whether `at` ends an arrow that can precede an absolute path or occur
-/// within an angle-bracketed type.
-fn ends_arrow(tokens: &[Token], at: usize) -> bool {
-    matches!(
-        at.checked_sub(1)
-            .and_then(|before| punct(tokens.get(before))),
-        Some('-' | '=')
-    )
+/// Whether the `>` at `at` is the second character of an arrow, `->` or
+/// `=>`: it closes no angle bracket. The `>` of `>=` and both of `>>` are
+/// not.
+pub(crate) fn ends_arrow(tokens: &[Token], at: usize) -> bool {
+    punct(tokens.get(at)) == Some('>')
+        && matches!(
+            at.checked_sub(1)
+                .and_then(|before| punct(tokens.get(before))),
+            Some('-' | '=')
+        )
 }
 
 /// Logical operators separate comparisons, as in `a < b && c > ::name`.
@@ -1038,8 +1093,9 @@ fn previous_is(tokens: &[Token], at: usize, word: &str) -> bool {
 
 /// The generic parameter lists among `tokens`, as the indices of their
 /// `<` and `>`: a `<` right after `impl`, or after the name of a function,
-/// struct, enum, union, trait or type alias. A `>` after `-` (an arrow in
-/// a bound) does not close one.
+/// struct, enum, union, trait or type alias, closed where `angle_closing`
+/// closes it (an arrow's `>` and a bracketed group, such as a const
+/// default's block, close nothing).
 fn generic_lists(tokens: &[Token]) -> Vec<(usize, usize)> {
     const NAMED: &[&str] = &["fn", "struct", "enum", "union", "trait", "type"];
     let mut lists = Vec::new();
@@ -1058,24 +1114,8 @@ fn generic_lists(tokens: &[Token]) -> Vec<(usize, usize)> {
         if !(after_impl || after_name) {
             continue;
         }
-        let mut depth = 0_usize;
-        for (at, inner) in tokens.iter().enumerate().skip(open) {
-            match punct(Some(inner)) {
-                Some('<') => depth += 1,
-                Some('>')
-                    if at
-                        .checked_sub(1)
-                        .and_then(|before| punct(tokens.get(before)))
-                        != Some('-') =>
-                {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        lists.push((open, at));
-                        break;
-                    }
-                }
-                _ => {}
-            }
+        if let Some(close) = angle_closing(tokens, open) {
+            lists.push((open, close));
         }
     }
     lists
