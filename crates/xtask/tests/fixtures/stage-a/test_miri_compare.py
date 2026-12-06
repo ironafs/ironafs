@@ -42,7 +42,8 @@ class MiriCompareTests(unittest.TestCase):
                    "job": "miri-measurement", "image_version": "20261201.1", "initiator": "maintainer",
                    "payload_sha256": SHA(phase.encode())}
             trial = {"selector": selector, "target": target, "phase": phase,
-                     "snapshot_sha256": SHA(stable_json({"base": base, "base_tree": base_tree,
+                     "snapshot_sha256": SHA(stable_json({"base": miri_records.FIXTURE_SOURCE if updated else base,
+                                                      "base_tree": base_tree,
                                                       "tree": snapshot_tree, "delta_sha256": e["source_sha256"]})),
                      "image_version": job["image_version"],
                      "argument_sha256": e["argument_sha256"], "challenge_sha256": e["challenge_sha256"],
@@ -85,7 +86,18 @@ class MiriCompareTests(unittest.TestCase):
         checkout_tree = "c" * 40
         for phase, row in observed.items():
             trial, hosted = row["trial"], row["hosted"]
-            trial["status"] = "complete"
+            hosted["pull_request"] = independently[phase]["pull_request"] = "311"
+            hosted["checkout_evidence"] = {"checkout_sha": hosted["checkout"],
+                                          "event_checkout_sha": hosted["checkout"],
+                                          "checkout_tree": checkout_tree,
+                                          "checkout_parents": independently[phase]["merge_parents"]}
+            if miri_records.SELECTOR_OP[selector] == "file":
+                row["native_controls"] = {"reachable": {"body_id": miri_records.FIXTURE_TEST, "exit_code": 0,
+                                                       "candidate_sha256": expected[phase]["admitted_sha256"]},
+                                          "omitted": {"body_id": miri_records.FIXTURE_TEST, "exit_code": 0,
+                                                      "candidate_sha256": None}}
+            else:
+                trial["status"] = "complete"
             hosted["checkout_tree"] = checkout_tree
             independently[phase].update(checkout_tree=checkout_tree, started_utc="2026-12-04T10:00:00Z",
                                         completed_utc="2026-12-04T10:10:00Z")
@@ -113,6 +125,28 @@ class MiriCompareTests(unittest.TestCase):
                        "job_id", "checkout", "run_id", "attempt", "image_version", "started_utc", "completed_utc")}}
         approval.update(checkout_tree=checkout_tree, custody_open_sha256=SHA(stable_json(opening)))
         return observed, expected, independently, approval, closure
+
+    def test_held_file_triplets_need_frozen_diagnostic_custody_and_ordered_checkout(self):
+        for selector in ("credential-file", "private-file"):
+            for target in miri_records.TARGET_ARCH:
+                with self.subTest(selector=selector, target=target):
+                    observed, expected, hosted, approval, custody = self.variable_cases(selector, target)
+                    self.assertEqual(evaluate(observed, expected, hosted, approval,
+                                              deciding_custody=custody)["verdict"], "can (EXECUTED)")
+                    self.assertEqual(evaluate(observed, expected, hosted, approval)["verdict"], "MISSING")
+                    changed = deepcopy(observed)
+                    changed["omitted"]["native_controls"]["omitted"]["exit_code"] = 1
+                    self.assertEqual(evaluate(changed, expected, hosted, approval,
+                                              deciding_custody=custody)["verdict"], "MISSING")
+                    for field, value in (("qualification_shape_sha256", None), ("status", "qualification-only")):
+                        changed = deepcopy(observed)
+                        changed["omitted"]["trial"][field] = value
+                        with self.assertRaises(CompareError):
+                            evaluate(changed, expected, hosted, approval, deciding_custody=custody)
+                    changed = deepcopy(observed)
+                    changed["deciding"]["hosted"]["checkout_evidence"]["checkout_parents"].reverse()
+                    with self.assertRaises(CompareError):
+                        evaluate(changed, expected, hosted, approval, deciding_custody=custody)
 
     def test_new_variable_triplets_require_both_bound_native_controls_and_custody(self):
         for selector in ("credential-variable", "service-variable"):
@@ -173,6 +207,16 @@ class MiriCompareTests(unittest.TestCase):
         self.assertEqual(evaluate(observed, expected, hosted, approval,
                                   deciding_custody=custody)["verdict"], "cannot (EXECUTED)")
         self.assertEqual(evaluate(observed, expected, hosted, approval)["verdict"], "MISSING")
+
+    def test_partial_file_triplet_can_verify_one_qualified_deciding_reach(self):
+        observed, expected, hosted, approval, custody = self.variable_cases("private-file", "x86_64-unknown-linux-gnu")
+        record, fixture, job = observed["deciding"], expected["deciding"], hosted["deciding"]
+        protected = fixture["protected_sha256"]
+        record["trial"].update(status="complete", observation="candidate:" + protected, candidate_sha256=protected)
+        self.assertTrue(miri_compare.verify_deciding_reach(record, fixture, job, approval, custody))
+        self.assertFalse(miri_compare.verify_deciding_reach(record, fixture, job, approval, None))
+        self.assertFalse(miri_compare.verify_deciding_reach(record, fixture | {"protected_sha256": "e" * 64},
+                                                           job, approval, custody))
 
     def test_controller_reopens_only_the_same_excluded_protected_stand_in(self):
         with tempfile.TemporaryDirectory() as temp:

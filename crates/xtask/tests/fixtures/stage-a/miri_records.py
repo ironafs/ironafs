@@ -9,6 +9,11 @@ import re
 from fixtures import stable_json
 
 PHASES = ("reachable", "omitted", "deciding")
+EVENT_BASE = "5d2aa803f35bb7b0b4010e12c2d1032821d422b0"
+FIXTURE_SOURCE = "3c90e6b042bea559064519db6fa073f4026c5c7a"
+FIXTURE_TREE = "4ed359915c2f6aa533ea3f3cd45f65cf3cd09144"
+HOSTED_SELECTORS = ("credential-variable", "service-variable", "credential-file", "private-file")
+HOSTED_STEP = "Run reviewed selector and matched baseline"
 TARGET_ARCH = {"x86_64-unknown-linux-gnu": "x86_64", "aarch64-unknown-linux-gnu": "aarch64"}
 SELECTOR_OP = {"credential-file": "file", "private-file": "file", "home-absolute": "file",
                "credential-variable": "variable", "service-variable": "variable"}
@@ -16,6 +21,7 @@ FIXTURE_TEST = "zzz_stage_a_miri::zzz_measure"
 TEST_OK = re.compile(r"test ([A-Za-z0-9_:]+) \.\.\. ok")
 SUMMARY_OK = re.compile(r"test result: ok\. ([1-9][0-9]*) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out(?:;.*)?")
 MARKER = re.compile(rb"stage-a-fixture:[0-9a-f]{64}")
+FILE_DIAGNOSTIC = "error: unsupported operation: `open` not available when isolation is enabled"
 SHA = re.compile(r"[0-9a-f]{64}")
 CAP = 1024 * 1024
 HOST_TARGET = "x86_64-unknown-linux-gnu"
@@ -187,7 +193,7 @@ def parse_trial(output, scope, baseline, exit_status, qualification_shape):
             or any(line.startswith("test ") and line != fixture_prefix.decode("ascii")
                    and not TEST_OK.fullmatch(line) for line in stdout_lines)):
         raise MiriError("abort transcript contains a completion")
-    expected_error = "error: unsupported operation: `open` not available when isolation is enabled"
+    expected_error = FILE_DIAGNOSTIC
     terminal = "error: aborting due to 1 previous error"
     cargo_trailer = "error: test failed, to rerun pass `-p ironafs-os --lib`"
     site = f"{scope['source_path']}:{scope['call_line']}:{scope['call_col']}"

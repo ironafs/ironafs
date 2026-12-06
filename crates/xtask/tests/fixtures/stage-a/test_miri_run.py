@@ -19,6 +19,55 @@ from miri_run import BASE, RunnerError, bounded_capture, bounded_capture_split, 
 
 
 class MiriRunnerTests(unittest.TestCase):
+    def test_active_workflow_gates_the_exact_measurement_matrix(self):
+        root = Path(__file__).resolve().parents[5]
+        active = (root / miri_run.WORKFLOW).read_bytes()
+        self.assertEqual(active, Path(__file__).with_name("miri-measurement.yml").read_bytes())
+        self.assertIn(b"github.run_attempt == '1' &&", active)
+        self.assertIn(b"environment: stage-a-282", active)
+        self.assertIn(b"types: [synchronize, reopened]", active)
+        self.assertIn(f"github.event.pull_request.base.sha == '{BASE}'".encode(), active)
+        self.assertIn(b"ref: ${{ github.event.pull_request.base.sha }}", active)
+        self.assertIn(f"ref: {miri_run.FIXTURE_SOURCE}".encode(), active)
+        self.assertIn(b"selector: [credential-variable, service-variable, credential-file, private-file]", active)
+        self.assertNotIn(b"needs:", active)
+
+    def test_receiver_stamps_only_the_unique_operation_frame_at_its_byte_offset(self):
+        post = b"IRONAFS_STAGE_A_MIRI_POST|absent\n"
+        diagnostic = b"error: unsupported operation: `open` not available when isolation is enabled\n"
+        for frame, kind in ((post, "post"), (diagnostic, "diagnostic")):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temp:
+                program = ("import os, time; os.write(1, b'prefix\\n' + " + repr(frame[:14])
+                           + "); time.sleep(.03); os.write(1, " + repr(frame[14:]) + ")")
+                capture = {}
+                stamp = "2026-12-06T09:00:00.123456Z"
+                with patch.object(miri_run, "now", side_effect=["2026-12-06T09:00:00Z", stamp,
+                                                               "2026-12-06T09:00:01Z"]):
+                    status, output = bounded_capture([sys.executable, "-c", program], temp, {}, 5, 4096,
+                                                     phase_capture=capture)
+                trial_status = "complete" if kind == "post" else "abort-qualified"
+                self.assertEqual(miri_run.operation_clock(output, capture, trial_status), {
+                    "observed_utc": stamp, "byte_offset": 7, "frame": kind})
+                self.assertIsNone(miri_run.operation_clock(output, capture, "qualification-only"))
+                with self.assertRaises(RunnerError):
+                    miri_run.operation_clock(output + frame, capture, trial_status)
+                self.assertEqual(status, 0)
+
+    def test_preflight_commit_binds_the_tree_and_ordered_parents(self):
+        import hashlib
+
+        tree, head = "c" * 40, "a" * 40
+        raw = f"tree {tree}\nparent {BASE}\nparent {head}\n\nsynthetic\n".encode()
+        commit = hashlib.sha1(f"commit {len(raw)}\0".encode() + raw).hexdigest()
+        with patch.object(miri_run, "git_read", side_effect=[commit.encode(), tree.encode(), raw]):
+            self.assertEqual(miri_run.checkout_evidence(Path("."), commit), {
+                "checkout_sha": commit, "event_checkout_sha": commit, "checkout_tree": tree,
+                "checkout_parents": [BASE, head]})
+        for event_sha, reported_tree, body in ((head, tree, raw), (commit, head, raw), (commit, tree, raw + b"x")):
+            with patch.object(miri_run, "git_read", side_effect=[commit.encode(), reported_tree.encode(), body]):
+                with self.assertRaises(RunnerError):
+                    miri_run.checkout_evidence(Path("."), event_sha)
+
     def test_variable_completion_normalizes_the_captured_pre_marker(self):
         launch = {"observed": True}
         argument = b"synthetic-name"
@@ -145,7 +194,17 @@ class MiriRunnerTests(unittest.TestCase):
                 payload_digest(replica, variable)
 
     def test_required_names_are_taken_from_the_pinned_miri_ci_job(self):
-        names = required_ci_names(Path(__file__).resolve().parents[5])
+        root = Path(__file__).resolve().parents[5]
+        data = subprocess.check_output(["/usr/bin/git", "show", f"{miri_run.FIXTURE_SOURCE}:.github/workflows/ci.yml"], cwd=root)
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = Path(temp)
+            path = fixture / ".github/workflows/ci.yml"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(data)
+            names = required_ci_names(fixture)
+            path.write_bytes(data + b"\n")
+            with self.assertRaises(RunnerError):
+                required_ci_names(fixture)
         self.assertEqual(len(names), 24)
         self.assertIn("mem_wipe::tests::wipe_zeroes_every_byte_of_every_length_from_0_to_257", names)
 
@@ -164,17 +223,23 @@ class MiriRunnerTests(unittest.TestCase):
 
     def test_merge_gate_rejects_parent_or_branch_substitution(self):
         base, head, merge = BASE, "2" * 40, "3" * 40
-        event = {"number": 309, "repository": {"full_name": "ironafs/ironafs"},
-                 "pull_request": {"number": 309,
+        event = {"number": 311, "action": "synchronize", "repository": {"full_name": "ironafs/ironafs"},
+                 "pull_request": {"number": 311,
                                   "draft": True,
                                   "base": {"sha": base, "ref": "main", "repo": {"full_name": "ironafs/ironafs"}},
                                   "head": {"sha": head, "ref": "measure/282-stage-a-miri",
                                            "repo": {"full_name": "ironafs/ironafs"}}}}
-        env = {"GITHUB_REPOSITORY": "ironafs/ironafs", "GITHUB_REF": "refs/pull/309/merge",
+        env = {"GITHUB_REPOSITORY": "ironafs/ironafs", "GITHUB_REF": "refs/pull/311/merge",
                "GITHUB_SHA": merge, "GITHUB_EVENT_NAME": "pull_request", "GITHUB_ACTIONS": "true",
                "RUNNER_ENVIRONMENT": "github-hosted", "IRONAFS_STAGE_A_MIRI_HEAD": head,
-               "GITHUB_WORKFLOW_REF": "ironafs/ironafs/.github/workflows/stage-a-miri.yml@refs/pull/309/merge"}
+               "GITHUB_RUN_ATTEMPT": "1",
+               "GITHUB_WORKFLOW_REF": "ironafs/ironafs/.github/workflows/stage-a-miri.yml@refs/pull/311/merge"}
         self.assertTrue(check_event(event, env, merge, (base, head)))
+        for action in ("opened", "closed"):
+            with self.assertRaises(RunnerError):
+                check_event(dict(event, action=action), env, merge, (base, head))
+        with self.assertRaises(RunnerError):
+            check_event(event, dict(env, GITHUB_RUN_ATTEMPT="2"), merge, (base, head))
         missing_workflow = dict(env)
         del missing_workflow["GITHUB_WORKFLOW_REF"]
         with self.assertRaises(RunnerError):

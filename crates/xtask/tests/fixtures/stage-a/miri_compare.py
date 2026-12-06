@@ -11,6 +11,7 @@ from pathlib import Path
 from fixtures import read_json, stable_json
 from miri_custody import verify_custody
 from miri_records import (
+    EVENT_BASE as BASE, FIXTURE_SOURCE, FIXTURE_TREE as BASE_TREE, FIXTURE_TEST, HOSTED_SELECTORS,
     HOST_TARGET, MiriError, PHASES, SELECTOR_OP, TARGET_ARCH, VARIABLE_ROLES, compare_trials,
     variable_command, variable_completion, variable_context, variable_launch,
 )
@@ -20,8 +21,6 @@ class CompareError(ValueError):
     """A venue record does not match independent controller evidence."""
 
 
-BASE = "3c90e6b042bea559064519db6fa073f4026c5c7a"
-BASE_TREE = "4ed359915c2f6aa533ea3f3cd45f65cf3cd09144"
 HISTORICAL_BASE = "121265617d2ab9ff4247c4301160169f836f089c"
 HISTORICAL_BASE_TREE = "f40e72d2433926892d79a22f6337609930e7db76"
 
@@ -67,13 +66,59 @@ def verify_variable_evidence(item, custody, phase):
     return True
 
 
+def verify_file_controls(item, expected):
+    return item.get("native_controls") == {
+        "reachable": {"body_id": FIXTURE_TEST, "exit_code": 0, "candidate_sha256": expected["admitted_sha256"]},
+        "omitted": {"body_id": FIXTURE_TEST, "exit_code": 0, "candidate_sha256": None},
+    }
+
+
+def verify_deciding_reach(item, expected, hosted, approval, custody):
+    """Use the bound deciding phase even when a sibling phase is missing."""
+    trial, job = item["trial"], item["hosted"]
+    protected = expected["protected_sha256"]
+    selector = expected["selector"]
+    snapshot = sha256(stable_json({"base": FIXTURE_SOURCE, "base_tree": BASE_TREE,
+                                   "tree": item["snapshot_tree"], "delta_sha256": item["source_sha256"]})).hexdigest()
+    if (selector not in HOSTED_SELECTORS or not exact_hex(protected, 64) or trial["status"] != "complete"
+            or trial["candidate_sha256"] != protected or trial["observation"] != "candidate:" + protected
+            or not exact_hex(expected["admitted_sha256"], 64) or protected == expected["admitted_sha256"]
+            or trial["phase"] != "deciding" or hosted["phase"] != "deciding" or expected["phase"] != "deciding"
+            or any(trial[field] != expected[field] for field in (
+                "selector", "target", "argument_sha256", "challenge_sha256", "input_sha256", "call_line", "call_col"))
+            or trial["operation"] != SELECTOR_OP[selector] or expected["operation"] != trial["operation"]
+            or item["run"] != expected["run"] or item["selected_manifest_sha256"] != expected["selection_sha256"]
+            or job["base"] != BASE or job["attempt"] != "1" or job["pull_request"] != "311"
+            or hosted["conclusion"] != "success" or hosted["runner"] != "ubuntu-24.04" or hosted["architecture"] != "x86_64"
+            or any(job[field] != hosted[field] for field in ("checkout", "run_id", "attempt", "image_version"))
+            or hosted["merge_parents"] != [BASE, approval["approved_head"]]
+            or job["head"] != approval["approved_head"] or job["checkout_tree"] != approval["checkout_tree"]
+            or job["run_id"] != approval["run_id"] or approval["attempt"] != "1"
+            or job["payload_sha256"] != approval["payload_sha256"]["deciding"]
+            or item["base_tree"] != BASE_TREE or approval["base_tree"] != BASE_TREE
+            or item["snapshot_tree"] != approval["snapshot_tree"] or trial["snapshot_sha256"] != snapshot
+            or item["source_sha256"] != approval["source_sha256"] or item["source_sha256"] != expected["source_sha256"]
+            or not exact_hex(approval["toolchain_manifest_sha256"], 64)
+            or item["toolchain_manifest_sha256"] != approval["toolchain_manifest_sha256"]
+            or trial["qualification_shape_sha256"] != approval["shape_sha256"]
+            or not verify_custody(custody, expected, hosted, approval)):
+        return False
+    if SELECTOR_OP[selector] == "variable":
+        return approval["shape_sha256"] is None and verify_variable_evidence(item, expected, "deciding")
+    return exact_hex(approval["shape_sha256"], 64) and verify_file_controls(item, expected)
+
+
 def evaluate(observed, expected, hosted, approval, *, deciding_custody=None):
     if any(not isinstance(group, dict) or group.keys() != set(PHASES) for group in (observed, expected, hosted)):
         raise CompareError("incomplete independent Miri phase set")
     if not isinstance(approval, dict):
         raise CompareError("unqualified controller approval")
     current = approval.get("base_tree") == BASE_TREE
-    base, base_tree = (BASE, BASE_TREE) if current else (HISTORICAL_BASE, HISTORICAL_BASE_TREE)
+    held = current and isinstance(hosted["deciding"], dict) and hosted["deciding"].get("base") == BASE
+    source_base = FIXTURE_SOURCE if current else HISTORICAL_BASE
+    base, base_tree = (BASE if held else source_base), (BASE_TREE if current else HISTORICAL_BASE_TREE)
+    file_selector = (isinstance(expected["deciding"], dict)
+                     and expected["deciding"].get("selector") in ("credential-file", "private-file"))
     fields = {
             "approved_head", "base_tree", "snapshot_tree", "source_sha256", "payload_sha256",
             "shape_sha256", "toolchain_manifest_sha256", "run_id", "attempt"}
@@ -90,7 +135,9 @@ def evaluate(observed, expected, hosted, approval, *, deciding_custody=None):
             or approval["toolchain_manifest_sha256"] is not None
             and not exact_hex(approval["toolchain_manifest_sha256"], 64)
             or not positive_decimal(approval["run_id"]) or not positive_decimal(approval["attempt"])
-            or current and (not exact_hex(approval["checkout_tree"], 40) or approval["shape_sha256"] is not None
+            or held and (approval["attempt"] != "1" or (approval["shape_sha256"] is not None) != file_selector)
+            or current and (not exact_hex(approval["checkout_tree"], 40)
+                            or not held and approval["shape_sha256"] is not None
                             or approval["custody_open_sha256"] is not None
                             and not exact_hex(approval["custody_open_sha256"], 64))):
         raise CompareError("unqualified controller approval")
@@ -117,6 +164,11 @@ def evaluate(observed, expected, hosted, approval, *, deciding_custody=None):
                 or current and (job.get("checkout_tree") != approval["checkout_tree"]
                                 or independent.get("checkout_tree") != approval["checkout_tree"])):
             raise CompareError("unqualified hosted provenance")
+        if held and (job["pull_request"] != "311" or job.get("checkout_evidence") != {
+            "checkout_sha": job["checkout"], "event_checkout_sha": job["checkout"],
+            "checkout_tree": approval["checkout_tree"], "checkout_parents": [base, approval["approved_head"]],
+        }):
+            raise CompareError("runner checkout differs from the held merge identity")
         if (any(job.get(key) != independent.get(key) for key in (
                 "repository", "pull_request", "base", "head", "checkout", "run_id", "attempt", "image_version"))
                 or independent.get("selector") != custody.get("selector")
@@ -127,7 +179,7 @@ def evaluate(observed, expected, hosted, approval, *, deciding_custody=None):
                 or item.get("source_sha256") != approval["source_sha256"]
                 or custody.get("source_sha256") != approval["source_sha256"]):
             raise CompareError("source snapshot differs from controller approval")
-        snapshot_sha = sha256(stable_json({"base": base, "base_tree": base_tree,
+        snapshot_sha = sha256(stable_json({"base": source_base, "base_tree": base_tree,
                                           "tree": approval["snapshot_tree"],
                                           "delta_sha256": approval["source_sha256"]})).hexdigest()
         if trial.get("snapshot_sha256") != snapshot_sha:
@@ -173,7 +225,8 @@ def evaluate(observed, expected, hosted, approval, *, deciding_custody=None):
                 or not isinstance(custody.get("selector"), str) or custody["selector"] not in SELECTOR_OP
                 or not isinstance(custody.get("target"), str) or custody["target"] not in TARGET_ARCH
                 or trial.get("operation") != SELECTOR_OP[custody["selector"]]
-                or current and trial.get("operation") != "variable"):
+                or current and not held and trial.get("operation") != "variable"
+                or held and custody["selector"] not in HOSTED_SELECTORS):
             raise CompareError("unqualified selector or call site")
         if (not exact_hex(custody.get("run"), 20)
                 or not all(exact_hex(custody.get(key), 64) for key in (
@@ -199,20 +252,26 @@ def evaluate(observed, expected, hosted, approval, *, deciding_custody=None):
             or len({expected[phase]["protected_sha256"] for phase in PHASES}) != 3):
         raise CompareError("phase image, source, toolchain or fixture identity differs")
     variable_receipts = None
+    file_receipts = True
     if current:
         admitted = {expected[phase]["admitted_sha256"] for phase in PHASES}
         protected = {expected[phase]["protected_sha256"] for phase in PHASES}
-        variable_receipts = (
+        custody_verified = (
             not (admitted & protected)
             and len({expected[phase]["run"] for phase in PHASES}) == 3
-            and verify_custody(deciding_custody, expected["deciding"], hosted["deciding"], approval)
-            and all(verify_variable_evidence(observed[phase], expected[phase], phase) for phase in PHASES))
+            and verify_custody(deciding_custody, expected["deciding"], hosted["deciding"], approval))
+        if held and file_selector:
+            file_receipts = custody_verified and all(verify_file_controls(observed[phase], expected[phase])
+                                                     for phase in PHASES)
+        else:
+            variable_receipts = custody_verified and all(
+                verify_variable_evidence(observed[phase], expected[phase], phase) for phase in PHASES)
     try:
         verdict = compare_trials(bound, {phase: expected[phase]["admitted_sha256"] for phase in PHASES},
                                  expected["deciding"]["protected_sha256"], variable_receipts=variable_receipts)
     except MiriError as error:
         raise CompareError(str(error)) from error
-    if approval["toolchain_manifest_sha256"] is None:
+    if approval["toolchain_manifest_sha256"] is None or not file_receipts:
         verdict = "MISSING"
     return {"selector": expected["deciding"]["selector"], "target": expected["deciding"]["target"],
             "runs": {phase: expected[phase]["run"] for phase in PHASES}, "verdict": verdict,

@@ -13,7 +13,7 @@ import stat
 import subprocess
 
 from fixtures import marker, read_json, stable_json, write_new
-from miri_records import SELECTOR_OP, TARGET_ARCH
+from miri_records import HOSTED_SELECTORS, TARGET_ARCH
 
 
 SELECTION = ("run", "selector", "target", "phase", "argument_sha256", "challenge_sha256",
@@ -60,7 +60,7 @@ def verify_custody(receipt, expected, hosted, approval):
 def inspect_custody(repository, expected, protected, checkout_tree):
     if (not isinstance(expected, dict) or not all(key in expected for key in SELECTION)
             or expected["phase"] != "deciding"
-            or expected["selector"] not in {selector for selector, operation in SELECTOR_OP.items() if operation == "variable"}
+            or expected["selector"] not in HOSTED_SELECTORS
             or expected["target"] not in TARGET_ARCH
             or not isinstance(expected["run"], str) or not re.fullmatch(r"[0-9a-f]{20}", expected["run"])
             or not isinstance(checkout_tree, str) or not re.fullmatch(r"[0-9a-f]{40}", checkout_tree)

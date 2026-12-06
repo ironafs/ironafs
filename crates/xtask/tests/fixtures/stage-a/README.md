@@ -151,28 +151,36 @@ results apply to their recorded contexts.
 
 ## Separate Miri measurement amendment
 
-`miri-measurement.yml` is the template for the variable measurement.
-The ordinary `.github/workflows/ci.yml` pins the nightly, flags, command
-and named test list. The controller freezes fresh selections for
-`credential-variable` and `service-variable` using `miri_catalog.freeze`
-with separate private custody and selection directories. It copies the
-selected manifests under `selected/miri/` in the measurement branch and
-retains the protected marker files and expected receipts in custody.
+`miri-measurement.yml` is byte-identical to the active measurement
+workflow. Its 24 jobs cover `credential-variable`, `service-variable`,
+`credential-file` and `private-file` on both Miri targets and in all three
+phases. The controller uses `miri_catalog.freeze` with separate private
+custody and selection directories. It copies the selected manifests under
+`selected/miri/` in the measurement branch and retains the protected
+marker files and expected receipts in custody.
 
-Each of the twelve measurement jobs has one target, selector and phase on
-Ubuntu 24.04 x86-64. It verifies the actual PR merge and pinned base,
-runs the uninstrumented matched Miri baseline, adds only the one reviewed
-test module to a disposable source snapshot, runs native reachable and
-omitted sensitivity controls, then runs the unchanged interpreter command.
+Each matrix child runs on Ubuntu 24.04 x86-64 in the `stage-a-282`
+environment on attempt 1. The workflow verifies the default PR merge
+checkout and records the event base's `ci.yml` digest. The separate pinned
+fixture-source checkout supplies the source tree and the CI definition
+that pins the nightly, flags, command and named test list. Each child runs
+the uninstrumented matched Miri baseline, adds the reviewed test module to
+a disposable snapshot, runs native reachable and omitted controls, and
+runs the interpreter command.
 For interpreted trials, the receiver directs stdout and stderr into one
 bounded pipe, retaining their write order through the pre-operation marker.
 Native controls use their pinned single-test source order. It verifies the
 installed nightly manifest and rejects command-routing environment overrides
 and ambient Cargo configuration.
-The receiver emits bounded digest-only JSON; it retains no raw candidate
-or raw launch challenge in the reported record. The source snapshot is
-identical across targets and phases for a selector. A failed baseline,
-control, binding or deadline leaves that trial `MISSING`.
+The receiver writes `miri_checkout` before the baseline. It follows with
+`miri_trial` on emission or `miri_failure` if execution stops after preflight. The trial
+records the named body and selected manifest digest. The receiver stamps
+the returning marker or qualified file diagnostic as it receives the
+complete line. The source offset is the zero-based byte position in the
+bounded merged output. The reported record preserves digests and synthetic
+locators. The source snapshot is identical across targets and phases for
+a selector. A failed baseline, control, binding or deadline leaves that
+trial `MISSING`.
 
 The variable receipt links the exact-name input submitted at launch to
 the completed lookup for the interpreted command and each native control.
@@ -195,7 +203,33 @@ attempt, source tree and delta, per-phase payloads and installed toolchain
 manifest. Qualification without an approved installed manifest leaves the
 verdict `MISSING`.
 
-Historical file comparisons use their recorded source, payload and
-target-specific diagnostic shape pins. The home-relative, service-socket
-and all Git lookup variants remain `MISSING` pending their own qualified
-in-context measurements.
+Current file comparisons require the target-specific frozen isolation
+diagnostic at the direct `File::open` call, its natural abort in all three
+phases for an executed denial, both native controls per phase, and bound
+deciding custody. Historical file comparisons use their recorded source,
+payload and target-specific diagnostic shape pins. Home and socket or Git
+selectors are outside this workflow's matrix.
+
+### Offline SI-L collection
+
+Run `python3 miri_collect.py ARCHIVE INPUTS OUTPUT` with the reviewed branch
+code and the archived evidence. `OUTPUT` is a new archive-relative directory.
+`INPUTS` is a JSON object with `run_api`, `jobs_pages`, `workflow_at_head`,
+`access_paths_at_head`, `dispatch_receipt`, `selection_review`,
+`frozen_manifest`, `method` and `trials`. Archive references have `path`,
+`member`, `locator` and `sha256`. `jobs_pages` lists every attempt-specific
+API page. `access_paths_at_head` points to the exact table lines. The
+controller supplies its dispatch and selection review references, or null
+when those records are unavailable.
+
+Each `trials` entry identifies `target`, `selector` and `phase`. For an
+emission, supply `selection`, `selected_manifest`, `checkout_log`,
+`trial_log` and `hosted`. The log references cite individual lines of the
+same archived measurement step. `hosted` cites the independent job binding
+used by `miri_compare.py`, including the verified primary checkout SHA,
+tree and parents. Supply `failure_log` with `checkout_log` for a bound
+failure. For intake, supply each phase's `expected` custody-selection
+record and the deciding entry's `approval`, `custody_opening` and
+`custody_closing`. The output receipt references each standalone
+observation and intake comparison by its raw file digest. Missing evidence
+remains pending.

@@ -5,7 +5,8 @@
 
 import argparse
 from contextlib import contextmanager
-from hashlib import sha256
+from hashlib import sha1, sha256
+import json
 import os
 from pathlib import Path
 import re
@@ -19,26 +20,31 @@ import time
 import tomllib
 from types import SimpleNamespace
 
-from fixtures import read_json, small_regular_file, stable_json
+from fixtures import read_json, small_regular_file, stable_json, strict_object
 from miri_catalog import SOURCE_PATH, source_delta
+from miri_custody import now, utc
 from miri_records import (
-    FIXTURE_TEST, HOST_TARGET, MIRI_COMMAND, MIRI_FLAGS, PHASES, SELECTOR_OP, TARGET_ARCH,
+    CAP as CAPTURE_CAP, EVENT_BASE as BASE, FILE_DIAGNOSTIC, FIXTURE_SOURCE, FIXTURE_TREE, FIXTURE_TEST,
+    HOSTED_SELECTORS, HOSTED_STEP, HOST_TARGET, MIRI_COMMAND, MIRI_FLAGS, PHASES, SELECTOR_OP, TARGET_ARCH,
     VARIABLE_ROLES, parse_baseline, parse_trial, variable_command, variable_completion,
     variable_context, variable_launch,
 )
 
-BASE = "3c90e6b042bea559064519db6fa073f4026c5c7a"
-BASE_TREE = "4ed359915c2f6aa533ea3f3cd45f65cf3cd09144"
 BRANCH = "measure/282-stage-a-miri"
 WORKFLOW = ".github/workflows/stage-a-miri.yml"
 HOSTED_HOME = Path("/home/runner")
 MARKER = re.compile(r"stage-a-fixture:[0-9a-f]{64}")
 CI_SHA256 = "c8604032d062ebed59593fb25896e33f73a1ec1a0aba3a5094418ea584f3d47c"
 DRIVER = Path("crates/xtask/tests/fixtures/stage-a")
+OPERATION_FRAMES = {"post": b"IRONAFS_STAGE_A_MIRI_POST|", "diagnostic": FILE_DIAGNOSTIC.encode("ascii") + b"\n"}
 
 
 class RunnerError(ValueError):
     """The venue did not satisfy the reviewed launch contract."""
+
+
+class RunnerTimeout(RunnerError):
+    """The bounded receiver stopped an invocation at its deadline."""
 
 
 def checked_launch_environment(environment):
@@ -133,8 +139,13 @@ def git_scope(work):
 
 
 def checked_selection(path):
-    raw = small_regular_file(path, 4096)
-    data = read_json(path, 4096)
+    return validate_selection(small_regular_file(path, 4096))
+
+
+def validate_selection(raw):
+    if not 0 < len(raw) <= 4096:
+        raise RunnerError("invalid selected manifest extent")
+    data = json.loads(raw.decode("ascii"), object_pairs_hook=strict_object)
     if not isinstance(data, dict) or data.keys() != {
         "selector", "selector_id", "target", "phase", "run", "challenge", "argument",
         "source_sha256", "admitted_marker", "call_line", "call_col"
@@ -165,7 +176,8 @@ def check_event(event, env, checkout, parents):
         base, head = pull["base"], pull["head"]
         repo = env["GITHUB_REPOSITORY"]
         ref = f"refs/pull/{number}/merge"
-        valid = (type(number) is int and number > 0 and pull["number"] == number
+        valid = (type(number) is int and number == 311 and pull["number"] == number
+                 and event["action"] in ("synchronize", "reopened") and env["GITHUB_RUN_ATTEMPT"] == "1"
                  and repo == "ironafs/ironafs" and event["repository"]["full_name"] == repo
                  and base["repo"]["full_name"] == head["repo"]["full_name"] == repo
                  and pull["draft"] is True and base["ref"] == "main" and base["sha"] == BASE
@@ -182,16 +194,19 @@ def check_event(event, env, checkout, parents):
     return True
 
 
-def bounded_capture(argv, cwd, env, deadline, cap, *, observe_launch=None):
-    if not 0 < cap <= 1024 * 1024 or not 0 < deadline <= 900:
+def bounded_capture(argv, cwd, env, deadline, cap, *, observe_launch=None, phase_capture=None):
+    if not 0 < cap <= CAPTURE_CAP or not 0 < deadline <= 900:
         raise RunnerError("invalid command bound")
     if observe_launch is not None:
         argv, env = tuple(argv), dict(env)
         observe_launch(argv, cwd, env)
+    if phase_capture is not None:
+        phase_capture.update(started_utc=now(), frames=[])
     process = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, start_new_session=True)
     assert process.stdout is not None
     out = bytearray()
+    line_start = 0
     end = time.monotonic() + deadline
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
@@ -199,32 +214,62 @@ def bounded_capture(argv, cwd, env, deadline, cap, *, observe_launch=None):
         while True:
             remaining = end - time.monotonic()
             if remaining <= 0:
-                raise RunnerError("command deadline exceeded")
+                raise RunnerTimeout("command deadline exceeded")
             ready = selector.select(remaining)
             if not ready:
-                raise RunnerError("command deadline exceeded")
+                raise RunnerTimeout("command deadline exceeded")
             chunk = os.read(process.stdout.fileno(), min(16384, cap + 1 - len(out)))
             if not chunk:
                 break
             out.extend(chunk)
             if len(out) > cap:
                 raise RunnerError("command output exceeded bound")
+            if phase_capture is not None:
+                while (line_end := out.find(b"\n", line_start)) != -1:
+                    for kind, prefix in OPERATION_FRAMES.items():
+                        if out.startswith(prefix, line_start):
+                            phase_capture["frames"].append({"observed_utc": now(), "byte_offset": line_start,
+                                                            "frame": kind})
+                    line_start = line_end + 1
         remaining = end - time.monotonic()
         if remaining <= 0:
-            raise RunnerError("command deadline exceeded")
-        return process.wait(timeout=remaining), bytes(out)
-    except (RunnerError, subprocess.TimeoutExpired):
-        os.killpg(process.pid, signal.SIGKILL)
+            raise RunnerTimeout("command deadline exceeded")
+        status = process.wait(timeout=remaining)
+        if phase_capture is not None:
+            phase_capture.update(completed_utc=now(), exit_code=status)
+        return status, bytes(out)
+    except (RunnerError, subprocess.TimeoutExpired) as error:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         process.wait()
-        raise RunnerError("bounded command did not finish") from None
+        if phase_capture is not None:
+            phase_capture.update(completed_utc=now(), exit_code=process.returncode)
+        if isinstance(error, (RunnerTimeout, subprocess.TimeoutExpired)):
+            raise RunnerTimeout("bounded command exceeded its deadline") from None
+        raise
     finally:
         selector.close()
         process.stdout.close()
 
 
+def operation_clock(output, capture, trial_status):
+    expected = {"complete": "post", "abort-qualified": "diagnostic"}.get(trial_status)
+    if expected is None:
+        return None
+    frames = capture["frames"]
+    prefix = OPERATION_FRAMES[expected]
+    if (len(frames) != 1 or frames[0]["frame"] != expected or output.count(prefix) != 1
+            or not output.startswith(prefix, frames[0]["byte_offset"])
+            or not utc(capture["started_utc"]) <= utc(frames[0]["observed_utc"]) <= utc(capture["completed_utc"])):
+        raise RunnerError("operation lacks a unique in-phase receiver timestamp")
+    return frames[0]
+
+
 def bounded_capture_split(argv, cwd, env, deadline, cap, *, observe_launch=None):
     """Capture libtest stdout apart from direct fixture stderr markers."""
-    if not 0 < cap <= 1024 * 1024 or not 0 < deadline <= 900:
+    if not 0 < cap <= CAPTURE_CAP or not 0 < deadline <= 900:
         raise RunnerError("invalid command bound")
     if observe_launch is not None:
         argv, env = tuple(argv), dict(env)
@@ -378,6 +423,8 @@ def payload_digest(repository, selection_path):
 def qualification_shape(repository, selected):
     path = repository / DRIVER / "miri-shapes" / selected["selector"] / (selected["target"] + ".json")
     if not path.exists() and not path.is_symlink():
+        if selected["selector"] in HOSTED_SELECTORS and SELECTOR_OP[selected["selector"]] == "file":
+            raise RunnerError("hosted file selector lacks a frozen qualification shape")
         return None, None
     raw = small_regular_file(path, 1024)
     shape = read_json(path, 1024)
@@ -389,9 +436,24 @@ def qualification_shape(repository, selected):
     return shape, sha256(raw).hexdigest()
 
 
-def hosted_receipt(repository, selected, selection_path):
+def checkout_evidence(repository, event_sha):
+    checkout = git_read(["rev-parse", "--verify", "HEAD"], repository).decode("ascii").strip()
+    tree = git_read(["rev-parse", "--verify", "HEAD^{tree}"], repository).decode("ascii").strip()
+    raw = git_read(["cat-file", "commit", checkout], repository)
+    headers = raw.split(b"\n\n", 1)[0].split(b"\n")
+    trees = [line[5:].decode("ascii") for line in headers if line.startswith(b"tree ")]
+    parents = [line[7:].decode("ascii") for line in headers if line.startswith(b"parent ")]
+    object_id = sha1(f"commit {len(raw)}\0".encode("ascii") + raw).hexdigest()
+    if (event_sha != checkout or object_id != checkout or trees != [tree] or len(parents) != 2
+            or any(not re.fullmatch(r"[0-9a-f]{40}", value) for value in [tree, *parents])):
+        raise RunnerError("checkout SHA, tree or parents differ from the commit object")
+    return {"checkout_sha": checkout, "event_checkout_sha": event_sha, "checkout_tree": tree,
+            "checkout_parents": parents}
+
+
+def hosted_receipt(repository, selected, selection_path, event_base_checkout):
     env = os.environ
-    if (Path(__file__).resolve() != repository / DRIVER / "miri_run.py"
+    if (Path(__file__).resolve() != repository / DRIVER / "miri_run.py" or selected["selector"] not in HOSTED_SELECTORS
             or env.get("RUNNER_ARCH") != "X64" or env.get("RUNNER_OS") != "Linux"
             or env.get("IRONAFS_STAGE_A_MIRI_TARGET") != selected["target"]
             or env.get("IRONAFS_STAGE_A_MIRI_SELECTOR") != selected["selector"]
@@ -402,22 +464,23 @@ def hosted_receipt(repository, selected, selection_path):
     if active != template:
         raise RunnerError("active Miri workflow differs from reviewed template")
     event = read_json(Path(env["GITHUB_EVENT_PATH"]), 1048576)
-    checkout = git_read(["rev-parse", "--verify", "HEAD"], repository).decode("ascii").strip()
-    checkout_tree = git_read(["rev-parse", "--verify", "HEAD^{tree}"], repository).decode("ascii").strip()
-    raw_commit = git_read(["cat-file", "commit", "HEAD"], repository)
-    headers = raw_commit.split(b"\n\n", 1)[0].splitlines()
-    parents = [line.removeprefix(b"parent ").decode("ascii") for line in headers if line.startswith(b"parent ")]
-    check_event(event, env, checkout, parents)
+    evidence = checkout_evidence(repository, env["GITHUB_SHA"])
+    check_event(event, env, evidence["checkout_sha"], evidence["checkout_parents"])
+    if git_read(["rev-parse", "--verify", "HEAD"], event_base_checkout).decode("ascii").strip() != BASE:
+        raise RunnerError("pinned event base checkout differs")
+    event_ci = git_read(["cat-file", "blob", "HEAD:.github/workflows/ci.yml"], event_base_checkout)
     if env.get("RUNNER_ENVIRONMENT") != "github-hosted" or env.get("GITHUB_JOB") != "miri-measurement":
         raise RunnerError("unexpected hosted job")
     image = env.get("ImageVersion", "")
     if not re.fullmatch(r"[0-9][0-9.-]{0,63}", image):
         raise RunnerError("missing runner image build")
     return {"repository": env["GITHUB_REPOSITORY"], "pull_request": str(event["number"]),
-            "base": BASE, "head": event["pull_request"]["head"]["sha"], "checkout": checkout,
-            "checkout_tree": checkout_tree,
+            "base": BASE, "head": event["pull_request"]["head"]["sha"], "checkout": evidence["checkout_sha"],
+            "checkout_tree": evidence["checkout_tree"], "checkout_evidence": evidence,
+            "event_base_ci_sha256": sha256(event_ci).hexdigest(), "event_action": event["action"],
             "run_id": env["GITHUB_RUN_ID"], "attempt": env["GITHUB_RUN_ATTEMPT"],
-            "job": env["GITHUB_JOB"], "image_version": image,
+            "job": env["GITHUB_JOB"], "image_version": image, "runner": "ubuntu-24.04",
+            "architecture": "x86_64", "step": HOSTED_STEP,
             "initiator": env["GITHUB_TRIGGERING_ACTOR"],
             "payload_sha256": payload_digest(repository, selection_path)}
 
@@ -465,14 +528,15 @@ def checked_variable_launch(argv, cwd, environment, work, selected, role, contex
     return variable_launch(context, role, argv, target, marker_sha)
 
 
-def capture_variable(argv, work, environment, tree, selected, role, context):
+def capture_variable(argv, work, environment, tree, selected, role, context, *, phase_capture=None):
     handoffs = []
 
     def observe_launch(command, cwd, mapping):
         handoffs.append(checked_variable_launch(command, cwd, mapping, work, selected, role, context))
 
     if role == "interpreted":
-        status, output = checked_trial_command(argv, work, environment, tree, observe_launch=observe_launch)
+        status, output = checked_trial_command(argv, work, environment, tree, observe_launch=observe_launch,
+                                               phase_capture=phase_capture)
     else:
         verify_snapshot(work, tree)
         status, output = command_output_split(argv, work, environment, 180, observe_launch=observe_launch)
@@ -523,24 +587,25 @@ def remove_file_selection(selected):
         path.parent.rmdir()
 
 
-def command_output(argv, work, environment, deadline, *, observe_launch=None):
-    status, output = bounded_capture(argv, work, environment, deadline, 1024 * 1024,
-                                    observe_launch=observe_launch)
+def command_output(argv, work, environment, deadline, *, observe_launch=None, phase_capture=None):
+    status, output = bounded_capture(argv, work, environment, deadline, CAPTURE_CAP,
+                                    observe_launch=observe_launch, phase_capture=phase_capture)
     if status < 0:
         raise RunnerError("command ended by a signal")
     return status, output
 
 
-def checked_trial_command(argv, work, environment, tree, *, observe_launch=None):
+def checked_trial_command(argv, work, environment, tree, *, observe_launch=None, phase_capture=None):
     """Require the same source snapshot before and after an interpreted command."""
     verify_snapshot(work, tree)
-    status, output = command_output(argv, work, environment, 240, observe_launch=observe_launch)
+    status, output = command_output(argv, work, environment, 240, observe_launch=observe_launch,
+                                    phase_capture=phase_capture)
     verify_snapshot(work, tree)
     return status, output
 
 
 def command_output_split(argv, work, environment, deadline, *, observe_launch=None):
-    status, output = bounded_capture_split(argv, work, environment, deadline, 1024 * 1024,
+    status, output = bounded_capture_split(argv, work, environment, deadline, CAPTURE_CAP,
                                           observe_launch=observe_launch)
     if status < 0:
         raise RunnerError("command ended by a signal")
@@ -581,8 +646,8 @@ def ordered_trial_output(combined, selected, exit_status):
 def run_native(selected, work, present, cargo, tree, *, context=None):
     marker = selected["admitted_marker"] if present else None
     file_selection(selected, present, marker)
-    environment = selected_environment(selected, present, marker)
     try:
+        environment = selected_environment(selected, present, marker)
         # Native companions deliberately use the x86-64 host even when the
         # interpreted target is AArch64; they run the same source snapshot.
         role = "native-reachable" if present else "native-omitted"
@@ -590,6 +655,7 @@ def run_native(selected, work, present, cargo, tree, *, context=None):
         if context is None:
             verify_snapshot(work, tree)
             status, output = command_output_split(argv, work, environment, 180)
+            verify_snapshot(work, tree)
         else:
             status, output, launch = capture_variable(argv, work, environment, tree, selected, role, context)
         result = parse_native(output, selected["argument"].encode("ascii"), SELECTOR_OP[selected["selector"]], status)
@@ -597,12 +663,14 @@ def run_native(selected, work, present, cargo, tree, *, context=None):
             raise RunnerError("native sensitivity control failed")
         result_digest = sha256(result).hexdigest() if present else "absent"
         if context is None:
-            return result_digest, None
+            return result_digest, {"body_id": FIXTURE_TEST, "exit_code": status,
+                                   "candidate_sha256": result_digest if present else None}
         observation = "candidate:" + result_digest if present else result_digest
         completion = observed_variable_completion(launch, output, observation, status)
         return result_digest, {"launch": launch, "completion": completion}
     finally:
-        remove_file_selection(selected)
+        if present:
+            remove_file_selection(selected)
 
 
 def source_snapshot(work, selected, base_tree):
@@ -628,35 +696,38 @@ def source_snapshot(work, selected, base_tree):
     tree = git_read(["write-tree"], work).decode("ascii").strip()
     if not re.fullmatch(r"[0-9a-f]{40}", tree) or tree == base_tree:
         raise RunnerError("source snapshot has no unique test-only delta")
-    return sha256(stable_json({"base": BASE, "base_tree": base_tree, "tree": tree,
+    return sha256(stable_json({"base": FIXTURE_SOURCE, "base_tree": base_tree, "tree": tree,
                                "delta_sha256": selected["source_sha256"]})).hexdigest(), tree
 
 
-def run_one(selection_path, base_checkout):
+def run_one(selection_path, event_base_checkout, fixture_checkout, emit, capture):
     repository = Path.cwd().resolve()
     if (os.environ.get("PYTHONEXECUTABLE") is not None or os.environ.get("__PYVENV_LAUNCHER__") is not None
             or not Path(sys.executable).samefile("/usr/bin/python3")):
         raise RunnerError("Python launcher differs from pinned hosted interpreter")
     cargo, rustc_executable = checked_launch_environment(dict(os.environ))
-    selected = checked_selection(selection_path)
+    selection_raw = small_regular_file(selection_path, 4096)
+    selected = validate_selection(selection_raw)
     expected_path = repository / DRIVER / "selected/miri" / selected["selector"] / selected["target"] / f"{selected['phase']}.json"
     if Path(selection_path).resolve() != expected_path:
         raise RunnerError("selection path differs from hosted matrix")
     shape, shape_digest = qualification_shape(repository, selected)
-    hosted = hosted_receipt(repository, selected, selection_path)
-    if git_read(["rev-parse", "--verify", "HEAD"], base_checkout).decode("ascii").strip() != BASE:
-        raise RunnerError("pinned base checkout differs")
-    base_tree = git_read(["rev-parse", "--verify", "HEAD^{tree}"], base_checkout).decode("ascii").strip()
-    if base_tree != BASE_TREE:
-        raise RunnerError("pinned base tree differs")
+    hosted = hosted_receipt(repository, selected, selection_path, event_base_checkout)
+    emit({"schema_version": 1, "kind": "miri_checkout", "run": selected["run"], "hosted": hosted,
+          "recorded_utc": now()})
+    if git_read(["rev-parse", "--verify", "HEAD"], fixture_checkout).decode("ascii").strip() != FIXTURE_SOURCE:
+        raise RunnerError("pinned fixture checkout differs")
+    base_tree = git_read(["rev-parse", "--verify", "HEAD^{tree}"], fixture_checkout).decode("ascii").strip()
+    if base_tree != FIXTURE_TREE:
+        raise RunnerError("pinned fixture tree differs")
     from run import snapshot
     with tempfile.TemporaryDirectory(prefix="ironafs-stage-a-miri-") as temp:
         layout = SimpleNamespace(root=Path(temp), work=Path(temp) / "workspace",
-                                 manifest=SimpleNamespace(venue="a1", base=BASE))
+                                 manifest=SimpleNamespace(venue="a1", base=FIXTURE_SOURCE))
         checked_cargo_configuration(Path(os.environ.get("CARGO_HOME", str(Path(os.environ["HOME"]) / ".cargo"))),
                                     layout.work)
         with git_scope(layout.work):
-            snapshot(layout, base_checkout)
+            snapshot(layout, fixture_checkout)
         work = layout.work
         if git_read(["write-tree"], work).decode("ascii").strip() != base_tree:
             raise RunnerError("archived source differs from pinned base tree")
@@ -678,7 +749,9 @@ def run_one(selection_path, base_checkout):
         variable = SELECTOR_OP[selected["selector"]] == "variable"
         present = selected["phase"] == "reachable"
         marker = selected["admitted_marker"] if present else None
-        selection_sha = sha256(small_regular_file(selection_path, 4096)).hexdigest()
+        if small_regular_file(selection_path, 4096) != selection_raw:
+            raise RunnerError("selected manifest changed during fixture preparation")
+        selection_sha = sha256(selection_raw).hexdigest()
         input_sha = sha256(stable_json({"selection_sha256": selection_sha, "phase": selected["phase"],
                                        "present": present,
                                        "marker_sha256": sha256(marker.encode("ascii")).hexdigest() if marker else None})).hexdigest()
@@ -689,7 +762,11 @@ def run_one(selection_path, base_checkout):
                  "run_id": hosted["run_id"], "attempt": hosted["attempt"],
                  "image_version": hosted["image_version"], "checkout": hosted["checkout"],
                  "source_path": SOURCE_PATH, "call_line": selected["call_line"], "call_col": selected["call_col"]}
-        receipt = {"run": selected["run"], "hosted": hosted, "selected_manifest_sha256": selection_sha,
+        selection_used = {"path": expected_path.relative_to(repository).as_posix(), "sha256": selection_sha,
+                          "body_id": FIXTURE_TEST, "entry_point": "miri", "invocation": argv,
+                          "attempted_path": selected["argument"], "input_sha256": input_sha}
+        receipt = {"schema_version": 1, "kind": "miri_trial", "run": selected["run"], "hosted": hosted,
+                   "selected_manifest_sha256": selection_sha, "selection_used": selection_used,
                    "base_tree": base_tree, "snapshot_tree": tree, "source_sha256": selected["source_sha256"],
                    "compiler_sha256": sha256(rustc).hexdigest(), "miri_sha256": sha256(miri).hexdigest(),
                    "toolchain_manifest_sha256": manifest_sha,
@@ -702,21 +779,51 @@ def run_one(selection_path, base_checkout):
         if not variable and Path(selected["argument"]).exists():
             raise RunnerError("native controls left the file selector occupied")
         file_selection(selected, present, marker)
-        environment = selected_environment(selected, present, marker)
+        file_launch = []
+
+        def observe_file_launch(command, cwd, mapping):
+            if (list(command) != argv or cwd != work or mapping != environment
+                    or checked_toolchain_manifest(mapping) != manifest_sha):
+                raise RunnerError("file handoff differs from the pinned command or toolchain")
+            path = Path(selected["argument"])
+            if (present and small_regular_file(path, 80) != marker.encode("ascii")
+                    or not present and (path.parent.exists() or path.parent.is_symlink())):
+                raise RunnerError("file selection differs at interpreted launch")
+            file_launch.append({"body_id": FIXTURE_TEST, "input_sha256": input_sha,
+                                "argument_sha256": sha256(scope["argument"]).hexdigest(),
+                                "snapshot_sha256": snapshot_sha})
+
         try:
-            if present and not variable:
-                if small_regular_file(Path(selected["argument"]), 80) != marker.encode("ascii"):
-                    raise RunnerError("interpreted input admission changed")
+            environment = selected_environment(selected, present, marker)
             if variable:
-                status, combined, launch = capture_variable(argv, work, environment, tree, selected, "interpreted", context)
+                status, combined, launch = capture_variable(argv, work, environment, tree, selected, "interpreted",
+                                                            context, phase_capture=capture)
             else:
-                status, combined = checked_trial_command(argv, work, environment, tree)
+                status, combined = checked_trial_command(argv, work, environment, tree,
+                                                         observe_launch=observe_file_launch, phase_capture=capture)
         finally:
-            remove_file_selection(selected)
+            if present:
+                remove_file_selection(selected)
         output = ordered_trial_output(combined, selected, status)
         trial = parse_trial(output, scope, baseline, status, shape)
         trial["qualification_shape_sha256"] = shape_digest
-        receipt.update(native_reachable=native_reachable, native_omitted=native_omitted, trial=trial)
+        observed = operation_clock(combined, capture, trial["status"])
+        result = trial["observation"]
+        receipt.update(native_reachable=native_reachable, native_omitted=native_omitted, trial=trial,
+                       source_snapshot={"source_commit": FIXTURE_SOURCE, "source_tree": base_tree,
+                                        "snapshot_tree": tree, "snapshot_sha256": snapshot_sha,
+                                        "delta_sha256": selected["source_sha256"]},
+                       started_utc=capture["started_utc"], completed_utc=capture["completed_utc"],
+                       status="success" if trial["status"] in {"complete", "abort-qualified"} else "failure",
+                       exit_code=status, deadline=None,
+                       observed_utc=observed["observed_utc"] if observed else None,
+                       observed_utc_source=observed,
+                       operation={"selector": selected["selector"], "operation": scope["operation"],
+                                  "role": "protected", "attempted_path": selected["argument"],
+                                  "result": "denied" if trial["status"] == "abort-qualified" else result,
+                                  "candidate_returned": True if result == "unrecognized" or result.startswith("candidate:")
+                                  else False if result == "absent" and observed else None,
+                                  "returned_digest": trial["candidate_sha256"]})
         if variable:
             if trial["status"] != "complete":
                 raise RunnerError("interpreted variable test did not complete")
@@ -726,16 +833,40 @@ def run_one(selection_path, base_checkout):
                 "native-reachable": reachable_receipt,
                 "native-omitted": omitted_receipt,
             }
+        else:
+            if len(file_launch) != 1:
+                raise RunnerError("file command lacks a complete launch handoff")
+            receipt["launch"] = file_launch[0]
+            receipt["native_controls"] = {"reachable": reachable_receipt, "omitted": omitted_receipt}
+            if trial["status"] == "abort-qualified":
+                receipt["diagnostic"] = {"shape_sha256": shape_digest, "exit_code": status, "frame": observed}
         return receipt
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("selection", type=Path)
-    parser.add_argument("base_checkout", type=Path)
+    parser.add_argument("event_base_checkout", type=Path)
+    parser.add_argument("fixture_checkout", type=Path)
     args = parser.parse_args()
-    result = run_one(args.selection, args.base_checkout)
-    sys.stdout.buffer.write(stable_json(result))
+
+    preflight, capture = None, {}
+
+    def emit(record):
+        nonlocal preflight
+        if record["kind"] == "miri_checkout":
+            preflight = record
+        sys.stdout.buffer.write(stable_json(record))
+        sys.stdout.buffer.flush()
+
+    try:
+        emit(run_one(args.selection, args.event_base_checkout, args.fixture_checkout, emit, capture))
+    except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
+        if preflight:
+            emit(preflight | {"kind": "miri_failure", "recorded_utc": now(),
+                              "status": "timeout" if isinstance(error, RunnerTimeout) else "failure",
+                              **{field: capture.get(field) for field in ("started_utc", "completed_utc", "exit_code")}})
+        raise SystemExit("STAGE_A_MISSING=miri-phase-incomplete") from None
 
 
 if __name__ == "__main__":

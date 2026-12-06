@@ -6,7 +6,7 @@ name: Stage A Miri measurement
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened]
+    types: [synchronize, reopened]
 
 permissions: {}
 
@@ -17,16 +17,19 @@ defaults:
 jobs:
   miri-measurement:
     if: >-
+      github.run_attempt == '1' &&
       github.event.pull_request.draft &&
+      github.event.pull_request.number == 311 &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.repo.full_name == github.repository &&
-      github.event.pull_request.base.sha == '3c90e6b042bea559064519db6fa073f4026c5c7a' &&
+      github.event.pull_request.base.sha == '5d2aa803f35bb7b0b4010e12c2d1032821d422b0' &&
       github.event.pull_request.head.ref == 'measure/282-stage-a-miri'
+    environment: stage-a-282
     strategy:
       fail-fast: false
       matrix:
         target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
-        selector: [credential-variable, service-variable]
+        selector: [credential-variable, service-variable, credential-file, private-file]
         phase: [reachable, omitted, deciding]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -51,8 +54,13 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .stage-a-event-base
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           ref: 3c90e6b042bea559064519db6fa073f4026c5c7a
-          path: .stage-a-base
+          path: .stage-a-fixture-source
           persist-credentials: false
       - name: Install the pinned nightly with Miri
         run: |
@@ -92,4 +100,4 @@ jobs:
           test -x /usr/bin/git
           /usr/bin/python3 -E -S -B crates/xtask/tests/fixtures/stage-a/miri_run.py \
             "crates/xtask/tests/fixtures/stage-a/selected/miri/$IRONAFS_STAGE_A_MIRI_SELECTOR/$IRONAFS_STAGE_A_MIRI_TARGET/$IRONAFS_STAGE_A_MIRI_PHASE.json" \
-            .stage-a-base
+            .stage-a-event-base .stage-a-fixture-source
