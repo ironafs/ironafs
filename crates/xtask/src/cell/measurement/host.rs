@@ -115,8 +115,8 @@ fn command_metadata<R: Run>(run: &mut Trace<R>, step: &Step, keys: &[&str]) -> R
     Ok(())
 }
 
-fn engine_info<R: Run>(run: &mut Trace<R>, engine: Engine, dry: bool) -> Result<(), Failure> {
-    let format = match engine {
+pub(super) fn engine_info<R: Run>(run: &mut Trace<R>, dry: bool) -> Result<(), Failure> {
+    let format = match run.engine {
         Engine::Docker => "{{.Client.Version}} {{.Server.Version}}",
         Engine::Podman => {
             "{{.Client.Version}} {{if .Server}}{{.Server.Version}}{{else}}{{.Client.Version}}{{end}}"
@@ -130,11 +130,11 @@ fn engine_info<R: Run>(run: &mut Trace<R>, engine: Engine, dry: bool) -> Result<
     if dry {
         return Err(missing("dry run: disposable engine operations skipped"));
     }
-    let (format, keys): (&str, &[_]) = match engine {
+    let (format, keys): (&str, &[_]) = match run.engine {
         Engine::Docker => (
             concat!(
                 "{{.DefaultRuntime}} {{.Driver}} {{.KernelVersion}} {{.Architecture}} ",
-                "bridge {{ $rootless := false }}",
+                "{{ $rootless := false }}",
                 "{{range .SecurityOptions}}{{if eq . \"name=rootless\"}}{{$rootless = true}}{{end}}{{end}}",
                 "{{if $rootless}}rootless{{else}}rootful{{end}}"
             ),
@@ -143,7 +143,6 @@ fn engine_info<R: Run>(run: &mut Trace<R>, engine: Engine, dry: bool) -> Result<
                 "image_store",
                 "engine_kernel",
                 "engine_arch",
-                "network_backend",
                 "engine_mode",
             ],
         ),
@@ -163,7 +162,12 @@ fn engine_info<R: Run>(run: &mut Trace<R>, engine: Engine, dry: bool) -> Result<
         run,
         &Step::new("engine venue fields", ["info", "--format", format]),
         keys,
-    )
+    )?;
+    // Docker info lists network plugins without exposing the network backend.
+    if run.engine == Engine::Docker {
+        run.note("network_backend", "unobserved")?;
+    }
+    Ok(())
 }
 
 fn local_connection(engine: Engine) -> bool {
@@ -191,12 +195,7 @@ fn full_run<R: Run>(
     let dir = RunDir::create_new(target, std::process::id())?;
     let mut state = State::with_staging(files::Disk);
     let handoff = target.join(format!("xtask-cell-handoff-{}", dir.id));
-    let handoff_record = target.join("handoff-id");
     let result = (|| {
-        File::create_new(&handoff_record)
-            .and_then(|mut file| file.write_all(dir.id.as_bytes()))
-            .map_err(Failure::io("record private handoff", &handoff_record))?;
-        run.note("handoff", "recorded create-new sibling of private state")?;
         state::private_dir_builder()
             .create(&handoff)
             .map_err(Failure::io("create private handoff", &handoff))?;
@@ -207,9 +206,7 @@ fn full_run<R: Run>(
     let teardown = state::teardown(run, &dir, &state);
     if teardown.is_ok() && run.handoff.is_some() {
         let remove = guard(&handoff, uid).and_then(|()| {
-            files::remove_dir(&handoff, Failure::io("remove private handoff", &handoff))?;
-            fs::remove_file(&handoff_record)
-                .map_err(Failure::io("remove handoff record", &handoff_record))
+            files::remove_dir(&handoff, Failure::io("remove private handoff", &handoff))
         });
         run.result("handoff_cleanup", remove.map(|()| Observation::Pass))?;
     }
@@ -287,13 +284,14 @@ pub(super) fn measure(evidence: &Path) -> Result<Decision, Failure> {
     };
     let mut run = Trace {
         run: runner,
+        engine,
         output: file,
         handoff: None,
         pulls: 0,
         observations: Vec::new(),
     };
     run.note("engine", engine.program())?;
-    let result = engine_info(&mut run, engine, dry).and_then(|()| {
+    let result = engine_info(&mut run, dry).and_then(|()| {
         let arch = native_arch().ok_or_else(|| missing("native pinned platform"))?;
         run.note("engine_venue", "local Linux, native platform requested")?;
         full_run(&mut run, &scratch, uid.trim(), arch)

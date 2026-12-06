@@ -114,6 +114,7 @@ fn receipts(log: &str, namespace: &str, probe: [Probe; 3]) -> (Observation, Vec<
 /// Emits only selected observations and controller-supplied command arguments.
 struct Trace<R> {
     run: R,
+    engine: Engine,
     output: File,
     handoff: Option<PathBuf>,
     pulls: usize,

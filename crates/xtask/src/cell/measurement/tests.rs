@@ -3,8 +3,133 @@
 
 //! The measurement decision table, replayed through the engine seam.
 
-use super::{Decision, Observation, Probe, classify, probe_receipts};
-use crate::cell::runtime::tests::{FakeRun, ok};
+use std::fs::{self, File};
+
+use super::host::engine_info;
+use super::installer::{Listener, stop};
+use super::{Decision, Observation, Probe, Trace, classify, probe_receipts};
+use crate::cell::runtime::Engine;
+use crate::cell::runtime::tests::{FakeRun, failed, ok};
+
+const CONTAINER_ID: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[test]
+fn listener_state_preserves_podman_started_at_exactly() {
+    const START: &str = "2026-12-06 13:22:04.971538678 -0800 PST";
+    let mut run = FakeRun::strict();
+    run.respond("inspect listener identity", |step| {
+        let output = step.args[3]
+            .to_str()
+            .unwrap()
+            .replace("{{.Id}}", CONTAINER_ID)
+            .replace("{{.State.Running}}", "true")
+            .replace("{{.RestartCount}}", "0")
+            .replace("{{.State.StartedAt}}", START)
+            .replace("{{.State.Pid}}", "321");
+        ok(format!("{output}\n").as_bytes())
+    });
+    assert_eq!(
+        Listener::state(&mut run, CONTAINER_ID),
+        Ok(format!("{CONTAINER_ID}|true|0|{START}|321"))
+    );
+}
+
+#[track_caller]
+fn trace_evidence<T>(
+    name: &str,
+    engine: Engine,
+    fake: FakeRun,
+    test: impl FnOnce(&mut Trace<FakeRun>) -> T,
+) -> (T, String) {
+    let dir =
+        crate::fixture::test_dir(&format!("cell-measure-{name}-{}", engine.program())).unwrap();
+    let path = dir.join("evidence");
+    let mut trace = Trace {
+        run: fake,
+        engine,
+        output: File::create(&path).unwrap(),
+        handoff: None,
+        pulls: 0,
+        observations: Vec::new(),
+    };
+    let result = test(&mut trace);
+    drop(trace);
+    let evidence = fs::read_to_string(&path).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    (result, evidence)
+}
+
+#[track_caller]
+fn stopped_top(engine: Engine, stderr: &str) -> Observation {
+    let mut run = FakeRun::strict();
+    run.script_ok(&["stop installer"]);
+    run.script("inspect stopped installer", ok(b"exited false false 0\n"));
+    run.script("top stopped installer", failed(1, stderr.as_bytes()));
+    trace_evidence("stopped-top", engine, run, |trace| {
+        stop(trace, CONTAINER_ID)
+    })
+    .0
+    .unwrap()
+}
+
+#[test]
+fn stopped_top_accepts_docker_message_only_on_docker() {
+    let message = format!("Error response from daemon: container {CONTAINER_ID} is not running\n");
+    assert_eq!(stopped_top(Engine::Docker, &message), Observation::Pass);
+    assert_eq!(stopped_top(Engine::Podman, &message), Observation::Missing);
+}
+
+#[test]
+fn stopped_top_accepts_podman_message_only_on_podman() {
+    let message = "Error: top can only be used on running containers\n";
+    assert_eq!(stopped_top(Engine::Docker, message), Observation::Missing);
+    assert_eq!(stopped_top(Engine::Podman, message), Observation::Pass);
+}
+
+#[test]
+fn stopped_top_requires_the_exact_engine_message() {
+    let docker = format!(" Error response from daemon: container {CONTAINER_ID} is not running\n");
+    assert_eq!(stopped_top(Engine::Docker, &docker), Observation::Missing);
+    assert_eq!(
+        stopped_top(
+            Engine::Podman,
+            "Error: top can only be used on running containers\nextra\n"
+        ),
+        Observation::Missing
+    );
+}
+
+#[test]
+fn engine_info_records_only_observed_network_backends() {
+    for (engine, output, expected) in [
+        (
+            Engine::Docker,
+            &b"runc overlay2 6.17.0 x86_64 rootful\n"[..],
+            "unobserved",
+        ),
+        (
+            Engine::Podman,
+            &b"crun overlay 6.17.0 amd64 netavark rootless\n"[..],
+            "netavark",
+        ),
+    ] {
+        let mut run = FakeRun::strict();
+        run.script("engine versions", ok(b"1.2.3 1.2.3\n"));
+        run.script("engine venue fields", ok(output));
+        let (result, evidence) = trace_evidence("network-backend", engine, run, |trace| {
+            engine_info(trace, false)
+        });
+        assert_eq!(result, Ok(()), "{engine:?}");
+        assert_eq!(
+            evidence
+                .lines()
+                .filter_map(|line| line.strip_prefix("network_backend="))
+                .collect::<Vec<_>>(),
+            [expected],
+            "{engine:?}"
+        );
+    }
+}
 
 fn receipts(log: &[u8], probe: [Probe; 3]) -> Observation {
     let mut run = FakeRun::strict();

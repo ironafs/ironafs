@@ -101,7 +101,7 @@ fn namespace(text: &str) -> bool {
         .is_some_and(|id| id.parse::<u64>().is_ok())
 }
 
-struct Listener {
+pub(super) struct Listener {
     id: String,
     start: String,
     namespace: String,
@@ -109,23 +109,28 @@ struct Listener {
 }
 
 impl Listener {
-    fn state(run: &mut impl Run, id: &str) -> Result<String, Failure> {
+    pub(super) fn state(run: &mut impl Run, id: &str) -> Result<String, Failure> {
         let output = inspect(
             run,
             "inspect listener identity",
             "container",
             id,
-            "{{.Id}} {{.State.Running}} {{.RestartCount}} {{.State.StartedAt}} {{.State.Pid}}",
+            "{{.Id}}|{{.State.Running}}|{{.RestartCount}}|{{.State.StartedAt}}|{{.State.Pid}}",
         )?;
-        let fields: Vec<_> = output.split_ascii_whitespace().collect();
+        // Podman prints StartedAt with spaces, including the time zone.
+        let identity = output.strip_suffix('\n').unwrap_or(&output);
+        let fields: Vec<_> = identity.split('|').collect();
         match fields.as_slice() {
             [found, "true", "0", start, pid]
                 if object_id(found) == Some(id)
                     && start.len() <= 64
-                    && start.bytes().all(|byte| b"0123456789-TZ:.".contains(&byte))
+                    && start.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                    && start
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b" .:+-".contains(&byte))
                     && pid.parse::<u32>().is_ok_and(|pid| pid != 0) =>
             {
-                Ok(fields.join(" "))
+                Ok(identity.to_owned())
             }
             _ => Err(missing("listener instance identity")),
         }
@@ -514,7 +519,7 @@ fn read_only_attempts<R: Run>(run: &mut Trace<R>, id: &str) -> Result<Observatio
 }
 
 /// Stops the idle container by immutable ID and checks the engine's stopped inventory.
-fn stop<R: Run>(run: &mut Trace<R>, id: &str) -> Result<Observation, Failure> {
+pub(super) fn stop<R: Run>(run: &mut Trace<R>, id: &str) -> Result<Observation, Failure> {
     run_step(
         run,
         &Step::new("stop installer", ["stop", "--time", "5", id]),
@@ -532,20 +537,30 @@ fn stop<R: Run>(run: &mut Trace<R>, id: &str) -> Result<Observation, Failure> {
                 "top stopped installer",
                 ["top", id, "-eo", "pid,uid"],
             ))?;
-            let stdout = String::from_utf8_lossy(&ran.stdout);
-            let stderr = String::from_utf8_lossy(&ran.stderr);
             if ran.success {
+                let stdout = String::from_utf8_lossy(&ran.stdout);
                 match stdout.trim() {
                     "" => Observation::Pass,
                     text if text.split_ascii_whitespace().eq(["PID", "UID"]) => Observation::Pass,
                     _ => Observation::Reject,
                 }
-            } else if stderr.trim()
-                == format!("Error response from daemon: container {id} is not running")
-            {
-                Observation::Pass
             } else {
-                Observation::Missing
+                let stderr = ran.stderr.strip_suffix(b"\n").unwrap_or(&ran.stderr);
+                let stopped = match run.engine {
+                    Engine::Docker => {
+                        stderr
+                            == format!("Error response from daemon: container {id} is not running")
+                                .as_bytes()
+                    }
+                    Engine::Podman => {
+                        stderr == b"Error: top can only be used on running containers"
+                    }
+                };
+                if stopped {
+                    Observation::Pass
+                } else {
+                    Observation::Missing
+                }
             }
         }
         _ if status.split_ascii_whitespace().nth(1) == Some("true") => Observation::Reject,

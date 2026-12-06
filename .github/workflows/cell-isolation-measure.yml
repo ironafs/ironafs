@@ -39,15 +39,21 @@ jobs:
       - name: Measure the disposable installers
         run: |
           export IRONAFS_CELL_MEASUREMENT_EVIDENCE="$GITHUB_WORKSPACE/$IRONAFS_CELL_MEASUREMENT_EVIDENCE"
-          cargo test --locked -p xtask --lib cell::measurement::measure_isolation -- --ignored --exact
+          status=0
+          cargo test --locked -p xtask --lib cell::measurement::measure_isolation -- --ignored --exact > cell-isolation.log 2>&1 || status=$?
+          cat cell-isolation.log
+          if [ -f "$IRONAFS_CELL_MEASUREMENT_EVIDENCE" ]; then
+            cat "$IRONAFS_CELL_MEASUREMENT_EVIDENCE"
+          fi
+          exit "$status"
       - name: Preserve evidence when the harness cannot start
         if: always()
         run: |
           if [ ! -s "$IRONAFS_CELL_MEASUREMENT_EVIDENCE" ]; then
             printf 'harness_revision=%s\nvenue=%s\ndecision=inconclusive\nmissing=harness did not start\n' \
-              "$GITHUB_SHA" "$IRONAFS_CELL_MEASUREMENT_VENUE" > "$IRONAFS_CELL_MEASUREMENT_EVIDENCE"
+              "$GITHUB_SHA" "$IRONAFS_CELL_MEASUREMENT_VENUE" | tee "$IRONAFS_CELL_MEASUREMENT_EVIDENCE"
           elif ! grep -q '^decision=' "$IRONAFS_CELL_MEASUREMENT_EVIDENCE"; then
-            printf 'decision=inconclusive\nmissing=harness did not finish\n' >> "$IRONAFS_CELL_MEASUREMENT_EVIDENCE"
+            printf 'decision=inconclusive\nmissing=harness did not finish\n' | tee -a "$IRONAFS_CELL_MEASUREMENT_EVIDENCE"
           fi
       - name: Upload the measurement evidence
         if: always()
