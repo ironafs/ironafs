@@ -764,9 +764,10 @@ encoding is the simulator's specification's.
        assumes an identifier pattern is a binding): it reads `name`,
        `mut name`, `ref name`, `ref mut name`, a `self` form, `_` and `()`,
        each from the pattern before the parameter's `:`, and resolves no
-       names, so an irrefutable path pattern (a constant, a static or a
-       unit struct) spelled `from` and in scope of the sampling
-       function's definition is read as a binding named `from`, and the
+       names, so an irrefutable path pattern (a constant or a unit
+       struct; a static cannot be a pattern) spelled `from` and in scope
+       of the sampling function's definition is read as a binding named
+       `from`, and the
        `from` position and the body's `from` are then not that parameter
        (a limit, below); crossed
        delimiters, such as `( [ ) ]`, which no matcher pairs; a call whose
@@ -833,8 +834,8 @@ encoding is the simulator's specification's.
        later than `now` passes both checks and would start a callback
        lifetime late (C26, point 2); review covers who builds a `Reply`.
        And it resolves no names: it assumes an identifier pattern before
-       a parameter's `:` is a binding, so a constant, a static or a unit
-       struct named `from` in scope of the sampling function's definition
+       a parameter's `:` is a binding, so a constant or a unit struct
+       named `from` in scope of the sampling function's definition
        makes its `from` parameter a constant pattern the check reads as
        the binding (the `non_upper_case_globals` lint warns on such a
        name; review covers it). The planted self-tests include a forged
