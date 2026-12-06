@@ -153,6 +153,53 @@ pub(crate) struct Scan {
     /// What the file's own imports bring into scope: each bound name with
     /// the path it stands for (`imports`).
     pub(crate) imports: Imports,
+    /// Every path the file names outside its `use` items, as written, and
+    /// whether it is called there (`path_uses`).
+    pub(crate) uses: Vec<PathUse>,
+}
+
+/// One path a file names: as written, and whether a `(` follows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PathUse {
+    pub(crate) path: String,
+    pub(crate) called: bool,
+    pub(crate) line: usize,
+}
+
+/// The paths a file names outside its `use` items: each run of
+/// identifiers joined by `::`, not itself after `::` or `.`.
+fn path_uses(tokens: &[Token]) -> Vec<PathUse> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(token) = tokens.get(at) {
+        if ident(Some(token)) == Some("use") && !token.raw {
+            at = tokens
+                .get(at..)
+                .unwrap_or_default()
+                .iter()
+                .position(|token| punct(Some(token)) == Some(';'))
+                .map_or(tokens.len(), |offset| at + offset + 1);
+            continue;
+        }
+        let after_path = at
+            .checked_sub(1)
+            .and_then(|before| tokens.get(before))
+            .is_some_and(|before| {
+                matches!(before.kind, TokenKind::PathSep) || punct(Some(before)) == Some('.')
+            });
+        match plain_path(tokens, at).filter(|_| !after_path) {
+            Some((path, end)) => {
+                found.push(PathUse {
+                    path,
+                    called: punct(tokens.get(end)) == Some('('),
+                    line: token.line,
+                });
+                at = end.max(at + 1);
+            }
+            None => at += 1,
+        }
+    }
+    found
 }
 
 /// The names a file's file-scope `use` items bind, each with the path it
@@ -449,6 +496,7 @@ pub(crate) fn scan(tokens: &[Token], place: Place) -> Scan {
     let root = place == Place::Root;
     let mut scan = Scan {
         imports: imports(tokens),
+        uses: path_uses(tokens),
         ..Scan::default()
     };
     let allowlist = if root { allowlist_range(tokens) } else { None };
@@ -771,7 +819,7 @@ fn impl_header(tokens: &[Token]) -> Option<(String, String)> {
 }
 
 /// The path of identifiers joined by `::` starting at `at`, and where it
-/// ends.
+/// ends: at the first token that does not continue it.
 fn plain_path(tokens: &[Token], mut at: usize) -> Option<(String, usize)> {
     let mut path = String::new();
     if matches!(
@@ -785,10 +833,13 @@ fn plain_path(tokens: &[Token], mut at: usize) -> Option<(String, usize)> {
         let word = ident(tokens.get(at)).filter(|word| *word != "for")?;
         path.push_str(word);
         at += 1;
-        if !matches!(
+        // A `::` followed by anything but a name (`::<T>`) ends the path
+        // before it.
+        let continues = matches!(
             tokens.get(at).map(|token| &token.kind),
             Some(TokenKind::PathSep)
-        ) {
+        ) && ident(tokens.get(at + 1)).is_some();
+        if !continues {
             return Some((path, at));
         }
         path.push_str("::");

@@ -450,3 +450,156 @@ fn module_paths_follow_the_crate_s_file_layout() {
     );
     assert_eq!(module_path(Path::new("src/../x.rs")), None);
 }
+
+fn recorded_code(id: &str) -> super::Code {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join("crates/ironafs-os/sites.json")).unwrap();
+    super::super::inventory::parse(&text)
+        .unwrap()
+        .rows
+        .into_iter()
+        .find(|row| row.id == id)
+        .and_then(|row| row.code)
+        .unwrap()
+}
+
+#[test]
+fn named_constants_and_types_need_the_record_s_abi_facts() {
+    use super::fact_problems;
+    let udp6 = adr_contract("linux-udp6");
+    let code = recorded_code("linux-udp6");
+    assert_eq!(fact_problems(&udp6, LINUX, &code), [] as [String; 0]);
+    let mut dropped = code.clone();
+    dropped.constants.retain(|name| name != "IPV6_V6ONLY");
+    dropped.structs.retain(|name| name != "sockaddr_in6");
+    assert_eq!(
+        fact_problems(&udp6, LINUX, &dropped),
+        [
+            "names the C constant `IPV6_V6ONLY` in `arg(setsockopt, 2, eq(IPV6_V6ONLY))`, which \
+             no ABI assertion of the row proves here (point 5)",
+            "names the C type `sockaddr_in6` in `pointee(bind, 1, type(sockaddr_in6))`, which no \
+             ABI assertion of the row proves here (point 5)",
+            "names the C type `sockaddr_in6` in `arg(bind, 2, eq(size_of(sockaddr_in6)))`, which \
+             no ABI assertion of the row proves here (point 5)",
+        ]
+    );
+    let fdpass = adr_contract("linux-fdpass");
+    let mut code = recorded_code("linux-fdpass");
+    assert_eq!(fact_problems(&fdpass, LINUX, &code), [] as [String; 0]);
+    code.qualified.clear();
+    code.constants.retain(|name| name != "MSG_CTRUNC");
+    let found = fact_problems(&fdpass, LINUX, &code);
+    assert!(
+        found.iter().any(|problem| problem.starts_with(
+            "names `SCM_PIDFD` in `qualified_abi_name(SCM_PIDFD, sheet14)`, which the record \
+             does not qualify"
+        )),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|problem| problem.starts_with(
+            "names the C constant `MSG_CTRUNC` in `abi_names(SOL_SOCKET, SCM_RIGHTS, MSG_CTRUNC)`"
+        )),
+        "{found:?}"
+    );
+}
+
+const WIPE: &str = "use core::sync::atomic::{Ordering, compiler_fence};\n\
+     pub fn wipe(buffer: &mut [u8]) {\n\
+         for byte in buffer.iter_mut() { zero(byte); }\n\
+         compiler_fence(Ordering::SeqCst);\n\
+     }\n";
+
+#[test]
+fn a_safe_call_is_called_and_never_escapes() {
+    use super::safe_call_problems;
+    let contract = adr_contract("mem-wipe");
+    let check = |source: &str| {
+        let scanned = read(source);
+        safe_call_problems(
+            &contract,
+            MACOS,
+            &[(Path::new("src/mem_wipe.rs"), &scanned)],
+        )
+    };
+    assert_eq!(check(WIPE), [] as [String; 0]);
+    assert_eq!(
+        check(&planted(WIPE, "compiler_fence(Ordering::SeqCst);", "")),
+        ["never calls `core::sync::atomic::compiler_fence`, which \
+             `safe_call(core::sync::atomic::compiler_fence)` requires here"]
+    );
+    let escaped = planted(
+        WIPE,
+        "compiler_fence(Ordering::SeqCst);",
+        "let fence = compiler_fence;\nfence(Ordering::SeqCst);",
+    );
+    assert_eq!(
+        check(&escaped),
+        [
+            "names `core::sync::atomic::compiler_fence` without calling it, at \
+             src/mem_wipe.rs:4, so `safe_call(core::sync::atomic::compiler_fence)` cannot hold \
+             for that use",
+            "never calls `core::sync::atomic::compiler_fence`, which \
+             `safe_call(core::sync::atomic::compiler_fence)` requires here",
+        ]
+    );
+    // A same-named function of another path is not the fence.
+    let shadow = planted(
+        WIPE,
+        "use core::sync::atomic::{Ordering, compiler_fence};",
+        "use core::sync::atomic::Ordering;\nuse crate::fences::compiler_fence;",
+    );
+    assert_eq!(check(&shadow).len(), 1);
+}
+
+#[test]
+fn a_callback_fails_until_the_reader_can_find_one() {
+    let contract = Contract::read(&[
+        "`targets(windows)`".to_owned(),
+        "`decl(Query)`, `callback(crate::windows_dns::complete, system)`".to_owned(),
+        "`items(raw_dylib(\"Dnsapi.dll\"))`".to_owned(),
+        "`items(system, unsafe)`".to_owned(),
+        "`call(Query, 1)`".to_owned(),
+    ])
+    .unwrap();
+    assert_eq!(
+        super::callback_problems(&contract, WINDOWS),
+        [
+            "names `callback(crate::windows_dns::complete, system)`, which this check cannot \
+             establish: the site reader refuses foreign-callable function definitions"
+        ]
+    );
+}
+
+#[test]
+fn unchecked_lists_each_clause_not_yet_established_with_its_reason() {
+    use super::{EVIDENCE, OPERAND, ORIGIN, ROLE, SOURCE_RULE, unchecked};
+    let gaps = unchecked(&adr_contract("linux-udp6"), LINUX);
+    assert!(gaps.contains(&("proof(udp6_bound_and_owned)".to_owned(), EVIDENCE)));
+    assert!(gaps.contains(&("arg(socket, 0, eq(AF_INET6))".to_owned(), OPERAND)));
+    assert!(gaps.iter().any(|(clause, reason)| {
+        clause.starts_with("guarded_return(socket, at_least(0)) in adopt(") && *reason == ORIGIN
+    }));
+    assert!(
+        !gaps
+            .iter()
+            .any(|(clause, _)| clause.starts_with("decl(") || clause.starts_with("call(socket"))
+    );
+    let fdpass = unchecked(&adr_contract("linux-fdpass"), LINUX);
+    assert!(fdpass.iter().any(|(clause, reason)| {
+        clause.starts_with("reviewed(fdpass_message_and_adoption) in adopt(") && *reason == EVIDENCE
+    }));
+    let peer = unchecked(&adr_contract("linux-peercred"), LINUX);
+    assert!(peer.contains(&("call(getsockopt, stream_type, 1)".to_owned(), ROLE)));
+    let clock = unchecked(&adr_contract("linux-clock"), LINUX);
+    assert!(clock.contains(&("source_proof(clock_private_site)".to_owned(), SOURCE_RULE)));
+    // The prctl roles share one arity, which is checked, so it is no gap.
+    let nodump = unchecked(&adr_contract("unix-nodump"), LINUX);
+    assert!(
+        !nodump
+            .iter()
+            .any(|(clause, _)| clause.starts_with("arity(")),
+        "{nodump:?}"
+    );
+    assert!(nodump.contains(&("call(prctl, set_dumpable, 1)".to_owned(), ROLE)));
+}

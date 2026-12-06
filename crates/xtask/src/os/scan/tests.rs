@@ -485,3 +485,18 @@ fn scan_reads_the_names_a_file_s_imports_bind() {
     assert!(read("use super::*;\n", false).imports.opaque);
     assert!(read("use std::fs::File as Other;\n", false).imports.opaque);
 }
+
+#[test]
+fn scan_reads_the_paths_a_file_names_and_whether_each_is_called() {
+    let found = read(
+        "use core::sync::atomic::compiler_fence;\nfn f() { compiler_fence(o); let g = core::ptr::null::<u8>; x.compiler_fence(); }\n",
+        false,
+    );
+    let uses: Vec<(&str, bool)> = found
+        .uses
+        .iter()
+        .map(|usage| (usage.path.as_str(), usage.called))
+        .filter(|(path, _)| path.contains("fence") || path.contains("null"))
+        .collect();
+    assert_eq!(uses, [("compiler_fence", true), ("core::ptr::null", false)]);
+}

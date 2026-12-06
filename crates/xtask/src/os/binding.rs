@@ -26,8 +26,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
-use super::contract::{Clause, Column, Contract, Operand};
-use super::scan::{Imports, SiteKind};
+use super::contract::{Clause, Column, Contract, Operand, origins};
+use super::inventory::Code;
+use super::scan::{Imports, Scan, SiteKind};
 
 #[cfg(test)]
 mod tests;
@@ -444,4 +445,286 @@ fn module_path(file: &Path) -> Option<String> {
         parts.push(stem.to_owned());
     }
     Some(parts.join("::"))
+}
+
+/// The named C constants and types a row's restrictions and ABI-name
+/// clauses use, against the facts its record holds for the ABI check
+/// (point 5): each named constant among the constants `check-abi` asserts
+/// on every implemented target, each named C type among its structs and
+/// aliases, and each qualified name among its qualified constants.
+pub(crate) fn fact_problems(contract: &Contract, target: &str, code: &Code) -> Vec<String> {
+    let constants: BTreeSet<&str> = code
+        .constants
+        .iter()
+        .map(String::as_str)
+        .chain(code.expressions.iter().map(|(name, _)| name.as_str()))
+        .collect();
+    let types: BTreeSet<&str> = code
+        .structs
+        .iter()
+        .chain(&code.aliases)
+        .map(String::as_str)
+        .collect();
+    let mut found = Vec::new();
+    for clause in contract.on(Column::Foreign, target) {
+        let mut named = Names::default();
+        match clause.name.as_str() {
+            "abi_names" => named.constants.extend(names(&clause.operands)),
+            "qualified_abi_name" => {
+                if let Some(name) = clause.name_at(0) {
+                    named.constants.push(name);
+                    if !code.qualified.iter().any(|qualified| qualified == name) {
+                        found.push(format!(
+                            "names `{name}` in `{clause}`, which the record does not qualify for \
+                             the ABI check (`qualified`)"
+                        ));
+                    }
+                }
+            }
+            "arg" | "pointee" => {
+                if let Some(predicate) = clause.clause_at(2) {
+                    named.predicate(predicate);
+                }
+            }
+            _ => continue,
+        }
+        for name in named.constants {
+            if !constants.contains(name) {
+                found.push(format!(
+                    "names the C constant `{name}` in `{clause}`, which no ABI assertion of the \
+                     row proves here (point 5)"
+                ));
+            }
+        }
+        for name in named.types {
+            if !types.contains(name) {
+                found.push(format!(
+                    "names the C type `{name}` in `{clause}`, which no ABI assertion of the row \
+                     proves here (point 5)"
+                ));
+            }
+        }
+    }
+    found
+}
+
+/// Rust's primitive types, which a clause may name without a C fact.
+const PRIMITIVES: &[&str] = &[
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+];
+
+/// The C constants and types a predicate names: plain names, not paths
+/// (a path is a Rust item, such as `core::ffi::c_int`).
+#[derive(Default)]
+struct Names<'a> {
+    constants: Vec<&'a str>,
+    types: Vec<&'a str>,
+}
+
+impl<'a> Names<'a> {
+    fn predicate(&mut self, predicate: &'a Clause) {
+        match predicate.name.as_str() {
+            "eq" | "ne" => self.value(predicate.operands.first()),
+            "one_of" => {
+                for member in &predicate.operands {
+                    self.member(member);
+                }
+            }
+            "bits" => self.constants.extend(names(&predicate.operands)),
+            "type" => self.typed(predicate.name_at(0)),
+            "fields" => {
+                for value in predicate.operands.iter().skip(1).step_by(2) {
+                    self.member(value);
+                }
+            }
+            "every_field" => {
+                if let Some(inner) = predicate.clause_at(1) {
+                    self.predicate(inner);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn value(&mut self, value: Option<&'a Operand>) {
+        match value {
+            Some(Operand::Clause(size)) if size.name == "size_of" => self.typed(size.name_at(0)),
+            Some(other) => self.member(other),
+            None => {}
+        }
+    }
+
+    fn member(&mut self, member: &'a Operand) {
+        match member {
+            Operand::Name(name) if !name.contains("::") => self.constants.push(name),
+            Operand::Clause(inner) => self.predicate(inner),
+            _ => {}
+        }
+    }
+
+    fn typed(&mut self, name: Option<&'a str>) {
+        if let Some(name) = name.filter(|name| !name.contains("::") && !PRIMITIVES.contains(name)) {
+            self.types.push(name);
+        }
+    }
+}
+
+/// The plain names among `operands`.
+fn names(operands: &[Operand]) -> impl Iterator<Item = &str> {
+    operands.iter().filter_map(|operand| match operand {
+        Operand::Name(name) if !name.contains("::") => Some(name.as_str()),
+        _ => None,
+    })
+}
+
+/// Each `safe_call` of the row on `target` against the module's files
+/// the target compiles: the item is called there at least once, and
+/// named only to be called, so no use escapes as a function value. A
+/// declared item is matched by its name, a Rust item by its resolved path.
+pub(crate) fn safe_call_problems(
+    contract: &Contract,
+    target: &str,
+    files: &[(&Path, &Scan)],
+) -> Vec<String> {
+    let mut found = Vec::new();
+    for clause in contract.on(Column::Foreign, target) {
+        let Some(item) = clause.name_at(0).filter(|_| clause.name == "safe_call") else {
+            continue;
+        };
+        let declared = !item.contains("::");
+        let wanted = normal(item);
+        let mut calls = 0;
+        for (file, scan) in files {
+            for usage in &scan.uses {
+                let matches = if declared {
+                    usage.path.rsplit("::").next() == Some(item)
+                } else {
+                    resolve(&usage.path, file, &scan.imports).as_deref() == Some(wanted.as_str())
+                };
+                if !matches {
+                    continue;
+                }
+                if usage.called {
+                    calls += 1;
+                } else {
+                    found.push(format!(
+                        "names `{item}` without calling it, at {}:{}, so `{clause}` cannot hold \
+                         for that use",
+                        file.display(),
+                        usage.line
+                    ));
+                }
+            }
+        }
+        if calls == 0 {
+            found.push(format!(
+                "never calls `{item}`, which `{clause}` requires here"
+            ));
+        }
+    }
+    found
+}
+
+/// Each `callback` of the row on `target`: the site reader refuses every
+/// foreign-callable function definition (`scan::UNSAFE_ITEM`), so no
+/// callback the row names can yet be found, and an implemented row that
+/// names one fails here rather than passing unseen.
+pub(crate) fn callback_problems(contract: &Contract, target: &str) -> Vec<String> {
+    contract
+        .on(Column::Foreign, target)
+        .into_iter()
+        .filter(|clause| clause.name == "callback")
+        .map(|clause| {
+            format!(
+                "names `{clause}`, which this check cannot establish: the site reader refuses \
+                 foreign-callable function definitions"
+            )
+        })
+        .collect()
+}
+
+/// Why a clause of an implemented row is not yet checked.
+pub(crate) const EVIDENCE: &str = "evidence not yet checked";
+pub(crate) const SOURCE_RULE: &str = "source rule not yet checked";
+pub(crate) const OPERAND: &str = "operand predicate not yet checked";
+pub(crate) const ROLE: &str = "role assignment not yet checked";
+pub(crate) const ORIGIN: &str = "operand origin not yet checked";
+
+/// Whether a role's `arity` is one `arity_problems` checks: every role of
+/// its declaration has an `arity`, all with one count.
+fn role_arity_fixed(contract: &Contract, target: &str, arity: &Clause) -> bool {
+    let roles = contract.roles();
+    let Some(declaration) = arity
+        .name_at(0)
+        .and_then(|role| roles.get(role))
+        .and_then(|term| term.name_at(0))
+    else {
+        return false;
+    };
+    let role_names: Vec<&str> = roles
+        .iter()
+        .filter(|(_, term)| term.name == "call" && term.name_at(0) == Some(declaration))
+        .map(|(role, _)| *role)
+        .collect();
+    let arities: Vec<(&str, Option<u64>)> = contract
+        .on(Column::Foreign, target)
+        .into_iter()
+        .filter(|clause| clause.name == "arity")
+        .filter_map(|clause| clause.name_at(0).map(|name| (name, clause.number_at(1))))
+        .filter(|(name, _)| role_names.contains(name))
+        .collect();
+    let counts: BTreeSet<Option<u64>> = arities.iter().map(|(_, count)| *count).collect();
+    arities.len() == role_names.len() && counts.len() == 1
+}
+
+/// The clauses of the row on `target` this check does not yet establish,
+/// each with why: listed in `check-os`'s report as gaps, never counted as
+/// held.
+// TODO(#180): check the named obligations' evidence records (proof,
+// reviewed, consumer_scope), the automatic source rules, the operand
+// predicates, the role assignment and the operand origins.
+pub(crate) fn unchecked(contract: &Contract, target: &str) -> Vec<(String, &'static str)> {
+    let roles = contract.roles();
+    let mut found = Vec::new();
+    for clause in contract.on(Column::Targets, target) {
+        if clause.name == "consumer_scope" {
+            found.push((clause.to_string(), EVIDENCE));
+        }
+    }
+    for clause in contract.on(Column::Foreign, target) {
+        let reason = match clause.name.as_str() {
+            "proof" => EVIDENCE,
+            "source_proof" => SOURCE_RULE,
+            "arg" | "pointee" | "operand_type" => OPERAND,
+            "arity"
+                if clause
+                    .name_at(0)
+                    .is_some_and(|name| roles.contains_key(name)) =>
+            {
+                if role_arity_fixed(contract, target, clause) {
+                    continue;
+                }
+                ROLE
+            }
+            _ => continue,
+        };
+        found.push((clause.to_string(), reason));
+    }
+    for term in contract.on(Column::Counts, target) {
+        match term.name.as_str() {
+            "call" if term.operands.len() == 3 => found.push((term.to_string(), ROLE)),
+            "read" | "adopt" => {
+                for origin in term.clause_at(3).into_iter().flat_map(origins) {
+                    let reason = if origin.name == "reviewed" {
+                        EVIDENCE
+                    } else {
+                        ORIGIN
+                    };
+                    found.push((format!("{origin} in {term}"), reason));
+                }
+            }
+            _ => {}
+        }
+    }
+    found
 }

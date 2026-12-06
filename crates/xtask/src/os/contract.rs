@@ -656,7 +656,33 @@ impl Contract {
                 }
             }
         }
+        self.check_adoption_owners(problems);
         self.check_restriction_conflicts(problems);
+    }
+
+    /// Each `adopt` term's owning type is the type its method belongs to.
+    fn check_adoption_owners(&self, problems: &mut Vec<String>) {
+        for term in self.all_terms() {
+            if term.name != "adopt" {
+                continue;
+            }
+            let (Some(method), Some(owner)) = (term.name_at(0), term.name_at(2)) else {
+                continue;
+            };
+            let owner_base = owner.split('<').next().unwrap_or_default();
+            let method_type = method.rsplit_once("::").map_or("", |(path, _)| path);
+            let same = if owner_base.contains("::") {
+                owner_base == method_type
+            } else {
+                method_type.rsplit("::").next() == Some(owner_base)
+            };
+            if !same {
+                problems.push(format!(
+                    "{}: `{term}` adopts into `{owner}` with a method of `{method_type}`",
+                    Column::Counts.heading()
+                ));
+            }
+        }
     }
 
     /// Whether every declaration default that covers `name` makes it safe.
@@ -721,7 +747,7 @@ impl Contract {
 }
 
 /// The origins an origin clause stands for: `all_origins` expanded.
-fn origins(origin: &Clause) -> Vec<&Clause> {
+pub(crate) fn origins(origin: &Clause) -> Vec<&Clause> {
     if origin.name == "all_origins" {
         origin
             .operands

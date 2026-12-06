@@ -388,15 +388,22 @@ pub(crate) fn compare(
                 continue;
             };
             let sites = observed.get(row.id.as_str()).map_or(&[][..], Vec::as_slice);
-            violations.extend(
-                binding::problems(contract, target, sites)
-                    .into_iter()
-                    .map(|what| Violation::Binding {
-                        target: target.clone(),
-                        id: row.id.clone(),
-                        what,
-                    }),
-            );
+            let mut what = binding::problems(contract, target, sites);
+            what.extend(binding::callback_problems(contract, target));
+            if let Some(code) = &row.code {
+                what.extend(binding::fact_problems(contract, target, code));
+                let module: Vec<(&Path, &Scan)> = files
+                    .iter()
+                    .filter(|file| read.contains(&file.path) && in_module(&file.path, &code.module))
+                    .map(|file| (file.path.as_path(), &file.scan))
+                    .collect();
+                what.extend(binding::safe_call_problems(contract, target, &module));
+            }
+            violations.extend(what.into_iter().map(|what| Violation::Binding {
+                target: target.clone(),
+                id: row.id.clone(),
+                what,
+            }));
         }
         for (id, held) in &found {
             if id.ends_with(scan::STAND_IN) {
@@ -423,6 +430,29 @@ pub(crate) fn compare(
         }
     }
     violations
+}
+
+/// The clauses of the implemented rows this check does not yet establish,
+/// by row, clause and reason, with the targets each holds on: reported
+/// beside a passing result as gaps, never as held (`binding::unchecked`).
+pub(crate) fn unchecked(
+    inventory: &Inventory,
+    compiled: &Compiled,
+) -> BTreeMap<(String, String, &'static str), Vec<String>> {
+    let mut gaps: BTreeMap<(String, String, &'static str), Vec<String>> = BTreeMap::new();
+    for row in &inventory.rows {
+        let Ok(contract) = Contract::read(&row.columns) else {
+            continue;
+        };
+        for target in compiled.keys().filter(|target| row.implemented_on(target)) {
+            for (clause, reason) in binding::unchecked(&contract, target) {
+                gaps.entry((row.id.clone(), clause, reason))
+                    .or_default()
+                    .push(target.clone());
+            }
+        }
+    }
+    gaps
 }
 
 /// Why the crate root's glibc-only gates differ from the copy.
@@ -1265,6 +1295,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         .filter(|row| row.code.is_some())
         .map(|row| row.id.as_str())
         .collect();
+    let gaps = unchecked(&inventory, &compiled);
     writeln!(
         output,
         "check-os: no unsafe outside {CRATE}; {} rows in sites.json match ADR 0005's table; \
@@ -1278,7 +1309,34 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         compiled.keys().cloned().collect::<Vec<_>>().join(", "),
         unlisted.join(", ")
     )
-    .map_err(Error::io("report check-os"))
+    .map_err(Error::io("report check-os"))?;
+    report_gaps(&gaps, output)
+}
+
+/// Writes the gaps `unchecked` found: what the check has not established,
+/// so a passing run says what it does not prove.
+fn report_gaps(
+    gaps: &BTreeMap<(String, String, &'static str), Vec<String>>,
+    output: &mut impl Write,
+) -> Result<(), Error> {
+    if gaps.is_empty() {
+        return Ok(());
+    }
+    writeln!(
+        output,
+        "check-os: {} clauses of implemented rows are NOT yet checked (#180), not held:",
+        gaps.len()
+    )
+    .map_err(Error::io("report check-os"))?;
+    for ((id, clause, reason), targets) in gaps {
+        writeln!(
+            output,
+            "  {id}: `{clause}`: {reason}, on {}",
+            targets.join(", ")
+        )
+        .map_err(Error::io("report check-os"))?;
+    }
+    Ok(())
 }
 
 fn rules(violations: &[Violation]) -> Error {

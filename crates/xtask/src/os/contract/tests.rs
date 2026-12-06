@@ -351,6 +351,14 @@ const PLANTS: &[(&str, &str, usize, &str, &str, &str)] = &[
         "expected a name",
     ),
     (
+        "an adoption into a type other than its method's",
+        "linux-fdpass",
+        4,
+        "std::os::fd::OwnedFd, reviewed(",
+        "std::fs::File, reviewed(",
+        "adopts into `std::fs::File` with a method of `std::os::fd::OwnedFd`",
+    ),
+    (
         "a clause of another column",
         "linux-clock",
         2,

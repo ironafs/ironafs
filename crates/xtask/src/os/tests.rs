@@ -328,6 +328,7 @@ fn compare_binds_an_implemented_row_s_code_to_its_clauses() {
     for block in &mut code.blocks {
         "clock_settime".clone_into(&mut block.operation);
     }
+    code.constants = vec!["CLOCK_BOOTTIME".into(), "CLOCK_MONOTONIC".into()];
     let mut clock = row("linux-clock", true, Some(code));
     clock.columns = columns;
     let inventory = Inventory { rows: vec![clock] };
