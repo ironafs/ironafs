@@ -50,7 +50,6 @@ mod gaps;
 mod gate;
 pub(crate) mod grammar;
 pub(crate) mod inventory;
-mod operand;
 pub(crate) mod pin;
 mod resolve;
 pub(crate) mod scan;
@@ -69,7 +68,7 @@ use crate::rust_source;
 use crate::{Command, Error};
 use contract::Contract;
 use inventory::{Inventory, Row};
-use resolve::Modules;
+use resolve::{Class, Modules};
 use scan::{Scan, SiteKind};
 
 #[cfg(test)]
@@ -132,19 +131,25 @@ pub(crate) type Compiled = BTreeMap<String, BTreeSet<PathBuf>>;
 #[derive(Debug)]
 pub(crate) struct CrateFile {
     pub(crate) path: PathBuf,
-    /// Its source text, for what the tokens leave out (C string literals).
-    pub(crate) text: String,
     pub(crate) scan: Scan,
+    /// What the row grammar finds in it, reported if it is a row's file.
+    pub(crate) grammar: grammar::Checked,
 }
 
 impl CrateFile {
     /// The file at `path` (relative to the crate) holding `text`, read as
     /// the check reads every file of the crate: tokens, then sites by the
     /// place its path gives it.
-    pub(crate) fn read(path: PathBuf, text: String) -> Result<Self, rust_source::LexError> {
-        let tokens = rust_source::tokens_with_strings(&text)?;
+    pub(crate) fn read(path: PathBuf, text: &str) -> Result<Self, rust_source::LexError> {
+        let tokens = rust_source::tokens_with_strings(text)?;
         let scan = scan::scan(&tokens, scan::place_of(&path));
-        Ok(Self { path, text, scan })
+        let module = top_module(&path).unwrap_or_default();
+        let grammar = grammar::check(&tokens, &scan.facts, !scan.sites.is_empty(), &module);
+        Ok(Self {
+            path,
+            scan,
+            grammar,
+        })
     }
 }
 
@@ -348,6 +353,212 @@ pub(crate) fn in_module_directory(file: &Path, module: &str) -> bool {
     file.starts_with(Path::new("src").join(module))
 }
 
+/// The module a file of the crate sits in at the crate root's level:
+/// `src/<m>.rs` and every file under `src/<m>/` are in `<m>`.
+pub(crate) fn top_module(file: &Path) -> Option<String> {
+    let inside = file.strip_prefix("src").ok()?;
+    let first = inside.components().next()?.as_os_str().to_str()?;
+    Some(first.strip_suffix(".rs").unwrap_or(first).to_owned())
+}
+
+/// Whether `file` is a test file (a `tests.rs` or a file under a `tests`
+/// directory) or a Miri stand-in (`stand_in.rs`): never a row's file, and
+/// never compiled for an allowlisted target's library.
+fn test_or_stand_in(file: &Path) -> bool {
+    file.file_name()
+        .is_some_and(|name| name == "tests.rs" || name == "stand_in.rs")
+        || file.components().any(|part| part.as_os_str() == "tests")
+}
+
+/// The module of each row of the table: its recorded one, or for a row
+/// with no code its id with `-` read as `_`; with whether it has code.
+fn row_modules(inventory: &Inventory) -> BTreeMap<String, bool> {
+    inventory
+        .rows
+        .iter()
+        .map(|row| match &row.code {
+            Some(code) => (code.module.clone(), true),
+            None => (row.id.replace('-', "_"), false),
+        })
+        .fold(BTreeMap::new(), |mut modules, (module, coded)| {
+            *modules.entry(module).or_default() |= coded;
+            modules
+        })
+}
+
+/// What a target's rows are bound against: the target, the crate's files,
+/// those it compiles, and their modules.
+struct Bound<'a> {
+    target: &'a str,
+    files: &'a [CrateFile],
+    read: &'a BTreeSet<PathBuf>,
+    modules: &'a Modules<'a>,
+}
+
+/// The departures of each row implemented on the context's target from its
+/// clauses.
+fn row_bindings(
+    inventory: &Inventory,
+    contracts: &BTreeMap<&str, Result<Contract, Vec<String>>>,
+    observed: &BTreeMap<&str, Vec<binding::Observed<'_>>>,
+    context: &Bound<'_>,
+) -> Vec<Violation> {
+    let Bound {
+        target,
+        files,
+        read,
+        modules,
+    } = *context;
+    let mut violations = Vec::new();
+    for row in inventory
+        .rows
+        .iter()
+        .filter(|row| row.implemented_on(target))
+    {
+        let sites = observed.get(row.id.as_str()).map_or(&[][..], Vec::as_slice);
+        let what = match contracts.get(row.id.as_str()) {
+            Some(Ok(contract)) => {
+                clause_problems(row, contract, target, sites, files, read, modules)
+            }
+            Some(Err(problems)) => problems
+                .iter()
+                .map(|problem| format!("has clauses this check cannot read: {problem}"))
+                .collect(),
+            None => vec!["has no clauses this check can find".to_owned()],
+        };
+        violations.extend(what.into_iter().map(|what| Violation::Binding {
+            target: target.to_owned(),
+            id: row.id.clone(),
+            what,
+        }));
+    }
+    violations
+}
+
+/// The modules of the rows with no code, which no path may enter.
+fn closed_modules(row_modules: &BTreeMap<String, bool>) -> BTreeSet<String> {
+    row_modules
+        .iter()
+        .filter(|(_, coded)| !**coded)
+        .map(|(module, _)| module.clone())
+        .collect()
+}
+
+/// The row module `file` is a row's own file of, under the grammar: a
+/// file of a row with code, not a test or a stand-in.
+pub(crate) fn row_file(file: &Path, modules: &BTreeMap<String, bool>) -> Option<String> {
+    let module = top_module(file)?;
+    (modules.get(&module) == Some(&true) && !test_or_stand_in(file)).then_some(module)
+}
+
+/// The names and paths the grammar leaves to resolution, resolved on a
+/// target: a pattern's constant or constructor, an imported name in a
+/// pattern, an impl's trait.
+pub(crate) fn name_ref_problem(
+    modules: &Modules<'_>,
+    file: &Path,
+    name: &grammar::NameRef,
+) -> Option<&'static str> {
+    use grammar::{Def, Shape, Want};
+    use resolve::{Listed, Target};
+    let resolved = modules.resolve(&name.path, file);
+    let shape = resolved
+        .as_ref()
+        .ok()
+        .and_then(|resolved| match &resolved.target {
+            Target::Item { def, .. } => match def {
+                Def::Const => Some(Shape::Unit),
+                Def::Struct(shape) => Some(*shape),
+                _ => None,
+            },
+            Target::Variant(shape) => Some(*shape),
+            Target::External => match resolve::listed(&resolved.path) {
+                Some(Listed::Variant(shape)) => Some(shape),
+                _ => None,
+            },
+            Target::Module(_) | Target::Primitive => None,
+        });
+    match name.want {
+        Want::Trait => {
+            let listed = resolved
+                .ok()
+                .filter(|resolved| resolved.target == Target::External)
+                .and_then(|resolved| resolve::listed(&resolved.path));
+            (listed != Some(Listed::ImplTrait)).then_some(grammar::IMPL_TRAIT)
+        }
+        Want::Constant => (shape != Some(Shape::Unit)).then_some(grammar::PATTERN_KIND),
+        Want::Constructor => (shape != Some(Shape::Tuple)).then_some(grammar::PATTERN_KIND),
+        Want::Imported => {
+            let refused_kind = shape == Some(grammar::Shape::Tuple)
+                || matches!(
+                    &resolved,
+                    Ok(resolve::Resolved {
+                        target: Target::Item {
+                            def: Def::Static | Def::ExternStatic,
+                            ..
+                        },
+                        ..
+                    })
+                );
+            if shape == Some(Shape::Unit) {
+                None
+            } else if refused_kind {
+                Some(grammar::PATTERN_KIND)
+            } else {
+                Some(grammar::BINDING_SHADOWS)
+            }
+        }
+    }
+}
+
+/// The files `target` compiles, each a row's own file or a shared one,
+/// for resolution.
+fn target_modules<'a>(
+    target: &str,
+    files: &'a [CrateFile],
+    read: &BTreeSet<PathBuf>,
+    row_modules: &BTreeMap<String, bool>,
+    closed: &BTreeSet<String>,
+) -> Modules<'a> {
+    Modules::new(
+        target,
+        files
+            .iter()
+            .filter(|file| read.contains(&file.path))
+            .map(|file| {
+                let class = if row_file(&file.path, row_modules).is_some() {
+                    Class::Row
+                } else {
+                    Class::Shared
+                };
+                (file.path.as_path(), &file.scan.facts, class)
+            }),
+        closed.clone(),
+    )
+}
+
+/// The rules the names a target's row files leave to resolution break
+/// there (`name_ref_problem`), each with its file and line.
+fn name_rules(
+    modules: &Modules<'_>,
+    files: &[CrateFile],
+    read: &BTreeSet<PathBuf>,
+    row_modules: &BTreeMap<String, bool>,
+) -> Vec<(PathBuf, usize, &'static str)> {
+    let mut found = Vec::new();
+    for file in files
+        .iter()
+        .filter(|file| read.contains(&file.path) && row_file(&file.path, row_modules).is_some())
+    {
+        for name in &file.grammar.refs {
+            if let Some(what) = name_ref_problem(modules, &file.path, name) {
+                found.push((file.path.clone(), name.line, what));
+            }
+        }
+    }
+    found
+}
+
 /// Compares the crate's files with the copy, for each target in
 /// `compiled`, which maps a target to the files (relative to the crate)
 /// the compiler read for it.
@@ -357,12 +568,22 @@ pub(crate) fn compare(
     compiled: &BTreeMap<String, BTreeSet<PathBuf>>,
 ) -> Vec<Violation> {
     let mut violations = Vec::new();
+    let row_modules = row_modules(inventory);
+    let closed = closed_modules(&row_modules);
     for file in files {
-        violations.extend(file.scan.problems.iter().map(|problem| Violation::Rule {
-            file: file.path.clone(),
-            line: problem.line,
-            what: problem.what,
-        }));
+        // A row's own file is held to the grammar too.
+        let grammar = row_file(&file.path, &row_modules).map(|_| &file.grammar.problems);
+        violations.extend(
+            file.scan
+                .problems
+                .iter()
+                .chain(grammar.into_iter().flatten())
+                .map(|problem| Violation::Rule {
+                    file: file.path.clone(),
+                    line: problem.line,
+                    what: problem.what,
+                }),
+        );
         let compiled_somewhere = compiled.values().any(|set| set.contains(&file.path));
         violations.extend(site_violations(inventory, file, compiled_somewhere));
     }
@@ -377,6 +598,7 @@ pub(crate) fn compare(
         .iter()
         .map(|row| (row.id.as_str(), Contract::read(&row.columns)))
         .collect();
+    let mut resolved_rules: BTreeSet<(PathBuf, usize, &'static str)> = BTreeSet::new();
     for (target, read) in compiled {
         for path in read.iter().filter(|path| !scanned.contains(path)) {
             violations.push(Violation::NotScanned {
@@ -384,6 +606,8 @@ pub(crate) fn compare(
                 file: path.clone(),
             });
         }
+        let modules = target_modules(target, files, read, &row_modules, &closed);
+        resolved_rules.extend(name_rules(&modules, files, read, &row_modules));
         let mut found: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         let mut observed: BTreeMap<&str, Vec<binding::Observed<'_>>> = BTreeMap::new();
         for file in files.iter().filter(|file| read.contains(&file.path)) {
@@ -394,44 +618,29 @@ pub(crate) fn compare(
                     found.entry(id).or_default().push(describe(&site.kind));
                     observed.entry(id).or_default().push(binding::Observed {
                         file: &file.path,
-                        line: site.line,
-                        at: site.at,
                         kind: &site.kind,
-                        imports: &file.scan.imports,
                     });
                 }
             }
         }
-        for row in inventory
-            .rows
-            .iter()
-            .filter(|row| row.implemented_on(target))
-        {
-            let sites = observed.get(row.id.as_str()).map_or(&[][..], Vec::as_slice);
-            let what = match contracts.get(row.id.as_str()) {
-                Some(Ok(contract)) => clause_problems(row, contract, target, sites, files, read),
-                Some(Err(problems)) => problems
-                    .iter()
-                    .map(|problem| format!("has clauses this check cannot read: {problem}"))
-                    .collect(),
-                None => vec!["has no clauses this check can find".to_owned()],
-            };
-            violations.extend(what.into_iter().map(|what| Violation::Binding {
-                target: target.clone(),
-                id: row.id.clone(),
-                what,
-            }));
-        }
-        for (id, held) in &found {
-            if id.ends_with(scan::STAND_IN) {
-                violations.push(Violation::Mismatch {
+        let context = Bound {
+            target,
+            files,
+            read,
+            modules: &modules,
+        };
+        violations.extend(row_bindings(inventory, &contracts, &observed, &context));
+        violations.extend(
+            found
+                .iter()
+                .filter(|(id, _)| id.ends_with(scan::STAND_IN))
+                .map(|(id, held)| Violation::Mismatch {
                     target: target.clone(),
                     id: (*id).to_owned(),
                     expected: Vec::new(),
                     found: held.clone(),
-                });
-            }
-        }
+                }),
+        );
         for row in &inventory.rows {
             let expected = expected_for(row, target);
             let mut held = found.remove(row.id.as_str()).unwrap_or_default();
@@ -446,12 +655,16 @@ pub(crate) fn compare(
             }
         }
     }
+    violations.extend(
+        resolved_rules
+            .into_iter()
+            .map(|(file, line, what)| Violation::Rule { file, line, what }),
+    );
     violations
 }
 
 /// How an implemented row's code on `target` departs from its clauses:
-/// the site comparison, the callbacks, the ABI facts, the safe calls and
-/// the operand proofs.
+/// the site comparison, the callbacks, the ABI facts and the safe calls.
 fn clause_problems(
     row: &Row,
     contract: &Contract,
@@ -459,42 +672,28 @@ fn clause_problems(
     sites: &[binding::Observed<'_>],
     files: &[CrateFile],
     read: &BTreeSet<PathBuf>,
+    modules: &Modules<'_>,
 ) -> Vec<String> {
-    let compiled: Vec<(&Path, &Scan)> = files
+    let compiled: Vec<binding::Compiled<'_>> = files
         .iter()
         .filter(|file| read.contains(&file.path))
-        .map(|file| (file.path.as_path(), &file.scan))
+        .map(|file| binding::Compiled {
+            path: file.path.as_path(),
+            scan: &file.scan,
+            row: modules.class_of(&file.path) == Some(Class::Row),
+        })
         .collect();
-    let modules = Modules::new(compiled.iter().map(|(path, scan)| (*path, &scan.imports)));
-    let mut what = binding::problems(contract, target, sites, &modules);
+    let mut what = binding::problems(contract, target, sites, modules);
     what.extend(binding::callback_problems(contract, target));
     what.extend(binding::origin_problems(contract, target));
     what.extend(binding::safe_call_problems(
-        contract, target, &compiled, &modules, sites,
+        contract, target, &compiled, modules, sites,
     ));
     let Some(code) = &row.code else {
         what.push("is implemented here, but its code is not recorded".to_owned());
         return what;
     };
-    {
-        what.extend(binding::fact_problems(contract, target, code));
-        let program = operand::Program {
-            module: files
-                .iter()
-                .filter(|file| read.contains(&file.path) && in_module(&file.path, &code.module))
-                .map(|file| operand::Unit {
-                    path: &file.path,
-                    text: &file.text,
-                    tokens: &file.scan.tokens,
-                    imports: &file.scan.imports,
-                })
-                .collect(),
-            target,
-        };
-        what.extend(operand::problems(
-            contract, target, &program, sites, &modules,
-        ));
-    }
+    what.extend(binding::fact_problems(contract, target, code, modules));
     what
 }
 
@@ -824,7 +1023,7 @@ pub(crate) fn crate_files(crate_dir: &Path) -> Result<(Vec<CrateFile>, Vec<Viola
     {
         let path = file.strip_prefix(crate_dir).unwrap_or(&file).to_path_buf();
         let text = fs::read_to_string(&file).map_err(Error::path_io("read source file", &file))?;
-        match CrateFile::read(path.clone(), text) {
+        match CrateFile::read(path.clone(), &text) {
             Ok(file) => files.push(file),
             Err(error) => violations.push(Violation::Unreadable {
                 file: path,
@@ -1389,7 +1588,7 @@ fn report_gaps(gaps: &gaps::Found, output: &mut impl Write) -> Result<(), Error>
     }
     writeln!(
         output,
-        "check-os: {} clauses of implemented rows are NOT yet checked (#343), not held; each \
+        "check-os: {} clauses of implemented rows are NOT yet checked (#343, #348), not held; each \
          is on the pinned list (os::gaps):",
         gaps.len()
     )

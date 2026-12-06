@@ -3,7 +3,8 @@
 
 //! The pinned list of what `check-os` does not yet establish on the
 //! implemented rows (`binding::unchecked`): each clause, its reason and the
-//! targets it is a gap on.
+//! targets it is a gap on. The evidence and source rules are #343's; the
+//! operand predicates, the roles and the guarded returns #348's.
 //!
 //! The list is held equal to the gaps the check finds, both ways, on the
 //! targets the run built: a gap the list does not hold fails (a new
@@ -13,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::binding::{EVIDENCE, SOURCE_RULE};
+use super::binding::{EVIDENCE, OPERAND, SOURCE_RULE};
 use super::contract::group;
 
 #[cfg(test)]
@@ -104,6 +105,321 @@ pub(crate) const PINNED: &[Gap] = &[
         row: "unix-nodump",
         clause: "proof(dumpable_readback)",
         reason: EVIDENCE,
+        group: "linux",
+    },
+    // TODO(#348): the operand predicates, the roles and the guarded
+    // returns; each entry leaves as the operand check establishes it.
+    Gap {
+        row: "linux-clock",
+        clause: "arg(clock_gettime, 0, one_of(CLOCK_BOOTTIME, CLOCK_MONOTONIC))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-dontdump",
+        clause: "arg(madvise, 1, eq(65536))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-dontdump",
+        clause: "arg(madvise, 2, eq(MADV_DONTDUMP))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-fdpass",
+        clause: "arg(recvmsg, 2, eq(MSG_CMSG_CLOEXEC))",
+        reason: OPERAND,
+        group: "linux_gnu",
+    },
+    Gap {
+        row: "linux-fdpass",
+        clause: "arg(sendmsg, 2, eq(MSG_NOSIGNAL))",
+        reason: OPERAND,
+        group: "linux_gnu",
+    },
+    Gap {
+        row: "linux-fdpass",
+        clause: "pointee(recvmsg, 1, type(msghdr))",
+        reason: OPERAND,
+        group: "linux_gnu",
+    },
+    Gap {
+        row: "linux-fdpass",
+        clause: "pointee(sendmsg, 1, type(msghdr))",
+        reason: OPERAND,
+        group: "linux_gnu",
+    },
+    Gap {
+        row: "linux-fdpass",
+        clause: "role(received_fd) in adopt(std::os::fd::OwnedFd::from_raw_fd, received_fd, \
+                 std::os::fd::OwnedFd, reviewed(fdpass_message_and_adoption), \
+                 1)",
+        reason: OPERAND,
+        group: "linux_gnu",
+    },
+    Gap {
+        row: "linux-mount",
+        clause: "arg(mount, 3, bits(MS_NOSUID, MS_NODEV))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-mount",
+        clause: "pointee(mount, 2, c_string(\"fuse\"))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-peercred",
+        clause: "arg(peer_credentials, 1, eq(SOL_SOCKET))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-peercred",
+        clause: "arg(peer_credentials, 2, eq(SO_PEERCRED))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-peercred",
+        clause: "arg(stream_type, 1, eq(SOL_SOCKET))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-peercred",
+        clause: "arg(stream_type, 2, eq(SO_TYPE))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-peercred",
+        clause: "pointee(peer_credentials, 3, type(ucred))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-peercred",
+        clause: "pointee(peer_credentials, 4, eq(size_of(ucred)))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-peercred",
+        clause: "pointee(stream_type, 3, type(core::ffi::c_int))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-peercred",
+        clause: "pointee(stream_type, 4, eq(size_of(core::ffi::c_int)))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-peercred",
+        clause: "role(peer_credentials) in call(getsockopt, peer_credentials, 1)",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-peercred",
+        clause: "role(stream_type) in call(getsockopt, stream_type, 1)",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-random",
+        clause: "arg(syscall, 0, eq(SYS_getrandom))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-random",
+        clause: "arg(syscall, 2, at_least(0))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-random",
+        clause: "arg(syscall, 2, at_most(256))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-random",
+        clause: "arg(syscall, 3, eq(0))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-random",
+        clause: "operand_type(syscall, every, core::ffi::c_long)",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-statvfs",
+        clause: "pointee(fstatvfs, 1, type(statvfs))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-udp6",
+        clause: "arg(bind, 2, eq(size_of(sockaddr_in6)))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-udp6",
+        clause: "arg(setsockopt, 1, eq(IPPROTO_IPV6))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-udp6",
+        clause: "arg(setsockopt, 2, eq(IPV6_V6ONLY))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-udp6",
+        clause: "arg(setsockopt, 4, eq(size_of(core::ffi::c_int)))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-udp6",
+        clause: "arg(socket, 0, eq(AF_INET6))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-udp6",
+        clause: "arg(socket, 1, bits(SOCK_DGRAM, SOCK_CLOEXEC))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-udp6",
+        clause: "arg(socket, 2, eq(0))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-udp6",
+        clause: "guarded_return(socket, \
+                 at_least(0)) in adopt(std::os::fd::OwnedFd::from_raw_fd, \
+                 udp_socket, std::os::fd::OwnedFd, guarded_return(socket, \
+                 at_least(0)), 1)",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-udp6",
+        clause: "pointee(bind, 1, fields(sin6_family, AF_INET6, sin6_scope_id, 0))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-udp6",
+        clause: "pointee(bind, 1, type(sockaddr_in6))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-udp6",
+        clause: "pointee(setsockopt, 3, eq(1))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-udp6",
+        clause: "pointee(setsockopt, 3, type(core::ffi::c_int))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "linux-udp6",
+        clause: "role(udp_socket) in adopt(std::os::fd::OwnedFd::from_raw_fd, udp_socket, \
+                 std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "mem-wipe",
+        clause: "arg(core::ptr::write_volatile, 1, eq(0))",
+        reason: OPERAND,
+        group: "all",
+    },
+    Gap {
+        row: "mem-wipe",
+        clause: "arg(core::sync::atomic::compiler_fence, 0, \
+                 eq(core::sync::atomic::Ordering::SeqCst))",
+        reason: OPERAND,
+        group: "all",
+    },
+    Gap {
+        row: "mem-wipe",
+        clause: "operand_type(core::ptr::write_volatile, 1, u8)",
+        reason: OPERAND,
+        group: "all",
+    },
+    Gap {
+        row: "unix-nodump",
+        clause: "arg(get_dumpable, 0, eq(PR_GET_DUMPABLE))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "unix-nodump",
+        clause: "arg(set_dumpable, 0, eq(PR_SET_DUMPABLE))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "unix-nodump",
+        clause: "arg(set_dumpable, 1, eq(0))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "unix-nodump",
+        clause: "arg(setrlimit, 0, eq(RLIMIT_CORE))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "unix-nodump",
+        clause: "operand_type(get_dumpable, after(0), core::ffi::c_ulong)",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "unix-nodump",
+        clause: "operand_type(set_dumpable, after(0), core::ffi::c_ulong)",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "unix-nodump",
+        clause: "pointee(setrlimit, 1, fields(rlim_cur, 0, rlim_max, 0))",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "unix-nodump",
+        clause: "role(get_dumpable) in call(prctl, get_dumpable, 1)",
+        reason: OPERAND,
+        group: "linux",
+    },
+    Gap {
+        row: "unix-nodump",
+        clause: "role(set_dumpable) in call(prctl, set_dumpable, 1)",
+        reason: OPERAND,
         group: "linux",
     },
 ];

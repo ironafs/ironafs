@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use super::{Found, Gap, PINNED, problems};
-use crate::os::binding::EVIDENCE;
+use crate::os::binding::{EVIDENCE, SOURCE_RULE};
 
 /// The gaps found if they are exactly `pinned`.
 fn found_as(pinned: &[Gap]) -> Found {
@@ -108,7 +108,11 @@ fn an_entry_pinned_twice_fails() {
 #[test]
 fn a_gap_found_twice_on_one_target_fails() {
     let mut found = found_as(PINNED);
-    if let Some(targets) = found.values_mut().next() {
+    if let Some(targets) = found.get_mut(&(
+        "linux-clock".to_owned(),
+        "source_proof(clock_private_site)".to_owned(),
+        SOURCE_RULE,
+    )) {
         targets.push("x86_64-unknown-linux-gnu".to_owned());
     }
     let found_problems = problems(&found, PINNED, &built());

@@ -4,6 +4,8 @@
 //! A synthetic `linux-rtnetlink` site written to the row 23 contract with
 //! a settled notify group set, for check-os's tests: never compiled.
 
+mod abi;
+
 use core::ffi::{c_int, c_uint, c_void};
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -26,18 +28,18 @@ fn notify() -> io::Result<OwnedFd> {
     bound(GROUPS)
 }
 
-fn request() -> io::Result<OwnedFd> {
+fn request_socket() -> io::Result<OwnedFd> {
     bound(0)
 }
 
 fn bound(groups: u32) -> io::Result<OwnedFd> {
     let socket = open()?;
-    let local = address(groups);
+    let local = local_name(groups);
     bind_to(socket.as_fd(), &local)?;
     Ok(socket)
 }
 
-fn address(groups: u32) -> sockaddr_nl {
+fn local_name(groups: u32) -> sockaddr_nl {
     sockaddr_nl {
         nl_family: FAMILY,
         nl_pad: 0,
@@ -67,7 +69,7 @@ fn open() -> io::Result<OwnedFd> {
     Ok(adopt(descriptor))
 }
 
-fn wake() -> io::Result<OwnedFd> {
+fn wake_socket() -> io::Result<OwnedFd> {
     let initial: c_uint = 0;
     let flags: c_int = WAKE_FLAGS;
     #[expect(unsafe_code, reason = "linux-rtnetlink")]

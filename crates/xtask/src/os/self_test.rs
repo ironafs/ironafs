@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use super::allowlist::{CRATE_ROOT_GUARD_SPAN, Cfg, allowlist_range, guard_of};
 use super::gate::{self, BUILD_SCRIPT};
+use super::grammar;
 use super::inventory::Inventory;
 use super::pin::{self, Pinned};
 use super::scan::{self, BLOCK_BODY, CFG, CORE, TARGET_ENV};
@@ -36,14 +37,15 @@ const CHECK: &str = "check-os";
 
 /// One edit of the crate's files: replace `from` by `to` in `file`, or,
 /// with `from` empty, add `file` holding `to`, compiled for `compiled_on`.
-struct Edit {
+/// A fixture's plants are edits too, compiled for nothing.
+pub(crate) struct Edit {
     file: &'static str,
     from: &'static str,
     to: &'static str,
     compiled_on: &'static [&'static str],
 }
 
-const fn replace(file: &'static str, from: &'static str, to: &'static str) -> Edit {
+pub(crate) const fn replace(file: &'static str, from: &'static str, to: &'static str) -> Edit {
     Edit {
         file,
         from,
@@ -135,7 +137,7 @@ const CASES: &[Case] = &[
             |found| {
                 matches!(found, Violation::Binding { id, what, .. }
                 if id == "linux-random"
-                    && what.contains("`self::other::syscall`, which no term of the row allows"))
+                    && what.contains("`self::other::syscall`, whose path does not resolve"))
             },
             |found| binding(found, "linux-random"),
             |found| mismatch(found, "linux-random"),
@@ -158,8 +160,9 @@ const CASES: &[Case] = &[
         expect: &[
             |found| {
                 matches!(found, Violation::Binding { id, what, .. }
-                if id == "linux-random" && what.contains("`raw`, whose path this check cannot resolve"))
+                if id == "linux-random" && what.contains("`raw`, whose path does not resolve"))
             },
+            |found| rule(found, grammar::USE_RENAME),
             |found| binding(found, "linux-random"),
             |found| mismatch(found, "linux-random"),
         ],
@@ -171,47 +174,7 @@ const CASES: &[Case] = &[
             "use number::SYS_getrandom;\n",
             "use number::SYS_getrandom;\nfn shadow() {\n    use self::other as abi;\n}\n",
         )],
-        expect: &[
-            |found| {
-                matches!(found, Violation::Binding { id, what, .. }
-                if id == "linux-random"
-                    && what.contains("`abi::syscall`, whose path this check cannot resolve"))
-            },
-            |found| binding(found, "linux-random"),
-        ],
-    },
-    Case {
-        name: "the linux-random length refusal removed",
-        edits: &[replace(
-            "src/linux_random.rs",
-            "    if length < 0 || length > MAX_LENGTH {\n        return \
-             Piece::Failed(io::Error::other(\"a getrandom piece outside 0 to 256 bytes\"));\n    \
-             }\n",
-            "",
-        )],
-        expect: &[
-            |found| {
-                matches!(found, Violation::Binding { id, what, .. }
-                    if id == "linux-random" && what.contains("at_least(0)"))
-            },
-            |found| {
-                matches!(found, Violation::Binding { id, what, .. }
-                    if id == "linux-random" && what.contains("at_most(256)"))
-            },
-        ],
-    },
-    Case {
-        name: "the linux-dontdump length refusal removed",
-        edits: &[replace(
-            "src/linux_dontdump.rs",
-            "    if length != BLOCK {\n        return Err(io::Error::other(\n            \"a dont-dump \
-             range other than one 64 KiB block\",\n        ));\n    }\n",
-            "",
-        )],
-        expect: &[|found| {
-            matches!(found, Violation::Binding { id, what, .. }
-                if id == "linux-dontdump" && what.contains("eq(65536)"))
-        }],
+        expect: &[|found| rule(found, grammar::USE_SCOPE)],
     },
     Case {
         name: "a variadic call with fewer arguments than recorded (three after the number)",
@@ -232,10 +195,8 @@ const CASES: &[Case] = &[
             WIPE_BLOCK,
             "unsafe { core::ptr::write_volatile(byte, 1) }",
         )],
-        expect: &[
-            |found| mismatch(found, "mem-wipe"),
-            |found| binding(found, "mem-wipe"),
-        ],
+        // The value itself is an operand predicate (#348).
+        expect: &[|found| mismatch(found, "mem-wipe")],
     },
     Case {
         name: "a cfg spelled as a raw identifier in a file that holds a site",
@@ -244,7 +205,11 @@ const CASES: &[Case] = &[
             "use super::timespec;",
             "use super::timespec;\n\n#[r#cfg(target_arch = \"x86_64\")]\nconst PLANTED: u8 = 0;",
         )],
-        expect: &[|found| rule(found, CFG)],
+        expect: &[
+            |found| rule(found, CFG),
+            |found| rule(found, grammar::RAW),
+            |found| rule(found, grammar::CFG_FORM),
+        ],
     },
     Case {
         name: "a Miri stand-in compiled for a target",
@@ -256,10 +221,9 @@ const CASES: &[Case] = &[
         )],
         expect: &[
             |found| rule(found, super::STAND_IN_COMPILED),
+            // The wrapper's call still resolves to `foreign`: a cfg pair is
+            // resolved from the target triple, never the compiled files.
             |found| mismatch(found, "linux-clock: Miri stand-in"),
-            // With both `cfg`-gated `use` items' modules compiled, the
-            // wrapper's call resolves to neither: the row fails closed.
-            |found| binding(found, "linux-clock"),
         ],
     },
     Case {
@@ -397,7 +361,11 @@ const CASES: &[Case] = &[
              write_volatile(byte: *mut u8, value: u8) {\n            let _ = (byte, value);\n        \
              }\n    }\n}\n\nfn zero(byte: &mut u8) {",
         )],
-        expect: &[|found| rule(found, CORE)],
+        expect: &[
+            |found| rule(found, CORE),
+            |found| rule(found, grammar::INLINE_MOD),
+            |found| rule(found, grammar::RESERVED),
+        ],
     },
     Case {
         name: "a site in a file no target compiles",
@@ -411,7 +379,10 @@ const CASES: &[Case] = &[
             "use super::timespec;",
             "use super::timespec;\n\n#[cfg(target_arch = \"x86_64\")]\nconst PLANTED: u8 = 0;",
         )],
-        expect: &[|found| rule(found, CFG)],
+        expect: &[
+            |found| rule(found, CFG),
+            |found| rule(found, grammar::CFG_FORM),
+        ],
     },
     Case {
         name: "a site in a C library's declaration file",
@@ -427,6 +398,7 @@ const CASES: &[Case] = &[
             // The library file now holds a site, so its own cfg attributes
             // are refused too, and the glibc build's sites differ.
             |found| rule(found, CFG),
+            |found| rule(found, grammar::CFG_FORM),
             |found| mismatch(found, "linux-fdpass"),
             |found| binding(found, "linux-fdpass"),
         ],
@@ -452,7 +424,11 @@ const CASES: &[Case] = &[
             "#[cfg(target_env = \"musl\")]\nmod musl;",
             "#[cfg(target_env = \"musl\")]\nmod gnu;",
         )],
-        expect: &[|found| rule(found, TARGET_ENV)],
+        expect: &[
+            |found| rule(found, TARGET_ENV),
+            |found| rule(found, grammar::P1_FORM),
+            |found| rule(found, grammar::DEFINED_TWICE),
+        ],
     },
     Case {
         name: "target_env outside the crate root's allowlist",
@@ -461,7 +437,10 @@ const CASES: &[Case] = &[
             "#[cfg(target_arch = \"aarch64\")]\nmod aarch64;",
             "#[cfg(target_arch = \"aarch64\")]\nmod aarch64;\n#[cfg(target_env = \"musl\")]\nmod musl;",
         )],
-        expect: &[|found| rule(found, TARGET_ENV)],
+        expect: &[
+            |found| rule(found, TARGET_ENV),
+            |found| rule(found, grammar::P1_FORM),
+        ],
     },
     Case {
         name: "a row withheld on musl left in the musl build",
@@ -558,29 +537,13 @@ pub(super) fn run(
     }
     report(output, "passed: the crate's own files".to_owned())?;
 
-    for case in CASES {
+    for case in CASES.iter().chain(forms::FORMS) {
         let found = check_edited(&originals, case.edits, inventory, compiled)?;
-        let as_planted = case.expect.iter().all(|expect| found.iter().any(expect))
-            && found
-                .iter()
-                .all(|violation| case.expect.iter().any(|expect| expect(violation)));
-        match found.first() {
-            Some(first) if as_planted => report(output, format!("caught: {}: {first}", case.name))?,
-            _ => return Err(failure(case.name, &found)),
-        }
+        let line = caught_as_planted(case, &found)?;
+        report(output, line)?;
     }
 
-    for case in forms::FORMS {
-        let found = check_edited(&originals, case.edits, inventory, compiled)?;
-        let as_planted = case.expect.iter().all(|expect| found.iter().any(expect))
-            && found
-                .iter()
-                .all(|violation| case.expect.iter().any(|expect| expect(violation)));
-        match found.first() {
-            Some(first) if as_planted => report(output, format!("caught: {}: {first}", case.name))?,
-            _ => return Err(failure(case.name, &found)),
-        }
-    }
+    let positive = forms::positive(output)?;
 
     paired_case(&originals, &adr, inventory, compiled)?;
     report(
@@ -652,11 +615,24 @@ pub(super) fn run(
     report(
         output,
         format!(
-            "check-os --self-test: the crate's own files passed and {} planted cases failed as \
-             planted",
+            "check-os --self-test: the crate's own files and {positive} accepted forms passed, \
+             and {} planted cases failed as planted",
             CASES.len() + forms::FORMS.len() + 5 + TARGET_CASES + musl + cases + clauses
         ),
     )
+}
+
+/// The report line of a planted `case` that `found` exactly what it
+/// expects, or the failure naming it.
+fn caught_as_planted(case: &Case, found: &[Violation]) -> Result<String, Error> {
+    let caught = case.expect.iter().all(|expect| found.iter().any(expect))
+        && found
+            .iter()
+            .all(|violation| case.expect.iter().any(|expect| expect(violation)));
+    match found.first() {
+        Some(first) if caught => Ok(format!("caught: {}: {first}", case.name)),
+        _ => Err(failure(case.name, found)),
+    }
 }
 
 /// For each musl target the check built (its standard library installed,
@@ -807,7 +783,12 @@ fn paired_case(
         replace(
             "src/linux_clock/abi.rs",
             "use foreign::clock_gettime;",
-            "use foreign::clock_settime as clock_gettime;",
+            "use foreign::clock_settime;",
+        ),
+        replace(
+            "src/linux_clock/abi.rs",
+            "use stand_in::clock_gettime;",
+            "use stand_in::clock_settime;",
         ),
         replace(
             "src/linux_clock.rs",
@@ -1507,30 +1488,15 @@ fn check_edited(
     Ok(compare(inventory, &files, &compiled))
 }
 
-/// The crate's files with `edits` planted, scanned, and the compiled sets
-/// with the files the edits compile.
-fn planted_files(
-    originals: &BTreeMap<PathBuf, String>,
-    edits: &[Edit],
-    compiled: &BTreeMap<String, BTreeSet<PathBuf>>,
-) -> Result<(Vec<CrateFile>, super::Compiled), Error> {
-    let mut texts = originals.clone();
-    let mut compiled = compiled.clone();
+/// Applies `edits` to `texts`: each replaces its one `from` in its file, or
+/// adds its file. An edit whose text is not found fails: it would plant
+/// nothing.
+pub(crate) fn apply(texts: &mut BTreeMap<PathBuf, String>, edits: &[Edit]) -> Result<(), Error> {
     for edit in edits {
         let path = PathBuf::from(edit.file);
         if edit.from.is_empty() {
-            texts.insert(path.clone(), edit.to.to_owned());
-            for target in edit.compiled_on {
-                if let Some(files) = compiled.get_mut(*target) {
-                    files.insert(path.clone());
-                }
-            }
+            texts.insert(path, edit.to.to_owned());
             continue;
-        }
-        for target in edit.compiled_on {
-            if let Some(files) = compiled.get_mut(*target) {
-                files.insert(path.clone());
-            }
         }
         let text = texts
             .get_mut(&path)
@@ -1545,9 +1511,29 @@ fn planted_files(
             ))?;
         *text = text.replacen(edit.from, edit.to, 1);
     }
+    Ok(())
+}
+
+/// The crate's files with `edits` planted, scanned, and the compiled sets
+/// with the files the edits compile.
+fn planted_files(
+    originals: &BTreeMap<PathBuf, String>,
+    edits: &[Edit],
+    compiled: &BTreeMap<String, BTreeSet<PathBuf>>,
+) -> Result<(Vec<CrateFile>, super::Compiled), Error> {
+    let mut texts = originals.clone();
+    let mut compiled = compiled.clone();
+    for edit in edits {
+        for target in edit.compiled_on {
+            if let Some(files) = compiled.get_mut(*target) {
+                files.insert(PathBuf::from(edit.file));
+            }
+        }
+    }
+    apply(&mut texts, edits)?;
     let mut files = Vec::new();
     for (path, text) in texts {
-        files.push(CrateFile::read(path, text).map_err(|error| {
+        files.push(CrateFile::read(path, &text).map_err(|error| {
             Error::self_test(CHECK, "reading a planted file", vec![error.to_string()])
         })?);
     }

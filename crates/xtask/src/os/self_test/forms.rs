@@ -184,7 +184,7 @@ pub(super) const FORMS: &[Case] = &[
         edits: &[replace(
             UDP6_ABI,
             "pub(super) struct sockaddr {\n    pub(super) sa_family",
-            "pub(super) struct sockaddr {\n    #[cfg_attr(miri, expect(dead_code, reason = \
+            "pub(super) struct sockaddr {\n    #[cfg_attr(not(miri), expect(dead_code, reason = \
              \"planted\"))]\n    pub(super) sa_family",
         )],
         expect: &[|found| rule(found, CFG_FORM)],
@@ -254,7 +254,8 @@ pub(super) const FORMS: &[Case] = &[
             "unsafe { other::syscall(",
         )],
         expect: &[
-            |found| binding_holding(found, "linux-random", "`other` is bound by nothing"),
+            |found| binding_holding(found, "linux-random", "is bound by nothing in the file"),
+            |found| binding_holding(found, "linux-random", "holds 0 call blocks of `syscall`"),
             |found| mismatch(found, "linux-random"),
         ],
     },
@@ -267,6 +268,7 @@ pub(super) const FORMS: &[Case] = &[
         )],
         expect: &[
             |found| binding_holding(found, "mem-wipe", "follows an import of a shared module"),
+            |found| binding_holding(found, "mem-wipe", "holds 0 write blocks"),
             |found| mismatch(found, "mem-wipe"),
         ],
     },
@@ -279,6 +281,7 @@ pub(super) const FORMS: &[Case] = &[
         )],
         expect: &[
             |found| binding_holding(found, "mem-wipe", "a module this target does not compile"),
+            |found| binding_holding(found, "mem-wipe", "holds 0 write blocks"),
             |found| mismatch(found, "mem-wipe"),
         ],
     },
@@ -302,7 +305,10 @@ pub(super) const FORMS: &[Case] = &[
             "    compiler_fence(Ordering::SeqCst);",
             "    <u8 as Fence>::compiler_fence(Ordering::SeqCst);",
         )],
-        expect: &[|found| binding_holding(found, "mem-wipe", "a qualified path")],
+        expect: &[
+            |found| binding_holding(found, "mem-wipe", "a qualified path"),
+            |found| binding_holding(found, "mem-wipe", "never calls"),
+        ],
     },
     Case {
         name: "OwnedFd::from_raw_fd without FromRawFd imported",
@@ -311,7 +317,10 @@ pub(super) const FORMS: &[Case] = &[
             "use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};",
             "use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};",
         )],
-        expect: &[|found| binding_holding(found, "linux-udp6", "without its trait imported")],
+        expect: &[
+            |found| binding_holding(found, "linux-udp6", "without its trait imported"),
+            |found| binding_holding(found, "linux-udp6", "holds 0 adoption blocks"),
+        ],
     },
     Case {
         name: "an operation that is a std item off the list",
@@ -322,6 +331,7 @@ pub(super) const FORMS: &[Case] = &[
         )],
         expect: &[
             |found| binding_holding(found, "mem-wipe", "not on the external-item list"),
+            |found| binding_holding(found, "mem-wipe", "holds 0 write blocks"),
             |found| mismatch(found, "mem-wipe"),
         ],
     },
@@ -332,7 +342,10 @@ pub(super) const FORMS: &[Case] = &[
             "fn planted(compiler_fence: u8) {}\n\n/// The site's one block: a volatile write of \
              zero to one byte.\n",
         )],
-        expect: &[|found| rule(found, BINDING_SHADOWS)],
+        expect: &[
+            |found| rule(found, BINDING_SHADOWS),
+            |found| binding_holding(found, "mem-wipe", "without calling it directly"),
+        ],
     },
     Case {
         name: "a generic parameter that shadows Ordering",
@@ -380,7 +393,10 @@ pub(super) const FORMS: &[Case] = &[
             "    let _ = Some(0).map(|compiler_fence| compiler_fence);\n    \
              compiler_fence(Ordering::SeqCst);\n}",
         )],
-        expect: &[|found| rule(found, BINDING_SHADOWS)],
+        expect: &[
+            |found| rule(found, BINDING_SHADOWS),
+            |found| binding_holding(found, "mem-wipe", "without calling it directly"),
+        ],
     },
     Case {
         name: "a pattern name that shadows a function of the file",
@@ -470,6 +486,7 @@ pub(super) const FORMS: &[Case] = &[
         expect: &[
             |found| rule(found, DEFINED_TWICE),
             |found| binding_holding(found, "linux-random", "defined twice"),
+            |found| binding_holding(found, "linux-random", "holds 0 call blocks of `syscall`"),
         ],
     },
     // Closures.
@@ -669,7 +686,10 @@ pub(super) const FORMS: &[Case] = &[
             "    let _ = Some(0).map(|value, compiler_fence| value);\n    \
              compiler_fence(Ordering::SeqCst);\n}",
         )],
-        expect: &[|found| rule(found, BINDING_SHADOWS)],
+        expect: &[
+            |found| rule(found, BINDING_SHADOWS),
+            |found| binding_holding(found, "mem-wipe", "without calling it directly"),
+        ],
     },
     Case {
         name: "a bare name that resolves to a tuple variant (`let Ok = 3;`)",
@@ -713,3 +733,109 @@ pub(super) const FORMS: &[Case] = &[
         expect: &[|found| binding_holding(found, "mem-wipe", "src/random.rs")],
     },
 ];
+
+/// Forms the grammar must accept, each a small set of row files (path and
+/// source): every file passes the grammar, and every name it leaves to
+/// resolution resolves as it needs on a Linux target.
+const POSITIVE: &[(&str, &[(&str, &str)])] = &[
+    (
+        "constant patterns against an R file's constants",
+        &[
+            (
+                "src/linux_random.rs",
+                "mod abi;\n\nuse abi::{EINTR, ENOSYS, EPERM};\n\nfn classify(code: Option<i32>) \
+                 -> u8 {\n    match code {\n        Some(EINTR) => 1,\n        Some(ENOSYS | EPERM) \
+                 => 2,\n        _ => 0,\n    }\n}\n",
+            ),
+            (
+                "src/linux_random/abi.rs",
+                "pub(super) const EINTR: i32 = 4;\npub(super) const EPERM: i32 = 1;\n\
+                 pub(super) const ENOSYS: i32 = 38;\n",
+            ),
+        ],
+    ),
+    (
+        "a cfg pair of two imports binding one name",
+        &[
+            (
+                "src/linux_random.rs",
+                "mod number;\n\nuse number::SYS_getrandom;\n\nfn number_of() -> i64 {\n    \
+                 SYS_getrandom\n}\n",
+            ),
+            (
+                "src/linux_random/number.rs",
+                "#[cfg(target_arch = \"aarch64\")]\nmod aarch64;\n#[cfg(target_arch = \"x86_64\")]\n\
+                 mod x86_64;\n\n#[cfg(target_arch = \"aarch64\")]\npub(super) use \
+                 aarch64::SYS_getrandom;\n#[cfg(target_arch = \"x86_64\")]\npub(super) use \
+                 x86_64::SYS_getrandom;\n",
+            ),
+            (
+                "src/linux_random/number/x86_64.rs",
+                "pub(in crate::linux_random) const SYS_getrandom: i64 = 318;\n",
+            ),
+        ],
+    ),
+    (
+        "closures as call arguments, and the pattern forms",
+        &[(
+            "src/linux_udp6.rs",
+            "fn forms(values: &[u8; 4], pieces: Option<[u8; 3]>) -> Option<u8> {\n    let \
+             Some([first, second, third]) = pieces else {\n        return None;\n    };\n    let \
+             (quads, _) = values.split_at(2);\n    let () = ();\n    for (word, quad) in \
+             quads.iter().zip(values) {\n        let _ = (word, quad);\n    }\n    let mapped = \
+             Some(first).map(|_| second).ok_or_else(|| third).map_err(|error| error);\n    \
+             mapped.ok()\n}\n",
+        )],
+    ),
+];
+
+/// Runs the positive cases; returns how many.
+pub(super) fn positive(output: &mut impl std::io::Write) -> Result<usize, crate::Error> {
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+
+    use crate::os::CrateFile;
+    use crate::os::resolve::{Class, Modules};
+    for (name, sources) in POSITIVE {
+        let fail = |found: Vec<String>| crate::Error::self_test(super::CHECK, name, found);
+        let files: Vec<CrateFile> = sources
+            .iter()
+            .map(|(path, source)| CrateFile::read(PathBuf::from(path), source))
+            .collect::<Result<_, _>>()
+            .map_err(|error| fail(vec![error.to_string()]))?;
+        let mut found: Vec<String> = files
+            .iter()
+            .flat_map(|file| {
+                file.grammar.problems.iter().map(|problem| {
+                    format!("{}:{}: {}", file.path.display(), problem.line, problem.what)
+                })
+            })
+            .collect();
+        let modules = Modules::new(
+            "x86_64-unknown-linux-gnu",
+            files
+                .iter()
+                .map(|file| (file.path.as_path(), &file.scan.facts, Class::Row)),
+            BTreeSet::new(),
+        );
+        for file in &files {
+            for reference in &file.grammar.refs {
+                if let Some(what) =
+                    crate::os::name_ref_problem(&modules, Path::new(&file.path), reference)
+                {
+                    found.push(format!(
+                        "{}:{}: {what}",
+                        file.path.display(),
+                        reference.line
+                    ));
+                }
+            }
+        }
+        if !found.is_empty() {
+            return Err(fail(found));
+        }
+        writeln!(output, "passed: {name}")
+            .map_err(crate::Error::io("report check-os self-test"))?;
+    }
+    Ok(POSITIVE.len())
+}

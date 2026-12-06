@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The self-test's plants of the row clauses (ADR 0005, point 2): one
-//! planted fault each, failing with its own diagnostic, for #180's
-//! acceptance criteria 2 and 3, and the pinned list of gaps (`gaps`).
+//! planted fault each, failing with its own diagnostic, and the pinned
+//! list of gaps (`gaps`). The operand predicates' plants are the operand
+//! check's own (#348).
 //!
 //! A plant in the crate's own code is made in the code and in the copy
 //! alike (the row's record is rebuilt from the planted code), so the
@@ -15,13 +16,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::{CHECK, Edit, planted_files, replace};
+use super::{CHECK, Edit, apply, planted_files, replace};
 use crate::Error;
 use crate::os::binding::{self, Observed};
 use crate::os::contract::Contract;
 use crate::os::gaps;
 use crate::os::inventory::{self, Block, BlockKind, Code, ExternBlock, Inventory, Row, Status};
-use crate::os::resolve::Modules;
+use crate::os::resolve::{Class, Modules};
 use crate::os::scan::{self, ExternItem, SiteKind};
 use crate::os::{CrateFile, Violation, compare};
 use crate::rust_source::tokens_with_strings;
@@ -58,8 +59,8 @@ const PLANTS: &[Plant] = &[
         edits: &[replace(
             "src/mem_wipe.rs",
             "fn zero(byte: &mut u8) {",
-            "#[expect(unsafe_code, reason = \"mem-wipe\")]\nunsafe impl Send for Shadow {}\n\n\
-             fn zero(byte: &mut u8) {",
+            "struct Shadow;\n\n#[expect(unsafe_code, reason = \"mem-wipe\")]\nunsafe impl Send for \
+             Shadow {}\n\nfn zero(byte: &mut u8) {",
         )],
         expected: "holds an unsafe impl of `Send` for `Shadow`, which no term of the row allows",
     },
@@ -86,35 +87,14 @@ const PLANTS: &[Plant] = &[
              \"linux-udp6\")]\n    unsafe {\n        OwnedFd::from_raw_fd(descriptor)\n    }\n}\n\n\
              fn restrict(",
         )],
-        expected: "holds 2 adoption blocks of `core::os::fd::OwnedFd::from_raw_fd` where the row \
+        expected: "holds 2 adoption blocks of `std::os::fd::OwnedFd::from_raw_fd` where the row \
                    requires 1",
-    },
-    Plant {
-        name: "a call passing a flag the row excludes",
-        row: "linux-fdpass",
-        edits: &[replace(
-            "src/linux_fdpass.rs",
-            "const SEND_FLAGS: c_int = MSG_NOSIGNAL;",
-            "const SEND_FLAGS: c_int = MSG_NOSIGNAL | MSG_CMSG_CLOEXEC;",
-        )],
-        expected: "does not meet `arg(sendmsg, 2, eq(MSG_NOSIGNAL))`",
-    },
-    Plant {
-        name: "a restricted argument whose value the check cannot establish (a parameter passed \
-               through)",
-        row: "linux-clock",
-        edits: &[replace(
-            "src/linux_clock.rs",
-            "fn clock_id(clock: OsClock)",
-            "pub fn read_any(id: core::ffi::c_int) -> io::Result<(i64, i64)> {\n    read(id)\n}\n\n\
-             fn clock_id(clock: OsClock)",
-        )],
-        expected: "is public, so its callers are unknown",
     },
 ];
 
-/// A restriction no proof establishes: added to a row's cell in the copy
-/// (the comparison reads the copy's cells, held equal to the ADR).
+/// A restriction this check does not establish: added to a row's cell in
+/// the copy (the comparison reads the copy's cells, held equal to the
+/// ADR), it is a gap the pinned list does not hold.
 const UNESTABLISHED: (&str, &str, &str) = (
     "linux-clock",
     "`source_proof(clock_private_site)`",
@@ -158,12 +138,11 @@ pub(super) fn run(
     let found = unreadable(adr, inventory)?;
     report(output, "a row text the check cannot read", &found)?;
     let found = impl_count()?;
-    report(output, "an unsafe impl count that differs", &found)?;
-    for (name, plants, expected) in SETTLED_PLANTS {
-        let problems = settled(root, plants)?;
-        let found = expect(name, &problems, expected)?;
-        report(output, name, &found)?;
-    }
+    report(
+        output,
+        "an unsafe impl count that differs (its raw-dylib link passing)",
+        &found,
+    )?;
     let found = historical(root)?;
     report(output, "row 23 as it stood at bcd0495", &found)?;
     gap_cases(inventory, compiled)?;
@@ -337,8 +316,8 @@ fn other_target(
     )
 }
 
-/// A `non_null` restriction on an integer operand: no proof establishes it,
-/// and it is no evidence clause, so it fails rather than passing unseen.
+/// A `non_null` restriction added to a row: no check establishes it, so it
+/// is a gap, and the pinned list does not hold it, so it fails.
 fn unestablished(
     originals: &BTreeMap<PathBuf, String>,
     inventory: &Inventory,
@@ -353,12 +332,27 @@ fn unestablished(
             *cell = cell.replacen(from, to, 1);
         }
     }
-    let problems = clause_problems(NAME, row, compare(&changed, &files, &compiled))?;
-    expect(
-        NAME,
-        &problems,
-        "`non_null` is a predicate this proof does not establish",
-    )
+    let violations = compare(&changed, &files, &compiled);
+    if !violations.is_empty() {
+        return Err(Error::self_test(
+            CHECK,
+            NAME,
+            violations.iter().map(ToString::to_string).collect(),
+        ));
+    }
+    let built: BTreeSet<&str> = compiled.keys().map(String::as_str).collect();
+    let found = crate::os::unchecked(&changed, &compiled);
+    let problems = gaps::problems(&found, gaps::PINNED, &built);
+    let only_it = !problems.is_empty()
+        && problems.iter().all(|problem| {
+            problem.contains("arg(clock_gettime, 1, non_null())")
+                && problem.contains("which the pinned list of gaps does not hold")
+        });
+    if only_it {
+        expect(NAME, &problems, "arg(clock_gettime, 1, non_null())")
+    } else {
+        Err(Error::self_test(CHECK, NAME, problems))
+    }
 }
 
 /// A row text the check cannot read, in the ADR and the copy alike.
@@ -413,7 +407,8 @@ fn unreadable(adr: &str, inventory: &Inventory) -> Result<String, Error> {
 }
 
 /// A row written for the case with two `unsafe impl`s of one identity
-/// where its count is one: no implemented row carries `impl` terms.
+/// where its count is one: no implemented row carries `impl` terms. Its
+/// raw-dylib link, against the row's `raw_dylib` origin, must pass.
 fn impl_count() -> Result<String, Error> {
     const NAME: &str = "an unsafe impl count that differs";
     const SOURCE: &str = "#[expect(unsafe_code, reason = \"windows-dns\")]\n\
@@ -422,7 +417,7 @@ fn impl_count() -> Result<String, Error> {
          #[expect(unsafe_code, reason = \"windows-dns\")]\nunsafe impl Send for QueryBlock {}\n\
          #[expect(unsafe_code, reason = \"windows-dns\")]\nunsafe impl Send for QueryBlock {}\n\
          fn f() {\n#[expect(unsafe_code, reason = \"windows-dns\")]\n\
-         let status = unsafe { Query(request) };\n}\n";
+         let status = unsafe { Query(request) };\n}\nstruct QueryBlock;\n";
     let contract = Contract::read(&[
         "`targets(windows)`".to_owned(),
         "`decl(Query)`".to_owned(),
@@ -441,14 +436,36 @@ fn impl_count() -> Result<String, Error> {
         .iter()
         .map(|site| Observed {
             file,
-            line: site.line,
-            at: site.at,
             kind: &site.kind,
-            imports: &scanned.imports,
         })
         .collect();
-    let modules = Modules::new([(file, &scanned.imports)]);
+    let modules = Modules::new(
+        "x86_64-pc-windows-msvc",
+        [(file, &scanned.facts, Class::Row)],
+        BTreeSet::new(),
+    );
     let problems = binding::problems(&contract, "x86_64-pc-windows-msvc", &sites, &modules);
+    // Its `#[link(name = "..", kind = "raw-dylib")]` is the form the row's
+    // `raw_dylib` origin needs: the grammar and the link binding pass it.
+    let grammar = crate::os::grammar::check(&tokens, &scanned.facts, true, "windows_dns");
+    let link_faults: Vec<String> = grammar
+        .problems
+        .iter()
+        .map(|problem| problem.what.to_owned())
+        .chain(
+            problems
+                .iter()
+                .filter(|problem| problem.contains("linked as"))
+                .cloned(),
+        )
+        .collect();
+    if !link_faults.is_empty() {
+        return Err(Error::self_test(
+            CHECK,
+            "a raw-dylib link against a raw_dylib origin",
+            link_faults,
+        ));
+    }
     expect(
         NAME,
         &problems,
@@ -456,9 +473,6 @@ fn impl_count() -> Result<String, Error> {
          the row requires 1",
     )
 }
-
-/// One planted source change in a fixture: file, from, to.
-pub(crate) type FixturePlant = (&'static str, &'static str, &'static str);
 
 /// The settled row 23 fixture's files: (fixture file, crate path).
 pub(crate) const SETTLED: &[(&str, &str)] = &[
@@ -474,78 +488,30 @@ pub(crate) const HISTORICAL: &[(&str, &str)] = &[
     ("abi/gnu.rs.txt", "src/linux_rtnetlink/abi/gnu.rs"),
 ];
 
-/// The settled fixture's plants of criterion 2: name, plants, phrase.
-const SETTLED_PLANTS: &[(&str, &[FixturePlant], &str)] = &[
-    (
-        "a value outside a range the row states (a poll timeout of -1)",
-        &[(
-            "src/linux_rtnetlink.rs",
-            "    let timeout: c_int = WAIT_MS;",
-            "    let timeout: c_int = -1;",
-        )],
-        "does not meet `arg(poll, 2, at_least(0))`",
-    ),
-    (
-        "an entry count outside the row's (three pollfd entries)",
-        &[(
-            "src/linux_rtnetlink.rs",
-            "    ];\n    let pointer",
-            "        pollfd {\n            fd: wake,\n            events: POLLIN,\n            \
-             revents: 0,\n        },\n    ];\n    let pointer",
-        )],
-        "holds 3 entries, not 2",
-    ),
-    (
-        "a literal the row fixes replaced by another (eventfd with an initial value of 1)",
-        &[(
-            "src/linux_rtnetlink.rs",
-            "    let initial: c_uint = 0;",
-            "    let initial: c_uint = 1;",
-        )],
-        "does not meet `arg(eventfd, 0, eq(0))`",
-    ),
-];
-
 /// A fixture's files under `tests/fixtures/os/<dir>`, at the crate paths
-/// they stand for, `plants` applied, scanned.
+/// they stand for, `plants` applied through the crate plants' own loop
+/// (`apply`: a plant whose text is not in its file, or whose file is none
+/// of the fixture's, fails), scanned.
 pub(crate) fn fixture(
     root: &Path,
     dir: &str,
     files: &[(&str, &str)],
-    plants: &[FixturePlant],
+    plants: &[Edit],
 ) -> Result<Vec<CrateFile>, Error> {
-    // Every plant names one of the fixture's files: one naming none
-    // would plant nothing and leave its case passing for another reason.
-    for (file, from, _) in plants {
-        if !files.iter().any(|(_, path)| path == file) {
-            return Err(Error::self_test(
-                CHECK,
-                "a fixture plant",
-                vec![format!("names no file of the fixture: {file}: {from}")],
-            ));
-        }
-    }
-    let mut found = Vec::new();
+    let mut texts = BTreeMap::new();
     for (name, path) in files {
         let source = root
             .join("crates/xtask/tests/fixtures/os")
             .join(dir)
             .join(name);
-        let mut text = std::fs::read_to_string(&source)
+        let text = std::fs::read_to_string(&source)
             .map_err(Error::path_io("read check-os fixture", &source))?;
-        for (file, from, to) in plants {
-            if file == path {
-                if !text.contains(from) {
-                    return Err(Error::self_test(
-                        CHECK,
-                        "a fixture plant",
-                        vec![format!("not in {path}: {from}")],
-                    ));
-                }
-                text = text.replacen(from, to, 1);
-            }
-        }
-        found.push(CrateFile::read(PathBuf::from(path), text).map_err(|error| {
+        texts.insert(PathBuf::from(path), text);
+    }
+    apply(&mut texts, plants)?;
+    let mut found = Vec::new();
+    for (path, text) in texts {
+        found.push(CrateFile::read(path, &text).map_err(|error| {
             Error::self_test(CHECK, "reading a fixture", vec![error.to_string()])
         })?);
     }
@@ -610,7 +576,13 @@ pub(crate) fn row23_problems(
         files,
         &BTreeMap::from([(LINUX_GNU.to_owned(), read)]),
     );
-    let problems = clause_problems("row 23", "linux-rtnetlink", found)?;
+    // A fixture's grammar faults are its problems too, as `file:line:
+    // rule`; anything else departs from what the case plants.
+    let (rules, found): (Vec<Violation>, Vec<Violation>) = found
+        .into_iter()
+        .partition(|violation| matches!(violation, Violation::Rule { .. }));
+    let mut problems = clause_problems("row 23", "linux-rtnetlink", found)?;
+    problems.extend(rules.iter().map(ToString::to_string));
     // The fixture's record names no C facts; the ABI check is not the case.
     Ok(problems
         .into_iter()
@@ -638,24 +610,23 @@ pub(crate) fn empty_code(module: &str) -> Code {
 }
 
 /// What row 23 as it stood at `bcd0495` must fail with under the amended
-/// row: both missing calls, their counts, and both `MSG_DONTWAIT` flags.
+/// row: both missing calls and their counts. Its two missing
+/// `MSG_DONTWAIT` flags are operand predicates, the operand check's (#348).
 pub(crate) const HISTORICAL_MISSES: &[&str] = &[
     "does not declare `eventfd`, which the row requires here",
     "does not declare `poll`, which the row requires here",
     "holds 0 call blocks of `eventfd` where the row requires 1",
     "holds 0 call blocks of `poll` where the row requires 1",
-    "does not meet `arg(sendto, 3, eq(MSG_DONTWAIT))`",
-    "does not meet `arg(recvmsg, 2, eq(MSG_DONTWAIT))`",
 ];
 
 /// The settled fixture's clause problems with `plants`.
-pub(crate) fn settled(root: &Path, plants: &[FixturePlant]) -> Result<Vec<String>, Error> {
+pub(crate) fn settled(root: &Path, plants: &[Edit]) -> Result<Vec<String>, Error> {
     let files = fixture(root, "rtnetlink-settled", SETTLED, plants)?;
     row23_problems(settled_cells(root)?, &files)
 }
 
-/// Criterion 3: row 23 as it stood at `bcd0495`, held to the amended row,
-/// fails naming the two missing calls, the count and both flags.
+/// Row 23 as it stood at `bcd0495`, held to the amended row, fails naming
+/// the two missing calls and their counts.
 pub(crate) fn historical(root: &Path) -> Result<String, Error> {
     const NAME: &str = "row 23 as it stood at bcd0495";
     let files = fixture(root, "rtnetlink-bcd0495", HISTORICAL, &[])?;
@@ -671,7 +642,7 @@ pub(crate) fn historical(root: &Path) -> Result<String, Error> {
     for expected in HISTORICAL_MISSES {
         expect(NAME, &problems, expected)?;
     }
-    Ok("missing eventfd and poll, their call counts, and both MSG_DONTWAIT flags".to_owned())
+    Ok("missing eventfd and poll, and their call counts".to_owned())
 }
 
 /// The pinned list of gaps against the gaps this tree's copy has: it

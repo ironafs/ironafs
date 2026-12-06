@@ -571,22 +571,6 @@ impl Contract {
             .collect()
     }
 
-    /// The roles the Site counts cell names, with the operation each
-    /// stands for.
-    pub(crate) fn roles(&self) -> BTreeMap<&str, &Clause> {
-        self.all_terms()
-            .into_iter()
-            .filter_map(|clause| {
-                let role = match clause.name.as_str() {
-                    "call" if clause.operands.len() == 3 => clause.name_at(1),
-                    "read" | "adopt" => clause.name_at(1),
-                    _ => None,
-                };
-                role.map(|role| (role, clause))
-            })
-            .collect()
-    }
-
     /// The names a restriction, a safe call, an origin or a declaration
     /// refinement uses: each defined by another clause of the row on every
     /// target where the clause applies, so a clause scoped to a target

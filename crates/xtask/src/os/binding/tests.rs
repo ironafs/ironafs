@@ -5,13 +5,14 @@
 //! conforming source, and missing, extra, miscounted, wrong-target and
 //! wrong-identity operations, each recorded nowhere but in the source.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use super::super::contract::Contract;
 use super::super::inventory::adr_row_cells;
-use super::super::resolve::Modules;
+use super::super::resolve::{Class, Modules};
 use super::super::scan::{Place, Scan, scan};
-use super::{Observed, problems};
+use super::{Compiled, Observed, problems};
 use crate::rust_source::tokens_with_strings;
 
 const LINUX: &str = "x86_64-unknown-linux-gnu";
@@ -37,14 +38,15 @@ fn check(contract: &Contract, target: &str, file: &str, source: &str, id: &str) 
         .filter(|site| site.id.as_deref() == Some(id))
         .map(|site| Observed {
             file: &file,
-            line: site.line,
-            at: site.at,
             kind: &site.kind,
-            imports: &scanned.imports,
         })
         .collect();
     assert!(!sites.is_empty() || source.is_empty(), "no sites of {id}");
-    let modules = Modules::new([(file.as_path(), &scanned.imports)]);
+    let modules = Modules::new(
+        target,
+        [(file.as_path(), &scanned.facts, Class::Row)],
+        BTreeSet::new(),
+    );
     problems(contract, target, &sites, &modules)
 }
 
@@ -144,7 +146,7 @@ fn departures() -> Vec<(&'static str, String, &'static str)> {
                  let twice = unsafe { OwnedFd::from_raw_fd(descriptor) };\n\
                  let status =",
             ),
-            "holds 2 adoption blocks of `core::os::fd::OwnedFd::from_raw_fd` where the row \
+            "holds 2 adoption blocks of `std::os::fd::OwnedFd::from_raw_fd` where the row \
              requires 1",
         ),
         (
@@ -158,12 +160,13 @@ fn departures() -> Vec<(&'static str, String, &'static str)> {
                 "OwnedFd::from_raw_fd(descriptor)",
                 "File::from_raw_fd(descriptor)",
             ),
-            "holds a block of `File::from_raw_fd`, which no term of the row allows here",
+            "holds a block of `File::from_raw_fd`, `std::fs::File::from_raw_fd`, which is not on \
+             the external-item list",
         ),
         (
             "an adoption through a name no import binds",
             planted(UDP6, "use std::os::fd::{FromRawFd, OwnedFd};\n", ""),
-            "holds a block of `OwnedFd::from_raw_fd`, which no term of the row allows here",
+            "holds a block of `OwnedFd::from_raw_fd`, whose path does not resolve",
         ),
         (
             "an adoption in a file with a glob import",
@@ -172,7 +175,7 @@ fn departures() -> Vec<(&'static str, String, &'static str)> {
                 "use std::os::fd::{FromRawFd, OwnedFd};\n",
                 "use std::os::fd::*;\n",
             ),
-            "holds a block of `OwnedFd::from_raw_fd`, whose path this check cannot resolve",
+            "holds a block of `OwnedFd::from_raw_fd`, whose path does not resolve",
         ),
     ]
 }
@@ -204,7 +207,7 @@ fn form_departures() -> Vec<(&'static str, String, &'static str)> {
         (
             "an unsafe impl the row does not count",
             format!(
-                "{UDP6}#[expect(unsafe_code, reason = \"linux-udp6\")]\nunsafe impl Send for Socket {{}}\n"
+                "{UDP6}#[expect(unsafe_code, reason = \"linux-udp6\")]\nunsafe impl Send for Socket {{}}\nstruct Socket;\n"
             ),
             "holds an unsafe impl of `Send` for `Socket`, which no term of the row allows here",
         ),
@@ -328,8 +331,8 @@ fn the_volatile_write_is_core_s_by_its_resolved_path() {
         assert_eq!(
             found,
             [
-                "holds a block of `shadow::write_volatile`, which no term of the row allows here \
-                 (point 7.1)",
+                "holds a block of `shadow::write_volatile`, whose path does not resolve: \
+                 `shadow::write_volatile` is bound by nothing in the file",
                 "holds 0 write blocks of `core::ptr::write_volatile` where the row requires 1",
             ]
         );
@@ -442,13 +445,13 @@ fn identity_departures() -> Vec<(&'static str, String, &'static str)> {
              `items(raw_dylib(\"Dnsapi.dll\"))`",
         ),
         (
-            "an impl of a prelude trait a glob may shadow",
+            "an impl of a prelude trait an import binds again",
             planted(
                 WINDOWS_DNS,
                 "use core::ptr;\n",
-                "use core::ptr;\nuse other::*;\n",
+                "use core::ptr;\nuse crate::other::Send;\n",
             ),
-            "holds an unsafe impl of `Send` for `QueryBlock`, which no term of the row allows",
+            "holds an unsafe impl of `Send` for `QueryBlock`, whose trait `Send` does not resolve",
         ),
         (
             "a second read",
@@ -527,12 +530,15 @@ fn named_constants_and_types_need_the_record_s_abi_facts() {
     use super::fact_problems;
     let udp6 = adr_contract("linux-udp6");
     let code = recorded_code("linux-udp6");
-    assert_eq!(fact_problems(&udp6, LINUX, &code), [] as [String; 0]);
+    assert_eq!(
+        fact_problems(&udp6, LINUX, &code, &Modules::default()),
+        [] as [String; 0]
+    );
     let mut dropped = code.clone();
     dropped.constants.retain(|name| name != "IPV6_V6ONLY");
     dropped.structs.retain(|name| name != "sockaddr_in6");
     assert_eq!(
-        fact_problems(&udp6, LINUX, &dropped),
+        fact_problems(&udp6, LINUX, &dropped, &Modules::default()),
         [
             "names the C constant `IPV6_V6ONLY` in `arg(setsockopt, 2, eq(IPV6_V6ONLY))`, which \
              no ABI assertion of the row proves here (point 5)",
@@ -544,10 +550,13 @@ fn named_constants_and_types_need_the_record_s_abi_facts() {
     );
     let fdpass = adr_contract("linux-fdpass");
     let mut code = recorded_code("linux-fdpass");
-    assert_eq!(fact_problems(&fdpass, LINUX, &code), [] as [String; 0]);
+    assert_eq!(
+        fact_problems(&fdpass, LINUX, &code, &Modules::default()),
+        [] as [String; 0]
+    );
     code.qualified.clear();
     code.constants.retain(|name| name != "MSG_CTRUNC");
-    let found = fact_problems(&fdpass, LINUX, &code);
+    let found = fact_problems(&fdpass, LINUX, &code, &Modules::default());
     assert!(
         found.iter().any(|problem| problem.starts_with(
             "names `SCM_PIDFD` in `qualified_abi_name(SCM_PIDFD, sheet14)`, which the record \
@@ -576,8 +585,18 @@ fn a_safe_call_is_called_and_never_escapes() {
     let check = |source: &str| {
         let scanned = read(source);
         let file = Path::new("src/mem_wipe.rs");
-        let modules = Modules::new([(file, &scanned.imports)]);
-        safe_call_problems(&contract, MACOS, &[(file, &scanned)], &modules, &[])
+        let modules = Modules::new(LINUX, [(file, &scanned.facts, Class::Row)], BTreeSet::new());
+        safe_call_problems(
+            &contract,
+            MACOS,
+            &[Compiled {
+                path: file,
+                scan: &scanned,
+                row: true,
+            }],
+            &modules,
+            &[],
+        )
     };
     assert_eq!(check(WIPE), [] as [String; 0]);
     assert_eq!(
@@ -593,7 +612,7 @@ fn a_safe_call_is_called_and_never_escapes() {
     assert_eq!(
         check(&escaped),
         [
-            "names `core::sync::atomic::compiler_fence` without calling it, at \
+            "names `core::sync::atomic::compiler_fence` without calling it directly, at \
              src/mem_wipe.rs:4, so `safe_call(core::sync::atomic::compiler_fence)` cannot hold \
              for that use",
             "never calls `core::sync::atomic::compiler_fence`, which \
@@ -606,10 +625,60 @@ fn a_safe_call_is_called_and_never_escapes() {
         "use core::sync::atomic::{Ordering, compiler_fence};",
         "use core::sync::atomic::Ordering;\nuse crate::fences::compiler_fence;",
     );
+    // A same-named function of another path is not the fence, and a path
+    // that does not resolve fails.
     assert_eq!(
         check(&shadow),
-        ["never calls `core::sync::atomic::compiler_fence`, which \
-          `safe_call(core::sync::atomic::compiler_fence)` requires here"]
+        [
+            "names `compiler_fence` at src/mem_wipe.rs:5, whose path does not resolve \
+             (`compiler_fence` names a module this target does not compile), so \
+             `safe_call(core::sync::atomic::compiler_fence)` cannot hold for that use",
+            "never calls `core::sync::atomic::compiler_fence`, which \
+             `safe_call(core::sync::atomic::compiler_fence)` requires here",
+        ]
+    );
+}
+
+#[test]
+fn a_safe_call_s_name_in_a_shared_file_fails() {
+    use super::safe_call_problems;
+    let contract = adr_contract("mem-wipe");
+    let wipe = read(WIPE);
+    let shared = read("fn f() {\n    let fence = 1;\n    r#compiler_fence();\n}\n");
+    let wipe_file = Path::new("src/mem_wipe.rs");
+    let shared_file = Path::new("src/random.rs");
+    let modules = Modules::new(
+        LINUX,
+        [
+            (wipe_file, &wipe.facts, Class::Row),
+            (shared_file, &shared.facts, Class::Shared),
+        ],
+        BTreeSet::new(),
+    );
+    let found = safe_call_problems(
+        &contract,
+        MACOS,
+        &[
+            Compiled {
+                path: wipe_file,
+                scan: &wipe,
+                row: true,
+            },
+            Compiled {
+                path: shared_file,
+                scan: &shared,
+                row: false,
+            },
+        ],
+        &modules,
+        &[],
+    );
+    assert_eq!(
+        found,
+        [
+            "names `compiler_fence` at src/random.rs:3, a shared file, whose uses this check \
+          cannot resolve, so `safe_call(core::sync::atomic::compiler_fence)` cannot hold there"
+        ]
     );
 }
 
@@ -625,14 +694,21 @@ fn a_declared_safe_item_is_not_called_by_its_own_declaration() {
             .iter()
             .map(|site| Observed {
                 file,
-                line: site.line,
-                at: site.at,
                 kind: &site.kind,
-                imports: &scanned.imports,
             })
             .collect();
-        let modules = Modules::new([(file, &scanned.imports)]);
-        safe_call_problems(&contract, MACOS, &[(file, &scanned)], &modules, &sites)
+        let modules = Modules::new(LINUX, [(file, &scanned.facts, Class::Row)], BTreeSet::new());
+        safe_call_problems(
+            &contract,
+            MACOS,
+            &[Compiled {
+                path: file,
+                scan: &scanned,
+                row: true,
+            }],
+            &modules,
+            &sites,
+        )
     };
     let declared = "#[expect(unsafe_code, reason = \"darwin-clock\")]\n\
          unsafe extern \"C\" { safe fn clock_gettime_nsec_np(id: c_uint) -> u64; }\n";
@@ -646,12 +722,16 @@ fn a_declared_safe_item_is_not_called_by_its_own_declaration() {
     let called =
         format!("{declared}fn now() -> u64 {{ clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }}\n");
     assert_eq!(check(&called), [] as [String; 0]);
-    // A same-named function of another module is no call of the item.
+    // A same-named function of another module is no call of the item;
+    // its path does not resolve, so it fails too.
     let elsewhere =
         format!("{declared}fn now() -> u64 {{ other::clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }}\n");
     assert_eq!(
         check(&elsewhere),
         [
+            "names `other::clock_gettime_nsec_np` at src/darwin_clock.rs:3, whose path does not \
+             resolve (`other::clock_gettime_nsec_np` is bound by nothing in the file), so \
+             `safe_call(clock_gettime_nsec_np)` cannot hold for that use",
             "never calls `clock_gettime_nsec_np`, which `safe_call(clock_gettime_nsec_np)` \
           requires here"
         ]
@@ -679,9 +759,29 @@ fn a_callback_fails_until_the_reader_can_find_one() {
 
 #[test]
 fn unchecked_lists_each_clause_not_yet_established_with_its_reason() {
-    use super::{EVIDENCE, SOURCE_RULE, unchecked};
+    use super::{EVIDENCE, OPERAND, SOURCE_RULE, unchecked};
     let gaps = unchecked(&adr_contract("linux-udp6"), LINUX);
-    assert_eq!(gaps, [("proof(udp6_bound_and_owned)".to_owned(), EVIDENCE)]);
+    for expected in [
+        ("proof(udp6_bound_and_owned)", EVIDENCE),
+        ("arg(socket, 0, eq(AF_INET6))", OPERAND),
+        ("pointee(bind, 1, type(sockaddr_in6))", OPERAND),
+        (
+            "role(udp_socket) in adopt(std::os::fd::OwnedFd::from_raw_fd, udp_socket, \
+             std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)",
+            OPERAND,
+        ),
+        (
+            "guarded_return(socket, at_least(0)) in adopt(std::os::fd::OwnedFd::from_raw_fd, \
+             udp_socket, std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)",
+            OPERAND,
+        ),
+    ] {
+        assert!(
+            gaps.contains(&(expected.0.to_owned(), expected.1)),
+            "{expected:?}: {gaps:?}"
+        );
+    }
+    assert_eq!(gaps.len(), 14, "{gaps:?}");
     let fdpass = unchecked(&adr_contract("linux-fdpass"), LINUX);
     assert!(fdpass.iter().any(|(clause, reason)| {
         clause.starts_with("reviewed(fdpass_message_and_adoption) in adopt(") && *reason == EVIDENCE
@@ -689,9 +789,15 @@ fn unchecked_lists_each_clause_not_yet_established_with_its_reason() {
     let clock = unchecked(&adr_contract("linux-clock"), LINUX);
     assert_eq!(
         clock,
-        [("source_proof(clock_private_site)".to_owned(), SOURCE_RULE)]
+        [
+            (
+                "arg(clock_gettime, 0, one_of(CLOCK_BOOTTIME, CLOCK_MONOTONIC))".to_owned(),
+                OPERAND
+            ),
+            ("source_proof(clock_private_site)".to_owned(), SOURCE_RULE),
+        ]
     );
-    // Origins are refused or proved, never listed.
+    // Other origins are refused, never listed.
     let caller = unchecked(&adr_contract("windows-pipe-caller"), WINDOWS);
     assert!(
         !caller

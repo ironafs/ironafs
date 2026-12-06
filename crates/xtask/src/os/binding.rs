@@ -12,22 +12,24 @@
 //! call blocks by the declaration they call, write, read and adoption
 //! blocks by the canonical path of their operation, and unsafe impls by
 //! their canonical trait and self type (`resolve`). A role's count is part
-//! of its operation's total here; which block serves which role, the role
-//! arities and the operand restrictions are the operand proofs'.
+//! of its operation's total here; which block serves which role, and the
+//! operand restrictions, are listed as gaps until the operand predicates
+//! are checked.
 //!
-//! Every clause is either established here or in the operand proofs,
-//! refused (`callback_problems`, `origin_problems`, a pending
-//! prerequisite, a form this check does not read), or listed as a gap
-//! (`unchecked`); a clause of a kind this check does not know fails
-//! (`coverage_problems`). A path that does not resolve fails.
+//! Every clause is either established here, refused (`callback_problems`,
+//! `origin_problems`, a pending prerequisite, a form this check does not
+//! read), or listed as a gap (`unchecked`); a clause of a kind this check
+//! does not know fails (`coverage_problems`). A path that does not resolve
+//! fails, and one outside the crate must be on the external-item list.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::contract::{Clause, Column, Contract, Operand, origins};
+use super::grammar::Def;
 use super::inventory::Code;
-use super::resolve::{Modules, module_path, normal};
-use super::scan::{Imports, Scan, SiteKind};
+use super::resolve::{Class, Listed, Modules, Target, listed, module_path, normal};
+use super::scan::{Scan, SiteKind};
 
 #[cfg(test)]
 mod tests;
@@ -37,12 +39,16 @@ mod tests;
 pub(crate) struct Observed<'a> {
     /// The file, relative to the crate.
     pub(crate) file: &'a Path,
-    /// The line of its `unsafe`.
-    pub(crate) line: usize,
-    /// The index of its `unsafe` among the file's tokens.
-    pub(crate) at: usize,
     pub(crate) kind: &'a SiteKind,
-    pub(crate) imports: &'a Imports,
+}
+
+/// One file a target compiles, with what it holds and whether it is a
+/// row's own file (under the grammar) or a shared one.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Compiled<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) scan: &'a Scan,
+    pub(crate) row: bool,
 }
 
 /// The clause kinds of each column this check establishes, refuses or
@@ -417,18 +423,37 @@ fn identity(
 ) -> Result<Option<(Kind, String)>, String> {
     match site.kind {
         SiteKind::Block { operation, .. } => {
-            let Some(canonical) = modules.canonical(operation, site.file, site.imports) else {
-                return Err(format!(
-                    "holds a block of `{operation}`, whose path this check cannot resolve (an \
-                     unreadable, renaming, glob or scoped import)"
-                ));
-            };
-            if let Some(name) = decls.get(&canonical) {
+            let resolved = modules.resolve(operation, site.file).map_err(|why| {
+                format!("holds a block of `{operation}`, whose path does not resolve: {why}")
+            })?;
+            if let Some(name) = decls.get(&resolved.path) {
                 return Ok(Some((Kind::Call, name.clone())));
+            }
+            if resolved.target == Target::External {
+                match listed(&resolved.path) {
+                    Some(Listed::Function) => {}
+                    Some(Listed::Method(trait_path)) => {
+                        if !modules.imports_trait(site.file, trait_path) {
+                            return Err(format!(
+                                "holds a block of `{operation}`, `{}`, without its trait imported \
+                                 (`{trait_path}`) in {}",
+                                resolved.path,
+                                site.file.display()
+                            ));
+                        }
+                    }
+                    _ => {
+                        return Err(format!(
+                            "holds a block of `{operation}`, `{}`, which is not on the \
+                             external-item list",
+                            resolved.path
+                        ));
+                    }
+                }
             }
             [Kind::Write, Kind::Read, Kind::Adopt]
                 .into_iter()
-                .map(|kind| (kind, canonical.clone()))
+                .map(|kind| (kind, resolved.path.clone()))
                 .find(|key| required.contains_key(key))
                 .map(Some)
                 .ok_or_else(|| {
@@ -442,16 +467,39 @@ fn identity(
             trait_path,
             self_type,
         } => {
-            let key = modules
-                .canonical(trait_path, site.file, site.imports)
-                .zip(modules.canonical(self_type, site.file, site.imports))
-                .map(|(trait_path, self_type)| (Kind::Impl, impl_key(&trait_path, &self_type)));
-            key.filter(|key| required.contains_key(key)).map(Some).ok_or_else(|| {
+            let unresolved = |what: &str, path: &str, why: String| {
                 format!(
-                    "holds an unsafe impl of `{trait_path}` for `{self_type}`, which no term of \
-                     the row allows here (point 7.1)"
+                    "holds an unsafe impl of `{trait_path}` for `{self_type}`, whose {what} \
+                     `{path}` does not resolve: {why}"
                 )
-            })
+            };
+            let trait_resolved = modules
+                .resolve(trait_path, site.file)
+                .map_err(|why| unresolved("trait", trait_path, why))?;
+            let type_resolved = modules
+                .resolve(self_type, site.file)
+                .map_err(|why| unresolved("type", self_type, why))?;
+            let listed_trait = trait_resolved.target == Target::External
+                && listed(&trait_resolved.path) == Some(Listed::ImplTrait);
+            let local_type = matches!(
+                type_resolved.target,
+                Target::Item {
+                    def: Def::Struct(_) | Def::Enum(_) | Def::Union | Def::Type,
+                    ..
+                }
+            );
+            let key = (
+                Kind::Impl,
+                impl_key(&trait_resolved.path, &type_resolved.path),
+            );
+            (listed_trait && local_type && required.contains_key(&key))
+                .then_some(Some(key))
+                .ok_or_else(|| {
+                    format!(
+                        "holds an unsafe impl of `{trait_path}` for `{self_type}`, which no term \
+                         of the row allows here (point 7.1)"
+                    )
+                })
         }
         SiteKind::Extern { .. } | SiteKind::StandInFn => Ok(None),
     }
@@ -598,7 +646,12 @@ fn arity_problems(
 /// each named C type among its structs and aliases, and each qualified
 /// name among its qualified constants. Every predicate, type and origin
 /// form is read; one this reader does not know fails.
-pub(crate) fn fact_problems(contract: &Contract, target: &str, code: &Code) -> Vec<String> {
+pub(crate) fn fact_problems(
+    contract: &Contract,
+    target: &str,
+    code: &Code,
+    modules: &Modules<'_>,
+) -> Vec<String> {
     let mut named = Names::default();
     for clause in contract.on(Column::Foreign, target) {
         named.within = clause.to_string();
@@ -677,6 +730,7 @@ pub(crate) fn fact_problems(contract: &Contract, target: &str, code: &Code) -> V
         .map(String::as_str)
         .collect();
     let mut found = named.problems;
+    found.extend(crate_type_problems(&named.crate_types, modules));
     for (name, within) in named.constants {
         if !constants.contains(name.as_str()) {
             found.push(format!(
@@ -690,6 +744,36 @@ pub(crate) fn fact_problems(contract: &Contract, target: &str, code: &Code) -> V
             found.push(format!(
                 "names the C type `{name}` in `{within}`, which no ABI assertion of the row \
                  proves here (point 5)"
+            ));
+        }
+    }
+    found
+}
+
+/// Each crate path a clause names as a type (`type`, `size_of`, a read's
+/// type), with its clause or term, against what it resolves to: a struct,
+/// union or alias at depth zero of a row's own file, never exempt.
+fn crate_type_problems(named: &[(String, String)], modules: &Modules<'_>) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, within) in named {
+        // A crate path a clause names as a type must be a struct, union or
+        // alias at depth zero of a row's own file.
+        let resolved = modules.resolve(path, std::path::Path::new("src/lib.rs"));
+        let row_type = match &resolved {
+            Ok(resolved) => match &resolved.target {
+                Target::Item {
+                    module,
+                    def: Def::Struct(_) | Def::Union | Def::Type,
+                    ..
+                } => modules.module_class(module) == Some(Class::Row),
+                _ => false,
+            },
+            Err(_) => false,
+        };
+        if !row_type {
+            found.push(format!(
+                "names the type `{path}` in `{within}`, which is no struct, union or alias of a \
+                 row's own file here"
             ));
         }
     }
@@ -712,6 +796,8 @@ struct Names {
     constants: Vec<(String, String)>,
     /// Each C type named, with the clause or term that names it.
     types: Vec<(String, String)>,
+    /// Each crate path named as a type, with the clause or term.
+    crate_types: Vec<(String, String)>,
     problems: Vec<String>,
     /// The clause or term being read.
     within: String,
@@ -792,7 +878,10 @@ impl Names {
                 self.types.push((name.to_owned(), self.within.clone()));
             }
             Some(name) if RUST_ROOTS.iter().any(|root| name.starts_with(root)) => {}
-            Some(name) if name.starts_with("crate::") => {}
+            Some(name) if name.starts_with("crate::") => {
+                self.crate_types
+                    .push((name.to_owned(), self.within.clone()));
+            }
             Some(name) => self.problems.push(format!(
                 "names the type `{name}`, a path no ABI fact of the row can bind"
             )),
@@ -804,13 +893,16 @@ impl Names {
 }
 
 /// Each `safe_call` of the row on `target` against every file of the crate
-/// the target compiles: the item is called at least once, and every use of
-/// its name is a call of it or of another item, by canonical path. A use
-/// that does not resolve, and a renaming import of the name, fail.
+/// the target compiles. In a row's own file, every path whose last
+/// segment names the item must resolve, and every one that resolves to it
+/// must be a direct call (`PATH (`, no turbofish), with the arity the row
+/// gives it, if it gives one; the item is called at least once. A shared
+/// file is not under the grammar, so its uses cannot be resolved: any
+/// occurrence of the item's name in one fails.
 pub(crate) fn safe_call_problems(
     contract: &Contract,
     target: &str,
-    files: &[(&Path, &Scan)],
+    files: &[Compiled<'_>],
     modules: &Modules<'_>,
     sites: &[Observed<'_>],
 ) -> Vec<String> {
@@ -839,37 +931,60 @@ pub(crate) fn safe_call_problems(
             ));
             continue;
         }
+        let arity: Vec<u64> = contract
+            .on(Column::Foreign, target)
+            .into_iter()
+            .filter(|arity| arity.name == "arity" && arity.name_at(0) == Some(item))
+            .filter_map(|arity| arity.number_at(1))
+            .collect();
         let short = item.rsplit("::").next().unwrap_or(item);
         let mut calls = 0;
-        for (file, scan) in files {
-            if scan.imports.renamed.iter().any(|name| name == short) {
-                found.push(format!(
-                    "renames `{short}` in {}, so `{clause}` cannot read its uses there",
-                    file.display()
-                ));
+        for file in files {
+            if !file.row {
+                for line in file.scan.words.get(short).into_iter().flatten() {
+                    found.push(format!(
+                        "names `{short}` at {}:{line}, a shared file, whose uses this check \
+                         cannot resolve, so `{clause}` cannot hold there",
+                        file.path.display()
+                    ));
+                }
+                continue;
             }
-            for usage in &scan.uses {
+            for usage in &file.scan.uses {
                 if usage.path.rsplit("::").next() != Some(short) {
                     continue;
                 }
-                let at = format!("{}:{}", file.display(), usage.line);
-                match modules.canonical(&usage.path, file, &scan.imports) {
-                    None => found.push(format!(
-                        "names `{}` at {at}, which this check cannot resolve, so `{clause}` \
+                let at = format!("{}:{}", file.path.display(), usage.line);
+                match modules.resolve(&usage.path, file.path) {
+                    Err(why) => found.push(format!(
+                        "names `{}` at {at}, whose path does not resolve ({why}), so `{clause}` \
                          cannot hold for that use",
                         usage.path
                     )),
-                    Some(canonical) if wanted.contains(&canonical) => {
-                        if usage.called {
-                            calls += 1;
-                        } else {
+                    Ok(resolved) if wanted.contains(&resolved.path) => {
+                        if !usage.called {
                             found.push(format!(
-                                "names `{item}` without calling it, at {at}, so `{clause}` cannot \
-                                 hold for that use"
+                                "names `{item}` without calling it directly, at {at}, so \
+                                 `{clause}` cannot hold for that use"
                             ));
+                            continue;
+                        }
+                        calls += 1;
+                        let passed = usage.arguments.and_then(|count| u64::try_from(count).ok());
+                        for expected in &arity {
+                            if passed != Some(*expected) {
+                                found.push(format!(
+                                    "calls `{item}` at {at} with {} arguments where the row \
+                                     requires {expected}",
+                                    passed.map_or_else(
+                                        || "unreadable".to_owned(),
+                                        |count| count.to_string()
+                                    )
+                                ));
+                            }
                         }
                     }
-                    Some(_) => {}
+                    Ok(_) => {}
                 }
             }
         }
@@ -905,8 +1020,8 @@ pub(crate) fn callback_problems(contract: &Contract, target: &str) -> Vec<String
 /// roles, so a role's origin cannot be bound to its site), and an
 /// adoption's `successful_out`, `from_read`, `from_return` and
 /// `callback_param`. Each fails rather than passing unseen, as does an
-/// origin operand this check cannot read; `reviewed` is evidence
-/// (`unchecked`) and an adoption's `guarded_return` the operand proofs'.
+/// origin operand this check cannot read; `reviewed` is evidence and an
+/// adoption's `guarded_return` an operand gap (`unchecked`).
 pub(crate) fn origin_problems(contract: &Contract, target: &str) -> Vec<String> {
     let mut found = Vec::new();
     for term in contract.on(Column::Counts, target) {
@@ -942,14 +1057,18 @@ pub(crate) fn origin_problems(contract: &Contract, target: &str) -> Vec<String> 
 /// Why a clause of an implemented row is not yet checked.
 pub(crate) const EVIDENCE: &str = "evidence not yet checked";
 pub(crate) const SOURCE_RULE: &str = "source rule not yet checked";
+pub(crate) const OPERAND: &str = "operand predicate not yet checked (Part B, #348)";
 
 /// The clauses of the row on `target` this check does not yet establish,
 /// each with why: listed in `check-os`'s report as gaps, never counted as
-/// held. The operand restrictions, the roles and an adoption's
-/// `guarded_return` are the operand proofs' (`operand`); the other origins
-/// are refused (`origin_problems`).
+/// held. The evidence and source rules are #343's; the operand
+/// restrictions (`arg`, `pointee`, `operand_type`), which block serves
+/// which role, and an adoption's `guarded_return` origin are the operand
+/// predicates' (#348); the other origins are refused (`origin_problems`).
 // TODO(#343): check the named obligations' evidence records (proof,
 // reviewed, consumer_scope) and the automatic source rules.
+// TODO(#348): check the operand predicates, the roles and the guarded
+// returns.
 pub(crate) fn unchecked(contract: &Contract, target: &str) -> Vec<(String, &'static str)> {
     let mut found = Vec::new();
     for clause in contract.on(Column::Targets, target) {
@@ -961,19 +1080,31 @@ pub(crate) fn unchecked(contract: &Contract, target: &str) -> Vec<(String, &'sta
         let reason = match clause.name.as_str() {
             "proof" => EVIDENCE,
             "source_proof" => SOURCE_RULE,
+            "arg" | "pointee" | "operand_type" => OPERAND,
             _ => continue,
         };
         found.push((clause.to_string(), reason));
     }
     for term in contract.on(Column::Counts, target) {
-        if !matches!(term.name.as_str(), "read" | "adopt") {
+        let roled = match term.name.as_str() {
+            "call" => term.operands.len() >= 3,
+            "read" | "adopt" => true,
+            _ => false,
+        };
+        if roled && let Some(role) = term.name_at(1) {
+            found.push((format!("role({role}) in {term}"), OPERAND));
+        }
+        if term.name != "adopt" && term.name != "read" {
             continue;
         }
-        // The other origins are proved (`operand`) or refused
-        // (`origin_problems`), never listed.
+        // The other origins are refused (`origin_problems`), never listed.
         for origin in term.clause_at(3).into_iter().flat_map(origins) {
-            if origin.name == "reviewed" {
-                found.push((format!("{origin} in {term}"), EVIDENCE));
+            match origin.name.as_str() {
+                "reviewed" => found.push((format!("{origin} in {term}"), EVIDENCE)),
+                "guarded_return" if term.name == "adopt" => {
+                    found.push((format!("{origin} in {term}"), OPERAND));
+                }
+                _ => {}
             }
         }
     }

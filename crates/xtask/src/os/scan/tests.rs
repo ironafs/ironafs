@@ -471,24 +471,26 @@ fn scan_refuses_an_unsafe_impl_whose_trait_and_type_it_cannot_read() {
 }
 
 #[test]
-fn scan_reads_the_names_a_file_s_imports_bind() {
+fn scan_reads_a_file_s_imports_under_the_row_grammar() {
     let found = read(
-        "use std::os::fd::{FromRawFd, OwnedFd};\nuse core::ptr;\nuse a::Twice;\nuse b::Twice;\n\
-         fn f() { use std::fs::File; }\n",
+        "use std::os::fd::{FromRawFd, OwnedFd};\nuse core::ptr;\nmod abi;\nuse abi::EINTR;\n",
         false,
     );
-    let names = &found.imports.names;
+    let imports: Vec<(&str, String)> = found
+        .facts
+        .imports
+        .iter()
+        .map(|import| (import.name.as_str(), import.path.join("::")))
+        .collect();
     assert_eq!(
-        names.get("OwnedFd"),
-        Some(&Some("std::os::fd::OwnedFd".to_owned()))
+        imports,
+        [
+            ("FromRawFd", "std::os::fd::FromRawFd".to_owned()),
+            ("OwnedFd", "std::os::fd::OwnedFd".to_owned()),
+            ("ptr", "core::ptr".to_owned()),
+            ("EINTR", "abi::EINTR".to_owned()),
+        ]
     );
-    assert_eq!(names.get("ptr"), Some(&Some("core::ptr".to_owned())));
-    assert_eq!(names.get("Twice"), Some(&None));
-    // A scoped `use` poisons the name for the whole file.
-    assert_eq!(names.get("File"), Some(&None));
-    assert!(!found.imports.opaque);
-    assert!(read("use super::*;\n", false).imports.opaque);
-    assert!(read("use std::fs::File as Other;\n", false).imports.opaque);
 }
 
 #[test]

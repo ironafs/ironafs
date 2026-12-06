@@ -7,9 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use super::inventory::{Block, BlockKind, Code, ExternBlock, Inventory, Row, Status};
-use super::scan::{ExternItem, scan};
+use super::scan::ExternItem;
 use super::{CrateFile, Violation, compare};
-use crate::rust_source::tokens_with_strings;
 
 mod rtnetlink;
 
@@ -90,14 +89,7 @@ const CLOCK: &str = "#[expect(unsafe_code, reason = \"linux-clock\")]\n\
                      let status = unsafe { clock_gettime(id, tp) };\n status\n}\n";
 
 fn file(path: &str, source: &str) -> CrateFile {
-    CrateFile {
-        path: PathBuf::from(path),
-        text: source.to_owned(),
-        scan: scan(
-            &tokens_with_strings(source).unwrap(),
-            super::scan::Place::Other,
-        ),
-    }
+    CrateFile::read(PathBuf::from(path), source).unwrap()
 }
 
 fn compiled(paths: &[&str]) -> BTreeMap<String, BTreeSet<PathBuf>> {
@@ -382,11 +374,6 @@ fn compare_binds_an_implemented_row_s_code_to_its_clauses() {
             _ => "",
         })
         .collect();
-    // The restrictions on `clock_gettime` then govern no call either.
-    assert!(
-        what.contains(&"`arg(clock_gettime, 0, one_of(CLOCK_BOOTTIME, CLOCK_MONOTONIC))` governs no call this proof can find here"),
-        "{what:?}"
-    );
     assert_eq!(
         what[..4],
         [
