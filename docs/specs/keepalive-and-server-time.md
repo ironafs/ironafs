@@ -1473,8 +1473,8 @@ bounded revalidation.
   administrator's projection the same run shows both cells, both of X's
   keys and Y, each K with its keepalive state and failures. In the
   capture-backed version, once 5.7, point 1's gate passes, the same
-  setup with the keepalives to X's IPv4 key (due since A's call) having
-  given it a sample in warning: A's user projection says only that the fileserver skew check
+  setup after X's IPv4 key holds a skew sample in warning, taken by the
+  keepalives that A's call made due there: A's user projection says only that the fileserver skew check
   is in the administrator's projection, exactly as for a key with no
   sample, and shows neither the sample's existence nor its result; the
   administrator's projection shows the sample and its warning.

@@ -132,7 +132,7 @@ All ten were minor and all were applied in plan revision 2 (sha256
 
 | # | Severity | Finding | Origin, kind | Disposition |
 |---|---|---|---|---|
-| W1 | minor | KA23's gate-open case attributed X's IPv4 sample to "B's keepalives", though keepalives belong to no context and B never called X over IPv4. | introduced by fix round 2; consistency between parts | Fixed with the reviewer's wording: "the keepalives to X's IPv4 key (due since A's call)". Not verified (stop rule). |
+| W1 | minor | KA23's gate-open case attributed X's IPv4 sample to "B's keepalives", though keepalives belong to no context and B never called X over IPv4. | introduced by fix round 2; consistency between parts | Fixed, first in the reviewer's words; since those words would have made GLM a writer of the change (ADR 0002), the controller rewrote the clause in its own words in the pre-landing fix batch below: "after X's IPv4 key holds a skew sample in warning, taken by the keepalives that A's call made due there". Verified there. |
 | W2 | minor | Wire-time 5.5 said both extra qualifications are "needed before any reply is read", but the gate bars only reading the reply's time; the reply is decoded and raises trust regardless. | introduced by the change; contract | Fixed: "before any reply's time is read". Not verified (stop rule). |
 | W3 | minor | This record said both section 11s copy the O12, O40 and O50 triggers; wire-time's copies O40's only. | introduced by this record; other | Fixed: the record says what each copies. Not verified (stop rule). |
 | W4 | minor | `callbacks.md` 5.9's `afs status` bullet shows `trust`, `hold` and the last advance and lowering with no projection, while the keepalive specification now puts that state in the administrator's projection under O12, point 1; its D4 row still cited `callbacks.md` 5.9 without saying so, and the consistency pass named no such departure. | introduced by the change (fix round 1); consistency between parts | `callbacks.md` is outside this change's contract files and is not edited. The departure is named below; the keepalive specification's 5.9 carries a "Queued for callbacks.md" note, as wire-time 5.5 records its open items, and its D4 row annotates the reference. Not verified (stop rule). |
@@ -212,6 +212,42 @@ qualifier the keepalive specification now applies under O12, point 1.
 It is outside this change's files, queued for `callbacks.md` in the
 keepalive specification's 5.9 and annotated in its D4 row.
 
+## Pre-landing fix batch
+
+Before the pull request, the branch merged `main` (above), and the pull
+request body and the handoffs below had two public-text passes over
+`ce439c1b`: Gemini `gemini-4-neon-high` (inlined, no tools; the owner's
+Neon High direction of 2026-12-05) FAIL, one major and six minor;
+DeepSeek `deepseek-flash` high (research mode) FAIL, three major and two
+minor. Confirmed at source and fixed in one batch:
+
+- The body's evidence said the checks ran "at the head", though the head
+  had since merged `main`: it now names `588d4f1c` and the final pre-merge
+  tree, and the post-merge run below. Its hit count is given at the head
+  (147); 146 at `7ce49352` is correct but stale.
+- The body said the fix round 2 fixes were "not verified again", while
+  the final DeepSeek and Gemini verifications below covered them: it now
+  says review stopped under the stop rule and the later verifications
+  covered those fixes. The Gemini verification's low thinking count and
+  DeepSeek's corroboration are stated.
+- The body's file list omitted `docs/reviews/README.md`; it said the
+  change's own diff was unchanged by the merge, though this record gained
+  a paragraph on the merge: it now says the specification diff is.
+- The #81 handoff said O50, point 3 was applied and that every listed
+  point was amended on 2026-11-21: it now gives which points were amended
+  and that O12, point 3 and O50, point 3 are cited for the KDC check,
+  which is not this specification's; and it adds the gate-open halves of
+  KA15 and KA23 to what is still due.
+- KA23's gate-open clause (W1) was the reviewer's own words, which would
+  have made GLM a writer of the change; it is now the controller's own
+  wording, with the same meaning.
+
+Verification of this batch: see the seats table.
+
+- EXECUTED, macOS 27.2.1 arm64, 2026-12-05, after the merge of `main`
+  (`ce439c1b`): `cargo xtask check` exit 0, 1,568 tests passed; `reuse
+  lint` compliant.
+
 ## Handoff (not posted)
 
 Drafted for the pull request's landing; each is posted only with the
@@ -221,7 +257,9 @@ For #81:
 
 > #277's reconciliation landed in [merge commit]. This draft
 > specification now applies ADR 0004's O12 (points 1, 2, 4 and 5), O40,
-> point 2, and O50, points 1 and 3, as amended on 2026-11-21: `afs
+> point 2, and O50, point 1 (O12, points 1 and 2, O40, point 2, and O50,
+> point 1, as amended on 2026-11-21), and cites O12, point 3, and O50,
+> point 3, for the KDC check, which is not this specification's: `afs
 > status` shows no skew; `afs diagnose` says "not measured" with its
 > reason and no value while 5.7, point 1's gate is closed, and warns
 > only above `ka.skew.warn` of measured absolute skew; the keepalive's
@@ -229,8 +267,8 @@ For #81:
 > capture-backed version, which decides whether M2a measures skew, from
 > qualified evidence for the procedure number (UNVERIFIED), the reply's
 > time field (MISSING) and unauthenticated availability (MISSING),
-> through TK1 to TK4 (blocked by #51 and #47); KA18 and KA19 under that
-> version; and the simulator's fileserver model for the acceptance
+> through TK1 to TK4 (blocked by #51 and #47); KA18 and KA19, and the
+> gate-open halves of KA15 and KA23, under that version; and the simulator's fileserver model for the acceptance
 > cases (#96).
 
 For #82:
