@@ -25,7 +25,8 @@ class MiriRunnerTests(unittest.TestCase):
         self.assertEqual(active, Path(__file__).with_name("miri-measurement.yml").read_bytes())
         self.assertIn(b"github.run_attempt == '1' &&", active)
         self.assertIn(b"environment: stage-a-282", active)
-        self.assertIn(b"types: [synchronize, reopened]", active)
+        self.assertIn(b"    types: [reopened]", active.splitlines())
+        self.assertIn(b"      github.event.action == 'reopened' &&", active.splitlines())
         self.assertIn(f"github.event.pull_request.base.sha == '{BASE}'".encode(), active)
         self.assertIn(b"ref: ${{ github.event.pull_request.base.sha }}", active)
         self.assertIn(f"ref: {miri_run.FIXTURE_SOURCE}".encode(), active)
@@ -226,7 +227,7 @@ class MiriRunnerTests(unittest.TestCase):
 
     def test_merge_gate_rejects_parent_or_branch_substitution(self):
         base, head, merge = BASE, "2" * 40, "3" * 40
-        event = {"number": 311, "action": "synchronize", "repository": {"full_name": "ironafs/ironafs"},
+        event = {"number": 311, "action": "reopened", "repository": {"full_name": "ironafs/ironafs"},
                  "pull_request": {"number": 311,
                                   "draft": True,
                                   "base": {"sha": base, "ref": "main", "repo": {"full_name": "ironafs/ironafs"}},
@@ -238,8 +239,8 @@ class MiriRunnerTests(unittest.TestCase):
                "GITHUB_RUN_ATTEMPT": "1",
                "GITHUB_WORKFLOW_REF": "ironafs/ironafs/.github/workflows/stage-a-miri.yml@refs/pull/311/merge"}
         self.assertTrue(check_event(event, env, merge, (base, head)))
-        for action in ("opened", "closed"):
-            with self.assertRaises(RunnerError):
+        for action in ("synchronize", "opened", "closed"):
+            with self.subTest(action=action), self.assertRaises(RunnerError):
                 check_event(dict(event, action=action), env, merge, (base, head))
         with self.assertRaises(RunnerError):
             check_event(event, dict(env, GITHUB_RUN_ATTEMPT="2"), merge, (base, head))

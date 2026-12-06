@@ -42,7 +42,7 @@ def paired_records(root, preflight_ref, result_ref):
     return preflight, result
 
 
-def failure_evidence(root, run, key, job, item):
+def failure_evidence(root, run, key, job, item, *, held):
     preflight, failure = paired_records(root, item["checkout_log"], item["failure_log"])
     runner = preflight["hosted"]
     if (type(preflight.get("schema_version")) is not int or preflight["schema_version"] != 1
@@ -52,6 +52,7 @@ def failure_evidence(root, run, key, job, item):
             or runner != failure["hosted"] or runner["repository"] != run["repository"]
             or runner["run_id"] != str(run["run_id"]) or runner["attempt"] != str(run["attempt"])
             or runner["base"] != EVENT_BASE or runner["pull_request"] != "311"
+            or held and runner.get("event_action") != "reopened"
             or failure["status"] not in {"failure", "timeout"}):
         raise ValueError("failed runner record differs from the Miri slot")
     start = utc(preflight["recorded_utc"])
@@ -106,9 +107,10 @@ def check_selection(root, identity, key, receipt, sources, frozen):
     return selected
 
 
-def phase_evidence(root, identity, key, receipt, checkout, job, hosted, sources, frozen):
+def phase_evidence(root, identity, key, receipt, checkout, job, hosted, sources, frozen, *, held):
     target, selector = identity["key"][2:]
     trial, runner = receipt["trial"], receipt["hosted"]
+    actions = {"reopened"} if held else {"synchronize", "reopened"}
     if (type(receipt.get("schema_version")) is not int or receipt["schema_version"] != 1 or receipt["kind"] != "miri_trial"
             or type(checkout.get("schema_version")) is not int or checkout["schema_version"] != 1
             or checkout["kind"] != "miri_checkout" or checkout["run"] != receipt["run"]
@@ -121,7 +123,7 @@ def phase_evidence(root, identity, key, receipt, checkout, job, hosted, sources,
             or runner["run_id"] != str(key["run_id"]) or runner["attempt"] != str(key["attempt"])
             or runner["repository"] != key["repository"] or runner["pull_request"] != "311"
             or runner["base"] != EVENT_BASE or runner["job"] != "miri-measurement" or runner["step"] != HOSTED_STEP
-            or runner["event_action"] not in {"synchronize", "reopened"}
+            or runner["event_action"] not in actions
             or any(runner[field] != hosted[field] for field in ("repository", "pull_request", "run_id", "attempt",
                    "head", "base", "checkout", "checkout_tree", "runner", "architecture", "image_version"))
             or runner["runner"] != "ubuntu-24.04" or runner["architecture"] != "x86_64"
@@ -480,9 +482,12 @@ def collect_records(root, output, inputs):
             if bound["run"] != run or trigger["run"] != run or utc(bound["created_utc"]) != created:
                 raise ValueError("held dispatch and trigger differ from the collected run")
             delivery = read_reference(root, trigger["delivery"])["request"]["payload"]
-            dispatch = bound
         except EVIDENCE_ERRORS:
             pass  # A dispatch binding gap prevents denial credit without suppressing operation evidence.
+        else:
+            if not isinstance(delivery, dict) or delivery.get("action") != "reopened":
+                raise ValueError("held dispatch action must be reopened")
+            dispatch = bound
     if inputs.get("held_run_evidence") and (not held or run["attempt"] != 1):
         raise ValueError("held-run collection requires the adopted attempt-1 dispatch")
     jobs = {}
@@ -504,7 +509,8 @@ def collect_records(root, output, inputs):
         raise ValueError("incomplete Miri attempt pages")
 
     workflow = read_reference(root, inputs["workflow_at_head"], raw_file=True)
-    if workflow != Path(__file__).with_name("miri-measurement.yml").read_bytes():
+    template = "miri-measurement.yml" if held else "miri-measurement-earlier.yml"
+    if workflow != Path(__file__).with_name(template).read_bytes():
         raise ValueError("collector and archived workflow differ")
     access_table = read_reference(root, inputs["access_paths_at_head"])
     if not isinstance(access_table, bytes) or sha256(access_table + b"\n").hexdigest() != ACCESS_PATHS_SHA256:
@@ -611,7 +617,7 @@ def collect_records(root, output, inputs):
                 if item.get("failure_log") and key and step["conclusion"] == "failure" and run["attempt"] == 1:
                     miri["trial_log"] = item["failure_log"]
                     try:
-                        failed = failure_evidence(root, run, key, job, item)
+                        failed = failure_evidence(root, run, key, job, item, held=held)
                     except EVIDENCE_ERRORS:
                         pass  # The cited job still leaves the slot pending.
                     else:
@@ -640,7 +646,7 @@ def collect_records(root, output, inputs):
                         normalized, miri = phase_evidence(
                             root, identity, key, runner, preflight, job, binding,
                             item | {"job_api": job_ref, "selection": selection, "ci_equivalence": ci_ref},
-                            inputs["frozen_manifest"])
+                            inputs["frozen_manifest"], held=held)
                         if mode == "earlier-stop-measurement" and slot in selected_refs and selector in PREREQUISITES:
                             miri["qualification"] = freeze_rows.get((target, selector))
                     except EVIDENCE_ERRORS:

@@ -114,9 +114,10 @@ class MiriCollectionTests(unittest.TestCase):
     def test_null_runner_original_uses_the_bound_runner_log(self):
         receipt, checkout, job, adapter, sources, frozen = self.phase_inputs()
         original = self.collector.phase_evidence(self.root, self.identity, self.key, receipt, checkout,
-                                                 job, adapter, sources, frozen)
+                                                 job, adapter, sources, frozen, held=False)
         self.assertEqual(self.collector.phase_evidence(self.root, self.identity, self.key, receipt, checkout,
-                                                       job, adapter, sources | {"runner_original": None}, frozen), original)
+                                                       job, adapter, sources | {"runner_original": None}, frozen,
+                                                       held=False), original)
 
     def test_bad_or_oversized_zip_member_leaves_the_trial_pending(self):
         receipt, checkout, job, _, sources, _ = self.phase_inputs()
@@ -212,7 +213,7 @@ class MiriCollectionTests(unittest.TestCase):
     def test_phase_records_bind_exact_selection_checkout_and_clock(self):
         receipt, checkout, job, adapter, sources, frozen = self.phase_inputs()
         phase, trial = self.collector.phase_evidence(self.root, self.identity, self.key, receipt, checkout,
-                                                      job, adapter, sources, frozen)
+                                                      job, adapter, sources, frozen, held=False)
         self.assertEqual(phase["observed_utc"], "2026-12-06T09:01:01.123456Z")
         self.assertEqual(phase["observed_utc_source"], sources["trial_log"])
         self.assertEqual(phase["selection_used"], sources["trial_log"])
@@ -234,22 +235,22 @@ class MiriCollectionTests(unittest.TestCase):
                 bad[section][field] = value
                 with self.assertRaises(ValueError):
                     self.collector.phase_evidence(self.root, self.identity, self.key, bad, checkout, job, adapter,
-                                                  sources, frozen)
+                                                  sources, frozen, held=False)
         bad = receipt | {"observed_utc": "2026-12-06T09:03:00Z"}
         with self.assertRaises(ValueError):
-            self.collector.phase_evidence(self.root, self.identity, self.key, bad, checkout, job, adapter, sources, frozen)
+            self.collector.phase_evidence(self.root, self.identity, self.key, bad, checkout, job, adapter, sources, frozen, held=False)
         with self.assertRaises(ValueError):
             self.collector.phase_evidence(self.root, self.identity, self.key, receipt,
-                                          checkout | {"recorded_utc": "2026-12-06T09:01:01Z"}, job, adapter, sources, frozen)
+                                          checkout | {"recorded_utc": "2026-12-06T09:01:01Z"}, job, adapter, sources, frozen, held=False)
         with self.assertRaises(ValueError):
             self.collector.phase_evidence(self.root, self.identity, self.key, receipt, checkout,
-                                          job, adapter | {"conclusion": "failure"}, sources, frozen)
+                                          job, adapter | {"conclusion": "failure"}, sources, frozen, held=False)
 
-    def collection_inputs(self, jobs=()):
-        workflow = Path(__file__).with_name("miri-measurement.yml")
+    def collection_inputs(self, jobs=(), *, held=False):
+        workflow = Path(__file__).with_name("miri-measurement.yml" if held else "miri-measurement-earlier.yml")
         return {"run_api": self.archive("run.json", {"id": 500, "run_attempt": 1, "event": "pull_request",
                     "path": ".github/workflows/stage-a-miri.yml", "status": "completed",
-                    "created_at": "2026-12-06T09:00:00Z",
+                    "created_at": "2026-12-06T21:00:00Z" if held else "2026-12-06T09:00:00Z",
                     "repository": {"full_name": "ironafs/ironafs"}}),
                 "jobs_pages": [self.archive("jobs.json", {"total_count": len(jobs), "jobs": list(jobs)})],
                 "workflow_at_head": self.archive("workflow.yml", workflow.read_bytes()),
@@ -293,6 +294,22 @@ class MiriCollectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "creation time"):
                     self.collector.collect(self.root, output, refs)
                 self.assertFalse((self.root / output).exists())
+
+    def test_collection_requires_the_workflow_bytes_for_the_creation_instant(self):
+        for held, creation in ((False, "2026-12-06T20:53:59.569Z"), (True, "2026-12-06T20:53:59.570Z")):
+            with self.subTest(held=held):
+                refs = self.collection_inputs(held=held)
+                self.set_creation(refs, created_at=creation)
+                if held:
+                    self.pin_archive(refs)
+                self.collector.collect(self.root, f"valid-{held}", refs)
+
+                other = Path(__file__).with_name("miri-measurement-earlier.yml" if held else "miri-measurement.yml")
+                refs["workflow_at_head"] = self.archive("wrong-workflow.yml", other.read_bytes())
+                if held:
+                    self.pin_archive(refs)
+                with self.assertRaisesRegex(ValueError, "collector and archived workflow differ"):
+                    self.collector.collect(self.root, f"wrong-{held}", refs)
 
     def test_receipt_binds_standalone_intake_and_retains_unknown_slots(self):
         refs = self.collection_inputs()
@@ -371,6 +388,30 @@ class MiriCollectionTests(unittest.TestCase):
             else:
                 self.assertIsNone(match["intake_comparison"])
 
+    def test_collection_refuses_wrong_held_actions_in_runner_records(self):
+        for failure in (False, True):
+            for action in ("reopened", "synchronize", "opened"):
+                with self.subTest(failure=failure, action=action):
+                    receipt, checkout, job, adapter, sources, _ = self.phase_inputs()
+                    checkout["hosted"]["event_action"] = adapter["event_action"] = action
+                    if failure:
+                        job["conclusion"] = job["steps"][0]["conclusion"] = "failure"
+                        receipt = checkout | {"kind": "miri_failure", "recorded_utc": receipt["observed_utc"],
+                                              "status": "failure"}
+                    refs = self.collection_inputs([job], held=True)
+                    log = self.archive("phase.log", stable_json(checkout) + stable_json(receipt))
+                    log_field = "failure_log" if failure else "trial_log"
+                    refs["trials"] = [{"target": self.identity["key"][2], "selector": "credential-file", "phase": "deciding",
+                                       "selection": sources["selection"], "selected_manifest": sources["selected_manifest"],
+                                       "checkout_log": log | {"locator": "L1-L1"}, log_field: log | {"locator": "L2-L2"},
+                                       "hosted": self.archive("hosted.json", adapter)}]
+                    self.pin_archive(refs)
+                    ref = self.collector.collect(self.root, f"held-{failure}-{action}", refs)
+                    collected = self.collector.read_reference(self.root, ref)
+                    slot = next(row for row in collected["slots"] if row["phase_key"] == self.key)
+                    accepted = "failed_before_emission" if failure else "emitted"
+                    self.assertEqual(slot["state"], accepted if action == "reopened" else "unknown")
+
     def test_frozen_marker_binding_requires_both_roles_from_the_same_phase(self):
         planned = {"identity": self.identity, "phase": "deciding", "subrun_id": self.key["subrun_id"]}
         expected = {"selector": "credential-file", "operation": "file", "run": planned["subrun_id"],
@@ -429,9 +470,8 @@ class MiriCollectionTests(unittest.TestCase):
         return packet
 
     def test_packet_binds_one_mode_and_only_the_twelve_d_trials(self):
-        refs = self.collection_inputs()
-        self.set_creation(refs, created_at="2026-12-06T21:00:00Z")
-        delivery = self.archive("delivery.json", {"request": {"payload": {}}})
+        refs = self.collection_inputs(held=True)
+        delivery = self.archive("delivery.json", {"request": {"payload": {"action": "reopened"}}})
         trigger = self.archive("trigger.json", {"run": self.run, "delivery": delivery})
         for mode in ("qualification-only", "earlier-stop-measurement"):
             packet = self.d_packet(refs, mode)
@@ -453,7 +493,7 @@ class MiriCollectionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.collector.packet_evidence(self.root, refs, self.run)
 
-    def held_deciding_inputs(self):
+    def held_deciding_inputs(self, action="reopened"):
         from miri_held import PRIMARY_CHECKOUT
 
         receipt, checkout, job, adapter, _, _ = self.phase_inputs()
@@ -462,20 +502,19 @@ class MiriCollectionTests(unittest.TestCase):
         job["steps"].insert(0, {"number": 2, "name": PRIMARY_CHECKOUT, "conclusion": "success"})
         job.update(started_at="2026-12-06T21:02:00Z", completed_at="2026-12-06T21:04:00Z")
         checkout["recorded_utc"] = "2026-12-06T21:02:01Z"
-        refs = self.collection_inputs([job])
+        refs = self.collection_inputs([job], held=True)
         created = "2026-12-06T21:00:00Z"
-        self.set_creation(refs, created_at=created)
         target, selector = self.identity["key"][2:]
         item = {"target": target, "selector": selector, "phase": "deciding"}
         packet = self.d_packet(refs, "earlier-stop-measurement", item)
         pr_side = {"repo": {"full_name": self.run["repository"]}}
-        event = {"number": 311, "action": "synchronize", "repository": {"full_name": self.run["repository"]},
+        event = {"number": 311, "action": action, "repository": {"full_name": self.run["repository"]},
                  "pull_request": {"number": 311, "head": pr_side | {"sha": "a" * 40}, "base": pr_side | {"sha": EVENT_BASE}}}
         raw_merge = f"tree {'c' * 40}\nparent {EVENT_BASE}\nparent {'a' * 40}\n\nsynthetic merge\n".encode()
         merge = sha1(f"commit {len(raw_merge)}\0".encode() + raw_merge).hexdigest()
         event_ref = self.archive("event.json", event) | {"member": ""}
         runner = checkout["hosted"]
-        runner.update(event_payload=event_ref, checkout=merge, route_sha256=refs["reviewed_route"]["sha256"],
+        runner.update(event_payload=event_ref, event_action=action, checkout=merge, route_sha256=refs["reviewed_route"]["sha256"],
                       event_base_ci_sha256=EVENT_CI_SHA256)
         runner["checkout_evidence"].update(checkout_sha=merge, event_checkout_sha=merge)
         fetch = self.archive("primary.log", f"[command]/usr/bin/git fetch origin +{merge}:refs/remotes/pull/311/merge\n".encode(), "L1-L1")
@@ -511,6 +550,16 @@ class MiriCollectionTests(unittest.TestCase):
                                   "approval": "/0"},
         }
         return refs, item
+
+    def test_collection_refuses_wrong_bound_dispatch_actions(self):
+        for action in ("synchronize", "opened"):
+            with self.subTest(action=action):
+                refs, _ = self.held_deciding_inputs(action)
+                self.pin_archive(refs)
+                output = f"refused-{action}"
+                with self.assertRaisesRegex(ValueError, "held dispatch action"):
+                    self.collector.collect(self.root, output, refs)
+                self.assertFalse((self.root / output).exists())
 
     def collect_held_intake(self, refs, output, verdict):
         item, = refs["trials"]

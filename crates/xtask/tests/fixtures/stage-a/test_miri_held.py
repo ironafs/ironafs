@@ -70,8 +70,17 @@ class HeldRecordTests(unittest.TestCase):
                              {"job_id": 102, "checkout_step_number": 2} | files)
             with self.assertRaises(ValueError):
                 deciding_job(root, key, job, files, runner, dispatch | {"held_merge_sha": reviewed_head}, event)
-            with self.assertRaises(ValueError):
-                deciding_job(root, key, job, files, runner, dispatch, event | {"action": "synchronize"})
+            for action in ("synchronize", "opened"):
+                with self.subTest(action=action):
+                    wrong_event = event | {"action": action}
+                    with self.assertRaises(ValueError):
+                        deciding_job(root, key, job, files, runner, dispatch, wrong_event)
+                    wrong_ref = write_record(root, f"{action}-event.json", wrong_event)
+                    wrong_runner = {"hosted": runner["hosted"] | {"event_action": action, "event_payload": wrong_ref}}
+                    wrong_files = files | {"event_payload": wrong_ref,
+                                           "driver_checkout": write_record(root, f"{action}-driver.json", wrong_runner)}
+                    with self.assertRaises(ValueError):
+                        deciding_job(root, key, job, wrong_files, wrong_runner, dispatch, wrong_event)
 
     def test_held_record_cites_the_bound_journal_original_review_and_later_attempts(self):
         from miri_held import authorization_readback, held_run_record

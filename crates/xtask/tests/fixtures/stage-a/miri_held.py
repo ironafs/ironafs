@@ -62,6 +62,8 @@ def deciding_job(root, key, job, files, runner_checkout, dispatch, delivery):
     if read_reference(root, driver_ref) != runner_checkout:
         raise ValueError("driver checkout artifact differs from the job's preflight emission")
     event = read_reference(root, event_ref)
+    if event["action"] != "reopened":
+        raise ValueError("held runner event action must be reopened")
     for value in (event, delivery):
         pull = value["pull_request"]
         if (value["action"] != event["action"] or value["number"] != 311 or pull["number"] != 311

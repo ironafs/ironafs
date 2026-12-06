@@ -179,7 +179,7 @@ def check_event(event, env, checkout, parents):
         repo = env["GITHUB_REPOSITORY"]
         ref = f"refs/pull/{number}/merge"
         valid = (type(number) is int and number == 311 and pull["number"] == number
-                 and event["action"] in ("synchronize", "reopened") and env["GITHUB_RUN_ATTEMPT"] == "1"
+                 and event["action"] == "reopened" and env["GITHUB_RUN_ATTEMPT"] == "1"
                  and repo == "ironafs/ironafs" and event["repository"]["full_name"] == repo
                  and base["repo"]["full_name"] == head["repo"]["full_name"] == repo
                  and pull["draft"] is True and base["ref"] == "main" and base["sha"] == BASE
