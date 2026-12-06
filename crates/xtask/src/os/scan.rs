@@ -39,9 +39,9 @@
 //! name a module behind the same form.
 
 use super::allowlist::allowlist_range;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::grammar::{Facts, Kind, facts};
+use super::grammar::{Facts, Kind, Parsed, facts, items};
 use crate::rust_source::{
     Token, TokenKind, cfg_test_attribute, core_shadows, ident, matching, punct,
 };
@@ -176,7 +176,11 @@ pub(crate) struct PathUse {
 /// The paths a file names outside its file-scope `use` items (`skipped`,
 /// each as its first token and the end just past it): each run of
 /// identifiers joined by `::`, not itself after `::` or `.`.
-fn path_uses(tokens: &[Token], skipped: &[(usize, usize)]) -> Vec<PathUse> {
+fn path_uses(
+    tokens: &[Token],
+    skipped: &[(usize, usize)],
+    names: &BTreeSet<usize>,
+) -> Vec<PathUse> {
     let mut found = Vec::new();
     let mut at = 0;
     while let Some(token) = tokens.get(at) {
@@ -188,8 +192,8 @@ fn path_uses(tokens: &[Token], skipped: &[(usize, usize)]) -> Vec<PathUse> {
         let after_path = before.is_some_and(|before| {
             matches!(before.kind, TokenKind::PathSep) || punct(Some(before)) == Some('.')
         });
-        // The name an item declares is no use of it.
-        let declared = ident(before).is_some_and(|word| DECLARING.contains(&word));
+        // The name an item declares, at an item's start, is no use of it.
+        let declared = names.contains(&at);
         // `<T as Trait>::f` names `f` through a type no import binds: the
         // path is kept with that mark, so it resolves to nothing.
         let qualified = punct(before) == Some('>') && matches!(token.kind, TokenKind::PathSep);
@@ -217,10 +221,25 @@ fn path_uses(tokens: &[Token], skipped: &[(usize, usize)]) -> Vec<PathUse> {
     found
 }
 
-/// Keywords after which a name is declared, not used.
-const DECLARING: &[&str] = &[
-    "fn", "struct", "enum", "union", "trait", "type", "const", "static", "mod",
-];
+/// The index of the name every item of `parsed` declares, and those of the
+/// items inside its impls, traits and extern blocks.
+fn declared_names(tokens: &[Token], parsed: &Parsed) -> BTreeSet<usize> {
+    let mut found = BTreeSet::new();
+    for item in &parsed.items {
+        if let Some(name) = &item.name
+            && let Some(at) = (item.keyword + 1..item.end.min(item.keyword + 4))
+                .find(|at| ident(tokens.get(*at)) == Some(name.as_str()))
+        {
+            found.insert(at);
+        }
+        if let (Kind::Impl(_) | Kind::Trait | Kind::ExternBlock, Some((open, close))) =
+            (&item.kind, item.body)
+        {
+            found.extend(declared_names(tokens, &items(tokens, open + 1, close)));
+        }
+    }
+    found
+}
 
 /// Whether a direct call opens at `end`, right after a path: `(`, with
 /// no turbofish between.
@@ -233,15 +252,20 @@ fn calls_at(tokens: &[Token], end: usize) -> bool {
 /// none).
 fn argument_count(tokens: &[Token], open: usize) -> Option<usize> {
     let close = matching(tokens, open, '(', ')')?;
+    // A character, byte or C string literal leaves no token, only its mark
+    // on the token after it.
+    let literal_last = tokens.get(close).is_some_and(|token| token.after_literal);
     if close == open + 1 {
-        return Some(0);
+        return Some(usize::from(literal_last));
     }
     let mut count = 1;
     let mut at = open + 1;
     while at < close {
         match punct(tokens.get(at)) {
             Some('(' | '[' | '{') => at = crate::rust_source::closing(tokens, at)?,
-            Some(',') if at + 1 < close => count += 1,
+            // An angle may hold commas of its own (`g::<A, B>`): not read.
+            Some('<') => return None,
+            Some(',') if at + 1 < close || literal_last => count += 1,
             _ => {}
         }
         at += 1;
@@ -522,7 +546,7 @@ pub(crate) fn scan(tokens: &[Token], place: Place) -> Scan {
         }
     }
     let mut scan = Scan {
-        uses: path_uses(tokens, &skipped),
+        uses: path_uses(tokens, &skipped, &declared_names(tokens, &facts.parsed)),
         words,
         facts,
         ..Scan::default()

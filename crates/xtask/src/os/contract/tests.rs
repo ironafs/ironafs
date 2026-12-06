@@ -490,3 +490,98 @@ fn the_settled_group_union_and_bare_alternatives_read() {
         "{found:?}"
     );
 }
+
+#[test]
+fn clause_forms_this_check_does_not_read_are_refused() {
+    for (name, id, column, from, to) in [
+        (
+            "an unknown link origin",
+            "linux-clock",
+            2,
+            "`items(c_library)`",
+            "`items(dylib(\"x\"))`",
+        ),
+        (
+            "a static shim on another system",
+            "linux-clock",
+            2,
+            "`items(c_library)`",
+            "`items(static_shim(\"x\", libc))`",
+        ),
+        (
+            "a raw DLL with no text",
+            "linux-clock",
+            2,
+            "`items(c_library)`",
+            "`items(raw_dylib(x))`",
+        ),
+        (
+            "a framework with no text",
+            "linux-clock",
+            2,
+            "`items(c_library)`",
+            "`items(framework())`",
+        ),
+        (
+            "a static shim with no text",
+            "linux-clock",
+            2,
+            "`items(c_library)`",
+            "`items(static_shim(x, libSystem))`",
+        ),
+        (
+            "abi_names with no constant",
+            "linux-clock",
+            1,
+            "`source_proof(clock_private_site)`",
+            "`source_proof(clock_private_site)`, `abi_names()`",
+        ),
+        (
+            "an operand_type selector that is no number, every or after(n)",
+            "linux-clock",
+            1,
+            "`source_proof(clock_private_site)`",
+            "`source_proof(clock_private_site)`, `operand_type(clock_gettime, sideways, u8)`",
+        ),
+        (
+            "an unknown origin",
+            "linux-udp6",
+            4,
+            "guarded_return(socket, at_least(0))",
+            "unknown(socket)",
+        ),
+        (
+            "a call role that is no name",
+            "linux-clock",
+            4,
+            "`call(clock_gettime, 1)`",
+            "`call(clock_gettime, 2, 1)`",
+        ),
+        (
+            "a write with a role",
+            "mem-wipe",
+            4,
+            "`write(core::ptr::write_volatile, 1)`",
+            "`write(core::ptr::write_volatile, zero, 1)`",
+        ),
+    ] {
+        assert!(!planted(id, column, from, to).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_clause_nested_too_deep_is_refused() {
+    let deep = format!("`source_proof({}x{})`", "a(".repeat(64), ")".repeat(64));
+    let found = planted(
+        "linux-clock",
+        1,
+        "`source_proof(clock_private_site)`",
+        &deep,
+    );
+    assert!(
+        found
+            .iter()
+            .any(|problem| problem.contains("nested more than 32 deep")),
+        "{found:?}"
+    );
+}

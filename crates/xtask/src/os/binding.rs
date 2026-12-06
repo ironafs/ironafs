@@ -404,7 +404,16 @@ fn required_counts(
             _ => None,
         };
         match (key, count) {
-            (Some(key), Some(count)) => *required.entry(key).or_default() += count,
+            (Some(key), Some(count)) => {
+                let total = required.entry(key).or_default();
+                match total.checked_add(count) {
+                    Some(sum) => *total = sum,
+                    None => problems.push(format!(
+                        "names `{term}`, whose counts overflow when added to the others of its \
+                         operation"
+                    )),
+                }
+            }
             _ => problems.push(format!("names `{term}`, which this check cannot count")),
         }
     }
@@ -692,7 +701,7 @@ pub(crate) fn fact_problems(
                 Some(Operand::Clause(kind))
                     if matches!(kind.name.as_str(), "abi_type" | "abi_integer") =>
                 {
-                    named.typed(kind.name_at(0));
+                    named.c_typed(kind.name_at(0));
                 }
                 _ => named
                     .problems
@@ -781,7 +790,7 @@ fn crate_type_problems(named: &[(String, String)], modules: &Modules<'_>) -> Vec
 }
 
 /// Rust's primitive types, which a clause may name without a C fact.
-const PRIMITIVES: &[&str] = &[
+pub(crate) const PRIMITIVES: &[&str] = &[
     "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
 ];
 
@@ -871,6 +880,27 @@ impl Names {
         }
     }
 
+    /// A name `abi_type` or `abi_integer` reads: a plain C name only,
+    /// never a Rust primitive or a path.
+    fn c_typed(&mut self, name: Option<&str>) {
+        match name {
+            Some(name) if super::resolve::PRIMITIVES.contains(&name) => {
+                self.problems.push(format!(
+                    "names `{name}` in `{}`, a Rust primitive, where only a C name is read",
+                    self.within
+                ));
+            }
+            Some(name) if name.contains("::") => self.problems.push(format!(
+                "names `{name}` in `{}`, a path, where only a C name is read",
+                self.within
+            )),
+            Some(name) => self.types.push((name.to_owned(), self.within.clone())),
+            None => self
+                .problems
+                .push("a type this check cannot read".to_owned()),
+        }
+    }
+
     fn typed(&mut self, name: Option<&str>) {
         match name {
             Some(name) if PRIMITIVES.contains(&name) => {}
@@ -931,12 +961,7 @@ pub(crate) fn safe_call_problems(
             ));
             continue;
         }
-        let arity: Vec<u64> = contract
-            .on(Column::Foreign, target)
-            .into_iter()
-            .filter(|arity| arity.name == "arity" && arity.name_at(0) == Some(item))
-            .filter_map(|arity| arity.number_at(1))
-            .collect();
+        let arity = safe_call_arity(contract, target, item);
         let short = item.rsplit("::").next().unwrap_or(item);
         let mut calls = 0;
         for file in files {
@@ -984,6 +1009,16 @@ pub(crate) fn safe_call_problems(
                             }
                         }
                     }
+                    Ok(resolved)
+                        if resolved.target == Target::External
+                            && listed(&resolved.path).is_none() =>
+                    {
+                        found.push(format!(
+                            "names `{}` at {at}, `{}`, which is not on the external-item list, so \
+                             `{clause}` cannot hold for that use",
+                            usage.path, resolved.path
+                        ));
+                    }
                     Ok(_) => {}
                 }
             }
@@ -995,6 +1030,31 @@ pub(crate) fn safe_call_problems(
         }
     }
     found
+}
+
+/// The arities the row gives the safe-call item `item` on `target`: its
+/// own (`arity(item, n)`) and its call roles' (`arity(role, n)` with
+/// `call(item, role, n)`).
+fn safe_call_arity(contract: &Contract, target: &str, item: &str) -> Vec<u64> {
+    let roles: Vec<&str> = contract
+        .on(Column::Counts, target)
+        .into_iter()
+        .filter(|term| {
+            term.name == "call" && term.operands.len() == 3 && term.name_at(0) == Some(item)
+        })
+        .filter_map(|term| term.name_at(1))
+        .collect();
+    contract
+        .on(Column::Foreign, target)
+        .into_iter()
+        .filter(|arity| {
+            arity.name == "arity"
+                && arity
+                    .name_at(0)
+                    .is_some_and(|operation| operation == item || roles.contains(&operation))
+        })
+        .filter_map(|arity| arity.number_at(1))
+        .collect()
 }
 
 /// Each `callback` of the row on `target`: the site reader refuses every

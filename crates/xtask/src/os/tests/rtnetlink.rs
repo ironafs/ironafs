@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::inventory::{ADR, Status, parse, problems};
 use super::super::self_test::clauses::{SETTLED, empty_code, fixture, historical, record_of};
-use super::super::self_test::{Edit, replace};
+use super::super::self_test::{Edit, add, replace};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -93,5 +93,17 @@ fn the_historical_route_monitor_misses_two_calls() {
 #[test]
 fn a_fixture_plant_that_names_no_file_fails() {
     let plants: &[Edit] = &[replace("linux_rtnetlink/missing.rs", "poll", "pol")];
+    assert!(fixture(&root(), "rtnetlink-settled", SETTLED, plants).is_err());
+}
+
+#[test]
+fn a_fixture_plant_that_adds_a_file_the_fixture_lacks_fails() {
+    let plants: &[Edit] = &[add("src/linux_rtnetlink/missing.rs", "fn f() {}\n", &[])];
+    assert!(fixture(&root(), "rtnetlink-settled", SETTLED, plants).is_err());
+}
+
+#[test]
+fn a_plant_whose_text_is_there_twice_fails() {
+    let plants: &[Edit] = &[replace("src/linux_rtnetlink.rs", "fn ", "fn  ")];
     assert!(fixture(&root(), "rtnetlink-settled", SETTLED, plants).is_err());
 }

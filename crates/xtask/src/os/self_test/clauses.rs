@@ -447,7 +447,7 @@ fn impl_count() -> Result<String, Error> {
     let problems = binding::problems(&contract, "x86_64-pc-windows-msvc", &sites, &modules);
     // Its `#[link(name = "..", kind = "raw-dylib")]` is the form the row's
     // `raw_dylib` origin needs: the grammar and the link binding pass it.
-    let grammar = crate::os::grammar::check(&tokens, &scanned.facts, true, "windows_dns");
+    let grammar = crate::os::grammar::check(&tokens, &scanned.facts, true, "windows_dns", true);
     let link_faults: Vec<String> = grammar
         .problems
         .iter()
@@ -507,6 +507,17 @@ pub(crate) fn fixture(
         let text = std::fs::read_to_string(&source)
             .map_err(Error::path_io("read check-os fixture", &source))?;
         texts.insert(PathBuf::from(path), text);
+    }
+    // Every plant names one of the fixture's files, an added one too: a
+    // plant naming none would plant nothing the case reads.
+    for plant in plants {
+        if !files.iter().any(|(_, path)| *path == plant.file) {
+            return Err(Error::self_test(
+                CHECK,
+                "a fixture plant",
+                vec![format!("names no file of the fixture: {}", plant.file)],
+            ));
+        }
     }
     apply(&mut texts, plants)?;
     let mut found = Vec::new();

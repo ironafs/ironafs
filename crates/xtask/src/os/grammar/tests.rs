@@ -8,10 +8,12 @@ use std::path::Path;
 
 use super::{
     ATTRIBUTE, BINDING_SHADOWS, CFG_ATTR, CFG_FORM, CLOSURE_FORM, CLOSURE_POSITION, CLOSURE_TYPED,
-    DEFINED_TWICE, DERIVE, EXTERN_VIS, GENERIC_SHADOWS, IMPORTED_AND_DEFINED, INLINE_MOD,
-    INNER_ITEM, ITEM_FORM, LINK_FORM, MACRO, MATCH_GUARD, NameRef, P1_FORM, P1_NAMES, P1_SITE,
-    PARAM_FORM, PATTERN_ALT, PATTERN_FORM, PATTERN_KIND, RAW, RESERVED, TRAIT_ITEM, USE_FORM,
-    USE_GLOB, USE_NESTED, USE_RENAME, USE_SCOPE, USE_SELF, USE_TWICE, Want, check, facts,
+    DEFINED_TWICE, DERIVE, EXTERN_SUPER_TOP, EXTERN_VIS, GENERIC_FORM, GENERIC_SHADOWS,
+    IMPL_HEADER, IMPORTED_AND_DEFINED, INLINE_MOD, INNER_ATTRIBUTE, INNER_ITEM, ITEM_FORM,
+    LINK_FORM, MACRO, MATCH_GUARD, MATCH_SCRUTINEE, NameRef, P1_FORM, P1_NAMES, P1_SITE,
+    PARAM_FORM, PATTERN_ALT, PATTERN_DEPTH, PATTERN_FORM, PATTERN_KIND, RAW, RESERVED, TRAIT_ITEM,
+    TYPE_BLOCK, USE_FORM, USE_GLOB, USE_NESTED, USE_RENAME, USE_SCOPE, USE_SELF, USE_TWICE,
+    USE_VIS, Want, check, facts,
 };
 use crate::rust_source::tokens_with_strings;
 
@@ -19,7 +21,7 @@ use crate::rust_source::tokens_with_strings;
 fn whats_with(source: &str, has_site: bool) -> Vec<&'static str> {
     let tokens = tokens_with_strings(source).unwrap();
     let read = facts(&tokens);
-    let mut found: Vec<&'static str> = check(&tokens, &read, has_site, "linux_random")
+    let mut found: Vec<&'static str> = check(&tokens, &read, has_site, "linux_random", false)
         .problems
         .into_iter()
         .map(|problem| problem.what)
@@ -35,7 +37,7 @@ fn whats(source: &str) -> Vec<&'static str> {
 
 fn refs(source: &str) -> Vec<NameRef> {
     let tokens = tokens_with_strings(source).unwrap();
-    check(&tokens, &facts(&tokens), false, "linux_random").refs
+    check(&tokens, &facts(&tokens), false, "linux_random", false).refs
 }
 
 /// Each `(source, rule)`: the source breaks exactly that rule.
@@ -122,7 +124,7 @@ fn cfg_pairs_are_four_items_of_a_listed_pair() {
             P1_NAMES,
         ),
         ("#[cfg(miri)]\nuse std::io;\n", P1_FORM),
-        ("#[cfg(test)]\npub mod tests;\n", P1_FORM),
+        ("#[cfg(test)]\npub(crate) mod tests;\n", P1_FORM),
     ]);
     assert_eq!(whats("#[cfg(test)]\nmod tests;\n"), [] as [&str; 0]);
 }
@@ -313,4 +315,171 @@ fn closures_stand_only_as_call_arguments() {
         ("fn f() {\n    let a = g(|(x, y)| x);\n}\n", CLOSURE_FORM),
         ("fn f() {\n    let a = g(|x: u8| x);\n}\n", CLOSURE_TYPED),
     ]);
+}
+
+#[test]
+fn an_item_qualifier_inside_a_body_is_refused() {
+    each_breaks(&[
+        ("fn f() {\n    async fn g() {}\n}\n", INNER_ITEM),
+        ("fn f() {\n    unsafe async fn g() {}\n}\n", INNER_ITEM),
+        (
+            "fn f() {\n    const extern \"C\" fn g() {}\n}\n",
+            INNER_ITEM,
+        ),
+        ("fn f() {\n    const unsafe fn g() {}\n}\n", INNER_ITEM),
+        ("fn f() {\n    async unsafe fn g() {}\n}\n", INNER_ITEM),
+        ("fn f() {\n    safe fn g() {}\n}\n", INNER_ITEM),
+    ]);
+    // Blocks are no items.
+    assert_eq!(
+        whats("fn f() {\n    const { 1 };\n    unsafe { g() };\n}\n"),
+        [] as [&str; 0]
+    );
+}
+
+#[test]
+fn a_brace_in_a_type_position_is_refused() {
+    each_breaks(&[
+        ("struct S {\n    a: [u8; { 1 }],\n}\n", TYPE_BLOCK),
+        ("fn f(a: [u8; { 1 }]) {}\n", TYPE_BLOCK),
+        ("fn f() -> [u8; { 1 }] {\n    [0]\n}\n", TYPE_BLOCK),
+        ("enum E {\n    A = { 1 },\n}\n", TYPE_BLOCK),
+        ("const N: [u8; { 1 }] = [0];\n", TYPE_BLOCK),
+        ("struct T;\nimpl Clone for [u8; { 1 }] {}\n", TYPE_BLOCK),
+    ]);
+    assert_eq!(
+        whats("enum E {\n    A { x: u8 },\n    B(u8),\n}\nstruct S {\n    a: u8,\n}\n"),
+        [] as [&str; 0]
+    );
+}
+
+#[test]
+fn a_match_scrutinee_is_closed() {
+    each_breaks(&[
+        (
+            "fn f() {\n    match match x {\n        _ => 1,\n    } {\n        _ => {}\n    }\n}\n",
+            MATCH_SCRUTINEE,
+        ),
+        (
+            "fn f() {\n    match if a { 1 } else { 2 } {\n        _ => {}\n    }\n}\n",
+            MATCH_SCRUTINEE,
+        ),
+    ]);
+    assert_eq!(
+        whats(
+            "fn f() {\n    match error.raw_os_error() {\n        _ => {}\n    }\n    match call(piece) {\n        _ => {}\n    }\n}\n"
+        ),
+        [] as [&str; 0]
+    );
+}
+
+#[test]
+fn generic_parameters_carry_no_attribute_and_associated_types_are_checked() {
+    each_breaks(&[
+        ("fn f<#[doc = \"x\"] T>() {}\n", GENERIC_FORM),
+        (
+            "use core::sync::atomic::Ordering;\nstruct S;\nimpl S {\n    type A<Ordering> = u8;\n}\n",
+            GENERIC_SHADOWS,
+        ),
+    ]);
+}
+
+#[test]
+fn plain_imports_and_modules_are_visible_within_the_crate_only() {
+    each_breaks(&[
+        ("pub use std::io;\n", USE_VIS),
+        ("pub(in crate::linux_random) use std::io;\n", USE_VIS),
+        ("pub mod abi;\n", USE_VIS),
+    ]);
+    assert_eq!(
+        whats("pub(crate) use std::io;\npub(super) mod abi;\nmod other;\n"),
+        [] as [&str; 0]
+    );
+}
+
+#[test]
+fn an_impl_header_with_a_turbofish_is_refused() {
+    assert_eq!(
+        whats("struct T;\nimpl Drop::<u8> for T {}\n"),
+        [IMPL_HEADER]
+    );
+}
+
+#[test]
+fn a_pattern_nested_too_deep_is_refused() {
+    let deep = format!(
+        "fn f() {{\n    let {}x{} = y;\n}}\n",
+        "(".repeat(40),
+        ",)".repeat(40)
+    );
+    assert_eq!(whats(&deep), [PATTERN_DEPTH]);
+}
+
+#[test]
+fn an_extern_item_of_a_top_level_file_is_not_pub_super() {
+    let source = "unsafe extern \"C\" {\n    pub(super) fn g();\n}\n";
+    let tokens = tokens_with_strings(source).unwrap();
+    let read = facts(&tokens);
+    let top: Vec<&str> = check(&tokens, &read, false, "linux_random", true)
+        .problems
+        .into_iter()
+        .map(|problem| problem.what)
+        .collect();
+    assert_eq!(top, [EXTERN_SUPER_TOP]);
+    assert_eq!(whats(source), [] as [&str; 0]);
+}
+
+#[test]
+fn inner_attributes_are_refused() {
+    each_breaks(&[
+        ("#![doc = \"x\"]\nfn f() {}\n", INNER_ATTRIBUTE),
+        (
+            "#![expect(dead_code, reason = \"x\")]\nfn f() {}\n",
+            INNER_ATTRIBUTE,
+        ),
+    ]);
+}
+
+#[test]
+fn a_type_name_bound_in_a_pattern_is_refused() {
+    each_breaks(&[
+        (
+            "struct H {}\nfn f() {\n    let H = 1;\n}\n",
+            BINDING_SHADOWS,
+        ),
+        ("enum E {}\nfn f() {\n    let E = 1;\n}\n", BINDING_SHADOWS),
+        (
+            "type A = u8;\nfn f() {\n    let A = 1;\n}\n",
+            BINDING_SHADOWS,
+        ),
+    ]);
+}
+
+#[test]
+fn the_reserved_names_match_the_resolver_s_lists() {
+    let mut expected: Vec<&str> = crate::os::resolve::PRIMITIVES
+        .iter()
+        .copied()
+        .chain(crate::os::resolve::PRELUDE.iter().map(|(name, _)| *name))
+        .chain([
+            "Self",
+            "core",
+            "std",
+            "alloc",
+            "crate",
+            "assert",
+            "format",
+            "offset_of",
+        ])
+        .collect();
+    expected.sort_unstable();
+    let mut reserved = super::RESERVED_NAMES.to_vec();
+    reserved.sort_unstable();
+    assert_eq!(reserved, expected);
+    for integer in crate::os::binding::PRIMITIVES {
+        assert!(
+            crate::os::resolve::PRIMITIVES.contains(integer),
+            "{integer}"
+        );
+    }
 }

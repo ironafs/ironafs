@@ -117,6 +117,21 @@ pub(crate) const CLOSURE_FORM: &str = "a `move` or `async` closure, or a closure
                                        than `_` or a binding";
 pub(crate) const CLOSURE_TYPED: &str = "a closure parameter with a type";
 pub(crate) const DEFINED_TWICE: &str = "a name defined twice at file scope";
+pub(crate) const TYPE_BLOCK: &str = "a brace outside a body or code: a block in a type, an \
+                                     array length, a discriminant or a header, which this check \
+                                     does not read";
+pub(crate) const MATCH_SCRUTINEE: &str = "a match scrutinee other than paths, calls, method \
+                                          calls, literals and operators, so its arms' block \
+                                          cannot be found exactly";
+pub(crate) const GENERIC_FORM: &str = "an attribute on a generic parameter";
+pub(crate) const USE_VIS: &str = "an import or module visible beyond the crate: a row's file \
+                                  declares them private, `pub(super)` or `pub(crate)` only";
+pub(crate) const IMPL_HEADER: &str = "an impl header this check cannot read (a turbofish or \
+                                      another form in its trait path)";
+pub(crate) const PATTERN_DEPTH: &str = "a pattern nested more than 32 deep";
+pub(crate) const EXTERN_SUPER_TOP: &str = "an extern item `pub(super)` in a row's top-level \
+                                           file, which is visible to the whole crate";
+pub(crate) const INNER_ATTRIBUTE: &str = "an inner attribute (`#![..]`) in a row's file";
 pub(crate) const IMPORTED_AND_DEFINED: &str = "a name both imported and defined at file scope";
 
 /// Names a row's file may not declare, import or bind: the primitive
@@ -242,6 +257,8 @@ pub(crate) enum Def {
     ExternStatic,
     /// A child module, `mod name;`.
     Mod,
+    /// A trait, read in a shared file (a row's file holds none).
+    Trait,
 }
 
 impl Def {
@@ -262,7 +279,7 @@ impl Def {
     pub(crate) const fn type_namespace(&self) -> bool {
         matches!(
             self,
-            Self::Struct(_) | Self::Enum(_) | Self::Union | Self::Type | Self::Mod
+            Self::Struct(_) | Self::Enum(_) | Self::Union | Self::Type | Self::Mod | Self::Trait
         )
     }
 }
@@ -727,6 +744,13 @@ fn impl_trait(tokens: &[Token], from: usize, open: usize) -> Option<String> {
             break;
         }
     }
+    // A turbofish (`Trait::<..>`) is no path this reader reads.
+    if matches!(
+        tokens.get(at).map(|token| &token.kind),
+        Some(TokenKind::PathSep)
+    ) {
+        return None;
+    }
     if punct(tokens.get(at)) == Some('<') {
         at = angle_closing(tokens, at)? + 1;
     }
@@ -829,6 +853,7 @@ pub(crate) fn facts(tokens: &[Token]) -> Facts {
             Kind::Enum => Def::Enum(variants(tokens, item.body)),
             Kind::Union => Def::Union,
             Kind::Type => Def::Type,
+            Kind::Trait => Def::Trait,
             Kind::Mod | Kind::InlineMod => Def::Mod,
             Kind::ExternBlock => {
                 if let Some((open, close)) = item.body {
@@ -845,7 +870,7 @@ pub(crate) fn facts(tokens: &[Token]) -> Facts {
                 }
                 continue;
             }
-            Kind::Use | Kind::Impl(_) | Kind::Trait | Kind::ExternCrate | Kind::Macro(_) => {
+            Kind::Use | Kind::Impl(_) | Kind::ExternCrate | Kind::Macro(_) => {
                 continue;
             }
         };
@@ -1121,6 +1146,12 @@ fn read_imports(
         {
             continue;
         }
+        if !matches!(item.vis, Vis::Private | Vis::Super | Vis::Crate) {
+            problems.push(Problem {
+                line: item.line,
+                what: USE_VIS,
+            });
+        }
         match read_use(tokens, item, &children) {
             Ok((prefix, names)) => {
                 for name in names {
@@ -1326,11 +1357,26 @@ struct Walk<'a> {
     extern_attrs: BTreeSet<usize>,
     /// The keyword of every file-scope `use` item.
     file_uses: BTreeSet<usize>,
+    /// The `{` of every item body and braced enum variant.
+    braces: BTreeSet<usize>,
+    /// Ranges read no further: `use` items, and the bodies of items
+    /// refused whole (inline modules, traits, item macros).
+    skipped: Vec<(usize, usize)>,
+    /// How deep the pattern being read is nested.
+    depth: usize,
+    /// Whether the file is its row's top-level file.
+    top: bool,
 }
 
 /// Reads a row's file under the grammar. `has_site` says whether it holds
 /// a site; `module` is its row's module.
-pub(crate) fn check(tokens: &[Token], facts: &Facts, has_site: bool, module: &str) -> Checked {
+pub(crate) fn check(
+    tokens: &[Token],
+    facts: &Facts,
+    has_site: bool,
+    module: &str,
+    top: bool,
+) -> Checked {
     let mut walk = Walk {
         tokens,
         names: Names::of(facts),
@@ -1340,6 +1386,10 @@ pub(crate) fn check(tokens: &[Token], facts: &Facts, has_site: bool, module: &st
         item_attrs: BTreeSet::new(),
         extern_attrs: BTreeSet::new(),
         file_uses: BTreeSet::new(),
+        braces: BTreeSet::new(),
+        skipped: Vec::new(),
+        depth: 0,
+        top,
     };
     for token in tokens.iter().filter(|token| token.raw) {
         walk.problem(token.line, RAW);
@@ -1366,6 +1416,7 @@ pub(crate) fn check(tokens: &[Token], facts: &Facts, has_site: bool, module: &st
     walk.macros();
     walk.uses();
     walk.inner_items();
+    walk.type_blocks();
     walk.patterns_and_closures();
     walk.ors();
     walk.found.problems.sort_by_key(|problem| problem.line);
@@ -1385,9 +1436,11 @@ impl Walk<'_> {
     fn item(&mut self, item: &Item, module: &str) {
         self.item_attrs
             .extend(item.attrs.iter().map(|attr| attr.hash));
+        self.bodies(item);
         match &item.kind {
             Kind::Use => {
                 self.file_uses.insert(item.keyword);
+                self.skipped.push((item.keyword, item.end));
             }
             Kind::InlineMod => self.problem(item.line, INLINE_MOD),
             Kind::Trait => self.problem(item.line, TRAIT_ITEM),
@@ -1403,17 +1456,27 @@ impl Walk<'_> {
                     self.code.push(range);
                 }
             }
-            Kind::Struct(_) | Kind::Enum | Kind::Union | Kind::Type | Kind::Mod => {
+            Kind::Struct(_) | Kind::Enum | Kind::Union | Kind::Type => {
                 self.generics(item.generics);
+            }
+            Kind::Mod => {
+                if !matches!(item.vis, Vis::Private | Vis::Super | Vis::Crate) {
+                    self.problem(item.line, USE_VIS);
+                }
             }
             Kind::Impl(trait_path) => {
                 self.generics(item.generics);
-                if let Some(path) = trait_path {
-                    self.found.refs.push(NameRef {
+                match trait_path {
+                    Some(path) => self.found.refs.push(NameRef {
                         path: path.clone(),
                         line: item.line,
                         want: Want::Trait,
-                    });
+                    }),
+                    None => {
+                        if self.names_a_trait(item) {
+                            self.problem(item.line, IMPL_HEADER);
+                        }
+                    }
                 }
                 if let Some((open, close)) = item.body {
                     let inner = items(self.tokens, open + 1, close);
@@ -1430,48 +1493,129 @@ impl Walk<'_> {
                                     self.code.push(range);
                                 }
                             }
-                            // A type alias is allowed; a `use` is refused
-                            // wherever it is not a file-scope item
-                            // (`uses`), a macro off the list by `macros`.
-                            Kind::Type | Kind::Use => {}
+                            Kind::Type => self.generics(associated.generics),
+                            // A `use` is refused wherever it is not a
+                            // file-scope item (`uses`), a macro off the
+                            // list by `macros`.
+                            Kind::Use => {}
                             Kind::Macro(path) if !MACROS.contains(&path.as_str()) => {}
                             _ => self.problem(associated.line, ITEM_FORM),
                         }
                     }
                 }
             }
-            Kind::ExternBlock => {
-                self.extern_attrs
-                    .extend(item.attrs.iter().map(|attr| attr.hash));
-                if let Some((open, close)) = item.body {
-                    let inner = items(self.tokens, open + 1, close);
-                    for line in &inner.unreadable {
-                        self.problem(*line, ITEM_FORM);
+            Kind::ExternBlock => self.extern_block(item, module),
+        }
+    }
+
+    /// An extern block: its attributes, and each item's form, visibility
+    /// and parameters.
+    fn extern_block(&mut self, item: &Item, module: &str) {
+        self.extern_attrs
+            .extend(item.attrs.iter().map(|attr| attr.hash));
+        if let Some((open, close)) = item.body {
+            let inner = items(self.tokens, open + 1, close);
+            for line in &inner.unreadable {
+                self.problem(*line, ITEM_FORM);
+            }
+            for declared in &inner.items {
+                self.item_attrs
+                    .extend(declared.attrs.iter().map(|attr| attr.hash));
+                if declared.vis == Vis::Super && self.top {
+                    self.problem(declared.line, EXTERN_SUPER_TOP);
+                }
+                let within = match &declared.vis {
+                    Vis::Private | Vis::Super => true,
+                    Vis::In(path) => {
+                        let row = format!("crate::{module}");
+                        *path == row || path.starts_with(&format!("{row}::"))
                     }
-                    for declared in &inner.items {
-                        self.item_attrs
-                            .extend(declared.attrs.iter().map(|attr| attr.hash));
-                        let within = match &declared.vis {
-                            Vis::Private | Vis::Super => true,
-                            Vis::In(path) => {
-                                let row = format!("crate::{module}");
-                                *path == row || path.starts_with(&format!("{row}::"))
-                            }
-                            Vis::Pub | Vis::Crate | Vis::Other => false,
-                        };
-                        match declared.kind {
-                            Kind::Fn | Kind::Static => {
-                                if !within {
-                                    self.problem(declared.line, EXTERN_VIS);
-                                }
-                                if declared.kind == Kind::Fn {
-                                    self.function(declared, true);
-                                }
-                            }
-                            _ => self.problem(declared.line, ITEM_FORM),
+                    Vis::Pub | Vis::Crate | Vis::Other => false,
+                };
+                match declared.kind {
+                    Kind::Fn | Kind::Static => {
+                        if !within {
+                            self.problem(declared.line, EXTERN_VIS);
+                        }
+                        if declared.kind == Kind::Fn {
+                            self.function(declared, true);
                         }
                     }
+                    _ => self.problem(declared.line, ITEM_FORM),
                 }
+            }
+        }
+    }
+
+    /// The braces of `item`'s body: an item's body and a braced variant's
+    /// are allowed, the body of an item refused whole is read no further.
+    fn bodies(&mut self, item: &Item) {
+        match (&item.kind, item.body) {
+            (Kind::InlineMod | Kind::Trait | Kind::Macro(_), Some(body)) => {
+                self.skipped.push(body);
+            }
+            (
+                Kind::Struct(Shape::Braced)
+                | Kind::Union
+                | Kind::Enum
+                | Kind::Impl(_)
+                | Kind::ExternBlock,
+                Some((open, close)),
+            ) => {
+                self.braces.insert(open);
+                if item.kind == Kind::Enum {
+                    self.variant_braces(open, close);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the impl `item`, read as inherent, has a `for` in its
+    /// header: a trait path this check could not read.
+    fn names_a_trait(&self, item: &Item) -> bool {
+        let tokens = self.tokens;
+        let start = item
+            .generics
+            .and_then(|open| angle_closing(tokens, open))
+            .map_or(item.keyword + 1, |close| close + 1);
+        let end = item.body.map_or(item.end, |(open, _)| open);
+        (start..end).any(|at| keyword(tokens, at, "for") && punct(tokens.get(at + 1)) != Some('<'))
+    }
+
+    /// The `{` of each braced variant of the enum whose body is `open` to
+    /// `close`: the brace after a variant's name.
+    fn variant_braces(&mut self, open: usize, close: usize) {
+        let tokens = self.tokens;
+        let mut at = open + 1;
+        while at < close {
+            while let Some(attr) = attribute(tokens, at).filter(|attr| attr.close < close) {
+                at = attr.close + 1;
+            }
+            if ident(tokens.get(at)).is_some() && punct(tokens.get(at + 1)) == Some('{') {
+                self.braces.insert(at + 1);
+            }
+            at = first_at_depth(tokens, at + 1, close, &[',']).map_or(close, |comma| comma + 1);
+        }
+    }
+
+    /// Every `{` outside a body, a braced variant and code: a block in a
+    /// type, an array length, a discriminant or a header, which this check
+    /// does not read.
+    fn type_blocks(&mut self) {
+        let tokens = self.tokens;
+        let within = |ranges: &[(usize, usize)], at: usize| {
+            ranges
+                .iter()
+                .any(|(open, close)| *open <= at && at <= *close)
+        };
+        for (at, token) in tokens.iter().enumerate() {
+            if punct(Some(token)) == Some('{')
+                && !self.braces.contains(&at)
+                && !within(&self.code, at)
+                && !within(&self.skipped, at)
+            {
+                self.problem(token.line, TYPE_BLOCK);
             }
         }
     }
@@ -1499,6 +1643,10 @@ impl Walk<'_> {
             return;
         };
         for (start, _) in split(self.tokens, open + 1, close) {
+            if punct(self.tokens.get(start)) == Some('#') {
+                self.problem(self.line(start), GENERIC_FORM);
+                continue;
+            }
             let at = if keyword(self.tokens, start, "const") {
                 start + 1
             } else {
@@ -1617,6 +1765,11 @@ impl Walk<'_> {
             };
             let line = self.line(attr.hash);
             let word = ident(tokens.get(attr.open + 1)).unwrap_or_default();
+            if attr.inner && !matches!(word, "cfg" | "cfg_attr") {
+                self.problem(line, INNER_ATTRIBUTE);
+                at = attr.close + 1;
+                continue;
+            }
             match word {
                 "cfg" => {
                     if attr.inner || !facts.allowed_cfg.contains(&attr.hash) {
@@ -1738,23 +1891,19 @@ impl Walk<'_> {
                 if !self.statement_start(at) {
                     continue;
                 }
-                let next_is = |word: &str| keyword(tokens, at + 1, word);
                 let starts_item = match ident(tokens.get(at))
                     .filter(|_| tokens.get(at).is_some_and(|token| !token.raw))
                 {
+                    // An item keyword or qualifier, whatever follows: a
+                    // statement may not start with one.
                     Some(
                         "fn" | "struct" | "enum" | "trait" | "impl" | "mod" | "static" | "type"
-                        | "macro_rules" | "pub" | "extern",
+                        | "macro_rules" | "pub" | "extern" | "async" | "safe" | "default" | "auto",
                     ) => true,
                     Some("union") => ident(tokens.get(at + 1)).is_some(),
-                    Some("const") => {
-                        next_is("fn")
-                            || (ident(tokens.get(at + 1)).is_some()
-                                && punct(tokens.get(at + 2)) == Some(':'))
-                    }
-                    Some("unsafe") => {
-                        next_is("fn") || next_is("impl") || next_is("trait") || next_is("extern")
-                    }
+                    // `const { .. }` and `unsafe { .. }` are blocks; any
+                    // other `const` or `unsafe` starts an item.
+                    Some("const" | "unsafe") => punct(tokens.get(at + 1)) != Some('{'),
                     _ => false,
                 };
                 if starts_item {
@@ -1938,6 +2087,10 @@ impl Walk<'_> {
         let Some(close) = closing(tokens, open) else {
             return;
         };
+        if !closed_scrutinee(tokens, at + 1, open) {
+            self.problem(self.line(at), MATCH_SCRUTINEE);
+            return;
+        }
         let mut arm = open + 1;
         while arm < close {
             let line = self.line(arm);
@@ -2077,8 +2230,19 @@ impl Walk<'_> {
         }
     }
 
-    /// A pattern at `at`: where it ends, or why it is refused.
+    /// A pattern at `at`: where it ends, or why it is refused; refused
+    /// past 32 levels of nesting.
     fn pattern(&mut self, at: usize) -> Result<usize, &'static str> {
+        if self.depth >= 32 {
+            return Err(PATTERN_DEPTH);
+        }
+        self.depth += 1;
+        let found = self.pattern_inner(at);
+        self.depth -= 1;
+        found
+    }
+
+    fn pattern_inner(&mut self, at: usize) -> Result<usize, &'static str> {
         let tokens = self.tokens;
         let token = tokens.get(at).ok_or(PATTERN_FORM)?;
         if token.after_literal {
@@ -2234,13 +2398,18 @@ impl Walk<'_> {
                     Def::Static | Def::ExternStatic | Def::Struct(Shape::Tuple) => {
                         Err(PATTERN_KIND)
                     }
-                    Def::Fn | Def::ExternFn => Err(BINDING_SHADOWS),
-                    Def::Const
-                    | Def::Struct(_)
+                    // A braced struct, enum, union, alias or trait is no
+                    // constant pattern; a binding of its name is refused,
+                    // as an imported one's is. A module is in the type
+                    // namespace only, and a local is never a path prefix.
+                    Def::Fn
+                    | Def::ExternFn
+                    | Def::Struct(Shape::Braced)
                     | Def::Enum(_)
                     | Def::Union
                     | Def::Type
-                    | Def::Mod => Ok(()),
+                    | Def::Trait => Err(BINDING_SHADOWS),
+                    Def::Const | Def::Struct(Shape::Unit) | Def::Mod => Ok(()),
                 };
             }
             // A name defined twice is refused by the name rules.
@@ -2280,6 +2449,41 @@ impl Walk<'_> {
             at += if pair { 2 } else { 1 };
         }
     }
+}
+
+/// Whether the scrutinee from `from` to the arms' `{` at `open` is read
+/// exactly: names, paths, literals, operators and parenthesized or
+/// bracketed groups only, so no brace of its own can stand before the
+/// arms' block.
+fn closed_scrutinee(tokens: &[Token], from: usize, open: usize) -> bool {
+    let mut at = from;
+    while at < open {
+        let Some(token) = tokens.get(at) else {
+            return false;
+        };
+        match &token.kind {
+            TokenKind::Ident(word) => {
+                let plain = token.raw
+                    || !KEYWORDS.contains(&word.as_str())
+                    || matches!(word.as_str(), "self" | "as" | "true" | "false");
+                if !plain {
+                    return false;
+                }
+            }
+            TokenKind::Punct('(' | '[') => match closing(tokens, at) {
+                Some(close) if close < open => at = close,
+                _ => return false,
+            },
+            TokenKind::PathSep
+            | TokenKind::Str(_)
+            | TokenKind::Punct(
+                '.' | '?' | '&' | '*' | '!' | '-' | '+' | '/' | '%' | '<' | '>' | '=' | '^',
+            ) => {}
+            TokenKind::Punct(_) | TokenKind::Lifetime => return false,
+        }
+        at += 1;
+    }
+    true
 }
 
 /// Whether `=>` stands at `at`, its two characters touching.

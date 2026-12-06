@@ -365,7 +365,7 @@ fn within(base: &str, name: &str) -> String {
 }
 
 /// The reserved prelude names, each with its path.
-const PRELUDE: &[(&str, &str)] = &[
+pub(crate) const PRELUDE: &[(&str, &str)] = &[
     ("Some", "core::option::Option::Some"),
     ("None", "core::option::Option::None"),
     ("Ok", "core::result::Result::Ok"),
@@ -384,7 +384,7 @@ const PRELUDE: &[(&str, &str)] = &[
 ];
 
 /// The primitive types.
-const PRIMITIVES: &[&str] = &[
+pub(crate) const PRIMITIVES: &[&str] = &[
     "u8", "u16", "u32", "u64", "u128", "i8", "i16", "i32", "i64", "i128", "usize", "isize", "bool",
     "char", "f32", "f64", "str",
 ];

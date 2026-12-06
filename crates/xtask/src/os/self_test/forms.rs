@@ -5,8 +5,7 @@
 //! refusal each, planted in a row's file (or, for the shared-file scan, in
 //! a shared one), failing with its own diagnostic.
 
-use super::{Case, EVERY, add, replace, rule};
-use crate::os::Violation;
+use super::{Case, EVERY, LINUX, add, replace, replace_compiled, rule};
 use crate::os::grammar::{
     ATTRIBUTE, BINDING_SHADOWS, CFG_ATTR, CFG_FORM, CLOSURE_FORM, CLOSURE_POSITION, CLOSURE_TYPED,
     DEFINED_TWICE, DERIVE, EXTERN_VIS, GENERIC_SHADOWS, IMPL_TRAIT, IMPORTED_AND_DEFINED,
@@ -15,6 +14,7 @@ use crate::os::grammar::{
     USE_SCOPE, USE_SELF,
 };
 use crate::os::scan::{BLOCK_BODY, HIDDEN};
+use crate::os::{TEST_COMPILED, Violation};
 
 /// Where a plant adds an item to `mem_wipe.rs`: before its site function.
 const MEM_ITEM: &str = "/// The site's one block: a volatile write of zero to one byte.\n";
@@ -56,6 +56,16 @@ fn mismatch(violation: &Violation, row: &str) -> bool {
 }
 
 pub(super) const FORMS: &[Case] = &[
+    Case {
+        name: "a test file compiled into a target's library",
+        edits: &[replace_compiled(
+            "src/mem_wipe/tests.rs",
+            "use super::wipe;",
+            "use super::wipe;",
+            LINUX,
+        )],
+        expect: &[|found| rule(found, TEST_COMPILED)],
+    },
     // The import grammar.
     Case {
         name: "a glob import in a row's file",
@@ -295,7 +305,13 @@ pub(super) const FORMS: &[Case] = &[
         expect: &[
             |found| rule(found, BLOCK_BODY),
             |found| mismatch(found, "mem-wipe"),
-            |found| binding_holding(found, "mem-wipe", "write_volatile"),
+            |found| {
+                binding_holding(
+                    found,
+                    "mem-wipe",
+                    "holds 0 write blocks of `core::ptr::write_volatile` where the row requires 1",
+                )
+            },
         ],
     },
     Case {
@@ -460,6 +476,11 @@ pub(super) const FORMS: &[Case] = &[
     Case {
         name: "impl Drop for a type, Drop imported from a shared file",
         edits: &[
+            replace(
+                "src/random.rs",
+                "#[cfg(test)]\nmod tests;",
+                "#[cfg(test)]\nmod tests;\n\npub(crate) trait Drop {}",
+            ),
             replace(
                 MEM,
                 "use core::sync::atomic::{Ordering, compiler_fence};",
@@ -789,13 +810,15 @@ const POSITIVE: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
-/// Runs the positive cases; returns how many.
+/// Runs the positive cases through the whole comparison, each file a
+/// row's own file compiled for a Linux target (its row recorded with code,
+/// only approved, so its clauses ask nothing of it); returns how many.
 pub(super) fn positive(output: &mut impl std::io::Write) -> Result<usize, crate::Error> {
-    use std::collections::BTreeSet;
-    use std::path::{Path, PathBuf};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::PathBuf;
 
-    use crate::os::CrateFile;
-    use crate::os::resolve::{Class, Modules};
+    use crate::os::inventory::{Inventory, Row};
+    use crate::os::{CrateFile, compare};
     for (name, sources) in POSITIVE {
         let fail = |found: Vec<String>| crate::Error::self_test(super::CHECK, name, found);
         let files: Vec<CrateFile> = sources
@@ -803,34 +826,28 @@ pub(super) fn positive(output: &mut impl std::io::Write) -> Result<usize, crate:
             .map(|(path, source)| CrateFile::read(PathBuf::from(path), source))
             .collect::<Result<_, _>>()
             .map_err(|error| fail(vec![error.to_string()]))?;
-        let mut found: Vec<String> = files
+        let modules: BTreeSet<String> = files
             .iter()
-            .flat_map(|file| {
-                file.grammar.problems.iter().map(|problem| {
-                    format!("{}:{}: {}", file.path.display(), problem.line, problem.what)
-                })
-            })
+            .filter_map(|file| crate::os::top_module(&file.path))
             .collect();
-        let modules = Modules::new(
-            "x86_64-unknown-linux-gnu",
-            files
+        let inventory = Inventory {
+            rows: modules
                 .iter()
-                .map(|file| (file.path.as_path(), &file.scan.facts, Class::Row)),
-            BTreeSet::new(),
-        );
-        for file in &files {
-            for reference in &file.grammar.refs {
-                if let Some(what) =
-                    crate::os::name_ref_problem(&modules, Path::new(&file.path), reference)
-                {
-                    found.push(format!(
-                        "{}:{}: {what}",
-                        file.path.display(),
-                        reference.line
-                    ));
-                }
-            }
-        }
+                .map(|module| Row {
+                    number: "0".to_owned(),
+                    id: module.replace('_', "-"),
+                    columns: Default::default(),
+                    status: BTreeMap::new(),
+                    code: Some(super::clauses::empty_code(module)),
+                })
+                .collect(),
+        };
+        let read: BTreeSet<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
+        let compiled = BTreeMap::from([("x86_64-unknown-linux-gnu".to_owned(), read)]);
+        let found: Vec<String> = compare(&inventory, &files, &compiled)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
         if !found.is_empty() {
             return Err(fail(found));
         }

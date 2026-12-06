@@ -290,3 +290,16 @@ fn self_and_super_are_read_from_the_file_s_module() {
     );
     assert_eq!(module_path(Path::new("src/../x.rs")), None);
 }
+
+#[test]
+fn a_trait_of_a_shared_file_resolves_to_its_item() {
+    let files = &[
+        ("src/lib.rs", "mod random;\nmod mem_wipe;\n", Class::Shared),
+        ("src/random.rs", "pub(crate) trait Drop {}\n", Class::Shared),
+        ("src/mem_wipe.rs", "", Class::Row),
+    ];
+    assert_eq!(
+        resolve(files, "src/mem_wipe.rs", "crate::random::Drop").as_deref(),
+        Ok("crate::random::Drop")
+    );
+}

@@ -876,3 +876,161 @@ fn a_declaration_the_row_makes_safe_must_be_declared_safe() {
         ["declares `clock_gettime_nsec_np` unsafe, where the row declares it safe"]
     );
 }
+
+#[test]
+fn a_safe_call_use_off_the_list_fails() {
+    use super::safe_call_problems;
+    let contract = adr_contract("mem-wipe");
+    for source in [
+        "use core::sync::atomic::{Ordering, compiler_fence};\nfn f() {\n    \
+         compiler_fence(Ordering::SeqCst);\n    std::sync::atomic::compiler_fence(Ordering::SeqCst);\n}\n",
+        "use core::sync::atomic::Ordering;\nuse std::sync::atomic;\nfn f() {\n    \
+         core::sync::atomic::compiler_fence(Ordering::SeqCst);\n    \
+         atomic::compiler_fence(Ordering::SeqCst);\n}\n",
+    ] {
+        let scanned = read(source);
+        let file = Path::new("src/mem_wipe.rs");
+        let modules = Modules::new(LINUX, [(file, &scanned.facts, Class::Row)], BTreeSet::new());
+        let found = safe_call_problems(
+            &contract,
+            LINUX,
+            &[Compiled {
+                path: file,
+                scan: &scanned,
+                row: true,
+            }],
+            &modules,
+            &[],
+        );
+        assert!(
+            found.iter().any(|problem| problem.contains(
+                "`std::sync::atomic::compiler_fence`, which is not on the external-item list"
+            )),
+            "{source}: {found:?}"
+        );
+    }
+}
+
+/// A Windows row written for a test, its Foreign and Site counts cells
+/// given.
+fn windows_row(foreign: &str, counts: &str) -> Result<Contract, Vec<String>> {
+    Contract::read(&[
+        "`targets(windows)`".to_owned(),
+        foreign.to_owned(),
+        "`items(raw_dylib(\"Dnsapi.dll\"))`".to_owned(),
+        "`items(system, unsafe)`".to_owned(),
+        counts.to_owned(),
+    ])
+}
+
+#[test]
+fn abi_types_take_c_names_only() {
+    use super::fact_problems;
+    for kind in ["abi_type(u8)", "abi_integer(i32)"] {
+        let contract = windows_row(
+            "`decl(Query)`, `proof(reads)`",
+            &format!(
+                "`call(Query, 1)`, `read(core::ptr::read_unaligned, result, {kind}, \
+                 reviewed(reads), 1)`"
+            ),
+        )
+        .unwrap();
+        let found = fact_problems(
+            &contract,
+            WINDOWS,
+            &recorded_code("linux-clock"),
+            &Modules::default(),
+        );
+        assert!(
+            found
+                .iter()
+                .any(|problem| problem.contains("a Rust primitive, where only a C name is read")),
+            "{kind}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_crate_type_that_is_no_row_struct_fails() {
+    use super::fact_problems;
+    let contract = windows_row(
+        "`decl(Query)`, `pointee(Query, 0, type(crate::windows_dns::Nowhere))`",
+        "`call(Query, 1)`",
+    )
+    .unwrap();
+    let found = fact_problems(
+        &contract,
+        WINDOWS,
+        &recorded_code("linux-clock"),
+        &Modules::default(),
+    );
+    assert!(
+        found.iter().any(|problem| problem.contains(
+            "names the type `crate::windows_dns::Nowhere` in `pointee(Query, 0, \
+             type(crate::windows_dns::Nowhere))`, which is no struct, union or alias of a row's \
+             own file here"
+        )),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn counts_that_overflow_fail() {
+    let contract = windows_row(
+        "`decl(Query)`, `arg(first, 0, eq(0))`, `arg(second, 0, eq(0))`",
+        "`call(Query, first, 18446744073709551615)`, `call(Query, second, 1)`",
+    )
+    .unwrap();
+    let found = problems(&contract, WINDOWS, &[], &Modules::default());
+    assert!(
+        found
+            .iter()
+            .any(|problem| problem.contains("whose counts overflow")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_role_s_arity_binds_a_safe_call_s_direct_calls() {
+    use super::safe_call_problems;
+    let contract = Contract::read(&[
+        "`targets(macos)`".to_owned(),
+        "`decl(clock_gettime_nsec_np)`, `safe_call(clock_gettime_nsec_np)`, `arity(now, 1)`"
+            .to_owned(),
+        "`items(libSystem)`".to_owned(),
+        "`items(C, safe)`".to_owned(),
+        "`call(clock_gettime_nsec_np, now, 1)`".to_owned(),
+    ])
+    .unwrap();
+    let file = Path::new("src/darwin_clock.rs");
+    let source = "#[expect(unsafe_code, reason = \"darwin-clock\")]\n\
+         unsafe extern \"C\" { safe fn clock_gettime_nsec_np(id: c_uint) -> u64; }\n\
+         fn now() -> u64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW, 2) }\n";
+    let scanned = read(source);
+    let sites: Vec<Observed<'_>> = scanned
+        .sites
+        .iter()
+        .map(|site| Observed {
+            file,
+            kind: &site.kind,
+        })
+        .collect();
+    let modules = Modules::new(MACOS, [(file, &scanned.facts, Class::Row)], BTreeSet::new());
+    let found = safe_call_problems(
+        &contract,
+        MACOS,
+        &[Compiled {
+            path: file,
+            scan: &scanned,
+            row: true,
+        }],
+        &modules,
+        &sites,
+    );
+    assert!(
+        found
+            .iter()
+            .any(|problem| problem.contains("with 2 arguments where the row requires 1")),
+        "{found:?}"
+    );
+}

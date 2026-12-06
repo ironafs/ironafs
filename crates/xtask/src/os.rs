@@ -144,7 +144,8 @@ impl CrateFile {
         let tokens = rust_source::tokens_with_strings(text)?;
         let scan = scan::scan(&tokens, scan::place_of(&path));
         let module = top_module(&path).unwrap_or_default();
-        let grammar = grammar::check(&tokens, &scan.facts, !scan.sites.is_empty(), &module);
+        let top = resolve::module_path(&path).as_deref() == Some(module.as_str());
+        let grammar = grammar::check(&tokens, &scan.facts, !scan.sites.is_empty(), &module, top);
         Ok(Self {
             path,
             scan,
@@ -608,6 +609,14 @@ pub(crate) fn compare(
         }
         let modules = target_modules(target, files, read, &row_modules, &closed);
         resolved_rules.extend(name_rules(&modules, files, read, &row_modules));
+        // A test file or a stand-in is never compiled into a target's
+        // library; one that is would be read as neither a row's file nor
+        // a shared one.
+        resolved_rules.extend(
+            read.iter()
+                .filter(|path| test_or_stand_in(path))
+                .map(|path| (path.clone(), 0, TEST_COMPILED)),
+        );
         let mut found: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         let mut observed: BTreeMap<&str, Vec<binding::Observed<'_>>> = BTreeMap::new();
         for file in files.iter().filter(|file| read.contains(&file.path)) {
@@ -961,6 +970,10 @@ fn stand_in_violations(
 }
 
 /// Why a stand-in compiled for a target is refused.
+pub(crate) const TEST_COMPILED: &str = "a test file (`tests.rs`, or a file under `tests/`) or a \
+                                         Miri stand-in (`stand_in.rs`) is compiled into an \
+                                         allowlisted target's library";
+
 const STAND_IN_COMPILED: &str = "a Miri stand-in is compiled for an allowlisted target: it must be \
                                  built only under cfg(miri), in place of the foreign function";
 

@@ -531,3 +531,37 @@ fn is_test_gate_accepts_the_outer_gate_only() {
         assert_eq!(super::is_test_gate(&tokens, at), expected, "{source}");
     }
 }
+
+#[test]
+fn a_name_after_a_keyword_inside_an_item_is_a_use() {
+    let found = read(
+        "use core::sync::atomic::compiler_fence;\nfn f() {\n    let pointer = &raw const \
+         compiler_fence;\n}\n",
+        false,
+    );
+    assert!(
+        found
+            .uses
+            .iter()
+            .any(|usage| usage.path == "compiler_fence" && !usage.called),
+        "{:?}",
+        found.uses
+    );
+}
+
+#[test]
+fn argument_counts_see_dropped_literals_and_refuse_angles() {
+    let count = |source: &str| {
+        let tokens = tokens_with_strings(source).unwrap();
+        let open = tokens
+            .iter()
+            .position(|token| crate::rust_source::punct(Some(token)) == Some('('))
+            .unwrap();
+        super::argument_count(&tokens, open)
+    };
+    assert_eq!(count("f('a')"), Some(1));
+    assert_eq!(count("f('a', b'b')"), Some(2));
+    assert_eq!(count("f()"), Some(0));
+    assert_eq!(count("f(x, y,)"), Some(2));
+    assert_eq!(count("f(g::<u8, u16>(x))"), None);
+}

@@ -888,7 +888,10 @@ fn read_cell(cell: &str) -> Result<Vec<Clause>, String> {
 
 /// Reads one clause, the whole of a code span.
 fn read_clause(span: &str) -> Result<Clause, String> {
-    let mut reader = Reader { rest: span };
+    let mut reader = Reader {
+        rest: span,
+        depth: 0,
+    };
     let operand = reader.operand()?;
     if !reader.rest.is_empty() {
         return Err(format!("text left over: {:?}", reader.rest));
@@ -902,7 +905,12 @@ fn read_clause(span: &str) -> Result<Clause, String> {
 /// A reader over the text of one clause.
 struct Reader<'a> {
     rest: &'a str,
+    /// How deep the operands and paths being read are nested.
+    depth: usize,
 }
+
+/// How deep a clause's operands and paths may nest.
+const DEPTH: usize = 32;
 
 impl Reader<'_> {
     fn eat(&mut self, text: &str) -> bool {
@@ -937,6 +945,25 @@ impl Reader<'_> {
     /// A path: identifiers joined by `::`, optionally ending in one generic
     /// argument that is itself a path.
     fn path(&mut self) -> Result<String, String> {
+        self.nested(Self::path_inner)
+    }
+
+    fn operand(&mut self) -> Result<Operand, String> {
+        self.nested(Self::operand_inner)
+    }
+
+    /// Runs `read` one level deeper, refusing past `DEPTH`.
+    fn nested<T>(&mut self, read: fn(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        if self.depth >= DEPTH {
+            return Err(format!("a clause nested more than {DEPTH} deep"));
+        }
+        self.depth += 1;
+        let found = read(self);
+        self.depth -= 1;
+        found
+    }
+
+    fn path_inner(&mut self) -> Result<String, String> {
         let mut path = self.identifier()?;
         while self.eat("::") {
             path.push_str("::");
@@ -952,7 +979,7 @@ impl Reader<'_> {
         Ok(path)
     }
 
-    fn operand(&mut self) -> Result<Operand, String> {
+    fn operand_inner(&mut self) -> Result<Operand, String> {
         let Some(first) = self.rest.chars().next() else {
             return Err("an operand is missing".to_owned());
         };

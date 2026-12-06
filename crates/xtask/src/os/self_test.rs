@@ -69,7 +69,11 @@ const fn replace_compiled(
     }
 }
 
-const fn add(file: &'static str, to: &'static str, compiled_on: &'static [&'static str]) -> Edit {
+pub(crate) const fn add(
+    file: &'static str,
+    to: &'static str,
+    compiled_on: &'static [&'static str],
+) -> Edit {
     Edit {
         file,
         from: "",
@@ -224,6 +228,7 @@ const CASES: &[Case] = &[
             // The wrapper's call still resolves to `foreign`: a cfg pair is
             // resolved from the target triple, never the compiled files.
             |found| mismatch(found, "linux-clock: Miri stand-in"),
+            |found| rule(found, super::TEST_COMPILED),
         ],
     },
     Case {
@@ -1500,12 +1505,12 @@ pub(crate) fn apply(texts: &mut BTreeMap<PathBuf, String>, edits: &[Edit]) -> Re
         }
         let text = texts
             .get_mut(&path)
-            .filter(|text| text.contains(edit.from))
+            .filter(|text| text.matches(edit.from).count() == 1)
             .ok_or(Error::self_test(
                 CHECK,
                 edit.file,
                 vec![format!(
-                    "the text to plant over is not in the file: {}",
+                    "the text to plant over is not in the file once: {}",
                     edit.from
                 )],
             ))?;
