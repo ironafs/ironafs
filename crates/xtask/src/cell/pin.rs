@@ -22,7 +22,7 @@ use super::runtime::{Run, Step, checked_output};
 use super::state::{RunDir, State};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The hash apt printed for a package: whatever its configuration makes
 /// it print. Neither is trusted: a row only looks up its index record,

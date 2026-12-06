@@ -41,6 +41,60 @@ pub(crate) enum Object {
     OwnerUnknown(String),
 }
 
+/// Declares [`Kind`] from one list: each kind of object the state file
+/// records and the word that starts its line. [`Kind::ALL`] and
+/// [`Kind::word`] are both made from the list, so neither can leave a kind
+/// out, and the exhaustive matches on [`Kind`] in [`Object::parse`] and
+/// [`Kind::pass`] make loading and teardown name every kind.
+macro_rules! kinds {
+    ($($(#[$doc:meta])* $kind:ident => $word:literal,)+) => {
+        /// A kind of object in the state file.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Kind {
+            $($(#[$doc])* $kind,)+
+        }
+
+        impl Kind {
+            /// Every kind, in the order declared.
+            const ALL: &[Self] = &[$(Self::$kind,)+];
+
+            /// The word that starts the kind's lines in the state file.
+            const fn word(self) -> &'static str {
+                match self {
+                    $(Self::$kind => $word,)+
+                }
+            }
+        }
+    };
+}
+
+kinds! {
+    Container => "container",
+    Network => "network",
+    /// An image the run made, or a base image whose owner is unknown: a
+    /// line naming a digest reference is the second.
+    Image => "image",
+    /// A base image the run pulled.
+    Pulled => "pulled",
+}
+
+impl Kind {
+    /// The kind whose lines start with `word`.
+    fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|kind| kind.word() == word)
+    }
+
+    /// Teardown's pass for the kind: containers, then networks, then
+    /// images, so nothing is removed while something made from it remains.
+    const fn pass(self) -> usize {
+        match self {
+            Self::Container => 0,
+            Self::Network => 1,
+            Self::Image | Self::Pulled => 2,
+        }
+    }
+}
+
 /// The objects a run has recorded, in the order recorded.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct State {
@@ -168,23 +222,13 @@ impl RunDir {
 }
 
 impl Object {
-    /// The word that starts the object's line in the state file.
-    const fn kind(&self) -> &'static str {
+    /// The object's kind, which names it in the state file.
+    const fn kind(&self) -> Kind {
         match self {
-            Self::Container(_) => "container",
-            Self::Network(_) => "network",
-            Self::Image(_) | Self::OwnerUnknown(_) => "image",
-            Self::Pulled(_) => "pulled",
-        }
-    }
-
-    /// Teardown's pass for the object: containers, then networks, then
-    /// images.
-    const fn pass(&self) -> usize {
-        match self {
-            Self::Container(_) => 0,
-            Self::Network(_) => 1,
-            Self::Image(_) | Self::Pulled(_) | Self::OwnerUnknown(_) => 2,
+            Self::Container(_) => Kind::Container,
+            Self::Network(_) => Kind::Network,
+            Self::Image(_) | Self::OwnerUnknown(_) => Kind::Image,
+            Self::Pulled(_) => Kind::Pulled,
         }
     }
 
@@ -203,13 +247,14 @@ impl Object {
     /// whether it pulled it, so its owner is unknown; one naming a tag is
     /// an image the run made.
     fn parse(line: &str) -> Option<Self> {
-        Some(match line.split_once(' ')? {
-            ("container", name) => Self::Container(name.to_owned()),
-            ("network", name) => Self::Network(name.to_owned()),
-            ("image", name) if name.contains("@sha256:") => Self::OwnerUnknown(name.to_owned()),
-            ("image", name) => Self::Image(name.to_owned()),
-            ("pulled", name) => Self::Pulled(name.to_owned()),
-            _ => return None,
+        let (word, name) = line.split_once(' ')?;
+        let name = name.to_owned();
+        Some(match Kind::from_word(word)? {
+            Kind::Container => Self::Container(name),
+            Kind::Network => Self::Network(name),
+            Kind::Image if name.contains("@sha256:") => Self::OwnerUnknown(name),
+            Kind::Image => Self::Image(name),
+            Kind::Pulled => Self::Pulled(name),
         })
     }
 
@@ -272,7 +317,7 @@ impl State {
 
     fn save(&self, dir: &RunDir) -> Result<(), Failure> {
         let text = self.objects.iter().fold(String::new(), |text, object| {
-            text + object.kind() + " " + object.name() + "\n"
+            text + object.kind().word() + " " + object.name() + "\n"
         });
         write_replacing(&dir.state_file(), &text, "write the cell state file")
     }
@@ -325,17 +370,13 @@ impl State {
 pub(crate) fn teardown(run: &mut impl Run, dir: &RunDir, state: &State) -> Result<(), Failure> {
     let mut failures = Vec::new();
     let mut remaining = Vec::new();
-    for pass in 0..3 {
-        for object in state
-            .objects
-            .iter()
-            .rev()
-            .filter(|object| object.pass() == pass)
-        {
-            if let Err(failure) = object.remove(run) {
-                failures.push(failure);
-                remaining.push(object.clone());
-            }
+    let mut order: Vec<&Object> = state.objects.iter().rev().collect();
+    // A stable sort, so each pass keeps the reverse of the order recorded.
+    order.sort_by_key(|object| object.kind().pass());
+    for object in order {
+        if let Err(failure) = object.remove(run) {
+            failures.push(failure);
+            remaining.push(object.clone());
         }
     }
     if failures.is_empty() {

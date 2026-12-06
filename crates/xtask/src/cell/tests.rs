@@ -1,10 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests for combining a command's result with its teardown's, and for
-//! the text of the shell scripts the builder runs.
+//! Tests for running a command in a workspace, combining a command's
+//! result with its teardown's, and the text of the shell scripts the
+//! builder runs.
 
-use super::{Failure, archive, ca, finish, install};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::runtime::tests::{FakeRun, committed, committed_definition, ok};
+use super::{Failure, archive, ca, dispatch, finish, install, pin_command};
+use crate::Error;
+use crate::args::CellCommand;
+use crate::cell::archive::tests::fixture_definition;
+use crate::cell::definition::{Definition, parse};
+use crate::cell::pin::tests::{AMD64, ARM64, script_pin};
+use crate::metadata::Workspace;
 
 fn step_failure(name: &'static str) -> Failure {
     Failure::Step {
@@ -270,4 +281,184 @@ exec /usr/lib/apt/apt-helper cat-file "$1"
     ] {
         assert_eq!(script, reviewed, "{name}");
     }
+}
+
+/// A workspace under `scratch` whose root and target directory differ,
+/// holding `pins` as its pin file if given.
+fn workspace(scratch: &Path, pins: Option<&str>) -> Workspace {
+    let root = scratch.join("root");
+    let target_dir = scratch.join("target");
+    let pin_dir = root.join("crates").join("xtask").join("cell");
+    fs::create_dir_all(&pin_dir).unwrap();
+    fs::create_dir_all(&target_dir).unwrap();
+    if let Some(pins) = pins {
+        fs::write(pin_dir.join("pins.txt"), pins).unwrap();
+    }
+    Workspace {
+        root,
+        target_dir,
+        members: Vec::new(),
+        packages: Vec::new(),
+    }
+}
+
+/// The comment that marks the synthetic pin file.
+const SYNTHETIC_NOTE: &str = "# A synthetic workspace's pin file, for the dispatch tests.";
+
+/// A pin file no checkout holds: the committed one with the fixture
+/// snapshot's release, which the scripted engine verifies, and
+/// [`SYNTHETIC_NOTE`] before the cell line.
+fn synthetic_pins() -> String {
+    let release =
+        |definition: &Definition| format!("snapshot-release {}", definition.snapshot.release);
+    let text = committed();
+    let committed_release = release(&committed_definition());
+    let cell = "\ncell test.ironafs.invalid ";
+    assert_eq!(text.matches(&committed_release).count(), 1);
+    assert_eq!(text.matches(cell).count(), 1);
+    text.replace(&committed_release, &release(&fixture_definition()))
+        .replace(cell, &format!("\n{SYNTHETIC_NOTE}{cell}"))
+}
+
+/// How a test starts its fake engine in a run directory.
+type StartFake = fn(&Path) -> Result<FakeRun, Failure>;
+
+/// An engine choice for a test whose engine is never started.
+fn never_chosen() -> Result<StartFake, Failure> {
+    Err(Failure::EngineNotFound("an engine the test never chooses"))
+}
+
+#[test]
+fn dispatch_pin_reads_the_pin_file_under_the_workspace_root() {
+    let scratch = crate::fixture::test_dir("cell-dispatch-root").unwrap();
+    let pins = synthetic_pins();
+    let definition = parse(&pins).unwrap();
+    // The checkout's pin file would be refused by the engine scripted
+    // here, and lacks the note: only the synthetic file can pass.
+    assert_ne!(definition, committed_definition());
+    assert!(!committed().contains(SYNTHETIC_NOTE));
+    let workspace = workspace(&scratch, Some(&pins));
+    let mut run = FakeRun::strict();
+    script_pin(
+        &mut run,
+        &definition,
+        ok(AMD64.as_bytes()),
+        ok(ARM64.as_bytes()),
+    );
+    run.script_ok(&[
+        "remove container",
+        "remove container",
+        "remove image",
+        "remove image",
+    ]);
+    let target_dir = workspace.target_dir.clone();
+    let mut output = Vec::new();
+
+    dispatch(
+        CellCommand::Pin,
+        &workspace,
+        || {
+            Ok(move |dir: &Path| {
+                assert!(dir.starts_with(&target_dir), "{}", dir.display());
+                Ok(run)
+            })
+        },
+        &mut output,
+    )
+    .unwrap();
+
+    assert_eq!(String::from_utf8(output).unwrap(), pins);
+    // Teardown removed everything, so the run directory went too.
+    let runs: Vec<_> = fs::read_dir(workspace.target_dir.join("xtask-cell"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(runs, ["latest"]);
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
+#[test]
+fn dispatch_pin_reports_a_missing_pin_file_at_the_workspace_root() {
+    let scratch = crate::fixture::test_dir("cell-dispatch-missing").unwrap();
+    let workspace = workspace(&scratch, None);
+
+    let result = dispatch(CellCommand::Pin, &workspace, never_chosen, &mut Vec::new());
+
+    let Err(Error::Cell(Failure::Io {
+        operation, path, ..
+    })) = result
+    else {
+        panic!("{result:?}");
+    };
+    assert_eq!(operation, "read the cell pin file");
+    assert_eq!(
+        path,
+        workspace
+            .root
+            .join("crates")
+            .join("xtask")
+            .join("cell")
+            .join("pins.txt")
+    );
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
+/// The failure of an engine that does not start, in the cleanup tests.
+fn not_started() -> Failure {
+    Failure::EngineNotFound("an engine that does not start")
+}
+
+/// Runs `cell pin` in a fresh workspace whose engine does not start: it
+/// first does `sabotage` to the run directory. Returns the result, the run
+/// directory and the scratch directory holding the workspace.
+fn pin_with_failed_start(
+    name: &str,
+    sabotage: fn(&Path),
+) -> (Result<String, Failure>, PathBuf, PathBuf) {
+    let scratch = crate::fixture::test_dir(&format!("cell-pin-start-{name}")).unwrap();
+    let workspace = workspace(&scratch, Some(&committed()));
+    let mut started = None;
+
+    let result = pin_command(&workspace, || {
+        Ok(|dir: &Path| -> Result<FakeRun, Failure> {
+            started = Some(dir.to_path_buf());
+            sabotage(dir);
+            Err(not_started())
+        })
+    });
+
+    (result, started.unwrap(), scratch)
+}
+
+#[test]
+fn pin_command_engine_start_failure_with_its_run_directory_gone_reports_only_the_start() {
+    let (result, dir, scratch) =
+        pin_with_failed_start("gone", |dir| fs::remove_dir_all(dir).unwrap());
+
+    assert_eq!(result, Err(not_started()));
+    assert!(!dir.exists());
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
+#[test]
+fn pin_command_engine_start_failure_keeps_a_failed_cleanup_beside_it() {
+    // A file where the run directory was: removing it as a directory fails.
+    let (result, dir, scratch) = pin_with_failed_start("blocked", |dir| {
+        fs::remove_dir_all(dir).unwrap();
+        fs::write(dir, b"not a directory").unwrap();
+    });
+
+    let error = fs::remove_dir_all(&dir).unwrap_err().to_string();
+    assert_eq!(
+        result,
+        Err(Failure::AndTeardown {
+            failure: Box::new(not_started()),
+            teardown: Box::new(Failure::Io {
+                operation: "remove the run directory",
+                path: dir.clone(),
+                error,
+            }),
+        })
+    );
+    fs::remove_dir_all(&scratch).unwrap();
 }

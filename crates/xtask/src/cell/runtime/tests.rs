@@ -3,11 +3,12 @@
 
 //! Tests for choosing the container engine, isolating it from the host's
 //! registry credentials, and reporting a failed step; and the `FakeRun`
-//! double the other cell modules' tests drive.
+//! double and the helpers the other cell modules' tests share.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::path::PathBuf;
 
 #[cfg(unix)]
 use super::collect;
@@ -16,6 +17,8 @@ use super::{
     run_bytes, run_step, with_input, within_limit,
 };
 use crate::cell::Failure;
+use crate::cell::definition::{Definition, parse};
+use crate::cell::state::RunDir;
 
 /// A [`Run`] that records every step and replays scripted results by step
 /// name, in order. A step with no scripted result left is answered by its
@@ -132,6 +135,33 @@ pub(in crate::cell) fn failed(code: i32, stderr: &[u8]) -> Ran {
         stdout: Vec::new(),
         stderr: stderr.to_vec(),
     }
+}
+
+/// The committed pin file's text, the one compile-time read of it the
+/// cell's tests share.
+pub(in crate::cell) fn committed() -> String {
+    include_str!("../../../cell/pins.txt").to_owned()
+}
+
+/// The committed pin file, parsed.
+pub(in crate::cell) fn committed_definition() -> Definition {
+    parse(&committed()).unwrap()
+}
+
+/// `text` without the lines starting with `prefix`.
+pub(in crate::cell) fn without_lines(text: &str, prefix: &str) -> String {
+    text.lines()
+        .filter(|line| !line.starts_with(prefix))
+        .fold(String::new(), |kept, line| kept + line + "\n")
+}
+
+/// A run directory `r1` under a fresh target directory for one test: the
+/// scratch directory is `cell-<subject>-<name>`, so each test module's runs
+/// keep their own. The target directory is returned first.
+pub(in crate::cell) fn run_dir(subject: &str, name: &str) -> (PathBuf, RunDir) {
+    let target = crate::fixture::test_dir(&format!("cell-{subject}-{name}")).unwrap();
+    let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
+    (target, dir)
 }
 
 #[test]

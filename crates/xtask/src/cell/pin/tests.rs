@@ -21,19 +21,15 @@ use crate::cell::index::parse_packages;
 use crate::cell::index::tests::any_digest;
 use crate::cell::install::PACKAGE_LIMIT;
 use crate::cell::runtime::Ran;
-use crate::cell::runtime::tests::{FakeRun, failed, ok};
-use crate::cell::state::{RunDir, State, teardown};
+use crate::cell::runtime::tests::{FakeRun, committed, failed, ok, run_dir, without_lines};
+use crate::cell::state::{State, teardown};
 
-const PINS: &str = include_str!("../../../cell/pins.txt");
 const SNAPSHOT: &str = "https://snapshot.debian.org/archive/debian/20261120T023438Z";
-const AMD64: &str = include_str!("../../../tests/fixtures/cell/print-uris-amd64.txt");
-const ARM64: &str = include_str!("../../../tests/fixtures/cell/print-uris-arm64.txt");
-
-fn run_dir(name: &str) -> (std::path::PathBuf, RunDir) {
-    let target = crate::fixture::test_dir(&format!("cell-pin-{name}")).unwrap();
-    let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
-    (target, dir)
-}
+/// The fixture closure, as apt prints it for each architecture.
+pub(in crate::cell) const AMD64: &str =
+    include_str!("../../../tests/fixtures/cell/print-uris-amd64.txt");
+pub(in crate::cell) const ARM64: &str =
+    include_str!("../../../tests/fixtures/cell/print-uris-arm64.txt");
 
 /// The arm64 lines in reverse order, so the output's order is the sort's.
 fn arm64_reversed() -> String {
@@ -61,7 +57,12 @@ fn as_md5(text: &str, md5: impl Fn(usize) -> bool) -> String {
 
 /// Scripts a clean prepare of both builders against the fixture snapshot,
 /// then the two print steps' results.
-fn script_pin(run: &mut FakeRun, definition: &Definition, amd64: Ran, arm64: Ran) {
+pub(in crate::cell) fn script_pin(
+    run: &mut FakeRun,
+    definition: &Definition,
+    amd64: Ran,
+    arm64: Ran,
+) {
     for (arch, printed) in [(Arch::Amd64, amd64), (Arch::Arm64, arm64)] {
         script_cold_start(run);
         script_trust(run, definition, arch);
@@ -75,7 +76,7 @@ fn script_pin(run: &mut FakeRun, definition: &Definition, amd64: Ran, arm64: Ran
 #[track_caller]
 fn pin_once(name: &str, amd64: &str, arm64: &str) -> String {
     let definition = fixture_definition();
-    let (target, dir) = run_dir(name);
+    let (target, dir) = run_dir("pin", name);
     let mut run = FakeRun::strict();
     script_pin(
         &mut run,
@@ -94,9 +95,7 @@ fn pin_once(name: &str, amd64: &str, arm64: &str) -> String {
 
 /// The committed pin file with its package lines removed.
 fn without_packages() -> String {
-    PINS.lines()
-        .filter(|line| !line.starts_with("package "))
-        .fold(String::new(), |text, line| text + line + "\n")
+    without_lines(&committed(), "package ")
 }
 
 #[test]
@@ -312,7 +311,7 @@ fn resolve_the_ca_package_is_refused_though_the_index_lists_it() {
 #[test]
 fn pin_closure_holding_the_ca_package_is_refused_before_rendering() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("bootstrap");
+    let (target, dir) = run_dir("pin", "bootstrap");
     let mut run = FakeRun::default();
     let with_ca = format!("{AMD64}{}", ca_row());
     script_pin(
@@ -587,7 +586,7 @@ fn script_shared_package(run: &mut FakeRun, definition: &Definition, size: u64) 
 #[test]
 fn pin_resolves_an_architecture_independent_package_once_as_all() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("shared");
+    let (target, dir) = run_dir("pin", "shared");
     let mut run = FakeRun::strict();
     let sha256 = script_shared_package(&mut run, &definition, 2000);
 
@@ -623,7 +622,7 @@ fn pin_resolves_an_architecture_independent_package_once_as_all() {
 #[test]
 fn pin_package_at_the_package_limit_is_pinned() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("at-limit");
+    let (target, dir) = run_dir("pin", "at-limit");
     let mut run = FakeRun::strict();
     let sha256 = script_shared_package(&mut run, &definition, PACKAGE_LIMIT);
 
@@ -644,7 +643,7 @@ fn pin_package_at_the_package_limit_is_pinned() {
 #[test]
 fn pin_package_over_the_package_limit_is_refused_naming_its_size_and_the_limit() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("over-limit");
+    let (target, dir) = run_dir("pin", "over-limit");
     let mut run = FakeRun::strict();
     let size = PACKAGE_LIMIT + 1;
     script_shared_package(&mut run, &definition, size);
@@ -666,7 +665,7 @@ fn pin_package_over_the_package_limit_is_refused_naming_its_size_and_the_limit()
 #[test]
 fn pin_print_warning_on_stderr_with_a_zero_exit_is_refused() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("stderr");
+    let (target, dir) = run_dir("pin", "stderr");
     let mut run = FakeRun::default();
     let mut warned = ok(AMD64.as_bytes());
     warned.stderr = b"W: Some packages could not be authenticated\n".to_vec();
@@ -688,7 +687,7 @@ fn pin_print_warning_on_stderr_with_a_zero_exit_is_refused() {
 #[test]
 fn pin_print_failure_is_a_failed_step() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("print-fails");
+    let (target, dir) = run_dir("pin", "print-fails");
     let mut run = FakeRun::default();
     script_pin(
         &mut run,
@@ -711,7 +710,7 @@ fn pin_print_failure_is_a_failed_step() {
 #[test]
 fn pin_print_output_not_utf8_reports_its_line() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("not-utf8");
+    let (target, dir) = run_dir("pin", "not-utf8");
     let mut run = FakeRun::default();
     let output = [AMD64.as_bytes(), b"'\xff'\n"].concat();
     script_pin(&mut run, &definition, ok(&output), ok(ARM64.as_bytes()));
@@ -734,7 +733,7 @@ fn pin_output_is_sorted_and_stable() {
     assert_eq!(first, second);
     // The fixtures hold exactly the committed closure, so the committed
     // file is reproduced byte for byte.
-    assert_eq!(first, PINS);
+    assert_eq!(first, committed());
 }
 
 #[test]
@@ -746,14 +745,14 @@ fn pin_md5_rows_resolve_to_the_same_pins() {
         &as_md5(ARM64, |index| index % 2 == 1),
     );
 
-    assert_eq!(md5, PINS);
-    assert_eq!(mixed, PINS);
+    assert_eq!(md5, committed());
+    assert_eq!(mixed, committed());
 }
 
 #[test]
 fn pin_checks_the_archive_signature_before_resolving() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("signature");
+    let (target, dir) = run_dir("pin", "signature");
     let mut run = FakeRun::strict();
     script_cold_start(&mut run);
     for (name, ran) in trust_results(&definition, Arch::Amd64) {
@@ -783,7 +782,7 @@ fn pin_checks_the_archive_signature_before_resolving() {
 #[test]
 fn pin_teardown_removes_its_builders_and_only_the_base_it_pulled() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("teardown");
+    let (target, dir) = run_dir("pin", "teardown");
     let mut run = FakeRun::strict();
     // The engine already holds the amd64 base, and not the arm64 one.
     run.script("inspect base image", ok(b"linux/amd64\n"));
@@ -825,7 +824,7 @@ fn pin_teardown_removes_its_builders_and_only_the_base_it_pulled() {
 #[test]
 fn render_keeps_every_other_line_and_places_packages_once() {
     let definition = fixture_definition();
-    let text = PINS.replace(
+    let text = committed().replace(
         "cell test.ironafs.invalid",
         "# a note\ncell test.ironafs.invalid",
     );
@@ -839,7 +838,10 @@ fn render_keeps_every_other_line_and_places_packages_once() {
 fn render_with_no_package_lines_appends_them() {
     let definition = fixture_definition();
 
-    assert_eq!(render(&without_packages(), &definition.packages), PINS);
+    assert_eq!(
+        render(&without_packages(), &definition.packages),
+        committed()
+    );
 }
 
 #[test]
@@ -887,7 +889,7 @@ fn render_writes_every_line_it_keeps_with_a_newline_ending() {
     let terminated = format!("{}# last\n", without_packages());
     let unterminated = format!("{}# last", without_packages());
 
-    assert_eq!(render(&crlf, &definition.packages), PINS);
+    assert_eq!(render(&crlf, &definition.packages), committed());
     assert_eq!(
         render(&unterminated, &definition.packages),
         render(&terminated, &definition.packages)

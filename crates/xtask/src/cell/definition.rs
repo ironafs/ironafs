@@ -6,7 +6,7 @@
 //! `crates/xtask/cell/pins.txt` and refused unless every pin is exact.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::Failure;
 
@@ -926,22 +926,23 @@ fn is_timestamp(text: &str) -> bool {
         })
 }
 
-/// The committed pin file.
-fn pins_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+/// The pin file in the workspace at `root`, `crates/xtask/cell/pins.txt`.
+fn pins_path(root: &Path) -> PathBuf {
+    root.join("crates")
+        .join("xtask")
         .join("cell")
         .join("pins.txt")
 }
 
-/// Reads the committed pin file and parses it; returns the text and the
-/// definition.
+/// Reads the pin file of the workspace at `root` and parses it; returns
+/// the text and the definition.
 ///
 /// # Errors
 ///
 /// Returns [`Failure::Io`] if the file cannot be read, and
 /// [`Failure::Definition`] if it does not parse.
-pub(crate) fn load() -> Result<(String, Definition), Failure> {
-    let path = pins_path();
+pub(crate) fn load(root: &Path) -> Result<(String, Definition), Failure> {
+    let path = pins_path(root);
     let text =
         std::fs::read_to_string(&path).map_err(Failure::io("read the cell pin file", &path))?;
     let definition = parse(&text).map_err(Failure::Definition)?;

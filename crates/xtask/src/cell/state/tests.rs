@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{Object, RunDir, State, Unknown, down, teardown};
+use super::{Kind, Object, RunDir, State, Unknown, down, teardown};
 use crate::cell::Failure;
 use crate::cell::runtime::tests::{FakeRun, failed, ok};
 
@@ -438,5 +438,92 @@ fn down_forgets_an_image_of_unknown_owner_only_when_told() {
     assert_eq!(args(&run), vec![os(&["rm", "-f", "c"])]);
     assert_eq!(down(&mut run, &target, Unknown::Forget), Ok(None));
     assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn kind_words_are_the_state_file_spellings() {
+    let words: Vec<&str> = Kind::ALL.iter().map(|kind| kind.word()).collect();
+
+    assert_eq!(words, ["container", "network", "image", "pulled"]);
+    for kind in Kind::ALL {
+        assert_eq!(Kind::from_word(kind.word()), Some(*kind));
+    }
+}
+
+#[test]
+fn state_round_trips_every_kind_through_the_state_file() {
+    let target = target("round-trip");
+    let objects = vec![
+        Object::Container("c".to_owned()),
+        Object::Network("n".to_owned()),
+        Object::Image("ironafs-cell:r1".to_owned()),
+        Object::Pulled(BASE.to_owned()),
+        Object::OwnerUnknown(BASE.to_owned()),
+    ];
+    let (dir, state) = recorded(&target, objects.clone());
+
+    assert_eq!(
+        fs::read_to_string(dir.root.join("state.txt")).unwrap(),
+        format!("container c\nnetwork n\nimage ironafs-cell:r1\npulled {BASE}\nimage {BASE}\n")
+    );
+    assert_eq!(State::load(&dir).unwrap(), state);
+    assert_eq!(state, State { objects });
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn state_load_refuses_a_line_with_no_known_kind() {
+    let target = target("unknown-kinds");
+    let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
+    // A word no kind has, a kind's word in another case, and a kind's word
+    // with no name after it.
+    for line in ["volume v", "Container c", "container"] {
+        fs::write(dir.root.join("state.txt"), format!("container c\n{line}\n")).unwrap();
+
+        assert_eq!(
+            State::load(&dir),
+            Err(Failure::Io {
+                operation: "read the cell state file",
+                path: dir.root.join("state.txt"),
+                error: "line 2 names no container, network or image".to_owned(),
+            }),
+            "{line}"
+        );
+    }
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn teardown_removes_containers_then_networks_then_images_each_in_reverse() {
+    let target = target("passes");
+    let (dir, state) = recorded(
+        &target,
+        vec![
+            Object::Image("i1".to_owned()),
+            Object::Container("c1".to_owned()),
+            Object::Network("n1".to_owned()),
+            Object::Pulled("p1".to_owned()),
+            Object::Container("c2".to_owned()),
+            Object::Network("n2".to_owned()),
+            Object::Image("i2".to_owned()),
+        ],
+    );
+    let mut run = FakeRun::default();
+
+    teardown(&mut run, &dir, &state).unwrap();
+
+    assert_eq!(
+        args(&run),
+        vec![
+            os(&["rm", "-f", "c2"]),
+            os(&["rm", "-f", "c1"]),
+            os(&["network", "rm", "n2"]),
+            os(&["network", "rm", "n1"]),
+            os(&["rmi", "i2"]),
+            os(&["rmi", "p1"]),
+            os(&["rmi", "i1"]),
+        ]
+    );
     fs::remove_dir_all(&target).unwrap();
 }
