@@ -71,8 +71,7 @@ fn member(root: &Path, name: &str, files: &[(&str, &str)]) -> Member {
 }
 
 fn workspace(name: &str, members: impl FnOnce(&Path) -> Vec<Member>) -> Workspace {
-    let root = std::env::temp_dir().join(format!("ironafs-xtask-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = crate::fixture::test_dir(&format!("grants-{name}")).unwrap();
     Workspace {
         target_dir: root.join("target"),
         members: members(&root),
@@ -269,6 +268,7 @@ fn check_before_the_home_crate_exists_still_reads_every_file() {
         check(&empty, &TEST).unwrap(),
         (vec![Violation::NothingScanned], 0)
     );
+    fs::remove_dir_all(&empty.root).unwrap();
 }
 
 #[test]

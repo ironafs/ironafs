@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Throwaway workspaces for the rule checks' self-tests, written under the
-//! target directory and removed afterwards.
+//! Throwaway workspaces for the rule checks' self-tests, and scratch
+//! directories for xtask's unit tests, written under the target directory
+//! and removed afterwards.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -395,6 +396,46 @@ pub(crate) fn fresh_dir(target_dir: &Path, check: &str) -> Result<PathBuf, Error
         .join(format!("{check}-{}", std::process::id()));
     remove_dir(&dir)?;
     Ok(dir)
+}
+
+/// A fresh, empty directory for one unit test, named by `test` and private
+/// to this process: where [`fresh_dir`] puts it under the directory Cargo
+/// built the running test executable into.
+///
+/// # Errors
+///
+/// Returns an error if the test executable's directory cannot be found, or
+/// if an earlier directory cannot be removed or the new one created.
+#[cfg(test)]
+pub(crate) fn test_dir(test: &str) -> Result<PathBuf, Error> {
+    let executable = std::env::current_exe().map_err(Error::io("locate the test executable"))?;
+    let dir = fresh_dir(build_dir_of(&executable)?, test)?;
+    if let Some(parent) = dir.parent() {
+        fs::create_dir_all(parent).map_err(Error::path_io("create fixture directory", parent))?;
+    }
+    // A plain create: a directory that reappeared is an error, not reused.
+    fs::create_dir(&dir).map_err(Error::path_io("create fixture directory", &dir))?;
+    Ok(dir)
+}
+
+/// The directory holding `executable`. Cargo writes a test executable
+/// inside the build directory it used, wherever `CARGO_TARGET_DIR`,
+/// `build.target-dir`, `--target-dir` or `--target` put that, so no layout
+/// below it is assumed. There is no fallback.
+///
+/// # Errors
+///
+/// Returns an error naming `executable` if it has no directory.
+#[cfg(test)]
+fn build_dir_of(executable: &Path) -> Result<&Path, Error> {
+    executable
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .ok_or_else(|| Error::PathIo {
+            operation: "find the directory of the test executable",
+            path: executable.to_path_buf(),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "it names no directory"),
+        })
 }
 
 /// Removes a fixture directory; a missing one is already removed.

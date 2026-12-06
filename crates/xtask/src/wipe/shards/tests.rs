@@ -59,7 +59,7 @@ fn body_without_a_function_boundary_does_not_qualify() {
 
 #[test]
 fn assembly_uses_only_the_recorded_prefix_in_the_recorded_output_directory() {
-    let root = fixture::fresh_dir(&std::env::temp_dir(), "wipe-assembly-shards").unwrap();
+    let root = fixture::test_dir("wipe-assembly-shards").unwrap();
     let dir = root.join("emitting");
     let stem = "ironafs_wipe_gate-current";
     fixture::write_file(&dir.join("ironafs_wipe_gate-old.s"), "stale").unwrap();

@@ -240,8 +240,7 @@ fn member(root: &Path, name: &str, files: &[(&str, &str)]) -> Member {
 }
 
 fn workspace(name: &str, members: impl FnOnce(&Path) -> Vec<Member>) -> Workspace {
-    let root = std::env::temp_dir().join(format!("ironafs-xtask-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = crate::fixture::test_dir(&format!("pure-source-{name}")).unwrap();
     Workspace {
         target_dir: root.join("target"),
         members: members(&root),
@@ -348,6 +347,7 @@ fn scan_fails_ironafs_client_without_a_library_or_with_unreadable_source() {
             Violation::NoLibrary("ironafs-client".into()),
         ]
     );
+    fs::remove_dir_all(&broken.root).unwrap();
 
     let unreadable = workspace("client-unreadable", |root| {
         vec![member(

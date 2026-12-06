@@ -26,6 +26,7 @@ use super::definition::{Arch, Definition, Digest, PackagePin};
 use super::index::Index;
 use super::runtime::{Run, Step, run_step};
 use super::state::{Object, RunDir, State};
+use crate::files::Staging;
 
 #[cfg(test)]
 mod tests;
@@ -529,7 +530,7 @@ pub(crate) fn install(
     def: &Definition,
     arch: Arch,
     dir: &RunDir,
-    state: &mut State,
+    state: &mut State<impl Staging>,
 ) -> Result<String, Failure> {
     let container = format!("ironafs-cell-{}-builder", dir.id);
     let pins: Vec<&PackagePin> = def.packages.iter().filter(|pin| pin.arch == arch).collect();

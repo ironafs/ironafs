@@ -23,8 +23,10 @@ use crate::cell::archive::{
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin};
 use crate::cell::index::parse_packages;
 use crate::cell::runtime::Ran;
-use crate::cell::runtime::tests::{FakeRun, ok};
-use crate::cell::state::{RunDir, State};
+use crate::cell::runtime::tests::{FakeRun, ok, os, run_dir};
+use crate::cell::state::RunDir;
+use crate::cell::state::{State, Unknown, down, teardown};
+use crate::files::tests::{Call, Fault, Faults};
 
 const BASE: &str = "base-files 13.8+deb13u1\ndebianutils 5.23.2\nlibc6 2.41-12\n";
 const OK: &str = include_str!("../../../tests/fixtures/cell/dpkg-query-ok.txt");
@@ -346,17 +348,6 @@ fn parse_dpkg_query_bad_line_reports_unexpected_output() {
     );
 }
 
-/// A run directory for one install test.
-fn run_dir(name: &str) -> (std::path::PathBuf, RunDir) {
-    let target = std::env::temp_dir().join(format!(
-        "ironafs-xtask-cell-install-{name}-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&target);
-    let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
-    (target, dir)
-}
-
 /// Scripts the steps up to the download, a clean prepare against the
 /// fixture snapshot's amd64 index and the base listing, and the download's
 /// result `download`.
@@ -412,7 +403,7 @@ fn clean_engine(definition: &Definition) -> FakeRun {
 #[test]
 fn install_clean_run_commits_the_image_after_every_check() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("clean");
+    let (target, dir) = run_dir("install", "clean");
     let mut run = clean_engine(&definition);
     let mut state = State::default();
 
@@ -460,7 +451,7 @@ fn install_clean_run_commits_the_image_after_every_check() {
 #[test]
 fn install_passes_values_as_arguments_not_script_text() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("arguments");
+    let (target, dir) = run_dir("install", "arguments");
     let mut run = clean_engine(&definition);
 
     install(
@@ -504,7 +495,7 @@ fn install_pin_not_in_the_signed_index_stops_before_download() {
         .find(|pin| pin.arch == Arch::Amd64 && pin.name == "krb5-kdc")
         .unwrap();
     kdc.version = "1.21.3-5+deb13u2".to_owned();
-    let (target, dir) = run_dir("not-indexed");
+    let (target, dir) = run_dir("install", "not-indexed");
     let mut run = FakeRun::strict();
     script_cold_start(&mut run);
     script_trust(&mut run, &definition, Arch::Amd64);
@@ -525,7 +516,7 @@ fn install_pin_not_in_the_signed_index_stops_before_download() {
 #[test]
 fn install_runs_hash_check_before_dpkg() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("hash-first");
+    let (target, dir) = run_dir("install", "hash-first");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     let planted = measure_output(&expected(&definition)).replace(
@@ -562,7 +553,7 @@ fn install_runs_hash_check_before_dpkg() {
 #[test]
 fn install_right_hash_wrong_size_stops_before_dpkg() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("size-first");
+    let (target, dir) = run_dir("install", "size-first");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     let planted = measure_output(&expected(&definition)).replace(
@@ -601,7 +592,7 @@ fn install_right_hash_wrong_size_stops_before_dpkg() {
 #[test]
 fn install_removes_the_trust_data_with_the_sources() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("removal-args");
+    let (target, dir) = run_dir("install", "removal-args");
     let mut run = clean_engine(&definition);
 
     install(
@@ -671,7 +662,7 @@ fn install_removes_the_trust_data_with_the_sources() {
 #[test]
 fn install_trust_data_left_behind_stops_before_dpkg() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("left-behind");
+    let (target, dir) = run_dir("install", "left-behind");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     script_clean_after_staging(&mut run, &definition, Some("remove sources"));
@@ -700,7 +691,7 @@ fn install_trust_data_left_behind_stops_before_dpkg() {
 #[test]
 fn install_unpinned_package_stops_before_commit() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("unpinned");
+    let (target, dir) = run_dir("install", "unpinned");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     script_clean_after_staging(&mut run, &definition, Some("list installed packages"));
@@ -734,7 +725,7 @@ fn install_unpinned_package_stops_before_commit() {
 #[test]
 fn install_unreadable_installed_listing_reports_its_step_and_line() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("unreadable-listing");
+    let (target, dir) = run_dir("install", "unreadable-listing");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     script_clean_after_staging(&mut run, &definition, Some("list installed packages"));
@@ -770,7 +761,7 @@ fn install_without_platform_pin_reports_missing_arch() {
         .image
         .platforms
         .retain(|(arch, _)| *arch != Arch::Arm64);
-    let (target, dir) = run_dir("no-platform");
+    let (target, dir) = run_dir("install", "no-platform");
     let mut run = FakeRun::strict();
 
     let result = install(
@@ -862,7 +853,7 @@ fn install_download_diagnostics_on_either_stream_are_refused_whatever_the_exit()
     ] {
         for on_stderr in [false, true] {
             let definition = fixture_definition();
-            let (target, dir) = run_dir("download-diagnostic");
+            let (target, dir) = run_dir("install", "download-diagnostic");
             let text = format!("Get:1 krb5-kdc\n{line}\n");
             let ran = if on_stderr {
                 Ran {
@@ -900,7 +891,7 @@ fn install_download_diagnostics_on_either_stream_are_refused_whatever_the_exit()
 #[test]
 fn install_download_is_capped_at_the_largest_signed_size() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("download-cap");
+    let (target, dir) = run_dir("install", "download-cap");
     let mut run = clean_engine(&definition);
 
     install(
@@ -946,7 +937,7 @@ fn install_download_is_capped_at_the_largest_signed_size() {
 #[test]
 fn install_stages_the_downloads_and_installs_exactly_the_measured_files() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("staged");
+    let (target, dir) = run_dir("install", "staged");
     let mut run = clean_engine(&definition);
 
     install(
@@ -1002,7 +993,7 @@ fn install_stages_the_downloads_and_installs_exactly_the_measured_files() {
 #[test]
 fn install_download_holding_a_link_is_refused_before_measuring() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("download-link");
+    let (target, dir) = run_dir("install", "download-link");
     let mut run = FakeRun::strict();
     script_until_download_with(&mut run, &definition, ok(b""));
     run.script(
@@ -1032,7 +1023,7 @@ fn install_download_holding_a_link_is_refused_before_measuring() {
 #[test]
 fn install_trust_data_back_before_the_commit_stops_it() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("back-before-commit");
+    let (target, dir) = run_dir("install", "back-before-commit");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     script_clean_after_staging(&mut run, &definition, Some("check removed"));
@@ -1060,7 +1051,7 @@ fn install_trust_data_back_before_the_commit_stops_it() {
 #[test]
 fn install_hidden_staged_file_is_measured_and_refused() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("hidden-staged");
+    let (target, dir) = run_dir("install", "hidden-staged");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     let measured = measure_output(&expected(&definition))
@@ -1124,7 +1115,7 @@ fn left_behind_reports_a_hidden_list() {
 #[test]
 fn install_source_present_after_removal_stops_before_dpkg() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("source-before-dpkg");
+    let (target, dir) = run_dir("install", "source-before-dpkg");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     script_clean_after_staging(&mut run, &definition, Some("list sources after removal"));
@@ -1150,7 +1141,7 @@ fn install_source_present_after_removal_stops_before_dpkg() {
 #[test]
 fn install_source_restored_by_a_package_stops_the_commit() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("source-before-commit");
+    let (target, dir) = run_dir("install", "source-before-commit");
     let mut run = FakeRun::strict();
     script_until_download(&mut run, &definition);
     script_clean_after_staging(&mut run, &definition, Some("list sources before commit"));
@@ -1199,7 +1190,7 @@ fn install_package_configuration_that_moves_or_weakens_apt_stops_the_commit() {
         "Acquire::AllowInsecureRepositories \"true\";",
     ] {
         let definition = fixture_definition();
-        let (target, dir) = run_dir("config-after-install");
+        let (target, dir) = run_dir("install", "config-after-install");
         let mut run = FakeRun::strict();
         script_until_config_after_install(&mut run, &definition, &format!("{DUMP}{line}\n"));
 
@@ -1222,7 +1213,7 @@ fn install_package_configuration_that_moves_or_weakens_apt_stops_the_commit() {
 #[test]
 fn install_checks_the_configuration_again_before_the_last_source_check() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("config-order");
+    let (target, dir) = run_dir("install", "config-order");
     let mut run = clean_engine(&definition);
 
     install(
@@ -1248,7 +1239,7 @@ fn install_checks_the_configuration_again_before_the_last_source_check() {
 #[test]
 fn install_unreadable_configuration_after_the_install_names_that_step() {
     let definition = fixture_definition();
-    let (target, dir) = run_dir("config-after-unreadable");
+    let (target, dir) = run_dir("install", "config-after-unreadable");
     let mut run = FakeRun::strict();
     script_until_config_after_install(&mut run, &definition, &format!("{DUMP}not a setting\n"));
 
@@ -1269,5 +1260,140 @@ fn install_unreadable_configuration_after_the_install_names_that_step() {
     );
     assert!(!run.names().contains(&"commit image"));
     assert_eq!(run.unused(), Vec::<&str>::new());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+/// The committed amd64 base image, by its platform digest.
+const BASE_IMAGE: &str = "docker.io/library/debian@sha256:bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99";
+
+/// The state file text once the install's prepare has recorded its two
+/// objects.
+fn prepared_text() -> String {
+    format!("pulled {BASE_IMAGE}\ncontainer ironafs-cell-r1-builder\n")
+}
+
+/// Installs with the image record's write (the run's third) failing its
+/// rename, and checks the outcome before any teardown. Returns the run
+/// directory, the engine with the teardown removals scripted, and the
+/// record.
+fn install_with_unpublished_image(
+    name: &str,
+) -> (std::path::PathBuf, RunDir, FakeRun, State<Faults>) {
+    let definition = fixture_definition();
+    let (target, dir) = run_dir("install", name);
+    let mut run = FakeRun::strict();
+    script_until_download(&mut run, &definition);
+    script_clean_after_staging(&mut run, &definition, Some("commit image"));
+    run.script_ok(&["remove container", "remove image"]);
+    let mut state = State::with_staging(Faults::new().fail(3, Fault::Rename));
+
+    let installed = install(&mut run, &definition, Arch::Amd64, &dir, &mut state);
+
+    assert_eq!(
+        installed,
+        Err(Failure::Io {
+            operation: "write the cell state file",
+            path: dir.root.join("state.txt"),
+            error: "planted staging failure".to_owned(),
+        })
+    );
+    assert_eq!(run.names().last(), Some(&"list sources before commit"));
+    assert_eq!(
+        fs::read_to_string(dir.root.join("state.txt")).unwrap(),
+        prepared_text()
+    );
+    assert_eq!(State::load(&dir).unwrap(), state);
+    (target, dir, run, state)
+}
+
+#[test]
+fn install_unpublished_image_record_commits_nothing_and_teardown_removes_the_builder_and_base() {
+    let (target, dir, mut run, state) = install_with_unpublished_image("unpublished-image");
+
+    assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
+
+    assert_eq!(
+        run.removals(),
+        [
+            os(&["rm", "-f", "ironafs-cell-r1-builder"]),
+            os(&["rmi", BASE_IMAGE])
+        ]
+    );
+    assert!(!run.names().contains(&"commit image"));
+    assert!(!dir.root.exists());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn install_unpublished_image_record_is_recovered_by_down_without_the_image() {
+    let (target, dir, mut run, _) = install_with_unpublished_image("unpublished-image-down");
+
+    assert_eq!(
+        down(&mut run, &target, Unknown::Keep),
+        Ok(Some("r1".to_owned()))
+    );
+
+    assert_eq!(
+        run.removals(),
+        [
+            os(&["rm", "-f", "ironafs-cell-r1-builder"]),
+            os(&["rmi", BASE_IMAGE])
+        ]
+    );
+    assert!(!dir.root.exists());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn install_image_record_makes_no_cleanup_call_after_publication_and_commits() {
+    let definition = fixture_definition();
+    let (target, dir) = run_dir("install", "published-image-cleanup");
+    let mut run = clean_engine(&definition);
+    run.script_ok(&["remove container", "remove image", "remove image"]);
+    let faults = Faults::new().fail(3, Fault::RemoveAfterRename);
+    let mut state = State::with_staging(faults.clone());
+
+    let installed = install(&mut run, &definition, Arch::Amd64, &dir, &mut state);
+    let saved = fs::read_to_string(dir.root.join("state.txt")).unwrap();
+
+    // The image's record was published after prepare's two.
+    assert_eq!(saved, format!("{}image ironafs-cell:r1\n", prepared_text()));
+    assert_eq!(installed, Ok("ironafs-cell:r1".to_owned()));
+    assert!(run.names().contains(&"commit image"), "{:?}", run.names());
+    assert_eq!(faults.unused(), [(3, Fault::RemoveAfterRename)]);
+    assert!(faults.log().iter().all(|op| op.call != Call::Remove));
+    assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
+    assert_eq!(
+        run.removals(),
+        [
+            os(&["rm", "-f", "ironafs-cell-r1-builder"]),
+            os(&["rmi", "ironafs-cell:r1"]),
+            os(&["rmi", BASE_IMAGE]),
+        ]
+    );
+    assert!(!dir.root.exists());
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn install_image_record_is_readable_when_the_commit_is_issued() {
+    let definition = fixture_definition();
+    let (target, dir) = run_dir("install", "readable");
+    let mut run = clean_engine(&definition);
+    run.read_at("commit image", dir.root.join("state.txt"));
+
+    install(
+        &mut run,
+        &definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        run.read("commit image"),
+        Some(format!("{}image ironafs-cell:r1\n", prepared_text()).into_bytes())
+    );
     fs::remove_dir_all(&target).unwrap();
 }

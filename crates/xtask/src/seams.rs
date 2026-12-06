@@ -2114,7 +2114,8 @@ impl WorkspaceFiles {
 pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error> {
     if self_test {
         self_test::run(output)?;
-        return census::self_test::run(output);
+        let workspace = metadata::load(None, &[])?;
+        return census::self_test::run(&workspace.target_dir, output);
     }
     let workspace = metadata::load(None, &[])?;
     run_workspace(&workspace, output)

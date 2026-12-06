@@ -529,8 +529,11 @@ fn pure_check_passes_the_real_production_rng() {
 
 #[test]
 fn workspace_check_reports_exact_written_implementations() {
+    let dir = crate::fixture::test_dir("seam-census-self-test").unwrap();
     let mut output = Vec::new();
-    super::census::self_test::run(&mut output).unwrap();
+    let result = super::census::self_test::run(&dir, &mut output);
+    crate::fixture::remove_dir(&dir).unwrap();
+    result.unwrap();
 }
 
 use super::census::self_test::{census_fixture, census_output, implementation_rows};
@@ -636,7 +639,7 @@ fn census_resolves_direct_explicit_crate_import() {
 
 #[test]
 fn census_distinguishes_written_rows_from_unresolved_source() {
-    let dir = crate::fixture::fresh_dir(&std::env::temp_dir(), "seam-census-scopes").unwrap();
+    let dir = crate::fixture::test_dir("seam-census-scopes").unwrap();
     let result = (|| -> Result<_, crate::Error> {
         let mut fixture = census_fixture();
         fixture.file(
@@ -773,7 +776,7 @@ fn census_resolves_super_from_a_module_in_nested_blocks() {
 }
 
 fn census_with_library(case: &'static str, source: &str) -> String {
-    let dir = crate::fixture::fresh_dir(&std::env::temp_dir(), case).unwrap();
+    let dir = crate::fixture::test_dir(case).unwrap();
     let mut fixture = census_fixture();
     fixture.file("outside-role", "src/lib.rs", Some(source));
     let result = fixture
@@ -785,7 +788,7 @@ fn census_with_library(case: &'static str, source: &str) -> String {
 
 #[test]
 fn census_reports_malformed_needed_source_without_a_partial_inventory() {
-    let dir = crate::fixture::fresh_dir(&std::env::temp_dir(), "seam-census-inputs").unwrap();
+    let dir = crate::fixture::test_dir("seam-census-inputs").unwrap();
     let result = (|| -> Result<_, crate::Error> {
         let mut fixture = census_fixture();
         fixture.file("outside-role", "tests/another.rs", Some("mod sibling;\n"));
