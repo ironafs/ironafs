@@ -821,3 +821,78 @@ fn census_reports_malformed_needed_source_without_a_partial_inventory() {
     crate::fixture::remove_dir(&dir).unwrap();
     result.unwrap();
 }
+
+#[test]
+fn census_keeps_an_impl_with_a_braced_match_in_its_generics() {
+    let output = census_with_library(
+        "seam-census-braced-match",
+        "pub struct S<const N: usize, T>(T);\n\
+         impl ironafs_time::Clock for S<{ match 0 { _ => 1 } }, u8> {}\n",
+    );
+    assert_eq!(
+        implementation_rows(&output)
+            .into_iter()
+            .filter(|row| row.contains(" | outside-role | "))
+            .collect::<Vec<_>>(),
+        [
+            "check-seams: implementation ironafs-time::Clock | outside-role | lib:outside_role | crate | impl ironafs_time::Clock for S<{ match 0 { _ => 1 } }, u8> | crates/outside-role/src/lib.rs:2"
+        ],
+        "{output}"
+    );
+}
+
+/// The forward matcher `seams` used before it took `rust_source::closing`,
+/// kept here as the reference the shared one must agree with.
+fn reference_closing(tokens: &[crate::rust_source::Token], open: usize) -> Option<usize> {
+    use crate::rust_source::{TokenKind, punct};
+    let (opener, closer) = match punct(tokens.get(open))? {
+        '(' => ('(', ')'),
+        '[' => ('[', ']'),
+        '{' => ('{', '}'),
+        _ => return None,
+    };
+    let mut depth = 0_usize;
+    for (index, token) in tokens.iter().enumerate().skip(open) {
+        match &token.kind {
+            TokenKind::Punct(character) if *character == opener => depth += 1,
+            TokenKind::Punct(character) if *character == closer => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[test]
+fn seams_closing_callers_see_the_shared_matcher() {
+    for source in [
+        CONTROL,
+        "fn f() { let a = [1, (2, {3})]; m!{ ( ] } }",
+        "{ ) } ( } ) [ ( ] )",
+        "( ( unclosed",
+    ] {
+        let tokens = crate::rust_source::tokens(source).unwrap();
+        for at in 0..tokens.len() {
+            assert_eq!(
+                crate::rust_source::closing(&tokens, at),
+                reference_closing(&tokens, at),
+                "{source} at {at}"
+            );
+        }
+    }
+}
+
+#[test]
+fn split_list_crosses_a_nested_group_through_closing_with_exact_ranges() {
+    let tokens = crate::rust_source::tokens("f(a, g(b, [c, {d, e}]), h)").unwrap();
+    let close = crate::rust_source::closing(&tokens, 1).unwrap();
+    assert_eq!(close, 20);
+    assert_eq!(
+        super::split_list(&tokens, 1, close),
+        [(2, 3), (4, 18), (19, 20)]
+    );
+}

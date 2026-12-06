@@ -114,3 +114,39 @@ fn guard_refuses_a_crate_attribute_that_can_remove_the_crate() {
         );
     }
 }
+
+#[test]
+fn guard_locators_use_the_shared_backward_matcher() {
+    let read = |source: &str| tokens_with_strings(source).unwrap();
+    let plain = read("#[cfg(not(any(target_os = \"linux\", x)))] compile_error!(\"x\");");
+    assert_eq!(super::guard_attribute(&plain), Ok(0..17));
+    assert_eq!(allowlist_range(&plain), Some(0..17));
+    assert_eq!(super::top_level_alone(&plain, 0), Ok(()));
+    // The `[` of `[x]` inside an earlier attribute is not taken for the
+    // guard's own `[`, and that earlier attribute is seen.
+    let nested = read("#[doc = stringify!([x])] #[cfg(not(x))] compile_error!(\"x\");");
+    assert_eq!(super::guard_attribute(&nested), Ok(12..22));
+    assert_eq!(allowlist_range(&nested), Some(12..22));
+    assert_eq!(
+        super::top_level_alone(&nested, 12),
+        Err(
+            "another attribute stands on the compile_error! guard's item, and could remove it"
+                .to_owned()
+        )
+    );
+    let inner = read("#![a([b])] #[cfg(not(x))] compile_error!(\"x\");");
+    assert_eq!(super::guard_attribute(&inner), Ok(10..20));
+    assert_eq!(super::top_level_alone(&inner, 10), Ok(()));
+    let stray = read("x ] compile_error!(\"x\");");
+    assert_eq!(
+        super::guard_attribute(&stray),
+        Err("no attribute stands directly before compile_error!")
+    );
+    assert_eq!(allowlist_range(&stray), None);
+    // A parenthesis before compile_error! is no attribute.
+    let parenthesis = read("#(x) compile_error!(\"x\");");
+    assert_eq!(
+        super::guard_attribute(&parenthesis),
+        Err("no attribute stands directly before compile_error!")
+    );
+}

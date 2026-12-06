@@ -70,7 +70,7 @@ use std::path::{Path, PathBuf};
 use crate::Error;
 use crate::deps::{self, Kind};
 use crate::metadata::{self, Member, Workspace};
-use crate::rust_source::{self, Token, TokenKind, ident, punct};
+use crate::rust_source::{self, Token, TokenKind, closing, ident, punct};
 
 #[cfg(test)]
 mod tests;
@@ -531,30 +531,6 @@ fn is_ident(tokens: &[Token], index: usize, word: &str) -> bool {
 
 fn is_punct(tokens: &[Token], index: usize, character: char) -> bool {
     punct(tokens.get(index)) == Some(character)
-}
-
-/// The index of the delimiter that closes the one at `open`.
-fn closing(tokens: &[Token], open: usize) -> Option<usize> {
-    let (opener, closer) = match punct(tokens.get(open))? {
-        '(' => ('(', ')'),
-        '[' => ('[', ']'),
-        '{' => ('{', '}'),
-        _ => return None,
-    };
-    let mut depth = 0_usize;
-    for (index, token) in tokens.iter().enumerate().skip(open) {
-        match &token.kind {
-            TokenKind::Punct(character) if *character == opener => depth += 1,
-            TokenKind::Punct(character) if *character == closer => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(index);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// The index just past the item that starts at `start`: its `;` at depth
@@ -1601,6 +1577,19 @@ fn workspace_files(workspace: &Workspace) -> Result<WorkspaceFiles, Error> {
     Ok(found)
 }
 
+/// The tokens the checks read from a source the workspace walk read: the
+/// walk keeps strings for the census, and the checks read none, as
+/// `source_file` reads a fixture. The token after each dropped string still
+/// carries `after_literal`, as it does in a fixture.
+fn workspace_tokens(source: &census::Source) -> Vec<Token> {
+    source
+        .tokens
+        .iter()
+        .filter(|token| !matches!(token.kind, TokenKind::Str(_)))
+        .cloned()
+        .collect()
+}
+
 fn unsupported_source(root: &Path, path: &Path) -> Error {
     let shown = path.strip_prefix(root).unwrap_or(path);
     Error::Rules {
@@ -1652,17 +1641,7 @@ impl WorkspaceFiles {
                 continue;
             }
             let Some(read) = source(&file) else { continue };
-            let tokens = read
-                .as_ref()
-                .map(|source| {
-                    source
-                        .tokens
-                        .iter()
-                        .filter(|token| !matches!(token.kind, TokenKind::Str(_)))
-                        .cloned()
-                        .collect()
-                })
-                .map_err(Clone::clone);
+            let tokens = read.as_ref().map(workspace_tokens).map_err(Clone::clone);
             let shown = file
                 .strip_prefix(workspace_root)
                 .unwrap_or(&file)
