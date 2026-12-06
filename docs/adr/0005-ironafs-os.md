@@ -17,7 +17,8 @@ Amended 2026-12-05 (#246): point 2, each implemented site's fuzz
 classification. Partly superseded by
 [ADR 0008](0008-os-validator-fuzz-targets.md) (accepted 2026-12-05,
 point 6.5's list of validators that require fuzz targets).
-Amended 2026-12-05 (#180): point 2, the row clauses and sheets 19 and 20.
+Amended 2026-12-05 (#180): point 2, the row clauses, point 6.7's
+description of the inventory, the Context pipe row, and sheets 19 and 20.
 
 ## Context
 
@@ -2507,8 +2508,9 @@ decision and a change to this point (point 7).
 7. **The inventory is checked.** A machine-readable copy kept in the
    crate holds every row's site id and five text cells ("Targets",
    "Foreign items, calls and restrictions", "Link", "Declarations"
-   and "Site counts"). The inventory check compares the five cells
-   with the table exactly, as point 2 requires.
+   and "Site counts"). The copy also holds the Linux ABI headers mirror
+   in `code.headers`. The inventory check compares the five cells with
+   the table exactly, which point 2 also requires.
    `cargo xtask check` compares the code with the copy: the site ids,
    the `unsafe` blocks and `unsafe impl`s found in the crate, and each
    `extern` block's item names, link names and library, per target,
@@ -3394,9 +3396,14 @@ Rounds 15 to 17 reviewed commits on the pull request's branch.
   classification. [ADR 0008](0008-os-validator-fuzz-targets.md) records
   the pinned source evidence, the supersession sweep, the Class S
   review and the owner's decision.
-- **Amended 2026-12-05 (#180): point 2, the row clauses and sheets 19
+- **Amended 2026-12-05 (#180): point 2, the row clauses, point 6.7's
+  description of the inventory, the Context pipe row, and sheets 19
   and 20.** The clauses state the requirements checked against the
-  source. The two sheets fix the token query and read sites and state
-  the server pid check's source count and runtime order. The design
-  passed review in round 3, with two minor corrections verified.
+  source. The edit to Firm point 6.7 only aligns its description with
+  point 2 and tightens the comparison from a check by review to an
+  exact check. The Context pipe row drops the client pid diagnostic.
+  The two sheets fix the token query and read sites and state the
+  server pid check's source count and runtime order. The design passed
+  review in round 3. The amendment's corrections address four minor
+  findings and include two consequential edits, all verified.
   Owner acceptance of this text is pending (point 7).
