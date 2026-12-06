@@ -371,7 +371,7 @@ is broken.
    not measured. Once a revision qualifies, under N31, the call's number,
    its reply's time field and its availability without authentication,
    the skew is measured with its round-trip uncertainty and warned about
-   above 60 seconds. A server's time never sets the system clock, never
+   above `ka.skew.warn` (5.2). A server's time never sets the system clock, never
    feeds a deadline, never raises or lowers trust, and can only shorten
    a promise's lifetime, never lengthen it.
 7. Every piece of state is a fixed-size field of the callback state
@@ -540,7 +540,7 @@ Other limits `[OWN]`:
 | `ka.conn_idle` | 120 s | the idle time the keepalive connection is opened with ([rx.md](rx.md), 5.6, point 2: an outgoing connection retires after the idle time its user set) | twice `ka.interval`: the longest wait between a keepalive's outcome and the next send is `ka.interval` (5.6, point 5), so a connection in use never retires idle; one that does is a local outcome (5.6, point 8) |
 | `ka.calls_per_conn` | 4 calls | keepalives on one keepalive connection before it is closed | [rx.md](rx.md), 5.6, point 3: a keepalive takes only a channel that has carried no call, and a connection has four |
 | `ka.identity_share` | 2 048 pairs | live keepalive connections plus their reserved retired identities, all keys together | half of `rx.identity_bound` ([rx.md](rx.md), 5.2): keepalives for many servers can never take the identities that data calls need |
-| `ka.skew.warn` | 60 s | the measured absolute skew above which a warning is given (5.7, point 4); a sample of exactly 60 s gives none | ADR 0004, O12, point 2, and O40, point 2, as amended on 2026-11-21 (the owner's decision of 2026-11-20) |
+| `ka.skew.warn` | 60 s | the measured absolute skew above which a warning is given (5.7, point 4); a sample of exactly `ka.skew.warn` gives none | ADR 0004, O12, point 2, and O40, point 2, as amended on 2026-11-21 (the owner's decision of 2026-11-20) |
 | `ka.skew.rtt_max` | 2 s | the longest round trip, on the awake clock, of a keepalive whose server time is sampled | a sample's uncertainty is its round trip; two seconds keeps it far below `ka.skew.warn` |
 | `ka.skew.sample_max` | 300 s | the oldest skew sample that may shorten a promise's lifetime (5.7, point 6) | five keepalive intervals: a sample older than that may describe a clock since corrected, and an old sample can only shorten, so it is dropped rather than trusted |
 | `ka.skew.event_min` | 3 600 s | the least time between two skew events for one key | a server that flaps across the threshold, or lies, costs at most one event per key per hour |
@@ -1095,10 +1095,11 @@ and, once measured, the skew.
   5.6, point 7) show each count, never one word for all.
 - **The keepalive's state is machine-wide.** Trust and its end, the
   last keepalive reply, `ka_failures`, the last failed outcome, the
-  skew sample's age, the counters, and every K are per K, not per
-  credential context (5.6, point 4): machine-wide per-server state and
-  counters, in the administrator's projection only, in both commands
-  (O12, point 1).
+  skew sample (whether one exists, its value, sign, uncertainty, age and
+  whether it is in warning: samples come only from keepalives), the
+  counters, and every K are per K, not per credential context (5.6,
+  point 4): machine-wide per-server state and counters, in the
+  administrator's projection only, in both commands (O12, point 1).
 - **`afs status`** (C32, point 6; O12, point 1), per known server and
   family. In the administrator's projection: the revalidation mode over
   every context's entries of K; trust and its remaining time (C32, point
@@ -1127,13 +1128,15 @@ and, once measured, the skew.
   projection, `afs diagnose` contacts and reports only the cells and
   servers of the caller's own credential context (O12, point 5), and of
   those only the K that context has called. It shows none of the
-  keepalive's machine-wide state above; its skew check gives only its
-  result: "not measured", with the reason while the gate is closed, then
-  "no sample yet", "not above 60 seconds", or "above 60 seconds", with
-  the sign, and no value, uncertainty or age. A keepalive that succeeds
-  shows that the client's own calls and their replies get through; it
-  does not show that the server's calls to the client do (callbacks.md,
-  10.5, TC5), and the output says so.
+  keepalive's machine-wide state above, and so no fileserver skew
+  result for any K: while 5.7, point 1's gate is closed it says "not
+  measured", with the reason "server time not qualified", which is the
+  same for every K; once the gate is open it says, the same for every K
+  whatever its sample, that the fileserver skew check is in the
+  administrator's projection. In the administrator's projection, the
+  output also says that a keepalive that succeeds shows that the
+  client's own calls and their replies get through, and does not show
+  that the server's calls to the client do (callbacks.md, 10.5, TC5).
 
 ## 6. Arithmetic
 
@@ -1240,8 +1243,8 @@ cannot see it (ADR 0004, O23; ADR 0006, "Context").
 | C37, points 1, 4, 5 and 6 | 5.6, point 5 (boot-clock due times); 5.6, point 6, condition 7; 5.7, point 5 | KA5, KA17 |
 | C38, points 1 to 4 | 5.8; 5.4, point 3; section 6, point 7 | the converter's tests (#82); KA19 |
 | N5, points 2 and 3: an rxnull reply is a hint, which raises no floor or pin | 5.6, point 6 (trust only, under C24, point 7); 5.7, point 5 | KA16 |
-| O12, point 2, O40, point 2, and O50, point 1, as amended on 2026-11-21: a fileserver's time only from a qualified reply time field; a warning above 60 seconds of measured absolute skew; otherwise "not measured" with no value | 5.7, points 1, 3 and 4; 5.9 | KA16, KA19 |
-| O12, points 1, 4 and 5: the keepalive's part of what `afs status` and `afs diagnose` show (the revalidation mode; trust, the last keepalive reply, failures and the skew sample's age in the administrator's projection only), the `--json` form, the user projection of both commands | 5.9 | KA15, KA16, KA23 |
+| O12, point 2, O40, point 2, and O50, point 1, as amended on 2026-11-21: a fileserver's time only from a qualified reply time field; a warning above `ka.skew.warn` of measured absolute skew; otherwise "not measured" with no value | 5.7, points 1, 3 and 4; 5.9 | KA16, KA19 |
+| O12, points 1, 4 and 5: the keepalive's part of what `afs status` and `afs diagnose` show (the revalidation mode; trust, the last keepalive reply, failures and the skew sample and its result in the administrator's projection only), the `--json` form, the user projection of both commands | 5.9 | KA15, KA16, KA23 |
 | ADR 0006 D2.1 and D2.4: the keepalive's identity | 5.5, point 2; 5.6, point 4 | KA3, KA12 |
 | ADR 0006 D1.5 and D1.6: an ABORT only lowers, never advances | 5.6, points 7 and 8 | KA9 |
 
@@ -1398,9 +1401,10 @@ bounded revalidation.
   s) the lifetime is shortened by 600 s. A lifetime that falls to 0 or
   below grants no promise.
 - **KA19 Skew warning** (the capture-backed version, only if 5.7, point
-  1's gate passes). The numbers assume a WT5 granularity g of 1 second;
-  if the qualified row's g differs, that version restates the inputs so
-  that the expected samples below are unchanged. Each keepalive is sent
+  1's gate passes). The numbers assume `ka.skew.warn` at its value of
+  60 s (5.2) and a WT5 granularity g of 1 second; if the qualified row's
+  g differs, that version restates the inputs so that the expected
+  samples below are unchanged. Each keepalive is sent
   at client wall time w1, a whole second, and received at w2, both
   stamps of one episode; the simulated server reads its clock once, at
   the client's wall instant the row names, with its clock offset O from
@@ -1463,7 +1467,13 @@ bounded revalidation.
   keepalives, no failure count, no last failed outcome and no sample
   age; its skew check says "not measured" with its reason. In the
   administrator's projection the same run shows both cells, both of X's
-  keys and Y, each K with its keepalive state and failures.
+  keys and Y, each K with its keepalive state and failures. In the
+  capture-backed version, once 5.7, point 1's gate passes, the same
+  setup with B's keepalives having given X's IPv4 key a sample in
+  warning: A's user projection says only that the fileserver skew check
+  is in the administrator's projection, exactly as for a key with no
+  sample, and shows neither the sample's existence nor its result; the
+  administrator's projection shows the sample and its warning.
 
 **Test-cell and lab cases**, in the capture-backed version (#51) and the
 test cell (#47), recorded under [README](README.md), "Sources and
