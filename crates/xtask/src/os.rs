@@ -48,6 +48,7 @@ mod binding;
 mod contract;
 mod gaps;
 mod gate;
+pub(crate) mod grammar;
 pub(crate) mod inventory;
 mod operand;
 pub(crate) mod pin;

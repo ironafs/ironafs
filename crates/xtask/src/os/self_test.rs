@@ -30,6 +30,7 @@ use crate::rust_source::tokens_with_strings;
 use crate::{Command, Error, fixture};
 
 pub(super) mod clauses;
+mod forms;
 
 const CHECK: &str = "check-os";
 
@@ -569,6 +570,18 @@ pub(super) fn run(
         }
     }
 
+    for case in forms::FORMS {
+        let found = check_edited(&originals, case.edits, inventory, compiled)?;
+        let as_planted = case.expect.iter().all(|expect| found.iter().any(expect))
+            && found
+                .iter()
+                .all(|violation| case.expect.iter().any(|expect| expect(violation)));
+        match found.first() {
+            Some(first) if as_planted => report(output, format!("caught: {}: {first}", case.name))?,
+            _ => return Err(failure(case.name, &found)),
+        }
+    }
+
     paired_case(&originals, &adr, inventory, compiled)?;
     report(
         output,
@@ -641,7 +654,7 @@ pub(super) fn run(
         format!(
             "check-os --self-test: the crate's own files passed and {} planted cases failed as \
              planted",
-            CASES.len() + 5 + TARGET_CASES + musl + cases + clauses
+            CASES.len() + forms::FORMS.len() + 5 + TARGET_CASES + musl + cases + clauses
         ),
     )
 }
