@@ -35,6 +35,15 @@ jobs:
           fi
           measurement_target=$(mktemp -d "$HOME/ironafs-cell-measure.XXXXXXXX")
           printf 'IRONAFS_CELL_MEASUREMENT_TARGET=%s\n' "$measurement_target" >> "$GITHUB_ENV"
+          # The harness requires base ACLs on every ancestor; print what each has.
+          dir=$measurement_target
+          while :; do
+            stat -c '%n owner=%u mode=%a' -- "$dir"
+            stat -f -c '%n fs=%T' -- "$dir"
+            getfacl -cp -- "$dir"
+            [ "$dir" = / ] && break
+            dir=$(dirname -- "$dir")
+          done
           rustup toolchain install --profile minimal --no-self-update --no-update
       - name: Measure the disposable installers
         run: |
