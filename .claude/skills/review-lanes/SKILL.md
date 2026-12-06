@@ -31,7 +31,7 @@ Use "Seats by class" in `docs/workflow.md` §2; it is authoritative, and
 `AI.md` explains it. Required seats always come from a family that did
 not write the change, as §2 defines it (any of its retained text or code,
 or the design or contract it was built from), counting outside contributors' declared tools. Security reviews go to GPT read-only, a Claude seat, GLM or Gemini
-Carbon (at `gemini-4-carbon-medium`), whichever family wrote none of the
+(at `gemini-4-neon-high`), whichever family wrote none of the
 change under the same rule, never to DeepSeek. Embargoed security
 work goes only to the Anthropic and OpenAI lanes until disclosure
 (`docs/workflow.md` §2). A same-family review is an extra
@@ -47,7 +47,7 @@ first, step 1 below). In short:
 | Lane | Light | Standard | Ordinary class S and R reviews | Strongest |
 |---|---|---|---|---|
 | codex (GPT) | `gpt-6.2-sol` medium | `gpt-6.2-sol` high | `gpt-6.2-sol` xhigh | `gpt-6.2-astra` xhigh |
-| gemini | `gemini-3.8-flash-medium` (helpers), `gemini-4-argon-medium` (gathering) | `gemini-4-carbon-medium` | `gemini-4-carbon-high` | `gemini-4-carbon-high`; `gemini-4-carbon-medium` for security reviews and security disputes |
+| gemini | `gemini-3.8-flash-medium` (helpers), `gemini-4-argon-medium` (gathering) | `gemini-4-neon-medium` | `gemini-4-neon-high` | `gemini-4-neon-high`, also for security reviews and security disputes |
 | glm | `glm-5.3-flash` (helpers), `glm-5.4` high (gathering) | `glm-5.4` high | `glm-5.4` high | `glm-5.4` max |
 | deepseek | `deepseek-flash` default | `deepseek-flash` default | `deepseek-flash` default | `deepseek-flash` max |
 | Claude | Haiku (helpers), Sonnet (gathering) | Opus 5.5 | Opus 5.5 | Mythos 5.2 (`fable` alias, serves `claude-mythos-5-2`) |
@@ -63,6 +63,10 @@ first, step 1 below). In short:
   same defect at the seat's pin.
 - DeepSeek runs off-peak only. Check `agy models` before pinning a Gemini
   id; ids change.
+- Gemini runs Neon first; Carbon at the same effort takes a hard case, or
+  a seat Neon cannot do (refusal, stall, no verdict, an important question
+  left open), with the reason recorded. Every Neon verdict carries
+  "uncalibrated on IronAFS" until #48's calibration passes.
 - A resumed codex session does not keep its model: pass `-m` and the effort
   again on every `codex exec resume`, and read the served model from the
   lane's log.
@@ -81,7 +85,7 @@ it concerns, both quoted from their sources, never written by you.
    the controller argued a position, and any family unavailable at the
    pin `docs/workflow.md` §2, "Model routing", assigns to this seat.
    Security disputes: only GPT read-only, Claude, GLM or
-   Gemini Carbon (at `gemini-4-carbon-medium`).
+   Gemini (at `gemini-4-neon-high`).
    Embargoed work: only Anthropic and OpenAI, and nothing about the dispute
    goes elsewhere. Then take the first remaining in the order GLM, GPT
    read-only, DeepSeek, Gemini, Claude. None left: the change waits and the
@@ -178,10 +182,17 @@ Check it against the stop rule below before the next fix round is
 written; no fix round past the second is written or dispatched before the
 owner's answer.
 
-For Gemini, inline the artefact and forbid tools. Split inlined material at
-file boundaries, keeping each part under a measured size (about 100 KB). A
-single file over the cap stops the run; it is never sent truncated. Send
-nothing private, and no memory notes.
+For Gemini, run agy in a snapshot clone that holds only tracked files, under
+an operating-system sandbox profile that refuses the rest of the
+maintainer's home and the controller's scratch area (agy's own `--sandbox`
+does not confine reads). agy's login is done once inside that sandbox.
+Before the first run, and after any agy update, run a canary: a file inside
+the snapshot is readable, and a planted file outside it is refused and its
+content appears nowhere in the output. Point the brief at the snapshot's
+files; inline only what lies outside the repository (primary sources),
+split at file boundaries under a measured size (about 100 KB); a file over
+the cap is never sent truncated. Send nothing private, and no memory
+notes. After the run, check its tool reads stayed inside the snapshot.
 
 Every run has an explicit timeout, and its transcript is kept as the record
 of which files the lane opened.

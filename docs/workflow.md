@@ -81,7 +81,7 @@ not cover promoted implementation.
 | **Implementer when codex is out of quota** | agy CLI (Gemini) | Same brief; a session allowlist that denies git. Brief paths must sit inside `--add-dir`. |
 | **Implementer (GLM), not yet in use** | GLM | No task goes to GLM until the patch protocol issue (#282) lands its change (above). When one does, its required seats follow "Seats by class", which skips Zhipu, and it goes to GLM only if Zhipu held none of its pre-code contract or design seats. |
 | **First reviewer of implemented code** | GLM (`glm-review`), for code it did not write | Headless Claude Code on Z.ai's endpoint, read-only. The model and effort come from §2, "Model routing". This is the default; the seat for any change follows "First reviewer, by author" under "Seats by class", which skips GLM when Zhipu wrote any of the change. |
-| **Second family when the class needs two** | GPT read-only, Gemini Carbon via agy (`gemini-review`), DeepSeek (`deepseek-review`) or a Claude seat, whichever wrote none of the change and is not already the first reviewer | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
+| **Second family when the class needs two** | GPT read-only, Gemini Neon via agy (`gemini-review`), DeepSeek (`deepseek-review`) or a Claude seat, whichever wrote none of the change and is not already the first reviewer | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
 | **Design, rulings, research, refutations on work codex did not write** | GPT read-only: `codex exec -s read-only -m gpt-6.2-sol - < brief.md`; `-m gpt-6.2-astra -c model_reasoning_effort=xhigh` for the strongest row (§2, "Model routing"); either may run through `openai_lane.py` on the API credit (above) | GLM second when a second view is needed and Zhipu wrote none of the work, at the model and effort for that seat in §2, "Model routing". |
 | **Claude seats** (review, reproduction, hard judgement, security) | Claude Code subagents: Opus by default; Mythos 5.2 (`claude-mythos-5-2`, Claude Code's `fable` alias) for the strongest row of §2's "Model routing", including every Claude security review | Never a required seat on Claude-written work. |
 
@@ -136,14 +136,15 @@ read-only or a Claude seat whose family did not write the change and is not
 already the first reviewer.
 
 **Security review** (class S and R): GPT read-only, a Claude seat (always
-Mythos 5.2), GLM, or Gemini Carbon (always `gemini-4-carbon-medium`),
+Mythos 5.2), GLM, or Gemini at its security pin (Model routing),
 whichever family wrote none of the change under "Seats by class" (no
 retained text or code, and no contract or design it implements). Choose it
 when the contract or design is assigned, so that one stays free, and
-recheck it if the change's authors change. Gemini gets the artefact
-inlined, without tools, like every Gemini seat; it holds this seat on the
-evidence of its security-framed calibration runs
-([record](reviews/2026-11-22-gemini-security-seat.md)).
+recheck it if the change's authors change. Gemini first held this seat at
+`gemini-4-carbon-medium`, on the evidence of its security-framed
+calibration runs ([record](reviews/2026-11-22-gemini-security-seat.md));
+its Neon pin has no such calibration yet (Model routing, "Gemini: Neon
+first").
 
 **Embargoed security fixes.** Until a vulnerability is disclosed, its report,
 design, fix, tests and review records go only to the Anthropic and OpenAI
@@ -199,7 +200,7 @@ Disagreements are settled on evidence, never by counting.
   - **Security disputes** (whether a security finding holds, or anything
     that would overturn part of a security review): only the
     security-review families (GPT read-only, a Claude seat, GLM, Gemini
-    Carbon at `gemini-4-carbon-medium`), never DeepSeek.
+    at its security pin), never DeepSeek.
   - **Embargoed work:** only the Anthropic and OpenAI lanes, and nothing
     about the dispute leaves them (brief, source lookups, record).
 
@@ -218,7 +219,7 @@ Disagreements are settled on evidence, never by counting.
   it. If the evidence cannot be shared anonymously, the judgement stays
   pending. The seat checks each
   disputed fact at a primary source and labels it CONFIRMED, with the link,
-  or UNVERIFIED. A seat without tools (Gemini) gets the primary-source
+  or UNVERIFIED. A seat without web access (Gemini) gets the primary-source
   passages inlined with their citations; when they cannot be inlined, another
   family takes the seat. The verdict is A, B, a named alternative, or
   INCONCLUSIVE.
@@ -242,7 +243,7 @@ Disagreements are settled on evidence, never by counting.
 
 **Seat first, then model.** The family for a seat comes from the rules
 above: who wrote the work, the first-reviewer order, the security-review
-families (GPT read-only, a Claude seat, GLM, Gemini Carbon; never DeepSeek),
+families (GPT read-only, a Claude seat, GLM, Gemini; never DeepSeek),
 embargoed work (Anthropic and OpenAI only) and the judgement seat's order.
 Only then does this table give the model and effort; the one exception
 is the judgement seat, whose filters check each candidate family's
@@ -253,19 +254,36 @@ every other model pin in this file, `AI.md` and the skills.
 |---|---|---|---|---|---|
 | **Light:** optional helpers | `gpt-6.2-sol`, medium | Haiku (`claude-haiku-5-5`) | `gemini-3.8-flash-medium` | `glm-5.3-flash` | `deepseek-flash`, default |
 | **Light:** research gathering | `gpt-6.2-sol`, medium | Sonnet (`claude-sonnet-5-5`) | `gemini-4-argon-medium` | `glm-5.4`, high | `deepseek-flash`, default |
-| Class I and P implementation (`high` where it is not mechanical) | `gpt-6.2-sol`, medium (extra capacity) | Opus (`claude-opus-5-5`), the default implementer | `gemini-4-carbon-medium` (when codex is out of quota) | — | — |
-| Class I and P required reviews, P contracts, refutations and verifications on I and P work, research synthesis that is not load-bearing | `gpt-6.2-sol`, high | Opus (`claude-opus-5-5`) | `gemini-4-carbon-medium` | `glm-5.4`, high | `deepseek-flash`, default |
-| Class S and R implementation | `gpt-6.2-sol`, high (extra capacity) | Opus (`claude-opus-5-5`), the default implementer | `gemini-4-carbon-high` (when codex is out of quota) | — | — |
-| Ordinary class S and R reviews, S design review before code, refutations on S and R work, reproduction, the consistency pass | `gpt-6.2-sol`, xhigh | Opus (`claude-opus-5-5`) | `gemini-4-carbon-high` | `glm-5.4`, high | `deepseek-flash`, default |
-| **Strongest:** the judgement seat, security reviews, class R designs, format freezes, architecture ADRs, promoted implementation, synthesis of a load-bearing research question | `gpt-6.2-astra`, xhigh | Mythos 5.2 (`claude-mythos-5-2`) | `gemini-4-carbon-high`, where eligible; `gemini-4-carbon-medium` for security reviews and security disputes | `glm-5.4`, max | `deepseek-flash`, max, where eligible |
+| Class I and P implementation (`high` where it is not mechanical) | `gpt-6.2-sol`, medium (extra capacity) | Opus (`claude-opus-5-5`), the default implementer | `gemini-4-neon-medium` (when codex is out of quota) | — | — |
+| Class I and P required reviews, P contracts, refutations and verifications on I and P work, research synthesis that is not load-bearing | `gpt-6.2-sol`, high | Opus (`claude-opus-5-5`) | `gemini-4-neon-medium` | `glm-5.4`, high | `deepseek-flash`, default |
+| Class S and R implementation | `gpt-6.2-sol`, high (extra capacity) | Opus (`claude-opus-5-5`), the default implementer | `gemini-4-neon-high` (when codex is out of quota) | — | — |
+| Ordinary class S and R reviews, S design review before code, refutations on S and R work, reproduction, the consistency pass | `gpt-6.2-sol`, xhigh | Opus (`claude-opus-5-5`) | `gemini-4-neon-high` | `glm-5.4`, high | `deepseek-flash`, default |
+| **Strongest:** the judgement seat, security reviews, class R designs, format freezes, architecture ADRs, promoted implementation, synthesis of a load-bearing research question | `gpt-6.2-astra`, xhigh | Mythos 5.2 (`claude-mythos-5-2`) | `gemini-4-neon-high`, where eligible, also for security reviews and security disputes | `glm-5.4`, max | `deepseek-flash`, max, where eligible |
 
 - **Precedence.** A seat in the strongest row never runs on a lower tier; if
   no eligible family is available at that tier, the change waits (the stop
-  rule). The one exception is Gemini's security seats (security reviews
-  and the judgement seat in security disputes): they run at
-  `gemini-4-carbon-medium`, the pin their calibration covers. Every
-  required review starts at the standard tier or above. Light
+  rule). Every required review starts at the standard tier or above. Light
   models only take optional helper seats and research gathering.
+- **Gemini: Neon first** (owner's decision, 2026-12-06). Every Gemini seat
+  runs on the Neon pin the table gives. Carbon at the same effort
+  (`gemini-4-carbon-medium` where the table gives Neon medium,
+  `gemini-4-carbon-high` where it gives Neon high) takes the seat for a
+  hard case, or when a Neon run cannot do the job (it refuses, stalls,
+  returns no verdict, or leaves an important question unresolved); the
+  record names the reason. A review conversation already held on Carbon
+  may finish on Carbon. The Neon pins were adopted before a calibration on
+  IronAFS material: until one passes (#48), every Neon verdict carries
+  "uncalibrated on IronAFS" (below), and the change records the departure
+  from "Changing a pin". Neon's first counted code-review seat is a live
+  trial, recorded in its review record.
+- **How a Gemini seat reads.** A Gemini seat reads the change in a
+  snapshot clone that holds only tracked files, run under an
+  operating-system sandbox that refuses every other file of the
+  maintainer's home and the controller's scratch area. agy's own `--sandbox`
+  does not confine reads, so the operating-system sandbox is required. The
+  controller checks with a canary that a file outside the snapshot is
+  refused, before the first run and after any agy update. Gemini has no web
+  access in a seat; primary sources outside the repository are inlined.
 - **Fix verification** runs at the pin of the seat whose finding it
   verifies, scoped to the fix's diff.
 - **Research has two steps.** Gathering (web searches, reading sources,
@@ -276,7 +294,7 @@ every other model pin in this file, `AI.md` and the skills.
   on) runs on the strongest tier, reading the dossier inlined, without web
   access; any other view-forming runs on the standard tier. Refute and
   source-verification seats keep web access, since checking sources is
-  their job; a seat without tools (Gemini) gets the primary excerpts
+  their job; a seat without web access (Gemini) gets the primary excerpts
   inlined; embargoed work keeps its limits on the brief, the dossier, the
   lookups and the record. The controller checks the deciding facts at their
   sources before a design relies on them.
