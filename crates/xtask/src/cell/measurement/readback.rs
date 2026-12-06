@@ -1,0 +1,733 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Bounded inspection of engine archives and the clean committed image.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::*;
+
+const INVENTORY_LIMIT: usize = 100_000;
+const NAME_BYTES_LIMIT: usize = 16 << 20;
+const SELECTED_LIMIT: u64 = 64 << 20;
+const FILE_LIMIT: u64 = 16 << 20;
+const STATUS: &str = "var/lib/dpkg/status";
+const POLICY: &str = "usr/sbin/policy-rc.d";
+const EMPTY: &[&str] = &[
+    "etc/apt/sources.list",
+    "etc/apt/sources.list.d",
+    "var/lib/apt/lists",
+    "var/cache/apt",
+    "ironafs-cell-work",
+    "ironafs-cell-input",
+    "var/lib/dpkg/updates",
+    "var/lib/dpkg/triggers/Unincorp",
+    "run/ironafs-cell-packages",
+    "run/ironafs-cell-ca",
+    "var/lib/krb5kdc",
+    "var/lib/openafs/db",
+    "var/lib/openafs/local",
+];
+
+const ABSENT: &[&str] = &[
+    "etc/krb5.keytab",
+    "etc/krb5kdc/stash",
+    "etc/openafs/server/KeyFile",
+    "etc/openafs/server/KeyFileExt",
+    "etc/openafs/server-local/KeyFile",
+    "etc/openafs/server-local/KeyFileExt",
+];
+
+fn within(path: &str, dir: &str) -> bool {
+    path == dir
+        || path
+            .strip_prefix(dir)
+            .is_some_and(|tail| tail.starts_with('/'))
+}
+
+fn selected(path: &str) -> bool {
+    path == STATUS
+        || path == POLICY
+        || within(path, "etc/apt")
+        || within(path, "usr/share/keyrings")
+        || EMPTY.iter().chain(ABSENT).any(|dir| within(path, dir))
+}
+
+fn ancestor(path: &str) -> bool {
+    EMPTY
+        .iter()
+        .chain(ABSENT)
+        .chain(&[STATUS, POLICY, "etc/apt", "usr/share/keyrings"])
+        .any(|parent| within(parent, path))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Entry {
+    kind: u8,
+    mode: u64,
+    bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Inventory {
+    entries: BTreeMap<String, Entry>,
+    bytes: u64,
+    count: usize,
+    extended: bool,
+}
+
+fn bad() -> io::Error {
+    io::ErrorKind::InvalidData.into()
+}
+
+fn field(bytes: &[u8]) -> io::Result<&str> {
+    std::str::from_utf8(bytes.split(|byte| *byte == 0).next().unwrap_or_default())
+        .map_err(|_| bad())
+}
+
+fn octal(bytes: &[u8]) -> io::Result<u64> {
+    u64::from_str_radix(field(bytes)?.trim(), 8).map_err(|_| bad())
+}
+
+fn archive_path(path: &str) -> io::Result<&str> {
+    if matches!(path, "." | "./") {
+        return Ok("");
+    }
+    if path.starts_with('/') || path.is_empty() {
+        return Err(bad());
+    }
+    let path = path
+        .strip_prefix("./")
+        .unwrap_or(path)
+        .trim_end_matches('/');
+    if path.len() > 4096
+        || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        || path.contains('\0')
+    {
+        return Err(bad());
+    }
+    Ok(path)
+}
+
+fn discard(read: &mut impl Read, size: u64) -> io::Result<()> {
+    if io::copy(&mut read.take(size), &mut io::sink())? != size {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
+fn archive_bytes(read: &mut impl Read, size: u64) -> io::Result<Vec<u8>> {
+    let len = usize::try_from(size).map_err(|_| bad())?;
+    let mut bytes = vec![0; len];
+    read.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[derive(Default)]
+struct Extended {
+    path: Option<String>,
+    link: Option<String>,
+    size: Option<u64>,
+}
+
+impl Extended {
+    fn pax(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let mut rest = std::str::from_utf8(bytes).map_err(|_| bad())?;
+        while !rest.is_empty() {
+            let (len, _) = rest.split_once(' ').ok_or_else(bad)?;
+            let len: usize = len.parse().map_err(|_| bad())?;
+            let (line, tail) = rest.split_at_checked(len).ok_or_else(bad)?;
+            let (_, record) = line
+                .strip_suffix('\n')
+                .and_then(|line| line.split_once(' '))
+                .ok_or_else(bad)?;
+            let (key, value) = record.split_once('=').ok_or_else(bad)?;
+            match key {
+                "path" if self.path.is_none() => self.path = Some(value.to_owned()),
+                "linkpath" if self.link.is_none() => self.link = Some(value.to_owned()),
+                "size" if self.size.is_none() => {
+                    self.size = Some(value.parse().map_err(|_| bad())?);
+                }
+                "mtime" | "atime" | "ctime" | "charset" | "comment" | "uid" | "gid" | "uname"
+                | "gname" => {}
+                _ => return Err(bad()),
+            }
+            rest = tail;
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, kind: u8, bytes: &[u8]) -> io::Result<()> {
+        match kind {
+            b'L' if self.path.is_none() => self.path = Some(field(bytes)?.to_owned()),
+            b'K' if self.link.is_none() => self.link = Some(field(bytes)?.to_owned()),
+            b'x' => self.pax(bytes)?,
+            _ => return Err(bad()),
+        }
+        Ok(())
+    }
+}
+
+type Select = fn(&str) -> bool;
+
+fn tar_header(header: &[u8]) -> io::Result<(&[u8], u8, u64)> {
+    let (front, rest) = header.split_at_checked(148).ok_or_else(bad)?;
+    let (checksum, back) = rest.split_at_checked(8).ok_or_else(bad)?;
+    let total: u64 = front
+        .iter()
+        .chain(back)
+        .copied()
+        .map(u64::from)
+        .sum::<u64>()
+        + 8 * 32;
+    if octal(checksum)? != total {
+        return Err(bad());
+    }
+    let magic = header.get(257..263).ok_or_else(bad)?;
+    if !matches!(magic, b"ustar\0" | b"ustar ") {
+        return Err(bad());
+    }
+    let kind = *header.get(156).ok_or_else(bad)?;
+    let size = octal(header.get(124..136).ok_or_else(bad)?)?;
+    Ok((magic, kind, size))
+}
+
+fn end_records(read: &mut impl Read) -> io::Result<()> {
+    let mut second = [0; 512];
+    read.read_exact(&mut second)?;
+    if second.iter().any(|byte| *byte != 0) {
+        return Err(bad());
+    }
+    let mut buffer = [0; 8192];
+    loop {
+        let n = read.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        if !buffer
+            .get(..n)
+            .is_some_and(|slice| slice.iter().all(|byte| *byte == 0))
+        {
+            return Err(bad());
+        }
+    }
+    Ok(())
+}
+
+fn require_ancestors(
+    entries: &BTreeMap<String, Entry>,
+    is_selected: &impl Fn(&str) -> bool,
+    is_ancestor: Select,
+) -> io::Result<()> {
+    for selected_path in entries.keys() {
+        let mut part = selected_path.as_str();
+        while let Some((parent, _)) = part.rsplit_once('/') {
+            if (is_selected(parent) || is_ancestor(parent))
+                && entries.get(parent).is_none_or(|entry| entry.kind != b'5')
+            {
+                return Err(bad());
+            }
+            part = parent;
+        }
+    }
+    Ok(())
+}
+
+fn inventory(
+    input: &mut dyn Read,
+    is_selected: impl Fn(&str) -> bool,
+    is_ancestor: Select,
+) -> io::Result<Inventory> {
+    let mut read = input.take(STREAM_LIMIT + 1);
+    let mut out = Inventory::default();
+    let mut names = BTreeSet::new();
+    let mut remaining = SELECTED_LIMIT;
+    let mut name_bytes = NAME_BYTES_LIMIT;
+    let mut ext = Extended::default();
+    let mut pending = false;
+    loop {
+        let mut header = [0; 512];
+        read.read_exact(&mut header)?;
+        if header.iter().all(|byte| *byte == 0) {
+            if pending {
+                return Err(bad());
+            }
+            break;
+        }
+        out.count += 1;
+        if out.count > INVENTORY_LIMIT {
+            return Err(bad());
+        }
+        let (magic, kind, size) = tar_header(&header)?;
+        if matches!(kind, b'K' | b'L' | b'x') {
+            if size > 64 * 1024 {
+                return Err(bad());
+            }
+            ext.apply(kind, &archive_bytes(&mut read, size)?)?;
+            discard(&mut read, (512 - size % 512) % 512)?;
+            out.extended = true;
+            pending = true;
+            continue;
+        }
+        if !matches!(kind, 0 | b'0'..=b'6') {
+            return Err(bad());
+        }
+        let name = field(header.get(..100).ok_or_else(bad)?)?;
+        let prefix = if magic == b"ustar\0" {
+            field(header.get(345..500).ok_or_else(bad)?)?
+        } else {
+            ""
+        };
+        let path = ext.path.take().unwrap_or_else(|| {
+            if prefix.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{prefix}/{name}")
+            }
+        });
+        let path = archive_path(&path)?;
+        name_bytes = name_bytes.checked_sub(path.len()).ok_or_else(bad)?;
+        if !names.insert(path.to_owned()) {
+            return Err(bad());
+        }
+        let size = ext.size.take().unwrap_or(size);
+        let link = ext.link.take();
+        pending = false;
+        if kind == b'1' {
+            let target = archive_path(
+                link.as_deref()
+                    .unwrap_or(field(header.get(157..257).ok_or_else(bad)?)?),
+            )?;
+            if is_selected(target) || is_ancestor(target) {
+                return Err(bad());
+            }
+        }
+        if is_selected(path) || is_ancestor(path) {
+            if (is_ancestor(path) && !is_selected(path) && kind != b'5')
+                || !matches!(kind, 0 | b'0' | b'5')
+                || size > FILE_LIMIT
+                || (kind == b'5' && size != 0)
+            {
+                return Err(bad());
+            }
+            remaining = remaining.checked_sub(size).ok_or_else(bad)?;
+            let mode = octal(header.get(100..108).ok_or_else(bad)?)?;
+            let bytes = archive_bytes(&mut read, size)?;
+            out.entries.insert(
+                path.to_owned(),
+                Entry {
+                    kind: if kind == 0 { b'0' } else { kind },
+                    mode,
+                    bytes,
+                },
+            );
+        } else {
+            discard(&mut read, size)?;
+        }
+        discard(&mut read, (512 - size % 512) % 512)?;
+    }
+    end_records(&mut read)?;
+    out.bytes = STREAM_LIMIT + 1 - read.limit();
+    if out.bytes > STREAM_LIMIT || out.bytes % 512 != 0 {
+        return Err(bad());
+    }
+    require_ancestors(&out.entries, &is_selected, is_ancestor)?;
+    Ok(out)
+}
+
+fn stream<R: Run>(
+    run: &mut Trace<R>,
+    step: &Step,
+    is_selected: impl Fn(&str) -> bool + Send,
+    is_ancestor: Select,
+) -> Result<Inventory, Failure> {
+    let mut validated = None;
+    let ran = run.stream(step, |reader| {
+        validated = Some(inventory(reader, is_selected, is_ancestor)?);
+        Ok(())
+    })?;
+    crate::cell::runtime::require_success(step, &ran)?;
+    let value = validated.ok_or_else(|| missing(step.name))?;
+    run.note(
+        "archive",
+        format_args!(
+            "{:?} bytes={} entries={} form={}",
+            step.name,
+            value.bytes,
+            value.count,
+            if value.extended {
+                "ustar-with-extensions"
+            } else {
+                "ustar"
+            }
+        ),
+    )?;
+    Ok(value)
+}
+
+fn config_path(path: &str, id: &str) -> bool {
+    path.strip_suffix(".json") == Some(id) || path.strip_prefix("blobs/sha256/") == Some(id)
+}
+
+fn offline_config(value: &json::Value, arch: Arch, base: &Base) -> bool {
+    let array = |key| value.get("config")?.get(key)?.as_array();
+    let field = |key| value.get("config")?.get(key)?.as_str();
+    value.get("os").and_then(json::Value::as_str) == Some("linux")
+        && value.get("architecture").and_then(json::Value::as_str) == Some(arch.debian())
+        && array("Env").is_some_and(|env| {
+            env.iter().map(json::Value::as_str).eq([Some(
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            )])
+        })
+        && array("Cmd").is_some_and(|cmd| {
+            json::parse(&base.cmd).is_ok_and(|expected| expected.as_array() == Some(cmd))
+        })
+        && array("Entrypoint").is_none_or(<[_]>::is_empty)
+        && field("User").is_none_or(|user| matches!(user, "" | "0"))
+        && field("WorkingDir").is_none_or(str::is_empty)
+        && value
+            .get("config")
+            .and_then(|config| config.get("Volumes"))
+            .is_none_or(|volume| {
+                matches!(volume, json::Value::Null)
+                    || matches!(volume, json::Value::Object(members) if members.is_empty())
+            })
+}
+
+pub(super) fn image_save<R: Run>(
+    run: &mut Trace<R>,
+    base: &Base,
+    arch: Arch,
+    verifier: &str,
+    phase: &'static str,
+) -> Result<Observation, Failure> {
+    let id = base.id.strip_prefix("sha256:").unwrap_or(&base.id);
+    let step = Step::new(phase, ["image", "save", &base.id]);
+    let saved = stream(
+        run,
+        &step,
+        |path| {
+            matches!(path, "manifest.json" | "oci-layout" | "index.json") || config_path(path, id)
+        },
+        |_| false,
+    )?;
+    if saved.entries.contains_key("oci-layout") {
+        run.note("image_save_form", "oci with Docker manifest")?;
+    } else if saved.entries.contains_key("manifest.json") {
+        run.note("image_save_form", "docker-archive")?;
+    }
+    let manifest = saved
+        .entries
+        .get("manifest.json")
+        .and_then(|entry| std::str::from_utf8(&entry.bytes).ok())
+        .and_then(|text| json::parse(text).ok());
+    let Some([row]) = manifest.as_ref().and_then(json::Value::as_array) else {
+        return Ok(Observation::Missing);
+    };
+    let Some(config) = row
+        .get("Config")
+        .and_then(json::Value::as_str)
+        .filter(|path| config_path(path, id))
+        .and_then(|path| saved.entries.get(path))
+    else {
+        return Ok(Observation::Missing);
+    };
+    let digest = measure_bytes(run, "hash offline base config", verifier, &config.bytes)?;
+    let image_config = std::str::from_utf8(&config.bytes)
+        .ok()
+        .and_then(|text| json::parse(text).ok());
+    if Digest::parse_hex(id) != Some(digest)
+        || image_config
+            .as_ref()
+            .is_none_or(|value| !offline_config(value, arch, base))
+    {
+        return Ok(Observation::Missing);
+    }
+    run.note(
+        "image_save_platforms",
+        format_args!("linux/{}", arch.debian()),
+    )?;
+    if saved.entries.contains_key("oci-layout") {
+        let index = saved
+            .entries
+            .get("index.json")
+            .and_then(|entry| std::str::from_utf8(&entry.bytes).ok())
+            .and_then(|text| json::parse(text).ok());
+        let explicit = index
+            .as_ref()
+            .and_then(|index| index.get("manifests"))
+            .and_then(json::Value::as_array)
+            .is_some_and(|entries| {
+                let [descriptor] = entries else {
+                    return false;
+                };
+                descriptor.get("platform").is_some_and(|platform| {
+                    platform.get("os").and_then(json::Value::as_str) == Some("linux")
+                        && platform.get("architecture").and_then(json::Value::as_str)
+                            == Some(arch.debian())
+                })
+            });
+        run.note("oci_index_platform_verified", explicit)?;
+        if !explicit {
+            return Ok(Observation::Missing);
+        }
+    }
+    run.note("image_id_semantics", "SHA-256 of archive config")?;
+    run.note(
+        "image_save_offline_config",
+        "matches pinned platform and inspected base fields",
+    )?;
+    Ok(Observation::Pass)
+}
+
+fn view<R: Run>(
+    run: &mut Trace<R>,
+    dir: &RunDir,
+    state: &mut State<files::Disk>,
+    image: &str,
+    role: &str,
+) -> Result<(String, Inventory), Failure> {
+    let name = format!("ironafs-cell-{}-{role}-view", dir.id);
+    state.record(dir, Object::Container(name.clone()))?;
+    let created = run_step(
+        run,
+        &Step::new(
+            "create stopped readback view",
+            [
+                "create",
+                "--name",
+                &name,
+                "--pull=never",
+                "--network=none",
+                image,
+            ],
+        ),
+    )?;
+    let id = object_id(&created).ok_or_else(|| missing("readback view ID"))?;
+    let mode = inspect(
+        run,
+        "inspect readback view",
+        "container",
+        id,
+        concat!(
+            "{{.Image}} {{.HostConfig.NetworkMode}} {{.State.Status}} {{.State.Running}} ",
+            "{{len .Mounts}} {{len .HostConfig.Binds}} {{len .HostConfig.Tmpfs}}",
+        ),
+    )?;
+    let mut fields = mode.split_ascii_whitespace();
+    if fields.next().and_then(object_id) != Some(image)
+        || !fields.eq(["none", "created", "false", "0", "0", "0"])
+    {
+        return Err(missing("fresh, stopped and mount-free image view"));
+    }
+    run.note(
+        "readback_view",
+        format_args!("{role} {id} {image} none created false mounts=0"),
+    )?;
+    let archive = stream(
+        run,
+        &Step::new("export stopped readback view", ["export", id]),
+        selected,
+        ancestor,
+    )?;
+    Ok((id.to_owned(), archive))
+}
+
+type Rows = BTreeMap<(String, String), (String, String)>;
+
+const QUERY: &str = r#"set -eu
+dir=$(mktemp -d)
+trap 'rm -rf -- "$dir"' EXIT
+cat > "$dir/status"
+dpkg-query --admindir="$dir" -W -f='${Package}\t${Architecture}\t${Version}\t${Status}\n'
+"#;
+
+fn packages(run: &mut impl Run, container: &str, status: &[u8]) -> Result<Rows, Failure> {
+    let mut step = exec(
+        container,
+        "query archive package database with base dpkg-query",
+        &["sh", "-c", QUERY],
+    );
+    step.args.insert(1, "-i".into());
+    step.stdin = Some(status.to_vec());
+    let output = run_step(run, &step)?;
+    let mut rows = Rows::new();
+    for line in output.lines() {
+        let fields: Vec<_> = line.split('\t').collect();
+        let [name, arch, version, status] = fields.as_slice() else {
+            return Err(missing("archived package inventory"));
+        };
+        if rows
+            .insert(
+                ((*name).to_owned(), (*arch).to_owned()),
+                ((*version).to_owned(), (*status).to_owned()),
+            )
+            .is_some()
+        {
+            return Err(missing("duplicate archived package row"));
+        }
+    }
+    if rows.is_empty() {
+        return Err(missing("empty archived package inventory"));
+    }
+    Ok(rows)
+}
+
+fn empty_or_absent(inv: &Inventory, path: &str) -> bool {
+    inv.entries
+        .iter()
+        .all(|(name, entry)| !within(name, path) || (name == path && entry.bytes.is_empty()))
+}
+
+fn checked_apt(path: &str) -> bool {
+    (within(path, "etc/apt") || within(path, "usr/share/keyrings"))
+        && !within(path, "etc/apt/sources.list")
+        && !within(path, "etc/apt/sources.list.d")
+}
+
+fn filesystem_matches(base: &Inventory, installed: &Inventory) -> bool {
+    let configuration = |path: &String| checked_apt(path);
+    EMPTY.iter().all(|path| empty_or_absent(installed, path))
+        && ABSENT
+            .iter()
+            .all(|path| !installed.entries.keys().any(|entry| within(entry, path)))
+        && installed.entries.get(POLICY).is_some_and(|entry| {
+            entry.kind == b'0'
+                && entry.mode & 0o777 == 0o755
+                && entry.bytes == b"#!/bin/sh\nexit 101\n"
+        })
+        && base
+            .entries
+            .iter()
+            .filter(|(path, _)| configuration(path))
+            .eq(installed
+                .entries
+                .iter()
+                .filter(|(path, _)| configuration(path)))
+}
+
+fn verify_apt<R: Run>(run: &mut Trace<R>, name: &str) -> Result<bool, Failure> {
+    let apt_config = run_step(
+        run,
+        &exec(
+            name,
+            "verify effective APT config from trusted base",
+            &["apt-config", "dump"],
+        ),
+    )?;
+    if crate::cell::archive::check_apt_config(
+        "verify effective APT config from trusted base",
+        &apt_config,
+    )
+    .is_err()
+    {
+        run.note("readback_apt", "effective config check failed")?;
+        return Ok(false);
+    }
+    run.note(
+        "readback_apt",
+        "trusted apt-config passed with byte-matched selected configuration",
+    )?;
+    Ok(true)
+}
+
+pub(super) fn measure<R: Run>(
+    run: &mut Trace<R>,
+    dir: &RunDir,
+    state: &mut State<files::Disk>,
+    base: &Base,
+    stopped: &str,
+    arch: Arch,
+    definition: &Definition,
+) -> Result<Observation, Failure> {
+    let tag = format!("ironafs-cell:{}-experiment", dir.id);
+    state.record(dir, Object::Image(tag.clone()))?;
+    let command = format!("CMD {}", base.cmd);
+    let committed = run_step(
+        run,
+        &Step::new(
+            "commit stopped installer",
+            ["commit", "--change", &command, stopped, &tag],
+        ),
+    )?;
+    let id = object_id(&committed).ok_or_else(|| missing("immutable candidate image ID"))?;
+    let config = inspect(
+        run,
+        "inspect candidate image config",
+        "image",
+        id,
+        Base::CONFIG,
+    )?;
+    if config != base.config {
+        run.note("readback_config", "mismatch")?;
+        return Ok(Observation::Reject);
+    }
+    run.note("readback_config", "base fields match")?;
+
+    let (_, baseline) = view(run, dir, state, &base.id, "base")?;
+    let (_, installed) = view(run, dir, state, id, "candidate")?;
+    if !filesystem_matches(&baseline, &installed) {
+        run.note("readback_filesystem", "mismatch")?;
+        return Ok(Observation::Reject);
+    }
+    run.note(
+        "readback_filesystem",
+        "selected paths match baseline or expected empty/policy state",
+    )?;
+    let statuses = [&baseline, &installed].map(|inv| {
+        inv.entries
+            .get(STATUS)
+            .filter(|entry| entry.kind == b'0')
+            .map(|entry| entry.bytes.as_slice())
+    });
+    let [Some(base_status), Some(after_status)] = statuses else {
+        return Ok(Observation::Reject);
+    };
+    let name = format!("ironafs-cell-{}-query", dir.id);
+    state.record(dir, Object::Container(name.clone()))?;
+    run_step(
+        run,
+        &Step::new(
+            "launch trusted package query verifier",
+            [
+                "run",
+                "-d",
+                "--name",
+                &name,
+                "--pull=never",
+                "--network=none",
+                &base.id,
+                "sleep",
+                "infinity",
+            ],
+        ),
+    )?;
+    if !verify_apt(run, &name)? {
+        return Ok(Observation::Missing);
+    }
+    let mut expected = packages(run, &name, base_status)?;
+    let actual = packages(run, &name, after_status)?;
+    let base_count = expected.len();
+    let mut pins = 0;
+    for pin in definition.packages.iter().filter(|pin| pin.arch == arch) {
+        expected.insert(
+            (pin.name.clone(), pin.deb_arch().to_owned()),
+            (pin.version.clone(), "install ok installed".to_owned()),
+        );
+        pins += 1;
+    }
+    let matches = expected == actual;
+    run.note(
+        "readback_packages",
+        format_args!(
+            "base={base_count} pins={pins} expected={} actual={} match={matches}",
+            expected.len(),
+            actual.len()
+        ),
+    )?;
+    Ok(if matches {
+        Observation::Pass
+    } else {
+        Observation::Reject
+    })
+}

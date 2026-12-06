@@ -80,6 +80,22 @@ pub(crate) trait Run {
     /// [`Step::limit`] on either stream; a step that runs and fails is a
     /// [`Ran`] without `success`.
     fn run(&mut self, step: &Step) -> Result<Ran, Failure>;
+
+    /// Feeds a measurement stream to a bounded reader and discards the bytes.
+    #[cfg(test)]
+    fn stream(
+        &mut self,
+        step: &Step,
+        read: impl FnOnce(&mut dyn Read) -> io::Result<()> + Send,
+    ) -> Result<Ran, Failure> {
+        let mut ran = self.run(step)?;
+        if ran.success {
+            read(&mut ran.stdout.as_slice())
+                .map_err(Failure::io("read measurement stream", Path::new(step.name)))?;
+        }
+        ran.stdout.clear();
+        Ok(ran)
+    }
 }
 
 impl Engine {
@@ -188,11 +204,10 @@ impl EngineRun {
     }
 }
 
-impl Run for EngineRun {
-    fn run(&mut self, step: &Step) -> Result<Ran, Failure> {
+impl EngineRun {
+    fn spawn(&self, step: &Step) -> Result<Child, Failure> {
         let program = self.engine.program();
-        let child = self
-            .command(step)
+        self.command(step)
             .stdin(if step.stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -207,8 +222,33 @@ impl Run for EngineRun {
                 } else {
                     Failure::io("start the container engine", Path::new(program))(error)
                 }
-            })?;
-        collect(child, step, program)
+            })
+    }
+}
+
+impl Run for EngineRun {
+    fn run(&mut self, step: &Step) -> Result<Ran, Failure> {
+        collect(self.spawn(step)?, step, self.engine.program())
+    }
+
+    #[cfg(test)]
+    fn stream(
+        &mut self,
+        step: &Step,
+        read: impl FnOnce(&mut dyn Read) -> io::Result<()> + Send,
+    ) -> Result<Ran, Failure> {
+        collect_with(
+            self.spawn(step)?,
+            step,
+            self.engine.program(),
+            |pipe, stop| {
+                let result = read(&mut pipe.ok_or(io::ErrorKind::BrokenPipe)?);
+                if result.is_err() {
+                    stop();
+                }
+                result.map(|()| Some(Vec::new()))
+            },
+        )
     }
 }
 
@@ -221,7 +261,22 @@ impl Run for EngineRun {
 /// Returns [`Failure::OutputLimit`] if either stream passes the step's
 /// limit, and [`Failure::Io`] if a stream cannot be read or the child
 /// waited for.
-fn collect(mut child: Child, step: &Step, program: &str) -> Result<Ran, Failure> {
+fn collect(child: Child, step: &Step, program: &str) -> Result<Ran, Failure> {
+    collect_with(child, step, program, |pipe, stop| {
+        read_capped(pipe, step.limit, stop)
+    })
+}
+
+fn collect_with(
+    mut child: Child,
+    step: &Step,
+    program: &str,
+    read_stdout: impl FnOnce(
+        Option<std::process::ChildStdout>,
+        &dyn Fn(),
+    ) -> io::Result<Option<Vec<u8>>>
+    + Send,
+) -> Result<Ran, Failure> {
     let pipe = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -243,7 +298,7 @@ fn collect(mut child: Child, step: &Step, program: &str) -> Result<Ran, Failure>
             (Some(mut pipe), Some(input)) => pipe.write_all(input),
             _ => Ok(()),
         });
-        let out = scope.spawn(|| read_capped(stdout, step.limit, end));
+        let out = scope.spawn(|| read_stdout(stdout, &end));
         let err = scope.spawn(|| read_capped(stderr, step.limit, end));
         (writer.join(), out.join(), err.join())
     });

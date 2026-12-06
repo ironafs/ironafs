@@ -414,6 +414,20 @@ fn base_presence(run: &mut impl Run, image: &str, platform: &str) -> Result<Pres
     }
 }
 
+/// Exercises the same platform refusal as acquisition, using the other native pin.
+#[cfg(test)]
+pub(super) fn wrong_platform_refused(
+    run: &mut impl Run,
+    image: &str,
+    arch: Arch,
+) -> Result<bool, Failure> {
+    match base_presence(run, image, &format!("linux/{}", arch.debian())) {
+        Err(Failure::WrongPlatform { .. }) => Ok(true),
+        Ok(_) => Ok(false),
+        Err(failure) => Err(failure),
+    }
+}
+
 /// The single deb822 source for the pinned snapshot, checked against the
 /// image's archive keyring. It carries no option that weakens the check.
 pub(crate) fn sources(def: &Definition) -> String {
@@ -765,7 +779,7 @@ fn parse_sha256sum(step: &'static str, text: &str) -> Result<Digest, Failure> {
 /// # Errors
 ///
 /// Returns the failed step, or [`Failure::UnexpectedOutput`].
-fn measure_bytes(
+pub(super) fn measure_bytes(
     run: &mut impl Run,
     step: &'static str,
     container: &str,

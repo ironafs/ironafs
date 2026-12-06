@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Cell isolation measurement
+
+on:
+  push:
+    branches: [m2a-269-cell-trust]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/m2a-269-cell-trust'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04, ubuntu-26.04-arm]
+    env:
+      IRONAFS_CELL_ENGINE: docker
+      IRONAFS_CELL_MEASUREMENT_VENUE: ${{ matrix.runner }}
+      IRONAFS_CELL_MEASUREMENT_EVIDENCE: cell-isolation-evidence.txt
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision the measurement venue
+        run: |
+          if ! command -v getfacl >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y acl
+          fi
+          measurement_target=$(mktemp -d "$HOME/ironafs-cell-measure.XXXXXXXX")
+          printf 'IRONAFS_CELL_MEASUREMENT_TARGET=%s\n' "$measurement_target" >> "$GITHUB_ENV"
+          rustup toolchain install --profile minimal --no-self-update --no-update
+      - name: Measure the disposable installers
+        run: |
+          export IRONAFS_CELL_MEASUREMENT_EVIDENCE="$GITHUB_WORKSPACE/$IRONAFS_CELL_MEASUREMENT_EVIDENCE"
+          cargo test --locked -p xtask --lib cell::measurement::measure_isolation -- --ignored --exact
+      - name: Preserve evidence when the harness cannot start
+        if: always()
+        run: |
+          if [ ! -s "$IRONAFS_CELL_MEASUREMENT_EVIDENCE" ]; then
+            printf 'harness_revision=%s\nvenue=%s\ndecision=inconclusive\nmissing=harness did not start\n' \
+              "$GITHUB_SHA" "$IRONAFS_CELL_MEASUREMENT_VENUE" > "$IRONAFS_CELL_MEASUREMENT_EVIDENCE"
+          elif ! grep -q '^decision=' "$IRONAFS_CELL_MEASUREMENT_EVIDENCE"; then
+            printf 'decision=inconclusive\nmissing=harness did not finish\n' >> "$IRONAFS_CELL_MEASUREMENT_EVIDENCE"
+          fi
+      - name: Upload the measurement evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cell-isolation-${{ matrix.runner }}
+          path: cell-isolation-evidence.txt
+          retention-days: 3
+          if-no-files-found: error

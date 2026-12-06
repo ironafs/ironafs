@@ -1,0 +1,317 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Venue preflight and host-owned scratch lifecycle.
+
+use crate::Command;
+
+use super::*;
+
+fn public_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 100
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._+-:".contains(&byte))
+}
+
+pub(super) fn host_output(program: &str, args: &[&str]) -> Result<String, Failure> {
+    let output = Command::new(program)
+        .args(args)
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(Failure::io(
+            "run host qualification tool",
+            Path::new(program),
+        ))?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(missing("host qualification tool"));
+    }
+    String::from_utf8(output.stdout).map_err(|_| missing("host qualification output"))
+}
+
+fn acl_entry(line: &str, prefix: &str) -> bool {
+    line.strip_prefix(prefix).is_some_and(|mode| {
+        let mut bytes = mode.bytes();
+        matches!(bytes.next(), Some(b'r' | b'-'))
+            && matches!(bytes.next(), Some(b'w' | b'-'))
+            && matches!(bytes.next(), Some(b'x' | b'-'))
+            && bytes.next().is_none()
+    })
+}
+
+/// Checks every lexical component on dedicated Linux hosts before any mount or write.
+pub(super) fn guard(path: &Path, uid: &str) -> Result<(), Failure> {
+    let name = path
+        .to_str()
+        .ok_or_else(|| missing("host backing path encoding"))?;
+    if !path.is_absolute()
+        || path.starts_with("/tmp")
+        || path.starts_with("/private/tmp")
+        || name.contains([',', '\n', '\r', '"'])
+        || path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
+    {
+        return Err(missing("host backing path"));
+    }
+    for component in path.ancestors() {
+        let name = component
+            .to_str()
+            .ok_or_else(|| missing("host ancestor encoding"))?;
+        let info = fs::symlink_metadata(component)
+            .map_err(Failure::io("inspect host ancestor", component))?;
+        if !info.is_dir() {
+            return Err(missing("host ancestor type"));
+        }
+        let stat = host_output("stat", &["-c", "%u %a", "--", name])?;
+        let (owner, mode) = stat
+            .trim()
+            .split_once(' ')
+            .ok_or_else(|| missing("host owner and mode"))?;
+        let mode = u32::from_str_radix(mode, 8).map_err(|_| missing("host mode"))?;
+        if (owner != "0" && owner != uid)
+            || mode & 0o022 != 0
+            || (component == path && (owner != uid || mode != 0o700))
+        {
+            return Err(missing("host ownership and mode"));
+        }
+        let filesystem = host_output("stat", &["-f", "-c", "%T", "--", name])?;
+        if !matches!(
+            filesystem.trim(),
+            "ext2/ext3" | "xfs" | "btrfs" | "tmpfs" | "zfs"
+        ) {
+            return Err(missing("host filesystem"));
+        }
+        let acl = host_output("getfacl", &["-cp", "--", name])?;
+        let mut entries = acl.lines().filter(|line| !line.is_empty());
+        if !entries.next().is_some_and(|line| acl_entry(line, "user::"))
+            || !entries
+                .next()
+                .is_some_and(|line| acl_entry(line, "group::"))
+            || !entries
+                .next()
+                .is_some_and(|line| acl_entry(line, "other::"))
+            || entries.next().is_some()
+        {
+            return Err(missing("host ACL"));
+        }
+    }
+    Ok(())
+}
+
+fn command_metadata<R: Run>(run: &mut Trace<R>, step: &Step, keys: &[&str]) -> Result<(), Failure> {
+    let output = run_step(run, step)?;
+    let values: Vec<_> = output.split_ascii_whitespace().collect();
+    if values.len() != keys.len() || !values.iter().all(|value| public_token(value)) {
+        return Err(missing(step.name));
+    }
+    for (key, value) in keys.iter().zip(values) {
+        run.note(key, value)?;
+    }
+    Ok(())
+}
+
+fn engine_info<R: Run>(run: &mut Trace<R>, engine: Engine, dry: bool) -> Result<(), Failure> {
+    let format = match engine {
+        Engine::Docker => "{{.Client.Version}} {{.Server.Version}}",
+        Engine::Podman => {
+            "{{.Client.Version}} {{if .Server}}{{.Server.Version}}{{else}}{{.Client.Version}}{{end}}"
+        }
+    };
+    command_metadata(
+        run,
+        &Step::new("engine versions", ["version", "--format", format]),
+        &["client_version", "server_version"],
+    )?;
+    if dry {
+        return Err(missing("dry run: disposable engine operations skipped"));
+    }
+    let (format, keys): (&str, &[_]) = match engine {
+        Engine::Docker => (
+            concat!(
+                "{{.DefaultRuntime}} {{.Driver}} {{.KernelVersion}} {{.Architecture}} ",
+                "bridge {{ $rootless := false }}",
+                "{{range .SecurityOptions}}{{if eq . \"name=rootless\"}}{{$rootless = true}}{{end}}{{end}}",
+                "{{if $rootless}}rootless{{else}}rootful{{end}}"
+            ),
+            &[
+                "runtime",
+                "image_store",
+                "engine_kernel",
+                "engine_arch",
+                "network_backend",
+                "engine_mode",
+            ],
+        ),
+        Engine::Podman => (
+            "{{.Host.OCIRuntime.Name}} {{.Store.GraphDriverName}} {{.Host.Kernel}} {{.Host.Arch}} {{.Host.NetworkBackend}} {{if .Host.Security.Rootless}}rootless{{else}}rootful{{end}}",
+            &[
+                "runtime",
+                "image_store",
+                "engine_kernel",
+                "engine_arch",
+                "network_backend",
+                "engine_mode",
+            ],
+        ),
+    };
+    command_metadata(
+        run,
+        &Step::new("engine venue fields", ["info", "--format", format]),
+        keys,
+    )
+}
+
+fn local_connection(engine: Engine) -> bool {
+    match engine {
+        Engine::Docker => {
+            std::env::var_os("DOCKER_CONTEXT").is_none()
+                && std::env::var_os("DOCKER_HOST")
+                    .is_none_or(|host| host == "unix:///var/run/docker.sock")
+        }
+        Engine::Podman => ["CONTAINER_HOST", "CONTAINER_CONNECTION"]
+            .iter()
+            .all(|key| std::env::var_os(key).is_none()),
+    }
+}
+
+fn full_run<R: Run>(
+    run: &mut Trace<R>,
+    target: &Path,
+    uid: &str,
+    arch: Arch,
+) -> Result<(), Failure> {
+    state::private_dir_builder()
+        .create(target.join("xtask-cell"))
+        .map_err(Failure::io("create private state parent", target))?;
+    let dir = RunDir::create_new(target, std::process::id())?;
+    let mut state = State::with_staging(files::Disk);
+    let handoff = target.join(format!("xtask-cell-handoff-{}", dir.id));
+    let handoff_record = target.join("handoff-id");
+    let result = (|| {
+        File::create_new(&handoff_record)
+            .and_then(|mut file| file.write_all(dir.id.as_bytes()))
+            .map_err(Failure::io("record private handoff", &handoff_record))?;
+        run.note("handoff", "recorded create-new sibling of private state")?;
+        state::private_dir_builder()
+            .create(&handoff)
+            .map_err(Failure::io("create private handoff", &handoff))?;
+        run.handoff = Some(handoff.clone());
+        guard(&handoff, uid)?;
+        super::run_cases(run, &dir, &mut state, arch, &handoff, uid)
+    })();
+    let teardown = state::teardown(run, &dir, &state);
+    if teardown.is_ok() && run.handoff.is_some() {
+        let remove = guard(&handoff, uid).and_then(|()| {
+            files::remove_dir(&handoff, Failure::io("remove private handoff", &handoff))?;
+            fs::remove_file(&handoff_record)
+                .map_err(Failure::io("remove handoff record", &handoff_record))
+        });
+        run.result("handoff_cleanup", remove.map(|()| Observation::Pass))?;
+    }
+    run.result("cleanup", teardown.map(|()| Observation::Pass))?;
+    result
+}
+
+fn venue_metadata(file: &mut File) -> Result<(), Failure> {
+    let now = host_output("date", &["-u", "+%Y-%m-%dT%H:%M:%SZ"])?;
+    let kernel = host_output("uname", &["-r"])?;
+    let revision = host_output("git", &["rev-parse", "--verify", "HEAD"])?;
+    let venue =
+        std::env::var("IRONAFS_CELL_MEASUREMENT_VENUE").unwrap_or_else(|_| "local".to_owned());
+    writeln!(file, "source_revision={PRISTINE_REVISION}")
+        .map_err(Failure::io("write source revision", Path::new("evidence")))?;
+    for (key, value) in [
+        ("harness_revision", revision.trim()),
+        ("utc", now.trim()),
+        ("kernel", kernel.trim()),
+        ("os", std::env::consts::OS),
+        ("platform", std::env::consts::ARCH),
+        ("venue", &venue),
+    ] {
+        if public_token(value) {
+            writeln!(file, "{key}={value}")
+                .map_err(Failure::io("write venue metadata", Path::new("evidence")))?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn measure(evidence: &Path) -> Result<Decision, Failure> {
+    let mut file = File::create(evidence).map_err(Failure::io("open evidence", evidence))?;
+    let preflight = (|| {
+        venue_metadata(&mut file)?;
+        let engine = Engine::choose(
+            std::env::var_os(crate::cell::runtime::ENGINE_VARIABLE).as_deref(),
+            check::in_path,
+        )?;
+        let dry =
+            std::env::var_os("IRONAFS_CELL_MEASUREMENT_DRY_RUN").is_some_and(|value| value == "1");
+        let target = PathBuf::from(
+            std::env::var_os("IRONAFS_CELL_MEASUREMENT_TARGET")
+                .ok_or_else(|| missing("private measurement target unavailable"))?,
+        );
+        let uid = host_output("id", &["-u"])?;
+        if !dry {
+            if !cfg!(target_os = "linux") || !local_connection(engine) {
+                return Err(missing("qualified local Linux backing path unavailable"));
+            }
+            guard(&target, uid.trim())?;
+        }
+        let scratch = target.join(format!("measurement-{}", std::process::id()));
+        state::private_dir_builder()
+            .create(&scratch)
+            .map_err(Failure::io("create private measurement scratch", &scratch))?;
+        let runner = EngineRun::new(engine, &scratch);
+        if runner.is_err() {
+            fs::remove_dir_all(&scratch)
+                .map_err(Failure::io("remove measurement scratch", &scratch))?;
+        }
+        Ok((engine, runner?, scratch, uid, dry))
+    })();
+    let (engine, runner, scratch, uid, dry) = match preflight {
+        Ok(values) => values,
+        Err(failure) => {
+            writeln!(
+                file,
+                "missing={}\ndecision=inconclusive",
+                failure_kind(&failure)
+            )
+            .map_err(Failure::io("write preflight evidence", evidence))?;
+            return Ok(Decision::Inconclusive);
+        }
+    };
+    let mut run = Trace {
+        run: runner,
+        output: file,
+        handoff: None,
+        pulls: 0,
+        observations: Vec::new(),
+    };
+    run.note("engine", engine.program())?;
+    let result = engine_info(&mut run, engine, dry).and_then(|()| {
+        let arch = native_arch().ok_or_else(|| missing("native pinned platform"))?;
+        run.note("engine_venue", "local Linux, native platform requested")?;
+        full_run(&mut run, &scratch, uid.trim(), arch)
+    });
+    run.result("run", result.map(|()| Observation::Pass))?;
+    if !scratch.join("xtask-cell").read_dir().is_ok_and(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name() != "latest")
+    }) && run.handoff.as_ref().is_none_or(|path| !path.exists())
+    {
+        let cleanup = files::remove_dir(
+            &scratch,
+            Failure::io("remove measurement scratch", &scratch),
+        );
+        run.result("scratch_cleanup", cleanup.map(|()| Observation::Pass))?;
+    }
+    let decision = classify(&run.observations);
+    run.note("decision", decision.text())?;
+    Ok(decision)
+}

@@ -376,32 +376,9 @@ pub(crate) fn pin(
     dir: &RunDir,
     state: &mut State<impl Staging>,
 ) -> Result<Vec<PackagePin>, Failure> {
-    let base_url = def.snapshot.url();
     let mut closures = Vec::new();
     for arch in Arch::ALL {
-        let container = format!("ironafs-cell-{}-pin-{}", dir.id, arch.debian());
-        let index = prepare(run, def, arch, dir, state, &container)?;
-        let mut step = Step::new(
-            PRINT_URIS,
-            [
-                "exec",
-                &container,
-                "apt-get",
-                "install",
-                "-y",
-                "--no-install-recommends",
-                "--print-uris",
-                "-qq",
-            ],
-        );
-        step.args.extend(
-            REQUIRED
-                .iter()
-                .map(|(name, version)| OsString::from(format!("{name}={version}"))),
-        );
-        let text = checked_output(run, &step)?;
-        let printed = parse_print_uris(&text, &base_url)?;
-        closures.push((arch, resolve(&printed, &index, arch, &def.ca.name)?));
+        closures.push((arch, resolve_arch(run, def, dir, state, arch)?));
     }
     check_shared(&closures)?;
     let mut packages: Vec<PackagePin> = closures
@@ -418,6 +395,40 @@ pub(crate) fn pin(
         .collect();
     packages.sort_by(|left, right| (left.arch, &left.name).cmp(&(right.arch, &right.name)));
     Ok(packages)
+}
+
+/// Resolves one pinned platform's closure in its own builder.
+pub(super) fn resolve_arch(
+    run: &mut impl Run,
+    def: &Definition,
+    dir: &RunDir,
+    state: &mut State<impl Staging>,
+    arch: Arch,
+) -> Result<Vec<Resolved>, Failure> {
+    let base_url = def.snapshot.url();
+    let container = format!("ironafs-cell-{}-pin-{}", dir.id, arch.debian());
+    let index = prepare(run, def, arch, dir, state, &container)?;
+    let mut step = Step::new(
+        PRINT_URIS,
+        [
+            "exec",
+            &container,
+            "apt-get",
+            "install",
+            "-y",
+            "--no-install-recommends",
+            "--print-uris",
+            "-qq",
+        ],
+    );
+    step.args.extend(
+        REQUIRED
+            .iter()
+            .map(|(name, version)| OsString::from(format!("{name}={version}"))),
+    );
+    let text = checked_output(run, &step)?;
+    let printed = parse_print_uris(&text, &base_url)?;
+    resolve(&printed, &index, arch, &def.ca.name)
 }
 
 /// Writes `packages` into the pin file `text`: every `package` line is

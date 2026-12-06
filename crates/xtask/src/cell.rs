@@ -21,6 +21,8 @@ mod index;
     )
 )]
 mod install;
+#[cfg(test)]
+mod measurement;
 mod pin;
 mod runtime;
 mod state;

@@ -185,7 +185,7 @@ const DOWNLOADS: &str = downloads!();
 
 /// The private, root-owned copy of the downloads, which is measured and
 /// installed.
-const PACKAGE_STAGE: &str = package_stage!();
+pub(super) const PACKAGE_STAGE: &str = package_stage!();
 
 /// Downloads the packages, `sh <script> <limit> <apt options>
 /// <name>=<version>...`: no file the download writes may grow past
@@ -533,31 +533,8 @@ pub(crate) fn install(
     state: &mut State<impl Staging>,
 ) -> Result<String, Failure> {
     let container = format!("ironafs-cell-{}-builder", dir.id);
-    let pins: Vec<&PackagePin> = def.packages.iter().filter(|pin| pin.arch == arch).collect();
-    let index = prepare(run, def, arch, dir, state, &container)?;
-    let expected = sizes(&pins, &index).map_err(Failure::Install)?;
-    let base = list_packages(run, "list base packages", &container)?;
-
-    let largest = expected.iter().map(|(_, size)| *size).max().unwrap_or(0);
-    let mut download = Step::new(
-        DOWNLOAD_STEP,
-        ["exec", &container, "sh", "-c", DOWNLOAD, "sh"],
-    );
-    download.args.push(largest.to_string().into());
-    download
-        .args
-        .extend(ca::apt_options(def).into_iter().map(OsString::from));
-    download.args.extend(
-        pins.iter()
-            .map(|pin| OsString::from(format!("{}={}", pin.name, pin.version))),
-    );
-    check_apt(DOWNLOAD_STEP, &run.run(&download)?)?;
-    stage(run, "stage packages", &container, DOWNLOADS, PACKAGE_STAGE)?;
-    let measured = measure_staged(run, "measure packages", &container, PACKAGE_STAGE)?;
-    let violations = compare_downloads(&expected, &measured);
-    if !violations.is_empty() {
-        return Err(Failure::Install(violations));
-    }
+    let CheckedPackages { expected, base } = acquire(run, def, arch, dir, state, &container)?;
+    let pins: Vec<&PackagePin> = expected.iter().map(|(pin, _)| *pin).collect();
 
     let removed = [
         CELL_SOURCES,
@@ -596,4 +573,48 @@ pub(crate) fn install(
         &Step::new("commit image", ["commit", &container, &image]),
     )?;
     Ok(image)
+}
+
+/// The staged archives checked against the signed index and the base package inventory.
+pub(super) struct CheckedPackages<'pin> {
+    pub(super) expected: Vec<(&'pin PackagePin, u64)>,
+    base: Vec<(String, String)>,
+}
+
+/// The acquisition half of [`install`]. The installer consumes only these checked archives.
+pub(super) fn acquire<'pin>(
+    run: &mut impl Run,
+    def: &'pin Definition,
+    arch: Arch,
+    dir: &RunDir,
+    state: &mut State<impl Staging>,
+    container: &str,
+) -> Result<CheckedPackages<'pin>, Failure> {
+    let pins: Vec<&PackagePin> = def.packages.iter().filter(|pin| pin.arch == arch).collect();
+    let index = prepare(run, def, arch, dir, state, container)?;
+    let expected = sizes(&pins, &index).map_err(Failure::Install)?;
+    let base = list_packages(run, "list base packages", container)?;
+
+    let largest = expected.iter().map(|(_, size)| *size).max().unwrap_or(0);
+    let mut download = Step::new(
+        DOWNLOAD_STEP,
+        ["exec", container, "sh", "-c", DOWNLOAD, "sh"],
+    );
+    download.args.push(largest.to_string().into());
+    download
+        .args
+        .extend(ca::apt_options(def).into_iter().map(OsString::from));
+    download.args.extend(
+        pins.iter()
+            .map(|pin| OsString::from(format!("{}={}", pin.name, pin.version))),
+    );
+    check_apt(DOWNLOAD_STEP, &run.run(&download)?)?;
+    stage(run, "stage packages", container, DOWNLOADS, PACKAGE_STAGE)?;
+    let measured = measure_staged(run, "measure packages", container, PACKAGE_STAGE)?;
+    let violations = compare_downloads(&expected, &measured);
+    if !violations.is_empty() {
+        return Err(Failure::Install(violations));
+    }
+
+    Ok(CheckedPackages { expected, base })
 }

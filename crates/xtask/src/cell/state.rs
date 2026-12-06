@@ -514,7 +514,7 @@ pub(crate) fn down(
 
 /// A directory builder that makes directories private to their owner on
 /// Unix. On Windows a new directory inherits its parent's access list.
-fn private_dir_builder() -> fs::DirBuilder {
+pub(super) fn private_dir_builder() -> fs::DirBuilder {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
