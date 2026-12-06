@@ -100,16 +100,20 @@ pub(crate) fn write_staged<E>(
 
 /// Writes `contents` to a new staged file beside `target`, named as
 /// [`write_staged`] names it, and renames it into place, so a reader sees
-/// the old contents or the new, never a partial file. The staged file is
-/// removed only if the rename did not take effect: after one that did, the
-/// staged name no longer holds the file, and removing it could only remove
-/// something else's.
+/// the old contents or the new, never a partial file. Before the rename the
+/// staged file is opened for reading by its path, so a file that is
+/// published is one this process can read back from the same directory: a
+/// file it could not read (made under an umask that masks the owner's read
+/// bit, for example) fails the write before anything is published. The
+/// staged file is removed only if the rename did not take effect: after
+/// one that did, the staged name no longer holds the file, and removing it
+/// could only remove something else's.
 ///
 /// # Errors
 ///
 /// Returns `io_error` applied to the operation, path and failure of a
-/// failed create or write, at the staged path, or of a failed rename, at
-/// `target`. An error means the rename did not take effect, as
+/// failed create, write or read-back, at the staged path, or of a failed
+/// rename, at `target`. An error means the rename did not take effect, as
 /// [`Staging::rename`] reports it; a failure to remove the staged file
 /// after a failed rename is not reported beside the rename's own.
 pub(crate) fn replace_staged<E>(
@@ -129,11 +133,17 @@ pub(crate) fn replace_staged<E>(
         |file| file.write_all(contents),
         &io_error,
     )?;
-    let published = written.and_then(|()| {
-        staging
-            .rename(&staged, target)
-            .map_err(|error| io_error("rename temporary file", target, error))
-    });
+    let published = written
+        .and_then(|()| {
+            File::open(&staged)
+                .map(drop)
+                .map_err(|error| io_error("read temporary file", &staged, error))
+        })
+        .and_then(|()| {
+            staging
+                .rename(&staged, target)
+                .map_err(|error| io_error("rename temporary file", target, error))
+        });
     if published.is_ok() {
         return published;
     }

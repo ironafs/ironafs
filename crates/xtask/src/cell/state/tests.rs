@@ -788,3 +788,32 @@ fn teardown_rewrite_attempts_no_cleanup_after_publication() {
     assert!(faults.log().iter().all(|op| op.call != Call::Remove));
     fs::remove_dir_all(&target).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn record_with_an_unreadable_staged_file_leaves_bytes_reload_and_memory_as_before() {
+    let probe = target("unreadable-probe");
+    crate::files::tests::assert_permissions_apply(&probe);
+    fs::remove_dir_all(&probe).unwrap();
+
+    let (failure, log, _) = record_unpublished("record-unreadable", Fault::Unreadable);
+
+    let create = log.iter().find(|op| op.write == 3).unwrap();
+    let Failure::Io {
+        operation, path, ..
+    } = failure
+    else {
+        panic!("{failure:?}");
+    };
+    assert_eq!(
+        (operation, path),
+        ("write the cell state file", create.path.clone())
+    );
+    assert_eq!(
+        log.iter()
+            .filter(|op| op.write == 3)
+            .map(|op| (op.call, op.done))
+            .collect::<Vec<_>>(),
+        [(Call::Create, true), (Call::Remove, true)]
+    );
+}

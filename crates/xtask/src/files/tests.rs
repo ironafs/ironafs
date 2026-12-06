@@ -25,6 +25,11 @@ pub(crate) enum Fault {
     RemoveAfterFailedRename,
     /// Removing it after its rename took effect.
     RemoveAfterRename,
+    /// Reading it: the file is created and made write-only for its owner
+    /// through the creation handle, as an umask that masks the owner's
+    /// read bit leaves it.
+    #[cfg(unix)]
+    Unreadable,
 }
 
 /// A staging call made through [`Faults`].
@@ -118,6 +123,12 @@ impl Staging for Faults {
             Err(planted())
         } else {
             Disk.create_new(path).and_then(|file| {
+                #[cfg(unix)]
+                if self.take(Fault::Unreadable) {
+                    use std::os::unix::fs::PermissionsExt;
+
+                    file.set_permissions(fs::Permissions::from_mode(0o200))?;
+                }
                 if self.take(Fault::Write) {
                     drop(file);
                     File::open(path)
@@ -404,5 +415,46 @@ fn write_staged_cleanup_failure_after_publish_is_still_reported() {
     assert_eq!(result, Err("remove temporary file".to_owned()));
     assert_eq!(fs::read_to_string(&target).unwrap(), "r1");
     assert!(staged_at.unwrap().is_dir());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Fails the test if this process can read a file its owner cannot, as
+/// root can: the unreadable-file cases need an ordinary user.
+#[cfg(unix)]
+#[track_caller]
+pub(crate) fn assert_permissions_apply(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let probe = dir.join("permission-probe");
+    fs::write(&probe, b"x").unwrap();
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o200)).unwrap();
+    let readable = File::open(&probe).is_ok();
+    fs::remove_file(&probe).unwrap();
+    assert!(
+        !readable,
+        "this process reads a file its owner cannot (root?): run as an ordinary user"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn replace_staged_unreadable_staged_file_publishes_nothing() {
+    let (dir, target) = with_prior("replace-unreadable");
+    assert_permissions_apply(&dir);
+    let faults = Faults::new().fail(1, Fault::Unreadable);
+
+    let result = replace_staged(&faults, &target, b"new\n", located());
+
+    let log = faults.log();
+    assert_eq!(
+        result,
+        Err(("read temporary file".to_owned(), staged_of(&log)))
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "prior\n");
+    assert_eq!(entries(&dir), ["state.txt"]);
+    assert_eq!(
+        calls(&log),
+        [(1, Call::Create, true), (1, Call::Remove, true)]
+    );
     fs::remove_dir_all(&dir).unwrap();
 }
