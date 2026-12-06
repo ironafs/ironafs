@@ -180,8 +180,16 @@ EXECUTED on macOS 27.2.1 arm64, rustc and cargo 1.100.0, on 2026-12-05.
   full builds: the read-only sandbox blocked their temporary output.
 - **Quota.** No lane reports quota headroom ("not reported").
 
-The step 8 whole-change read was not needed: the branch merged no `main`
-after review began, and it took one fix round.
+Before its pull request the branch merged `main` `5223376e` (#177, #231,
+#226 and #227 had landed) as `1afcee47`; the only conflict was the review
+index's rows, all kept. This change's own diff against `main` is line for
+line the reviewed diff `911c21e4..629934cb`, hunk positions aside. Step
+3's contract re-check on the merged tree: `main` changed `ironafs-xdr`'s
+tests, its `shaded` fixture's place and the decode fuzz target (#231),
+not `crates/ironafs-xdr/src/decode.rs`, `docs/specs/xdr.md` or any
+contract this change relies on. Because the branch merged `main` after
+substantive review began, step 8 requires a whole-change read in a fresh
+session; it is recorded under "Whole-change read" below.
 
 ## Findings
 
