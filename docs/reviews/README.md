@@ -127,6 +127,7 @@ the evidence that refutes it.
 | [2026-12-05-254-statvfs-fuzz](2026-12-05-254-statvfs-fuzz.md) | Issue #254: the statvfs free-space fuzz target, its shared assertions and seeds |
 | [2026-12-05-277-skew-reconcile](2026-12-05-277-skew-reconcile.md) | Issue #277: the keepalive and wire-time drafts reconciled with ADR 0004's landed skew rule (O12, O40, O50 as amended on 2026-11-21) |
 | [2026-12-05-45-fuzz-registry](2026-12-05-45-fuzz-registry.md) | Issue #45: the fuzz registry `fuzz/decoders.tsv`, `check-fuzz-manifest` and registry-driven replay bounds |
+| [2026-12-06-workflow-gemini-neon](2026-12-06-workflow-gemini-neon.md) | Gemini seats on Neon, with Carbon at the same effort as a recorded fallback, and which Gemini pins are calibrated |
 
 ADRs carry their review records in their own Review sections
 ([docs/adr/](../adr/README.md)).
