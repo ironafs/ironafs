@@ -18,8 +18,9 @@ The branch starts from `main` `911c21e4`; the issue cites `eaab3eb`.
 
 - **Commits:** `660dfad1` (the keepalive specification and its index
   row), `ffab2236` (the wire time table and its index row), `c2038b59`
-  (fix round 1), `588d4f1c` (fix round 2), and the commit that adds
-  this record and the two specifications' links to it. All written by
+  (fix round 1), `588d4f1c` (fix round 2), `7ce49352` (this record and
+  the two specifications' links to it), and the commit that fixes the
+  whole-change read's four minor findings and adds that read here. All written by
   `claude-code:claude-opus-5-5`.
 - **What it decides, at the head:**
   - `afs status` shows no skew. Per server key it shows the revalidation
@@ -50,8 +51,10 @@ The branch starts from `main` `911c21e4`; the issue cites `eaab3eb`.
     server's offset, read instant and round trip) apart from the
     expected measured sample, and KA19 covers exactly 60 s, 60 s and
     1 ns, both signs, the round-trip limit and the event rate.
-  - Both section 11s copy the landed O12, O40 and O50 triggers and drop
-    the trigger on #53's acceptance, which fired; the source rows and
+  - The keepalive specification's section 11 copies the landed O12, O40
+    and O50 triggers, and wire-time's copies O40's (the only one of the
+    three it rests on); both drop the trigger on #53's acceptance, which
+    fired; the source rows and
     index rows cite the amendment by its date in ADR 0004's "Review".
 - **Unchanged:** O40, point 2's conversion at receipt (wire-time 5.3,
   point 9); the clock, trust and promise-lifetime bounds of the
@@ -76,6 +79,8 @@ families wrote none of the plan, the edits or the issue.
 | Review 1 | Security review | `gemini:gemini-4-carbon-medium` | `911c21e4..ffab2236` | FAIL, one major finding |
 | Review 2 (fix round 1) | Verification at each finding seat | the three seats above | `ffab2236..c2038b59` | DeepSeek PASS, no findings; GLM PASS, its five fixed, one new minor; Gemini, its major closed, one new minor |
 | Fix round 2 | none | | `c2038b59..588d4f1c` | not verified: only minor findings remained, so under the stop rule they were fixed, recorded here, and review stopped |
+| Whole-change read (`docs/workflow.md` §3, step 8) | Required seat, fresh session, with the consistency pass as a named item | `glm:glm-5.4`, high | `911c21e4..7ce49352`, the whole substantive diff | PASS, four minor findings |
+| Fixes of the whole-change read | none | | the commit after `7ce49352` | not verified: minor findings only; under the stop rule they were fixed, recorded here, and review stopped |
 
 No lane reports quota headroom ("not reported").
 
@@ -114,13 +119,25 @@ All ten were minor and all were applied in plan revision 2 (sha256
 | 9 | Gemini | minor | Whether a key has a skew sample, and its warning bucket and sign, are machine-wide (samples come only from keepalives), yet the user projection showed them; KA23 had no gate-open case. | introduced by fix round 1; contract | Fix round 2: the user projection shows no skew result for any key ("not measured" with its reason while the gate is closed; once open, the same line for every key: the check is in the administrator's projection); KA23 gains the gate-open case; the section 9 row says so. Not verified (stop rule). |
 | 10 | GLM | minor | The user projection's result strings hard-coded "60 seconds" instead of keying on `ka.skew.warn`. | introduced by fix round 1; contract | Fix round 2: every threshold wording names `ka.skew.warn`, except the quoted ADR text and KA19, which states the value it assumes. Not verified (stop rule). |
 
+### The whole-change read
+
+| # | Severity | Finding | Origin, kind | Disposition |
+|---|---|---|---|---|
+| W1 | minor | KA23's gate-open case attributed X's IPv4 sample to "B's keepalives", though keepalives belong to no context and B never called X over IPv4. | introduced by fix round 2; consistency between parts | Fixed with the reviewer's wording: "the keepalives to X's IPv4 key (due since A's call)". Not verified (stop rule). |
+| W2 | minor | Wire-time 5.5 said both extra qualifications are "needed before any reply is read", but the gate bars only reading the reply's time; the reply is decoded and raises trust regardless. | introduced by the change; contract | Fixed: "before any reply's time is read". Not verified (stop rule). |
+| W3 | minor | This record said both section 11s copy the O12, O40 and O50 triggers; wire-time's copies O40's only. | introduced by this record; other | Fixed: the record says what each copies. Not verified (stop rule). |
+| W4 | minor | `callbacks.md` 5.9's `afs status` bullet shows `trust`, `hold` and the last advance and lowering with no projection, while the keepalive specification now puts that state in the administrator's projection under O12, point 1; its D4 row still cited `callbacks.md` 5.9 without saying so, and the consistency pass named no such departure. | introduced by the change (fix round 1); consistency between parts | `callbacks.md` is outside this change's contract files and is not edited. The departure is named below; the keepalive specification's 5.9 carries a "Queued for callbacks.md" note, as wire-time 5.5 records its open items, and its D4 row annotates the reference. Not verified (stop rule). |
+
 Two fix rounds. The trend at the seats: blockers and majors 0, 0, 1 at
 review 1, then 0 at review 2; minors 5 (GLM) and 1 (DeepSeek) at review
 1, then one each from GLM and Gemini, both introduced by fix round 1 and
 both about the user projection of `afs diagnose`. Only minor findings
 remained after fix round 1, so fix round 2 fixed them and review stopped.
 Because the change completed two fix rounds, `docs/workflow.md` §3, step
-8's whole-change read in a fresh session is a merge gate still due.
+8's whole-change read in a fresh session followed: PASS with four minor
+findings, fixed as above and, under the stop rule, not verified again.
+Fix round 2 and these fixes have no scoped verification of their own;
+the whole-change read covered fix round 2's diff in full.
 
 ## Evidence
 
@@ -157,12 +174,18 @@ Because the change completed two fix rounds, `docs/workflow.md` §3, step
   --check 911c21e4..HEAD` clean; `reuse lint` compliant (706 of 706
   files); `cargo xtask check` exit 0, 1,518 tests passed. At `ffab2236`
   and `c2038b59` the same checks passed, with 1,518 tests at each.
+- EXECUTED, macOS 27.2.1 arm64, 2026-12-05, on the final tree (this
+  record with the whole-change read's fixes): `git diff --check` clean;
+  `reuse lint` compliant; `cargo xtask check` exit 0, 1,518 tests
+  passed.
 - CI on the pull request supplies the hosted checks.
 
 ## The consistency pass
 
-The author's inventory is the site trace above: every changed site in
-the two specifications and the README, compared with its neighbours.
+The consistency pass (`docs/workflow.md` §3a) was a named item in GLM's
+review brief and in the whole-change read's brief. The author's
+inventory is the site trace above: every changed site in the two
+specifications and the README, compared with its neighbours.
 The citation form reuses the dated ADR pointer; the revisit triggers
 are copied word for word as the other specifications copy theirs; the
 new test KA23 follows KA15's and KA16's shape. Departures, each named
@@ -170,7 +193,11 @@ in the plan and accepted at criterion 1: consecutive failures leave
 `afs status` for `afs diagnose`; the keepalive's state is
 administrator-only; Q7 no longer names a later phase; the keepalive
 index row lists O12, point 3, and O50, point 3, as cited for the KDC
-check rather than implemented.
+check rather than implemented. One more, reported by the whole-change
+read (W4): `callbacks.md` 5.9's `afs status` bullet lacks the projection
+qualifier the keepalive specification now applies under O12, point 1.
+It is outside this change's files, queued for `callbacks.md` in the
+keepalive specification's 5.9 and annotated in its D4 row.
 
 ## Handoff (not posted)
 

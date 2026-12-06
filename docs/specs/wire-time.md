@@ -513,7 +513,7 @@ Also checked, and found consistent:
   point 1, reads a server's time only when the procedure, its reply's
   time field and its availability without authentication are each
   qualified under N31. That is O40's condition with two more, both
-  needed before any reply is read, so the two agree.
+  needed before any reply's time is read, so the two agree.
 - S1, S2 and S3 each name "#82" as the owner of the conversion and
   hand it raw words; none converts a time itself.
 

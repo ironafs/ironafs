@@ -1100,6 +1100,10 @@ and, once measured, the skew.
   counters, and every K are per K, not per credential context (5.6,
   point 4): machine-wide per-server state and counters, in the
   administrator's projection only, in both commands (O12, point 1).
+  Queued for callbacks.md: its 5.9 `afs status` bullet shows `trust`,
+  `hold` and the last advance and lowering with no projection; under
+  O12, point 1, they are machine-wide state, in the administrator's
+  projection, as here.
 - **`afs status`** (C32, point 6; O12, point 1), per known server and
   family. In the administrator's projection: the revalidation mode over
   every context's entries of K; trust and its remaining time (C32, point
@@ -1469,8 +1473,8 @@ bounded revalidation.
   administrator's projection the same run shows both cells, both of X's
   keys and Y, each K with its keepalive state and failures. In the
   capture-backed version, once 5.7, point 1's gate passes, the same
-  setup with B's keepalives having given X's IPv4 key a sample in
-  warning: A's user projection says only that the fileserver skew check
+  setup with the keepalives to X's IPv4 key (due since A's call) having
+  given it a sample in warning: A's user projection says only that the fileserver skew check
   is in the administrator's projection, exactly as for a key with no
   sample, and shows neither the sample's existence nor its result; the
   administrator's projection shows the sample and its warning.
@@ -1574,7 +1578,7 @@ This specification's own choices:
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A13, A14; C6, C16, C18, C23, C24, C26, C30, C32, C37, C38, C39, C46 ([part 1](../adr/0004-architecture-1-core.md)); O1, O12, O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N3, N5, N9, N31 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md): decision 1, points 5, 6 and 9; decision 2, points 1, 2 and 4 | 1, 5.5, 5.6, 8, 9 |
 | D3 | DECISION | the amendment of ADR 0004 of 2026-11-21 ([overview](../adr/0004-architecture.md), "Review", its bullet "Fileserver skew only on qualified evidence"), and the owner's decision of 2026-11-20 it carries | 1, 2, 5.2, 5.7, 5.9, 9, 11 |
-| D4 | DECISION | [callbacks.md](callbacks.md): 5.1.4, 5.4, 5.6 (points 1 to 6, 9 to 11 and 14), 5.8, 5.9, section 6, 10.5 and section 13; [rx.md](rx.md): 5.2, 5.6, 5.7, 5.12 and section 7; [xdr.md](xdr.md): 5.2 and 5.4 | 2, 5, 6, 7 |
+| D4 | DECISION | [callbacks.md](callbacks.md): 5.1.4, 5.4, 5.6 (points 1 to 6, 9 to 11 and 14), 5.8, 5.9 (its `afs status` bullet lacks the projection 5.9 here applies; queued for callbacks.md, 5.9 here), section 6, 10.5 and section 13; [rx.md](rx.md): 5.2, 5.6, 5.7, 5.12 and section 7; [xdr.md](xdr.md): 5.2 and 5.4 | 2, 5, 6, 7 |
 | D5 | DECISION | the VL and FS read specification (#65): its 5.1.1 (framing, services) and section 2, point 3 (procedures not used; its sentence on the time procedure is superseded by this specification, section 13, Q10) | 5.1 |
 | D6 | DECISION | the seams specification (#71): its 5.3, points 1 and 2 (`Stamp`, `Deadline`, episodes, the sampling function) and 5.4, point 1 (`Reply`, `ReplyEvidence`, the trust conditions) | 4, 5.6, 5.7, 6 |
 | D7 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 6, 7, 10, 12 |
