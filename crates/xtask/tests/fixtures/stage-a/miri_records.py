@@ -9,14 +9,18 @@ import re
 from fixtures import stable_json
 
 PHASES = ("reachable", "omitted", "deciding")
-EVENT_BASE = "5d2aa803f35bb7b0b4010e12c2d1032821d422b0"
+EVENT_BASE = "67a11eb7cd25ba883c34d27cb6c7c6d91bfc5010"
+EVENT_CI_SHA256 = "1a494ce43485a43d2bbce80630f5a2a4e0f846e18fbba8b7d0cdf8f2062a6abc"
 FIXTURE_SOURCE = "3c90e6b042bea559064519db6fa073f4026c5c7a"
 FIXTURE_TREE = "4ed359915c2f6aa533ea3f3cd45f65cf3cd09144"
-HOSTED_SELECTORS = ("credential-variable", "service-variable", "credential-file", "private-file")
+ORDINARY_SELECTORS = ("credential-variable", "service-variable", "credential-file", "private-file")
+PREREQUISITES = {"home-relative": "account-fallback", "service-socket": "unix-socket-creation"}
+HOSTED_SELECTORS = (*ORDINARY_SELECTORS, *PREREQUISITES)
 HOSTED_STEP = "Run reviewed selector and matched baseline"
 TARGET_ARCH = {"x86_64-unknown-linux-gnu": "x86_64", "aarch64-unknown-linux-gnu": "aarch64"}
 SELECTOR_OP = {"credential-file": "file", "private-file": "file", "home-absolute": "file",
-               "credential-variable": "variable", "service-variable": "variable"}
+               "credential-variable": "variable", "service-variable": "variable",
+               "home-relative": "file", "service-socket": "socket"}
 FIXTURE_TEST = "zzz_stage_a_miri::zzz_measure"
 TEST_OK = re.compile(r"test ([A-Za-z0-9_:]+) \.\.\. ok")
 SUMMARY_OK = re.compile(r"test result: ok\. ([1-9][0-9]*) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out(?:;.*)?")
@@ -104,7 +108,7 @@ def parse_baseline(output, required_names):
     return {"names": tuple(sorted(names)), "sha256": sha256(output).hexdigest()}
 
 
-def parse_trial(output, scope, baseline, exit_status, qualification_shape):
+def parse_trial(output, scope, baseline, exit_status, qualification_shape, *, prerequisite_parser=None):
     if (not isinstance(output, dict)
             or output.keys() != {"stdout", "stderr", "pre_stdout_offset", "post_stdout_offset", "ambiguous_order"}
             or not isinstance(output["stdout"], bytes) or not isinstance(output["stderr"], bytes)
@@ -130,6 +134,8 @@ def parse_trial(output, scope, baseline, exit_status, qualification_shape):
         raise MiriError("fixture does not sort after matched baseline")
     expected_pre = ("IRONAFS_STAGE_A_MIRI_PRE|" + scope["operation"] + "|" + TARGET_ARCH[target]
                     + "|linux|" + scope["argument"].hex())
+    if selector in PREREQUISITES:
+        expected_pre += "|home-absent"
     stdout, stderr = output["stdout"], output["stderr"]
     pre_offset, post_offset = output["pre_stdout_offset"], output["post_stdout_offset"]
     fixture_prefix = f"test {FIXTURE_TEST} ... ".encode("ascii")
@@ -185,7 +191,7 @@ def parse_trial(output, scope, baseline, exit_status, qualification_shape):
             raise MiriError("incomplete interpreted test completion")
         result["status"] = "complete"
         return result
-    if (scope["operation"] != "file" or exit_status not in range(1, 124)
+    if (scope["operation"] != "file" and prerequisite_parser is None or exit_status not in range(1, 124)
             or len(markers) != 1 or markers[0] != expected_pre or post_offset is not None):
         raise MiriError("trial did not abort naturally at the selector")
     if (any(line.startswith("test result:") for line in stdout_lines)
@@ -193,6 +199,10 @@ def parse_trial(output, scope, baseline, exit_status, qualification_shape):
             or any(line.startswith("test ") and line != fixture_prefix.decode("ascii")
                    and not TEST_OK.fullmatch(line) for line in stdout_lines)):
         raise MiriError("abort transcript contains a completion")
+    if prerequisite_parser is not None:
+        result.update(status="prerequisite-stop", observation="prerequisite-stop",
+                      shape_candidate=prerequisite_parser(lines[pre + 1:]))
+        return result
     expected_error = FILE_DIAGNOSTIC
     terminal = "error: aborting due to 1 previous error"
     cargo_trailer = "error: test failed, to rerun pass `-p ironafs-os --lib`"

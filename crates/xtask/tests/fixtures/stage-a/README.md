@@ -152,9 +152,14 @@ results apply to their recorded contexts.
 ## Separate Miri measurement amendment
 
 `miri-measurement.yml` is byte-identical to the active measurement
-workflow. Its 24 jobs cover `credential-variable`, `service-variable`,
-`credential-file` and `private-file` on both Miri targets and in all three
-phases. The controller uses `miri_catalog.freeze` with separate private
+workflow. The ordinary route has 24 jobs for `credential-variable`,
+`service-variable`, `credential-file` and `private-file`. The literal PR
+labels `stage-a-282-miri-variable`, `stage-a-282-miri-file` and
+`stage-a-282-miri-d` select the variable, file and prerequisite pairs,
+respectively. Each pair has 12 jobs across both interpreted targets and
+all three phases. Use at most one of these labels. Before toolchain setup,
+each job cross-checks the event label against the reviewed `miri-route.json`.
+The controller uses `miri_catalog.freeze` with separate private
 custody and selection directories. It copies the selected manifests under
 `selected/miri/` in the measurement branch and retains the protected
 marker files and expected receipts in custody.
@@ -207,8 +212,40 @@ Current file comparisons require the target-specific frozen isolation
 diagnostic at the direct `File::open` call, its natural abort in all three
 phases for an executed denial, both native controls per phase, and bound
 deciding custody. Historical file comparisons use their recorded source,
-payload and target-specific diagnostic shape pins. Home and socket or Git
-selectors are outside this workflow's matrix.
+payload and target-specific diagnostic shape pins. The prerequisite route
+covers `home-relative` via ordinary home discovery and `service-socket`
+via a path-based Unix stream. Its native controls use the ordinary host
+home and a fixture-only Unix listener, respectively. The interpreted test
+records the absence of forwarded `HOME` before starting its operation.
+The Git and absolute-home selectors remain outside the active matrix.
+
+### Prerequisite qualification and measurement
+
+For either D packet, set `selectors` in `miri-route.json` to
+`["home-relative", "service-socket"]` and include the packet's single
+`miri_evidence_mode`. Include the exact route bytes in the payload
+manifest and freeze the twelve selected manifests in the packet's index.
+Generate fresh manifests and separate protected custody using the catalog
+for each packet. The runner requires no shape files in
+`qualification-only` mode. It requires the controller's reviewed frozen
+shape file for each selected target and selector in
+`earlier-stop-measurement` mode. Copy the original freeze output bytes to
+`miri-shapes/<selector>/<target>.json` and bind them in the payload manifest.
+
+The runner preserves the primary diagnostic's receiver UTC stamp and byte
+offset, the named test's preceding emission, the actual diagnostic lines,
+and the invocation's process status. A downstream prerequisite stop leaves
+the attempted path null. Its `observed_utc_source` points to the original
+diagnostic's `/observed_utc`. A returning operation remains available for
+independent reach evaluation in either mode.
+
+After collecting the qualification receipt, use
+`python3 miri_freeze.py ARCHIVE INPUTS OUTPUT` to write the qualification
+and per-identity shapes. The inputs are `archive_manifest`, `run_receipt`,
+`recorded_utc` and `recorded_utc_source`. The freeze requires three distinct
+bound phase receipts with matching diagnostics and provenance for an
+identity. The measurement packet references the finished freeze and each
+selection-review lane explicitly approves its full digest.
 
 ### Offline SI-L collection
 
@@ -232,4 +269,20 @@ failure. For intake, supply each phase's `expected` custody-selection
 record and the deciding entry's `approval`, `custody_opening` and
 `custody_closing`. The output receipt references each standalone
 observation and intake comparison by its raw file digest. Missing evidence
-remains pending.
+remains pending. `reviewed_route` cites the exact route file when a dispatch
+packet is available. For the held route, `archive_manifest` is the
+independently pinned input archive manifest and `ci_equivalence` points to
+the approved equivalent-revisions row for the current event base.
+
+Preserve the contents of each runner evidence artifact at the embedded
+archive-relative paths. `runner_original` cites the original `miri_trial`
+JSON when available. For each evidenced deciding job, `held_checkout`
+supplies the original `event_payload`, the verified primary `checkout_log`
+line range and the original `driver_checkout` record. To write
+`held-run-evidence.json` with the run receipt, also supply `held_run_evidence`
+with `dispatch_log_entry`, `settings`, `clock`, `workflow_run_pages`,
+`latest_run`, `later_attempts`, `authorization`, `fresh_pending` and
+`deployment_review`. Use `python3 miri_held.py ARCHIVE COMMENT_REF OUTPUT`
+at authorization readback to preserve its timestamp and original response
+binding. The controller supplies the dispatch, release and settings
+sources and the original API request and pagination evidence.

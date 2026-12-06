@@ -22,14 +22,18 @@ jobs:
       github.event.pull_request.number == 311 &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.repo.full_name == github.repository &&
-      github.event.pull_request.base.sha == '5d2aa803f35bb7b0b4010e12c2d1032821d422b0' &&
+      github.event.pull_request.base.sha == '67a11eb7cd25ba883c34d27cb6c7c6d91bfc5010' &&
       github.event.pull_request.head.ref == 'measure/282-stage-a-miri'
     environment: stage-a-282
     strategy:
       fail-fast: false
       matrix:
         target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
-        selector: [credential-variable, service-variable, credential-file, private-file]
+        selector: >-
+          ${{ fromJSON(contains(github.event.pull_request.labels.*.name, 'stage-a-282-miri-d') && '["home-relative","service-socket"]'
+          || contains(github.event.pull_request.labels.*.name, 'stage-a-282-miri-file') && '["credential-file","private-file"]'
+          || contains(github.event.pull_request.labels.*.name, 'stage-a-282-miri-variable') && '["credential-variable","service-variable"]'
+          || '["credential-variable","service-variable","credential-file","private-file"]') }}
         phase: [reachable, omitted, deciding]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -62,6 +66,8 @@ jobs:
           ref: 3c90e6b042bea559064519db6fa073f4026c5c7a
           path: .stage-a-fixture-source
           persist-credentials: false
+      - name: Verify the reviewed Miri matrix route
+        run: /usr/bin/python3 -E -S -B crates/xtask/tests/fixtures/stage-a/miri_route.py
       - name: Install the pinned nightly with Miri
         run: |
           if [[ -n "${LD_PRELOAD:-}" || -n "${LD_AUDIT:-}" || -n "${LD_LIBRARY_PATH:-}" || -n "${TAR_OPTIONS:-}" ]]; then
@@ -86,6 +92,8 @@ jobs:
           "$cargo_home/bin/rustup" toolchain install nightly-2026-11-01 --profile minimal --component miri,rust-src --no-self-update
           "$cargo_home/bin/cargo" +nightly-2026-11-01 miri --version
       - name: Run reviewed selector and matched baseline
+        env:
+          IRONAFS_STAGE_A_MIRI_JOB_ID: ${{ job.check_run_id }}
         run: |
           if [[ -n "${LD_PRELOAD:-}" || -n "${LD_AUDIT:-}" || -n "${LD_LIBRARY_PATH:-}" || -n "${TAR_OPTIONS:-}" ]]; then
             printf '%s\n' 'STAGE_A_MISSING=ambient-loader-or-archive-options' >&2
@@ -101,3 +109,10 @@ jobs:
           /usr/bin/python3 -E -S -B crates/xtask/tests/fixtures/stage-a/miri_run.py \
             "crates/xtask/tests/fixtures/stage-a/selected/miri/$IRONAFS_STAGE_A_MIRI_SELECTOR/$IRONAFS_STAGE_A_MIRI_TARGET/$IRONAFS_STAGE_A_MIRI_PHASE.json" \
             .stage-a-event-base .stage-a-fixture-source
+      - name: Archive original Miri evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: miri-evidence-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/stage-a-miri-evidence/
+          if-no-files-found: ignore

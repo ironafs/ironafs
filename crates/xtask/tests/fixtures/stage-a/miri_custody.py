@@ -26,10 +26,11 @@ class CustodyError(ValueError):
 
 
 def utc(value):
-    if not isinstance(value, str) or not re.fullmatch(
-            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z", value):
+    if not isinstance(value, str) or not (match := re.fullmatch(
+            r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+))?Z", value)):
         raise CustodyError("invalid custody time")
-    return datetime.fromisoformat(value.removesuffix("Z") + "+00:00")
+    # Compare fractional seconds without rounding them to datetime's microseconds.
+    return datetime.fromisoformat(match[1] + "+00:00"), (match[2] or "").rstrip("0")
 
 
 def now():

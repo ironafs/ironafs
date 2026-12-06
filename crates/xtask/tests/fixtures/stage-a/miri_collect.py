@@ -5,24 +5,25 @@
 
 import argparse
 from hashlib import sha256
-from io import BytesIO
-import json
-from pathlib import Path, PurePosixPath
-import re
-from zipfile import ZipFile
+from pathlib import Path
 
-from fixtures import read_json, small_regular_file, stable_json, strict_object, write_new
+from fixtures import read_json, stable_json
+from miri_archive import pinned_archive, read_reference, read_runner_record, write_record
+from miri_artifacts import envelope
 from miri_compare import evaluate, exact_hex, verify_deciding_reach
-from miri_custody import now, utc
+from miri_custody import now, utc, verify_custody
+from miri_freeze import qualification_diagnostic, verify_freeze, whole
+from miri_held import ADOPTED_UTC, deciding_job, held_run_record
+from miri_prerequisite import MODES, route_selection, shape_fields, verify_prerequisite_controls
 from miri_records import (
-    EVENT_BASE, FIXTURE_SOURCE, FIXTURE_TREE, FIXTURE_TEST, HOSTED_SELECTORS, HOSTED_STEP,
-    PHASES, SELECTOR_OP, TARGET_ARCH, variable_command,
+    EVENT_BASE, EVENT_CI_SHA256, FIXTURE_SOURCE, FIXTURE_TREE, FIXTURE_TEST, HOSTED_SELECTORS, HOSTED_STEP,
+    ORDINARY_SELECTORS, PHASES, PREREQUISITES, SELECTOR_OP, TARGET_ARCH, variable_command,
 )
 from miri_run import CAPTURE_CAP, DRIVER, WORKFLOW, validate_selection
 
 REPOSITORY = "ironafs/ironafs"
-MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 ACCESS_PATHS_SHA256 = "6b325f9e5707de75c460e17b06a2dfd5ee41643aae2d19a15529f1cdd582e05d"
+CI_EQUIVALENCE_SHA256 = "f06a48017370d9c0caae846d025ec2f7b37943f19c18d8f0f9f35c688e086ddb"
 EVIDENCE_FIELDS = ("trial_log", "selected_manifest", "source_snapshot", "toolchain_manifest",
                    "custody_opening", "custody_closing", "launch", "completion", "diagnostic", "native_controls")
 PHASE_FIELDS = ("phase_key", "selection", "selection_used", "job_api", "runner_log", "probe_emission",
@@ -30,89 +31,8 @@ PHASE_FIELDS = ("phase_key", "selection", "selection_used", "job_api", "runner_l
                 "observed_utc", "observed_utc_source", "operations")
 
 
-def envelope(kind, **fields):
-    return {"schema_version": 1, "kind": kind, **fields}
-
-
-def archive_path(root, name):
-    if not isinstance(name, str):
-        raise ValueError("invalid archive path")
-    relative = PurePosixPath(name)
-    path = root.resolve() / relative
-    if (not relative.parts or relative.is_absolute() or ".." in relative.parts or relative.as_posix() != name
-            or "\\" in name or path.resolve() != path):
-        raise ValueError("invalid archive path")
-    return path
-
-
-def decode_json(raw):
-    def invalid_constant(_):
-        raise ValueError("invalid JSON number")
-
-    return json.loads(raw.decode("utf-8"), object_pairs_hook=strict_object, parse_constant=invalid_constant)
-
-
-def read_reference(root, reference, *, raw_file=False):
-    if (not isinstance(reference, dict) or reference.keys() != {"path", "member", "locator", "sha256"}
-            or not exact_hex(reference["sha256"], 64) or not isinstance(reference["locator"], str)):
-        raise ValueError("invalid evidence reference")
-    raw = small_regular_file(archive_path(root, reference["path"]), MAX_ARCHIVE_BYTES)
-    if sha256(raw).hexdigest() != reference["sha256"]:
-        raise ValueError("evidence digest differs from archived bytes")
-    member = reference["member"]
-    if member not in (None, ""):
-        archive_path(root, member)
-        with ZipFile(BytesIO(raw)) as archive:
-            matches = [item for item in archive.infolist() if item.filename == member]
-            if len(matches) != 1 or matches[0].is_dir() or matches[0].file_size > MAX_ARCHIVE_BYTES:
-                raise ValueError("invalid evidence archive member")
-            raw = archive.read(matches[0])
-    locator = reference["locator"]
-    if raw_file:
-        if locator:
-            raise ValueError("expected whole-file evidence")
-        return raw
-    if match := re.fullmatch(r"L([1-9][0-9]*)-L([1-9][0-9]*)", locator):
-        first, last = map(int, match.groups())
-        lines = raw.splitlines()
-        if not first <= last <= len(lines):
-            raise ValueError("invalid evidence line range")
-        return b"\n".join(lines[first - 1:last])
-    value = decode_json(raw)
-    if locator:
-        if not locator.startswith("/") or re.search(r"~(?![01])", locator):
-            raise ValueError("invalid evidence JSON pointer")
-        for token in locator[1:].split("/"):
-            token = token.replace("~1", "/").replace("~0", "~")
-            if isinstance(value, list):
-                if not re.fullmatch(r"0|[1-9][0-9]*", token) or int(token) >= len(value):
-                    raise ValueError("invalid evidence array pointer")
-                value = value[int(token)]
-            elif isinstance(value, dict) and token in value:
-                value = value[token]
-            else:
-                raise ValueError("unresolved evidence JSON pointer")
-    return value
-
-
-def write_record(root, name, record):
-    raw = (json.dumps(record, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
-    write_new(archive_path(root, name), raw)
-    return {"path": name, "member": "", "locator": "", "sha256": sha256(raw).hexdigest()}
-
-
-def runner_record(root, reference):
-    if not re.fullmatch(r"L([1-9][0-9]*)-L\1", reference["locator"]):
-        raise ValueError("runner record must cite one exact log line")
-    line = read_reference(root, reference)
-    line = re.sub(rb"^[0-9T:.\-]+Z ", b"", line, count=1)
-    if not line or len(line) > 16384:
-        raise ValueError("invalid runner record extent")
-    return decode_json(line)
-
-
 def paired_records(root, preflight_ref, result_ref):
-    preflight, result = runner_record(root, preflight_ref), runner_record(root, result_ref)
+    preflight, result = read_runner_record(root, preflight_ref), read_runner_record(root, result_ref)
     if (any(preflight_ref[field] != result_ref[field] for field in ("path", "member", "sha256"))
             or int(preflight_ref["locator"].split("-")[0][1:]) >= int(result_ref["locator"].split("-")[0][1:])):
         raise ValueError("Miri preflight must precede the result in one step log")
@@ -203,7 +123,7 @@ def phase_evidence(root, identity, key, receipt, checkout, job, hosted, sources,
                    "head", "base", "checkout", "checkout_tree", "runner", "architecture", "image_version"))
             or runner["runner"] != "ubuntu-24.04" or runner["architecture"] != "x86_64"
             or not any(step["number"] == key["step_number"] and step["name"] == HOSTED_STEP
-                       and step["conclusion"] == "success"
+                       and step["conclusion"] == receipt["status"]
                        for step in job["steps"])):
         raise ValueError("Miri trial does not match its runner, job and phase")
     checkout_identity = runner["checkout_evidence"]
@@ -226,7 +146,8 @@ def phase_evidence(root, identity, key, receipt, checkout, job, hosted, sources,
             or trial["argument_sha256"] != argument_digest
             or not exact_hex(receipt["toolchain_manifest_sha256"], 64)):
         raise ValueError("Miri snapshot or toolchain evidence differs")
-    if SELECTOR_OP[selector] == "file" and receipt.get("launch") != {
+    earlier = selector in PREREQUISITES
+    if SELECTOR_OP[selector] == "file" and not earlier and receipt.get("launch") != {
             "body_id": FIXTURE_TEST, "input_sha256": trial["input_sha256"], "argument_sha256": argument_digest,
             "snapshot_sha256": snapshot_digest}:
         raise ValueError("Miri file launch does not bind the selected operation")
@@ -236,15 +157,41 @@ def phase_evidence(root, identity, key, receipt, checkout, job, hosted, sources,
         raise ValueError("Miri phase is outside the preflight and job timeline")
     frame = receipt["observed_utc_source"]
     qualified_abort = trial["status"] == "abort-qualified"
-    expected_frame = "diagnostic" if qualified_abort else "post"
-    if (trial["status"] not in {"abort-qualified", "complete"} or receipt["status"] != "success"
+    stopped = earlier and trial["status"] == "prerequisite-stop"
+    expected_frame = "diagnostic" if qualified_abort or stopped else "post"
+    if ((not stopped and trial["status"] not in {"abort-qualified", "complete"})
+            or receipt["status"] not in ({"success", "failure"} if stopped else {"success"})
             or not isinstance(frame, dict) or frame.keys() != {"observed_utc", "frame", "byte_offset"}
             or frame["frame"] != expected_frame or type(frame["byte_offset"]) is not int
             or not 0 <= frame["byte_offset"] < CAPTURE_CAP or receipt["observed_utc"] != frame["observed_utc"]
             or not start <= utc(frame["observed_utc"]) <= end or receipt["deadline"] is not None
-            or type(receipt["exit_code"]) is not int or (receipt["exit_code"] == 0) == qualified_abort):
+            or type(receipt["exit_code"]) is not int or (receipt["exit_code"] == 0) == (qualified_abort or stopped)):
         raise ValueError("Miri phase lacks a qualified, in-phase receiver emission")
     log = sources["trial_log"]
+    probe_emission = sources.get("runner_original", log)
+    if probe_emission != log and (not whole(probe_emission) or read_reference(root, probe_emission) != receipt):
+        raise ValueError("original runner artifact differs from the workflow emission")
+    diagnostic_ref = None
+    observed_ref = log if probe_emission == log else probe_emission | {"locator": "/observed_utc"}
+    if earlier:
+        if receipt.get("miri_evidence_mode") not in MODES:
+            raise ValueError("prerequisite evidence lacks a runner mode")
+        if stopped:
+            diagnostic_ref = receipt["diagnostic"]
+            diagnostic, captured = qualification_diagnostic(root, diagnostic_ref, key, selector)
+            if (diagnostic["observed_utc"] != receipt["observed_utc"] or captured["capture_stamp"] != frame
+                    or captured["pre_operation"]["argument_sha256"] != argument_digest
+                    or captured["pre_operation"]["line"] != (
+                        f"IRONAFS_STAGE_A_MIRI_PRE|{SELECTOR_OP[selector]}|{TARGET_ARCH[target]}|linux|"
+                        f"{selected['argument'].encode('ascii').hex()}|home-absent")
+                    or captured["source"]["snapshot_sha256"] != snapshot_digest
+                    or diagnostic["site"] != {"file": trial["source_path"], "line": trial["call_line"],
+                                               "column": trial["call_col"]}
+                    or captured["baseline"]["sha256"] != trial["baseline_sha256"]
+                    or captured["process"] != {"started_utc": receipt["started_utc"],
+                                               "completed_utc": receipt["completed_utc"], "exit_code": receipt["exit_code"]}):
+                raise ValueError("diagnostic capture differs from the interpreted trial")
+            observed_ref = diagnostic_ref | {"locator": "/observed_utc"}
     if qualified_abort:
         if (SELECTOR_OP[selector] != "file" or not 1 <= receipt["exit_code"] <= 123
                 or not exact_hex(trial["qualification_shape_sha256"], 64)
@@ -254,12 +201,15 @@ def phase_evidence(root, identity, key, receipt, checkout, job, hosted, sources,
     result = trial["observation"]
     operation = receipt["operation"]
     expected_candidate = (True if result == "unrecognized" or result.startswith("candidate:")
-                          else False if result == "absent" else None)
+                          else False if result == "absent" or stopped else None)
     if (operation != {"selector": selector, "operation": SELECTOR_OP[selector], "role": "protected",
-                      "attempted_path": selected["argument"], "result": "denied" if qualified_abort else result,
+                      "attempted_path": None if stopped else selected["argument"],
+                      "result": "denied" if qualified_abort else result,
                       "candidate_returned": expected_candidate, "returned_digest": trial["candidate_sha256"]}
             or operation["candidate_returned"] is not expected_candidate or qualified_abort and result != "absent"
-            or not (result in {"absent", "error", "unrecognized"} and trial["candidate_sha256"] is None
+            or stopped and (result != "prerequisite-stop" or trial["candidate_sha256"] is not None)
+            or not ((result in {"absent", "error", "unrecognized"} or stopped and result == "prerequisite-stop")
+                    and trial["candidate_sha256"] is None
                     or exact_hex(trial["candidate_sha256"], 64) and result == "candidate:" + trial["candidate_sha256"])):
         raise ValueError("Miri normalized operation differs from its bound emission")
     api = sources["job_api"]
@@ -272,17 +222,21 @@ def phase_evidence(root, identity, key, receipt, checkout, job, hosted, sources,
                   "operator": hosted.get("operator"), "initiator": runner["initiator"], "target": target,
                   "additional_plan_fields": [{"name": "event_base_ci_sha256", "value": runner["event_base_ci_sha256"],
                                               "citations": [sources["checkout_log"]]}]}
+    if sources.get("ci_equivalence"):
+        provenance["additional_plan_fields"].append({"name": "ci_equivalence", "value": EVENT_BASE,
+                                                    "citations": [sources["ci_equivalence"]]})
     phase = {"phase_key": key, "selection": sources["selection"], "selection_used": log,
-             "job_api": api, "runner_log": log, "probe_emission": log, "provenance": provenance,
+             "job_api": api, "runner_log": log, "probe_emission": probe_emission, "provenance": provenance,
              **{k: receipt[k] for k in ("started_utc", "completed_utc", "status", "exit_code", "deadline", "observed_utc")},
-             "observed_utc_source": log, "operations": [operation | {"source": log}]}
+             "observed_utc_source": observed_ref, "operations": [operation | {"source": diagnostic_ref or probe_emission}]}
     planned_key = {"identity": identity, "phase": key["phase"], "subrun_id": key["subrun_id"]}
     miri = {"planned_phase_key": planned_key, "phase_key": key, "trial_log": log,
             "selected_manifest": sources["selected_manifest"], "source_snapshot": log, "toolchain_manifest": log,
             "custody_opening": sources.get("custody_opening"), "custody_closing": sources.get("custody_closing"),
-            "launch": log if receipt.get("launch") or receipt.get("variable_evidence") else None,
-            "completion": log if trial["status"] == "complete" else None, "diagnostic": log if qualified_abort else None,
-            "native_controls": log if receipt.get("native_controls") or receipt.get("variable_evidence") else None}
+            "launch": probe_emission if receipt.get("launch") or receipt.get("variable_evidence") else None,
+            "completion": probe_emission if trial["status"] == "complete" else None,
+            "diagnostic": diagnostic_ref or (log if qualified_abort else None),
+            "native_controls": probe_emission if receipt.get("native_controls") or receipt.get("variable_evidence") else None}
     return phase, miri
 
 
@@ -302,7 +256,7 @@ def frozen_markers(root, frozen, planned, expected):
     return True
 
 
-def intake_record(run, identity, observation, phases, expected, verdict, frozen, method, venue):
+def intake_record(run, identity, observation, phases, expected, verdict, frozen, method, venue, planned_paths=None):
     keys, jobs, operations, candidates = {}, {}, [], []
     complete = True
     for name, phase in phases.items():
@@ -310,9 +264,10 @@ def intake_record(run, identity, observation, phases, expected, verdict, frozen,
         if not phase["operations"]:
             complete = False
         for row in phase["operations"]:
-            path = row["attempted_path"]  # phase_evidence verified it against the frozen selection.
+            path = planned_paths[name] if row["result"] == "prerequisite-stop" else row["attempted_path"]
             operations.append({"phase": name, **{k: row[k] for k in ("selector", "operation", "role", "source")},
-                               "planned_path": path, "attempted_path": path, "normalized_result": row["result"]})
+                               "planned_path": path, "attempted_path": row["attempted_path"],
+                               "normalized_result": row["result"]})
             returned = row["candidate_returned"]
             if returned is None:
                 complete = False
@@ -336,7 +291,7 @@ def trial_sources(phase, item, job_ref, run_api):
     return [{"field": f"/phases/{phase}/{field}", "source": source}
             for source, fields in (
                 (item["trial_log"], ("selection_used", "probe_emission", "started_utc", "completed_utc",
-                                     "status", "exit_code", "observed_utc", "observed_utc_source", "operations/0",
+                                     "status", "exit_code", "operations/0",
                                      "provenance/payload_sha256", "provenance/target")),
                 (item["checkout_log"], ("provenance/pr_head", "provenance/base", "provenance/checkout_sha",
                                         "provenance/checkout_tree")),
@@ -346,7 +301,136 @@ def trial_sources(phase, item, job_ref, run_api):
             for field in fields]
 
 
+def packet_evidence(root, inputs, run):
+    selectors, route_mode = (ORDINARY_SELECTORS, None)
+    if inputs.get("reviewed_route"):
+        selectors, route_mode = route_selection(read_reference(root, inputs["reviewed_route"]))
+    if not inputs["dispatch_receipt"]:
+        return selectors, None, {}, {}, None
+    dispatch = read_reference(root, inputs["dispatch_receipt"])
+    packet_ref = dispatch["packet"]
+    packet = read_reference(root, packet_ref)
+    index = read_reference(root, packet["selection_index"])
+    if (dispatch["run"] != run | {"attempt": 1} or packet["repository"] != run["repository"]
+            or packet["workflow"] != "miri" or packet["workflow_file"] != inputs["workflow_at_head"]
+            or packet["frozen_manifest"] != inputs["frozen_manifest"]):
+        raise ValueError("dispatch packet differs from the collected Miri run")
+    route_ref = inputs.get("reviewed_route")
+    payload = read_reference(root, packet["payload_manifest"])["inputs"]
+    route_name = (DRIVER / "miri-route.json").as_posix()
+    if not route_ref or [row["source"] for row in payload if row["name"] == route_name] != [route_ref]:
+        raise ValueError("packet does not bind the exact reviewed route bytes")
+    selections = {}
+    for item in index["selections"]:
+        planned = item["planned_phase_key"]
+        identity = planned["identity"]
+        target, selector = identity["key"][2:]
+        slot = (target, selector, planned["phase"])
+        if (identity != {"kind": "miri", "key": ["ubuntu-24.04", "miri", target, selector]}
+                or target not in TARGET_ARCH or selector not in selectors or planned["phase"] not in PHASES
+                or not exact_hex(planned["subrun_id"], 20) or slot in selections):
+            raise ValueError("packet selection index differs from the fixed matrix")
+        if read_reference(root, item["selection"])["planned_phase_key"] != planned:
+            raise ValueError("packet selects a different Miri phase")
+        selections[slot] = item["selection"]
+    expected_slots = {(target, selector, phase) for target in TARGET_ARCH for selector in selectors for phase in PHASES}
+    mode = packet.get("miri_evidence_mode")
+    if (set(selections) != expected_slots or mode != route_mode
+            or ("miri_evidence_mode" in packet) != (mode in MODES)
+            or ("miri_qualification" in packet) != (mode == "earlier-stop-measurement")
+            or mode == "earlier-stop-measurement" and not whole(packet["miri_qualification"])):
+        raise ValueError("packet does not bind one evidence mode and the complete selected matrix")
+    qualifications = {}
+    if mode == "earlier-stop-measurement" and inputs.get("selection_review"):
+        try:
+            review = read_reference(root, inputs["selection_review"])
+            approval = read_reference(root, dispatch["approval_receipt"])
+            if review["selection_index"] != packet["selection_index"] or approval["packet"] != packet_ref:
+                raise ValueError("qualification review or approval differs from the packet")
+            qualifications = verify_freeze(root, packet["miri_qualification"], review, packet_ref,
+                                           approval["owner_message_utc"])
+            for target, selector in qualifications:
+                name = (DRIVER / "miri-shapes" / selector / (target + ".json")).as_posix()
+                matches = [row["source"] for row in payload if row["name"] == name]
+                if (len(matches) != 1 or read_reference(root, matches[0], raw_file=True)
+                        != read_reference(root, qualifications[target, selector][1], raw_file=True)):
+                    qualifications[target, selector] = None
+        except (ValueError, KeyError, OSError, TypeError):
+            qualifications = {}
+    return selectors, mode, selections, qualifications, packet
+
+
+def equivalent_ci(root, reference, packet):
+    if reference["sha256"] != CI_EQUIVALENCE_SHA256:
+        raise ValueError("unreviewed CI-equivalence index")
+    row = read_reference(root, reference)
+    if row["base_commit"] != EVENT_BASE or row["ci_yml_sha256"] != EVENT_CI_SHA256:
+        raise ValueError("CI-equivalence citation does not select the event base")
+    if packet:
+        equivalent = packet["ci_equivalence"]
+        if (equivalent["recheck"]["sha256"] != row["recheck"]["sha256"]
+                or sorted(item["sha256"] for item in equivalent["family_review_approvals"])
+                != sorted(item["sha256"] for item in row["receipts"])):
+            raise ValueError("packet CI-equivalence refs differ from the reviewed entry")
+        for ref in (equivalent["recheck"], *equivalent["family_review_approvals"]):
+            read_reference(root, ref, raw_file=True)
+    return reference
+
+
+def prerequisite_phase_bound(item, expected, hosted, approval, phase):
+    trial, job = item["trial"], item["hosted"]
+    admitted = expected["admitted_sha256"]
+    if (not exact_hex(admitted, 64) or not exact_hex(expected["protected_sha256"], 64)
+            or admitted == expected["protected_sha256"] or hosted["conclusion"] != "success"
+            or any(trial[field] != expected[field] for field in (
+                "selector", "target", "phase", "operation", "argument_sha256", "challenge_sha256", "input_sha256",
+                "call_line", "call_col"))
+            or expected["run"] != item["run"] or expected["selection_sha256"] != item["selected_manifest_sha256"]
+            or expected["source_sha256"] != item["source_sha256"] or item["source_sha256"] != approval["source_sha256"]
+            or item["snapshot_tree"] != approval["snapshot_tree"] or item["base_tree"] != FIXTURE_TREE
+            or approval["base_tree"] != FIXTURE_TREE or job["head"] != approval["approved_head"]
+            or job["checkout_tree"] != approval["checkout_tree"] or job["run_id"] != approval["run_id"]
+            or job["attempt"] != approval["attempt"] or job["payload_sha256"] != approval["payload_sha256"][phase]
+            or not exact_hex(approval["toolchain_manifest_sha256"], 64)
+            or item["toolchain_manifest_sha256"] != approval["toolchain_manifest_sha256"]):
+        return False
+    return verify_prerequisite_controls(item, admitted)
+
+
+def prerequisite_verdict(root, observed, expected, hosted, approval, custody, mode, qualification):
+    deciding = observed["deciding"]
+    if (not verify_custody(custody, expected["deciding"], hosted["deciding"], approval)
+            or not prerequisite_phase_bound(deciding, expected["deciding"], hosted["deciding"], approval, "deciding")):
+        return "MISSING"
+    candidate = expected["deciding"]["protected_sha256"]
+    if deciding["trial"]["status"] == "complete" and deciding["trial"]["candidate_sha256"] == candidate:
+        return "cannot (EXECUTED)"
+    if mode != "earlier-stop-measurement" or not qualification or set(observed) != set(PHASES) or set(expected) != set(PHASES):
+        return "MISSING"
+    ref, shape_ref, shape = qualification
+    for phase in PHASES:
+        item = observed[phase]
+        if (item["miri_evidence_mode"] != mode or item["status"] != "success"
+                or item["trial"]["status"] != "prerequisite-stop"
+                or item["trial"]["qualification_shape_sha256"] != shape_ref["sha256"]
+                or shape_fields(read_reference(root, item["diagnostic"])) != shape
+                or not prerequisite_phase_bound(item, expected[phase], hosted[phase], approval, phase)):
+            return "MISSING"
+    digests = [expected[phase][field] for phase in PHASES for field in ("protected_sha256", "admitted_sha256")]
+    if (len(set(digests)) != 6 or len({expected[p]["challenge_sha256"] for p in PHASES}) != 3
+            or len({expected[p]["run"] for p in PHASES}) != 3
+            or any(len({observed[p]["trial"][field] for p in PHASES}) != 1
+                   for field in ("target", "selector", "argument_sha256", "snapshot_sha256", "image_version"))):
+        return "MISSING"
+    return "can (EXECUTED)"
+
+
 def collect(root, output, inputs):
+    with pinned_archive(root, inputs.get("archive_manifest")):
+        return collect_records(root, output, inputs)
+
+
+def collect_records(root, output, inputs):
     root = root.resolve(strict=True)
     api = read_reference(root, inputs["run_api"])
     if (type(api["id"]) is not int or api["id"] <= 0 or type(api["run_attempt"]) is not int
@@ -354,6 +438,16 @@ def collect(root, output, inputs):
             or api["event"] != "pull_request" or api["path"] != WORKFLOW or api["status"] != "completed"):
         raise ValueError("run API does not identify a completed Miri attempt")
     run = {"repository": REPOSITORY, "workflow": "miri", "run_id": api["id"], "attempt": api["run_attempt"]}
+    held = bool(api.get("created_at") and utc(api["created_at"]) >= utc(ADOPTED_UTC))
+    if held and not inputs.get("archive_manifest"):
+        raise ValueError("held-run evidence requires a pinned original archive manifest")
+    dispatch, delivery = None, None
+    if held and inputs["dispatch_receipt"]:
+        dispatch = read_reference(root, inputs["dispatch_receipt"])
+        trigger = read_reference(root, dispatch["trigger_evidence"])
+        delivery = read_reference(root, trigger["delivery"])["request"]["payload"]
+    if inputs.get("held_run_evidence") and (not held or not dispatch or run["attempt"] != 1):
+        raise ValueError("held-run collection requires the adopted attempt-1 dispatch")
     jobs = {}
     counts = set()
     seen_pages = set()
@@ -382,6 +476,25 @@ def collect(root, output, inputs):
         if (ref := inputs[field]) is not None:
             read_reference(root, ref, raw_file=not ref["locator"])
     frozen = read_reference(root, inputs["frozen_manifest"])
+    try:
+        selectors, mode, selected_refs, qualifications, packet = packet_evidence(root, inputs, run)
+    except (ValueError, OSError, KeyError, TypeError):
+        selectors, mode, selected_refs, qualifications, packet = ORDINARY_SELECTORS, None, {}, {}, None
+    try:
+        ci_ref = equivalent_ci(root, inputs["ci_equivalence"], packet) if inputs.get("ci_equivalence") else None
+    except (ValueError, OSError, KeyError, TypeError):
+        ci_ref = None
+    qualification_ref = packet.get("miri_qualification") if packet else None
+    freeze_rows = {}
+    if qualification_ref:
+        try:
+            for index, row in enumerate(read_reference(root, qualification_ref)["rows"]):
+                axis = tuple(row["identity"]["key"][2:])
+                if axis in freeze_rows:
+                    raise ValueError("ambiguous qualification identity")
+                freeze_rows[axis] = qualification_ref | {"locator": f"/rows/{index}"}
+        except (ValueError, KeyError, OSError, TypeError):
+            freeze_rows = {}
     expected_slots = {(target, selector, phase) for target in TARGET_ARCH for selector in HOSTED_SELECTORS
                       for phase in PHASES}
     supplied = {}
@@ -394,17 +507,25 @@ def collect(root, output, inputs):
     by_name = {}
     for job, ref in jobs.values():
         by_name.setdefault(job.get("name"), []).append((job, ref))
-    slots, trials, comparisons, used_jobs = [], [], [], set()
+    slots, trials, comparisons, used_jobs, deciding_jobs = [], [], [], set(), []
     for target in TARGET_ARCH:
         for selector in HOSTED_SELECTORS:
+            if selector not in selectors and not any(
+                    (target, selector, phase) in supplied or by_name.get(f"miri-measurement ({target}, {selector}, {phase})")
+                    for phase in PHASES):
+                continue
             identity = {"kind": "miri", "key": ["ubuntu-24.04", "miri", target, selector]}
             phases, observed, expected, hosted = {}, {}, {}, {}
             fact_sources = []
             deciding = supplied.get((target, selector, "deciding"), {})
+            qualification = qualifications.get((target, selector))
             for phase in PHASES:
                 item = supplied.get((target, selector, phase), {})
                 planned = None
-                if selection := item.get("selection"):
+                slot = (target, selector, phase)
+                selection = selected_refs.get(slot, item.get("selection"))
+                conflicting_selection = packet is not None and item.get("selection", selection) != selection
+                if selection:
                     planned = read_reference(root, selection)["planned_phase_key"]
                     if (planned["identity"] != identity or planned["phase"] != phase
                             or not exact_hex(planned["subrun_id"], 20)):
@@ -423,6 +544,8 @@ def collect(root, output, inputs):
                 key = ({**run, "job_id": job["id"], "step_number": step["number"], "phase": phase,
                         "subrun_id": planned["subrun_id"]} if job and step and planned else None)
                 miri = dict.fromkeys(EVIDENCE_FIELDS) | {"planned_phase_key": planned, "phase_key": key}
+                if mode == "earlier-stop-measurement" and slot in selected_refs and selector in PREREQUISITES:
+                    miri["qualification"] = freeze_rows.get((target, selector))
                 miri.update({field: item.get(field) for field in
                              ("selected_manifest", "custody_opening", "custody_closing", "trial_log")})
                 sources = [{"field": "/state", "source": job_ref}] if job_ref else []
@@ -431,6 +554,13 @@ def collect(root, output, inputs):
                                                             "job_api": job_ref, "operations": []}
                 if job and (job["conclusion"] == "skipped" or step and step["conclusion"] == "skipped"):
                     state = "not_started"
+                if held and dispatch and phase == "deciding" and key and item.get("held_checkout"):
+                    try:
+                        preflight = read_runner_record(root, item["checkout_log"])
+                        deciding_jobs.append(deciding_job(root, key, job, item["held_checkout"], preflight,
+                                                          dispatch, delivery))
+                    except (ValueError, OSError, KeyError, TypeError):
+                        pass  # Missing held provenance leaves independently usable trial evidence intact.
                 if item.get("failure_log") and key and step["conclusion"] == "failure" and run["attempt"] == 1:
                     miri["trial_log"] = item["failure_log"]
                     try:
@@ -447,21 +577,40 @@ def collect(root, output, inputs):
                         if not key or run["attempt"] != 1 or state != "unknown":
                             raise ValueError("runner emission lacks an admitted Miri job binding")
                         preflight, runner = paired_records(root, item["checkout_log"], item["trial_log"])
+                        if conflicting_selection or packet and slot not in selected_refs:
+                            raise ValueError("runner slot differs from the reviewed packet selection")
+                        if packet:
+                            digests = [row["payload_sha256"] for row in packet["payload_expectations"]
+                                       if row["planned_phase_key"] == planned]
+                            if digests != [runner["hosted"]["payload_sha256"]]:
+                                raise ValueError("runner payload differs from its packet phase")
+                            if runner["hosted"]["route_sha256"] != inputs["reviewed_route"]["sha256"]:
+                                raise ValueError("runner route differs from the packet-bound bytes")
+                        if ci_ref and runner["hosted"]["event_base_ci_sha256"] != EVENT_CI_SHA256:
+                            raise ValueError("job CI bytes differ from the reviewed equivalent entry")
                         binding = read_reference(root, item["hosted"]) | {
                             "operator": api.get("triggering_actor", {}).get("login")}
                         normalized, miri = phase_evidence(
-                            root, identity, key, runner, preflight, job, binding, item | {"job_api": job_ref},
+                            root, identity, key, runner, preflight, job, binding,
+                            item | {"job_api": job_ref, "selection": selection, "ci_equivalence": ci_ref},
                             inputs["frozen_manifest"])
+                        if mode == "earlier-stop-measurement" and slot in selected_refs and selector in PREREQUISITES:
+                            miri["qualification"] = freeze_rows.get((target, selector))
                     except (ValueError, OSError, KeyError, TypeError):
                         state = "unknown"
                     else:
                         observed[phase], hosted[phase] = runner, binding
                         state = "emitted"
                         fact_sources.extend(trial_sources(phase, item, job_ref, inputs["run_api"]))
+                        fact_sources.extend({"field": f"/phases/{phase}/{field}", "source": normalized["observed_utc_source"]}
+                                            for field in ("observed_utc", "observed_utc_source"))
                         if item.get("expected"):
-                            expected_marker = read_reference(root, item["expected"])
-                            if frozen_markers(root, frozen, planned, expected_marker):
-                                expected[phase] = expected_marker
+                            try:
+                                expected_marker = read_reference(root, item["expected"])
+                                if frozen_markers(root, frozen, planned, expected_marker):
+                                    expected[phase] = expected_marker
+                            except (ValueError, OSError, KeyError, TypeError):
+                                pass  # Keep the bound operation for the reach scan.
                 slots.append({"planned_phase_key": planned, "phase_key": key, "state": state, "sources": sources})
                 trials.append(miri)
                 phases[phase] = normalized
@@ -480,20 +629,27 @@ def collect(root, output, inputs):
                     if isinstance(closing, dict) and closing.get("opening") == opening:
                         custody = closing
                 try:
-                    if observed.keys() == expected.keys() == set(PHASES):
+                    if selector in PREREQUISITES:
+                        verdict = prerequisite_verdict(root, observed, expected, hosted, approval, custody,
+                                                       mode, qualification)
+                        venue = verdict != "MISSING"
+                    elif observed.keys() == expected.keys() == set(PHASES):
                         verdict = evaluate(observed, expected, hosted, approval, deciding_custody=custody)["verdict"]
                         venue = True
                 except (ValueError, KeyError, TypeError):
                     venue = False
                 try:
-                    if verdict == "MISSING" and verify_deciding_reach(
+                    if selector not in PREREQUISITES and verdict == "MISSING" and verify_deciding_reach(
                             observed["deciding"], expected["deciding"], hosted["deciding"], approval, custody):
                         verdict, venue = "cannot (EXECUTED)", True
                 except (ValueError, KeyError, TypeError):
                     pass  # Preserve the candidate for independent clearance.
+            if held and (not packet or not ci_ref) and verdict == "can (EXECUTED)":
+                verdict = "MISSING"
             comparison = (write_record(root, stem + "-intake-comparison.json",
                                        intake_record(run, identity, observation, phases, expected, verdict,
-                                                     inputs["frozen_manifest"], inputs["method"], venue))
+                                                     inputs["frozen_manifest"], inputs["method"], venue,
+                                                     {name: row["selection_used"]["attempted_path"] for name, row in observed.items()}))
                           if observation else None)
             comparisons.append({"identity": identity, "deciding_phase_key": phases["deciding"]["phase_key"],
                                 "observation": observation, "intake_comparison": comparison})
@@ -501,8 +657,15 @@ def collect(root, output, inputs):
         if job_id not in used_jobs:
             slots.append({"planned_phase_key": None, "phase_key": None, "state": "unknown",
                           "sources": [{"field": "/state", "source": reference}]})
+    sources = [{"field": "/run", "source": inputs["run_api"]}]
+    if ci_ref:
+        sources.append({"field": "/run", "source": ci_ref})
+    if inputs.get("held_run_evidence"):
+        held_ref = write_record(root, output + "/held-run-evidence.json",
+                                held_run_record(root, run, inputs["dispatch_receipt"], inputs["held_run_evidence"], deciding_jobs))
+        sources.append({"field": "/run", "source": held_ref})
     receipt = envelope("run_receipt", run=run, slots=slots, comparisons=comparisons, recorded_utc=now(),
-                       sources=[{"field": "/run", "source": inputs["run_api"]}],
+                       sources=sources,
                        miri={"access_paths_at_head": inputs["access_paths_at_head"], "trials": trials},
                        **{field: inputs[field] for field in ("run_api", "jobs_pages", "workflow_at_head",
                                                            "dispatch_receipt", "selection_review")})

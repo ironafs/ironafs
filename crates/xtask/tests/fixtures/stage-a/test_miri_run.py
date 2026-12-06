@@ -29,7 +29,10 @@ class MiriRunnerTests(unittest.TestCase):
         self.assertIn(f"github.event.pull_request.base.sha == '{BASE}'".encode(), active)
         self.assertIn(b"ref: ${{ github.event.pull_request.base.sha }}", active)
         self.assertIn(f"ref: {miri_run.FIXTURE_SOURCE}".encode(), active)
-        self.assertIn(b"selector: [credential-variable, service-variable, credential-file, private-file]", active)
+        for selectors in (b'["home-relative","service-socket"]', b'["credential-file","private-file"]',
+                          b'["credential-variable","service-variable"]',
+                          b'["credential-variable","service-variable","credential-file","private-file"]'):
+            self.assertIn(selectors, active)
         self.assertNotIn(b"needs:", active)
 
     def test_receiver_stamps_only_the_unique_operation_frame_at_its_byte_offset(self):

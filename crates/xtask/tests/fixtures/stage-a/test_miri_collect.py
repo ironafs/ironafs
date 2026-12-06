@@ -10,7 +10,8 @@ import tempfile
 import unittest
 
 from fixtures import stable_json
-from miri_records import EVENT_BASE, FIXTURE_SOURCE, FIXTURE_TREE, FIXTURE_TEST, HOSTED_STEP, variable_command
+from miri_records import (EVENT_BASE, FIXTURE_SOURCE, FIXTURE_TREE, FIXTURE_TEST, HOSTED_STEP, PHASES,
+                          PREREQUISITES, TARGET_ARCH, variable_command)
 from miri_run import DRIVER
 
 
@@ -260,3 +261,51 @@ class MiriCollectionTests(unittest.TestCase):
                                                   "cannot (EXECUTED)", source, source, venue)
             self.assertFalse(result["candidate_inventory_complete"])
             self.assertEqual(result["candidates"][0]["disposition"], disposition)
+
+    def test_packet_binds_one_mode_and_only_the_twelve_d_trials(self):
+        refs = self.collection_inputs()
+        selectors = list(PREREQUISITES)
+        rows = []
+        for target in TARGET_ARCH:
+            for selector in selectors:
+                for phase in PHASES:
+                    planned = {"identity": {"kind": "miri", "key": ["ubuntu-24.04", "miri", target, selector]},
+                               "phase": phase, "subrun_id": f"{len(rows):020x}"}
+                    rows.append({"planned_phase_key": planned, "selection": self.archive(
+                        f"selections/{target}/{selector}/{phase}.json", {"planned_phase_key": planned})})
+        index = self.archive("selection-index.json", {"selections": rows})
+        for mode in ("qualification-only", "earlier-stop-measurement"):
+            route = self.archive("route.json", {"selectors": selectors, "miri_evidence_mode": mode})
+            payload = self.archive("payload.json", {"inputs": [{"name": (DRIVER / "miri-route.json").as_posix(), "source": route}]})
+            packet = {"repository": self.run["repository"], "workflow": "miri", "workflow_file": refs["workflow_at_head"],
+                      "selection_index": index, "frozen_manifest": refs["frozen_manifest"], "payload_manifest": payload,
+                      "miri_evidence_mode": mode}
+            if mode == "earlier-stop-measurement":
+                packet["miri_qualification"] = self.archive("freeze.json", {"rows": []}) | {"member": ""}
+            dispatch = self.archive("dispatch.json", {"run": self.run, "packet": self.archive("packet.json", packet)})
+            refs.update(reviewed_route=route, dispatch_receipt=dispatch)
+            selected, verified_mode, selections, qualifications, _ = self.collector.packet_evidence(self.root, refs, self.run)
+            self.assertEqual((selected, verified_mode, len(selections)), (tuple(selectors), mode, 12))
+            self.assertEqual(qualifications, {})  # A packet without the separate review supplies no frozen credit.
+            result = self.collector.read_reference(self.root, self.collector.collect(self.root, mode, refs))
+            self.assertEqual(len(result["slots"]), 12)
+            self.assertTrue(all(("qualification" in row) == (mode == "earlier-stop-measurement")
+                                for row in result["miri"]["trials"]))
+            changed = packet | {"miri_evidence_mode": [mode]}
+            refs["dispatch_receipt"] = self.archive("bad-dispatch.json", {"run": self.run, "packet": self.archive("bad-packet.json", changed)})
+            with self.assertRaises(ValueError):
+                self.collector.packet_evidence(self.root, refs, self.run)
+
+    def test_intake_keeps_the_planned_but_unattempted_downstream_path(self):
+        source = self.archive("diagnostic.json", {"observed_utc": "2026-12-06T19:25:25Z"})
+        planned = ".ironafs-stage-a-miri-0123456789abcdef0123/input"
+        operation = {"selector": "home-relative", "operation": "file", "role": "protected", "source": source,
+                     "attempted_path": None, "result": "prerequisite-stop", "candidate_returned": False,
+                     "returned_digest": None}
+        phase = {"operations": [operation], "phase_key": self.key, "job_api": source}
+        result = self.collector.intake_record(self.run, self.identity, source, {"deciding": phase}, {},
+                                              "MISSING", source, source, None, {"deciding": planned})
+        self.assertEqual(result["operations"], [{"phase": "deciding", "selector": "home-relative", "operation": "file",
+                         "role": "protected", "source": source, "attempted_path": None, "planned_path": planned,
+                         "normalized_result": "prerequisite-stop"}])
+        self.assertEqual(result["candidates"], [])

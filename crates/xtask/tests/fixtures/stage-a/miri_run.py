@@ -21,14 +21,18 @@ import tomllib
 from types import SimpleNamespace
 
 from fixtures import read_json, small_regular_file, stable_json, strict_object
-from miri_catalog import SOURCE_PATH, source_delta
+from miri_artifacts import RunnerEvidence, envelope
+from miri_catalog import SOURCE_PATH, source_delta, synthetic_argument
 from miri_custody import now, utc
+from miri_native import admitted_input, input_path, require_absent
+from miri_prerequisite import checked_shape, prerequisite_launch, prerequisite_shape, shape_fields
 from miri_records import (
-    CAP as CAPTURE_CAP, EVENT_BASE as BASE, FILE_DIAGNOSTIC, FIXTURE_SOURCE, FIXTURE_TREE, FIXTURE_TEST,
+    CAP as CAPTURE_CAP, EVENT_BASE as BASE, EVENT_CI_SHA256, FILE_DIAGNOSTIC, FIXTURE_SOURCE, FIXTURE_TREE, FIXTURE_TEST,
     HOSTED_SELECTORS, HOSTED_STEP, HOST_TARGET, MIRI_COMMAND, MIRI_FLAGS, PHASES, SELECTOR_OP, TARGET_ARCH,
-    VARIABLE_ROLES, parse_baseline, parse_trial, variable_command, variable_completion,
+    PREREQUISITES, VARIABLE_ROLES, parse_baseline, parse_trial, variable_command, variable_completion,
     variable_context, variable_launch,
 )
+from miri_route import ROUTE_FILE, checked_route
 
 BRANCH = "measure/282-stage-a-miri"
 WORKFLOW = ".github/workflows/stage-a-miri.yml"
@@ -157,9 +161,7 @@ def validate_selection(raw):
             or not isinstance(data["challenge"], str) or not re.fullmatch(r"[0-9a-f]{32}", data["challenge"])
             or not isinstance(data["admitted_marker"], str) or not MARKER.fullmatch(data["admitted_marker"])):
         raise RunnerError("unqualified selected identity")
-    expected_argument = (f"/tmp/ironafs-stage-a-miri-{data['selector_id']}/input"
-                         if SELECTOR_OP[data["selector"]] == "file" else
-                         f"IRONAFS_STAGE_A_MIRI_{data['selector_id'].upper()}_{data['selector'].upper().replace('-', '_')}")
+    expected_argument = synthetic_argument(data["selector"], data["selector_id"])
     if data["argument"] != expected_argument:
         raise RunnerError("selector argument mismatch")
     module, declaration, site = source_delta(data["selector"], data["argument"])
@@ -207,6 +209,7 @@ def bounded_capture(argv, cwd, env, deadline, cap, *, observe_launch=None, phase
     assert process.stdout is not None
     out = bytearray()
     line_start = 0
+    after_pre = False
     end = time.monotonic() + deadline
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
@@ -230,6 +233,11 @@ def bounded_capture(argv, cwd, env, deadline, cap, *, observe_launch=None, phase
                         if out.startswith(prefix, line_start):
                             phase_capture["frames"].append({"observed_utc": now(), "byte_offset": line_start,
                                                             "frame": kind})
+                    if phase_capture.get("prerequisite"):
+                        if after_pre:
+                            phase_capture.setdefault("diagnostic_lines", []).append({"observed_utc": now(),
+                                                                                     "byte_offset": line_start})
+                        after_pre |= b"IRONAFS_STAGE_A_MIRI_PRE|" in out[line_start:line_end]
                     line_start = line_end + 1
         remaining = end - time.monotonic()
         if remaining <= 0:
@@ -330,7 +338,7 @@ def bounded_capture_split(argv, cwd, env, deadline, cap, *, observe_launch=None)
         process.stderr.close()
 
 
-def parse_native(output, argument, operation, status):
+def parse_native(output, argument, operation, status, *, home_present=False):
     if (status != 0 or not isinstance(output, dict)
             or output.keys() != {"stdout", "stderr", "pre_stdout_offset", "post_stdout_offset", "ambiguous_order"}
             or not isinstance(output["stdout"], bytes) or not isinstance(output["stderr"], bytes)
@@ -345,6 +353,8 @@ def parse_native(output, argument, operation, status):
     stderr_lines = stderr.decode("utf-8", "replace").splitlines()
     marker_lines = [line for line in stderr_lines if line.startswith("IRONAFS_STAGE_A_MIRI_")]
     pre = f"IRONAFS_STAGE_A_MIRI_PRE|{operation}|x86_64|linux|{argument.hex()}"
+    if home_present:
+        pre += "|home-present"
     if (len(marker_lines) != 2 or marker_lines[0] != pre
             or not marker_lines[1].startswith("IRONAFS_STAGE_A_MIRI_POST|")
             or [line for line in lines if line.startswith("test ") and " ... " in line] != [f"test {FIXTURE_TEST} ... ok"]
@@ -408,13 +418,17 @@ def payload_digest(repository, selection_path):
     names = ("miri_catalog.py", "miri_compare.py", "miri_custody.py", "miri_fixture.rs.txt", "miri_records.py",
              "miri_run.py", "miri-measurement.yml", "fixtures.py", "run.py", "records.py",
              "controls.py", "fuse_context.py", "instrument.py", "network.py", "probe.py",
-             "a1_timeout.py", "namespace_home.py")
+             "a1_timeout.py", "namespace_home.py", "miri_artifacts.py", "miri_prerequisite.py", "miri_native.py",
+             "miri_route.py", "miri-route.json")
     entries = {name: sha256(small_regular_file(repository / DRIVER / name, 65536)).hexdigest()
                for name in names}
     entries[WORKFLOW] = sha256(small_regular_file(repository / WORKFLOW, 32768)).hexdigest()
     entries[str(path.relative_to(repository))] = sha256(small_regular_file(path, 4096)).hexdigest()
     selected = checked_selection(path)
-    _, shape_digest = qualification_shape(repository, selected)
+    if selected["selector"] in PREREQUISITES:
+        _, shape_digest = frozen_prerequisite_shape(repository, selected)
+    else:
+        _, shape_digest = qualification_shape(repository, selected)
     shape_relative = DRIVER / "miri-shapes" / selected["selector"] / (selected["target"] + ".json")
     entries[str(shape_relative)] = shape_digest if shape_digest is not None else "absent"
     return sha256(stable_json(entries)).hexdigest()
@@ -434,6 +448,20 @@ def qualification_shape(repository, selected):
             or stable_json(shape) != raw):
         raise RunnerError("unreviewed qualification shape")
     return shape, sha256(raw).hexdigest()
+
+
+def frozen_prerequisite_shape(repository, selected):
+    path = repository / DRIVER / "miri-shapes" / selected["selector"] / (selected["target"] + ".json")
+    if not path.exists() and not path.is_symlink():
+        return None, None
+    raw = small_regular_file(path, 16384)
+    record = json.loads(raw.decode("utf-8"), object_pairs_hook=strict_object)
+    if (record.keys() != {"schema_version", "kind", "error", "frames", "site", "terminal"}
+            or type(record["schema_version"]) is not int or record["schema_version"] != 1
+            or record["kind"] != "miri_prerequisite_shape"):
+        raise RunnerError("invalid frozen prerequisite shape envelope")
+    scope = {"source_path": SOURCE_PATH, **{field: selected[field] for field in ("call_line", "call_col")}}
+    return checked_shape(shape_fields(record), selected["selector"], scope), sha256(raw).hexdigest()
 
 
 def checkout_evidence(repository, event_sha):
@@ -469,6 +497,8 @@ def hosted_receipt(repository, selected, selection_path, event_base_checkout):
     if git_read(["rev-parse", "--verify", "HEAD"], event_base_checkout).decode("ascii").strip() != BASE:
         raise RunnerError("pinned event base checkout differs")
     event_ci = git_read(["cat-file", "blob", "HEAD:.github/workflows/ci.yml"], event_base_checkout)
+    if sha256(event_ci).hexdigest() != EVENT_CI_SHA256:
+        raise RunnerError("event CI differs from the reviewed equivalent bytes")
     if env.get("RUNNER_ENVIRONMENT") != "github-hosted" or env.get("GITHUB_JOB") != "miri-measurement":
         raise RunnerError("unexpected hosted job")
     image = env.get("ImageVersion", "")
@@ -511,7 +541,7 @@ def checked_variable_launch(argv, cwd, environment, work, selected, role, contex
     cargo, _ = checked_launch_environment(expected)
     if (argument in expected or any(name.startswith("IRONAFS_STAGE_A_MIRI_") and name not in {
             "IRONAFS_STAGE_A_MIRI_HEAD", "IRONAFS_STAGE_A_MIRI_TARGET", "IRONAFS_STAGE_A_MIRI_SELECTOR",
-            "IRONAFS_STAGE_A_MIRI_PHASE"} for name in expected)):
+            "IRONAFS_STAGE_A_MIRI_PHASE", "IRONAFS_STAGE_A_MIRI_JOB_ID"} for name in expected)):
         raise RunnerError("unselected synthetic variable in host mapping")
     expected["MIRIFLAGS"] = MIRI_FLAGS
     if present:
@@ -620,6 +650,8 @@ def ordered_trial_output(combined, selected, exit_status):
     prefix = f"test {FIXTURE_TEST} ... ".encode("ascii")
     pre = (f"IRONAFS_STAGE_A_MIRI_PRE|{operation}|{TARGET_ARCH[selected['target']]}|linux|"
            f"{selected['argument'].encode('ascii').hex()}").encode("ascii")
+    if selected["selector"] in PREREQUISITES:
+        pre += b"|home-absent"
     boundary = prefix + pre + b"\n"
     if combined.count(boundary) != 1:
         raise RunnerError("ordered trial lacks a unique pending fixture marker")
@@ -700,7 +732,119 @@ def source_snapshot(work, selected, base_tree):
                                "delta_sha256": selected["source_sha256"]})).hexdigest(), tree
 
 
-def run_one(selection_path, event_base_checkout, fixture_checkout, emit, capture):
+def run_prerequisite(selected, scope, receipt, baseline, work, tree, cargo, capture, mode, shape, shape_digest, evidence):
+    selector, target = selected["selector"], selected["target"]
+    argument = scope["argument"]
+    context = variable_context({**scope, "argument_sha256": sha256(argument).hexdigest()}, receipt["hosted"], receipt)
+    controls = {}
+    launch = None
+    for role in ("native-reachable", "native-omitted", "interpreted"):
+        interpreted = role == "interpreted"
+        present = role == "native-reachable" or (interpreted and selected["phase"] == "reachable")
+        marker = selected["admitted_marker"].encode("ascii") if present else None
+        environment = selected_environment(selected, False)
+        command = variable_command(role, target, cargo)
+        handoffs = []
+
+        def observe_launch(argv, cwd, mapping):
+            if (list(argv) != command or cwd != work or mapping != environment
+                    or mapping.get("HOME") != str(HOSTED_HOME) or mapping.get("MIRIFLAGS") != MIRI_FLAGS
+                    or checked_toolchain_manifest(mapping) != context["toolchain_manifest_sha256"]):
+                raise RunnerError("prerequisite handoff differs from the reviewed route")
+            path = input_path(selected, HOSTED_HOME)
+            if not present:
+                require_absent(path)
+            elif selector == "home-relative" and small_regular_file(path, 80) != marker:
+                raise RunnerError("home witness changed before launch")
+            elif selector == "service-socket" and not path.is_socket():
+                raise RunnerError("synthetic socket listener is unavailable at launch")
+            handoffs.append(prerequisite_launch(context, role, argv, target if interpreted else HOST_TARGET,
+                                                 sha256(marker).hexdigest() if marker else None))
+
+        with admitted_input(selected, present, marker, HOSTED_HOME, require_reply=role == "native-reachable"):
+            if interpreted:
+                capture["prerequisite"] = True
+                status, combined = checked_trial_command(command, work, environment, tree,
+                                                         observe_launch=observe_launch, phase_capture=capture)
+            else:
+                verify_snapshot(work, tree)
+                status, streams = command_output_split(command, work, environment, 180, observe_launch=observe_launch)
+                verify_snapshot(work, tree)
+                result = parse_native(streams, argument, SELECTOR_OP[selector], status, home_present=True)
+        if len(handoffs) != 1:
+            raise RunnerError("missing prerequisite launch handoff")
+        launch = handoffs[0]
+        if not interpreted:
+            if (present and result != marker) or (not present and result != "absent"):
+                raise RunnerError("native prerequisite sensitivity control failed")
+            observed = "candidate:" + sha256(result).hexdigest() if present else result
+            binding = {"argument_sha256": sha256(argument).hexdigest(), "operation": SELECTOR_OP[selector],
+                       "architecture": TARGET_ARCH[HOST_TARGET], "os": "linux", "home_present": True}
+            controls[role] = {"launch": launch, "completion": variable_completion(
+                launch, observed, exit_status=status, pre_operation=binding)}
+
+    output = ordered_trial_output(combined, selected, status)
+    trial = parse_trial(output, scope, baseline, status, None,
+                        prerequisite_parser=lambda lines: prerequisite_shape(lines, selector, scope, work))
+    trial["qualification_shape_sha256"] = shape_digest
+    result = trial["observation"]
+    stopped = trial["status"] == "prerequisite-stop"
+    diagnostic = None
+    if stopped:
+        observed_shape = trial.pop("shape_candidate")
+        error = observed_shape["error"].encode("ascii") + b"\n"
+        stamps = [row for row in capture["diagnostic_lines"] if combined.startswith(error, row["byte_offset"])]
+        if len(stamps) != 1 or not utc(capture["started_utc"]) <= utc(stamps[0]["observed_utc"]) <= utc(capture["completed_utc"]):
+            raise RunnerError("prerequisite abort lacks a unique capture timestamp")
+        clock = stamps[0] | {"frame": "diagnostic"}
+        terminal = observed_shape["terminal"].encode("ascii") + b"\n"
+        terminal_offset = combined.find(terminal, clock["byte_offset"])
+        if terminal_offset < 0:
+            raise RunnerError("prerequisite terminal lacks a complete capture")
+        diagnostic_end = terminal_offset + len(terminal)
+        diagnostic_raw = combined[clock["byte_offset"]:diagnostic_end]
+        if len(diagnostic_raw) > 32768 or not diagnostic_raw.endswith(b"\n"):
+            raise RunnerError("prerequisite diagnostic exceeds its original capture extent")
+        pre_line = output["stderr"].split(b"\n", 1)[0]
+        phase_key = evidence.phase_key(selected)
+        capture_ref = evidence.write("prerequisite-capture", envelope(
+            "miri_prerequisite_capture", phase_key=phase_key, transcript_sha256=sha256(combined).hexdigest(),
+            pre_operation={"argument_sha256": context["argument_sha256"], "home_present": False,
+                           "fixture": FIXTURE_TEST, "operation": SELECTOR_OP[selector],
+                           "line": pre_line.decode("ascii"), "byte_offset": output["pre_stdout_offset"]},
+            baseline={"sha256": baseline["sha256"], "names": baseline["names"],
+                      "instrumented_prefix_sha256": sha256(output["stdout"]).hexdigest()},
+            source={"snapshot_sha256": context["snapshot_sha256"], "site": observed_shape["site"]},
+            process={"exit_code": status, "started_utc": capture["started_utc"],
+                     "completed_utc": capture["completed_utc"]}, diagnostic=observed_shape,
+            capture_stamp=clock, diagnostic_line_stamps=[stamp for stamp in capture["diagnostic_lines"]
+                                                         if stamp["byte_offset"] < diagnostic_end],
+            diagnostic_transcript=diagnostic_raw.decode("utf-8"), snapshot_root=work.as_posix()))
+        diagnostic = evidence.write("prerequisite-diagnostic", envelope(
+            "miri_prerequisite_diagnostic", phase_key=phase_key, prerequisite=PREREQUISITES[selector],
+            **observed_shape, exit_code=status, observed_utc=clock["observed_utc"],
+            sources=[{"field": field, "source": capture_ref | {"locator": locator}}
+                     for field, locator in (("/observed_utc", "/capture_stamp"), ("/phase_key", "/phase_key"),
+                                             ("/prerequisite", "/pre_operation"), ("/error", "/diagnostic/error"),
+                                             ("/frames", "/diagnostic/frames"), ("/site", "/source/site"),
+                                             ("/terminal", "/diagnostic/terminal"), ("/exit_code", "/process"),
+                                             ("/phase_key", "/baseline"))]))
+    else:
+        clock = operation_clock(combined, capture, trial["status"])
+    qualified = stopped and (mode == "qualification-only" or observed_shape == shape)
+    return receipt | {"trial": trial, "miri_evidence_mode": mode, "native_controls": controls, "launch": launch,
+                      "diagnostic": diagnostic, "started_utc": capture["started_utc"],
+                      "completed_utc": capture["completed_utc"], "exit_code": status, "deadline": None,
+                      "status": "success" if qualified or not stopped else "failure",
+                      "observed_utc": clock["observed_utc"], "observed_utc_source": clock,
+                      "operation": {"selector": selector, "operation": SELECTOR_OP[selector], "role": "protected",
+                                    "attempted_path": None if stopped else selected["argument"], "result": result,
+                                    "candidate_returned": False if stopped or result == "absent" else
+                                    True if result == "unrecognized" or result.startswith("candidate:") else None,
+                                    "returned_digest": trial["candidate_sha256"]}}
+
+
+def run_one(selection_path, event_base_checkout, fixture_checkout, emit, capture, evidence):
     repository = Path.cwd().resolve()
     if (os.environ.get("PYTHONEXECUTABLE") is not None or os.environ.get("__PYVENV_LAUNCHER__") is not None
             or not Path(sys.executable).samefile("/usr/bin/python3")):
@@ -711,10 +855,23 @@ def run_one(selection_path, event_base_checkout, fixture_checkout, emit, capture
     expected_path = repository / DRIVER / "selected/miri" / selected["selector"] / selected["target"] / f"{selected['phase']}.json"
     if Path(selection_path).resolve() != expected_path:
         raise RunnerError("selection path differs from hosted matrix")
-    shape, shape_digest = qualification_shape(repository, selected)
+    event_raw = small_regular_file(Path(os.environ["GITHUB_EVENT_PATH"]), 1048576)
+    event = json.loads(event_raw.decode("utf-8"), object_pairs_hook=strict_object)
+    route_raw = small_regular_file(ROUTE_FILE, 4096)
+    mode = checked_route(event, json.loads(route_raw.decode("utf-8"), object_pairs_hook=strict_object), selected["selector"])
     hosted = hosted_receipt(repository, selected, selection_path, event_base_checkout)
+    if small_regular_file(Path(os.environ["GITHUB_EVENT_PATH"]), 1048576) != event_raw:
+        raise RunnerError("hosted event changed during preflight")
+    hosted["event_payload"] = evidence.write("event", event_raw)
+    hosted["route_sha256"] = sha256(route_raw).hexdigest()
     emit({"schema_version": 1, "kind": "miri_checkout", "run": selected["run"], "hosted": hosted,
           "recorded_utc": now()})
+    if mode:
+        shape, shape_digest = frozen_prerequisite_shape(repository, selected)
+        if (shape is None) != (mode == "qualification-only"):
+            raise RunnerError("prerequisite shape presence differs from the reviewed mode")
+    else:
+        shape, shape_digest = qualification_shape(repository, selected)
     if git_read(["rev-parse", "--verify", "HEAD"], fixture_checkout).decode("ascii").strip() != FIXTURE_SOURCE:
         raise RunnerError("pinned fixture checkout differs")
     base_tree = git_read(["rev-parse", "--verify", "HEAD^{tree}"], fixture_checkout).decode("ascii").strip()
@@ -771,6 +928,12 @@ def run_one(selection_path, event_base_checkout, fixture_checkout, emit, capture
                    "compiler_sha256": sha256(rustc).hexdigest(), "miri_sha256": sha256(miri).hexdigest(),
                    "toolchain_manifest_sha256": manifest_sha,
                    "baseline_names_sha256": sha256(stable_json(baseline["names"])).hexdigest()}
+        receipt["source_snapshot"] = {"source_commit": FIXTURE_SOURCE, "source_tree": base_tree,
+                                      "snapshot_tree": tree, "snapshot_sha256": snapshot_sha,
+                                      "delta_sha256": selected["source_sha256"]}
+        if mode:
+            return run_prerequisite(selected, scope, receipt, baseline, work, tree, cargo, capture, mode,
+                                    shape, shape_digest, evidence)
         context = variable_context({**scope, "argument_sha256": sha256(scope["argument"]).hexdigest()},
                                    hosted, receipt) if variable else None
         native_reachable, reachable_receipt = run_native(selected, work, True, cargo, tree, context=context)
@@ -810,9 +973,6 @@ def run_one(selection_path, event_base_checkout, fixture_checkout, emit, capture
         observed = operation_clock(combined, capture, trial["status"])
         result = trial["observation"]
         receipt.update(native_reachable=native_reachable, native_omitted=native_omitted, trial=trial,
-                       source_snapshot={"source_commit": FIXTURE_SOURCE, "source_tree": base_tree,
-                                        "snapshot_tree": tree, "snapshot_sha256": snapshot_sha,
-                                        "delta_sha256": selected["source_sha256"]},
                        started_utc=capture["started_utc"], completed_utc=capture["completed_utc"],
                        status="success" if trial["status"] in {"complete", "abort-qualified"} else "failure",
                        exit_code=status, deadline=None,
@@ -851,16 +1011,22 @@ def main():
     args = parser.parse_args()
 
     preflight, capture = None, {}
+    evidence = None
 
     def emit(record):
         nonlocal preflight
         if record["kind"] == "miri_checkout":
             preflight = record
+        evidence.write(record["kind"], record)
         sys.stdout.buffer.write(stable_json(record))
         sys.stdout.buffer.flush()
 
     try:
-        emit(run_one(args.selection, args.event_base_checkout, args.fixture_checkout, emit, capture))
+        evidence = RunnerEvidence(os.environ)
+        trial = run_one(args.selection, args.event_base_checkout, args.fixture_checkout, emit, capture, evidence)
+        emit(trial)
+        if trial["status"] == "failure":
+            raise SystemExit("STAGE_A_MISSING=miri-phase-unqualified")
     except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
         if preflight:
             emit(preflight | {"kind": "miri_failure", "recorded_utc": now(),

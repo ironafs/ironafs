@@ -24,6 +24,48 @@ SHA = lambda value: hashlib.sha256(value).hexdigest()
 
 
 class MiriCompareTests(unittest.TestCase):
+    def test_earlier_stop_intake_requires_the_measurement_mode_frozen_shape_and_native_witness(self):
+        from miri_archive import write_record
+        from miri_collect import prerequisite_verdict
+        from miri_prerequisite import prerequisite_launch
+
+        observed, expected, hosted, approval, custody = self.variable_cases("home-relative", "aarch64-unknown-linux-gnu")
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        shape = {"error": "synthetic frozen error", "frames": ["synthetic frame"], "site": {}, "terminal": "synthetic stop"}
+        shape_ref = write_record(root, "shape.json", shape)
+        mode = "earlier-stop-measurement"
+        for phase, item in observed.items():
+            trial, job = item["trial"], item["hosted"]
+            target = trial["target"]
+            trial.update(status="prerequisite-stop", qualification_shape_sha256=shape_ref["sha256"])
+            item.update(miri_evidence_mode=mode, status="success", diagnostic=write_record(root, f"{phase}.json", shape))
+            context = miri_records.variable_context(trial, job, item)
+            admitted = expected[phase]["admitted_sha256"]
+            item["launch"] = prerequisite_launch(context, "interpreted", miri_records.variable_command("interpreted", target),
+                                                 target, admitted if phase == "reachable" else None)
+            item["native_controls"] = {}
+            for role in ("native-reachable", "native-omitted"):
+                reachable = role == "native-reachable"
+                launch = prerequisite_launch(context, role, miri_records.variable_command(role, target),
+                                             miri_records.HOST_TARGET, admitted if reachable else None)
+                pre = {"argument_sha256": trial["argument_sha256"], "operation": "file", "architecture": "x86_64",
+                       "os": "linux", "home_present": True}
+                result = "candidate:" + admitted if reachable else "absent"
+                item["native_controls"][role] = {"launch": launch, "completion": miri_records.variable_completion(
+                    launch, result, exit_status=0, pre_operation=pre)}
+        qualification = (shape_ref, shape_ref, shape)
+        self.assertEqual(prerequisite_verdict(root, observed, expected, hosted, approval, custody, mode, qualification),
+                         "can (EXECUTED)")
+        self.assertEqual(prerequisite_verdict(root, observed, expected, hosted, approval, custody,
+                                             "qualification-only", qualification), "MISSING")
+        self.assertEqual(prerequisite_verdict(root, observed, expected, hosted, approval, custody, mode,
+                                             (shape_ref, shape_ref, shape | {"terminal": "different"})), "MISSING")
+        observed["deciding"]["native_controls"]["native-reachable"]["launch"]["actual_target"] = "aarch64-unknown-linux-gnu"
+        self.assertEqual(prerequisite_verdict(root, observed, expected, hosted, approval, custody, mode, qualification),
+                         "MISSING")
+
     def cases(self, selector="credential-file", target="x86_64-unknown-linux-gnu", *, updated=False):
         temp = tempfile.TemporaryDirectory()
         root = Path(temp.name)

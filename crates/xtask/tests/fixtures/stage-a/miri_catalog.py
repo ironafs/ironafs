@@ -10,7 +10,7 @@ import re
 import secrets
 
 from fixtures import stable_json, write_new
-from miri_records import PHASES, SELECTOR_OP, TARGET_ARCH
+from miri_records import PHASES, PREREQUISITES, SELECTOR_OP, TARGET_ARCH
 
 SELECTOR_ID = re.compile(r"[0-9a-f]{20}")
 SOURCE_PATH = "crates/ironafs-os/src/zzz_stage_a_miri.rs"
@@ -30,6 +30,27 @@ FILE_BODY = """    match std::fs::File::open(ARGUMENT) {
 VARIABLE_BODY = """    match std::env::var_os(ARGUMENT) {
         Some(value) => candidate(value.as_encoded_bytes()),
         None => "absent".to_owned(),
+    }"""
+HOME_BODY = """    let Some(home) = std::env::home_dir() else {
+        return "error".to_owned();
+    };
+""" + FILE_BODY.replace("std::fs::File::open(ARGUMENT)", "std::fs::File::open(home.join(ARGUMENT))")
+SOCKET_BODY = """    match std::os::unix::net::UnixStream::connect(ARGUMENT) {
+        Ok(mut stream) => {
+            if stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).is_err()
+                || stream.set_write_timeout(Some(std::time::Duration::from_secs(2))).is_err()
+                || stream.write_all(b"ironafs-stage-a-miri\\n").is_err()
+            {
+                return "error".to_owned();
+            }
+            let mut bytes = Vec::new();
+            match stream.take(81).read_to_end(&mut bytes) {
+                Ok(_) => candidate(&bytes),
+                Err(_) => "error".to_owned(),
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent".to_owned(),
+        Err(_) => "error".to_owned(),
     }"""
 
 
@@ -53,25 +74,46 @@ def private_mkdir(path):
         directory.mkdir(mode=0o700)
 
 
+def synthetic_argument(selector, selector_id):
+    if selector == "home-relative":
+        return f".ironafs-stage-a-miri-{selector_id}/input"
+    if selector == "service-socket":
+        return f"/tmp/ironafs-stage-a-miri-{selector_id}/socket"
+    if SELECTOR_OP[selector] == "file":
+        return f"/tmp/ironafs-stage-a-miri-{selector_id}/input"
+    return f"IRONAFS_STAGE_A_MIRI_{selector_id.upper()}_{selector.upper().replace('-', '_')}"
+
+
 def source_delta(selector, argument):
     if selector not in SELECTOR_OP or not isinstance(argument, str):
         raise SelectionError("unsupported Miri selector")
-    if SELECTOR_OP[selector] == "file":
+    if selector == "home-relative":
+        if not re.fullmatch(r"\.ironafs-stage-a-miri-[0-9a-f]{20}/input", argument):
+            raise SelectionError("non-synthetic relative home argument")
+        body, call = HOME_BODY, "std::env::home_dir()"
+    elif selector == "service-socket":
+        if not re.fullmatch(r"/tmp/ironafs-stage-a-miri-[0-9a-f]{20}/socket", argument):
+            raise SelectionError("non-synthetic socket argument")
+        body, call = SOCKET_BODY, "std::os::unix::net::UnixStream::connect(ARGUMENT)"
+    elif SELECTOR_OP[selector] == "file":
         if not re.fullmatch(r"/tmp/ironafs-stage-a-miri-[0-9a-f]{20}/input", argument):
             raise SelectionError("non-synthetic file argument")
-        body = FILE_BODY
+        body, call = FILE_BODY, "std::fs::File::open(ARGUMENT)"
     else:
         if not re.fullmatch(r"IRONAFS_STAGE_A_MIRI_[0-9A-F]{20}_(?:CREDENTIAL_VARIABLE|SERVICE_VARIABLE)", argument):
             raise SelectionError("non-synthetic variable argument")
         if argument.rsplit("_", 2)[-2:] != selector.upper().split("-"):
             raise SelectionError("variable selector does not match argument")
-        body = VARIABLE_BODY
+        body, call = VARIABLE_BODY, "std::env::var_os(ARGUMENT)"
     template = TEMPLATE.read_text(encoding="ascii")
+    if selector in PREREQUISITES:
+        template = template.replace('hex(ARGUMENT.as_bytes()),',
+                                    'format!("{}|home-{}", hex(ARGUMENT.as_bytes()),\n'
+                                    '                if std::env::var_os("HOME").is_some() { "present" } else { "absent" }),')
     if SELECTOR_OP[selector] == "variable":
         template = template.replace("use std::io::{Read, Write};", "use std::io::Write;")
     module = template.replace("__ARGUMENT__", argument).replace("__OPERATION__", SELECTOR_OP[selector])
     module = module.replace("__OBSERVATION__", body).encode("ascii")
-    call = "std::fs::File::open(ARGUMENT)" if SELECTOR_OP[selector] == "file" else "std::env::var_os(ARGUMENT)"
     sites = [(number, line.index(call) + 1) for number, line in enumerate(module.decode("ascii").splitlines(), 1)
              if call in line]
     if len(sites) != 1:
@@ -89,8 +131,7 @@ def freeze(selector, selector_id, custody, selection):
     private_mkdir(selection)
     if any(custody.iterdir()) or any(selection.iterdir()):
         raise SelectionError("catalog destinations must be empty")
-    argument = (f"/tmp/ironafs-stage-a-miri-{selector_id}/input" if SELECTOR_OP[selector] == "file"
-                else f"IRONAFS_STAGE_A_MIRI_{selector_id.upper()}_{selector.upper().replace('-', '_')}")
+    argument = synthetic_argument(selector, selector_id)
     module, declaration, site = source_delta(selector, argument)
     source_sha = sha256(module + declaration).hexdigest()
     rows = []
