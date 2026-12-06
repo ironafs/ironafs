@@ -463,3 +463,26 @@ fn scan_fails_ironafs_client_with_no_library_source() {
     assert_eq!(scanned, [] as [PathBuf; 0]);
     fs::remove_dir_all(&workspace.root).unwrap();
 }
+
+#[test]
+fn gates_every_test_module_keeps_its_recorded_result_on_each_form() {
+    for (source, expected) in [
+        ("#[cfg(test)] mod tests;", true),
+        ("#![cfg(test)] mod tests;", false),
+        ("#[r#cfg(test)] mod tests;", true),
+        ("#[cfg(r#test)] mod tests;", true),
+        ("#[cfg(any(test))] mod tests;", false),
+        ("#[cfg(any(test, feature = \"x\"))] mod tests;", false),
+        ("#[cfg(test)] pub mod tests;", false),
+        ("#[allow(x)] #[cfg(test)] mod tests;", true),
+        ("#[cfg(test)] #[allow(x)] mod tests;", false),
+        ("#[cfg(test)] mod tests {}", true),
+        ("fn f() {}", false),
+    ] {
+        assert_eq!(
+            gates_every_test_module(&tokens(source).unwrap()),
+            expected,
+            "{source}"
+        );
+    }
+}

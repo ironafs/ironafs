@@ -4,8 +4,8 @@
 //! Tests for the Rust token reader and the `std` paths it finds.
 
 use super::{
-    LexError, Token, TokenKind, core_shadows, std_paths, tokens, tokens_with_strings, use_items,
-    use_paths,
+    CfgTest, LexError, Token, TokenKind, angle_closing, cfg_test_attribute, closing, core_shadows,
+    ends_arrow, opening, punct, std_paths, tokens, tokens_with_strings, use_items, use_paths,
 };
 
 fn idents(source: &str) -> Vec<String> {
@@ -65,25 +65,29 @@ fn tokens_count_lines_through_multi_line_comments_and_strings() {
                 kind: TokenKind::Ident("a".into()),
                 line: 1,
                 raw: false,
-                start: 0
+                start: 0,
+                after_literal: false,
             },
             Token {
                 kind: TokenKind::Ident("b".into()),
                 line: 3,
                 raw: false,
-                start: 16
+                start: 16,
+                after_literal: false,
             },
             Token {
                 kind: TokenKind::Ident("c".into()),
                 line: 4,
                 raw: false,
-                start: 24
+                start: 24,
+                after_literal: true,
             },
             Token {
                 kind: TokenKind::PathSep,
                 line: 5,
                 raw: false,
-                start: 26
+                start: 26,
+                after_literal: false,
             },
         ]
     );
@@ -587,5 +591,272 @@ fn use_items_match_each_attribute_s_brackets_with_nesting_counted() {
             vec!["cfg(miri)".to_owned()],
             vec!["cfg(miri)".to_owned()],
         ]
+    );
+}
+
+/// The `<` and `>` of each generic list `generic_lists` finds, as written.
+fn list_ends(source: &str) -> Vec<(usize, usize)> {
+    super::generic_lists(&tokens(source).unwrap())
+}
+
+#[test]
+fn generic_lists_end_at_the_angle_the_compiler_closes() {
+    // The `>` of `=>` inside a braced const default closes nothing.
+    assert_eq!(
+        list_ends("struct S<const N: usize = { match 0 { _ => 1 } }, core = u8>(core);"),
+        [(2, 22)]
+    );
+    // Nor do a comparison or a shift inside a block.
+    assert_eq!(
+        list_ends("fn f<const N: bool = { 1 >= 2 }, U>() {}"),
+        [(2, 16)]
+    );
+    assert_eq!(list_ends("fn f<T: X<{ a >> b }>, U>() {}"), [(2, 16)]);
+    // A nested list closes at its own `>`; an arrow's `>` closes nothing.
+    assert_eq!(list_ends("struct S<T: X<Y>>(u8);"), [(2, 9)]);
+    assert_eq!(list_ends("fn f<F: Fn() -> u8>() {}"), [(2, 11)]);
+}
+
+#[test]
+fn core_shadows_finds_core_after_a_braced_const_default() {
+    let source = "struct S<const N: usize = { match 0 { _ => 1 } }, core = u8>(core);";
+    assert_eq!(core_shadows(&tokens(source).unwrap()), [1]);
+}
+
+/// The index of the `n`th (from 0) token that is the punctuation `c`.
+fn nth_punct(tokens: &[Token], c: char, n: usize) -> usize {
+    tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, token)| punct(Some(token)) == Some(c))
+        .nth(n)
+        .unwrap()
+        .0
+}
+
+#[test]
+fn ends_arrow_is_true_on_thin_and_fat_arrows_only() {
+    for (source, expected) in [
+        ("a -> b", vec![true]),
+        ("a => b", vec![true]),
+        ("a > b", vec![false]),
+        ("a >= b", vec![false]),
+        ("a >> b", vec![false, false]),
+    ] {
+        let read = tokens(source).unwrap();
+        let found: Vec<bool> = read
+            .iter()
+            .enumerate()
+            .filter(|(_, token)| punct(Some(token)) == Some('>'))
+            .map(|(at, _)| ends_arrow(&read, at))
+            .collect();
+        assert_eq!(found, expected, "{source}");
+    }
+    // A token after `-` that is not a `>` ends no arrow.
+    let read = tokens("a - b").unwrap();
+    assert!(!ends_arrow(&read, 2));
+}
+
+#[test]
+fn closing_pairs_each_delimiter_with_its_own_kind_and_nesting() {
+    for (source, expected) in [
+        ("( ( a ) )", 4),
+        ("[ [ ] ]", 3),
+        ("{ { } }", 3),
+        ("( [ { } ] )", 5),
+        ("{ ( [ ] ) [ ] }", 7),
+    ] {
+        assert_eq!(
+            closing(&tokens(source).unwrap(), 0),
+            Some(expected),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn closing_is_none_on_an_unmatched_opener_a_closer_and_a_non_bracket() {
+    for source in ["( a", ") a", "a )", "< a >"] {
+        assert_eq!(closing(&tokens(source).unwrap(), 0), None, "{source}");
+    }
+}
+
+#[test]
+fn opening_matches_with_nesting_never_the_nearest() {
+    let read = tokens("#[doc = stringify!([x])]").unwrap();
+    let last = read.len() - 1;
+    assert_eq!(opening(&read, last), Some(1));
+    assert_eq!(opening(&tokens("( ( ) )").unwrap(), 3), Some(0));
+    assert_eq!(opening(&tokens("( [ { } ] )").unwrap(), 5), Some(0));
+}
+
+#[test]
+fn opening_is_none_on_an_unmatched_closer_an_opener_and_a_non_bracket() {
+    assert_eq!(opening(&tokens("a )").unwrap(), 1), None);
+    assert_eq!(opening(&tokens("( a").unwrap(), 0), None);
+    assert_eq!(opening(&tokens("a").unwrap(), 0), None);
+    assert_eq!(opening(&tokens("a > b").unwrap(), 1), None);
+}
+
+#[test]
+fn angle_closing_skips_groups_and_arrows() {
+    for source in [
+        "S<{ match 0 { _ => 1 } }, core>",
+        "S<F: Fn() -> u8, T>",
+        "S<{ a > b }, c>",
+        "S<(a > b), c>",
+        "S<[u8; { 1 >> 2 }], c>",
+        "S<T: X<Y>>",
+    ] {
+        let read = tokens(source).unwrap();
+        let open = nth_punct(&read, '<', 0);
+        assert_eq!(angle_closing(&read, open), Some(read.len() - 1), "{source}");
+    }
+}
+
+#[test]
+fn angle_closing_is_none_when_unclosed_or_not_at_an_angle() {
+    for source in ["S<T", "S<(T>", "S<{ T >"] {
+        let read = tokens(source).unwrap();
+        assert_eq!(angle_closing(&read, 1), None, "{source}");
+    }
+    assert_eq!(angle_closing(&tokens("S<T>").unwrap(), 0), None);
+}
+
+#[test]
+fn cfg_test_attribute_reads_exactly_cfg_test() {
+    let read = |source: &str| cfg_test_attribute(&tokens(source).unwrap(), 0);
+    assert_eq!(
+        read("#[cfg(test)] mod tests;"),
+        Some(CfgTest {
+            inner: false,
+            end: 7
+        })
+    );
+    assert_eq!(
+        read("#![cfg(test)]"),
+        Some(CfgTest {
+            inner: true,
+            end: 8
+        })
+    );
+    for source in ["#[r#cfg(test)]", "#[cfg(r#test)]"] {
+        assert_eq!(
+            read(source),
+            Some(CfgTest {
+                inner: false,
+                end: 7
+            }),
+            "{source}"
+        );
+    }
+    for source in [
+        "#[cfg(any(test))]",
+        "#[cfg(any(test, feature = \"x\"))]",
+        "#[cfg(not(test))]",
+        "#[cfg(test, x)]",
+        "#[cfg(test)",
+        "#[cfg_attr(test, x)]",
+        "cfg(test)",
+    ] {
+        assert_eq!(read(source), None, "{source}");
+    }
+}
+
+/// The tokens marked as following a literal, written out.
+fn marked(read: &[Token]) -> Vec<String> {
+    read.iter()
+        .filter(|token| token.after_literal)
+        .map(|token| match &token.kind {
+            TokenKind::Ident(word) => word.clone(),
+            TokenKind::Punct(c) => c.to_string(),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn tokens_mark_the_token_after_every_literal() {
+    let source = "f('a' < c, b\"x\" /* c */ | y, \"s\")";
+    assert_eq!(marked(&tokens(source).unwrap()), ["<", "|", ")"]);
+    // A kept string marks the token after it too, so a reader that drops
+    // the string later still sees the mark.
+    assert_eq!(
+        marked(&tokens_with_strings(source).unwrap()),
+        ["<", "|", ")"]
+    );
+}
+
+#[test]
+fn tokens_mark_a_raw_identifier_after_a_literal() {
+    assert_eq!(marked(&tokens("m!('a' r#x)").unwrap()), ["x"]);
+}
+
+#[test]
+fn closing_and_opening_refuse_crossed_delimiters_both_ways() {
+    // Every delimiter kind's nesting is checked, not only the pair asked
+    // for: a closer of another kind than the innermost open one ends the
+    // walk.
+    for source in ["( [ ) ]", "{ ) }", "( } )", "[ ( ] )"] {
+        let read = tokens(source).unwrap();
+        assert_eq!(closing(&read, 0), None, "{source}: forward");
+        assert_eq!(opening(&read, read.len() - 1), None, "{source}: backward");
+    }
+    let read = tokens("( [ ) ]").unwrap();
+    assert_eq!(closing(&read, 1), None);
+    assert_eq!(opening(&read, 2), None);
+}
+
+#[test]
+fn ends_arrow_needs_touching_characters() {
+    // `b = "a" > "b"`: the dropped string leaves `=` and `>` apart in the
+    // source, so the `>` is a comparison, through either reader.
+    for read in [
+        tokens("b = \"a\" > \"b\"").unwrap(),
+        tokens_with_strings("b = \"a\" > \"b\"")
+            .unwrap()
+            .into_iter()
+            .filter(|token| !matches!(token.kind, TokenKind::Str(_)))
+            .collect(),
+    ] {
+        let at = nth_punct(&read, '>', 0);
+        assert!(!ends_arrow(&read, at));
+    }
+    for (source, expected) in [("a = > b", false), ("a - > b", false), ("a -> b", true)] {
+        let read = tokens(source).unwrap();
+        assert_eq!(
+            ends_arrow(&read, nth_punct(&read, '>', 0)),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn angle_closing_is_none_on_a_stray_closer() {
+    for source in ["S<T)>", "S<T]>", "S<T}>"] {
+        assert_eq!(angle_closing(&tokens(source).unwrap(), 1), None, "{source}");
+    }
+}
+
+#[test]
+fn matchers_visit_each_token_once() {
+    let read = tokens("f(a, [b, {c}], (d)) <T, (U, V)>").unwrap();
+    let before = super::steps();
+    assert_eq!(closing(&read, 1), Some(15));
+    // Each of the 15 tokens from `(` to `)` once: no fewer (a counter
+    // that stopped counting), no more.
+    let forward = super::steps() - before;
+    assert_eq!(forward, 15, "{forward} steps");
+    let before = super::steps();
+    assert_eq!(opening(&read, 15), Some(1));
+    assert_eq!(super::steps() - before, 15);
+    let before = super::steps();
+    assert_eq!(angle_closing(&read, 16), Some(read.len() - 1));
+    // The angle's own walk, and once more for each group it skips.
+    let angle = super::steps() - before;
+    assert!(
+        read.len() - 16 <= angle && angle <= 2 * (read.len() - 16),
+        "{angle} steps"
     );
 }

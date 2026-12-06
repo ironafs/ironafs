@@ -18,7 +18,7 @@ use std::ops::Range;
 
 use super::MUSL_GNU;
 use super::pin::Pinned;
-use crate::rust_source::{Token, TokenKind, ident, matching, punct};
+use crate::rust_source::{Token, TokenKind, ident, matching, opening, punct};
 
 #[cfg(test)]
 mod tests;
@@ -68,10 +68,10 @@ fn guard_attribute(tokens: &[Token]) -> Result<Range<usize>, &'static str> {
     let close = call
         .checked_sub(1)
         .ok_or("no attribute stands directly before compile_error!")?;
-    let open = (0..call)
-        .find(|&at| {
-            punct(tokens.get(at)) == Some('#') && matching(tokens, at + 1, '[', ']') == Some(close)
-        })
+    let open = opening(tokens, close)
+        .filter(|&bracket| punct(tokens.get(bracket)) == Some('['))
+        .and_then(|bracket| bracket.checked_sub(1))
+        .filter(|&hash| punct(tokens.get(hash)) == Some('#'))
         .ok_or("no attribute stands directly before compile_error!")?;
     Ok(open..call)
 }
@@ -173,10 +173,8 @@ fn top_level_alone(tokens: &[Token], open: usize) -> Result<(), String> {
     match punct(tokens.get(before)) {
         Some(';' | '}') => Ok(()),
         Some(']') => {
-            let start = (0..before)
-                .rev()
-                .find(|&at| matching(tokens, at, '[', ']') == Some(before))
-                .ok_or("an unbalanced attribute before the guard")?;
+            let start =
+                opening(tokens, before).ok_or("an unbalanced attribute before the guard")?;
             let inner = start.checked_sub(2).is_some_and(|hash| {
                 punct(tokens.get(hash)) == Some('#') && punct(tokens.get(hash + 1)) == Some('!')
             });

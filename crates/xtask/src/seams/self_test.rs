@@ -119,6 +119,101 @@ fn with_from(from: &str) -> String {
     CONTROL.replace("&request.arrival", from)
 }
 
+/// The control with one more caller, `with_form`, whose call of the
+/// sampling function holds `arguments` (a list form of 5.3, point 2).
+fn with_call(arguments: &str) -> String {
+    format!(
+        "{CONTROL}\npub fn with_form(clock: &dyn Clock, request: &Request, d: Duration) -> \
+         Result<Deadline, DeadlineError> {{\n    deadline_after({arguments})\n}}\n"
+    )
+}
+
+/// The control with its sampling function's second parameter written as
+/// `parameter`.
+fn with_parameter(parameter: &str) -> String {
+    CONTROL.replace("    kind: ClockKind,\n", &format!("    {parameter},\n"))
+}
+
+/// Each list form the reader splits as the compiler does (5.3, point 2):
+/// a sampling function's parameter or a call's argument written in it,
+/// with `from` in its place. Each must pass, and fail with `from` moved.
+const LIST_FORMS: &[(&str, ListForm)] = &[
+    (
+        "a parameter type holding an arrow",
+        ListForm::Parameter("kind: Pair<fn() -> u32, u32>"),
+    ),
+    (
+        "a parameter type holding a const-generic block",
+        ListForm::Parameter("kind: Arr<{ N > 1 }, u8>"),
+    ),
+    // Two arguments, with the comma between the `<` and the `>`: read as
+    // brackets they would join, and `from` would move.
+    ("comparisons", ListForm::Leading("a < b, c > e")),
+    ("a shift", ListForm::Argument("a << b")),
+    (
+        "a turbofish holding an arrow and a comma",
+        ListForm::Argument("make::<fn() -> u32, u8>()"),
+    ),
+    (
+        "a qualified path",
+        ListForm::Argument("<Pair<A, B> as Trait>::value()"),
+    ),
+    (
+        "a closure with two parameters",
+        ListForm::Argument("|a, b| a + b"),
+    ),
+    (
+        "a closure with a generic return type",
+        ListForm::Argument("|a, b| -> Pair<A, B> { Pair(a, b) }"),
+    ),
+    (
+        "a dropped literal before an operator",
+        ListForm::Argument("'a' < c"),
+    ),
+    (
+        "a run of bars, `||` then a closure",
+        ListForm::Argument("a ||| b, c | e"),
+    ),
+    (
+        "a run of angles, `<<` then a qualified path",
+        ListForm::Argument("a <<<T as X<A, B>>::C"),
+    ),
+];
+
+/// Where a list form is written.
+#[derive(Clone, Copy)]
+enum ListForm {
+    /// The sampling function's second parameter.
+    Parameter(&'static str),
+    /// The argument before `from` in a call.
+    Argument(&'static str),
+    /// Both arguments before `from` in a call, the clock's place included.
+    Leading(&'static str),
+}
+
+/// The control with a list form written in, its `from` right, or (with
+/// `misplaced`) a local `bad` where `from` stands and the recorded arrival
+/// after it, in the call of `with_form`.
+fn list_form(form: ListForm, misplaced: bool) -> String {
+    let rest = if misplaced {
+        "&bad, &request.arrival"
+    } else {
+        "&request.arrival, d"
+    };
+    match form {
+        ListForm::Parameter(parameter) => {
+            let source = with_parameter(parameter);
+            format!(
+                "{source}\npub fn with_form(clock: &dyn Clock, request: &Request, d: Duration) -> \
+                 Result<Deadline, DeadlineError> {{\n    deadline_after(clock, ClockKind::Boot, \
+                 {rest})\n}}\n"
+            )
+        }
+        ListForm::Argument(argument) => with_call(&format!("clock, {argument}, {rest}")),
+        ListForm::Leading(arguments) => with_call(&format!("{arguments}, {rest}")),
+    }
+}
+
 /// The control's boot constructor call replaced by `body`.
 fn with_body(body: &str) -> String {
     CONTROL.replace(
@@ -142,7 +237,76 @@ fn time_error_enum() -> Fixture {
     vec![fixtures::time_error_enum()]
 }
 
+/// Whether `found` is a refusal of a list for `reason`: each list plant
+/// must be refused for its own reason, not for another one the same list
+/// also meets.
+fn unsplit(found: &Violation, reason: &str) -> bool {
+    matches!(found, Violation::UnsplitList { reason: why, .. } if *why == reason)
+}
+
+const PARAMETER_ATTRIBUTE: &str =
+    "an attribute on a parameter, which could remove it in a configuration the check does not read";
+const ARGUMENT_ATTRIBUTE: &str = "an attribute on an argument at or before `from`";
+
 const CASES: &[Case] = &[
+    Case {
+        name: "a `#[cfg]` on a sampling function's parameter",
+        files: || core(&with_parameter("#[cfg(planted)] kind: ClockKind")),
+        kind: |found| unsplit(found, PARAMETER_ATTRIBUTE),
+        at: Some("deadline_after"),
+    },
+    Case {
+        name: "a `#[cfg_attr]` on a sampling function's parameter",
+        files: || {
+            core(&with_parameter(
+                "#[cfg_attr(planted, cfg(any()))] kind: ClockKind",
+            ))
+        },
+        kind: |found| unsplit(found, PARAMETER_ATTRIBUTE),
+        at: Some("deadline_after"),
+    },
+    Case {
+        name: "a `#[cfg]` on a call's argument before `from`",
+        files: || {
+            core(&with_call(
+                "clock, #[cfg(planted)] ClockKind::Boot, &request.arrival, d",
+            ))
+        },
+        kind: |found| unsplit(found, ARGUMENT_ATTRIBUTE),
+        at: Some("planted"),
+    },
+    Case {
+        name: "a `#[cfg_attr]` on a call's argument before `from`",
+        files: || {
+            core(&with_call(
+                "clock, #[cfg_attr(planted, cfg(any()))] ClockKind::Boot, &request.arrival, d",
+            ))
+        },
+        kind: |found| unsplit(found, ARGUMENT_ATTRIBUTE),
+        at: Some("planted"),
+    },
+    Case {
+        name: "a cast to a generic type in a call's arguments",
+        files: || {
+            core(&with_call(
+                "clock, kind as Planted<A, B>, &request.arrival, d",
+            ))
+        },
+        kind: |found| unsplit(found, super::CAST),
+        at: Some("Planted"),
+    },
+    Case {
+        name: "an unplaced `<` in a call's arguments",
+        files: || core(&with_call("clock, <planted, b>::c, &request.arrival, d")),
+        kind: |found| unsplit(found, super::UNPLACED),
+        at: Some("planted"),
+    },
+    Case {
+        name: "an unmatched angle bracket in a sampling function's parameters",
+        files: || core(&with_parameter("kind: Planted<ClockKind")),
+        kind: |found| unsplit(found, super::ANGLE_UNCLOSED),
+        at: Some("deadline_after"),
+    },
     Case {
         // Only the canary is exempt, by its exact package name.
         name: "the canary's constructor lines in another crate",
@@ -890,18 +1054,42 @@ fn renamed_members() -> Vec<Member> {
     ]
 }
 
+/// A recorded limit: its name, and its whole planted source.
+type Limit = (&'static str, fn() -> String);
+
 /// The recorded limits (5.3, point 2, "Limits"): a forged `from` with a
 /// count equal to `now`'s and an earlier instant, written through each of
-/// the two field names the check trusts. They pass, and the self-test
-/// fails if either stops passing, so the limits stay as written.
-const LIMITS: &[(&str, &str)] = &[
+/// the two field names the check trusts, and a constant named `from`. They
+/// pass, and the self-test fails if one stops passing, so the limits stay
+/// as written.
+const LIMITS: &[Limit] = &[
     (
         "a forged equal-count `from` through a forged `.arrival` (recorded limit)",
-        "pub fn forged_request(clock: &dyn Clock, kept: Stamp, d: Duration) -> Result<Deadline, DeadlineError> {\n    let forged = Request { arrival: Stamp { boot: earlier, ..kept } };\n    deadline_after(clock, ClockKind::Boot, &forged.arrival, d)\n}\n",
+        || {
+            format!(
+                "{CONTROL}\npub fn forged_request(clock: &dyn Clock, kept: Stamp, d: Duration) -> Result<Deadline, DeadlineError> {{\n    let forged = Request {{ arrival: Stamp {{ boot: earlier, ..kept }} }};\n    deadline_after(clock, ClockKind::Boot, &forged.arrival, d)\n}}\n"
+            )
+        },
     ),
     (
         "a forged equal-count `from` through a forged `Reply` (recorded limit)",
-        "pub fn forged_reply(clock: &dyn Clock, kept: Stamp, d: Duration) -> Option<Deadline> {\n    let reply = Reply { bytes: Vec::new(), first_sent: Some(Stamp { boot: earlier, ..kept }), via };\n    deadline_after(clock, ClockKind::Boot, reply.first_sent.as_ref()?, d).ok()\n}\n",
+        || {
+            format!(
+                "{CONTROL}\npub fn forged_reply(clock: &dyn Clock, kept: Stamp, d: Duration) -> Option<Deadline> {{\n    let reply = Reply {{ bytes: Vec::new(), first_sent: Some(Stamp {{ boot: earlier, ..kept }}), via }};\n    deadline_after(clock, ClockKind::Boot, reply.first_sent.as_ref()?, d).ok()\n}}\n"
+            )
+        },
+    ),
+    (
+        "a constant named `from` beside the sampling function, read as its binding (recorded limit)",
+        // A constant of a type with one value is an irrefutable pattern, so
+        // the parameter compiles (rustc --edition 2024); a constant of
+        // `&Stamp` would be a refutable pattern, which the compiler rejects.
+        || {
+            format!(
+                "{}\n#[expect(non_upper_case_globals, reason = \"the planted limit\")]\nconst from: () = ();\n",
+                CONTROL.replace("    from: &Stamp,\n", "    from: (),\n")
+            )
+        },
     ),
 ];
 
@@ -922,6 +1110,7 @@ fn location(found: &Violation) -> Option<(&Path, usize)> {
         | Violation::Reassigned { file, line }
         | Violation::NowNotFresh { file, line }
         | Violation::NoFrom { file, line }
+        | Violation::UnsplitList { file, line, .. }
         | Violation::BadFrom { file, line }
         | Violation::NotFromParameter { file, line }
         | Violation::PathAttribute { file, line }
@@ -1005,6 +1194,32 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         report(format!("passed: {name}"))?;
     }
 
+    for (name, form) in LIST_FORMS {
+        let files = read(name, core(&list_form(*form, false)))?;
+        let found = check(&files, SAMPLING);
+        if files.is_empty() || !found.is_empty() {
+            return Err(failure(name, &found));
+        }
+        // With `from` moved, its own position must hold the planted local.
+        let files = read(name, core(&list_form(*form, true)))?;
+        let found = check(&files, SAMPLING);
+        let caught = files.iter().any(|file| {
+            found.iter().any(|violation| {
+                matches!(violation, Violation::BadFrom { line, .. }
+                if file.tokens.iter().any(|token| {
+                    token.line == *line
+                        && matches!(&token.kind, TokenKind::Ident(word) if word == "bad")
+                }))
+            })
+        });
+        if !caught || found.len() != 1 {
+            return Err(failure(name, &found));
+        }
+        report(format!(
+            "passed, and caught with `from` moved: a list form, {name}"
+        ))?;
+    }
+
     for case in CASES {
         let files = read(case.name, (case.files)())?;
         let found = check(&files, SAMPLING);
@@ -1028,7 +1243,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     report("caught: a pure crate renames a dependency, and only the pure one".to_owned())?;
 
     for (name, source) in LIMITS {
-        let files = read(name, core(&format!("{CONTROL}\n{source}")))?;
+        let files = read(name, core(&source()))?;
         let found = check(&files, SAMPLING);
         if files.is_empty() || !found.is_empty() {
             return Err(failure(name, &found));
@@ -1059,8 +1274,10 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     }
     report(format!(
         "check-seams --self-test: the controls passed, {} planted cases failed as planted, each \
-         with its own kind on its planted line, and the {} recorded limits passed",
+         with its own kind on its planted line, the {} list forms passed and each failed with \
+         `from` moved, and the {} recorded limits passed",
         CASES.len() + 3,
+        LIST_FORMS.len(),
         LIMITS.len()
     ))
 }
