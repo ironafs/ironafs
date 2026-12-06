@@ -28,8 +28,9 @@ identity and its digest are bound before any hosted measurement.
    code. Evidence carries the selected manifest digest for comparison with
    the independently retained receipt.
 2. For A1 put the selected manifests under
-   `selected/<runner-label>/<context>/` in this directory. The unprivileged
-   FUSE contexts append `.<git-variant>` to the context directory. The workflow uses
+   `selected/<runner-label>/<context>.<git-variant>/<entry>/` in this
+   directory. Each child requires `reachable.json`, `omitted.json` and
+   `deciding.json` in that directory. The workflow uses
    the default PR checkout, with credentials persistence off, and a second
    read-only checkout of the pinned fixture source at
    `3c90e6b042bea559064519db6fa073f4026c5c7a`. The job gate and `A1_PR_BASE`
@@ -40,9 +41,10 @@ identity and its digest are bound before any hosted measurement.
    active workflow bytes, and the standard merge checkout. It checks the
    checkout against `GITHUB_SHA` and its two ordered parents against the PR
    event's base and head. Each job names the required-reviewer environment
-   `stage-a-282` and requires attempt 1. The current selected inventory is
-   the native unprivileged FUSE Git triplets. The core and legacy-C-runtime
-   jobs have no selections in this inventory and remain disabled.
+   `stage-a-282` and requires attempt 1. The H2 matrix covers the 66 required
+   baseline triplets and the 183 isolated triplets. Each child has one
+   entry point and one Git variant. The controller freezes fresh selection
+   and custody bytes through the review procedure before staging them here.
 
    Freeze the selected manifests and their catalog receipts before finalizing
    the measurement commit. Once its exact head and workflow bytes are
@@ -101,10 +103,30 @@ identity and its digest are bound before any hosted measurement.
    Each run checks both named bodies and publishes the observation for
    the entry selected by its manifest.
 
+## A1 selection candidates
+
+Pass the pinned baseline inventory and isolated reconciliation inventory to
+the catalog to make an unreviewed matrix proposal and manifest index.
+
+```sh
+python3 catalog.py candidates BASELINE_INVENTORY ISOLATED_INVENTORY OUTPUT
+```
+
+Use a new directory under `target/` for `OUTPUT`. The catalog verifies both
+raw inventory digests. Its index records the display job name, phase,
+manifest path and SHA-256. These deterministic markers are for candidate
+review. Actual selection uses fresh independent markers and controller
+custody under the normal catalog procedure.
+
 ## Offline A1 collection
 
 The runner writes bounded `STAGE_A_EVIDENCE=` JSON lines to the measurement
-step log. The checkout and `selection_used` lines precede fixture execution.
+step log. A separate capture step precedes all fixture execution and emits
+`driver_checkout` with the digest of the original PR event bytes. A pinned
+artifact action retains those bytes under the matrix child's event artifact
+name. The collector verifies the artifact against the driver digest and the
+event and checkout facts. The measurement step's checkout and
+`selection_used` lines additionally bind individual phases.
 The timeout wrapper writes `phase_start`, `phase_execution` and, for H2
 rustdoc, `deadline`. The named body supplies the `observed_utc` in
 `probe_emission`. The separate `runner_result` follows cleanup. The
@@ -136,11 +158,32 @@ to the correct job and step when assembling the request. List each planned
 operation's `expected_outcomes` using `absent`, `denied` or `marker-match`.
 
 The command writes standalone `observation` and `intake_comparison` records
-and a `run_receipt.json` last. The receipt cites the SHA-256 of each file's
+and a `run_receipt.json`. The receipt cites the SHA-256 of each file's
 exact bytes and accounts for planned and discovered phases. Preserve the
 original source bytes and add the new files to the next pinned archive.
-The held-run checkout and release checks use the archived primary
-checkout-step log and the controller's dispatch and release proof.
+
+For held-run intake supply `ci_at_base` and `ci_equivalence_index` refs to
+the actual event-base CI bytes and archived reviewed equivalence registry.
+The receipt cites the matching row in `equivalent-revisions-r3.json` and
+the packet's verified recheck and both review receipts. Supply `held_run`
+with the held-run input fields from the design except `run`,
+`dispatch_receipt`, and `deciding_jobs`, which the collector supplies. For
+each evidenced deciding job, add `held_checkout` to its `jobs` binding.
+Give `checkout_step_number`, `event_payload` (whole original event),
+`checkout_log` (line range evidence in the primary checkout step), and
+`driver_checkout` (line range citing the pre-fixture capture). The collector
+writes a separate `held-run-evidence.json` bound to the frozen dispatch
+receipt. If held evidence fails to bind, retain the ordinary run receipt
+and comparisons for review.
+
+At the authorization read-back, the collector records the time against the
+original response bytes. Pass an archive-relative complete response path
+while retaining the response in the archive.
+
+```sh
+python3 compare.py --record-authorization-readback ARCHIVE RESPONSE OUTPUT
+```
+
 The three-pair interface to `compare.py` still accepts the fixture receipts.
 
 ## Handling and context coverage

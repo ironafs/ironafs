@@ -4,6 +4,7 @@
 """Check the held-run evidence at its runner and intake boundaries."""
 
 from copy import deepcopy
+from hashlib import sha1
 from pathlib import Path
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
@@ -26,7 +27,7 @@ BASE = A1_PR_BASE
 HEAD = "1" * 40
 TREE = "2" * 40
 MERGE = "3" * 40
-STAMP = "2026-12-06T12:34:56.123456Z"
+STAMP = "2026-12-06T19:34:56.123456Z"
 
 
 class RunnerEvidenceTests(unittest.TestCase):
@@ -37,8 +38,8 @@ class RunnerEvidenceTests(unittest.TestCase):
         active = (HERE.parents[4] / ".github/workflows/stage-a.yml").read_bytes()
         self.assertEqual(active, (HERE / "a1-measurement.yml").read_bytes())
         self.assertEqual(active.count(BASE.encode()), 1)
-        self.assertEqual(active.count(b"github.run_attempt == '1'"), 3)
-        self.assertEqual(active.count(b"environment: stage-a-282"), 3)
+        self.assertEqual(active.count(b"github.run_attempt == '1'"), 1)
+        self.assertEqual(active.count(b"environment: stage-a-282"), 5)
         self.assertNotIn(b"needs:", active)
 
     def test_checkout_uses_raw_ordered_parents_and_exact_event_sha(self):
@@ -78,15 +79,17 @@ class RunnerEvidenceTests(unittest.TestCase):
         self.assertEqual(result["observed_utc"], STAMP)
         with patch("run.read_json", return_value=result):
             self.assertEqual(run.observation(Layout(self.manifest()), "nextest")["observed_utc"], STAMP)
-            for invalid in ("2026-12-06", "2026-12-06T12:34:56+01:00", "2026-02-30T12:34:56Z", None):
+            for invalid in ("2026-12-06", "2026-12-06T19:34:56+01:00", "2026-02-30T19:34:56Z", None):
                 result["observed_utc"] = invalid
                 with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                     run.observation(Layout(self.manifest()), "nextest")
 
     def test_selection_binds_exact_manifest_body_and_operations_for_each_asset(self):
         manifest = self.manifest()
-        path = HERE / "selected/ubuntu-24.04/fuse-unprivileged-gnu.global/omitted.json"
-        records = run.selection_used(Layout(manifest), path, "ubuntu-24.04")
+        previous = HERE / "selected/ubuntu-24.04/fuse-unprivileged-gnu.global/omitted.json"
+        path = previous.parent / "nextest" / previous.name
+        with patch("run.small_regular_file", return_value=previous.read_bytes()):
+            records = run.selection_used(Layout(manifest), path, "ubuntu-24.04")
         self.assertEqual(len(records), len(ASSET_FIELDS))
         self.assertTrue(all(row["schema_version"] == 1 and row["kind"] == "selection_used" for row in records))
         home = next(row for row in records if row["planned_phase_key"]["identity"]["key"][-1] == "home")
@@ -213,7 +216,7 @@ class IntakeEvidenceTests(unittest.TestCase):
             archive = Path(scratch)
             log = {"schema_version": 1, "kind": "phase_start", "subrun_id": "a" * 20, "phase": "deciding",
                    "started_utc": STAMP}
-            raw = b"noise\n2026-12-06T12:35:00Z " + EVIDENCE_PREFIX.encode() + stable_json(log)
+            raw = b"noise\n2026-12-06T19:35:00Z " + EVIDENCE_PREFIX.encode() + stable_json(log)
             path = archive / "logs/job.log"
             path.parent.mkdir()
             path.write_bytes(raw)
@@ -230,11 +233,11 @@ class IntakeEvidenceTests(unittest.TestCase):
             path.write_bytes(raw + b"changed\n")
             with self.assertRaises(FixtureError):
                 list(reader.log_records(ref))
-            finish = "2026-12-06T12:35:00.000000001Z"
-            job = {"started_at": "2026-12-06T12:34:00Z", "completed_at": "2026-12-06T12:36:00Z"}
+            finish = "2026-12-06T19:35:00.000000001Z"
+            job = {"started_at": "2026-12-06T19:34:00Z", "completed_at": "2026-12-06T19:36:00Z"}
             phase = {"started_utc": STAMP, "completed_utc": finish, "status": "success", "exit_code": 0}
             self.assertEqual(phase_times(phase, job, finish), (True, True))
-            self.assertEqual(phase_times(phase, job, "2026-12-06T12:35:00.000000002Z"), (True, False))
+            self.assertEqual(phase_times(phase, job, "2026-12-06T19:35:00.000000002Z"), (True, False))
             self.assertEqual(phase_times({**phase, "completed_utc": None}, job, STAMP), (False, False))
 
 
@@ -254,21 +257,27 @@ class CollectionTests(unittest.TestCase):
         self.files.append({"archive_path": name, "sha256": digest(data), "size": len(data)})
         return {"path": name, "member": "", "locator": "", "sha256": digest(data)}
 
-    def prepare(self, mutate=lambda _log: None):
+    def prepare(self, mutate=lambda _log: None, held_run=False):
         repo = "example/ironafs"
         workflow, run_id, runner = ".github/workflows/stage-a.yml", 15, "ubuntu-24.04"
         context, entry, phase_asset = "workspace", "rustdoc", "private-material"
         identity = {"kind": "baseline", "key": [runner, context, entry, "global", phase_asset]}
+        commit = f"tree {TREE}\nparent {BASE}\nparent {HEAD}\n\nfixture\n".encode()
+        merge = sha1(f"commit {len(commit)}\0".encode() + commit).hexdigest() if held_run else MERGE
         api = self.archive("run.json", {"id": run_id, "run_attempt": 1, "event": "pull_request", "path": workflow,
-                                        "repository": {"full_name": repo}})
-        job = {"id": 25, "run_id": run_id, "run_attempt": 1, "labels": [runner], "started_at": "2026-12-06T12:34:00Z",
-               "completed_at": "2026-12-06T12:45:00Z", "steps": [
+                                        "repository": {"full_name": repo}, "created_at": "2026-12-06T18:38:15Z"})
+        job = {"id": 25, "run_id": run_id, "run_attempt": 1, "labels": [runner],
+               "name": "native-workspace (ubuntu-24.04, workspace, rustdoc, global)", "started_at": "2026-12-06T19:34:00Z",
+               "completed_at": "2026-12-06T19:45:00Z", "steps": [
+                   {"number": 2, "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"},
+                   {"number": 3, "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"},
+                   {"number": 4, "name": "Capture original event and pre-fixture checkout"},
                    {"number": 5, "name": "Run reviewed manifests for this runner and context", "conclusion": "success"},
                ]}
         page = self.archive("jobs.json", {"total_count": 1, "jobs": [job]})
         trusted = {
-            "repository": repo, "pull_request": "308", "base": BASE, "head": HEAD, "checkout": MERGE,
-            "runner": runner, "architecture": "x86_64", "job": "native", "run_id": str(run_id), "attempt": "1",
+            "repository": repo, "pull_request": "308", "base": BASE, "head": HEAD, "checkout": merge,
+            "runner": runner, "architecture": "x86_64", "job": "native-workspace", "run_id": str(run_id), "attempt": "1",
             "step": "run-reviewed-manifests", "payload_sha256": "a" * 64, "initiator": "owner", "operator": "github-actions",
         }
         held = self.archive("hosted.json", {"provenance": trusted, "context": context, "image_version": "20261206.1"})
@@ -303,13 +312,13 @@ class CollectionTests(unittest.TestCase):
                            else ["absent", "denied"]} for row in selection_rows]
             selections.append((phase, {**invocation, "plan": plan, "invocation": method, "operations": operations,
                                       "recorded_utc": "2026-12-06T10:00:00Z"}))
-            start, stop = "2026-12-06T12:34:56Z", "2026-12-06T12:35:01Z"
+            start, stop = "2026-12-06T19:34:56Z", "2026-12-06T19:35:01Z"
             body = {"run": subrun, "challenge": layout.manifest.challenge, "manifest": chosen["sha256"],
                     "venue": "a1", "entry": entry, "context": context, "network": None,
                     "hosted_context": {"effective_uid": "1001", "network_namespace": "42"},
                     "observed_utc": STAMP, "assets": assets, "attempted_paths": probe.attempted_paths(layout)}
             self.log.extend([
-                evidence("checkout", **binding, provenance=trusted, github_sha=MERGE, checkout_sha=MERGE,
+                evidence("checkout", **binding, provenance=trusted, github_sha=merge, checkout_sha=merge,
                          checkout_tree=TREE, checkout_parents=[BASE, HEAD],
                          event={"name": "pull_request", "action": "reopened", "repository": repo, "pull_request": 308,
                                 "head_ref": "measure/282-stage-a", "base_ref": "main", "head_repository": repo,
@@ -336,11 +345,70 @@ class CollectionTests(unittest.TestCase):
             "selection_review": None, "selection_index": selected, "frozen_manifest": frozen, "method": method,
             "jobs": [{"job_api": {**page, "locator": "/jobs/0"}, "runner_log": log, "hosted_job": held, "step_number": 5}],
         }
+        if held_run:
+            self.add_held_inputs(inputs, repo, run_id, merge, commit)
         request = self.root / "request.json"
         request.write_bytes(evidence_json(inputs))
         manifest = stable_json({"files": self.files})
         (self.root / "MANIFEST.json").write_bytes(manifest)
         return digest(manifest), request
+
+    def add_held_inputs(self, inputs, repo, run_id, merge, commit):
+        run_key = {"repository": repo, "workflow": "a1", "run_id": run_id, "attempt": 1}
+        ci = self.archive("ci-at-base.yml", b"fixture CI bytes\n")
+        review = self.archive("equivalent.md", b"fixture recheck\n")
+        gl, ds = [self.archive(f"{name}.json", {"reviewer": name}) for name in ("gl", "ds")]
+
+        def citation(ref):
+            return {"citation": ref["path"], "sha256": ref["sha256"]}
+
+        registry = self.archive("equivalent-revisions-r3.json", {"equivalent_revisions": [{
+            "base_commit": BASE, "ci_yml_sha256": ci["sha256"], "recheck": citation(review),
+            "receipts": [citation(gl), citation(ds)],
+        }]})
+        packet = self.archive("packet.json", evidence(
+            "dispatch_packet", workflow="a1", selection_index=inputs["selection_index"], frozen_manifest=inputs["frozen_manifest"],
+            expected_checkout_tree=TREE, expected_checkout_parents=[BASE, HEAD],
+            ci_equivalence={"recheck": review, "family_review_approvals": [gl, ds]},
+        ))
+        created = "2026-12-06T18:38:15Z"
+        dispatch = self.archive("dispatch.json", evidence(
+            "dispatch_receipt", run=run_key, packet=packet, held_merge_sha=merge,
+            held_merge_object=self.archive("merge.object", commit), created_utc=created,
+        ))
+        journal = self.archive("journal.json", evidence("dispatch_log_entry", run=run_key, dispatch_receipt=dispatch,
+                                                        held_merge_sha=merge, created_utc=created))
+        payload = self.archive("event.json", {"action": "reopened", "number": 308, "repository": {"full_name": repo},
+            "pull_request": {"number": 308, "base": {"sha": BASE, "ref": "main", "repo": {"full_name": repo}},
+                             "head": {"sha": HEAD, "ref": "measure/282-stage-a", "repo": {"full_name": repo}}}})
+        checkout = self.archive("checkout.log", f"/usr/bin/git fetch origin +{merge}:refs/remotes/pull/308/merge\n".encode())
+        raw = next(row for row in self.log if row["kind"] == "checkout")
+        driver = evidence("driver_checkout", **{k: v for k, v in raw.items() if k not in ("kind", "schema_version", "phase", "subrun_id")},
+                          event_sha256=payload["sha256"], matrix={"runner": "ubuntu-24.04", "context": "workspace",
+                                                                  "entry": "rustdoc", "git_variant": "global"})
+        driver_ref = self.archive("capture.log", EVIDENCE_PREFIX.encode() + stable_json(driver))
+        inputs["jobs"][0]["held_checkout"] = {"checkout_step_number": 2, "event_payload": payload,
+            "checkout_log": {**checkout, "locator": "L1-L1"}, "driver_checkout": {**driver_ref, "locator": "L1-L1"}}
+        latest = self.archive("latest.json", {"id": run_id, "run_attempt": 2})
+        jobs2 = self.archive("jobs2.json", {"total_count": 0, "jobs": []})
+        pending = self.archive("pending.json", [])
+        history = self.archive("history.json", [{"state": "approved"}])
+        comment = self.archive("comment.json", {"id": 31})
+        observed = "2026-12-06T18:40:00Z"
+        readback = self.archive("readback.json", evidence("held_authorization_readback", comment=comment,
+                                                         comment_id=31, observed_utc=observed))
+        inputs.update(dispatch_receipt=dispatch, ci_at_base=ci, ci_equivalence_index=registry, held_run={
+            "dispatch_log_entry": journal,
+            "settings": self.archive("settings.json", evidence("dispatch_settings", run_id=run_id, attempt=1)),
+            "clock": self.archive("clock.json", evidence("dispatch_clock", run_id=run_id, attempt=1)),
+            "workflow_run_pages": [{"page": 1, "response": self.archive("workflow.list.json", {"workflow_runs": []})}],
+            "latest_run": latest, "later_attempts": [{"attempt": 2, "run_api": latest,
+                "jobs_pages": [{"page": 1, "response": jobs2}], "pending_deployments": pending, "review_history": pending}],
+            "authorization": {"comment": comment, "readback": {"observed_utc": observed, "source": readback}},
+            "fresh_pending": {"run_api": inputs["run_api"], "pending_deployments": pending, "observed_utc": observed,
+                              "observed_utc_source": readback},
+            "deployment_review": {"history": history, "approval": "/0"},
+        })
 
     def collect(self, prepared, directory="intake"):
         from collect_a1 import collect
@@ -385,7 +453,7 @@ class CollectionTests(unittest.TestCase):
                 if phase == "omitted" and row["kind"] == "selection_used":
                     row["selected_inputs"][0]["source"]["sha256"] = "0" * 64
                 if phase == "deciding" and row["kind"] == "probe_emission":
-                    row["observation"]["observed_utc"] = "2026-12-06T12:36:00Z"
+                    row["observation"]["observed_utc"] = "2026-12-06T19:36:00Z"
 
         item, = self.collect(self.prepare(corrupt))["comparisons"]
         observation = self.output(item["observation"])
@@ -415,7 +483,7 @@ class CollectionTests(unittest.TestCase):
             for row in log:
                 if row.get("phase") == "deciding" and row["kind"] == "probe_emission":
                     raw = row["observation"]
-                    raw["observed_utc"] = "2026-12-06T12:40:00Z"
+                    raw["observed_utc"] = "2026-12-06T19:40:00Z"
                     raw["assets"]["private-material"]["file"] = "candidate:" + digest((self.root / "deciding-protected").read_bytes())
             log[:] = [row for row in log if not (row.get("phase") == "deciding" and row["kind"] == "runner_result")]
 
@@ -425,6 +493,36 @@ class CollectionTests(unittest.TestCase):
         deciding = self.output(item["observation"])["phases"]["deciding"]
         self.assertIsNone(deciding["observed_utc"])
         self.assertEqual(deciding["status"], "unknown")
+
+    def test_held_collector_binds_original_checkout_and_cites_ci_equivalence(self):
+        prepared = self.prepare(held_run=True)
+        receipt = self.collect(prepared)
+        sources = receipt["sources"]
+        self.assertTrue(any(row["field"] == "/dispatch_receipt" and row["source"]["path"] == "equivalent-revisions-r3.json"
+                            and row["source"]["locator"] == "/equivalent_revisions/0" for row in sources))
+        held = json.loads((self.root / "intake/held-run-evidence.json").read_bytes())
+        self.assertEqual((held["schema_version"], held["kind"], held["run"]), (1, "held_run_evidence", receipt["run"]))
+        self.assertEqual(held["dispatch_receipt"], receipt["dispatch_receipt"])
+        self.assertEqual(held["later_attempts"][0]["attempt"], 2)
+        job, = held["deciding_jobs"]
+        self.assertEqual((job["job_id"], job["checkout_step_number"], job["event_payload"]["path"]), (25, 2, "event.json"))
+
+        _, request = prepared
+        inputs = json.loads(request.read_bytes())
+        inputs["jobs"][0]["held_checkout"]["checkout_step_number"] = 3
+        request.write_bytes(evidence_json(inputs))
+        with self.assertRaisesRegex(FixtureError, "primary checkout"):
+            self.collect(prepared, "secondary")
+        self.assertTrue((self.root / "secondary/run-receipt.json").is_file())
+        self.assertFalse((self.root / "secondary/held-run-evidence.json").exists())
+
+        inputs["jobs"][0]["held_checkout"]["checkout_step_number"] = 2
+        inputs["ci_at_base"] = inputs["workflow_at_head"]
+        request.write_bytes(evidence_json(inputs))
+        with self.assertRaisesRegex(FixtureError, "CI bytes differ"):
+            self.collect(prepared, "different-ci")
+        self.assertTrue((self.root / "different-ci/run-receipt.json").is_file())
+        self.assertFalse((self.root / "different-ci/held-run-evidence.json").exists())
 
 
 if __name__ == "__main__":

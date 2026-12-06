@@ -27,13 +27,14 @@ def install_recorder(driver):
     )
 
 
-def launch_selection(driver, runner, context, variant=None):
+def launch_selection(driver, runner, context, variant=None, entry="nextest"):
     variables = {
         "PATH": environ["PATH"],
         "GITHUB_ACTIONS": "true",
         "STAGE_A_DRIVER": str(driver),
         "IRONAFS_STAGE_A_RUNNER": runner,
         "IRONAFS_STAGE_A_CONTEXT": context,
+        "IRONAFS_STAGE_A_ENTRY": entry,
     }
     if variant is not None:
         variables["IRONAFS_STAGE_A_GIT_VARIANT"] = variant
@@ -56,30 +57,33 @@ class HostedSelectionTests(unittest.TestCase):
         for name in names:
             (selected / name).touch()
 
-    def test_matrix_rows_select_three_manifests_and_legacy_row_keeps_its_selection(self):
-        legacy_runner = RUNNERS[0]
-        self.add_manifests(legacy_runner, "workspace", ("old-a.json", "old-b.json"))
-        result = launch_selection(self.driver, legacy_runner, "workspace")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertCountEqual(result.stdout.splitlines(), [
-            f"{legacy_runner}/workspace/old-a.json", f"{legacy_runner}/workspace/old-b.json",
-        ])
+    def test_workspace_entry_points_select_separate_triplets(self):
+        runner = RUNNERS[0]
+        self.add_manifests(runner, "workspace", ("legacy.json",))
+        self.add_manifests(runner, "workspace.global/nextest", TRIPLET)
+        self.assertNotEqual(launch_selection(self.driver, runner, "workspace", "global", "rustdoc").returncode, 0)
+        self.add_manifests(runner, "workspace.global/rustdoc", TRIPLET)
+        for entry in ("nextest", "rustdoc"):
+            result = launch_selection(self.driver, runner, "workspace", "global", entry)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [f"{runner}/workspace.global/{entry}/{name}" for name in TRIPLET])
 
+    def test_matrix_rows_select_exactly_one_triplet_in_phase_order(self):
         for runner, context, variant in product(RUNNERS, CONTEXTS, VARIANTS):
-            self.add_manifests(runner, f"{context}.{variant}", TRIPLET)
+            self.add_manifests(runner, f"{context}.{variant}/nextest", TRIPLET)
         for runner, context, variant in product(RUNNERS, CONTEXTS, VARIANTS):
             with self.subTest(runner=runner, context=context, variant=variant):
                 result = launch_selection(self.driver, runner, context, variant)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertCountEqual(result.stdout.splitlines(), [
-                    f"{runner}/{context}.{variant}/{name}" for name in TRIPLET
+                self.assertEqual(result.stdout.splitlines(), [
+                    f"{runner}/{context}.{variant}/nextest/{name}" for name in TRIPLET
                 ])
 
     def test_missing_or_unknown_variant_fails_before_starting_a_manifest(self):
         runner, context = RUNNERS[0], CONTEXTS[0]
         self.add_manifests(runner, context, ("legacy.json",))
-        self.add_manifests(runner, f"{context}.global", TRIPLET)
-        self.add_manifests(runner, f"{context}.unknown", TRIPLET)
+        self.add_manifests(runner, f"{context}.global/nextest", TRIPLET)
+        self.add_manifests(runner, f"{context}.unknown/nextest", TRIPLET)
         for variant in (None, "", "unknown"):
             with self.subTest(variant=variant):
                 result = launch_selection(self.driver, runner, context, variant)
@@ -95,7 +99,7 @@ class HostedSelectionTests(unittest.TestCase):
             ("explicit", ("reachable.json", "omitted.json", "other.json")),
         ):
             with self.subTest(variant=variant):
-                self.add_manifests(runner, f"{context}.{variant}", names)
+                self.add_manifests(runner, f"{context}.{variant}/nextest", names)
                 result = launch_selection(self.driver, runner, context, variant)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")

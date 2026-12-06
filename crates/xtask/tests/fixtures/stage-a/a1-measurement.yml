@@ -22,30 +22,33 @@ env:
   NEXTEST_SHA256_AARCH64: '3e35e8f6913af92558ba09d7155f74e35dd1f0024ef3cd891637433ae4eacbdd'
 
 jobs:
-  native-isolated:
-    if: >-
+  native:
+    name: native (${{ matrix.runner }}, ${{ matrix.context }}, ${{ matrix.entry }}, ${{ matrix.git_variant }})
+    if: &measurement >-
       github.run_attempt == '1' &&
       github.event.number == 308 &&
       (github.event.action == 'synchronize' || github.event.action == 'reopened') &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.repo.full_name == github.repository &&
-      github.event.pull_request.base.sha == '5d2aa803f35bb7b0b4010e12c2d1032821d422b0' &&
+      github.event.pull_request.base.sha == '67a11eb7cd25ba883c34d27cb6c7c6d91bfc5010' &&
       github.event.pull_request.head.ref == 'measure/282-stage-a'
     environment: stage-a-282
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04, ubuntu-26.04-arm]
-        context: [fuse-unprivileged-gnu, fuse-unprivileged-musl]
+        context: [native-gnu, native-musl]
+        entry: [nextest, rustdoc]
         git_variant: [global, xdg, explicit]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions:
       contents: read
-    env:
+    env: &matrix-env
       IRONAFS_STAGE_A_HEAD: ${{ github.event.pull_request.head.sha }}
       IRONAFS_STAGE_A_RUNNER: ${{ matrix.runner }}
       IRONAFS_STAGE_A_CONTEXT: ${{ matrix.context }}
+      IRONAFS_STAGE_A_ENTRY: ${{ matrix.entry }}
       IRONAFS_STAGE_A_GIT_VARIANT: ${{ matrix.git_variant }}
     steps: &native-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,6 +59,15 @@ jobs:
           ref: ${{ env.STAGE_A_BASE }}
           path: .stage-a-base
           persist-credentials: false
+      - name: Capture original event and pre-fixture checkout
+        id: capture-stage-a
+        run: bash "$STAGE_A_DRIVER/run-a1.sh" python3 --capture-event
+      - name: Retain the original deciding job event
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: stage-a-event-${{ matrix.runner }}-${{ matrix.context }}-${{ matrix.entry }}-${{ matrix.git_variant }}
+          path: ${{ steps.capture-stage-a.outputs.event_path }}
+          if-no-files-found: error
       - name: Install Rust and target tools
         run: |
           rustup toolchain install --profile minimal --no-self-update --no-update
@@ -77,52 +89,90 @@ jobs:
         id: run-reviewed-manifests
         run: bash "$STAGE_A_DRIVER/run-a1.sh" python3
 
-  core-and-fuzz:
-    if: ${{ github.run_attempt == '1' && false }}
+  native-workspace:
+    name: native-workspace (${{ matrix.runner }}, ${{ matrix.context }}, ${{ matrix.entry }}, ${{ matrix.git_variant }})
+    if: *measurement
     environment: stage-a-282
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-24.04
-            context: core-file-gnu
-          - runner: ubuntu-24.04
-            context: core-pipe-gnu
-          - runner: ubuntu-24.04
-            context: privileged-gnu
+        runner: [ubuntu-24.04]
+        context: [workspace]
+        entry: [nextest, rustdoc]
+        git_variant: [global, xdg, explicit]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions:
       contents: read
-    env:
-      IRONAFS_STAGE_A_HEAD: ${{ github.event.pull_request.head.sha }}
-      IRONAFS_STAGE_A_RUNNER: ${{ matrix.runner }}
-      IRONAFS_STAGE_A_CONTEXT: ${{ matrix.context }}
+    env: *matrix-env
     steps: *native-steps
 
-  glibc-2-28:
-    if: ${{ github.run_attempt == '1' && false }}
+  native-isolated:
+    name: native-isolated (${{ matrix.runner }}, ${{ matrix.context }}, ${{ matrix.entry }}, ${{ matrix.git_variant }})
+    if: *measurement
     environment: stage-a-282
     strategy:
       fail-fast: false
       matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04, ubuntu-26.04-arm]
+        context: [restricted-v6-gnu, restricted-v6-musl, statvfs-gnu, statvfs-musl,
+                  namespace-v6only-zero-gnu, namespace-v6only-zero-musl,
+                  namespace-v6only-one-gnu, namespace-v6only-one-musl,
+                  fuse-getattr-gnu, fuse-getattr-musl, fuse-invalid-gnu, fuse-invalid-musl,
+                  fuse-unprivileged-gnu, fuse-unprivileged-musl]
+        entry: [nextest]
+        git_variant: [global, xdg, explicit]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env: *matrix-env
+    steps: *native-steps
+
+  core-and-fuzz:
+    name: core-and-fuzz (${{ matrix.runner }}, ${{ matrix.context }}, ${{ matrix.entry }}, ${{ matrix.git_variant }})
+    if: *measurement
+    environment: stage-a-282
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04]
+        context: [core-file-gnu, core-pipe-gnu, privileged-gnu]
+        entry: [nextest]
+        git_variant: [global, xdg, explicit]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env: *matrix-env
+    steps: *native-steps
+
+  glibc-2-28:
+    name: glibc-2-28 (${{ matrix.runner }}, ${{ matrix.context }}, ${{ matrix.entry }}, ${{ matrix.git_variant }})
+    if: *measurement
+    environment: stage-a-282
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        context: [glibc-2-28, glibc-2-28-fuse]
+        entry: [nextest, rustdoc]
+        git_variant: [global, xdg, explicit]
+        exclude:
+          - context: glibc-2-28-fuse
+            entry: rustdoc
         include:
           - runner: ubuntu-24.04
             image: docker.io/library/almalinux:8@sha256:974135fa35c47f8406ae9f81e8479fe0c372bdd64244a48770848466ceb694ce
-            context: glibc-2-28-fuse
           - runner: ubuntu-24.04-arm
             image: docker.io/library/almalinux:8@sha256:34a85f19e05e28243249d45dd3842621741a43b110865ca80575c9b4e083cc29
-            context: glibc-2-28-fuse
     runs-on: ${{ matrix.runner }}
     container:
       image: ${{ matrix.image }}
     timeout-minutes: 90
     permissions:
       contents: read
-    env:
-      IRONAFS_STAGE_A_HEAD: ${{ github.event.pull_request.head.sha }}
-      IRONAFS_STAGE_A_RUNNER: ${{ matrix.runner }}
-      IRONAFS_STAGE_A_CONTEXT: ${{ matrix.context }}
+    env: *matrix-env
     steps:
       - name: Install trusted container prerequisites
         run: dnf --assumeyes install gcc git python3.11
@@ -134,6 +184,15 @@ jobs:
           ref: ${{ env.STAGE_A_BASE }}
           path: .stage-a-base
           persist-credentials: false
+      - name: Capture original event and pre-fixture checkout
+        id: capture-stage-a
+        run: bash "$STAGE_A_DRIVER/run-a1.sh" python3.11 --capture-event
+      - name: Retain the original deciding job event
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: stage-a-event-${{ matrix.runner }}-${{ matrix.context }}-${{ matrix.entry }}-${{ matrix.git_variant }}
+          path: ${{ steps.capture-stage-a.outputs.event_path }}
+          if-no-files-found: error
       - name: Install Rust
         run: |
           arch=$(uname -m)

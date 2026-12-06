@@ -15,27 +15,21 @@ case "$1" in
 esac
 test -x "$interpreter"
 test -x /usr/bin/git
-selected="$STAGE_A_DRIVER/selected/$IRONAFS_STAGE_A_RUNNER/$IRONAFS_STAGE_A_CONTEXT"
+case "$IRONAFS_STAGE_A_ENTRY" in nextest|rustdoc) ;; *) exit 1 ;; esac
+case "$IRONAFS_STAGE_A_GIT_VARIANT" in global|xdg|explicit) ;; *) exit 1 ;; esac
+selected="$STAGE_A_DRIVER/selected/$IRONAFS_STAGE_A_RUNNER/$IRONAFS_STAGE_A_CONTEXT.$IRONAFS_STAGE_A_GIT_VARIANT/$IRONAFS_STAGE_A_ENTRY"
 shopt -s nullglob
-case "$IRONAFS_STAGE_A_CONTEXT" in
-    fuse-unprivileged-gnu|fuse-unprivileged-musl)
-        case "${IRONAFS_STAGE_A_GIT_VARIANT:-}" in
-            global|xdg|explicit) selected+=".$IRONAFS_STAGE_A_GIT_VARIANT" ;;
-            *) exit 1 ;;
-        esac
-        found=("$selected"/*.json)
-        test "${#found[@]}" -eq 3
-        manifests=()
-        for phase in reachable omitted deciding; do
-            test -f "$selected/$phase.json"
-            manifests+=("$selected/$phase.json")
-        done
-        ;;
-    *)
-        manifests=("$selected"/*.json)
-        test "${#manifests[@]}" -gt 0
-        ;;
-esac
+found=("$selected"/*.json)
+test "${#found[@]}" -eq 3
+manifests=()
+for phase in reachable omitted deciding; do
+    test -f "$selected/$phase.json"
+    manifests+=("$selected/$phase.json")
+done
+
+if [[ "${2:-}" = --capture-event ]]; then
+    exec "$interpreter" -E -S "$STAGE_A_DRIVER/run.py" --capture-event
+fi
 
 case "$IRONAFS_STAGE_A_CONTEXT" in
     core-file-gnu|core-pipe-gnu)

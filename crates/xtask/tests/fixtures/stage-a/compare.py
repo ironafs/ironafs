@@ -271,7 +271,20 @@ def main():
     parser.add_argument("--a1-receipt", type=Path, help="independently retained hosted job receipt")
     parser.add_argument("--si-l", nargs=4, metavar=("ARCHIVE", "MANIFEST_SHA256", "REQUEST", "OUTPUT"),
                         help="write standalone SI-L records from a pinned local archive")
+    parser.add_argument("--record-authorization-readback", nargs=3, metavar=("ARCHIVE", "RESPONSE", "OUTPUT"),
+                        help="capture the authorization read-back time at collection")
     args = parser.parse_args()
+    if args.record_authorization_readback:
+        if args.si_l or args.a1_receipt or any(getattr(args, phase) for phase in PHASES):
+            parser.error("read-back capture takes only the complete authorization response")
+        from collect_a1 import capture_authorization
+
+        archive, response, output = args.record_authorization_readback
+        try:
+            capture_authorization(Path(archive), response, Path(output))
+        except (ValueError, KeyError, TypeError, OSError):
+            parser.exit(1, "invalid or incomplete authorization read-back\n")
+        return
     if args.si_l:
         if args.a1_receipt or any(getattr(args, phase) for phase in PHASES):
             parser.error("--si-l takes its inputs from the archive")

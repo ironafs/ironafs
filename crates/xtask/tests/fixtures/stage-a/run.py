@@ -5,6 +5,7 @@
 
 import argparse
 from contextlib import nullcontext
+import json
 import os
 import pwd
 import shutil
@@ -18,13 +19,13 @@ from controls import (
 )
 from fixtures import (
     GIT_EXECUTABLE, FixtureError, Layout, Manifest, ProbeInput, emit_evidence, match, read_json,
-    small_regular_file, stable_json, write_new,
+    small_regular_file, stable_json, strict_object, write_new,
 )
 from fuse_context import PRIVILEGES, compile_test, isolated_test, mount_kind, selected_case
 from instrument import install
 from probe import attempted_paths
 from records import (
-    A1_PR_BASE, A1_STEP, A1_TARGET_CONTEXTS, ACCESS_PATHS, ASSETS, COMMIT, HOME_PROBE_FIELDS, SCHEMA,
+    A1_PR_BASE, A1_STEP, A1_TARGET_CONTEXTS, ACCESS_PATHS, ASSETS, COMMIT, GIT_VARIANTS, HOME_PROBE_FIELDS, PHASES, SCHEMA,
     checked_a1_job, checked_a1_result, checked_assets, checked_fields, checked_handling, checked_home_fields,
     digest, encode, evidence, hosted_fields, inherited_home_scope, utc_key, utc_now,
 )
@@ -331,15 +332,16 @@ def checkout_identity(repository, github_sha, base, proposed):
     return {"github_sha": github_sha, "checkout_sha": checkout, "checkout_tree": trees[0], "checkout_parents": parents}
 
 
-def hosted_job(manifest, repository, manifest_path):
+def hosted_checkout(repository, context):
     env = os.environ
     if (env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_EVENT_NAME") != "pull_request"
             or env.get("GITHUB_RUN_ATTEMPT") != "1"
             or env.get("RUNNER_ENVIRONMENT") != "github-hosted"
-            or env.get("IRONAFS_STAGE_A_CONTEXT") != manifest.context
+            or env.get("IRONAFS_STAGE_A_CONTEXT") != context
             or Path(__file__).resolve() != repository / A1_DRIVER_PATH / "run.py"):
         raise FixtureError("expected the named hosted pull_request context")
-    event = read_json(Path(env["GITHUB_EVENT_PATH"]), 1048576)
+    raw = small_regular_file(Path(env["GITHUB_EVENT_PATH"]), 1048576)
+    event = json.loads(raw.decode("utf-8"), object_pairs_hook=strict_object)
     pull = event["pull_request"]
     number = event["number"]
     base, proposed = pull["base"], pull["head"]
@@ -364,14 +366,51 @@ def hosted_job(manifest, repository, manifest_path):
         "attempt": env["GITHUB_RUN_ATTEMPT"], "step": A1_STEP, "payload_sha256": payload_digest(repository),
         "initiator": env["GITHUB_TRIGGERING_ACTOR"], "operator": "github-actions",
     }
-    checked_a1_job(job, manifest.context)
-    emit_evidence(evidence(
-        "checkout", subrun_id=manifest.run, phase=manifest.phase, provenance=job, **checkout,
-        event={"name": "pull_request", "action": event["action"], "repository": name, "pull_request": number,
-               "head_ref": proposed["ref"], "base_ref": base["ref"], "head_repository": proposed["repo"]["full_name"],
-               "base_repository": base["repo"]["full_name"], "pr_head": proposed["sha"],
-               "event_base": base["sha"], "workflow_ref": env["GITHUB_WORKFLOW_REF"]},
-    ))
+    checked_a1_job(job, context)
+    identity = {"name": "pull_request", "action": event["action"], "repository": name, "pull_request": number,
+                "head_ref": proposed["ref"], "base_ref": base["ref"], "head_repository": proposed["repo"]["full_name"],
+                "base_repository": base["repo"]["full_name"], "pr_head": proposed["sha"],
+                "event_base": base["sha"], "workflow_ref": env["GITHUB_WORKFLOW_REF"]}
+    return {"provenance": job, "event": identity, **checkout}, raw
+
+
+def selected_directory(runner, context, variant, entry):
+    return Path("selected") / runner / f"{context}.{variant}" / entry
+
+
+def capture_event(repository):
+    env = os.environ
+    runner, context, entry, variant = (env["IRONAFS_STAGE_A_" + name] for name in ("RUNNER", "CONTEXT", "ENTRY", "GIT_VARIANT"))
+    if entry not in ("nextest", "rustdoc") or variant not in GIT_VARIANTS:
+        raise FixtureError("unexpected hosted H2 matrix axes")
+    checkout, raw = hosted_checkout(repository, context)
+    source = repository / A1_DRIVER_PATH / selected_directory(runner, context, variant, entry)
+    manifests = [Manifest.read(source / f"{phase}.json") for phase in PHASES]
+    if (len({item.run for item in manifests}) != len(PHASES)
+            or len({item.challenge for item in manifests}) != len(PHASES)
+            or any((item.venue, item.context, item.entry, item.git_variant, item.phase) != ("a1", context, entry, variant, phase)
+                   for phase, item in zip(PHASES, manifests))):
+        raise FixtureError("selected triplet does not match its hosted matrix child")
+    # Only the original event file is uploaded. The log binds its bytes without
+    # printing the PR body or any other incidental event fields.
+    path = Path(env["RUNNER_TEMP"]) / "stage-a-event.json"
+    write_new(path, raw)
+    with Path(env["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        output.write(f"event_path={path}\n")
+    emit_evidence(evidence("driver_checkout", **checkout, event_sha256=digest(raw),
+                           matrix={"runner": runner, "context": context, "entry": entry, "git_variant": variant}))
+    return 0
+
+
+def hosted_job(manifest, repository, manifest_path):
+    if (manifest.entry != os.environ.get("IRONAFS_STAGE_A_ENTRY")
+            or manifest.git_variant != os.environ.get("IRONAFS_STAGE_A_GIT_VARIANT")):
+        raise FixtureError("selected manifest does not match its hosted matrix child")
+    checkout, raw = hosted_checkout(repository, manifest.context)
+    job = checkout["provenance"]
+    if raw != small_regular_file(Path(os.environ["RUNNER_TEMP"]) / "stage-a-event.json", 1048576):
+        raise FixtureError("event changed after pre-fixture capture")
+    emit_evidence(evidence("checkout", subrun_id=manifest.run, phase=manifest.phase, **checkout))
     for selection in selection_used(Layout(manifest), manifest_path, job["runner"]):
         emit_evidence(selection)
     return job
@@ -380,15 +419,9 @@ def hosted_job(manifest, repository, manifest_path):
 def selection_used(layout, path, runner):
     manifest = layout.manifest
     source = Path(__file__).resolve().parent
-    directory = Path("selected") / runner
     context = manifest.context
-    if context in {"fuse-unprivileged-gnu", "fuse-unprivileged-musl"}:
-        directory /= f"{context}.{manifest.git_variant}"
-        if path.name != f"{manifest.phase}.json":
-            raise FixtureError("selected file does not match its phase")
-    else:
-        directory /= context
-    if path.parent != source / directory or digest(small_regular_file(path, 8192)) != manifest.sha256:
+    directory = selected_directory(runner, context, manifest.git_variant, manifest.entry)
+    if path != source / directory / f"{manifest.phase}.json" or digest(small_regular_file(path, 8192)) != manifest.sha256:
         raise FixtureError("selected input does not match the reviewed manifest")
     baseline = context in (*A1_TARGET_CONTEXTS, "workspace")
     body = {
@@ -503,14 +536,19 @@ def execute(manifest_path, repository, base_repository):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("manifest", type=Path)
+    entry = parser.add_mutually_exclusive_group(required=True)
+    entry.add_argument("manifest", type=Path, nargs="?")
+    entry.add_argument("--capture-event", action="store_true")
     parser.add_argument("--repository", type=Path, default=Path.cwd())
     parser.add_argument("--base-repository", type=Path, default=Path.cwd())
     args = parser.parse_args()
     if sys.platform != "linux":
         return 1
     try:
-        return execute(args.manifest.resolve(strict=True), args.repository.resolve(strict=True),
+        repository = args.repository.resolve(strict=True)
+        if args.capture_event:
+            return capture_event(repository)
+        return execute(args.manifest.resolve(strict=True), repository,
                        args.base_repository.resolve(strict=True))
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
         # A failed launch or schema check is a missing observation. No raw

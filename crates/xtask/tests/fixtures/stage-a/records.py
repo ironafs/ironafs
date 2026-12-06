@@ -40,7 +40,7 @@ COMMIT = r"[0-9a-f]{40}"
 A1_SOURCE_BASE = "3c90e6b042bea559064519db6fa073f4026c5c7a"
 A6_SOURCE_BASE = "6077db799a625b32c9311aae1d155afb09683663"
 SOURCE_BASES = {"a1": A1_SOURCE_BASE, "a6": A6_SOURCE_BASE}
-A1_PR_BASE = "5d2aa803f35bb7b0b4010e12c2d1032821d422b0"
+A1_PR_BASE = "67a11eb7cd25ba883c34d27cb6c7c6d91bfc5010"
 A1_RUNNERS = {
     "ubuntu-24.04": "x86_64", "ubuntu-24.04-arm": "aarch64",
     "ubuntu-26.04": "x86_64", "ubuntu-26.04-arm": "aarch64",
@@ -66,7 +66,7 @@ A1_JOB_FIELDS = {
     "pull_request": r"[1-9][0-9]{0,19}", "base": A1_PR_BASE, "head": COMMIT, "checkout": COMMIT,
     "runner": "|".join(re.escape(runner) for runner in A1_RUNNERS),
     "architecture": "x86_64|aarch64",
-    "job": "native|native-isolated|core-and-fuzz|glibc-2-28",
+    "job": "native|native-workspace|native-isolated|core-and-fuzz|glibc-2-28",
     "step": A1_STEP, "run_id": r"[1-9][0-9]{0,19}", "attempt": r"[1-9][0-9]{0,9}",
     "payload_sha256": SHA, "initiator": r"[A-Za-z0-9-]{1,39}(?:\[bot\])?",
     "operator": "github-actions",
@@ -226,23 +226,33 @@ def checked_selection(receipt):
         raise RecordError("selection marker digests must be distinct")
 
 
+def a1_job_key(runner, context):
+    if context == "workspace":
+        return "native-workspace"
+    if context in ("native-gnu", "native-musl"):
+        return "native"
+    elif context in A1_ISOLATED:
+        return "native-isolated"
+    elif runner in ("ubuntu-24.04", "ubuntu-24.04-arm") and context in ("glibc-2-28", "glibc-2-28-fuse"):
+        return "glibc-2-28"
+    elif (runner in ("ubuntu-24.04", "ubuntu-24.04-arm") and context == "fuzz-replay"
+          or runner == "ubuntu-24.04" and context in A1_CORE_CONTEXTS):
+        return "core-and-fuzz"
+    raise RecordError("unqualified runner and handling context")
+
+
+def a1_job_name(job, runner, context, entry, variant):
+    return f"{job} ({runner}, {context}, {entry}, {variant})"
+
+
 def checked_a1_job(fields, context):
     checked_fields(fields, A1_JOB_FIELDS)
     runner = fields["runner"]
     if fields["architecture"] != A1_RUNNERS[runner]:
         raise RecordError("hosted runner architecture mismatch")
-    if context in ("workspace", "native-gnu", "native-musl"):
-        job = "native"
-    elif context in A1_ISOLATED:
-        job = "native-isolated"
-    elif runner in ("ubuntu-24.04", "ubuntu-24.04-arm") and context in ("glibc-2-28", "glibc-2-28-fuse"):
-        job = "glibc-2-28"
-    elif (runner in ("ubuntu-24.04", "ubuntu-24.04-arm") and context == "fuzz-replay"
-          or runner == "ubuntu-24.04" and context in A1_CORE_CONTEXTS):
-        job = "core-and-fuzz"
-    else:
-        raise RecordError("unqualified runner and handling context")
-    if fields["job"] != job or len({fields[key] for key in ("base", "head", "checkout")}) != 3:
+    job = a1_job_key(runner, context)
+    allowed = {job, "native"} if context == "workspace" else {job}
+    if fields["job"] not in allowed or len({fields[key] for key in ("base", "head", "checkout")}) != 3:
         raise RecordError("invalid hosted job or PR commit identity")
 
 
