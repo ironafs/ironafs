@@ -44,7 +44,7 @@ Written by `claude-code:claude-opus-5-5` and reviewed before any code.
   `write_staged`'s unconditional cleanup can report an error after a
   successful forced install if something else then holds the staged
   name: the shape #227 removes for the state file. That residual was
-  present before #227 and is outside it; a follow-up is drafted.
+  present before #227 and is outside it; #335 tracks it.
 - **Seam.** The staging steps go through a `Staging` trait (`Disk`, and
   the test double `Faults`), held by `State<S = Disk>`, so each record
   site is driven with its own write failing, through its real callers,
@@ -179,22 +179,22 @@ change. Two fix rounds ran, so the whole-change read of
 
 | # | Seat | Severity | Finding | Origin, kind | Disposition |
 |---|---|---|---|---|---|
-| 1 | Security 1 | blocker | A published intent grants deletion before creation establishes ownership: teardown removes a container or image that holds the recorded name even if the run did not create it; the base image probe leaves a window before the pull. | base, present before this change; missing mechanism | Deferred; the refutation seat upheld it on conditions (below). Tracking: a drafted class S issue on ownership proof before deletion. |
-| 2 | Security 1 | major | A failed or interrupted teardown rewrite leaves stale names eligible for removal on recovery. | base; missing mechanism | Deferred, upheld on conditions. Tracking: a drafted class S issue on identities and ordering for teardown retries. |
-| 3 | Security 1 | major | Recovery trusts substituted or incomplete state: links followed, any name after a kind word accepted, a dangling state link read as empty, the staged entry renamed by path. | base; missing mechanism | Deferred, upheld on conditions. Tracking: a drafted class S state-reader issue, and a drafted comment for #269 on the path-trust part. |
+| 1 | Security 1 | blocker | A published intent grants deletion before creation establishes ownership: teardown removes a container or image that holds the recorded name even if the run did not create it; the base image probe leaves a window before the pull. | base, present before this change; missing mechanism | Deferred; the refutation seat upheld it on conditions (below). Tracking: #333, a class S issue on ownership proof before deletion. |
+| 2 | Security 1 | major | A failed or interrupted teardown rewrite leaves stale names eligible for removal on recovery. | base; missing mechanism | Deferred, upheld on conditions. Tracking: #334, a class S issue on identities and ordering for teardown retries. |
+| 3 | Security 1 | major | Recovery trusts substituted or incomplete state: links followed, any name after a kind word accepted, a dangling state link read as empty, the staged entry renamed by path. | base; missing mechanism | Deferred, upheld on conditions. Tracking: #336, a class S state-reader issue, and a comment on #269 on the path-trust part. |
 | 4 | Security 1 | major | Rename success did not establish readability: under an umask masking the owner's read bit, a published file could not be loaded. | `8e7b4139`; contract | Fix round 1, `806676a0`: read back by path before the rename. |
 | 5 | Security 1 | minor | No write failing after a prefix; after-rename tests named for a cleanup failure that never occurs. | `0dfd07dd`; evidence | Fix round 1, `c34ca33f`: `Fault::PartialWrite`, two tests; five tests renamed. Verified fixed. |
 | 6 | Security 1 | minor | Three removal collectors in three suites. | `0dfd07dd`; other | Fix round 1, `873f9f0c`: `FakeRun::removals` in the archive, install and command suites; the verification found it fixed. A fourth copy in `pin/tests.rs`, in a file this change touched, remained until the whole-change read found it (WC3). |
 | 7 | Security 2 | major | The read-back by path followed links and blocked: a FIFO at the staged name hung the write before rollback or teardown. | fix round 1 (`806676a0`); contract | Fix round 2, `d51198c4`: no path is reopened; the file is made owner read-write (0o600) through its creation handle. A read-back through the handle was not used: a create-new handle reads whatever the file's mode, so it cannot show the published file loads. Verified fixed. |
 | 8 | Security 2 | minor | The permission tests aborted under an account that reads files whatever their mode. | fix round 1; evidence | Fix round 2: the injected failure runs through the double everywhere; the one real-permission case skips, saying why, for such an account. Verified fixed. |
-| 9 | Security 3 | major | On Windows `make_readable` does nothing, so an inherited access list could allow create, write and rename but deny a fresh read. | fix round 2 (`d51198c4`); contract | Deferred as a residual, upheld on conditions; docs qualified in `d3915536`. Tracking: the drafted Windows readability issue. |
+| 9 | Security 3 | major | On Windows `make_readable` does nothing, so an inherited access list could allow create, write and rename but deny a fresh read. | fix round 2 (`d51198c4`); contract | Deferred as a residual, upheld on conditions; docs qualified in `d3915536`. Tracking: #337, the Windows readability issue. |
 
 ### Whole-change read
 
 | # | Severity | Finding | Origin, kind | Disposition |
 |---|---|---|---|---|
 | WC1 | minor | This record's Tests bullet said each record site is tested with each before-publication fault; only a failed rename (and no cleanup after publication) is driven at each site, the other faults at `State::record`. | this record; evidence | The bullet now says what the tests do. No cases added. |
-| WC2 | minor | This record (and `8e7b4139`'s message) said the hook installer's publish does not move the staged file; a forced install renames it, so `write_staged`'s cleanup can report an error after a successful install. | this record; contract | The reason is corrected above and the path named as a residual present before #227 and outside it; no code change. A follow-up is drafted. |
+| WC2 | minor | This record (and `8e7b4139`'s message) said the hook installer's publish does not move the staged file; a forced install renames it, so `write_staged`'s cleanup can report an error after a successful install. | this record; contract | The reason is corrected above and the path named as a residual present before #227 and outside it; no code change. #335 tracks it. |
 | WC3 | minor | A fourth removal collector remained in `pin/tests.rs` (`pin_teardown_removes_its_builders_and_only_the_base_it_pulled`), so finding 6 and the consistency pass claimed one collector that was not the only one. | `0dfd07dd` (the file it touched) and fix round 1; other | `2f66b622`: the test uses `FakeRun::removals`; finding 6 and the consistency pass corrected. |
 
 Only minor findings: fixed and recorded, not re-verified, under the stop
@@ -275,26 +275,23 @@ met:
   publication guarantees that a later `State::load` reads it there. The
   Windows path is a residual, not verified. The test cell's venues are
   Linux.
-- **Cross-reference.** Met: a drafted class S issue on the Windows
-  readability residual carries it, separate from the drafted issue on
-  the state reader's contract; its number is filled here when it is
-  filed.
+- **Cross-reference.** Met: #337, a class S issue on the Windows
+  readability residual, carries it, separate from #336 on the state
+  reader's contract.
 - **The unconditional claims qualified.** "The unconditional claims in
   files.rs:139-147 and state.rs:330-344 must be qualified to Unix/to the
   stated assumption." Met in `d3915536`: `Staging::make_readable`,
   `replace_staged`, `State::record` and `write_replacing` state
   readability for Unix and the Windows behaviour.
 
-Tracking, drafted and not yet filed: a class S issue on engine-side
-ownership proof before deletion (finding 1); a class S issue on
-identities and ordering for teardown retries (finding 2); a class S
-issue on the state reader's contract: complete-record validation, the
-dangling link read as empty, and no-follow bounded reads (finding 3); a
-class S issue on the Windows readability residual (the Windows major);
-and a comment for #269, whose
-containment contracts fit the run-directory and state-file path trust.
-Also drafted: a follow-up for the forced hook install's cleanup after a
-successful rename (WC2).
+Tracking, filed with the owner's approval on 2026-12-05: #333, engine-side
+ownership proof before deletion (finding 1); #334, identities and
+ordering for teardown retries (finding 2); #336, the state reader's
+contract: complete-record validation, the dangling link read as empty,
+and no-follow bounded reads (finding 3); #337, the Windows readability
+residual (the Windows major); and a comment on #269, whose containment
+contracts fit the run-directory and state-file path trust. #335 tracks
+the forced hook install's cleanup after a successful rename (WC2).
 
 ## The consistency pass
 
