@@ -147,6 +147,22 @@ check-pure` passed at `5447230a`, EXECUTED above); and the pinned link
 uses `a460cc45` while that record names code head `a04d0c74`. The
 fixture is byte-identical at both (the same blob, `5dc5890f`).
 
+## Whole-change read
+
+`docs/workflow.md` §3 step 8, because the branch merged `main` after
+substantive review began. GLM `glm-5.4` at high, review mode, in a fresh
+session with the consistency pass: target base `main` `9e95be1b`, pull
+request head `38b22256`, candidate squash tree that head's tree
+(`9e95be1b..38b22256`, the whole substantive diff, 9 files). Verdict:
+PASS, no findings. It passed the lane's did-it-run gate (51 turns,
+off-peak; quota headroom not reported). Its uncertainties: it ran no
+command, so the executed evidence above stands on its record; it
+corroborated by reading that `cargo xtask check-pure` scans tokens, so
+the fixture's doc mention of `#[path]` is no attribute, and that no
+`#[path]` attribute is under `crates/ironafs-xdr/src`. The commit adding
+this section is review-only bookkeeping (ADR 0002), so the read covers
+the landed tree.
+
 ## The consistency pass
 
 The seat ran the consistency pass of `docs/workflow.md` §3a over the
