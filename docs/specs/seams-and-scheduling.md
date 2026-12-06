@@ -772,7 +772,10 @@ encoding is the simulator's specification's.
        (a limit, below); crossed
        delimiters, such as `( [ ) ]`, which no matcher pairs; a call whose
        parentheses do not close; and a bracket, angle or closure parameter
-       list left open.
+       list left open. One exception, still a failure: a sampling
+       function whose own parameter list crosses or is left open is not
+       read as a definition, so the check fails reporting the sampling
+       function missing rather than with the failure naming the list.
      - **The allowance sits on the sampling function only.** Both
        constructors are also on the lint's disallowed-paths list, which
        flags every use of the paths and knows nothing of the rule above;
