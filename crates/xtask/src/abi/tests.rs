@@ -1412,3 +1412,55 @@ fn skip_visibility_steps_over_a_restricted_visibility() {
     let unclosed = read("pub(crate x");
     assert_eq!(super::skip_visibility(&unclosed, 0), unclosed.len());
 }
+
+#[test]
+fn skip_visibility_steps_over_nested_and_crossed_groups_with_the_shared_matcher() {
+    let read = |source: &str| crate::rust_source::tokens(source).unwrap();
+    // A nested group: past the outer `)`, at `x`, not at the inner `)`.
+    assert_eq!(super::skip_visibility(&read("pub(in (crate)) x"), 0), 7);
+    // Crossed delimiters close nothing: the scan runs to the end, as an
+    // unclosed visibility does.
+    let crossed = read("pub([)] x");
+    assert_eq!(super::skip_visibility(&crossed, 0), crossed.len());
+}
+
+#[test]
+fn read_functions_steps_over_an_attribute_holding_a_bracketed_group() {
+    let read = |source: &str| crate::rust_source::tokens(source).unwrap();
+    let mut found = Declarations::default();
+    super::read_functions(&read("#[doc = stringify!([x])] fn f(a: u8);"), &mut found).unwrap();
+    assert_eq!(
+        found
+            .functions
+            .iter()
+            .map(|function| function.name.as_str())
+            .collect::<Vec<_>>(),
+        ["f"]
+    );
+    // An attribute whose brackets never close is not read.
+    let mut unclosed = Declarations::default();
+    assert_eq!(
+        super::read_functions(&read("#[doc = 1 fn f(a: u8);"), &mut unclosed),
+        None
+    );
+}
+
+#[test]
+fn read_functions_reads_a_return_arrow_only_when_its_characters_touch() {
+    let read = |source: &str| crate::rust_source::tokens(source).unwrap();
+    let mut touching = Declarations::default();
+    super::read_functions(&read("fn f() -> u8;"), &mut touching).unwrap();
+    assert!(
+        touching
+            .functions
+            .iter()
+            .all(|function| function.returns.is_some())
+    );
+    assert_eq!(touching.functions.len(), 1);
+    // `- >` is a minus and a greater-than, not an arrow.
+    let mut spaced = Declarations::default();
+    assert_eq!(
+        super::read_functions(&read("fn f() - > u8;"), &mut spaced),
+        None
+    );
+}

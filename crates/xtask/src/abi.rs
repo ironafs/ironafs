@@ -646,10 +646,12 @@ fn read_functions(body: &[Token], found: &mut Declarations) -> Option<()> {
     let mut at = 0;
     while at < body.len() {
         while punct(body.get(at)) == Some('#') {
-            while body.get(at).is_some() && punct(body.get(at)) != Some(']') {
-                at += 1;
-            }
-            at += 1;
+            let open = if punct(body.get(at + 1)) == Some('!') {
+                at + 2
+            } else {
+                at + 1
+            };
+            at = matching(body, open, '[', ']')? + 1;
         }
         at = skip_visibility(body, at);
         if matches!(ident(body.get(at)), Some("safe" | "unsafe")) {
