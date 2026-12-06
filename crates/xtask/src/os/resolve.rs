@@ -121,12 +121,6 @@ pub(crate) fn normal(path: &str) -> String {
     }
 }
 
-/// The absolute path a path written in `file` stands for, before
-/// re-exports are followed, or `None` if this check cannot tell.
-pub(crate) fn resolve(path: &str, file: &Path, imports: &Imports) -> Option<String> {
-    absolute(path, file, imports).map(|path| normal(&path))
-}
-
 fn absolute(path: &str, file: &Path, imports: &Imports) -> Option<String> {
     // A qualified path (`<T as Trait>::f`) names an item through a type no
     // import binds.

@@ -389,15 +389,203 @@ const PLANTS: &[Plant] = &[
         )],
         "does not meet `arg(core::ptr::write_volatile, 1, eq(0))`",
     ),
+    (
+        "a refusal whose return is itself conditional",
+        "linux-random",
+        "linux_random",
+        &[(
+            "src/linux_random.rs",
+            "        return Piece::Failed(io::Error::other(\"a getrandom piece outside 0 to 256 bytes\"));\n    }\n",
+            "        if strict() {\n            return Piece::Failed(io::Error::other(\"a getrandom piece outside 0 to 256 bytes\"));\n        }\n    }\n",
+        )],
+        "does not meet `arg(syscall, 2, at_most(256))`",
+    ),
+    (
+        "a refusal after `else`, which does not dominate the site",
+        "linux-random",
+        "linux_random",
+        &[(
+            "src/linux_random.rs",
+            "    if length < 0 || length > MAX_LENGTH {\n",
+            "    if strict() {\n    } else if length < 0 || length > MAX_LENGTH {\n",
+        )],
+        "does not meet `arg(syscall, 2, at_most(256))`",
+    ),
+    (
+        "a negated disjunction read as a refusal",
+        "linux-random",
+        "linux_random",
+        &[(
+            "src/linux_random.rs",
+            "    if length < 0 || length > MAX_LENGTH {\n",
+            "    if !(strict() || length > MAX_LENGTH || length < 0) {\n",
+        )],
+        "does not meet `arg(syscall, 2, at_most(256))`",
+    ),
+    (
+        "a disjunction inside a conjunction read as a refusal",
+        "linux-random",
+        "linux_random",
+        &[(
+            "src/linux_random.rs",
+            "    if length < 0 || length > MAX_LENGTH {\n",
+            "    if strict() && (lenient() || length > MAX_LENGTH || length < 0) {\n",
+        )],
+        "does not meet `arg(syscall, 2, at_most(256))`",
+    ),
+    (
+        "a refusal's bound read where a later `let` shadows it",
+        "linux-random",
+        "linux_random",
+        &[
+            (
+                "src/linux_random.rs",
+                "    if length < 0 || length > MAX_LENGTH {\n",
+                "    let limit: c_long = 1_000_000;\n    if length < 0 || length > limit {\n",
+            ),
+            (
+                "src/linux_random.rs",
+                "        return Piece::Failed(io::Error::other(\"a getrandom piece outside 0 to 256 bytes\"));\n    }\n",
+                "        return Piece::Failed(io::Error::other(\"a getrandom piece outside 0 to 256 bytes\"));\n    }\n    let limit: c_long = MAX_LENGTH;\n",
+            ),
+        ],
+        "does not meet `arg(syscall, 2, at_most(256))`",
+    ),
+    (
+        "a mutable local changed by a compound assignment",
+        "linux-udp6",
+        "linux_udp6",
+        &[(
+            "src/linux_udp6.rs",
+            "    let domain: c_int = AF_INET6;",
+            "    let mut domain: c_int = AF_INET6;\n    domain |= 0x400;",
+        )],
+        "does not meet `arg(socket, 0, eq(AF_INET6))`",
+    ),
+    (
+        "a `let` with no value, assigned later",
+        "linux-udp6",
+        "linux_udp6",
+        &[(
+            "src/linux_udp6.rs",
+            "    let domain: c_int = AF_INET6;",
+            "    let domain: c_int;\n    let _unused: c_int = AF_INET6;\n    domain = 2;",
+        )],
+        "does not meet `arg(socket, 0, eq(AF_INET6))`",
+    ),
+    (
+        "an `if let` whose binding does not reach the site",
+        "linux-udp6",
+        "linux_udp6",
+        &[(
+            "src/linux_udp6.rs",
+            "    let domain: c_int = AF_INET6;",
+            "    let domain: c_int = 2;\n    if let Some([domain, _]) = Some([AF_INET6, 0]) {}",
+        )],
+        "does not meet `arg(socket, 0, eq(AF_INET6))`",
+    ),
+    (
+        "a helper that returns early",
+        "linux-random",
+        "linux_random",
+        &[(
+            "src/linux_random.rs",
+            "    let length = c_long::try_from(piece.len()).ok()?;\n",
+            "    let length = c_long::try_from(piece.len()).ok()?;\n    if piece.is_empty() {\n        return Some([address, length, 1, 0, 0, 0]);\n    }\n",
+        )],
+        "does not meet `arg(syscall, 3, eq(0))`",
+    ),
+    (
+        "a helper's array changed by a trailing method",
+        "linux-random",
+        "linux_random",
+        &[(
+            "src/linux_random.rs",
+            "= arguments(piece) else {",
+            "= arguments(piece).or(Some([0, 0, 1, 0, 0, 0])) else {",
+        )],
+        "does not meet `arg(syscall, 3, eq(0))`",
+    ),
+    (
+        "a match whose first arm is the wanted path",
+        "mem-wipe",
+        "mem_wipe",
+        &[(
+            "src/mem_wipe.rs",
+            "    compiler_fence(Ordering::SeqCst);",
+            "    compiler_fence(match strict() {\n        true => Ordering::SeqCst,\n        false => Ordering::Relaxed,\n    });",
+        )],
+        "does not meet `arg(core::sync::atomic::compiler_fence, 0, eq(core::sync::atomic::Ordering::SeqCst))`",
+    ),
+    (
+        "a cast of the wanted path",
+        "mem-wipe",
+        "mem_wipe",
+        &[(
+            "src/mem_wipe.rs",
+            "    compiler_fence(Ordering::SeqCst);",
+            "    compiler_fence(Ordering::SeqCst as Ordering);",
+        )],
+        "does not meet `arg(core::sync::atomic::compiler_fence, 0, eq(core::sync::atomic::Ordering::SeqCst))`",
+    ),
+    (
+        "a `size_of` of another module",
+        "linux-udp6",
+        "linux_udp6",
+        &[(
+            "src/linux_udp6.rs",
+            "const NAME_LENGTH: socklen_t = SOCKADDR_IN6_SIZE;",
+            "const NAME_LENGTH: socklen_t = other::size_of::<sockaddr_in6>() as socklen_t;",
+        )],
+        "does not meet `arg(bind, 2, eq(size_of(sockaddr_in6)))`",
+    ),
+    (
+        "a decoy expression before the call in its block",
+        "linux-udp6",
+        "linux_udp6",
+        &[(
+            "src/linux_udp6.rs",
+            "    let descriptor = unsafe { abi::socket(domain, kind, protocol) };",
+            "    let descriptor = unsafe { (domain, kind, protocol); abi::socket(2, kind, protocol) };",
+        )],
+        "does not meet `arg(socket, 0, eq(AF_INET6))` at line 119: the operand is 2",
+    ),
+    (
+        "a mutable object changed between its borrow and the call",
+        "linux-peercred",
+        "linux_peercred",
+        &[(
+            "src/linux_peercred.rs",
+            "    let size: *mut socklen_t = &raw mut length;\n",
+            "    let size: *mut socklen_t = &raw mut length;\n    length = 9;\n",
+        )],
+        "is mutable and named again before the call",
+    ),
 ];
 
 #[test]
 fn each_planted_departure_fails_for_its_reason() {
-    for (name, id, module, plants, expected) in PLANTS {
-        let found = row(id, module, plants);
-        assert!(
-            found.iter().any(|problem| problem.contains(expected)),
-            "{name}: {found:?}"
-        );
-    }
+    let missed: Vec<String> = PLANTS
+        .iter()
+        .filter_map(|(name, id, module, plants, expected)| {
+            let found = row(id, module, plants);
+            (!found.iter().any(|problem| problem.contains(expected)))
+                .then(|| format!("{name}: {found:?}"))
+        })
+        .collect();
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+#[test]
+fn a_pattern_that_binds_the_name_again_is_seen() {
+    use crate::rust_source::tokens_with_strings;
+    let rebound = |source: &str| {
+        let tokens = tokens_with_strings(source).unwrap();
+        super::rebinds(&tokens, 0, tokens.len(), "flags")
+    };
+    assert!(rebound("for flags in [2] { call(flags); }"));
+    assert!(rebound("let f = |flags| call(flags);"));
+    assert!(rebound("match pick { flags => call(flags) }"));
+    assert!(!rebound("let other = flags | 1; call(flags);"));
+    assert!(!rebound("if a || flags > 3 { return; } call(flags);"));
 }

@@ -33,7 +33,7 @@ use std::path::Path;
 
 use super::binding::{self, Observed};
 use super::contract::{Clause, Column, Contract, Operand, origins};
-use super::resolve::{Modules, module_path, normal, resolve};
+use super::resolve::{Modules, module_path, normal};
 use super::scan::{self, Imports, SiteKind};
 use crate::rust_source::{Token, TokenKind, ident, matching, punct};
 
@@ -114,6 +114,8 @@ struct Function {
     /// its callers are not all in the module, so none is read.
     public: bool,
     params: Vec<Param>,
+    /// The parameter list's parentheses.
+    params_span: (usize, usize),
     /// The return type's token range, if any.
     returns: Option<(usize, usize)>,
     open: usize,
@@ -186,9 +188,14 @@ impl Program<'_> {
                     Some('}') => depth -= 1,
                     _ => {}
                 }
+                // Not a const generic parameter (`<const N: usize>`).
+                let generic = at
+                    .checked_sub(1)
+                    .is_some_and(|before| matches!(punct(tokens.get(before)), Some('<' | ',')));
                 if depth == 0
                     && ident(Some(token)) == Some(keyword)
                     && !token.raw
+                    && !generic
                     && ident(tokens.get(at + 1)) == Some(name)
                 {
                     found.push((unit, at));
@@ -270,6 +277,7 @@ impl Program<'_> {
                 name: name.to_owned(),
                 public: visible(tokens, at) || in_impl(tokens, at),
                 params,
+                params_span: (open, params_close),
                 returns,
                 open: body,
                 close,
@@ -297,6 +305,17 @@ impl Program<'_> {
         });
         let first = found.next()?;
         (found.next().is_none() && !first.1.public).then_some(first)
+    }
+
+    /// The private helper a call of `path` written in `unit` names: the
+    /// module's one private function of that name, which `path` resolves
+    /// to.
+    fn helper(&self, unit: usize, path: &str, modules: &Modules<'_>) -> Option<(usize, Function)> {
+        let name = path.rsplit("::").next()?;
+        let (home, function) = self.private_function(name)?;
+        let file = self.module.get(unit)?;
+        let canonical = modules.canonical(path, file.path, file.imports)?;
+        (Some(canonical) == self.function_path(home, name)).then_some((home, function))
     }
 
     /// The canonical path of a function of `unit` named `name`.
@@ -423,11 +442,15 @@ impl Program<'_> {
         })
     }
 
-    /// Every call of the safe item `item` (canonical) in the module, or why
-    /// a use of its name cannot be read as one.
-    fn safe_calls(&self, item: &str, modules: &Modules<'_>) -> Result<Vec<Call>, String> {
-        let wanted = normal(item);
-        let short = item.rsplit("::").next().unwrap_or(item);
+    /// Every direct call in the module of the item whose canonical paths
+    /// are `wanted` (one item, by its last segment `short`), or why a use
+    /// of its name cannot be read as one.
+    fn safe_calls(
+        &self,
+        wanted: &BTreeSet<String>,
+        short: &str,
+        modules: &Modules<'_>,
+    ) -> Result<Vec<Call>, String> {
         let mut calls = Vec::new();
         for (index, unit) in self.module.iter().enumerate() {
             let tokens = unit.tokens;
@@ -450,7 +473,7 @@ impl Program<'_> {
                     None => {
                         return Err(format!("`{path}` at line {} does not resolve", token.line));
                     }
-                    Some(canonical) if canonical != wanted => {}
+                    Some(canonical) if !wanted.contains(&canonical) => {}
                     Some(_) => match matching(tokens, end, '(', ')') {
                         Some(close) => calls.push(Call {
                             unit: index,
@@ -730,23 +753,45 @@ impl Prover<'_, '_> {
     /// enclosing function, a parameter, or a constant of the module.
     fn binding(&self, place: Place, name: &str) -> Binding {
         let program = self.program;
+        let tokens = program.tokens(place.unit);
         if let Some(function) = program.function_at(place.unit, place.at) {
             if let Some(binding) = self.let_binding(place.unit, &function, place.at, name) {
+                if let Binding::Let { start, .. } = &binding
+                    && rebinds(tokens, *start, place.at, name)
+                {
+                    return Binding::Unread(format!(
+                        "`{name}` is bound again by a pattern this proof does not read"
+                    ));
+                }
                 return binding;
             }
             if let Some((index, _)) = function.param(name) {
+                if rebinds(tokens, function.open, place.at, name) {
+                    return Binding::Unread(format!(
+                        "`{name}` is bound again by a pattern this proof does not read"
+                    ));
+                }
                 return Binding::Param {
                     function,
                     index,
                     unit: place.unit,
                 };
             }
+            // A parameter bound by a pattern this reader does not read.
+            let (params_open, params_close) = function.params_span;
+            if function.params.iter().any(Option::is_none)
+                && (params_open..params_close).any(|index| ident(tokens.get(index)) == Some(name))
+            {
+                return Binding::Unread(format!("`{name}` may be a parameter's pattern"));
+            }
         }
         self.constant(place.unit, name)
     }
 
-    /// The last `let` of `name` in `function` before `at` whose block
-    /// still holds `at`.
+    /// The last `let` of `name` in `function` before `at` whose scope
+    /// holds `at`: a plain `let` whose block still holds `at` and whose
+    /// statement ends before it, or an `if let` or `while let` whose body
+    /// holds `at`. A let the proofs read in no form is `Unread`.
     fn let_binding(
         &self,
         unit: usize,
@@ -757,23 +802,122 @@ impl Prover<'_, '_> {
         let tokens = self.program.tokens(unit);
         let mut found = None;
         for start in function.open + 1..at {
-            if ident(tokens.get(start)) != Some("let") {
+            if ident(tokens.get(start)) != Some("let") || tokens.get(start).is_some_and(|t| t.raw) {
+                continue;
+            }
+            let Some(pattern_end) = let_pattern_end(tokens, start) else {
+                continue;
+            };
+            if !(start + 1..pattern_end).any(|index| ident(tokens.get(index)) == Some(name)) {
+                continue;
+            }
+            let before = start.checked_sub(1).and_then(|before| tokens.get(before));
+            let conditional = matches!(ident(before), Some("if" | "while"))
+                || (punct(before) == Some('&')
+                    && punct(start.checked_sub(2).and_then(|b| tokens.get(b))) == Some('&'));
+            if conditional {
+                // Its bindings hold only inside the body it guards.
+                let body = (pattern_end..at).find(|index| punct(tokens.get(*index)) == Some('{'));
+                let holds = body
+                    .and_then(|open| matching(tokens, open, '{', '}').map(|close| (open, close)))
+                    .is_some_and(|(open, close)| open < at && at < close);
+                if holds {
+                    found = Some(Binding::Unread(format!(
+                        "`{name}` is bound by an `if let` or `while let`"
+                    )));
+                }
                 continue;
             }
             if !encloses(tokens, start, at) {
                 continue;
             }
-            let Some(binding) = let_of(tokens, start, name) else {
+            let Some(end) = statement_end(tokens, start) else {
                 continue;
             };
-            found = Some(binding);
-        }
-        found.map(|mut binding| {
-            if let Binding::Let { unit: slot, .. } = &mut binding {
-                *slot = unit;
+            if end >= at {
+                continue;
             }
-            binding
-        })
+            found = Some(match let_of(tokens, start, name) {
+                Some(mut binding) => {
+                    if let Binding::Let { unit: slot, .. } = &mut binding {
+                        *slot = unit;
+                    }
+                    binding
+                }
+                None => Binding::Unread(format!(
+                    "`{name}` is bound by a `let` this proof does not read"
+                )),
+            });
+        }
+        found
+    }
+
+    /// Whether the object `name`, borrowed at `borrow`, is still as it was
+    /// bound when `call` runs: a `mut` local named nowhere between its
+    /// `let` and the call but in that borrow, and read in no loop it does
+    /// not enclose.
+    fn unchanged_until(&self, borrow: Place, name: &str, call: &Call) -> Result<(), String> {
+        let binding = self.binding(borrow, name);
+        let Binding::Let {
+            unit,
+            start,
+            mutable: true,
+            init,
+            ..
+        } = binding
+        else {
+            return self.stable(&binding, borrow, name);
+        };
+        if unit != call.unit {
+            return Err(format!("`{name}` is a mutable local of another file"));
+        }
+        let tokens = self.program.tokens(unit);
+        let named_elsewhere = (init.1..call.at).any(|index| {
+            ident(tokens.get(index)) == Some(name) && !(borrow.start..borrow.end).contains(&index)
+        });
+        if named_elsewhere || in_loop(tokens, start, call.at) {
+            return Err(format!(
+                "`{name}` is mutable and named again before the call at line {}",
+                self.line(call.unit, call.at)
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether the value a binding had where it was bound is still its
+    /// value at `place`: a `mut` local not named between its `let` and
+    /// `place` nor read in a loop it does not enclose, a parameter that is
+    /// not `mut`. An immutable local cannot be assigned or borrowed
+    /// mutably once initialized.
+    fn stable(&self, binding: &Binding, place: Place, name: &str) -> Result<(), String> {
+        match binding {
+            Binding::Let {
+                unit,
+                start,
+                mutable: true,
+                init,
+                ..
+            } => {
+                let tokens = self.program.tokens(*unit);
+                if (init.1..place.at).any(|index| ident(tokens.get(index)) == Some(name)) {
+                    return Err(format!(
+                        "`{name}` is mutable and named between its `let` and line {}",
+                        self.line(place.unit, place.at)
+                    ));
+                }
+                if in_loop(tokens, *start, place.at) {
+                    return Err(format!("`{name}` is mutable and read in a loop"));
+                }
+                Ok(())
+            }
+            Binding::Param {
+                function, index, ..
+            } => match function.params.get(*index) {
+                Some(Some((_, _, _, false))) => Ok(()),
+                _ => Err(format!("`{name}` is a `mut` parameter")),
+            },
+            _ => Ok(()),
+        }
     }
 
     /// The one top-level `const` named `name` among the row module's
@@ -846,18 +990,18 @@ impl Prover<'_, '_> {
 
     /// The value of the binding `name` at `place`, and why if unknown.
     fn value_of(&self, place: Place, name: &str, depth: usize) -> Val {
-        match self.binding(place, name) {
+        let binding = self.binding(place, name);
+        if let Err(why) = self.stable(&binding, place, name) {
+            return Val::unknown(why);
+        }
+        match binding {
             Binding::Let {
                 unit,
                 init,
                 element,
-                mutable,
                 start,
                 ..
             } => {
-                if mutable && self.assigned(unit, start, place.at, name) {
-                    return Val::unknown(format!("`{name}` is assigned after its `let`"));
-                }
                 let init_place = Place {
                     unit,
                     start: init.0,
@@ -885,6 +1029,7 @@ impl Prover<'_, '_> {
             ),
             Binding::None => Val::unknown(format!("`{name}` is no binding this proof can read")),
             Binding::Ambiguous => Val::unknown(format!("`{name}` is defined more than once")),
+            Binding::Unread(why) => Val::unknown(why),
         }
     }
 
@@ -932,39 +1077,46 @@ impl Prover<'_, '_> {
     }
 
     /// Element `index` of the fixed array an expression gives: a private
-    /// helper's tail `Some([..])` or `[..]`, or an array literal.
+    /// helper's tail `Some([..])` or `[..]` (the call alone, or with `?` or
+    /// `.ok()?` after it), or an array literal, the whole expression.
     fn element(&self, place: Place, index: usize, depth: usize) -> Val {
+        if depth > DEPTH {
+            return Val::unknown("too deep to follow");
+        }
         let tokens = self.program.tokens(place.unit);
         let mut start = place.start;
-        let end = place.end;
-        // `helper(args)` possibly followed by `?` or `.ok()?`.
-        if let Some(name) = ident(tokens.get(start))
-            && punct(tokens.get(start + 1)) == Some('(')
-            && let Some((unit, function)) = self.program.private_function(name)
-        {
-            let Some((tail_start, tail_end)) = tail(self.program.tokens(unit), &function) else {
-                return Val::unknown(format!("`{name}` has no tail expression"));
+        let mut end = place.end;
+        if let Some((function_unit, function)) = self.helper_call(place) {
+            return match helper_tail(self.program.tokens(function_unit), &function) {
+                Err(why) => Val::unknown(why),
+                Ok((tail_start, tail_end)) => self.element(
+                    Place {
+                        unit: function_unit,
+                        start: tail_start,
+                        end: tail_end,
+                        at: tail_start,
+                    },
+                    index,
+                    depth + 1,
+                ),
             };
-            return self.element(
-                Place {
-                    unit,
-                    start: tail_start,
-                    end: tail_end,
-                    at: tail_start,
-                },
-                index,
-                depth + 1,
-            );
         }
         if ident(tokens.get(start)) == Some("Some") && punct(tokens.get(start + 1)) == Some('(') {
+            if matching(tokens, start + 1, '(', ')').map(|close| close + 1) != Some(end) {
+                return Val::unknown("not a fixed array this proof can read");
+            }
             start += 2;
+            end -= 1;
         }
         if punct(tokens.get(start)) != Some('[') {
             return Val::unknown("not a fixed array this proof can read");
         }
-        let Some(close) = matching(tokens, start, '[', ']').filter(|close| *close < end) else {
-            return Val::unknown("an unclosed array");
+        let Some(close) = matching(tokens, start, '[', ']').filter(|close| close + 1 == end) else {
+            return Val::unknown("not one array literal");
         };
+        if (start..close).any(|at| punct(tokens.get(at)) == Some(';')) {
+            return Val::unknown("a repeated array literal");
+        }
         match split_arguments(tokens, start + 1, close).get(index) {
             Some(&(from, to)) => self.eval(
                 Place {
@@ -979,19 +1131,38 @@ impl Prover<'_, '_> {
         }
     }
 
-    /// Whether `name = ...` (not `==`) appears between `from` and `to`.
-    fn assigned(&self, unit: usize, from: usize, to: usize, name: &str) -> bool {
-        let tokens = self.program.tokens(unit);
-        (from + 1..to).any(|at| {
-            ident(tokens.get(at)) == Some(name)
-                && punct(tokens.get(at + 1)) == Some('=')
-                && punct(tokens.get(at + 2)) != Some('=')
-                && punct(tokens.get(at.wrapping_sub(1))) != Some('.')
-        })
+    /// The private helper `place` is exactly a call of: `helper(args)`,
+    /// `helper(args)?` or `helper(args).ok()?`.
+    fn helper_call(&self, place: Place) -> Option<(usize, Function)> {
+        let tokens = self.program.tokens(place.unit);
+        let (path, open) = path_at(tokens, place.start)?;
+        let close = matching(tokens, open, '(', ')')?;
+        let rest = place.end.checked_sub(close + 1)?;
+        let anchored = match rest {
+            0 => true,
+            1 => punct(tokens.get(close + 1)) == Some('?'),
+            5 => {
+                punct(tokens.get(close + 1)) == Some('.')
+                    && ident(tokens.get(close + 2)) == Some("ok")
+                    && punct(tokens.get(close + 3)) == Some('(')
+                    && punct(tokens.get(close + 4)) == Some(')')
+                    && punct(tokens.get(close + 5)) == Some('?')
+            }
+            _ => false,
+        };
+        if !anchored || path == "Some" {
+            return None;
+        }
+        self.program.helper(place.unit, &path, self.modules)
     }
 
     /// The bounds early refusals put on `name` before `at`, in the
-    /// function that holds `at`: (lowest, highest).
+    /// function that holds `at`: (lowest, highest). A refusal is
+    /// `if C { .. return ..; }` in a block that holds `at`, not after
+    /// `else`, with no `else`, whose block ends in a `return` at its top
+    /// level, between the binding and `at`; each top-level disjunct of `C`
+    /// that is one comparison of `name` with a known value bounds it, and a
+    /// disjunct with a top-level `&&` or a leading `!` bounds nothing.
     fn guards(
         &self,
         unit: usize,
@@ -1003,15 +1174,17 @@ impl Prover<'_, '_> {
         let Some(function) = self.program.function_at(unit, at) else {
             return (None, None);
         };
-        let from = match self.binding(
-            Place {
-                unit,
-                start: at,
-                end: at,
-                at,
-            },
-            name,
-        ) {
+        let site = Place {
+            unit,
+            start: at,
+            end: at,
+            at,
+        };
+        let binding = self.binding(site, name);
+        if self.stable(&binding, site, name).is_err() {
+            return (None, None);
+        }
+        let from = match binding {
             Binding::Let {
                 start,
                 mutable: false,
@@ -1026,21 +1199,29 @@ impl Prover<'_, '_> {
             if ident(tokens.get(start)) != Some("if") || !encloses(tokens, start, at) {
                 continue;
             }
-            let Some(open) = (start + 1..at).find(|index| punct(tokens.get(*index)) == Some('{'))
-            else {
+            let after_else = start
+                .checked_sub(1)
+                .is_some_and(|before| ident(tokens.get(before)) == Some("else"));
+            let Some(open) = condition_end(tokens, start + 1, at) else {
                 continue;
             };
             let Some(close) = matching(tokens, open, '{', '}') else {
                 continue;
             };
-            let exits = (open + 1..close).any(|index| ident(tokens.get(index)) == Some("return"));
             let has_else = ident(tokens.get(close + 1)) == Some("else");
-            if !exits || has_else || close > at {
+            if after_else || has_else || close > at || !ends_in_return(tokens, open, close) {
                 continue;
             }
             for (left, right) in split_or(tokens, start + 1, open) {
+                let bounding = (left..right).all(|index| {
+                    !(punct(tokens.get(index)) == Some('&')
+                        && punct(tokens.get(index + 1)) == Some('&'))
+                }) && punct(tokens.get(left)) != Some('!');
+                if !bounding || !top_level(tokens, left, right) {
+                    continue;
+                }
                 if let Some((low_bound, high_bound)) =
-                    self.refusal(unit, at, name, left, right, depth)
+                    self.refusal(unit, start, name, left, right, depth)
                 {
                     if let Some(value) = low_bound {
                         low = Some(low.map_or(value, |old: i128| old.max(value)));
@@ -1113,10 +1294,12 @@ impl Prover<'_, '_> {
         // negation.
         Some(match operator {
             "<" => (Some(bound), None),
-            "<=" => (Some(bound + 1), None),
+            "<=" => (Some(bound.checked_add(1)?), None),
             ">" => (None, Some(bound)),
-            ">=" => (None, Some(bound - 1)),
-            _ => (Some(bound), Some(bound)),
+            ">=" => (None, Some(bound.checked_sub(1)?)),
+            // `!=`: what passes equals the bound.
+            "!=" => (Some(bound), Some(bound)),
+            _ => return None,
         })
     }
 
@@ -1187,14 +1370,25 @@ impl Prover<'_, '_> {
 
     /// The element type of the fixed array a private helper returns.
     fn element_type(&self, place: Place, _index: usize) -> Option<String> {
-        let tokens = self.program.tokens(place.unit);
-        let name = ident(tokens.get(place.start))?;
-        let (unit, function) = self.program.private_function(name)?;
+        let (unit, function) = self.helper_call(place)?;
         let (from, to) = function.returns?;
-        let return_tokens = self.program.tokens(unit);
-        // `Option<[T; N]>` or `[T; N]`.
-        let open = (from..to).find(|index| punct(return_tokens.get(*index)) == Some('['))?;
-        let semicolon = (open..to).find(|index| punct(return_tokens.get(*index)) == Some(';'))?;
+        let tokens = self.program.tokens(unit);
+        // Exactly `[T; N]` or `Option<[T; N]>`.
+        let open = if punct(tokens.get(from)) == Some('[') {
+            from
+        } else if ident(tokens.get(from)) == Some("Option")
+            && punct(tokens.get(from + 1)) == Some('<')
+            && punct(tokens.get(to.checked_sub(1)?)) == Some('>')
+        {
+            from + 2
+        } else {
+            return None;
+        };
+        let close = matching(tokens, open, '[', ']')?;
+        if close + 1 != to && close + 2 != to {
+            return None;
+        }
+        let semicolon = (open..close).find(|index| punct(tokens.get(*index)) == Some(';'))?;
         self.type_path(unit, (open + 1, semicolon))
     }
 
@@ -1369,6 +1563,22 @@ fn encloses(tokens: &[Token], from: usize, to: usize) -> bool {
     true
 }
 
+/// The value a private helper returns: its tail expression, when its body
+/// holds no `return` (an early `return` could give another value). A `?`
+/// gives the caller only an `Err` or `None`, which a value proof never
+/// reads as the helper's value.
+fn helper_tail(tokens: &[Token], function: &Function) -> Result<(usize, usize), String> {
+    if (function.open..function.close)
+        .any(|at| ident(tokens.get(at)) == Some("return") && tokens.get(at).is_some_and(|t| !t.raw))
+    {
+        return Err(format!(
+            "`{}` returns early, so its value is not its tail",
+            function.name
+        ));
+    }
+    tail(tokens, function).ok_or_else(|| format!("`{}` has no tail expression", function.name))
+}
+
 /// The tail expression of a function's body: after its last top-level
 /// `;`, before its `}`.
 fn tail(tokens: &[Token], function: &Function) -> Option<(usize, usize)> {
@@ -1401,8 +1611,17 @@ fn split_or(tokens: &[Token], start: usize, end: usize) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let mut from = start;
     let mut at = start;
+    let mut depth = 0_i32;
     while at < end {
-        if punct(tokens.get(at)) == Some('|') && punct(tokens.get(at + 1)) == Some('|') {
+        match punct(tokens.get(at)) {
+            Some('(' | '[' | '{') => depth += 1,
+            Some(')' | ']' | '}') => depth -= 1,
+            _ => {}
+        }
+        if depth == 0
+            && punct(tokens.get(at)) == Some('|')
+            && punct(tokens.get(at + 1)) == Some('|')
+        {
             found.push((from, at));
             from = at + 2;
             at += 2;
@@ -1412,6 +1631,128 @@ fn split_or(tokens: &[Token], start: usize, end: usize) -> Vec<(usize, usize)> {
     }
     found.push((from, end));
     found
+}
+
+/// Whether `start..end` holds no `(`, `[` or `{` group that is the whole
+/// range or wraps a `||`: a parenthesized disjunction is read as nothing.
+fn top_level(tokens: &[Token], start: usize, end: usize) -> bool {
+    !(punct(tokens.get(start)) == Some('(')
+        && matching(tokens, start, '(', ')').is_some_and(|close| close + 1 == end))
+}
+
+/// The `{` that opens the block of an `if` whose condition starts at
+/// `from`: the first `{` at depth zero, before `limit`.
+fn condition_end(tokens: &[Token], from: usize, limit: usize) -> Option<usize> {
+    let mut depth = 0_i32;
+    (from..limit).find(|index| {
+        match punct(tokens.get(*index)) {
+            Some('(' | '[') => depth += 1,
+            Some(')' | ']') => depth -= 1,
+            Some('{') => return depth == 0,
+            _ => {}
+        }
+        false
+    })
+}
+
+/// Whether the block `open..=close` ends in a `return` statement at its
+/// own top level: so the block always leaves the function.
+fn ends_in_return(tokens: &[Token], open: usize, close: usize) -> bool {
+    let mut depth = 0_i32;
+    let mut last = open + 1;
+    for at in open + 1..close {
+        match punct(tokens.get(at)) {
+            Some('(' | '[' | '{') => depth += 1,
+            Some(')' | ']' | '}') => depth -= 1,
+            Some(';') if depth == 0 && at + 1 < close => last = at + 1,
+            _ => {}
+        }
+    }
+    ident(tokens.get(last)) == Some("return") && tokens.get(last).is_some_and(|token| !token.raw)
+}
+
+/// Where the pattern of the `let` at `start` ends: its `=`, or the `;` of
+/// a `let` without a value.
+fn let_pattern_end(tokens: &[Token], start: usize) -> Option<usize> {
+    let mut depth = 0_i32;
+    (start + 1..tokens.len()).find(|index| {
+        match punct(tokens.get(*index)) {
+            Some('(' | '[' | '{' | '<') => depth += 1,
+            Some(')' | ']' | '}') => depth -= 1,
+            Some('>') if punct(tokens.get(index.wrapping_sub(1))) != Some('-') => depth -= 1,
+            Some(';') => return true,
+            Some('=') => {
+                return depth == 0
+                    && punct(tokens.get(*index + 1)) != Some('=')
+                    && punct(tokens.get(*index + 1)) != Some('>');
+            }
+            _ => {}
+        }
+        false
+    })
+}
+
+/// Whether `name` is bound again between `from` and `at` by a pattern
+/// this proof does not read: a `for` loop's, a closure's parameters, a
+/// match arm's.
+fn rebinds(tokens: &[Token], from: usize, at: usize, name: &str) -> bool {
+    let named =
+        |start: usize, end: usize| (start..end).any(|index| ident(tokens.get(index)) == Some(name));
+    for index in from..at {
+        // `for PAT in`.
+        if ident(tokens.get(index)) == Some("for") {
+            let in_at = (index + 1..at).find(|later| ident(tokens.get(*later)) == Some("in"));
+            if in_at.is_some_and(|in_at| named(index + 1, in_at)) {
+                return true;
+            }
+        }
+        // `|PAT, ..|` after a token that can start an expression.
+        if punct(tokens.get(index)) == Some('|')
+            && punct(tokens.get(index + 1)) != Some('|')
+            && punct(tokens.get(index.wrapping_sub(1))) != Some('|')
+        {
+            let opens = index == 0
+                || matches!(
+                    punct(tokens.get(index - 1)),
+                    Some('(' | ',' | '=' | '{' | ';')
+                )
+                || ident(tokens.get(index - 1)) == Some("move");
+            let close = (index + 1..at).find(|later| punct(tokens.get(*later)) == Some('|'));
+            if opens && close.is_some_and(|close| named(index + 1, close)) {
+                return true;
+            }
+        }
+        // `PAT =>` back to the arm's start.
+        if punct(tokens.get(index)) == Some('=') && punct(tokens.get(index + 1)) == Some('>') {
+            let mut depth = 0_i32;
+            let mut arm = index;
+            while arm > from {
+                arm -= 1;
+                match punct(tokens.get(arm)) {
+                    Some(')' | ']' | '}') => depth += 1,
+                    Some('{' | ',') if depth == 0 => break,
+                    Some('(' | '[' | '{') => depth -= 1,
+                    _ => {}
+                }
+            }
+            if named(arm + 1, index) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether `at` lies in the body of a `loop`, `while` or `for` that
+/// starts after `from`: a value read there may be one a later iteration
+/// wrote.
+fn in_loop(tokens: &[Token], from: usize, at: usize) -> bool {
+    (from + 1..at).any(|index| {
+        matches!(ident(tokens.get(index)), Some("loop" | "while" | "for"))
+            && condition_end(tokens, index + 1, at).is_some_and(|open| {
+                matching(tokens, open, '{', '}').is_some_and(|close| open < at && at < close)
+            })
+    })
 }
 
 /// A binding a name stands for.
@@ -1438,6 +1779,10 @@ enum Binding {
     },
     None,
     Ambiguous,
+    /// Bound by a form this proof does not read (an uninitialized `let`,
+    /// a tuple or struct pattern, `if let`, `for`, a closure parameter, a
+    /// match arm), so nothing is known of it.
+    Unread(String),
 }
 
 /// The `let` at `start` if it binds `name`: `let [mut] NAME [: T] = E;`,
@@ -1449,18 +1794,10 @@ fn let_of(tokens: &[Token], start: usize, name: &str) -> Option<Binding> {
     if mutable {
         at += 1;
     }
-    let equals_at = |from: usize| {
-        let mut depth = 0_i32;
-        (from..tokens.len()).find(|index| {
-            match punct(tokens.get(*index)) {
-                Some('(' | '[' | '<') => depth += 1,
-                Some(')' | ']' | '>') => depth -= 1,
-                _ => {}
-            }
-            depth == 0
-                && punct(tokens.get(*index)) == Some('=')
-                && punct(tokens.get(*index + 1)) != Some('=')
-        })
+    // The `=` of this `let` only: never past its own `;`.
+    let equals_at = |_: usize| {
+        let equals = let_pattern_end(tokens, start)?;
+        (punct(tokens.get(equals)) == Some('=')).then_some(equals)
     };
     let init_end = |from: usize| -> Option<usize> {
         let end = statement_end(tokens, from)?;
@@ -1568,8 +1905,16 @@ impl Parser<'_, '_, '_> {
             let resolved = if primitive(&path) {
                 path
             } else {
-                file.and_then(|file| resolve(&path, file.path, file.imports))
-                    .unwrap_or(path)
+                match file.and_then(|file| {
+                    self.prover
+                        .modules
+                        .canonical(&path, file.path, file.imports)
+                }) {
+                    Some(resolved) => resolved,
+                    None => {
+                        return Val::unknown(format!("a cast to `{path}`, which does not resolve"));
+                    }
+                }
             };
             let range = self.alias_range(&resolved);
             value = match (value, range) {
@@ -1585,7 +1930,10 @@ impl Parser<'_, '_, '_> {
                 (Val::Ints(_), None) => {
                     Val::unknown(format!("a cast to `{resolved}`, whose range is unknown"))
                 }
-                (other, _) => other,
+                // A cast of a path (a pointer, a variant) is its address or
+                // discriminant, no longer the path.
+                (Val::Path(path), _) => Val::unknown(format!("a cast of `{path}`")),
+                (unknown @ Val::Unknown(_), _) => unknown,
             };
         }
         value
@@ -1667,19 +2015,34 @@ impl Parser<'_, '_, '_> {
             ));
         };
         self.index = end;
-        // `size_of::<T>()`.
+        // `size_of::<T>()`, with `size_of` resolving to `core::mem`'s.
         let inside = end < self.place.end;
         if inside
-            && path.rsplit("::").next() == Some("size_of")
             && matches!(
                 tokens.get(end).map(|token| &token.kind),
                 Some(TokenKind::PathSep)
             )
             && punct(tokens.get(end + 1)) == Some('<')
         {
+            let file = self.prover.program.module.get(self.place.unit);
+            let canonical = file.and_then(|file| {
+                self.prover
+                    .modules
+                    .canonical(&path, file.path, file.imports)
+            });
+            if canonical.as_deref() != Some("core::mem::size_of") {
+                self.index = self.place.end;
+                return Val::unknown(format!("a generic call of `{path}`"));
+            }
             let Some(close) = matching(tokens, end + 1, '<', '>') else {
                 return Val::unknown("an unclosed `size_of`");
             };
+            if punct(tokens.get(close + 1)) != Some('(')
+                || punct(tokens.get(close + 2)) != Some(')')
+            {
+                self.index = self.place.end;
+                return Val::unknown("`size_of` named but not called");
+            }
             let ty = self.prover.type_path(self.place.unit, (end + 2, close));
             self.index = close + 3;
             return match ty.and_then(|ty| self.prover.size_of(&ty, self.depth + 1)) {
@@ -1748,9 +2111,9 @@ impl Parser<'_, '_, '_> {
     /// A call: `Some(x)`, `core::ptr::null()`, or a private helper's
     /// return.
     fn call(&mut self, path: &str, open: usize, close: usize) -> Val {
-        let tokens = self.prover.program.tokens(self.place.unit);
         let file = self.prover.program.module.get(self.place.unit);
-        let resolved = file.and_then(|file| resolve(path, file.path, file.imports));
+        let resolved =
+            file.and_then(|file| self.prover.modules.canonical(path, file.path, file.imports));
         if matches!(
             resolved.as_deref(),
             Some("core::ptr::null" | "core::ptr::null_mut")
@@ -1758,7 +2121,11 @@ impl Parser<'_, '_, '_> {
         {
             return Val::Path("core::ptr::null".to_owned());
         }
-        if path == "Some" {
+        let some = path == "Some"
+            && file.is_some_and(|file| {
+                !file.imports.opaque && !file.imports.names.contains_key("Some")
+            });
+        if some {
             return self.prover.eval(
                 Place {
                     unit: self.place.unit,
@@ -1769,18 +2136,19 @@ impl Parser<'_, '_, '_> {
                 self.depth + 1,
             );
         }
-        if path.contains("::") {
-            return Val::unknown(format!("a call of `{path}`"));
-        }
-        let Some((unit, function)) = self.prover.program.private_function(path) else {
+        let Some((unit, function)) =
+            self.prover
+                .program
+                .helper(self.place.unit, path, self.prover.modules)
+        else {
             return Val::unknown(format!(
                 "a call of `{path}`, no private helper of the module"
             ));
         };
-        let Some((start, end)) = tail(self.prover.program.tokens(unit), &function) else {
-            return Val::unknown(format!("`{path}` has no tail expression"));
+        let (start, end) = match helper_tail(self.prover.program.tokens(unit), &function) {
+            Ok(tail) => tail,
+            Err(why) => return Val::unknown(why),
         };
-        let _ = tokens;
         self.prover.eval(
             Place {
                 unit,
@@ -1806,7 +2174,12 @@ impl Parser<'_, '_, '_> {
         };
         self.index = close + 1;
         let mut values = BTreeSet::new();
-        for (from, to) in split_arguments(tokens, open + 1, close) {
+        let mut path: Option<String> = None;
+        let arms = split_arguments(tokens, open + 1, close);
+        if arms.is_empty() {
+            return Val::unknown("a match with no arm");
+        }
+        for (from, to) in arms {
             let Some(arrow) = (from..to).find(|index| {
                 punct(tokens.get(*index)) == Some('=') && punct(tokens.get(*index + 1)) == Some('>')
             }) else {
@@ -1825,10 +2198,18 @@ impl Parser<'_, '_, '_> {
                 self.depth + 1,
             ) {
                 Val::Ints(set) => values.extend(set),
-                other => return other,
+                Val::Path(arm) if path.as_ref().is_none_or(|path| *path == arm) => {
+                    path = Some(arm);
+                }
+                Val::Path(_) => return Val::unknown("match arms give different paths"),
+                unknown @ Val::Unknown(_) => return unknown,
             }
         }
-        Val::Ints(values)
+        match path {
+            Some(path) if values.is_empty() => Val::Path(path),
+            Some(_) => Val::unknown("match arms give both paths and numbers"),
+            None => Val::Ints(values),
+        }
     }
 }
 
@@ -1847,7 +2228,8 @@ fn combine(left: &Val, right: &Val, operator: char) -> Val {
                 '|' => Some(a | b),
                 '+' => a.checked_add(*b),
                 '-' => a.checked_sub(*b),
-                _ => a.checked_mul(*b),
+                '*' => a.checked_mul(*b),
+                _ => return Val::unknown(format!("the operator `{operator}`")),
             };
             match value {
                 Some(value) => {
@@ -1863,9 +2245,21 @@ fn combine(left: &Val, right: &Val, operator: char) -> Val {
 /// The objects an operand reaches, each with the place it is named at.
 type Objects = Vec<(Place, Object)>;
 
-/// An operand's declared pointee type, if a typed raw pointer, and the
-/// objects it reaches.
-type Pointee = (Option<String>, Objects);
+/// An operand's declared pointee type, if a typed raw pointer whose
+/// value no `.cast()` changed, and the objects it reaches.
+type Pointee = (Declared, Objects);
+
+/// What a pointer's annotations say of its pointee.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Declared {
+    /// No annotation says anything.
+    Nothing,
+    /// The type an annotation gives.
+    Type(String),
+    /// A `.cast()` changed the pointer's type on the way, so no annotation
+    /// outside it speaks for the object.
+    Cast,
+}
 
 /// A struct literal: its unit, each field's name and value range, and
 /// where it stands.
@@ -1905,7 +2299,9 @@ impl Prover<'_, '_> {
         if end == start + 1
             && let Some(name) = ident(tokens.get(start))
         {
-            return match self.binding(place, name) {
+            let binding = self.binding(place, name);
+            self.stable(&binding, place, name)?;
+            return match binding {
                 Binding::Let {
                     unit,
                     ty,
@@ -1913,14 +2309,10 @@ impl Prover<'_, '_> {
                     start: let_at,
                     ..
                 } => {
-                    // A cast changes what the declared type says: the
-                    // pointee is then the object the borrow reaches.
-                    let cast = init.1 >= init.0 + 3
-                        && ident(self.program.tokens(unit).get(init.1 - 3)) == Some("cast");
-                    let declared = ty
-                        .filter(|_| !cast)
-                        .and_then(|ty| self.pointer_target(unit, ty));
-                    let (inner_ty, objects) = self.pointee(
+                    // A cast anywhere on the way changes what an outer
+                    // annotation says: the pointee is then the object the
+                    // borrow reaches.
+                    let (inner, objects) = self.pointee(
                         Place {
                             unit,
                             start: init.0,
@@ -1929,7 +2321,14 @@ impl Prover<'_, '_> {
                         },
                         depth + 1,
                     )?;
-                    Ok((declared.or(inner_ty), objects))
+                    let declared = match inner {
+                        Declared::Cast => Declared::Cast,
+                        inner => match ty.and_then(|ty| self.pointer_target(unit, ty)) {
+                            Some(ty) => Declared::Type(ty),
+                            None => inner,
+                        },
+                    };
+                    Ok((declared, objects))
                 }
                 Binding::Param {
                     function,
@@ -1943,7 +2342,7 @@ impl Prover<'_, '_> {
                         .and_then(Option::as_ref)
                         .and_then(|(_, from, to, _)| self.reference_target(unit, (*from, *to)));
                     Ok((
-                        declared,
+                        declared.map_or(Declared::Nothing, Declared::Type),
                         vec![(place, Object::Referent { function, index })],
                     ))
                 }
@@ -1968,7 +2367,7 @@ impl Prover<'_, '_> {
                 },
                 depth + 1,
             )?;
-            return Ok((None, objects));
+            return Ok((Declared::Cast, objects));
         }
         // `&raw mut X`, `&raw const X`, `&raw mut *P`, `&mut X`, `&X`.
         if punct(tokens.get(start)) == Some('&') {
@@ -1999,7 +2398,7 @@ impl Prover<'_, '_> {
                             .and_then(Option::as_ref)
                             .and_then(|(_, from, to, _)| self.reference_target(unit, (*from, *to)));
                         Ok((
-                            declared,
+                            declared.map_or(Declared::Nothing, Declared::Type),
                             vec![(place, Object::Referent { function, index })],
                         ))
                     }
@@ -2007,7 +2406,7 @@ impl Prover<'_, '_> {
                 };
             }
             return Ok((
-                None,
+                Declared::Nothing,
                 vec![(
                     place,
                     Object::Binding {
@@ -2017,14 +2416,17 @@ impl Prover<'_, '_> {
                 )],
             ));
         }
-        // `c"text".as_ptr()`: the literal is not a token; its text is.
-        if ident(tokens.get(start)).is_none()
-            && punct(tokens.get(start)) == Some('.')
+        // `c"text".as_ptr()`, all of the operand: the literal is not a
+        // token; its text is.
+        if punct(tokens.get(start)) == Some('.')
             && ident(tokens.get(start + 1)) == Some("as_ptr")
+            && punct(tokens.get(start + 2)) == Some('(')
+            && punct(tokens.get(start + 3)) == Some(')')
+            && start + 4 == end
         {
             return self
                 .c_string(place)
-                .map(|text| (None, vec![(place, Object::CString(text))]));
+                .map(|text| (Declared::Nothing, vec![(place, Object::CString(text))]));
         }
         Err("a pointer this proof does not read".to_owned())
     }
@@ -2032,27 +2434,30 @@ impl Prover<'_, '_> {
     /// The C string literal just before `.as_ptr()` at `place.start`.
     fn c_string(&self, place: Place) -> Result<String, String> {
         let file = self.program.module.get(place.unit).ok_or("no file")?;
-        let tokens = file.tokens;
-        let dot = tokens.get(place.start).ok_or("no token")?;
-        let previous = place
-            .start
-            .checked_sub(1)
-            .and_then(|at| tokens.get(at))
-            .ok_or("no token")?;
-        let previous_end = previous.start + 1;
-        let between: String = file
-            .text
-            .chars()
-            .skip(previous_end)
-            .take(dot.start - previous_end)
-            .collect();
-        let literal = between.trim();
-        literal
-            .strip_prefix("c\"")
-            .and_then(|rest| rest.strip_suffix('"'))
-            .filter(|text| !text.contains(['\\', '"']))
-            .map(str::to_owned)
-            .ok_or_else(|| "a pointer that is not a plain C string literal's".to_owned())
+        let dot = file.tokens.get(place.start).ok_or("no token")?;
+        // The text before the dot, back to the literal's opening `c"`: a
+        // plain literal holds no `"` or `\\`, so its start is the `c"` just
+        // before its one other quote.
+        let before: Vec<char> = file.text.chars().take(dot.start).collect();
+        let before = before.iter().collect::<String>();
+        let trimmed = before.trim_end();
+        let body = trimmed
+            .strip_suffix('"')
+            .ok_or("a pointer that is not a plain C string literal's")?;
+        let open = body
+            .rfind('"')
+            .ok_or("a pointer that is not a plain C string literal's")?;
+        let text = body.get(open + 1..).unwrap_or_default();
+        let prefix = body.get(..open).unwrap_or_default();
+        let ends_in_c = prefix.ends_with('c')
+            && !prefix
+                .get(..prefix.len().saturating_sub(1))
+                .unwrap_or_default()
+                .ends_with(|character: char| character.is_alphanumeric() || character == '_');
+        if !ends_in_c || text.contains('\\') {
+            return Err("a pointer that is not a plain C string literal's".to_owned());
+        }
+        Ok(text.to_owned())
     }
 
     /// `T` of a declared `*const T` or `*mut T`, unless it is `c_void`.
@@ -2144,13 +2549,23 @@ impl Prover<'_, '_> {
             }
             | Binding::Const { unit, ty, .. } => self.type_path(unit, ty),
             Binding::Let { unit, init, .. } => {
+                // The whole initializer: `Path { .. }` or `helper(..)`.
                 let tokens = self.program.tokens(unit);
                 let (path, end) = path_at(tokens, init.0)?;
                 if punct(tokens.get(end)) == Some('{') {
+                    let close = matching(tokens, end, '{', '}')?;
+                    if close + 1 != init.1 {
+                        return None;
+                    }
                     let file = self.program.module.get(unit)?;
-                    return resolve(&path, file.path, file.imports);
+                    return self.modules.canonical(&path, file.path, file.imports);
                 }
-                let (helper_unit, function) = self.program.private_function(&path)?;
+                if punct(tokens.get(end)) != Some('(')
+                    || matching(tokens, end, '(', ')').map(|close| close + 1) != Some(init.1)
+                {
+                    return None;
+                }
+                let (helper_unit, function) = self.program.helper(unit, &path, self.modules)?;
                 let (from, to) = function.returns?;
                 self.type_path(helper_unit, (from, to))
             }
@@ -2161,19 +2576,11 @@ impl Prover<'_, '_> {
     /// The struct literal an object binding is initialized with, directly
     /// or as a private helper's tail: its unit and field ranges.
     fn struct_literal(&self, place: Place, name: &str, depth: usize) -> Option<Literal> {
-        let Binding::Let {
-            unit,
-            init,
-            mutable,
-            start,
-            ..
-        } = self.binding(place, name)
-        else {
+        let binding = self.binding(place, name);
+        self.stable(&binding, place, name).ok()?;
+        let Binding::Let { unit, init, .. } = binding else {
             return None;
         };
-        if mutable && self.assigned(unit, start, place.at, name) {
-            return None;
-        }
         self.literal_at(unit, init.0, init.1, depth)
     }
 
@@ -2199,8 +2606,11 @@ impl Prover<'_, '_> {
             return Some((unit, fields, start));
         }
         if punct(tokens.get(after)) == Some('(') {
-            let (helper_unit, function) = self.program.private_function(&path)?;
-            let (from, to) = tail(self.program.tokens(helper_unit), &function)?;
+            if matching(tokens, after, '(', ')').map(|close| close + 1) != Some(end) {
+                return None;
+            }
+            let (helper_unit, function) = self.program.helper(unit, &path, self.modules)?;
+            let (from, to) = helper_tail(self.program.tokens(helper_unit), &function).ok()?;
             return self.literal_at(helper_unit, from, to, depth + 1);
         }
         None
@@ -2209,9 +2619,11 @@ impl Prover<'_, '_> {
     /// The array literal an object binding is initialized with: its
     /// element ranges.
     fn array_literal(&self, place: Place, name: &str) -> Option<ArrayLiteral> {
+        let binding = self.binding(place, name);
+        self.stable(&binding, place, name).ok()?;
         let Binding::Let {
             unit, init, start, ..
-        } = self.binding(place, name)
+        } = binding
         else {
             return None;
         };
@@ -2246,11 +2658,14 @@ fn meets(
         expected_value(prover, operand, place)
             .map_err(|why| format!("{why}; the operand is {}", show(value)))
     };
+    if matches!(value, Val::Ints(set) if set.is_empty()) {
+        return Err("the operand has no value this proof can name".to_owned());
+    }
     match predicate.name.as_str() {
         "eq" => {
             let want = expected(predicate.operands.first())?;
             match (value, &want) {
-                (Val::Ints(set), Val::Ints(want)) if set == want => Ok(()),
+                (Val::Ints(set), Val::Ints(want)) if set.len() == 1 && set == want => Ok(()),
                 (Val::Path(path), Val::Path(want)) if path == want => Ok(()),
                 (Val::Unknown(why), _) => Err(why.clone()),
                 _ => Err(format!(
@@ -2279,15 +2694,15 @@ fn meets(
             for member in &predicate.operands {
                 match member {
                     Operand::Clause(bits_clause) if bits_clause.name == "bits" => {
-                        if let Val::Ints(bits) = bit_union(prover, bits_clause, place)? {
-                            allowed.extend(bits);
+                        match bit_union(prover, bits_clause, place)? {
+                            Val::Ints(bits) => allowed.extend(bits),
+                            other => return Err(format!("an alternative is {}", show(&other))),
                         }
                     }
-                    other => {
-                        if let Val::Ints(one) = expected(Some(other))? {
-                            allowed.extend(one);
-                        }
-                    }
+                    other => match expected(Some(other))? {
+                        Val::Ints(one) => allowed.extend(one),
+                        other => return Err(format!("an alternative is {}", show(&other))),
+                    },
                 }
             }
             if set.is_subset(&allowed) {
@@ -2312,7 +2727,11 @@ fn meets(
             }
         }
         "at_least" | "at_most" => {
-            let bound = i128::from(predicate.number_at(0).unwrap_or_default());
+            let bound = i128::from(
+                predicate
+                    .number_at(0)
+                    .ok_or_else(|| format!("`{predicate}` gives no number"))?,
+            );
             let above = |low: i128| low >= bound;
             let below = |high: i128| high <= bound;
             let at_least = predicate.name == "at_least";
@@ -2532,47 +2951,60 @@ pub(crate) fn problems(
         &restrictions,
         &mut found,
     );
+    let decls = binding::declared_paths(sites);
+    let on_target: BTreeSet<&str> = contract
+        .on(Column::Counts, target)
+        .into_iter()
+        .filter(|term| term.name == "call" && term.operands.len() == 3)
+        .filter_map(|term| term.name_at(1))
+        .collect();
     for clause in &restrictions {
         let Some(operation) = clause.name_at(0) else {
+            found.push(format!("`{clause}` names no operation"));
             continue;
         };
         let governed = if let Some(calls) = by_role.get(operation) {
             Governed {
                 calls: calls.clone(),
             }
-        } else if let Some(calls) = by_declaration.get(operation) {
-            Governed {
-                calls: calls.clone(),
-            }
-        } else if operation.contains("::") {
-            let wanted = normal(operation);
-            match by_path.get(&wanted) {
-                Some(calls) => Governed {
-                    calls: calls.clone(),
-                },
-                None => Governed {
-                    calls: match program.safe_calls(operation, modules) {
-                        Ok(calls) => calls,
-                        Err(why) => {
-                            found.push(format!("cannot read the calls `{clause}` governs: {why}"));
-                            continue;
-                        }
-                    },
-                },
-            }
-        } else if roles.contains_key(operation) {
-            // A role no block was assigned to: its count already fails.
+        } else if on_target.contains(operation) || roles.contains_key(operation) {
+            // A role no block serves: `assign_roles` already failed its
+            // count on this target.
             continue;
         } else {
-            Governed {
-                calls: match program.safe_calls(operation, modules) {
-                    Ok(calls) => calls,
-                    Err(why) => {
-                        found.push(format!("cannot read the calls `{clause}` governs: {why}"));
-                        continue;
-                    }
-                },
+            // Every block of the operation and every direct call of it
+            // outside a block, once each.
+            let wanted: BTreeSet<String> = if operation.contains("::") {
+                BTreeSet::from([normal(operation)])
+            } else {
+                decls
+                    .iter()
+                    .filter(|(_, name)| name.as_str() == operation)
+                    .map(|(path, _)| path.clone())
+                    .collect()
+            };
+            let mut calls: Vec<Call> = by_declaration.get(operation).cloned().unwrap_or_default();
+            for path in &wanted {
+                calls.extend(by_path.get(path).cloned().unwrap_or_default());
             }
+            let short = operation.rsplit("::").next().unwrap_or(operation);
+            match program.safe_calls(&wanted, short, modules) {
+                Ok(direct) => {
+                    for call in direct {
+                        let seen = calls.iter().any(|known| {
+                            known.unit == call.unit && known.arguments == call.arguments
+                        });
+                        if !seen {
+                            calls.push(call);
+                        }
+                    }
+                }
+                Err(why) => {
+                    found.push(format!("cannot read the calls `{clause}` governs: {why}"));
+                    continue;
+                }
+            }
+            Governed { calls }
         };
         if governed.calls.is_empty() {
             found.push(format!(
@@ -2580,6 +3012,7 @@ pub(crate) fn problems(
             ));
         }
         for call in &governed.calls {
+            prover.steps.set(0);
             let result = match clause.name.as_str() {
                 "arg" => check_argument(&prover, clause, call),
                 "pointee" => check_pointee(&prover, clause, call),
@@ -2609,26 +3042,25 @@ fn assign_roles<'c>(
     restrictions: &[&Clause],
     found: &mut Vec<String>,
 ) -> BTreeMap<&'c str, Vec<Call>> {
-    let roles = contract.roles();
     let mut by_role: BTreeMap<&str, Vec<Call>> = BTreeMap::new();
-    for (declaration, calls) in by_declaration {
-        let role_terms: Vec<(&str, &Clause)> = roles
-            .iter()
-            .filter(|(_, term)| term.name == "call" && term.name_at(0) == Some(declaration))
-            .map(|(role, term)| (*role, *term))
-            .collect();
-        if role_terms.is_empty() {
-            continue;
+    // The call roles the Site counts give on this target, by declaration,
+    // each with its term: a declaration with no call still has its roles'
+    // counts checked.
+    let mut role_terms: BTreeMap<&str, Vec<(&str, &Clause)>> = BTreeMap::new();
+    for term in contract.on(Column::Counts, target) {
+        if term.name == "call"
+            && term.operands.len() == 3
+            && let (Some(declaration), Some(role)) = (term.name_at(0), term.name_at(1))
+        {
+            role_terms
+                .entry(declaration)
+                .or_default()
+                .push((role, term));
         }
-        let applicable: Vec<(&str, &Clause)> = role_terms
-            .into_iter()
-            .filter(|(role, _)| {
-                contract
-                    .on(Column::Counts, target)
-                    .iter()
-                    .any(|term| term.name_at(1) == Some(*role))
-            })
-            .collect();
+    }
+    let none: Vec<Call> = Vec::new();
+    for (declaration, applicable) in &role_terms {
+        let calls = by_declaration.get(declaration).unwrap_or(&none);
         for call in calls {
             let matching_roles: Vec<&str> = applicable
                 .iter()
@@ -2653,7 +3085,7 @@ fn assign_roles<'c>(
                 )),
             }
         }
-        for (role, term) in &applicable {
+        for (role, term) in applicable {
             let held = by_role.get(role).map_or(0, Vec::len);
             let count = term.operands.last().and_then(|operand| match operand {
                 Operand::Number(count) => usize::try_from(*count).ok(),
@@ -2709,6 +3141,14 @@ fn check_pointee(prover: &Prover<'_, '_>, clause: &Clause, call: &Call) -> Resul
         return Err("the operand reaches no object this proof can read".to_owned());
     }
     for (_, object) in objects {
+        // An object borrowed in the calling function itself must not change
+        // between its borrow and the call; one a caller lends by `&mut` is
+        // the callee's alone for the call.
+        if let Object::Binding { place, name } = &object
+            && same_function(prover, place, call)
+        {
+            prover.unchanged_until(*place, name, call)?;
+        }
         match (predicate.name.as_str(), &object) {
             ("c_string", Object::CString(text)) => {
                 let Some(Operand::Text(want)) = predicate.operands.first() else {
@@ -2724,7 +3164,7 @@ fn check_pointee(prover: &Prover<'_, '_>, clause: &Clause, call: &Call) -> Resul
                 return Err("the operand's object is not what the predicate reads".to_owned());
             }
             ("type", Object::Binding { place, name }) => {
-                pointee_type(prover, predicate, declared.as_ref(), *place, name)?;
+                pointee_type(prover, predicate, &declared, *place, name)?;
             }
             ("eq", Object::Binding { place, name }) => {
                 let value = prover.value_of(*place, name, 0);
@@ -2746,22 +3186,42 @@ fn check_pointee(prover: &Prover<'_, '_>, clause: &Clause, call: &Call) -> Resul
     Ok(())
 }
 
+/// Whether `place` lies in the function that makes `call`.
+fn same_function(prover: &Prover<'_, '_>, place: &Place, call: &Call) -> bool {
+    place.unit == call.unit
+        && prover
+            .program
+            .function_at(place.unit, place.start)
+            .zip(prover.program.function_at(call.unit, call.at))
+            .is_some_and(|(object, caller)| object.open == caller.open)
+}
+
 /// `type(T)`: the object's type, and the pointer's declared pointee type
 /// where it has one, are `T`.
 fn pointee_type(
     prover: &Prover<'_, '_>,
     predicate: &Clause,
-    declared: Option<&String>,
+    declared: &Declared,
     place: Place,
     name: &str,
 ) -> Result<(), String> {
-    let want = predicate.name_at(0).unwrap_or_default();
+    let want = predicate.name_at(0).ok_or("`type` names no type")?;
     let found = prover.object_type(place, name);
+    let declared = match declared {
+        Declared::Type(ty) => Some(ty),
+        // After a cast only the object itself says what it is.
+        Declared::Cast if found.is_none() => {
+            return Err(format!(
+                "the type of `{name}`, reached through a cast, is unknown"
+            ));
+        }
+        Declared::Nothing | Declared::Cast => None,
+    };
     if found.is_none() && declared.is_none() {
         return Err(format!("the type of `{name}` is unknown"));
     }
     for candidate in [declared, found.as_ref()].into_iter().flatten() {
-        if !same_type(candidate, want) {
+        if !same_type(prover, candidate, want) {
             return Err(format!(
                 "the operand points to a `{candidate}`, not a `{want}`"
             ));
@@ -2781,9 +3241,12 @@ fn pointee_fields(
     let (unit, fields, at_literal) = prover.struct_literal(place, name, 0).ok_or_else(|| {
         format!("`{name}` is not initialized with a struct literal this proof reads")
     })?;
+    if predicate.operands.is_empty() || !predicate.operands.len().is_multiple_of(2) {
+        return Err(format!("`{predicate}` is not field and value pairs"));
+    }
     for pair in predicate.operands.chunks(2) {
         let [Operand::Name(field), wanted] = pair else {
-            continue;
+            return Err(format!("`{predicate}` names a field that is no name"));
         };
         let (_, from, to) = fields
             .iter()
@@ -2821,7 +3284,7 @@ fn pointee_entries(
         .array_literal(place, name)
         .ok_or_else(|| format!("`{name}` is not an array literal this proof reads"))?;
     if predicate.name == "length" {
-        let want = predicate.number_at(0).unwrap_or_default();
+        let want = predicate.number_at(0).ok_or("`length` gives no number")?;
         if u64::try_from(elements.len()) != Ok(want) {
             return Err(format!(
                 "`{name}` holds {} entries, not {want}",
@@ -2830,8 +3293,9 @@ fn pointee_entries(
         }
         return Ok(());
     }
-    let field = predicate.name_at(0).unwrap_or_default();
+    let field = predicate.name_at(0).ok_or("`every_field` names no field")?;
     let inner = predicate.clause_at(1).ok_or("no predicate")?;
+    let _ = at_let;
     for (from, to) in elements {
         let (literal_unit, fields, at_literal) = prover
             .literal_at(unit, from, to, 0)
@@ -2844,7 +3308,7 @@ fn pointee_entries(
             unit: literal_unit,
             start: *field_from,
             end: *field_to,
-            at: at_literal.max(at_let),
+            at: at_literal,
         };
         let value = prover.eval(field_place, 0);
         meets(prover, &value, inner, (None, None), field_place)?;
@@ -2854,11 +3318,11 @@ fn pointee_entries(
 
 /// Whether a resolved type is the type a predicate names: a path by its
 /// normal form, a C type by its name.
-fn same_type(found: &str, want: &str) -> bool {
-    if want.contains("::") {
+fn same_type(prover: &Prover<'_, '_>, found: &str, want: &str) -> bool {
+    if want.contains("::") || primitive(want) {
         normal(found) == normal(want)
     } else {
-        found.rsplit("::").next() == Some(want)
+        prover.program.module_type(want).as_deref() == Some(found)
     }
 }
 
@@ -2867,10 +3331,13 @@ fn check_type(prover: &Prover<'_, '_>, clause: &Clause, call: &Call) -> Result<(
     let indices: Vec<usize> = match clause.operands.get(1) {
         Some(Operand::Number(index)) => vec![usize::try_from(*index).map_err(|_| "a bad index")?],
         Some(Operand::Name(every)) if every == "every" => (0..call.arguments.len()).collect(),
-        Some(Operand::Clause(after)) => {
-            let from = usize::try_from(after.number_at(0).unwrap_or_default())
-                .map_err(|_| "a bad index")?;
-            (from + 1..call.arguments.len()).collect()
+        Some(Operand::Clause(after)) if after.name == "after" => {
+            let from = after
+                .number_at(0)
+                .and_then(|from| usize::try_from(from).ok())
+                .and_then(|from| from.checked_add(1))
+                .ok_or("a bad `after` index")?;
+            (from..call.arguments.len()).collect()
         }
         _ => return Err("a selector this proof does not read".to_owned()),
     };
@@ -2902,7 +3369,7 @@ fn check_type(prover: &Prover<'_, '_>, clause: &Clause, call: &Call) -> Result<(
         let found = found.ok_or_else(|| {
             format!("operand {index}'s type is not declared where this proof reads it")
         })?;
-        if !same_type(&found, want) {
+        if !same_type(prover, &found, want) {
             return Err(format!("operand {index} is a `{found}`, not a `{want}`"));
         }
     }
@@ -2918,7 +3385,7 @@ fn literal_type(prover: &Prover<'_, '_>, call: &Call, index: usize) -> Option<St
         (call.at + 1..open).find(|at| path_at(tokens, *at).is_some_and(|(_, end)| end == open))?;
     let (path, _) = path_at(tokens, path_start)?;
     let file = prover.program.module.get(call.unit)?;
-    let callee = resolve(&path, file.path, file.imports)?;
+    let callee = prover.modules.canonical(&path, file.path, file.imports)?;
     if callee != "core::ptr::write_volatile" || index != 1 {
         return None;
     }
@@ -2958,26 +3425,35 @@ fn origin_problems(
     sites: &[Observed<'_>],
 ) -> Vec<String> {
     let mut found = Vec::new();
+    let decls = binding::declared_paths(sites);
     for term in contract.on(Column::Counts, target) {
         if term.name != "adopt" {
             continue;
         }
         let Some(origin) = term.clause_at(3) else {
+            found.push(format!("`{term}` names no origin"));
             continue;
         };
         let alternatives = origins(origin);
-        if !alternatives
-            .iter()
-            .all(|origin| origin.name == "guarded_return")
+        // Other origins are gaps or refused (`binding::unchecked`,
+        // `binding::origin_problems`); only guarded returns are traced.
+        if alternatives.is_empty()
+            || !alternatives
+                .iter()
+                .all(|origin| origin.name == "guarded_return")
         {
             continue;
         }
-        let method = normal(term.name_at(0).unwrap_or_default());
+        let Some(method) = term.name_at(0).map(normal) else {
+            found.push(format!("`{term}` names no method"));
+            continue;
+        };
         let adoptions: Vec<Call> = sites
             .iter()
             .filter(|site| {
                 matches!(site.kind, SiteKind::Block { operation, .. }
-                    if resolve(operation, site.file, site.imports).as_deref() == Some(method.as_str()))
+                    if prover.modules.canonical(operation, site.file, site.imports).as_deref()
+                        == Some(method.as_str()))
             })
             .filter_map(|site| prover.program.site_call(site))
             .collect();
@@ -2987,9 +3463,19 @@ fn origin_problems(
                 Ok(edges) => {
                     let mut used = vec![false; alternatives.len()];
                     for edge in &edges {
-                        let matched = alternatives
+                        // The first alternative it fits that no edge has
+                        // used yet, else the first it fits at all.
+                        let fits: Vec<usize> = alternatives
                             .iter()
-                            .position(|origin| guarded(prover, origin, edge).is_ok());
+                            .enumerate()
+                            .filter(|(_, origin)| guarded(prover, &decls, origin, edge).is_ok())
+                            .map(|(index, _)| index)
+                            .collect();
+                        let matched = fits
+                            .iter()
+                            .copied()
+                            .find(|index| used.get(*index) == Some(&false))
+                            .or_else(|| fits.first().copied());
                         if let Some(slot) = matched.and_then(|index| used.get_mut(index)) {
                             *slot = true;
                         } else {
@@ -2997,7 +3483,9 @@ fn origin_problems(
                                 let why = alternatives
                                     .iter()
                                     .map(|origin| {
-                                        guarded(prover, origin, edge).err().unwrap_or_default()
+                                        guarded(prover, &decls, origin, edge)
+                                            .err()
+                                            .unwrap_or_default()
                                     })
                                     .collect::<Vec<_>>()
                                     .join("; ");
@@ -3073,8 +3561,13 @@ fn edges(prover: &Prover<'_, '_>, adoption: &Call) -> Result<Vec<Place>, String>
 /// Whether the value at `edge` is a guarded result of the origin's
 /// declaration: an immutable binding initialized by the unsafe block that
 /// calls it, which a refusal of values failing the predicate dominates.
-fn guarded(prover: &Prover<'_, '_>, origin: &Clause, edge: &Place) -> Result<(), String> {
-    let declaration = origin.name_at(0).unwrap_or_default();
+fn guarded(
+    prover: &Prover<'_, '_>,
+    decls: &BTreeMap<String, String>,
+    origin: &Clause,
+    edge: &Place,
+) -> Result<(), String> {
+    let declaration = origin.name_at(0).ok_or("no declaration")?;
     let predicate = origin.clause_at(1).ok_or("no predicate")?;
     let tokens = prover.program.tokens(edge.unit);
     let name = ident(tokens.get(edge.start))
@@ -3089,11 +3582,18 @@ fn guarded(prover: &Prover<'_, '_>, origin: &Clause, edge: &Place) -> Result<(),
     else {
         return Err(format!("`{name}` is not an immutable local"));
     };
+    // Exactly `unsafe { PATH(args) }`, PATH the declaration itself.
     let init_tokens = prover.program.tokens(unit);
+    let file = prover.program.module.get(unit).ok_or("no file")?;
     let calls_declaration = ident(init_tokens.get(init.0)) == Some("unsafe")
-        && (init.0..init.1).any(|at| {
-            ident(init_tokens.get(at)) == Some(declaration)
-                && punct(init_tokens.get(at + 1)) == Some('(')
+        && matching(init_tokens, init.0 + 1, '{', '}').map(|close| close + 1) == Some(init.1)
+        && path_at(init_tokens, init.0 + 2).is_some_and(|(path, open)| {
+            matching(init_tokens, open, '(', ')').map(|close| close + 2) == Some(init.1)
+                && prover
+                    .modules
+                    .canonical(&path, file.path, file.imports)
+                    .and_then(|canonical| decls.get(&canonical))
+                    .is_some_and(|declared| declared == declaration)
         });
     if !calls_declaration {
         return Err(format!("`{name}` is not the result of `{declaration}`"));
