@@ -461,16 +461,14 @@ fn the_reserved_names_match_the_resolver_s_lists() {
         .iter()
         .copied()
         .chain(crate::os::resolve::PRELUDE.iter().map(|(name, _)| *name))
-        .chain([
-            "Self",
-            "core",
-            "std",
-            "alloc",
-            "crate",
-            "assert",
-            "format",
-            "offset_of",
-        ])
+        .chain(["Self", "core", "std", "alloc", "crate"])
+        // Each macro of the grammar's list, by its last segment
+        // (`core::mem::offset_of` reserves `offset_of`).
+        .chain(
+            super::MACROS
+                .iter()
+                .filter_map(|path| path.rsplit("::").next()),
+        )
         .collect();
     expected.sort_unstable();
     let mut reserved = super::RESERVED_NAMES.to_vec();
