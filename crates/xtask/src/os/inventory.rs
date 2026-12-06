@@ -4,9 +4,13 @@
 //! `crates/ironafs-os/sites.json`, the machine-readable copy of ADR 0005's
 //! closed list (point 6.7), and its own rules.
 //!
-//! The copy holds every row of the ADR's table. Its text columns are
+//! The copy holds every row of the ADR's table. Its five text columns are
 //! compared with the table in the ADR itself, cell for cell, so the copy
-//! cannot drift from the decision unseen. Each row has a status per
+//! cannot drift from the decision unseen, and the table's own cells are
+//! read as the row's clauses (`contract`): the statuses must cover
+//! exactly the row's targets, and withheld and pending rows stay
+//! approved-only. `check-os` binds the compiled code to the clauses
+//! (`binding`). Each row has a status per
 //! target, *approved* or *implemented*; an implemented row also records the
 //! code it holds: its module, the Linux ABI headers checked against its ADR row,
 //! its extern blocks with their functions and `#[link]`, its `unsafe`
@@ -14,9 +18,12 @@
 //! impl`s. `check-os` holds the code to exactly that.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
+use super::contract::Contract;
 use super::scan::ExternItem;
 use super::{ALLOWLIST, MUSL_GNU};
+use crate::Error;
 use crate::json::{self, Value};
 
 #[cfg(test)]
@@ -48,6 +55,23 @@ pub(crate) enum BlockKind {
     Adopt,
     /// One volatile write of a zero byte.
     Write,
+}
+
+impl BlockKind {
+    /// The kind of a block that calls `operation`, by the same lists the
+    /// copy's own check reads: a write, a read, an adoption, else a call.
+    pub(crate) fn of(operation: &str) -> Self {
+        let callee = operation.rsplit("::").next().unwrap_or_default();
+        if WRITES.contains(&operation) {
+            Self::Write
+        } else if READS.contains(&callee) {
+            Self::Read
+        } else if ADOPTIONS.contains(&callee) {
+            Self::Adopt
+        } else {
+            Self::Call
+        }
+    }
 }
 
 /// Operations each kind other than a call may name.
@@ -85,10 +109,11 @@ impl Block {
     }
 }
 
-/// One extern block of an implemented row: its `#[link]` arguments as
-/// `check-os` reads them, and its functions.
+/// One extern block of an implemented row: its ABI string, its `#[link]`
+/// arguments as `check-os` reads them, and its functions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExternBlock {
+    pub(crate) abi: String,
     pub(crate) link: Option<String>,
     pub(crate) items: Vec<ExternItem>,
 }
@@ -113,7 +138,8 @@ pub(crate) struct Code {
     pub(crate) qualified: Vec<String>,
     pub(crate) extern_blocks: Vec<ExternBlock>,
     pub(crate) blocks: Vec<Block>,
-    pub(crate) impls: usize,
+    /// Each `unsafe impl`: its trait and self type, as written.
+    pub(crate) impls: Vec<(String, String)>,
     /// The C facts the row's declaration files must state, by name, beside
     /// its functions: its structs, its constants and its type aliases (C
     /// typedefs). `check-abi` requires each among the declarations the
@@ -152,12 +178,9 @@ pub(crate) struct StandIn {
 pub(crate) struct Row {
     pub(crate) number: String,
     pub(crate) id: String,
-    /// Targets, foreign item, linked from, declared, `unsafe` blocks: the
-    /// ADR table's text, as written there.
+    /// Targets, foreign items, link, declarations, site counts: the ADR
+    /// table's clauses, as written there (`contract`).
     pub(crate) columns: [String; 5],
-    /// The ADR leaves the row's items or block count open, so it cannot be
-    /// implemented until a change fixes them (point 6.7).
-    pub(crate) open: bool,
     pub(crate) status: BTreeMap<String, Status>,
     pub(crate) code: Option<Code>,
 }
@@ -259,7 +282,6 @@ fn parse_row(row: &Value) -> Result<Row, String> {
         number,
         id: text(row, "id")?.to_owned(),
         columns,
-        open: flag(row, "open")?,
         status,
         code,
     })
@@ -277,26 +299,7 @@ fn parse_code(code: &Value) -> Result<Code, String> {
             })
             .collect()
     };
-    let extern_blocks = array(code, "extern_blocks")?
-        .iter()
-        .map(|block| {
-            let link = match block.get("link") {
-                Some(Value::Null) => None,
-                Some(Value::String(link)) => Some(link.clone()),
-                _ => return Err("an extern block's `link` is missing".to_owned()),
-            };
-            let items = array(block, "items")?
-                .iter()
-                .map(|item| {
-                    Ok(ExternItem {
-                        name: text(item, "name")?.to_owned(),
-                        safe: flag(item, "safe")?,
-                    })
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            Ok(ExternBlock { link, items })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let extern_blocks = parse_extern_blocks(code)?;
     let blocks = array(code, "blocks")?
         .iter()
         .map(|block| {
@@ -327,12 +330,7 @@ fn parse_code(code: &Value) -> Result<Code, String> {
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let impls = match code.get("impls") {
-        Some(Value::Number(number)) => number
-            .parse()
-            .map_err(|_| "`impls` is not a count".to_owned())?,
-        _ => return Err("`impls` is missing or not a number".to_owned()),
-    };
+    let impls = parse_impls(code)?;
     let facts = code.get("c_facts").ok_or("`c_facts` is missing")?;
     let names = |key: &str| -> Result<Vec<String>, String> {
         array(facts, key)?
@@ -362,6 +360,48 @@ fn parse_code(code: &Value) -> Result<Code, String> {
         aliases: names("aliases")?,
         stand_in,
     })
+}
+
+/// The extern blocks of an implemented row's code.
+fn parse_extern_blocks(code: &Value) -> Result<Vec<ExternBlock>, String> {
+    array(code, "extern_blocks")?
+        .iter()
+        .map(|block| {
+            let link = match block.get("link") {
+                Some(Value::Null) => None,
+                Some(Value::String(link)) => Some(link.clone()),
+                _ => return Err("an extern block's `link` is missing".to_owned()),
+            };
+            let items = array(block, "items")?
+                .iter()
+                .map(|item| {
+                    Ok(ExternItem {
+                        name: text(item, "name")?.to_owned(),
+                        safe: flag(item, "safe")?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(ExternBlock {
+                abi: text(block, "abi")?.to_owned(),
+                link,
+                items,
+            })
+        })
+        .collect()
+}
+
+/// The `unsafe impl`s of an implemented row's code, each a trait and a
+/// self type.
+fn parse_impls(code: &Value) -> Result<Vec<(String, String)>, String> {
+    array(code, "impls")?
+        .iter()
+        .map(|implementation| {
+            Ok((
+                text(implementation, "trait")?.to_owned(),
+                text(implementation, "type")?.to_owned(),
+            ))
+        })
+        .collect()
 }
 
 /// The feature macros a row's ABI check defines (`defines`, optional):
@@ -512,6 +552,21 @@ fn parse_stand_in(code: &Value) -> Result<Option<StandIn>, String> {
 /// The rows of the ADR's table: the lines starting `| <number> |` in the
 /// section that holds it, split at each `|` not escaped as `\|`, with the
 /// escapes kept as written.
+/// The five clause cells of row `id` of the ADR in the repository at
+/// `root`, or `None` if the ADR has no such row.
+///
+/// # Errors
+///
+/// Returns an error if the ADR cannot be read.
+pub(crate) fn adr_row_cells(root: &Path, id: &str) -> Result<Option<[String; 5]>, Error> {
+    let path = root.join(ADR);
+    let adr = std::fs::read_to_string(&path).map_err(Error::path_io("read ADR", &path))?;
+    Ok(adr_rows(&adr)
+        .into_iter()
+        .find(|row| row.id == id)
+        .map(|row| row.columns))
+}
+
 pub(crate) fn adr_rows(text: &str) -> Vec<AdrRow> {
     let mut rows = Vec::new();
     let mut inside = false;
@@ -640,8 +695,26 @@ pub(crate) fn problems(inventory: &Inventory, adr: &str) -> Vec<String> {
                 row.number, row.id, adr_row.number, adr_row.id
             ));
         }
-        if same_row {
-            found.extend(header_problems(row, adr_row));
+        if !same_row {
+            continue;
+        }
+        let site = format!("row {} ({})", adr_row.number, adr_row.id);
+        // The table governs: its own cells are read, and the copy's are
+        // held equal to them above.
+        let contract = match Contract::read(&adr_row.columns) {
+            Ok(contract) => Some(contract),
+            Err(problems) => {
+                found.extend(
+                    problems
+                        .into_iter()
+                        .map(|problem| format!("ADR {site} {problem}")),
+                );
+                None
+            }
+        };
+        found.extend(header_problems(row, adr_row, contract.as_ref()));
+        if let Some(contract) = &contract {
+            found.extend(contract_problems(row, contract));
         }
     }
     for row in &inventory.rows {
@@ -650,7 +723,7 @@ pub(crate) fn problems(inventory: &Inventory, adr: &str) -> Vec<String> {
     found
 }
 
-fn header_problems(row: &Row, adr_row: &AdrRow) -> Vec<String> {
+fn header_problems(row: &Row, adr_row: &AdrRow, contract: Option<&Contract>) -> Vec<String> {
     let mut found = Vec::new();
     let site = format!("row {} ({})", adr_row.number, adr_row.id);
     let mirror = row
@@ -668,8 +741,8 @@ fn header_problems(row: &Row, adr_row: &AdrRow) -> Vec<String> {
             return found;
         }
     };
-    let [targets, _, _, declared, _] = &adr_row.columns;
-    if !approved.is_empty() && (declared == "none" || !covers_linux(targets)) {
+    let ineligible = contract.is_some_and(|contract| !contract.declares_on_linux());
+    if !approved.is_empty() && ineligible {
         found.push(format!(
             "ADR {site} Linux ABI headers: expected `none` for a row without a Linux foreign item"
         ));
@@ -683,22 +756,55 @@ fn header_problems(row: &Row, adr_row: &AdrRow) -> Vec<String> {
     found
 }
 
-/// Reads the target names outside the ADR's parenthesized qualifiers.
-fn covers_linux(targets: &str) -> bool {
-    let mut scopes = String::new();
-    let mut depth = 0_usize;
-    for character in targets.chars() {
-        match character {
-            '(' => {
-                scopes.push(' ');
-                depth += 1;
-            }
-            ')' => depth = depth.saturating_sub(1),
-            _ if depth == 0 => scopes.push(character),
-            _ => {}
+/// How a row's statuses depart from its clauses: one status for each
+/// triple of its domain and none outside it, approved-only where the row
+/// withholds a triple, and no implementation while a prerequisite is
+/// pending (point 2).
+fn contract_problems(row: &Row, contract: &Contract) -> Vec<String> {
+    let mut found = Vec::new();
+    let id = &row.id;
+    let domain = contract.domain();
+    for target in &domain {
+        if !row.status.contains_key(*target) {
+            found.push(format!(
+                "{id}: no status for {target}, which the ADR's row covers"
+            ));
         }
     }
-    scopes.trim() == "every target" || scopes.split(',').any(|scope| scope.trim() == "Linux")
+    for (target, status) in &row.status {
+        if !domain.contains(target.as_str()) {
+            found.push(format!(
+                "{id}: a status for {target}, which the ADR's row does not cover"
+            ));
+            continue;
+        }
+        if *status != Status::Implemented {
+            continue;
+        }
+        if let Some(sheet) = contract.withheld_by(target) {
+            found.push(format!(
+                "{id}: implemented on {target}, which the ADR's row withholds under {sheet}"
+            ));
+        }
+        for prerequisite in contract.pending(target) {
+            found.push(format!(
+                "{id}: implemented on {target}, but `pending({prerequisite})` leaves a \
+                 prerequisite open, so it cannot be implemented until a change settles it \
+                 (points 2 and 6.7)"
+            ));
+        }
+    }
+    if withheld_on_musl(row)
+        && MUSL_GNU
+            .iter()
+            .any(|(musl, _)| contract.withheld_by(musl).is_none())
+    {
+        found.push(format!(
+            "{id}: implemented on glibc and only approved on musl, but the ADR's row withholds \
+             nothing on musl"
+        ));
+    }
+    found
 }
 
 /// Whether a row is withheld on musl (ADR 0005, sheet 14): it has
@@ -746,20 +852,6 @@ fn row_problems(row: &Row) -> Vec<String> {
         )),
         _ => {}
     }
-    let [_, foreign, ..] = &row.columns;
-    if row.open != foreign.contains("open owner decision") {
-        found.push(format!(
-            "{id}: `open` is {}, but the ADR's row {} an open owner decision",
-            row.open,
-            if row.open { "names no" } else { "names" }
-        ));
-    }
-    if row.open && implemented {
-        found.push(format!(
-            "{id}: the ADR leaves this row open, so it cannot be implemented until a change \
-             fixes it (point 6.7)"
-        ));
-    }
     if let Some(code) = &row.code {
         let declared = |name: &str| {
             code.extern_blocks
@@ -784,137 +876,6 @@ fn row_problems(row: &Row) -> Vec<String> {
                 ));
             }
         }
-        found.extend(adr_binding_problems(row, code));
     }
     found
 }
-
-/// A row whose block column says it adopts one descriptor ("one that
-/// adopts the descriptor", "one that adopts a received descriptor") holds
-/// exactly one adoption.
-fn adoption_problems(id: &str, blocks: &str, code: &Code) -> Option<String> {
-    if !blocks.contains("one that adopts") {
-        return None;
-    }
-    let held = code
-        .blocks
-        .iter()
-        .filter(|block| block.kind == BlockKind::Adopt)
-        .count();
-    (held != 1)
-        .then(|| format!("{id}: holds {held} adoptions; the ADR's row adopts one descriptor"))
-}
-
-/// How an implemented row's code departs from what the ADR's own row
-/// approves: every declared function and every block's callee is named in
-/// the row's foreign-item or block column; a block with no `#[link]` is
-/// linked from the C library or libSystem, and a `#[link]` names the
-/// library the row does; the `safe fn` declarations are those the declared
-/// column allows; a row whose block column says "one" holds one site in
-/// `unsafe`, and one that says "one that adopts" exactly one adoption;
-/// and the copy's open flag is the ADR's (an open owner
-/// decision). The prose of other block counts is bound by review.
-fn adr_binding_problems(row: &Row, code: &Code) -> Vec<String> {
-    let mut found = Vec::new();
-    let id = &row.id;
-    let [_, foreign, linked, declared, blocks] = &row.columns;
-    let approved = |name: &str| {
-        foreign.contains(&format!("{name}("))
-            || foreign.contains(&format!("`{name}`"))
-            || foreign.contains(&format!("::{name}`"))
-            || blocks.contains(&format!("::{name}`"))
-    };
-    for item in code.extern_blocks.iter().flat_map(|block| &block.items) {
-        if !approved(&item.name) {
-            found.push(format!(
-                "{id}: declares `{}`, which the ADR's row does not name (point 7.1)",
-                item.name
-            ));
-        }
-        let allowed = match declared.as_str() {
-            "`safe fn`" => item.safe,
-            "`unsafe fn`" => !item.safe,
-            _ => true,
-        };
-        if !allowed {
-            found.push(format!(
-                "{id}: `{}` is declared {}, which the ADR's row does not allow ({declared})",
-                item.name,
-                if item.safe { "safe" } else { "unsafe" }
-            ));
-        }
-    }
-    for block in &code.blocks {
-        if !approved(block.callee()) {
-            found.push(format!(
-                "{id}: a block calls `{}`, which the ADR's row does not name (point 7.1)",
-                block.operation
-            ));
-        }
-    }
-    for block in &code.extern_blocks {
-        let fits = match &block.link {
-            None => linked.contains("C library") || linked.contains("libSystem"),
-            Some(link) => link
-                .split(';')
-                .filter_map(|pair| pair.strip_prefix("name="))
-                .all(|name| linked.contains(name) || linked == "see point 5.4"),
-        };
-        if !fits {
-            found.push(format!(
-                "{id}: an extern block linked as {:?}, where the ADR's row says \"{linked}\"",
-                block.link
-            ));
-        }
-    }
-    // Blocks and impls are bound apart. Only the row whose block column
-    // names `unsafe impl`s may hold any (ADR 0005, point 6.3: the two of
-    // windows-dns); a row whose column says "one" holds one block.
-    if code.impls > 0 && !blocks.contains("`unsafe impl`") {
-        found.push(format!(
-            "{id}: records {} unsafe impls; the ADR's row names none (point 6.3)",
-            code.impls
-        ));
-    }
-    found.extend(adoption_problems(id, blocks, code));
-    let says_one = blocks == "one" || blocks.starts_with("one,") || blocks.starts_with("one (");
-    if says_one && code.blocks.len() != 1 {
-        found.push(format!(
-            "{id}: holds {} unsafe blocks; the ADR's row says \"{blocks}\"",
-            code.blocks.len()
-        ));
-    }
-    // A row whose foreign item is the volatile write holds that write, of
-    // zero, as a write block (sheet 24).
-    let volatile = foreign.contains("write_volatile");
-    let writes = code.blocks.iter().any(Block::zero_write);
-    if volatile && !writes {
-        found.push(format!(
-            "{id}: the ADR's row is the volatile zero write, but no write block of zero is recorded"
-        ));
-    }
-    // `syscall` reads up to six `long`s after the number, so a call passes
-    // all six (the declaration's argument, in `linux_random::abi`); the
-    // count is held here, not in the editable copy. What this establishes
-    // is the operand count only. That each operand is a `c_long` is the
-    // production code's own typing (the number a `c_long`, the six others
-    // the elements of a `[c_long; 6]`), which the compiler checks and
-    // review reads; this check does not prove operand types.
-    for block in code
-        .blocks
-        .iter()
-        .filter(|block| block.callee() == "syscall")
-    {
-        if block.arguments.len() != SYSCALL_ARGUMENTS {
-            found.push(format!(
-                "{id}: calls syscall with {} arguments; a syscall call passes the number and six \
-                 longs ({SYSCALL_ARGUMENTS})",
-                block.arguments.len()
-            ));
-        }
-    }
-    found
-}
-
-/// The arguments of every `syscall` call: the number and six `long`s.
-const SYSCALL_ARGUMENTS: usize = 7;

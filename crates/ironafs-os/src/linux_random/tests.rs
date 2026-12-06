@@ -11,7 +11,7 @@
 use std::io;
 
 use super::abi::{EINTR, ENOSYS, EPERM};
-use super::{arguments, classify, fill_random, getrandom};
+use super::{MAX_LENGTH, arguments, classify, fill_random, getrandom};
 use crate::random::{Piece, RandomError};
 
 #[test]
@@ -57,6 +57,24 @@ fn stand_in_never_repeats_the_last_call_s_byte_or_writes_zero() {
 fn getrandom_reports_a_full_piece_of_at_most_256_bytes() {
     let mut piece = [0_u8; 256];
     assert!(matches!(getrandom(&mut piece), Piece::Filled(256)));
+}
+
+#[test]
+fn getrandom_refuses_a_piece_over_256_bytes_before_the_call() {
+    let mut piece = [0_u8; 257];
+    let Piece::Failed(error) = getrandom(&mut piece) else {
+        panic!("a 257-byte piece was not refused");
+    };
+    assert_eq!(
+        error.to_string(),
+        "a getrandom piece outside 0 to 256 bytes"
+    );
+    assert_eq!(piece, [0_u8; 257]);
+}
+
+#[test]
+fn the_length_bound_is_the_fill_loop_s_largest_piece() {
+    assert_eq!(usize::try_from(MAX_LENGTH), Ok(crate::random::MAX_PIECE));
 }
 
 #[test]

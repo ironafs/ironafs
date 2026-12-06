@@ -39,6 +39,9 @@
 //! name a module behind the same form.
 
 use super::allowlist::allowlist_range;
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::grammar::{Facts, Kind, Parsed, facts, items};
 use crate::rust_source::{
     Token, TokenKind, cfg_test_attribute, core_shadows, ident, matching, punct,
 };
@@ -52,6 +55,8 @@ pub(crate) const BLOCK_BODY: &str = "an unsafe block holds exactly one call of a
                                      plain arguments, and nothing else (ADR 0005, point 6.3)";
 pub(crate) const EXTERN_FORM: &str = "a foreign declaration is written \
                                       `unsafe extern \"<abi>\" { fn ...; }` (ADR 0005, point 2)";
+pub(crate) const IMPL_FORM: &str = "an unsafe impl is written `unsafe impl Trait for Type {`, \
+                                     with no generics, so its trait and type can be read";
 pub(crate) const EXTERN_ITEM: &str = "an extern block holds function declarations only \
                                       (ADR 0005, point 2)";
 pub(crate) const LINK: &str = "a #[link] attribute stands only on a foreign declaration block \
@@ -89,9 +94,11 @@ pub(crate) struct ExternItem {
 /// What a site is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SiteKind {
-    /// An `unsafe extern` block, its `#[link]` arguments as `key=value`
-    /// pairs joined by `;`, and its functions in source order.
+    /// An `unsafe extern` block: its ABI string, its `#[link]` arguments
+    /// as `key=value` pairs joined by `;`, and its functions in source
+    /// order.
     Extern {
+        abi: String,
         link: Option<String>,
         items: Vec<ExternItem>,
     },
@@ -101,8 +108,11 @@ pub(crate) enum SiteKind {
         operation: String,
         arguments: Vec<String>,
     },
-    /// An `unsafe impl`.
-    Impl,
+    /// An `unsafe impl`: its trait and its self type, each as written.
+    Impl {
+        trait_path: String,
+        self_type: String,
+    },
     /// An `unsafe fn` standing in for a foreign function under Miri: only
     /// in a Miri stand-in, named `<site id>: Miri stand-in`.
     StandInFn,
@@ -112,12 +122,13 @@ pub(crate) enum SiteKind {
 /// 6.5): `#[expect(unsafe_code, reason = "<site id>: Miri stand-in")]`.
 pub(crate) const STAND_IN: &str = ": Miri stand-in";
 
-/// One site, its name (`None` if it carries no named expectation) and the
-/// line of its `unsafe`.
+/// One site, its name (`None` if it carries no named expectation), the
+/// line of its `unsafe` and that token's index in the file's tokens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Site {
     pub(crate) id: Option<String>,
     pub(crate) line: usize,
+    pub(crate) at: usize,
     pub(crate) kind: SiteKind,
 }
 
@@ -143,6 +154,133 @@ pub(crate) struct Scan {
     pub(crate) glibc_or_test: Vec<(String, usize)>,
     /// The crate root's imports behind either gate (`pub use NAME::...;`).
     pub(crate) glibc_imports: Vec<GatedImport>,
+    /// The file's depth-zero items and imports (`grammar::facts`).
+    pub(crate) facts: Facts,
+    /// Every identifier the file holds, raw or not, with its lines.
+    pub(crate) words: BTreeMap<String, Vec<usize>>,
+    /// Every path the file names outside its `use` items, as written, and
+    /// whether it is called there (`path_uses`).
+    pub(crate) uses: Vec<PathUse>,
+}
+
+/// One path a file names: as written, and whether a `(` follows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PathUse {
+    pub(crate) path: String,
+    pub(crate) called: bool,
+    /// For a call, how many arguments it passes.
+    pub(crate) arguments: Option<usize>,
+    pub(crate) line: usize,
+}
+
+/// The paths a file names outside its file-scope `use` items (`skipped`,
+/// each as its first token and the end just past it): each run of
+/// identifiers joined by `::`, not itself after `::` or `.`.
+fn path_uses(
+    tokens: &[Token],
+    skipped: &[(usize, usize)],
+    names: &BTreeSet<usize>,
+) -> Vec<PathUse> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(token) = tokens.get(at) {
+        if let Some((_, end)) = skipped.iter().find(|(start, _)| *start == at) {
+            at = *end;
+            continue;
+        }
+        let before = at.checked_sub(1).and_then(|before| tokens.get(before));
+        let after_path = before.is_some_and(|before| {
+            matches!(before.kind, TokenKind::PathSep) || punct(Some(before)) == Some('.')
+        });
+        // The name an item declares, at an item's start, is no use of it.
+        let declared = names.contains(&at);
+        // `<T as Trait>::f` names `f` through a type no import binds: the
+        // path is kept with that mark, so it resolves to nothing.
+        let qualified = punct(before) == Some('>') && matches!(token.kind, TokenKind::PathSep);
+        match plain_path(tokens, at).filter(|_| !after_path && !declared) {
+            Some((path, end)) => {
+                found.push(PathUse {
+                    path: if qualified {
+                        format!("<qualified>{path}")
+                    } else {
+                        path
+                    },
+                    called: calls_at(tokens, end),
+                    arguments: if calls_at(tokens, end) {
+                        argument_count(tokens, end)
+                    } else {
+                        None
+                    },
+                    line: token.line,
+                });
+                at = end.max(at + 1);
+            }
+            None => at += 1,
+        }
+    }
+    found
+}
+
+/// The index of the name every item of `parsed` declares, and those of the
+/// items inside its impls, traits and extern blocks, one level deep: Rust
+/// nests none of those in another, so a name nested deeper is read as a
+/// use, and nothing here recurses on the file's nesting.
+fn declared_names(tokens: &[Token], parsed: &Parsed) -> BTreeSet<usize> {
+    let mut found = item_names(tokens, parsed);
+    for item in &parsed.items {
+        if let (Kind::Impl(_) | Kind::Trait | Kind::ExternBlock, Some((open, close))) =
+            (&item.kind, item.body)
+        {
+            found.extend(item_names(tokens, &items(tokens, open + 1, close)));
+        }
+    }
+    found
+}
+
+/// The index of the name each item of `parsed` declares.
+fn item_names(tokens: &[Token], parsed: &Parsed) -> BTreeSet<usize> {
+    let mut found = BTreeSet::new();
+    for item in &parsed.items {
+        if let Some(name) = &item.name
+            && let Some(at) = (item.keyword + 1..item.end.min(item.keyword + 4))
+                .find(|at| ident(tokens.get(*at)) == Some(name.as_str()))
+        {
+            found.insert(at);
+        }
+    }
+    found
+}
+
+/// Whether a direct call opens at `end`, right after a path: `(`, with
+/// no turbofish between.
+fn calls_at(tokens: &[Token], end: usize) -> bool {
+    punct(tokens.get(end)) == Some('(')
+}
+
+/// How many arguments the call whose `(` is at `open` passes: its
+/// top-level commas, plus one unless it is empty (a trailing comma adds
+/// none).
+fn argument_count(tokens: &[Token], open: usize) -> Option<usize> {
+    let close = matching(tokens, open, '(', ')')?;
+    // A character, byte or C string literal leaves no token, only its mark
+    // on the token after it.
+    let literal_last = tokens.get(close).is_some_and(|token| token.after_literal);
+    if close == open + 1 {
+        return Some(usize::from(literal_last));
+    }
+    let mut count = 1;
+    let mut at = open + 1;
+    while at < close {
+        match punct(tokens.get(at)) {
+            Some('(' | '[' | '{') => at = crate::rust_source::closing(tokens, at)?,
+            // An angle may hold commas of its own (`g::<A, B>`): not read.
+            Some('<') => return None,
+            Some(',') if at + 1 < close || literal_last => count += 1,
+            _ => {}
+        }
+        at += 1;
+    }
+    Some(count)
 }
 
 /// An import of the crate root behind a glibc-only or glibc-or-test gate.
@@ -403,7 +541,26 @@ fn glibc_gate(tokens: &[Token], index: usize) -> Gate {
 /// Reads the sites and problems of one file of the crate, at `place`.
 pub(crate) fn scan(tokens: &[Token], place: Place) -> Scan {
     let root = place == Place::Root;
-    let mut scan = Scan::default();
+    let facts = facts(tokens);
+    let skipped: Vec<(usize, usize)> = facts
+        .parsed
+        .items
+        .iter()
+        .filter(|item| item.kind == Kind::Use)
+        .map(|item| (item.keyword, item.end))
+        .collect();
+    let mut words: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for token in tokens {
+        if let Some(word) = ident(Some(token)) {
+            words.entry(word.to_owned()).or_default().push(token.line);
+        }
+    }
+    let mut scan = Scan {
+        uses: path_uses(tokens, &skipped, &declared_names(tokens, &facts.parsed)),
+        words,
+        facts,
+        ..Scan::default()
+    };
     let allowlist = if root { allowlist_range(tokens) } else { None };
     let mut extern_end = 0;
     let mut cfg_lines = Vec::new();
@@ -526,16 +683,18 @@ fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize>
         scan.sites.push(Site {
             id: id.clone(),
             line,
+            at: index,
             kind,
         });
     };
     let next = tokens.get(index + 1);
     match (ident(next), punct(next)) {
         (Some("extern"), _) => {
-            let abi = matches!(
-                tokens.get(index + 2).map(|token| &token.kind),
-                Some(TokenKind::Str(_))
-            );
+            let abi_name = match tokens.get(index + 2).map(|token| &token.kind) {
+                Some(TokenKind::Str(abi)) => Some(abi.clone()),
+                _ => None,
+            };
+            let abi = abi_name.is_some();
             if abi && ident(tokens.get(index + 3)) == Some("fn") {
                 scan.problems.push(Problem {
                     line,
@@ -556,6 +715,7 @@ fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize>
             };
             match extern_items(tokens.get(open + 1..close).unwrap_or_default()) {
                 Some(items) => push(SiteKind::Extern {
+                    abi: abi_name.unwrap_or_default(),
                     link: link_arguments(attributes),
                     items,
                 }),
@@ -583,7 +743,16 @@ fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize>
             None
         }
         (Some("impl"), _) => {
-            push(SiteKind::Impl);
+            match impl_header(tokens.get(index + 2..).unwrap_or_default()) {
+                Some((trait_path, self_type)) => push(SiteKind::Impl {
+                    trait_path,
+                    self_type,
+                }),
+                None => scan.problems.push(Problem {
+                    line,
+                    what: IMPL_FORM,
+                }),
+            }
             None
         }
         (Some("fn"), _) if id.as_deref().is_some_and(|id| id.ends_with(STAND_IN)) => {
@@ -699,6 +868,46 @@ fn extern_items(body: &[Token]) -> Option<Vec<ExternItem>> {
         at = end + 1;
     }
     Some(items)
+}
+
+/// The trait and self type of an `unsafe impl`, from the tokens after
+/// `impl`: `Trait for Type {`, each a path, with no generics.
+fn impl_header(tokens: &[Token]) -> Option<(String, String)> {
+    let (trait_path, at) = plain_path(tokens, 0)?;
+    if ident(tokens.get(at)) != Some("for") {
+        return None;
+    }
+    let (self_type, end) = plain_path(tokens, at + 1)?;
+    (punct(tokens.get(end)) == Some('{')).then_some((trait_path, self_type))
+}
+
+/// The path of identifiers joined by `::` starting at `at`, and where it
+/// ends: at the first token that does not continue it.
+pub(crate) fn plain_path(tokens: &[Token], mut at: usize) -> Option<(String, usize)> {
+    let mut path = String::new();
+    if matches!(
+        tokens.get(at).map(|token| &token.kind),
+        Some(TokenKind::PathSep)
+    ) {
+        path.push_str("::");
+        at += 1;
+    }
+    loop {
+        let word = ident(tokens.get(at)).filter(|word| *word != "for")?;
+        path.push_str(word);
+        at += 1;
+        // A `::` followed by anything but a name (`::<T>`) ends the path
+        // before it.
+        let continues = matches!(
+            tokens.get(at).map(|token| &token.kind),
+            Some(TokenKind::PathSep)
+        ) && ident(tokens.get(at + 1)).is_some();
+        if !continues {
+            return Some((path, at));
+        }
+        path.push_str("::");
+        at += 1;
+    }
 }
 
 /// The path and arguments of a block body that is exactly one call of a

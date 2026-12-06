@@ -36,6 +36,12 @@ mod tests;
 /// `syscall` (see the declaration in `abi`).
 const FLAGS: c_long = 0;
 
+/// The largest length passed: `random`'s `MAX_PIECE` (256), as a `long`.
+/// `getrandom` refuses any other length before the call, so the bound
+/// holds at the site itself (ADR 0005, row 8: `at_least(0)`,
+/// `at_most(256)`).
+const MAX_LENGTH: c_long = 256;
+
 /// Fills `buffer` with random bytes from the kernel.
 ///
 /// After an error the buffer's content is unspecified: never treat it as
@@ -65,12 +71,23 @@ fn getrandom(piece: &mut [u8]) -> Piece {
         return Piece::Failed(io::Error::other("a getrandom piece longer than a long"));
     };
     let number: c_long = SYS_getrandom;
+    // `fill_with` passes at most `MAX_PIECE` bytes; refusing anything
+    // else here makes the bound hold at the site.
+    // TODO(#348): check-os to check the bound there.
+    #[expect(
+        clippy::manual_range_contains,
+        reason = "two comparisons on the binding passed: the bound form that holds at the site \
+                  (ADR 0005, row 8)"
+    )]
+    if length < 0 || length > MAX_LENGTH {
+        return Piece::Failed(io::Error::other("a getrandom piece outside 0 to 256 bytes"));
+    }
     #[expect(unsafe_code, reason = "linux-random")]
     // SAFETY: `getrandom(2)` writes at most `buflen` bytes at `buf` and
     // reads nothing of ours. `address` is the exposed address of `piece`,
     // an exclusive borrow of the caller's buffer that lives, unused, for
-    // the whole call, and `length` is its length, at most `MAX_PIECE`
-    // (256), which `fill_with` guarantees; so the kernel writes only memory
+    // the whole call, and `length` is its length, 0 to `MAX_LENGTH` (256),
+    // as the check above makes sure; so the kernel writes only memory
     // this call may write, and nothing keeps the address afterwards. The
     // address was exposed, so the bytes the kernel writes are this
     // buffer's to Rust. `syscall` is variadic: every argument after the
