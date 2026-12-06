@@ -22,7 +22,7 @@ use crate::cell::index::tests::any_digest;
 use crate::cell::install::PACKAGE_LIMIT;
 use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{
-    FakeRun, committed, failed, no_such_image, ok, run_dir, without_lines,
+    FakeRun, committed, failed, no_such_image, ok, os, run_dir, without_lines,
 };
 use crate::cell::state::{State, teardown};
 use crate::files::tests::{Fault, Faults};
@@ -801,22 +801,16 @@ fn pin_teardown_removes_its_builders_and_only_the_base_it_pulled() {
     pin(&mut run, &definition, &dir, &mut state).unwrap();
     teardown(&mut run, &dir, &State::load(&dir).unwrap()).unwrap();
 
-    let removals: Vec<Vec<&str>> = run
-        .steps
-        .iter()
-        .filter(|step| step.name.starts_with("remove "))
-        .map(|step| step.args.iter().map(|arg| arg.to_str().unwrap()).collect())
-        .collect();
     assert_eq!(
-        removals,
+        run.removals(),
         [
-            vec!["rm", "-f", "ironafs-cell-r1-pin-arm64"],
-            vec!["rm", "-f", "ironafs-cell-r1-pin-amd64"],
-            vec![
+            os(&["rm", "-f", "ironafs-cell-r1-pin-arm64"]),
+            os(&["rm", "-f", "ironafs-cell-r1-pin-amd64"]),
+            os(&[
                 "rmi",
                 "docker.io/library/debian@sha256:\
                  e529717ccc8118a0b9d38525f2b4e78cf150dbe470ad60d733c7c0023cabc3b0"
-            ],
+            ]),
         ]
     );
     assert_eq!(run.unused(), Vec::<&str>::new());
