@@ -245,6 +245,14 @@ pub(crate) enum Violation {
     NowNotFresh { file: PathBuf, line: usize },
     /// A sampling function with no parameter named `from`.
     NoFrom { file: PathBuf, line: usize },
+    /// A sampling function's parameters, or a call's arguments, that the
+    /// reader cannot split as the compiler does.
+    UnsplitList {
+        file: PathBuf,
+        line: usize,
+        list: &'static str,
+        reason: &'static str,
+    },
     /// A call whose `from` is not a recorded arrival or `first_sent`.
     BadFrom { file: PathBuf, line: usize },
     /// A constructor whose `from` is not the sampling function's `from`
@@ -364,6 +372,19 @@ impl fmt::Display for Violation {
             Self::NoFrom { file, line } => {
                 at(formatter, file, line)?;
                 formatter.write_str("a sampling function has no parameter named `from`")
+            }
+            Self::UnsplitList {
+                file,
+                line,
+                list,
+                reason,
+            } => {
+                at(formatter, file, line)?;
+                write!(
+                    formatter,
+                    "check-seams cannot read {list} as the compiler splits it: {reason}; write \
+                     it without that form (seams and scheduling, 5.3, point 2)"
+                )
             }
             Self::BadFrom { file, line } => {
                 at(formatter, file, line)?;
@@ -953,47 +974,313 @@ fn depth(tokens: &[Token], index: usize) -> usize {
         })
 }
 
-/// The ranges of the arguments or parameters inside the delimiters at
-/// `open` and `close`, split at commas at depth zero.
-fn split_list(tokens: &[Token], open: usize, close: usize) -> Vec<(usize, usize)> {
-    let mut parts = Vec::new();
-    let mut start = open + 1;
-    let mut index = open + 1;
-    while index < close {
-        match kind(tokens, index) {
-            Some(TokenKind::Punct('(' | '[' | '{')) => {
-                index = closing(tokens, index).map_or(close, |end| end + 1);
-            }
-            Some(TokenKind::Punct('<')) => {
-                // Generic arguments in a parameter's type.
-                let mut depth = 0_usize;
-                while index < close {
-                    match kind(tokens, index) {
-                        Some(TokenKind::Punct('<')) => depth += 1,
-                        Some(TokenKind::Punct('>')) => {
-                            depth = depth.saturating_sub(1);
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                    index += 1;
-                }
-                index += 1;
-            }
-            Some(TokenKind::Punct(',')) => {
-                parts.push((start, index));
-                start = index + 1;
-                index += 1;
-            }
+/// Which list `split_list` reads: a sampling function's parameters, or a
+/// call's arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum List {
+    Parameters,
+    Arguments,
+}
+
+/// One item of a list: its token range, and whether an attribute (`#[`)
+/// stands at its own level, outside every bracketed group (so not one in a
+/// macro's tokens).
+#[derive(Debug, PartialEq, Eq)]
+struct Item {
+    range: (usize, usize),
+    attributed: bool,
+}
+
+/// What a position in a list's item holds: a parameter's pattern (before
+/// its first `:`), a type, or an expression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Context {
+    Pattern,
+    Type,
+    Expression,
+}
+
+/// Keywords after which an operand starts, so a `<` or `|` after one opens
+/// a qualified path or a closure rather than standing between operands.
+const OPERAND_STARTS: &[&str] = &[
+    "as", "async", "box", "break", "const", "continue", "do", "dyn", "else", "for", "if", "impl",
+    "in", "let", "loop", "match", "move", "mut", "ref", "return", "static", "unsafe", "where",
+    "while", "yield",
+];
+
+const UNCLOSED: &str = "a bracket that is not closed inside the list";
+const ANGLE_UNCLOSED: &str = "an angle bracket that is not closed inside the list";
+const STRAY: &str = "a `>` that closes nothing";
+const PATTERN_ANGLE: &str = "a `<` in a parameter's pattern";
+const CAST: &str = "a cast whose type may hold generic arguments";
+const UNPLACED: &str = "a `<` the reader cannot place";
+const CLOSURE_OPEN: &str = "a closure whose parameters do not close";
+const RETURN_TYPE: &str = "a closure return type without its block";
+const ARROW: &str = "an arrow outside a closure's return type";
+
+/// The index just past the bracketed group at `at`, which must close
+/// before `close`.
+fn group_end(tokens: &[Token], at: usize, close: usize) -> Result<usize, &'static str> {
+    closing(tokens, at)
+        .filter(|end| *end < close)
+        .map(|end| end + 1)
+        .ok_or(UNCLOSED)
+}
+
+/// The index just past the angle bracket at `at` in a type, which must
+/// close before `close`.
+fn angle_end(tokens: &[Token], at: usize, close: usize) -> Result<usize, &'static str> {
+    rust_source::angle_closing(tokens, at)
+        .filter(|end| *end < close)
+        .map(|end| end + 1)
+        .ok_or(ANGLE_UNCLOSED)
+}
+
+/// Whether a `::` stands right before `at`: its `<` starts a turbofish.
+fn after_path_separator(tokens: &[Token], at: usize) -> bool {
+    at.checked_sub(1)
+        .is_some_and(|before| matches!(kind(tokens, before), Some(TokenKind::PathSep)))
+}
+
+/// The index just past a qualified path's `<...>` at `at` and the `::`
+/// after it: its `>` must close inside the list, hold no comma at its own
+/// level (a qualified path's type is one type), and be followed by `::`.
+fn qualified_end(tokens: &[Token], at: usize, close: usize) -> Result<usize, &'static str> {
+    let end = rust_source::angle_closing(tokens, at)
+        .filter(|end| *end < close)
+        .ok_or(UNPLACED)?;
+    let mut index = at + 1;
+    while index < end {
+        match punct(tokens.get(index)) {
+            Some('(' | '[' | '{') => index = group_end(tokens, index, close)?,
+            Some('<') => index = angle_end(tokens, index, close)?,
+            Some(',') => return Err(UNPLACED),
             _ => index += 1,
         }
     }
-    if start < close {
-        parts.push((start, close));
+    if matches!(kind(tokens, end + 1), Some(TokenKind::PathSep)) {
+        Ok(end + 1)
+    } else {
+        Err(UNPLACED)
     }
-    parts
+}
+
+/// A closure that starts with the `|` at `at`: the index just past its
+/// parameters (and past its return type and block, if it has one), and
+/// whether a block ended it. Its parameters are patterns, each with a type
+/// after its `:`; they close at the next `|` at their own level.
+fn closure_end(tokens: &[Token], at: usize, close: usize) -> Result<(usize, bool), &'static str> {
+    let mut index = at + 1;
+    let mut context = Context::Pattern;
+    loop {
+        if index >= close {
+            return Err(CLOSURE_OPEN);
+        }
+        match punct(tokens.get(index)) {
+            Some('|') => break,
+            Some('(' | '[' | '{') => {
+                index = group_end(tokens, index, close)?;
+                continue;
+            }
+            Some('#') if is_punct(tokens, index + 1, '[') => {
+                index = attribute_end(tokens, index)
+                    .filter(|end| *end <= close)
+                    .ok_or(UNCLOSED)?;
+                continue;
+            }
+            Some('<') if context == Context::Type || after_path_separator(tokens, index) => {
+                index = angle_end(tokens, index, close)?;
+                continue;
+            }
+            Some('<') => return Err(PATTERN_ANGLE),
+            Some(':') => context = Context::Type,
+            Some(',') => context = Context::Pattern,
+            Some('>') if context == Context::Type && rust_source::ends_arrow(tokens, index) => {}
+            Some('>') => return Err(STRAY),
+            _ => {}
+        }
+        index += 1;
+    }
+    index += 1;
+    if !(is_punct(tokens, index, '-') && is_punct(tokens, index + 1, '>')) {
+        return Ok((index, false));
+    }
+    index += 2;
+    loop {
+        if index >= close {
+            return Err(RETURN_TYPE);
+        }
+        match punct(tokens.get(index)) {
+            Some('{') => return Ok((group_end(tokens, index, close)?, true)),
+            Some('(' | '[') => index = group_end(tokens, index, close)?,
+            Some('<') => index = angle_end(tokens, index, close)?,
+            Some(',') => return Err(RETURN_TYPE),
+            _ => index += 1,
+        }
+    }
+}
+
+/// Whether the `<` or `|` at `at` touches the standalone operator of the
+/// same character at `standalone`, so the two are one operator (`<<`,
+/// `||`), as the compiler joins them only when they touch. A joined second
+/// character is never standalone, so a run is read two at a time.
+fn joins(tokens: &[Token], standalone: Option<usize>, at: usize) -> bool {
+    standalone.is_some_and(|first| {
+        punct(tokens.get(first)) == punct(tokens.get(at))
+            && tokens
+                .get(first)
+                .zip(tokens.get(at))
+                .is_some_and(|(first, second)| second.start == first.start + 1)
+    })
+}
+
+/// The items of the list between the delimiters at `open` and `close`,
+/// split at the commas the compiler splits it at, each in its original
+/// position (an empty item keeps its place; a trailing one is no item); or
+/// why the reader cannot split it so (the seams and scheduling
+/// specification, 5.3, point 2). Bracketed groups are skipped whole. In a
+/// parameter's type, a turbofish, a qualified path and a closure's
+/// parameter and return types, `<` and `>` are brackets (not an arrow's
+/// `>`); elsewhere in an expression they are operators, and so is a `|`
+/// that does not start a closure.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one walk over the list, each token's rule in one place"
+)]
+fn split_list(
+    tokens: &[Token],
+    open: usize,
+    close: usize,
+    list: List,
+) -> Result<Vec<Item>, &'static str> {
+    let initial = match list {
+        List::Parameters => Context::Pattern,
+        List::Arguments => Context::Expression,
+    };
+    let mut items = Vec::new();
+    let mut start = open + 1;
+    let mut at = open + 1;
+    let mut context = initial;
+    let mut cast = false;
+    let mut attributed = false;
+    // Whether the token before ends an operand.
+    let mut operand_end = false;
+    // The `<` or `|` just read as a standalone operator.
+    let mut standalone = None;
+    while let Some(token) = tokens.get(at).filter(|_| at < close) {
+        let follows_operand = operand_end || token.after_literal;
+        match &token.kind {
+            TokenKind::Punct('(' | '[' | '{') => {
+                at = group_end(tokens, at, close)?;
+                operand_end = true;
+                standalone = None;
+                continue;
+            }
+            TokenKind::Punct('#') if is_punct(tokens, at + 1, '[') => {
+                attributed = true;
+                at = attribute_end(tokens, at)
+                    .filter(|end| *end <= close)
+                    .ok_or(UNCLOSED)?;
+                standalone = None;
+                continue;
+            }
+            TokenKind::Punct(',') => {
+                items.push(Item {
+                    range: (start, at),
+                    attributed,
+                });
+                start = at + 1;
+                context = initial;
+                cast = false;
+                attributed = false;
+                operand_end = false;
+            }
+            TokenKind::Punct(':') if context == Context::Pattern => {
+                context = Context::Type;
+                operand_end = false;
+            }
+            TokenKind::Punct('<') => {
+                let bracket = match context {
+                    Context::Type => true,
+                    Context::Pattern if after_path_separator(tokens, at) => true,
+                    Context::Pattern => return Err(PATTERN_ANGLE),
+                    Context::Expression => after_path_separator(tokens, at),
+                };
+                if bracket {
+                    at = angle_end(tokens, at, close)?;
+                    operand_end = true;
+                    standalone = None;
+                    continue;
+                }
+                if joins(tokens, standalone, at) {
+                    operand_end = false;
+                    standalone = None;
+                    at += 1;
+                    continue;
+                }
+                if cast {
+                    return Err(CAST);
+                }
+                if follows_operand {
+                    operand_end = false;
+                    standalone = Some(at);
+                    at += 1;
+                    continue;
+                }
+                at = qualified_end(tokens, at, close)?;
+                operand_end = true;
+                standalone = None;
+                continue;
+            }
+            TokenKind::Punct('>') => {
+                let arrow = rust_source::ends_arrow(tokens, at);
+                match context {
+                    Context::Type if arrow => {}
+                    Context::Type | Context::Pattern => return Err(STRAY),
+                    Context::Expression if arrow => return Err(ARROW),
+                    Context::Expression => {}
+                }
+                operand_end = false;
+            }
+            TokenKind::Punct('|') if context == Context::Expression => {
+                if joins(tokens, standalone, at) {
+                    operand_end = false;
+                    standalone = None;
+                    at += 1;
+                    continue;
+                }
+                if follows_operand {
+                    operand_end = false;
+                    standalone = Some(at);
+                    at += 1;
+                    continue;
+                }
+                let (next, block) = closure_end(tokens, at, close)?;
+                at = next;
+                operand_end = block;
+                standalone = None;
+                continue;
+            }
+            TokenKind::Punct('?') | TokenKind::Str(_) => operand_end = true,
+            TokenKind::Ident(word) if !token.raw && word == "as" => {
+                cast = context == Context::Expression;
+                operand_end = false;
+            }
+            TokenKind::Ident(word) => {
+                operand_end = token.raw || !OPERAND_STARTS.contains(&word.as_str());
+            }
+            TokenKind::Punct(_) | TokenKind::PathSep | TokenKind::Lifetime => operand_end = false,
+        }
+        standalone = None;
+        at += 1;
+    }
+    if start < close {
+        items.push(Item {
+            range: (start, close),
+            attributed,
+        });
+    }
+    Ok(items)
 }
 
 /// The name a parameter binds: its first identifier after `&` and `mut`.
@@ -1163,8 +1450,10 @@ fn deadline_built_from_a_fresh_sample(
     violations: &mut Vec<Violation>,
 ) {
     let files: Vec<&SourceFile> = files.iter().collect();
-    // Every sampling function's definitions, and the index of its `from`.
-    let mut from_index: Vec<(&Sampling, Option<usize>)> = Vec::new();
+    // Every sampling function's definitions, the index of its `from`, and
+    // whether its parameters could not be read (then its calls are not
+    // read either: the check has already failed).
+    let mut from_index: Vec<(&Sampling, Option<usize>, bool)> = Vec::new();
     for listed in sampling {
         let in_crate: Vec<&&SourceFile> = files
             .iter()
@@ -1172,11 +1461,35 @@ fn deadline_built_from_a_fresh_sample(
             .collect();
         let mut count = 0;
         let mut from = None;
+        let mut unreadable = false;
         for file in &in_crate {
             for found in listed.definitions(file) {
                 count += 1;
-                let params: Vec<(usize, usize)> =
-                    split_list(&file.tokens, found.params.0, found.params.1);
+                let split = split_list(
+                    &file.tokens,
+                    found.params.0,
+                    found.params.1,
+                    List::Parameters,
+                );
+                let reason = match &split {
+                    Ok(items) if items.iter().any(|item| item.attributed) => Some(
+                        "an attribute on a parameter, which could remove it in a configuration \
+                         the check does not read",
+                    ),
+                    Ok(_) => None,
+                    Err(reason) => Some(*reason),
+                };
+                let Some(params) = split.ok().filter(|_| reason.is_none()) else {
+                    violations.push(Violation::UnsplitList {
+                        file: file.path.clone(),
+                        line: line(&file.tokens, found.params.0),
+                        list: "the parameters of the sampling function",
+                        reason: reason.unwrap_or_default(),
+                    });
+                    unreadable = true;
+                    continue;
+                };
+                let params: Vec<(usize, usize)> = params.iter().map(|item| item.range).collect();
                 let names: Vec<&str> = params
                     .iter()
                     .filter_map(|range| parameter_name(&file.tokens, *range))
@@ -1209,7 +1522,7 @@ fn deadline_built_from_a_fresh_sample(
         if count == 0 && !in_crate.is_empty() {
             violations.push(Violation::Missing { path: listed.path });
         }
-        from_index.push((listed, from));
+        from_index.push((listed, from, unreadable));
     }
 
     for file in &files {
@@ -1286,7 +1599,7 @@ fn deadline_built_from_a_fresh_sample(
                 }
             }
             // Calls of a sampling function.
-            for (listed, from) in &from_index {
+            for (listed, from, unreadable) in &from_index {
                 if !is_ident(tokens, index, listed.name())
                     || (index > 0 && is_ident(tokens, index - 1, "fn"))
                 {
@@ -1301,10 +1614,39 @@ fn deadline_built_from_a_fresh_sample(
                     });
                 } else if is_punct(tokens, index + 1, '(') {
                     let close = closing(tokens, index + 1).unwrap_or(tokens.len());
-                    let arguments = split_list(tokens, index + 1, close);
+                    let arguments = match split_list(tokens, index + 1, close, List::Arguments) {
+                        Ok(arguments) => arguments,
+                        Err(reason) => {
+                            violations.push(Violation::UnsplitList {
+                                file: shown,
+                                line: at_line,
+                                list: "the arguments of a call of the sampling function",
+                                reason,
+                            });
+                            continue;
+                        }
+                    };
+                    if *unreadable {
+                        continue;
+                    }
+                    // An attribute up to `from` could move it.
+                    if from.is_some_and(|from| {
+                        arguments
+                            .iter()
+                            .take(from + 1)
+                            .any(|argument| argument.attributed)
+                    }) {
+                        violations.push(Violation::UnsplitList {
+                            file: shown,
+                            line: at_line,
+                            list: "the arguments of a call of the sampling function",
+                            reason: "an attribute on an argument at or before `from`",
+                        });
+                        continue;
+                    }
                     let recorded = from
                         .and_then(|from| arguments.get(from))
-                        .is_some_and(|range| is_recorded_from(tokens, *range));
+                        .is_some_and(|argument| is_recorded_from(tokens, argument.range));
                     if !recorded {
                         violations.push(Violation::BadFrom {
                             file: shown,
