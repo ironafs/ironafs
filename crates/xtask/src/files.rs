@@ -46,6 +46,16 @@ pub(crate) trait Staging {
     /// written.
     fn write(&self, file: &mut File, contents: &[u8]) -> io::Result<()>;
 
+    /// Makes `file` readable and writable by its owner, through its handle
+    /// and so whatever its path now names. On Unix this sets the mode to
+    /// 0o600, which the umask does not mask; elsewhere a new file is
+    /// already readable by the account that made it, and nothing is done.
+    ///
+    /// # Errors
+    ///
+    /// Returns the system's error.
+    fn make_readable(&self, file: &File) -> io::Result<()>;
+
     /// Renames `from` to `to`, replacing `to`. On the local filesystems a
     /// command's target directory is expected on, a rename within one
     /// directory is atomic: `rename(2)` on Linux and macOS, `MoveFileExW`
@@ -76,6 +86,20 @@ impl Staging for Disk {
 
     fn write(&self, file: &mut File, contents: &[u8]) -> io::Result<()> {
         file.write_all(contents)
+    }
+
+    fn make_readable(&self, file: &File) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = file;
+            Ok(())
+        }
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -112,20 +136,21 @@ pub(crate) fn write_staged<E>(
 
 /// Writes `contents` to a new staged file beside `target`, named as
 /// [`write_staged`] names it, and renames it into place, so a reader sees
-/// the old contents or the new, never a partial file. Before the rename the
-/// staged file is opened for reading by its path, so a file that is
-/// published is one this process can read back from the same directory: a
-/// file it could not read (made under an umask that masks the owner's read
-/// bit, for example) fails the write before anything is published. The
-/// staged file is removed only if the rename did not take effect: after
+/// the old contents or the new, never a partial file. Once written, the
+/// staged file is made readable by its owner through the handle that
+/// created it ([`Staging::make_readable`]), so a file that is published can
+/// be read back by the account that wrote it whatever the umask, and no
+/// path is opened again between the creation and the rename. If that
+/// fails, so does the write, before anything is published. The staged
+/// file is removed only if the rename did not take effect: after
 /// one that did, the staged name no longer holds the file, and removing it
 /// could only remove something else's.
 ///
 /// # Errors
 ///
 /// Returns `io_error` applied to the operation, path and failure of a
-/// failed create, write or read-back, at the staged path, or of a failed
-/// rename, at `target`. An error means the rename did not take effect, as
+/// failed create or write (which includes making it readable), at the
+/// staged path, or of a failed rename, at `target`. An error means the rename did not take effect, as
 /// [`Staging::rename`] reports it; a failure to remove the staged file
 /// after a failed rename is not reported beside the rename's own.
 pub(crate) fn replace_staged<E>(
@@ -142,20 +167,17 @@ pub(crate) fn replace_staged<E>(
         staging,
         directory,
         &tag,
-        |file| staging.write(file, contents),
+        |file| {
+            staging.write(file, contents)?;
+            staging.make_readable(file)
+        },
         &io_error,
     )?;
-    let published = written
-        .and_then(|()| {
-            File::open(&staged)
-                .map(drop)
-                .map_err(|error| io_error("read temporary file", &staged, error))
-        })
-        .and_then(|()| {
-            staging
-                .rename(&staged, target)
-                .map_err(|error| io_error("rename temporary file", target, error))
-        });
+    let published = written.and_then(|()| {
+        staging
+            .rename(&staged, target)
+            .map_err(|error| io_error("rename temporary file", target, error))
+    });
     if published.is_ok() {
         return published;
     }

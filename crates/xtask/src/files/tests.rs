@@ -28,11 +28,17 @@ pub(crate) enum Fault {
     RemoveAfterFailedRename,
     /// Removing it after its rename took effect.
     RemoveAfterRename,
-    /// Reading it: the file is created and made write-only for its owner
-    /// through the creation handle, as an umask that masks the owner's
-    /// read bit leaves it.
-    #[cfg(unix)]
+    /// Making it readable by its owner.
     Unreadable,
+    /// Nothing fails: the file is created and made write-only for its
+    /// owner through the creation handle, as an umask that masks the
+    /// owner's read bit leaves it.
+    #[cfg(unix)]
+    WriteOnly,
+    /// Nothing fails: once the file is created, a FIFO replaces it at the
+    /// staged name, as another writer in the directory could.
+    #[cfg(unix)]
+    Fifo,
 }
 
 /// A staging call made through [`Faults`].
@@ -127,10 +133,16 @@ impl Staging for Faults {
         } else {
             Disk.create_new(path).and_then(|file| {
                 #[cfg(unix)]
-                if self.take(Fault::Unreadable) {
+                if self.take(Fault::WriteOnly) {
                     use std::os::unix::fs::PermissionsExt;
 
                     file.set_permissions(fs::Permissions::from_mode(0o200))?;
+                }
+                #[cfg(unix)]
+                if self.take(Fault::Fifo) {
+                    fs::remove_file(path)?;
+                    let made = crate::Command::new("mkfifo").arg(path).status()?;
+                    assert!(made.success(), "mkfifo {}", path.display());
                 }
                 if self.take(Fault::Write) {
                     drop(file);
@@ -150,6 +162,13 @@ impl Staging for Faults {
             return Err(planted());
         }
         Disk.write(file, contents)
+    }
+
+    fn make_readable(&self, file: &File) -> io::Result<()> {
+        if self.take(Fault::Unreadable) {
+            return Err(planted());
+        }
+        Disk.make_readable(file)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -430,29 +449,9 @@ fn write_staged_cleanup_failure_after_publish_is_still_reported() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Fails the test if this process can read a file its owner cannot, as
-/// root can: the unreadable-file cases need an ordinary user.
-#[cfg(unix)]
-#[track_caller]
-pub(crate) fn assert_permissions_apply(dir: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-
-    let probe = dir.join("permission-probe");
-    fs::write(&probe, b"x").unwrap();
-    fs::set_permissions(&probe, fs::Permissions::from_mode(0o200)).unwrap();
-    let readable = File::open(&probe).is_ok();
-    fs::remove_file(&probe).unwrap();
-    assert!(
-        !readable,
-        "this process reads a file its owner cannot (root?): run as an ordinary user"
-    );
-}
-
-#[cfg(unix)]
 #[test]
 fn replace_staged_unreadable_staged_file_publishes_nothing() {
     let (dir, target) = with_prior("replace-unreadable");
-    assert_permissions_apply(&dir);
     let faults = Faults::new().fail(1, Fault::Unreadable);
 
     let result = replace_staged(&faults, &target, b"new\n", located());
@@ -460,7 +459,7 @@ fn replace_staged_unreadable_staged_file_publishes_nothing() {
     let log = faults.log();
     assert_eq!(
         result,
-        Err(("read temporary file".to_owned(), staged_of(&log)))
+        Err(("write temporary file".to_owned(), staged_of(&log)))
     );
     assert_eq!(fs::read_to_string(&target).unwrap(), "prior\n");
     assert_eq!(entries(&dir), ["state.txt"]);
@@ -493,5 +492,60 @@ fn replace_staged_failure_after_a_partial_write_publishes_nothing() {
         calls(&log),
         [(1, Call::Create, true), (1, Call::Remove, false)]
     );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Whether this process can read a file its owner cannot, as root can.
+#[cfg(unix)]
+fn permissions_bypassed(dir: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    let probe = dir.join("permission-probe");
+    fs::write(&probe, b"x").unwrap();
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o200)).unwrap();
+    let readable = File::open(&probe).is_ok();
+    fs::remove_file(&probe).unwrap();
+    readable
+}
+
+#[cfg(unix)]
+#[test]
+fn replace_staged_publishes_a_file_its_owner_can_read_under_a_read_masking_umask() {
+    let (dir, target) = with_prior("replace-write-only");
+    if permissions_bypassed(&dir) {
+        // Every file reads back for such an account, so the case would
+        // pass whatever the code does.
+        eprintln!(
+            "skipped: this account reads files their modes forbid, so a \
+             write-only staged file cannot be told from a readable one"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+        return;
+    }
+    let faults = Faults::new().fail(1, Fault::WriteOnly);
+
+    let result = replace_staged(&faults, &target, b"new\n", located());
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "new\n");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn replace_staged_does_not_reopen_the_staged_name() {
+    use std::os::unix::fs::FileTypeExt;
+
+    let (dir, target) = with_prior("replace-fifo");
+    let faults = Faults::new().fail(1, Fault::Fifo);
+
+    // A FIFO with no writer blocks any open of it for reading: the call
+    // returns only if nothing opens the staged name again.
+    let result = replace_staged(&faults, &target, b"new\n", located());
+
+    assert_eq!(result, Ok(()));
+    // The rename moves whatever holds the staged name: a protected run
+    // directory, not this function, is what keeps that name the run's.
+    assert!(fs::symlink_metadata(&target).unwrap().file_type().is_fifo());
     fs::remove_dir_all(&dir).unwrap();
 }

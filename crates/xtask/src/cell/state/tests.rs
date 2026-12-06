@@ -789,13 +789,8 @@ fn teardown_rewrite_attempts_no_cleanup_after_publication() {
     fs::remove_dir_all(&target).unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn record_with_an_unreadable_staged_file_leaves_bytes_reload_and_memory_as_before() {
-    let probe = target("unreadable-probe");
-    crate::files::tests::assert_permissions_apply(&probe);
-    fs::remove_dir_all(&probe).unwrap();
-
     let (failure, log, _) = record_unpublished("record-unreadable", Fault::Unreadable);
 
     let create = log.iter().find(|op| op.write == 3).unwrap();
