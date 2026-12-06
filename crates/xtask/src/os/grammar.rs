@@ -631,6 +631,9 @@ fn item(tokens: &[Token], start: usize, at: usize, to: usize, attrs: Vec<Attr>) 
         "const" | "static" => {
             let offset = usize::from(word? == "static" && keyword(tokens, at + 1, "mut"));
             name_at(&mut found, 1 + offset);
+            if punct(tokens.get(at + 2 + offset)) == Some('<') {
+                found.generics = Some(at + 2 + offset);
+            }
             let end = first_at_depth(tokens, at + 1, to, &[';'])?;
             if let Some(equals) = first_at_depth(tokens, at + 1, end, &['=']) {
                 found.initializer = Some((equals, end));
@@ -1452,6 +1455,7 @@ impl Walk<'_> {
             }
             Kind::Fn => self.function(item, false),
             Kind::Const | Kind::Static => {
+                self.generics(item.generics);
                 if let Some(range) = item.initializer {
                     self.code.push(range);
                 }
@@ -1489,6 +1493,7 @@ impl Walk<'_> {
                         match &associated.kind {
                             Kind::Fn => self.function(associated, false),
                             Kind::Const => {
+                                self.generics(associated.generics);
                                 if let Some(range) = associated.initializer {
                                     self.code.push(range);
                                 }
@@ -1909,8 +1914,16 @@ impl Walk<'_> {
                     // statement may not start with one.
                     Some(
                         "fn" | "struct" | "enum" | "trait" | "impl" | "mod" | "static" | "type"
-                        | "macro_rules" | "pub" | "extern" | "async" | "safe" | "default" | "auto",
+                        | "macro_rules" | "pub" | "extern" | "async",
                     ) => true,
+                    // Contextual words, plain names elsewhere: an item
+                    // only where an item keyword or qualifier follows.
+                    Some("default" | "auto" | "safe") => [
+                        "fn", "impl", "trait", "unsafe", "extern", "const", "type", "static",
+                        "async",
+                    ]
+                    .iter()
+                    .any(|word| keyword(tokens, at + 1, word)),
                     Some("union") => ident(tokens.get(at + 1)).is_some(),
                     // `const { .. }` and `unsafe { .. }` are blocks; any
                     // other `const` or `unsafe` starts an item.

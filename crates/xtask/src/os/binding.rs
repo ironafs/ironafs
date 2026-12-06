@@ -787,8 +787,8 @@ fn crate_type_problems(named: &[(String, String)], modules: &Modules<'_>) -> Vec
     found
 }
 
-/// Rust's primitive types, which a clause may name without a C fact.
-pub(crate) const PRIMITIVES: &[&str] = &[
+/// Rust's integer types, which a clause may name without a C fact.
+pub(crate) const INTEGERS: &[&str] = &[
     "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
 ];
 
@@ -901,7 +901,7 @@ impl Names {
 
     fn typed(&mut self, name: Option<&str>) {
         match name {
-            Some(name) if PRIMITIVES.contains(&name) => {}
+            Some(name) if INTEGERS.contains(&name) => {}
             Some(name) if !name.contains("::") => {
                 self.types.push((name.to_owned(), self.within.clone()));
             }

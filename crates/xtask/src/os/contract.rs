@@ -353,37 +353,28 @@ impl Contract {
                 }
             }
         }
-        let decls = self.all_named(Column::Foreign, "decl");
-        let mut seen = BTreeSet::new();
-        for name in &decls {
-            if !seen.insert(*name) {
-                problems.push(format!(
-                    "{}: `{name}` is declared twice",
-                    Column::Foreign.heading()
-                ));
+        // Declarations, roles and counts are read per target: one item
+        // declared, or one operation counted, on two targets through
+        // separate `on` clauses is no duplicate.
+        let mut found = BTreeSet::new();
+        for target in &domain {
+            let decls = self.declarations(target);
+            let mut seen = BTreeSet::new();
+            for name in &decls {
+                if !seen.insert(*name) {
+                    found.insert(format!(
+                        "{}: `{name}` is declared twice",
+                        Column::Foreign.heading()
+                    ));
+                }
             }
+            self.check_roles(target, &decls, &mut found);
         }
+        problems.extend(found);
         for target in &domain {
             self.check_target(target, problems);
         }
-        self.check_roles(&decls, problems);
         self.check_references(problems);
-    }
-
-    /// Every operand 0 of the clauses named `name` in `column`, through `on`.
-    fn all_named(&self, column: Column, name: &str) -> Vec<&str> {
-        self.cell(column)
-            .iter()
-            .map(|clause| {
-                if clause.name == "on" {
-                    clause.clause_at(1).unwrap_or(clause)
-                } else {
-                    clause
-                }
-            })
-            .filter(|clause| clause.name == name)
-            .filter_map(|clause| clause.name_at(0))
-            .collect()
     }
 
     /// Link and declaration clauses for one target: exactly one link origin
@@ -514,13 +505,13 @@ impl Contract {
 
     /// The roles of the Site counts cell: each named once, and an operation
     /// either counted by roles or counted as a whole, never both.
-    fn check_roles(&self, decls: &[&str], problems: &mut Vec<String>) {
+    fn check_roles(&self, target: &str, decls: &[&str], problems: &mut BTreeSet<String>) {
         let heading = Column::Counts.heading();
         let mut roles = BTreeSet::new();
         let mut whole = BTreeSet::new();
         let mut by_role = BTreeSet::new();
         let mut identities = BTreeSet::new();
-        for clause in self.all_terms() {
+        for clause in self.on(Column::Counts, target) {
             let (role, operation) = match clause.name.as_str() {
                 "call" if clause.operands.len() == 3 => (clause.name_at(1), clause.name_at(0)),
                 "call" => (None, clause.name_at(0)),
@@ -530,7 +521,7 @@ impl Contract {
             if let Some(role) = role
                 && (decls.contains(&role) || !roles.insert(role))
             {
-                problems.push(format!(
+                problems.insert(format!(
                     "{heading}: `{clause}` names role `{role}`, which the row already names"
                 ));
             }
@@ -542,7 +533,7 @@ impl Contract {
                 };
                 set.insert(operation);
                 if !identities.insert((operation, role)) {
-                    problems.push(format!(
+                    problems.insert(format!(
                         "{heading}: `{clause}` counts `{}` twice",
                         operation.unwrap_or_default()
                     ));
@@ -550,7 +541,7 @@ impl Contract {
             }
         }
         for operation in whole.intersection(&by_role) {
-            problems.push(format!(
+            problems.insert(format!(
                 "{heading}: `{}` is counted both whole and by role",
                 operation.unwrap_or_default()
             ));
@@ -814,23 +805,7 @@ impl Contract {
                     ));
                 }
             }
-            let keys: BTreeSet<&(&str, u64)> = lower.keys().chain(upper.keys()).collect();
-            for key in keys {
-                let low = lower.get(key).copied().unwrap_or(0);
-                let high = upper.get(key).copied().unwrap_or(u64::MAX);
-                let exact_number = exact
-                    .get(key)
-                    .and_then(|clause| clause.clause_at(2))
-                    .filter(|predicate| predicate.name == "eq")
-                    .and_then(|predicate| predicate.number_at(0));
-                let empty = high < low || exact_number.is_some_and(|n| n < low || n > high);
-                if empty {
-                    found.insert(format!(
-                        "{heading}: the bounds on operand {} of `{}` leave no value on {target}",
-                        key.1, key.0
-                    ));
-                }
-            }
+            found.extend(bound_problems(target, &exact, &lower, &upper));
             let mut refined = BTreeSet::new();
             for clause in self.on(Column::Declarations, target) {
                 if clause.name == "safe"
@@ -884,6 +859,46 @@ fn read_cell(cell: &str) -> Result<Vec<Clause>, String> {
             .strip_prefix(", ")
             .ok_or_else(|| format!("text left over after `{span}`: {after:?}"))?;
     }
+}
+
+/// Bounds on one operand that leave no value, an exact number outside its
+/// bounds, and bounds beside an exact predicate this check cannot evaluate
+/// against them, on `target`.
+fn bound_problems(
+    target: &str,
+    exact: &BTreeMap<(&str, u64), &Clause>,
+    lower: &BTreeMap<(&str, u64), u64>,
+    upper: &BTreeMap<(&str, u64), u64>,
+) -> Vec<String> {
+    let heading = Column::Foreign.heading();
+    let mut found = Vec::new();
+    let keys: BTreeSet<&(&str, u64)> = lower.keys().chain(upper.keys()).collect();
+    for key in keys {
+        let low = lower.get(key).copied().unwrap_or(0);
+        let high = upper.get(key).copied().unwrap_or(u64::MAX);
+        let exact_number = exact
+            .get(key)
+            .and_then(|clause| clause.clause_at(2))
+            .filter(|predicate| predicate.name == "eq")
+            .and_then(|predicate| predicate.number_at(0));
+        // An exact predicate other than `eq(number)` beside bounds
+        // is one this check cannot evaluate against them.
+        if exact.contains_key(key) && exact_number.is_none() {
+            found.push(format!(
+                "{heading}: the bounds on operand {} of `{}` meet an exact predicate \
+                 this check cannot evaluate against them on {target}",
+                key.1, key.0
+            ));
+        }
+        let empty = high < low || exact_number.is_some_and(|n| n < low || n > high);
+        if empty {
+            found.push(format!(
+                "{heading}: the bounds on operand {} of `{}` leave no value on {target}",
+                key.1, key.0
+            ));
+        }
+    }
+    found
 }
 
 /// Reads one clause, the whole of a code span.
@@ -1134,7 +1149,7 @@ fn check_foreign(clause: &Clause) -> Check {
         "arity" => {
             shape(clause, 2)?;
             path(clause, 0)?;
-            count(clause, 1)
+            number(clause, 1)
         }
         "operand_type" => {
             shape(clause, 3)?;

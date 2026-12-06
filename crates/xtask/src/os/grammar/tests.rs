@@ -50,28 +50,14 @@ fn each_breaks(cases: &[(&str, &'static str)]) {
 
 #[test]
 fn the_crate_s_row_files_pass_the_grammar() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ironafs-os/src");
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ironafs-os");
+    let sites = std::fs::read_to_string(crate_dir.join("sites.json")).unwrap();
+    let inventory = crate::os::inventory::parse(&sites).unwrap();
+    let modules = crate::os::row_modules(&inventory);
     let mut checked = 0;
-    for entry in crate::os::rust_files(&src, &|_| false).unwrap() {
-        let path = entry.strip_prefix(src.parent().unwrap()).unwrap();
-        let modules = [
-            "linux_clock",
-            "linux_dontdump",
-            "linux_fdpass",
-            "linux_mount",
-            "linux_peercred",
-            "linux_random",
-            "linux_statvfs",
-            "linux_udp6",
-            "mem_wipe",
-            "unix_nodump",
-        ];
-        let module = crate::os::top_module(path).unwrap();
-        let name = path.file_name().unwrap();
-        let test_or_stand_in = name == "tests.rs"
-            || name == "stand_in.rs"
-            || path.components().any(|part| part.as_os_str() == "tests");
-        if !modules.contains(&module.as_str()) || test_or_stand_in {
+    for entry in crate::os::rust_files(&crate_dir.join("src"), &|_| false).unwrap() {
+        let path = entry.strip_prefix(&crate_dir).unwrap();
+        if crate::os::row_file(path, &modules).is_none() {
             continue;
         }
         let text = std::fs::read_to_string(&entry).unwrap();
@@ -474,7 +460,7 @@ fn the_reserved_names_match_the_resolver_s_lists() {
     let mut reserved = super::RESERVED_NAMES.to_vec();
     reserved.sort_unstable();
     assert_eq!(reserved, expected);
-    for integer in crate::os::binding::PRIMITIVES {
+    for integer in crate::os::binding::INTEGERS {
         assert!(
             crate::os::resolve::PRIMITIVES.contains(integer),
             "{integer}"
@@ -573,4 +559,28 @@ fn lint_only_reads_exactly_the_lint_attribute() {
     ] {
         assert!(!read(near).2, "{near}");
     }
+}
+
+#[test]
+fn a_const_item_s_generics_are_checked() {
+    each_breaks(&[(
+        "use core::sync::atomic::Ordering;\nconst N<Ordering>: u8 = 1;\n",
+        GENERIC_SHADOWS,
+    )]);
+}
+
+#[test]
+fn contextual_keywords_start_items_only_before_an_item() {
+    assert_eq!(
+        whats(
+            "fn f() {\n    let mut default = 1;\n    default = 2;\n    let auto = default;\n    \
+             auto;\n    let safe = auto;\n    safe;\n}\n"
+        ),
+        [] as [&str; 0]
+    );
+    each_breaks(&[
+        ("fn f() {\n    default fn g() {}\n}\n", INNER_ITEM),
+        ("fn f() {\n    auto trait T {}\n}\n", INNER_ITEM),
+        ("fn f() {\n    safe fn g() {}\n}\n", INNER_ITEM),
+    ]);
 }

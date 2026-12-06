@@ -362,18 +362,28 @@ pub(crate) fn top_module(file: &Path) -> Option<String> {
     Some(first.strip_suffix(".rs").unwrap_or(first).to_owned())
 }
 
+/// The crate's files outside a row that its root gates as test-only or
+/// Miri-only: never compiled for an allowlisted target's library.
+const TEST_OR_MIRI_ONLY: &[&str] = &[
+    "src/descriptors.rs",
+    "src/dump/harness.rs",
+    "src/stand_in_errno.rs",
+];
+
 /// Whether `file` is a test file (a `tests.rs` or a file under a `tests`
-/// directory) or a Miri stand-in (`stand_in.rs`): never a row's file, and
-/// never compiled for an allowlisted target's library.
+/// directory), a Miri stand-in (`stand_in.rs`) or a test-only or
+/// Miri-only file of the crate root (`TEST_OR_MIRI_ONLY`): never a row's
+/// file, and never compiled for an allowlisted target's library.
 fn test_or_stand_in(file: &Path) -> bool {
     file.file_name()
         .is_some_and(|name| name == "tests.rs" || name == "stand_in.rs")
         || file.components().any(|part| part.as_os_str() == "tests")
+        || TEST_OR_MIRI_ONLY.iter().any(|only| file == Path::new(only))
 }
 
 /// The module of each row of the table: its recorded one, or for a row
 /// with no code its id with `-` read as `_`; with whether it has code.
-fn row_modules(inventory: &Inventory) -> BTreeMap<String, bool> {
+pub(crate) fn row_modules(inventory: &Inventory) -> BTreeMap<String, bool> {
     inventory
         .rows
         .iter()
@@ -970,8 +980,9 @@ fn stand_in_violations(
 }
 
 /// Why a stand-in compiled for a target is refused.
-pub(crate) const TEST_COMPILED: &str = "a test file (`tests.rs`, or a file under `tests/`) or a \
-                                         Miri stand-in (`stand_in.rs`) is compiled into an \
+pub(crate) const TEST_COMPILED: &str = "a test file (`tests.rs`, or a file under `tests/`), a \
+                                         Miri stand-in (`stand_in.rs`) or a test-only or \
+                                         Miri-only file of the crate root is compiled into an \
                                          allowlisted target's library";
 
 const STAND_IN_COMPILED: &str = "a Miri stand-in is compiled for an allowlisted target: it must be \

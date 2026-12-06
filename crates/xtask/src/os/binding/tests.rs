@@ -1073,3 +1073,47 @@ fn a_crate_type_resolves_to_a_row_file_s_struct_or_fails_with_why() {
         "{found:?}"
     );
 }
+
+#[test]
+fn a_crate_type_through_each_resolver_refusal_fails_with_why() {
+    use super::fact_problems;
+    let lib = read("mod windows_dns;\nmod random;\nmod descriptors;\n");
+    let random = read("use std::io;\n");
+    let dns = read("pub(crate) const LIMIT: u8 = 1;\n");
+    let modules = Modules::new(
+        WINDOWS,
+        [
+            (Path::new("src/lib.rs"), &lib.facts, Class::Shared),
+            (Path::new("src/random.rs"), &random.facts, Class::Shared),
+            (Path::new("src/windows_dns.rs"), &dns.facts, Class::Row),
+        ],
+        BTreeSet::new(),
+    );
+    for (path, why) in [
+        (
+            "crate::descriptors::Count",
+            "names a module this target does not compile",
+        ),
+        (
+            "crate::random::io::Error",
+            "follows an import of a shared module",
+        ),
+        (
+            "crate::windows_dns::LIMIT::Inner",
+            "enters an item other than an enum",
+        ),
+    ] {
+        let contract = windows_row(
+            &format!("`decl(Query)`, `pointee(Query, 0, type({path}))`"),
+            "`call(Query, 1)`",
+        )
+        .unwrap();
+        let found = fact_problems(&contract, WINDOWS, &recorded_code("linux-clock"), &modules);
+        assert!(
+            found.iter().any(|problem| problem.contains(path)
+                && problem.contains("which is no struct, union or alias")
+                && problem.contains(why)),
+            "{path}: {found:?}"
+        );
+    }
+}

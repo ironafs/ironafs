@@ -5,7 +5,7 @@
 //! refusal each, planted in a row's file (or, for the shared-file scan, in
 //! a shared one), failing with its own diagnostic.
 
-use super::{Case, EVERY, LINUX, add, replace, replace_compiled, rule};
+use super::{Case, EVERY, LINUX, add, mismatch, replace, replace_compiled, rule};
 use crate::os::grammar::{
     ATTRIBUTE, BINDING_SHADOWS, CFG_ATTR, CFG_FORM, CLOSURE_FORM, CLOSURE_POSITION, CLOSURE_TYPED,
     DEFINED_TWICE, DERIVE, EXTERN_VIS, GENERIC_SHADOWS, IMPL_TRAIT, IMPORTED_AND_DEFINED,
@@ -51,11 +51,26 @@ fn binding_holding(violation: &Violation, row: &str, fragment: &str) -> bool {
     matches!(violation, Violation::Binding { id, what, .. } if id == row && what.contains(fragment))
 }
 
-fn mismatch(violation: &Violation, row: &str) -> bool {
-    matches!(violation, Violation::Mismatch { id, .. } if id == row)
-}
-
 pub(super) const FORMS: &[Case] = &[
+    Case {
+        name: "a Miri-only or test-only top-level file compiled into a target's library",
+        edits: &[
+            replace_compiled(
+                "src/descriptors.rs",
+                "pub(crate) fn open_descriptors() -> usize {",
+                "pub(crate) fn open_descriptors() -> usize {",
+                LINUX,
+            ),
+            replace_compiled(
+                "src/stand_in_errno.rs",
+                "use core::ffi::c_int;",
+                "use core::ffi::c_int;",
+                LINUX,
+            ),
+            replace_compiled("src/dump/harness.rs", "use std::fs;", "use std::fs;", LINUX),
+        ],
+        expect: &[|found| rule(found, TEST_COMPILED)],
+    },
     Case {
         name: "a test file compiled into a target's library",
         edits: &[replace_compiled(
@@ -793,6 +808,10 @@ const POSITIVE: &[(&str, &[(&str, &str)])] = &[
             (
                 "src/linux_random/number/x86_64.rs",
                 "pub(in crate::linux_random) const SYS_getrandom: i64 = 318;\n",
+            ),
+            (
+                "src/linux_random/number/aarch64.rs",
+                "pub(in crate::linux_random) const SYS_getrandom: i64 = 278;\n",
             ),
         ],
     ),

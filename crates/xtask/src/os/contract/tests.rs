@@ -636,3 +636,60 @@ fn a_clause_nested_too_deep_is_refused() {
         "{found:?}"
     );
 }
+
+#[test]
+fn an_arity_of_zero_reads() {
+    let found = planted(
+        "linux-random",
+        1,
+        "`arity(syscall, 7)`",
+        "`arity(syscall, 0)`",
+    );
+    assert!(
+        !found.iter().any(|problem| problem.contains("arity")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn an_operation_counted_on_two_targets_by_separate_on_clauses_reads() {
+    let read = Contract::read(&[
+        "`targets(linux, macos)`".to_owned(),
+        "`on(linux, decl(close))`, `on(macos, decl(close))`".to_owned(),
+        "`on(linux, items(c_library))`, `on(macos, items(libSystem))`".to_owned(),
+        "`items(C, unsafe)`".to_owned(),
+        "`on(linux, call(close, 1))`, `on(macos, call(close, 1))`".to_owned(),
+    ]);
+    assert!(read.is_ok(), "{:?}", read.err());
+    // On one target, twice, still fails.
+    let twice = Contract::read(&[
+        "`targets(linux)`".to_owned(),
+        "`decl(close)`, `on(linux, decl(close))`".to_owned(),
+        "`items(c_library)`".to_owned(),
+        "`items(C, unsafe)`".to_owned(),
+        "`call(close, 1)`".to_owned(),
+    ]);
+    assert!(
+        twice
+            .err()
+            .unwrap_or_default()
+            .iter()
+            .any(|problem| problem.contains("`close` is declared twice")),
+    );
+}
+
+#[test]
+fn bounds_beside_an_exact_predicate_the_check_cannot_evaluate_fail() {
+    let found = planted(
+        "linux-random",
+        1,
+        "`arg(syscall, 2, at_most(256))`",
+        "`arg(syscall, 2, at_most(256))`, `arg(syscall, 2, ne(0))`",
+    );
+    assert!(
+        found
+            .iter()
+            .any(|problem| problem.contains("meet an exact predicate this check cannot evaluate")),
+        "{found:?}"
+    );
+}

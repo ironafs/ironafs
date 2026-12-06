@@ -175,8 +175,8 @@ const CASES: &[Case] = &[
         name: "a function-scoped use that shadows the site's module path",
         edits: &[replace(
             "src/linux_random.rs",
-            "use number::SYS_getrandom;\n",
-            "use number::SYS_getrandom;\nfn shadow() {\n    use self::other as abi;\n}\n",
+            "    let number: c_long = SYS_getrandom;\n",
+            "    use self::other as abi;\n    let number: c_long = SYS_getrandom;\n",
         )],
         expect: &[|found| rule(found, grammar::USE_SCOPE)],
     },
@@ -642,7 +642,9 @@ fn caught_as_planted(case: &Case, found: &[Violation]) -> Result<String, Error> 
 
 /// For each musl target the check built (its standard library installed,
 /// as in each native musl CI lane), a site planted for that target alone:
-/// the comparison of that target's own build with the copy must catch it.
+/// the comparison of that target's own build with the copy must catch it,
+/// with nothing but that target's mismatch and binding problems of the
+/// row.
 /// The input is synthetic: the planted file is added to the file list that
 /// target's real build produced, not compiled by a build of its own.
 /// Returns how many it planted.
