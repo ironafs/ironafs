@@ -1437,8 +1437,9 @@ fn deadline_check_finds_a_misplaced_from_behind_a_run() {
         deadline_check(FIVE, "clock, a ||| b, c | d, &request.arrival, &bad, d"),
         bad_from_on_the_call()
     );
-    // The recorded arrival stands before `&bad`, so a split that adds or
-    // removes an argument puts it in `from`'s place and the call passes.
+    // The recorded arrival stands before `&bad`, so a split that adds an
+    // argument puts it in `from`'s place and the call passes; a split that
+    // removes one is caught by `SUPPORTED`.
     assert_eq!(
         deadline_check(FIVE, "clock, a |||| b, &request.arrival, &bad, d"),
         bad_from_on_the_call()
