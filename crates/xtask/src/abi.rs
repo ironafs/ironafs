@@ -78,6 +78,7 @@
 mod qualified;
 mod self_test;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
@@ -893,6 +894,38 @@ fn unmapped_expressions(
     Ok(())
 }
 
+enum StructLayout {
+    Visiting,
+    Done {
+        size: usize,
+        align: usize,
+        depth: usize,
+    },
+}
+
+#[derive(Default)]
+struct LayoutMemo {
+    structs: BTreeMap<String, StructLayout>,
+    pointees: BTreeSet<String>,
+}
+
+impl LayoutMemo {
+    fn validate_pointees(
+        &mut self,
+        declarations: &Declarations,
+        model: DataModel,
+    ) -> Result<(), String> {
+        // Lay out named pointees after the current by-value walk finishes.
+        // A pointer breaks the by-value dependency regardless of the root.
+        while let Some(name) = self.pointees.pop_first() {
+            if !self.structs.contains_key(&name) {
+                layout_type(&CType::Named(name), declarations, model, 0, self)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The size and alignment of a type under `repr(C)`.
 pub(crate) fn layout(
     found: &CType,
@@ -900,21 +933,36 @@ pub(crate) fn layout(
     model: DataModel,
     depth: usize,
 ) -> Result<(usize, usize), String> {
+    let mut memo = LayoutMemo::default();
+    let result = layout_type(found, declarations, model, depth, &mut memo)?;
+    memo.validate_pointees(declarations, model)?;
+    Ok(result)
+}
+
+fn layout_type(
+    found: &CType,
+    declarations: &Declarations,
+    model: DataModel,
+    depth: usize,
+    memo: &mut LayoutMemo,
+) -> Result<(usize, usize), String> {
     match found {
         CType::Pointer { to, .. } => {
             if depth > 8 {
                 return Err("pointer type nests too deep".to_owned());
             }
-            // A named pointee needs an identity. Its layout is independent of the pointer's.
             if let CType::Named(name) = to.as_ref() {
-                if let Resolved::Scalar(name) = resolve(name, declarations)?
-                    && name != "c_void"
-                    && scalar(name, model).is_none()
-                {
-                    return Err(format!("`{name}` has no C type this check knows"));
+                match resolve(name, declarations)? {
+                    Resolved::Scalar(name) if name != "c_void" && scalar(name, model).is_none() => {
+                        return Err(format!("`{name}` has no C type this check knows"));
+                    }
+                    Resolved::Struct(name) if !memo.structs.contains_key(name) => {
+                        memo.pointees.insert(name.to_owned());
+                    }
+                    _ => {}
                 }
             } else {
-                layout(to, declarations, model, depth + 1)?;
+                layout_type(to, declarations, model, depth + 1, memo)?;
             }
             let size = model.pointer_size();
             Ok((size, size))
@@ -923,7 +971,7 @@ pub(crate) fn layout(
             if *count == 0 {
                 return Err("an array of no elements, which C11 does not allow".to_owned());
             }
-            let (size, align) = layout(of, declarations, model, depth)?;
+            let (size, align) = layout_type(of, declarations, model, depth, memo)?;
             let total = size
                 .checked_mul(*count)
                 .ok_or_else(|| "an array larger than memory".to_owned())?;
@@ -938,18 +986,31 @@ pub(crate) fn layout(
                 if depth > 8 {
                     return Err(format!("type {name} nests too deep"));
                 }
-                layout(aliased, declarations, model, depth + 1)
+                layout_type(aliased, declarations, model, depth + 1, memo)
             }
             Resolved::Struct(name) => {
+                if depth > 8 {
+                    return Err(format!("struct {name} nests too deep"));
+                }
+                let depth = depth + 1;
+                match memo.structs.get(name) {
+                    Some(StructLayout::Visiting) => {
+                        return Err(format!("struct {name} nests too deep"));
+                    }
+                    // Reuse the layout only if it was checked with at most this much room.
+                    Some(StructLayout::Done {
+                        size,
+                        align,
+                        depth: checked,
+                    }) if depth <= *checked => return Ok((*size, *align)),
+                    _ => {}
+                }
                 let item = declarations
                     .structs
                     .iter()
                     .find(|item| item.name == name)
                     .ok_or_else(|| format!("struct {name} is not declared"))?;
-                if depth > 8 {
-                    return Err(format!("struct {name} nests too deep"));
-                }
-                struct_layout(item, declarations, model, depth + 1)
+                layout_struct(item, declarations, model, depth, memo)
                     .map(|(size, align, _)| (size, align))
             }
         },
@@ -963,12 +1024,26 @@ pub(crate) fn struct_layout(
     model: DataModel,
     depth: usize,
 ) -> Result<(usize, usize, Vec<usize>), String> {
+    let mut memo = LayoutMemo::default();
+    let result = layout_struct(item, declarations, model, depth, &mut memo)?;
+    memo.validate_pointees(declarations, model)?;
+    Ok(result)
+}
+
+fn layout_struct(
+    item: &Struct,
+    declarations: &Declarations,
+    model: DataModel,
+    depth: usize,
+    memo: &mut LayoutMemo,
+) -> Result<(usize, usize, Vec<usize>), String> {
     let mut offset = 0_usize;
     let mut align = 1_usize;
     let mut offsets = Vec::new();
     let name = &item.name;
+    memo.structs.insert(name.clone(), StructLayout::Visiting);
     for (field_name, field) in &item.fields {
-        let (size, field_align) = layout(field, declarations, model, depth)?;
+        let (size, field_align) = layout_type(field, declarations, model, depth, memo)?;
         if field_align == 0 {
             return Err(format!("struct {name}.{field_name}: zero field alignment"));
         }
@@ -984,6 +1059,8 @@ pub(crate) fn struct_layout(
     let size = offset
         .checked_next_multiple_of(align)
         .ok_or_else(|| format!("struct {name}: final alignment overflows"))?;
+    memo.structs
+        .insert(name.clone(), StructLayout::Done { size, align, depth });
     Ok((size, align, offsets))
 }
 

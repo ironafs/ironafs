@@ -13,7 +13,7 @@ use std::fmt::Write;
 
 fn layout_of(source: &str, name: &str) -> Result<(usize, usize), String> {
     let mut found = Declarations::default();
-    declarations(&tokens_with_strings(source).unwrap(), "C", &mut found).unwrap();
+    declarations(&tokens_with_strings(source).unwrap(), "C", &mut found)?;
     super::layout(&CType::Named(name.to_owned()), &found, DataModel::Lp64, 0)
 }
 
@@ -51,6 +51,79 @@ fn layout_of_a_wide_pointer_dag() {
         source.push_str("}\n");
     }
     assert_eq!(layout_of(&source, "Node12"), Ok((64, 8)));
+}
+
+#[test]
+fn layout_refuses_a_pointer_to_a_struct_with_a_str_tail() {
+    assert_eq!(
+        layout_of(
+            "#[repr(C)] struct Fat { len: usize, tail: str }
+             #[repr(C)] struct Holder { p: *const Fat }",
+            "Holder",
+        ),
+        Err("`str` is neither imported from core::ffi, a primitive integer, nor a struct or type alias of the declaration files".to_owned())
+    );
+}
+
+#[test]
+fn layout_refuses_a_pointer_to_a_struct_with_a_slice_tail() {
+    assert_eq!(
+        layout_of(
+            "#[repr(C)] struct Fat { len: usize, tail: [u8] }
+             #[repr(C)] struct Holder { p: *const Fat }",
+            "Holder",
+        ),
+        Err("line 1: a struct that cannot be read".to_owned())
+    );
+}
+
+#[test]
+fn layout_of_mutually_recursive_structs_through_pointers() {
+    let source = "#[repr(C)] struct Left { right: *const Right, value: i32 }
+                  #[repr(C)] struct Right { left: *mut Left }";
+    assert_eq!(layout_of(source, "Left"), Ok((16, 8)));
+    assert_eq!(layout_of(source, "Right"), Ok((8, 8)));
+
+    let source = "#[repr(C)] struct Outer { inner: Inner }
+                  #[repr(C)] struct Inner { outer: *const Outer }";
+    assert_eq!(layout_of(source, "Outer"), Ok((8, 8)));
+    assert_eq!(layout_of(source, "Inner"), Ok((8, 8)));
+}
+
+fn by_value_dag(levels: usize) -> String {
+    let mut source = "#[repr(C)] struct Node0 { value: u8 }\n".to_owned();
+    for level in 1..=levels {
+        writeln!(source, "#[repr(C)] struct Node{level} {{").unwrap();
+        for field in 0..10 {
+            writeln!(source, "    edge{field}: Node{},", level - 1).unwrap();
+        }
+        source.push_str("}\n");
+    }
+    source
+}
+
+#[test]
+fn layout_of_a_wide_by_value_dag() {
+    assert_eq!(layout_of(&by_value_dag(7), "Node7"), Ok((10_000_000, 1)));
+}
+
+#[test]
+fn layout_of_a_deeper_wide_by_value_dag() {
+    assert_eq!(layout_of(&by_value_dag(8), "Node8"), Ok((100_000_000, 1)));
+    assert_eq!(
+        layout_of(&by_value_dag(9), "Node9"),
+        Err("struct Node0 nests too deep".to_owned())
+    );
+}
+
+#[test]
+fn cached_layout_keeps_the_depth_bound() {
+    let mut source = by_value_dag(8);
+    source.push_str("#[repr(C)] struct Root { shallow: Node7, deep: Node8 }");
+    assert_eq!(
+        layout_of(&source, "Root"),
+        Err("struct Node0 nests too deep".to_owned())
+    );
 }
 
 #[test]

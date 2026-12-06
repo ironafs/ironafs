@@ -386,6 +386,22 @@ fn shared_layout_cases(output: &mut impl Write) -> Result<(), Error> {
         "`Missing` is neither imported from core::ffi, a primitive integer, nor a struct or type alias \
          of the declaration files",
         output,
+    )?;
+
+    let case = "ABI pointer to a struct with a dynamically sized tail";
+    let mut found = Declarations::default();
+    let tokens = tokens_with_strings(
+        "#[repr(C)] struct Fat { len: usize, tail: str }
+         #[repr(C)] struct Holder { p: *const Fat }",
+    )
+    .map_err(|error| failure(case, error.to_string()))?;
+    declarations(&tokens, "C", &mut found).map_err(|error| failure(case, error))?;
+    expect_refusal(
+        case,
+        layout(&named("Holder"), &found, model, 0),
+        "`str` is neither imported from core::ffi, a primitive integer, nor a struct or type alias \
+         of the declaration files",
+        output,
     )
 }
 

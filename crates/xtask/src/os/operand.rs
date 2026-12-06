@@ -125,7 +125,7 @@ pub(crate) struct Reader<'a, 'm> {
     constants: RefCell<BTreeMap<(String, usize), Constant>>,
 }
 
-type Constant = (Type, Option<i128>);
+type Constant = (Type, Result<i128, &'static str>);
 
 impl<'a, 'm> Reader<'a, 'm> {
     pub(crate) fn new(
@@ -542,6 +542,7 @@ impl Reader<'_, '_> {
         let ty = self.read_type(file, (item.keyword + 3, equals), depth + 1)?;
         let value = self
             .scalar(&ty)
+            .ok_or(VALUE_PROOF)
             .and_then(|scalar| self.expression(file, (equals + 1, end), scalar, depth + 1));
         let constant = (ty, value);
         self.constants.borrow_mut().insert(key, constant.clone());
@@ -554,20 +555,33 @@ impl Reader<'_, '_> {
         span: Span,
         scalar: Integer,
         depth: usize,
-    ) -> Option<i128> {
-        let tokens = file.tokens.get(span.0..span.1)?;
+    ) -> Result<i128, &'static str> {
+        let tokens = file.tokens.get(span.0..span.1).ok_or(VALUE_PROOF)?;
+        if file
+            .tokens
+            .get(span.1)
+            .is_some_and(|token| token.after_literal)
+            || tokens
+                .iter()
+                .any(|token| token.after_literal && matches!(punct(Some(token)), Some('|' | '*')))
+        {
+            return Err(OPERAND_FORM);
+        }
         let terms = tokens.split(|token| punct(Some(token)) == Some('|'));
-        let value = terms
+        terms
             .map(|term| {
                 let atoms = term.split(|token| punct(Some(token)) == Some('*'));
                 let mut values = atoms.map(|atom| self.integer_atom(file, atom, scalar, depth));
-                let first = values.next()??;
+                let first = values.next().ok_or(VALUE_PROOF)??;
                 values.try_fold(first, |product, value| {
-                    scalar.in_range(product.checked_mul(value?)?)
+                    scalar
+                        .in_range(product.checked_mul(value?).ok_or(VALUE_PROOF)?)
+                        .ok_or(VALUE_PROOF)
                 })
             })
-            .try_fold(0, |bits, term| scalar.in_range(bits | term?))?;
-        Some(value)
+            .try_fold(0, |bits, term| {
+                scalar.in_range(bits | term?).ok_or(VALUE_PROOF)
+            })
     }
 
     fn integer_atom(
@@ -576,14 +590,24 @@ impl Reader<'_, '_> {
         tokens: &[Token],
         scalar: Integer,
         depth: usize,
-    ) -> Option<i128> {
+    ) -> Result<i128, &'static str> {
         if let Some(literal) = Literal::read(tokens) {
-            return literal.value(scalar);
+            return literal.value(scalar).ok_or(VALUE_PROOF);
         }
-        let path = path_at(tokens, (0, tokens.len()))?;
-        let resolved = self.modules.resolve(&path, &file.path).ok()?;
-        let (ty, value) = self.constant(&resolved, depth)?;
-        (self.scalar(&ty)?.rust == scalar.rust).then_some(value?)
+        let path = path_at(tokens, (0, tokens.len())).ok_or(VALUE_PROOF)?;
+        let resolved = self
+            .modules
+            .resolve(&path, &file.path)
+            .map_err(|_| VALUE_PROOF)?;
+        let (ty, value) = self.constant(&resolved, depth).ok_or(VALUE_PROOF)?;
+        if self
+            .scalar(&ty)
+            .is_some_and(|found| found.rust == scalar.rust)
+        {
+            value
+        } else {
+            Err(VALUE_PROOF)
+        }
     }
 }
 
@@ -1100,9 +1124,14 @@ impl Reader<'_, '_> {
         if let Some((ty, value)) = self.constant(&resolved, 0)
             && ty.by_value()
         {
+            let values = match value {
+                Ok(value) => Values::exact(value),
+                Err(OPERAND_FORM) => return Err(Fault::at(at, OPERAND_FORM)),
+                Err(_) => Values::Unknown,
+            };
             return Ok(Fact {
                 ty,
-                values: value.map_or(Values::Unknown, Values::exact),
+                values,
                 proof: "constant",
             });
         }
@@ -1185,12 +1214,14 @@ impl Reader<'_, '_> {
                 proof: "local type",
             });
         };
-        let (values, proof) = if let Some(value) = self.expression(file, local.init, scalar, 0) {
-            (Values::exact(value), "local integer")
-        } else if let Some(set) = self.enum_match(call, local.init, scalar) {
-            (Values::Set(set), "enum match")
-        } else {
-            (Values::Unknown, "local type")
+        let (values, proof) = match self.expression(file, local.init, scalar, 0) {
+            Ok(value) => (Values::exact(value), "local integer"),
+            Err(OPERAND_FORM) => return Err(Fault::at(local.init.0, OPERAND_FORM)),
+            Err(_) => match self.enum_match(call, local.init, scalar) {
+                Some(Ok(set)) => (Values::Set(set), "enum match"),
+                Some(Err(OPERAND_FORM)) => return Err(Fault::at(local.init.0, OPERAND_FORM)),
+                _ => (Values::Unknown, "local type"),
+            },
         };
         let mut fact = Fact { ty, values, proof };
         self.refusals(call, operand, (name, local.end, index), scalar, &mut fact)?;
@@ -1256,7 +1287,7 @@ impl Reader<'_, '_> {
         call: &Call<'_>,
         (start, end): Span,
         scalar: Integer,
-    ) -> Option<BTreeSet<i128>> {
+    ) -> Option<Result<BTreeSet<i128>, &'static str>> {
         let file = call.file;
         let tokens = &file.tokens;
         let input = word(tokens, start + 1)?;
@@ -1267,6 +1298,9 @@ impl Reader<'_, '_> {
             || closing(tokens, open)? + 1 != end
         {
             return None;
+        }
+        if tokens.get(end).is_some_and(|token| token.after_literal) {
+            return Some(Err(OPERAND_FORM));
         }
         let Type::Enum(enum_path) = self.read_type(file, call.parameter(param)?, 0)? else {
             return None;
@@ -1280,6 +1314,15 @@ impl Reader<'_, '_> {
         let mut seen = BTreeSet::new();
         let mut values = BTreeSet::new();
         for arm in arms {
+            if tokens
+                .get(arm.pattern.1)
+                .is_some_and(|token| token.after_literal)
+                || tokens
+                    .get(arm.expression.1)
+                    .is_some_and(|token| token.after_literal)
+            {
+                return Some(Err(OPERAND_FORM));
+            }
             let path = path_at(tokens, arm.pattern)?;
             let resolved = self.modules.resolve(&path, &file.path).ok()?;
             let (parent, name) = resolved.path.rsplit_once("::")?;
@@ -1290,14 +1333,18 @@ impl Reader<'_, '_> {
             {
                 return None;
             }
-            values.insert(self.integer_atom(
+            let value = self.integer_atom(
                 file,
                 tokens.get(arm.expression.0..arm.expression.1)?,
                 scalar,
                 0,
-            )?);
+            );
+            match value {
+                Ok(value) => values.insert(value),
+                Err(reason) => return Some(Err(reason)),
+            };
         }
-        Some(values)
+        Some(Ok(values))
     }
 
     fn refusals(
@@ -1321,8 +1368,11 @@ impl Reader<'_, '_> {
                         .tests
                         .iter()
                         .map(|test| self.complement(call, test, scalar))
-                        .collect::<Option<Vec<_>>>();
-                    if let Some(comparisons) = comparisons {
+                        .collect::<Result<Vec<_>, _>>();
+                    if comparisons == Err(OPERAND_FORM) {
+                        return Err(Fault::at(statement.0, OPERAND_FORM));
+                    }
+                    if let Ok(comparisons) = comparisons {
                         if fact.values == Values::Unknown {
                             fact.values = Values::Range {
                                 min: scalar.min,
@@ -1358,8 +1408,7 @@ impl Reader<'_, '_> {
         Local::read(&file.tokens, statement).is_some_and(|local| {
             self.read_type(file, local.ty, 0)
                 .and_then(|ty| self.scalar(&ty))
-                .and_then(|scalar| self.expression(file, local.init, scalar, 0))
-                .is_some()
+                .is_some_and(|scalar| self.expression(file, local.init, scalar, 0).is_ok())
         })
     }
 
@@ -1377,25 +1426,39 @@ impl Reader<'_, '_> {
                         guard
                             .tests
                             .iter()
-                            .all(|test| self.complement(call, test, scalar).is_some())
+                            .all(|test| self.complement(call, test, scalar).is_ok())
                     })
         })
     }
 
-    fn complement(&self, call: &Call<'_>, test: &Test, scalar: Integer) -> Option<(i128, i128)> {
-        let tokens = call.file.tokens.get(test.value.0..test.value.1)?;
+    fn complement(
+        &self,
+        call: &Call<'_>,
+        test: &Test,
+        scalar: Integer,
+    ) -> Result<(i128, i128), &'static str> {
+        let (start, end) = test.value;
+        let tokens = &call.file.tokens;
+        if tokens
+            .get(test.at + 1)
+            .is_some_and(|token| token.after_literal)
+            || tokens.get(end).is_some_and(|token| token.after_literal)
+        {
+            return Err(OPERAND_FORM);
+        }
+        let tokens = tokens.get(start..end).ok_or(VALUE_PROOF)?;
         if Literal::read(tokens).is_none() {
-            let path = path_at(tokens, (0, tokens.len()))?;
+            let path = path_at(tokens, (0, tokens.len())).ok_or(VALUE_PROOF)?;
             if !path.contains("::") && !call.bindings(&path).is_empty() {
-                return None;
+                return Err(VALUE_PROOF);
             }
         }
         let value = self.integer_atom(call.file, tokens, scalar, 0)?;
-        Some(match test.operator {
+        Ok(match test.operator {
             Compare::Lt => (value, scalar.max),
-            Compare::Le => (value.checked_add(1)?, scalar.max),
+            Compare::Le => (value.checked_add(1).ok_or(VALUE_PROOF)?, scalar.max),
             Compare::Gt => (scalar.min, value),
-            Compare::Ge => (scalar.min, value.checked_sub(1)?),
+            Compare::Ge => (scalar.min, value.checked_sub(1).ok_or(VALUE_PROOF)?),
             Compare::Ne => (value, value),
         })
     }
@@ -1543,7 +1606,7 @@ impl Reader<'_, '_> {
                     .abi_item(name, &grammar::Kind::Const)
                     .ok_or(ABI_IDENTITY)?;
                 let (_, value) = self.constant(&resolved, 0).ok_or(VALUE_PROOF)?;
-                let value = value.ok_or(VALUE_PROOF)?;
+                let value = value?;
                 let declarations = self.abi_declarations()?;
                 let mut matches = declarations
                     .constants

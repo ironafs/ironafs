@@ -51,7 +51,7 @@ fn constant_evaluation_reuses_a_deep_wide_chain() {
         let resolved = reader.modules.resolve("C14", &file.path).unwrap();
         assert_eq!(
             reader.constant(&resolved, 0),
-            Some((super::Type::Named("i32".to_owned()), Some(1)))
+            Some((super::Type::Named("i32".to_owned()), Ok(1)))
         );
     });
 }
@@ -86,6 +86,75 @@ fn site() {
         reader.atom(&call, span.arguments[1], false).err().unwrap()
     });
     assert_eq!(fault.reason, super::OPERAND_FORM);
+}
+
+#[test]
+fn local_initializer_refuses_a_dropped_literal_before_the_semicolon() {
+    dropped_literal_is_refused("", "", r#"let x: i32 = 1 b"x";"#, "x", "eq", 1);
+}
+
+#[test]
+fn constant_refuses_a_dropped_literal_before_or() {
+    dropped_literal_is_refused(r#"const C: i32 = 1 b"x" | 2;"#, "", "", "C", "eq", 3);
+}
+
+#[test]
+fn refusal_refuses_a_dropped_literal_before_the_block() {
+    dropped_literal_is_refused(
+        "",
+        "input: i32",
+        r#"let x: i32 = identity(input); if x < 0 b"x" { return 1; }"#,
+        "x",
+        "at_least",
+        0,
+    );
+}
+
+#[test]
+fn enum_match_refuses_a_dropped_literal_before_the_comma() {
+    dropped_literal_is_refused(
+        "enum Pick { One, Two }",
+        "pick: Pick",
+        r#"let x: i32 = match pick { Pick::One => 1 b"x", Pick::Two => 2, };"#,
+        "x",
+        "at_least",
+        1,
+    );
+}
+
+#[track_caller]
+fn dropped_literal_is_refused(
+    items: &str,
+    parameters: &str,
+    body: &str,
+    operand: &str,
+    predicate: &str,
+    limit: u64,
+) {
+    let source = format!(
+        r#"
+{items}
+fn site({parameters}) -> i32 {{
+    {body}
+    #[expect(unsafe_code, reason = "site")]
+    let () = unsafe {{ f({operand}) }};
+    0
+}}
+"#,
+    );
+    let file = super::CrateFile::read("src/lib.rs".into(), &source).unwrap();
+    let clause = super::Clause {
+        name: "arg".to_owned(),
+        operands: vec![
+            Operand::Name("f".to_owned()),
+            Operand::Number(0),
+            Operand::Clause(super::Clause {
+                name: predicate.to_owned(),
+                operands: vec![Operand::Number(limit)],
+            }),
+        ],
+    };
+    assert_eq!(check_operand(&file, &clause), Err(super::OPERAND_FORM));
 }
 
 #[test]
@@ -178,7 +247,9 @@ fn check_operand(file: &super::CrateFile, clause: &super::Clause) -> Result<(), 
     let function = super::enclosing(file, site.at).unwrap();
     let call = super::Call::read(file, function, site.at, span).unwrap();
     with_reader(file, |reader| {
-        let fact = reader.atom(&call, span.arguments[0], false).unwrap();
+        let fact = reader
+            .atom(&call, span.arguments[0], false)
+            .map_err(|fault| fault.reason)?;
         reader.meets(file, clause, &fact)
     })
 }
