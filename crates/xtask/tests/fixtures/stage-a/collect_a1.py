@@ -24,7 +24,7 @@ from records import (
 
 ARCHIVE_LIMIT = 64 * 1024 * 1024
 WORKFLOW = ".github/workflows/stage-a.yml"
-HELD_ADOPTED_UTC = "2026-12-06T18:38:05.109Z"
+HELD_ADOPTED_UTC = "2026-12-06T20:53:59.570Z"
 CHECKOUT_ACTION = "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 CAPTURE_STEP = "Capture original event and pre-fixture checkout"
 MEASUREMENT_STEPS = {"Run reviewed manifests for this runner and context", "Run reviewed manifests in the legacy C runtime"}

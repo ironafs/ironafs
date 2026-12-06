@@ -15,14 +15,14 @@ WORKFLOW_PATH = ".github/workflows/stage-a.yml"
 CHECKOUT = "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 CAPTURE = "Capture original event and pre-fixture checkout"
 MEASURE = "Run reviewed manifests for this runner and context"
-CREATED = "2026-12-06T18:38:05.109Z"
-APPROVED = "2026-12-06T18:38:00Z"
-FIRST = "2026-12-06T19:34:00Z"
+CREATED = "2026-12-06T20:53:59.570Z"
+APPROVED = "2026-12-06T20:53:50Z"
+FIRST = "2026-12-06T22:34:00Z"
 JOB_NAME = "native-workspace (ubuntu-24.04, workspace, rustdoc, global)"
 
 
 def timestamp(clock):
-    return f"2026-12-06T18:{clock}Z"
+    return f"2026-12-06T20:{clock}Z"
 
 
 def workflow(base, inert=False):
@@ -90,7 +90,7 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
         binding = {"run_api": snapshot, "pending_deployments": deployments, "observed_utc": stamp}
         return {**binding, "observed_utc_source": io.archive(f"{label}-capture.json", binding)}
 
-    initial = pending("initial", timestamp("38:22"))
+    initial = pending("initial", timestamp("54:22"))
     merge_ref = io.archive("merge.object", commit)
     preapproval_pr = requested(io, "preapproval-pr.json", {
         **original_event["pull_request"], "state": "open", "merge_commit_sha": merge,
@@ -141,10 +141,10 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
     message = {"channel": "controller", "message_id": "approval-1", "author_id": OWNER,
                "text": approved_text, "sent_utc": APPROVED}
     identity = io.archive("owner-identity.json", evidence(
-        "owner_identity", channel="controller", author_id=OWNER, recorded_utc=timestamp("37:00"),
+        "owner_identity", channel="controller", author_id=OWNER, recorded_utc=timestamp("53:00"),
         identity_source=io.archive("owner-source.json", {"channel": "controller", "author_id": OWNER, "role": "owner"}),
         recorded_utc_source=io.archive("owner-time.json", {"channel": "controller", "author_id": OWNER,
-                                                          "recorded_utc": timestamp("37:00")}),
+                                                          "recorded_utc": timestamp("53:00")}),
     ))
     io.files[-1]["pin"] = "owner_identity"
     owner_msg = io.archive("owner-msg.json", evidence("owner_message", **{k: v for k, v in message.items() if k != "channel"},
@@ -152,10 +152,10 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
                                                      message_source=io.archive("owner-original.json", message)))
     approval = io.archive("approval.json", evidence("approval_receipt", packet=packet, owner_message=owner_msg,
                                                     verbatim_approval=approved_text, owner_message_utc=APPROVED,
-                                                    recorded_utc=timestamp("38:04")))
+                                                    recorded_utc=timestamp("53:54")))
     event_binding = {"run": run, "event_id": "dispatch-1", "dispatch_step_id": "synchronize-1"}
     source = io.archive("dispatch-event.json", {**event_binding, "event_sequence": 1})
-    written, appended = timestamp("38:27"), timestamp("38:30")
+    written, appended = timestamp("54:27"), timestamp("54:30")
     dispatch = io.archive("dispatch.json", evidence(
         "dispatch_receipt", **event_binding, packet=packet, approval_receipt=approval, trigger_evidence=observed,
         event_sequence=1, event_source=source, run_api=initial["run_api"], created_utc=CREATED, recorded_utc=written,
@@ -189,7 +189,7 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
             "allowed_deployment_refs": ["refs/pull/308/merge", "refs/pull/311/merge"], "prevent_self_review": True,
             "allow_admin_bypass": False, "environment_secret_count": 0, "environment_variable_count": 0},
     }
-    settings = evidence("dispatch_settings", run_id=run_id, attempt=1, recorded_utc=timestamp("38:33"),
+    settings = evidence("dispatch_settings", run_id=run_id, attempt=1, recorded_utc=timestamp("54:33"),
                         owner_user_id=OWNER, single_release_rehearsal=rehearsal)
     for field, fields in sections.items():
         settings.update(fields)
@@ -199,9 +199,9 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
     if mutation == "skeleton":
         settings = evidence("dispatch_settings", run_id=run_id, attempt=1)
     sample = {"source": "controller-utc-service", "synchronized": True, "clock_step": mutation == "clock",
-              "start_utc": timestamp("38:16"), "end_utc": timestamp("41:00"), "max_utc_error_us": 30}
+              "start_utc": timestamp("54:16"), "end_utc": timestamp("57:00"), "max_utc_error_us": 30}
     clock = io.archive("clock.json", evidence("dispatch_clock", run_id=run_id, attempt=1, source=sample["source"],
-        continuity_start_utc=timestamp("38:16"), continuity_end_utc=timestamp("41:00"), max_utc_error_us=50,
+        continuity_start_utc=timestamp("54:16"), continuity_end_utc=timestamp("57:00"), max_utc_error_us=50,
         bound_evidence=[io.archive("clock-measurement.json", sample)],
         continuity_evidence=[io.archive("clock-continuity.json", sample)]))
 
@@ -214,15 +214,15 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
     elif mutation == "authorization_url":
         owner_text = owner_text.replace(dispatch["sha256"], f"https://example.org/({dispatch['sha256']})")
     comment = requested(io, "comment.json", {"id": 31, "user": {"id": OWNER}, "body": owner_text,
-        "created_at": timestamp("39:00"), "updated_at": timestamp("39:00"), "issue_url": f"https://api.github.com/repos/{repo}/issues/308"},
+        "created_at": timestamp("55:00"), "updated_at": timestamp("55:00"), "issue_url": f"https://api.github.com/repos/{repo}/issues/308"},
         f"/repos/{repo}/issues/comments/31")
     readback = io.archive("readback.json", evidence("held_authorization_readback", comment=comment, comment_id=31,
-                                                  observed_utc=timestamp("39:04")))
-    fresh = pending("fresh", timestamp("38:50" if mutation == "early_fresh" else "39:10"),
+                                                  observed_utc=timestamp("55:04")))
+    fresh = pending("fresh", timestamp("54:50" if mutation == "early_fresh" else "55:10"),
                     wrong_run=mutation == "fresh_run")
     if mutation in ("fresh_source", "skeleton"):
         fresh["observed_utc_source"] = readback
-    reviewed_environment = {**ENV, "node_id": "EN_fixture", "created_at": timestamp("37:00"),
+    reviewed_environment = {**ENV, "node_id": "EN_fixture", "created_at": timestamp("53:00"),
                             "protection_rules": [{"type": "required_reviewers"}]}
     if mutation == "wrong_review_environment":
         reviewed_environment = {**ENV, "id": ENV["id"] + 1}
@@ -237,15 +237,15 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
     history = requested(io, "history.json", [{"state": "approved", "user": {"id": OWNER}, "environments": [reviewed_environment],
         "comment": review_comment}], f"{prefix}/approvals")
 
-    listed_row = {**api(repo, run_id, head, status="waiting"), "updated_at": timestamp("39:10"), "conclusion": None}
-    latest_row = {**api(repo, run_id, head, attempt=2), "updated_at": "2026-12-06T19:52:00Z", "conclusion": "skipped"}
+    listed_row = {**api(repo, run_id, head, status="waiting"), "updated_at": timestamp("55:10"), "conclusion": None}
+    latest_row = {**api(repo, run_id, head, attempt=2), "updated_at": "2026-12-06T22:52:00Z", "conclusion": "skipped"}
     if mutation == "api_extras":
         listed_row["repository"]["description"] = "Description at workflow listing"
         latest_row["actor"]["avatar_url"] = "https://example.org/avatar"
     if mutation == "wrong_listing_id":
         listed_row["id"] = run_id + 2
     latest = requested(io, "latest.json", latest_row, prefix)
-    old_run = {**latest_row, "id": run_id + 1, "head_sha": "b" * 40, "created_at": timestamp("38:40")}
+    old_run = {**latest_row, "id": run_id + 1, "head_sha": "b" * 40, "created_at": timestamp("54:40")}
     endpoint = f"/repos/{repo}/actions/workflows/{WORKFLOW_ID}/runs"
     run_query = {"event": "pull_request", "created": f"{APPROVED}..{FIRST}"}
     if mutation == "wrong_run_query":
@@ -266,7 +266,7 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
     if mutation == "skipped_without_start":
         del retry_job["started_at"]
     if mutation == "retry_executed":
-        retry_job.update(conclusion="success", started_at="2026-12-06T19:50:00Z",
+        retry_job.update(conclusion="success", started_at="2026-12-06T22:50:00Z",
                          steps=[{"status": "completed", "conclusion": "success"}])
     jobs2 = requested(io, "jobs2.json", {"total_count": 1, "jobs": [retry_job]},
                       f"{prefix}/attempts/2/jobs", {"page": 1})
@@ -278,12 +278,12 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
     raw = next(row for row in io.log if row["kind"] == "checkout")
     driver = evidence("driver_checkout", **{k: v for k, v in raw.items() if k not in ("kind", "schema_version", "phase", "subrun_id")},
                       event_sha256=payload["sha256"], matrix=chosen["matrix"])
-    checkout_start = f"2026-12-06T19:34:05Z ##[group]{CHECKOUT}\n".encode()
-    fetch = f"2026-12-06T19:34:10Z /usr/bin/git fetch origin +{merge}:refs/remotes/pull/308/merge\n".encode()
-    capture_start = f"2026-12-06T19:34:19Z ##[group]{CAPTURE}\n".encode()
-    capture_stamp = b"2026-12-06T19:34:20Z " if mutation != "capture_outside_step" else b"2026-12-06T19:35:20Z "
+    checkout_start = f"2026-12-06T22:34:05Z ##[group]{CHECKOUT}\n".encode()
+    fetch = f"2026-12-06T22:34:10Z /usr/bin/git fetch origin +{merge}:refs/remotes/pull/308/merge\n".encode()
+    capture_start = f"2026-12-06T22:34:19Z ##[group]{CAPTURE}\n".encode()
+    capture_stamp = b"2026-12-06T22:34:20Z " if mutation != "capture_outside_step" else b"2026-12-06T22:35:20Z "
     capture = capture_stamp + EVIDENCE_PREFIX.encode() + stable_json(driver)
-    measurement = b"".join(b"2026-12-06T19:35:02Z " + EVIDENCE_PREFIX.encode() + stable_json(row) for row in io.log)
+    measurement = b"".join(b"2026-12-06T22:35:02Z " + EVIDENCE_PREFIX.encode() + stable_json(row) for row in io.log)
     complete_log = checkout_start + fetch + capture_start + capture + measurement
     full = requested(io, "full-job.log", complete_log, f"/repos/{repo}/actions/jobs/25/logs",
                      source={"run_id": run_id, "attempt": 1, "job_id": 25, "steps": [
@@ -301,6 +301,6 @@ def stage_input(io, inputs, repo, run_id, head, base, tree, merge, commit, ances
         "dispatch_log_entry": journal, "settings": io.archive("settings.json", settings), "clock": clock,
         "workflow_run_pages": listing, "latest_run": latest, "later_attempts": [{"attempt": 2, "run_api": retry,
             "jobs_pages": [{"page": 1, "response": jobs2}], "pending_deployments": pending_retry, "review_history": review_retry}],
-        "authorization": {"comment": comment, "readback": {"observed_utc": timestamp("39:04"), "source": readback}},
+        "authorization": {"comment": comment, "readback": {"observed_utc": timestamp("55:04"), "source": readback}},
         "fresh_pending": fresh, "deployment_review": {"history": history, "approval": "/0"},
     })

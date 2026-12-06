@@ -270,21 +270,24 @@ class CollectionTests(unittest.TestCase):
         merge = sha1(f"commit {len(commit)}\0".encode() + commit).hexdigest() if held_run else MERGE
         endpoint = f"/repos/{repo}/actions/runs/{run_id}/attempts/1"
         run_api = held_api(repo, run_id, head)
+        if not held_run:
+            run_api["created_at"] = "2026-12-06T18:38:05Z"
         if held_mutation == "missing_created_at":
             del run_api["created_at"]
         elif held_mutation == "malformed_created_at":
-            run_api["created_at"] = "2026-12-06T18:38:05.109"
+            run_api["created_at"] = "2026-12-06T20:53:59.570"
         api = requested(self, "run.json", run_api, endpoint) if held_run else self.archive("run.json", run_api)
+        job_hour = "22" if held_run else "19"
         job = {"id": 25, "run_id": run_id, "run_attempt": 1, "labels": [runner],
-               "name": "native-workspace (ubuntu-24.04, workspace, rustdoc, global)", "started_at": "2026-12-06T19:34:00Z",
-               "completed_at": "2026-12-06T19:45:00Z", "steps": [
-                   {"number": 2, "conclusion": "success", "started_at": "2026-12-06T19:34:05Z",
-                    "completed_at": "2026-12-06T19:34:15Z", "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"},
+               "name": "native-workspace (ubuntu-24.04, workspace, rustdoc, global)", "started_at": f"2026-12-06T{job_hour}:34:00Z",
+               "completed_at": f"2026-12-06T{job_hour}:45:00Z", "steps": [
+                   {"number": 2, "conclusion": "success", "started_at": f"2026-12-06T{job_hour}:34:05Z",
+                    "completed_at": f"2026-12-06T{job_hour}:34:15Z", "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"},
                    {"number": 3, "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"},
-                   {"number": 4, "conclusion": "success", "started_at": "2026-12-06T19:34:19Z",
-                    "completed_at": "2026-12-06T19:34:24Z", "name": "Capture original event and pre-fixture checkout"},
-                   {"number": 5, "started_at": "2026-12-06T19:34:30Z",
-                    "completed_at": "2026-12-06T19:36:00Z", "name": "Run reviewed manifests for this runner and context", "conclusion": "success"},
+                   {"number": 4, "conclusion": "success", "started_at": f"2026-12-06T{job_hour}:34:19Z",
+                    "completed_at": f"2026-12-06T{job_hour}:34:24Z", "name": "Capture original event and pre-fixture checkout"},
+                   {"number": 5, "started_at": f"2026-12-06T{job_hour}:34:30Z",
+                    "completed_at": f"2026-12-06T{job_hour}:36:00Z", "name": "Run reviewed manifests for this runner and context", "conclusion": "success"},
                ]}
         jobs = {"total_count": 1, "jobs": [job]}
         page = requested(self, "jobs.json", jobs, f"{endpoint}/jobs", {"page": 1}) if held_run else self.archive("jobs.json", jobs)
@@ -327,11 +330,11 @@ class CollectionTests(unittest.TestCase):
                            else ["absent", "denied"]} for row in selection_rows]
             selections.append((phase, {**invocation, "plan": plan, "invocation": method, "operations": operations,
                                       "recorded_utc": "2026-12-06T10:00:00Z"}))
-            start, stop = "2026-12-06T19:34:56Z", "2026-12-06T19:35:01Z"
+            start, stop = f"2026-12-06T{job_hour}:34:56Z", f"2026-12-06T{job_hour}:35:01Z"
             body = {"run": subrun, "challenge": layout.manifest.challenge, "manifest": chosen["sha256"],
                     "venue": "a1", "entry": entry, "context": context, "network": None,
                     "hosted_context": {"effective_uid": "1001", "network_namespace": "42"},
-                    "observed_utc": STAMP, "assets": assets, "attempted_paths": probe.attempted_paths(layout)}
+                    "observed_utc": STAMP.replace("T19:", f"T{job_hour}:"), "assets": assets, "attempted_paths": probe.attempted_paths(layout)}
             self.log.extend([
                 evidence("checkout", **binding, provenance=trusted, github_sha=merge, checkout_sha=merge,
                          checkout_tree=TREE, checkout_parents=[BASE, head],
@@ -646,13 +649,17 @@ class CollectionTests(unittest.TestCase):
         self.assertFalse(any(row["source"]["path"] == "equivalent-revisions-r3.json" for row in receipt["sources"]))
 
     def test_exact_adoption_instant_uses_held_path(self):
-        with patch("held_test_fixture.CREATED", "2026-12-06T18:38:05.109Z"):
+        with patch("held_test_fixture.CREATED", "2026-12-06T20:53:59.570Z"):
             self.collect(self.prepare(held_run=True, pinned=True))
         self.assertTrue((self.root / "intake/held-run-evidence.json").is_file())
 
     def test_one_millisecond_before_adoption_cannot_use_held_path(self):
-        with patch("held_test_fixture.CREATED", "2026-12-06T18:38:05.108Z"):
+        with patch("held_test_fixture.CREATED", "2026-12-06T20:53:59.569Z"):
             self.assert_held_rejected(None, "post-adoption")
+
+    def test_one_millisecond_after_adoption_uses_held_path(self):
+        with patch("held_test_fixture.CREATED", "2026-12-06T20:53:59.571Z"):
+            self.assert_held_accepted()
 
     def test_missing_created_at_fails_even_without_held_inputs(self):
         with self.assertRaisesRegex(FixtureError, "valid created_at"):
