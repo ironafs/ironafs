@@ -314,28 +314,17 @@ pub(crate) fn test_module_parent(path: &Path, lib_dir: &Path, lib_root: &Path) -
 /// Whether the tokens declare `mod tests` at least once, and only directly
 /// under `#[cfg(test)]`.
 pub(crate) fn gates_every_test_module(tokens: &[Token]) -> bool {
-    let gate = [
-        TokenKind::Punct('#'),
-        TokenKind::Punct('['),
-        TokenKind::Ident("cfg".into()),
-        TokenKind::Punct('('),
-        TokenKind::Ident("test".into()),
-        TokenKind::Punct(')'),
-        TokenKind::Punct(']'),
-    ];
     let mut declared = false;
     for (index, pair) in tokens.windows(2).enumerate() {
         if ident(pair.first()) == Some("mod") && ident(pair.get(1)) == Some("tests") {
             declared = true;
+            // The outer attribute that ends directly before `mod`.
             let gated = index
-                .checked_sub(gate.len())
-                .and_then(|start| tokens.get(start..index))
-                .is_some_and(|before| {
-                    before
-                        .iter()
-                        .zip(&gate)
-                        .all(|(token, expected)| &token.kind == expected)
-                });
+                .checked_sub(1)
+                .and_then(|close| rust_source::opening(tokens, close))
+                .and_then(|open| open.checked_sub(1))
+                .and_then(|hash| rust_source::cfg_test_attribute(tokens, hash))
+                .is_some_and(|gate| !gate.inner && gate.end == index);
             if !gated {
                 return false;
             }

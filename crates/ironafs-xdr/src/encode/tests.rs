@@ -18,6 +18,16 @@ use super::{
 };
 use crate::{Cap, Classified, Error, ErrorKind, Message, MessageType};
 
+// The crate under test, under the name the shared `shaded` fixture imports
+// through (`super::xdr`), as the integration suite and fuzz target bind it.
+use crate as xdr;
+
+#[expect(
+    dead_code,
+    reason = "the encoder cases use only the shades wrapper and its values"
+)]
+mod shaded;
+
 /// One observation at the shared output path's actual phase boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -1082,6 +1092,37 @@ fn element_refusal_precedes_an_enclosing_array_charge() {
     }
 
     assert_layout_refusal(&Array([RefusedElement]), ELEMENT_REFUSAL);
+}
+
+/// xdr.md 10.2, row "Default-arm check before the discriminant charge", on
+/// the shared fixture: `test.sizing.shades` (message cap 16, `items` cap
+/// 3) holding one `shaded` default-arm value with PALE.
+#[test]
+fn default_arm_check_precedes_the_discriminant_charge() {
+    use self::shaded::{Shade, Shaded, Shades};
+
+    assert_eq!(Shades::MESSAGE.name, "test.sizing.shades");
+    assert_eq!(Shades::MESSAGE.cap, 16);
+
+    let refused = Error::new(ErrorKind::DefaultArmMismatch).named("test.shaded.tone");
+    assert_eq!(refused.kind(), ErrorKind::DefaultArmMismatch);
+    assert_eq!(refused.name(), Some("test.shaded.tone"));
+    assert_eq!(refused.limit_value(), None);
+    assert_eq!(refused.offset(), None);
+    assert_eq!(refused.extent(), None);
+
+    let shades = Shades([Shaded::Default(Shade::Pale, 0x0102_0304_0506_0708)]);
+    assert_layout_refusal(&shades, refused);
+    let mut short = vec![0xaa; 4];
+    assert!((1..12).contains(&short.capacity()));
+    assert_caller_sizing_refusal(&shades, refused, &mut short);
+
+    // Control: an explicit arm passes its check, and its first word then
+    // exceeds the 3-byte cap, so the order above is what decides.
+    let over = Error::new(ErrorKind::CapExceeded)
+        .named("test.sizing.shades.items")
+        .limit(3);
+    assert_layout_refusal(&Shades([Shaded::Pale(0x0102_0304_0506_0708)]), over);
 }
 
 #[test]

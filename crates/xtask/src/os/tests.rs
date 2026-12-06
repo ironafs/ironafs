@@ -272,11 +272,7 @@ fn guard_violations_compare_the_guard_with_the_list_s_verdict_by_whole_cfg_set()
 fn build_script_problem_needs_cargo_s_script_to_be_the_crate_s_own_file() {
     use super::build_script_problem;
 
-    let dir = std::env::temp_dir().join(format!(
-        "ironafs-xtask-os-build-script-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::fixture::test_dir("os-build-script").unwrap();
     std::fs::create_dir_all(dir.join("other")).unwrap();
     let script = dir.join("build.rs");
     std::fs::write(&script, "fn main() {}\n").unwrap();

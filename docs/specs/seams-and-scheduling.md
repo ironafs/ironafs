@@ -668,8 +668,18 @@ encoding is the simulator's specification's.
      but an item, such as a field, a variant, an arm or a parameter, and
      a `#![cfg(test)]` inside a module leave out nothing, since the token
      reader cannot find their ends for certain: what they gate is read
-     as non-test code). It matches the two constructors by name, so a `use`
-     rename of the type changes nothing. In `ironafs-time` the
+     as non-test code; a `#[cfg(test)]` item is left out only where its
+     end is established: where the reader has read the gate as on an
+     item and that item holds a delimiter that does not close, or
+     crosses another kind, or the file ends before the item does, that
+     item and everything after it are kept and read as non-test code
+     too, in one pass. A delimiter that fails while the reader decides
+     whether the gate stands on an item (in a further attribute, or in a
+     `pub(...)`) is reported as "not an item", as before: that gate
+     leaves out nothing and the filter goes on to the next one; on a
+     sampling function's parameter, or a call's argument up to `from`, any
+     attribute is refused, below). It matches the two constructors by
+     name, so a `use` rename of the type changes nothing. In `ironafs-time` the
      constructors' names may appear only where they are defined, so no
      helper there can hand the constructors to other crates. It fails
      unless all of these hold:
@@ -714,6 +724,58 @@ encoding is the simulator's specification's.
        point 2's ingress records) or the `first_sent` of a `Reply` (5.4,
        point 1), unwrapped from its `Option`. Anything else (a fresh
        `sample()`, a `Stamp` literal, a local built from either) fails.
+     - **The lists are read as the compiler splits them, or refused.** The
+       `from` argument is the one at the position of the sampling
+       function's `from` parameter. Both lists are split at their own
+       top-level commas: a bracketed group (`(...)`, `[...]`, `{...}`, so
+       also a macro call's, a block's and a struct literal's) is skipped
+       whole. In a parameter's type, in a turbofish (`::<...>`), in a
+       qualified path (`<T as Trait>::...`, `<T>::...`) and in a closure's
+       parameter and return types, `<` and `>` are brackets, but not the
+       `>` of `->`. Elsewhere in an argument they are operators
+       (comparisons, shifts and their assignments, `<<` and `<<=` read as
+       one operator when their characters touch, two characters at a time
+       as the compiler reads them, so `<<<` is `<<` then `<`), as are `||`
+       (likewise two at a time: `|||` is `||` then a closure's `|`) and a
+       `|` that does not start a closure; a closure's parameters (`|a, b|`,
+       also after `move`, and `||`) stay in its one argument, with or
+       without a return type. A character, byte or string literal, whether
+       or not the token reader keeps it, still counts as an operand, so
+       `'a' < c` and `"a" < c` are comparisons. A list the reader cannot
+       split so fails the check with a failure naming the list, before its
+       `from` is read: an attribute on any parameter of a sampling function
+       (anywhere at the parameter's own level, not inside a macro's or
+       other bracketed group), or on a call's argument at or before
+       `from`'s position (a `cfg` or `cfg_attr` there could remove an item,
+       and move `from`, in a configuration the check does not read, so
+       positions are read only where no attribute can move them); a `<`
+       after a cast (`as`) that does not start a turbofish; a `<` at the
+       start of an operand that is not a qualified path (its `>` followed
+       by `::`, with no comma at its own level); a `<` in a parameter's
+       pattern outside a turbofish; an arrow at an argument's own level
+       outside a closure's return type; a pattern at an argument's own
+       level (after `let` or `for`: an `if let`, a `while let`, a let
+       chain, a `for` loop), whose `|` the reader cannot tell from a
+       closure's, as in `if let 2.. | 0 = n` (a `match`'s patterns stand
+       inside its braces and are skipped with them), every `for` included,
+       since a loop's pattern can start with `<` as a closure's `for<...>`
+       binder does, so a closure with a binder is refused too; a parameter
+       whose pattern is not one of the forms it reads as a binding (it
+       assumes an identifier pattern is a binding): it reads `name`,
+       `mut name`, `ref name`, `ref mut name`, a `self` form, `_` and `()`,
+       each from the pattern before the parameter's `:`, and resolves no
+       names, so an irrefutable path pattern (a constant or a unit
+       struct; a static cannot be a pattern) spelled `from` and in scope
+       of the sampling function's definition is read as a binding named
+       `from`, and the
+       `from` position and the body's `from` are then not that parameter
+       (a limit, below); crossed
+       delimiters, such as `( [ ) ]`, which no matcher pairs; a call whose
+       parentheses do not close; and a bracket, angle or closure parameter
+       list left open. One exception, still a failure: a sampling
+       function whose own parameter list crosses or is left open is not
+       read as a definition, so the check fails reporting the sampling
+       function missing rather than with the failure naming the list.
      - **The allowance sits on the sampling function only.** Both
        constructors are also on the lint's disallowed-paths list, which
        flags every use of the paths and knows nothing of the rule above;
@@ -751,7 +813,17 @@ encoding is the simulator's specification's.
        literal with a high count; a `#[path]` module, also inside
        `cfg_attr`; an `include!`, and `include` renamed by a `use`; an
        inner `#![cfg(test)]` in a module, which hides nothing after it; a
-       source the token reader cannot read.
+       source the token reader cannot read; an attribute (`cfg`,
+       `cfg_attr`) on a sampling function's parameter and on a call's
+       argument before `from`; a cast to a generic type, an unplaced `<`
+       and an unmatched angle bracket in a list; and, each with a `from`
+       in the wrong position caught there, beside a control that passes:
+       a parameter type with an arrow and one with a const-generic block,
+       comparisons, a shift, a turbofish holding an arrow and a comma, a
+       qualified path, a closure with two parameters, one with a generic
+       return type, a dropped literal before an operator, a run of bars
+       (`||` then a closure's `|`) and a run of angles (`<<` then a
+       qualified path).
      - **Limits, which review covers** (the `rust-review` consistency
        pass): the check reads source as written and expands no macro, so
        a macro invocation whose tokens name either constructor fails it
@@ -764,10 +836,17 @@ encoding is the simulator's specification's.
        `Reply` whose `first_sent` is later than the true send but not
        later than `now` passes both checks and would start a callback
        lifetime late (C26, point 2); review covers who builds a `Reply`.
-       The planted self-tests include a forged `from` with a count equal
-       to `now`'s and an earlier instant, written through each of these
-       two limits, to show that the check does not catch it (they are
-       expected passes, recorded as the limits, not failures).
+       And it resolves no names: it assumes an identifier pattern before
+       a parameter's `:` is a binding, so a constant or a unit struct
+       named `from` in scope of the sampling function's definition
+       makes its `from` parameter a constant pattern the check reads as
+       the binding (the `non_upper_case_globals` lint warns on such a
+       name; review covers it). The planted self-tests include a forged
+       `from` with a count equal to `now`'s and an earlier instant,
+       written through each of the first two limits, and a constant named
+       `from` beside the sampling function, to show that the check does
+       not catch them (they are expected passes, recorded as the limits,
+       not failures).
      - **Scope.** The check sees only the workspace's own crates. Every
        crate of the workspace is unpublished (`publish = false` in the
        workspace manifest), so no crate outside it builds on
@@ -2327,7 +2406,7 @@ listed with its crate.
 | C28, point 6; C29, point 9; N32, point 6 | 5.5, points 4, 6 and 7 | `ironafs-sim`: `disk::durable_replace_crash_at_every_cut`, `disk::one_ack_after_record_and_boundary`, `disk::restart_never_trusts_failed_sync`, `disk::marked_log_keeps_covered_suffix`, `disk::failed_sync_never_marks_covered`, `disk::no_ack_in_a_directory_not_made_this_incarnation`, `disk::root_parent_synced_at_construction` |
 | C32, points 1 and 4 | 5.4, point 1; 5.3, point 2 | `ironafs-sim`: `clock::keepalive_across_suspend_earns_no_trust`, `clock::keepalive_across_wall_jump_earns_no_trust`, `clock::trust_lapses_at_e_after_received` |
 | C32, point 5 | 5.3, point 2; 5.7, point 1; 5.8, point 2 | `ironafs-sim`: `clock::episode_marks_suspect_before_reply` (a suspend, a regression, a failed read and a wall jump) |
-| C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.6, point 5; 5.7, point 1 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock) and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; a second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; an unreadable source; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`); `check-bans` (both constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
+| C37, points 4 and 5 | 5.3, points 1, 2 and 4; 5.6, point 5; 5.7, point 1 | `ironafs-sim`: `clock::failed_read_expires_every_deadline`, `clock::regression_expires_boot_deadlines_only`, `clock::latched_doubt_outlives_the_fault`, `clock::no_deadline_without_a_valid_sample`; `ironafs-time`: `deadline::stale_stamp_gives_an_already_failed_deadline`, `deadline::regression_between_from_and_now_fails_the_deadline`, `deadline::from_after_now_is_refused` (a higher count; a later instant on the deadline's clock) and the compile-fail doc-test that a `Deadline` cannot be built, destructured or edited outside the crate; `xtask`: `seams::deadline_built_from_a_fresh_sample` (planted: a kept `now`; a `now` from a parameter that is not the clock; the clock parameter rebound before the sample; a sampling function with no `from` parameter, or defined in another module or a nested one; a parameter or pattern sharing the fresh sample's name; a constructor before the binding; a constructor whose `from` is another parameter; a constructor outside the sampling function, and in `ironafs-time` outside its definition; a second allowed function; a module-level allowance; the constructor carried out by a closure, by a function pointer or inside a macro call; a fresh `from`; a forged high-count `from`; a `#[path]` module, also inside `cfg_attr`; an `include!`, also renamed by a `use`; an inner `#![cfg(test)]` in a module, hiding nothing after it; an unreadable source; an attribute on a sampling function's parameter and on a call's argument before `from`; a cast to a generic type, an unplaced `<` and an unmatched angle in a list; each supported list form (an arrow and a const-generic block in a parameter type, comparisons, a shift, turbofishes, a qualified path, closures, one with a generic return type, a dropped literal before an operator, a run of bars (`||` then a closure's `|`) and a run of angles (`<<` then a qualified path)) with a misplaced `from` caught at its position; and, as recorded limits that pass, an equal-count forged `from` through a forged `.arrival` and through a forged `Reply`, and a constant named `from` beside the sampling function, read as its binding); `check-bans` (both constructor bans fire; `ironafs-time`'s `clippy.toml` is the root one without them); the `Clock` conformance body |
 | C39, point 3 | 5.3, points 3 and 5; 5.4, points 7 and 8 | `ironafs-sync`: `queue_refuses_over_cap`, `oneshot_cancel_wakes`; `ironafs-os`: `waker_raise_at_check_to_sleep_boundary`; `ironafs-client`: `rpc::admission_lanes`, `rpc::control_lane_never_full_at_shutdown`; `ironafs-sim`: `inbound_queue_full_drops` |
 | C39, point 4 | 5.3, point 6; 5.6, point 9 | `ironafs-sim`: `lock_held_at_yield_fails`, `contended_lock_fails` |
 | C46, point 3 | 5.4, point 2 | `ironafs-client`: `errors::abort_code_needs_rpc_and_server` |

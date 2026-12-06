@@ -556,11 +556,9 @@ const OWN_TABLE: &str = "[package]\nname = \"ironafs-os\"\n\n\
 #[test]
 fn lint_violations_skip_only_the_crates_an_adr_lets_keep_their_own_lints() {
     assert_eq!(OWN_LINTS, ["ironafs-os"]);
-    let root = std::env::temp_dir().join(format!("ironafs-xtask-lints-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::fixture::test_dir("deps-lints").unwrap();
     let mut graph = workspace(&[("ironafs-os", &[]), ("ironafs-net", &[])]);
     graph.root.clone_from(&root);
-    std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("Cargo.toml"), ROOT_MANIFEST).unwrap();
     for member in &mut graph.members {
         member.dir = root.join("crates").join(&member.name);
@@ -672,8 +670,7 @@ fn inherits_workspace_edition_accepts_only_the_inherited_edition_in_the_package_
 
 #[test]
 fn edition_violations_want_the_inherited_edition_and_the_edition_the_reader_follows() {
-    let root = std::env::temp_dir().join(format!("ironafs-xtask-edition-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::fixture::test_dir("deps-edition").unwrap();
     let mut graph = workspace(&[("ironafs-a", &[]), ("ironafs-b", &[]), ("ironafs-c", &[])]);
     graph.root.clone_from(&root);
     for (member, manifest) in graph.members.iter_mut().zip([
@@ -709,8 +706,7 @@ fn edition_violations_want_the_inherited_edition_and_the_edition_the_reader_foll
 fn dependency_tables_are_cargo_s_declared_dependencies_not_manifest_text() {
     // Cargo's parse of the manifest is the rule: a declared dependency of any
     // kind is refused, and text that only mentions the word is not.
-    let root = std::env::temp_dir().join(format!("ironafs-xtask-tables-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::fixture::test_dir("deps-tables").unwrap();
     let mut graph = workspace(&[("ironafs-os", &[])]);
     graph.root.clone_from(&root);
     for member in &mut graph.members {

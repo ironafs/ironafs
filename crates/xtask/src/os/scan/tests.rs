@@ -505,3 +505,27 @@ fn scan_reads_the_paths_a_file_names_and_whether_each_is_called() {
         .collect();
     assert_eq!(uses, [("compiler_fence", true), ("core::ptr::null", false)]);
 }
+
+#[test]
+fn is_test_gate_accepts_the_outer_gate_only() {
+    for (source, expected) in [
+        ("#[cfg(test)] mod tests;", true),
+        // An inner `#![cfg(test)]` gates the whole file, not a test module.
+        ("#![cfg(test)] mod tests;", false),
+        ("#[r#cfg(test)] mod tests;", true),
+        ("#[cfg(r#test)] mod tests;", true),
+        ("#[cfg(any(test))] mod tests;", false),
+        ("#[cfg(any(test, feature = \"x\"))] mod tests;", false),
+        ("#[cfg(test)] mod tests {}", false),
+        ("#[cfg(test)] mod other;", false),
+        ("#[cfg(test)] pub mod tests;", false),
+        ("#[cfg(test)]\n#[path = \"t.rs\"] mod tests;", false),
+    ] {
+        let tokens = tokens_with_strings(source).unwrap();
+        let at = tokens
+            .iter()
+            .position(|token| crate::rust_source::ident(Some(token)) == Some("cfg"))
+            .unwrap();
+        assert_eq!(super::is_test_gate(&tokens, at), expected, "{source}");
+    }
+}

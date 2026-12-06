@@ -41,7 +41,9 @@
 use super::allowlist::allowlist_range;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::rust_source::{Token, TokenKind, core_shadows, ident, matching, punct, use_items};
+use crate::rust_source::{
+    Token, TokenKind, cfg_test_attribute, core_shadows, ident, matching, punct, use_items,
+};
 
 #[cfg(test)]
 mod tests;
@@ -478,6 +480,9 @@ const GLIBC_ONLY: (&[Shape], usize) = (
 /// `#[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]`, for
 /// a module without sites that the gated rows and the tests use, and the
 /// position of `target_env` in it.
+/// It names `cfg` and `test` but is not the test gate (`is_test_gate`,
+/// through `rust_source::cfg_test_attribute`): it is one whole production
+/// gate, matched token for token as a shape, raw spellings refused.
 const GLIBC_ONLY_OR_TEST: (&[Shape], usize) = (
     &[
         Shape::Punct('#'),
@@ -1024,15 +1029,17 @@ fn on_extern_block(tokens: &[Token], index: usize) -> bool {
     ident(tokens.get(at)) == Some("unsafe") && ident(tokens.get(at + 1)) == Some("extern")
 }
 
-/// Whether the `cfg` at `index` is `#[cfg(test)] mod tests;`.
+/// Whether the `cfg` at `index` is `#[cfg(test)] mod tests;`. The inner
+/// form `#![cfg(test)]` gates the whole file, not a test module, so it is
+/// not this gate.
 fn is_test_gate(tokens: &[Token], index: usize) -> bool {
-    let at = |offset: usize| tokens.get(index + offset);
-    opens_attribute(tokens, index)
-        && punct(at(1)) == Some('(')
-        && ident(at(2)) == Some("test")
-        && punct(at(3)) == Some(')')
-        && punct(at(4)) == Some(']')
-        && ident(at(5)) == Some("mod")
-        && ident(at(6)) == Some("tests")
-        && punct(at(7)) == Some(';')
+    index
+        .checked_sub(2)
+        .and_then(|hash| cfg_test_attribute(tokens, hash))
+        .is_some_and(|gate| {
+            !gate.inner
+                && ident(tokens.get(gate.end)) == Some("mod")
+                && ident(tokens.get(gate.end + 1)) == Some("tests")
+                && punct(tokens.get(gate.end + 2)) == Some(';')
+        })
 }
