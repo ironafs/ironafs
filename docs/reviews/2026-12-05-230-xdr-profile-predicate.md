@@ -215,15 +215,13 @@ The controller ruled finding 5 outside #230's property, for three reasons:
 - the fix needs new public API.
 
 The controller deferred it to the XDR generator's specification. The
-refutation seat ruled the deferral STANDS, on these conditions, verbatim:
+refutation seat ruled the deferral STANDS, on these conditions (verbatim, except that two references to private working files in (a) are replaced by what they hold):
 
-> (a) D4 stays explicitly recorded in the design record (design-230-r2.md:468-475), and the delivered search keeps listing tests/it/types.rs:72 with that reason; the executed A2 search already does (230-report.md:130-158).
+> (a) D4 stays explicitly recorded in the design record [the design's departure D4], and the delivered search keeps listing tests/it/types.rs:72 with that reason; the executed A2 search already does [the implementer's recorded search (a)].
 > (b) The follow-up — one const inline-only query usable without `MessageType`, backed by the same predicate, so the generator's per-type assertion and the types.rs copy read it — must actually be written into the generator's specification at xdr.md §10.6/§13 Q4 (or a tracking issue) before #230 closes. Today Q2 only recommends recording it; §10.6 and §13 Q4 do not yet name it, so the deferral must not close on a verbal promise.
 > (c) The per-type assertion must remain: xdr.md 10.1 requires the generator to emit it, and dropping it to chase textual uniqueness would weaken the spec model.
 
-The paths in (a) are files the controller supplied to the seat. Their
-content is this record's description of D4 and its search (a). How each
-condition is met:
+How each condition is met:
 
 - **(a)** This record keeps D4 and search (a)'s listing of
   `tests/it/types.rs:72`.
