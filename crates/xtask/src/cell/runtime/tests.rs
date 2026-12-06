@@ -228,9 +228,7 @@ fn engine_override_unknown_value_reports_not_found() {
 
 #[test]
 fn engine_command_sets_empty_docker_config() {
-    let dir =
-        std::env::temp_dir().join(format!("ironafs-xtask-cell-engine-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = crate::fixture::test_dir("cell-engine").unwrap();
 
     let engine = EngineRun::new(Engine::Podman, &dir).unwrap();
     let step = Step::new("version", ["version"]);

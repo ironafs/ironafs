@@ -348,11 +348,7 @@ fn parse_dpkg_query_bad_line_reports_unexpected_output() {
 
 /// A run directory for one install test.
 fn run_dir(name: &str) -> (std::path::PathBuf, RunDir) {
-    let target = std::env::temp_dir().join(format!(
-        "ironafs-xtask-cell-install-{name}-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&target);
+    let target = crate::fixture::test_dir(&format!("cell-install-{name}")).unwrap();
     let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
     (target, dir)
 }

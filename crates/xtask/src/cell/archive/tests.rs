@@ -407,11 +407,7 @@ fn present() -> Ran {
 
 /// A run directory under a fresh target, holding a key file.
 fn keyed_run_dir(name: &str) -> (PathBuf, RunDir) {
-    let target = std::env::temp_dir().join(format!(
-        "ironafs-xtask-cell-archive-{name}-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&target);
+    let target = crate::fixture::test_dir(&format!("cell-archive-{name}")).unwrap();
     let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
     fs::create_dir(dir.root.join("keys")).unwrap();
     fs::write(dir.root.join("keys").join("rxkad.keytab"), b"key").unwrap();
@@ -2424,10 +2420,7 @@ fn parse_sha256sum_refuses_any_other_output() {
 /// Only on Unix: see [`run_script`].
 #[cfg(unix)]
 pub(in crate::cell) fn scratch_with(test: &str, child: &str) -> (PathBuf, PathBuf) {
-    let root = crate::fixture::fresh_dir(&std::env::temp_dir(), &format!("cell-{test}")).unwrap();
-    fs::create_dir_all(root.parent().unwrap()).unwrap();
-    // A plain create: a directory already there is an error, not reused.
-    fs::create_dir(&root).unwrap();
+    let root = crate::fixture::test_dir(&format!("cell-{test}")).unwrap();
     let dir = root.join("with space").join(child);
     fs::create_dir_all(&dir).unwrap();
     (root, dir)

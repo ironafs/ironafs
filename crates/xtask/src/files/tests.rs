@@ -10,11 +10,7 @@ use std::path::{Path, PathBuf};
 use super::{remove_dir, staged_path, write_staged};
 
 fn fresh(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ironafs-xtask-files-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::fixture::test_dir(&format!("files-{name}")).unwrap()
 }
 
 fn entries(dir: &Path) -> Vec<String> {
@@ -33,9 +29,11 @@ fn describe() -> impl Fn(&'static str, &Path, io::Error) -> String {
 
 #[test]
 fn remove_dir_missing_is_already_removed() {
-    let dir = fresh("remove-missing").join("absent");
+    let root = fresh("remove-missing");
+    let dir = root.join("absent");
 
     assert_eq!(remove_dir(&dir, |error| error.kind()), Ok(()));
+    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
