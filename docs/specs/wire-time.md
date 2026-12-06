@@ -889,3 +889,4 @@ and the evidence label EXECUTED.
 ## 14. Review
 
 [Review record](../reviews/2026-11-21-m2a-07-wire-time.md).
+Reconciliation record: [2026-12-05-277-skew-reconcile](../reviews/2026-12-05-277-skew-reconcile.md).
