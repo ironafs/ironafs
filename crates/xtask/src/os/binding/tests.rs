@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use super::super::contract::Contract;
-use super::super::inventory::adr_rows;
+use super::super::inventory::adr_row_cells;
 use super::super::resolve::Modules;
 use super::super::scan::{Place, Scan, scan};
 use super::{Observed, problems};
@@ -20,9 +20,7 @@ const WINDOWS: &str = "x86_64-pc-windows-msvc";
 
 fn adr_contract(id: &str) -> Contract {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let adr = std::fs::read_to_string(root.join("docs/adr/0005-ironafs-os.md")).unwrap();
-    let row = adr_rows(&adr).into_iter().find(|row| row.id == id).unwrap();
-    Contract::read(&row.columns).unwrap()
+    Contract::read(&adr_row_cells(&root, id).unwrap().unwrap()).unwrap()
 }
 
 fn read(source: &str) -> Scan {
@@ -80,8 +78,9 @@ fn udp6(source: &str) -> Vec<String> {
 
 #[track_caller]
 fn planted(source: &str, from: &str, to: &str) -> String {
-    assert!(source.contains(from), "the plant changed nothing: {from}");
-    source.replacen(from, to, 1)
+    let changed = source.replacen(from, to, 1);
+    assert_ne!(changed, source, "the plant changed nothing: {from}");
+    changed
 }
 
 #[test]
@@ -334,6 +333,14 @@ fn the_volatile_write_is_core_s_by_its_resolved_path() {
                 "holds 0 write blocks of `core::ptr::write_volatile` where the row requires 1",
             ]
         );
+        let twice = format!(
+            "{source}fn again(byte: *mut u8) {{\n#[expect(unsafe_code, reason = \"mem-wipe\")]\n\
+             unsafe {{ core::ptr::write_volatile(byte, 0) }}\n}}\n"
+        );
+        assert_eq!(
+            wipe(&twice),
+            ["holds 2 write blocks of `core::ptr::write_volatile` where the row requires 1"]
+        );
         let declared = format!(
             "#[expect(unsafe_code, reason = \"mem-wipe\")]\nunsafe extern \"C\" {{ fn memset(); }}\n{source}"
         );
@@ -377,20 +384,10 @@ const WINDOWS_DNS: &str = "use core::ptr;\n\
          let byte = unsafe { ptr::read_unaligned(at) };\n\
      }\n";
 
-#[test]
-fn unsafe_impls_reads_and_links_are_bound_by_their_identity() {
-    let contract = windows_contract();
-    let dns = |source: &str| {
-        check(
-            &contract,
-            WINDOWS,
-            "src/windows_dns.rs",
-            source,
-            "windows-dns",
-        )
-    };
-    assert_eq!(dns(WINDOWS_DNS), [] as [String; 0]);
-    let cases = [
+/// Each impl, read and link departure planted in `WINDOWS_DNS`: its name,
+/// the source and a phrase the problems must include.
+fn identity_departures() -> Vec<(&'static str, String, &'static str)> {
+    vec![
         (
             "an impl for another type",
             planted(
@@ -434,7 +431,65 @@ fn unsafe_impls_reads_and_links_are_bound_by_their_identity() {
             planted(WINDOWS_DNS, "kind = \"raw-dylib\"", "kind = \"dylib\""),
             "where the row gives `items(raw_dylib(\"Dnsapi.dll\"))`",
         ),
-    ];
+        (
+            "the required link missing",
+            planted(
+                WINDOWS_DNS,
+                "#[link(name = \"Dnsapi.dll\", kind = \"raw-dylib\")]\n",
+                "",
+            ),
+            "has an extern block linked as None, where the row gives \
+             `items(raw_dylib(\"Dnsapi.dll\"))`",
+        ),
+        (
+            "an impl of a prelude trait a glob may shadow",
+            planted(
+                WINDOWS_DNS,
+                "use core::ptr;\n",
+                "use core::ptr;\nuse other::*;\n",
+            ),
+            "holds an unsafe impl of `Send` for `QueryBlock`, which no term of the row allows",
+        ),
+        (
+            "a second read",
+            planted(
+                WINDOWS_DNS,
+                "let byte = unsafe { ptr::read_unaligned(at) };\n",
+                "let byte = unsafe { ptr::read_unaligned(at) };\n\
+                 #[expect(unsafe_code, reason = \"windows-dns\")]\n\
+                 let other = unsafe { ptr::read_unaligned(next) };\n",
+            ),
+            "holds 2 read blocks of `core::ptr::read_unaligned` where the row requires 1",
+        ),
+        (
+            "a second impl of one identity",
+            planted(
+                WINDOWS_DNS,
+                "unsafe impl Sync for QueryBlock {}\n",
+                "unsafe impl Sync for QueryBlock {}\n\
+                 #[expect(unsafe_code, reason = \"windows-dns\")]\n\
+                 unsafe impl Sync for QueryBlock {}\n",
+            ),
+            "holds 2 unsafe impls of `core::marker::Sync for crate::windows_dns::QueryBlock` \
+             where the row requires 1",
+        ),
+    ]
+}
+
+#[test]
+fn unsafe_impls_reads_and_links_are_bound_by_their_identity() {
+    let contract = windows_contract();
+    let dns = |source: &str| {
+        check(
+            &contract,
+            WINDOWS,
+            "src/windows_dns.rs",
+            source,
+            "windows-dns",
+        )
+    };
+    assert_eq!(dns(WINDOWS_DNS), [] as [String; 0]);
+    let cases = identity_departures();
     for (name, source, expected) in cases {
         let found = dns(&source);
         assert!(
@@ -693,4 +748,25 @@ fn origins_this_check_cannot_establish_fail_on_an_implemented_row() {
         "{found:#?}"
     );
     assert_eq!(found.len(), 5, "{found:#?}");
+}
+
+#[test]
+fn a_declaration_the_row_makes_safe_must_be_declared_safe() {
+    let contract = adr_contract("darwin-clock");
+    let source = "#[expect(unsafe_code, reason = \"darwin-clock\")]\n\
+         unsafe extern \"C\" { safe fn clock_gettime_nsec_np(id: c_uint) -> u64; }\n";
+    let clock = |source: &str| {
+        check(
+            &contract,
+            MACOS,
+            "src/darwin_clock.rs",
+            source,
+            "darwin-clock",
+        )
+    };
+    assert_eq!(clock(source), [] as [String; 0]);
+    assert_eq!(
+        clock(&planted(source, "safe fn", "fn")),
+        ["declares `clock_gettime_nsec_np` unsafe, where the row declares it safe"]
+    );
 }

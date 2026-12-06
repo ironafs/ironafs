@@ -22,7 +22,7 @@ use crate::os::contract::Contract;
 use crate::os::gaps;
 use crate::os::inventory::{self, Block, BlockKind, Code, ExternBlock, Inventory, Row, Status};
 use crate::os::resolve::Modules;
-use crate::os::scan::{self, ExternItem, SiteKind, place_of};
+use crate::os::scan::{self, ExternItem, SiteKind};
 use crate::os::{CrateFile, Violation, compare};
 use crate::rust_source::tokens_with_strings;
 
@@ -240,13 +240,7 @@ pub(crate) fn record_of(row: &str, code: &Code, files: &[CrateFile]) -> Code {
                 operation,
                 arguments,
             } => blocks.push(Block {
-                kind: if operation.ends_with("from_raw_fd") {
-                    BlockKind::Adopt
-                } else if operation.ends_with("write_volatile") {
-                    BlockKind::Write
-                } else {
-                    BlockKind::Call
-                },
+                kind: BlockKind::of(operation),
                 operation: operation.clone(),
                 arguments: arguments.clone(),
             }),
@@ -318,17 +312,28 @@ fn other_target(
     {
         row.status.insert(DARWIN.to_owned(), Status::Implemented);
     }
-    let found: Vec<Violation> = compare(&changed, &files, &compiled)
-        .into_iter()
+    let found: Vec<Violation> = compare(&changed, &files, &compiled);
+    // Every violation is this row's on Darwin: nothing else is changed.
+    let elsewhere: Vec<String> = found
+        .iter()
         .filter(
-            |violation| matches!(violation, Violation::Binding { target, .. } if target == DARWIN),
+            |violation| !matches!(violation, Violation::Binding { target, id, .. } if target == DARWIN && id == "unix-nodump"),
         )
+        .map(ToString::to_string)
         .collect();
+    if !elsewhere.is_empty() {
+        return Err(Error::self_test(CHECK, NAME, elsewhere));
+    }
     let problems = clause_problems(NAME, "unix-nodump", found)?;
     expect(
         NAME,
         &problems,
         "declares `prctl`, which the row does not allow here",
+    )?;
+    expect(
+        NAME,
+        &problems,
+        "holds 2 call blocks of `prctl`, which the row does not count here",
     )
 }
 
@@ -361,14 +366,24 @@ fn unreadable(adr: &str, inventory: &Inventory) -> Result<String, Error> {
     const NAME: &str = "a row text the check cannot read";
     const FROM: &str = "| `items(C, safe)` | `none()` | `none` |";
     const TO: &str = "| `items(C, safe)` | `calls(clock_gettime_nsec_np, 1)` | `none` |";
-    if !adr.contains(FROM) {
+    // Only `darwin-clock`'s line changes, in the ADR as in the copy.
+    let mut changed_adr = String::new();
+    let mut planted = 0;
+    for line in adr.split_inclusive('\n') {
+        if line.contains("| `darwin-clock` |") && line.contains(FROM) {
+            changed_adr.push_str(&line.replacen(FROM, TO, 1));
+            planted += 1;
+        } else {
+            changed_adr.push_str(line);
+        }
+    }
+    if planted != 1 {
         return Err(Error::self_test(
             CHECK,
             NAME,
-            vec![format!("not in the ADR: {FROM}")],
+            vec![format!("not in darwin-clock's row of the ADR: {FROM}")],
         ));
     }
-    let changed_adr = adr.replacen(FROM, TO, 1);
     let mut changed = inventory.clone();
     for row in changed
         .rows
@@ -380,6 +395,16 @@ fn unreadable(adr: &str, inventory: &Inventory) -> Result<String, Error> {
         }
     }
     let problems = inventory::problems(&changed, &changed_adr);
+    // The copy and the ADR change alike, so the unreadable clause is the
+    // only problem.
+    let other: Vec<String> = problems
+        .iter()
+        .filter(|problem| !problem.contains("`calls` is no clause of the Site counts column"))
+        .cloned()
+        .collect();
+    if !other.is_empty() {
+        return Err(Error::self_test(CHECK, NAME, other));
+    }
     expect(
         NAME,
         &problems,
@@ -489,6 +514,17 @@ pub(crate) fn fixture(
     files: &[(&str, &str)],
     plants: &[FixturePlant],
 ) -> Result<Vec<CrateFile>, Error> {
+    // Every plant names one of the fixture's files: one naming none
+    // would plant nothing and leave its case passing for another reason.
+    for (file, from, _) in plants {
+        if !files.iter().any(|(_, path)| path == file) {
+            return Err(Error::self_test(
+                CHECK,
+                "a fixture plant",
+                vec![format!("names no file of the fixture: {file}: {from}")],
+            ));
+        }
+    }
     let mut found = Vec::new();
     for (name, path) in files {
         let source = root
@@ -509,24 +545,16 @@ pub(crate) fn fixture(
                 text = text.replacen(from, to, 1);
             }
         }
-        let path = PathBuf::from(path);
-        let tokens = tokens_with_strings(&text).map_err(|error| {
+        found.push(CrateFile::read(PathBuf::from(path), text).map_err(|error| {
             Error::self_test(CHECK, "reading a fixture", vec![error.to_string()])
-        })?;
-        let scan = scan::scan(&tokens, place_of(&path));
-        found.push(CrateFile { path, text, scan });
+        })?);
     }
     Ok(found)
 }
 
 /// Row 23's five cells as the ADR at `root` writes them.
 pub(crate) fn adr_cells(root: &Path) -> Result<[String; 5], Error> {
-    let path = root.join(inventory::ADR);
-    let adr = std::fs::read_to_string(&path).map_err(Error::path_io("read ADR", &path))?;
-    inventory::adr_rows(&adr)
-        .into_iter()
-        .find(|row| row.id == "linux-rtnetlink")
-        .map(|row| row.columns)
+    inventory::adr_row_cells(root, "linux-rtnetlink")?
         .ok_or_else(|| Error::self_test(CHECK, "row 23", vec!["not in the ADR".to_owned()]))
 }
 
@@ -534,13 +562,25 @@ pub(crate) fn adr_cells(root: &Path) -> Result<[String; 5], Error> {
 /// settled (no `pending`; the bound socket's groups zero or the exact
 /// union).
 pub(crate) fn settled_cells(root: &Path) -> Result<[String; 5], Error> {
+    const PENDING: &str = ", `pending(netlink_group_set)`";
+    const BIND: &str = "`pointee(bind, 1, fields(nl_family, AF_NETLINK))`";
     let [targets, foreign, link, declared, counts] = adr_cells(root)?;
+    // Both anchors must be in the row: a reworded row would otherwise
+    // leave the fixture contract unsettled without a word.
+    if !targets.contains(PENDING) || !foreign.contains(BIND) {
+        return Err(Error::self_test(
+            CHECK,
+            "row 23's settled contract",
+            vec![format!("the row no longer holds `{PENDING}` and `{BIND}`")],
+        ));
+    }
     Ok([
-        targets.replace(", `pending(netlink_group_set)`", ""),
-        foreign.replace(
-            "`pointee(bind, 1, fields(nl_family, AF_NETLINK))`",
+        targets.replacen(PENDING, "", 1),
+        foreign.replacen(
+            BIND,
             "`pointee(bind, 1, fields(nl_family, AF_NETLINK, nl_groups, one_of(0, bits(RTMGRP_LINK, \
              RTMGRP_IPV4_IFADDR))))`",
+            1,
         ),
         link,
         declared,
@@ -554,20 +594,7 @@ pub(crate) fn row23_problems(
     cells: [String; 5],
     files: &[CrateFile],
 ) -> Result<Vec<String>, Error> {
-    let empty = Code {
-        module: "linux_rtnetlink".to_owned(),
-        headers: Vec::new(),
-        defines: Vec::new(),
-        expressions: Vec::new(),
-        qualified: Vec::new(),
-        extern_blocks: Vec::new(),
-        blocks: Vec::new(),
-        impls: Vec::new(),
-        structs: Vec::new(),
-        constants: Vec::new(),
-        aliases: Vec::new(),
-        stand_in: None,
-    };
+    let empty = empty_code("linux_rtnetlink");
     let inventory = Inventory {
         rows: vec![Row {
             number: "23".to_owned(),
@@ -591,6 +618,36 @@ pub(crate) fn row23_problems(
         .collect())
 }
 
+/// A code record of `module` that records nothing yet: what `record_of`
+/// fills from a fixture's sites.
+pub(crate) fn empty_code(module: &str) -> Code {
+    Code {
+        module: module.to_owned(),
+        headers: Vec::new(),
+        defines: Vec::new(),
+        expressions: Vec::new(),
+        qualified: Vec::new(),
+        extern_blocks: Vec::new(),
+        blocks: Vec::new(),
+        impls: Vec::new(),
+        structs: Vec::new(),
+        constants: Vec::new(),
+        aliases: Vec::new(),
+        stand_in: None,
+    }
+}
+
+/// What row 23 as it stood at `bcd0495` must fail with under the amended
+/// row: both missing calls, their counts, and both `MSG_DONTWAIT` flags.
+pub(crate) const HISTORICAL_MISSES: &[&str] = &[
+    "does not declare `eventfd`, which the row requires here",
+    "does not declare `poll`, which the row requires here",
+    "holds 0 call blocks of `eventfd` where the row requires 1",
+    "holds 0 call blocks of `poll` where the row requires 1",
+    "does not meet `arg(sendto, 3, eq(MSG_DONTWAIT))`",
+    "does not meet `arg(recvmsg, 2, eq(MSG_DONTWAIT))`",
+];
+
 /// The settled fixture's clause problems with `plants`.
 pub(crate) fn settled(root: &Path, plants: &[FixturePlant]) -> Result<Vec<String>, Error> {
     let files = fixture(root, "rtnetlink-settled", SETTLED, plants)?;
@@ -599,7 +656,7 @@ pub(crate) fn settled(root: &Path, plants: &[FixturePlant]) -> Result<Vec<String
 
 /// Criterion 3: row 23 as it stood at `bcd0495`, held to the amended row,
 /// fails naming the two missing calls, the count and both flags.
-fn historical(root: &Path) -> Result<String, Error> {
+pub(crate) fn historical(root: &Path) -> Result<String, Error> {
     const NAME: &str = "row 23 as it stood at bcd0495";
     let files = fixture(root, "rtnetlink-bcd0495", HISTORICAL, &[])?;
     let problems = row23_problems(adr_cells(root)?, &files)?;
@@ -611,14 +668,7 @@ fn historical(root: &Path) -> Result<String, Error> {
             clean,
         ));
     }
-    for expected in [
-        "does not declare `eventfd`, which the row requires here",
-        "does not declare `poll`, which the row requires here",
-        "holds 0 call blocks of `eventfd` where the row requires 1",
-        "holds 0 call blocks of `poll` where the row requires 1",
-        "does not meet `arg(sendto, 3, eq(MSG_DONTWAIT))`",
-        "does not meet `arg(recvmsg, 2, eq(MSG_DONTWAIT))`",
-    ] {
+    for expected in HISTORICAL_MISSES {
         expect(NAME, &problems, expected)?;
     }
     Ok("missing eventfd and poll, their call counts, and both MSG_DONTWAIT flags".to_owned())

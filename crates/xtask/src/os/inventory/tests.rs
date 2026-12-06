@@ -588,3 +588,19 @@ fn a_misordered_row_does_not_get_compared_to_the_wrong_approved_headers() {
     assert!(found[0].contains("row 2 (darwin-clock) differs from the ADR's row 1"));
     assert!(found[1].contains("row 1 (linux-clock) differs from the ADR's row 2"));
 }
+
+#[test]
+fn a_block_s_kind_comes_from_the_copy_s_own_lists() {
+    use super::BlockKind;
+    assert_eq!(BlockKind::of("core::ptr::write_volatile"), BlockKind::Write);
+    assert_eq!(BlockKind::of("core::ptr::read_unaligned"), BlockKind::Read);
+    assert_eq!(BlockKind::of("OwnedFd::from_raw_fd"), BlockKind::Adopt);
+    assert_eq!(
+        BlockKind::of("OwnedHandle::from_raw_handle"),
+        BlockKind::Adopt
+    );
+    assert_eq!(BlockKind::of("Arc::from_raw"), BlockKind::Adopt);
+    assert_eq!(BlockKind::of("abi::syscall"), BlockKind::Call);
+    // A same-named write elsewhere is no write.
+    assert_eq!(BlockKind::of("shadow::write_volatile"), BlockKind::Call);
+}

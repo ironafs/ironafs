@@ -136,6 +136,17 @@ pub(crate) struct CrateFile {
     pub(crate) scan: Scan,
 }
 
+impl CrateFile {
+    /// The file at `path` (relative to the crate) holding `text`, read as
+    /// the check reads every file of the crate: tokens, then sites by the
+    /// place its path gives it.
+    pub(crate) fn read(path: PathBuf, text: String) -> Result<Self, rust_source::LexError> {
+        let tokens = rust_source::tokens_with_strings(&text)?;
+        let scan = scan::scan(&tokens, scan::place_of(&path));
+        Ok(Self { path, text, scan })
+    }
+}
+
 /// One broken rule.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Violation {
@@ -812,11 +823,8 @@ pub(crate) fn crate_files(crate_dir: &Path) -> Result<(Vec<CrateFile>, Vec<Viola
     {
         let path = file.strip_prefix(crate_dir).unwrap_or(&file).to_path_buf();
         let text = fs::read_to_string(&file).map_err(Error::path_io("read source file", &file))?;
-        match rust_source::tokens_with_strings(&text) {
-            Ok(tokens) => {
-                let scan = scan::scan(&tokens, scan::place_of(&path));
-                files.push(CrateFile { path, text, scan });
-            }
+        match CrateFile::read(path.clone(), text) {
+            Ok(file) => files.push(file),
             Err(error) => violations.push(Violation::Unreadable {
                 file: path,
                 error: error.to_string(),

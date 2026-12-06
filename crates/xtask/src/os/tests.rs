@@ -356,12 +356,9 @@ fn musl_key_uses_exempts_only_the_crate_root_guard() {
 #[test]
 fn compare_binds_an_implemented_row_s_code_to_its_clauses() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let adr = std::fs::read_to_string(root.join("docs/adr/0005-ironafs-os.md")).unwrap();
-    let columns = super::inventory::adr_rows(&adr)
-        .into_iter()
-        .find(|row| row.id == "linux-clock")
+    let columns = super::inventory::adr_row_cells(&root, "linux-clock")
         .unwrap()
-        .columns;
+        .unwrap();
     let swapped = CLOCK.replace("clock_gettime", "clock_settime");
     let mut code = clock_code();
     for item in code

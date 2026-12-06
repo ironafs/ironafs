@@ -188,11 +188,16 @@ const CASES: &[Case] = &[
              }\n",
             "",
         )],
-        expect: &[|found| {
-            matches!(found, Violation::Binding { id, what, .. }
-                if id == "linux-random"
-                    && (what.contains("at_least(0)") || what.contains("at_most(256)")))
-        }],
+        expect: &[
+            |found| {
+                matches!(found, Violation::Binding { id, what, .. }
+                    if id == "linux-random" && what.contains("at_least(0)"))
+            },
+            |found| {
+                matches!(found, Violation::Binding { id, what, .. }
+                    if id == "linux-random" && what.contains("at_most(256)"))
+            },
+        ],
     },
     Case {
         name: "the linux-dontdump length refusal removed",
@@ -754,15 +759,20 @@ fn paired_write_case(
     }
 }
 
-/// Whether `found` is non-empty and every violation is a binding of row
-/// `id` to its clauses, each naming the planted `added` or the required
-/// `missing`: the code and the copy agree, so only the binding catches it.
+/// Whether every violation in `found` is a binding of row `id` to its
+/// clauses naming the planted `added` or the required `missing`, and both
+/// are named: the code and the copy agree, so only the binding catches it,
+/// both ways.
 fn bound_only(found: &[Violation], id: &str, added: &str, missing: &str) -> bool {
-    !found.is_empty()
-        && found.iter().all(|violation| {
-            matches!(violation, Violation::Binding { id: row, what, .. }
-                if row == id && (what.contains(added) || what.contains(missing)))
-        })
+    let binding = |violation: &Violation, name: &str| {
+        matches!(violation, Violation::Binding { id: row, what, .. }
+            if row == id && what.contains(name))
+    };
+    found
+        .iter()
+        .all(|violation| binding(violation, added) || binding(violation, missing))
+        && found.iter().any(|violation| binding(violation, added))
+        && found.iter().any(|violation| binding(violation, missing))
 }
 
 /// A change made to the code and to `sites.json` alike, so the two agree:
@@ -1524,15 +1534,9 @@ fn planted_files(
     }
     let mut files = Vec::new();
     for (path, text) in texts {
-        let tokens = tokens_with_strings(&text).map_err(|error| {
+        files.push(CrateFile::read(path, text).map_err(|error| {
             Error::self_test(CHECK, "reading a planted file", vec![error.to_string()])
-        })?;
-        let place = scan::place_of(&path);
-        files.push(CrateFile {
-            path,
-            scan: scan::scan(&tokens, place),
-            text,
-        });
+        })?);
     }
     Ok((files, compiled))
 }

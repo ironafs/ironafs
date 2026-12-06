@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::binding::Observed;
 use super::super::contract::Contract;
-use super::super::inventory::adr_rows;
+use super::super::inventory::adr_row_cells;
 use super::super::resolve::Modules;
 use super::super::scan::{Place as FilePlace, Scan, scan};
 use super::{Program, Unit, problems};
@@ -19,9 +19,7 @@ pub(super) const LINUX: &str = "x86_64-unknown-linux-gnu";
 
 pub(super) fn adr_contract(id: &str) -> Contract {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let adr = std::fs::read_to_string(root.join("docs/adr/0005-ironafs-os.md")).unwrap();
-    let row = adr_rows(&adr).into_iter().find(|row| row.id == id).unwrap();
-    Contract::read(&row.columns).unwrap()
+    Contract::read(&adr_row_cells(&root, id).unwrap().unwrap()).unwrap()
 }
 
 /// The problems the proofs find for row `id` in `files` (path, source).

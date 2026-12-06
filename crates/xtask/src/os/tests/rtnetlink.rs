@@ -9,9 +9,10 @@
 
 use std::path::{Path, PathBuf};
 
-use super::super::inventory::{Status, parse, problems};
+use super::super::inventory::{ADR, Status, parse, problems};
 use super::super::self_test::clauses::{
-    FixturePlant, HISTORICAL, SETTLED, adr_cells, fixture, record_of, row23_problems,
+    FixturePlant, HISTORICAL, SETTLED, adr_cells, empty_code, fixture, historical, record_of,
+    row23_problems,
 };
 
 fn root() -> PathBuf {
@@ -34,7 +35,7 @@ fn a_conforming_route_monitor_meets_the_settled_row() {
 #[test]
 fn the_real_adr_s_pending_group_set_refuses_the_same_source() {
     let files = fixture(&root(), "rtnetlink-settled", SETTLED, &[]).unwrap();
-    let adr = repository("docs/adr/0005-ironafs-os.md");
+    let adr = repository(ADR);
     let mut inventory = parse(&repository("crates/ironafs-os/sites.json")).unwrap();
     let row = inventory
         .rows
@@ -44,14 +45,7 @@ fn the_real_adr_s_pending_group_set_refuses_the_same_source() {
     for status in row.status.values_mut() {
         *status = Status::Implemented;
     }
-    let mut code = inventory
-        .rows
-        .iter()
-        .find(|row| row.id == "linux-clock")
-        .and_then(|row| row.code.clone())
-        .unwrap();
-    "linux_rtnetlink".clone_into(&mut code.module);
-    code.headers.clear();
+    let code = empty_code("linux_rtnetlink");
     let row = inventory
         .rows
         .iter_mut()
@@ -192,21 +186,10 @@ fn each_departure_from_the_settled_row_is_named() {
 
 #[test]
 fn the_historical_route_monitor_misses_two_calls_and_both_flags() {
+    // The misses themselves are the self-test's case, run here as is.
+    historical(&root()).unwrap();
     let files = fixture(&root(), "rtnetlink-bcd0495", HISTORICAL, &[]).unwrap();
     let found = row23_problems(adr_cells(&root()).unwrap(), &files).unwrap();
-    for expected in [
-        "does not declare `eventfd`, which the row requires here",
-        "does not declare `poll`, which the row requires here",
-        "holds 0 call blocks of `eventfd` where the row requires 1",
-        "holds 0 call blocks of `poll` where the row requires 1",
-        "does not meet `arg(sendto, 3, eq(MSG_DONTWAIT))`",
-        "does not meet `arg(recvmsg, 2, eq(MSG_DONTWAIT))`",
-    ] {
-        assert!(
-            found.iter().any(|problem| problem.contains(expected)),
-            "{expected}: {found:#?}"
-        );
-    }
     let flags: Vec<&String> = found
         .iter()
         .filter(|problem| problem.contains("eq(MSG_DONTWAIT))` at line"))
@@ -218,4 +201,10 @@ fn the_historical_route_monitor_misses_two_calls_and_both_flags() {
             .all(|problem| problem.ends_with("the operand is 0")),
         "{flags:#?}"
     );
+}
+
+#[test]
+fn a_fixture_plant_that_names_no_file_fails() {
+    let plants: &[FixturePlant] = &[("linux_rtnetlink/missing.rs", "poll", "pol")];
+    assert!(fixture(&root(), "rtnetlink-settled", SETTLED, plants).is_err());
 }

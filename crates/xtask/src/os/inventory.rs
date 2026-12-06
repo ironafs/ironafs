@@ -18,10 +18,12 @@
 //! impl`s. `check-os` holds the code to exactly that.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use super::contract::Contract;
 use super::scan::ExternItem;
 use super::{ALLOWLIST, MUSL_GNU};
+use crate::Error;
 use crate::json::{self, Value};
 
 #[cfg(test)]
@@ -53,6 +55,23 @@ pub(crate) enum BlockKind {
     Adopt,
     /// One volatile write of a zero byte.
     Write,
+}
+
+impl BlockKind {
+    /// The kind of a block that calls `operation`, by the same lists the
+    /// copy's own check reads: a write, a read, an adoption, else a call.
+    pub(crate) fn of(operation: &str) -> Self {
+        let callee = operation.rsplit("::").next().unwrap_or_default();
+        if WRITES.contains(&operation) {
+            Self::Write
+        } else if READS.contains(&callee) {
+            Self::Read
+        } else if ADOPTIONS.contains(&callee) {
+            Self::Adopt
+        } else {
+            Self::Call
+        }
+    }
 }
 
 /// Operations each kind other than a call may name.
@@ -533,6 +552,21 @@ fn parse_stand_in(code: &Value) -> Result<Option<StandIn>, String> {
 /// The rows of the ADR's table: the lines starting `| <number> |` in the
 /// section that holds it, split at each `|` not escaped as `\|`, with the
 /// escapes kept as written.
+/// The five clause cells of row `id` of the ADR in the repository at
+/// `root`, or `None` if the ADR has no such row.
+///
+/// # Errors
+///
+/// Returns an error if the ADR cannot be read.
+pub(crate) fn adr_row_cells(root: &Path, id: &str) -> Result<Option<[String; 5]>, Error> {
+    let path = root.join(ADR);
+    let adr = std::fs::read_to_string(&path).map_err(Error::path_io("read ADR", &path))?;
+    Ok(adr_rows(&adr)
+        .into_iter()
+        .find(|row| row.id == id)
+        .map(|row| row.columns))
+}
+
 pub(crate) fn adr_rows(text: &str) -> Vec<AdrRow> {
     let mut rows = Vec::new();
     let mut inside = false;
