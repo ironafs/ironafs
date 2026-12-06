@@ -14,9 +14,11 @@ const INVENTORY_LIMIT: usize = 100_000;
 const NAME_BYTES_LIMIT: usize = 16 << 20;
 const SELECTED_LIMIT: u64 = 64 << 20;
 const FILE_LIMIT: u64 = 16 << 20;
+const OCI_BLOBS: &str = "blobs/sha256/";
 const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 const STATUS: &str = "var/lib/dpkg/status";
 const POLICY: &str = "usr/sbin/policy-rc.d";
+const KEYRINGS: &str = "usr/share/keyrings";
 const EMPTY: &[&str] = &[
     "etc/apt/sources.list",
     "etc/apt/sources.list.d",
@@ -53,7 +55,7 @@ fn selected(path: &str) -> bool {
     path == STATUS
         || path == POLICY
         || within(path, "etc/apt")
-        || within(path, "usr/share/keyrings")
+        || within(path, KEYRINGS)
         || EMPTY.iter().chain(ABSENT).any(|dir| within(path, dir))
 }
 
@@ -61,7 +63,7 @@ fn ancestor(path: &str) -> bool {
     EMPTY
         .iter()
         .chain(ABSENT)
-        .chain(&[STATUS, POLICY, "etc/apt", "usr/share/keyrings"])
+        .chain(&[STATUS, POLICY, "etc/apt", KEYRINGS])
         .any(|parent| within(parent, path))
 }
 
@@ -70,6 +72,7 @@ struct Entry {
     kind: u8,
     mode: u64,
     bytes: Vec<u8>,
+    link: Option<String>,
 }
 
 impl Entry {
@@ -202,6 +205,22 @@ fn tar_header(header: &[u8]) -> io::Result<(&[u8], u8, u64)> {
     Ok((magic, kind, size))
 }
 
+fn tar_path(header: &[u8], magic: &[u8], extended: Option<String>) -> io::Result<String> {
+    let name = field(header.get(..100).ok_or_else(bad)?)?;
+    let prefix = if magic == b"ustar\0" {
+        field(header.get(345..500).ok_or_else(bad)?)?
+    } else {
+        ""
+    };
+    Ok(extended.unwrap_or_else(|| {
+        if prefix.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{prefix}/{name}")
+        }
+    }))
+}
+
 fn end_records(read: &mut impl Read) -> io::Result<()> {
     let mut second = [0; 512];
     read.read_exact(&mut second)?;
@@ -238,6 +257,38 @@ fn require_ancestors(
                 return Err(bad());
             }
             part = parent;
+        }
+    }
+    Ok(())
+}
+
+fn keyring_link(path: &str, header: &[u8], target: Option<String>) -> io::Result<String> {
+    if !path
+        .rsplit_once('/')
+        .is_some_and(|(parent, _)| within(parent, KEYRINGS))
+    {
+        return Err(bad());
+    }
+    let target = match target {
+        Some(target) => target,
+        None => field(header.get(157..257).ok_or_else(bad)?)?.to_owned(),
+    };
+    if matches!(target.as_str(), "" | "." | "..") || target.contains(['/', '\0']) {
+        return Err(bad());
+    }
+    Ok(target)
+}
+
+fn require_link_targets(entries: &BTreeMap<String, Entry>) -> io::Result<()> {
+    for (path, entry) in entries {
+        if let Some(target) = &entry.link {
+            let (parent, _) = path.rsplit_once('/').ok_or_else(bad)?;
+            if entries
+                .get(&format!("{parent}/{target}"))
+                .is_none_or(|entry| entry.kind != b'0')
+            {
+                return Err(bad());
+            }
         }
     }
     Ok(())
@@ -282,19 +333,7 @@ fn inventory(
         if !matches!(kind, 0 | b'0'..=b'6') {
             return Err(bad());
         }
-        let name = field(header.get(..100).ok_or_else(bad)?)?;
-        let prefix = if magic == b"ustar\0" {
-            field(header.get(345..500).ok_or_else(bad)?)?
-        } else {
-            ""
-        };
-        let path = ext.path.take().unwrap_or_else(|| {
-            if prefix.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{prefix}/{name}")
-            }
-        });
+        let path = tar_path(&header, magic, ext.path.take())?;
         let path = archive_path(&path)?;
         name_bytes = name_bytes.checked_sub(path.len()).ok_or_else(bad)?;
         if !names.insert(path.to_owned()) {
@@ -315,21 +354,30 @@ fn inventory(
         let keep = is_selected(path, Some(size));
         if keep || is_ancestor(path) {
             if (is_ancestor(path) && !keep && kind != b'5')
-                || !matches!(kind, 0 | b'0' | b'5')
+                || !matches!(kind, 0 | b'0' | b'2' | b'5')
                 || size > FILE_LIMIT
-                || (kind == b'5' && size != 0)
+                || (matches!(kind, b'2' | b'5') && size != 0)
             {
                 return Err(bad());
             }
             remaining = remaining.checked_sub(size).ok_or_else(bad)?;
             let mode = octal(header.get(100..108).ok_or_else(bad)?)?;
+            let link = if kind == b'2' {
+                let target = keyring_link(path, &header, link)?;
+                name_bytes = name_bytes.checked_sub(target.len()).ok_or_else(bad)?;
+                Some(target)
+            } else {
+                None
+            };
             let bytes = archive_bytes(&mut read, size)?;
             out.entries.insert(
                 path.to_owned(),
                 Entry {
                     kind: if kind == 0 { b'0' } else { kind },
-                    mode,
+                    // Keyring links are compared by path and target.
+                    mode: if kind == b'2' { 0 } else { mode },
                     bytes,
+                    link,
                 },
             );
         } else {
@@ -343,6 +391,7 @@ fn inventory(
         return Err(bad());
     }
     require_ancestors(&out.entries, &is_selected, is_ancestor)?;
+    require_link_targets(&out.entries)?;
     Ok(out)
 }
 
@@ -377,7 +426,7 @@ fn stream<R: Run>(
 }
 
 fn config_path(path: &str, id: &str) -> bool {
-    path.strip_suffix(".json") == Some(id) || path.strip_prefix("blobs/sha256/") == Some(id)
+    path.strip_suffix(".json") == Some(id) || path.strip_prefix(OCI_BLOBS) == Some(id)
 }
 
 fn offline_config(value: &json::Value, arch: Arch, base: &Base) -> bool {
@@ -405,11 +454,48 @@ fn offline_config(value: &json::Value, arch: Arch, base: &Base) -> bool {
             })
 }
 
+fn descriptor_digest(value: &json::Value) -> Option<Digest> {
+    Digest::parse_hex(value.get("digest")?.as_str()?.strip_prefix("sha256:")?)
+}
+
+fn oci_blob(entries: &BTreeMap<String, Entry>, digest: Digest) -> Option<&Entry> {
+    entries
+        .get(&format!("{OCI_BLOBS}{digest}"))
+        .filter(|entry| entry.kind == b'0')
+}
+
+fn verified_manifest_config(
+    run: &mut impl Run,
+    blob: &Entry,
+    digest: Digest,
+    verifier: &str,
+) -> Result<Option<Digest>, Failure> {
+    if measure_bytes(run, "hash offline image manifest", verifier, &blob.bytes)? != digest {
+        return Ok(None);
+    }
+    let Some(manifest) = blob.json() else {
+        return Ok(None);
+    };
+    if !matches!(manifest.get("schemaVersion"), Some(json::Value::Number(version)) if version == "2")
+        || manifest
+            .get("mediaType")
+            .is_some_and(|value| value.as_str() != Some(OCI_MANIFEST))
+        || manifest
+            .get("layers")
+            .and_then(json::Value::as_array)
+            .is_none()
+    {
+        return Ok(None);
+    }
+    Ok(manifest.get("config").and_then(descriptor_digest))
+}
+
 fn oci_index_platform(
     run: &mut impl Run,
     entries: &BTreeMap<String, Entry>,
     arch: Arch,
-    id: &str,
+    config_digest: Digest,
+    manifest_digest: Option<Digest>,
     verifier: &str,
 ) -> Result<Option<&'static str>, Failure> {
     let index = entries.get("index.json").and_then(Entry::json);
@@ -420,54 +506,36 @@ fn oci_index_platform(
     else {
         return Ok(None);
     };
-    if let Some(platform) = descriptor.get("platform") {
-        let matches = platform.get("os").and_then(json::Value::as_str) == Some("linux")
-            && platform.get("architecture").and_then(json::Value::as_str) == Some(arch.debian());
-        return Ok(matches.then_some("descriptor"));
-    }
-
-    let Some(digest) = descriptor
-        .get("digest")
-        .and_then(json::Value::as_str)
-        .and_then(|text| text.strip_prefix("sha256:"))
-        .and_then(Digest::parse_hex)
-    else {
+    let basis = if let Some(platform) = descriptor.get("platform") {
+        if platform.get("os").and_then(json::Value::as_str) != Some("linux")
+            || platform.get("architecture").and_then(json::Value::as_str) != Some(arch.debian())
+        {
+            return Ok(None);
+        }
+        "descriptor"
+    } else {
+        "manifest-config"
+    };
+    let Some(digest) = descriptor_digest(descriptor) else {
         return Ok(None);
     };
-    let Some(blob) = entries
-        .get(&format!("blobs/sha256/{digest}"))
-        .filter(|entry| entry.kind == b'0')
-    else {
+    let Some(blob) = oci_blob(entries, digest) else {
         return Ok(None);
     };
-    if descriptor
-        .get("mediaType")
-        .is_some_and(|value| value.as_str() != Some(OCI_MANIFEST))
+    if manifest_digest.is_some_and(|expected| expected != digest)
+        || descriptor
+            .get("mediaType")
+            .is_some_and(|value| value.as_str() != Some(OCI_MANIFEST))
         || descriptor.get("size").is_some_and(|value| {
             !matches!(value, json::Value::Number(size) if size.parse::<usize>() == Ok(blob.bytes.len()))
         })
-        || measure_bytes(run, "hash offline image manifest", verifier, &blob.bytes)? != digest
     {
         return Ok(None);
     }
-    let Some(manifest) = blob.json() else {
-        return Ok(None);
-    };
-    let matches = matches!(manifest.get("schemaVersion"), Some(json::Value::Number(version)) if version == "2")
-        && manifest
-            .get("mediaType")
-            .is_none_or(|value| value.as_str() == Some(OCI_MANIFEST))
-        && manifest
-            .get("layers")
-            .and_then(json::Value::as_array)
-            .is_some()
-        && manifest
-            .get("config")
-            .and_then(|config| config.get("digest"))
-            .and_then(json::Value::as_str)
-            .and_then(|text| text.strip_prefix("sha256:"))
-            == Some(id);
-    Ok(matches.then_some("manifest-config"))
+    // A manifest image ID has already had its hash and config digest verified.
+    let matches = manifest_digest.is_some()
+        || verified_manifest_config(run, blob, digest, verifier)? == Some(config_digest);
+    Ok(matches.then_some(basis))
 }
 
 pub(super) fn image_save<R: Run>(
@@ -488,7 +556,7 @@ pub(super) fn image_save<R: Run>(
                 || config_path(path, id)
                 || (size.is_none_or(|size| size <= FILE_LIMIT)
                     && path
-                        .strip_prefix("blobs/sha256/")
+                        .strip_prefix(OCI_BLOBS)
                         .and_then(Digest::parse_hex)
                         .is_some())
         },
@@ -503,17 +571,33 @@ pub(super) fn image_save<R: Run>(
     let Some([row]) = manifest.as_ref().and_then(json::Value::as_array) else {
         return Ok(Observation::Missing);
     };
-    let Some(config) = row
-        .get("Config")
-        .and_then(json::Value::as_str)
-        .filter(|path| config_path(path, id))
-        .and_then(|path| saved.entries.get(path))
-    else {
+    let Some(path) = row.get("Config").and_then(json::Value::as_str) else {
+        return Ok(Observation::Missing);
+    };
+    let Some(image_digest) = Digest::parse_hex(id) else {
+        return Ok(Observation::Missing);
+    };
+    let (config_digest, manifest_digest) = if config_path(path, id) {
+        (image_digest, None)
+    } else {
+        let Some(blob) = oci_blob(&saved.entries, image_digest) else {
+            return Ok(Observation::Missing);
+        };
+        let Some(config_digest) = verified_manifest_config(run, blob, image_digest, verifier)?
+        else {
+            return Ok(Observation::Missing);
+        };
+        if path != format!("{OCI_BLOBS}{config_digest}") {
+            return Ok(Observation::Missing);
+        }
+        (config_digest, Some(image_digest))
+    };
+    let Some(config) = saved.entries.get(path).filter(|entry| entry.kind == b'0') else {
         return Ok(Observation::Missing);
     };
     let digest = measure_bytes(run, "hash offline base config", verifier, &config.bytes)?;
     let image_config = config.json();
-    if Digest::parse_hex(id) != Some(digest)
+    if digest != config_digest
         || image_config
             .as_ref()
             .is_none_or(|value| !offline_config(value, arch, base))
@@ -524,14 +608,26 @@ pub(super) fn image_save<R: Run>(
         "image_save_platforms",
         format_args!("linux/{}", arch.debian()),
     )?;
-    if saved.entries.contains_key("oci-layout") {
-        let basis = oci_index_platform(run, &saved.entries, arch, id, verifier)?;
+    if saved.entries.contains_key("oci-layout") || saved.entries.contains_key("index.json") {
+        let basis = oci_index_platform(
+            run,
+            &saved.entries,
+            arch,
+            config_digest,
+            manifest_digest,
+            verifier,
+        )?;
         run.note("oci_index_platform_verified", basis.unwrap_or("false"))?;
         if basis.is_none() {
             return Ok(Observation::Missing);
         }
     }
-    run.note("image_id_semantics", "SHA-256 of archive config")?;
+    let semantics = if manifest_digest.is_some() {
+        "manifest"
+    } else {
+        "config"
+    };
+    run.note("image_id_semantics", semantics)?;
     run.note(
         "image_save_offline_config",
         "matches pinned platform and inspected base fields",
@@ -639,7 +735,7 @@ fn empty_or_absent(inv: &Inventory, path: &str) -> bool {
 }
 
 fn checked_apt(path: &str) -> bool {
-    (within(path, "etc/apt") || within(path, "usr/share/keyrings"))
+    (within(path, "etc/apt") || within(path, KEYRINGS))
         && !within(path, "etc/apt/sources.list")
         && !within(path, "etc/apt/sources.list.d")
 }
