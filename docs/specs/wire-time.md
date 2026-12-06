@@ -623,7 +623,7 @@ their content (ADR 0004, N5, point 2).
 | C38, point 5: tests at 2038, 2106, before 1970 and zero; simulator in 2039 and 2107 | section 10 | 10.1 to 10.5 |
 | C46, points 1 and 4: out of range; no made-up attribute | 5.1.2; section 7 | 10.5, T6 |
 | O40, point 2: converted at receipt | 5.3, point 9 | 10.5, T6 |
-| O40, point 2, as amended on 2026-11-21: a fileserver's time only from a qualified reply time field, otherwise "not measured" with no value | 5.1.1 and 5.1.2, WT5; S2, 5.7, point 1 | S2's KA16 |
+| O40, point 2, as amended on 2026-11-21: a fileserver's time only from a qualified reply time field, otherwise "not measured" with no value | 5.1.1 and 5.1.2, WT5; S2, 5.7, point 1 | S2's KA16 (not measured) and KA19 (a qualified field read and warned on) |
 | N31, points 1 and 2 | every MISSING cell; section 12 | review; the capture-backed revision (Q1) |
 
 ## 10. Tests
@@ -769,9 +769,9 @@ This specification's own choices:
 | S6 | DECISION | The volume incarnation specification, `volume-incarnation.md` (#78), draft of 2026-11-21: section 2 (point 3), 5.1.1, 5.7 (point 3) and 13 (Q2) | 5.1, 5.2 |
 | S7 | DECISION | The seams specification, `seams-and-scheduling.md` (#71), draft of 2026-11-21 (the seam types revision): 5.3, points 1 and 2 (`Stamp`, `Deadline`, `DeadlineError` and its three values, `FromAfterNow`'s rule), and 5.4 (`Reply` and its optional `first_sent`) | 2, 5.3, 5.5 |
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) row `[DES-019]`, recomputed on 2026-11-21; rows `[DES-051]` and `[DES-063]`, cited only for the reserved rows WR2 and WR4, as leads | 1, 5.2, 5.3, 10 |
-| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C3, C6, C26, C32, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O40 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N25, N31 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 5, 7, 8, 9, 11 |
+| D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; C3, C6, C26, C32, C37, C38, C46 ([part 1](../adr/0004-architecture-1-core.md)); O12, O40 ([part 3](../adr/0004-architecture-3-operations.md)); N5, N25, N31 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 5, 7, 8, 9, 11 |
 | D2 | DECISION | ADR 0006 (Rx unprotected packets), decision 2, point 1, as S4, 5.6, point 1, applies it | 5.2 |
-| D3 | DECISION | The amendment of ADR 0004 of 2026-11-21 ([overview](../adr/0004-architecture.md), "Review", its bullet "Fileserver skew only on qualified evidence") | 1, 5.1.2, 5.5 |
+| D3 | DECISION | The amendment of ADR 0004 of 2026-11-21 ([overview](../adr/0004-architecture.md), "Review", its bullet "Fileserver skew only on qualified evidence") | 1, 5.1.2, 5.5, 9, 11 |
 | D4 | DECISION | [ADR 0001](../adr/0001-licence-and-dont-copy.md), "Don't copy"; [coding standards](../coding-standards.md), rules 1 to 3, 15 and 20 | 6, 7, 10, 12 |
 | O | OWN | every point tagged `[OWN]`, and 5.3, with its reason in place | 5, 6, 7 |
 

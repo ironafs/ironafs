@@ -888,8 +888,9 @@ point 7). Then, in order; the first failure decides `[OWN]`:
      this specification names no code with another meaning. A server
      that answers the keepalive with "unknown procedure" (−455 in the
      registry's rxgen table, `[K1 errors.html: UNVERIFIED]`) never gives
-     the client trust: `afs status` shows the server in bounded
-   revalidation, and `afs diagnose` names the cause (5.9).
+     the client trust: `afs status` shows its entries in bounded
+     revalidation, and `afs diagnose` shows its failed keepalives as
+     `Aborted` with the code's value class, naming no cause (5.9).
    For a local outcome: trust is not lowered by it and `ka_failures` is
    unchanged; it is counted by kind (5.9); the connection is closed if
    Rx retired or fenced it, so the next keepalive opens a new one
@@ -1084,32 +1085,55 @@ and, once measured, the skew.
   `KeepaliveRestored` when it is raised again, at most one of each per K
   per `ka.report_interval`; one `ServerClockSkew` per 5.7, point 4. Each
   is a fixed-size record; the count of keys bounds them (C39, point 3).
+- **The revalidation mode** (O12, point 1's term) `[OWN]`: callbacks.md
+  defines no single mode, only the two branches by which an entry is
+  served (callbacks.md, 5.6, point 5: under trust, or under bounded
+  revalidation) and suspect entries (its point 4). The mode shown for a
+  server key and a set of its entries is the number of those entries in
+  each of the three, as a serve at the time of the query would place
+  them; entries in more than one (after a lowering and a later raise,
+  5.6, point 7) show each count, never one word for all.
+- **The keepalive's state is machine-wide.** Trust and its end, the
+  last keepalive reply, `ka_failures`, the last failed outcome, the
+  skew sample's age, the counters, and every K are per K, not per
+  credential context (5.6, point 4): machine-wide per-server state and
+  counters, in the administrator's projection only, in both commands
+  (O12, point 1).
 - **`afs status`** (C32, point 6; O12, point 1), per known server and
-  family, in the administrator's projection: the revalidation mode
-  (callbacks.md, 5.9), trust and its remaining time (C32, point 6's
-  state), and, as this specification's part of the last contact and
+  family. In the administrator's projection: the revalidation mode over
+  every context's entries of K; trust and its remaining time (C32, point
+  6's state); and, as this specification's part of the last contact and
   round-trip time, the age of the last keepalive reply that raised trust
-  and its round trip. It shows no skew: skew is a check of `afs
-  diagnose` (O12, point 2). The keepalive's fields are per K, not per
-  credential context (5.6, point 4), so they are machine-wide state; in
-  the user projection a server appears only as the caller's own
-  credential context observed it (O12, point 1): the revalidation mode
-  its own entries are served under.
+  and its round trip. In the user projection, per-server state only as
+  the caller's own credential context observed it (O12, point 1): the
+  callbacks that context holds, the revalidation mode over its own
+  entries, and the last contact and round-trip time of its own calls
+  (not keepalives, which belong to no context; their definition is not
+  this specification's); a K that context has not called does not
+  appear. It shows no skew in either projection: skew is a check of
+  `afs diagnose` (O12, point 2).
 - **`afs diagnose`** (O12, points 2, 4 and 5, and O40, point 2; O12,
-  point 2, and O40, point 2, as amended on 2026-11-21): per K, whether
-  keepalives earn trust, with the consecutive failures and the kind of
-  the last failed outcome (5.6, point 8), and the server's clock skew.
-  While 5.7, point 1's gate is closed, the skew is "not measured", with
-  the reason "server time not qualified", and no value, sign, age or
-  uncertainty; the `--json` form carries the state and the reason and no
-  numeric skew field. Once the gate is open: "no sample yet", with no
-  value, until K's first sample; then the last sample with its sign, age
-  and uncertainty, and whether it is in warning (5.7, point 4). In the
-  user projection, only the servers of the caller's own credential
-  context (O12, point 5). A keepalive that succeeds shows that the
-  client's own calls and their replies get through; it does not show
-  that the server's calls to the client do (callbacks.md, 10.5, TC5),
-  and the output says so.
+  point 2, and O40, point 2, as amended on 2026-11-21). In the
+  administrator's projection, per K: whether keepalives earn trust, with
+  the consecutive failures and the kind of the last failed outcome (5.6,
+  point 8; an `Aborted` outcome with its code's value class, and no
+  further meaning); and the server's clock skew. While 5.7, point 1's
+  gate is closed, the skew is "not measured", with the reason "server
+  time not qualified", and no value, sign, age or uncertainty; the
+  `--json` form carries the state and the reason and no numeric skew
+  field. Once the gate is open: "no sample yet", with no value, until
+  K's first sample; then the last sample with its sign, age and
+  uncertainty, and whether it is in warning (5.7, point 4). In the user
+  projection, `afs diagnose` contacts and reports only the cells and
+  servers of the caller's own credential context (O12, point 5), and of
+  those only the K that context has called. It shows none of the
+  keepalive's machine-wide state above; its skew check gives only its
+  result: "not measured", with the reason while the gate is closed, then
+  "no sample yet", "not above 60 seconds", or "above 60 seconds", with
+  the sign, and no value, uncertainty or age. A keepalive that succeeds
+  shows that the client's own calls and their replies get through; it
+  does not show that the server's calls to the client do (callbacks.md,
+  10.5, TC5), and the output says so.
 
 ## 6. Arithmetic
 
@@ -1170,7 +1194,8 @@ Every value read from a reply is untrusted (coding standards rule 2).
    authentication, or is down): the client never trusts it, and serves
    its data under bounded revalidation for as long as that lasts. This
    is the documented outcome, not a fault (C32, point 2): `afs status`
-   shows its revalidation mode, and `afs diagnose` its cause (5.9).
+   shows its revalidation mode, and `afs diagnose` its failed keepalives
+   and the kind of the last failed outcome, naming no cause (5.9).
 
 ## 8. Security
 
@@ -1216,7 +1241,7 @@ cannot see it (ADR 0004, O23; ADR 0006, "Context").
 | C38, points 1 to 4 | 5.8; 5.4, point 3; section 6, point 7 | the converter's tests (#82); KA19 |
 | N5, points 2 and 3: an rxnull reply is a hint, which raises no floor or pin | 5.6, point 6 (trust only, under C24, point 7); 5.7, point 5 | KA16 |
 | O12, point 2, O40, point 2, and O50, point 1, as amended on 2026-11-21: a fileserver's time only from a qualified reply time field; a warning above 60 seconds of measured absolute skew; otherwise "not measured" with no value | 5.7, points 1, 3 and 4; 5.9 | KA16, KA19 |
-| O12, points 1, 4 and 5: the keepalive's part of what `afs status` shows (revalidation mode, trust, last contact, round trip), the `--json` form, the user projection | 5.9 | KA15, KA16 |
+| O12, points 1, 4 and 5: the keepalive's part of what `afs status` and `afs diagnose` show (the revalidation mode; trust, the last keepalive reply, failures and the skew sample's age in the administrator's projection only), the `--json` form, the user projection of both commands | 5.9 | KA15, KA16, KA23 |
 | ADR 0006 D2.1 and D2.4: the keepalive's identity | 5.5, point 2; 5.6, point 4 | KA3, KA12 |
 | ADR 0006 D1.5 and D1.6: an ABORT only lowers, never advances | 5.6, points 7 and 8 | KA9 |
 
@@ -1334,14 +1359,20 @@ bounded revalidation.
   keepalive, and a network generation that flaps every second. At most
   one keepalive per K per `ka.min_gap`, the gap doubling; the identity
   pairs held by K stay within 5.2's bound.
-- **KA15 Status.** In the administrator's projection, `afs status` shows
-  for K its revalidation mode, trust and its remaining time, and the age
-  and round trip of the last reply that raised trust. It shows no skew
-  field and no "not measured" text, in the human and the `--json` forms,
-  before and after a skew sample exists. In the user projection, for a
-  caller whose context holds a promise from the server, it shows only
-  the revalidation mode that caller's entries are served under; for a
-  caller whose context has not called the server, nothing of it.
+- **KA15 Status.** Context A holds promises from server X on one K,
+  some validated before a lowering of K and some after a keepalive
+  raised its trust again (as KA9). In the administrator's projection,
+  `afs status` shows for K the counts of entries served under trust,
+  under bounded revalidation and suspect (here some under trust and
+  some bounded), trust and its remaining time, and the age and round
+  trip of the last reply that raised trust. In the user projection, A's
+  user sees X with the callbacks A holds, the same counts over A's
+  entries, and the last contact and round-trip time of A's own calls,
+  and nothing of K's trust, its remaining time or the last keepalive
+  reply; the user of a context that has not called X sees nothing of
+  it. Neither projection shows a skew field or "not measured" text, in
+  the human or the `--json` form; in the capture-backed version, once
+  the gate passes, the same holds after a skew sample exists.
 - **KA16 Server time not measured.** With 5.7, point 1's gate closed
   (WT5 has no converter entry), the simulated server's keepalive replies
   state a time 3 hours ahead of the client. Keepalives raise trust as in
@@ -1375,11 +1406,14 @@ bounded revalidation.
   the client's wall instant the row names, with its clock offset O from
   the client's, and states S, that reading cut to whole seconds. The
   inputs (O, the read instant, the round trip) and the expected measured
-  sample of 5.7, point 3, are stated separately; the steps run in order,
-  each the next keepalive to K. Steps 6 to 9 are consecutive
-  keepalives, each within `ka.interval` of the last, so all are within
-  `ka.skew.event_min` of step 5's event; no suspend occurs, so the awake
-  and wall round trips are equal.
+  sample of 5.7, point 3, are stated separately; the steps run in order.
+  Steps 1 to 4 are consecutive keepalives to K. The keepalives after
+  step 4, until step 5, repeat step 4's inputs and result (still in
+  warning, no event); step 5 is the first keepalive sent more than
+  `ka.skew.event_min` after step 3's event. Steps 5 to 10 are
+  consecutive keepalives, each within `ka.interval` of the last, so
+  steps 6 to 10 are all within `ka.skew.event_min` of step 5's event. No
+  suspend occurs, so the awake and wall round trips are equal.
 
   | Step | O (input) | Server reads at | w2 − w1 | S | Measured sample | Result |
   |---|---|---|---|---|---|---|
@@ -1387,15 +1421,16 @@ bounded revalidation.
   | 2 | +60.5 s | w1 + 0.5 s | 1 s | w1 + 61 s | +60 s | no warning, no event: exactly 60 s |
   | 3 | +60.5 s | w1 + 0.5 s | 1 s − 1 ns | w1 + 61 s | +60 s + 1 ns | warning starts, one event |
   | 4 | +61.5 s | w1 + 0.5 s | 1 s | w1 + 62 s | +61 s | still in warning, no event |
-  | 5 | +60.5 s, sent more than `ka.skew.event_min` after step 3's event | w1 + 0.5 s | 1 s | w1 + 61 s | +60 s | warning ends, one event |
+  | 5 | +60.5 s | w1 + 0.5 s | 1 s | w1 + 61 s | +60 s | warning ends, one event |
   | 6 | −61.5 s | w1 + 0.5 s | 1 s | w1 − 61 s | −60 s | no warning, no event: exactly 60 s behind |
   | 7 | −62.5 s | w1 + 0.5 s | 1 s | w1 − 62 s | −61 s | warning starts; no event (5.7, point 4) |
   | 8 | +61.0 s | w1 + 1 s | 2 s | w1 + 62 s | +60 s | warning ends; no event; a true offset of 61 s measured at 60 s is not warned |
-  | 9 | +61.5 s | w1 + 1 s | 2 s + 1 ns | none | no sample: round trip above `ka.skew.rtt_max` | `skew` unchanged |
+  | 9 | +61.5 s | w1 + 1 s | 2 s + 1 ns | w1 + 62 s | none: round trip above `ka.skew.rtt_max`, no sample is taken | `skew` unchanged, no event |
   | 10 | 0 s | w1 + 0.5 s | 1 s | w1 | 0 | no warning: the intervals overlap |
 
-  At each step `afs diagnose` shows the measured sample, never O, with
-  its sign, age and uncertainty (w2 − w1 + g). No step changes a trust
+  At each step `afs diagnose` in the administrator's projection shows
+  the measured sample, never O, with its sign, age and uncertainty
+  (w2 − w1 + g). No step changes a trust
   instant, a due time, a deadline, a promise lifetime or the client's
   clock.
 - **KA21 Raise against a racing lowering.** Under the simulator's
@@ -1418,6 +1453,17 @@ bounded revalidation.
   sent is a failed keepalive and lowers trust.
 - **KA20 Hostile replies.** Every reply of the reject corpus, in turn:
   no panic, the outcomes of 10.3.
+- **KA23 Diagnose in the user projection.** Two credential contexts, A
+  and B, in two cells. A has called fileserver X over IPv4 only; B
+  alone has called fileserver Y, in B's cell, and X over IPv6. X's IPv4
+  key has two failed keepalives, the last `Aborted`. `afs diagnose` run
+  by A's user, in the human and the `--json` forms, reports A's cell and
+  X's IPv4 key only, and sends no call to Y or to X over IPv6; it shows
+  nothing of Y, B's cell or X's IPv6 key, and for X no trust earned by
+  keepalives, no failure count, no last failed outcome and no sample
+  age; its skew check says "not measured" with its reason. In the
+  administrator's projection the same run shows both cells, both of X's
+  keys and Y, each K with its keepalive state and failures.
 
 **Test-cell and lab cases**, in the capture-backed version (#51) and the
 test cell (#47), recorded under [README](README.md), "Sources and
@@ -1517,7 +1563,7 @@ This specification's own choices:
 | C | DECISION | [Claim record](../reviews/2026-11-20-adr-0004-claims.md) row `[DES-011]` (ports and services), re-read on 2026-11-21. The record has no row on keepalives or a server's time; its clock rows (`[DES-012]` to `[DES-017]`, `[DES-019]`) are C37's and C38's | 5.1 |
 | D1 | DECISION | [ADR 0004](../adr/0004-architecture.md): constraint 4; A13, A14; C6, C16, C18, C23, C24, C26, C30, C32, C37, C38, C39, C46 ([part 1](../adr/0004-architecture-1-core.md)); O1, O12, O23, O40, O50 ([part 3](../adr/0004-architecture-3-operations.md)); N3, N5, N9, N31 ([part 4](../adr/0004-architecture-4-negotiation.md)) | 1, 2, 5, 8, 9, 11 |
 | D2 | DECISION | [ADR 0006](../adr/0006-rx-unprotected-packets.md): decision 1, points 5, 6 and 9; decision 2, points 1, 2 and 4 | 1, 5.5, 5.6, 8, 9 |
-| D3 | DECISION | the amendment of ADR 0004 of 2026-11-21 ([overview](../adr/0004-architecture.md), "Review", its bullet "Fileserver skew only on qualified evidence"), and the owner's decision of 2026-11-20 it carries | 1, 2, 5.2, 5.7, 5.9 |
+| D3 | DECISION | the amendment of ADR 0004 of 2026-11-21 ([overview](../adr/0004-architecture.md), "Review", its bullet "Fileserver skew only on qualified evidence"), and the owner's decision of 2026-11-20 it carries | 1, 2, 5.2, 5.7, 5.9, 9, 11 |
 | D4 | DECISION | [callbacks.md](callbacks.md): 5.1.4, 5.4, 5.6 (points 1 to 6, 9 to 11 and 14), 5.8, 5.9, section 6, 10.5 and section 13; [rx.md](rx.md): 5.2, 5.6, 5.7, 5.12 and section 7; [xdr.md](xdr.md): 5.2 and 5.4 | 2, 5, 6, 7 |
 | D5 | DECISION | the VL and FS read specification (#65): its 5.1.1 (framing, services) and section 2, point 3 (procedures not used; its sentence on the time procedure is superseded by this specification, section 13, Q10) | 5.1 |
 | D6 | DECISION | the seams specification (#71): its 5.3, points 1 and 2 (`Stamp`, `Deadline`, episodes, the sampling function) and 5.4, point 1 (`Reply`, `ReplyEvidence`, the trust conditions) | 4, 5.6, 5.7, 6 |
