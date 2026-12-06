@@ -10,6 +10,7 @@
 //! one `ucred` through `optval` (this process's id, and user and group 0)
 //! and its size through `optlen`; and returns 0. Anything else writes
 //! nothing and returns -1. So Miri checks the wrapper's pointers.
+//! It records the incoming `SO_PEERCRED` length for [`credential_room`].
 //!
 //! A test can [`plan`] an answer instead: for the type read, another type,
 //! a reported length other than 4, or a failure; for the credential read,

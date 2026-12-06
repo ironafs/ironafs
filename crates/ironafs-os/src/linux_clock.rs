@@ -46,7 +46,11 @@ mod tests;
 /// # Ok::<(), ironafs_os::ClockError>(())
 /// ```
 pub fn read_clock(clock: OsClock) -> Result<u64, ClockError> {
-    nanos(clock, read(clock).map(|reading| reading.1))
+    let time = read(clock).map(|reading| {
+        let (_, time) = reading;
+        time
+    });
+    nanos(clock, time)
 }
 
 /// Reads `clock`, returning the id used and the seconds and nanoseconds,

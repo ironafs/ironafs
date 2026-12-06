@@ -177,9 +177,9 @@ fn bind_to(
     // afterwards. The cast to `struct sockaddr *` is how `bind`'s callers
     // pass every address (`bind(2)`): the kernel reads the bytes by the
     // family. `descriptor` is borrowed, so it stays open for the call.
-    // A failure is -1 and errno, never undefined behaviour. The call
-    // shares no state with other threads. The declaration is in `abi`,
-    // proved by the ABI check.
+    // A failure is -1 and errno, never undefined behaviour. The call shares
+    // no state with other threads. The declaration is in `abi`, proved by
+    // the ABI check.
     let status = unsafe { abi::bind(descriptor, address, length) };
     // At once, with no call in between, on the thread that made it.
     let result = if status == 0 {

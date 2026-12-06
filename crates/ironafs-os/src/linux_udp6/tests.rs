@@ -24,7 +24,11 @@ mod stand_in;
 fn the_address_carries_the_family_the_port_in_network_order_and_no_scope() {
     let address: Ipv6Addr = "2001:db8::102:304".parse().unwrap();
     let (socket, _peer) = UnixStream::pair().unwrap();
-    let (_, built) = bind_to(socket.as_fd(), address, 0x1234);
+    // The stand-in needs a failure plan to model the family mismatch.
+    #[cfg(miri)]
+    super::abi::stand_in::fail(super::abi::stand_in::Fail::Bind, super::abi::EAFNOSUPPORT);
+    let (result, built) = bind_to(socket.as_fd(), address, 0x1234);
+    assert!(result.is_err());
     assert_eq!(i32::from(built.sin6_family), AF_INET6);
     assert_eq!(built.sin6_port.to_ne_bytes(), [0x12, 0x34]);
     assert_eq!(built.sin6_flowinfo, 0);

@@ -148,10 +148,10 @@ fn read(socket: BorrowedFd<'_>) -> Read {
     // kernel writes only memory this call may write, and nothing keeps
     // either pointer afterwards. `descriptor` is borrowed from the caller's
     // `UnixStream` for the call, so it stays open and names a Unix stream
-    // socket. A bad descriptor or option is answered with -1 and errno (EBADF,
-    // ENOTSOCK, ENOPROTOOPT), never undefined behaviour. The call shares
-    // no state with other threads. The declaration is in `abi`, proved by
-    // the ABI check.
+    // socket. A bad descriptor or option is answered with -1 and errno
+    // (EBADF, ENOTSOCK, ENOPROTOOPT), never undefined behaviour. The call
+    // shares no state with other threads. The declaration is in `abi`,
+    // proved by the ABI check.
     let status = unsafe { abi::getsockopt(descriptor, level, option, value, size) };
     // At once, with no call in between, on the thread that made it.
     let result = if status == 0 {
