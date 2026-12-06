@@ -140,7 +140,8 @@ Mythos 5.2), GLM, or Gemini at its security pin (Model routing),
 whichever family wrote none of the change under "Seats by class" (no
 retained text or code, and no contract or design it implements). Choose it
 when the contract or design is assigned, so that one stays free, and
-recheck it if the change's authors change. Gemini first held this seat at
+recheck it if the change's authors change. Gemini gets the artefact
+inlined, without tools, like every Gemini seat. It first held this seat at
 `gemini-4-carbon-medium`, on the evidence of its security-framed
 calibration runs ([record](reviews/2026-11-22-gemini-security-seat.md));
 its Neon pin has no such calibration yet (Model routing, "Gemini: Neon
@@ -219,7 +220,7 @@ Disagreements are settled on evidence, never by counting.
   it. If the evidence cannot be shared anonymously, the judgement stays
   pending. The seat checks each
   disputed fact at a primary source and labels it CONFIRMED, with the link,
-  or UNVERIFIED. A seat without web access (Gemini) gets the primary-source
+  or UNVERIFIED. A seat without tools (Gemini) gets the primary-source
   passages inlined with their citations; when they cannot be inlined, another
   family takes the seat. The verdict is A, B, a named alternative, or
   INCONCLUSIVE.
@@ -275,58 +276,25 @@ every other model pin in this file, `AI.md` and the skills.
     (b) before the seat's first Gemini run, the controller records why the
     seat needs Carbon (for example, Neon missed a defect of the same kind
     on the same artefact). The record links the Neon run, if any, to the
-    Carbon run. A Neon verdict that completed is never replaced: its
-    findings stand and are dispositioned. If the Carbon run is also void
+    Carbon run. A Neon run that reached PASS or FAIL is not followed by
+    a Carbon run for case (a); its findings stand and are dispositioned. If the Carbon run is also void
     or INCONCLUSIVE, the seat is handled like any failed run. Where Neon is
     unavailable at its pin, Carbon at the same effort counts as the
     family's availability, including for the judgement seat and the
     security-review families. A review conversation started on Carbon
     before 2026-12-06 may finish on Carbon, its verification rounds
     included.
-  - **Calibration.** Every Gemini verdict, Neon or Carbon, carries
-    "uncalibrated on IronAFS" until a calibration on IronAFS material
-    passes for that pin, effort, kind of seat and way of reading (a
-    sandboxed input directory, or a brief only for the judgement seat)
-    (#48). Carbon Medium's earlier calibrations read inlined text without
-    tools, so they do not cover these seats. This decision is the owner's
-    exception to "Changing a pin" below.
+  - **Calibration.** A Gemini verdict carries "uncalibrated on IronAFS"
+    unless a calibration on IronAFS material covers its pin, effort and
+    kind of seat: today only Carbon Medium's code-review and security-seat
+    calibrations do, so every Neon verdict and every Carbon High verdict
+    carries the label until #48 calibrates them. This decision is the
+    owner's exception to "Changing a pin" below.
   - **Live trial.** The owner's exception of 2026-12-06 lets Neon High hold
-    one counted code-review seat on #180 before any calibration (Neon High
-    also held a required read on #57 with the owner's approval). #180's
-    review record gives each seat's findings, misses and token counts.
-- **How a Gemini seat reads.** agy's own `--sandbox` does not confine
-  reads. Every Gemini review, verification, refutation and judgement seat
-  runs under an operating-system sandbox that refuses every read and write
-  in the maintainer's home folder and the controller's scratch area,
-  except three places: the seat's input directory (read only), its output
-  directory, and agy's own configuration directory. System files outside
-  those areas stay readable, as the program needs them; nothing private is
-  kept there.
-  - **Owner's exception.** agy's configuration directory holds agy's login
-    and earlier transcripts, which the model could reach with its file
-    tools. The owner accepted that on 2026-12-06 as an exception to
-    `AGENTS.md`'s "No secrets"; a transcript showing a tool read there
-    makes the run void.
-  - **Input directory.** For a review or verification: the tree under
-    review (the PR head, or the candidate squash tree when the seat covers
-    it) exported without git metadata, the range's diff, and any
-    uncommitted artefact. For a judgement seat it is empty: the anonymous
-    brief is the only input. The record gives the tree id and each added
-    file's SHA-256, and the controller checks the export against the tree
-    (`git ls-tree`) before the run.
-  - **Canary.** Before the first run, and after any change to agy, the
-    sandbox profile or the launcher, the controller runs a canary under
-    that profile: the transcript must show a tool read inside the input
-    directory succeed and a tool read of a planted file outside it
-    refused, with the planted content nowhere in the output. A canary
-    whose transcript lacks either read, or that fails, stops every Gemini
-    seat until one passes; the canary's transcript is kept.
-  - **No web.** The sandbox confines files, not the network. The brief
-    forbids web tools, and a transcript showing a web search or fetch
-    makes the run void; an unreported call would not be seen.
-  - Research gathering on Argon and Gemini implementation are outside this
-    rule: gathering needs the web, and implementation keeps its own
-    procedure (the implementer row above).
+    one required code-review seat on #180, whose verdict counts toward that
+    change's review gate, before any calibration (Neon High also held a
+    required read on #57 with the owner's approval). #180's review record
+    gives each seat's findings and misses.
 - **Fix verification** runs at the pin of the seat whose finding it
   verifies, scoped to the fix's diff. A Gemini finding raised on Carbon is
   verified on Carbon; on Neon it is verified on Neon, and on Carbon only in
@@ -340,7 +308,7 @@ every other model pin in this file, `AI.md` and the skills.
   on) runs on the strongest tier, reading the dossier inlined, without web
   access; any other view-forming runs on the standard tier. Refute and
   source-verification seats keep web access, since checking sources is
-  their job; a seat without web access (Gemini) gets the primary excerpts
+  their job; a seat without tools (Gemini) gets the primary excerpts
   inlined; embargoed work keeps its limits on the brief, the dossier, the
   lookups and the record. The controller checks the deciding facts at their
   sources before a design relies on them.

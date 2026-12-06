@@ -68,9 +68,10 @@ first, step 1 below). In short:
   `docs/workflow.md` §2 "Gemini: Neon first" gives (a void or INCONCLUSIVE
   Neon run; a reason recorded before the seat's first Gemini run), with
   the record linking both runs; where Neon is unavailable, Carbon at the
-  same effort counts as Gemini's availability. Every Gemini verdict, Neon
-  or Carbon, carries "uncalibrated on IronAFS" until a calibration passes
-  for that pin, effort, kind of seat and way of reading (#48).
+  same effort counts as Gemini's availability. A Gemini
+  verdict carries "uncalibrated on IronAFS" unless a calibration covers its
+  pin, effort and kind of seat (today only Carbon Medium's code-review and
+  security-seat calibrations; #48).
 - A resumed codex session does not keep its model: pass `-m` and the effort
   again on every `codex exec resume`, and read the served model from the
   lane's log.
@@ -187,16 +188,9 @@ Check it against the stop rule below before the next fix round is
 written; no fix round past the second is written or dispatched before the
 owner's answer.
 
-For a Gemini review, verification, refutation or judgement seat, follow
-`docs/workflow.md` §2, "How a Gemini seat reads". Build the input
-directory (`git archive <tree> | tar -x -C <input>`, then the diff and any
-uncommitted artefact; empty for a judgement seat), check it against
-`git ls-tree`, and record the tree id and file hashes. Run agy under the
-sandbox profile; agy's login is done once inside it. Run the canary first
-whenever agy, the profile or the launcher changed since its last pass, and
-keep its transcript. The brief forbids web tools; inline primary sources
-the seat needs (for a judgement seat, all of its evidence), split at file
-boundaries under a measured size (about 100 KB), never truncated. Send
+For Gemini, inline the artefact and forbid tools. Split inlined material at
+file boundaries, keeping each part under a measured size (about 100 KB). A
+single file over the cap stops the run; it is never sent truncated. Send
 nothing private, and no memory notes.
 
 Every run has an explicit timeout, and its transcript is kept as the record
@@ -212,7 +206,7 @@ a pass:
   from the flags passed. Unknown provenance is INCONCLUSIVE; a default
   effort can silently mean no reasoning. For Gemini, the envelope plus the
   pinned id, as before; a Carbon run is checked against the Carbon pin of
-  the fallback that dispatched it.
+  the fallback that dispatched it, or of the conversation it continues.
 - **Completion:** the turn completed. A stream with no completion event is
   void, even if it holds a well-formed "PASS".
 - **Check code and end marker:** both were echoed.
@@ -226,11 +220,7 @@ a pass:
   given or opened (the transcript's tool reads, or the inlined parts). An
   unexplained gap is INCONCLUSIVE.
 - **Unchanged input:** for a working-tree review, the reviewed tree id or file
-  hash still matches; for a Gemini seat, the input directory's tree id and
-  file hashes match the record.
-- **Gemini confinement** (sandboxed seats only): no web search or fetch in
-  the transcript, and no tool read outside the input directory; either
-  makes the run void.
+  hash still matches.
 - **Implementer reports:** read which tests actually ran. A sandbox without
   network access can report "passed" with the deciding socket test never
   run. Grant network access only to an implementer run that needs it, set
@@ -266,6 +256,9 @@ a pass:
   - give each round a row that notes each dispatch's quota headroom
     before and after, where the lane reports it, or "not reported"; no
     cost figures (`AI.md`);
+  - for a Gemini seat, the Carbon fallback's case and reason, and the link
+    between the Neon and Carbon runs (`docs/workflow.md` §2, "Gemini: Neon
+    first");
   - put "uncalibrated on IronAFS" beside each verdict from a pin that has
     not passed a calibration on IronAFS material (`docs/workflow.md` §2,
     "Model routing");
