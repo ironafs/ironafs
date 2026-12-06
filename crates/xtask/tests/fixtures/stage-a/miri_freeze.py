@@ -6,9 +6,10 @@
 import argparse
 from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from fixtures import read_json
-from miri_archive import pinned_archive, read_reference, read_runner_record, write_record
+from miri_archive import archive_path, pinned_archive, read_reference, read_runner_record, write_record
 from miri_artifacts import envelope
 from miri_compare import exact_hex
 from miri_custody import utc
@@ -174,21 +175,28 @@ def freeze(root, receipt_ref, recorded_utc, recorded_source, output):
     api = read_reference(root, receipt["run_api"])
     if not utc(api["updated_at"]) <= recorded:
         raise ValueError("qualification freeze precedes completion")
-    rows = []
-    for (target, selector), group in sorted(grouped.items()):
-        if not agreeing_shapes(group):
-            continue
-        shape = shape_fields(group["deciding"][1])
-        reference = write_record(root, f"{output}/{selector}/{target}.json",
-                                 envelope("miri_prerequisite_shape", **shape))
-        rows.append({"identity": {"kind": "miri", "key": ["ubuntu-24.04", "miri", target, selector]},
-                     "prerequisite": PREREQUISITES[selector], "shape": reference,
-                     "qualification_diagnostics": [group[phase][0] for phase in PHASES]})
-    if not rows:
+    qualified = [(identity, group) for identity, group in sorted(grouped.items()) if agreeing_shapes(group)]
+    if not qualified:
         raise ValueError("no agreeing qualification triplet")
-    return write_record(root, output + "/miri-qualification.json", envelope(
-        "miri_qualification", run_receipt=receipt_ref, rows=rows, recorded_utc=recorded_utc,
-        sources=[{"field": "/recorded_utc", "source": recorded_source}]))
+    destination = archive_path(root, output)
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent, prefix=".miri-freeze-") as temporary:
+        staging = Path(temporary)
+        rows = []
+        for (target, selector), group in qualified:
+            shape = shape_fields(group["deciding"][1])
+            reference = write_record(staging, f"{output}/{selector}/{target}.json",
+                                     envelope("miri_prerequisite_shape", **shape))
+            rows.append({"identity": {"kind": "miri", "key": ["ubuntu-24.04", "miri", target, selector]},
+                         "prerequisite": PREREQUISITES[selector], "shape": reference,
+                         "qualification_diagnostics": [group[phase][0] for phase in PHASES]})
+        receipt_ref_out = write_record(staging, output + "/miri-qualification.json", envelope(
+            "miri_qualification", run_receipt=receipt_ref, rows=rows, recorded_utc=recorded_utc,
+            sources=[{"field": "/recorded_utc", "source": recorded_source}]))
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError("qualification freeze destination already exists")
+        (staging / output).rename(destination)
+    return receipt_ref_out
 
 
 def verify_freeze(root, reference, selection_review, packet_reference, approved_utc):

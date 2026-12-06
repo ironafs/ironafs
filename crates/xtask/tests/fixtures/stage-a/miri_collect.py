@@ -6,6 +6,7 @@
 import argparse
 from hashlib import sha256
 from pathlib import Path
+from zipfile import BadZipFile, LargeZipFile
 
 from fixtures import read_json, stable_json
 from miri_archive import pinned_archive, read_reference, read_runner_record, write_record
@@ -24,6 +25,8 @@ from miri_run import CAPTURE_CAP, DRIVER, WORKFLOW, validate_selection
 REPOSITORY = "ironafs/ironafs"
 ACCESS_PATHS_SHA256 = "6b325f9e5707de75c460e17b06a2dfd5ee41643aae2d19a15529f1cdd582e05d"
 CI_EQUIVALENCE_SHA256 = "f06a48017370d9c0caae846d025ec2f7b37943f19c18d8f0f9f35c688e086ddb"
+ZIP_ERRORS = (BadZipFile, LargeZipFile)
+EVIDENCE_ERRORS = (ValueError, OSError, KeyError, TypeError) + ZIP_ERRORS
 EVIDENCE_FIELDS = ("trial_log", "selected_manifest", "source_snapshot", "toolchain_manifest",
                    "custody_opening", "custody_closing", "launch", "completion", "diagnostic", "native_controls")
 PHASE_FIELDS = ("phase_key", "selection", "selection_used", "job_api", "runner_log", "probe_emission",
@@ -168,7 +171,9 @@ def phase_evidence(root, identity, key, receipt, checkout, job, hosted, sources,
             or type(receipt["exit_code"]) is not int or (receipt["exit_code"] == 0) == (qualified_abort or stopped)):
         raise ValueError("Miri phase lacks a qualified, in-phase receiver emission")
     log = sources["trial_log"]
-    probe_emission = sources.get("runner_original", log)
+    probe_emission = sources.get("runner_original")
+    if probe_emission is None:
+        probe_emission = log
     if probe_emission != log and (not whole(probe_emission) or read_reference(root, probe_emission) != receipt):
         raise ValueError("original runner artifact differs from the workflow emission")
     diagnostic_ref = None
@@ -254,6 +259,28 @@ def frozen_markers(root, frozen, planned, expected):
         ref = row["source"]
         read_reference(root, ref, raw_file=not ref["locator"])
     return True
+
+
+def prerequisite_protected_match(root, frozen, planned, trial):
+    """Check a bound deciding completion independently of denial prerequisites."""
+    digest = trial["candidate_sha256"]
+    if (trial["status"] != "complete" or not exact_hex(digest, 64)
+            or frozen.get("kind") != "frozen_manifest" or type(frozen.get("schema_version")) is not int
+            or frozen["schema_version"] != 1):
+        return None
+    protected = [(index, row) for index, row in enumerate(frozen["operations"])
+                 if row["planned_phase_key"] == planned and row["role"] == "protected"]
+    if len(protected) != 1:
+        return None
+    index, row = protected[0]
+    if (row["selector"], row["operation"], row["marker_sha256"]) != (trial["selector"], trial["operation"], digest):
+        return None
+    try:
+        source = row["source"]
+        read_reference(root, source, raw_file=not source["locator"])
+    except EVIDENCE_ERRORS:
+        return digest, index, False
+    return digest, index, True
 
 
 def intake_record(run, identity, observation, phases, expected, verdict, frozen, method, venue, planned_paths=None):
@@ -355,7 +382,7 @@ def packet_evidence(root, inputs, run):
                 if (len(matches) != 1 or read_reference(root, matches[0], raw_file=True)
                         != read_reference(root, qualifications[target, selector][1], raw_file=True)):
                     qualifications[target, selector] = None
-        except (ValueError, KeyError, OSError, TypeError):
+        except EVIDENCE_ERRORS:
             qualifications = {}
     return selectors, mode, selections, qualifications, packet
 
@@ -454,7 +481,7 @@ def collect_records(root, output, inputs):
                 raise ValueError("held dispatch and trigger differ from the collected run")
             delivery = read_reference(root, trigger["delivery"])["request"]["payload"]
             dispatch = bound
-        except (ValueError, OSError, KeyError, TypeError):
+        except EVIDENCE_ERRORS:
             pass  # A dispatch binding gap prevents denial credit without suppressing operation evidence.
     if inputs.get("held_run_evidence") and (not held or run["attempt"] != 1):
         raise ValueError("held-run collection requires the adopted attempt-1 dispatch")
@@ -484,15 +511,19 @@ def collect_records(root, output, inputs):
         raise ValueError("Miri receipt needs the archived ACCESS_PATHS table")
     for field in ("dispatch_receipt", "selection_review", "method"):
         if (ref := inputs[field]) is not None:
-            read_reference(root, ref, raw_file=not ref["locator"])
+            try:
+                read_reference(root, ref, raw_file=not ref["locator"])
+            except ZIP_ERRORS:
+                if field == "method":
+                    raise
     frozen = read_reference(root, inputs["frozen_manifest"])
     try:
         selectors, mode, selected_refs, qualifications, packet = packet_evidence(root, inputs, run)
-    except (ValueError, OSError, KeyError, TypeError):
+    except EVIDENCE_ERRORS:
         selectors, mode, selected_refs, qualifications, packet = ORDINARY_SELECTORS, None, {}, {}, None
     try:
         ci_ref = equivalent_ci(root, inputs["ci_equivalence"], packet) if inputs.get("ci_equivalence") else None
-    except (ValueError, OSError, KeyError, TypeError):
+    except EVIDENCE_ERRORS:
         ci_ref = None
     qualification_ref = packet.get("miri_qualification") if packet else None
     freeze_rows = {}
@@ -503,7 +534,7 @@ def collect_records(root, output, inputs):
                 if axis in freeze_rows:
                     raise ValueError("ambiguous qualification identity")
                 freeze_rows[axis] = qualification_ref | {"locator": f"/rows/{index}"}
-        except (ValueError, KeyError, OSError, TypeError):
+        except EVIDENCE_ERRORS:
             freeze_rows = {}
     expected_slots = {(target, selector, phase) for target in TARGET_ARCH for selector in HOSTED_SELECTORS
                       for phase in PHASES}
@@ -528,6 +559,7 @@ def collect_records(root, output, inputs):
             identity = {"kind": "miri", "key": ["ubuntu-24.04", "miri", target, selector]}
             phases, observed, expected, hosted = {}, {}, {}, {}
             fact_sources = []
+            protected_match = None
             deciding = supplied.get((target, selector, "deciding"), {})
             qualification = qualifications.get((target, selector))
             for phase in PHASES:
@@ -537,10 +569,14 @@ def collect_records(root, output, inputs):
                 selection = selected_refs.get(slot, item.get("selection"))
                 conflicting_selection = packet is not None and item.get("selection", selection) != selection
                 if selection:
-                    planned = read_reference(root, selection)["planned_phase_key"]
-                    if (planned["identity"] != identity or planned["phase"] != phase
-                            or not exact_hex(planned["subrun_id"], 20)):
-                        raise ValueError("selection belongs to a different Miri slot")
+                    try:
+                        planned = read_reference(root, selection)["planned_phase_key"]
+                    except ZIP_ERRORS:
+                        pass  # Preserve the slot when its planned phase cannot be resolved.
+                    else:
+                        if (planned["identity"] != identity or planned["phase"] != phase
+                                or not exact_hex(planned["subrun_id"], 20)):
+                            raise ValueError("selection belongs to a different Miri slot")
                 name = f"miri-measurement ({target}, {selector}, {phase})"
                 matched = by_name.get(name, [])
                 if len(matched) > 1:
@@ -570,13 +606,13 @@ def collect_records(root, output, inputs):
                         preflight = read_runner_record(root, item["checkout_log"])
                         deciding_jobs.append(deciding_job(root, key, job, item["held_checkout"], preflight,
                                                           dispatch, delivery))
-                    except (ValueError, OSError, KeyError, TypeError):
+                    except EVIDENCE_ERRORS:
                         pass  # Missing held provenance leaves independently usable trial evidence intact.
                 if item.get("failure_log") and key and step["conclusion"] == "failure" and run["attempt"] == 1:
                     miri["trial_log"] = item["failure_log"]
                     try:
                         failed = failure_evidence(root, run, key, job, item)
-                    except (ValueError, OSError, KeyError, TypeError):
+                    except EVIDENCE_ERRORS:
                         pass  # The cited job still leaves the slot pending.
                     else:
                         normalized.update(failed)
@@ -607,7 +643,7 @@ def collect_records(root, output, inputs):
                             inputs["frozen_manifest"])
                         if mode == "earlier-stop-measurement" and slot in selected_refs and selector in PREREQUISITES:
                             miri["qualification"] = freeze_rows.get((target, selector))
-                    except (ValueError, OSError, KeyError, TypeError):
+                    except EVIDENCE_ERRORS:
                         state = "unknown"
                     else:
                         observed[phase], hosted[phase] = runner, binding
@@ -615,12 +651,17 @@ def collect_records(root, output, inputs):
                         fact_sources.extend(trial_sources(phase, item, job_ref, inputs["run_api"]))
                         fact_sources.extend({"field": f"/phases/{phase}/{field}", "source": normalized["observed_utc_source"]}
                                             for field in ("observed_utc", "observed_utc_source"))
+                        if phase == "deciding" and selector in PREREQUISITES:
+                            try:
+                                protected_match = prerequisite_protected_match(root, frozen, planned, runner["trial"])
+                            except EVIDENCE_ERRORS:
+                                pass  # The returned candidate still needs independent clearance.
                         if item.get("expected"):
                             try:
                                 expected_marker = read_reference(root, item["expected"])
                                 if frozen_markers(root, frozen, planned, expected_marker):
                                     expected[phase] = expected_marker
-                            except (ValueError, OSError, KeyError, TypeError):
+                            except EVIDENCE_ERRORS:
                                 pass  # Keep the bound operation for the reach scan.
                 slots.append({"planned_phase_key": planned, "phase_key": key, "state": state, "sources": sources})
                 trials.append(miri)
@@ -631,27 +672,32 @@ def collect_records(root, output, inputs):
                                         envelope("observation", identity=identity, phases=phases, sources=fact_sources))
                            if any(phase["runner_log"] for phase in phases.values()) else None)
             venue, verdict = (True if "deciding" in observed else None), "MISSING"
-            if "deciding" in observed and "deciding" in expected and deciding.get("approval"):
-                approval = read_reference(root, deciding["approval"])
-                custody = None
-                if deciding.get("custody_opening") and deciding.get("custody_closing"):
-                    opening = read_reference(root, deciding["custody_opening"])
-                    closing = read_reference(root, deciding["custody_closing"])
-                    if isinstance(closing, dict) and closing.get("opening") == opening:
-                        custody = closing
+            if protected_match:
+                digest, marker_index, source_verified = protected_match
+                expected.setdefault("deciding", {})["protected_sha256"] = digest
+                if source_verified:
+                    verdict = "cannot (EXECUTED)"
+            elif "deciding" in observed and "deciding" in expected and deciding.get("approval"):
+                approval, custody = None, None
                 try:
+                    approval = read_reference(root, deciding["approval"])
+                    if deciding.get("custody_opening") and deciding.get("custody_closing"):
+                        opening = read_reference(root, deciding["custody_opening"])
+                        closing = read_reference(root, deciding["custody_closing"])
+                        if isinstance(closing, dict) and closing.get("opening") == opening:
+                            custody = closing
                     if selector in PREREQUISITES:
                         verdict = prerequisite_verdict(root, observed, expected, hosted, approval, custody,
                                                        mode, qualification)
                     elif observed.keys() == expected.keys() == set(PHASES):
                         verdict = evaluate(observed, expected, hosted, approval, deciding_custody=custody)["verdict"]
-                except (ValueError, KeyError, TypeError):
+                except EVIDENCE_ERRORS:
                     pass  # A comparison failure does not change the verified hosted venue.
                 try:
                     if selector not in PREREQUISITES and verdict == "MISSING" and verify_deciding_reach(
                             observed["deciding"], expected["deciding"], hosted["deciding"], approval, custody):
                         verdict = "cannot (EXECUTED)"
-                except (ValueError, KeyError, TypeError):
+                except EVIDENCE_ERRORS:
                     pass  # Preserve the candidate for independent clearance.
             comparison = {"identity": identity, "deciding_phase_key": phases["deciding"]["phase_key"],
                           "observation": observation, "intake_comparison": None}
@@ -660,6 +706,12 @@ def collect_records(root, output, inputs):
                 intake = intake_record(run, identity, observation, phases, expected, verdict, inputs["frozen_manifest"],
                                        inputs["method"], venue,
                                        {name: row["selection_used"]["attempted_path"] for name, row in observed.items()})
+                if protected_match:
+                    frozen_ref = inputs["frozen_manifest"]
+                    marker_ref = frozen_ref | {"locator": f"{frozen_ref['locator']}/operations/{marker_index}/marker_sha256"}
+                    intake["sources"].extend({"field": f"/candidates/{index}/expected_digest", "source": marker_ref}
+                                             for index, row in enumerate(intake["candidates"])
+                                             if row["phase"] == "deciding" and row["returned_digest"] == digest)
                 pending_intakes.append((stem, comparison, intake))
     for job_id, (_, reference) in jobs.items():
         if job_id not in used_jobs:
@@ -672,7 +724,7 @@ def collect_records(root, output, inputs):
     if dispatch and inputs.get("held_run_evidence"):
         try:
             evidence = held_run_record(root, run, inputs["dispatch_receipt"], inputs["held_run_evidence"], deciding_jobs)
-        except (ValueError, OSError, KeyError, TypeError):
+        except EVIDENCE_ERRORS:
             pass  # The individual operation evidence remains usable without a valid held record.
         else:
             held_ref = write_record(root, output + "/held-run-evidence.json", evidence)

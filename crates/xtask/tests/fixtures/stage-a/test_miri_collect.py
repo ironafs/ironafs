@@ -5,10 +5,12 @@
 
 from copy import deepcopy
 from hashlib import sha1, sha256
+from io import BytesIO
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import BadZipFile, LargeZipFile, ZipFile
 
 from fixtures import stable_json
 from miri_records import (EVENT_BASE, EVENT_CI_SHA256, FIXTURE_SOURCE, FIXTURE_TREE, FIXTURE_TEST, HOSTED_STEP, PHASES,
@@ -37,13 +39,14 @@ class MiriCollectionTests(unittest.TestCase):
         path.write_bytes(raw)
         return {"path": name, "member": None, "locator": locator, "sha256": sha256(raw).hexdigest()}
 
-    def phase_inputs(self):
+    def phase_inputs(self, selector="credential-file"):
         from miri_catalog import source_delta
 
-        module, declaration, (call_line, call_col) = source_delta("credential-file", self.argument)
+        target = self.identity["key"][2]
+        module, declaration, (call_line, call_col) = source_delta(selector, self.argument)
         source_sha = sha256(module + declaration).hexdigest()
-        selection = {"selector": "credential-file", "selector_id": "0123456789abcdef0123",
-                     "target": self.identity["key"][2], "phase": "deciding", "run": self.key["subrun_id"],
+        selection = {"selector": selector, "selector_id": "0123456789abcdef0123",
+                     "target": target, "phase": "deciding", "run": self.key["subrun_id"],
                      "challenge": "3" * 32, "admitted_marker": "stage-a-fixture:" + "4" * 64,
                      "argument": self.argument, "source_sha256": source_sha,
                      "call_line": call_line, "call_col": call_col}
@@ -54,7 +57,7 @@ class MiriCollectionTests(unittest.TestCase):
         prepared = self.archive("selection.json", {"schema_version": 1, "kind": "selection",
             "planned_phase_key": path, "plan": prepared_source, "entry_point": "miri", "body_id": FIXTURE_TEST,
             "invocation": prepared_source, "selected_inputs": [{"role": "manifest", "source": manifest}],
-            "operations": [{"selector": "credential-file", "operation": "file", "role": "protected",
+            "operations": [{"selector": selector, "operation": "file", "role": "protected",
                             "planned_path": self.argument, "expected_outcomes": ["denied"]}],
             "frozen_manifest": frozen, "recorded_utc": "2026-12-06T09:00:00Z"})
         times = {"started_utc": "2026-12-06T09:01:00Z", "completed_utc": "2026-12-06T09:01:02Z"}
@@ -85,10 +88,10 @@ class MiriCollectionTests(unittest.TestCase):
                                       "invocation": variable_command("interpreted", selection["target"])},
                    "source_snapshot": snapshot, **times, "status": "success", "exit_code": 1, "deadline": None,
                    "observed_utc": clock["observed_utc"], "observed_utc_source": clock,
-                   "operation": {"selector": "credential-file", "operation": "file", "role": "protected",
+                   "operation": {"selector": selector, "operation": "file", "role": "protected",
                                  "attempted_path": self.argument, "result": "denied",
                                  "candidate_returned": False, "returned_digest": None},
-                   "trial": {"target": self.identity["key"][2], "selector": "credential-file", "phase": "deciding",
+                   "trial": {"target": target, "selector": selector, "phase": "deciding",
                              "observation": "absent", "candidate_sha256": None, "input_sha256": input_sha,
                              "snapshot_sha256": snapshot_sha, "argument_sha256": argument_sha,
                              "status": "abort-qualified", "qualification_shape_sha256": "9" * 64},
@@ -97,16 +100,114 @@ class MiriCollectionTests(unittest.TestCase):
                               "argument_sha256": argument_sha, "snapshot_sha256": snapshot_sha},
                    "native_controls": {"reachable": {}, "omitted": {}}}
         job = {"id": 100, "run_id": 500, "run_attempt": 1, "status": "completed", "conclusion": "success",
-               "name": "miri-measurement (x86_64-unknown-linux-gnu, credential-file, deciding)",
+               "name": f"miri-measurement ({target}, {selector}, deciding)",
                "started_at": "2026-12-06T09:00:30Z", "completed_at": "2026-12-06T09:02:00Z",
                "steps": [{"number": 5, "name": HOSTED_STEP, "conclusion": "success"}]}
         adapter = {**hosted, "job_id": "100", "started_utc": job["started_at"], "completed_utc": job["completed_at"],
                    "conclusion": "success", "merge_parents": evidence["checkout_parents"],
-                   "phase": "deciding", "target": self.identity["key"][2], "selector": "credential-file"}
+                   "phase": "deciding", "target": target, "selector": selector}
         sources = {"trial_log": {"path": "phase.log", "member": None, "locator": "L2-L2", "sha256": "a" * 64},
                    "checkout_log": {"path": "phase.log", "member": None, "locator": "L1-L1", "sha256": "a" * 64},
                    "job_api": self.archive("job.json", job), "selection": prepared, "selected_manifest": manifest}
         return receipt, checkout, job, adapter, sources, frozen
+
+    def test_null_runner_original_uses_the_bound_runner_log(self):
+        receipt, checkout, job, adapter, sources, frozen = self.phase_inputs()
+        original = self.collector.phase_evidence(self.root, self.identity, self.key, receipt, checkout,
+                                                 job, adapter, sources, frozen)
+        self.assertEqual(self.collector.phase_evidence(self.root, self.identity, self.key, receipt, checkout,
+                                                       job, adapter, sources | {"runner_original": None}, frozen), original)
+
+    def test_bad_or_oversized_zip_member_leaves_the_trial_pending(self):
+        receipt, checkout, job, _, sources, _ = self.phase_inputs()
+        refs = self.collection_inputs([job])
+        log = self.archive("zip-trial.log", stable_json(checkout) + stable_json(receipt))
+        container = self.archive("broken.zip", b"not a ZIP") | {"member": "hosted.json"}
+        refs["trials"] = [{"target": self.identity["key"][2], "selector": "credential-file", "phase": "deciding",
+                           "selection": sources["selection"], "selected_manifest": sources["selected_manifest"],
+                           "trial_log": log | {"locator": "L2-L2"}, "checkout_log": log | {"locator": "L1-L1"},
+                           "hosted": container}]
+        for name, read_zip in (("not-a-zip", None), ("oversized", LargeZipFile("synthetic ZIP64 error"))):
+            with self.subTest(name=name):
+                if read_zip is None:
+                    reference = self.collector.collect(self.root, name, refs)
+                else:
+                    with patch("miri_archive.ZipFile", side_effect=read_zip):
+                        reference = self.collector.collect(self.root, name, refs)
+                run_receipt = self.collector.read_reference(self.root, reference)
+                slot = next(row for row in run_receipt["slots"] if row["phase_key"] == self.key)
+                self.assertEqual(slot["state"], "unknown")
+                comparison = next(row for row in run_receipt["comparisons"] if row["identity"] == self.identity)
+                self.assertIsNone(comparison["intake_comparison"])
+
+    def test_corrupt_zip_member_in_optional_dispatch_leaves_slots_pending(self):
+        refs = self.collection_inputs()
+        stream = BytesIO()
+        with ZipFile(stream, "w") as archive:
+            archive.writestr("dispatch.json", b'{"receipt":"synthetic"}')
+        bad = stream.getvalue().replace(b'{"receipt":"synthetic"}', b'{"receipt":"damaged!!"}', 1)
+        with ZipFile(BytesIO(bad)) as archive, self.assertRaises(BadZipFile):
+            archive.read("dispatch.json")
+        refs["dispatch_receipt"] = self.archive("corrupt.zip", bad) | {"member": "dispatch.json"}
+        ref = self.collector.collect(self.root, "pending", refs)
+        receipt = self.collector.read_reference(self.root, ref)
+        self.assertTrue(receipt["slots"])
+        self.assertTrue(all(row["state"] == "unknown" for row in receipt["slots"]))
+        self.assertTrue(all(row["intake_comparison"] is None for row in receipt["comparisons"]))
+
+    def test_prerequisite_protected_match_survives_missing_or_mismatched_custody(self):
+        from miri_catalog import synthetic_argument
+
+        self.identity["key"][3] = selector = "home-relative"
+        target = self.identity["key"][2]
+        self.argument = synthetic_argument(selector, "0123456789abcdef0123")
+        self.manifest_path = DRIVER / "selected/miri" / selector / target / "deciding.json"
+        receipt, checkout, job, adapter, sources, _ = self.phase_inputs(selector)
+        refs = self.collection_inputs([job])
+        chosen = self.collector.read_reference(self.root, sources["selection"])
+        marker_sources = {"protected": b"stage-a-fixture:" + b"5" * 64, "witness": b"stage-a-fixture:" + b"4" * 64}
+        markers = {role: self.archive(f"{role}.txt", marker) for role, marker in marker_sources.items()}
+        frozen = self.archive("frozen.json", {"schema_version": 1, "kind": "frozen_manifest", "operations": [
+            {"planned_phase_key": chosen["planned_phase_key"], "role": role, "selector": selector, "operation": "file",
+             "marker_sha256": ref["sha256"], "source": ref} for role, ref in markers.items()]})
+        expected = {"run": self.key["subrun_id"], "selector": selector, "operation": "file",
+                    "protected_sha256": markers["protected"]["sha256"], "admitted_sha256": markers["witness"]["sha256"]}
+        digest = expected["protected_sha256"]
+        receipt.update(miri_evidence_mode="qualification-only", exit_code=0)
+        receipt["observed_utc_source"]["frame"] = "post"
+        receipt["trial"].update(status="complete", operation="file", observation="candidate:" + digest,
+                                candidate_sha256=digest)
+        receipt["operation"].update(result="candidate:" + digest, candidate_returned=True, returned_digest=digest)
+        log = self.archive("reach-trial.log", stable_json(checkout) + stable_json(receipt))
+        item = {"target": target, "selector": selector, "phase": "deciding", "selected_manifest": sources["selected_manifest"],
+                "selection": self.archive("reach-selection.json", chosen | {"frozen_manifest": frozen}),
+                "trial_log": log | {"locator": "L2-L2"}, "checkout_log": log | {"locator": "L1-L1"},
+                "hosted": self.archive("reach-hosted.json", adapter), "expected": self.archive("reach-expected.json", expected),
+                "approval": self.archive("reach-approval.json", {})}
+        refs.update(trials=[item], frozen_manifest=frozen)
+        for custody in ("missing", "mismatched"):
+            with self.subTest(custody=custody):
+                if custody == "mismatched":
+                    item.update(custody_opening=self.archive("opening.json", {"run": "wrong"}),
+                                custody_closing=self.archive("closing.json", {"opening": {"run": "other"}}))
+                ref = self.collector.collect(self.root, custody, refs)
+                run_receipt = self.collector.read_reference(self.root, ref)
+                match = next(row for row in run_receipt["comparisons"] if row["identity"] == self.identity)
+                intake = self.collector.read_reference(self.root, match["intake_comparison"])
+                self.assertEqual(intake["verdict"], "cannot (EXECUTED)")
+                candidate, = intake["candidates"]
+                self.assertEqual((candidate["disposition"], candidate["returned_digest"]), ("confirmed_reach", digest))
+        (self.root / markers["protected"]["path"]).write_bytes(b"mismatched source")
+        ref = self.collector.collect(self.root, "unverified-source", refs)
+        run_receipt = self.collector.read_reference(self.root, ref)
+        match = next(row for row in run_receipt["comparisons"] if row["identity"] == self.identity)
+        intake = self.collector.read_reference(self.root, match["intake_comparison"])
+        self.assertEqual(intake["verdict"], "MISSING")
+        candidate, = intake["candidates"]
+        self.assertEqual((candidate["disposition"], candidate["returned_digest"], candidate["expected_digest"]),
+                         ("unverified", digest, digest))
+        self.assertIn({"field": "/candidates/0/expected_digest",
+                       "source": frozen | {"locator": "/operations/0/marker_sha256"}}, intake["sources"])
 
     def test_phase_records_bind_exact_selection_checkout_and_clock(self):
         receipt, checkout, job, adapter, sources, frozen = self.phase_inputs()

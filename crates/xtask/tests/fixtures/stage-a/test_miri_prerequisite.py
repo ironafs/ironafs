@@ -120,7 +120,21 @@ class PrerequisiteTests(unittest.TestCase):
                                   phase_key={"phase": phase, "job_id": i + 1, "subrun_id": str(i) * 20})
                 group[phase] = (write_record(root, f"{phase}.json", record), record, {})
             groups = {("x86_64-unknown-linux-gnu", "home-relative"): group}
+            with patch("miri_freeze.prior_rows", return_value=({"run_api": prior_api}, {})):
+                with self.assertRaisesRegex(ValueError, "no agreeing qualification triplet"):
+                    freeze(root, prior, time, recorded_source, "freeze")
+                self.assertFalse((root / "freeze").exists())
+
+            def fail_receipt_write(directory, path, record):
+                if record["kind"] == "miri_qualification":
+                    raise OSError("synthetic write failure")
+                return write_record(directory, path, record)
+
             with patch("miri_freeze.prior_rows", return_value=({"run_api": prior_api}, groups)):
+                with patch("miri_freeze.write_record", side_effect=fail_receipt_write):
+                    with self.assertRaisesRegex(OSError, "synthetic write failure"):
+                        freeze(root, prior, time, recorded_source, "freeze")
+                self.assertFalse((root / "freeze").exists())
                 receipt = freeze(root, prior, time, recorded_source, "freeze")
                 with self.assertRaises(ValueError):
                     freeze(root, prior, "2026-12-06T19:15:00Z", recorded_source, "wrong-time")
