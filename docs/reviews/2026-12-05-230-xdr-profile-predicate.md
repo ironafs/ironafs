@@ -271,8 +271,11 @@ Verdict: FAIL, one major finding: the record gave condition (b) as met by
 a drafted issue, with no issue filed or named, while `inline_fits!` keeps
 its own comparison. Fix: #339 was filed with the owner's approval, and
 condition (b) above names it; `inline_fits!` stays, as condition (c)
-requires. Its uncertainties: it ran no command, so the executed evidence
-above stands on its record.
+requires. The same session, resumed on `957ed259..ce647cd3` and #339's
+text as filed, found the finding fixed and no defect introduced (gate OK,
+2 turns, off-peak). Its uncertainties: it ran no command, so the executed
+evidence above stands on its record. The commits adding this section are
+review-only bookkeeping (ADR 0002), so the read covers the landed tree.
 
 ## The consistency pass
 
