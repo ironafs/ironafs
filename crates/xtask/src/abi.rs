@@ -495,10 +495,7 @@ fn skip_visibility(tokens: &[Token], mut at: usize) -> usize {
     if ident(tokens.get(at)) == Some("pub") {
         at += 1;
         if punct(tokens.get(at)) == Some('(') {
-            while tokens.get(at).is_some() && punct(tokens.get(at)) != Some(')') {
-                at += 1;
-            }
-            at += 1;
+            at = rust_source::closing(tokens, at).map_or(tokens.len(), |close| close + 1);
         }
     }
     at

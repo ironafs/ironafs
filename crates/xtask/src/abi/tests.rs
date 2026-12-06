@@ -1405,3 +1405,16 @@ fn checked_row_headers_reach_the_native_musl_absence_probe_in_order() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn skip_visibility_steps_over_a_restricted_visibility() {
+    let read = |source: &str| crate::rust_source::tokens(source).unwrap();
+    // `pub(in crate::a) x`: past the `)`, at `x`.
+    let tokens = read("pub(in crate::a) x");
+    assert_eq!(super::skip_visibility(&tokens, 0), 7);
+    assert_eq!(super::skip_visibility(&read("pub x"), 0), 1);
+    assert_eq!(super::skip_visibility(&read("x"), 0), 0);
+    // An unclosed visibility runs to the end.
+    let unclosed = read("pub(crate x");
+    assert_eq!(super::skip_visibility(&unclosed, 0), unclosed.len());
+}
