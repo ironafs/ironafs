@@ -1591,8 +1591,9 @@ fn deadline_built_from_a_fresh_sample(
                         file: file.path.clone(),
                         line: line(&file.tokens, found.params.0),
                         list: "the parameters of the sampling function",
-                        reason: "a parameter whose pattern binds names the reader does not \
-                                 establish",
+                        reason: "a parameter whose pattern is not one of the forms the reader \
+                                 reads as a binding (it assumes an identifier pattern is a \
+                                 binding)",
                     });
                     unreadable = true;
                     continue;
