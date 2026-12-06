@@ -8,9 +8,11 @@
 //! tests that need the running kernel are in `kernel`.
 
 use std::net::Ipv6Addr;
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
 
 use super::abi::{AF_INET6, in6_addr};
-use super::{name, udp6_socket};
+use super::{bind_to, udp6_socket};
 use crate::udp6::Udp6Error;
 
 #[cfg(not(miri))]
@@ -21,7 +23,8 @@ mod stand_in;
 #[test]
 fn the_address_carries_the_family_the_port_in_network_order_and_no_scope() {
     let address: Ipv6Addr = "2001:db8::102:304".parse().unwrap();
-    let built = name(address, 0x1234);
+    let (socket, _peer) = UnixStream::pair().unwrap();
+    let (_, built) = bind_to(socket.as_fd(), address, 0x1234);
     assert_eq!(i32::from(built.sin6_family), AF_INET6);
     assert_eq!(built.sin6_port.to_ne_bytes(), [0x12, 0x34]);
     assert_eq!(built.sin6_flowinfo, 0);

@@ -49,6 +49,7 @@ pub(in crate::linux_peercred) enum Plan {
 thread_local! {
     static PLAN: Cell<Plan> = const { Cell::new(Plan::Credentials) };
     static ERRNO: Cell<c_int> = const { Cell::new(0) };
+    static CREDENTIAL_ROOM: Cell<Option<socklen_t>> = const { Cell::new(None) };
 }
 
 /// `ENOTCONN`.
@@ -57,6 +58,11 @@ const ENOTCONN: c_int = 107;
 /// Plans the next call's answer on this thread.
 pub(in crate::linux_peercred) fn plan(next: Plan) {
     PLAN.with(|plan| plan.set(next));
+}
+
+/// The incoming length of the last credential read on this thread, taken once.
+pub(in crate::linux_peercred) fn credential_room() -> Option<socklen_t> {
+    CREDENTIAL_ROOM.with(Cell::take)
 }
 
 /// The planned answer if `applies` accepts it, which then uses it; the
@@ -121,6 +127,9 @@ pub(in crate::linux_peercred) unsafe fn getsockopt(
     // SAFETY: the caller promises `optlen` is valid for one read; Miri
     // checks it.
     let room = unsafe { core::ptr::read(optlen) };
+    if optname == SO_PEERCRED {
+        CREDENTIAL_ROOM.with(|length| length.set(Some(room)));
+    }
     if room < needed {
         return refused();
     }

@@ -9,13 +9,29 @@
 use std::net::Ipv6Addr;
 
 use super::super::abi::stand_in::{Call, Fail, calls, fail};
-use super::super::abi::{AF_INET6, IPPROTO_IPV6, IPV6_V6ONLY, SOCK_CLOEXEC, SOCK_DGRAM};
-use super::super::{name, udp6_socket};
+use super::super::abi::{
+    AF_INET6, IPPROTO_IPV6, IPV6_V6ONLY, SOCK_CLOEXEC, SOCK_DGRAM, in6_addr, sockaddr_in6,
+};
+use super::super::udp6_socket;
 use crate::udp6::Udp6Error;
 
 #[test]
 fn the_calls_are_socket_then_ipv6_only_set_to_one_then_bind() {
     let address: Ipv6Addr = "2001:db8::7".parse().unwrap();
+    let expected = sockaddr_in6 {
+        sin6_family: 10,
+        sin6_port: u16::from_ne_bytes([0x03, 0x55]),
+        sin6_flowinfo: 0,
+        sin6_addr: in6_addr {
+            s6_addr32: [
+                u32::from_ne_bytes([0x20, 0x01, 0x0d, 0xb8]),
+                0,
+                0,
+                u32::from_ne_bytes([0, 0, 0, 7]),
+            ],
+        },
+        sin6_scope_id: 0,
+    };
     let _ = calls();
     udp6_socket(address, 853).unwrap();
     assert_eq!(
@@ -23,7 +39,7 @@ fn the_calls_are_socket_then_ipv6_only_set_to_one_then_bind() {
         [
             Call::Socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0),
             Call::Option(IPPROTO_IPV6, IPV6_V6ONLY, 1, 4),
-            Call::Bind(name(address, 853), 28),
+            Call::Bind(expected, 28),
         ]
     );
 }

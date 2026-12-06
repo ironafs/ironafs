@@ -25,7 +25,6 @@
 mod abi;
 
 use core::ffi::{c_int, c_void};
-use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 
@@ -79,21 +78,7 @@ pub fn peer_credentials(stream: &UnixStream) -> Result<PeerCredentials, PeerErro
     // also refuses a socket that is not a Unix one.
     abi::connected(stream).map_err(PeerError::NotConnected)?;
     stream_type(stream.as_fd())?;
-    let mut credentials = ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut length: socklen_t = UCRED_LENGTH;
-    let result = read(stream.as_fd(), &mut credentials, &mut length);
-    checked(Read {
-        result,
-        returned: usize::try_from(length).unwrap_or(usize::MAX),
-        expected: UCRED_SIZE,
-        pid: credentials.pid,
-        uid: credentials.uid,
-        gid: credentials.gid,
-    })
+    checked(read(stream.as_fd()))
 }
 
 /// Checks that `socket` is a stream socket: one `getsockopt(SO_TYPE)`
@@ -139,33 +124,47 @@ fn stream_type(socket: BorrowedFd<'_>) -> Result<(), PeerError> {
     )
 }
 
-/// One `getsockopt(SO_PEERCRED)` call on `socket`, into `credentials` with
-/// the length in `length`.
-fn read(socket: BorrowedFd<'_>, credentials: &mut ucred, length: &mut socklen_t) -> io::Result<()> {
+/// One `getsockopt(SO_PEERCRED)` call on `socket`, returning the result,
+/// reported length and credentials for `checked`.
+fn read(socket: BorrowedFd<'_>) -> Read {
     let descriptor: c_int = socket.as_raw_fd();
     let level: c_int = SOL_SOCKET;
     let option: c_int = SO_PEERCRED;
-    let value: *mut c_void = (&raw mut *credentials).cast();
-    let size: *mut socklen_t = &raw mut *length;
+    let mut credentials = ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut length: socklen_t = UCRED_LENGTH;
+    let value: *mut c_void = (&raw mut credentials).cast();
+    let size: *mut socklen_t = &raw mut length;
     #[expect(unsafe_code, reason = "linux-peercred")]
     // SAFETY: `getsockopt(2)` with `SOL_SOCKET` and `SO_PEERCRED` writes at
     // most `*optlen` bytes of one `struct ucred` through `optval` and the
     // length it wrote through `optlen` ("a value-result argument"), and
-    // reads nothing else of ours. `value` points to `credentials` and
-    // `size` to `length`, two exclusive borrows of the caller's
-    // zero-initialised locals, live and unused for the whole call;
-    // `length` holds `struct ucred`'s size, so the kernel writes only
-    // memory this call may write, and nothing keeps either pointer
-    // afterwards. `descriptor` is borrowed from the caller's `UnixStream`
-    // for the call, so it stays open and names a Unix stream socket. A bad
-    // descriptor or option is answered with -1 and errno (EBADF,
+    // reads nothing else of ours. `value` points to the zero-initialised
+    // `credentials` and `size` to `length`, which holds `struct ucred`'s
+    // size. Both locals are live and unused for the whole call, so the
+    // kernel writes only memory this call may write, and nothing keeps
+    // either pointer afterwards. `descriptor` is borrowed from the caller's
+    // `UnixStream` for the call, so it stays open and names a Unix stream
+    // socket. A bad descriptor or option is answered with -1 and errno (EBADF,
     // ENOTSOCK, ENOPROTOOPT), never undefined behaviour. The call shares
     // no state with other threads. The declaration is in `abi`, proved by
     // the ABI check.
     let status = unsafe { abi::getsockopt(descriptor, level, option, value, size) };
-    if status != 0 {
-        // At once, with no call in between, on the thread that made it.
-        return Err(abi::last_error());
+    // At once, with no call in between, on the thread that made it.
+    let result = if status == 0 {
+        Ok(())
+    } else {
+        Err(abi::last_error())
+    };
+    Read {
+        result,
+        returned: usize::try_from(length).unwrap_or(usize::MAX),
+        expected: UCRED_SIZE,
+        pid: credentials.pid,
+        uid: credentials.uid,
+        gid: credentials.gid,
     }
-    Ok(())
 }

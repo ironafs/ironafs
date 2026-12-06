@@ -46,20 +46,16 @@ mod tests;
 /// # Ok::<(), ironafs_os::ClockError>(())
 /// ```
 pub fn read_clock(clock: OsClock) -> Result<u64, ClockError> {
-    nanos(clock, read(clock_id(clock)))
+    nanos(clock, read(clock).map(|reading| reading.1))
 }
 
-/// The clock id each clock is read from.
-fn clock_id(clock: OsClock) -> core::ffi::c_int {
-    match clock {
+/// Reads `clock`, returning the id used and the seconds and nanoseconds,
+/// or the error the call set.
+fn read(clock: OsClock) -> io::Result<(core::ffi::c_int, (i64, i64))> {
+    let id: core::ffi::c_int = match clock {
         OsClock::Boot => CLOCK_BOOTTIME,
         OsClock::Awake => CLOCK_MONOTONIC,
-    }
-}
-
-/// Reads the clock `id`, one of the two constants, as its seconds and
-/// nanoseconds, or the error the call set.
-fn read(id: core::ffi::c_int) -> io::Result<(i64, i64)> {
+    };
     let mut time = timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -70,7 +66,7 @@ fn read(id: core::ffi::c_int) -> io::Result<(i64, i64)> {
     // and reads nothing else of ours. `out` points to `time`, a local this
     // function owns, zero-initialised, valid and unaliased for the whole
     // call; nothing keeps the pointer afterwards. `id` is one of the two
-    // constants `read_clock` passes, so it names a valid clock on every
+    // constants selected from `clock`, so it names a valid clock on every
     // supported kernel (2.6.39 and later); an invalid one would be
     // answered with `EINVAL`, not undefined behaviour. The call shares no
     // state with other threads. The declaration is in `abi`, written from
@@ -81,5 +77,5 @@ fn read(id: core::ffi::c_int) -> io::Result<(i64, i64)> {
         return Err(io::Error::last_os_error());
     }
     // `long` is `i64` on every allowlisted Linux target.
-    Ok((time.tv_sec, time.tv_nsec))
+    Ok((id, (time.tv_sec, time.tv_nsec)))
 }
