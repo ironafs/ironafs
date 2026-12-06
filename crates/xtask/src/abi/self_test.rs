@@ -49,8 +49,9 @@ use std::io::Write;
 use std::path::Path;
 
 use super::{
-    DataModel, Declarations, Recorded, applies_here, c_source, compile, declarations,
-    fact_differences, header_macros, preamble, required_constants, row_declarations,
+    CType, DataModel, Declarations, Recorded, Struct, applies_here, c_source, compile,
+    declarations, fact_differences, header_macros, layout, preamble, read_row_declarations,
+    required_constants, struct_layout,
 };
 use crate::Error;
 use crate::abi::qualified::unnamed;
@@ -256,6 +257,7 @@ enum Stage {
 ///
 /// Returns the first case that did not end as planted.
 pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
+    shared_layout_cases(output)?;
     if cfg!(windows) {
         let (applies, host) = applies_here()?;
         if applies {
@@ -321,6 +323,85 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
             READER.len()
         ),
     )
+}
+
+/// Inputs constructed directly so the layout checks run independently of the reader.
+fn shared_layout_cases(output: &mut impl Write) -> Result<(), Error> {
+    let named = |name: &str| CType::Named(name.to_owned());
+    let bytes = |count| CType::Array {
+        of: Box::new(named("u8")),
+        count,
+    };
+    let found = Declarations::default();
+    let model = DataModel::Lp64;
+    for (case, a, b, expected) in [
+        (
+            "ABI field-rounding overflow",
+            bytes(usize::MAX),
+            named("u16"),
+            "struct Overflow.b: field alignment overflows",
+        ),
+        (
+            "ABI offset-addition overflow",
+            bytes(usize::MAX),
+            named("u8"),
+            "struct Overflow.b: field end overflows",
+        ),
+        (
+            "ABI final struct-rounding overflow",
+            named("u16"),
+            bytes(usize::MAX - 2),
+            "struct Overflow: final alignment overflows",
+        ),
+    ] {
+        let item = Struct {
+            name: "Overflow".to_owned(),
+            fields: vec![("a".to_owned(), a), ("b".to_owned(), b)],
+        };
+        expect_refusal(
+            case,
+            struct_layout(&item, &found, model, 0),
+            expected,
+            output,
+        )?;
+    }
+
+    let case = "ABI empty struct";
+    let tokens = tokens_with_strings("#[repr(C)] struct Empty {}")
+        .map_err(|error| failure(case, error.to_string()))?;
+    expect_refusal(
+        case,
+        declarations(&tokens, "C", &mut Declarations::default()),
+        "line 1: struct Empty has no fields",
+        output,
+    )?;
+
+    let pointer = CType::Pointer {
+        constant: true,
+        to: Box::new(named("Missing")),
+    };
+    expect_refusal(
+        "ABI unresolved pointee",
+        layout(&pointer, &found, model, 0),
+        "`Missing` is neither imported from core::ffi, a primitive integer, nor a struct or type alias \
+         of the declaration files",
+        output,
+    )
+}
+
+fn expect_refusal<T: std::fmt::Debug>(
+    case: &'static str,
+    actual: Result<T, String>,
+    expected: &str,
+    output: &mut impl Write,
+) -> Result<(), Error> {
+    match actual {
+        Err(error) if error == expected => report(output, format!("caught: {case}: {error}")),
+        actual => Err(failure(
+            case,
+            format!("expected `{expected}`, got {actual:?}"),
+        )),
+    }
 }
 
 /// The row's code (here, a root file beside the fixture) names `EINTR`, a
@@ -450,7 +531,7 @@ fn foreign_import_case(dir: &Path, output: &mut impl Write) -> Result<(), Error>
         for (file, text) in files.iter().zip(texts) {
             fixture::write_file(&crate_dir.join(&module).join(file), &text)?;
         }
-        row_declarations(&crate_dir, "row", &read, TARGET)
+        read_row_declarations(&crate_dir, "row", &read, TARGET)
     };
     let own = "use super::timespec;";
     if let Err(error) = attempt(GNU_EXPORT, own)? {

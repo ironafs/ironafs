@@ -281,6 +281,32 @@ fn c_source_asserts_layout_member_types_constants_and_function_types() {
 }
 
 #[test]
+fn read_constant_keeps_unsuffixed_decimal_admission() {
+    use super::read_constant;
+
+    let read = |value| {
+        let tokens = tokens_with_strings(&format!("const VALUE: i32 = {value};")).unwrap();
+        read_constant(&tokens, 0).map(|((_, value), _)| value)
+    };
+    assert_eq!(
+        [
+            read("046"),
+            read("-0_46"),
+            read("0x2e"),
+            read("46i32"),
+            read("_46")
+        ],
+        [
+            Some("46".to_owned()),
+            Some("-46".to_owned()),
+            None,
+            None,
+            None
+        ]
+    );
+}
+
+#[test]
 fn c_source_lays_out_padding_as_repr_c_does() {
     let found = read(
         "use core::ffi::{c_char, c_int, c_void};\n\
@@ -672,7 +698,7 @@ fn row_of(
             read.insert(file);
         }
     }
-    let found = super::row_declarations(&root, "row", &read, target).unwrap();
+    let found = super::read_row_declarations(&root, "row", &read, target).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
     found
 }
@@ -709,7 +735,7 @@ fn row_file_domains_select_declarations_and_identifiers_by_identity() {
         crate::fixture::write_file(&root.join(&file), source).unwrap();
         read.insert(file);
     }
-    let declarations = super::row_declarations(&root, "row", &read, GLIBC);
+    let declarations = super::read_row_declarations(&root, "row", &read, GLIBC);
     let identifiers = super::row_identifiers(&root, "row", &read);
     crate::fixture::remove_dir(&root).unwrap();
 
@@ -1324,7 +1350,7 @@ fn checked_row_headers_reach_the_macro_scan_and_c_assertions_in_order() {
     ]
     .into_iter()
     .collect();
-    let declarations = super::row_declarations(&crate_dir, &code.module, &files, &target)
+    let declarations = super::read_row_declarations(&crate_dir, &code.module, &files, &target)
         .unwrap()
         .unwrap();
     assert_eq!(

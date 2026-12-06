@@ -203,11 +203,17 @@ pub(crate) enum DataModel {
 }
 
 impl DataModel {
-    fn of(target: &str) -> Self {
+    pub(crate) fn of(target: &str) -> Self {
         if target.contains("-windows-") {
             Self::Llp64
         } else {
             Self::Lp64
+        }
+    }
+
+    fn pointer_size(self) -> usize {
+        match self {
+            Self::Lp64 | Self::Llp64 => 8,
         }
     }
 }
@@ -256,6 +262,9 @@ pub(crate) fn declarations(
                 }
                 let (item, next) = read_struct(tokens, at)
                     .ok_or_else(|| format!("line {line}: a struct that cannot be read"))?;
+                if item.fields.is_empty() {
+                    return Err(format!("line {line}: struct {} has no fields", item.name));
+                }
                 found.structs.push(item);
                 at = next;
             }
@@ -599,16 +608,12 @@ fn read_constant(tokens: &[Token], at: usize) -> Option<((String, String), usize
         value.push('-');
         next += 1;
     }
-    let digits = ident(tokens.get(next))?;
-    if !digits
-        .bytes()
-        .all(|byte| byte.is_ascii_digit() || byte == b'_')
-    {
+    let word = ident(tokens.get(next).filter(|token| !token.raw))?;
+    let (number, 10, None) = rust_source::integer_literal(word)? else {
         return None;
-    }
+    };
     // Rust reads `046` as forty-six, C as an octal thirty-eight: the value
     // is emitted as its normalized decimal, never as written.
-    let number: u128 = digits.replace('_', "").parse().ok()?;
     value.push_str(&number.to_string());
     if punct(tokens.get(next + 1)) != Some(';') {
         return None;
@@ -714,7 +719,7 @@ fn read_functions(body: &[Token], found: &mut Declarations) -> Option<()> {
 
 /// The C spelling, size and alignment of a named type, or `None` for a
 /// name with no C type here (a struct is looked up separately).
-fn scalar(name: &str, model: DataModel) -> Option<(&'static str, usize)> {
+pub(crate) fn scalar(name: &str, model: DataModel) -> Option<(&'static str, usize)> {
     let long = match model {
         DataModel::Lp64 => 8,
         DataModel::Llp64 => 4,
@@ -739,8 +744,8 @@ fn scalar(name: &str, model: DataModel) -> Option<(&'static str, usize)> {
         "u32" => ("uint32_t", 4),
         "i64" => ("int64_t", 8),
         "u64" => ("uint64_t", 8),
-        "usize" => ("size_t", 8),
-        "isize" => ("ssize_t", 8),
+        "usize" => ("size_t", model.pointer_size()),
+        "isize" => ("ssize_t", model.pointer_size()),
         _ => return None,
     })
 }
@@ -798,7 +803,7 @@ fn member_check(
 }
 
 /// What a type's name refers to.
-enum Resolved<'a> {
+pub(crate) enum Resolved<'a> {
     /// A `core::ffi` type or a primitive integer, by its name.
     Scalar(&'a str),
     /// A struct of the declaration files.
@@ -818,7 +823,10 @@ const PRIMITIVES: &[&str] = &[
 /// a name imported from `core::ffi` or written `core::ffi::<name>`; a
 /// primitive integer is itself; any other name must be a struct the
 /// declaration files declare.
-fn resolve<'a>(name: &'a str, declarations: &'a Declarations) -> Result<Resolved<'a>, String> {
+pub(crate) fn resolve<'a>(
+    name: &'a str,
+    declarations: &'a Declarations,
+) -> Result<Resolved<'a>, String> {
     if let Some(rest) = name.strip_prefix("core::ffi::") {
         return if rest.contains("::") {
             Err(format!("`{name}` is no type of core::ffi"))
@@ -854,8 +862,8 @@ fn resolve<'a>(name: &'a str, declarations: &'a Declarations) -> Result<Resolved
 }
 
 /// Whether a scalar is unsigned (`Some(true)`), signed (`Some(false)`), or
-/// differs by target (`c_char`).
-fn unsigned(name: &str) -> Option<bool> {
+/// differs by target (`c_char`). Call only after `scalar` accepts the name.
+pub(crate) fn unsigned(name: &str) -> Option<bool> {
     match name {
         "c_char" => None,
         "u8" | "u16" | "u32" | "u64" | "usize" | "c_uchar" | "c_ushort" | "c_uint" | "c_ulong"
@@ -886,14 +894,26 @@ fn unmapped_expressions(
 }
 
 /// The size and alignment of a type under `repr(C)`.
-fn layout(
+pub(crate) fn layout(
     found: &CType,
     declarations: &Declarations,
     model: DataModel,
     depth: usize,
 ) -> Result<(usize, usize), String> {
     match found {
-        CType::Pointer { .. } => Ok((8, 8)),
+        CType::Pointer { to, .. } => {
+            let void = match to.as_ref() {
+                CType::Named(name) => {
+                    matches!(resolve(name, declarations)?, Resolved::Scalar("c_void"))
+                }
+                _ => false,
+            };
+            if !void {
+                layout(to, declarations, model, depth)?;
+            }
+            let size = model.pointer_size();
+            Ok((size, size))
+        }
         CType::Array { of, count } => {
             if *count == 0 {
                 return Err("an array of no elements, which C11 does not allow".to_owned());
@@ -932,7 +952,7 @@ fn layout(
 }
 
 /// A struct's size, alignment and field offsets under `repr(C)`.
-fn struct_layout(
+pub(crate) fn struct_layout(
     item: &Struct,
     declarations: &Declarations,
     model: DataModel,
@@ -941,14 +961,25 @@ fn struct_layout(
     let mut offset = 0_usize;
     let mut align = 1_usize;
     let mut offsets = Vec::new();
-    for (_, field) in &item.fields {
+    let name = &item.name;
+    for (field_name, field) in &item.fields {
         let (size, field_align) = layout(field, declarations, model, depth)?;
-        offset = offset.next_multiple_of(field_align);
+        if field_align == 0 {
+            return Err(format!("struct {name}.{field_name}: zero field alignment"));
+        }
+        offset = offset
+            .checked_next_multiple_of(field_align)
+            .ok_or_else(|| format!("struct {name}.{field_name}: field alignment overflows"))?;
         offsets.push(offset);
-        offset += size;
+        offset = offset
+            .checked_add(size)
+            .ok_or_else(|| format!("struct {name}.{field_name}: field end overflows"))?;
         align = align.max(field_align);
     }
-    Ok((offset.next_multiple_of(align), align, offsets))
+    let size = offset
+        .checked_next_multiple_of(align)
+        .ok_or_else(|| format!("struct {name}: final alignment overflows"))?;
+    Ok((size, align, offsets))
 }
 
 /// The assertions of one struct: its size and alignment, and each named
@@ -1068,21 +1099,24 @@ pub(crate) fn c_source(
         let _ = writeln!(source, "_Static_assert({condition}, \"{row}: {what}\");");
     };
     for (name, aliased) in &declarations.aliases {
-        let (size, align) = layout(aliased, declarations, model, 0)?;
-        assert(
-            format!("sizeof({name}) == {size}"),
-            format!("sizeof({name})"),
-        );
-        assert(
-            format!("_Alignof({name}) == {align}"),
-            format!("_Alignof({name})"),
-        );
         let CType::Named(aliased_name) = aliased else {
             return Err(format!("`{name}` aliases a type that is not a scalar"));
         };
         let Resolved::Scalar(scalar_name) = resolve(aliased_name, declarations)? else {
             return Err(format!("`{name}` aliases a type that is not a scalar"));
         };
+        let (_, size) = scalar(scalar_name, model).ok_or_else(|| match scalar_name {
+            "c_void" => "`c_void` has no size".to_owned(),
+            _ => format!("`{scalar_name}` has no C type this check knows"),
+        })?;
+        assert(
+            format!("sizeof({name}) == {size}"),
+            format!("sizeof({name})"),
+        );
+        assert(
+            format!("_Alignof({name}) == {size}"),
+            format!("_Alignof({name})"),
+        );
         // Every alias names an integer: `^` is a constraint violation on a
         // floating or pointer type under every flag, and `2 != 1` after the
         // casts refuses `_Bool`, which a cast of -1 would let pass as
@@ -1469,31 +1503,58 @@ pub(crate) fn identity(target: &str) -> String {
     checks
 }
 
-/// The declarations of a row's module on one target: every file under
-/// `src/<module>/` that the compiler read.
-fn row_declarations(
+fn load_row_declaration_file(
+    crate_dir: &Path,
+    file: &Path,
+) -> Result<Result<Vec<Token>, String>, Error> {
+    let path = crate_dir.join(file);
+    let text = fs::read_to_string(&path).map_err(Error::path_io("read source file", &path))?;
+    Ok(rust_source::tokens_with_strings(&text)
+        .map_err(|error| format!("{}: {error}", file.display())))
+}
+
+/// Loads the compiler-read declaration files under `src/<module>/` for check-abi.
+fn read_row_declarations(
     crate_dir: &Path,
     module: &str,
     read: &std::collections::BTreeSet<PathBuf>,
     target: &str,
 ) -> Result<Result<Declarations, String>, Error> {
-    let abi = abi_of(DataModel::of(target));
     let mut files = Vec::new();
     for file in read
         .iter()
         .filter(|file| os::in_module_directory(file, module))
     {
-        let path = crate_dir.join(file);
-        let text = fs::read_to_string(&path).map_err(Error::path_io("read source file", &path))?;
-        let tokens = match rust_source::tokens_with_strings(&text) {
+        let tokens = match load_row_declaration_file(crate_dir, file)? {
             Ok(tokens) => tokens,
-            Err(error) => return Ok(Err(format!("{}: {error}", file.display()))),
+            Err(error) => return Ok(Err(error)),
         };
+        files.push((file, tokens));
+    }
+    Ok(row_declarations(
+        files
+            .iter()
+            .map(|(file, tokens)| (file.as_path(), tokens.as_slice())),
+        target,
+    ))
+}
+
+/// Reads the declarations of a row's module from its selected files' tokens.
+///
+/// # Errors
+///
+/// Returns a file-prefixed diagnostic for a refused declaration or an unresolved type.
+pub(crate) fn row_declarations<'a>(
+    selected: impl IntoIterator<Item = (&'a Path, &'a [Token])>,
+    target: &str,
+) -> Result<Declarations, String> {
+    let abi = abi_of(DataModel::of(target));
+    let mut files = Vec::new();
+    for (file, tokens) in selected {
         let mut one = Declarations::default();
-        if let Err(error) = declarations(&tokens, abi, &mut one) {
-            return Ok(Err(format!("{}: {error}", file.display())));
-        }
-        files.push((file.clone(), one));
+        declarations(tokens, abi, &mut one)
+            .map_err(|error| format!("{}: {error}", file.display()))?;
+        files.push((file.to_path_buf(), one));
     }
     let mut found = Declarations::default();
     for (index, (file, one)) in files.iter().enumerate() {
@@ -1505,10 +1566,10 @@ fn row_declarations(
                 found.constants.extend(one.constants);
                 found.functions.extend(one.functions);
             }
-            Err(error) => return Ok(Err(format!("{}: {error}", file.display()))),
+            Err(error) => return Err(format!("{}: {error}", file.display())),
         }
     }
-    Ok(Ok(found))
+    Ok(found)
 }
 
 /// How many re-exports a name is followed through before the chain is
@@ -1847,7 +1908,7 @@ fn prove_row(
     let Some(code) = row.code.as_ref() else {
         return failed("no declarations recorded for the implemented row".to_owned());
     };
-    let mut found = match row_declarations(crate_dir, &code.module, read, target)? {
+    let mut found = match read_row_declarations(crate_dir, &code.module, read, target)? {
         Ok(found) => found,
         Err(error) => return failed(error),
     };

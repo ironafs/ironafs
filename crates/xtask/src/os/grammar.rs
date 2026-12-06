@@ -418,7 +418,12 @@ pub(crate) struct Parsed {
 
 /// The first token from `from` (up to `to`) that is one of `stop`, with
 /// `(..)`, `[..]` and `{..}` groups skipped whole (a `{` in `stop` stops).
-fn first_at_depth(tokens: &[Token], from: usize, to: usize, stop: &[char]) -> Option<usize> {
+pub(crate) fn first_at_depth(
+    tokens: &[Token],
+    from: usize,
+    to: usize,
+    stop: &[char],
+) -> Option<usize> {
     let mut at = from;
     while at < to {
         if let Some(found) = punct(tokens.get(at)) {
@@ -1941,7 +1946,7 @@ impl Walk<'_> {
 /// The parts of a comma-separated list between `from` and `to`, each as
 /// its start and end, split at commas outside any group or angle brackets
 /// (an arrow's `>` closes none). Empty parts are dropped.
-fn split(tokens: &[Token], from: usize, to: usize) -> Vec<(usize, usize)> {
+pub(crate) fn split(tokens: &[Token], from: usize, to: usize) -> Vec<(usize, usize)> {
     let mut parts = Vec::new();
     let mut start = from;
     let mut angles = 0_usize;

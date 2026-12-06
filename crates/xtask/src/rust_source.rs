@@ -701,6 +701,34 @@ pub(crate) fn ident(token: Option<&Token>) -> Option<&str> {
     }
 }
 
+/// Reads a whole unsigned integer spelling as its magnitude, radix and
+/// optional suffix. The caller checks the sign and range in its typed context.
+pub(crate) fn integer_literal(word: &str) -> Option<(u128, u32, Option<&str>)> {
+    if !word.starts_with(|first: char| first.is_ascii_digit()) {
+        return None;
+    }
+    let (body, radix) = if let Some(body) = word.strip_prefix("0b") {
+        (body, 2)
+    } else if let Some(body) = word.strip_prefix("0o") {
+        (body, 8)
+    } else if let Some(body) = word.strip_prefix("0x") {
+        (body, 16)
+    } else {
+        (word, 10)
+    };
+    let suffix = body.trim_start_matches(|digit: char| digit == '_' || digit.is_digit(radix));
+    let digits = body.strip_suffix(suffix)?;
+    let suffix = match suffix {
+        "" => None,
+        "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "isize" | "usize" => {
+            Some(suffix)
+        }
+        _ => return None,
+    };
+    let magnitude = u128::from_str_radix(&digits.replace('_', ""), radix).ok()?;
+    Some((magnitude, radix, suffix))
+}
+
 /// The index of the `right` bracket that closes the `left` bracket at
 /// `open`, as `closing` finds it (every kind's nesting checked); `None` if
 /// it is not closed, `open` holds no `left` bracket, or the two are not a
