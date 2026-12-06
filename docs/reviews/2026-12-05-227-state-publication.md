@@ -27,8 +27,14 @@ Written by `claude-code:claude-opus-5-5` and reviewed before any code.
   nothing of the run's is left at the staged name. An error from it
   therefore means the file was not replaced, and `record`'s result alone
   tells the caller whether its intent was published. `write_staged` keeps
-  its behaviour for the hook installer and the wipe capture, whose
-  publishes do not move the staged file.
+  its behaviour for the hook installer and the wipe capture. The wipe
+  capture publishes by a hard link, which leaves the staged file to be
+  removed. The hook installer's ordinary install also links, but a
+  forced install publishes by a rename (`publish_hook`), so
+  `write_staged`'s unconditional cleanup can report an error after a
+  successful forced install if something else then holds the staged
+  name: the shape #227 removes for the state file. That residual was
+  present before #227 and is outside it; a follow-up is drafted.
 - **Seam.** The staging steps go through a `Staging` trait (`Disk`, and
   the test double `Faults`), held by `State<S = Disk>`, so each record
   site is driven with its own write failing, through its real callers,
@@ -58,14 +64,15 @@ keeps its baseline red.
   `crates/xtask/src/cell/archive.rs`, `crates/xtask/src/cell/install.rs`,
   `crates/xtask/src/cell/pin.rs`, and the tests of `cell`, `state`,
   `archive`, `install`, `pin` and `runtime`.
-- **Tests.** 36 named cases: each of the three record sites (`prepare`'s
-  base image and builder records, `install`'s image record) with its own
-  record failing before publication (create, write, partial write,
-  rename, readability), with no cleanup call after publication, and with
-  the record readable when its engine step is issued; `pin_command`'s
+- **Tests.** 36 named cases. Each before-publication fault (create,
+  write, partial write, rename, readability) is driven at
+  `State::record`, the callee all three record sites share. At each
+  record site (`prepare`'s base image and builder records, `install`'s
+  image record), through its real callers and with earlier records in
+  the file, a failed rename, no cleanup call after publication, and the
+  record readable when its engine step is issued. Also `pin_command`'s
   error-to-teardown path, including a failed earlier removal finished by
-  `down`; teardown's rewrite; and the files-level cases. The full list is
-  in the evidence below.
+  `down`; teardown's rewrite; and the files-level cases.
 
 ## Evidence
 
@@ -110,6 +117,10 @@ keeps its baseline red.
 - Not run here: Linux and Windows hosts (CI's test job supplies Linux);
   the Unix write-only case's skip path, which runs only for an account
   that reads files whatever their mode.
+- EXECUTED after the whole-change read's fixes, at `2f66b622` and with
+  this record's edits: `cell::pin::tests::pin_teardown_removes_its_builders_and_only_the_base_it_pulled`
+  passed; `cargo clippy --all-targets --workspace` no warnings; `cargo
+  fmt --all --check`; `reuse lint` compliant.
 
 ## Seats
 
@@ -123,6 +134,7 @@ keeps its baseline red.
 | Code 3 (fix round 2) | Verification at the security seat | `codex:gpt-6.2-sol`, xhigh, read-only (codex CLI) | `873f9f0c..d51198c4` | FAIL, one major introduced by the fix |
 | Refutation | Deferral of security findings 1-3 | `glm:glm-5.4`, max | `5c5b1fd1..0dfd07dd` | 1, 2 and 3 STAND, on conditions |
 | Refutation | Deferral of the Windows major | `glm:glm-5.4`, max | `d51198c4` | STANDS, on conditions |
+| Whole change | `docs/workflow.md` §3 step 8, fresh session | `glm:glm-5.4`, high | `5c5b1fd1..a249288c` | PASS, three minor findings |
 
 Neither reviewing family wrote any of the design or the code. Every run
 read a frozen copy and passed its lane's checks (served model and effort
@@ -131,8 +143,8 @@ reports quota headroom ("not reported").
 
 The security seat's last verdict was FAIL, closed by the upheld
 deferral, not by a pass: GPT is not credited as a reviewer of the final
-change. Two fix rounds ran, so a whole-change read is due under
-`docs/workflow.md` §3 step 8 before merge.
+change. Two fix rounds ran, so the whole-change read of
+`docs/workflow.md` §3 step 8 ran before merge (below).
 
 ## Findings
 
@@ -162,10 +174,23 @@ change. Two fix rounds ran, so a whole-change read is due under
 | 3 | Security 1 | major | Recovery trusts substituted or incomplete state: links followed, any name after a kind word accepted, a dangling state link read as empty, the staged entry renamed by path. | base; missing mechanism | Deferred, upheld on conditions. Tracking: a drafted class S state-reader issue, and a drafted comment for #269 on the path-trust part. |
 | 4 | Security 1 | major | Rename success did not establish readability: under an umask masking the owner's read bit, a published file could not be loaded. | `8e7b4139`; contract | Fix round 1, `806676a0`: read back by path before the rename. |
 | 5 | Security 1 | minor | No write failing after a prefix; after-rename tests named for a cleanup failure that never occurs. | `0dfd07dd`; evidence | Fix round 1, `c34ca33f`: `Fault::PartialWrite`, two tests; five tests renamed. Verified fixed. |
-| 6 | Security 1 | minor | Three removal collectors in three suites. | `0dfd07dd`; other | Fix round 1, `873f9f0c`: `FakeRun::removals`. Verified fixed. |
+| 6 | Security 1 | minor | Three removal collectors in three suites. | `0dfd07dd`; other | Fix round 1, `873f9f0c`: `FakeRun::removals` in the archive, install and command suites; the verification found it fixed. A fourth copy in `pin/tests.rs`, in a file this change touched, remained until the whole-change read found it (WC3). |
 | 7 | Security 2 | major | The read-back by path followed links and blocked: a FIFO at the staged name hung the write before rollback or teardown. | fix round 1 (`806676a0`); contract | Fix round 2, `d51198c4`: no path is reopened; the file is made owner read-write (0o600) through its creation handle. A read-back through the handle was not used: a create-new handle reads whatever the file's mode, so it cannot show the published file loads. Verified fixed. |
 | 8 | Security 2 | minor | The permission tests aborted under an account that reads files whatever their mode. | fix round 1; evidence | Fix round 2: the injected failure runs through the double everywhere; the one real-permission case skips, saying why, for such an account. Verified fixed. |
 | 9 | Security 3 | major | On Windows `make_readable` does nothing, so an inherited access list could allow create, write and rename but deny a fresh read. | fix round 2 (`d51198c4`); contract | Deferred as a residual, upheld on conditions; docs qualified in `d3915536`. Tracking: the drafted state-reader issue. |
+
+### Whole-change read
+
+| # | Severity | Finding | Origin, kind | Disposition |
+|---|---|---|---|---|
+| WC1 | minor | This record's Tests bullet said each record site is tested with each before-publication fault; only a failed rename (and no cleanup after publication) is driven at each site, the other faults at `State::record`. | this record; evidence | The bullet now says what the tests do. No cases added. |
+| WC2 | minor | This record (and `8e7b4139`'s message) said the hook installer's publish does not move the staged file; a forced install renames it, so `write_staged`'s cleanup can report an error after a successful install. | this record; contract | The reason is corrected above and the path named as a residual present before #227 and outside it; no code change. A follow-up is drafted. |
+| WC3 | minor | A fourth removal collector remained in `pin/tests.rs` (`pin_teardown_removes_its_builders_and_only_the_base_it_pulled`), so finding 6 and the consistency pass claimed one collector that was not the only one. | `0dfd07dd` (the file it touched) and fix round 1; other | `2f66b622`: the test uses `FakeRun::removals`; finding 6 and the consistency pass corrected. |
+
+Only minor findings: fixed and recorded, not re-verified, under the stop
+rule. EXECUTED after the fixes: the pin teardown test by name (passed),
+`cargo clippy --all-targets --workspace`, `cargo fmt --all --check` and
+`reuse lint`, see the evidence.
 
 ## Convergence and the decision to stop
 
@@ -255,6 +280,8 @@ state-reader issue on complete-record validation, the dangling link read
 as empty, no-follow bounded reads, and the Windows readability residual
 (finding 3 and the Windows major); and a comment for #269, whose
 containment contracts fit the run-directory and state-file path trust.
+Also drafted: a follow-up for the forced hook install's cleanup after a
+successful rename (WC2).
 
 ## The consistency pass
 
@@ -265,6 +292,8 @@ route the staging seam through the real record callers; teardown keeps
 its order; the hook installer and the wipe capture keep their
 publication callbacks, staged-name cleanup and error precedence. It
 found three removal collectors in three suites (finding 6), fixed in fix
-round 1.
+round 1. Neither pass caught a fourth, in `pin/tests.rs`; the
+whole-change read did (WC3), and `2f66b622` removed it. Nor did they
+catch that a forced hook install renames its staged file (WC2).
 
 Written by claude-code:claude-opus-5-5 for the maintainer.
