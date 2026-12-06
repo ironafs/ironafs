@@ -13,6 +13,13 @@ applies the landed O12 (points 1, 2, 4 and 5), O40, point 2, and O50,
 points 1 and 3, to `docs/specs/keepalive-and-server-time.md`,
 `docs/specs/wire-time.md` and their two rows in `docs/specs/README.md`.
 The branch starts from `main` `911c21e4`; the issue cites `eaab3eb`.
+Before its pull request it merged `main` `5223376e` (#177, #231, #226 and
+#227 had landed) as `268ebb43`, with no conflict. `main` changed no ADR,
+no specification and no file of this change but the review index, so no
+contract it relies on changed, and its own diff against `main` is line
+for line the reviewed diff `911c21e4..2c883806`. Under `docs/workflow.md`
+§3 step 8 the whole-change read below still covers the candidate and is
+not repeated.
 
 ## The change
 
