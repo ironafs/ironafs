@@ -129,7 +129,8 @@ fn dont_dump(memory: &mut [u8]) -> io::Result<()> {
     let address: *mut c_void = memory.as_mut_ptr().cast();
     let length: usize = memory.len();
     // `exclude_with` passes nothing but one whole block; refusing any other
-    // length here makes the length hold at the site, where it is checked.
+    // length here makes the length hold at the site.
+    // TODO(#348): check-os to check the length there.
     if length != BLOCK {
         return Err(io::Error::other(
             "a dont-dump range other than one 64 KiB block",
