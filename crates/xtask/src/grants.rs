@@ -300,13 +300,13 @@ fn crate_private(tokens: &[Token], keyword: usize) -> bool {
     }
 }
 
-/// Whether the `=` at `index` ends the head of a type alias: `type Name =`
-/// or `type Name<...> =`. The `>` of an arrow in a bound (`Fn() -> T`)
-/// closes no angle bracket, and a bracketed group in the head is skipped
-/// whole.
+/// Whether the `=` at `index` ends the head of a type alias: `type Name =`,
+/// `type Name<...> =`, or either with a `where` clause before the `=`. The
+/// `>` of an arrow in a bound (`Fn() -> T`) closes no angle bracket, and a
+/// bracketed group in the head is skipped whole.
 fn previous_alias(tokens: &[Token], index: usize) -> bool {
     let mut depth = 0_usize;
-    let mut at = index;
+    let mut at = where_clause(tokens, index).unwrap_or(index);
     while let Some(before) = at.checked_sub(1) {
         at = before;
         match tokens.get(at).map(|token| &token.kind) {
@@ -338,6 +338,31 @@ fn previous_alias(tokens: &[Token], index: usize) -> bool {
         }
     }
     false
+}
+
+/// The index of the `where` that opens a `where` clause ending at the `=`
+/// at `index`, walking back over the clause's bounds: angle brackets
+/// counted (an arrow's `>` not), bracketed groups skipped whole. `None` if
+/// the walk reaches `type`, a `;`, a `{` or `}` of its own level, a `<` it
+/// is inside (the `=` is then a generic argument's, `Item = T`), or the
+/// start, before a `where`.
+fn where_clause(tokens: &[Token], index: usize) -> Option<usize> {
+    let mut depth = 0_usize;
+    let mut at = index;
+    loop {
+        at = at.checked_sub(1)?;
+        match &tokens.get(at)?.kind {
+            TokenKind::Punct('>') if rust_source::ends_arrow(tokens, at) => {}
+            TokenKind::Punct('>') => depth += 1,
+            TokenKind::Punct('<') => depth = depth.checked_sub(1)?,
+            TokenKind::Punct(')' | ']') => at = rust_source::opening(tokens, at)?,
+            TokenKind::Punct('}') if depth > 0 => at = rust_source::opening(tokens, at)?,
+            TokenKind::Punct(';' | '{' | '}') => return None,
+            TokenKind::Ident(word) if depth == 0 && word == "where" => return Some(at),
+            TokenKind::Ident(word) if depth == 0 && word == "type" => return None,
+            _ => {}
+        }
+    }
 }
 
 /// Checks this repository's workspace, or with `self_test` proves on

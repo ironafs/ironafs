@@ -6,8 +6,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{CONFINEMENT, Confinement, Violation, check, is_allowed};
+use super::{CONFINEMENT, Confinement, Violation, check, crate_private, is_allowed};
 use crate::metadata::{Member, Workspace};
+use crate::rust_source::TokenKind;
 
 const TEST: Confinement = Confinement {
     guarded: &["Rights", "evaluate"],
@@ -271,56 +272,74 @@ fn check_before_the_home_crate_exists_still_reads_every_file() {
     fs::remove_dir_all(&empty.root).unwrap();
 }
 
-#[test]
-fn check_reports_a_guarded_name_in_an_alias_with_an_arrow_bound() {
-    let workspace = workspace("grants-alias-arrow", |root| {
-        vec![member(
-            root,
-            "ironafs-proto",
-            &[(
-                "src/grants.rs",
-                "pub(crate) struct Rights(u32);\npub(crate) fn evaluate() {}\n\
-                 pub type Wrapped<F: Fn() -> u8> = (Rights, F);\n\
-                 pub type Mask<T> = (Rights, T);\n",
-            )],
-        )]
+/// Checks one `src/grants.rs` in the home crate and asserts the lines on
+/// which `Rights` is reported as renamed.
+fn assert_renamed_in_aliases(case: &str, source: &str, lines: &[usize]) {
+    let workspace = workspace(case, |root| {
+        vec![member(root, "ironafs-proto", &[("src/grants.rs", source)])]
     });
-    let renamed = |line| Violation::Renamed {
-        file: PathBuf::from("crates/ironafs-proto/src/grants.rs"),
-        line,
-        name: "Rights",
-    };
-    assert_eq!(
-        check(&workspace, &TEST).unwrap().0,
-        [renamed(3), renamed(4)]
-    );
+    let renamed = lines
+        .iter()
+        .map(|&line| Violation::Renamed {
+            file: PathBuf::from("crates/ironafs-proto/src/grants.rs"),
+            line,
+            name: "Rights",
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(check(&workspace, &TEST).unwrap().0, renamed);
     fs::remove_dir_all(&workspace.root).unwrap();
 }
 
 #[test]
-fn check_reports_a_guarded_name_in_an_alias_with_a_braced_const_default() {
-    let workspace = workspace("grants-alias-const-default", |root| {
-        vec![member(
-            root,
-            "ironafs-proto",
-            &[(
-                "src/grants.rs",
-                "pub(crate) struct Rights(u32);\npub(crate) fn evaluate() {}\n\
-                 pub type Defaulted<const N: usize = { match 1 < 2 { true => 1, _ => 0 } }> = \
-                 (Rights, [u8; N]);\n\
-                 pub type Both<F: Fn() -> u8, const N: usize = { match 1 < 2 { true => 1, _ => 0 } }> \
-                 = (Rights, F, [u8; N]);\n",
-            )],
-        )]
-    });
-    let renamed = |line| Violation::Renamed {
-        file: PathBuf::from("crates/ironafs-proto/src/grants.rs"),
-        line,
-        name: "Rights",
-    };
-    assert_eq!(
-        check(&workspace, &TEST).unwrap().0,
-        [renamed(3), renamed(4)]
+fn check_reports_a_guarded_name_in_an_alias_with_an_arrow_bound() {
+    assert_renamed_in_aliases(
+        "grants-alias-arrow",
+        "pub(crate) struct Rights(u32);\npub(crate) fn evaluate() {}\n\
+         pub type Wrapped<F: Fn() -> u8> = (Rights, F);\n\
+         pub type Mask<T> = (Rights, T);\n",
+        &[3, 4],
     );
-    fs::remove_dir_all(&workspace.root).unwrap();
+}
+
+#[test]
+fn check_reports_a_guarded_name_in_an_alias_with_a_braced_const_default() {
+    assert_renamed_in_aliases(
+        "grants-alias-const-default",
+        "pub(crate) struct Rights(u32);\npub(crate) fn evaluate() {}\n\
+         pub type Defaulted<const N: usize = { match 1 < 2 { true => 1, _ => 0 } }> = \
+         (Rights, [u8; N]);\n\
+         pub type Both<F: Fn() -> u8, const N: usize = { match 1 < 2 { true => 1, _ => 0 } }> \
+         = (Rights, F, [u8; N]);\n",
+        &[3, 4],
+    );
+}
+
+#[test]
+fn check_reports_a_guarded_name_in_an_alias_with_a_where_clause() {
+    assert_renamed_in_aliases(
+        "grants-alias-where",
+        "pub(crate) struct Rights(u32);\npub(crate) fn evaluate() {}\n\
+         pub type Wrap<T> where T: Clone = (Rights, T);\n\
+         pub type Bound<F> where F: Fn() -> u8, [u8; 2]: Sized = (Rights, F);\n\
+         pub type Plain where u8: Copy = Rights;\n",
+        &[3, 4, 5],
+    );
+}
+
+#[test]
+fn crate_private_finds_a_restricted_visibility_s_parenthesis_with_the_shared_matcher() {
+    let private = |source: &str| {
+        let tokens = crate::rust_source::tokens(source).unwrap();
+        let keyword = tokens
+            .iter()
+            .position(|token| matches!(&token.kind, TokenKind::Ident(word) if word == "struct"))
+            .unwrap();
+        crate_private(&tokens, keyword)
+    };
+    assert!(private("struct Rights;"));
+    assert!(private("pub(in crate::a) struct Rights;"));
+    assert!(!private("pub struct Rights;"));
+    // A `)` whose group holds a stray `]` is opened by no `(`: not read as
+    // `pub(...)`, so not crate-private.
+    assert!(!private("pub(]) struct Rights;"));
 }
