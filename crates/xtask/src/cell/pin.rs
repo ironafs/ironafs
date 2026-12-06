@@ -20,9 +20,10 @@ use super::index::{Index, Unbound};
 use super::install::{over_package_limit, write_too_large};
 use super::runtime::{Run, Step, checked_output};
 use super::state::{RunDir, State};
+use crate::files::Staging;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The hash apt printed for a package: whatever its configuration makes
 /// it print. Neither is trusted: a row only looks up its index record,
@@ -373,7 +374,7 @@ pub(crate) fn pin(
     run: &mut impl Run,
     def: &Definition,
     dir: &RunDir,
-    state: &mut State,
+    state: &mut State<impl Staging>,
 ) -> Result<Vec<PackagePin>, Failure> {
     let base_url = def.snapshot.url();
     let mut closures = Vec::new();

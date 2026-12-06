@@ -78,8 +78,7 @@ fn cargo_completion_must_match_the_stage_and_be_terminal() {
 
 #[test]
 fn capture_preserves_argument_boundaries_and_cannot_replace_a_record() {
-    let dir = crate::fixture::fresh_dir(&std::env::temp_dir(), "wipe-capture-record").unwrap();
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::fixture::test_dir("wipe-capture-record").unwrap();
     let session = Session::create(
         &dir,
         Path::new("/compiler/bin/rustc"),

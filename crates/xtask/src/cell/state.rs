@@ -5,12 +5,12 @@
 //! run creates, and teardown from that record alone.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::runtime::{Run, Step, require_success};
 use super::{Failure, finish};
-use crate::files;
+use crate::files::{self, Disk, Staging};
 
 #[cfg(test)]
 mod tests;
@@ -41,10 +41,80 @@ pub(crate) enum Object {
     OwnerUnknown(String),
 }
 
-/// The objects a run has recorded, in the order recorded.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct State {
+/// Declares [`Kind`] from one list: each kind of object the state file
+/// records and the word that starts its line. [`Kind::ALL`] and
+/// [`Kind::word`] are both made from the list, so neither can leave a kind
+/// out, and the exhaustive matches on [`Kind`] in [`Object::parse`] and
+/// [`Kind::pass`] make loading and teardown name every kind.
+macro_rules! kinds {
+    ($($(#[$doc:meta])* $kind:ident => $word:literal,)+) => {
+        /// A kind of object in the state file.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Kind {
+            $($(#[$doc])* $kind,)+
+        }
+
+        impl Kind {
+            /// Every kind, in the order declared.
+            const ALL: &[Self] = &[$(Self::$kind,)+];
+
+            /// The word that starts the kind's lines in the state file.
+            const fn word(self) -> &'static str {
+                match self {
+                    $(Self::$kind => $word,)+
+                }
+            }
+        }
+    };
+}
+
+kinds! {
+    Container => "container",
+    Network => "network",
+    /// An image the run made, or a base image whose owner is unknown: a
+    /// line naming a digest reference is the second.
+    Image => "image",
+    /// A base image the run pulled.
+    Pulled => "pulled",
+}
+
+impl Kind {
+    /// The kind whose lines start with `word`.
+    fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|kind| kind.word() == word)
+    }
+
+    /// Teardown's pass for the kind: containers, then networks, then
+    /// images, so nothing is removed while something made from it remains.
+    const fn pass(self) -> usize {
+        match self {
+            Self::Container => 0,
+            Self::Network => 1,
+            Self::Image | Self::Pulled => 2,
+        }
+    }
+}
+
+/// The objects a run has recorded, in the order recorded, and the
+/// filesystem steps that write its state file.
+#[derive(Clone, Debug)]
+pub(crate) struct State<S = Disk> {
     objects: Vec<Object>,
+    staging: S,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self::with_staging(Disk)
+    }
+}
+
+/// Two records are equal when they name the same objects in the same
+/// order, however each writes its state file.
+impl<S, T> PartialEq<State<T>> for State<S> {
+    fn eq(&self, other: &State<T>) -> bool {
+        self.objects == other.objects
+    }
 }
 
 /// The directory under the target directory that holds every run.
@@ -100,7 +170,7 @@ impl RunDir {
             result => result.map_err(Failure::io("create the run directory", &root))?,
         }
         let latest = runs.join(LATEST);
-        if let Err(failure) = write_replacing(&latest, &id, "mark the latest cell run") {
+        if let Err(failure) = write_replacing(&Disk, &latest, &id, "mark the latest cell run") {
             let removed = files::remove_dir(&root, Failure::io("remove the run directory", &root));
             return finish(Err(failure), removed);
         }
@@ -168,23 +238,13 @@ impl RunDir {
 }
 
 impl Object {
-    /// The word that starts the object's line in the state file.
-    const fn kind(&self) -> &'static str {
+    /// The object's kind, which names it in the state file.
+    const fn kind(&self) -> Kind {
         match self {
-            Self::Container(_) => "container",
-            Self::Network(_) => "network",
-            Self::Image(_) | Self::OwnerUnknown(_) => "image",
-            Self::Pulled(_) => "pulled",
-        }
-    }
-
-    /// Teardown's pass for the object: containers, then networks, then
-    /// images.
-    const fn pass(&self) -> usize {
-        match self {
-            Self::Container(_) => 0,
-            Self::Network(_) => 1,
-            Self::Image(_) | Self::Pulled(_) | Self::OwnerUnknown(_) => 2,
+            Self::Container(_) => Kind::Container,
+            Self::Network(_) => Kind::Network,
+            Self::Image(_) | Self::OwnerUnknown(_) => Kind::Image,
+            Self::Pulled(_) => Kind::Pulled,
         }
     }
 
@@ -203,13 +263,14 @@ impl Object {
     /// whether it pulled it, so its owner is unknown; one naming a tag is
     /// an image the run made.
     fn parse(line: &str) -> Option<Self> {
-        Some(match line.split_once(' ')? {
-            ("container", name) => Self::Container(name.to_owned()),
-            ("network", name) => Self::Network(name.to_owned()),
-            ("image", name) if name.contains("@sha256:") => Self::OwnerUnknown(name.to_owned()),
-            ("image", name) => Self::Image(name.to_owned()),
-            ("pulled", name) => Self::Pulled(name.to_owned()),
-            _ => return None,
+        let (word, name) = line.split_once(' ')?;
+        let name = name.to_owned();
+        Some(match Kind::from_word(word)? {
+            Kind::Container => Self::Container(name),
+            Kind::Network => Self::Network(name),
+            Kind::Image if name.contains("@sha256:") => Self::OwnerUnknown(name),
+            Kind::Image => Self::Image(name),
+            Kind::Pulled => Self::Pulled(name),
         })
     }
 
@@ -253,14 +314,39 @@ impl Object {
     }
 }
 
-impl State {
-    /// Appends `object` and rewrites the state file. Call it before the
-    /// object is created, so an interruption leaves nothing unrecorded.
+impl<S: Staging> State<S> {
+    /// An empty record whose state file is written through `staging`.
+    pub(crate) const fn with_staging(staging: S) -> Self {
+        Self {
+            objects: Vec::new(),
+            staging,
+        }
+    }
+
+    /// Appends `object` and publishes the state file naming it. Call it
+    /// before the object is created, so an interruption leaves nothing
+    /// unrecorded.
+    ///
+    /// Published means the state file was replaced. On Unix a later
+    /// [`State::load`] on this host, by the same account, reads it. On
+    /// Windows that holds only if the access list the file inherits from
+    /// the run directory lets its owner read it, which nothing establishes
+    /// or checks ([`files::Staging::make_readable`]). The file is not
+    /// synced to stable storage, so a crash of the host can
+    /// lose a record; that errs safe, since a lost record leaks an object
+    /// and never makes teardown remove one that was not recorded. The
+    /// result follows the rename's report ([`Staging::rename`]), which is
+    /// exact on the local filesystems the target directory is expected on;
+    /// a filesystem that can report a failed rename that took effect is
+    /// not supported.
     ///
     /// # Errors
     ///
-    /// Returns [`Failure::Io`] if the state file cannot be written; the
-    /// object is then not recorded and must not be created.
+    /// Returns [`Failure::Io`] if the state file was not replaced: the
+    /// saved file, what [`State::load`] reads from it, and this record are
+    /// then as they were, and the object must not be created. `Ok` means
+    /// the replaced file names it, and, with the limits above, that a
+    /// later load reads it.
     pub(crate) fn record(&mut self, dir: &RunDir, object: Object) -> Result<(), Failure> {
         self.objects.push(object);
         let saved = self.save(dir);
@@ -272,25 +358,32 @@ impl State {
 
     fn save(&self, dir: &RunDir) -> Result<(), Failure> {
         let text = self.objects.iter().fold(String::new(), |text, object| {
-            text + object.kind() + " " + object.name() + "\n"
+            text + object.kind().word() + " " + object.name() + "\n"
         });
-        write_replacing(&dir.state_file(), &text, "write the cell state file")
+        write_replacing(
+            &self.staging,
+            &dir.state_file(),
+            &text,
+            "write the cell state file",
+        )
     }
 
-    /// Reads a run's state file; a missing one records nothing.
+    /// Reads a run's state file, as [`State::load`] does, into a record
+    /// whose later writes go through `staging`.
     ///
     /// # Errors
     ///
-    /// Returns [`Failure::Io`] if the file cannot be read or holds a line
-    /// that names no object. How a line is read is [`Object::parse`]'s.
+    /// As [`State::load`].
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "TODO(#47): `cell down` tears down the latest run")
     )]
-    pub(crate) fn load(dir: &RunDir) -> Result<Self, Failure> {
+    pub(crate) fn load_with(dir: &RunDir, staging: S) -> Result<Self, Failure> {
         let path = dir.state_file();
         let text = match fs::read_to_string(&path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self::with_staging(staging));
+            }
             result => result.map_err(Failure::io("read the cell state file", &path))?,
         };
         let objects = text
@@ -304,7 +397,23 @@ impl State {
                 })
             })
             .collect::<Result<_, _>>()?;
-        Ok(Self { objects })
+        Ok(Self { objects, staging })
+    }
+}
+
+impl State {
+    /// Reads a run's state file; a missing one records nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Failure::Io`] if the file cannot be read or holds a line
+    /// that names no object. How a line is read is [`Object::parse`]'s.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "TODO(#47): `cell down` tears down the latest run")
+    )]
+    pub(crate) fn load(dir: &RunDir) -> Result<Self, Failure> {
+        Self::load_with(dir, Disk)
     }
 }
 
@@ -322,27 +431,31 @@ impl State {
 /// # Errors
 ///
 /// Returns [`Failure::Teardown`] listing every failure.
-pub(crate) fn teardown(run: &mut impl Run, dir: &RunDir, state: &State) -> Result<(), Failure> {
+pub(crate) fn teardown<S: Staging + Clone>(
+    run: &mut impl Run,
+    dir: &RunDir,
+    state: &State<S>,
+) -> Result<(), Failure> {
     let mut failures = Vec::new();
     let mut remaining = Vec::new();
-    for pass in 0..3 {
-        for object in state
-            .objects
-            .iter()
-            .rev()
-            .filter(|object| object.pass() == pass)
-        {
-            if let Err(failure) = object.remove(run) {
-                failures.push(failure);
-                remaining.push(object.clone());
-            }
+    let mut order: Vec<&Object> = state.objects.iter().rev().collect();
+    // A stable sort, so each pass keeps the reverse of the order recorded.
+    order.sort_by_key(|object| object.kind().pass());
+    for object in order {
+        if let Err(failure) = object.remove(run) {
+            failures.push(failure);
+            remaining.push(object.clone());
         }
     }
     if failures.is_empty() {
         remove_dir(&dir.root, &mut failures);
     } else {
         remaining.reverse();
-        if let Err(failure) = (State { objects: remaining }).save(dir) {
+        let remaining = State {
+            objects: remaining,
+            staging: state.staging.clone(),
+        };
+        if let Err(failure) = remaining.save(dir) {
             failures.push(failure);
         }
         remove_dir(&dir.root.join(KEYS), &mut failures);
@@ -423,20 +536,19 @@ fn remove_dir(dir: &Path, failures: &mut Vec<Failure>) {
     }
 }
 
-/// Writes `contents` to `path` through a staged file and a rename, so a
-/// reader sees the old contents or the new, never a partial file. The
-/// staged name is unique to this process and call, so concurrent runs
-/// never share it.
-fn write_replacing(path: &Path, contents: &str, operation: &'static str) -> Result<(), Failure> {
-    let directory = path.parent().unwrap_or_else(|| Path::new("."));
-    let tag = path
-        .file_name()
-        .map_or_else(|| "file".into(), |name| name.to_string_lossy());
-    files::write_staged(
-        directory,
-        &tag,
-        |file| file.write_all(contents.as_bytes()),
-        |staged| fs::rename(staged, path).map_err(Failure::io(operation, path)),
-        |_, staged, error| Failure::io(operation, staged)(error),
-    )
+/// Writes `contents` to `path` through `staging`, a staged file and a
+/// rename ([`files::replace_staged`]), so a reader sees the old contents or
+/// the new, never a partial file. An error means the rename did not take
+/// effect, on the local filesystems the target directory is expected on;
+/// nothing is synced to stable storage, and readability is established on
+/// Unix only ([`State::record`]).
+fn write_replacing(
+    staging: &impl Staging,
+    path: &Path,
+    contents: &str,
+    operation: &'static str,
+) -> Result<(), Failure> {
+    files::replace_staged(staging, path, contents.as_bytes(), |_, path, error| {
+        Failure::io(operation, path)(error)
+    })
 }

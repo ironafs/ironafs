@@ -33,7 +33,7 @@ independent review requirement.
 ## Consistency
 
 The canonical `Shaded` fixture moved byte-for-byte from the unit-test
-directory to [tests/it/shaded.rs](../../crates/ironafs-xdr/tests/it/shaded.rs).
+directory to [tests/it/shaded.rs](https://github.com/ironafs/ironafs/blob/a460cc454d6b2b9107b0dd67c7483176b71bbf8d/crates/ironafs-xdr/tests/it/shaded.rs).
 The [integration suite](../../crates/ironafs-xdr/tests/it/main.rs) and the
 [excluded fuzz binary](../../fuzz/fuzz_targets/ironafs-xdr_decode.rs) use
 that one source.
