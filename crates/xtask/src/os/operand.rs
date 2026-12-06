@@ -557,18 +557,8 @@ impl Reader<'_, '_> {
         depth: usize,
     ) -> Result<i128, &'static str> {
         let tokens = file.tokens.get(span.0..span.1).ok_or(VALUE_PROOF)?;
-        if file
-            .tokens
-            .get(span.1)
-            .is_some_and(|token| token.after_literal)
-            || tokens
-                .iter()
-                .any(|token| token.after_literal && matches!(punct(Some(token)), Some('|' | '*')))
-        {
-            return Err(OPERAND_FORM);
-        }
         let terms = tokens.split(|token| punct(Some(token)) == Some('|'));
-        terms
+        let value = terms
             .map(|term| {
                 let atoms = term.split(|token| punct(Some(token)) == Some('*'));
                 let mut values = atoms.map(|atom| self.integer_atom(file, atom, scalar, depth));
@@ -581,7 +571,18 @@ impl Reader<'_, '_> {
             })
             .try_fold(0, |bits, term| {
                 scalar.in_range(bits | term?).ok_or(VALUE_PROOF)
-            })
+            })?;
+        if file
+            .tokens
+            .get(span.1)
+            .is_some_and(|token| token.after_literal)
+            || tokens
+                .iter()
+                .any(|token| token.after_literal && matches!(punct(Some(token)), Some('|' | '*')))
+        {
+            return Err(OPERAND_FORM);
+        }
+        Ok(value)
     }
 
     fn integer_atom(
@@ -1314,16 +1315,13 @@ impl Reader<'_, '_> {
         let mut seen = BTreeSet::new();
         let mut values = BTreeSet::new();
         for arm in arms {
+            let path = path_at(tokens, arm.pattern)?;
             if tokens
                 .get(arm.pattern.1)
                 .is_some_and(|token| token.after_literal)
-                || tokens
-                    .get(arm.expression.1)
-                    .is_some_and(|token| token.after_literal)
             {
                 return Some(Err(OPERAND_FORM));
             }
-            let path = path_at(tokens, arm.pattern)?;
             let resolved = self.modules.resolve(&path, &file.path).ok()?;
             let (parent, name) = resolved.path.rsplit_once("::")?;
             if resolved.target != Target::Variant(Shape::Unit)
@@ -1333,16 +1331,22 @@ impl Reader<'_, '_> {
             {
                 return None;
             }
-            let value = self.integer_atom(
+            let value = match self.integer_atom(
                 file,
                 tokens.get(arm.expression.0..arm.expression.1)?,
                 scalar,
                 0,
-            );
-            match value {
-                Ok(value) => values.insert(value),
+            ) {
+                Ok(value) => value,
                 Err(reason) => return Some(Err(reason)),
             };
+            if tokens
+                .get(arm.expression.1)
+                .is_some_and(|token| token.after_literal)
+            {
+                return Some(Err(OPERAND_FORM));
+            }
+            values.insert(value);
         }
         Some(Ok(values))
     }

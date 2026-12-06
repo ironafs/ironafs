@@ -122,6 +122,118 @@ fn enum_match_refuses_a_dropped_literal_before_the_comma() {
     );
 }
 
+#[test]
+fn local_match_with_string_or_pattern_has_no_value_proof() {
+    assert_eq!(
+        check_fixture_operand(
+            "",
+            "s: &str",
+            r#"let x: i32 = match s { "a" | "b" => 1, _ => 2 };"#,
+            "x",
+            "at_least",
+            1,
+        ),
+        Err(super::VALUE_PROOF),
+    );
+}
+
+#[test]
+fn local_matches_with_byte_string_or_pattern_has_no_value_proof() {
+    assert_eq!(
+        check_fixture_operand(
+            "",
+            "s: &[u8; 1]",
+            r#"let x: i32 = matches!(s, b"a" | b"b") as i32;"#,
+            "x",
+            "at_least",
+            0,
+        ),
+        Err(super::VALUE_PROOF),
+    );
+}
+
+#[test]
+fn constant_matches_with_byte_string_or_pattern_has_no_value_proof() {
+    assert_eq!(
+        check_fixture_operand(
+            r#"const C: i32 = matches!(b"a", b"a" | b"b") as i32;"#,
+            "",
+            "",
+            "C",
+            "eq",
+            1,
+        ),
+        Err(super::VALUE_PROOF),
+    );
+}
+
+#[test]
+fn enum_match_with_string_guard_has_no_value_proof() {
+    assert_eq!(
+        check_fixture_operand(
+            "enum Pick { One, Two }",
+            "pick: Pick, s: &str",
+            r#"let x: i32 = match pick { Pick::One if s == "a" => 1, _ => 2 };"#,
+            "x",
+            "at_least",
+            1,
+        ),
+        Err(super::VALUE_PROOF),
+    );
+}
+
+#[test]
+fn enum_match_with_an_unread_arm_value_has_no_value_proof() {
+    assert_eq!(
+        check_fixture_operand(
+            r"
+enum Pick { One, Two }
+struct Offset;
+impl core::ops::Add<&str> for Offset {
+    type Output = i32;
+    fn add(self, _: &str) -> i32 { 1 }
+}
+",
+            "pick: Pick",
+            r#"let x: i32 = match pick { Pick::One => Offset + "a", Pick::Two => 2 };"#,
+            "x",
+            "at_least",
+            1,
+        ),
+        Err(super::VALUE_PROOF),
+    );
+}
+
+#[test]
+fn constant_or_with_a_dropped_literal_before_the_right_atom_has_no_value_proof() {
+    assert_eq!(
+        check_fixture_operand(
+            r#"const VALUE: i32 = 2; const C: i32 = 1 | b"x" VALUE;"#,
+            "",
+            "",
+            "C",
+            "eq",
+            3,
+        ),
+        Err(super::VALUE_PROOF),
+    );
+}
+
+#[test]
+fn refusal_with_a_dropped_literal_before_the_bound_rejects_the_local_use() {
+    assert_eq!(
+        check_fixture_operand(
+            "const MIN: i32 = 0;",
+            "input: i32",
+            r#"let x: i32 = identity(input); if x < b"x" MIN { return 1; }"#,
+            "x",
+            "at_least",
+            0,
+        ),
+        Err(super::LOCAL_USE),
+    );
+}
+
 #[track_caller]
 fn dropped_literal_is_refused(
     items: &str,
@@ -131,6 +243,21 @@ fn dropped_literal_is_refused(
     predicate: &str,
     limit: u64,
 ) {
+    assert_eq!(
+        check_fixture_operand(items, parameters, body, operand, predicate, limit),
+        Err(super::OPERAND_FORM),
+    );
+}
+
+#[track_caller]
+fn check_fixture_operand(
+    items: &str,
+    parameters: &str,
+    body: &str,
+    operand: &str,
+    predicate: &str,
+    limit: u64,
+) -> Result<(), &'static str> {
     let source = format!(
         r#"
 {items}
@@ -154,7 +281,7 @@ fn site({parameters}) -> i32 {{
             }),
         ],
     };
-    assert_eq!(check_operand(&file, &clause), Err(super::OPERAND_FORM));
+    check_operand(&file, &clause)
 }
 
 #[test]
