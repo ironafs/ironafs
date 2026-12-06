@@ -359,7 +359,8 @@ impl Census<'_> {
                     continue;
                 }
                 Some("use") => {
-                    let end = item_end(tokens, at);
+                    // `validate_delimiters` ran on this source, so the end is known.
+                    let end = item_end(tokens, at).unwrap_or(tokens.len());
                     self.imports(scope, file, tokens, at, end)?;
                     at = end;
                     continue;
@@ -376,7 +377,8 @@ impl Census<'_> {
                             .uncertain_imports
                             .insert(name.to_owned());
                     }
-                    at = item_end(tokens, at);
+                    // `validate_delimiters` ran on this source, so the end is known.
+                    at = item_end(tokens, at).unwrap_or(tokens.len());
                     continue;
                 }
                 Some("struct" | "enum" | "union" | "type") => {
@@ -431,7 +433,8 @@ impl Census<'_> {
                     format!("macro definition may shadow {name}!"),
                 );
             }
-            return Ok(Some(item_end(tokens, at)));
+            // `validate_delimiters` ran on this source, so the end is known.
+            return Ok(Some(item_end(tokens, at).unwrap_or(tokens.len())));
         }
         if let Some(name) = macro_name(tokens, at)
             && let Some(end) = closing(tokens, at + 2)

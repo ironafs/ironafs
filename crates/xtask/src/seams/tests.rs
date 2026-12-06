@@ -1517,55 +1517,92 @@ fn split_list_marks_only_own_level_attributes() {
 }
 
 #[test]
-fn split_list_reads_a_leading_bar_of_a_pattern() {
-    // `if let | Some(_) = o { a } else { b }`, then a closure: two
-    // arguments (EXECUTED with rustc --edition 2024).
+fn split_list_refuses_an_argument_holding_a_pattern() {
+    // A `let` or `for` opens a pattern, where a `|` separates alternatives
+    // and cannot be told from a closure's bar by the tokens (`2.. | 0`).
+    // All accepted by rustc --edition 2024.
+    let pattern =
+        Err("a pattern (after `let` or `for`) in an argument, whose `|` the reader cannot place");
+    for source in [
+        "clock, if let 2.. | 0 = n { a } else { b }, 5, &request.arrival",
+        "clock, if let | Some(_) = o { a } else { b }, |y| y, &request.arrival",
+        "clock, if t && let Some(_) = o { a } else { b }, &request.arrival",
+        "clock, while let Some(_) = o {}, &request.arrival",
+        "clock, for | _ in r {}, |y| y, &request.arrival",
+        "clock, |x| if let 1 | 2 = x { a } else { b }, &request.arrival",
+    ] {
+        assert_eq!(args(source), pattern, "{source}");
+    }
+    // A `match`'s arms stand inside its braces, skipped whole: no pattern
+    // at the argument's own level.
     assert_eq!(
-        args("clock, if let | Some(_) = o { a } else { b }, |y| y, &request.arrival, d"),
+        args("clock, match n { 2.. | 0 => a, _ => b }, &request.arrival"),
         items(&[
             "clock",
-            "if let | Some ( _ ) = o { a } else { b }",
-            "| y | y",
-            "& request . arrival",
-            "d"
-        ])
-    );
-    assert_eq!(
-        args("clock, if t && let | Some(_) | None = o { a } else { b }, |y| y, &request.arrival"),
-        items(&[
-            "clock",
-            "if t & & let | Some ( _ ) | None = o { a } else { b }",
-            "| y | y",
-            "& request . arrival"
-        ])
-    );
-    assert_eq!(
-        args("clock, for | _ in r {}, |y| y, &request.arrival"),
-        items(&[
-            "clock",
-            "for | _ in r { }",
-            "| y | y",
+            "match n { 2 . . | 0 = > a , _ = > b }",
             "& request . arrival"
         ])
     );
 }
 
 #[test]
-fn deadline_check_finds_a_misplaced_from_behind_a_pattern_bar() {
+fn deadline_check_refuses_a_pattern_before_from() {
+    // Three arguments for rustc; the old reader merged two through the
+    // `|` after `2..`.
+    for arguments in [
+        "clock, if let 2.. | 0 = n { a } else { b }, 5, if let 2.. | 0 = n { c } else { e }, &request.arrival",
+        "clock, if let 2.. | 0 = n { a } else { b }, 5, if let 2.. | 0 = n { c } else { e }, &bad",
+    ] {
+        let found = deadline_check(
+            "clock: &dyn Clock, x: X, y: Y, z: Z, from: &Stamp",
+            arguments,
+        );
+        assert!(only_unsplit(&found, 7), "{arguments}: {found:?}");
+    }
+}
+
+#[test]
+fn deadline_check_keeps_a_test_item_it_cannot_end_visible() {
+    // The test item's delimiters cross, so its end cannot be established:
+    // it is kept as non-test code, and the item after it is still read.
+    let source = format!(
+        "{}#[cfg(test)]\nmod t {{ fn f() {{ let x = ( [ ) ]; }} }}\n\
+         pub fn other(now: &Stamp, d: Duration) -> Result<Deadline, DeadlineError> {{ \
+         Deadline::awake_after(now, now, d) }}\n",
+        sampling(FOUR, "clock, x, &request.arrival, d")
+    );
+    let found = check(&[core_file(&source)], SAMPLING);
+    assert!(
+        found
+            .iter()
+            .any(|violation| matches!(violation, Violation::Outside { line: 11, .. })),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn deadline_check_reads_a_parameter_s_binding_from_its_pattern() {
+    // `(): from` binds nothing; its type is named `from` (a unit alias,
+    // accepted by rustc --edition 2024). The binding `from` is the later
+    // parameter.
+    let parameters = "clock: &dyn Clock, (): from, from: &Stamp, d: Duration";
     assert_eq!(
-        deadline_check(
-            FIVE,
-            "clock, if let | Some(_) = o { a } else { b }, |y| y, &request.arrival, d"
-        ),
+        deadline_check(parameters, "clock, (), &request.arrival, d"),
         []
     );
     assert_eq!(
-        deadline_check(
-            FIVE,
-            "clock, if let | Some(_) = o { a } else { b }, |y| y, &bad, &request.arrival"
-        ),
+        deadline_check(parameters, "clock, (), &bad, &request.arrival"),
         bad_from_on_the_call()
     );
+    // A pattern whose bindings the reader cannot establish is refused.
+    for parameters in [
+        "clock: &dyn Clock, (a, from): (A, B), d: Duration",
+        "clock: &dyn Clock, Wrapper(from): Wrapper, d: Duration",
+        "clock: &dyn Clock, S { from }: S, d: Duration",
+    ] {
+        let found = deadline_check(parameters, "clock, pair, d");
+        assert!(only_unsplit(&found, 2), "{parameters}: {found:?}");
+    }
 }
 
 #[test]

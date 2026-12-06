@@ -556,32 +556,32 @@ fn is_punct(tokens: &[Token], index: usize, character: char) -> bool {
 
 /// The index just past the item that starts at `start`: its `;` at depth
 /// zero, or the block that closes it. It never runs past a closing
-/// delimiter it did not open, so it never takes the enclosing one.
-fn item_end(tokens: &[Token], start: usize) -> usize {
+/// delimiter it did not open, so it never takes the enclosing one. `None`
+/// if a delimiter in it does not close (unclosed, or crossed with another
+/// kind): the item's end cannot be established.
+fn item_end(tokens: &[Token], start: usize) -> Option<usize> {
     let mut index = start;
     while let Some(token) = tokens.get(index) {
         match &token.kind {
-            TokenKind::Punct(';') => return index + 1,
-            TokenKind::Punct(')' | ']' | '}') => return index,
+            TokenKind::Punct(';') => return Some(index + 1),
+            TokenKind::Punct(')' | ']' | '}') => return Some(index),
             TokenKind::Punct('{' | '(' | '[') => {
-                let Some(close) = closing(tokens, index) else {
-                    return tokens.len();
-                };
+                let close = closing(tokens, index)?;
                 if is_punct(tokens, index, '{') {
                     // A block ends the item unless a `;` follows directly,
                     // as after a `static` or `const` initialiser block.
-                    return if is_punct(tokens, close + 1, ';') {
+                    return Some(if is_punct(tokens, close + 1, ';') {
                         close + 2
                     } else {
                         close + 1
-                    };
+                    });
                 }
                 index = close + 1;
             }
             _ => index += 1,
         }
     }
-    tokens.len()
+    Some(tokens.len())
 }
 
 /// The index just past an attribute that starts at `start` (`#[...]` or
@@ -695,7 +695,12 @@ fn without_test_items(tokens: Vec<Token>) -> Vec<Token> {
             while let Some(next) = attribute_end(&tokens, end) {
                 end = next;
             }
-            let end = item_end(&tokens, end);
+            // An item whose end cannot be established is kept: what it
+            // gates is read as non-test code, never a suffix dropped.
+            let Some(end) = item_end(&tokens, end) else {
+                index = gate.end;
+                continue;
+            };
             for flag in removed.iter_mut().take(end).skip(index) {
                 *flag = true;
             }
@@ -736,7 +741,8 @@ fn pure_crate_calls_no_seam(file: &SourceFile, violations: &mut Vec<Violation>) 
         if !(is_ident(tokens, index, "use") || is_ident(tokens, index, "extern")) {
             continue;
         }
-        let end = item_end(tokens, index);
+        // An item whose end is unknown is read to the end of the file.
+        let end = item_end(tokens, index).unwrap_or(tokens.len());
         let names_home = (index..end).any(|at| {
             ident(tokens.get(at)).is_some_and(|word| homes.iter().any(|home| home == word))
         });
@@ -766,7 +772,11 @@ fn pure_crate_calls_no_seam(file: &SourceFile, violations: &mut Vec<Violation>) 
         let mut index = 0;
         while index < tokens.len() {
             if is_ident(tokens, index, "pub") && is_ident(tokens, index + 1, "use") {
-                let end = item_end(tokens, index);
+                // A re-export whose end is unknown exempts nothing.
+                let Some(end) = item_end(tokens, index) else {
+                    index += 1;
+                    continue;
+                };
                 for flag in reexport.iter_mut().take(end).skip(index) {
                     *flag = true;
                 }
@@ -1017,6 +1027,8 @@ const UNPLACED: &str = "a `<` the reader cannot place";
 const CLOSURE_OPEN: &str = "a closure whose parameters do not close";
 const RETURN_TYPE: &str = "a closure return type without its block";
 const ARROW: &str = "an arrow outside a closure's return type";
+const PATTERN: &str =
+    "a pattern (after `let` or `for`) in an argument, whose `|` the reader cannot place";
 
 /// The tokens before `close`: a matcher reading a list's item never reads
 /// past the list's end, so a list it cannot read costs no more than its
@@ -1262,17 +1274,6 @@ fn split_list(
                     at += 1;
                     continue;
                 }
-                // After `let` or `for` a pattern starts, and its leading
-                // `|` (`if let | A = x`, `for | a in r`) starts no
-                // closure: no closure can follow either keyword.
-                if at
-                    .checked_sub(1)
-                    .is_some_and(|before| matches!(keyword(tokens, before), Some("let" | "for")))
-                {
-                    operand_end = false;
-                    at += 1;
-                    continue;
-                }
                 let (next, block) = closure_end(tokens, at, close)?;
                 at = next;
                 operand_end = block;
@@ -1280,6 +1281,18 @@ fn split_list(
                 continue;
             }
             TokenKind::Punct('?') | TokenKind::Str(_) => operand_end = true,
+            // A pattern at the argument's own level (`if let`, `while let`,
+            // a let chain, a `for` loop) can hold a `|` the tokens cannot
+            // tell from a closure's (`2.. | 0`): the argument is refused.
+            // A `match`'s patterns stand inside its braces, skipped whole;
+            // `for<` is a closure's binder, whose `<` is refused below.
+            TokenKind::Ident(word)
+                if !token.raw
+                    && context == Context::Expression
+                    && (word == "let" || (word == "for" && !is_punct(tokens, at + 1, '<'))) =>
+            {
+                return Err(PATTERN);
+            }
             TokenKind::Ident(word) if !token.raw && word == "as" => {
                 cast = context == Context::Expression;
                 operand_end = false;
@@ -1303,11 +1316,67 @@ fn split_list(
     Ok(items)
 }
 
-/// The name a parameter binds: its first identifier after `&` and `mut`.
-fn parameter_name(tokens: &[Token], (start, end): (usize, usize)) -> Option<&str> {
-    (start..end)
-        .filter_map(|index| ident(tokens.get(index)))
-        .find(|word| *word != "mut")
+/// What a parameter binds, read from its pattern (the tokens before its
+/// first top-level `:`, or all of them for a `self` parameter): `Ok(Some)`
+/// for one name (`name`, `mut name`, `ref name`, `ref mut name`, or a
+/// `self` form), `Ok(None)` for none (`_`, `()`), and `Err` for any other
+/// pattern, whose bindings this reader does not establish.
+fn parameter_binding(tokens: &[Token], (start, end): (usize, usize)) -> Result<Option<&str>, ()> {
+    let mut colon = start;
+    while colon < end && !is_punct(tokens, colon, ':') {
+        colon = match punct(tokens.get(colon)) {
+            Some('(' | '[' | '{') => closing(tokens, colon).map_or(end, |close| close + 1),
+            _ => colon + 1,
+        };
+    }
+    let pattern: Vec<&Token> = tokens
+        .get(start..colon.min(end))
+        .unwrap_or_default()
+        .iter()
+        .collect();
+    let word = |at: usize| pattern.get(at).and_then(|token| ident(Some(token)));
+    let keyword = |at: usize, name: &str| {
+        pattern
+            .get(at)
+            .is_some_and(|token| !token.raw && ident(Some(token)) == Some(name))
+    };
+    let mut at = 0;
+    // A `self` parameter: `self`, `mut self`, `&self`, `&'a mut self`.
+    if punct(pattern.first().copied()) == Some('&') {
+        at = 1;
+        if matches!(
+            pattern.get(at).map(|token| &token.kind),
+            Some(TokenKind::Lifetime)
+        ) {
+            at += 1;
+        }
+        if keyword(at, "mut") {
+            at += 1;
+        }
+        return if keyword(at, "self") && at + 1 == pattern.len() {
+            Ok(Some("self"))
+        } else {
+            Err(())
+        };
+    }
+    if keyword(at, "ref") {
+        at += 1;
+    }
+    if keyword(at, "mut") {
+        at += 1;
+    }
+    match (pattern.len() - at, word(at)) {
+        (1, Some("_")) => Ok(None),
+        (1, Some(name)) => Ok(Some(name)),
+        (2, None)
+            if at == 0
+                && punct(pattern.first().copied()) == Some('(')
+                && punct(pattern.get(1).copied()) == Some(')') =>
+        {
+            Ok(None)
+        }
+        _ => Err(()),
+    }
 }
 
 /// The binding of the one fresh sample, as `(name, index of let)`:
@@ -1510,15 +1579,26 @@ fn deadline_built_from_a_fresh_sample(
                     continue;
                 };
                 let params: Vec<(usize, usize)> = params.iter().map(|item| item.range).collect();
-                let names: Vec<&str> = params
+                // Each parameter's binding, read from its pattern.
+                let Ok(bindings) = params
                     .iter()
-                    .filter_map(|range| parameter_name(&file.tokens, *range))
-                    .collect();
+                    .map(|range| parameter_binding(&file.tokens, *range))
+                    .collect::<Result<Vec<Option<&str>>, ()>>()
+                else {
+                    violations.push(Violation::UnsplitList {
+                        file: file.path.clone(),
+                        line: line(&file.tokens, found.params.0),
+                        list: "the parameters of the sampling function",
+                        reason: "a parameter whose pattern binds names the reader does not \
+                                 establish",
+                    });
+                    unreadable = true;
+                    continue;
+                };
+                let names: Vec<&str> = bindings.iter().flatten().copied().collect();
                 // By position among all the parameters: one that binds no
                 // name (`(): ()`) still takes a place.
-                from = params
-                    .iter()
-                    .position(|range| parameter_name(&file.tokens, *range) == Some("from"));
+                from = bindings.iter().position(|binding| *binding == Some("from"));
                 if from.is_none() {
                     violations.push(Violation::NoFrom {
                         file: file.path.clone(),
@@ -1529,13 +1609,14 @@ fn deadline_built_from_a_fresh_sample(
                 // receivers of the fresh sample.
                 let clocks: Vec<&str> = params
                     .iter()
-                    .filter(|(start, end)| {
+                    .zip(&bindings)
+                    .filter(|((start, end), _)| {
                         let colon = (*start..*end).find(|at| is_punct(&file.tokens, *at, ':'));
                         colon.is_some_and(|colon| {
                             (colon..*end).any(|at| is_ident(&file.tokens, at, "Clock"))
                         })
                     })
-                    .filter_map(|range| parameter_name(&file.tokens, *range))
+                    .filter_map(|(_, binding)| *binding)
                     .collect();
                 check_sampling_body(file, &found, &names, &clocks, violations);
             }
@@ -1603,7 +1684,7 @@ fn deadline_built_from_a_fresh_sample(
                         Some("trait") => Some("a trait"),
                         Some("fn") => {
                             let sampling_here = found.iter().any(|found| found.at == at);
-                            let item = (at, item_end(tokens, at));
+                            let item = (at, item_end(tokens, at).unwrap_or(tokens.len()));
                             let names_constructor = (item.0..item.1).any(|i| {
                                 ident(tokens.get(i)).is_some_and(|w| CONSTRUCTORS.contains(&w))
                             });
