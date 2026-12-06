@@ -233,8 +233,12 @@ How each condition is met:
 
 - **(a)** This record keeps D4 and search (a)'s listing of
   `tests/it/types.rs:72`.
-- **(b)** A follow-up issue is drafted for the owner. #230 does not close
-  before that issue is filed.
+- **(b)** Met: #339, filed with the owner's approval on 2026-12-05, before
+  this change's pull request, as a sub-issue of #220. It is the tracking
+  issue the condition names: one const inline-only query usable without
+  `MessageType`, backed by the same predicate, read by the generator's
+  per-type assertion (xdr.md 5.2, point 10.1, 10.6 and section 13, Q4,
+  which it names for update) and by `inline_fits!`.
 - **(c)** `inline_fits!` is unchanged.
 
 The verification of fix round 1 asked the GPT seat only whether it had new
@@ -254,6 +258,21 @@ that the deferral is wrong."
   refuse the same types", the overstatement of finding 6. The squash merge
   carries the pull request's description, which uses the corrected
   wording, so that sentence does not land on `main`.
+
+## Whole-change read
+
+`docs/workflow.md` §3 step 8, because the branch merged `main` after
+substantive review began. GLM `glm-5.4` at high, review mode, in a fresh
+session with the consistency pass: target base `main` `5223376e`, pull
+request head `957ed259`, candidate squash tree that head's tree
+(`5223376e..957ed259`, the whole substantive diff). It passed the lane's
+did-it-run gate (67 turns, off-peak; quota headroom not reported).
+Verdict: FAIL, one major finding: the record gave condition (b) as met by
+a drafted issue, with no issue filed or named, while `inline_fits!` keeps
+its own comparison. Fix: #339 was filed with the owner's approval, and
+condition (b) above names it; `inline_fits!` stays, as condition (c)
+requires. Its uncertainties: it ran no command, so the executed evidence
+above stands on its record.
 
 ## The consistency pass
 
