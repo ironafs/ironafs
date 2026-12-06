@@ -93,7 +93,7 @@ families wrote none of the plan, the edits or the issue.
 | Pre-landing public text 1 | Public text, inlined, no tools (the owner's Neon High direction) | `gemini:gemini-4-neon-high` | the pull request body and handoffs at `ce439c1b`, with this record and the specification diff | FAIL, one major and six minor |
 | Pre-landing public text 2 | Public text, research mode | `deepseek:deepseek-flash`, high | the same | FAIL, three major and two minor |
 | Pre-landing fix verification | Each seat's own findings, same session (DeepSeek) and inlined (Neon) | `deepseek:deepseek-flash`, high; `gemini:gemini-4-neon-high` | `ce439c1b..33cf76c9` and the new body | DeepSeek: its five fixed, KA23 unchanged in meaning, three new (record bookkeeping); Neon: two minor left |
-| Pre-landing final verification | DeepSeek, same session | `deepseek:deepseek-flash`, high | the batch after `33cf76c9` | see below |
+| Pre-landing final verification | DeepSeek, same session | `deepseek:deepseek-flash`, high | `33cf76c9..0bed37d4` | see below |
 
 No lane reports quota headroom ("not reported").
 
@@ -257,7 +257,7 @@ sample and cause) and no longer the reviewer's text, and raised three
 more on this record's bookkeeping; Gemini Neon High found its findings
 fixed but two (the hit count after the rewording, and the claim that the
 specification diff was unchanged), both minor. All five were fixed in
-`the commit after 33cf76c9` and verified (seats table).
+`0bed37d4` and verified (seats table).
 
 - EXECUTED, macOS 27.2.1 arm64, 2026-12-05, after the merge of `main`
   (`ce439c1b`): `cargo xtask check` exit 0, 1,568 tests passed; `reuse
