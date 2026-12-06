@@ -31,7 +31,7 @@ Use "Seats by class" in `docs/workflow.md` §2; it is authoritative, and
 `AI.md` explains it. Required seats always come from a family that did
 not write the change, as §2 defines it (any of its retained text or code,
 or the design or contract it was built from), counting outside contributors' declared tools. Security reviews go to GPT read-only, a Claude seat, GLM or Gemini
-Carbon (at `gemini-4-carbon-medium`), whichever family wrote none of the
+(at `gemini-4-neon-high`, or `gemini-4-carbon-high` under the fallback), whichever family wrote none of the
 change under the same rule, never to DeepSeek. Embargoed security
 work goes only to the Anthropic and OpenAI lanes until disclosure
 (`docs/workflow.md` §2). A same-family review is an extra
@@ -47,13 +47,14 @@ first, step 1 below). In short:
 | Lane | Light | Standard | Ordinary class S and R reviews | Strongest |
 |---|---|---|---|---|
 | codex (GPT) | `gpt-6.2-sol` medium | `gpt-6.2-sol` high | `gpt-6.2-sol` xhigh | `gpt-6.2-astra` xhigh |
-| gemini | `gemini-3.8-flash-medium` (helpers), `gemini-4-argon-medium` (gathering) | `gemini-4-carbon-medium` | `gemini-4-carbon-high` | `gemini-4-carbon-high`; `gemini-4-carbon-medium` for security reviews and security disputes |
+| gemini | `gemini-3.8-flash-medium` (helpers), `gemini-4-argon-medium` (gathering) | `gemini-4-neon-medium` | `gemini-4-neon-high` | `gemini-4-neon-high`, also for security reviews and security disputes |
 | glm | `glm-5.3-flash` (helpers), `glm-5.4` high (gathering) | `glm-5.4` high | `glm-5.4` high | `glm-5.4` max |
 | deepseek | `deepseek-flash` default | `deepseek-flash` default | `deepseek-flash` default | `deepseek-flash` max |
 | Claude | Haiku (helpers), Sonnet (gathering) | Opus 5.5 | Opus 5.5 | Mythos 5.2 (`fable` alias, serves `claude-mythos-5-2`) |
 
 - Light models never hold a required review seat. Fix verification uses the
-  pin of the seat whose finding it verifies.
+  pin of the seat whose finding it verifies (for Gemini, with the Carbon
+  fallback of `docs/workflow.md` §2).
 - Research gathering stays light or standard; a load-bearing question's
   view is formed on the strongest tier, reading the gathered dossier
   inlined, without web access; any other view on the standard tier. Claude Code
@@ -63,6 +64,14 @@ first, step 1 below). In short:
   same defect at the seat's pin.
 - DeepSeek runs off-peak only. Check `agy models` before pinning a Gemini
   id; ids change.
+- Gemini runs Neon first. Carbon at the same effort only in the two cases
+  `docs/workflow.md` §2 "Gemini: Neon first" gives (a void or INCONCLUSIVE
+  Neon run; a reason recorded before the seat's first Gemini run), with
+  the record linking both runs; where Neon is unavailable, Carbon at the
+  same effort counts as Gemini's availability. A Gemini
+  verdict carries "uncalibrated on IronAFS" unless a calibration covers its
+  pin, effort and kind of seat (today only Carbon Medium, for code reviews
+  and security reviews; #48).
 - A resumed codex session does not keep its model: pass `-m` and the effort
   again on every `codex exec resume`, and read the served model from the
   lane's log.
@@ -81,7 +90,8 @@ it concerns, both quoted from their sources, never written by you.
    the controller argued a position, and any family unavailable at the
    pin `docs/workflow.md` §2, "Model routing", assigns to this seat.
    Security disputes: only GPT read-only, Claude, GLM or
-   Gemini Carbon (at `gemini-4-carbon-medium`).
+   Gemini (at `gemini-4-neon-high`, or `gemini-4-carbon-high` under the
+   fallback).
    Embargoed work: only Anthropic and OpenAI, and nothing about the dispute
    goes elsewhere. Then take the first remaining in the order GLM, GPT
    read-only, DeepSeek, Gemini, Claude. None left: the change waits and the
@@ -192,10 +202,11 @@ Check before believing any verdict. A run that fails any check is void, never
 a pass:
 
 - **Served model and effort:** they are the ones pinned, read from the lane's
-  own log (the codex transcript header or rollout, the GLM gate line, the
-  Gemini envelope plus the pinned id), not from the flags passed. Unknown
-  provenance is INCONCLUSIVE; a default effort can silently mean no
-  reasoning.
+  own log (the codex transcript header or rollout, the GLM gate line), not
+  from the flags passed. Unknown provenance is INCONCLUSIVE; a default
+  effort can silently mean no reasoning. For Gemini, the envelope plus the
+  pinned id, as before; a Carbon run is checked against the Carbon pin of
+  the fallback that dispatched it, or of the conversation it continues.
 - **Completion:** the turn completed. A stream with no completion event is
   void, even if it holds a well-formed "PASS".
 - **Check code and end marker:** both were echoed.
@@ -245,6 +256,9 @@ a pass:
   - give each round a row that notes each dispatch's quota headroom
     before and after, where the lane reports it, or "not reported"; no
     cost figures (`AI.md`);
+  - for a Gemini seat, the Carbon fallback's case and reason, and, where a
+    Neon run exists, the link between it and the Carbon run (`docs/workflow.md` §2, "Gemini: Neon
+    first");
   - put "uncalibrated on IronAFS" beside each verdict from a pin that has
     not passed a calibration on IronAFS material (`docs/workflow.md` §2,
     "Model routing");
