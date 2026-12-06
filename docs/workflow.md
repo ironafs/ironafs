@@ -286,15 +286,14 @@ every other model pin in this file, `AI.md` and the skills.
     included.
   - **Calibration.** A Gemini verdict carries "uncalibrated on IronAFS"
     unless a calibration on IronAFS material covers its pin, effort and
-    kind of seat: today only Carbon Medium's code-review and security-seat
-    calibrations do, so every Neon verdict and every Carbon High verdict
-    carries the label until #48 calibrates them. This decision is the
+    kind of seat. Today only Carbon Medium is calibrated, and only for
+    code reviews and security reviews; every other Gemini verdict, Neon or
+    Carbon, carries the label until #48 calibrates its pin and seat. This decision is the
     owner's exception to "Changing a pin" below.
-  - **Live trial.** The owner's exception of 2026-12-06 lets Neon High hold
-    one required code-review seat on #180, whose verdict counts toward that
-    change's review gate, before any calibration (Neon High also held a
-    required read on #57 with the owner's approval). #180's review record
-    gives each seat's findings and misses.
+  - **Live trial.** #180's Class S code review is the first in which Neon
+    High holds a required code-review seat under these pins (it held a
+    required read on #57 with the owner's approval). Its review record
+    gives each seat's findings and misses, as evidence for #48.
 - **Fix verification** runs at the pin of the seat whose finding it
   verifies, scoped to the fix's diff. A Gemini finding raised on Carbon is
   verified on Carbon; on Neon it is verified on Neon, and on Carbon only in

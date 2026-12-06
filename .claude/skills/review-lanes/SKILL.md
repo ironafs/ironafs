@@ -70,8 +70,8 @@ first, step 1 below). In short:
   the record linking both runs; where Neon is unavailable, Carbon at the
   same effort counts as Gemini's availability. A Gemini
   verdict carries "uncalibrated on IronAFS" unless a calibration covers its
-  pin, effort and kind of seat (today only Carbon Medium's code-review and
-  security-seat calibrations; #48).
+  pin, effort and kind of seat (today only Carbon Medium, for code reviews
+  and security reviews; #48).
 - A resumed codex session does not keep its model: pass `-m` and the effort
   again on every `codex exec resume`, and read the served model from the
   lane's log.
@@ -256,8 +256,8 @@ a pass:
   - give each round a row that notes each dispatch's quota headroom
     before and after, where the lane reports it, or "not reported"; no
     cost figures (`AI.md`);
-  - for a Gemini seat, the Carbon fallback's case and reason, and the link
-    between the Neon and Carbon runs (`docs/workflow.md` §2, "Gemini: Neon
+  - for a Gemini seat, the Carbon fallback's case and reason, and, where a
+    Neon run exists, the link between it and the Carbon run (`docs/workflow.md` §2, "Gemini: Neon
     first");
   - put "uncalibrated on IronAFS" beside each verdict from a pin that has
     not passed a calibration on IronAFS material (`docs/workflow.md` §2,
