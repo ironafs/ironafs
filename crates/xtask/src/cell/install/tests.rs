@@ -1354,7 +1354,7 @@ fn install_unpublished_image_record_is_recovered_by_down_without_the_image() {
 }
 
 #[test]
-fn install_image_record_whose_cleanup_fails_after_publication_still_commits() {
+fn install_image_record_makes_no_cleanup_call_after_publication_and_commits() {
     let definition = fixture_definition();
     let (target, dir) = run_dir("install", "published-image-cleanup");
     let mut run = clean_engine(&definition);

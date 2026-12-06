@@ -688,7 +688,7 @@ fn record_rename_failure_leaves_bytes_reload_and_memory_as_before() {
 }
 
 #[test]
-fn record_whose_cleanup_fails_after_publication_keeps_the_published_object() {
+fn record_makes_no_cleanup_call_after_publication_and_keeps_the_object() {
     let target = target("published-cleanup");
     let faults = Faults::new().fail(3, Fault::RemoveAfterRename);
     let (dir, mut state) = prior_through(&target, &faults);
@@ -816,4 +816,41 @@ fn record_with_an_unreadable_staged_file_leaves_bytes_reload_and_memory_as_befor
             .collect::<Vec<_>>(),
         [(Call::Create, true), (Call::Remove, true)]
     );
+}
+
+#[test]
+fn record_write_failure_after_a_prefix_leaves_bytes_reload_memory_and_teardown_as_before() {
+    let target = target("record-partial-write");
+    let faults = Faults::new().fail(3, Fault::PartialWrite);
+    let (dir, mut state) = prior_through(&target, &faults);
+    let before = state.clone();
+
+    let result = state.record(&dir, Object::Image("i".to_owned()));
+
+    let create = faults.log().into_iter().find(|op| op.write == 3).unwrap();
+    assert_eq!(result, Err(planted_at(&create.path)));
+    assert_eq!(fs::read_to_string(dir.state_file()).unwrap(), prior_text());
+    assert_eq!(State::load(&dir).unwrap(), before);
+    assert_eq!(state, before);
+    // The partly written staged file was removed.
+    assert_eq!(
+        faults
+            .log()
+            .iter()
+            .filter(|op| op.write == 3)
+            .map(|op| (op.call, op.path.clone(), op.done))
+            .collect::<Vec<_>>(),
+        [
+            (Call::Create, create.path.clone(), true),
+            (Call::Remove, create.path.clone(), true)
+        ]
+    );
+    assert_eq!(entries(&dir), ["keys", "state.txt"]);
+    // Teardown removes the earlier objects alone.
+    let mut run = FakeRun::strict();
+    run.script_ok(&["remove container", "remove image"]);
+    assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
+    assert_eq!(args(&run), [os(&["rm", "-f", "c"]), os(&["rmi", BASE])]);
+    assert!(!dir.root.exists());
+    fs::remove_dir_all(&target).unwrap();
 }

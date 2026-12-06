@@ -716,7 +716,7 @@ fn pin_command_unpublished_record_after_a_failed_prior_removal_leaves_only_prior
 }
 
 #[test]
-fn pin_command_record_whose_cleanup_fails_after_publication_still_pins_and_tears_it_down() {
+fn pin_command_records_make_no_cleanup_call_after_publication_and_pin() {
     let faults = (1..=4).fold(Faults::new(), |faults, nth| {
         faults.fail(nth, Fault::RemoveAfterRename)
     });

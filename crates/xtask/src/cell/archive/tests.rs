@@ -2601,7 +2601,7 @@ fn prepare_unpublished_container_record_starts_nothing_and_teardown_removes_the_
 }
 
 #[test]
-fn prepare_pull_record_whose_cleanup_fails_after_publication_still_pulls_and_is_torn_down() {
+fn prepare_pull_record_makes_no_cleanup_call_after_publication_and_pulls() {
     let faults = Faults::new().fail(3, Fault::RemoveAfterRename);
     let (target, dir, mut state) = prior_through("published-pull-cleanup", &faults);
     let prior = prior_text();
@@ -2638,7 +2638,7 @@ fn prepare_pull_record_whose_cleanup_fails_after_publication_still_pulls_and_is_
 }
 
 #[test]
-fn prepare_container_record_whose_cleanup_fails_after_publication_still_starts_and_is_torn_down() {
+fn prepare_container_record_makes_no_cleanup_call_after_publication_and_starts() {
     let faults = Faults::new().fail(4, Fault::RemoveAfterRename);
     let (target, dir, mut state) = prior_through("published-container-cleanup", &faults);
     let prior = prior_text();

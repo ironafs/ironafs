@@ -19,6 +19,9 @@ pub(crate) enum Fault {
     Create,
     /// Writing it: the file is created, and handed back read-only.
     Write,
+    /// Writing it after a prefix: the first half of the contents is
+    /// written, then the write fails.
+    PartialWrite,
     /// Renaming it into place.
     Rename,
     /// Removing it when no rename of the write took effect.
@@ -138,6 +141,15 @@ impl Staging for Faults {
             })
         };
         self.logged(Call::Create, path, result)
+    }
+
+    fn write(&self, file: &mut File, contents: &[u8]) -> io::Result<()> {
+        if self.take(Fault::PartialWrite) {
+            let (prefix, _) = contents.split_at(contents.len() / 2);
+            Disk.write(file, prefix)?;
+            return Err(planted());
+        }
+        Disk.write(file, contents)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -455,6 +467,31 @@ fn replace_staged_unreadable_staged_file_publishes_nothing() {
     assert_eq!(
         calls(&log),
         [(1, Call::Create, true), (1, Call::Remove, true)]
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn replace_staged_failure_after_a_partial_write_publishes_nothing() {
+    let (dir, target) = with_prior("replace-partial");
+    // The cleanup fails too, so the staged file shows what was written.
+    let faults = Faults::new()
+        .fail(1, Fault::PartialWrite)
+        .fail(1, Fault::RemoveAfterFailedRename);
+
+    let result = replace_staged(&faults, &target, b"new text\n", located());
+
+    let log = faults.log();
+    let staged = staged_of(&log);
+    assert_eq!(
+        result,
+        Err(("write temporary file".to_owned(), staged.clone()))
+    );
+    assert_eq!(fs::read_to_string(&staged).unwrap(), "new ");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "prior\n");
+    assert_eq!(
+        calls(&log),
+        [(1, Call::Create, true), (1, Call::Remove, false)]
     );
     fs::remove_dir_all(&dir).unwrap();
 }

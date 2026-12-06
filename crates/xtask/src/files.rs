@@ -38,6 +38,14 @@ pub(crate) trait Staging {
     /// them.
     fn create_new(&self, path: &Path) -> io::Result<File>;
 
+    /// Writes all of `contents` to `file`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the system's error; part of `contents` may have been
+    /// written.
+    fn write(&self, file: &mut File, contents: &[u8]) -> io::Result<()>;
+
     /// Renames `from` to `to`, replacing `to`. On the local filesystems a
     /// command's target directory is expected on, a rename within one
     /// directory is atomic: `rename(2)` on Linux and macOS, `MoveFileExW`
@@ -64,6 +72,10 @@ pub(crate) struct Disk;
 impl Staging for Disk {
     fn create_new(&self, path: &Path) -> io::Result<File> {
         OpenOptions::new().create_new(true).write(true).open(path)
+    }
+
+    fn write(&self, file: &mut File, contents: &[u8]) -> io::Result<()> {
+        file.write_all(contents)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -130,7 +142,7 @@ pub(crate) fn replace_staged<E>(
         staging,
         directory,
         &tag,
-        |file| file.write_all(contents),
+        |file| staging.write(file, contents),
         &io_error,
     )?;
     let published = written
