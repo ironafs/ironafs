@@ -16,6 +16,10 @@
 //!   what the copy records for each row implemented on that target, and
 //!   hold nothing of a row only approved there or of no row. A site must
 //!   sit in its row's module and in a file some target compiles.
+//! - **Clauses** (point 2). Each row's cells are read as clauses
+//!   (`contract`), and an implemented row's code on each target is
+//!   compared with them both ways (`binding`): every declaration and site
+//!   the clauses require is found, and every one found is allowed.
 //! - **Targets** (point 5.3, both layers of the refusal). The target gate
 //!   in the build script lists exactly point 5.3's triples, accepts each
 //!   of them and refuses every other built-in target (`gate`). The crate
@@ -40,6 +44,7 @@
 //!   `check-abi` proves each library's declarations on its own target.
 
 mod allowlist;
+mod binding;
 mod contract;
 mod gate;
 pub(crate) mod inventory;
@@ -58,6 +63,7 @@ use crate::metadata::{self, Workspace};
 use crate::pure::{first_error, matrix, toolchain_targets};
 use crate::rust_source;
 use crate::{Command, Error};
+use contract::Contract;
 use inventory::{Inventory, Row};
 use scan::{Scan, SiteKind};
 
@@ -165,6 +171,13 @@ pub(crate) enum Violation {
         expected: Vec<String>,
         found: Vec<String>,
     },
+    /// What a target's code holds for an implemented row departs from the
+    /// row's clauses in the ADR's table (point 2).
+    Binding {
+        target: String,
+        id: String,
+        what: String,
+    },
     /// A file the compiler read for a target that this check did not scan.
     NotScanned { target: String, file: PathBuf },
     /// The copy departs from the ADR or from its own rules.
@@ -225,6 +238,9 @@ impl fmt::Display for Violation {
                 found.join(", "),
                 expected.join(", ")
             ),
+            Self::Binding { target, id, what } => {
+                write!(formatter, "{target}: `{id}` {what} (ADR 0005, point 2)")
+            }
             Self::NotScanned { target, file } => write!(
                 formatter,
                 "{target}: the compiler read {}, which this check did not scan, so its sites \
@@ -241,7 +257,7 @@ impl fmt::Display for Violation {
 /// link and functions, a block with its operation, an impl.
 fn describe(kind: &SiteKind) -> String {
     match kind {
-        SiteKind::Extern { link, items } => {
+        SiteKind::Extern { abi, link, items } => {
             let mut names: Vec<String> = items
                 .iter()
                 .map(|item| {
@@ -251,7 +267,7 @@ fn describe(kind: &SiteKind) -> String {
                 .collect();
             names.sort();
             format!(
-                "extern block (link {}): {}",
+                "extern \"{abi}\" block (link {}): {}",
                 link.as_deref().unwrap_or("none"),
                 names.join(" ")
             )
@@ -260,7 +276,10 @@ fn describe(kind: &SiteKind) -> String {
             operation,
             arguments,
         } => format!("block: {operation}({})", arguments.join(", ")),
-        SiteKind::Impl => "impl".to_owned(),
+        SiteKind::Impl {
+            trait_path,
+            self_type,
+        } => format!("impl {trait_path} for {self_type}"),
         SiteKind::StandInFn => "Miri stand-in function".to_owned(),
     }
 }
@@ -275,6 +294,7 @@ fn expected_for(row: &Row, target: &str) -> Vec<String> {
         .extern_blocks
         .iter()
         .map(|block| SiteKind::Extern {
+            abi: block.abi.clone(),
             link: block.link.clone(),
             items: block.items.clone(),
         })
@@ -283,7 +303,14 @@ fn expected_for(row: &Row, target: &str) -> Vec<String> {
         operation: block.operation.clone(),
         arguments: block.arguments.clone(),
     }));
-    kinds.extend((0..code.impls).map(|_| SiteKind::Impl));
+    kinds.extend(
+        code.impls
+            .iter()
+            .map(|(trait_path, self_type)| SiteKind::Impl {
+                trait_path: trait_path.clone(),
+                self_type: self_type.clone(),
+            }),
+    );
     let mut described: Vec<String> = kinds.iter().map(describe).collect();
     described.sort();
     described
@@ -322,6 +349,13 @@ pub(crate) fn compare(
     violations.extend(stand_in_mismatches(inventory, files));
     violations.extend(glibc_only_mismatch(inventory, files));
     let scanned: BTreeSet<&PathBuf> = files.iter().map(|file| &file.path).collect();
+    // The table governs the binding; the copy's cells are held equal to
+    // it, and a row whose cells do not read is reported by the inventory.
+    let contracts: BTreeMap<&str, Contract> = inventory
+        .rows
+        .iter()
+        .filter_map(|row| Some((row.id.as_str(), Contract::read(&row.columns).ok()?)))
+        .collect();
     for (target, read) in compiled {
         for path in read.iter().filter(|path| !scanned.contains(path)) {
             violations.push(Violation::NotScanned {
@@ -330,14 +364,39 @@ pub(crate) fn compare(
             });
         }
         let mut found: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        let mut observed: BTreeMap<&str, Vec<binding::Observed<'_>>> = BTreeMap::new();
         for file in files.iter().filter(|file| read.contains(&file.path)) {
             for site in &file.scan.sites {
                 if let Some(id) = &site.id {
                     // A stand-in is never compiled for a target; if it were,
                     // its sites count, under its own name, and mismatch.
                     found.entry(id).or_default().push(describe(&site.kind));
+                    observed.entry(id).or_default().push(binding::Observed {
+                        file: &file.path,
+                        kind: &site.kind,
+                        imports: &file.scan.imports,
+                    });
                 }
             }
+        }
+        for row in inventory
+            .rows
+            .iter()
+            .filter(|row| row.implemented_on(target))
+        {
+            let Some(contract) = contracts.get(row.id.as_str()) else {
+                continue;
+            };
+            let sites = observed.get(row.id.as_str()).map_or(&[][..], Vec::as_slice);
+            violations.extend(
+                binding::problems(contract, target, sites)
+                    .into_iter()
+                    .map(|what| Violation::Binding {
+                        target: target.clone(),
+                        id: row.id.clone(),
+                        what,
+                    }),
+            );
         }
         for (id, held) in &found {
             if id.ends_with(scan::STAND_IN) {

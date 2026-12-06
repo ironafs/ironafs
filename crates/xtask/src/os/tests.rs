@@ -37,6 +37,7 @@ fn clock_code() -> Code {
         expressions: Vec::new(),
         qualified: Vec::new(),
         extern_blocks: vec![ExternBlock {
+            abi: "C".into(),
             link: None,
             items: vec![ExternItem {
                 name: "clock_gettime".into(),
@@ -48,7 +49,7 @@ fn clock_code() -> Code {
             operation: "clock_gettime".into(),
             arguments: vec!["id".into(), "tp".into()],
         }],
-        impls: 0,
+        impls: Vec::new(),
         structs: vec!["timespec".into()],
         constants: Vec::new(),
         aliases: Vec::new(),
@@ -303,5 +304,51 @@ fn musl_key_uses_exempts_only_the_crate_root_guard() {
             line: 3,
             what: super::MUSL_KEY,
         }]
+    );
+}
+
+#[test]
+fn compare_binds_an_implemented_row_s_code_to_its_clauses() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let adr = std::fs::read_to_string(root.join("docs/adr/0005-ironafs-os.md")).unwrap();
+    let columns = super::inventory::adr_rows(&adr)
+        .into_iter()
+        .find(|row| row.id == "linux-clock")
+        .unwrap()
+        .columns;
+    let swapped = CLOCK.replace("clock_gettime", "clock_settime");
+    let mut code = clock_code();
+    for item in code
+        .extern_blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.items)
+    {
+        "clock_settime".clone_into(&mut item.name);
+    }
+    for block in &mut code.blocks {
+        "clock_settime".clone_into(&mut block.operation);
+    }
+    let mut clock = row("linux-clock", true, Some(code));
+    clock.columns = columns;
+    let inventory = Inventory { rows: vec![clock] };
+    let files = [file("src/linux_clock.rs", &swapped)];
+    let found = compare(&inventory, &files, &compiled(&["src/linux_clock.rs"]));
+    let what: Vec<&str> = found
+        .iter()
+        .map(|violation| match violation {
+            Violation::Binding { target, id, what } if target == LINUX && id == "linux-clock" => {
+                what.as_str()
+            }
+            _ => "",
+        })
+        .collect();
+    assert_eq!(
+        what,
+        [
+            "declares `clock_settime`, which the row does not allow here (point 7.1)",
+            "does not declare `clock_gettime`, which the row requires here",
+            "holds 0 call blocks of `clock_gettime` where the row requires 1",
+            "holds 1 call block of `clock_settime`, which the row does not count here",
+        ]
     );
 }

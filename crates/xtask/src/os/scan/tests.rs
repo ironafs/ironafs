@@ -4,8 +4,8 @@
 //! Tests for the site reader of `check-os`.
 
 use super::{
-    BLOCK_BODY, CFG, EXTERN_FORM, EXTERN_ITEM, ExternItem, HIDDEN, LIBRARY_SITE, LINK, OUTSIDE,
-    Place, Scan, Site, SiteKind, TARGET_ENV, TWO_NAMES, UNSAFE_ITEM, outside_crate, scan,
+    BLOCK_BODY, CFG, EXTERN_FORM, EXTERN_ITEM, ExternItem, HIDDEN, IMPL_FORM, LIBRARY_SITE, LINK,
+    OUTSIDE, Place, Scan, Site, SiteKind, TARGET_ENV, TWO_NAMES, UNSAFE_ITEM, outside_crate, scan,
 };
 use crate::rust_source::tokens_with_strings;
 
@@ -63,6 +63,7 @@ fn scan_reads_a_named_extern_block_and_block_with_their_items_and_operation() {
                 id: Some("linux-clock".into()),
                 line: 7,
                 kind: SiteKind::Extern {
+                    abi: "C".into(),
                     link: None,
                     items: vec![
                         ExternItem {
@@ -205,8 +206,12 @@ fn scan_reads_an_unsafe_impl_and_a_link_attribute() {
             .map(|site| site.kind.clone())
             .collect::<Vec<_>>(),
         [
-            SiteKind::Impl,
+            SiteKind::Impl {
+                trait_path: "Send".into(),
+                self_type: "Block".into(),
+            },
             SiteKind::Extern {
+                abi: "system".into(),
                 link: Some("name=Dnsapi;kind=raw-dylib".into()),
                 items: vec![ExternItem {
                     name: "DnsFree".into(),
@@ -449,4 +454,34 @@ fn place_of_a_path_with_a_component_that_is_not_utf_8_is_other() {
         .join(OsStr::from_bytes(b"\xff"))
         .join("lib.rs");
     assert_eq!(place_of(&path), Place::Other);
+}
+
+#[test]
+fn scan_refuses_an_unsafe_impl_whose_trait_and_type_it_cannot_read() {
+    for source in [
+        "#[expect(unsafe_code, reason = \"windows-dns\")]\nunsafe impl<T> Send for Block<T> {}\n",
+        "#[expect(unsafe_code, reason = \"windows-dns\")]\nunsafe impl Send for Block where Block: Copy {}\n",
+    ] {
+        assert_eq!(problems(source), [IMPL_FORM], "{source}");
+    }
+}
+
+#[test]
+fn scan_reads_the_names_a_file_s_imports_bind() {
+    let found = read(
+        "use std::os::fd::{FromRawFd, OwnedFd};\nuse core::ptr;\nuse a::Twice;\nuse b::Twice;\n\
+         fn f() { use std::fs::File; }\n",
+        false,
+    );
+    let names = &found.imports.names;
+    assert_eq!(
+        names.get("OwnedFd"),
+        Some(&Some("std::os::fd::OwnedFd".to_owned()))
+    );
+    assert_eq!(names.get("ptr"), Some(&Some("core::ptr".to_owned())));
+    assert_eq!(names.get("Twice"), Some(&None));
+    assert_eq!(names.get("File"), None);
+    assert!(!found.imports.opaque);
+    assert!(read("use super::*;\n", false).imports.opaque);
+    assert!(read("use std::fs::File as Other;\n", false).imports.opaque);
 }

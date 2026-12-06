@@ -1,5 +1,5 @@
 {
-  "about": "The machine-readable copy of ADR 0005's closed list (Decision, point 2), read by `cargo xtask check-os`: each row's text columns as the ADR writes them, its status per target (approved, or implemented with the code it holds), and for implemented rows the extern blocks, unsafe blocks and unsafe impls the code must hold exactly (point 6.7).",
+  "about": "The machine-readable copy of ADR 0005's closed list (Decision, point 2), read by `cargo xtask check-os`: each row's text columns as the ADR writes them, its status per target (approved, or implemented with the code it holds), and for implemented rows the extern blocks (with their ABI), unsafe blocks and unsafe impls (with their trait and type) the code must hold exactly (point 6.7).",
   "rows": [
     {
       "row": 1,
@@ -22,6 +22,7 @@
         ],
         "extern_blocks": [
           {
+            "abi": "C",
             "link": null,
             "items": [
               {
@@ -41,7 +42,7 @@
             ]
           }
         ],
-        "impls": 0,
+        "impls": [],
         "c_facts": {
           "structs": [
             "timespec"
@@ -164,6 +165,7 @@
         ],
         "extern_blocks": [
           {
+            "abi": "C",
             "link": null,
             "items": [
               {
@@ -188,7 +190,7 @@
             ]
           }
         ],
-        "impls": 0,
+        "impls": [],
         "c_facts": {
           "structs": [],
           "constants": [
@@ -262,6 +264,7 @@
         ],
         "extern_blocks": [
           {
+            "abi": "C",
             "link": null,
             "items": [
               {
@@ -307,7 +310,7 @@
             ]
           }
         ],
-        "impls": 0,
+        "impls": [],
         "c_facts": {
           "structs": [
             "rlimit"
@@ -355,6 +358,7 @@
         ],
         "extern_blocks": [
           {
+            "abi": "C",
             "link": null,
             "items": [
               {
@@ -375,7 +379,7 @@
             ]
           }
         ],
-        "impls": 0,
+        "impls": [],
         "c_facts": {
           "structs": [],
           "constants": [
@@ -421,6 +425,7 @@
         ],
         "extern_blocks": [
           {
+            "abi": "C",
             "link": null,
             "items": [
               {
@@ -454,7 +459,7 @@
             ]
           }
         ],
-        "impls": 0,
+        "impls": [],
         "c_facts": {
           "structs": [
             "ucred"
@@ -539,6 +544,7 @@
         ],
         "extern_blocks": [
           {
+            "abi": "C",
             "link": null,
             "items": [
               {
@@ -579,7 +585,7 @@
             ]
           }
         ],
-        "impls": 0,
+        "impls": [],
         "c_facts": {
           "structs": [
             "iovec",
@@ -692,6 +698,7 @@
         ],
         "extern_blocks": [
           {
+            "abi": "C",
             "link": null,
             "items": [
               {
@@ -714,7 +721,7 @@
             ]
           }
         ],
-        "impls": 0,
+        "impls": [],
         "c_facts": {
           "structs": [],
           "constants": [
@@ -827,6 +834,7 @@
         },
         "extern_blocks": [
           {
+            "abi": "C",
             "link": null,
             "items": [
               {
@@ -882,7 +890,7 @@
             ]
           }
         ],
-        "impls": 0,
+        "impls": [],
         "c_facts": {
           "structs": [
             "sockaddr",
@@ -946,6 +954,7 @@
         ],
         "extern_blocks": [
           {
+            "abi": "C",
             "link": null,
             "items": [
               {
@@ -965,7 +974,7 @@
             ]
           }
         ],
-        "impls": 0,
+        "impls": [],
         "c_facts": {
           "structs": [
             "statvfs"
@@ -1036,7 +1045,7 @@
             ]
           }
         ],
-        "impls": 0,
+        "impls": [],
         "c_facts": {
           "structs": [],
           "constants": [],

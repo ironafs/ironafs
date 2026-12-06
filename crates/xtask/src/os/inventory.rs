@@ -8,8 +8,9 @@
 //! compared with the table in the ADR itself, cell for cell, so the copy
 //! cannot drift from the decision unseen, and the table's own cells are
 //! read as the row's clauses (`contract`): the statuses must cover
-//! exactly the row's targets, withheld and pending rows stay approved-only,
-//! and an implemented row's code is bound to the clauses. Each row has a status per
+//! exactly the row's targets, and withheld and pending rows stay
+//! approved-only. `check-os` binds the compiled code to the clauses
+//! (`binding`). Each row has a status per
 //! target, *approved* or *implemented*; an implemented row also records the
 //! code it holds: its module, the Linux ABI headers checked against its ADR row,
 //! its extern blocks with their functions and `#[link]`, its `unsafe`
@@ -18,7 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::contract::{Column, Contract};
+use super::contract::Contract;
 use super::scan::ExternItem;
 use super::{ALLOWLIST, MUSL_GNU};
 use crate::json::{self, Value};
@@ -89,10 +90,11 @@ impl Block {
     }
 }
 
-/// One extern block of an implemented row: its `#[link]` arguments as
-/// `check-os` reads them, and its functions.
+/// One extern block of an implemented row: its ABI string, its `#[link]`
+/// arguments as `check-os` reads them, and its functions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExternBlock {
+    pub(crate) abi: String,
     pub(crate) link: Option<String>,
     pub(crate) items: Vec<ExternItem>,
 }
@@ -117,7 +119,8 @@ pub(crate) struct Code {
     pub(crate) qualified: Vec<String>,
     pub(crate) extern_blocks: Vec<ExternBlock>,
     pub(crate) blocks: Vec<Block>,
-    pub(crate) impls: usize,
+    /// Each `unsafe impl`: its trait and self type, as written.
+    pub(crate) impls: Vec<(String, String)>,
     /// The C facts the row's declaration files must state, by name, beside
     /// its functions: its structs, its constants and its type aliases (C
     /// typedefs). `check-abi` requires each among the declarations the
@@ -277,26 +280,7 @@ fn parse_code(code: &Value) -> Result<Code, String> {
             })
             .collect()
     };
-    let extern_blocks = array(code, "extern_blocks")?
-        .iter()
-        .map(|block| {
-            let link = match block.get("link") {
-                Some(Value::Null) => None,
-                Some(Value::String(link)) => Some(link.clone()),
-                _ => return Err("an extern block's `link` is missing".to_owned()),
-            };
-            let items = array(block, "items")?
-                .iter()
-                .map(|item| {
-                    Ok(ExternItem {
-                        name: text(item, "name")?.to_owned(),
-                        safe: flag(item, "safe")?,
-                    })
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            Ok(ExternBlock { link, items })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let extern_blocks = parse_extern_blocks(code)?;
     let blocks = array(code, "blocks")?
         .iter()
         .map(|block| {
@@ -327,12 +311,7 @@ fn parse_code(code: &Value) -> Result<Code, String> {
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let impls = match code.get("impls") {
-        Some(Value::Number(number)) => number
-            .parse()
-            .map_err(|_| "`impls` is not a count".to_owned())?,
-        _ => return Err("`impls` is missing or not a number".to_owned()),
-    };
+    let impls = parse_impls(code)?;
     let facts = code.get("c_facts").ok_or("`c_facts` is missing")?;
     let names = |key: &str| -> Result<Vec<String>, String> {
         array(facts, key)?
@@ -362,6 +341,48 @@ fn parse_code(code: &Value) -> Result<Code, String> {
         aliases: names("aliases")?,
         stand_in,
     })
+}
+
+/// The extern blocks of an implemented row's code.
+fn parse_extern_blocks(code: &Value) -> Result<Vec<ExternBlock>, String> {
+    array(code, "extern_blocks")?
+        .iter()
+        .map(|block| {
+            let link = match block.get("link") {
+                Some(Value::Null) => None,
+                Some(Value::String(link)) => Some(link.clone()),
+                _ => return Err("an extern block's `link` is missing".to_owned()),
+            };
+            let items = array(block, "items")?
+                .iter()
+                .map(|item| {
+                    Ok(ExternItem {
+                        name: text(item, "name")?.to_owned(),
+                        safe: flag(item, "safe")?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(ExternBlock {
+                abi: text(block, "abi")?.to_owned(),
+                link,
+                items,
+            })
+        })
+        .collect()
+}
+
+/// The `unsafe impl`s of an implemented row's code, each a trait and a
+/// self type.
+fn parse_impls(code: &Value) -> Result<Vec<(String, String)>, String> {
+    array(code, "impls")?
+        .iter()
+        .map(|implementation| {
+            Ok((
+                text(implementation, "trait")?.to_owned(),
+                text(implementation, "type")?.to_owned(),
+            ))
+        })
+        .collect()
 }
 
 /// The feature macros a row's ABI check defines (`defines`, optional):
@@ -660,9 +681,6 @@ pub(crate) fn problems(inventory: &Inventory, adr: &str) -> Vec<String> {
         found.extend(header_problems(row, adr_row, contract.as_ref()));
         if let Some(contract) = &contract {
             found.extend(contract_problems(row, contract));
-            if let Some(code) = &row.code {
-                found.extend(binding_problems(row, contract, code));
-            }
         }
     }
     for row in &inventory.rows {
@@ -755,57 +773,6 @@ fn contract_problems(row: &Row, contract: &Contract) -> Vec<String> {
     found
 }
 
-/// How an implemented row's recorded code departs from the items and
-/// writes its clauses name on each target it is implemented on: every
-/// declared function and every call block's callee is a `decl` of the row
-/// there, and every write block writes with a `write` term's primitive.
-/// The recorded code equals the compiled code (`compare`), so this binds
-/// the code to the table.
-fn binding_problems(row: &Row, contract: &Contract, code: &Code) -> Vec<String> {
-    let mut by_problem: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    let id = &row.id;
-    for target in row
-        .status
-        .iter()
-        .filter(|(_, status)| **status == Status::Implemented)
-        .map(|(target, _)| target.as_str())
-    {
-        let declared = contract.declarations(target);
-        let writes: Vec<&str> = contract
-            .on(Column::Counts, target)
-            .into_iter()
-            .filter(|clause| clause.name == "write")
-            .filter_map(|clause| clause.name_at(0))
-            .collect();
-        let mut problem = |text: String| by_problem.entry(text).or_default().push(target);
-        for item in code.extern_blocks.iter().flat_map(|block| &block.items) {
-            if !declared.contains(&item.name.as_str()) {
-                problem(format!(
-                    "{id}: declares `{}`, which the ADR's row does not name (point 7.1)",
-                    item.name
-                ));
-            }
-        }
-        for block in &code.blocks {
-            let named = match block.kind {
-                BlockKind::Call => declared.contains(&block.callee()),
-                BlockKind::Write => writes.contains(&block.operation.trim_start_matches("::")),
-                BlockKind::Read | BlockKind::Adopt => true,
-            };
-            if !named {
-                problem(format!(
-                    "{id}: a block calls `{}`, which the ADR's row does not name (point 7.1)",
-                    block.operation
-                ));
-            }
-        }
-    }
-    by_problem
-        .into_iter()
-        .map(|(problem, targets)| format!("{problem}, on {}", targets.join(", ")))
-        .collect()
-}
-
 /// Whether a row is withheld on musl (ADR 0005, sheet 14): it has
 /// qualified constants, and is implemented on each glibc target and only
 /// approved on each musl one. The crate root's glibc-only gate then leaves
@@ -875,27 +842,6 @@ fn row_problems(row: &Row) -> Vec<String> {
                 ));
             }
         }
-        found.extend(syscall_problems(id, code));
     }
     found
 }
-
-/// `syscall` reads up to six `long`s after the number, so a call passes
-/// all six (the declaration's argument, in `linux_random::abi`); the count
-/// is held here, not in the editable copy.
-fn syscall_problems(id: &str, code: &Code) -> Vec<String> {
-    code.blocks
-        .iter()
-        .filter(|block| block.callee() == "syscall" && block.arguments.len() != SYSCALL_ARGUMENTS)
-        .map(|block| {
-            format!(
-                "{id}: calls syscall with {} arguments; a syscall call passes the number and six \
-                 longs ({SYSCALL_ARGUMENTS})",
-                block.arguments.len()
-            )
-        })
-        .collect()
-}
-
-/// The arguments of every `syscall` call: the number and six `long`s.
-const SYSCALL_ARGUMENTS: usize = 7;

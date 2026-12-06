@@ -1,0 +1,452 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Tests for the two-way comparison of a row's code with its clauses: a
+//! conforming source, and missing, extra, miscounted, wrong-target and
+//! wrong-identity operations, each recorded nowhere but in the source.
+
+use std::path::{Path, PathBuf};
+
+use super::super::contract::Contract;
+use super::super::inventory::adr_rows;
+use super::super::scan::{Place, Scan, scan};
+use super::{Observed, problems};
+use crate::rust_source::tokens_with_strings;
+
+const LINUX: &str = "x86_64-unknown-linux-gnu";
+const MACOS: &str = "aarch64-apple-darwin";
+const WINDOWS: &str = "x86_64-pc-windows-msvc";
+
+fn adr_contract(id: &str) -> Contract {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let adr = std::fs::read_to_string(root.join("docs/adr/0005-ironafs-os.md")).unwrap();
+    let row = adr_rows(&adr).into_iter().find(|row| row.id == id).unwrap();
+    Contract::read(&row.columns).unwrap()
+}
+
+fn read(source: &str) -> Scan {
+    scan(&tokens_with_strings(source).unwrap(), Place::Other)
+}
+
+/// The problems found for row `id`'s sites in `source`, held in `file`.
+fn check(contract: &Contract, target: &str, file: &str, source: &str, id: &str) -> Vec<String> {
+    let file = PathBuf::from(file);
+    let scanned = read(source);
+    let sites: Vec<Observed<'_>> = scanned
+        .sites
+        .iter()
+        .filter(|site| site.id.as_deref() == Some(id))
+        .map(|site| Observed {
+            file: &file,
+            kind: &site.kind,
+            imports: &scanned.imports,
+        })
+        .collect();
+    assert!(!sites.is_empty() || source.is_empty(), "no sites of {id}");
+    problems(contract, target, &sites)
+}
+
+const UDP6: &str = "use std::os::fd::{FromRawFd, OwnedFd};\n\
+     #[expect(unsafe_code, reason = \"linux-udp6\")]\n\
+     unsafe extern \"C\" {\n\
+         fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;\n\
+         fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, length: u32) -> c_int;\n\
+         fn bind(fd: c_int, address: *const sockaddr, length: u32) -> c_int;\n\
+     }\n\
+     fn open() {\n\
+         #[expect(unsafe_code, reason = \"linux-udp6\")]\n\
+         let descriptor = unsafe { socket(domain, kind, protocol) };\n\
+         #[expect(unsafe_code, reason = \"linux-udp6\")]\n\
+         let owned = unsafe { OwnedFd::from_raw_fd(descriptor) };\n\
+         #[expect(unsafe_code, reason = \"linux-udp6\")]\n\
+         let status = unsafe { setsockopt(descriptor, level, option, value, length) };\n\
+         #[expect(unsafe_code, reason = \"linux-udp6\")]\n\
+         let bound = unsafe { bind(descriptor, address, length) };\n\
+     }\n";
+
+fn udp6(source: &str) -> Vec<String> {
+    check(
+        &adr_contract("linux-udp6"),
+        LINUX,
+        "src/linux_udp6.rs",
+        source,
+        "linux-udp6",
+    )
+}
+
+#[track_caller]
+fn planted(source: &str, from: &str, to: &str) -> String {
+    assert!(source.contains(from), "the plant changed nothing: {from}");
+    source.replacen(from, to, 1)
+}
+
+#[test]
+fn a_conforming_row_passes() {
+    assert_eq!(udp6(UDP6), [] as [String; 0]);
+}
+
+/// Each count and identity departure planted in `UDP6`: its name, the
+/// source and a phrase the problems found must include.
+fn departures() -> Vec<(&'static str, String, &'static str)> {
+    vec![
+        (
+            "a required call missing",
+            planted(
+                UDP6,
+                "#[expect(unsafe_code, reason = \"linux-udp6\")]\n\
+                 let bound = unsafe { bind(descriptor, address, length) };\n",
+                "",
+            ),
+            "holds 0 call blocks of `bind` where the row requires 1",
+        ),
+        (
+            "a required declaration missing",
+            planted(
+                UDP6,
+                "fn bind(fd: c_int, address: *const sockaddr, length: u32) -> c_int;\n",
+                "",
+            ),
+            "does not declare `bind`, which the row requires here",
+        ),
+        (
+            "an extra declaration and its call",
+            planted(
+                &planted(
+                    UDP6,
+                    "fn bind(",
+                    "fn connect(fd: c_int) -> c_int;\nfn bind(",
+                ),
+                "let bound =",
+                "#[expect(unsafe_code, reason = \"linux-udp6\")]\nlet joined = unsafe { connect(descriptor) };\nlet bound =",
+            ),
+            "declares `connect`, which the row does not allow here (point 7.1)",
+        ),
+        (
+            "a call counted twice",
+            planted(
+                UDP6,
+                "let bound =",
+                "#[expect(unsafe_code, reason = \"linux-udp6\")]\n\
+                 let again = unsafe { setsockopt(descriptor, level, option, value, length) };\n\
+                 let bound =",
+            ),
+            "holds 2 call blocks of `setsockopt` where the row requires 1",
+        ),
+        (
+            "an adoption counted twice",
+            planted(
+                UDP6,
+                "let status =",
+                "#[expect(unsafe_code, reason = \"linux-udp6\")]\n\
+                 let twice = unsafe { OwnedFd::from_raw_fd(descriptor) };\n\
+                 let status =",
+            ),
+            "holds 2 adoption blocks of `core::os::fd::OwnedFd::from_raw_fd` where the row \
+             requires 1",
+        ),
+        (
+            "an adoption into another owning type with the same method",
+            planted(
+                &planted(
+                    UDP6,
+                    "{FromRawFd, OwnedFd}",
+                    "{FromRawFd, OwnedFd};\nuse std::fs::File",
+                ),
+                "OwnedFd::from_raw_fd(descriptor)",
+                "File::from_raw_fd(descriptor)",
+            ),
+            "holds a block of `File::from_raw_fd`, which no term of the row allows here",
+        ),
+        (
+            "an adoption through a name no import binds",
+            planted(UDP6, "use std::os::fd::{FromRawFd, OwnedFd};\n", ""),
+            "holds a block of `OwnedFd::from_raw_fd`, which no term of the row allows here",
+        ),
+        (
+            "an adoption in a file with a glob import",
+            planted(
+                UDP6,
+                "use std::os::fd::{FromRawFd, OwnedFd};\n",
+                "use std::os::fd::*;\n",
+            ),
+            "holds a block of `OwnedFd::from_raw_fd`, which no term of the row allows here",
+        ),
+    ]
+}
+
+/// Each declaration, link and impl departure planted in `UDP6`, as
+/// `departures`.
+fn form_departures() -> Vec<(&'static str, String, &'static str)> {
+    vec![
+        (
+            "a declaration in another calling convention",
+            planted(UDP6, "unsafe extern \"C\"", "unsafe extern \"system\""),
+            "declares `socket` in an extern \"system\" block, where the row gives `C`",
+        ),
+        (
+            "a declaration made safe",
+            planted(UDP6, "fn socket(", "safe fn socket("),
+            "declares `socket` safe, where the row declares it unsafe",
+        ),
+        (
+            "a link the row does not give",
+            planted(
+                UDP6,
+                "unsafe extern \"C\"",
+                "#[link(name = \"c\")]\nunsafe extern \"C\"",
+            ),
+            "has an extern block linked as Some(\"name=c\"), where the row gives \
+             `items(c_library)`",
+        ),
+        (
+            "an unsafe impl the row does not count",
+            format!(
+                "{UDP6}#[expect(unsafe_code, reason = \"linux-udp6\")]\nunsafe impl Send for Socket {{}}\n"
+            ),
+            "holds an unsafe impl of `Send` for `Socket`, which no term of the row allows here",
+        ),
+    ]
+}
+
+#[test]
+fn each_departure_from_the_row_s_clauses_is_named() {
+    for (name, source, expected) in departures().into_iter().chain(form_departures()) {
+        let found = udp6(&source);
+        assert!(
+            found.iter().any(|problem| problem.contains(expected)),
+            "{name}: {found:?}"
+        );
+    }
+}
+
+const NODUMP: &str = "#[expect(unsafe_code, reason = \"unix-nodump\")]\n\
+     unsafe extern \"C\" {\n\
+         fn setrlimit(resource: c_int, limit: *const rlimit) -> c_int;\n\
+         fn prctl(option: c_int, ...) -> c_int;\n\
+     }\n\
+     fn f() {\n\
+         #[expect(unsafe_code, reason = \"unix-nodump\")]\n\
+         let a = unsafe { setrlimit(resource, pointer) };\n\
+         #[expect(unsafe_code, reason = \"unix-nodump\")]\n\
+         let b = unsafe { prctl(option, NOT_DUMPABLE, UNUSED, UNUSED, UNUSED) };\n\
+         #[expect(unsafe_code, reason = \"unix-nodump\")]\n\
+         let c = unsafe { prctl(option, UNUSED, UNUSED, UNUSED, UNUSED) };\n\
+     }\n";
+
+#[test]
+fn an_item_and_its_calls_belong_only_to_the_targets_the_row_gives_them() {
+    let contract = adr_contract("unix-nodump");
+    let check = |target, source: &str| {
+        check(
+            &contract,
+            target,
+            "src/unix_nodump.rs",
+            source,
+            "unix-nodump",
+        )
+    };
+    assert_eq!(check(LINUX, NODUMP), [] as [String; 0]);
+    let found = check(MACOS, NODUMP);
+    assert!(
+        found
+            .iter()
+            .any(|problem| problem
+                == "declares `prctl`, which the row does not allow here (point 7.1)"),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|problem| problem
+            == "holds 2 call blocks of `prctl`, which the row does not count here"),
+        "{found:?}"
+    );
+    // The two prctl roles are counted together, two calls in all.
+    let one = planted(
+        NODUMP,
+        "#[expect(unsafe_code, reason = \"unix-nodump\")]\n\
+         let c = unsafe { prctl(option, UNUSED, UNUSED, UNUSED, UNUSED) };\n",
+        "",
+    );
+    let found = check(LINUX, &one);
+    assert_eq!(
+        found,
+        ["holds 1 call block of `prctl` where the row requires 2"]
+    );
+    // Both roles take five operands, so every prctl call does.
+    let short = planted(
+        NODUMP,
+        "prctl(option, UNUSED, UNUSED, UNUSED, UNUSED)",
+        "prctl(option, UNUSED)",
+    );
+    assert_eq!(
+        check(LINUX, &short),
+        ["calls `prctl` with 2 arguments where the row requires 5"]
+    );
+}
+
+#[test]
+fn arity_on_a_declaration_fixes_each_of_its_calls() {
+    let source = "#[expect(unsafe_code, reason = \"linux-random\")]\n\
+         unsafe extern \"C\" { fn syscall(number: c_long, ...) -> c_long; }\n\
+         fn f() {\n\
+         #[expect(unsafe_code, reason = \"linux-random\")]\n\
+         let n = unsafe { abi::syscall(number, address, length, flags, unused3, unused4, unused5) };\n\
+         }\n";
+    let contract = adr_contract("linux-random");
+    let random = |source: &str| {
+        check(
+            &contract,
+            LINUX,
+            "src/linux_random.rs",
+            source,
+            "linux-random",
+        )
+    };
+    assert_eq!(random(source), [] as [String; 0]);
+    let short = planted(source, ", unused3, unused4, unused5", "");
+    assert_eq!(
+        random(&short),
+        ["calls `syscall` with 4 arguments where the row requires 7"]
+    );
+}
+
+#[test]
+fn the_volatile_write_is_core_s_by_its_resolved_path() {
+    let source = "fn zero(byte: *mut u8) {\n\
+         #[expect(unsafe_code, reason = \"mem-wipe\")]\n\
+         unsafe { core::ptr::write_volatile(byte, 0) }\n}\n";
+    let contract = adr_contract("mem-wipe");
+    for target in [LINUX, MACOS, WINDOWS] {
+        let wipe = |source: &str| check(&contract, target, "src/mem_wipe.rs", source, "mem-wipe");
+        assert_eq!(wipe(source), [] as [String; 0]);
+        let imported = format!("use core::ptr;\n{}", source.replace("core::ptr::", "ptr::"));
+        assert_eq!(wipe(&imported), [] as [String; 0]);
+        let shadow = source.replace("core::ptr::write_volatile", "shadow::write_volatile");
+        let found = wipe(&shadow);
+        assert_eq!(
+            found,
+            [
+                "holds a block of `shadow::write_volatile`, which no term of the row allows here \
+                 (point 7.1)",
+                "holds 0 write blocks of `core::ptr::write_volatile` where the row requires 1",
+            ]
+        );
+        let declared = format!(
+            "#[expect(unsafe_code, reason = \"mem-wipe\")]\nunsafe extern \"C\" {{ fn memset(); }}\n{source}"
+        );
+        assert!(
+            wipe(&declared)
+                .iter()
+                .any(|problem| problem.contains("declares `memset`, which the row does not allow")),
+        );
+    }
+}
+
+/// A row written for the test: a Windows DLL import with two unsafe impls
+/// and a read.
+fn windows_contract() -> Contract {
+    Contract::read(&[
+        "`targets(windows)`".to_owned(),
+        "`decl(Query)`, `proof(reads)`".to_owned(),
+        "`items(raw_dylib(\"Dnsapi.dll\"))`".to_owned(),
+        "`items(system, unsafe)`".to_owned(),
+        "`call(Query, 1)`, `read(core::ptr::read_unaligned, result, u8, reviewed(reads), 1)`, \
+         `impl(core::marker::Send, crate::windows_dns::QueryBlock, 1)`, \
+         `impl(core::marker::Sync, crate::windows_dns::QueryBlock, 1)`"
+            .to_owned(),
+    ])
+    .unwrap()
+}
+
+const WINDOWS_DNS: &str = "use core::ptr;\n\
+     #[expect(unsafe_code, reason = \"windows-dns\")]\n\
+     #[link(name = \"Dnsapi.dll\", kind = \"raw-dylib\")]\n\
+     unsafe extern \"system\" { fn Query(request: *const c_void) -> u32; }\n\
+     struct QueryBlock;\n\
+     #[expect(unsafe_code, reason = \"windows-dns\")]\n\
+     unsafe impl Send for QueryBlock {}\n\
+     #[expect(unsafe_code, reason = \"windows-dns\")]\n\
+     unsafe impl Sync for QueryBlock {}\n\
+     fn f() {\n\
+         #[expect(unsafe_code, reason = \"windows-dns\")]\n\
+         let status = unsafe { Query(request) };\n\
+         #[expect(unsafe_code, reason = \"windows-dns\")]\n\
+         let byte = unsafe { ptr::read_unaligned(at) };\n\
+     }\n";
+
+#[test]
+fn unsafe_impls_reads_and_links_are_bound_by_their_identity() {
+    let contract = windows_contract();
+    let dns = |source: &str| {
+        check(
+            &contract,
+            WINDOWS,
+            "src/windows_dns.rs",
+            source,
+            "windows-dns",
+        )
+    };
+    assert_eq!(dns(WINDOWS_DNS), [] as [String; 0]);
+    let cases = [
+        (
+            "an impl for another type",
+            planted(
+                WINDOWS_DNS,
+                "unsafe impl Sync for QueryBlock",
+                "unsafe impl Sync for Other",
+            ),
+            "holds an unsafe impl of `Sync` for `Other`",
+        ),
+        (
+            "an impl of another trait",
+            planted(
+                WINDOWS_DNS,
+                "unsafe impl Sync for QueryBlock",
+                "unsafe impl Unpin for QueryBlock",
+            ),
+            "holds 0 unsafe impls of `core::marker::Sync for crate::windows_dns::QueryBlock` \
+             where the row requires 1",
+        ),
+        (
+            "an impl removed",
+            planted(
+                WINDOWS_DNS,
+                "#[expect(unsafe_code, reason = \"windows-dns\")]\nunsafe impl Sync for QueryBlock {}\n",
+                "",
+            ),
+            "holds 0 unsafe impls of `core::marker::Sync for crate::windows_dns::QueryBlock`",
+        ),
+        (
+            "a read of another primitive",
+            planted(WINDOWS_DNS, "ptr::read_unaligned(at)", "ptr::read(at)"),
+            "holds 0 read blocks of `core::ptr::read_unaligned` where the row requires 1",
+        ),
+        (
+            "another library",
+            planted(WINDOWS_DNS, "name = \"Dnsapi.dll\"", "name = \"Other.dll\""),
+            "where the row gives `items(raw_dylib(\"Dnsapi.dll\"))`",
+        ),
+        (
+            "another link kind",
+            planted(WINDOWS_DNS, "kind = \"raw-dylib\"", "kind = \"dylib\""),
+            "where the row gives `items(raw_dylib(\"Dnsapi.dll\"))`",
+        ),
+    ];
+    for (name, source, expected) in cases {
+        let found = dns(&source);
+        assert!(
+            found.iter().any(|problem| problem.contains(expected)),
+            "{name}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn module_paths_follow_the_crate_s_file_layout() {
+    use super::module_path;
+    assert_eq!(module_path(Path::new("src/lib.rs")).as_deref(), Some(""));
+    assert_eq!(
+        module_path(Path::new("src/linux_udp6/abi.rs")).as_deref(),
+        Some("linux_udp6::abi")
+    );
+    assert_eq!(module_path(Path::new("src/../x.rs")), None);
+}

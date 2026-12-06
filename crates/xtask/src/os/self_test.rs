@@ -94,6 +94,10 @@ fn mismatch(violation: &Violation, row: &str) -> bool {
     matches!(violation, Violation::Mismatch { id, .. } if id == row)
 }
 
+fn binding(violation: &Violation, row: &str) -> bool {
+    matches!(violation, Violation::Binding { id, .. } if id == row)
+}
+
 fn rule(violation: &Violation, rule: &str) -> bool {
     matches!(violation, Violation::Rule { what, .. } if *what == rule)
 }
@@ -124,7 +128,10 @@ const CASES: &[Case] = &[
             SYSCALL,
             "abi::syscall(number, address, length, flags)",
         )],
-        expect: &[|found| mismatch(found, "linux-random")],
+        expect: &[
+            |found| mismatch(found, "linux-random"),
+            |found| binding(found, "linux-random"),
+        ],
     },
     Case {
         name: "a volatile write of a value other than zero",
@@ -194,7 +201,10 @@ const CASES: &[Case] = &[
                 "abi::clock_settime(",
             ),
         ],
-        expect: &[|found| mismatch(found, "linux-clock")],
+        expect: &[
+            |found| mismatch(found, "linux-clock"),
+            |found| binding(found, "linux-clock"),
+        ],
     },
     Case {
         name: "a foreign function added to an existing extern block",
@@ -203,7 +213,10 @@ const CASES: &[Case] = &[
             "-> c_int;\n}",
             "-> c_int;\n    pub(super) fn clock_getres(clockid: c_int, res: *mut timespec) -> c_int;\n}",
         )],
-        expect: &[|found| mismatch(found, "linux-clock")],
+        expect: &[
+            |found| mismatch(found, "linux-clock"),
+            |found| binding(found, "linux-clock"),
+        ],
     },
     Case {
         name: "code for a row that is only approved",
@@ -228,7 +241,10 @@ const CASES: &[Case] = &[
             "unsafe { abi::syscall(number, address, length, flags, unused3, unused4, unused5) }",
             "-1",
         )],
-        expect: &[|found| mismatch(found, "linux-random")],
+        expect: &[
+            |found| mismatch(found, "linux-random"),
+            |found| binding(found, "linux-random"),
+        ],
     },
     Case {
         name: "a second foreign call in a block, its id and the counts unchanged",
@@ -240,6 +256,7 @@ const CASES: &[Case] = &[
         expect: &[
             |found| rule(found, BLOCK_BODY),
             |found| mismatch(found, "linux-random"),
+            |found| binding(found, "linux-random"),
         ],
     },
     Case {
@@ -252,6 +269,7 @@ const CASES: &[Case] = &[
         expect: &[
             |found| rule(found, BLOCK_BODY),
             |found| mismatch(found, "mem-wipe"),
+            |found| binding(found, "mem-wipe"),
         ],
     },
     Case {
@@ -260,6 +278,7 @@ const CASES: &[Case] = &[
         expect: &[
             |found| matches!(found, Violation::Unnamed { file, .. } if file == Path::new("src/mem_wipe.rs")),
             |found| mismatch(found, "mem-wipe"),
+            |found| binding(found, "mem-wipe"),
         ],
     },
     Case {
@@ -268,6 +287,7 @@ const CASES: &[Case] = &[
         expect: &[
             |found| matches!(found, Violation::OutsideModule { id, .. } if id == "mem-wipe"),
             |found| mismatch(found, "mem-wipe"),
+            |found| binding(found, "mem-wipe"),
         ],
     },
     Case {
@@ -310,6 +330,7 @@ const CASES: &[Case] = &[
             // are refused too, and the glibc build's sites differ.
             |found| rule(found, CFG),
             |found| mismatch(found, "linux-fdpass"),
+            |found| binding(found, "linux-fdpass"),
         ],
     },
     Case {
@@ -323,6 +344,7 @@ const CASES: &[Case] = &[
         expect: &[
             |found| rule(found, super::scan::LIBRARY_SITE),
             |found| mismatch(found, "linux-fdpass"),
+            |found| binding(found, "linux-fdpass"),
         ],
     },
     Case {
@@ -473,11 +495,13 @@ pub(super) fn run(
     let found = check_edited(&originals, &[], inventory, &emptied)?;
     let mismatch = |found: &Violation| matches!(found, Violation::Mismatch { .. });
     let not_compiled = |found: &Violation| matches!(found, Violation::NotCompiled { .. });
+    let unbound = |found: &Violation| matches!(found, Violation::Binding { .. });
     let as_planted = found.iter().any(mismatch)
         && found.iter().any(not_compiled)
+        && found.iter().any(unbound)
         && found
             .iter()
-            .all(|found| mismatch(found) || not_compiled(found));
+            .all(|found| mismatch(found) || not_compiled(found) || unbound(found));
     if !as_planted {
         return Err(failure("a build that read only the crate root", &found));
     }
@@ -552,6 +576,7 @@ fn musl_cases(
         let caught = !found.is_empty()
             && found.iter().all(|violation| {
                 matches!(violation, Violation::Mismatch { target: found, id, .. }
+                    | Violation::Binding { target: found, id, .. }
                     if found == target && id == "mem-wipe")
             });
         if !caught {
@@ -597,8 +622,8 @@ fn musl_key_case(
 
 /// The wipe's write changed in the code and in `sites.json` alike to a
 /// same-named write elsewhere (`shadow::write_volatile`, the last segment
-/// kept), so the two agree: the comparison finds nothing, and only the
-/// binding of a write block to `core`'s own volatile write refuses it.
+/// kept), so the two agree: only the binding of the write block to the
+/// row's `write(core::ptr::write_volatile, 1)` refuses it.
 fn paired_write_case(
     originals: &BTreeMap<PathBuf, String>,
     adr: &str,
@@ -621,24 +646,39 @@ fn paired_write_case(
         }
     }
     let found = check_edited(originals, &edits, &changed, compiled)?;
-    if !found.is_empty() {
-        return Err(failure(CASE, &found));
-    }
+    // The copy's own rule binds a write block to `core`'s volatile write
+    // too; nothing else of the copy departs.
     let problems = super::inventory::problems(&changed, adr);
-    let caught = !problems.is_empty()
-        && problems
-            .iter()
-            .all(|problem| problem.contains(SUBSTITUTE) || problem.contains("no write block"));
+    if problems.iter().any(|problem| !problem.contains(SUBSTITUTE)) {
+        return Err(Error::self_test(CHECK, CASE, problems));
+    }
+    let caught = bound_only(
+        &found,
+        "mem-wipe",
+        SUBSTITUTE,
+        "write blocks of `core::ptr::write_volatile`",
+    );
     if caught {
         Ok(())
     } else {
-        Err(Error::self_test(CHECK, CASE, problems))
+        Err(failure(CASE, &found))
     }
+}
+
+/// Whether `found` is non-empty and every violation is a binding of row
+/// `id` to its clauses, each naming the planted `added` or the required
+/// `missing`: the code and the copy agree, so only the binding catches it.
+fn bound_only(found: &[Violation], id: &str, added: &str, missing: &str) -> bool {
+    !found.is_empty()
+        && found.iter().all(|violation| {
+            matches!(violation, Violation::Binding { id: row, what, .. }
+                if row == id && (what.contains(added) || what.contains(missing)))
+        })
 }
 
 /// A change made to the code and to `sites.json` alike, so the two agree:
 /// `clock_settime` declared and called in place of `clock_gettime`. Only
-/// the binding of the copy to the ADR's own row can catch it.
+/// the binding of the code to the ADR's own row can catch it.
 fn paired_case(
     originals: &BTreeMap<PathBuf, String>,
     adr: &str,
@@ -683,18 +723,14 @@ fn paired_case(
         }
     }
     let found = check_edited(originals, &edits, &changed, compiled)?;
-    if !found.is_empty() {
-        return Err(failure(CASE, &found));
-    }
     let problems = super::inventory::problems(&changed, adr);
-    let caught = !problems.is_empty()
-        && problems
-            .iter()
-            .all(|problem| problem.contains("clock_settime") && problem.contains("does not name"));
-    if caught {
+    if !problems.is_empty() {
+        return Err(Error::self_test(CHECK, CASE, problems));
+    }
+    if bound_only(&found, "linux-clock", "clock_settime", "`clock_gettime`") {
         Ok(())
     } else {
-        Err(Error::self_test(CHECK, CASE, problems))
+        Err(failure(CASE, &found))
     }
 }
 

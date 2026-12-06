@@ -39,7 +39,9 @@
 //! name a module behind the same form.
 
 use super::allowlist::allowlist_range;
-use crate::rust_source::{Token, TokenKind, core_shadows, ident, matching, punct};
+use std::collections::BTreeMap;
+
+use crate::rust_source::{Token, TokenKind, core_shadows, ident, matching, punct, use_items};
 
 #[cfg(test)]
 mod tests;
@@ -50,6 +52,8 @@ pub(crate) const BLOCK_BODY: &str = "an unsafe block holds exactly one call of a
                                      plain arguments, and nothing else (ADR 0005, point 6.3)";
 pub(crate) const EXTERN_FORM: &str = "a foreign declaration is written \
                                       `unsafe extern \"<abi>\" { fn ...; }` (ADR 0005, point 2)";
+pub(crate) const IMPL_FORM: &str = "an unsafe impl is written `unsafe impl Trait for Type {`, \
+                                     with no generics, so its trait and type can be read";
 pub(crate) const EXTERN_ITEM: &str = "an extern block holds function declarations only \
                                       (ADR 0005, point 2)";
 pub(crate) const LINK: &str = "a #[link] attribute stands only on a foreign declaration block \
@@ -87,9 +91,11 @@ pub(crate) struct ExternItem {
 /// What a site is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SiteKind {
-    /// An `unsafe extern` block, its `#[link]` arguments as `key=value`
-    /// pairs joined by `;`, and its functions in source order.
+    /// An `unsafe extern` block: its ABI string, its `#[link]` arguments
+    /// as `key=value` pairs joined by `;`, and its functions in source
+    /// order.
     Extern {
+        abi: String,
         link: Option<String>,
         items: Vec<ExternItem>,
     },
@@ -99,8 +105,11 @@ pub(crate) enum SiteKind {
         operation: String,
         arguments: Vec<String>,
     },
-    /// An `unsafe impl`.
-    Impl,
+    /// An `unsafe impl`: its trait and its self type, each as written.
+    Impl {
+        trait_path: String,
+        self_type: String,
+    },
     /// An `unsafe fn` standing in for a foreign function under Miri: only
     /// in a Miri stand-in, named `<site id>: Miri stand-in`.
     StandInFn,
@@ -141,6 +150,46 @@ pub(crate) struct Scan {
     pub(crate) glibc_or_test: Vec<(String, usize)>,
     /// The crate root's imports behind either gate (`pub use NAME::...;`).
     pub(crate) glibc_imports: Vec<GatedImport>,
+    /// What the file's own imports bring into scope: each bound name with
+    /// the path it stands for (`imports`).
+    pub(crate) imports: Imports,
+}
+
+/// The names a file's file-scope `use` items bind, each with the path it
+/// stands for: `None` where the file binds the name more than once. A file
+/// with a glob or renaming import is `opaque`: a name it does not bind
+/// plainly may come from the glob, so it resolves to nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Imports {
+    pub(crate) names: BTreeMap<String, Option<String>>,
+    pub(crate) opaque: bool,
+}
+
+/// Reads what a file's file-scope `use` items bind.
+fn imports(tokens: &[Token]) -> Imports {
+    let mut found = Imports::default();
+    for item in use_items(tokens).into_iter().filter(|item| item.depth == 0) {
+        if item.glob || item.renamed || !item.plain {
+            found.opaque = true;
+            continue;
+        }
+        for path in item.paths {
+            let Some(name) = path.last().cloned() else {
+                continue;
+            };
+            let full = path.join("::");
+            found
+                .names
+                .entry(name)
+                .and_modify(|bound| {
+                    if bound.as_deref() != Some(full.as_str()) {
+                        *bound = None;
+                    }
+                })
+                .or_insert(Some(full));
+        }
+    }
+    found
 }
 
 /// An import of the crate root behind a glibc-only or glibc-or-test gate.
@@ -398,7 +447,10 @@ fn glibc_gate(tokens: &[Token], index: usize) -> Gate {
 /// Reads the sites and problems of one file of the crate, at `place`.
 pub(crate) fn scan(tokens: &[Token], place: Place) -> Scan {
     let root = place == Place::Root;
-    let mut scan = Scan::default();
+    let mut scan = Scan {
+        imports: imports(tokens),
+        ..Scan::default()
+    };
     let allowlist = if root { allowlist_range(tokens) } else { None };
     let mut extern_end = 0;
     let mut cfg_lines = Vec::new();
@@ -527,10 +579,11 @@ fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize>
     let next = tokens.get(index + 1);
     match (ident(next), punct(next)) {
         (Some("extern"), _) => {
-            let abi = matches!(
-                tokens.get(index + 2).map(|token| &token.kind),
-                Some(TokenKind::Str(_))
-            );
+            let abi_name = match tokens.get(index + 2).map(|token| &token.kind) {
+                Some(TokenKind::Str(abi)) => Some(abi.clone()),
+                _ => None,
+            };
+            let abi = abi_name.is_some();
             if abi && ident(tokens.get(index + 3)) == Some("fn") {
                 scan.problems.push(Problem {
                     line,
@@ -551,6 +604,7 @@ fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize>
             };
             match extern_items(tokens.get(open + 1..close).unwrap_or_default()) {
                 Some(items) => push(SiteKind::Extern {
+                    abi: abi_name.unwrap_or_default(),
                     link: link_arguments(attributes),
                     items,
                 }),
@@ -578,7 +632,16 @@ fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize>
             None
         }
         (Some("impl"), _) => {
-            push(SiteKind::Impl);
+            match impl_header(tokens.get(index + 2..).unwrap_or_default()) {
+                Some((trait_path, self_type)) => push(SiteKind::Impl {
+                    trait_path,
+                    self_type,
+                }),
+                None => scan.problems.push(Problem {
+                    line,
+                    what: IMPL_FORM,
+                }),
+            }
             None
         }
         (Some("fn"), _) if id.as_deref().is_some_and(|id| id.ends_with(STAND_IN)) => {
@@ -694,6 +757,43 @@ fn extern_items(body: &[Token]) -> Option<Vec<ExternItem>> {
         at = end + 1;
     }
     Some(items)
+}
+
+/// The trait and self type of an `unsafe impl`, from the tokens after
+/// `impl`: `Trait for Type {`, each a path, with no generics.
+fn impl_header(tokens: &[Token]) -> Option<(String, String)> {
+    let (trait_path, at) = plain_path(tokens, 0)?;
+    if ident(tokens.get(at)) != Some("for") {
+        return None;
+    }
+    let (self_type, end) = plain_path(tokens, at + 1)?;
+    (punct(tokens.get(end)) == Some('{')).then_some((trait_path, self_type))
+}
+
+/// The path of identifiers joined by `::` starting at `at`, and where it
+/// ends.
+fn plain_path(tokens: &[Token], mut at: usize) -> Option<(String, usize)> {
+    let mut path = String::new();
+    if matches!(
+        tokens.get(at).map(|token| &token.kind),
+        Some(TokenKind::PathSep)
+    ) {
+        path.push_str("::");
+        at += 1;
+    }
+    loop {
+        let word = ident(tokens.get(at)).filter(|word| *word != "for")?;
+        path.push_str(word);
+        at += 1;
+        if !matches!(
+            tokens.get(at).map(|token| &token.kind),
+            Some(TokenKind::PathSep)
+        ) {
+            return Some((path, at));
+        }
+        path.push_str("::");
+        at += 1;
+    }
 }
 
 /// The path and arguments of a block body that is exactly one call of a

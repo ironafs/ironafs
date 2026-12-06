@@ -46,7 +46,7 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         qualified: vec!["SCM_PIDFD".to_owned()],
         extern_blocks: Vec::new(),
         blocks: Vec::new(),
-        impls: 0,
+        impls: Vec::new(),
         structs: Vec::new(),
         constants: vec!["SCM_PIDFD".to_owned(), "SOCK_STREAM".to_owned()],
         aliases: Vec::new(),
