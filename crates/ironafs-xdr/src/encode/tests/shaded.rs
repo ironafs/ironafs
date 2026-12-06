@@ -1,11 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The `shade` and `shaded` fixtures shared by the golden, sizing and
-//! fuzz tests (XDR profile, section 10).
+//! The `shade` and `shaded` fixtures and the `test.sizing.shades` wrapper
+//! (XDR profile, section 10). One file with three includers: the encoder
+//! unit tests (`mod shaded` under `src/encode/tests.rs`), the integration
+//! suite (`tests/it/main.rs`) and the fuzz target
+//! (`fuzz/fuzz_targets/ironafs-xdr_decode.rs`), the last two by `#[path]`.
+//! It imports through its parent's alias, `super::xdr`, because the crate
+//! under test has a different path in each: the unit tests' parent binds
+//! `use crate as xdr` and the other two bind `use ironafs_xdr as xdr`.
 
 use super::xdr::{
-    Classified, Decode, Decoder, Encode, Encoder, Error, Message, MessageType, Sizer,
+    Cap, Classified, Decode, Decoder, Encode, Encoder, Error, Message, MessageType, Sizer,
 };
 
 /// `shade`: a closed enumeration.
@@ -163,4 +169,39 @@ impl Encode for Shaded {
 
 impl MessageType for Shaded {
     const MESSAGE: Message = SHADED;
+}
+
+// ---- shades: one shaded in an array, for the sizing error order ----
+
+const SHADES_ITEMS: Cap = Cap {
+    name: "test.sizing.shades.items",
+    bound: None,
+    bytes: 3,
+};
+
+/// `test.sizing.shades`: one `shaded` in an array whose 3-byte cap is
+/// below an element's first word, so an element's default-arm check must be
+/// reported before the array charges its discriminant (section 10.2).
+pub(crate) struct Shades(pub(crate) [Shaded; 1]);
+
+impl Classified for Shades {
+    const SECRET: bool = false;
+}
+
+impl MessageType for Shades {
+    const MESSAGE: Message = Message {
+        name: "test.sizing.shades",
+        cap: 16,
+        budget: 1024,
+    };
+}
+
+impl Encode for Shades {
+    fn size(&self, sizer: &Sizer) -> Result<(), Error> {
+        sizer.array(&SHADES_ITEMS, &self.0)
+    }
+
+    fn encode(&self, encoder: &mut Encoder<'_, Self>) -> Result<(), Error> {
+        encoder.put_array(&SHADES_ITEMS, &self.0)
+    }
 }

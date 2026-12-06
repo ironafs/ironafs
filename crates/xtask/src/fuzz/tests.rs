@@ -309,10 +309,7 @@ fn bin_paths_refuses_a_table_without_one_readable_path() {
 fn replay_refuses_a_seed_that_the_engine_would_truncate() {
     use std::fs;
 
-    let executable = std::env::current_exe().unwrap();
-    let build_dir = executable.parent().unwrap();
-    let dir = crate::fixture::fresh_dir(build_dir, "fuzz-seed-length").unwrap();
-    fs::create_dir_all(&dir).unwrap();
+    let dir = crate::fixture::test_dir("fuzz-seed-length").unwrap();
     let seed = PathBuf::from("synthetic-seed");
     let seed_path = dir.join(&seed);
     let file = fs::File::create(&seed_path).unwrap();

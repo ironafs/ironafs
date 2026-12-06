@@ -386,8 +386,7 @@ fn library_names_refuse_a_hash_that_does_not_open_an_attribute() {
 #[cfg(unix)]
 #[test]
 fn package_files_list_every_file_and_follow_no_link() {
-    let root = std::env::temp_dir().join(format!("ironafs-xtask-package-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = crate::fixture::test_dir("pure-package").unwrap();
     for path in [
         "ext.rs",
         "src/lib.rs",
@@ -434,8 +433,7 @@ fn first_error_prefers_the_compiler_s_own_line() {
 
 #[test]
 fn config_files_skip_the_target_directory_git_and_nested_checkouts() {
-    let root = std::env::temp_dir().join(format!("ironafs-xtask-configs-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = crate::fixture::test_dir("pure-configs").unwrap();
     for (path, contents) in [
         (".cargo/config.toml", ""),
         ("crates/a/.cargo/config", ""),

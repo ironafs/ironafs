@@ -74,7 +74,7 @@ macro_rules! inline_fits {
 }
 
 #[cfg(test)]
-pub(crate) use super::shaded::{SHADE, SHADED, ShadedArm};
+pub(crate) use super::shaded::{SHADE, SHADED, ShadedArm, Shades};
 pub(crate) use super::shaded::{Shade, Shaded};
 
 /// `bool` on its own.
