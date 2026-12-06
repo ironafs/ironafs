@@ -777,7 +777,8 @@ def collect(root, manifest_sha256, request_path, output, compare):
         created = utc_key(api.get("created_at"))
     except ValueError as error:
         raise FixtureError("the archived API run requires a valid created_at in UTC") from error
-    held_path = created >= utc_key(HELD_ADOPTED_UTC)
+    # Run API timestamps have whole-second precision. The entire adoption second uses held checks.
+    held_path = created[0] >= utc_key(HELD_ADOPTED_UTC)[0]
     run = {"repository": api["repository"]["full_name"], "workflow": "a1",
            "run_id": id_value(api["id"]), "attempt": id_value(api["run_attempt"])}
     for field in ("workflow_at_head", "method"):

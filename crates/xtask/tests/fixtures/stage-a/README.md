@@ -138,9 +138,10 @@ complete attempt-specific job pages, workflow bytes at the measured head,
 measurement-step logs and independent job receipts. Include the controller's
 frozen selection index, selection files, fixture manifest and their sources.
 The archived run's `created_at` determines which admission rules apply.
-At or after the pinned adoption instant, intake requires a `reopened` event
-and the reopened-only workflow. Earlier runs use the workflow bytes retained
-at their measured head under the historical intake rules.
+The run API reports whole seconds. Starting in the second containing the
+pinned adoption instant, intake requires a `reopened` event and the
+reopened-only workflow. Earlier runs use the workflow bytes retained at
+their measured head under the historical intake rules.
 `a1-measurement-earlier.yml` preserves the earlier workflow for tests.
 Use a local archive with a `MANIFEST.json` whose `files` list gives each
 `archive_path`, `size` and `sha256`. Supply its independently retained SHA-256

@@ -106,7 +106,14 @@ def workflow_children(workflow):
 
 def verify_admission(workflow, base):
     header = workflow.decode("utf-8").partition("\njobs:\n")[0]
-    triggers = re.findall(r"""^(?:on|"on"|'on') *:[^\n]*(?:\n +[^\n]*)*""", header, re.M)
+    lines = [line for line in header.split("\n") if line.strip() and not line.lstrip().startswith("#")]
+    triggers = []
+    for block in re.split(r"\n(?=[^ \t])", "\n".join(lines)):
+        key = re.match(r"([a-zA-Z0-9_-]+)[ \t]*:", block)
+        if not key:
+            raise FixtureError("workflow must use literal header keys for the reopened-only pull_request trigger")
+        if key[1] == "on":
+            triggers.append(block)
     if triggers != [REOPENED_TRIGGER.removesuffix("\n")]:
         raise FixtureError("workflow must use the reopened-only pull_request trigger")
     clauses = {

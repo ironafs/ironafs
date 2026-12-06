@@ -108,6 +108,37 @@ class CandidateTests(unittest.TestCase):
             with self.subTest(reason=reason), self.assertRaisesRegex(FixtureError, reason):
                 verify_admission(workflow.replace(original, replacement, 1), A1_PR_BASE)
 
+    def test_held_admission_rejects_noncanonical_trigger_blocks(self):
+        from workflow_matrix import verify_admission
+
+        workflow = (HERE / "a1-measurement.yml").read_bytes()
+        trigger = b"on:\n  pull_request:\n    branches: [main]\n    types: [reopened]\n"
+        self.assertIn(trigger, workflow)
+        changes = (
+            ("blank line", trigger + b"\n  push:\n"),
+            ("column-zero comment", trigger + b"# An unrelated note\n  workflow_dispatch:\n"),
+            ("pull_request_target", trigger + b"  pull_request_target:\n    types: [reopened]\n"),
+            ("extra pull_request setting", trigger + b"    paths: [README.md]\n"),
+            ("flow sequence", b"on: [pull_request]\n"),
+            ("flow mapping", b"on: {pull_request: {branches: [main], types: [reopened]}}\n"),
+            ("duplicate on", trigger + trigger),
+            ("quoted on", trigger.replace(b"on:", b"'on':", 1)),
+            ("quoted duplicate", trigger + b'"on": [push]\n'),
+            ("escaped duplicate", trigger + rb'"\x6fn": [push]' + b"\n"),
+            ("explicit duplicate", trigger + b"? on\n: [push]\n"),
+        )
+        for case, replacement in changes:
+            with self.subTest(case=case), self.assertRaisesRegex(FixtureError, "reopened-only.*trigger"):
+                verify_admission(workflow.replace(trigger, replacement, 1), A1_PR_BASE)
+
+    def test_held_admission_allows_blank_and_full_line_comments_inside_the_trigger(self):
+        from workflow_matrix import verify_admission
+
+        workflow = (HERE / "a1-measurement.yml").read_bytes()
+        changed = workflow.replace(b"    branches: [main]\n",
+                                   b"    branches: [main]\n\n# A branch note\n    # An event note\n", 1)
+        verify_admission(changed, A1_PR_BASE)
+
     def test_candidates_reproduce_exact_manifest_bytes_for_distinct_phases(self):
         slots = [("native-workspace", "ubuntu-24.04", "workspace", "rustdoc", "xdg"),
                  ("glibc-2-28", "ubuntu-24.04-arm", "glibc-2-28-fuse", "nextest", "explicit")]

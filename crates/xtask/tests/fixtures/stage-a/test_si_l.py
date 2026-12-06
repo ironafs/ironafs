@@ -699,13 +699,13 @@ class CollectionTests(unittest.TestCase):
         self.assertTrue((self.root / "intake/held-run-evidence.json").is_file())
         self.assertFalse(any(row["source"]["path"] == "equivalent-revisions-r3.json" for row in receipt["sources"]))
 
-    def test_exact_adoption_instant_uses_held_path(self):
-        with patch("held_test_fixture.CREATED", "2026-12-06T20:53:59.570Z"):
+    def test_adoption_second_uses_held_path(self):
+        with patch("held_test_fixture.CREATED", "2026-12-06T20:53:59Z"):
             self.collect(self.prepare(held_run=True, pinned=True))
         self.assertTrue((self.root / "intake/held-run-evidence.json").is_file())
 
     def test_earlier_synchronize_qualifies_with_the_original_workflow(self):
-        receipt = self.collect(self.prepare(action="synchronize", created_at="2026-12-06T20:53:59.569Z"))
+        receipt = self.collect(self.prepare(action="synchronize", created_at="2026-12-06T20:53:58Z"))
         self.assertEqual(receipt["workflow_at_head"]["sha256"],
                          "31975994de0b8e6efc2167b1932331fa546418f9a8e18cf92c38dc6e5b8f7d38")
         item, = receipt["comparisons"]
@@ -715,12 +715,12 @@ class CollectionTests(unittest.TestCase):
 
     def test_held_workflow_refuses_earlier_bytes_without_held_receipt(self):
         with self.assertRaisesRegex(FixtureError, "reopened.*trigger"):
-            self.collect(self.prepare(created_at="2026-12-06T20:53:59.570Z"))
+            self.collect(self.prepare(created_at="2026-12-06T20:53:59Z"))
 
     def assert_held_checkout_refuses_action(self, action):
         active = (HERE / "a1-measurement.yml").read_bytes()
         with self.assertRaisesRegex(FixtureError, "held checkout requires a reopened event"):
-            self.collect(self.prepare(action=action, created_at="2026-12-06T20:53:59.570Z", workflow_bytes=active))
+            self.collect(self.prepare(action=action, created_at="2026-12-06T20:53:59Z", workflow_bytes=active))
 
     def test_held_checkout_refuses_synchronize_without_held_receipt(self):
         self.assert_held_checkout_refuses_action("synchronize")
@@ -731,12 +731,12 @@ class CollectionTests(unittest.TestCase):
     def test_held_packet_refuses_synchronize_as_the_expected_trigger(self):
         self.assert_held_rejected("synchronize_dispatch", "held expected trigger")
 
-    def test_one_millisecond_before_adoption_cannot_use_held_path(self):
-        with patch("held_test_fixture.CREATED", "2026-12-06T20:53:59.569Z"):
+    def test_second_before_adoption_cannot_use_held_path(self):
+        with patch("held_test_fixture.CREATED", "2026-12-06T20:53:58Z"):
             self.assert_held_rejected(None, "post-adoption")
 
-    def test_one_millisecond_after_adoption_uses_held_path(self):
-        with patch("held_test_fixture.CREATED", "2026-12-06T20:53:59.571Z"):
+    def test_second_after_adoption_uses_held_path(self):
+        with patch("held_test_fixture.CREATED", "2026-12-06T20:54:00Z"):
             self.assert_held_accepted()
 
     def test_missing_created_at_fails_even_without_held_inputs(self):
