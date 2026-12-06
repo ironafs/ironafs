@@ -5,6 +5,7 @@ use super::{Integer, Literal, Operand, Values, indices};
 use crate::abi::DataModel;
 use crate::rust_source::tokens_with_strings;
 use std::collections::BTreeSet;
+use std::fmt::Write;
 
 #[test]
 fn selectors_every_and_after_expand_actual_indices() {
@@ -29,6 +30,30 @@ fn literal_signed_endpoint_and_target_width_are_checked() {
     assert_eq!(literal.value(scalar), Some(i128::from(i64::MIN)));
     assert_eq!(literal.value(narrower), None);
     assert!(Integer::of("core::ffi::c_char", DataModel::Lp64).is_none());
+}
+
+#[test]
+fn literal_refuses_a_dropped_literal_before_the_minus() {
+    let tokens = tokens_with_strings("b\"x\" -1i32").unwrap();
+    assert!(Literal::read(&tokens).is_none());
+}
+
+#[test]
+fn constant_evaluation_reuses_a_deep_wide_chain() {
+    let mut source = "const C0: i32 = 1;\n".to_owned();
+    for level in 1..=14 {
+        let previous = format!("C{}", level - 1);
+        let terms = [previous.as_str(); 8].join(" | ");
+        writeln!(source, "const C{level}: i32 = {terms};").unwrap();
+    }
+    let file = super::CrateFile::read("src/site.rs".into(), &source).unwrap();
+    with_reader(&file, |reader| {
+        let resolved = reader.modules.resolve("C14", &file.path).unwrap();
+        assert_eq!(
+            reader.constant(&resolved, 0),
+            Some((super::Type::Named("i32".to_owned()), Some(1)))
+        );
+    });
 }
 
 #[test]
@@ -165,11 +190,11 @@ fn with_reader<T>(file: &super::CrateFile, check: impl FnOnce(&super::Reader<'_,
         [(file.path.as_path(), &file.scan.facts, super::Class::Row)],
         BTreeSet::new(),
     );
-    check(&super::Reader {
-        row: "site",
-        target: "x86_64-unknown-linux-gnu",
-        code: &code,
-        files: &[file],
-        modules: &modules,
-    })
+    check(&super::Reader::new(
+        "site",
+        "x86_64-unknown-linux-gnu",
+        &code,
+        &[file],
+        &modules,
+    ))
 }

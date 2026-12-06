@@ -9,6 +9,49 @@ use super::{
     required_constants, scan_defines,
 };
 use crate::rust_source::tokens_with_strings;
+use std::fmt::Write;
+
+fn layout_of(source: &str, name: &str) -> Result<(usize, usize), String> {
+    let mut found = Declarations::default();
+    declarations(&tokens_with_strings(source).unwrap(), "C", &mut found).unwrap();
+    super::layout(&CType::Named(name.to_owned()), &found, DataModel::Lp64, 0)
+}
+
+#[test]
+fn layout_of_a_self_referential_struct() {
+    assert_eq!(
+        layout_of(
+            "use core::ffi::c_int; #[repr(C)] struct node { next: *mut node, value: c_int }",
+            "node",
+        ),
+        Ok((16, 8))
+    );
+}
+
+#[test]
+fn layout_bounds_a_deep_pointer_chain() {
+    let source = format!(
+        "#[repr(C)] struct deep {{ next: {}u8 }}",
+        "*mut ".repeat(32)
+    );
+    assert_eq!(
+        layout_of(&source, "deep"),
+        Err("pointer type nests too deep".to_owned())
+    );
+}
+
+#[test]
+fn layout_of_a_wide_pointer_dag() {
+    let mut source = "#[repr(C)] struct Node0 { value: i32 }\n".to_owned();
+    for level in 1..=12 {
+        writeln!(source, "#[repr(C)] struct Node{level} {{").unwrap();
+        for field in 0..8 {
+            writeln!(source, "    edge{field}: *mut Node{},", level - 1).unwrap();
+        }
+        source.push_str("}\n");
+    }
+    assert_eq!(layout_of(&source, "Node12"), Ok((64, 8)));
+}
 
 #[test]
 fn only_one_primary_diagnostic_on_the_expression_can_prove_absence() {

@@ -899,6 +899,14 @@ pub(crate) fn punct(token: Option<&Token>) -> Option<char> {
     }
 }
 
+/// Whether the two punctuation characters at `at` touch in the source.
+pub(crate) fn punct_pair(tokens: &[Token], at: usize, first: char, second: char) -> bool {
+    let pair = tokens.get(at).zip(tokens.get(at + 1));
+    pair.is_some_and(|(a, b)| {
+        punct(Some(a)) == Some(first) && punct(Some(b)) == Some(second) && a.start + 1 == b.start
+    })
+}
+
 fn is(tokens: &[Token], index: usize, kind: &TokenKind) -> bool {
     tokens.get(index).is_some_and(|token| &token.kind == kind)
 }
@@ -1006,12 +1014,7 @@ pub(crate) fn ends_arrow(tokens: &[Token], at: usize) -> bool {
     let Some(before) = at.checked_sub(1) else {
         return false;
     };
-    punct(tokens.get(at)) == Some('>')
-        && matches!(punct(tokens.get(before)), Some('-' | '='))
-        && tokens
-            .get(before)
-            .zip(tokens.get(at))
-            .is_some_and(|(first, second)| second.start == first.start + 1)
+    punct_pair(tokens, before, '-', '>') || punct_pair(tokens, before, '=', '>')
 }
 
 /// Logical operators separate comparisons, as in `a < b && c > ::name`.

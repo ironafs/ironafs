@@ -734,6 +734,7 @@ const DOMAIN: &str = "    let domain: c_int = AF_INET6;";
 const GUARD: &str = "    if length != BLOCK {\n        return Err(io::Error::other(\n            \"a dont-dump range other than one 64 KiB block\",\n        ));\n    }";
 const MADVISE: &str = "    let status = unsafe { abi::madvise(address, length, advice) };";
 
+// The object slice adds the design's intervening_mutation plant after an object's raw borrow.
 const OPERAND_PLANTS: &[Plant] = &[
     Plant {
         name: "operand_outside_shapes",
@@ -803,7 +804,7 @@ const OPERAND_PLANTS: &[Plant] = &[
             DOMAIN,
             "    let mut domain: c_int = AF_INET6;\n    domain = 2;",
         )],
-        expected: crate::os::operand::TYPE_WITNESS,
+        expected: crate::os::operand::LOCAL_DECLARATION,
     },
     Plant {
         name: "guard_after_call",
@@ -933,7 +934,7 @@ const OPERAND_PLANTS: &[Plant] = &[
             DOMAIN,
             "    let mut domain: c_int = AF_INET6;\n    domain |= 0x400;",
         )],
-        expected: crate::os::operand::TYPE_WITNESS,
+        expected: crate::os::operand::LOCAL_DECLARATION,
     },
     Plant {
         name: "archive_delayed_assignment",
@@ -943,7 +944,7 @@ const OPERAND_PLANTS: &[Plant] = &[
             DOMAIN,
             "    let domain: c_int;\n    domain = 2;",
         )],
-        expected: crate::os::operand::TYPE_WITNESS,
+        expected: crate::os::operand::LOCAL_DECLARATION,
     },
     Plant {
         name: "archive_if_let_decoy",

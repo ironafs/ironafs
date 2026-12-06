@@ -3,6 +3,7 @@
 
 //! Operand proofs from the complete source spans of resolved site calls.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
@@ -15,7 +16,7 @@ use super::inventory::Code;
 use super::resolve::{self, Class, Listed, Modules, Resolved, Target};
 use super::scan::{CallSpan, plain_path};
 use crate::abi::{self, CType, DataModel};
-use crate::rust_source::{Token, closing, ident, integer_literal, punct};
+use crate::rust_source::{Token, closing, ident, integer_literal, punct, punct_pair};
 
 #[cfg(test)]
 mod tests;
@@ -24,6 +25,7 @@ pub(crate) const CALL_FORM: &str = "call is outside the admitted outer statement
 pub(crate) const OPERAND_FORM: &str = "operand is outside the admitted atom forms";
 pub(crate) const TYPE_WITNESS: &str = "no admitted type witness";
 pub(crate) const VALUE_PROOF: &str = "no admitted value proof";
+pub(crate) const LOCAL_DECLARATION: &str = "proof local is mutable or uninitialized";
 pub(crate) const LOCAL_REBOUND: &str = "proof local is rebound";
 pub(crate) const LOCAL_USE: &str = "proof local has an unadmitted use";
 pub(crate) const REFUSAL_WINDOW: &str = "statement after refusal is outside the admitted forms";
@@ -71,6 +73,7 @@ pub(crate) fn enforces(row: &str, contract: &Contract, target: &str, clause: &Cl
 }
 
 fn array_call(row: &str, operation: &str) -> bool {
+    // TODO(#348): remove when the array-output shape lands.
     row == "linux-random" && operation == "syscall"
 }
 
@@ -114,11 +117,33 @@ impl fmt::Display for Record {
 
 /// Target-selected source and the row's contract with the ABI check.
 pub(crate) struct Reader<'a, 'm> {
-    pub(crate) row: &'a str,
-    pub(crate) target: &'a str,
-    pub(crate) code: &'a Code,
-    pub(crate) files: &'a [&'a CrateFile],
-    pub(crate) modules: &'a Modules<'m>,
+    row: &'a str,
+    target: &'a str,
+    code: &'a Code,
+    files: &'a [&'a CrateFile],
+    modules: &'a Modules<'m>,
+    constants: RefCell<BTreeMap<(String, usize), Constant>>,
+}
+
+type Constant = (Type, Option<i128>);
+
+impl<'a, 'm> Reader<'a, 'm> {
+    pub(crate) fn new(
+        row: &'a str,
+        target: &'a str,
+        code: &'a Code,
+        files: &'a [&'a CrateFile],
+        modules: &'a Modules<'m>,
+    ) -> Self {
+        Self {
+            row,
+            target,
+            code,
+            files,
+            modules,
+            constants: RefCell::default(),
+        }
+    }
 }
 
 impl Reader<'_, '_> {
@@ -489,7 +514,7 @@ impl Reader<'_, '_> {
         Integer::of(path, self.model())
     }
 
-    fn constant(&self, resolved: &Resolved, depth: usize) -> Option<(Type, Option<i128>)> {
+    fn constant(&self, resolved: &Resolved, depth: usize) -> Option<Constant> {
         if depth >= MAX_DECLARATIONS
             || !matches!(
                 resolved.target,
@@ -500,6 +525,11 @@ impl Reader<'_, '_> {
             )
         {
             return None;
+        }
+        // Keep the depth in the key so earlier proofs cannot extend the declaration limit.
+        let key = (resolved.path.clone(), depth);
+        if let Some(constant) = self.constants.borrow().get(&key) {
+            return Some(constant.clone());
         }
         let (file, item) = self.declaration(resolved)?;
         if self.modules.class_of(&file.path) != Some(Class::Row)
@@ -513,7 +543,9 @@ impl Reader<'_, '_> {
         let value = self
             .scalar(&ty)
             .and_then(|scalar| self.expression(file, (equals + 1, end), scalar, depth + 1));
-        Some((ty, value))
+        let constant = (ty, value);
+        self.constants.borrow_mut().insert(key, constant.clone());
+        Some(constant)
     }
 
     fn expression(
@@ -623,7 +655,7 @@ impl<'a> Literal<'a> {
     fn read(tokens: &'a [Token]) -> Option<Self> {
         let (token, negative) = match tokens {
             [token] => (token, false),
-            [sign, token] if punct(Some(sign)) == Some('-') => (token, true),
+            [sign, token] if punct(Some(sign)) == Some('-') && !sign.after_literal => (token, true),
             _ => return None,
         };
         let (magnitude, _, suffix) = integer_literal(ident(Some(token))?)?;
@@ -745,6 +777,7 @@ fn path_at(tokens: &[Token], (start, end): Span) -> Option<String> {
     (after == end).then_some(path)
 }
 
+// Operand proofs use their own attribute list to exclude target-dependent declarations.
 fn unconditional(file: &CrateFile, attrs: &[grammar::Attr]) -> bool {
     attrs.iter().all(|attr| {
         matches!(
@@ -917,10 +950,27 @@ impl<'a> Call<'a> {
             })
     }
 
-    fn local(&self, at: usize) -> Option<(Local, usize)> {
-        let index = self.before.iter().position(|(start, _)| *start + 1 == at)?;
-        let local = Local::read(&self.file.tokens, *self.before.get(index)?)?;
-        Some((local, index))
+    fn local(&self, at: usize) -> Result<(Local, usize), &'static str> {
+        let tokens = &self.file.tokens;
+        let (index, &(start, end)) = self
+            .before
+            .iter()
+            .enumerate()
+            .find(|&(_, (start, _))| {
+                word(tokens, *start) == Some("let")
+                    && (*start + 1 == at
+                        || *start + 2 == at && word(tokens, *start + 1) == Some("mut"))
+            })
+            .ok_or(TYPE_WITNESS)?;
+        if at == start + 2
+            || punct(tokens.get(at + 1)) == Some(';')
+            || punct(tokens.get(at + 1)) == Some(':')
+                && grammar::first_at_depth(tokens, at + 2, end, &['=']).is_none()
+        {
+            return Err(LOCAL_DECLARATION);
+        }
+        let local = Local::read(tokens, (start, end)).ok_or(TYPE_WITNESS)?;
+        Ok((local, index))
     }
 }
 
@@ -943,6 +993,7 @@ fn is_name(tokens: &[Token], at: usize) -> bool {
 
 /// Delimit a statement, skipping every nested delimiter group whole.
 /// Only an outer control expression or block can end without a semicolon.
+// Operand windows need whole outer control statements as well as semicolon boundaries.
 fn statement_end(tokens: &[Token], head: usize, limit: usize) -> Option<usize> {
     let block = if punct(tokens.get(head)) == Some('{') {
         Some(head)
@@ -1074,6 +1125,7 @@ impl Reader<'_, '_> {
                 Some(parent.to_owned())
             }
             Target::Variant(Shape::Unit) => {
+                // The canonical parent path is crate-relative, so resolve it from the crate root.
                 let parent = self.modules.resolve(parent, Path::new("src/lib.rs")).ok()?;
                 self.unit_enum(&parent)?;
                 Some(parent.path)
@@ -1108,13 +1160,13 @@ impl Reader<'_, '_> {
                 proof: "parameter type",
             });
         }
-        let (local, index) = call.local(declaration).ok_or_else(|| {
+        let (local, index) = call.local(declaration).map_err(|reason| {
             Fault::at(
                 declaration,
-                if previous.is_some() {
+                if previous.is_some() && reason == TYPE_WITNESS {
                     LOCAL_REBOUND
                 } else {
-                    TYPE_WITNESS
+                    reason
                 },
             )
         })?;
@@ -1316,7 +1368,7 @@ impl Reader<'_, '_> {
         let [declaration] = bindings.as_slice() else {
             return false;
         };
-        call.local(*declaration).is_some_and(|(local, _)| {
+        call.local(*declaration).is_ok_and(|(local, _)| {
             guard.tests.first().is_some_and(|test| local.end <= test.at)
                 && self
                     .read_type(call.file, local.ty, 0)
@@ -1388,7 +1440,7 @@ impl<'a> Refusal<'a> {
         let first_bar = grammar::first_at_depth(tokens, at, open, &['|']);
         let mut tests = vec![Self::test(tokens, (at, first_bar.unwrap_or(open)), name)?];
         if let Some(bar) = first_bar {
-            if !joint(tokens, bar, '|', '|') {
+            if !punct_pair(tokens, bar, '|', '|') {
                 return None;
             }
             tests.push(Self::test(tokens, (bar + 2, open), name)?);
@@ -1402,9 +1454,9 @@ impl<'a> Refusal<'a> {
         }
         let op = at + 1;
         let (operator, width) = match punct(tokens.get(op))? {
-            '<' if joint(tokens, op, '<', '=') => (Compare::Le, 2),
-            '>' if joint(tokens, op, '>', '=') => (Compare::Ge, 2),
-            '!' if joint(tokens, op, '!', '=') => (Compare::Ne, 2),
+            '<' if punct_pair(tokens, op, '<', '=') => (Compare::Le, 2),
+            '>' if punct_pair(tokens, op, '>', '=') => (Compare::Ge, 2),
+            '!' if punct_pair(tokens, op, '!', '=') => (Compare::Ne, 2),
             '<' => (Compare::Lt, 1),
             '>' => (Compare::Gt, 1),
             _ => return None,
@@ -1415,14 +1467,6 @@ impl<'a> Refusal<'a> {
             value: (op + width, end),
         })
     }
-}
-
-fn joint(tokens: &[Token], at: usize, first: char, second: char) -> bool {
-    let a = tokens.get(at);
-    let b = tokens.get(at + 1);
-    punct(a) == Some(first)
-        && punct(b) == Some(second)
-        && a.zip(b).is_some_and(|(a, b)| a.start + 1 == b.start)
 }
 
 impl Reader<'_, '_> {

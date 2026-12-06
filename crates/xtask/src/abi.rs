@@ -902,14 +902,19 @@ pub(crate) fn layout(
 ) -> Result<(usize, usize), String> {
     match found {
         CType::Pointer { to, .. } => {
-            let void = match to.as_ref() {
-                CType::Named(name) => {
-                    matches!(resolve(name, declarations)?, Resolved::Scalar("c_void"))
+            if depth > 8 {
+                return Err("pointer type nests too deep".to_owned());
+            }
+            // A named pointee needs an identity. Its layout is independent of the pointer's.
+            if let CType::Named(name) = to.as_ref() {
+                if let Resolved::Scalar(name) = resolve(name, declarations)?
+                    && name != "c_void"
+                    && scalar(name, model).is_none()
+                {
+                    return Err(format!("`{name}` has no C type this check knows"));
                 }
-                _ => false,
-            };
-            if !void {
-                layout(to, declarations, model, depth)?;
+            } else {
+                layout(to, declarations, model, depth + 1)?;
             }
             let size = model.pointer_size();
             Ok((size, size))

@@ -237,6 +237,25 @@ const NODUMP: &str = "#[expect(unsafe_code, reason = \"unix-nodump\")]\n\
      }\n";
 
 #[test]
+fn arity_counts_a_trailing_dropped_literal() {
+    let source = planted(
+        NODUMP,
+        "prctl(option, NOT_DUMPABLE, UNUSED, UNUSED, UNUSED)",
+        "prctl(option, NOT_DUMPABLE, UNUSED, UNUSED, UNUSED, b\"x\")",
+    );
+    assert_eq!(
+        check(
+            &adr_contract("unix-nodump"),
+            LINUX,
+            "src/unix_nodump.rs",
+            &source,
+            "unix-nodump",
+        ),
+        ["calls `prctl` with 6 arguments where the row requires 5"]
+    );
+}
+
+#[test]
 fn an_item_and_its_calls_belong_only_to_the_targets_the_row_gives_them() {
     let contract = adr_contract("unix-nodump");
     let check = |target, source: &str| {

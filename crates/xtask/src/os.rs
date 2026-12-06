@@ -663,7 +663,6 @@ pub(crate) fn compare(
                     found.entry(id).or_default().push(describe(&site.kind));
                     observed.entry(id).or_default().push(binding::Observed {
                         file: &file.path,
-
                         site,
                     });
                 }
@@ -780,13 +779,7 @@ fn clause_problems(
         .code
         .as_ref()
         .filter(|_| admitted)
-        .map(|code| operand::Reader {
-            row: &row.id,
-            target,
-            code,
-            files: &files,
-            modules,
-        });
+        .map(|code| operand::Reader::new(&row.id, target, code, &files, modules));
     let mut what = binding::checked(
         contract,
         target,

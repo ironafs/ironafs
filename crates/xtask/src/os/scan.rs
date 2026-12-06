@@ -962,6 +962,7 @@ fn call_body(body: &[Token], start: usize) -> Option<(String, Vec<String>, CallS
         spans.push((start + first, start + close));
     } else if body.get(close).is_some_and(|token| token.after_literal) {
         // A dropped literal is still an operand, even before `)`.
+        arguments.push(String::new());
         spans.push((start + close, start + close));
     }
     let rest = body.get(close + 1..).unwrap_or_default();
