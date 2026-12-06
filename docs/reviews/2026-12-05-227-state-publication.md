@@ -13,9 +13,19 @@ effect. Memory then lacked an object the saved file named, the engine
 step was skipped, and a later recovery from the file could remove an
 object the run never created.
 
-The branch starts from `5c5b1fd1`, the head of #226's pending branch,
-which is stacked on #177's `fefd737e`, on `main` `911c21e4`. It lands
-after #226 and #177.
+The branch started from `5c5b1fd1`, the head of #226's pending branch,
+which was stacked on #177's `fefd737e`, on `main` `911c21e4`. After #177
+(`9e95be1b`), #231 (`d0e83590`) and #226 (`bebe53b3`) landed, it merged
+#226's final head `1845e994` (`2376f6ad`), then `main` (`803d4329`); the
+only conflict was the review index's rows, all kept. What those merges
+brought beyond `5c5b1fd1` is #226's record, #177's last test fix in
+`crates/xtask/src/fixture/tests.rs`, #231's `ironafs-xdr` and fuzz
+target changes, and `docs/`: no file of this change but the review
+index, and no contract it relies on (the cell code it builds on is
+unchanged since `5c5b1fd1`). This change's own diff against `main` is
+line for line the reviewed diff `5c5b1fd1..1a181040`, hunk positions
+aside. So, under `docs/workflow.md` §3 step 8, the whole-change read in
+"Seats" still covers the candidate and is not repeated.
 
 ## The design
 
