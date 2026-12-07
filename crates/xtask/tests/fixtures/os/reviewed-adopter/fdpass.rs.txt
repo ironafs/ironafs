@@ -1,0 +1,11 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+pub(crate) fn accept<T>(_: &i32, received: i32, mut adopt: impl FnMut(i32) -> T) -> T {
+    adopt(received)
+}
+
+fn unrelated() -> i32 {
+    let adopt = 0_i32;
+    adopt
+}

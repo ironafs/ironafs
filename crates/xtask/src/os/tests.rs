@@ -115,7 +115,7 @@ fn binding_problems(found: &[Violation]) -> Vec<&str> {
 fn compare_passes_code_equal_to_the_implemented_rows_on_each_target() {
     let files = [file("src/linux_clock.rs", CLOCK)];
     assert_eq!(
-        compare(&inventory(), &files, &compiled(&["src/linux_clock.rs"])),
+        compare(&inventory(), &files, &compiled(&["src/linux_clock.rs"])).violations,
         []
     );
 }
@@ -123,7 +123,7 @@ fn compare_passes_code_equal_to_the_implemented_rows_on_each_target() {
 #[test]
 fn compare_fails_a_row_implemented_but_missing_from_a_target() {
     let files = [file("src/linux_clock.rs", CLOCK)];
-    let found = compare(&inventory(), &files, &compiled(&[]));
+    let found = compare(&inventory(), &files, &compiled(&[])).violations;
     assert!(
         matches!(found.as_slice(), [Violation::NotCompiled { .. }, Violation::NotCompiled { .. }, .., Violation::Mismatch { target, id, found, .. }]
             if target == LINUX && id == "linux-clock" && found.is_empty()),
@@ -151,7 +151,8 @@ fn compare_fails_code_for_an_approved_only_row() {
         &inventory(),
         &files,
         &compiled(&["src/linux_clock.rs", "src/linux_peercred.rs"]),
-    );
+    )
+    .violations;
     assert!(
         matches!(found.as_slice(), [Violation::Mismatch { id, expected, .. }]
             if id == "linux-peercred" && expected.is_empty()),
@@ -163,7 +164,7 @@ fn compare_fails_code_for_an_approved_only_row() {
 fn compare_fails_a_swapped_declaration_with_the_same_block_count() {
     let swapped = CLOCK.replace("clock_gettime", "clock_settime");
     let files = [file("src/linux_clock.rs", &swapped)];
-    let found = compare(&inventory(), &files, &compiled(&["src/linux_clock.rs"]));
+    let found = compare(&inventory(), &files, &compiled(&["src/linux_clock.rs"])).violations;
     assert!(
         matches!(found.as_slice(), [.., Violation::Mismatch { id, .. }] if id == "linux-clock"),
         "{found:?}"
@@ -207,7 +208,7 @@ fn compare_fails_unnamed_unknown_and_misplaced_sites() {
             .map(|file| file.path.display().to_string())
             .collect();
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
-        let found = compare(&inventory(), &files, &compiled(&paths));
+        let found = compare(&inventory(), &files, &compiled(&paths)).violations;
         assert!(check(&found), "{name}: {found:?}");
     }
 }
@@ -364,7 +365,7 @@ fn compare_binds_an_implemented_row_s_code_to_its_clauses() {
     clock.columns = columns;
     let inventory = Inventory { rows: vec![clock] };
     let files = [file("src/linux_clock.rs", &swapped)];
-    let found = compare(&inventory, &files, &compiled(&["src/linux_clock.rs"]));
+    let found = compare(&inventory, &files, &compiled(&["src/linux_clock.rs"])).violations;
     let what: Vec<&str> = found
         .iter()
         .map(|violation| match violation {

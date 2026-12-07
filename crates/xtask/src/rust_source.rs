@@ -39,6 +39,8 @@ pub(crate) enum TokenKind {
     /// written (escapes are not decoded). Only `tokens_with_strings` keeps
     /// strings; `tokens` drops every literal.
     Str(String),
+    /// The undecoded contents of a non-raw C string literal.
+    CStr(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,7 +144,7 @@ fn read_text(file: &Path) -> Result<Result<String, String>, Error> {
 /// Returns the line of an unterminated comment or literal, a literal with
 /// a suffix, a shebang line, or a frontmatter fence.
 pub(crate) fn tokens(source: &str) -> Result<Vec<Token>, LexError> {
-    lex(source, false)
+    lex(source, false, false)
 }
 
 /// Splits Rust source into tokens as `tokens` does, but keeps the text of
@@ -154,16 +156,23 @@ pub(crate) fn tokens(source: &str) -> Result<Vec<Token>, LexError> {
 ///
 /// As `tokens`.
 pub(crate) fn tokens_with_strings(source: &str) -> Result<Vec<Token>, LexError> {
-    lex(source, true)
+    lex(source, true, false)
 }
 
-fn lex(source: &str, strings: bool) -> Result<Vec<Token>, LexError> {
+/// Keeps plain C strings in addition to the literals kept by
+/// `tokens_with_strings`. Used by `CrateFile::read` for all of check-os.
+pub(crate) fn tokens_with_c_strings(source: &str) -> Result<Vec<Token>, LexError> {
+    lex(source, true, true)
+}
+
+fn lex(source: &str, strings: bool, c_strings: bool) -> Result<Vec<Token>, LexError> {
     let mut lexer = Lexer {
         chars: source.chars().collect(),
         position: 0,
         line: 1,
         tokens: Vec::new(),
         strings,
+        c_strings,
         token_start: 0,
         after_literal: false,
     };
@@ -194,6 +203,7 @@ struct Lexer {
     tokens: Vec<Token>,
     /// Whether plain and raw string literals are kept as tokens.
     strings: bool,
+    c_strings: bool,
 }
 
 impl Lexer {
@@ -297,7 +307,7 @@ impl Lexer {
                     self.advance();
                     let start = self.position;
                     self.quoted('"', "unterminated string", line)?;
-                    self.keep_string(start, self.position.saturating_sub(1), line);
+                    self.keep_string(start, self.position.saturating_sub(1), line, TokenKind::Str);
                     self.literal_end(line)?;
                 }
                 '\'' => self.quote_or_lifetime(line)?,
@@ -319,7 +329,13 @@ impl Lexer {
 
     /// Keeps the characters from `start` to `end` as a string token, if
     /// this lexer keeps strings.
-    fn keep_string(&mut self, start: usize, end: usize, line: usize) {
+    fn keep_string(
+        &mut self,
+        start: usize,
+        end: usize,
+        line: usize,
+        kind: fn(String) -> TokenKind,
+    ) {
         if self.strings {
             let text: String = self
                 .chars
@@ -327,7 +343,7 @@ impl Lexer {
                 .unwrap_or_default()
                 .iter()
                 .collect();
-            self.push(TokenKind::Str(text), line);
+            self.push(kind(text), line);
         }
     }
 
@@ -416,7 +432,7 @@ impl Lexer {
             ("r" | "br" | "cr", Some('"' | '#'), _) if self.raw_string_follows() => {
                 let (start, end) = self.raw_string(line)?;
                 if word == "r" {
-                    self.keep_string(start, end, line);
+                    self.keep_string(start, end, line, TokenKind::Str);
                 }
                 self.literal_end(line)
             }
@@ -446,8 +462,22 @@ impl Lexer {
             }
             ("b" | "c", Some('"'), _) => {
                 self.advance();
+                let start = self.position;
                 self.quoted('"', "unterminated string", line)?;
-                self.literal_end(line)
+                let keep = self.c_strings && word == "c";
+                if keep {
+                    self.keep_string(
+                        start,
+                        self.position.saturating_sub(1),
+                        line,
+                        TokenKind::CStr,
+                    );
+                }
+                self.literal_end(line)?;
+                // Kept Str still marks the next token. Kept CStr needs no
+                // mark because check-os reads its token as the operand.
+                self.after_literal = !keep;
+                Ok(())
             }
             ("b", Some('\''), _) => {
                 self.advance();
@@ -536,6 +566,8 @@ pub(crate) fn use_paths(tokens: &[Token]) -> Vec<SourcePath> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct UseItem {
     pub(crate) line: usize,
+    /// The span of the import tree.
+    pub(crate) tree: (usize, usize),
     pub(crate) paths: Vec<Vec<String>>,
     pub(crate) attributes: Vec<String>,
     pub(crate) depth: usize,
@@ -580,6 +612,7 @@ pub(crate) fn use_items(tokens: &[Token]) -> Vec<UseItem> {
             });
         items.push(UseItem {
             line: token.line,
+            tree: (at + 1, end),
             paths: found
                 .iter()
                 .map(|path| path.split("::").map(str::to_owned).collect())
@@ -632,6 +665,7 @@ pub(crate) fn attributes_before(tokens: &[Token], at: usize) -> Vec<String> {
                 TokenKind::PathSep => "::".to_owned(),
                 TokenKind::Punct(next) => next.to_string(),
                 TokenKind::Str(text) => format!("{text:?}"),
+                TokenKind::CStr(text) => format!("c{text:?}"),
                 TokenKind::Lifetime => "'_".to_owned(),
             })
             .collect();
@@ -699,6 +733,34 @@ pub(crate) fn ident(token: Option<&Token>) -> Option<&str> {
         Some(TokenKind::Ident(word)) => Some(word),
         _ => None,
     }
+}
+
+/// Reads a whole unsigned integer spelling as its magnitude, radix and
+/// optional suffix. The caller checks the sign and range in its typed context.
+pub(crate) fn integer_literal(word: &str) -> Option<(u128, u32, Option<&str>)> {
+    if !word.starts_with(|first: char| first.is_ascii_digit()) {
+        return None;
+    }
+    let (body, radix) = if let Some(body) = word.strip_prefix("0b") {
+        (body, 2)
+    } else if let Some(body) = word.strip_prefix("0o") {
+        (body, 8)
+    } else if let Some(body) = word.strip_prefix("0x") {
+        (body, 16)
+    } else {
+        (word, 10)
+    };
+    let suffix = body.trim_start_matches(|digit: char| digit == '_' || digit.is_digit(radix));
+    let digits = body.strip_suffix(suffix)?;
+    let suffix = match suffix {
+        "" => None,
+        "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "isize" | "usize" => {
+            Some(suffix)
+        }
+        _ => return None,
+    };
+    let magnitude = u128::from_str_radix(&digits.replace('_', ""), radix).ok()?;
+    Some((magnitude, radix, suffix))
 }
 
 /// The index of the `right` bracket that closes the `left` bracket at
@@ -871,6 +933,14 @@ pub(crate) fn punct(token: Option<&Token>) -> Option<char> {
     }
 }
 
+/// Whether the two punctuation characters at `at` touch in the source.
+pub(crate) fn punct_pair(tokens: &[Token], at: usize, first: char, second: char) -> bool {
+    let pair = tokens.get(at).zip(tokens.get(at + 1));
+    pair.is_some_and(|(a, b)| {
+        punct(Some(a)) == Some(first) && punct(Some(b)) == Some(second) && a.start + 1 == b.start
+    })
+}
+
 fn is(tokens: &[Token], index: usize, kind: &TokenKind) -> bool {
     tokens.get(index).is_some_and(|token| &token.kind == kind)
 }
@@ -978,12 +1048,7 @@ pub(crate) fn ends_arrow(tokens: &[Token], at: usize) -> bool {
     let Some(before) = at.checked_sub(1) else {
         return false;
     };
-    punct(tokens.get(at)) == Some('>')
-        && matches!(punct(tokens.get(before)), Some('-' | '='))
-        && tokens
-            .get(before)
-            .zip(tokens.get(at))
-            .is_some_and(|(first, second)| second.start == first.start + 1)
+    punct_pair(tokens, before, '-', '>') || punct_pair(tokens, before, '=', '>')
 }
 
 /// Logical operators separate comparisons, as in `a < b && c > ::name`.
