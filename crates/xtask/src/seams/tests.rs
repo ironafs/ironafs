@@ -931,6 +931,7 @@ fn spelt(token: &crate::rust_source::Token) -> String {
         TokenKind::PathSep => "::".to_owned(),
         TokenKind::Punct(c) => c.to_string(),
         TokenKind::Str(text) => format!("{text:?}"),
+        TokenKind::CStr(text) => format!("c{text:?}"),
         TokenKind::Lifetime => "'_".to_owned(),
     }
 }

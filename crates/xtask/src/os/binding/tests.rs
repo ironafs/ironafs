@@ -36,10 +36,7 @@ fn check(contract: &Contract, target: &str, file: &str, source: &str, id: &str) 
         .sites
         .iter()
         .filter(|site| site.id.as_deref() == Some(id))
-        .map(|site| Observed {
-            file: &file,
-            kind: &site.kind,
-        })
+        .map(|site| Observed { file: &file, site })
         .collect();
     assert!(!sites.is_empty() || source.is_empty(), "no sites of {id}");
     let modules = Modules::new(
@@ -238,6 +235,25 @@ const NODUMP: &str = "#[expect(unsafe_code, reason = \"unix-nodump\")]\n\
          #[expect(unsafe_code, reason = \"unix-nodump\")]\n\
          let c = unsafe { prctl(option, UNUSED, UNUSED, UNUSED, UNUSED) };\n\
      }\n";
+
+#[test]
+fn arity_counts_a_trailing_dropped_literal() {
+    let source = planted(
+        NODUMP,
+        "prctl(option, NOT_DUMPABLE, UNUSED, UNUSED, UNUSED)",
+        "prctl(option, NOT_DUMPABLE, UNUSED, UNUSED, UNUSED, b\"x\")",
+    );
+    assert_eq!(
+        check(
+            &adr_contract("unix-nodump"),
+            LINUX,
+            "src/unix_nodump.rs",
+            &source,
+            "unix-nodump",
+        ),
+        ["calls `prctl` with 6 arguments where the row requires 5"]
+    );
+}
 
 #[test]
 fn an_item_and_its_calls_belong_only_to_the_targets_the_row_gives_them() {
@@ -596,6 +612,7 @@ fn a_safe_call_is_called_and_never_escapes() {
             }],
             &modules,
             &[],
+            None,
         )
     };
     assert_eq!(check(WIPE), [] as [String; 0]);
@@ -672,6 +689,7 @@ fn a_safe_call_s_name_in_a_shared_file_fails() {
         ],
         &modules,
         &[],
+        None,
     );
     assert_eq!(
         found,
@@ -692,10 +710,7 @@ fn a_declared_safe_item_is_not_called_by_its_own_declaration() {
         let sites: Vec<Observed<'_>> = scanned
             .sites
             .iter()
-            .map(|site| Observed {
-                file,
-                kind: &site.kind,
-            })
+            .map(|site| Observed { file, site })
             .collect();
         let modules = Modules::new(LINUX, [(file, &scanned.facts, Class::Row)], BTreeSet::new());
         safe_call_problems(
@@ -708,6 +723,7 @@ fn a_declared_safe_item_is_not_called_by_its_own_declaration() {
             }],
             &modules,
             &sites,
+            None,
         )
     };
     let declared = "#[expect(unsafe_code, reason = \"darwin-clock\")]\n\
@@ -760,52 +776,37 @@ fn a_callback_fails_until_the_reader_can_find_one() {
 #[test]
 fn unchecked_lists_each_clause_not_yet_established_with_its_reason() {
     use super::{EVIDENCE, OPERAND, SOURCE_RULE, unchecked};
-    let gaps = unchecked(&adr_contract("linux-udp6"), LINUX);
-    for expected in [
-        ("proof(udp6_bound_and_owned)", EVIDENCE),
-        ("arg(socket, 0, eq(AF_INET6))", OPERAND),
-        ("pointee(bind, 1, type(sockaddr_in6))", OPERAND),
-        (
-            "role(udp_socket) in adopt(std::os::fd::OwnedFd::from_raw_fd, udp_socket, \
-             std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)",
-            OPERAND,
-        ),
-        (
-            "guarded_return(socket, at_least(0)) in adopt(std::os::fd::OwnedFd::from_raw_fd, \
-             udp_socket, std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)",
-            OPERAND,
-        ),
-    ] {
-        assert!(
-            gaps.contains(&(expected.0.to_owned(), expected.1)),
-            "{expected:?}: {gaps:?}"
-        );
-    }
-    assert_eq!(gaps.len(), 14, "{gaps:?}");
-    let fdpass = unchecked(&adr_contract("linux-fdpass"), LINUX);
+    let gaps = unchecked(&adr_contract("linux-udp6"), LINUX, None);
+    assert_eq!(gaps, [("proof(udp6_bound_and_owned)".to_owned(), EVIDENCE)]);
+    let fdpass = unchecked(&adr_contract("linux-fdpass"), LINUX, None);
     assert!(fdpass.iter().any(|(clause, reason)| {
         clause.starts_with("reviewed(fdpass_message_and_adoption) in adopt(") && *reason == EVIDENCE
     }));
-    let clock = unchecked(&adr_contract("linux-clock"), LINUX);
+    assert!(fdpass.iter().any(|(clause, reason)| {
+        clause.starts_with("role(received_fd) in adopt(") && *reason == OPERAND
+    }));
+    let peercred = unchecked(&adr_contract("linux-peercred"), LINUX, None);
+    assert_eq!(
+        peercred,
+        [(
+            "proof(linux_peercred_borrow_and_outputs)".to_owned(),
+            EVIDENCE
+        )]
+    );
+    let clock = unchecked(&adr_contract("linux-clock"), LINUX, None);
     assert_eq!(
         clock,
-        [
-            (
-                "arg(clock_gettime, 0, one_of(CLOCK_BOOTTIME, CLOCK_MONOTONIC))".to_owned(),
-                OPERAND
-            ),
-            ("source_proof(clock_private_site)".to_owned(), SOURCE_RULE),
-        ]
+        [("source_proof(clock_private_site)".to_owned(), SOURCE_RULE),]
     );
     // Other origins are refused, never listed.
-    let caller = unchecked(&adr_contract("windows-pipe-caller"), WINDOWS);
+    let caller = unchecked(&adr_contract("windows-pipe-caller"), WINDOWS, None);
     assert!(
         !caller
             .iter()
             .any(|(clause, _)| clause.starts_with("successful_out")),
         "{caller:?}"
     );
-    let server = unchecked(&adr_contract("windows-pipe-server"), WINDOWS);
+    let server = unchecked(&adr_contract("windows-pipe-server"), WINDOWS, None);
     assert!(server.contains(&(
         "consumer_scope(server_check_in_token_senders)".to_owned(),
         EVIDENCE
@@ -901,6 +902,7 @@ fn a_safe_call_use_off_the_list_fails() {
             }],
             &modules,
             &[],
+            None,
         );
         assert!(
             found.iter().any(|problem| problem.contains(
@@ -1010,10 +1012,7 @@ fn a_role_s_arity_binds_a_safe_call_s_direct_calls() {
     let sites: Vec<Observed<'_>> = scanned
         .sites
         .iter()
-        .map(|site| Observed {
-            file,
-            kind: &site.kind,
-        })
+        .map(|site| Observed { file, site })
         .collect();
     let modules = Modules::new(MACOS, [(file, &scanned.facts, Class::Row)], BTreeSet::new());
     let found = safe_call_problems(
@@ -1026,6 +1025,7 @@ fn a_role_s_arity_binds_a_safe_call_s_direct_calls() {
         }],
         &modules,
         &sites,
+        None,
     );
     assert!(
         found

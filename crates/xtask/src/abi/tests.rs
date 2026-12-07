@@ -9,6 +9,122 @@ use super::{
     required_constants, scan_defines,
 };
 use crate::rust_source::tokens_with_strings;
+use std::fmt::Write;
+
+fn layout_of(source: &str, name: &str) -> Result<(usize, usize), String> {
+    let mut found = Declarations::default();
+    declarations(&tokens_with_strings(source).unwrap(), "C", &mut found)?;
+    super::layout(&CType::Named(name.to_owned()), &found, DataModel::Lp64, 0)
+}
+
+#[test]
+fn layout_of_a_self_referential_struct() {
+    assert_eq!(
+        layout_of(
+            "use core::ffi::c_int; #[repr(C)] struct node { next: *mut node, value: c_int }",
+            "node",
+        ),
+        Ok((16, 8))
+    );
+}
+
+#[test]
+fn layout_bounds_a_deep_pointer_chain() {
+    let source = format!(
+        "#[repr(C)] struct deep {{ next: {}u8 }}",
+        "*mut ".repeat(32)
+    );
+    assert_eq!(
+        layout_of(&source, "deep"),
+        Err("pointer type nests too deep".to_owned())
+    );
+}
+
+#[test]
+fn layout_of_a_wide_pointer_dag() {
+    let mut source = "#[repr(C)] struct Node0 { value: i32 }\n".to_owned();
+    for level in 1..=12 {
+        writeln!(source, "#[repr(C)] struct Node{level} {{").unwrap();
+        for field in 0..8 {
+            writeln!(source, "    edge{field}: *mut Node{},", level - 1).unwrap();
+        }
+        source.push_str("}\n");
+    }
+    assert_eq!(layout_of(&source, "Node12"), Ok((64, 8)));
+}
+
+#[test]
+fn layout_refuses_a_pointer_to_a_struct_with_a_str_tail() {
+    assert_eq!(
+        layout_of(
+            "#[repr(C)] struct Fat { len: usize, tail: str }
+             #[repr(C)] struct Holder { p: *const Fat }",
+            "Holder",
+        ),
+        Err("`str` is neither imported from core::ffi, a primitive integer, nor a struct or type alias of the declaration files".to_owned())
+    );
+}
+
+#[test]
+fn layout_refuses_a_pointer_to_a_struct_with_a_slice_tail() {
+    assert_eq!(
+        layout_of(
+            "#[repr(C)] struct Fat { len: usize, tail: [u8] }
+             #[repr(C)] struct Holder { p: *const Fat }",
+            "Holder",
+        ),
+        Err("line 1: a struct that cannot be read".to_owned())
+    );
+}
+
+#[test]
+fn layout_of_mutually_recursive_structs_through_pointers() {
+    let source = "#[repr(C)] struct Left { right: *const Right, value: i32 }
+                  #[repr(C)] struct Right { left: *mut Left }";
+    assert_eq!(layout_of(source, "Left"), Ok((16, 8)));
+    assert_eq!(layout_of(source, "Right"), Ok((8, 8)));
+
+    let source = "#[repr(C)] struct Outer { inner: Inner }
+                  #[repr(C)] struct Inner { outer: *const Outer }";
+    assert_eq!(layout_of(source, "Outer"), Ok((8, 8)));
+    assert_eq!(layout_of(source, "Inner"), Ok((8, 8)));
+}
+
+fn by_value_dag(levels: usize) -> String {
+    let mut source = "#[repr(C)] struct Node0 { value: u8 }\n".to_owned();
+    for level in 1..=levels {
+        writeln!(source, "#[repr(C)] struct Node{level} {{").unwrap();
+        for field in 0..10 {
+            writeln!(source, "    edge{field}: Node{},", level - 1).unwrap();
+        }
+        source.push_str("}\n");
+    }
+    source
+}
+
+#[test]
+fn layout_of_a_wide_by_value_dag() {
+    assert_eq!(layout_of(&by_value_dag(7), "Node7"), Ok((10_000_000, 1)));
+}
+
+#[test]
+fn layout_of_a_deeper_wide_by_value_dag() {
+    assert_eq!(layout_of(&by_value_dag(8), "Node8"), Ok((100_000_000, 1)));
+    assert_eq!(
+        layout_of(&by_value_dag(9), "Node9"),
+        Err("struct Node0 nests too deep".to_owned())
+    );
+}
+
+#[test]
+fn cached_layout_keeps_the_depth_bound() {
+    let mut source = by_value_dag(8);
+    source.push_str("#[repr(C)] struct Root { shallow: Node7, deep: Node8 }");
+    assert_eq!(
+        layout_of(&source, "Root"),
+        Err("struct Node0 nests too deep".to_owned())
+    );
+}
 
 #[test]
 fn only_one_primary_diagnostic_on_the_expression_can_prove_absence() {
@@ -278,6 +394,32 @@ fn c_source_asserts_layout_member_types_constants_and_function_types() {
             "{line}\n{source}"
         );
     }
+}
+
+#[test]
+fn read_constant_keeps_unsuffixed_decimal_admission() {
+    use super::read_constant;
+
+    let read = |value| {
+        let tokens = tokens_with_strings(&format!("const VALUE: i32 = {value};")).unwrap();
+        read_constant(&tokens, 0).map(|((_, value), _)| value)
+    };
+    assert_eq!(
+        [
+            read("046"),
+            read("-0_46"),
+            read("0x2e"),
+            read("46i32"),
+            read("_46")
+        ],
+        [
+            Some("46".to_owned()),
+            Some("-46".to_owned()),
+            None,
+            None,
+            None
+        ]
+    );
 }
 
 #[test]
@@ -672,7 +814,7 @@ fn row_of(
             read.insert(file);
         }
     }
-    let found = super::row_declarations(&root, "row", &read, target).unwrap();
+    let found = super::read_row_declarations(&root, "row", &read, target).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
     found
 }
@@ -709,7 +851,7 @@ fn row_file_domains_select_declarations_and_identifiers_by_identity() {
         crate::fixture::write_file(&root.join(&file), source).unwrap();
         read.insert(file);
     }
-    let declarations = super::row_declarations(&root, "row", &read, GLIBC);
+    let declarations = super::read_row_declarations(&root, "row", &read, GLIBC);
     let identifiers = super::row_identifiers(&root, "row", &read);
     crate::fixture::remove_dir(&root).unwrap();
 
@@ -1324,7 +1466,7 @@ fn checked_row_headers_reach_the_macro_scan_and_c_assertions_in_order() {
     ]
     .into_iter()
     .collect();
-    let declarations = super::row_declarations(&crate_dir, &code.module, &files, &target)
+    let declarations = super::read_row_declarations(&crate_dir, &code.module, &files, &target)
         .unwrap()
         .unwrap();
     assert_eq!(

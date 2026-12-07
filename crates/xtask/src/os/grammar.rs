@@ -295,7 +295,7 @@ pub(crate) struct Attr {
 }
 
 /// The attribute whose `#` is at `at`, if one is.
-fn attribute(tokens: &[Token], at: usize) -> Option<Attr> {
+pub(crate) fn attribute(tokens: &[Token], at: usize) -> Option<Attr> {
     if punct(tokens.get(at)) != Some('#') {
         return None;
     }
@@ -327,7 +327,7 @@ pub(crate) enum Vis {
 }
 
 /// The visibility at `at`, and where the item goes on after it.
-fn visibility(tokens: &[Token], at: usize) -> (Vis, usize) {
+pub(crate) fn visibility(tokens: &[Token], at: usize) -> (Vis, usize) {
     if !keyword(tokens, at, "pub") {
         return (Vis::Private, at);
     }
@@ -356,6 +356,7 @@ pub(crate) fn text(tokens: &[Token]) -> String {
             TokenKind::PathSep => "::".to_owned(),
             TokenKind::Punct(next) => next.to_string(),
             TokenKind::Str(text) => format!("{text:?}"),
+            TokenKind::CStr(text) => format!("c{text:?}"),
             TokenKind::Lifetime => "'_".to_owned(),
         })
         .collect()
@@ -418,7 +419,12 @@ pub(crate) struct Parsed {
 
 /// The first token from `from` (up to `to`) that is one of `stop`, with
 /// `(..)`, `[..]` and `{..}` groups skipped whole (a `{` in `stop` stops).
-fn first_at_depth(tokens: &[Token], from: usize, to: usize, stop: &[char]) -> Option<usize> {
+pub(crate) fn first_at_depth(
+    tokens: &[Token],
+    from: usize,
+    to: usize,
+    stop: &[char],
+) -> Option<usize> {
     let mut at = from;
     while at < to {
         if let Some(found) = punct(tokens.get(at)) {
@@ -815,6 +821,8 @@ pub(crate) struct Import {
     pub(crate) name: String,
     pub(crate) path: Vec<String>,
     pub(crate) line: usize,
+    /// The token index of the item's `use` keyword.
+    pub(crate) at: usize,
     pub(crate) pair: Option<(Pair, bool)>,
 }
 
@@ -835,6 +843,7 @@ pub(crate) struct Facts {
     pub(crate) imports: Vec<Import>,
     pub(crate) use_names: BTreeSet<String>,
     pub(crate) parsed: Parsed,
+    pub(crate) enum_variants: BTreeMap<usize, EnumVariants>,
     /// The import grammar's problems, reported for a row's file only.
     import_problems: Vec<Problem>,
     /// The `#` of each cfg attribute the import grammar accepts.
@@ -847,13 +856,18 @@ pub(crate) struct Facts {
 pub(crate) fn facts(tokens: &[Token]) -> Facts {
     let parsed = items(tokens, 0, tokens.len());
     let mut defined: BTreeMap<String, Vec<Def>> = BTreeMap::new();
+    let mut enum_variants = BTreeMap::new();
     for item in &parsed.items {
         let def = match &item.kind {
             Kind::Fn => Def::Fn,
             Kind::Const => Def::Const,
             Kind::Static => Def::Static,
             Kind::Struct(shape) => Def::Struct(*shape),
-            Kind::Enum => Def::Enum(variants(tokens, item.body)),
+            Kind::Enum => {
+                let (variants, details) = variants(tokens, item.body);
+                enum_variants.insert(item.start, details);
+                Def::Enum(variants)
+            }
             Kind::Union => Def::Union,
             Kind::Type => Def::Type,
             Kind::Trait => Def::Trait,
@@ -892,35 +906,60 @@ pub(crate) fn facts(tokens: &[Token]) -> Facts {
         imports,
         use_names,
         parsed,
+        enum_variants,
         import_problems,
         allowed_cfg,
         has_pair,
     }
 }
 
+/// The attributes on each variant and whether the list was read completely.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EnumVariants {
+    pub(crate) variant_attrs: BTreeMap<String, Vec<Attr>>,
+    pub(crate) complete: bool,
+}
+
 /// The variants of the enum whose body is `body`, each with its shape.
-fn variants(tokens: &[Token], body: Option<(usize, usize)>) -> BTreeMap<String, Shape> {
+fn variants(
+    tokens: &[Token],
+    body: Option<(usize, usize)>,
+) -> (BTreeMap<String, Shape>, EnumVariants) {
     let mut found = BTreeMap::new();
+    let mut details = EnumVariants::default();
     let Some((open, close)) = body else {
-        return found;
+        return (found, details);
     };
     let mut at = open + 1;
+    let mut complete = true;
     while at < close {
+        let mut attrs = Vec::new();
         while let Some(attr) = attribute(tokens, at).filter(|attr| attr.close < close) {
+            attrs.push(attr);
             at = attr.close + 1;
         }
         let Some(name) = ident(tokens.get(at)) else {
             break;
         };
+        let end = first_at_depth(tokens, at + 1, close, &[',']).unwrap_or(close);
         let shape = match punct(tokens.get(at + 1)) {
             Some('(') => Shape::Tuple,
             Some('{') => Shape::Braced,
             _ => Shape::Unit,
         };
-        found.insert(name.to_owned(), shape);
-        at = first_at_depth(tokens, at + 1, close, &[',']).map_or(close, |comma| comma + 1);
+        complete &= found.insert(name.to_owned(), shape).is_none()
+            && plain_name(tokens.get(at)).is_some()
+            && match shape {
+                Shape::Unit => {
+                    at + 1 == end || (punct(tokens.get(at + 1)) == Some('=') && at + 2 < end)
+                }
+                _ => closing(tokens, at + 1) == end.checked_sub(1),
+            };
+        details.variant_attrs.insert(name.to_owned(), attrs);
+        at = if end == close { close } else { end + 1 };
     }
-    found
+    details.complete = complete && at == close;
+    (found, details)
 }
 
 /// Whether `attr` names `cfg` or `cfg_attr` (raw or not), and which.
@@ -1108,14 +1147,15 @@ fn read_imports(
                         allowed.extend(member.attrs.iter().map(|attr| attr.hash));
                     }
                 }
-                for (first, (prefix, names, line)) in [(true, uses.0), (false, uses.1)] {
+                for (first, (prefix, names, item)) in [(true, uses.0), (false, uses.1)] {
                     for name in names {
                         let mut path = prefix.clone();
                         path.push(name.clone());
                         imports.push(Import {
                             name,
                             path,
-                            line,
+                            line: item.line,
+                            at: item.keyword,
                             pair: Some((pair, first)),
                         });
                     }
@@ -1164,6 +1204,7 @@ fn read_imports(
                         name,
                         path,
                         line: item.line,
+                        at: item.keyword,
                         pair: None,
                     });
                 }
@@ -1206,21 +1247,21 @@ fn twice(imports: &[Import]) -> Vec<usize> {
 }
 
 /// The two imports of the cfg pair whose first item is `items[index]`:
-/// its pair, and each side's prefix, names and line.
+/// its pair, and each side's prefix, names and item.
 #[expect(
     clippy::type_complexity,
-    reason = "the two sides' prefix, names and line, used once"
+    reason = "the two sides' prefix, names and item, used once"
 )]
-fn pair_at(
+fn pair_at<'a>(
     tokens: &[Token],
-    items: &[Item],
+    items: &'a [Item],
     index: usize,
 ) -> Result<
     (
         Pair,
         (
-            (Vec<String>, Vec<String>, usize),
-            (Vec<String>, Vec<String>, usize),
+            (Vec<String>, Vec<String>, &'a Item),
+            (Vec<String>, Vec<String>, &'a Item),
         ),
     ),
     &'static str,
@@ -1258,16 +1299,17 @@ fn pair_at(
     if !shaped {
         return Err(P1_FORM);
     }
-    let side =
-        |item: &Item, module: &str| -> Result<(Vec<String>, Vec<String>, usize), &'static str> {
-            let children = BTreeSet::from([module.to_owned()]);
-            let (prefix, mut names) = read_use(tokens, item, &children).map_err(|_| P1_FORM)?;
-            if prefix != [module] {
-                return Err(P1_FORM);
-            }
-            names.sort();
-            Ok((prefix, names, item.line))
-        };
+    let side = |item: &'a Item,
+                module: &str|
+     -> Result<(Vec<String>, Vec<String>, &'a Item), &'static str> {
+        let children = BTreeSet::from([module.to_owned()]);
+        let (prefix, mut names) = read_use(tokens, item, &children).map_err(|_| P1_FORM)?;
+        if prefix != [module] {
+            return Err(P1_FORM);
+        }
+        names.sort();
+        Ok((prefix, names, item))
+    };
     let first = side(first_use, x)?;
     let second = side(second_use, y)?;
     if first.1 != second.1 {
@@ -1299,12 +1341,25 @@ pub(crate) struct NameRef {
     pub(crate) want: Want,
 }
 
+pub(crate) type Span = (usize, usize);
+
+/// The complete pattern and expression of a match arm, as token ranges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MatchArm {
+    pub(crate) pattern: Span,
+    pub(crate) expression: Span,
+}
+
 /// What the grammar finds in a row's file: the forms it refuses, and the
 /// names it leaves to resolution.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Checked {
     pub(crate) problems: Vec<Problem>,
     pub(crate) refs: Vec<NameRef>,
+    pub(crate) parameter_spans: BTreeMap<usize, Vec<Span>>,
+    pub(crate) binding_spans: BTreeSet<usize>,
+    pub(crate) match_arm_spans: BTreeMap<usize, Vec<MatchArm>>,
+    pub(crate) closure_parameter_spans: BTreeSet<Span>,
 }
 
 /// The names of a row's file.
@@ -1673,6 +1728,7 @@ impl Walk<'_> {
 
     /// A binding named `name` at `at`: under the no-shadowing rule.
     fn binding(&mut self, name: &str, at: usize) {
+        self.found.binding_spans.insert(at);
         if self.names.value.contains(name) || reserved(name) {
             self.problem(self.line(at), BINDING_SHADOWS);
         }
@@ -1682,6 +1738,7 @@ impl Walk<'_> {
     fn parameters(&mut self, open: usize, close: usize, foreign: bool) {
         let parts = split(self.tokens, open + 1, close);
         let count = parts.len();
+        self.found.parameter_spans.insert(open, parts.clone());
         for (index, (start, end)) in parts.into_iter().enumerate() {
             let mut at = start;
             while let Some(attr) = attribute(self.tokens, at).filter(|attr| attr.close < end) {
@@ -1941,7 +1998,7 @@ impl Walk<'_> {
 /// The parts of a comma-separated list between `from` and `to`, each as
 /// its start and end, split at commas outside any group or angle brackets
 /// (an arrow's `>` closes none). Empty parts are dropped.
-fn split(tokens: &[Token], from: usize, to: usize) -> Vec<(usize, usize)> {
+pub(crate) fn split(tokens: &[Token], from: usize, to: usize) -> Vec<(usize, usize)> {
     let mut parts = Vec::new();
     let mut start = from;
     let mut angles = 0_usize;
@@ -2116,7 +2173,9 @@ impl Walk<'_> {
             return;
         }
         let mut arm = open + 1;
+        let mut spans = Vec::new();
         while arm < close {
+            let start = arm;
             let line = self.line(arm);
             let end = match self.pattern(arm) {
                 Ok(end) => end,
@@ -2157,7 +2216,17 @@ impl Walk<'_> {
                     _ => next += 1,
                 }
             };
+            let expression_end = if punct(tokens.get(arm.saturating_sub(1))) == Some(',') {
+                arm - 1
+            } else {
+                arm
+            };
+            spans.push(MatchArm {
+                pattern: (start, end),
+                expression: (end + 2, expression_end),
+            });
         }
+        self.found.match_arm_spans.insert(at, spans);
     }
 
     /// The arguments of the call whose `(` is at `open`: a closure may
@@ -2201,6 +2270,7 @@ impl Walk<'_> {
         let mut at = bar + 1;
         if punct(tokens.get(at)) == Some('|') {
             self.consume(at);
+            self.found.closure_parameter_spans.insert((bar + 1, at));
             return;
         }
         loop {
@@ -2225,11 +2295,13 @@ impl Walk<'_> {
             match punct(tokens.get(at)) {
                 Some(',') if punct(tokens.get(at + 1)) == Some('|') => {
                     self.consume(at + 1);
+                    self.found.closure_parameter_spans.insert((bar + 1, at + 1));
                     return;
                 }
                 Some(',') => at += 1,
                 Some('|') => {
                     self.consume(at);
+                    self.found.closure_parameter_spans.insert((bar + 1, at));
                     return;
                 }
                 Some(':') => return self.closure_fault(at, CLOSURE_TYPED),
@@ -2274,7 +2346,7 @@ impl Walk<'_> {
             return Ok(at);
         }
         match &token.kind {
-            TokenKind::Str(_) => Ok(at + 1),
+            TokenKind::Str(_) | TokenKind::CStr(_) => Ok(at + 1),
             TokenKind::Punct('-') => match ident(tokens.get(at + 1)) {
                 Some(word) if numeric(word) => Ok(at + 2),
                 _ => Err(PATTERN_FORM),
@@ -2433,7 +2505,11 @@ impl Walk<'_> {
                     | Def::Union
                     | Def::Type
                     | Def::Trait => Err(BINDING_SHADOWS),
-                    Def::Const | Def::Struct(Shape::Unit) | Def::Mod => Ok(()),
+                    Def::Const | Def::Struct(Shape::Unit) => Ok(()),
+                    Def::Mod => {
+                        self.binding(name, at);
+                        Ok(())
+                    }
                 };
             }
             // A name defined twice is refused by the name rules.
@@ -2446,6 +2522,8 @@ impl Walk<'_> {
                 line,
                 want: Want::Imported,
             });
+        } else {
+            self.binding(name, at);
         }
         Ok(())
     }
@@ -2506,6 +2584,7 @@ fn closed_scrutinee(tokens: &[Token], from: usize, open: usize) -> bool {
             },
             TokenKind::PathSep
             | TokenKind::Str(_)
+            | TokenKind::CStr(_)
             | TokenKind::Punct(
                 '.' | '?' | '&' | '*' | '!' | '-' | '+' | '/' | '%' | '<' | '>' | '=' | '^',
             ) => {}
