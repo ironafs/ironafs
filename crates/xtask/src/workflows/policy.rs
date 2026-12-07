@@ -1,0 +1,648 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Closed workflow routes and the approved executable definitions.
+//!
+//! The structural checks identify the violated condition. The last check
+//! binds the full reviewed definition, including every shell body, action
+//! input, expression, execution context and data sink. A heuristic that
+//! sees no forbidden command can never grant admission.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{
+    Classification, Destination, Inventory, Role, Workflow, blob_id, matrix,
+    yaml::{self, Node},
+};
+
+const PR_BLOBS: &[&str] = &[
+    "597e4e78759724037798fd5535fc75026ebfa5b2",
+    "090d681c1c6d138929573c30f8274ea85874523b",
+];
+const MAIN_BLOB: &str = "a4a42d57a74ffd4c02d88225180971ac7a3b1ce5";
+pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
+const MEASUREMENT_PATH: &str = "cell-isolation-measure.yml";
+const MEASUREMENT_BLOB: &str = "2f8526e08ba8cbe2d55b07ea37a6587c9719e643";
+
+const MIXED_CI_BLOB: &str = "ad76a3f6596f91129b497cd783f472707a963b63";
+
+/// The clean branch can inspect its exact measurement bundle while its
+/// base still has the mixed CI definition. That CI provides no PR verdict.
+pub(super) fn measurement_baseline(inventory: &Inventory) -> bool {
+    inventory.files.len() == 2
+        && inventory
+            .files
+            .iter()
+            .any(|file| file.name == "ci.yml" && file.oid == MIXED_CI_BLOB)
+        && inventory
+            .files
+            .iter()
+            .any(|file| file.name == MEASUREMENT_PATH && file.oid == MEASUREMENT_BLOB)
+}
+
+struct Parked {
+    path: &'static str,
+    blob: &'static str,
+    reference: &'static str,
+    pr: u64,
+    head: &'static str,
+    tree: &'static str,
+}
+
+const PARKED_BASE: &str = "8fdff00d4b964079f8175af836ad687e420cc401";
+const PARKED: &[Parked] = &[
+    Parked {
+        path: "stage-a.yml",
+        blob: "01364fa71a1896655ff31032481d38550e5db583",
+        reference: "refs/heads/measure/282-stage-a",
+        pr: 308,
+        head: "b2aa6c523d6b237ed6cbcb2b4c90044181519482",
+        tree: "7d568f0bfe380cc692cf9531623b172b62ebe65e",
+    },
+    Parked {
+        path: "stage-a-miri.yml",
+        blob: "5fce55db9bb208302b970392cb38f756e9015fab",
+        reference: "refs/heads/measure/282-stage-a-miri",
+        pr: 311,
+        head: "20540b84758bf550f2563dcee081c67d7f2d5e56",
+        tree: "db3188c8cf1764740f8e1b10d1383fc5c3ba3145",
+    },
+];
+
+const CHECKOUT: &str = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
+const SHA: &str = "${{ github.sha }}";
+const GUARD: &str = "github.event.repository.id > 0 && github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.base.repo.id == github.event.repository.id";
+const ORIGIN_CHECK: &str = "[[ -n \"$EVENT_REPO_ID\" && \"$HEAD_REPO_ID\" == \"$EVENT_REPO_ID\" && \"$BASE_REPO_ID\" == \"$EVENT_REPO_ID\" ]]";
+const ORIGIN_ENV: [(&str, &str); 3] = [
+    ("EVENT_REPO_ID", "${{ github.event.repository.id }}"),
+    (
+        "HEAD_REPO_ID",
+        "${{ github.event.pull_request.head.repo.id }}",
+    ),
+    (
+        "BASE_REPO_ID",
+        "${{ github.event.pull_request.base.repo.id }}",
+    ),
+];
+const NEEDS: &[&str] = &[
+    "lint",
+    "test",
+    "os-linux",
+    "os-linux-glibc-2-28",
+    "miri",
+    "trailers",
+    "fuzz",
+];
+const ACTIVITIES: &[&str] = &["opened", "edited", "synchronize", "reopened"];
+const DENIABLE: &[&str] = &[
+    "actions",
+    "attestations",
+    "checks",
+    "contents",
+    "deployments",
+    "discussions",
+    "issues",
+    "models",
+    "packages",
+    "pages",
+    "pull-requests",
+    "security-events",
+    "statuses",
+];
+
+pub(super) fn classify(
+    file: &Workflow,
+    inventory: &Inventory,
+    destination: Option<&Destination>,
+    inventories: &[Inventory],
+) -> Result<Classification, String> {
+    if file.oid == MEASUREMENT_BLOB {
+        return measurement(file, inventory, destination).map_err(str::to_owned);
+    }
+    if let Some(parked) = PARKED.iter().find(|pin| pin.blob == file.oid) {
+        return parked_class(file, parked, inventory, destination).map_err(str::to_owned);
+    }
+    if file.name == MEASUREMENT_PATH || PARKED.iter().any(|pin| pin.path == file.name) {
+        return Err("changed measurement blob".into());
+    }
+
+    let document = yaml::read(&file.text).map_err(|error| error.to_string())?;
+    let definition = &document.root;
+    let events = events(definition).map_err(str::to_owned)?;
+    let jobs = definition.get("jobs").and_then(Node::map);
+    alternate_routes(file, &events, jobs, inventory, inventories)?;
+    let class = match file.name.as_str() {
+        "ci.yml" => {
+            check_pr_events(&events)?;
+            Classification::Pr
+        }
+        "ci-main.yml" => {
+            check_main_events(&events)?;
+            Classification::Main
+        }
+        _ => return Err("unreviewed workflow definition".into()),
+    };
+    let jobs = jobs
+        .filter(|jobs| !jobs.is_empty())
+        .ok_or("missing workflow jobs")?;
+    check_content(definition, class, jobs)?;
+    if !reviewed_blob(class, &file.oid) {
+        let normalized = normalized_trigger(&file.text, class, document.trigger)
+            .ok_or("unreviewed workflow trigger syntax")?;
+        let oid = blob_id(&normalized)
+            .map_err(|error| format!("cannot bind normalized workflow: {error}"))?;
+        if !reviewed_blob(class, &oid) {
+            return Err("unreviewed workflow definition: shell, action, data flow or syntax differs from the approved blob".into());
+        }
+    }
+    Ok(class)
+}
+
+fn reviewed_blob(class: Classification, oid: &str) -> bool {
+    match class {
+        Classification::Pr => PR_BLOBS.contains(&oid),
+        Classification::Main => oid == MAIN_BLOB,
+        _ => false,
+    }
+}
+
+/// Canonicalizes just the trigger after its event and exact filters have
+/// passed structurally. The bytes of every executable or data-flow input
+/// remain part of the reviewed blob identity.
+fn normalized_trigger(
+    text: &str,
+    class: Classification,
+    span: Option<std::ops::Range<usize>>,
+) -> Option<String> {
+    let span = span?;
+    let canonical = match class {
+        Classification::Pr => {
+            "on:\n  pull_request:\n    branches: [main]\n    types: [opened, edited, synchronize, reopened]\n\n"
+        }
+        Classification::Main => "on:\n  push:\n    branches: [main]\n\n",
+        _ => return None,
+    };
+    let mut lines = text.split_inclusive('\n');
+    let mut normalized = String::with_capacity(text.len());
+    normalized.extend(lines.by_ref().take(span.start));
+    let mut lines = lines.skip(span.end.checked_sub(span.start)?);
+    // The parser may consume trailing blank and comment lines while
+    // looking for the next top-level entry. Keep that entry byte for byte.
+    let rest = lines.find(|line| !line.trim().is_empty() && !line.starts_with('#'))?;
+    if !text
+        .split_inclusive('\n')
+        .skip(span.start)
+        .take(span.end - span.start)
+        .all(str::is_ascii)
+    {
+        return None;
+    }
+    normalized.push_str(canonical);
+    normalized.push_str(rest);
+    normalized.extend(lines);
+    Some(normalized)
+}
+
+fn measurement(
+    file: &Workflow,
+    inventory: &Inventory,
+    destination: Option<&Destination>,
+) -> Result<Classification, &'static str> {
+    if file.name != MEASUREMENT_PATH {
+        return Err("measurement blob at an unapproved path");
+    }
+    if let Some(destination) = destination {
+        if destination.glm {
+            return Err("measurement route with GLM-bearing provenance");
+        }
+        if destination.reference != MEASUREMENT_REF
+            || inventory.reference != MEASUREMENT_REF
+            || destination.pr.is_some()
+            || !matches!(inventory.role, Role::Candidate | Role::Prior)
+        {
+            return Err("branch measurement destination mismatch");
+        }
+    }
+    let definition = yaml::parse(&file.text).map_err(|_| "unparsed branch measurement")?;
+    let events = events(&definition)?;
+    let jobs = definition
+        .get("jobs")
+        .and_then(Node::map)
+        .ok_or("branch measurement jobs are absent")?;
+    if events.len() != 1
+        || events
+            .get("push")
+            .and_then(|event| *event)
+            .and_then(|event| event.get("branches"))
+            .and_then(Node::seq)
+            .is_none_or(|branches| !literal_set(branches, &["m2a-269-cell-trust"]))
+        || jobs.len() != 1
+        || jobs.get("measure").and_then(|job| scalar(job, "if"))
+            != Some("github.ref == 'refs/heads/m2a-269-cell-trust'")
+    {
+        return Err("branch measurement is missing its exact push guard");
+    }
+    // The exact blob also binds the approved steps, permissions and the
+    // absence of PR/output edges.
+    Ok(Classification::Measurement)
+}
+
+fn parked_class(
+    file: &Workflow,
+    parked: &Parked,
+    inventory: &Inventory,
+    destination: Option<&Destination>,
+) -> Result<Classification, &'static str> {
+    if file.name != parked.path {
+        return Err("measurement blob at an unapproved path");
+    }
+    let destination = destination.ok_or("parked workflow requires destination evidence")?;
+    if destination.glm {
+        return Err("measurement route with GLM-bearing provenance");
+    }
+    if destination.reference != parked.reference
+        || destination.pr != Some(parked.pr)
+        || destination.head != parked.head
+        || destination.tree != parked.tree
+        || destination.base != PARKED_BASE
+        || inventory.tree != parked.tree
+        || !matches!(inventory.role, Role::Candidate | Role::Merge)
+    {
+        return Err("parked workflow destination mismatch");
+    }
+    // The archived blobs are opaque by design. Their exact object IDs
+    // bind the reopened-only event, merge-ref guards and environment.
+    Ok(Classification::Parked)
+}
+
+type Events<'a> = BTreeMap<&'a str, Option<&'a Node>>;
+
+/// GitHub accepts one bare event, a sequence of events or an event map.
+fn events(root: &Node) -> Result<Events<'_>, &'static str> {
+    let trigger = root.get("on").ok_or("(1) missing workflow trigger")?;
+    let events = match trigger {
+        Node::Scalar(name) => BTreeMap::from([(name.as_str(), None)]),
+        Node::Seq(items) => {
+            let mut events = BTreeMap::new();
+            for item in items {
+                let name = item.scalar().ok_or("invalid literal workflow event")?;
+                if events.insert(name, None).is_some() {
+                    return Err("duplicate workflow event");
+                }
+            }
+            events
+        }
+        Node::Map(events) => events
+            .iter()
+            .map(|(name, values)| (name.as_str(), Some(values)))
+            .collect(),
+        Node::Null => return Err("(1) missing workflow trigger"),
+    };
+    if events.is_empty()
+        || events.keys().any(|name| {
+            name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+        })
+    {
+        return Err("invalid literal workflow event");
+    }
+    Ok(events)
+}
+
+fn check_pr_events(events: &Events<'_>) -> Result<(), &'static str> {
+    let Some(pr) = events.get("pull_request").filter(|_| events.len() == 1) else {
+        return Err("(1) sole pull_request trigger required");
+    };
+    let options = pr
+        .and_then(Node::map)
+        .ok_or("(1) literal main base required")?;
+    if !options
+        .get("branches")
+        .and_then(Node::seq)
+        .is_some_and(|items| literal_set(items, &["main"]))
+    {
+        return Err("(1) literal main base required");
+    }
+    if options.contains_key("paths") || options.contains_key("paths-ignore") {
+        return Err("(1) path filters are refused");
+    }
+    if !options
+        .get("types")
+        .and_then(Node::seq)
+        .is_some_and(|items| literal_set(items, ACTIVITIES))
+        || options.len() != 2
+    {
+        return Err("(1) pull_request activities and filters must match policy");
+    }
+    Ok(())
+}
+
+fn check_main_events(events: &Events<'_>) -> Result<(), &'static str> {
+    if events.len() != 1
+        || events
+            .get("push")
+            .and_then(|event| *event)
+            .and_then(Node::map)
+            .filter(|options| options.len() == 1)
+            .and_then(|options| options.get("branches"))
+            .and_then(Node::seq)
+            .is_none_or(|items| !literal_set(items, &["main"]))
+    {
+        return Err("(2) alternate push or main-push trigger");
+    }
+    Ok(())
+}
+
+fn literal_set(items: &[Node], expected: &[&str]) -> bool {
+    items.len() == expected.len()
+        && expected
+            .iter()
+            .all(|wanted| items.iter().any(|node| node.scalar() == Some(*wanted)))
+}
+
+fn scalar<'a>(node: &'a Node, field: &str) -> Option<&'a str> {
+    node.get(field).and_then(Node::scalar)
+}
+
+struct Flow {
+    output: bool,
+    dispatch: bool,
+}
+
+fn shell_flow(body: &str) -> Flow {
+    let body = body.to_ascii_lowercase();
+    Flow {
+        output: [
+            "/actions/runs",
+            "/actions/artifacts",
+            "gh run download",
+            "gh run view",
+            "actions/upload-artifact",
+            "actions/download-artifact",
+            "github.event.workflow_run",
+        ]
+        .iter()
+        .any(|pattern| body.contains(pattern)),
+        dispatch: ["gh workflow run", "/dispatches", "gh api repos/"]
+            .iter()
+            .any(|pattern| body.contains(pattern)),
+    }
+}
+
+/// Checks every loaded ref. No alternate event, repository workflow call
+/// or local action can be a member of the closed two-workflow route set.
+fn alternate_routes(
+    file: &Workflow,
+    events: &Events<'_>,
+    jobs: Option<&BTreeMap<String, Node>>,
+    inventory: &Inventory,
+    inventories: &[Inventory],
+) -> Result<(), String> {
+    if events.contains_key("workflow_run") {
+        return Err("(3) workflow_run listener".into());
+    }
+    let flow = shell_flow(&file.text);
+    if flow.dispatch || events.contains_key("repository_dispatch") {
+        return Err("(3) dispatch forwarding or listener".into());
+    }
+    if flow.output && !matches!(file.name.as_str(), "ci.yml" | "ci-main.yml") {
+        return Err("(4) independent run output consumer".into());
+    }
+    if events.contains_key("pull_request_target") {
+        return Err("(2) pull_request_target route".into());
+    }
+    if events.contains_key("workflow_dispatch") || events.contains_key("schedule") {
+        return Err("(2) selectable event may run a candidate".into());
+    }
+    if file.name != "ci.yml" && file.name != "ci-main.yml" && events.contains_key("push") {
+        return Err("(2) alternate push route".into());
+    }
+    if file.name != "ci.yml" && events.contains_key("pull_request") {
+        return Err("(2) alternate PR route".into());
+    }
+    for job in jobs.into_iter().flat_map(BTreeMap::values) {
+        if let Some(call) = scalar(job, "uses") {
+            return Err(call_diagnostic(call, inventory, inventories));
+        }
+    }
+    Ok(())
+}
+
+fn call_diagnostic(call: &str, inventory: &Inventory, inventories: &[Inventory]) -> String {
+    let mut targets = BTreeSet::new();
+    if let Some(path) = call.strip_prefix("./.github/workflows/") {
+        targets.extend(
+            inventory
+                .files
+                .iter()
+                .filter(|file| file.name == path)
+                .map(|file| &file.oid),
+        );
+    } else if let Some((path, reference)) = call
+        .strip_prefix("ironafs/ironafs/.github/workflows/")
+        .and_then(|target| target.split_once('@'))
+    {
+        let branch = format!("refs/heads/{reference}");
+        let tag = format!("refs/tags/{reference}");
+        targets.extend(inventories.iter().filter(|source| matches!(source.reference.as_str(), found if found == reference || found == branch || found == tag || source.commit == reference))
+            .flat_map(|source| &source.files).filter(|file| file.name == path).map(|file| &file.oid));
+    }
+    if targets.len() == 1 {
+        "(3) resolved reusable workflow call requires policy review".into()
+    } else {
+        "(3) unresolved or ambiguous reusable workflow call".into()
+    }
+}
+
+fn permissions(permissions: &Node) -> Result<(), &'static str> {
+    let permissions = permissions
+        .map()
+        .ok_or("(5) effective permissions must be an explicit map")?;
+    if permissions.contains_key("id-token") {
+        return Err("(10) id-token permission entry");
+    }
+    for (scope, grant) in permissions {
+        match (scope.as_str(), grant.scalar()) {
+            ("contents", Some("read")) => {}
+            (scope, Some("none")) if DENIABLE.contains(&scope) => {}
+            _ => return Err("(5) effective permissions exceed the approved scopes"),
+        }
+    }
+    Ok(())
+}
+
+fn check_content(
+    root: &Node,
+    class: Classification,
+    jobs: &BTreeMap<String, Node>,
+) -> Result<(), &'static str> {
+    check_data(root)?;
+    let workflow_permissions = root
+        .get("permissions")
+        .ok_or("(5) missing effective permissions: workflow default is unproved")?;
+    permissions(workflow_permissions)?;
+    let terminal = if class == Classification::Pr {
+        "ci-pr-ok"
+    } else {
+        "ci-main-ok"
+    };
+    let terminal_job = jobs.get(terminal).ok_or("(1) missing terminal job")?;
+    check_terminal(terminal_job, class)?;
+    for (name, job) in jobs {
+        permissions(job.get("permissions").unwrap_or(workflow_permissions))?;
+        if job.get("environment").is_some() {
+            return Err("(9) job environment is refused");
+        }
+        matrix::check(job)?;
+        let steps = job
+            .get("steps")
+            .and_then(Node::seq)
+            .filter(|steps| !steps.is_empty())
+            .ok_or("missing job steps")?;
+        let candidate = name != terminal && name != "ci-ok";
+        if candidate && class == Classification::Pr && scalar(job, "if") != Some(GUARD) {
+            return Err("(1) candidate origin guard is missing or differs");
+        }
+        let mut checkouts = 0;
+        for step in steps {
+            if let Some(action) = scalar(step, "uses") {
+                check_action(action, step, candidate)?;
+                checkouts += 1;
+            }
+        }
+        if candidate && checkouts != 1 {
+            return Err("(6) candidate job requires one reviewed checkout");
+        }
+    }
+    Ok(())
+}
+
+fn check_terminal(job: &Node, class: Classification) -> Result<(), &'static str> {
+    if scalar(job, "if") != Some("always()") {
+        return Err("(1) terminal must run with always()");
+    }
+    if job
+        .get("needs")
+        .and_then(Node::seq)
+        .is_none_or(|needs| !literal_set(needs, NEEDS))
+    {
+        return Err("(1) terminal dependency set differs");
+    }
+    let step = job
+        .get("steps")
+        .and_then(Node::seq)
+        .filter(|steps| steps.len() == 1)
+        .and_then(|steps| steps.first())
+        .ok_or("(1) terminal requires its validation step")?;
+    if class == Classification::Pr {
+        let env = step
+            .get("env")
+            .ok_or("(1) terminal origin validation is missing")?;
+        if ORIGIN_ENV
+            .iter()
+            .any(|(name, value)| scalar(env, name) != Some(*value))
+            || !scalar(step, "run").is_some_and(|run| run.lines().any(|line| line == ORIGIN_CHECK))
+        {
+            return Err("(1) terminal origin validation is missing or differs");
+        }
+    }
+    Ok(())
+}
+
+fn check_action(action: &str, step: &Node, candidate: bool) -> Result<(), &'static str> {
+    let action_name = action
+        .split('@')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let inputs = step.get("with").and_then(Node::map);
+    if action_name.contains("cache")
+        || inputs.is_some_and(|inputs| {
+            inputs
+                .keys()
+                .any(|key| key.to_ascii_lowercase().contains("cache"))
+        })
+    {
+        return Err("(11) cache action or input");
+    }
+    if action_name.contains("artifact") {
+        return Err("(12) artifact flow");
+    }
+    if action.starts_with("./") {
+        return Err("(3) unresolved local action requires policy review");
+    }
+    if action != CHECKOUT || !candidate {
+        return Err("(6) unapproved action or checkout boundary");
+    }
+    if inputs.is_none_or(|inputs| {
+        inputs.len() != 2
+            || inputs.get("persist-credentials").and_then(Node::scalar) != Some("false")
+            || inputs.get("ref").and_then(Node::scalar) != Some(SHA)
+    }) {
+        return Err("(6) checkout inputs differ from the approved ref and credential settings");
+    }
+    Ok(())
+}
+
+fn check_data(node: &Node) -> Result<(), &'static str> {
+    match node {
+        Node::Map(map) => {
+            if map.contains_key("secrets") || map.contains_key("credentials") {
+                return Err("(7) secret forwarding or credential inputs");
+            }
+            for value in map.values() {
+                check_data(value)?;
+            }
+        }
+        Node::Seq(items) => {
+            for value in items {
+                check_data(value)?;
+            }
+        }
+        Node::Scalar(value) => {
+            for tail in value.split("${{").skip(1) {
+                let expr = tail
+                    .split("}}")
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let compact: String = expr
+                    .chars()
+                    .filter(|ch| !ch.is_ascii_whitespace())
+                    .collect();
+                if compact.contains("secrets.")
+                    || compact.contains("secrets[")
+                    || compact.contains("(secrets)")
+                {
+                    return Err("(7) secret reference");
+                }
+                if compact.contains("github.token")
+                    || compact.contains("github[")
+                    || compact.contains("(github)")
+                {
+                    return Err("(8) token or whole context");
+                }
+            }
+            if shell_flow(value).output {
+                return Err("(12) artifact flow or run-output API");
+            }
+            let lower = value.to_ascii_lowercase();
+            if [
+                "actions/cache",
+                "actions/cache/",
+                "actions_cache_url",
+                "artifactcache",
+                "actions/results",
+            ]
+            .iter()
+            .any(|pattern| lower.contains(pattern))
+            {
+                return Err("(11) cache action or input");
+            }
+        }
+        Node::Null => {}
+    }
+    Ok(())
+}
