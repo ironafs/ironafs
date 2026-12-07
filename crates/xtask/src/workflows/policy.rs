@@ -16,8 +16,8 @@ use super::{
 };
 
 const PR_BLOBS: &[&str] = &[
-    "597e4e78759724037798fd5535fc75026ebfa5b2",
-    "090d681c1c6d138929573c30f8274ea85874523b",
+    "0a555372a72158d40c981de8a13c7c662d10dfe7",
+    "7a4fcb2c4ce9be8ecf29520b3e46bd3bd8c8ae3f",
 ];
 const MAIN_BLOB: &str = "a4a42d57a74ffd4c02d88225180971ac7a3b1ce5";
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
@@ -26,18 +26,35 @@ const MEASUREMENT_BLOB: &str = "2f8526e08ba8cbe2d55b07ea37a6587c9719e643";
 
 const MIXED_CI_BLOB: &str = "ad76a3f6596f91129b497cd783f472707a963b63";
 
-/// The clean branch can inspect its exact measurement bundle while its
-/// base still has the mixed CI definition. That CI provides no PR verdict.
-pub(super) fn measurement_baseline(inventory: &Inventory) -> bool {
-    inventory.files.len() == 2
-        && inventory
-            .files
-            .iter()
-            .any(|file| file.name == "ci.yml" && file.oid == MIXED_CI_BLOB)
-        && inventory
+/// Recognizes the archived pair solely for an attested clean branch push.
+pub(super) fn measurement_baseline(inventory: &Inventory, destination: &Destination) -> bool {
+    if destination.reference != MEASUREMENT_REF
+        || destination.pr.is_some()
+        || destination.glm
+        || inventory.reference != MEASUREMENT_REF
+        || !matches!(inventory.role, Role::Candidate | Role::Prior)
+        || inventory.files.len() != 2
+        || !inventory
             .files
             .iter()
             .any(|file| file.name == MEASUREMENT_PATH && file.oid == MEASUREMENT_BLOB)
+    {
+        return false;
+    }
+    let Some(mixed) = inventory
+        .files
+        .iter()
+        .find(|file| file.name == "ci.yml" && file.oid == MIXED_CI_BLOB)
+    else {
+        return false;
+    };
+    // A branch-only push cannot start pull_request. The only push filter
+    // matches main, which is distinct from the verified measurement ref.
+    yaml::parse(&mixed.text).is_ok_and(|root| {
+        events(&root).is_ok_and(|mut events| {
+            events.remove("pull_request").is_some() && check_main_events(&events).is_ok()
+        })
+    })
 }
 
 struct Parked {
@@ -72,7 +89,7 @@ const PARKED: &[Parked] = &[
 const CHECKOUT: &str = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
 const SHA: &str = "${{ github.sha }}";
 const GUARD: &str = "github.event.repository.id > 0 && github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.base.repo.id == github.event.repository.id";
-const ORIGIN_CHECK: &str = "[[ -n \"$EVENT_REPO_ID\" && \"$HEAD_REPO_ID\" == \"$EVENT_REPO_ID\" && \"$BASE_REPO_ID\" == \"$EVENT_REPO_ID\" ]]";
+const ORIGIN_CHECK: &str = "[[ \"$EVENT_REPO_ID\" =~ ^[1-9][0-9]*$ && \"$HEAD_REPO_ID\" == \"$EVENT_REPO_ID\" && \"$BASE_REPO_ID\" == \"$EVENT_REPO_ID\" ]]";
 const ORIGIN_ENV: [(&str, &str); 3] = [
     ("EVENT_REPO_ID", "${{ github.event.repository.id }}"),
     (
@@ -175,9 +192,12 @@ fn normalized_trigger(
     span: Option<std::ops::Range<usize>>,
 ) -> Option<String> {
     let span = span?;
+    if !yaml::supported_characters(text) {
+        return None;
+    }
     let canonical = match class {
         Classification::Pr => {
-            "on:\n  pull_request:\n    branches: [main]\n    types: [opened, edited, synchronize, reopened]\n\n"
+            "on:\n  pull_request:\n    types: [opened, edited, synchronize, reopened]\n    branches: [main]\n\n"
         }
         Classification::Main => "on:\n  push:\n    branches: [main]\n\n",
         _ => return None,
@@ -185,20 +205,15 @@ fn normalized_trigger(
     let mut lines = text.split_inclusive('\n');
     let mut normalized = String::with_capacity(text.len());
     normalized.extend(lines.by_ref().take(span.start));
-    let mut lines = lines.skip(span.end.checked_sub(span.start)?);
-    // The parser may consume trailing blank and comment lines while
-    // looking for the next top-level entry. Keep that entry byte for byte.
-    let rest = lines.find(|line| !line.trim().is_empty() && !line.starts_with('#'))?;
-    if !text
-        .split_inclusive('\n')
-        .skip(span.start)
-        .take(span.end - span.start)
+    // Leave all bytes outside the parsed range intact, including comments.
+    if !lines
+        .by_ref()
+        .take(span.end.checked_sub(span.start)?)
         .all(str::is_ascii)
     {
         return None;
     }
     normalized.push_str(canonical);
-    normalized.push_str(rest);
     normalized.extend(lines);
     Some(normalized)
 }
@@ -244,7 +259,11 @@ fn measurement(
     }
     // The exact blob also binds the approved steps, permissions and the
     // absence of PR/output edges.
-    Ok(Classification::Measurement)
+    Ok(if destination.is_some() {
+        Classification::Measurement
+    } else {
+        Classification::RecognizedMeasurement
+    })
 }
 
 fn parked_class(
@@ -256,7 +275,9 @@ fn parked_class(
     if file.name != parked.path {
         return Err("measurement blob at an unapproved path");
     }
-    let destination = destination.ok_or("parked workflow requires destination evidence")?;
+    let Some(destination) = destination else {
+        return Ok(Classification::RecognizedParked);
+    };
     if destination.glm {
         return Err("measurement route with GLM-bearing provenance");
     }
@@ -404,11 +425,11 @@ fn alternate_routes(
         return Err("(3) workflow_run listener".into());
     }
     let flow = shell_flow(&file.text);
-    if flow.dispatch || events.contains_key("repository_dispatch") {
-        return Err("(3) dispatch forwarding or listener".into());
-    }
     if flow.output && !matches!(file.name.as_str(), "ci.yml" | "ci-main.yml") {
         return Err("(4) independent run output consumer".into());
+    }
+    if flow.dispatch || events.contains_key("repository_dispatch") {
+        return Err("(3) dispatch forwarding or listener".into());
     }
     if events.contains_key("pull_request_target") {
         return Err("(2) pull_request_target route".into());
@@ -490,6 +511,9 @@ fn check_content(
     };
     let terminal_job = jobs.get(terminal).ok_or("(1) missing terminal job")?;
     check_terminal(terminal_job, class)?;
+    if let Some(compat) = jobs.get("ci-ok") {
+        check_compatibility_terminal(compat, class)?;
+    }
     for (name, job) in jobs {
         permissions(job.get("permissions").unwrap_or(workflow_permissions))?;
         if job.get("environment").is_some() {
@@ -551,6 +575,41 @@ fn check_terminal(job: &Node, class: Classification) -> Result<(), &'static str>
     Ok(())
 }
 
+/// The rollout job reports the PR terminal result without running candidate steps.
+fn check_compatibility_terminal(job: &Node, class: Classification) -> Result<(), &'static str> {
+    if class != Classification::Pr {
+        return Err("(1) compatibility terminal is PR-only");
+    }
+    if scalar(job, "needs") != Some("ci-pr-ok") {
+        return Err("(1) compatibility terminal dependency differs");
+    }
+    if scalar(job, "if") != Some("always()") {
+        return Err("(1) compatibility terminal must run with always()");
+    }
+    let step = job
+        .get("steps")
+        .and_then(Node::seq)
+        .filter(|steps| steps.len() == 1)
+        .and_then(|steps| steps.first())
+        .ok_or("(1) compatibility terminal requires its validation step")?;
+    let env = step
+        .get("env")
+        .ok_or("(1) compatibility terminal validation differs")?;
+    if job.map().is_none_or(|map| map.len() != 6)
+        || scalar(job, "name") != Some("ci-ok")
+        || scalar(job, "runs-on") != Some("ubuntu-24.04")
+        || scalar(job, "timeout-minutes") != Some("5")
+        || step.map().is_none_or(|map| map.len() != 3)
+        || scalar(step, "name") != Some("Require PR CI success")
+        || env.map().is_none_or(|map| map.len() != 1)
+        || scalar(env, "PR_RESULT") != Some("${{ needs.ci-pr-ok.result }}")
+        || scalar(step, "run") != Some("test \"$PR_RESULT\" = success")
+    {
+        return Err("(1) compatibility terminal validation differs");
+    }
+    Ok(())
+}
+
 fn check_action(action: &str, step: &Node, candidate: bool) -> Result<(), &'static str> {
     let action_name = action
         .split('@')
@@ -592,7 +651,13 @@ fn check_data(node: &Node) -> Result<(), &'static str> {
             if map.contains_key("secrets") || map.contains_key("credentials") {
                 return Err("(7) secret forwarding or credential inputs");
             }
-            for value in map.values() {
+            for (key, value) in map {
+                if key == "if"
+                    && let Some(condition) = value.scalar()
+                    && !condition.contains("${{")
+                {
+                    check_expression(condition)?;
+                }
                 check_data(value)?;
             }
         }
@@ -602,28 +667,11 @@ fn check_data(node: &Node) -> Result<(), &'static str> {
             }
         }
         Node::Scalar(value) => {
-            for tail in value.split("${{").skip(1) {
-                let expr = tail
-                    .split("}}")
-                    .next()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let compact: String = expr
-                    .chars()
-                    .filter(|ch| !ch.is_ascii_whitespace())
-                    .collect();
-                if compact.contains("secrets.")
-                    || compact.contains("secrets[")
-                    || compact.contains("(secrets)")
-                {
-                    return Err("(7) secret reference");
-                }
-                if compact.contains("github.token")
-                    || compact.contains("github[")
-                    || compact.contains("(github)")
-                {
-                    return Err("(8) token or whole context");
-                }
+            let mut remaining = value.as_str();
+            while let Some((_, tail)) = remaining.split_once("${{") {
+                let end = expression_end(tail).ok_or("unclosed workflow expression")?;
+                check_expression(tail.get(..end).ok_or("invalid workflow expression")?)?;
+                remaining = tail.get(end + 2..).ok_or("invalid workflow expression")?;
             }
             if shell_flow(value).output {
                 return Err("(12) artifact flow or run-output API");
@@ -646,3 +694,60 @@ fn check_data(node: &Node) -> Result<(), &'static str> {
     }
     Ok(())
 }
+
+const REVIEWED_GITHUB_PROPERTIES: &[&str] = &[
+    "github.sha",
+    "github.ref",
+    "github.run_id",
+    "github.event.repository.id",
+    "github.event.pull_request.head.repo.id",
+    "github.event.pull_request.base.repo.id",
+    "github.event.pull_request.body",
+    "github.event.pull_request.user.login",
+];
+
+/// Scans expressions without resolving variables or evaluating functions.
+fn check_expression(mut text: &str) -> Result<(), &'static str> {
+    while !text.is_empty() {
+        let stop = text.find('\'').unwrap_or(text.len());
+        let segment = text.get(..stop).ok_or("invalid workflow expression")?;
+        for word in
+            segment.split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.')))
+        {
+            let root = word.split('.').next().unwrap_or_default();
+            if root.eq_ignore_ascii_case("secrets") {
+                return Err("(7) secret reference");
+            }
+            if root.eq_ignore_ascii_case("github")
+                && !REVIEWED_GITHUB_PROPERTIES
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(word))
+            {
+                return Err("(8) token or whole context");
+            }
+        }
+        text = text.get(stop..).ok_or("invalid workflow expression")?;
+        if !text.is_empty() {
+            let end = yaml::quoted_end(text).ok_or("unclosed workflow expression string")?;
+            text = text.get(end..).ok_or("invalid workflow expression")?;
+        }
+    }
+    Ok(())
+}
+
+fn expression_end(mut text: &str) -> Option<usize> {
+    let length = text.len();
+    loop {
+        let close = text.find("}}")?;
+        match text.find('\'') {
+            Some(quote) if quote < close => {
+                text = text.get(quote..)?;
+                text = text.get(yaml::quoted_end(text)?..)?;
+            }
+            _ => return (length - text.len()).checked_add(close),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

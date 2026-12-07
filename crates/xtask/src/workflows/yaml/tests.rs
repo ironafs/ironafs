@@ -68,3 +68,53 @@ fn quoted_literal_sequences_preserve_values_and_refuse_duplicate_keys() {
         },
     );
 }
+
+#[test]
+fn review_yaml_comments_follow_scalar_boundaries() {
+    let root = parse("plain: a 'b # comment\nquoted: 'a''b # c' # comment\nlist: ['x # y', \"z, q\"] # comment\n").unwrap();
+    assert_eq!(root.get("plain").and_then(Node::scalar), Some("a 'b"));
+    assert_eq!(root.get("quoted").and_then(Node::scalar), Some("a'b # c"));
+    assert_eq!(
+        root.get("list").and_then(Node::seq).unwrap(),
+        [Node::Scalar("x # y".into()), Node::Scalar("z, q".into())]
+    );
+}
+
+#[test]
+fn review_yaml_refuses_opaque_flow_items_and_question_indicator() {
+    for value in ["[main], extra]", "[a[b], c{d}]", "? item"] {
+        assert!(
+            parse(&format!("key: {value}\n"))
+                .unwrap_err()
+                .to_string()
+                .contains("unparsed yaml")
+        );
+    }
+}
+
+#[test]
+fn review_yaml_folds_blank_lines_between_plain_lines() {
+    let root = parse("key: >\n  a\n\n  b\n").unwrap();
+    assert_eq!(root.get("key").and_then(Node::scalar), Some("a\nb\n"));
+}
+
+#[test]
+fn review_yaml_refuses_unsupported_characters_before_comment_stripping() {
+    for ch in [
+        '\r', '\u{7f}', '\u{85}', '\u{2028}', '\u{2029}', '\u{feff}', '\u{a0}', '\u{2000}',
+        '\u{3000}',
+    ] {
+        assert_eq!(
+            parse(&format!("key: a # comment{ch}\n"))
+                .unwrap_err()
+                .to_string(),
+            "line 1: unparsed yaml: size limit or unsupported character"
+        );
+    }
+    for source in ["example\u{a0}: false\n", "key: \u{a0}value\n"] {
+        assert_eq!(
+            parse(source).unwrap_err().to_string(),
+            "line 1: unparsed yaml: size limit or unsupported character"
+        );
+    }
+}

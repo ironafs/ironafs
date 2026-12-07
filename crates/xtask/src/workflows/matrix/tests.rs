@@ -3,6 +3,8 @@
 
 //! Matrix product, exclusion and inclusion semantics.
 
+use std::fmt::Write;
+
 use super::{Row, expand};
 use crate::workflows::yaml::parse;
 
@@ -36,4 +38,49 @@ fn matrix_refuses_when_exclusions_remove_all_rows() {
 fn matrix_refuses_duplicate_runner_tuples() {
     let matrix = parse("runner: [ubuntu-24.04, ubuntu-24.04]\n").unwrap();
     assert_eq!(expand(&matrix), Err("(13) duplicate matrix row"));
+}
+
+#[test]
+fn review_matrix_requires_simple_identifiers() {
+    let mut row = Row::new();
+    row.insert("runner || 'other'", "ubuntu-24.04");
+    assert_eq!(
+        super::resolve("${{ matrix.runner || 'other' }}", &row),
+        None
+    );
+    for payload in [
+        "1runner: [linux]\n",
+        "include:\n  - 1runner: linux\n",
+        "exclude:\n  - 1runner: linux\n",
+    ] {
+        assert_eq!(
+            expand(&parse(payload).unwrap()),
+            Err("(13) invalid matrix identifier")
+        );
+    }
+}
+
+#[test]
+fn review_matrix_caps_dimensions_rules_and_combined_row_width() {
+    let mut axes = String::new();
+    for n in 0..17 {
+        writeln!(axes, "axis{n}: [a]").unwrap();
+    }
+    assert_eq!(
+        expand(&parse(&axes).unwrap()),
+        Err("(13) matrix exceeds the dimension limit")
+    );
+    let many = "runner: [ubuntu-24.04]\ninclude:\n".to_owned() + &"  - target: a\n".repeat(257);
+    assert_eq!(
+        expand(&parse(&many).unwrap()),
+        Err("(13) matrix exceeds the include/exclude rule limit")
+    );
+    let mut wide = "runner: [ubuntu-24.04]\ninclude:\n".to_owned();
+    for n in 0..33 {
+        writeln!(wide, "  - key{n}: a").unwrap();
+    }
+    assert_eq!(
+        expand(&parse(&wide).unwrap()),
+        Err("(13) matrix row exceeds the key limit")
+    );
 }

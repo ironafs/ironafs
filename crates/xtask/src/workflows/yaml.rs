@@ -96,10 +96,10 @@ pub(super) fn parse(text: &str) -> Result<Node, ParseError> {
 /// Reads one indentation-delimited mapping. Only the install step can
 /// carry an anchor. Its two later aliases expand to independent step nodes.
 pub(super) fn read(text: &str) -> Result<Document, ParseError> {
-    if text.len() > MAX_BYTES || text.bytes().any(|byte| byte < b' ' && byte != b'\n') {
+    if text.len() > MAX_BYTES || !supported_characters(text) {
         return Err(ParseError {
             line: 1,
-            reason: "unparsed yaml: size limit or control character",
+            reason: "unparsed yaml: size limit or unsupported character",
         });
     }
     let mut parser = Parser {
@@ -120,6 +120,12 @@ pub(super) fn read(text: &str) -> Result<Document, ParseError> {
     Ok(Document {
         root,
         trigger: parser.trigger,
+    })
+}
+
+pub(super) fn supported_characters(text: &str) -> bool {
+    text.chars().all(|ch| {
+        matches!(ch, ' ' | '\n') || (!ch.is_control() && !ch.is_whitespace() && ch != '\u{feff}')
     })
 }
 
@@ -169,8 +175,8 @@ impl<'a> Parser<'a> {
         text: &str,
         map: &mut BTreeMap<String, Node>,
     ) -> Result<(), ParseError> {
-        let (key, value) = pair(without_comment(text))
-            .ok_or_else(|| self.error("unparsed yaml: expected a mapping entry"))?;
+        let (key, value) =
+            pair(text).ok_or_else(|| self.error("unparsed yaml: expected a mapping entry"))?;
         let key = self.key(key)?;
         if map.contains_key(key.as_str()) {
             return Err(self.error("duplicate key"));
@@ -204,6 +210,11 @@ impl<'a> Parser<'a> {
         if indent / 2 >= MAX_DEPTH {
             return Err(self.error("unparsed yaml: nesting too deep"));
         }
+        let value = if value.starts_with('[') {
+            value
+        } else {
+            without_comment(value)
+        };
         match value {
             "" => match self.peek() {
                 Some((next, text)) if next == indent + 2 && is_item(text) => {
@@ -226,17 +237,17 @@ impl<'a> Parser<'a> {
             if actual != indent || !is_item(text) {
                 break;
             }
-            let item = without_comment(text)
+            let item = text
                 .strip_prefix('-')
                 .unwrap_or_default()
                 .trim_start_matches(' ');
-            let node = match item.as_bytes().first() {
+            let node = match without_comment(item).as_bytes().first() {
                 Some(b'*') => {
-                    let aliases = self.alias(item, place)?;
+                    let aliases = self.alias(without_comment(item), place)?;
                     self.at += 1;
                     aliases
                 }
-                Some(b'&') => self.anchor(item, indent, place)?,
+                Some(b'&') => self.anchor(without_comment(item), indent, place)?,
                 _ if pair(item).is_some() => self.sequence_mapping(indent, item)?,
                 _ => {
                     self.at += 1;
@@ -313,23 +324,10 @@ impl<'a> Parser<'a> {
         if value == "{}" {
             return Ok(Node::Map(BTreeMap::new()));
         }
-        if let Some(list) = value
-            .strip_prefix('[')
-            .and_then(|text| text.strip_suffix(']'))
-        {
-            if list.trim().is_empty() {
-                return Ok(Node::Seq(Vec::new()));
-            }
-            let items = list
-                .split(',')
-                .map(|item| {
-                    let item = item.trim();
-                    literal(item)
-                        .map(Node::Scalar)
-                        .ok_or_else(|| self.error("unparsed yaml: invalid literal sequence item"))
-                })
-                .collect::<Result<_, _>>()?;
-            return Ok(Node::Seq(items));
+        if let Some(list) = value.strip_prefix('[') {
+            return flow_sequence(list)
+                .map(Node::Seq)
+                .ok_or_else(|| self.error("unparsed yaml: invalid literal sequence item"));
         }
         literal(value)
             .map(Node::Scalar)
@@ -342,13 +340,13 @@ impl<'a> Parser<'a> {
             .lines
             .iter()
             .skip(start)
-            .find(|line| !line.trim().is_empty())
+            .find(|line| !line.trim_matches(' ').is_empty())
             .map_or(indent + 2, |line| {
                 line.len() - line.trim_start_matches(' ').len()
             });
         let mut lines = Vec::new();
         while let Some(line) = self.lines.get(self.at).copied() {
-            if line.trim().is_empty() {
+            if line.trim_matches(' ').is_empty() {
                 lines.push("");
             } else if line.len() - line.trim_start_matches(' ').len() <= indent {
                 break;
@@ -367,18 +365,37 @@ impl<'a> Parser<'a> {
             lines.pop();
         }
         let mut text = String::new();
-        let mut previous: Option<&str> = None;
-        for line in lines {
-            if let Some(before) = previous {
-                let folded = style.starts_with('>')
-                    && !before.is_empty()
-                    && !line.is_empty()
-                    && !before.starts_with(' ')
-                    && !line.starts_with(' ');
-                text.push(if folded { ' ' } else { '\n' });
-            }
+        let mut lines = lines.into_iter().peekable();
+        let mut previous = lines.next();
+        if let Some(line) = previous {
             text.push_str(line);
-            previous = Some(line);
+        }
+        let folded = style.starts_with('>');
+        while let Some(line) = lines.next() {
+            let before = previous.unwrap_or_default();
+            if folded && plain_block_line(before) && line.is_empty() {
+                let mut breaks = 1;
+                while lines.next_if(|line| line.is_empty()).is_some() {
+                    breaks += 1;
+                }
+                if lines.peek().is_some_and(|line| !plain_block_line(line)) {
+                    breaks += 1;
+                }
+                text.extend(std::iter::repeat_n('\n', breaks));
+                if let Some(next) = lines.next() {
+                    text.push_str(next);
+                    previous = Some(next);
+                }
+            } else {
+                let separator = if folded && plain_block_line(before) && plain_block_line(line) {
+                    ' '
+                } else {
+                    '\n'
+                };
+                text.push(separator);
+                text.push_str(line);
+                previous = Some(line);
+            }
         }
         if previous.is_some() && !style.ends_with('-') {
             text.push('\n');
@@ -391,27 +408,84 @@ fn is_item(text: &str) -> bool {
     text == "-" || text.starts_with("- ")
 }
 
+fn plain_block_line(line: &str) -> bool {
+    !line.is_empty() && !line.starts_with(' ')
+}
+
 fn pair(text: &str) -> Option<(&str, &str)> {
-    let (key, rest) = text.split_once(':')?;
-    (rest.is_empty() || rest.starts_with(' ')).then(|| (key.trim_end(), rest.trim_start()))
+    let at = if text.starts_with(['\'', '"']) {
+        quoted_end(text)?
+    } else {
+        0
+    };
+    let (key_tail, rest) = text.get(at..)?.split_once(':')?;
+    let key = text.get(..at.checked_add(key_tail.len())?)?;
+    (rest.is_empty() || rest.starts_with(' '))
+        .then(|| (key.trim_end_matches(' '), rest.trim_start_matches(' ')))
+}
+
+/// The end of a single-line quoted token, including its closing quote.
+pub(super) fn quoted_end(text: &str) -> Option<usize> {
+    let mut bytes = text.bytes().enumerate().peekable();
+    let (_, quote @ (b'\'' | b'"')) = bytes.next()? else {
+        return None;
+    };
+    while let Some((at, byte)) = bytes.next() {
+        if quote == b'"' && byte == b'\\' {
+            bytes.next()?;
+        } else if byte == quote {
+            if quote == b'\'' && bytes.next_if(|(_, next)| *next == quote).is_some() {
+                continue;
+            }
+            return at.checked_add(1);
+        }
+    }
+    None
 }
 
 fn without_comment(text: &str) -> &str {
-    // Strip the suffix only outside quoted YAML and expression strings.
-    let mut quote = None;
-    let mut escaped = false;
-    let mut whitespace = true;
-    for (at, ch) in text.char_indices() {
-        match (quote, ch) {
-            (Some('"'), '\\') => escaped = !escaped,
-            (Some(mark), end) if mark == end && !escaped => quote = None,
-            (None, '#') if whitespace => return text.get(..at).unwrap_or_default().trim_end(),
-            (None, '"' | '\'') if whitespace => quote = Some(ch),
-            _ => escaped = false,
+    // Quoting affects the comment boundary only when it opens the scalar.
+    let start = if text.starts_with(['\'', '"']) {
+        quoted_end(text).unwrap_or(text.len())
+    } else {
+        0
+    };
+    let suffix = text.get(start..).unwrap_or_default();
+    let end = if start == 0 && suffix.starts_with('#') {
+        0
+    } else {
+        suffix.find(" #").map_or(text.len(), |at| start + at)
+    };
+    text.get(..end).unwrap_or_default().trim_end_matches(' ')
+}
+
+fn flow_sequence(mut rest: &str) -> Option<Vec<Node>> {
+    let mut items = Vec::new();
+    loop {
+        rest = rest.trim_start_matches(' ');
+        if let Some(tail) = rest.strip_prefix(']') {
+            return (tail.is_empty()
+                || (tail.starts_with(' ') && without_comment(tail).is_empty()))
+            .then_some(items);
         }
-        whitespace = ch == ' ';
+        let end = if rest.starts_with(['\'', '"']) {
+            quoted_end(rest)?
+        } else {
+            let end = rest.find([',', ']'])?;
+            if rest.get(..end)?.contains(['[', '{', '}']) || rest.get(..end)?.contains(" #") {
+                return None;
+            }
+            end
+        };
+        let item = rest.get(..end)?.trim_end_matches(' ');
+        items.push(Node::Scalar(literal(item)?));
+        rest = rest.get(end..)?.trim_start_matches(' ');
+        if let Some(tail) = rest.strip_prefix(',') {
+            rest = tail;
+        } else if !rest.starts_with(']') {
+            return None;
+        }
     }
-    text.trim_end()
 }
 
 fn literal(text: &str) -> Option<String> {
@@ -435,7 +509,19 @@ fn literal(text: &str) -> Option<String> {
     let first = text.as_bytes().first().copied()?;
     if matches!(
         first,
-        b'!' | b'&' | b'*' | b'[' | b']' | b'{' | b'}' | b'\'' | b'|' | b'>' | b'%' | b'@' | b'`'
+        b'!' | b'&'
+            | b'*'
+            | b'['
+            | b']'
+            | b'{'
+            | b'}'
+            | b'\''
+            | b'|'
+            | b'>'
+            | b'%'
+            | b'@'
+            | b'`'
+            | b'?'
     ) || text == "---"
         || text == "..."
         || is_item(text)

@@ -824,7 +824,7 @@ jobs:
           TRAILERS_RESULT: ${{ needs.trailers.result }}
           FUZZ_RESULT: ${{ needs.fuzz.result }}
         run: |
-          [[ -n "$EVENT_REPO_ID" && "$HEAD_REPO_ID" == "$EVENT_REPO_ID" && "$BASE_REPO_ID" == "$EVENT_REPO_ID" ]]
+          [[ "$EVENT_REPO_ID" =~ ^[1-9][0-9]*$ && "$HEAD_REPO_ID" == "$EVENT_REPO_ID" && "$BASE_REPO_ID" == "$EVENT_REPO_ID" ]]
           printf 'lint: %s\ntest: %s\nos-linux: %s\nglibc 2.28: %s\nmiri: %s\ntrailers: %s\nfuzz: %s\n' "$LINT_RESULT" "$TEST_RESULT" "$OS_LINUX_RESULT" "$OLD_GLIBC_RESULT" "$MIRI_RESULT" "$TRAILERS_RESULT" "$FUZZ_RESULT"
           [[ "$LINT_RESULT" == success && "$TEST_RESULT" == success && "$OS_LINUX_RESULT" == success && "$OLD_GLIBC_RESULT" == success && "$MIRI_RESULT" == success && "$TRAILERS_RESULT" == success && "$FUZZ_RESULT" == success ]]
 

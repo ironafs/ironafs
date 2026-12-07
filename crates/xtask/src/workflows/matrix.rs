@@ -12,6 +12,8 @@ mod tests;
 
 type Row<'a> = BTreeMap<&'a str, &'a str>;
 const MAX_ROWS: usize = 256;
+const MAX_DIMENSIONS: usize = 16;
+const MAX_KEYS: usize = 32;
 const LABELS: &[&str] = &[
     "ubuntu-24.04",
     "ubuntu-24.04-arm",
@@ -62,11 +64,25 @@ fn resolve<'a>(value: &'a str, row: &Row<'a>) -> Option<&'a str> {
         .strip_prefix("${{ matrix.")
         .and_then(|rest| rest.strip_suffix(" }}"))
     {
+        identifier(key).ok()?;
         row.get(key).copied()
     } else if value.contains("${{") {
         None
     } else {
         Some(value)
+    }
+}
+
+fn identifier(key: &str) -> Result<&str, &'static str> {
+    let mut bytes = key.bytes();
+    if bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        Ok(key)
+    } else {
+        Err("(13) invalid matrix identifier")
     }
 }
 
@@ -80,15 +96,24 @@ fn rules<'a>(matrix: &'a BTreeMap<String, Node>, key: &str) -> Result<Vec<Row<'a
     let Some(node) = matrix.get(key) else {
         return Ok(Vec::new());
     };
-    node.seq()
-        .ok_or("(13) matrix include/exclude must be a sequence")?
+    let rules = node
+        .seq()
+        .ok_or("(13) matrix include/exclude must be a sequence")?;
+    if rules.len() > MAX_ROWS {
+        return Err("(13) matrix exceeds the include/exclude rule limit");
+    }
+    rules
         .iter()
         .map(|row| {
-            row.map()
+            let row = row
+                .map()
                 .filter(|row| !row.is_empty())
-                .ok_or("(13) matrix include/exclude row must be a nonempty mapping")?
-                .iter()
-                .map(|(key, value)| Ok((key.as_str(), literal(value)?)))
+                .ok_or("(13) matrix include/exclude row must be a nonempty mapping")?;
+            if row.len() > MAX_KEYS {
+                return Err("(13) matrix row exceeds the key limit");
+            }
+            row.iter()
+                .map(|(key, value)| Ok((identifier(key)?, literal(value)?)))
                 .collect()
         })
         .collect()
@@ -100,13 +125,16 @@ fn expand(matrix: &Node) -> Result<Vec<Row<'_>>, &'static str> {
     let matrix = matrix
         .map()
         .ok_or("(13) matrix must be a literal mapping")?;
-    let mut rows = vec![Row::new()];
-    let mut has_dimensions = false;
-    for (key, dimension) in matrix
+    let axes = matrix
         .iter()
-        .filter(|(key, _)| !matches!(key.as_str(), "include" | "exclude"))
-    {
-        has_dimensions = true;
+        .filter(|(key, _)| !matches!(key.as_str(), "include" | "exclude"));
+    let dimensions = axes.clone().count();
+    if dimensions > MAX_DIMENSIONS {
+        return Err("(13) matrix exceeds the dimension limit");
+    }
+    let mut rows = vec![Row::new()];
+    for (key, dimension) in axes {
+        let key = identifier(key)?;
         let values = dimension
             .seq()
             .ok_or("(13) matrix dimension must be a literal sequence")?;
@@ -120,18 +148,25 @@ fn expand(matrix: &Node) -> Result<Vec<Row<'_>>, &'static str> {
         {
             return Err("(13) matrix exceeds the runner row limit");
         }
+        if let [value] = values {
+            let value = literal(value)?;
+            for row in &mut rows {
+                row.insert(key, value);
+            }
+            continue;
+        }
         let mut product = Vec::new();
         for value in values {
             let value = literal(value)?;
             for row in &rows {
                 let mut row = row.clone();
-                row.insert(key.as_str(), value);
+                row.insert(key, value);
                 product.push(row);
             }
         }
         rows = product;
     }
-    if !has_dimensions {
+    if dimensions == 0 {
         rows.clear();
     }
     for excluded in rules(matrix, "exclude")? {
@@ -149,6 +184,10 @@ fn expand(matrix: &Node) -> Result<Vec<Row<'_>>, &'static str> {
                 .iter()
                 .all(|(key, value)| before.get(key).is_none_or(|entry| entry == value))
             {
+                let new_keys = include.keys().filter(|key| !row.contains_key(*key)).count();
+                if row.len() + new_keys > MAX_KEYS {
+                    return Err("(13) matrix row exceeds the key limit");
+                }
                 row.extend(&include);
                 matched = true;
             }

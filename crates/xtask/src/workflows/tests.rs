@@ -35,44 +35,6 @@ fn planted_workflow_cases_match_their_deciding_outcomes() {
 }
 
 #[test]
-fn archived_ci_is_inspectable_only_beside_the_exact_branch_measurement() {
-    // These identities stand in for the reader's Git hashes. The policy
-    // must treat the pair as measurement inspection without PR admission.
-    let source = Inventory {
-        role: Role::Candidate,
-        reference: String::new(),
-        tree: String::new(),
-        commit: String::new(),
-        files: vec![
-            Workflow {
-                name: "ci.yml".into(),
-                text: String::new(),
-                oid: "ad76a3f6596f91129b497cd783f472707a963b63".into(),
-            },
-            Workflow::new(
-                "cell-isolation-measure.yml".into(),
-                include_str!("../../tests/fixtures/workflows/cell-isolation-measure.yml").into(),
-            )
-            .unwrap(),
-        ],
-    };
-    let found = evaluate(None, std::slice::from_ref(&source));
-    assert_eq!(found.violations, Vec::<String>::new());
-    assert_eq!(
-        found.classes.into_iter().collect::<Vec<_>>(),
-        [Classification::Measurement]
-    );
-    let mut other = source;
-    other.files.last_mut().unwrap().name = "copy.yml".into();
-    assert!(
-        evaluate(None, &[other])
-            .violations
-            .iter()
-            .any(|line| line.ends_with("measurement blob at an unapproved path"))
-    );
-}
-
-#[test]
 fn hosted_inspection_reconciles_only_the_two_pinned_events() {
     use super::hosted_event;
     let sha = "1111111111111111111111111111111111111111";
@@ -96,5 +58,56 @@ fn hosted_inspection_reconciles_only_the_two_pinned_events() {
     assert_eq!(
         hosted_event("push", "refs/heads/main", "", ""),
         Err("hosted workflow event does not carry a commit ID")
+    );
+}
+
+#[test]
+fn review_mixed_ci_requires_the_clean_measurement_destination() {
+    let source = Inventory {
+        role: Role::Candidate,
+        reference: super::policy::MEASUREMENT_REF.into(),
+        tree: "1".repeat(40),
+        commit: "2".repeat(40),
+        files: vec![
+            Workflow::new(
+                "ci.yml".into(),
+                include_str!("../../tests/fixtures/workflows/mixed-ci.yml").into(),
+            )
+            .unwrap(),
+            Workflow::new(
+                "cell-isolation-measure.yml".into(),
+                include_str!("../../tests/fixtures/workflows/cell-isolation-measure.yml").into(),
+            )
+            .unwrap(),
+        ],
+    };
+    let inspection = evaluate(None, std::slice::from_ref(&source));
+    assert!(
+        inspection
+            .violations
+            .iter()
+            .any(|issue| issue.contains("(1) sole pull_request trigger"))
+    );
+    assert!(
+        inspection
+            .outcomes
+            .iter()
+            .any(|outcome| outcome.contains("destination unverified"))
+    );
+    let dest = super::Destination {
+        reference: source.reference.clone(),
+        head: source.commit.clone(),
+        base: "3".repeat(40),
+        tree: source.tree.clone(),
+        glm: false,
+        pr: None,
+    };
+    let admission = evaluate(Some(&dest), &[source]);
+    assert_eq!(admission.violations, Vec::<String>::new());
+    assert!(
+        admission
+            .outcomes
+            .iter()
+            .any(|outcome| outcome.contains("mixed CI, no route from this destination"))
     );
 }

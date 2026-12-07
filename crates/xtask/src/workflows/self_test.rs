@@ -12,6 +12,7 @@ const PR: &str = include_str!("../../../../.github/workflows/ci.yml");
 const MAIN: &str = include_str!("../../../../.github/workflows/ci-main.yml");
 const PARKED: &str = include_str!("../../tests/fixtures/workflows/stage-a.yml");
 const PARKED_MIRI: &str = include_str!("../../tests/fixtures/workflows/stage-a-miri.yml");
+const MIXED: &str = include_str!("../../tests/fixtures/workflows/mixed-ci.yml");
 const MEASURE: &str = include_str!("../../tests/fixtures/workflows/cell-isolation-measure.yml");
 
 /// A single change to the passing PR fixture and its deciding diagnostic.
@@ -61,7 +62,7 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "missing terminal origin",
-        before: "          [[ -n \"$EVENT_REPO_ID\" && \"$HEAD_REPO_ID\" == \"$EVENT_REPO_ID\" && \"$BASE_REPO_ID\" == \"$EVENT_REPO_ID\" ]]\n",
+        before: "          [[ \"$EVENT_REPO_ID\" =~ ^[1-9][0-9]*$ && \"$HEAD_REPO_ID\" == \"$EVENT_REPO_ID\" && \"$BASE_REPO_ID\" == \"$EVENT_REPO_ID\" ]]\n",
         after: "",
         expected: "(1) terminal origin validation",
     },
@@ -110,7 +111,7 @@ const CASES: &[Case] = &[
     Case {
         name: "alternate checkout ref",
         before: "ref: ${{ github.sha }}",
-        after: "ref: ${{ github.event.pull_request.head.sha }}",
+        after: "ref: ${{ github.ref }}",
         expected: "(6) checkout inputs",
     },
     Case {
@@ -206,7 +207,7 @@ const CASES: &[Case] = &[
     Case {
         name: "forward alias",
         before: "- &install-nextest\n        name: Install cargo-nextest",
-        after: "- *install-nextest\n      - name: Install cargo-nextest",
+        after: "- *install-nextest\n      - &install-nextest\n        name: Install cargo-nextest",
         expected: "forward or recursive alias",
     },
     Case {
@@ -283,11 +284,6 @@ const ROUTES: &[(&str, &str, &str)] = &[
         "(2) selectable event",
     ),
     (
-        "default-branch output listener",
-        LISTENER,
-        "(3) workflow_run listener",
-    ),
-    (
         "dispatch forwarder",
         "on: pull_request\njobs:\n  a:\n    steps:\n      - run: gh workflow run other.yml\n",
         "(3) dispatch forwarding",
@@ -297,12 +293,17 @@ const ROUTES: &[(&str, &str, &str)] = &[
         "on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - run: gh run download 123\n",
         "(4) independent run output",
     ),
+    (
+        "independent REST output reader",
+        "on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - run: gh api repos/example/example/actions/runs\n",
+        "(4) independent run output",
+    ),
 ];
 
 fn inventory(role: Role, files: &[(&str, &str)]) -> Result<Inventory, Error> {
     Ok(Inventory {
         role,
-        reference: "refs/heads/main".into(),
+        reference: String::new(),
         tree: String::new(),
         commit: String::new(),
         files: files
@@ -318,34 +319,72 @@ fn inspect(files: &[(&str, &str)]) -> Result<Report, Error> {
     Ok(evaluate(None, &[inventory(Role::Candidate, files)?]))
 }
 
-fn admitted(
+const ARCHIVE_BASE: &str = "8fdff00d4b964079f8175af836ad687e420cc401";
+const ARCHIVE_BASE_TREE: &str = "9e6312afeedaf0f95260a45eded98f178ab15f68";
+const STAND_IN_BASE: &str = "2222222222222222222222222222222222222222";
+
+fn admission_inventories(
     destination: &Destination,
-    candidate: &[(&str, &str)],
-    other: &[(&str, &str)],
-) -> Result<Report, Error> {
-    let [pr, main] = SPLIT;
-    let mut candidate = inventory(Role::Candidate, candidate)?;
+    files: &[(&str, &str)],
+) -> Result<Vec<Inventory>, Error> {
+    let mut candidate = inventory(Role::Candidate, files)?;
     candidate.reference.clone_from(&destination.reference);
     candidate.tree.clone_from(&destination.tree);
-    let mut sources = vec![
-        candidate,
-        inventory(Role::Base, &[pr, main])?,
-        inventory(Role::Default, &[pr, main])?,
-    ];
-    if destination.pr.is_some() {
-        let mut merge = sources
-            .first()
-            .cloned()
-            .ok_or_else(|| Error::self_test(CHECK, "prospective merge fixture", Vec::new()))?;
+    candidate.commit.clone_from(&destination.head);
+    let archived_base = [("ci.yml", MIXED)];
+    let (base_files, base_tree) = if destination.base == ARCHIVE_BASE {
+        (&archived_base[..], ARCHIVE_BASE_TREE)
+    } else {
+        (&SPLIT[..], "3333333333333333333333333333333333333333")
+    };
+    let mut base = inventory(Role::Base, base_files)?;
+    base.reference = "refs/heads/main".into();
+    base.commit.clone_from(&destination.base);
+    base.tree = base_tree.into();
+    let mut default = base.clone();
+    default.role = Role::Default;
+    let merge = destination.pr.map(|number| {
+        let mut merge = candidate.clone();
         merge.role = Role::Merge;
-        sources.push(merge);
+        merge.reference = format!("refs/pull/{number}/merge");
+        merge.commit = "4444444444444444444444444444444444444444".into();
+        merge
+    });
+    let mut sources = vec![candidate, base, default];
+    sources.extend(merge);
+    Ok(sources)
+}
+
+fn admitted(destination: &Destination, files: &[(&str, &str)]) -> Result<Report, Error> {
+    Ok(evaluate(
+        Some(destination),
+        &admission_inventories(destination, files)?,
+    ))
+}
+
+fn replace(name: &'static str, source: &str, before: &str, after: &str) -> Result<String, Error> {
+    let changed = source.replacen(before, after, 1);
+    if changed == source {
+        return Err(Error::self_test(
+            CHECK,
+            name,
+            vec!["fixture replacement did not change the input".into()],
+        ));
     }
-    if !other.is_empty() {
-        let mut other = inventory(Role::Other, other)?;
-        other.reference = "refs/heads/other".into();
-        sources.push(other);
+    Ok(changed)
+}
+
+fn expect(name: &'static str, report: &Report, condition: bool) -> Result<(), Error> {
+    if condition {
+        Ok(())
+    } else {
+        Err(Error::self_test(CHECK, name, report.lines()))
     }
-    Ok(evaluate(Some(destination), &sources))
+}
+
+fn outcome(report: &Report, file: &str, classification: Classification) -> bool {
+    let expected = format!("{file}: {}", classification.name());
+    report.outcomes.iter().any(|line| line.ends_with(&expected))
 }
 
 fn check(
@@ -380,11 +419,12 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     ] {
         check(output, name, &baseline, None, class)?;
     }
-    let equivalent = PR.replacen(
-        "    branches: [main]\n    types: [opened, edited, synchronize, reopened]",
-        "    types: [reopened, edited, opened, synchronize]\n    branches:\n      - main",
-        1,
-    );
+    let equivalent = replace(
+        "equivalent literal PR trigger",
+        PR,
+        "    types: [opened, edited, synchronize, reopened]\n    branches: [main]",
+        "    branches:\n      - main\n    types: [reopened, edited, opened, synchronize]",
+    )?;
     check(
         output,
         "equivalent literal PR trigger",
@@ -393,14 +433,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         Classification::Pr,
     )?;
     for case in CASES {
-        if !PR.contains(case.before) {
-            return Err(Error::self_test(
-                CHECK,
-                case.name,
-                vec!["fixture replacement is absent".into()],
-            ));
-        }
-        let changed = PR.replacen(case.before, case.after, 1);
+        let changed = replace(case.name, PR, case.before, case.after)?;
         check(
             output,
             case.name,
@@ -448,7 +481,7 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
     let dest = Destination {
         reference: "refs/heads/candidate".into(),
         head: STAND_IN.into(),
-        base: STAND_IN.into(),
+        base: STAND_IN_BASE.into(),
         tree: STAND_IN.into(),
         glm: true,
         pr: Some(1),
@@ -456,11 +489,16 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
     check(
         output,
         "admitted PR candidate",
-        &admitted(&dest, &SPLIT, &[])?,
+        &admitted(&dest, &SPLIT)?,
         None,
         Classification::Pr,
     )?;
-    let wrong_main = MAIN.replacen("ref: ${{ github.sha }}", "ref: ${{ github.ref }}", 1);
+    let wrong_main = replace(
+        "main checkout ref",
+        MAIN,
+        "ref: ${{ github.sha }}",
+        "ref: ${{ github.ref }}",
+    )?;
     check(
         output,
         "main push checkout must be the landed SHA",
@@ -468,19 +506,85 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
         Some("(6) checkout inputs"),
         Classification::Refused,
     )?;
+    check_cross_ref(output, &dest)?;
+    // Validate the second exact PR pin by removing just the compatibility job.
+    let marker = "\n  # Remove this compatibility job";
+    let (production, _) = PR
+        .split_once(marker)
+        .ok_or_else(|| Error::self_test(CHECK, "PR without compatibility job", Vec::new()))?;
     check(
         output,
-        "route crossing refs",
-        &admitted(&dest, &SPLIT, &[("listener.yml", LISTENER)])?,
-        Some("refs/heads/other:listener.yml: (3) workflow_run listener"),
-        Classification::Refused,
+        "PR without compatibility job",
+        &inspect(&[("ci.yml", production), SPLIT[1]])?,
+        None,
+        Classification::Pr,
     )?;
+    Ok(())
+}
 
+fn check_cross_ref(output: &mut impl Write, dest: &Destination) -> Result<(), Error> {
+    for (role, name, diagnostic) in [
+        (
+            Role::Default,
+            "default-branch output listener",
+            "default refs/heads/main:listener.yml: (3) workflow_run listener",
+        ),
+        (
+            Role::Base,
+            "base-branch output listener",
+            "base refs/heads/main:listener.yml: (3) workflow_run listener",
+        ),
+        (
+            Role::Merge,
+            "prospective merge output listener",
+            "prospective merge refs/pull/1/merge:listener.yml: (3) workflow_run listener",
+        ),
+        (
+            Role::Other,
+            "route crossing refs",
+            "other refs/heads/other:listener.yml: (3) workflow_run listener",
+        ),
+    ] {
+        let mut sources = admission_inventories(dest, &SPLIT)?;
+        let listener = Workflow::new("listener.yml".into(), LISTENER.into())?;
+        if role == Role::Other {
+            sources.push(Inventory {
+                role,
+                reference: "refs/heads/other".into(),
+                commit: "5555555555555555555555555555555555555555".into(),
+                tree: "6666666666666666666666666666666666666666".into(),
+                files: vec![listener],
+            });
+        } else {
+            let source = sources
+                .iter_mut()
+                .find(|source| source.role == role)
+                .ok_or_else(|| Error::self_test(CHECK, name, Vec::new()))?;
+            source.files.push(listener);
+            source.tree = "7777777777777777777777777777777777777777".into();
+            if role == Role::Default {
+                source.commit = "8888888888888888888888888888888888888888".into();
+            } else if role == Role::Base {
+                // Keep the base identity bound, and give the clean default its own identity.
+                let default = sources
+                    .iter_mut()
+                    .find(|source| source.role == Role::Default)
+                    .ok_or_else(|| Error::self_test(CHECK, name, Vec::new()))?;
+                default.commit = "8888888888888888888888888888888888888888".into();
+            }
+        }
+        check(
+            output,
+            name,
+            &evaluate(Some(dest), &sources),
+            Some(diagnostic),
+            Classification::Refused,
+        )?;
+    }
     Ok(())
 }
 
 fn check_parked(output: &mut impl Write) -> Result<(), Error> {
-    let [ci, main] = SPLIT;
     for (name, contents, reference, pr, head, tree) in [
         (
             "stage-a.yml",
@@ -499,132 +603,379 @@ fn check_parked(output: &mut impl Write) -> Result<(), Error> {
             "db3188c8cf1764740f8e1b10d1383fc5c3ba3145",
         ),
     ] {
-        let mut dest = Destination {
+        let dest = Destination {
             reference: reference.into(),
             head: head.into(),
-            base: "8fdff00d4b964079f8175af836ad687e420cc401".into(),
+            base: ARCHIVE_BASE.into(),
             tree: tree.into(),
             glm: false,
             pr: Some(pr),
         };
-        let parked = [ci, main, (name, contents)];
-        check(
-            output,
-            "parked definition with compliant CI (synthetic inventory)",
-            &admitted(&dest, &parked, &[])?,
-            None,
-            Classification::Parked,
-        )?;
-        let mixed = PR.replacen("on:\n", "on:\n  push:\n    branches: [main]\n", 1);
-        check(
-            output,
-            "parked tree with mixed-trigger CI",
-            &admitted(&dest, &[("ci.yml", &mixed), (name, contents)], &[])?,
-            Some("(1) sole pull_request trigger"),
-            Classification::Parked,
-        )?;
-        check(
-            output,
-            "parked tree without destination facts",
-            &inspect(&parked)?,
-            Some("parked workflow requires destination evidence"),
-            Classification::Refused,
-        )?;
-        let changed = format!("{contents}\n# changed\n");
-        check(
-            output,
-            "reachable parked variant",
-            &admitted(&dest, &[ci, main, (name, &changed)], &[])?,
-            Some("changed measurement blob"),
-            Classification::Refused,
-        )?;
-        check(
-            output,
-            "renamed parked blob",
-            &admitted(&dest, &[ci, main, ("copy.yml", contents)], &[])?,
-            Some("measurement blob at an unapproved path"),
-            Classification::Refused,
-        )?;
-        let mut wrong_tree = dest.clone();
-        wrong_tree.tree = STAND_IN.into();
-        check(
-            output,
+        check_parked_case(output, &dest, name, contents)?;
+    }
+    Ok(())
+}
+
+fn check_parked_case(
+    output: &mut impl Write,
+    dest: &Destination,
+    file: &str,
+    contents: &str,
+) -> Result<(), Error> {
+    let [ci, main] = SPLIT;
+    let archive = [("ci.yml", MIXED), (file, contents)];
+    let report = admitted(dest, &archive)?;
+    check(
+        output,
+        "parked tree with mixed-trigger CI",
+        &report,
+        Some("(1) sole pull_request trigger"),
+        Classification::Parked,
+    )?;
+    expect(
+        "archive refuses PR classification",
+        &report,
+        report.classes.contains(&Classification::Refused)
+            && !report.classes.contains(&Classification::Pr)
+            && outcome(&report, file, Classification::Parked),
+    )?;
+    let report = inspect(&[ci, main, (file, contents)])?;
+    check(
+        output,
+        "inspect parked definition without destination",
+        &report,
+        None,
+        Classification::RecognizedParked,
+    )?;
+    expect(
+        "parked inspection has no admission classification",
+        &report,
+        outcome(&report, file, Classification::RecognizedParked)
+            && !report.classes.contains(&Classification::Parked),
+    )?;
+    let changed = replace(
+        "reachable parked variant",
+        contents,
+        "types: [reopened]",
+        "types: [opened, reopened]",
+    )?;
+    check(
+        output,
+        "reachable parked variant",
+        &admitted(dest, &[("ci.yml", MIXED), (file, &changed)])?,
+        Some("changed measurement blob"),
+        Classification::Refused,
+    )?;
+    check(
+        output,
+        "renamed parked blob",
+        &admitted(dest, &[("ci.yml", MIXED), ("copy.yml", contents)])?,
+        Some("measurement blob at an unapproved path"),
+        Classification::Refused,
+    )?;
+    for (name, changed) in [
+        (
             "parked blob on wrong tree",
-            &admitted(&wrong_tree, &parked, &[])?,
+            Destination {
+                tree: STAND_IN.into(),
+                ..dest.clone()
+            },
+        ),
+        (
+            "parked blob on wrong ref",
+            Destination {
+                reference: "refs/heads/other".into(),
+                ..dest.clone()
+            },
+        ),
+        (
+            "parked blob without PR",
+            Destination {
+                pr: None,
+                ..dest.clone()
+            },
+        ),
+        (
+            "parked blob on wrong PR",
+            Destination {
+                pr: Some(1),
+                ..dest.clone()
+            },
+        ),
+    ] {
+        check(
+            output,
+            name,
+            &admitted(&changed, &archive)?,
             Some("parked workflow destination mismatch"),
             Classification::Refused,
         )?;
-        dest.glm = true;
-        check(
-            output,
-            "parked GLM-bearing tree",
-            &admitted(&dest, &parked, &[])?,
-            Some("measurement route with GLM-bearing provenance"),
-            Classification::Refused,
-        )?;
     }
+    check_parked_cross_ref(output, dest, file, contents)
+}
 
-    Ok(())
+fn check_parked_cross_ref(
+    output: &mut impl Write,
+    dest: &Destination,
+    file: &str,
+    contents: &str,
+) -> Result<(), Error> {
+    let glm = Destination {
+        reference: "refs/heads/candidate".into(),
+        glm: true,
+        pr: Some(1),
+        ..dest.clone()
+    };
+    let archive = [("ci.yml", MIXED), (file, contents)];
+    check(
+        output,
+        "parked blob on GLM PR candidate",
+        &admitted(&glm, &archive)?,
+        Some("measurement route with GLM-bearing provenance"),
+        Classification::Refused,
+    )?;
+    let stand_in = Destination {
+        head: STAND_IN.into(),
+        base: STAND_IN_BASE.into(),
+        tree: STAND_IN.into(),
+        ..glm
+    };
+    let mut sources = admission_inventories(&stand_in, &SPLIT)?;
+    let mut listener = inventory(Role::Other, &archive)?;
+    listener.reference.clone_from(&dest.reference);
+    listener.commit.clone_from(&dest.head);
+    listener.tree.clone_from(&dest.tree);
+    sources.push(listener);
+    check(
+        output,
+        "GLM PR inventory reaching a parked definition",
+        &evaluate(Some(&stand_in), &sources),
+        Some("measurement route with GLM-bearing provenance"),
+        Classification::Refused,
+    )?;
+    let changed = replace(
+        "PR-run listener at parked path",
+        contents,
+        "  pull_request:\n    branches: [main]\n    types: [reopened]",
+        "  workflow_run:\n    workflows: [CI]\n    types: [completed]",
+    )?;
+    let mut listener = inventory(Role::Other, &[("ci.yml", MIXED), (file, &changed)])?;
+    listener.reference.clone_from(&dest.reference);
+    listener.commit = "5555555555555555555555555555555555555555".into();
+    listener.tree = "6666666666666666666666666666666666666666".into();
+    sources.pop();
+    sources.push(listener);
+    check(
+        output,
+        "parked path cannot listen for GLM PR output",
+        &evaluate(Some(&stand_in), &sources),
+        Some("changed measurement blob"),
+        Classification::Refused,
+    )
 }
 
 fn check_measurement(output: &mut impl Write) -> Result<(), Error> {
     let [pr, main] = SPLIT;
-    let mut dest = Destination {
-        reference: "refs/heads/m2a-269-cell-trust".into(),
-        head: STAND_IN.into(),
-        base: STAND_IN.into(),
-        tree: STAND_IN.into(),
+    let dest = Destination {
+        reference: super::policy::MEASUREMENT_REF.into(),
+        head: "0520f6efba42a69a70d94bf43d329ee95bd819af".into(),
+        base: STAND_IN_BASE.into(),
+        tree: "afad699c01cfa6e26cc91cd8c23883dcacd8b315".into(),
         glm: false,
         pr: None,
     };
-    let measure = [pr, main, ("cell-isolation-measure.yml", MEASURE)];
+    let measurement = ("cell-isolation-measure.yml", MEASURE);
+    let archive = [("ci.yml", MIXED), measurement];
+    let report = admitted(&dest, &archive)?;
     check(
         output,
-        "exact clean branch measurement",
-        &admitted(&dest, &measure, &[])?,
+        "exact clean archived branch measurement",
+        &report,
         None,
         Classification::Measurement,
     )?;
+    expect(
+        "archived mixed CI has no push route",
+        &report,
+        report
+            .outcomes
+            .iter()
+            .any(|line| line.ends_with("ci.yml: mixed CI, no route from this destination"))
+            && outcome(&report, measurement.0, Classification::Measurement),
+    )?;
+    let measure = [pr, main, measurement];
+    let report = inspect(&measure)?;
     check(
         output,
         "inspect exact branch measurement",
-        &inspect(&measure)?,
+        &report,
         None,
-        Classification::Measurement,
+        Classification::RecognizedMeasurement,
+    )?;
+    expect(
+        "branch inspection has no admission classification",
+        &report,
+        outcome(
+            &report,
+            measurement.0,
+            Classification::RecognizedMeasurement,
+        ) && !report.classes.contains(&Classification::Measurement),
+    )?;
+    check(
+        output,
+        "inspect archived mixed CI",
+        &inspect(&archive)?,
+        Some("(1) sole pull_request trigger"),
+        Classification::RecognizedMeasurement,
     )?;
     check(
         output,
         "renamed branch measurement",
-        &admitted(&dest, &[pr, main, ("copy.yml", MEASURE)], &[])?,
+        &admitted(&dest, &[pr, main, ("copy.yml", MEASURE)])?,
         Some("measurement blob at an unapproved path"),
         Classification::Refused,
     )?;
-    let changed = MEASURE.replacen("github.ref ==", "github.ref !=", 1);
+    let changed = replace(
+        "changed measurement guard",
+        MEASURE,
+        "github.ref ==",
+        "github.ref !=",
+    )?;
     check(
         output,
         "changed measurement guard",
-        &admitted(
-            &dest,
-            &[pr, main, ("cell-isolation-measure.yml", &changed)],
-            &[],
-        )?,
+        &admitted(&dest, &[pr, main, (measurement.0, &changed)])?,
         Some("changed measurement blob"),
         Classification::Refused,
     )?;
-    dest.glm = true;
-    check(
-        output,
-        "GLM-bearing branch measurement",
-        &admitted(&dest, &measure, &[])?,
-        Some("measurement route with GLM-bearing provenance"),
-        Classification::Refused,
-    )?;
+    check_measurement_destinations(output, &dest, &measure)?;
+    check_measurement_archive_negatives(output, &dest, &archive)?;
+    Ok(())
+}
+
+fn check_measurement_destinations(
+    output: &mut impl Write,
+    dest: &Destination,
+    measure: &[(&str, &str)],
+) -> Result<(), Error> {
+    for (name, changed, reason) in [
+        (
+            "branch measurement on clean main",
+            Destination {
+                reference: "refs/heads/main".into(),
+                ..dest.clone()
+            },
+            "branch measurement destination mismatch",
+        ),
+        (
+            "branch measurement with a PR",
+            Destination {
+                pr: Some(1),
+                ..dest.clone()
+            },
+            "branch measurement destination mismatch",
+        ),
+        (
+            "branch measurement on GLM PR",
+            Destination {
+                reference: "refs/heads/candidate".into(),
+                pr: Some(1),
+                glm: true,
+                ..dest.clone()
+            },
+            "measurement route with GLM-bearing provenance",
+        ),
+        (
+            "GLM-bearing branch measurement",
+            Destination {
+                glm: true,
+                ..dest.clone()
+            },
+            "measurement route with GLM-bearing provenance",
+        ),
+    ] {
+        check(
+            output,
+            name,
+            &admitted(&changed, measure)?,
+            Some(reason),
+            Classification::Refused,
+        )?;
+    }
     check(
         output,
         "GLM push to measurement ref without workflow",
-        &admitted(&dest, &SPLIT, &[])?,
+        &admitted(
+            &Destination {
+                glm: true,
+                ..dest.clone()
+            },
+            &SPLIT,
+        )?,
         Some("GLM-bearing push to the measurement ref"),
         Classification::Refused,
-    )?;
+    )
+}
+
+fn check_measurement_archive_negatives(
+    output: &mut impl Write,
+    dest: &Destination,
+    archive: &[(&str, &str); 2],
+) -> Result<(), Error> {
+    let [mixed, measurement] = *archive;
+    let changed_ci = replace("modified mixed CI", MIXED, "name: CI", "name: Changed CI")?;
+    for (name, changed, files) in [
+        (
+            "archived pair on another branch",
+            Destination {
+                reference: "refs/heads/other".into(),
+                ..dest.clone()
+            },
+            archive.as_slice(),
+        ),
+        (
+            "archived pair with a PR",
+            Destination {
+                pr: Some(1),
+                ..dest.clone()
+            },
+            archive.as_slice(),
+        ),
+        (
+            "archived pair with GLM provenance",
+            Destination {
+                glm: true,
+                ..dest.clone()
+            },
+            archive.as_slice(),
+        ),
+        (
+            "archived pair with a third workflow",
+            dest.clone(),
+            &[mixed, measurement, SPLIT[1]],
+        ),
+        (
+            "archived pair with modified CI",
+            dest.clone(),
+            &[("ci.yml", &changed_ci), measurement],
+        ),
+    ] {
+        let report = admitted(&changed, files)?;
+        check(
+            output,
+            name,
+            &report,
+            Some("(1) sole pull_request trigger"),
+            Classification::Refused,
+        )?;
+        expect(
+            name,
+            &report,
+            !report
+                .outcomes
+                .iter()
+                .any(|line| line.contains("mixed CI, no route from this destination")),
+        )?;
+    }
     Ok(())
 }

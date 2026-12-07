@@ -96,18 +96,19 @@ enum Classification {
     Main,
     Parked,
     Measurement,
+    RecognizedParked,
+    RecognizedMeasurement,
     Refused,
 }
 
 impl Classification {
-    fn name(self, inspection: bool) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Self::Pr => "PR CI definition inspected",
             Self::Main => "main-push CI definition",
             Self::Parked => "parked measurement, outside PR admission",
-            Self::Measurement if inspection => {
-                "recognized branch measurement, destination unverified"
-            }
+            Self::RecognizedParked => "recognized parked measurement, destination unverified",
+            Self::RecognizedMeasurement => "recognized branch measurement, destination unverified",
             Self::Measurement => "clean branch measurement, outside PR admission",
             Self::Refused => "refused",
         }
@@ -152,8 +153,15 @@ fn evaluate(destination: Option<&Destination>, inventories: &[Inventory]) -> Rep
             _ => {}
         }
     }
+    let measurement_push = destination.filter(|destination| {
+        inventories.iter().any(|inventory| {
+            inventory.role == Role::Candidate
+                && policy::measurement_baseline(inventory, destination)
+        })
+    });
     for inventory in inventories {
-        let measurement_baseline = destination.is_none() && policy::measurement_baseline(inventory);
+        let measurement_baseline = measurement_push
+            .is_some_and(|destination| policy::measurement_baseline(inventory, destination));
         if !measurement_baseline
             && matches!(
                 inventory.role,
@@ -170,7 +178,11 @@ fn evaluate(destination: Option<&Destination>, inventories: &[Inventory]) -> Rep
         }
         for file in &inventory.files {
             if measurement_baseline && file.name == "ci.yml" {
-                report.outcomes.push("ci.yml: archived mixed CI alongside the branch measurement, outside PR admission".into());
+                report.outcomes.push(format!(
+                    "{} {}:ci.yml: mixed CI, no route from this destination",
+                    inventory.role.name(),
+                    inventory.reference
+                ));
                 continue;
             }
             let location = if destination.is_some() {
@@ -188,7 +200,7 @@ fn evaluate(destination: Option<&Destination>, inventories: &[Inventory]) -> Rep
                     report.classes.insert(class);
                     report
                         .outcomes
-                        .push(format!("{location}: {}", class.name(destination.is_none())));
+                        .push(format!("{location}: {}", class.name()));
                 }
                 Err(reason) => report.violations.push(format!("{location}: {reason}")),
             }

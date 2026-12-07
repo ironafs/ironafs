@@ -51,6 +51,11 @@ fn manifest_refuses_unbound_and_unproved_inputs() {
             "workflow inventory does not match its destination identity",
         ),
         (
+            "\"candidate\":{\"ref\":\"refs/heads/main\",\"commit\":\"1111111111111111111111111111111111111111\"",
+            "\"candidate\":{\"ref\":\"refs/heads/main\",\"commit\":\"3333333333333333333333333333333333333333\"",
+            "workflow inventory does not match its destination identity",
+        ),
+        (
             "\"ref\":\"refs/heads/main\"",
             "\"ref\":\"refs/heads/candidate\"",
             "workflow inventory does not match its destination identity",
