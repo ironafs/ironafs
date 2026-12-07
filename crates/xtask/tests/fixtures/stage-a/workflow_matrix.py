@@ -11,6 +11,7 @@ from fixtures import FixtureError
 JOB_PROPERTIES = {
     "name", "if", "environment", "strategy", "runs-on", "timeout-minutes", "permissions", "env", "steps", "container",
 }
+HEADER_KEYS = {"name", "on", "permissions", "defaults", "env"}
 REOPENED_TRIGGER = "on:\n  pull_request:\n    branches: [main]\n    types: [reopened]\n"
 
 
@@ -106,15 +107,26 @@ def workflow_children(workflow):
 
 def verify_admission(workflow, base):
     header = workflow.decode("utf-8").partition("\njobs:\n")[0]
+    error = "workflow must use unique literal header keys for the reopened-only pull_request trigger"
+    # Check YAML line breaks before stripping comments from the LF-delimited header.
+    if re.search(r"[\r\x85\u2028\u2029]", header):
+        raise FixtureError(error)
     lines = [line for line in header.split("\n") if line.strip() and not line.lstrip().startswith("#")]
-    triggers = []
+    blocks = {}
     for block in re.split(r"\n(?=[^ \t])", "\n".join(lines)):
-        key = re.match(r"([a-zA-Z0-9_-]+)[ \t]*:", block)
-        if not key:
-            raise FixtureError("workflow must use literal header keys for the reopened-only pull_request trigger")
-        if key[1] == "on":
-            triggers.append(block)
-    if triggers != [REOPENED_TRIGGER.removesuffix("\n")]:
+        head, _, body = block.partition("\n")
+        key = re.fullmatch(r"([a-z][a-z-]*)[ \t]*:(?:[ \t]+(.*))?", head)
+        if not key or key[1] not in HEADER_KEYS or key[1] in blocks:
+            raise FixtureError(error)
+        if body:
+            indent = re.match(r" +", body)
+            if key[2] or not indent or any(
+                not line.startswith(indent[0]) or line.lstrip(" ").startswith("\t")
+                for line in body.split("\n")
+            ):
+                raise FixtureError(error)
+        blocks[key[1]] = block
+    if blocks.get("on") != REOPENED_TRIGGER.removesuffix("\n"):
         raise FixtureError("workflow must use the reopened-only pull_request trigger")
     clauses = {
         "github.run_attempt == '1'",

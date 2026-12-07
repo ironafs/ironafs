@@ -131,6 +131,48 @@ class CandidateTests(unittest.TestCase):
             with self.subTest(case=case), self.assertRaisesRegex(FixtureError, "reopened-only.*trigger"):
                 verify_admission(workflow.replace(trigger, replacement, 1), A1_PR_BASE)
 
+    def test_held_admission_rejects_unreviewed_or_duplicate_header_keys(self):
+        from workflow_matrix import verify_admission
+
+        workflow = (HERE / "a1-measurement.yml").read_bytes()
+        before = b"permissions: {}\n"
+        self.assertIn(before, workflow)
+        for header in (
+            b"push:\n",
+            b"workflow_dispatch:\n",
+            b"On: [push]\n",
+            b"ON: [push]\n",
+            b"true: [push]\n",
+            b"True: [push]\n",
+            b"TRUE: [push]\n",
+            b"yes: [push]\n",
+            b"on:\n  pull_request:\n    branches: [main]\n    types: [reopened]\n",
+            b"name: Duplicate\n",
+            b'"env": {}\n',
+            b"run-name: Unreviewed\n",
+            b"concurrency: unreviewed\n",
+            b"unknown: true\n",
+            b"# A note\runknown: true\n",
+        ):
+            changed = workflow.replace(before, header + before, 1)
+            with self.subTest(header=header), self.assertRaisesRegex(FixtureError, "reopened-only.*trigger"):
+                verify_admission(changed, A1_PR_BASE)
+
+    def test_held_admission_rejects_indented_keys_outside_header_blocks(self):
+        from workflow_matrix import verify_admission
+
+        workflow = (HERE / "a1-measurement.yml").read_bytes()
+        changes = (
+            (b"name: Stage A measurement\n", b"  name: Stage A measurement\n"),
+            (b"name: Stage A measurement\n", b"name: Stage A measurement\n  unknown: true\n"),
+            (b"permissions: {}\n", b"permissions: {}\n\tunknown: true\n"),
+            (b"\njobs:\n", b" unknown: true\n\njobs:\n"),
+        )
+        for original, replacement in changes:
+            changed = workflow.replace(original, replacement, 1)
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(FixtureError, "reopened-only.*trigger"):
+                verify_admission(changed, A1_PR_BASE)
+
     def test_held_admission_allows_blank_and_full_line_comments_inside_the_trigger(self):
         from workflow_matrix import verify_admission
 
