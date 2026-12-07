@@ -391,8 +391,12 @@ fn dispatch_pin_reads_the_pin_file_under_the_workspace_root() {
     fs::remove_dir_all(&scratch).unwrap();
 }
 
-fn dispatch_with_script(pins: &str, run: FakeRun) -> (Result<(), Error>, Vec<u8>, SharedRun) {
-    let scratch = crate::fixture::test_dir("cell-dispatch-trust").unwrap();
+fn dispatch_with_script(
+    scratch_name: &str,
+    pins: &str,
+    run: FakeRun,
+) -> (Result<(), Error>, Vec<u8>, SharedRun) {
+    let scratch = crate::fixture::test_dir(scratch_name).unwrap();
     let workspace = workspace(&scratch, Some(pins));
     let run = SharedRun(std::rc::Rc::new(std::cell::RefCell::new(run)));
     let mut output = Vec::new();
@@ -408,6 +412,7 @@ fn dispatch_with_script(pins: &str, run: FakeRun) -> (Result<(), Error>, Vec<u8>
 
 #[test]
 fn dispatch_pin_refuses_unavailable_verifier_and_changed_index_before_emitting() {
+    let scratch_name = "cell-dispatch-pin-evidence";
     let pins = synthetic_pins();
     let definition = fixture_definition();
     let teardown = [
@@ -426,7 +431,7 @@ fn dispatch_pin_refuses_unavailable_verifier_and_changed_index_before_emitting()
         run.script("apt-get print uris", ok(ARM64.as_bytes()));
         run.script_ok(&teardown);
 
-        let (result, output, run) = dispatch_with_script(&pins, run);
+        let (result, output, run) = dispatch_with_script(scratch_name, &pins, run);
 
         assert!(
             output.is_empty(),
@@ -450,7 +455,7 @@ fn dispatch_pin_refuses_unavailable_verifier_and_changed_index_before_emitting()
     run.script("reopen index", ok(ARM64_PACKAGES.as_bytes()));
     run.script_ok(&teardown);
 
-    let (result, output, run) = dispatch_with_script(&pins, run);
+    let (result, output, run) = dispatch_with_script(scratch_name, &pins, run);
 
     result.unwrap();
     assert_eq!(
@@ -478,7 +483,7 @@ fn dispatch_pin_refuses_ca_bootstrap_pin_missing_from_signed_index() {
             "remove image",
             "remove image",
         ]);
-        let (result, output, run) = dispatch_with_script(&pins, run);
+        let (result, output, run) = dispatch_with_script("cell-dispatch-ca-index", &pins, run);
         (pins, result, output, run)
     };
 
