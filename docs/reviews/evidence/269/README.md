@@ -55,3 +55,23 @@ SHA-256 of each file:
     c166f9517b3e07243dd5290088af4d1f578ebbe525025ceabee1ddf1908e64a4  run-47769697201-ubuntu-24.04.log
     14d1522377ee11c9c9d9f5c9c486150eaa57698c41de27ea2bbcd4ac623b3d29  run-47769697201-ubuntu-26.04-arm.log
     60189b58c03a8422cbdc454dd70be1cd650096d205a504e8dd38b00a63f81479  run-47769697201-ubuntu-26.04.log
+
+## Run 47783450998: byte-limit ladder and redirect capture diagnostic
+
+The complete job logs of run 47783450998 (harness revision `0edb8bc35ef7690b52c52ce34e6876c7771ec40f`, source revision `67a11eb7`), one per venue. This harness revision replays the signed update twice at each byte limit of 64, 80, 96 and 128 MiB. It adds a bounded `redirect_capture` diagnostic on refused hops with response metadata and an escaped header prefix.
+
+All four venues ended `decision=qualify` and printed `frame=verified`. Each log ends with GitHub's orphan-process cleanup. Both Ubuntu 24.04 logs have 2,091 lines and both Ubuntu 26.04 logs have 2,081 lines. The workflow's `verify_frame` function passed offline for each block. Each block has exactly one header naming `0edb8bc3` and its own venue. The recomputed SHA-256 equals the footer, every evidence line matches the frame grammar and no masked value (`***`) occurs inside a block. All home-directory paths are under the hosted runner's `/home/runner`. System, GitHub Actions and test-container paths also appear. The five `redirect_capture` lines on each Ubuntu 24.04 venue contain no cookie, token or credential values. The Ubuntu 26.04 venues produced no capture lines. Only GitHub's terminal colour codes outside the blocks were removed.
+
+Evidence-block footers:
+
+    87f2f8f2643b0ed005c5b0634fc83cee6c43538537c2046818cea7b654c73509  ubuntu-24.04
+    a864ba0d176833958400222b14ca62a8d03d8ba644f84618d4fa7dc69d13a612  ubuntu-24.04-arm
+    6a7a1eca11ec188350dfeb07637fbbd4186d8f1860eabd00897c2350a0a4adde  ubuntu-26.04
+    1d95349e898e5d2569d7c4418a7c17ad0b6558a8e7c78d9440b9668b127bd047  ubuntu-26.04-arm
+
+SHA-256 of each file:
+
+    d77b9990806fc19fb3dd86ede0c5fa118ae1816e5bc2ae1367473e575bead0f9  run-47783450998-ubuntu-24.04.log
+    1bf02fce2a192d69a2990c69e188182f12fce23ef1a76acba03041c9589ea4b1  run-47783450998-ubuntu-24.04-arm.log
+    b3531f24a32095dcc86f6c424de91c8b4c1a8a49a0c322b988b3e4e91f4d39d1  run-47783450998-ubuntu-26.04.log
+    3db3641c7477226da5028d76e320b81632c1e627be3a469b224ee7d696919df6  run-47783450998-ubuntu-26.04-arm.log
