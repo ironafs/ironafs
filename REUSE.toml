@@ -5,7 +5,7 @@ version = 1
 
 # Files whose format cannot carry a header (generated, JSON, front matter
 # that must come first, fuzz seeds, which are raw input bytes, or the fuzz
-# registry, a tab-separated file).
+# registry, a tab-separated file, or hosted job logs kept as evidence).
 [[annotations]]
 path = [
   "Cargo.lock",
@@ -22,6 +22,7 @@ path = [
   "crates/xtask/tests/fixtures/cell/print-uris-*.txt",
   "crates/xtask/tests/fixtures/cell/packages-*.txt",
   "crates/xtask/tests/fixtures/cell/release-*.txt",
+  "docs/reviews/evidence/269/*.log",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Adrian Ana <adrian@adrianana.com>"
