@@ -11,6 +11,7 @@ use super::{
 };
 use crate::os::CrateFile;
 use crate::os::grammar::{self, Item, Span};
+use crate::os::scan::direct_call;
 use crate::rust_source::{Token, closing, punct, punct_pair};
 
 pub(crate) const OUTPUT_FORM: &str = "array helper output binding is outside the admitted form";
@@ -113,9 +114,12 @@ impl Reader<'_, '_> {
         let file = call.file;
         let tokens = &file.tokens;
         let parse = || {
-            let (some, open) = plain_path(tokens, start + 1)?;
-            let close = closing(tokens, open)?;
-            let array = sole_argument(tokens, open)?;
+            let pattern_start = start + 1;
+            let (some, open) = plain_path(tokens, pattern_start)?;
+            let pattern = direct_call(tokens, (pattern_start, open))?;
+            let &[array] = pattern.arguments.as_slice() else {
+                return None;
+            };
             let parts = array_parts(tokens, array)?;
             let names = parts.map(|(first, _)| first);
             if !self.path_is(file, &some, SOME)
@@ -124,19 +128,22 @@ impl Reader<'_, '_> {
                         || !is_name(tokens, first)
                         || word(tokens, first).is_none_or(|name| call.bindings(name) != [first])
                 })
-                || punct(tokens.get(close + 1)) != Some('=')
+                || punct(tokens.get(pattern.end)) != Some('=')
             {
                 return None;
             }
-            let callee = close + 2;
+            let callee = pattern.end + 1;
             let (path, arguments) = plain_path(tokens, callee)?;
             if !path.contains("::") && !call.bindings(&path).is_empty() {
                 return None;
             }
-            let (operand, last) = sole_argument(tokens, arguments)?;
+            let source = direct_call(tokens, (callee, arguments))?;
+            let &[(operand, last)] = source.arguments.as_slice() else {
+                return None;
+            };
             let param = Self::byte_slice_parameter(file, call.function)?;
             let name = word(tokens, param)?;
-            let otherwise = closing(tokens, arguments)? + 1;
+            let otherwise = source.end;
             if last != operand + 1
                 || word(tokens, operand) != Some(name)
                 || call.bindings(name) != [param]
@@ -177,11 +184,14 @@ impl Reader<'_, '_> {
         let (address, first, next) = helper_local(tokens, open + 1, close).ok_or_else(fail)?;
         let (length, second, tail) = helper_local(tokens, next, close).ok_or_else(fail)?;
         let (some, arguments) = plain_path(tokens, tail).ok_or_else(fail)?;
-        let array = sole_argument(tokens, arguments).ok_or_else(fail)?;
+        let tail_call = direct_call(tokens, (tail, arguments)).ok_or_else(fail)?;
+        let &[array] = tail_call.arguments.as_slice() else {
+            return Err(fail());
+        };
         let [a, l, c2, c3, c4, c5] = array_parts(tokens, array).ok_or_else(fail)?;
         let address_name = word(tokens, address).ok_or_else(fail)?;
         let length_name = word(tokens, length).ok_or_else(fail)?;
-        if closing(tokens, arguments) != Some(close - 1)
+        if tail_call.end != close
             || !self.path_is(file, &some, SOME)
             || a.1 != a.0 + 1
             || word(tokens, a.0) != Some(address_name)
@@ -278,9 +288,11 @@ impl Reader<'_, '_> {
         let read = || {
             let (path, open) = plain_path(tokens, start)?;
             let (receiver, name) = path.rsplit_once("::")?;
-            let (first, last) = sole_argument(tokens, open)?;
-            let close = closing(tokens, open)?;
-            let suffix = tokens.get(close + 1..end)?;
+            let call = direct_call(tokens, (start, open))?;
+            let &[(first, last)] = call.arguments.as_slice() else {
+                return None;
+            };
+            let suffix = tokens.get(call.end..end)?;
             let chain = tokens.get(first + 1..last)?;
             let suffix_matches = if conversion == "try_from" {
                 let (ok, question) = suffix.split_last().map(|(question, ok)| (ok, question))?;
@@ -304,16 +316,6 @@ impl Reader<'_, '_> {
         };
         read() == Some(true)
     }
-}
-
-fn sole_argument(tokens: &[Token], open: usize) -> Option<Span> {
-    if punct(tokens.get(open)) != Some('(') {
-        return None;
-    }
-    let [argument] = object_parts(tokens, open + 1, closing(tokens, open)?)?
-        .try_into()
-        .ok()?;
-    Some(argument)
 }
 
 fn array_parts(tokens: &[Token], (start, end): Span) -> Option<[Span; 6]> {

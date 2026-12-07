@@ -267,8 +267,7 @@ fn calls_at(tokens: &[Token], end: usize) -> bool {
 pub(super) fn direct_call(tokens: &[Token], callee: Span) -> Option<CallSpan> {
     let open = callee.1;
     let close = matching(tokens, open, '(', ')')?;
-    // A character, byte or C string literal leaves no token, only its mark
-    // on the token after it.
+    // A dropped literal leaves its mark on the token after it.
     let literal_last = tokens.get(close).is_some_and(|token| token.after_literal);
     let mut arguments = Vec::new();
     let mut first = open + 1;

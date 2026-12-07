@@ -512,7 +512,6 @@ impl Reader<'_, '_> {
         let name = helper.path.rsplit("::").next().unwrap_or(&helper.path);
         for &file in self.files {
             let shared = self.modules.class_of(&file.path) != Some(Class::Row);
-            let occurrences = file.scan.words.get(name).map_or(&[][..], Vec::as_slice);
             for import in &file.scan.facts.imports {
                 if import.name == name
                     && import.in_effect(self.target)
@@ -521,14 +520,11 @@ impl Reader<'_, '_> {
                         .resolve(&import.name, &file.path)
                         .is_ok_and(|found| found != *helper)
                 {
-                    let at = occurrences
-                        .iter()
-                        .find(|&&(line, _)| line == import.line)
-                        .map_or(0, |&(_, at)| at);
-                    return Err((file, Fault::at(at, indirect)));
+                    return Err((file, Fault::at(import.at, indirect)));
                 }
             }
             if shared {
+                let occurrences = file.scan.words.get(name).map_or(&[][..], Vec::as_slice);
                 for import in crate::rust_source::use_items(&file.tokens) {
                     let (start, end) = import.tree;
                     let candidate = occurrences

@@ -22,6 +22,10 @@ use crate::os::binding::{self, Observed};
 use crate::os::contract::Contract;
 use crate::os::gaps;
 use crate::os::inventory::{self, Block, BlockKind, Code, ExternBlock, Inventory, Row, Status};
+use crate::os::operand::adoption::{
+    ADOPTER, BOUND, EXTRA_GUARDED, EXTRA_REVIEWED, FORWARD, GUARD as PRODUCER_GUARD, HANDOFF,
+    INDIRECT_GUARDED, INDIRECT_REVIEWED, OTHER_ADOPTER, OTHER_GUARD, PRODUCER, REVIEW_ORIGIN,
+};
 use crate::os::operand::array_output::{EXTRA_CALL, HELPER_BODY, INDIRECT_USE, OUTPUT_FORM};
 use crate::os::operand::{LOCAL_USE, OBJECT_FORM, POINTEE_PROVENANCE, PREDICATE, VALUE_PROOF};
 use crate::os::resolve::{Class, Modules};
@@ -1311,11 +1315,21 @@ fn role_cases(
     )?;
     for plant in ORIGIN_PLANTS {
         let (files, built) = planted_files(originals, plant.edits, compiled)?;
-        let changed = recorded(inventory, plant.row, &files);
+        let mut changed = recorded(inventory, plant.row, &files);
+        if plant.expected == OTHER_ADOPTER
+            && let Some(row) = changed.rows.iter_mut().find(|row| row.id == plant.row)
+        {
+            // Both adoption blocks count toward the same role.
+            row.columns[4] = row.columns[4].replace(
+                "guarded_return(socket, at_least(0)), 1)",
+                "guarded_return(socket, at_least(0)), 2)",
+            );
+        }
         let found = compare(&changed, &files, &built).violations;
         let matching = found.iter().find(|problem| {
             matches!(problem,
             Violation::Binding { id, target, what } if id == plant.row && target == LINUX_GNU
+                && (plant.expected != OTHER_ADOPTER || what.contains("meets no role: udp_socket:"))
                 && plant.edits.first().is_some_and(|edit| has_operand_location(what, edit.file, plant.expected)))
         });
         report_plant(
@@ -1345,14 +1359,25 @@ fn reviewed_plants(
             )][..],
             REVIEW_TERM,
             FDPASS_SOURCE,
-            "reviewed adopter has an extra caller",
+            EXTRA_REVIEWED,
+        ),
+        (
+            "reviewed_adopter_missing_handoff",
+            &[replace(
+                FDPASS_SOURCE,
+                FDPASS_HANDOFF,
+                "    adopt(received)",
+            )][..],
+            REVIEW_TERM,
+            FDPASS_SOURCE,
+            HANDOFF,
         ),
         (
             "reviewed_adopter_misplaced_evidence",
             &[][..],
             REVIEW_AT_OTHER,
             FDPASS_SOURCE,
-            "reviewed origin is outside the admitted fdpass form",
+            REVIEW_ORIGIN,
         ),
         (
             "reviewed_adopter_renaming_import",
@@ -1363,7 +1388,7 @@ fn reviewed_plants(
             )][..],
             REVIEW_TERM,
             "src/fdpass.rs",
-            "reviewed adopter has an indirect or unresolved use",
+            INDIRECT_REVIEWED,
         ),
     ];
     for (name, edits, term, file, reason) in plants {
@@ -1391,6 +1416,49 @@ const FDPASS_HANDOFF: &str = "    accept(&RULES, received, adopt)";
 
 const ORIGIN_PLANTS: &[Plant] = &[
     Plant {
+        name: "adopter_with_setup",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            "fn adopt(descriptor: c_int) -> OwnedFd {",
+            "fn adopt(descriptor: c_int) -> OwnedFd {\n    let unused = 0_i32;",
+        )],
+        expected: ADOPTER,
+    },
+    Plant {
+        name: "guarded_return_typed_producer_binding",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            "let descriptor = unsafe { abi::socket",
+            "let descriptor: c_int = unsafe { abi::socket",
+        )],
+        expected: PRODUCER,
+    },
+    Plant {
+        name: "guarded_return_intervening_statement",
+        row: "linux-udp6",
+        edits: &[replace(
+            SOCKET_SOURCE,
+            "    if descriptor < 0 {",
+            "    let unused = 0_i32;\n    if descriptor < 0 {",
+        )],
+        expected: PRODUCER_GUARD,
+    },
+    Plant {
+        name: "guarded_return_different_adopter",
+        row: "linux-udp6",
+        edits: &[
+            replace(SOCKET_SOURCE, UDP_ADOPT, "Ok(adopt_other(descriptor))"),
+            replace(
+                SOCKET_SOURCE,
+                "fn restrict(",
+                "fn adopt_other(descriptor: c_int) -> OwnedFd {\n    #[expect(unsafe_code, reason = \"linux-udp6\")]\n    unsafe { OwnedFd::from_raw_fd(descriptor) }\n}\n\nfn restrict(",
+            ),
+        ],
+        expected: OTHER_ADOPTER,
+    },
+    Plant {
         name: "helper_second_call",
         row: "linux-udp6",
         edits: &[replace(
@@ -1398,7 +1466,7 @@ const ORIGIN_PLANTS: &[Plant] = &[
             "use core::ffi::{c_char, c_int};",
             "use core::ffi::{c_char, c_int};\n\nfn second(descriptor: c_int) { let _ = super::adopt(descriptor); }",
         )],
-        expected: "guarded adopter has an extra caller",
+        expected: EXTRA_GUARDED,
     },
     Plant {
         name: "helper_function_pointer",
@@ -1408,13 +1476,13 @@ const ORIGIN_PLANTS: &[Plant] = &[
             "    let socket = open().map_err(|error| socket_error(RULES, error))?;",
             "    let other = adopt;\n    let socket = open().map_err(|error| socket_error(RULES, error))?;",
         )],
-        expected: "guarded adopter has an indirect or unresolved use",
+        expected: INDIRECT_GUARDED,
     },
     Plant {
         name: "guarded_return_wrong_origin",
         row: "linux-udp6",
         edits: &[replace(SOCKET_SOURCE, UDP_ADOPT, "Ok(adopt(0_i32))")],
-        expected: "guarded producer does not forward its bound result",
+        expected: FORWARD,
     },
     Plant {
         name: "guarded_return_weak_guard",
@@ -1424,7 +1492,7 @@ const ORIGIN_PLANTS: &[Plant] = &[
             "if descriptor < 0 {",
             "if descriptor < -1 {",
         )],
-        expected: "producer refusal does not prove the required bound",
+        expected: BOUND,
     },
     Plant {
         name: "guarded_return_different_guard",
@@ -1434,7 +1502,7 @@ const ORIGIN_PLANTS: &[Plant] = &[
             "if descriptor < 0 {",
             "if protocol < 0 {",
         )],
-        expected: "producer refusal guards a different binding",
+        expected: OTHER_GUARD,
     },
     Plant {
         name: "fdpass_adopter_second_call",
@@ -1444,7 +1512,7 @@ const ORIGIN_PLANTS: &[Plant] = &[
             FDPASS_HANDOFF,
             "    let _ = adopt(0_i32);\n    accept(&RULES, received, adopt)",
         )],
-        expected: "reviewed adopter has an extra caller",
+        expected: EXTRA_REVIEWED,
     },
 ];
 
@@ -2082,8 +2150,7 @@ fn operand_positives(root: &Path, output: &mut impl Write) -> Result<(), Error> 
     Ok(())
 }
 
-/// The settled fixture checks every local operand proof. Role and origin
-/// keys will be added with their reader.
+/// The settled fixture checks every local operand proof.
 fn settled_operand_keys(root: &Path) -> Result<(), Error> {
     const CASE: &str = "settled row 23 operand proof records";
     let files = fixture(root, "rtnetlink-settled", SETTLED, &[])?;

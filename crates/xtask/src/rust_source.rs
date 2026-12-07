@@ -160,7 +160,7 @@ pub(crate) fn tokens_with_strings(source: &str) -> Result<Vec<Token>, LexError> 
 }
 
 /// Keeps plain C strings in addition to the literals kept by
-/// `tokens_with_strings`, for the operand reader.
+/// `tokens_with_strings`. Used by `CrateFile::read` for all of check-os.
 pub(crate) fn tokens_with_c_strings(source: &str) -> Result<Vec<Token>, LexError> {
     lex(source, true, true)
 }
@@ -474,8 +474,8 @@ impl Lexer {
                     );
                 }
                 self.literal_end(line)?;
-                // Here the literal has its own token. A dropped literal
-                // following it must still mark the next token.
+                // Kept Str still marks the next token. Kept CStr needs no
+                // mark because check-os reads its token as the operand.
                 self.after_literal = !keep;
                 Ok(())
             }

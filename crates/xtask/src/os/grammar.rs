@@ -821,6 +821,8 @@ pub(crate) struct Import {
     pub(crate) name: String,
     pub(crate) path: Vec<String>,
     pub(crate) line: usize,
+    /// The token index of the item's `use` keyword.
+    pub(crate) at: usize,
     pub(crate) pair: Option<(Pair, bool)>,
 }
 
@@ -1145,14 +1147,15 @@ fn read_imports(
                         allowed.extend(member.attrs.iter().map(|attr| attr.hash));
                     }
                 }
-                for (first, (prefix, names, line)) in [(true, uses.0), (false, uses.1)] {
+                for (first, (prefix, names, item)) in [(true, uses.0), (false, uses.1)] {
                     for name in names {
                         let mut path = prefix.clone();
                         path.push(name.clone());
                         imports.push(Import {
                             name,
                             path,
-                            line,
+                            line: item.line,
+                            at: item.keyword,
                             pair: Some((pair, first)),
                         });
                     }
@@ -1201,6 +1204,7 @@ fn read_imports(
                         name,
                         path,
                         line: item.line,
+                        at: item.keyword,
                         pair: None,
                     });
                 }
@@ -1243,21 +1247,21 @@ fn twice(imports: &[Import]) -> Vec<usize> {
 }
 
 /// The two imports of the cfg pair whose first item is `items[index]`:
-/// its pair, and each side's prefix, names and line.
+/// its pair, and each side's prefix, names and item.
 #[expect(
     clippy::type_complexity,
-    reason = "the two sides' prefix, names and line, used once"
+    reason = "the two sides' prefix, names and item, used once"
 )]
-fn pair_at(
+fn pair_at<'a>(
     tokens: &[Token],
-    items: &[Item],
+    items: &'a [Item],
     index: usize,
 ) -> Result<
     (
         Pair,
         (
-            (Vec<String>, Vec<String>, usize),
-            (Vec<String>, Vec<String>, usize),
+            (Vec<String>, Vec<String>, &'a Item),
+            (Vec<String>, Vec<String>, &'a Item),
         ),
     ),
     &'static str,
@@ -1295,16 +1299,17 @@ fn pair_at(
     if !shaped {
         return Err(P1_FORM);
     }
-    let side =
-        |item: &Item, module: &str| -> Result<(Vec<String>, Vec<String>, usize), &'static str> {
-            let children = BTreeSet::from([module.to_owned()]);
-            let (prefix, mut names) = read_use(tokens, item, &children).map_err(|_| P1_FORM)?;
-            if prefix != [module] {
-                return Err(P1_FORM);
-            }
-            names.sort();
-            Ok((prefix, names, item.line))
-        };
+    let side = |item: &'a Item,
+                module: &str|
+     -> Result<(Vec<String>, Vec<String>, &'a Item), &'static str> {
+        let children = BTreeSet::from([module.to_owned()]);
+        let (prefix, mut names) = read_use(tokens, item, &children).map_err(|_| P1_FORM)?;
+        if prefix != [module] {
+            return Err(P1_FORM);
+        }
+        names.sort();
+        Ok((prefix, names, item))
+    };
     let first = side(first_use, x)?;
     let second = side(second_use, y)?;
     if first.1 != second.1 {

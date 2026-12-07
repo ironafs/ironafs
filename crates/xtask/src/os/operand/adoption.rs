@@ -19,19 +19,19 @@ use std::collections::BTreeSet;
 const OWNER: &str = "std::os::fd::OwnedFd";
 const ADOPT: &str = "std::os::fd::OwnedFd::from_raw_fd";
 const DESCRIPTOR: &str = "core::ffi::c_int";
-const ADOPTER: &str = "adoption is outside the admitted descriptor helper form";
-const PRODUCER: &str = "origin is outside the admitted guarded producer form";
-const GUARD: &str = "producer has no immediate outer refusal";
-const OTHER_GUARD: &str = "producer refusal guards a different binding";
-const BOUND: &str = "producer refusal does not prove the required bound";
-const OTHER_ADOPTER: &str = "guarded producer forwards to a different adopter";
-const REVIEW_ORIGIN: &str = "reviewed origin is outside the admitted fdpass form";
-const FORWARD: &str = "guarded producer does not forward its bound result";
-const HANDOFF: &str = "reviewed adopter has no admitted receive_fd handoff";
-const EXTRA_GUARDED: &str = "guarded adopter has an extra caller";
-const INDIRECT_GUARDED: &str = "guarded adopter has an indirect or unresolved use";
-const EXTRA_REVIEWED: &str = "reviewed adopter has an extra caller";
-const INDIRECT_REVIEWED: &str = "reviewed adopter has an indirect or unresolved use";
+pub(crate) const ADOPTER: &str = "adoption is outside the admitted descriptor helper form";
+pub(crate) const PRODUCER: &str = "origin is outside the admitted guarded producer form";
+pub(crate) const GUARD: &str = "producer has no immediate outer refusal";
+pub(crate) const OTHER_GUARD: &str = "producer refusal guards a different binding";
+pub(crate) const BOUND: &str = "producer refusal does not prove the required bound";
+pub(crate) const OTHER_ADOPTER: &str = "guarded producer forwards to a different adopter";
+pub(crate) const REVIEW_ORIGIN: &str = "reviewed origin is outside the admitted fdpass form";
+pub(crate) const FORWARD: &str = "guarded producer does not forward its bound result";
+pub(crate) const HANDOFF: &str = "reviewed adopter has no admitted receive_fd handoff";
+pub(crate) const EXTRA_GUARDED: &str = "guarded adopter has an extra caller";
+pub(crate) const INDIRECT_GUARDED: &str = "guarded adopter has an indirect or unresolved use";
+pub(crate) const EXTRA_REVIEWED: &str = "reviewed adopter has an extra caller";
+pub(crate) const INDIRECT_REVIEWED: &str = "reviewed adopter has an indirect or unresolved use";
 
 type Sites<'a> = [(&'a Observed<'a>, (Kind, String))];
 
@@ -213,11 +213,12 @@ impl Reader<'_, '_> {
         let call = Call::read(file, function, site.at, span).ok_or_else(fail)?;
         self.descriptor_result(file, span).ok_or_else(fail)?;
         let tokens = &file.tokens;
-        let binding = site.at.checked_sub(2).ok_or_else(fail)?;
+        let keyword = site.at.checked_sub(3).ok_or_else(fail)?;
+        let binding = keyword + 1;
         let name = word(tokens, binding)
             .filter(|_| is_name(tokens, binding))
             .ok_or_else(fail)?;
-        if word(tokens, binding - 1) != Some("let")
+        if word(tokens, keyword) != Some("let")
             || call.bindings(name) != [binding]
             || punct(tokens.get(span.end + 1)) != Some(';')
         {
