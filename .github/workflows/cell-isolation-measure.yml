@@ -73,7 +73,7 @@ jobs:
               printf 'unexpected-header\n'
             elif ! IFS= read -r footer < <(sed -n '$p' "$file") || [[ "$footer" != evidence-sha256=* ]]; then
               printf 'missing-footer\n'
-            elif sed '1d;$d' "$file" | grep -aEv '^[a-z][a-z0-9_]*=[^[:cntrl:]]*$' >/dev/null; then
+            elif sed '1d;$d' "$file" | grep -aEv '^[a-z][a-z0-9_]*=[ -~]*$' >/dev/null; then
               printf 'interleaved\n'
             elif ! sum=$(sed '$d' "$file" | sha256sum) || ! sed -n '$p' "$file" | grep -aFxq "evidence-sha256=${sum%% *}"; then
               printf 'digest-mismatch\n'

@@ -86,10 +86,10 @@ impl Sanitizer {
     pub(super) fn single_line(&self, value: &str) -> String {
         let mut line = String::new();
         for ch in self.redact(value).chars() {
-            if ch.is_control() {
-                line.extend(ch.escape_debug());
-            } else {
-                line.push(ch);
+            match ch {
+                ' '..='~' => line.push(ch),
+                ch if ch.is_ascii() => line.extend(ch.escape_debug()),
+                ch => line.extend(ch.escape_unicode()),
             }
         }
         line
@@ -247,13 +247,13 @@ pub(super) fn verify<'a>(
             block.push(line);
             return Ok(block);
         }
-        if !line.split_once('=').is_some_and(|(key, _)| {
+        if !line.split_once('=').is_some_and(|(key, value)| {
             key.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
                 && key
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-        }) || line.chars().any(char::is_control)
-        {
+                && value.bytes().all(|b| (b' '..=b'~').contains(&b))
+        }) {
             return Err("interleaved");
         }
         digest.update(line.as_bytes());

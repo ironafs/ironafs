@@ -34,6 +34,13 @@ fn framed_fixture() -> String {
     format!("{FRAME_HEADER}\nsample=selected metadata\ndecision=inconclusive\n{FRAME_FOOTER}\n")
 }
 
+fn frame_with_evidence(lines: &str) -> String {
+    let body = format!("{FRAME_HEADER}\n{lines}");
+    let mut digest = super::sha256::Sha256::new();
+    digest.update(body.as_bytes());
+    format!("{body}evidence-sha256={}\n", digest.finish())
+}
+
 #[test]
 fn evidence_verifies_a_timestamped_block_in_job_noise() {
     let block = framed_fixture();
@@ -84,6 +91,45 @@ fn evidence_verification_reports_each_capture_failure() {
             Err(reason)
         );
     }
+    let decisions = [
+        "sample=selected metadata\n",
+        "sample=selected metadata\ndecision=unknown\n",
+    ];
+    assert_eq!(
+        decisions.map(|lines| {
+            let log = frame_with_evidence(lines);
+            super::evidence::verify(&log, FRAME_REVISION, FRAME_VENUE).map(|_| ())
+        }),
+        [Err("missing-decision"); 2]
+    );
+}
+
+#[test]
+fn evidence_verifier_rejects_non_ascii_values() {
+    for lines in [
+        "sample=\u{85}\ndecision=inconclusive\n",
+        "sample=café\ndecision=inconclusive\n",
+    ] {
+        let log = frame_with_evidence(lines);
+        assert_eq!(
+            super::evidence::verify(&log, FRAME_REVISION, FRAME_VENUE),
+            Err("interleaved"),
+            "{lines:?}"
+        );
+    }
+}
+
+#[test]
+fn evidence_writer_escapes_non_ascii_values() {
+    let (result, evidence) =
+        trace_evidence("ascii-values", Engine::Docker, FakeRun::strict(), |run| {
+            run.note("sample", "\u{85} café")?;
+            run.output.finish(Decision::Inconclusive)
+        });
+    assert_eq!(result, Ok(()));
+    assert!(evidence.contains("sample=\\u{85} caf\\u{e9}\n"));
+    assert!(evidence.is_ascii());
+    assert!(super::evidence::verify(&evidence, FRAME_REVISION, FRAME_VENUE).is_ok());
 }
 
 #[test]
