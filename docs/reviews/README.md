@@ -128,6 +128,7 @@ the evidence that refutes it.
 | [2026-12-05-277-skew-reconcile](2026-12-05-277-skew-reconcile.md) | Issue #277: the keepalive and wire-time drafts reconciled with ADR 0004's landed skew rule (O12, O40, O50 as amended on 2026-11-21) |
 | [2026-12-05-45-fuzz-registry](2026-12-05-45-fuzz-registry.md) | Issue #45: the fuzz registry `fuzz/decoders.tsv`, `check-fuzz-manifest` and registry-driven replay bounds |
 | [2026-12-06-180-check-os-closed-grammar](2026-12-06-180-check-os-closed-grammar.md) | Issue #180: check-os compares each implemented row with ADR 0005 both ways under a closed grammar; operand predicates listed as not yet checked until #348 |
+| [2026-12-06-282-glm-patch-protocol-stage-a](2026-12-06-282-glm-patch-protocol-stage-a.md) | Issue #282: Stage A plan and probe review evidence, measurement entries and the inspected hosted CI test contexts under Decision A |
 | [2026-12-06-348-check-os-operand-predicates](2026-12-06-348-check-os-operand-predicates.md) | Issue #348: check-os proves ADR 0005 operand predicates, roles and origins, leaving 11 pinned clauses for #343 (nine evidence clauses and two source rules) and #348's row 14 `role(received_fd)` until #343's evidence is current on both GNU targets |
 | [2026-12-06-workflow-gemini-neon](2026-12-06-workflow-gemini-neon.md) | Gemini seats on Neon, with Carbon at the same effort as a recorded fallback, and which Gemini pins are calibrated |
 
