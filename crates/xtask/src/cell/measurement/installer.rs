@@ -747,6 +747,9 @@ impl Candidate<'_> {
         let network = if isolated { "none" } else { self.network };
         let started = self.launch(run, dir, state, case, network)?;
         let id = started.as_str();
+        if clean {
+            identity::note_launch(run, "installer", id, Some(&self.prepared.base.id))?;
+        }
         let attach = inspect(
             run,
             "inspect installer launch",

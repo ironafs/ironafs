@@ -429,6 +429,7 @@ pub(super) fn trace_evidence<T>(
         .unwrap(),
         handoff: None,
         pulls: 0,
+        image_measure: None,
         observations: Vec::new(),
     };
     let result = test(&mut trace);
@@ -624,4 +625,244 @@ fn quota_decisions_require_a_real_failure_and_no_spill() {
             .unwrap();
         assert_eq!(quota_result(&observed, boundary).0, expected);
     }
+}
+
+const IDENTITY_MANIFEST: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const IDENTITY_INDEX: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+#[test]
+fn gate_i_driver_status_with_discriminator() {
+    let (status, evidence) = trace_evidence(
+        "driver-containerd",
+        Engine::Docker,
+        FakeRun::strict(),
+        |run| {
+            super::identity::note_store(
+                &mut run.output,
+                Ok(
+                    r#"{"Driver":"overlayfs","DriverStatus":[["driver-type","io.containerd.snapshotter.v1"],["Other","a b"]]}"#,
+                ),
+            )
+        },
+    );
+    status.unwrap();
+    assert!(evidence.contains("engine_driver=overlayfs\n"));
+    assert!(evidence.contains(r#"engine_driver_status=[["driver-type", "io.containerd.snapshotter.v1"], ["Other", "a b"]]"#));
+    assert!(
+        evidence.contains("engine_store_discriminator=driver-type=io.containerd.snapshotter.v1\n")
+    );
+}
+
+#[test]
+fn gate_i_driver_status_without_discriminator() {
+    let (status, evidence) =
+        trace_evidence("driver-classic", Engine::Docker, FakeRun::strict(), |run| {
+            super::identity::note_store(
+                &mut run.output,
+                Ok(r#"{"Driver":"overlay2","DriverStatus":[["Backing Filesystem","extfs"]]}"#),
+            )
+        });
+    status.unwrap();
+    assert!(evidence.contains(r#"engine_driver_status=[["Backing Filesystem", "extfs"]]"#));
+    assert!(evidence.contains("engine_store_discriminator=missing\n"));
+}
+
+#[test]
+fn gate_i_driver_status_malformed_and_duplicate_keys() {
+    for text in [
+        "{",
+        r#"{"Driver":"overlay2","Driver":"overlayfs"}"#,
+        r#"{"Driver":"overlayfs","DriverStatus":[["driver-type","first"],["driver-type","second"]]}"#,
+    ] {
+        let (status, evidence) =
+            trace_evidence("driver-invalid", Engine::Docker, FakeRun::strict(), |run| {
+                super::identity::note_store(&mut run.output, Ok(text))
+            });
+        status.unwrap();
+        assert!(
+            evidence.contains("engine_driver_status=malformed\n"),
+            "{text}"
+        );
+        assert!(
+            evidence.contains("engine_store_discriminator=malformed\n"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn gate_i_repo_digests_empty_one_and_several() {
+    let first = format!("debian@sha256:{IDENTITY_MANIFEST}");
+    let second = format!("example.org/debian@sha256:{IDENTITY_INDEX}");
+    for list in [vec![], vec![&first], vec![&first, &second]] {
+        let text = format!(r#"{{"RepoDigests":{list:?}}}"#);
+        let parsed = super::identity::unique_json(&text).unwrap();
+        assert_eq!(
+            super::identity::repo_digests(&parsed).unwrap(),
+            list.into_iter().map(String::as_str).collect::<Vec<_>>()
+        );
+    }
+    let parsed = super::identity::unique_json(r#"{"RepoDigests":["wrong"]}"#).unwrap();
+    assert_eq!(super::identity::repo_digests(&parsed), Err("malformed"));
+}
+
+#[test]
+fn gate_i_id_matches_manifest_index_or_neither() {
+    let manifest = super::Digest::parse_hex(IDENTITY_MANIFEST).unwrap();
+    let index = super::Digest::parse_hex(IDENTITY_INDEX).unwrap();
+    for (id, expected) in [
+        (manifest, "manifest"),
+        (index, "index"),
+        (super::Digest([3; 32]), "neither"),
+    ] {
+        assert_eq!(
+            super::identity::id_mode(&format!("sha256:{id}"), manifest, index),
+            Ok(expected)
+        );
+    }
+}
+
+#[test]
+fn gate_i_saved_descriptor_with_and_without_platform() {
+    let descriptor = r#"{"manifests":[{"digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","size":123,"platform":{"os":"linux","architecture":"arm64","variant":"v8"}}]}"#;
+    let indexed = super::identity::unique_json(descriptor).unwrap();
+    let found = super::identity::saved_descriptor(&indexed).unwrap();
+    assert_eq!(
+        found.get("size"),
+        Some(&super::json::Value::Number("123".into()))
+    );
+    assert_eq!(
+        super::identity::descriptor_platform(found),
+        Ok("linux/arm64/v8".to_owned())
+    );
+    let without = descriptor.replace(
+        r#","platform":{"os":"linux","architecture":"arm64","variant":"v8"}"#,
+        "",
+    );
+    let indexed = super::identity::unique_json(&without).unwrap();
+    let found = super::identity::saved_descriptor(&indexed).unwrap();
+    assert_eq!(super::identity::descriptor_platform(found), Err("missing"));
+}
+
+#[test]
+fn gate_i_docker_config_disagrees_with_saved_manifest() {
+    let manifest = super::Digest::parse_hex(IDENTITY_MANIFEST).unwrap();
+    for (path, expected) in [
+        (format!("blobs/sha256/{IDENTITY_INDEX}"), false),
+        (format!("{IDENTITY_MANIFEST}.json"), true),
+        (format!("blobs/sha256/{IDENTITY_MANIFEST}"), true),
+    ] {
+        assert_eq!(super::identity::config_matches(&path, manifest), expected);
+    }
+}
+
+#[test]
+fn gate_i_launched_image_mismatch() {
+    let expected = format!("sha256:{IDENTITY_MANIFEST}");
+    let actual = format!("sha256:{IDENTITY_INDEX}");
+    assert_eq!(super::identity::launch_match(&actual, &expected), Ok(false));
+    assert_eq!(
+        super::identity::launch_match(&expected, &expected),
+        Ok(true)
+    );
+    assert_eq!(
+        super::identity::launch_match("wrong", &expected),
+        Err("malformed")
+    );
+}
+
+#[test]
+fn gate_i_hash_known_bytes() {
+    let mut in_tree = super::sha256::Sha256::new();
+    in_tree.update(b"abc");
+    assert_eq!(
+        in_tree.finish().to_string(),
+        super::host_tools::KNOWN_DIGEST
+    );
+    if std::env::consts::OS == "windows" {
+        return;
+    }
+    let tool = super::host_tools::HostHash::resolve().unwrap();
+    assert_eq!(
+        tool.hash(b"abc").unwrap().to_string(),
+        super::host_tools::KNOWN_DIGEST
+    );
+}
+
+#[test]
+fn gate_i_hash_changed_byte() {
+    if std::env::consts::OS == "windows" {
+        return;
+    }
+    let tool = super::host_tools::HostHash::resolve().unwrap();
+    assert_ne!(
+        tool.hash(b"abd").unwrap().to_string(),
+        super::host_tools::KNOWN_DIGEST
+    );
+}
+
+#[test]
+fn gate_i_hash_inherited_environment() {
+    let dir = crate::fixture::test_dir("cell-measure-hash-inherited").unwrap();
+    if std::env::consts::OS == "windows" {
+        return;
+    }
+    let tool = super::host_tools::HostHash::resolve().unwrap();
+    assert_eq!(
+        tool.inherited_control(&dir).unwrap().to_string(),
+        super::host_tools::KNOWN_DIGEST
+    );
+}
+
+#[test]
+fn gate_i_redirect_without_location() {
+    let reply = super::redirects::parse_headers("HTTP/2 302\r\ncontent-length: 0\r\n\r\n").unwrap();
+    assert_eq!(reply.status, 302);
+    assert_eq!(reply.location, None);
+    assert_eq!(reply.length, Some(0));
+}
+
+#[test]
+fn gate_i_redirect_relative_location() {
+    let reply =
+        super::redirects::parse_headers("HTTP/1.1 302 Found\r\nLocation: ../blob\r\n\r\n").unwrap();
+    assert_eq!(reply.location, Some("../blob"));
+    let next = "https://snapshot.debian.org/blob";
+    assert_eq!(
+        super::redirects::redirect_action("snapshot.debian.org", next, 0),
+        Ok("follow"),
+    );
+}
+
+#[test]
+fn gate_i_redirect_scheme_downgrade() {
+    assert_eq!(
+        super::redirects::redirect_action(
+            "snapshot.debian.org",
+            "http://snapshot.debian.org/blob",
+            0
+        ),
+        Ok("scheme_change"),
+    );
+}
+
+#[test]
+fn gate_i_redirect_host_change() {
+    assert_eq!(
+        super::redirects::redirect_action("snapshot.debian.org", "https://other.example/blob", 0),
+        Ok("host_change"),
+    );
+}
+
+#[test]
+fn gate_i_redirect_more_than_five_hops() {
+    let next = "https://snapshot.debian.org/blob";
+    assert_eq!(
+        super::redirects::redirect_action("snapshot.debian.org", next, 4),
+        Ok("follow")
+    );
+    assert_eq!(
+        super::redirects::redirect_action("snapshot.debian.org", next, 5),
+        Ok("hop_limit")
+    );
 }

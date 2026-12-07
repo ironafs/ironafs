@@ -5,9 +5,12 @@
 
 mod evidence;
 mod host;
+mod host_tools;
+mod identity;
 mod installer;
 mod quota;
 mod readback;
+mod redirects;
 mod sha256;
 mod tests;
 
@@ -122,6 +125,7 @@ struct Trace<R> {
     output: Evidence,
     handoff: Option<PathBuf>,
     pulls: usize,
+    image_measure: Option<identity::ImageMeasure>,
     observations: Vec<Observation>,
 }
 
@@ -407,17 +411,11 @@ fn prepare<R: Run>(
             .join("../..")
             .as_path(),
     )?;
-    let manifest = definition
-        .image
-        .platforms
-        .iter()
-        .find(|(platform, _)| *platform == arch)
-        .map(|(_, digest)| *digest)
-        .ok_or_else(|| missing("pinned manifest"))?;
-    let reference = format!("{}@sha256:{manifest}", definition.image.repository);
-    run.note("input_manifest", &reference)?;
-    let pins = pin::resolve_arch(run, &definition, dir, state, arch)?;
+    let reference = identity::begin(run, &definition, arch, &dir.root)?;
+    let pins = pin::resolve_arch(run, &definition, dir, state, arch);
     let builder = format!("ironafs-cell-{}-pin-{}", dir.id, arch.debian());
+    identity::note_acquisition(run, "cold", &reference, &builder)?;
+    let pins = pins?;
     let base = Base::inspect(run, &reference, arch)?;
     run.observe(
         "cold_pull",
@@ -468,7 +466,9 @@ fn prepare<R: Run>(
     let definition = definition::parse(&derived).map_err(Failure::Definition)?;
     host::guard(handoff, owner)?;
     let acquisition = format!("ironafs-cell-{}-builder", dir.id);
-    let checked = install::acquire(run, &definition, arch, dir, state, &acquisition)?;
+    let checked = install::acquire(run, &definition, arch, dir, state, &acquisition);
+    identity::note_acquisition(run, "warm", &reference, &acquisition)?;
+    let checked = checked?;
     run.observe(
         "warm_inspect",
         if run.pulls == 1 {

@@ -538,16 +538,146 @@ fn oci_index_platform(
     Ok(matches.then_some(basis))
 }
 
-pub(super) fn image_save<R: Run>(
+fn evidence_json(entries: &BTreeMap<String, Entry>, name: &str) -> identity::Field<json::Value> {
+    let entry = entries.get(name).ok_or("missing")?;
+    if entry.kind != b'0' {
+        return Err("malformed");
+    }
+    let text = std::str::from_utf8(&entry.bytes).map_err(|_| "malformed")?;
+    identity::unique_json(text)
+}
+
+fn evidence_digest(value: &json::Value) -> identity::Field<Digest> {
+    identity::string(value, "digest")?;
+    descriptor_digest(value).ok_or("malformed")
+}
+
+fn evidence_size(value: &json::Value) -> identity::Field<u64> {
+    match identity::member(value, "size")? {
+        json::Value::Number(size) => size.parse().map_err(|_| "malformed"),
+        _ => Err("malformed"),
+    }
+}
+
+fn note_save_identity(
+    image: &identity::ImageMeasure,
+    output: &mut Evidence,
+    saved: identity::Field<&Inventory>,
+) -> Result<(), Failure> {
+    let index = saved.and_then(|saved| evidence_json(&saved.entries, "index.json"));
+    let descriptor = index
+        .as_ref()
+        .map_err(|&error| error)
+        .and_then(identity::saved_descriptor);
+    let digest = descriptor.and_then(evidence_digest);
+    let size = descriptor.and_then(evidence_size);
+    let platform = descriptor.and_then(identity::descriptor_platform);
+    let manifest_blob =
+        digest.and_then(|digest| oci_blob(&saved?.entries, digest).ok_or("missing"));
+    let manifest =
+        digest.and_then(|digest| evidence_json(&saved?.entries, &format!("{OCI_BLOBS}{digest}")));
+    let config = manifest
+        .as_ref()
+        .map_err(|&error| error)
+        .and_then(|value| identity::member(value, "config"));
+    let config_digest = config.and_then(evidence_digest);
+    let config_size = config.and_then(evidence_size);
+    let config_blob =
+        config_digest.and_then(|digest| oci_blob(&saved?.entries, digest).ok_or("missing"));
+    let docker_manifest = saved.and_then(|saved| evidence_json(&saved.entries, "manifest.json"));
+    let docker_config = docker_manifest
+        .as_ref()
+        .map_err(|&error| error)
+        .and_then(|value| match value.as_array() {
+            Some([row]) => identity::string(row, "Config"),
+            Some([]) => Err("missing"),
+            _ => Err("malformed"),
+        })
+        .and_then(|path| identity::config_member_digest(path).map(|_| path));
+
+    let hash = |blob: identity::Field<&Entry>| {
+        let blob = blob?;
+        image.hash.as_ref().ok_or("missing")?.hash(&blob.bytes)
+    };
+    let size_matches = |blob: identity::Field<&Entry>, expected: identity::Field<u64>| {
+        Ok(u64::try_from(blob?.bytes.len()).map_err(|_| "malformed")? == expected?)
+    };
+    let manifest_hash = hash(manifest_blob);
+    let config_hash = hash(config_blob);
+    // Config pins must come from independent distribution evidence. Preserve
+    // field errors even while that input is unavailable.
+    let pinned_config = |_: Digest| -> identity::Field<bool> { Err("missing") };
+
+    image.note(output, "saved_descriptor_digest", digest)?;
+    image.note(output, "saved_descriptor_size", size)?;
+    image.note(output, "saved_descriptor_platform", platform)?;
+    image.note(
+        output,
+        "saved_descriptor_matches_pin",
+        digest.map(|digest| digest == image.manifest),
+    )?;
+    image.note(
+        output,
+        "saved_descriptor_size_matches_blob",
+        size_matches(manifest_blob, size),
+    )?;
+    image.note(output, "saved_manifest_blob_digest", manifest_hash)?;
+    image.note(
+        output,
+        "saved_manifest_blob_matches_descriptor",
+        manifest_hash.and_then(|hash| Ok(hash == digest?)),
+    )?;
+    image.note(
+        output,
+        "saved_manifest_blob_matches_pin",
+        manifest_hash.map(|hash| hash == image.manifest),
+    )?;
+    image.note(output, "saved_manifest_config_digest", config_digest)?;
+    image.note(
+        output,
+        "saved_manifest_config_matches_pin",
+        config_digest.and_then(pinned_config),
+    )?;
+    image.note(output, "saved_config_size", config_size)?;
+    image.note(
+        output,
+        "saved_config_size_matches_blob",
+        size_matches(config_blob, config_size),
+    )?;
+    image.note(output, "saved_config_blob_digest", config_hash)?;
+    image.note(
+        output,
+        "saved_config_blob_matches_manifest",
+        config_hash.and_then(|hash| Ok(hash == config_digest?)),
+    )?;
+    image.note(
+        output,
+        "saved_config_blob_matches_pin",
+        config_hash.and_then(pinned_config),
+    )?;
+    image.note(output, "docker_config_member", docker_config)?;
+    image.note(
+        output,
+        "docker_config_matches_saved_manifest",
+        docker_config.and_then(|path| Ok(identity::config_matches(path, config_digest?))),
+    )?;
+    image.note(
+        output,
+        "docker_config_matches_pin",
+        docker_config
+            .and_then(identity::config_member_digest)
+            .and_then(pinned_config),
+    )
+}
+
+fn save_inventory<R: Run>(
     run: &mut Trace<R>,
-    base: &Base,
-    arch: Arch,
-    verifier: &str,
+    image: &str,
     phase: &'static str,
-) -> Result<Observation, Failure> {
-    let id = base.id.strip_prefix("sha256:").unwrap_or(&base.id);
-    let step = Step::new(phase, ["image", "save", &base.id]);
-    let saved = stream(
+) -> Result<Inventory, Failure> {
+    let id = image.strip_prefix("sha256:").unwrap_or(image);
+    let step = Step::new(phase, ["image", "save", image]);
+    stream(
         run,
         &step,
         |path, size| {
@@ -561,7 +691,62 @@ pub(super) fn image_save<R: Run>(
                         .is_some())
         },
         |_| false,
-    )?;
+    )
+}
+
+fn measure_saved_identity<R: Run>(
+    run: &mut Trace<R>,
+    base_id: &str,
+    saved: &Result<Inventory, Failure>,
+) -> Result<(), Failure> {
+    let different_id = run
+        .image_measure
+        .as_ref()
+        .and_then(|image| {
+            image
+                .inspected_id
+                .as_ref()
+                .filter(|id| identity::launch_match(id, base_id) == Ok(false))
+        })
+        .cloned();
+    // Keep the isolation save by base ID, even if the later observational
+    // inspect selected a different image.
+    let additional = different_id
+        .as_ref()
+        .map(|id| save_inventory(run, id, "save separately observed image identity"));
+    if let Some(image) = &run.image_measure {
+        image.note(
+            &mut run.output,
+            "saved_image_id",
+            Ok(different_id.as_deref().unwrap_or(base_id)),
+        )?;
+        let inventory =
+            additional
+                .as_ref()
+                .unwrap_or(saved)
+                .as_ref()
+                .map_err(|error| match error {
+                    Failure::Io { .. }
+                    | Failure::OutputLimit { .. }
+                    | Failure::UnexpectedOutput { .. } => "malformed",
+                    _ => "missing",
+                });
+        note_save_identity(image, &mut run.output, inventory)?;
+    }
+    Ok(())
+}
+
+pub(super) fn image_save<R: Run>(
+    run: &mut Trace<R>,
+    base: &Base,
+    arch: Arch,
+    verifier: &str,
+    phase: &'static str,
+) -> Result<Observation, Failure> {
+    let id = base.id.strip_prefix("sha256:").unwrap_or(&base.id);
+    let saved = save_inventory(run, &base.id, phase);
+    measure_saved_identity(run, &base.id, &saved)?;
+    let saved = saved?;
     if saved.entries.contains_key("oci-layout") {
         run.note("image_save_form", "oci with Docker manifest")?;
     } else if saved.entries.contains_key("manifest.json") {

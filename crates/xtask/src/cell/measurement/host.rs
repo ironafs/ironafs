@@ -125,11 +125,20 @@ pub(super) fn engine_info<R: Run>(run: &mut Trace<R>, dry: bool) -> Result<(), F
             "{{.Client.Version}} {{if .Server}}{{.Server.Version}}{{else}}{{.Client.Version}}{{end}}"
         }
     };
-    command_metadata(
+    let versions = command_metadata(
         run,
         &Step::new("engine versions", ["version", "--format", format]),
         &["client_version", "server_version"],
-    )?;
+    );
+    if let Err(error) = versions {
+        let label = match error {
+            Failure::OutputLimit { .. } | Failure::UnexpectedOutput { .. } => "malformed",
+            _ => "missing",
+        };
+        run.note("client_version", label)?;
+        run.note("server_version", label)?;
+        return Err(error);
+    }
     if dry {
         return Err(missing("dry run: disposable engine operations skipped"));
     }
@@ -291,10 +300,30 @@ pub(super) fn measure(
         output,
         handoff: None,
         pulls: 0,
+        image_measure: None,
         observations: Vec::new(),
     };
     run.note("engine", engine.program())?;
-    let result = engine_info(&mut run, dry).and_then(|()| {
+    let metadata = engine_info(&mut run, dry);
+    if !dry {
+        let store = if engine == Engine::Docker {
+            identity::engine_output(
+                &mut run,
+                Step::new(
+                    "measure engine store identity",
+                    [
+                        "info",
+                        "--format",
+                        r#"{"Driver":{{json .Driver}},"DriverStatus":{{json .DriverStatus}}}"#,
+                    ],
+                ),
+            )
+        } else {
+            Err("missing")
+        };
+        identity::note_store(&mut run.output, store.as_deref().map_err(|&error| error))?;
+    }
+    let result = metadata.and_then(|()| {
         let arch = native_arch().ok_or_else(|| missing("native pinned platform"))?;
         run.note("engine_venue", "local Linux, native platform requested")?;
         full_run(&mut run, &scratch, uid.trim(), arch)
