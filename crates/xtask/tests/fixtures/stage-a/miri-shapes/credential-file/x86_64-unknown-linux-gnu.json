@@ -1,0 +1,1 @@
+{"error":"error: unsupported operation: `open` not available when isolation is enabled","fixture_frame":"zzz_stage_a_miri::zzz_measure","observe_frame":"zzz_stage_a_miri::observe","open_frame":"std::fs::File::open::<&str>","site":"at crates/ironafs-os/src/zzz_stage_a_miri.rs:35:11","terminal":"error: aborting due to 1 previous error"}
