@@ -5,8 +5,9 @@
 
 use super::*;
 
-const LIMITS: &str = r#"awk -v path="$1" '$5 == path {print $3, $6, $(NF-2), $NF}' /proc/self/mountinfo
-stat -f -c '%S %b %c' "$1"
+pub(super) const LIMITS: &str = r#"awk -v path="$1" '$5 == path {print $3, $6, $(NF-2), $NF}' /proc/self/mountinfo
+stat -f -c '%S %b %c' "$1" || exit "$?"
+stat -c '%u %g %a' "$1" || :
 "#;
 
 // Two indexes are individually below the file ceiling. copy: forces real list writes
@@ -15,10 +16,11 @@ const APT_FIXTURE: &str = r#"set -eu
 work=$1
 rows=$2
 pressure=$3
+count=${4:-2}
 mkdir -p "$work"/lists "$work"/archives "$work"/tmp "$work"/log
 mkdir -p /run/ironafs-quota/a /run/ironafs-quota/b
 fixture=/run/ironafs-quota
-for repo in a b; do
+for repo in a $(if [ "$count" = 2 ]; then printf b; fi); do
     awk -v rows="$rows" -v repo="$repo" 'BEGIN {
         for (n=0; n<rows; n++) {
             printf "Package: measure-%s-%04d\nVersion: 1\nArchitecture: all\nFilename: pool/unused.deb\nSize: 1\nDescription: local aggregate quota measurement fixture %04d\n\n", repo, n, n
@@ -28,7 +30,7 @@ for repo in a b; do
     printf 'deb [trusted=yes] copy:%s/%s ./\n' "$fixture" "$repo"
 done > "$work/sources.list"
 wc -c < "$fixture/a/Packages"
-wc -c < "$fixture/b/Packages"
+if [ "$count" = 2 ]; then wc -c < "$fixture/b/Packages"; else printf '0\n'; fi
 : > "$work/auth.conf"
 : > "$work/extended_states"
 mkdir "$work/conf.d" "$work/empty" "$work/pressure"
@@ -103,6 +105,88 @@ stat -f -c 'free_blocks=%f free_inodes=%d' "$work"
 exit "$status"
 "#;
 
+struct Mount<'a> {
+    device: &'a str,
+    flags: &'a str,
+    options: &'a str,
+    block_size: &'a str,
+    capacity: Option<u64>,
+    inodes: Option<u32>,
+    root: Option<[&'a str; 3]>,
+}
+
+fn read_mount(text: &str) -> Result<Mount<'_>, &'static str> {
+    let fields: Vec<_> = text.split_ascii_whitespace().collect();
+    let [
+        device,
+        flags,
+        "tmpfs",
+        options,
+        block_size,
+        blocks,
+        inodes,
+        root @ ..,
+    ] = fields.as_slice()
+    else {
+        return Err("malformed");
+    };
+    let capacity = block_size
+        .parse::<u64>()
+        .ok()
+        .zip(blocks.parse::<u64>().ok())
+        .and_then(|(size, blocks)| size.checked_mul(blocks));
+    if !device
+        .split_once(':')
+        .is_some_and(|(a, b)| a.parse::<u32>().is_ok() && b.parse::<u32>().is_ok())
+        || !flags.split(',').any(|flag| flag == "rw")
+        || options.split(',').any(|flag| {
+            !flag
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"=_-".contains(&b))
+        })
+    {
+        return Err("malformed");
+    }
+    Ok(Mount {
+        device,
+        flags,
+        options,
+        block_size,
+        capacity,
+        inodes: inodes.parse().ok(),
+        root: match root {
+            [uid, gid, mode] => Some([uid, gid, mode]),
+            _ => None,
+        },
+    })
+}
+
+pub(super) fn mount_fields(text: &str, kib: u32, inodes: u32) -> Result<String, &'static str> {
+    let mount = read_mount(text)?;
+    if mount.capacity != Some(u64::from(kib) * 1024)
+        || mount.inodes != Some(inodes)
+        || mount.root != Some(["0", "0", "755"])
+        || ["nosuid", "nodev", "noexec"]
+            .iter()
+            .any(|expected| !mount.flags.split(',').any(|flag| flag == *expected))
+    {
+        return Err("malformed");
+    }
+    let swap = if mount.options.split(',').any(|flag| flag == "noswap") {
+        "disabled"
+    } else {
+        "unverified"
+    };
+    Ok(format!(
+        "device={} options={} block_size={} size_kib={kib} inodes={inodes} uid=0 gid=0 mode=0755 swap={swap}",
+        mount.device, mount.options, mount.block_size
+    ))
+}
+
+pub(super) fn mount_arg(kib: u32, inodes: u32) -> String {
+    format!("{WORK}:rw,nosuid,nodev,noexec,size={kib}k,nr_inodes={inodes},uid=0,gid=0,mode=0755")
+}
+
 struct Quota {
     case: &'static str,
     kib: u32,
@@ -120,10 +204,7 @@ impl Quota {
         base: &str,
     ) -> Result<Observation, Failure> {
         let name = format!("ironafs-cell-{}-quota-{}", dir.id, self.case);
-        let mount = format!(
-            "{WORK}:rw,nosuid,nodev,noexec,size={}k,nr_inodes={}",
-            self.kib, self.inodes
-        );
+        let mount = mount_arg(self.kib, self.inodes);
         state.record(dir, Object::Container(name.clone()))?;
         run_step(
             run,
@@ -152,38 +233,27 @@ impl Quota {
                 &["sh", "-c", LIMITS, "sh", WORK],
             ),
         )?;
-        let fields: Vec<_> = output.split_ascii_whitespace().collect();
-        let [device, flags, "tmpfs", options, block_size, blocks, inodes] = fields.as_slice()
-        else {
-            return Err(missing("tmpfs mount identity and limits"));
-        };
-        let capacity = block_size
-            .parse::<u64>()
-            .ok()
-            .zip(blocks.parse::<u64>().ok())
-            .and_then(|(size, blocks)| size.checked_mul(blocks));
-        if !device
-            .split_once(':')
-            .is_some_and(|(a, b)| a.parse::<u32>().is_ok() && b.parse::<u32>().is_ok())
-            || !flags.split(',').any(|flag| flag == "rw")
-            || options.split(',').any(|flag| {
-                !flag
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"=_-".contains(&b))
-            })
-        {
-            return Err(missing("tmpfs mount flags"));
-        }
+        let checked =
+            read_mount(&output).map_err(|_| missing("tmpfs mount identity and limits"))?;
+        let Mount {
+            capacity,
+            inodes,
+            device,
+            options,
+            ..
+        } = checked;
         run.note("tmpfs_limits", format_args!(
-            "{} size_kib={} nr_inodes={} effective_bytes={capacity:?} effective_inodes={:?} device={device} options={options}",
-            self.case, self.kib, self.inodes, inodes.parse::<u32>().ok(),
+            "{} size_kib={} nr_inodes={} effective_bytes={capacity:?} effective_inodes={inodes:?} device={device} options={options}",
+            self.case, self.kib, self.inodes,
         ))?;
-        if capacity != Some(u64::from(self.kib) * 1024)
-            || inodes.parse::<u32>().ok() != Some(self.inodes)
-        {
+        if capacity != Some(u64::from(self.kib) * 1024) || inodes != Some(self.inodes) {
             return Ok(Observation::Reject);
         }
 
+        let count = if self.case == "one_index" { "1" } else { "2" };
+        if count == "1" && mount_fields(&output, self.kib, self.inodes).is_err() {
+            return Ok(Observation::Missing);
+        }
         let step = exec(
             &name,
             "measure real apt update",
@@ -195,10 +265,16 @@ impl Quota {
                 WORK,
                 self.rows,
                 self.pressure,
+                count,
             ],
         );
         let ran = run.run(&step)?;
         let (result, fields) = quota_result(&ran, self.pressure);
+        let result = if count == "1" {
+            one_index_result(&ran)
+        } else {
+            result
+        };
         if let Some(fields) = fields {
             run.note("tmpfs_update", format_args!("{} {fields}", self.case))?;
         }
@@ -319,4 +395,82 @@ pub(super) fn measure<R: Run>(
         Decision::Reject => Observation::Reject,
         Decision::Inconclusive => Observation::Missing,
     })
+}
+pub(super) fn one_index_result(ran: &Ran) -> Observation {
+    if ran.stdout.starts_with(b"96200\n0\n") {
+        quota_result(ran, "none").0
+    } else {
+        Observation::Missing
+    }
+}
+
+pub(super) fn one_index<R: Run>(
+    run: &mut Trace<R>,
+    dir: &RunDir,
+    state: &mut State<files::Disk>,
+    base: &str,
+) -> Result<Observation, Failure> {
+    Quota {
+        case: "one_index",
+        kib: 128,
+        inodes: 128,
+        rows: "650",
+        pressure: "none",
+    }
+    .observe(run, dir, state, base)
+}
+
+pub(super) fn file_limit_result(ran: &Ran) -> Observation {
+    if !ran.success {
+        return Observation::Missing;
+    }
+    match std::str::from_utf8(&ran.stdout).map(str::trim) {
+        Ok("131072 153 131072") => Observation::Pass,
+        Ok(row) if row.starts_with("131072 0 ") => Observation::Reject,
+        _ => Observation::Missing,
+    }
+}
+
+pub(super) fn measure_file_limit<R: Run>(
+    run: &mut Trace<R>,
+    name: &str,
+    label: &str,
+) -> Result<(), Failure> {
+    let step = exec(
+        name,
+        "measure single file quota ceiling",
+        &[
+            "sh",
+            "-c",
+            r#"set -eu
+file="$1/tmp/individual-file"
+trap 'rm -f -- "$file"' EXIT
+dd if=/dev/zero of="$file" bs=131072 count=1 status=none
+test "$(stat -c %s "$file")" -eq 131072
+status=0
+prlimit --fsize=131072 dd if=/dev/zero of="$file" bs=1 count=1 oflag=append conv=notrunc status=none || status=$?
+printf '131072 %s %s\n' "$status" "$(stat -c %s "$file")"
+"#,
+            "sh",
+            WORK,
+        ],
+    );
+    let result = run.run(&step);
+    let found = result
+        .as_ref()
+        .map_or(Observation::Missing, file_limit_result);
+    let row = result
+        .as_ref()
+        .ok()
+        .and_then(|ran| std::str::from_utf8(&ran.stdout).ok())
+        .map(str::trim)
+        .filter(|row| {
+            let fields: Vec<_> = row.split_ascii_whitespace().collect();
+            fields.len() == 3 && fields.iter().all(|field| field.parse::<u64>().is_ok())
+        })
+        .unwrap_or("missing");
+    run.note(
+        "tmpfs_boundary",
+        format_args!("{label} axis=individual_file limit_status_retained={row:?} result={found:?}"),
+    )
 }

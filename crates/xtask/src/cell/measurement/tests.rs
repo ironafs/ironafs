@@ -430,6 +430,7 @@ pub(super) fn trace_evidence<T>(
         handoff: None,
         pulls: 0,
         image_measure: None,
+        verified_release: None,
         observations: Vec::new(),
     };
     let result = test(&mut trace);
@@ -865,4 +866,345 @@ fn gate_i_redirect_more_than_five_hops() {
         super::redirects::redirect_action("snapshot.debian.org", next, 5),
         Ok("hop_limit")
     );
+}
+
+#[test]
+fn quota_round_signed_routes_use_the_planned_compressed_digest() {
+    let release = format!(
+        "Codename: trixie\nAcquire-By-Hash: yes\nSHA256:\n {IDENTITY_MANIFEST} 20 main/binary-amd64/Packages.xz\n {IDENTITY_INDEX} 30 main/binary-amd64/Packages.gz\n"
+    );
+    let root = "https://snapshot.debian.org/archive/debian/20261120T023438Z";
+    let path = format!("{root}/dists/trixie/main/binary-amd64/Packages.gz");
+    let plan = format!("'{path}' lists 0 :\n");
+    let selected =
+        super::redirects::index_routes(&release, root, "trixie", "main/binary-amd64", &plan)
+            .unwrap();
+    assert_eq!(
+        selected,
+        (
+            "gz",
+            path,
+            Some(format!(
+                "{root}/dists/trixie/main/binary-amd64/by-hash/SHA256/{IDENTITY_INDEX}"
+            ))
+        )
+    );
+}
+
+#[test]
+fn quota_round_signed_routes_report_absent_and_refuse_ambiguous_by_hash() {
+    let release = format!(
+        "Codename: trixie\nSHA256:\n {IDENTITY_MANIFEST} 20 main/binary-amd64/Packages.xz\n"
+    );
+    let select = |text: &str| {
+        super::redirects::index_routes(
+            text,
+            "https://snapshot.debian.org/a",
+            "trixie",
+            "main/binary-amd64",
+            "",
+        )
+    };
+    let (compression, _, by_hash) = select(&release).unwrap();
+    assert_eq!((compression, by_hash), ("xz", None));
+    assert_eq!(
+        select(&format!(
+            "Acquire-By-Hash: yes\nAcquire-By-Hash: no\n{release}"
+        )),
+        Err("malformed")
+    );
+    assert_eq!(
+        select(&format!(
+            "{release} {IDENTITY_MANIFEST} 20 main/binary-amd64/Packages.xz\n"
+        )),
+        Err("malformed")
+    );
+}
+
+#[test]
+fn quota_round_host_pipes_are_drained_while_stdin_is_written() {
+    if !Path::new("/usr/bin/perl").is_file() {
+        return;
+    }
+    let mut command = crate::Command::new("/usr/bin/perl");
+    command.env_clear().args([
+        "-e",
+        r#"
+        alarm 2;
+        print "a" x 131072;
+        close STDOUT;
+        my $n = 0; while (read(STDIN, my $b, 16384)) { $n += length($b); }
+        exit($n == 131072 ? 0 : 1);
+    "#,
+    ]);
+    let input = vec![0; 131_072];
+    let (status, stdout) =
+        super::host_tools::bounded_output(&mut command, Some(&input), input.len()).unwrap();
+    assert_eq!(status, Some(0));
+    assert_eq!(stdout, vec![b'a'; input.len()]);
+}
+
+#[test]
+fn quota_round_mount_requires_root_identity_and_exact_capacity() {
+    let mount =
+        "0:55 rw,nosuid,nodev,noexec tmpfs rw,size=128k,nr_inodes=128\n4096 32 128\n0 0 755\n";
+    assert!(super::quota::mount_fields(mount, 128, 128).is_ok());
+    assert!(super::quota::mount_fields(&mount.replace("0 0 755", "0 1 755"), 128, 128).is_err());
+    assert!(super::quota::mount_fields(&mount.replace("4096 32", "4096 31"), 128, 128).is_err());
+    assert!(super::quota::mount_fields(&mount.replace("noexec", "exec"), 128, 128).is_err());
+}
+
+#[test]
+fn quota_round_one_index_requires_the_same_large_fixture_and_success() {
+    let output = b"96200\n0\nboundary=none\napt=0\nspill=no\nfree_blocks=3 free_inodes=20\n";
+    assert_eq!(
+        super::quota::one_index_result(&ok(output)),
+        Observation::Pass
+    );
+    let output = b"96200\n1776\nboundary=none\napt=0\nspill=no\nfree_blocks=3 free_inodes=20\n";
+    assert_eq!(
+        super::quota::one_index_result(&ok(output)),
+        Observation::Missing
+    );
+}
+
+#[test]
+fn quota_round_samples_track_separate_peaks_and_refuse_impossible_counters() {
+    let input = "sample baseline 100 4096 32 31 128 125\nsample update 200 4096 32 8 128 121\nsample update 300 4096 32 10 128 118\nsample terminal 400 4096 32 12 128 120\n";
+    let peak = super::quota_evidence::samples(input).unwrap();
+    assert_eq!((peak.bytes.bytes, peak.bytes.ms), (98_304, 200));
+    assert_eq!((peak.inodes.inodes, peak.inodes.ms), (10, 300));
+    assert!(super::quota_evidence::samples(&input.replace("32 31", "32 33")).is_err());
+    assert!(super::quota_evidence::samples(&input.replace("terminal", "update")).is_err());
+}
+
+#[test]
+fn quota_round_apt_fetches_report_attempt_outcome_and_materialized_size() {
+    let trace = " -> https:601 Configuration%0aConfig-Item: private=value%0a\n -> https:600 URI Acquire%0aURI: https://snapshot.debian.org/a/InRelease%0aFilename: /work/lists/partial/release%0a\n <- https:201 URI Done%0aURI: https://snapshot.debian.org/a/InRelease%0aSize: 321%0aFilename: /work/lists/partial/release%0a\n";
+    let events = super::quota_evidence::fetches(trace, "https://snapshot.debian.org/a").unwrap();
+    assert_eq!(events.len(), 2);
+    let [request, response] = events.as_slice() else {
+        panic!("missing events")
+    };
+    assert_eq!((request.path, request.event), ("/InRelease", "attempt"));
+    assert_eq!((response.event, response.bytes), ("done", Some(321)));
+    let encoded = trace
+        .replace("600 URI Acquire", "600%20URI%20Acquire")
+        .replace("201 URI Done", "201%20URI%20Done")
+        .replace("URI: ", "URI:%20")
+        .replace("Size: ", "Size:%20")
+        .replace("Filename: ", "Filename:%20");
+    assert_eq!(
+        super::quota_evidence::fetches(&encoded, "https://snapshot.debian.org/a")
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        super::quota_evidence::fetches(
+            &trace.replace("/InRelease", "/InRelease?private=secret"),
+            "https://snapshot.debian.org/a"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn quota_round_boundary_needs_apt_status_capacity_and_no_downstream_use() {
+    use super::quota_evidence::{
+        Expected::{Exhaustion, Fit},
+        boundary_result,
+    };
+    assert_eq!(
+        boundary_result(Exhaustion, Some(100), true, false, true),
+        Observation::Pass
+    );
+    assert_eq!(
+        boundary_result(Exhaustion, Some(100), true, true, true),
+        Observation::Reject
+    );
+    assert_eq!(
+        boundary_result(Exhaustion, Some(0), true, false, true),
+        Observation::Reject
+    );
+    assert_eq!(
+        boundary_result(Exhaustion, Some(100), true, false, false),
+        Observation::Missing
+    );
+    assert_eq!(
+        boundary_result(Fit, Some(0), false, true, false),
+        Observation::Pass
+    );
+}
+
+#[test]
+fn quota_round_capacity_brackets_leave_slack_on_the_other_axis() {
+    let [(bytes_pass, bytes_fail), (inodes_pass, inodes_fail)] =
+        super::quota_evidence::brackets(40 * 1024 * 1024, 23, 4096).unwrap();
+    assert!(bytes_pass.0 > 40 * 1024 && bytes_fail.0 < 40 * 1024);
+    assert_eq!((bytes_pass.1, bytes_fail.1), (8192, 8192));
+    assert!(inodes_pass.1 > 23 && inodes_fail.1 < 23);
+    assert_eq!((inodes_pass.0, inodes_fail.0), (512 * 1024, 512 * 1024));
+    assert!(super::quota_evidence::brackets(0, 0, 4096).is_none());
+    let [large_pages, _] = super::quota_evidence::brackets(40 * 1024 * 1024, 23, 65536).unwrap();
+    assert_eq!((large_pages.0.0 % 64, large_pages.1.0 % 64), (0, 0));
+}
+
+#[test]
+fn quota_round_policy_keeps_the_native_index_and_work_paths() {
+    let definition = super::definition::parse(include_str!("../../../cell/pins.txt")).unwrap();
+    let (config, source) = super::quota_policy::policy(&definition, super::Arch::Arm64);
+    for setting in [
+        "Check-Valid-Until",
+        "Debug::pkgAcquire::Worker",
+        "Dir::Etc::netrc",
+        "Dir::State::lists",
+        "APT::Update::Error-Mode",
+        "Acquire::PDiffs",
+    ] {
+        assert!(config.contains(setting), "{setting}");
+    }
+    assert!(
+        source.contains("Architectures: arm64\nArchitectures-Remove: all\nTargets: Packages\n")
+    );
+    assert!(source.contains("Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg"));
+}
+
+#[test]
+fn quota_round_extra_worker_settings_exclude_unapproved_keys() {
+    let text = " -> https:601 Configuration%0aConfig-Item: APT::Update::Error-Mode=any%0aConfig-Item: Acquire::PDiffs=false%0aConfig-Item: Acquire::https::proxy=private%0a";
+    let found = super::quota_evidence::effective_settings(text).unwrap();
+    assert!(found.contains(&("APT::Update::Error-Mode", "any")));
+    assert!(found.contains(&("Acquire::PDiffs", "false")));
+    assert!(!found.iter().any(|(_, value)| *value == "private"));
+    let encoded = text
+        .replace("601 Configuration", "601%20Configuration")
+        .replace("Config-Item: ", "Config-Item:%20");
+    assert_eq!(
+        super::quota_evidence::effective_settings(&encoded).unwrap(),
+        found
+    );
+    assert!(
+        super::quota_evidence::effective_settings(
+            &text.replace("false%0a", "false%0aConfig-Item: Acquire::PDiffs=true%0a")
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn quota_round_extra_trace_keeps_refused_work_and_crossing_paths() {
+    let trace = r#"[pid 42] rename("/ironafs-cell-work/lists/partial/x", "/var/lib/apt/lists/x") = -1 ENOSPC (No space left on device)"#;
+    assert_eq!(
+        super::quota_evidence::trace_event(trace),
+        Some((
+            "rename",
+            "outside_or_crossing",
+            vec!["/ironafs-cell-work/lists/partial/x", "/var/lib/apt/lists/x"],
+            "enospc"
+        ))
+    );
+    assert_eq!(
+        super::quota_evidence::trace_event(
+            r#"openat(AT_FDCWD, "/etc/passwd", O_RDONLY) = 3</etc/passwd>"#
+        ),
+        None
+    );
+}
+
+#[test]
+fn quota_round_extra_file_limit_requires_signal_and_exact_retained_size() {
+    assert_eq!(
+        super::quota::file_limit_result(&ok(b"131072 1 131072\n")),
+        Observation::Missing
+    );
+    assert_eq!(
+        super::quota::file_limit_result(&ok(b"131072 153 131072\n")),
+        Observation::Pass
+    );
+    assert_eq!(
+        super::quota::file_limit_result(&ok(b"131072 0 131073\n")),
+        Observation::Reject
+    );
+}
+
+#[test]
+fn quota_round_extra_transfer_counters_refuse_duplicate_or_backward_rows() {
+    use super::quota_evidence::counter_delta;
+    assert_eq!(
+        counter_delta(
+            "net setup 123\nnet terminal 446\n",
+            "net",
+            "setup",
+            "terminal"
+        ),
+        Some(323)
+    );
+    assert_eq!(
+        counter_delta(
+            "net setup 123\nnet setup 100\nnet terminal 446\n",
+            "net",
+            "setup",
+            "terminal"
+        ),
+        None
+    );
+    assert_eq!(
+        counter_delta(
+            "net setup 123\nnet terminal 122\n",
+            "net",
+            "setup",
+            "terminal"
+        ),
+        None
+    );
+}
+
+#[test]
+fn quota_round_extra_brackets_refuse_out_of_range_counters() {
+    assert!(super::quota_evidence::brackets(40 * 1024 * 1024, u64::from(u32::MAX), 4096).is_none());
+    assert!(super::quota_evidence::brackets(u64::from(u32::MAX) * 1024, 23, 4096).is_none());
+}
+
+#[test]
+fn quota_round_extra_uptime_uses_monotonic_seconds() {
+    assert_eq!(
+        super::quota_evidence::uptime_seconds("123.45 999.88\n"),
+        Some(123)
+    );
+    assert_eq!(
+        super::quota_evidence::uptime_seconds("123.bad 999.88\n"),
+        None
+    );
+}
+
+#[test]
+fn quota_round_extra_verifier_monitor_preserves_signers() {
+    let text = b"0123456789ABCDEF\nquota_verify_sample baseline 100 4096 32 8 128 121\nquota_verify_sample terminal 110 4096 32 7 128 121\n";
+    let (signers, observations) = super::quota_evidence::verifier_samples(text);
+    assert_eq!(signers, b"0123456789ABCDEF\n");
+    assert_eq!(observations.unwrap().bytes.bytes, 102_400);
+}
+
+#[test]
+fn quota_round_extra_allowlist_requires_the_signed_index_path_or_digest() {
+    let release = format!(
+        "Codename: trixie\nSHA256:\n {IDENTITY_MANIFEST} 20 main/binary-amd64/Packages.xz\n"
+    );
+    let check = |name: &str| {
+        super::quota_evidence::package_compression(
+            release.as_bytes(),
+            "trixie",
+            "main/binary-amd64",
+            name,
+        )
+    };
+    assert_eq!(check("Packages.xz"), Some("xz"));
+    assert_eq!(
+        check(&format!("by-hash/SHA256/{IDENTITY_MANIFEST}")),
+        Some("xz")
+    );
+    assert_eq!(check(&format!("by-hash/SHA256/{IDENTITY_INDEX}")), None);
+    assert_eq!(check("Packages.gz"), None);
+    assert_eq!(check("Packages.xz.attestation"), None);
 }

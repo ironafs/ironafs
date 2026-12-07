@@ -65,17 +65,12 @@ pub(super) fn engine_output(run: &mut impl Run, step: Step) -> Field<String> {
         limit: IDENTITY_LIMIT,
         ..step
     };
-    let ran = run.run(&step).map_err(|error| match error {
-        Failure::OutputLimit { .. } => "malformed",
+    crate::cell::runtime::checked_output(run, &step).map_err(|error| match error {
+        Failure::OutputLimit { .. } | Failure::Stderr { .. } | Failure::UnexpectedOutput { .. } => {
+            "malformed"
+        }
         _ => "missing",
-    })?;
-    if !ran.success {
-        return Err("missing");
-    }
-    if !ran.stderr.is_empty() {
-        return Err("malformed");
-    }
-    String::from_utf8(ran.stdout).map_err(|_| "malformed")
+    })
 }
 
 fn driver_status(value: &json::Value) -> Field<Vec<[&str; 2]>> {
@@ -254,7 +249,6 @@ pub(super) fn begin<R: Run>(
         hash,
         inspected_id: None,
     });
-    super::redirects::measure(&mut run.output, definition, arch)?;
     Ok(reference)
 }
 

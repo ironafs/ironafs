@@ -242,17 +242,138 @@ fn route(
     )
 }
 
-pub(super) fn measure(output: &mut Evidence, def: &Definition, arch: Arch) -> Result<(), Failure> {
+type IndexRoute = (&'static str, String, Option<String>);
+
+pub(super) const COMPRESSIONS: [&str; 6] = ["xz", "gz", "bz2", "lzma", "zst", "lz4"];
+
+fn planned_uri(line: &str) -> Option<&str> {
+    line.strip_prefix('\'')?
+        .split_once("' ")
+        .map(|(uri, _)| uri)
+}
+
+fn by_hash_setting(release: &str) -> Field<Option<bool>> {
+    let mut by_hash = None;
+    for (name, value) in release.lines().filter_map(|line| line.split_once(':')) {
+        if name.eq_ignore_ascii_case("Acquire-By-Hash") {
+            if by_hash.is_some() {
+                return Err("malformed");
+            }
+            by_hash = Some(match value.trim() {
+                "yes" => true,
+                "no" => false,
+                _ => return Err("malformed"),
+            });
+        }
+    }
+    Ok(by_hash)
+}
+
+pub(super) fn index_routes(
+    release: &str,
+    root: &str,
+    suite: &str,
+    directory: &str,
+    plan: &str,
+) -> Field<IndexRoute> {
+    use crate::cell::index::{IndexError, release_entry};
+
+    let by_hash = by_hash_setting(release)?;
+    let mut signed = Vec::new();
+    let base = format!("{root}/dists/{suite}/{directory}");
+    for compression in COMPRESSIONS {
+        let path = format!("{directory}/Packages.{compression}");
+        match release_entry(release.as_bytes(), suite, &path) {
+            Ok((_, digest)) => signed.push((
+                compression,
+                format!("{base}/Packages.{compression}"),
+                digest,
+            )),
+            Err(IndexError::ReleaseEntry { count: 0, .. }) => {}
+            Err(_) => return Err("malformed"),
+        }
+    }
+    let mut requested = plan.lines().filter_map(planned_uri);
+    let selected = requested.find_map(|uri| signed.iter().position(|(_, path, _)| path == uri));
+    let (compression, canonical, digest) = signed
+        .into_iter()
+        .nth(selected.unwrap_or(0))
+        .ok_or("missing")?;
+    let by_hash = by_hash
+        .unwrap_or(false)
+        .then(|| format!("{base}/by-hash/SHA256/{digest}"));
+    Ok((compression, canonical, by_hash))
+}
+
+pub(super) fn measure<R: Run>(
+    run: &mut Trace<R>,
+    def: &Definition,
+    arch: Arch,
+    builder: &str,
+) -> Result<(), Failure> {
     let root = def.snapshot.url();
     let suite = &def.snapshot.suite;
-    let component = &def.snapshot.component;
+    let directory = format!("{}/binary-{}", def.snapshot.component, arch.debian());
     let ordinary = def
         .packages
         .iter()
         .find(|pin| pin.arch == arch && pin.name == "openafs-client")
         .map(|pin| format!("{root}/{}", pin.filename));
     let curl = system_tool("curl");
-    output.note(
+    let plan = super::identity::engine_output(
+        run,
+        exec(
+            builder,
+            "plan original apt index URIs",
+            &["timeout", "5s", "apt-get", "--print-uris", "update"],
+        ),
+    );
+    let plan = plan.as_deref().unwrap_or("");
+    let release = run
+        .verified_release
+        .as_deref()
+        .ok_or("missing")
+        .and_then(|bytes| {
+            let mut hash = sha256::Sha256::new();
+            hash.update(bytes);
+            if hash.finish() != def.snapshot.release {
+                return Err("malformed");
+            }
+            std::str::from_utf8(bytes).map_err(|_| "malformed")
+        });
+    let index = release.and_then(|text| index_routes(text, &root, suite, &directory, plan));
+    let (canonical, by_hash) = match index {
+        Ok((compression, canonical, by_hash)) => {
+            let planned = plan
+                .lines()
+                .filter_map(planned_uri)
+                .any(|uri| uri == canonical);
+            let basis = if planned {
+                "apt_print_uris"
+            } else {
+                "signed_compression_preference"
+            };
+            let advertised = match release.and_then(by_hash_setting) {
+                Ok(Some(true)) => "yes",
+                Ok(Some(false)) => "no",
+                Ok(None) => "missing",
+                Err(error) => error,
+            };
+            run.note(
+                "redirect_index_selection",
+                format_args!(
+                    "arch={} compression={compression} basis={basis} acquire_by_hash={advertised}",
+                    arch.debian()
+                ),
+            )?;
+            (Ok(canonical), by_hash.ok_or("missing"))
+        }
+        Err(error) => {
+            run.note("redirect_index_selection", error)?;
+            (Err(error), Err(error))
+        }
+    };
+    run.note(
         "redirect_curl_path",
         curl.as_ref()
             .map_or_else(|| "missing".into(), |path| path.to_string_lossy()),
@@ -260,18 +381,11 @@ pub(super) fn measure(output: &mut Evidence, def: &Definition, arch: Arch) -> Re
     for (class, url) in [
         ("ca", Ok(format!("{root}/{}", def.ca.filename))),
         ("release", Ok(format!("{root}/dists/{suite}/InRelease"))),
-        (
-            // The checked index path is logical. APT can select a compressed
-            // representation or a by-hash URI during transport.
-            "packages_logical",
-            Ok(format!(
-                "{root}/dists/{suite}/{component}/binary-{}/Packages",
-                arch.debian()
-            )),
-        ),
+        ("packages_compressed", canonical),
+        ("packages_by_hash", by_hash),
         ("pool", ordinary.ok_or("missing")),
     ] {
-        route(output, class, url, curl.as_deref())?;
+        route(&mut run.output, class, url, curl.as_deref())?;
     }
     Ok(())
 }

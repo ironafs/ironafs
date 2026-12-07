@@ -301,6 +301,7 @@ pub(super) fn measure(
         handoff: None,
         pulls: 0,
         image_measure: None,
+        verified_release: None,
         observations: Vec::new(),
     };
     run.note("engine", engine.program())?;

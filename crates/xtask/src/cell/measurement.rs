@@ -9,6 +9,9 @@ mod host_tools;
 mod identity;
 mod installer;
 mod quota;
+mod quota_evidence;
+mod quota_policy;
+mod quota_snapshot;
 mod readback;
 mod redirects;
 mod sha256;
@@ -126,6 +129,7 @@ struct Trace<R> {
     handoff: Option<PathBuf>,
     pulls: usize,
     image_measure: Option<identity::ImageMeasure>,
+    verified_release: Option<Vec<u8>>,
     observations: Vec<Observation>,
 }
 
@@ -175,6 +179,13 @@ impl<R: Run> Run for Trace<R> {
         let result = self.run.run(step);
         if step.name == "pull image" && result.as_ref().is_ok_and(|ran| ran.success) {
             self.pulls += 1;
+        }
+        if step.name == "verify release" {
+            self.verified_release = result
+                .as_ref()
+                .ok()
+                .filter(|ran| ran.success && crate::cell::index::signers(&ran.stderr).is_ok())
+                .map(|ran| ran.stdout.clone());
         }
         self.command_result(step, &result)?;
         result
@@ -416,6 +427,7 @@ fn prepare<R: Run>(
     let builder = format!("ironafs-cell-{}-pin-{}", dir.id, arch.debian());
     identity::note_acquisition(run, "cold", &reference, &builder)?;
     let pins = pins?;
+    redirects::measure(run, &definition, arch, &builder)?;
     let base = Base::inspect(run, &reference, arch)?;
     run.observe(
         "cold_pull",
@@ -514,6 +526,12 @@ fn run_cases<R: Run>(
     let quota = quota::measure(run, dir, state, &prepared.base.id);
     run.result("quota_cases", quota)?;
     installer::measure(run, dir, state, &prepared, arch, handoff)?;
+    if let Err(error) = quota_snapshot::measure(run, dir, &prepared, arch) {
+        run.note(
+            "tmpfs_boundary",
+            format_args!("missing reason={}", failure_kind(&error)),
+        )?;
+    }
     Ok(())
 }
 

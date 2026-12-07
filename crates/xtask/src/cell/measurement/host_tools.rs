@@ -47,19 +47,24 @@ pub(super) fn bounded_output(
         .spawn()
         .map_err(|_| "missing")?;
 
-    // The hash tool writes its single digest after EOF. Curl has no stdin.
-    let written = match (child.stdin.take(), input) {
-        (Some(mut pipe), Some(input)) => pipe.write_all(input),
-        _ => Ok(()),
-    };
+    let stdin = child.stdin.take();
     let stdout = child.stdout.take();
-    let stop = || {
-        let _ = child.kill();
-    };
-    let bytes = read_capped(stdout, limit, stop);
+    let (written, bytes) = std::thread::scope(|scope| {
+        let writer = scope.spawn(|| match (stdin, input) {
+            (Some(mut pipe), Some(input)) => pipe.write_all(input),
+            _ => Ok(()),
+        });
+        let bytes = read_capped(stdout, limit, || {
+            let _ = child.kill();
+        });
+        if bytes.is_err() {
+            let _ = child.kill();
+        }
+        (writer.join(), bytes)
+    });
     let status = child.wait().map_err(|_| "missing")?;
-    written.map_err(|_| "missing")?;
     let bytes = bytes.map_err(|_| "missing")?.ok_or("malformed")?;
+    written.map_err(|_| "missing")?.map_err(|_| "missing")?;
     Ok((status.code(), bytes))
 }
 
