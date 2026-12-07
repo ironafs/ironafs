@@ -9,7 +9,7 @@ import re
 from fixtures import stable_json
 
 PHASES = ("reachable", "omitted", "deciding")
-EVENT_BASE = "67a11eb7cd25ba883c34d27cb6c7c6d91bfc5010"
+EVENT_BASE = "8fdff00d4b964079f8175af836ad687e420cc401"
 EVENT_CI_SHA256 = "1a494ce43485a43d2bbce80630f5a2a4e0f846e18fbba8b7d0cdf8f2062a6abc"
 FIXTURE_SOURCE = "3c90e6b042bea559064519db6fa073f4026c5c7a"
 FIXTURE_TREE = "4ed359915c2f6aa533ea3f3cd45f65cf3cd09144"
