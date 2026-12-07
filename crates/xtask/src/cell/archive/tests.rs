@@ -93,6 +93,12 @@ pub(in crate::cell) const AMD64_PACKAGES: &str =
     include_str!("../../../tests/fixtures/cell/packages-amd64.txt");
 pub(in crate::cell) const ARM64_PACKAGES: &str =
     include_str!("../../../tests/fixtures/cell/packages-arm64.txt");
+pub(in crate::cell) const CHANGED_AMD64_PACKAGES: &[u8] =
+    include_bytes!("../../../tests/fixtures/cell/packages-amd64-changed.txt");
+
+const AMD64_SHA256: &str = "c3ce56e1140bbce8212f9ccb869b05112cbb3c44d5a972b0d928829659775dc5";
+const CHANGED_AMD64_SHA256: &str =
+    "483f57c94145152f72b62b722d33504ca09c840799b8dd2e791b7cf9babdbf7f";
 
 /// The SHA-256 of the release fixture, which [`fixture_definition`] pins.
 const RELEASE_SHA256: &str = "1b9e889dd4a433f7f5cf184a8fe0fa03cc2e76c70c4527995b21e0827e00dc7d";
@@ -103,21 +109,73 @@ const RELEASE_SHA256: &str = "1b9e889dd4a433f7f5cf184a8fe0fa03cc2e76c70c4527995b
 /// it alone would give an edited fixture its old digest;
 /// `known_digests_are_the_fixtures_own` checks each digest against the
 /// fixture's bytes with the host's own tool.
-const KNOWN: [(&[u8], &str); 4] = [
+const KNOWN: [Fixture; 5] = [
     (RELEASE_TEXT, RELEASE_SHA256),
     (
         OTHER_RELEASE,
         "59cac3033426cffd4a8be429562544be2f3865f80bc2a7c0a94a16d5f20461db",
     ),
-    (
-        AMD64_PACKAGES.as_bytes(),
-        "c3ce56e1140bbce8212f9ccb869b05112cbb3c44d5a972b0d928829659775dc5",
-    ),
+    (AMD64_PACKAGES.as_bytes(), AMD64_SHA256),
     (
         ARM64_PACKAGES.as_bytes(),
         "0363e830e0123b7d6ccbaaebf770d4a01b0f679b85fd993172decc8321c31a5a",
     ),
+    (CHANGED_AMD64_PACKAGES, CHANGED_AMD64_SHA256),
 ];
+
+type Fixture = (&'static [u8], &'static str);
+
+struct CaIndexFixture {
+    change: &'static str,
+    release: Fixture,
+    index: Fixture,
+}
+
+// Each Release lists the modified amd64 index and the unchanged arm64
+// index. Only one field in the CA stanza differs from the matching index.
+const CA_INDEX_FIXTURES: [CaIndexFixture; 3] = [
+    CaIndexFixture {
+        change: "identity",
+        release: (
+            include_bytes!("../../../tests/fixtures/cell/release-ca-identity.txt"),
+            "467f146cd5b798008763d4d9739090b07d97ff52da103999458a5026bb951406",
+        ),
+        index: (
+            include_bytes!("../../../tests/fixtures/cell/packages-amd64-ca-identity.txt"),
+            "e63a6ccfc451aceb7a2ef9c7a350f4a33f7247f42f5f18ec9cd0b369ef408dcc",
+        ),
+    },
+    CaIndexFixture {
+        change: "size",
+        release: (
+            include_bytes!("../../../tests/fixtures/cell/release-ca-size.txt"),
+            "965ffcf2e2eb0889ad5405dde6b17717b82eccfc51d638bd0d4afb2b7c2af3d5",
+        ),
+        index: (
+            include_bytes!("../../../tests/fixtures/cell/packages-amd64-ca-size.txt"),
+            "68e75d6a90c06c42b7a769eb486d71749d3708b2d4b3848d7e5c6bc989cbeb8d",
+        ),
+    },
+    CaIndexFixture {
+        change: "digest",
+        release: (
+            include_bytes!("../../../tests/fixtures/cell/release-ca-digest.txt"),
+            "13c476f9e7e5d8f050d5f116d22bb0929eff6c60ebf7ce687ee69ba0d92780ad",
+        ),
+        index: (
+            include_bytes!("../../../tests/fixtures/cell/packages-amd64-ca-digest.txt"),
+            "59627d8930302ee3c8a5a8f6a15cd03a060b7f6d1a4f9f6e68706a7d4131d4fa",
+        ),
+    },
+];
+
+fn known_fixtures() -> impl Iterator<Item = Fixture> {
+    KNOWN.into_iter().chain(
+        CA_INDEX_FIXTURES
+            .iter()
+            .flat_map(|fixture| [fixture.release, fixture.index]),
+    )
+}
 
 /// Each [`KNOWN`] digest is the SHA-256 of its fixture's bytes, as the
 /// host's `sha256sum`, or `shasum -a 256` where that is the tool, computes
@@ -130,7 +188,7 @@ fn known_digests_are_the_fixtures_own() {
     use std::io::Write;
     use std::process::Stdio;
 
-    for (bytes, digest) in KNOWN {
+    for (bytes, digest) in known_fixtures() {
         let mut child = crate::Command::new("sha256sum")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -164,8 +222,7 @@ const SIGNERS: &[u8] = b"04B54C3CDCA79751B16BC6B5225629DF75B188BD\n";
 /// is measured, not the test's expectation of it.
 pub(in crate::cell) fn sha256sum(step: &Step) -> Ran {
     let input = step.stdin.as_deref().unwrap_or_default();
-    let digest = KNOWN
-        .iter()
+    let digest = known_fixtures()
         .find(|(bytes, _)| *bytes == input)
         .map_or(UNKNOWN, |(_, digest)| digest);
     ok(format!("{digest}  -\n").as_bytes())
@@ -190,6 +247,14 @@ pub(in crate::cell) fn fixture_definition() -> Definition {
     let mut definition = committed_definition();
     definition.snapshot.release = Digest::parse_hex(RELEASE_SHA256).unwrap();
     definition
+}
+
+pub(in crate::cell) fn ca_index_definitions() -> impl Iterator<Item = (&'static str, Definition)> {
+    CA_INDEX_FIXTURES.iter().map(|fixture| {
+        let mut definition = fixture_definition();
+        definition.snapshot.release = Digest::parse_hex(fixture.release.1).unwrap();
+        (fixture.change, definition)
+    })
 }
 
 /// What the verify step returns for a release `sqv` verified: the release
@@ -221,6 +286,15 @@ fn member_lines(members: &[String]) -> String {
 /// steps are given.
 pub(in crate::cell) fn trust_results(def: &Definition, arch: Arch) -> Vec<(&'static str, Ran)> {
     let members = member_lines(&def.ca.members);
+    let release_pin = def.snapshot.release.to_string();
+    let fixture = CA_INDEX_FIXTURES
+        .iter()
+        .find(|fixture| fixture.release.1 == release_pin);
+    let release = fixture.map_or(RELEASE_TEXT, |fixture| fixture.release.0);
+    let index = match (arch, fixture) {
+        (Arch::Amd64, Some(fixture)) => fixture.index.0,
+        _ => packages(arch).as_bytes(),
+    };
     vec![
         ("write sources", ok(b"")),
         ("list sources", ok(b"cell.sources\n")),
@@ -258,8 +332,8 @@ pub(in crate::cell) fn trust_results(def: &Definition, arch: Arch) -> Vec<(&'sta
             ok(b"Get:1 https://snapshot.debian.org/archive/debian/20261120T023438Z trixie InRelease [140 kB]\n\
                  Reading package lists...\n"),
         ),
-        ("verify release", verified(RELEASE_TEXT)),
-        ("read index", ok(packages(arch).as_bytes())),
+        ("verify release", verified(release)),
+        ("read index", ok(index)),
     ]
 }
 
@@ -328,6 +402,71 @@ fn trust_with(name: &'static str, ran: Ran) -> Vec<(&'static str, Ran)> {
         None => results.push((name, ran)),
     }
     results
+}
+
+/// One unsuitable result at the verifier or index-read boundary.
+pub(in crate::cell) struct PinEvidence {
+    step: &'static str,
+    ran: Ran,
+    last: &'static str,
+    pub(in crate::cell) failure: Failure,
+}
+
+impl PinEvidence {
+    pub(in crate::cell) fn script(&self, run: &mut FakeRun) {
+        script_results(run, trust_with(self.step, self.ran.clone()));
+    }
+}
+
+pub(in crate::cell) fn pin_evidence_cases() -> [PinEvidence; 4] {
+    let size = AMD64_PACKAGES.len() as u64;
+    assert_eq!(CHANGED_AMD64_PACKAGES.len() as u64, size);
+    [
+        PinEvidence {
+            step: "verify release",
+            // Even well-formed output must not survive a failed status.
+            ran: Ran {
+                success: false,
+                code: Some(1),
+                ..verified(RELEASE_TEXT)
+            },
+            last: "verify release",
+            failure: Failure::Step {
+                name: "verify release",
+                code: Some(1),
+                detail: String::from_utf8_lossy(SIGNERS).trim_end().to_owned(),
+            },
+        },
+        PinEvidence {
+            step: "verify release",
+            ran: failed(127, b"sh: sqv: not found\n"),
+            last: "verify release",
+            failure: Failure::Step {
+                name: "verify release",
+                code: Some(127),
+                detail: "sh: sqv: not found".to_owned(),
+            },
+        },
+        PinEvidence {
+            step: "verify release",
+            ran: Ran {
+                stderr: SIGNERS[..39].to_vec(),
+                ..ok(RELEASE_TEXT)
+            },
+            last: "verify release",
+            failure: Failure::Index(IndexError::NoSigner),
+        },
+        PinEvidence {
+            step: "read index",
+            ran: ok(CHANGED_AMD64_PACKAGES),
+            last: "measure index",
+            failure: Failure::Index(IndexError::IndexMismatch {
+                path: "main/binary-amd64/Packages".to_owned(),
+                expected: (size, Digest::parse_hex(AMD64_SHA256).unwrap()),
+                found: (size, Digest::parse_hex(CHANGED_AMD64_SHA256).unwrap()),
+            }),
+        },
+    ]
 }
 
 #[test]
@@ -825,6 +964,66 @@ fn prepare_with(name: &str, results: Vec<(&'static str, Ran)>) -> (FakeRun, Resu
 #[track_caller]
 fn stopped_after(run: &FakeRun, last: &str) {
     assert_eq!(run.names().last(), Some(&last), "{:?}", run.names());
+}
+
+fn prepare_scripted(
+    name: &str,
+    definition: &Definition,
+    script: impl FnOnce(&mut FakeRun),
+) -> (FakeRun, Result<Index, Failure>) {
+    let (target, dir) = keyed_run_dir(name);
+    let mut run = FakeRun::strict();
+    script_cold_start(&mut run);
+    script(&mut run);
+    let result = prepare(
+        &mut run,
+        definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+        BUILDER,
+    );
+    fs::remove_dir_all(&target).unwrap();
+    (run, result)
+}
+
+pub(in crate::cell) fn index_read_count(run: &FakeRun, arch: Arch) -> usize {
+    let path = list_file(
+        &fixture_definition(),
+        &format!("dists/trixie/main/binary-{}/Packages", arch.debian()),
+    );
+    run.steps
+        .iter()
+        .filter(|step| step.args.last().is_some_and(|arg| *arg == path.as_str()))
+        .count()
+}
+
+#[test]
+fn pin_refuses_unavailable_verifier_and_changed_index_before_emitting() {
+    let definition = fixture_definition();
+    for case in pin_evidence_cases() {
+        let (run, result) =
+            prepare_scripted("bad-pin-evidence", &definition, |run| case.script(run));
+
+        assert_eq!(result.map(|_| ()), Err(case.failure));
+        stopped_after(&run, case.last);
+    }
+
+    let (run, result) = prepare_scripted("checked-index", &definition, |run| {
+        script_trust(run, &definition, Arch::Amd64);
+        run.script("reopen index", ok(CHANGED_AMD64_PACKAGES));
+    });
+
+    assert_eq!(result, Ok(amd64_index()));
+    assert_eq!(
+        run.step("measure index").stdin.as_deref(),
+        Some(AMD64_PACKAGES.as_bytes()),
+    );
+    assert_eq!(
+        index_read_count(&run, Arch::Amd64),
+        1,
+        "the signed index must be read once"
+    );
 }
 
 #[test]
@@ -1753,6 +1952,29 @@ fn prepare_index_longer_than_signed_is_stopped_at_its_size() {
         })
     );
     stopped_after(&run, "read index");
+}
+
+#[test]
+fn ca_bootstrap_pin_must_also_match_signed_index() {
+    for (change, definition) in ca_index_definitions() {
+        let (run, result) = prepare_scripted("ca-index-mismatch", &definition, |run| {
+            script_trust(run, &definition, Arch::Amd64);
+        });
+
+        assert_eq!(
+            result.map(|_| ()),
+            Err(Failure::Ca(CaError::NotInIndex)),
+            "CA index {change}"
+        );
+        stopped_after(&run, "measure index");
+    }
+
+    let definition = fixture_definition();
+    let (_, result) = prepare_scripted("ca-index-match", &definition, |run| {
+        script_trust(run, &definition, Arch::Amd64);
+    });
+
+    assert_eq!(result, Ok(amd64_index()));
 }
 
 #[test]

@@ -12,14 +12,15 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::archive::tests::{
-    AMD64_PACKAGES, DUMP, TRUST_STEPS, amd64_index, fixture_definition, key_of, script_cold_start,
-    script_trust,
+    AMD64_PACKAGES, DUMP, TRUST_STEPS, amd64_index, ca_index_definitions, fixture_definition,
+    key_of, script_cold_start, script_trust,
 };
 #[cfg(unix)]
 use crate::cell::archive::tests::{run_script, scratch_with};
 use crate::cell::archive::{
     LIST_SOURCES, LIST_STAGED, MEASURE, Measured, STAGE, parse_measured, sources,
 };
+use crate::cell::ca::CaError;
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin};
 use crate::cell::index::parse_packages;
 use crate::cell::runtime::Ran;
@@ -398,6 +399,47 @@ fn clean_engine(definition: &Definition) -> FakeRun {
     script_until_download(&mut run, definition);
     script_clean_after_staging(&mut run, definition, None);
     run
+}
+
+#[test]
+fn install_refuses_ca_bootstrap_pin_missing_from_signed_index() {
+    let install_case = |definition: &Definition| {
+        let (target, dir) = run_dir("install", "ca-index");
+        let mut run = clean_engine(definition);
+        let result = install(
+            &mut run,
+            definition,
+            Arch::Amd64,
+            &dir,
+            &mut State::default(),
+        );
+        fs::remove_dir_all(&target).unwrap();
+        (result, run)
+    };
+
+    for (change, definition) in ca_index_definitions() {
+        let (result, run) = install_case(&definition);
+
+        let steps = run.names();
+        assert_eq!(
+            (
+                steps.contains(&"apt-get download"),
+                steps.contains(&"dpkg -i")
+            ),
+            (false, false),
+            "CA index {change} mismatch reached ordinary download or dpkg"
+        );
+        assert_eq!(
+            result,
+            Err(Failure::Ca(CaError::NotInIndex)),
+            "CA index {change}"
+        );
+    }
+
+    let (result, run) = install_case(&fixture_definition());
+
+    assert_eq!(result, Ok("ironafs-cell:r1".to_owned()));
+    assert_eq!(run.unused(), Vec::<&str>::new());
 }
 
 #[test]

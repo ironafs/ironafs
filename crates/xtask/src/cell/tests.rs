@@ -16,7 +16,8 @@ use super::{Failure, archive, ca, dispatch, finish, install, pin_command};
 use crate::Error;
 use crate::args::CellCommand;
 use crate::cell::archive::tests::{
-    base_image, fixture_definition, script_cold_start, script_trust,
+    ARM64_PACKAGES, CHANGED_AMD64_PACKAGES, base_image, ca_index_definitions, fixture_definition,
+    index_read_count, pin_evidence_cases, script_cold_start, script_trust,
 };
 use crate::cell::definition::Arch;
 use crate::cell::definition::{Definition, parse};
@@ -318,6 +319,10 @@ const SYNTHETIC_NOTE: &str = "# A synthetic workspace's pin file, for the dispat
 /// snapshot's release, which the scripted engine verifies, and
 /// [`SYNTHETIC_NOTE`] before the cell line.
 fn synthetic_pins() -> String {
+    synthetic_pins_with(&fixture_definition())
+}
+
+fn synthetic_pins_with(definition: &Definition) -> String {
     let release =
         |definition: &Definition| format!("snapshot-release {}", definition.snapshot.release);
     let text = committed();
@@ -325,7 +330,7 @@ fn synthetic_pins() -> String {
     let cell = "\ncell test.ironafs.invalid ";
     assert_eq!(text.matches(&committed_release).count(), 1);
     assert_eq!(text.matches(cell).count(), 1);
-    text.replace(&committed_release, &release(&fixture_definition()))
+    text.replace(&committed_release, &release(definition))
         .replace(cell, &format!("\n{SYNTHETIC_NOTE}{cell}"))
 }
 
@@ -384,6 +389,124 @@ fn dispatch_pin_reads_the_pin_file_under_the_workspace_root() {
         .collect();
     assert_eq!(runs, ["latest"]);
     fs::remove_dir_all(&scratch).unwrap();
+}
+
+fn dispatch_with_script(pins: &str, run: FakeRun) -> (Result<(), Error>, Vec<u8>, SharedRun) {
+    let scratch = crate::fixture::test_dir("cell-dispatch-trust").unwrap();
+    let workspace = workspace(&scratch, Some(pins));
+    let run = SharedRun(std::rc::Rc::new(std::cell::RefCell::new(run)));
+    let mut output = Vec::new();
+    let result = dispatch(
+        CellCommand::Pin,
+        &workspace,
+        || Ok(|_: &Path| Ok(run.clone())),
+        &mut output,
+    );
+    fs::remove_dir_all(&scratch).unwrap();
+    (result, output, run)
+}
+
+#[test]
+fn dispatch_pin_refuses_unavailable_verifier_and_changed_index_before_emitting() {
+    let pins = synthetic_pins();
+    let definition = fixture_definition();
+    let teardown = [
+        "remove container",
+        "remove container",
+        "remove image",
+        "remove image",
+    ];
+    for case in pin_evidence_cases() {
+        let mut run = FakeRun::strict();
+        script_cold_start(&mut run);
+        case.script(&mut run);
+        run.script("apt-get print uris", ok(AMD64.as_bytes()));
+        script_cold_start(&mut run);
+        script_trust(&mut run, &definition, Arch::Arm64);
+        run.script("apt-get print uris", ok(ARM64.as_bytes()));
+        run.script_ok(&teardown);
+
+        let (result, output, run) = dispatch_with_script(&pins, run);
+
+        assert!(
+            output.is_empty(),
+            "invalid verifier or index evidence emitted pin bytes"
+        );
+        let Err(Error::Cell(failure)) = result else {
+            panic!("expected a cell failure, got {result:?}");
+        };
+        assert_eq!(failure, case.failure);
+        assert!(!run.0.borrow().names().contains(&"apt-get print uris"));
+    }
+
+    let mut run = FakeRun::strict();
+    script_pin(
+        &mut run,
+        &definition,
+        ok(AMD64.as_bytes()),
+        ok(ARM64.as_bytes()),
+    );
+    run.script("reopen index", ok(CHANGED_AMD64_PACKAGES));
+    run.script("reopen index", ok(ARM64_PACKAGES.as_bytes()));
+    run.script_ok(&teardown);
+
+    let (result, output, run) = dispatch_with_script(&pins, run);
+
+    result.unwrap();
+    assert_eq!(
+        index_read_count(&run.0.borrow(), Arch::Amd64),
+        1,
+        "the signed index must be read once"
+    );
+    assert_eq!(output, pins.as_bytes());
+}
+
+#[test]
+fn dispatch_pin_refuses_ca_bootstrap_pin_missing_from_signed_index() {
+    let dispatch_case = |definition: &Definition| {
+        let pins = synthetic_pins_with(definition);
+        let mut run = FakeRun::strict();
+        script_pin(
+            &mut run,
+            definition,
+            ok(AMD64.as_bytes()),
+            ok(ARM64.as_bytes()),
+        );
+        run.script_ok(&[
+            "remove container",
+            "remove container",
+            "remove image",
+            "remove image",
+        ]);
+        let (result, output, run) = dispatch_with_script(&pins, run);
+        (pins, result, output, run)
+    };
+
+    for (change, definition) in ca_index_definitions() {
+        let (_, result, output, run) = dispatch_case(&definition);
+
+        assert!(
+            output.is_empty(),
+            "CA index {change} mismatch emitted pin bytes"
+        );
+        let Err(Error::Cell(failure)) = result else {
+            panic!("expected a cell failure, got {result:?}");
+        };
+        assert_eq!(
+            failure,
+            Failure::Ca(ca::CaError::NotInIndex),
+            "CA index {change}"
+        );
+        assert!(
+            !run.0.borrow().names().contains(&"apt-get print uris"),
+            "CA index {change}"
+        );
+    }
+
+    let (pins, result, output, _) = dispatch_case(&fixture_definition());
+
+    result.unwrap();
+    assert_eq!(output, pins.as_bytes());
 }
 
 #[test]
