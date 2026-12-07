@@ -756,7 +756,7 @@ The accepted policy gives candidate-code CI to admitted same-repository PRs agai
 | 1 | DeepSeek design | DeepSeek | `deepseek-flash` | Max | 62 | r1 `056ee0c8` | FAIL | 0 | 2 | 5 | Includes conditional `m5`. The verdict headline says four minors. One separate evidence question. |
 | 1 | GLM security | Zhipu | `glm-5.4` | Max | 31 | r1 `056ee0c8` | FAIL | 0 | 3 | 10 | Same-label image drift observation. |
 | 2 | GLM design | Zhipu | `glm-5.4` | Max | 11 | r2 `8866addf` | PASS | 0 | 0 | 3 | One R3 open item and a citation aside. |
-| 2 | DeepSeek design | DeepSeek | `deepseek-flash` | Max | 14 | r2 `8866addf` | FAIL | 0 | 1 | 1 | The property 8 evidence question was partly resolved. |
+| 2 | DeepSeek design | DeepSeek | `deepseek-flash` | Max | 14 | r2 `8866addf` | FAIL | 0 | 1 | 1 | The property 8 evidence question was partly resolved. Maintainer workspace confinement and host tracing were raised as a new open prerequisite. |
 | 2 | GLM security | Zhipu | `glm-5.4` | Max | 7 | r2 `8866addf` | PASS | 0 | 0 | 4 | One cosmetic correction. |
 | 3 | DeepSeek design | DeepSeek | `deepseek-flash` | Max | 13 | r3 `2fb117c0` | PASS | 0 | 0 | 2 | The property 8 mechanism met criterion 3. |
 
@@ -952,10 +952,12 @@ the finding was partly confirmed. Paths ending in `.rs` are in
   with the job after the switch.
 - **R-d.** The standalone parser fuzz target remains open.
 
-**EXECUTED.** The author's fix-round report records ten baseline
+**Reported by the author.** The fix-round report records ten baseline
 regression failures and six deciding mutation failures, followed by green
-fixtures on the corrected code. The five requested local checks exited 0,
-including 1,028 xtask tests and 95 checker self-test outcomes.
+fixtures on the corrected code; the controller did not rerun the red
+baselines. **EXECUTED.** The controller reran the five local checks at
+`5e2567a6`: format, workspace Clippy, xtask nextest (1,028 tests),
+`check-workflows` and its `--self-test` each exited 0.
 
 ### Fix round 1 verification
 
@@ -991,12 +993,13 @@ applied the batch at `dfaeface`.
 | `gem-v-code-b-1` | Introduced by fix round 1 · correctness | **CONFIRMED.** Restore the GLM-only provenance negative for both authorized parked destinations. A temporary evaluator that skipped provenance failed the planted case. With the policy restored, both cases refuse and withhold parked classification. |
 | `gem-v-sec-a-1` | Introduced by fix round 1 · correctness | **CONFIRMED.** Share the key-boundary fix with `gem-v-code-a-3`. The direct pair regression failed on the baseline and passed with exact checks for comment colons and text after a quoted key. |
 
-**EXECUTED.** The author's minors report records the baseline focused
-run exiting 100 with five failures, the parked-provenance mutation failing
-its deciding fixture, and the focused green run passing seven tests. On the
-final batch, format, workspace Clippy, xtask nextest, checker inspection
-and checker self-test each exited 0, with 1,035 xtask tests passed and 97
-planted outcomes.
+**Reported by the author.** The minors report records the baseline
+focused run exiting 100 with five failures, the parked-provenance mutation
+failing its deciding fixture, and the focused green run passing seven
+tests; the controller did not rerun the red baselines. **EXECUTED.** The
+controller reran the five local checks at `dfaeface`: format, workspace
+Clippy, xtask nextest (1,035 tests), `check-workflows` and its
+`--self-test` each exited 0.
 
 **INSPECTED.** The scoped Gemini security check of
 `5e2567a6..dfaeface` returned **PASS (uncalibrated on IronAFS)**, zero
