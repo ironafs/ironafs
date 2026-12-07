@@ -4,12 +4,14 @@
 //! The measurement decision table, replayed through the engine seam.
 
 use std::fs::{self, File};
+use std::path::Path;
 
 use super::host::{engine_info, host_acl_allowed};
 use super::installer::{Listener, stop};
 use super::{Decision, Observation, Probe, Trace, classify, probe_receipts};
 use crate::cell::runtime::Engine;
 use crate::cell::runtime::tests::{FakeRun, failed, ok};
+use crate::rust_source::{self, Token, TokenKind, ident, punct};
 
 #[test]
 fn evidence_trace_starts_with_the_versioned_header() {
@@ -133,9 +135,127 @@ fn evidence_writer_escapes_non_ascii_values() {
 }
 
 #[test]
-fn evidence_sanitizer_keeps_argument_boundaries_and_prefers_nested_paths() {
-    use std::path::Path;
+fn evidence_writer_refuses_a_hyphenated_key_and_leaves_the_frame_truncated() {
+    let ((refused, later_note, finish), evidence) =
+        trace_evidence("bad-key", Engine::Docker, FakeRun::strict(), |run| {
+            run.note("sample", "selected metadata").unwrap();
+            let refused = run.note("bad-key", "Pass");
+            let later_note = run.note("sample", "later metadata");
+            (refused, later_note, run.output.finish(Decision::Qualify))
+        });
+    assert!(refused.is_err(), "writer accepted bad-key");
+    assert!(later_note.is_err());
+    assert!(finish.is_err());
+    assert_eq!(
+        evidence,
+        format!("{FRAME_HEADER}\nsample=selected metadata\n")
+    );
+    assert_eq!(
+        super::evidence::verify(&evidence, FRAME_REVISION, FRAME_VENUE),
+        Err("missing-footer")
+    );
+}
 
+fn literal(token: &Token) -> Option<&str> {
+    match &token.kind {
+        TokenKind::Str(value) => Some(value),
+        _ => None,
+    }
+}
+
+fn host_metadata_keys(tokens: &[Token]) -> Vec<&str> {
+    let mut keys = Vec::new();
+    for body in tokens.split(|token| ident(Some(token)) == Some("fn")) {
+        match ident(body.first()) {
+            // command_metadata forwards the keys in these borrowed arrays.
+            Some("engine_info") => {
+                for array in body.split(|token| punct(Some(token)) == Some('&')).skip(1) {
+                    if punct(array.first()) == Some('[') {
+                        keys.extend(
+                            array
+                                .iter()
+                                .skip(1)
+                                .take_while(|token| punct(Some(token)) != Some(']'))
+                                .filter_map(literal),
+                        );
+                    }
+                }
+            }
+            // venue_metadata forwards the first member of each literal pair.
+            Some("venue_metadata") => {
+                let open = body
+                    .windows(2)
+                    .position(|window| {
+                        ident(window.first()) == Some("in") && punct(window.get(1)) == Some('[')
+                    })
+                    .unwrap()
+                    + 1;
+                let close = rust_source::matching(body, open, '[', ']').unwrap();
+                keys.extend(body[open..close].windows(3).filter_map(|window| {
+                    let [open, key, comma] = window else {
+                        return None;
+                    };
+                    literal(key).filter(|_| {
+                        punct(Some(open)) == Some('(') && punct(Some(comma)) == Some(',')
+                    })
+                }));
+            }
+            _ => {}
+        }
+    }
+    keys
+}
+
+#[test]
+fn evidence_keys_in_measurement_sources_match_the_record_grammar() {
+    let cell = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cell");
+    let mut sources = vec![cell.join("measurement.rs")];
+    rust_source::files(
+        &cell.join("measurement"),
+        &|path| path.file_name().is_some_and(|name| name == "tests.rs"),
+        &mut sources,
+    )
+    .unwrap();
+
+    let mut invalid = Vec::new();
+    for source in sources {
+        let (_, tokens) = rust_source::read_with_source(&source).unwrap().unwrap();
+        let name = source.file_name().unwrap();
+        let mut keys = if name == "host.rs" {
+            host_metadata_keys(&tokens)
+        } else {
+            Vec::new()
+        };
+        keys.extend(tokens.windows(4).filter_map(|window| {
+            let [first, second, third, fourth] = window else {
+                return None;
+            };
+            if punct(Some(first)) == Some('.')
+                && matches!(ident(Some(second)), Some("note" | "observe" | "result"))
+                && punct(Some(third)) == Some('(')
+            {
+                literal(fourth)
+            } else if name == "quota.rs"
+                && ident(Some(first)) == Some("case")
+                && punct(Some(second)) == Some(':')
+            {
+                // Quota forwards this field to run.result as the key.
+                literal(third)
+            } else {
+                None
+            }
+        }));
+        for key in keys {
+            if !super::evidence::valid_record(key, "value") {
+                invalid.push((name.to_owned(), key.to_owned()));
+            }
+        }
+    }
+    assert!(invalid.is_empty(), "invalid measurement keys: {invalid:?}");
+}
+
+#[test]
+fn evidence_sanitizer_keeps_argument_boundaries_and_prefers_nested_paths() {
     let ((), evidence) =
         trace_evidence("private-paths", Engine::Docker, FakeRun::strict(), |run| {
             for (prefix, placeholder) in [

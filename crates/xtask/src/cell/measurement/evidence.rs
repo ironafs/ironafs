@@ -109,10 +109,18 @@ pub(super) fn header(revision: &str, venue: &str) -> Option<String> {
         .then(|| format!("{HEADER} format=1 harness_revision={revision} venue={venue}"))
 }
 
+pub(super) fn valid_record(key: &str, value: &str) -> bool {
+    key.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && value.bytes().all(|b| (b' '..=b'~').contains(&b))
+}
+
 pub(super) struct Evidence {
     file: File,
-    // Taken before each write and restored only on success. Once a write fails
-    // or the footer is attempted, no later call can complete the frame.
+    // Cleared on an invalid record or a failed write, and consumed by the
+    // footer. Once cleared, no later call can complete the frame.
     digest: Option<Sha256>,
     pub(super) sanitizer: Sanitizer,
 }
@@ -150,6 +158,10 @@ impl Evidence {
 
     pub(super) fn note(&mut self, key: &str, value: impl std::fmt::Display) -> Result<(), Failure> {
         let value = self.sanitizer.single_line(&value.to_string());
+        if !valid_record(key, &value) {
+            self.digest = None;
+            return Err(missing("invalid evidence record"));
+        }
         self.line(&format!("{key}={value}"))
     }
 
@@ -247,13 +259,10 @@ pub(super) fn verify<'a>(
             block.push(line);
             return Ok(block);
         }
-        if !line.split_once('=').is_some_and(|(key, value)| {
-            key.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                && key
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                && value.bytes().all(|b| (b' '..=b'~').contains(&b))
-        }) {
+        if !line
+            .split_once('=')
+            .is_some_and(|(key, value)| valid_record(key, value))
+        {
             return Err("interleaved");
         }
         digest.update(line.as_bytes());

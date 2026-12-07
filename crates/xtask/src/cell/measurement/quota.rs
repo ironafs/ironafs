@@ -278,7 +278,7 @@ pub(super) fn measure<R: Run>(
             pressure: "none",
         },
         Quota {
-            case: "bytes-control",
+            case: "bytes_control",
             kib: 128,
             inodes: 128,
             rows: "12",
@@ -292,7 +292,7 @@ pub(super) fn measure<R: Run>(
             pressure: "bytes",
         },
         Quota {
-            case: "inodes-control",
+            case: "inodes_control",
             kib: 1024,
             inodes: 64,
             rows: "12",
