@@ -177,18 +177,18 @@ fn expand(matrix: &Node) -> Result<Vec<Row<'_>>, &'static str> {
         });
     }
     let original = rows.clone();
-    for include in rules(matrix, "include")? {
+    for rule in rules(matrix, "include")? {
         let mut matched = false;
         for (before, row) in original.iter().zip(&mut rows) {
-            if include
+            if rule
                 .iter()
                 .all(|(key, value)| before.get(key).is_none_or(|entry| entry == value))
             {
-                let new_keys = include.keys().filter(|key| !row.contains_key(*key)).count();
+                let new_keys = rule.keys().filter(|key| !row.contains_key(*key)).count();
                 if row.len() + new_keys > MAX_KEYS {
                     return Err("(13) matrix row exceeds the key limit");
                 }
-                row.extend(&include);
+                row.extend(&rule);
                 matched = true;
             }
         }
@@ -196,7 +196,7 @@ fn expand(matrix: &Node) -> Result<Vec<Row<'_>>, &'static str> {
             if rows.len() == MAX_ROWS {
                 return Err("(13) matrix exceeds the runner row limit");
             }
-            rows.push(include);
+            rows.push(rule);
         }
     }
     if rows.is_empty() {
