@@ -404,9 +404,11 @@ runs remain separate from that coverage. The H2 cells retain their scope entries
 **EXECUTED, scoped.** The Miri file observations on two targets concern
 credential files, private files and the absolute home path. The variable
 observations concern credential and service variables. They retain their
-original scope and outstanding count and provenance gaps. The relative home
-path, service socket, and Git alias and attribute cases account for 16 separate
-Miri entries without deciding observations for those operations.
+original scope and outstanding count and provenance gaps.
+The 16 Miri entries without deciding observations are two `home-relative`
+and two `service-socket` entries (one of each per target), plus 12 Git
+entries (`git-alias` and `git-attribute`, each in `global`, `xdg` and
+`explicit` on both targets). [Miri selectors and Git variants][miri-selectors]
 [47254163337][run-47254163337] · [47241335184][run-47241335184] · [47287774649][run-47287774649]
 
 ### Offline guest evidence
@@ -446,6 +448,17 @@ The evidence was read after shutdown. GitHub job IDs apply only to A1.
 
 The source revision is `8fdff00d4b964079f8175af836ad687e420cc401`. The committed `.github/workflows/ci.yml` has SHA-256 `1a494ce43485a43d2bbce80630f5a2a4e0f846e18fbba8b7d0cdf8f2062a6abc`. The workflow triggers on pull request `opened`, `edited`, `synchronize` and `reopened` events, and on pushes to `main`. The test steps have the same command and context expansions for both trigger kinds. This inventory supplies no asset verdict. [Triggers][ci282-triggers] · [Test-bearing jobs][ci282-test-jobs]
 
+### INSPECTED job-token scope
+
+The pinned CI workflow starts with `permissions: {}` at line 12. Each of its eight jobs declares only `contents: read`. The declarations are in `lint` (32–33), `test` (111–112), `os-linux` (285–286), `os-linux-glibc-2-28` (534–535), `miri` (646–647), `trailers` (706–707), `fuzz` (739–740) and `ci-ok` (777–778). For those jobs, the declared `GITHUB_TOKEN` scope is read access to repository contents, with all other permission keys set to `none`. [Pinned CI workflow][ci282-ci-permissions] · [GitHub workflow permissions][ci282-github-permissions]
+
+The Stage A pre-dispatch checks used the workflow revisions pinned in the dispatch packets. Inspection of those revisions for the hosted runs cited in this record found `permissions: {}` at workflow level and only `contents: read` on every job. The lists link to the workflow at each recorded head.
+
+- `stage-a.yml` on #308: [09b1ecc][probe-09b1ecc], [e3d5de0][probe-e3d5de0], [7884e5b][probe-7884e5b], [2b46935][probe-2b46935], [b0cb13c][probe-b0cb13c], [9f3629b][probe-9f3629b], [a6007f0][probe-a6007f0], [034a9a7][probe-034a9a7], [f2b8641][probe-f2b8641], [ff59dc8][probe-ff59dc8], [8c4f807][probe-8c4f807], [bebaaeb][probe-bebaaeb], [c4dca71][probe-c4dca71].
+- `stage-a-miri.yml` on #311: [37d45f2][probe-37d45f2], [9e32278][probe-9e32278], [132bf81][probe-132bf81].
+
+This inspection supplies no cell verdict.
+
 ### Hosted runners and targets
 
 | Job | Hosted runner | Target and execution context | Source |
@@ -453,13 +466,15 @@ The source revision is `8fdff00d4b964079f8175af836ad687e420cc401`. The committed
 | `test` | `ubuntu-24.04` | Native `x86_64-unknown-linux-gnu`. Workspace tests, workspace doc-tests and named `ironafs-os` cases. | [Runner][ci282-test-runner] · [Commands][ci282-test-commands] |
 | `os-linux` | `ubuntu-24.04`, `ubuntu-26.04` | Each runner has a native `x86_64-unknown-linux-gnu` lane and a native `x86_64-unknown-linux-musl` lane. | [Matrix][ci282-linux-matrix] |
 | `os-linux` | `ubuntu-24.04-arm`, `ubuntu-26.04-arm` | Each runner has a native `aarch64-unknown-linux-gnu` lane and a native `aarch64-unknown-linux-musl` lane. | [Matrix][ci282-linux-matrix] |
-| `os-linux-glibc-2-28` | `ubuntu-24.04` | Native `x86_64-unknown-linux-gnu` in its architecture's digest-pinned AlmaLinux 8 container. | [Matrix and container][ci282-glibc-matrix] · [Runtime check][ci282-glibc-runtime] |
-| `os-linux-glibc-2-28` | `ubuntu-24.04-arm` | Native `aarch64-unknown-linux-gnu` in its architecture's digest-pinned AlmaLinux 8 container. | [Matrix and container][ci282-glibc-matrix] · [Runtime check][ci282-glibc-runtime] |
+| `os-linux-glibc-2-28` | `ubuntu-24.04` | Native `x86_64-unknown-linux-gnu` as root inside its digest-pinned AlmaLinux 8 container. | [Matrix and container][ci282-glibc-matrix] · [Runtime check][ci282-glibc-runtime] |
+| `os-linux-glibc-2-28` | `ubuntu-24.04-arm` | Native `aarch64-unknown-linux-gnu` as root inside its digest-pinned AlmaLinux 8 container. | [Matrix and container][ci282-glibc-matrix] · [Runtime check][ci282-glibc-runtime] |
 | `miri` | `ubuntu-24.04` | One job interprets `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` in separate loop iterations. | [Runner and loop][ci282-miri] |
+
+The glibc job leaves `container.options` unset, with no `--user` override. Neither pinned image declares a user, so the steps run with Docker's default UID 0 inside the container. [Container declaration][ci282-glibc-user] · [AMD64 image][ci282-glibc-amd64] · [ARM64 image][ci282-glibc-arm64] · [Docker default user][ci282-docker-user]
 
 ### Commands and execution variants
 
-Each row applies to every lane for its job unless the context specifies a narrower condition. The nextest commands all include `--profile ci --retries 0 --no-tests fail --locked`. The pinned profile continues after test failures and terminates a slow test after two 30-second periods. A single-threaded test group serializes the UDP6 kernel tests under nextest. [Nextest profile at the source revision][ci282-nextest]
+Each row applies to every lane for its job unless the context specifies a narrower condition. The nextest commands all include `--profile ci --retries 0 --no-tests fail --locked`. The pinned profile continues after test failures and terminates a slow test after two 30-second periods. Its `[[profile.ci.overrides]]` entry assigns the UDP6 kernel tests to the single-threaded `udp6-ports` group. [Nextest profile at the source revision][ci282-nextest] · [CI group override][ci282-nextest-ci-override]
 
 | Job | Command and selection | Execution context | Source |
 |---|---|---|---|
@@ -475,22 +490,45 @@ Each row applies to every lane for its job unless the context specifies a narrow
 | `os-linux` | `"$binary" --ignored --exact` with `the_mount_without_cap_sys_admin_returns_eperm` | `sudo` enters separate private mount and PID namespaces. The wrapper then runs the harness as the job user with supplementary groups cleared and empty capability bounds. | [Namespace wrapper and unprivileged mount case][ci282-unprivileged-mount] |
 | `os-linux` | `cargo nextest run -p ironafs-os --target "$TARGET" --run-ignored only` filtered to `linux_statvfs::` | Nextest runs as the job user against tmpfs and reserved-block ext4 mounted through `sudo`. Test-specific variables supply both paths. | [Filesystem setup and selection][ci282-statvfs] |
 | `os-linux` | `cargo nextest run -p ironafs-os --target "$TARGET" --run-ignored all` filtered to UDP6 kernel tests except the sandbox case | Twice as root through `sudo`, each time in a fresh network namespace with loopback raised. The first sets `net.ipv6.bindv6only=0` and the second sets it to `1`. | [UDP6 loop and selection][ci282-udp6] |
-| `os-linux-glibc-2-28` | `"$HOME/.cargo/bin/cargo" nextest run -p ironafs-os --target "$TARGET"` | Ordinary native tests inside each glibc 2.28 container. | [Container nextest][ci282-glibc-nextest] |
-| `os-linux-glibc-2-28` | `"$HOME/.cargo/bin/cargo" nextest run -p ironafs-os --target "$TARGET" --run-ignored only` with the exact restricted-container mount selector | The mount-denied case runs inside each container. | [Container mount case][ci282-glibc-mount] |
-| `os-linux-glibc-2-28` | `"$HOME/.cargo/bin/cargo" test -p ironafs-os --doc --target "$TARGET" --locked` | Rustdoc tests inside each container, under the 30-minute job deadline. | [Job deadline][ci282-glibc-matrix] · [Container doc-tests][ci282-glibc-doc] |
+| `os-linux-glibc-2-28` | `"$HOME/.cargo/bin/cargo" nextest run -p ironafs-os --target "$TARGET"` | Ordinary native tests as root inside each glibc 2.28 container. | [Container nextest][ci282-glibc-nextest] |
+| `os-linux-glibc-2-28` | `"$HOME/.cargo/bin/cargo" nextest run -p ironafs-os --target "$TARGET" --run-ignored only` with the exact restricted-container mount selector | The mount-denied case runs as root inside each container. | [Container mount case][ci282-glibc-mount] |
+| `os-linux-glibc-2-28` | `"$HOME/.cargo/bin/cargo" test -p ironafs-os --doc --target "$TARGET" --locked` | Rustdoc tests as root inside each container, under the 30-minute job deadline. | [Job deadline][ci282-glibc-matrix] · [Container doc-tests][ci282-glibc-doc] |
 | `miri` | `cargo +nightly-2026-11-01 miri test --locked -p ironafs-os --lib --target "$target"` | One run per interpreted target, with `MIRIFLAGS=-Zmiri-permissive-provenance`. The Miri build uses stand-ins for foreign calls. | [Runner, configuration and loop][ci282-miri] |
 
 The workflow also prepares the isolated harness with `cargo test --no-run`, invokes the compiled build script through `xtask check-os`, and replays tracked fuzz seeds through `xtask fuzz`. The direct harness invocations that follow preparation are accounted for above. [Harness preparation][ci282-harness] · [Target gate][ci282-target-gate] · [Fuzz job][ci282-fuzz-job] · [Fuzz replay command][ci282-fuzz-replay]
 
 [ci282-triggers]: https://github.com/ironafs/ironafs/blob/8fdff00d4b964079f8175af836ad687e420cc401/.github/workflows/ci.yml#L6-L10
+[ci282-ci-permissions]: https://github.com/ironafs/ironafs/blob/8fdff00d4b964079f8175af836ad687e420cc401/.github/workflows/ci.yml#L12
+[ci282-github-permissions]: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions
+[probe-09b1ecc]: https://github.com/ironafs/ironafs/blob/09b1ecc41872b8d73106bf58e70f339b3c762ebf/.github/workflows/stage-a.yml#L11
+[probe-e3d5de0]: https://github.com/ironafs/ironafs/blob/e3d5de0be04dfb6216b3985362a3dd4a61e9aaeb/.github/workflows/stage-a.yml#L11
+[probe-7884e5b]: https://github.com/ironafs/ironafs/blob/7884e5b26fcf9f31f48a1a87a88c5823a0e07915/.github/workflows/stage-a.yml#L11
+[probe-2b46935]: https://github.com/ironafs/ironafs/blob/2b469351af019049416d6500a9b32a8358cc69b6/.github/workflows/stage-a.yml#L11
+[probe-b0cb13c]: https://github.com/ironafs/ironafs/blob/b0cb13ce3a8cc1138e22b9c7307ee5a9625a6b05/.github/workflows/stage-a.yml#L11
+[probe-9f3629b]: https://github.com/ironafs/ironafs/blob/9f3629bcd016d142cef8104dfc02806534b74f84/.github/workflows/stage-a.yml#L11
+[probe-a6007f0]: https://github.com/ironafs/ironafs/blob/a6007f0418633658da54fdda87a02173756c9d83/.github/workflows/stage-a.yml#L11
+[probe-034a9a7]: https://github.com/ironafs/ironafs/blob/034a9a72131575995342dbc8f3fcbe8e9e29ccf0/.github/workflows/stage-a.yml#L11
+[probe-f2b8641]: https://github.com/ironafs/ironafs/blob/f2b864146e2945908d6ef295584a308a8a6456b0/.github/workflows/stage-a.yml#L11
+[probe-ff59dc8]: https://github.com/ironafs/ironafs/blob/ff59dc87ed6a749cb5e6a52b263d28a5fbf262a6/.github/workflows/stage-a.yml#L11
+[probe-8c4f807]: https://github.com/ironafs/ironafs/blob/8c4f807eb5a80b148d7daa9330b3b8420df47b2b/.github/workflows/stage-a.yml#L11
+[probe-bebaaeb]: https://github.com/ironafs/ironafs/blob/bebaaebc7d33917e5f3c2409aac8d0c5c6bfb1db/.github/workflows/stage-a.yml#L11
+[probe-c4dca71]: https://github.com/ironafs/ironafs/blob/c4dca7109d492714b101cfdce43dc3d1c2c0606c/.github/workflows/stage-a.yml#L11
+[probe-37d45f2]: https://github.com/ironafs/ironafs/blob/37d45f2455f496ef9ea60c1dec8d41330a31671c/.github/workflows/stage-a-miri.yml#L11
+[probe-9e32278]: https://github.com/ironafs/ironafs/blob/9e322783ccc29420ace6abc0fe52d283de0c3996/.github/workflows/stage-a-miri.yml#L11
+[probe-132bf81]: https://github.com/ironafs/ironafs/blob/132bf81344083eca583c7158d5f62d3a94c2d8e8/.github/workflows/stage-a-miri.yml#L11
 [ci282-test-jobs]: https://github.com/ironafs/ironafs/blob/8fdff00d4b964079f8175af836ad687e420cc401/.github/workflows/ci.yml#L105-L701
 [ci282-test-runner]: https://github.com/ironafs/ironafs/blob/8fdff00d4b964079f8175af836ad687e420cc401/.github/workflows/ci.yml#L105-L110
 [ci282-test-commands]: https://github.com/ironafs/ironafs/blob/8fdff00d4b964079f8175af836ad687e420cc401/.github/workflows/ci.yml#L173-L242
 [ci282-linux-matrix]: https://github.com/ironafs/ironafs/blob/8fdff00d4b964079f8175af836ad687e420cc401/.github/workflows/ci.yml#L244-L290
 [ci282-glibc-matrix]: https://github.com/ironafs/ironafs/blob/8fdff00d4b964079f8175af836ad687e420cc401/.github/workflows/ci.yml#L507-L540
 [ci282-glibc-runtime]: https://github.com/ironafs/ironafs/blob/8fdff00d4b964079f8175af836ad687e420cc401/.github/workflows/ci.yml#L571-L585
+[ci282-glibc-user]: https://github.com/ironafs/ironafs/blob/8fdff00d4b964079f8175af836ad687e420cc401/.github/workflows/ci.yml#L536-L537
+[ci282-glibc-amd64]: https://hub.docker.com/layers/library/almalinux/8/images/sha256-974135fa35c47f8406ae9f81e8479fe0c372bdd64244a48770848466ceb694ce
+[ci282-glibc-arm64]: https://hub.docker.com/layers/library/almalinux/8/images/sha256-34a85f19e05e28243249d45dd3842621741a43b110865ca80575c9b4e083cc29
+[ci282-docker-user]: https://docs.docker.com/engine/containers/run/#user
 [ci282-miri]: https://github.com/ironafs/ironafs/blob/8fdff00d4b964079f8175af836ad687e420cc401/.github/workflows/ci.yml#L638-L701
 [ci282-nextest]: https://github.com/ironafs/ironafs/blob/8fdff00d4b964079f8175af836ad687e420cc401/.config/nextest.toml#L19-L37
+[ci282-nextest-ci-override]: https://github.com/ironafs/ironafs/blob/8fdff00d4b964079f8175af836ad687e420cc401/.config/nextest.toml#L35-L37
 [ci282-workspace-nextest]: https://github.com/ironafs/ironafs/blob/8fdff00d4b964079f8175af836ad687e420cc401/.github/workflows/ci.yml#L173-L174
 [ci282-workspace-doc]: https://github.com/ironafs/ironafs/blob/8fdff00d4b964079f8175af836ad687e420cc401/.github/workflows/ci.yml#L175-L177
 [ci282-dump]: https://github.com/ironafs/ironafs/blob/8fdff00d4b964079f8175af836ad687e420cc401/.github/workflows/ci.yml#L178-L209
@@ -516,6 +554,7 @@ The workflow also prepares the isolated harness with `cargo test --no-run`, invo
 [decision]: https://github.com/ironafs/ironafs/issues/282#issuecomment-7472222962
 [inherited-home]: https://github.com/ironafs/ironafs/issues/282#issuecomment-7443645168
 [hosted-network]: https://docs.github.com/en/actions/reference/runners/github-hosted-runners#communication-requirements-for-github-hosted-runners
+[miri-selectors]: https://github.com/ironafs/ironafs/blob/132bf81344083eca583c7158d5f62d3a94c2d8e8/crates/xtask/tests/fixtures/stage-a/records.py#L12-L24
 [run-47115150454]: https://github.com/ironafs/ironafs/actions/runs/47115150454
 [run-47151027085]: https://github.com/ironafs/ironafs/actions/runs/47151027085
 [run-47228070420]: https://github.com/ironafs/ironafs/actions/runs/47228070420
