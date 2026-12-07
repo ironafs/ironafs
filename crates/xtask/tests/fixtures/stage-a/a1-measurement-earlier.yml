@@ -30,7 +30,7 @@ jobs:
       (github.event.action == 'synchronize' || github.event.action == 'reopened') &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.repo.full_name == github.repository &&
-      github.event.pull_request.base.sha == '67a11eb7cd25ba883c34d27cb6c7c6d91bfc5010' &&
+      github.event.pull_request.base.sha == '8fdff00d4b964079f8175af836ad687e420cc401' &&
       github.event.pull_request.head.ref == 'measure/282-stage-a'
     environment: stage-a-282
     strategy:

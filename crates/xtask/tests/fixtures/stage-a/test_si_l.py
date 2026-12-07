@@ -707,7 +707,7 @@ class CollectionTests(unittest.TestCase):
     def test_earlier_synchronize_qualifies_with_the_original_workflow(self):
         receipt = self.collect(self.prepare(action="synchronize", created_at="2026-12-06T20:53:58Z"))
         self.assertEqual(receipt["workflow_at_head"]["sha256"],
-                         "31975994de0b8e6efc2167b1932331fa546418f9a8e18cf92c38dc6e5b8f7d38")
+                         "6b480fbe4ff75aceb7008005f4bb9bc0a6f9217cb898c2e567e79c8070abc2ea")
         item, = receipt["comparisons"]
         deciding = self.output(item["observation"])["phases"]["deciding"]
         self.assertEqual(deciding["status"], "success")
