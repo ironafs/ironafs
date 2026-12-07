@@ -730,3 +730,291 @@ The workflow also prepares the isolated harness with `cargo test --no-run`, invo
 [job-145561498103]: https://github.com/ironafs/ironafs/actions/runs/47484059098/job/145561498103
 
 Written by codex:gpt-6.2-sol for the maintainer.
+
+## Criterion 3, stage B design review
+
+**CONFIRMED.** The owner accepted r3a on 2026-12-06. The reply was recorded verbatim.
+
+> Accept the #282 stage B design at c0e83483, including the fork and non-main PR contribution policy.
+
+The accepted policy gives candidate-code CI to admitted same-repository PRs against `main`. The controller may vet a fork or non-main contribution as data and open a same-repository PR against `main` from the admitted objects, preserving the original provenance and credit (r3a §5). This record on `main` supplies the criterion 2 closure prerequisite. The controller's live-body read-back matched the approved amendment and cleared the rendering hold (r3a §1). [Issue #282, criterion 3][issue] · [Decision A status][decision]
+
+### Design revisions and seats
+
+**INSPECTED.** GPT (OpenAI) wrote all four revisions in the `codex:gpt-6.2-sol` session at xhigh effort. Claude (Anthropic) and GPT co-wrote the governing #282 body. Both families count as authors for this review. The design revisions are commit-free and identified by SHA-256. [Seats by class](../workflow.md#seats-by-class)
+
+| Revision | SHA-256 | Scope |
+|---|---|---|
+| r1 | `056ee0c8be42ccfb70954bf1b7fc26746b53e2e37f2a0219e76c8d98aea6b8c9` | Initial Class S design. |
+| r2 | `8866addf734f1936517ab856a12b6dfa0eb784bc4c71132275a155e4a81c9642` | Fix round 1. |
+| r3 | `2fb117c0778718cbacbec5400407fc1a7f325ef9b03d9b3a9be1fef5b20b8dec` | Fix round 2. |
+| r3a | `c0e83483b9efce35133326b875cc4d3477fcb38757412efc4fdefe384939ce92` | Recorded minor fixes and owner acceptance. |
+
+| Review round | Seat | Family | Served model | Effort | Turns | Revision read | Verdict | Blockers | Majors | Minors | Additional entries |
+|---|---|---|---|---|---:|---|---|---:|---:|---:|---|
+| 1 | GLM design | Zhipu | `glm-5.4` | Max | 37 | r1 `056ee0c8` | FAIL-equivalent (“not yet passable as written”) | 0 | 1 | 11 | |
+| 1 | DeepSeek design | DeepSeek | `deepseek-flash` | Max | 62 | r1 `056ee0c8` | FAIL | 0 | 2 | 5 | Includes conditional `m5`. The verdict headline says four minors. One separate evidence question. |
+| 1 | GLM security | Zhipu | `glm-5.4` | Max | 31 | r1 `056ee0c8` | FAIL | 0 | 3 | 10 | Same-label image drift observation. |
+| 2 | GLM design | Zhipu | `glm-5.4` | Max | 11 | r2 `8866addf` | PASS | 0 | 0 | 3 | One R3 open item and a citation aside. |
+| 2 | DeepSeek design | DeepSeek | `deepseek-flash` | Max | 14 | r2 `8866addf` | FAIL | 0 | 1 | 1 | The property 8 evidence question was partly resolved. |
+| 2 | GLM security | Zhipu | `glm-5.4` | Max | 7 | r2 `8866addf` | PASS | 0 | 0 | 4 | One cosmetic correction. |
+| 3 | DeepSeek design | DeepSeek | `deepseek-flash` | Max | 13 | r3 `2fb117c0` | PASS | 0 | 0 | 2 | The property 8 mechanism met criterion 3. |
+
+**Controller note.** Workflow §2's “so that one stays free” reserves a family free of authorship. The controller counted Zhipu's design and security seats as distinct runs and DeepSeek accepted that reading on verification of `m5`. The GLM security reviewer said Claude's co-authorship disqualified its verdicts. The controller confirmed the security seat's eligibility from Zhipu's own lack of authorship of the design and governing body. The standard Class S design pins were `glm-5.4` High and `deepseek-flash` default. The controller counted Max on both design seats under Model routing's standard-tier-or-above rule. `glm-5.4` Max was the assigned security pin. [Seats by class](../workflow.md#seats-by-class) · [Model routing](../workflow.md#model-routing)
+
+### Findings and dispositions
+
+The 32 r1 findings include the conditional DeepSeek minor. The r2 verifications confirmed 31 fixes and one accepted refutation. Overlapping findings retain each seat's identity.
+
+| Seat, round and ID | Finding | Origin and kind | Disposition |
+|---|---|---|---|
+| GLM design, r1 `D1` | The YAML subset would refuse the workflow's existing nextest anchor and aliases. | Pre-existing · correctness | Fixed in r2 §6. Enumerate admitted YAML forms, resolve the single reviewed step anchor and test exact definitions and malformed aliases. |
+| GLM design, r1 `D2` | Retiring main-push CI left landed squash trailers without an automated check. | Pre-existing · missing mechanism | Fixed in r2 §5. Keep `trailers main`, inspect the squash-message setting and reconcile the actual message on landing. |
+| GLM design, r1 `D3` | Strict status enforcement and post-landing detection were unspecified. | Pre-existing · contract | Fixed in r2 §5. Require strict up-to-date enforcement, compare checked and landed trees and hold on missing or mismatched evidence. |
+| GLM design, r1 `D4` | The legacy required check could block the Stage C migration PR. | Pre-existing · missing mechanism | Fixed in r2 §5. Use a temporary `ci-ok` compatibility job while activating and verifying `ci-pr-ok`, then remove it and rerun before merge. |
+| GLM design, r1 `D5` | The fork origin guard left outside contributors without a route to candidate CI. | Pre-existing · contract | Fixed in r2 §5. Vet contributions as data for same-repository submission with original provenance. |
+| GLM design, r1 `D6` | Bypass, auto-merge and merge queue could escape per-merge source verification. | Pre-existing · contract | Fixed in r2 §5. Exclude all three for this route and recheck the event, required status and exact revisions before merge. |
+| GLM design, r1 `D7` | Directly selectable dispatch and schedule routes were missing from the workflow inventory. | Pre-existing · contract | Fixed in r2 §6, condition 2. Reject and plant both routes when they can select candidate code. |
+| GLM design, r1 `D8` | A bare aggregate had no destination facts for branch-specific classifications. | Pre-existing · missing mechanism | Fixed in r2 §§4, 6. Bind actual outgoing refs and object IDs to the trusted publisher's sealed manifest. |
+| GLM design, r1 `D9` | Reviewers lacked a pre-landing code access mechanism without a candidate checkout. | Pre-existing · missing mechanism | Fixed in r2 §2. Give seats a pinned inline packet with scoped evidence and hold for incomplete coverage. |
+| GLM design, r1 `D10` | The authorship statement omitted Claude's writing in the governing body. | Pre-existing · consistency between parts | Fixed in r2 §1. Record GPT as design writer and both body authors. |
+| GLM design, r1 `D11` | Hosted lint omitted the workflow checker and its self-test. | Pre-existing · consistency between parts | Fixed in r2 §6. Use the aggregate's evaluator and planted self-test in both hosted lint workflows. |
+| GLM design, r1 `D12` | The transport and its criterion 4 tooling status were unstated. | Pre-existing · missing mechanism | Fixed in r2 §§2.8, 3, 11. Specify direct stateless Chat Completions without tools and review the adapter as protection tooling. |
+| DeepSeek design, r1 `M1` | Retiring main-push CI removed the trailer check to which Dependabot PRs defer. | Pre-existing · contract | Fixed in r2 §5. Preserve the check in dedicated main-push CI and reconcile the landed message and tree. |
+| DeepSeek design, r1 `M2` | A6 qualification skipped REUSE and cargo-deny, leaving required licence results without a venue or plan. | Pre-existing · missing mechanism | Fixed in r2 §3. Pin both tools and offline advisory inputs, requalify A6 and require both recorded results. |
+| DeepSeek design, r1 `m1` | The narrowing to `main` left the fork and non-main policy and the origin check incomplete. | Pre-existing · contract | Fixed in r2 §§5–6. Define contribution conversion and enforce literal base, repository origin and planted refusals. Round 2 refined the terminal check. |
+| DeepSeek design, r1 `m2` | Criterion 5 lacked explicit per-asset reach/refusal halves and host exclusion evidence. | Pre-existing · contract | Fixed in r2 §8. Require both halves where applicable, attribute H1–H4 to their venues and trace the host path with a planted launch. |
+| DeepSeek design, r1 `m3` | Stage C's list omitted the workflow and tooling changes and review index row. | Pre-existing · consistency between parts | Fixed in r2 §9. Assign the split, reviewed checker, aggregate, hooks and index update to Stage C. |
+| DeepSeek design, r1 `m4` | The design bound the approved body digest without recording the live-body comparison. | Pre-existing · missing mechanism | Fixed in r2 §1 with comparison and an exact read-back gate. The controller's match was recorded in r3 §§1, 11 and cleared the hold. |
+| DeepSeek design, r1 `m5` (conditional) | “Stays free” might exclude a family already holding a design seat from security. | Pre-existing · contract | Refuted at r2 §1 on the authorship rule and separate security run. DeepSeek design accepted the refutation in round 2. |
+| GLM security, r1 `M1` | Outside the hooks, local exclusion of published candidate code rested on conduct. | Pre-existing · missing mechanism | Fixed in r2 §§4, 8. Suspend or confine project tooling, exercise host paths and record the administrator residual. |
+| GLM security, r1 `M2` | The controller's gate did not cover other actors updating or merging into the #269 push route. | Pre-existing · contract | Fixed in r2 §6. Require server-side protections on runnable refs and read back composed rules and authorized actors. |
+| GLM security, r1 `M3` | The GLM diff, inventory and departure report lacked a bounded data intake. | Pre-existing · missing mechanism | Fixed in r2 §8. Treat all handoff fields as inert data with limits and escaped display. |
+| GLM security, r1 `m1` | The hookless quarantine description left the commit-time check's location ambiguous. | Pre-existing · consistency between parts | Fixed in r2 §4. Quarantine yields objects and an index. A separate controlled publisher makes commits with trusted hooks. |
+| GLM security, r1 `m2` | The alias rule would reject the reviewed nextest step. | Pre-existing · correctness | Fixed in r2 §6. Admit only the reviewed step anchor and references and test resolution. |
+| GLM security, r1 `m3` | The checker lacked a literal-base requirement and path-filter refusal. | Pre-existing · correctness | Fixed in r2 §§5–6. Require `main`, forbid path filters and plant base and origin refusals. |
+| GLM security, r1 `m4` | The hook tests gave no way to show Cargo stayed off the host. | Pre-existing · missing mechanism | Fixed in r2 §§4, 8. Trace commit, push and standalone checking with a positive stand-in launch trap. |
+| GLM security, r1 `m5` | Landing lacked a checked-versus-landed tree comparison and a response to mismatch. | Pre-existing · missing mechanism | Fixed in r2 §5. Restore main-push CI, reconcile tree, message and result, and hold admissions on discrepancy. |
+| GLM security, r1 `m6` | Static absence of artifact steps left unexpected runtime artifacts without safe intake. | Pre-existing · contract | Fixed in r2 §§7–8. Keep unexpected artifacts opaque, record metadata and hold the route for inspection. |
+| GLM security, r1 `m7` | The transcript path lacked an intake rule. | Pre-existing · missing mechanism | Fixed in r2 §§3, 8. Disable candidate console capture and apply bounded inert intake to reader and host transcripts. |
+| GLM security, r1 `m8` | Protected paths did not expressly name agent instruction files. | Pre-existing · contract | Fixed in r2 §4. Protect `AGENTS.md`, `CLAUDE.md` and other agent instructions, including nested paths. |
+| GLM security, r1 `m9` | Property 8's design needed an explicit executed delivery acceptance test. | Pre-existing · contract | Fixed in r2 §§3, 11. Use the Stage A H4 cells for selection, and hold dispatch for criterion 5 proof on the actual adapter and request form. |
+| GLM security, r1 `m10` | The design gave no linter comparison and required more lineage tracking than admission needed. | Pre-existing · other | Fixed in r2 §§4, 6. Record the actionlint comparison, reuse the matrix and identity method, and keep the restriction at task level until landing or discard. |
+
+| Seat, round and ID | Finding | Origin and kind | Disposition |
+|---|---|---|---|
+| GLM design, r2 `N1` | The YAML rewrite dropped planted empty and unparsed inputs and the explicit parser fallback rule. | Introduced by fix round 1 · correctness | Fixed as a recorded minor in r3 §6 under the stop rule. Restore both planted cases and require parsed evidence even on a green command result. |
+| GLM design, r2 `N2` | The workspace suspension window and clean operating-clone and #269 allowances were undefined. | Introduced by fix round 1 · contract | Fixed as a recorded minor in r3 §4 under the stop rule. Specify the window and the pinned clean-work allowances. |
+| GLM design, r2 `N3` | The advisory freshness rule lacked an age limit. | Introduced by fix round 1 · missing mechanism | Fixed as a recorded minor in r3 §3 under the stop rule. Pin the age check and require trusted refresh and rerun. R3a corrected the source of `P90D`. |
+| DeepSeek design, r2 “Major open” | The new owner R3 reuse condition was absent. | New · contract | Fixed in r3 §§3, 8. Name reused probes and new stand-ins and require a passing pre-execution Gemini review of the exact covered bytes. DeepSeek verified the fix in round 3. |
+| DeepSeek design, r2 “Minor new” | The terminal origin guard could mean a job skip or a failing validation step. | Introduced by fix round 1 · consistency between parts | Fixed in r3 §§5–6. Run `ci-pr-ok` with `if: always()` and validate origin in its required step. DeepSeek verified the fix in round 3. |
+| GLM security, r2 `N1` | The quarantine rewrite left inherited Git configuration sources unspecified. | Introduced by fix round 1 · contract | Fixed as a recorded minor in r3 §4 under the stop rule. Suppress system, home and XDG settings and inherited overrides and allow only the initialized local configuration. |
+| GLM security, r2 `N2` | The suspension text missed other sessions, new clones and the production tracing residual. | Introduced by fix round 1 · contract | Fixed as a recorded minor in r3 §4 under the stop rule. Cover those sessions and clones and record the limit of production tracing for owner and Class S review. |
+| GLM security, r2 `N3` | The new owner R3 condition was missing from the criterion 5 plan. | New · contract | Fixed as a recorded minor in r3 §§3, 8 under the stop rule. Bind exact-byte Gemini review to all covered reuse. |
+| GLM security, r2 `N4` | Local workspace confinement could be read as adopting A4 or A5. | Introduced by fix round 1 · consistency between parts | Fixed as a recorded minor in r3 §4 under the stop rule. State that property 5 rests on keeping GLM code out of local source workspaces. |
+| GLM security, r2 “Cosmetic” | The anchor citation extended past the reviewed step. | Introduced by fix round 1 · other | Fixed as a recorded cosmetic correction in r3 §6 under the stop rule. Cite `ci.yml:130–159` for the step. |
+| DeepSeek design, r3 “New minor” | The cited `deny.toml` lines did not establish `P90D`. | Introduced by fix round 2 · correctness | Fixed as a recorded minor in r3a §3 under the stop rule. Cite cargo-deny's documented default, subject to a tighter configured limit. |
+| DeepSeek design, r3 “New minor / coverage question” | The design did not distinguish the above-pin r1 findings from the later passing coverage. | Introduced by fix round 2 · consistency between parts | Fixed as a recorded minor in r3a §1 under the stop rule. Identify the GLM r2 passes, the recorded r3 fixes and the DeepSeek r3 pass. |
+
+The unnumbered observations and questions have the following dispositions.
+
+| Seat and round | Observation or question | Origin and kind | Disposition |
+|---|---|---|---|
+| DeepSeek design, r1 “OPEN EVIDENCE QUESTION”, revisited in r2 and r3 | The H4 observations established input selection. Whether the delivery mechanism met criterion 3 remained open. | Pre-existing · evidence question | Partly resolved in r2 §§3, 11. DeepSeek accepted the mechanism at r3 without a scope amendment. The criterion 5 EXECUTED delivery result still gates dispatch. |
+| GLM security, r1 “CHECK 5” | A hosted runner image could change under the same label. | Pre-existing · other | Addressed in r2 §9. Track build IDs and hold the route on a change with possible or unknown boundary impact. GLM security confirmed this in round 2. |
+| GLM design, r2 “Trivial” (under `N1`) | The citation for the nextest anchor included later steps. | Introduced by fix round 1 · other | Fixed in r3 §6 by the same recorded correction as GLM security's cosmetic item. |
+| GLM design, r2 “Open item, not a regression” | The new owner R3 reuse condition needed to be added for criterion 5. | New · contract | Added in r3 §§3, 8 with the exact-byte review gate. |
+| DeepSeek design, r2 “new open prerequisite” | Maintainer workspace confinement and host tracing still needed qualification. | Introduced by fix round 1 · open gate | Carried in r3a §§4, 11 for qualification and residual acceptance on the deployed path. |
+
+### Owner ruling and closure
+
+**Owner ruling (2026-12-06).** The owner recorded the Stage A exception and criterion 5 reuse condition in these words.
+
+> R3: A — record a dated exception to workflow §2 for #282 stage A packets A1 H4 a6007f0 and A6 H3 explicit/push, accept the A6 H1/H2 pilot controller review gap as historical, and require a pre-execution Gemini review of any of these probes or controllers before criterion 5 reuses it.
+
+The first fix round was already underway when the owner made the ruling. Design r3 applies it in §§3 and 8, requiring a passing Gemini review tied to each affected digest before reuse and naming the new non-GLM stand-ins. [Later reviews for retained measurements](#later-reviews-for-retained-measurements)
+
+**CONFIRMED.** The controller closed the review after two fix rounds. GLM design and GLM security passed r2, with their remaining edits recorded in r3. DeepSeek verified its major and minor on r3 and passed with two new minors. The final minor pass changed r3a §§1 and 3 and was recorded under the stop rule without a further verification round. These are scoped review returns on the revisions in the table. [Fix rounds, workflow §3](../workflow.md#3-how-a-change-runs) · [Review coverage, ADR 0002](../adr/0002-ai-use-and-attribution.md)
+
+**INSPECTED.** R3a §10 answers all 73 findings in the eleven review sections named in #282's Inputs. [Issue #282, Inputs][issue]
+
+**OPEN implementation and dispatch gates (r3a §11).** The Stage A selection evidence and DeepSeek's mechanism decision close the design question on property 8 at criterion 3. Criterion 5 still requires the executed adapter delivery test before dispatch, and the transport must serve the approved implementation pin without tools. Hosted admission awaits effective ruleset and mergeability evidence, current repo/org and fork settings and consumer read-backs, parked-route evidence, #269 ref protection and acceptance of the stated hosted and publisher residuals. A6 needs offline requalification on the exact production inputs, including the protected supervisor, required target and tool inventory, actual REUSE and cargo-deny results and stopped receipts. The maintainer workspace controls and host trace need qualification on the deployed path and acceptance of the recorded residuals. Criteria 4 and 5 precede Stage C landing. Stage C still needs the owner's dated first GLM I/P implementation pin and the exact routing row. The S/R gate remains in effect. [Issue #282, criteria 4–5][issue] · [Model routing](../workflow.md#model-routing)
+
+## Criterion 4, protection tooling piece 1 (workflow checker and CI split)
+
+**CONFIRMED.** GPT (OpenAI), in one `codex:gpt-6.2-sol` session at High
+effort, wrote `09b843b0`, `5e2567a6` and `dfaeface`. The Assisted-by
+trailers identify the writer and the session headers establish effort and
+continuity. GPT wrote the Stage B design. Claude (Anthropic) and GPT are
+design authors for the authorship test because both wrote the governing #282
+body. Criterion 4 excludes the tooling writer and Zhipu, and the ordinary
+authorship rule excludes Claude. The eligible code seats were DeepSeek and
+Google Gemini Neon High. Gemini held the security seat in separate runs.
+[Issue #282][issue] · [Seats by class](../workflow.md#seats-by-class)
+
+**INSPECTED.** Piece 1 adds `xtask check-workflows` and its planted
+self-test and splits the workflow definitions into PR CI
+(`.github/workflows/ci.yml`) and main-push CI
+(`.github/workflows/ci-main.yml`). Design r3a §§5–6 define the split and
+the distinction between inspection and destination-bound admission.
+
+### Round 1
+
+**INSPECTED.** The review range was `3f20627f..09b843b0`. The lane status
+and schema results supply the per-run counts and verdicts. Gemini reviewed
+inlined parts. DeepSeek read the repository. Each Gemini model entry gives
+the recorded lane pin.
+
+| Seat and part | Model | Effort | Turns | Thinking tokens | Verdict | Blockers | Majors | Minors |
+|---|---|---|---:|---:|---|---:|---:|---:|
+| Gemini code p1 | `gemini-4-neon-high` | High | 1 | 74,177 | FAIL (uncalibrated on IronAFS) | 1 | 1 | 2 |
+| Gemini code p2 | `gemini-4-neon-high` | High | 1 | 59,878 | FAIL (uncalibrated on IronAFS) | 1 | 3 | 2 |
+| Gemini code p3 | `gemini-4-neon-high` | High | 1 | 39,057 | FAIL (uncalibrated on IronAFS) | 1 | 5 | 1 |
+| Gemini code p4 | `gemini-4-neon-high` | High | 1 | 43,103 | PASS (uncalibrated on IronAFS) | 0 | 0 | 1 |
+| Gemini security p1 | `gemini-4-neon-high` | High | 1 | 69,798 | FAIL (uncalibrated on IronAFS) | 2 | 1 | 0 |
+| Gemini security p2 | `gemini-4-neon-high` | High | 1 | 55,672 | FAIL (uncalibrated on IronAFS) | 2 | 3 | 1 |
+| Gemini security p3 | `gemini-4-neon-high` | High | 1 | 43,299 | FAIL (uncalibrated on IronAFS) | 1 | 1 | 3 |
+| Gemini security p4 | `gemini-4-neon-high` | High | 1 | 31,685 | PASS (uncalibrated on IronAFS) | 0 | 0 | 0 |
+| DeepSeek code | `deepseek-flash` | Max | 68 | 147,473 | FAIL | 0 | 1 | 1 |
+| Total | | | | | | 8 | 15 | 11 |
+
+### Findings and dispositions
+
+The 34 finding IDs retain overlaps between returns. `G-code` and `G-sec`
+identify Gemini's code and security runs. `D` identifies DeepSeek code.
+The author checked the findings against `09b843b0`. The disposition
+records the accepted part of each finding and the author's dispute where
+the finding was partly confirmed. Paths ending in `.rs` are in
+`crates/xtask/src/` or its `workflows/` subtree.
+
+| Finding ID | Severity | Origin and kind | Author's disposition and fix |
+|---|---|---|---|
+| `G-code-p1-1` | Blocker | Pre-existing · contract | **PARTLY.** Bare inspection waived the mixed CI check. The measurement result already identified its destination as unverified. Remove the waiver and retain recognition under R-a (`workflows.rs`). |
+| `G-code-p1-2` | Major | Pre-existing · correctness | **CONFIRMED.** Quote state started at interior spaces and missed flow-item starts. Limit it to scalar boundaries and handle doubled quotes, comments and quoted flow items (`yaml.rs`). |
+| `G-code-p1-3` | Minor | Pre-existing · correctness | **CONFIRMED.** The flow reader split quoted commas and accepted unsupported punctuation and explicit keys. Check delimiters and refuse opaque flow and explicit-key forms (`yaml.rs`). |
+| `G-code-p1-4` | Minor | Pre-existing · correctness | **CONFIRMED.** The reader treated Unicode whitespace as blank and overcounted folded paragraph breaks. Validate characters, handle ASCII blanks and correct folding (`yaml.rs`). |
+| `G-code-p2-1` | Blocker | Pre-existing · contract | **PARTLY.** Inspection improperly masked mixed CI. Destination proof applies to admission, and R-a permits exact-file recognition in inspection. Separate recognition and require R-b's destination proof for the exception (`workflows.rs`, `policy.rs`). |
+| `G-code-p2-2` | Major | Pre-existing · correctness | **PARTLY.** The resolver accepted unrestricted keys. The example's compound key was already refused by the YAML reader, with the final blob check as a further gate. Require simple identifiers in selectors, axes and rules (`matrix.rs`). |
+| `G-code-p2-3` | Major | Pre-existing · correctness | **CONFIRMED.** The expression check missed implicit conditions and whole-context references. Check identifier boundaries and reviewed properties. The exact blob gate already refused altered ordinary definitions (`policy.rs`). |
+| `G-code-p2-4` | Major | Pre-existing · contract | **PARTLY.** The structured check exempted `ci-ok`. Both pins represented reviewed exact shapes and R-c retained them. Validate the compatibility terminal only in PR CI and refresh both pins for positive ID validation (`policy.rs`). |
+| `G-code-p2-5` | Minor | Pre-existing · correctness | **CONFIRMED.** A route already refused by the checker received the dispatch diagnostic first. Give independent run-output reads the condition (4) diagnostic (`policy.rs`). |
+| `G-code-p2-6` | Minor | Pre-existing · missing mechanism | **CONFIRMED.** Relative actions were refused without inventory resolution. Fix round 1 retained refusal and recorded the missing inventory contract. Verification carried the finding into the final minors batch, which supplied resolution for diagnostics (`manifest.rs`, `policy.rs`). |
+| `G-code-p3-1` | Blocker | Pre-existing · contract | **PARTLY.** The fixture shared an admission classification and supplied a dummy main ref. Its result already said destination was unverified. Assert exact-file recognition without a destination or an admission class under R-a (`self_test.rs`). |
+| `G-code-p3-2` | Major | Pre-existing · correctness | **CONFIRMED.** The forward-alias fixture deleted its anchor. Place the actual declaration after the reference and require refusal (`self_test.rs`). |
+| `G-code-p3-3` | Major | Pre-existing · correctness | **CONFIRMED.** A fixture named for the default branch put the listener on the candidate. Plant it on Default with a clean Candidate and cover Base, Merge and Other (`self_test.rs`). |
+| `G-code-p3-4` | Major | Pre-existing · correctness | **CONFIRMED.** Unchecked replacements could leave fixtures unchanged. Require a changed input or use exact archive bytes. Check the deciding diagnostics and normalization (`self_test.rs`). |
+| `G-code-p3-5` | Major | Pre-existing · correctness | **CONFIRMED.** The #269 fixture omitted clean main and PR mismatches. Plant clean main, a PR on the measurement branch and a GLM PR on another ref (`self_test.rs`). |
+| `G-code-p3-6` | Major | Pre-existing · correctness | **CONFIRMED.** Parked fixtures omitted destination mismatches and changed only a comment for the variant. Cover wrong ref, wrong or absent PR, GLM provenance, cross-ref reach and event variants (`self_test.rs`). |
+| `G-code-p3-7` | Minor | Pre-existing · correctness | **CONFIRMED.** Class-only assertions could miss the per-file outcome or the archive's mixed-CI refusal. Assert exact outcomes, including refusal and absence of PR classification (`self_test.rs`). |
+| `G-code-p4-1` | Minor | Pre-existing · consistency between parts | **CONFIRMED.** The terminal accepted matching nonempty IDs where the job guard required positive IDs. Require positive decimal IDs and keep equality checks (`.github/workflows/ci.yml`, `policy.rs`). |
+| `G-sec-p1-1` | Blocker | Pre-existing · correctness | **PARTLY.** Unsupported separators and controls entered the reader. The claimed general bypass was unsupported because body edits were blob-pinned and the trigger span already rejected non-ASCII. Reject unsupported characters before comment handling (`yaml.rs`). |
+| `G-sec-p1-2` | Blocker | Pre-existing · correctness | **PARTLY.** The reader trimmed Unicode whitespace. The claimed admitted checkout bypass was unsupported because checkout and guard edits changed the reviewed digest. Restrict trimming to ASCII spaces and validate characters early (`yaml.rs`). |
+| `G-sec-p1-3` | Major | Pre-existing · contract | **PARTLY.** Hosted inspection used the same mixed-CI waiver. R-a allows recognition without approval. Remove the waiver from the shared evaluator (`workflows.rs`). |
+| `G-sec-p2-1` | Blocker | Pre-existing · contract | **PARTLY.** Classification was shared and the old pair matched without destination facts. R-a preserves recognition. Separate the classes and require R-b's proof for admission (`workflows.rs`, `policy.rs`). |
+| `G-sec-p2-2` | Blocker | Pre-existing · correctness | **PARTLY.** The normalization helper skipped unchecked lines. The stated CR admission path was already blocked by the reader. Recheck characters and rewrite only the parsed trigger span (`policy.rs`). |
+| `G-sec-p2-3` | Major | Pre-existing · contract | **PARTLY.** Structured validation skipped `ci-ok`. The two pins were exact and R-c retained the rollout form until Stage C. Validate the PR-only compatibility terminal (`policy.rs`). |
+| `G-sec-p2-4` | Major | Pre-existing · correctness | **PARTLY.** Structural key lookup was too broad. The YAML reader and ordinary blob pins already refused the claimed compound-key path. Apply the same simple identifier check to selectors, axes and rules (`matrix.rs`). |
+| `G-sec-p2-5` | Major | Pre-existing · correctness | **CONFIRMED.** The row limit left dimensions, rules and row width unbounded and singleton axes copied rows repeatedly. Cap all three and add singleton keys in place (`matrix.rs`). |
+| `G-sec-p2-6` | Minor | Pre-existing · correctness | **CONFIRMED.** The expression boundary gap matches `G-code-p2-3`. Check implicit conditions and whole contexts (`policy.rs`). |
+| `G-sec-p3-1` | Blocker | Pre-existing · contract | **PARTLY.** The fixture shared the measurement class and passed a dummy ref. Successful recognition beside compliant CI grants no destination authority under R-a. Assert recognition separately from admission and retain mixed-CI refusal (`self_test.rs`). |
+| `G-sec-p3-2` | Major | Pre-existing · correctness | **CONFIRMED.** Clean wrong-ref and PR refusal fixtures were missing. Use the same destination cases as `G-code-p3-5` (`self_test.rs`). |
+| `G-sec-p3-3` | Minor | Pre-existing · correctness | **CONFIRMED.** No listener was planted on Default, Base or a divergent Merge. Check each inventory independently (`self_test.rs`). |
+| `G-sec-p3-4` | Minor | Pre-existing · correctness | **PARTLY.** Fixtures used empty object identities. The reader already bound candidate head/tree and base commit, and the prospective merge may have its own commit. Populate distinct identities and test head/commit mismatch at the reader (`self_test.rs`, `manifest/tests.rs`). |
+| `G-sec-p3-5` | Minor | Pre-existing · correctness | **CONFIRMED.** The forward-alias fixture tested an undefined alias. Use the true forward reference from `G-code-p3-2` (`self_test.rs`). |
+| `D-1` | Major | Pre-existing · contract | **PARTLY.** Admission refused the exact archived #269 candidate and the synthetic parked fixture could not represent the pinned archive. Design §6 keeps archived ordinary CI non-admitted. Apply only the #269 exception under R-b and use exact archive objects. Exact parked definitions keep their classification alongside ordinary CI refusal (`workflows.rs`, `policy.rs`, `self_test.rs`). |
+| `D-2` | Minor | Pre-existing · correctness | **CONFIRMED.** The trigger replacement silently missed the original order, and normalization used the wrong canonical order. Require that the replacement changes the input and use the reviewed types-before-branches order (`policy.rs`, `self_test.rs`). |
+
+**Controller rulings.**
+
+- **R-a.** The controller's own brief introduced the `measurement_baseline`
+  waiver and overreached design §6. Bare inspection now reports the old
+  mixed `ci.yml` as non-admitted under condition (1), including on the
+  parked archives. Exact #269 and parked definitions from #308 and #311
+  can be recognized with destination unverified. Recognition grants no
+  admission.
+- **R-b.** Admit the narrow #269 exception only for
+  `refs/heads/m2a-269-cell-trust` with no PR, `glm=false`, and exactly the
+  reviewed measurement and mixed CI blobs under `.github/workflows`.
+  The old CI triggers only on PRs and main pushes, so it has no route from
+  that branch push. The outcome is “mixed CI, no route from this
+  destination”. An exact prior snapshot on that same branch may receive
+  that classification when the candidate qualifies. Other cases receive
+  ordinary checks. The five negatives change the ref, PR, provenance,
+  workflow count or mixed blob. The exact #269 candidate passed with
+  synthetic compliant split base/default inventories. The real archived
+  mixed base/default still refused independently.
+- **R-c.** Validate `ci-ok` as a PR-only terminal with sole dependency
+  `ci-pr-ok`, the reviewed `always()`, runner and timeout, and one
+  reviewed validation step without checkout. Refuse the name elsewhere.
+  The reviewed PR blob `0a555372a72158d40c981de8a13c7c662d10dfe7` includes the
+  compatibility job for rollout. Blob `7a4fcb2c4ce9be8ecf29520b3e46bd3bd8c8ae3f`
+  removes that job for the required-check switch. Retire the rollout pin
+  with the job after the switch.
+- **R-d.** The standalone parser fuzz target remains open.
+
+**EXECUTED.** The author's fix-round report records ten baseline
+regression failures and six deciding mutation failures, followed by green
+fixtures on the corrected code. The five requested local checks exited 0,
+including 1,028 xtask tests and 95 checker self-test outcomes.
+
+### Fix round 1 verification
+
+**INSPECTED.** Verification covered `09b843b0..5e2567a6`. Gemini part a
+covered the fix diff outside `self_test.rs`, and part b covered that file.
+DeepSeek verified both original findings in its resumed code session.
+
+| Seat and part | Model and effort | Turns | Thinking tokens | Verdict | Blockers | Majors | Minors |
+|---|---|---:|---:|---|---:|---:|---:|
+| Gemini code a | `gemini-4-neon-high` High | 1 | 41,401 | FAIL (uncalibrated on IronAFS) | 0 | 0 | 3 |
+| Gemini code b | `gemini-4-neon-high` High | 1 | 26,086 | PASS (uncalibrated on IronAFS) | 0 | 0 | 1 |
+| Gemini security a | `gemini-4-neon-high` High | 1 | 34,595 | PASS (uncalibrated on IronAFS) | 0 | 0 | 1 |
+| Gemini security b | `gemini-4-neon-high` High | 1 | 20,878 | PASS (uncalibrated on IronAFS) | 0 | 0 | 0 |
+| DeepSeek code, resumed | `deepseek-flash` Max | 24 | 99,400 | PASS | 0 | 0 | 0 |
+
+**Departures.** DeepSeek ran in its peak window for the original review
+and the verification, on the owner's words “you can run deepseek now”
+and “you can run deepseek”, respectively. The lane labels resumed answers
+as consultations. This verification returned a schema verdict with the
+original check code. Its PASS covers the fix diff. DeepSeek verified by
+inspection and relied on the author's report for execution evidence.
+
+### Final minors and convergence
+
+**CONFIRMED.** The author checked all five minors at `5e2567a6` and
+applied the batch at `dfaeface`.
+
+| Finding ID | Origin and kind | Disposition and deciding evidence |
+|---|---|---|
+| `gem-v-code-a-1` | Pre-existing · missing mechanism | **CONFIRMED.** The carried `G-code-p2-6` required inventory resolution for diagnostics. An optional per-snapshot path-to-blob map identifies a supplied local action or establishes its absence. Both cases still refuse admission. The absence diagnostic failed on the baseline. Final manifest tests cover resolution, snapshot isolation and invalid or conflicting identities. |
+| `gem-v-code-a-2` | Introduced by fix round 1 · correctness | **CONFIRMED.** Refuse a comment at the start of a flow item and keep quoted hashes literal. The baseline flow-comment regression failed and the final test passed. |
+| `gem-v-code-a-3` | Introduced by fix round 1 · correctness | **CONFIRMED.** Keep bracketed sequence items on the flow path and check key boundaries before mapping dispatch. Baseline tests for colons in trailing comments and quoted flow content failed and passed after the fix. |
+| `gem-v-code-b-1` | Introduced by fix round 1 · correctness | **CONFIRMED.** Restore the GLM-only provenance negative for both authorized parked destinations. A temporary evaluator that skipped provenance failed the planted case. With the policy restored, both cases refuse and withhold parked classification. |
+| `gem-v-sec-a-1` | Introduced by fix round 1 · correctness | **CONFIRMED.** Share the key-boundary fix with `gem-v-code-a-3`. The direct pair regression failed on the baseline and passed with exact checks for comment colons and text after a quoted key. |
+
+**EXECUTED.** The author's minors report records the baseline focused
+run exiting 100 with five failures, the parked-provenance mutation failing
+its deciding fixture, and the focused green run passing seven tests. On the
+final batch, format, workspace Clippy, xtask nextest, checker inspection
+and checker self-test each exited 0, with 1,035 xtask tests passed and 97
+planted outcomes.
+
+**INSPECTED.** The scoped Gemini security check of
+`5e2567a6..dfaeface` returned **PASS (uncalibrated on IronAFS)**, zero
+findings, at `gemini-4-neon-high` High in one turn with 31,393 thinking
+tokens. It covered the final changes to inventory diagnostics, YAML
+comments and the parked-provenance fixture.
+
+**CONFIRMED.** Piece 1 review closed under the stop rule after one fix
+round plus the final minors batch. Blockers and majors fell from 3/9
+(Gemini code), 5/5 (Gemini security) and 0/1 (DeepSeek code) to zero in
+each seat's verification. The five remaining minors were one carried
+inventory requirement and four correctness findings introduced by the fix
+round. All five were addressed in the batch. The final security verdict
+covers that batch's diff. [Fix rounds, workflow §3](../workflow.md#3-how-a-change-runs)
+
+**Open items.** The standalone parser fuzz target (R-d), authenticating
+and sealing the destination manifest in the publisher piece, hosted
+verification of the split workflows, and the criterion 5 exercise remain
+open. Design r3a §§6–8 specify the latter three gates.
+
+Written by codex:gpt-6.2-sol for the maintainer.
