@@ -24,7 +24,76 @@ struct Case {
     name: &'static str,
     limits: Limits,
     axis: &'static str,
-    should_fail: bool,
+    kind: CaseKind,
+}
+
+#[derive(Clone, Copy)]
+enum CaseKind {
+    Boundary(Expected),
+    Rung { mib: u32, repeat: u8 },
+}
+
+impl Case {
+    fn label(&self, venue: &str, arch: Arch) -> String {
+        let label = format!("venue={venue} arch={} case={}", arch.debian(), self.name);
+        match self.kind {
+            CaseKind::Boundary(_) => label,
+            CaseKind::Rung { mib, repeat } => format!("{label} rung_mib={mib} repeat={repeat}"),
+        }
+    }
+
+    fn ledger_name(&self) -> String {
+        match self.kind {
+            CaseKind::Boundary(_) => self.name.to_owned(),
+            CaseKind::Rung { mib, repeat } => format!("{}-{mib}-{repeat}", self.name),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LadderOutcome {
+    Pass,
+    Fail,
+    Missing,
+}
+
+const BYTE_LADDER_MIB: [u32; 4] = [64, 80, 96, 128];
+type ByteLadder = [[LadderOutcome; 2]; BYTE_LADDER_MIB.len()];
+
+fn byte_ladder_cases() -> impl Iterator<Item = (u32, u8, Limits)> {
+    BYTE_LADDER_MIB
+        .into_iter()
+        .flat_map(|mib| [1, 2].map(move |repeat| (mib, repeat, (mib * 1024, NORMAL.1))))
+}
+
+fn ladder_summary(outcomes: ByteLadder) -> (Option<u32>, bool) {
+    use LadderOutcome::{Fail, Pass};
+
+    let mut lowest_passing = None;
+    let mut consistent = true;
+    for (mib, repeats) in BYTE_LADDER_MIB.into_iter().zip(outcomes) {
+        match repeats {
+            [Pass, Pass] => {
+                lowest_passing.get_or_insert(mib);
+            }
+            [Fail, Fail] if lowest_passing.is_none() => {}
+            _ => consistent = false,
+        }
+    }
+    (lowest_passing, consistent)
+}
+
+fn ladder_outcome(
+    exit: Option<i32>,
+    enospc: bool,
+    verified: bool,
+    downstream: bool,
+) -> LadderOutcome {
+    match (exit, enospc, verified, downstream) {
+        (Some(0), false, true, _) => LadderOutcome::Pass,
+        (Some(100), true, false, false) => LadderOutcome::Fail,
+        _ => LadderOutcome::Missing,
+    }
 }
 
 const SNAPSHOT_BUDGET: u64 = 7 * 60;
@@ -53,12 +122,7 @@ struct Replay<'a, R> {
 
 impl<R: Run> Replay<'_, R> {
     fn label(&self) -> String {
-        format!(
-            "venue={} arch={} case={}",
-            self.venue,
-            self.arch.debian(),
-            self.case.name
-        )
+        self.case.label(self.venue, self.arch)
     }
 
     fn launch(&mut self) -> Result<Ran, Failure> {
@@ -523,8 +587,9 @@ impl Snapshot<'_> {
         run: &mut Trace<R>,
         case: &Case,
         demand: Option<(u64, u64)>,
+        outcome: Option<&mut LadderOutcome>,
     ) -> Result<Option<Peaks>, Failure> {
-        let dir = self.ledger(case.name)?;
+        let dir = self.ledger(&case.ledger_name())?;
         let mut state = State::with_staging(files::Disk);
         let name = format!("ironafs-cell-{}", dir.id);
         let mut replay = Replay {
@@ -552,7 +617,7 @@ impl Snapshot<'_> {
             &mut state,
             &name,
         );
-        let recorded = replay.finish(&acquired, demand);
+        let recorded = replay.finish(&acquired, demand, outcome);
         let cleanup = state::teardown(&mut replay, &dir, &state);
         let label = replay.label();
         note_cleanup(replay.run, &dir, &label, cleanup)?;
@@ -561,6 +626,22 @@ impl Snapshot<'_> {
     }
 
     fn measure<R: Run>(&self, run: &mut Trace<R>) -> Result<(), Failure> {
+        let mut outcomes = [[LadderOutcome::Missing; 2]; BYTE_LADDER_MIB.len()];
+        let measured = self.measure_cases(run, &mut outcomes);
+        let (lowest_passing, consistent) = ladder_summary(outcomes);
+        let lowest = lowest_passing.map_or_else(|| "none".to_owned(), |mib| mib.to_string());
+        run.note("tmpfs_boundary", format_args!(
+            "venue={} arch={} case=bytes_ladder lowest_passing_rung_mib={lowest} consistent={consistent}",
+            self.venue, self.arch.debian(),
+        ))?;
+        measured
+    }
+
+    fn measure_cases<R: Run>(
+        &self,
+        run: &mut Trace<R>,
+        outcomes: &mut ByteLadder,
+    ) -> Result<(), Failure> {
         let label = format!("venue={} arch={}", self.venue, self.arch.debian());
         let one = match self.ledger("one-index") {
             Ok(dir) => {
@@ -589,9 +670,9 @@ impl Snapshot<'_> {
             name: "snapshot",
             limits: NORMAL,
             axis: "baseline",
-            should_fail: false,
+            kind: CaseKind::Boundary(Expected::Fit),
         };
-        let measured = match self.observe(run, &base, None) {
+        let measured = match self.observe(run, &base, None, None) {
             Err(error @ Failure::Teardown(_)) => return Err(error),
             measured => measured,
         };
@@ -611,37 +692,56 @@ impl Snapshot<'_> {
             );
         };
         let demand = (peaks.bytes.bytes, peaks.inodes.inodes);
-        let Some([(bp, bf), (ip, inf)]) = brackets(demand.0, demand.1, peaks.initial.block_size)
-        else {
-            return run.note(
+        if let Some([(_, bf), (ip, inf)]) = brackets(demand.0, demand.1, peaks.initial.block_size) {
+            for (name, axis, limits, expected) in [
+                ("bytes_fail", "bytes", bf, Expected::Exhaustion),
+                ("inodes_pass", "inodes", ip, Expected::Fit),
+                ("inodes_fail", "inodes", inf, Expected::Exhaustion),
+            ] {
+                let case = Case {
+                    name,
+                    axis,
+                    limits,
+                    kind: CaseKind::Boundary(expected),
+                };
+                self.measure_boundary(run, &case, demand, None)?;
+            }
+        } else {
+            run.note(
                 "tmpfs_boundary",
                 format_args!("{label} case=snapshot_brackets missing reason=no_valid_bracket"),
-            );
-        };
-        for (name, axis, limits, should_fail) in [
-            ("bytes_pass", "bytes", bp, false),
-            ("bytes_fail", "bytes", bf, true),
-            ("inodes_pass", "inodes", ip, false),
-            ("inodes_fail", "inodes", inf, true),
-        ] {
+            )?;
+        }
+        for ((mib, repeat, limits), outcome) in
+            byte_ladder_cases().zip(outcomes.iter_mut().flatten())
+        {
             let case = Case {
-                name,
+                name: "bytes_ladder",
+                axis: "bytes",
                 limits,
-                axis,
-                should_fail,
+                kind: CaseKind::Rung { mib, repeat },
             };
-            if let Err(error) = self.observe(run, &case, Some(demand)) {
-                if matches!(error, Failure::Teardown(_)) {
-                    return Err(error);
-                }
-                run.note(
-                    "tmpfs_boundary",
-                    format_args!(
-                        "{label} case={name} missing reason={}",
-                        failure_kind(&error)
-                    ),
-                )?;
+            self.measure_boundary(run, &case, demand, Some(outcome))?;
+        }
+        Ok(())
+    }
+
+    fn measure_boundary<R: Run>(
+        &self,
+        run: &mut Trace<R>,
+        case: &Case,
+        demand: (u64, u64),
+        outcome: Option<&mut LadderOutcome>,
+    ) -> Result<(), Failure> {
+        if let Err(error) = self.observe(run, case, Some(demand), outcome) {
+            if matches!(error, Failure::Teardown(_)) {
+                return Err(error);
             }
+            let label = case.label(self.venue, self.arch);
+            run.note(
+                "tmpfs_boundary",
+                format_args!("{label} missing reason={}", failure_kind(&error)),
+            )?;
         }
         Ok(())
     }
@@ -688,6 +788,7 @@ impl<R: Run> Replay<'_, R> {
         &mut self,
         acquired: &Result<crate::cell::index::Index, Failure>,
         demand: Option<(u64, u64)>,
+        outcome: Option<&mut LadderOutcome>,
     ) -> Result<(), Failure> {
         let label = self.label();
         let case = self.case;
@@ -700,23 +801,33 @@ impl<R: Run> Replay<'_, R> {
             "inodes" => peak.inodes.free_inodes == 0 && peak.inodes.free_blocks > 0,
             _ => false,
         });
-        let used = if case.should_fail {
-            self.release_used || self.index_used
-        } else {
-            verified
-        };
-        let expected = if case.should_fail {
-            Expected::Exhaustion
-        } else {
-            Expected::Fit
-        };
+        let downstream = self.release_used || self.index_used;
         let files_within_limit = self
             .max_retained_file
             .is_some_and(|size| size <= FILE_BYTES);
-        let mut verdict = boundary_result(expected, self.exit, self.enospc, used, exhausted);
-        if verdict == Observation::Pass && (!files_within_limit || self.peaks.is_none()) {
-            verdict = Observation::Missing;
-        }
+        let (pressure, expected_failure, verdict) = match case.kind {
+            CaseKind::Boundary(expected) => {
+                let should_fail = expected == Expected::Exhaustion;
+                let used = if should_fail { downstream } else { verified };
+                let mut verdict =
+                    boundary_result(expected, self.exit, self.enospc, used, exhausted);
+                if verdict == Observation::Pass && (!files_within_limit || self.peaks.is_none()) {
+                    verdict = Observation::Missing;
+                }
+                (
+                    "capacity_bracket",
+                    if should_fail { "true" } else { "false" },
+                    format!("{verdict:?}"),
+                )
+            }
+            CaseKind::Rung { .. } => {
+                let measured = ladder_outcome(self.exit, self.enospc, verified, downstream);
+                if let Some(outcome) = outcome {
+                    *outcome = measured;
+                }
+                ("capacity_ladder", "unknown", format!("{measured:?}"))
+            }
+        };
         self.run.note(
             "tmpfs_policy",
             format_args!(
@@ -724,8 +835,8 @@ impl<R: Run> Replay<'_, R> {
             ),
         )?;
         self.run.note("tmpfs_boundary", format_args!(
-            "{label} axis={} capacity_kib={} capacity_inodes={} demand_bytes_and_inodes={demand:?} pressure=capacity_bracket expected_failure={} apt_exit={:?} enospc={} sampled_axis_exhausted={exhausted} retained_files_within_limit={files_within_limit} retained_max_file_bytes={:?} release_step={} index_step={} commit_step=false result={verdict:?}",
-            case.axis, case.limits.0, case.limits.1, case.should_fail, self.exit, self.enospc, self.max_retained_file, self.release_used, self.index_used
+            "{label} axis={} capacity_kib={} capacity_inodes={} demand_bytes_and_inodes={demand:?} pressure={pressure} expected_failure={expected_failure} apt_exit={:?} enospc={} sampled_axis_exhausted={exhausted} retained_files_within_limit={files_within_limit} retained_max_file_bytes={:?} release_step={} index_step={} commit_step=false result={verdict}",
+            case.axis, case.limits.0, case.limits.1, self.exit, self.enospc, self.max_retained_file, self.release_used, self.index_used
         ))?;
         if case.name == "snapshot" {
             if self.peaks.is_some() {
@@ -824,6 +935,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn byte_ladder_runs_each_fixed_capacity_twice_with_inode_slack() {
+        assert_eq!(
+            byte_ladder_cases().collect::<Vec<_>>(),
+            [
+                (64, 1, (65_536, 8192)),
+                (64, 2, (65_536, 8192)),
+                (80, 1, (81_920, 8192)),
+                (80, 2, (81_920, 8192)),
+                (96, 1, (98_304, 8192)),
+                (96, 2, (98_304, 8192)),
+                (128, 1, (131_072, 8192)),
+                (128, 2, (131_072, 8192)),
+            ]
+        );
+    }
+
+    #[test]
+    fn byte_ladder_summary_requires_agreement_and_monotonic_passes() {
+        use LadderOutcome::{Fail, Missing, Pass};
+
+        assert_eq!(
+            ladder_summary([[Fail; 2], [Pass; 2], [Pass; 2], [Pass; 2]]),
+            (Some(80), true)
+        );
+        assert_eq!(ladder_summary([[Fail; 2]; 4]), (None, true));
+        assert_eq!(ladder_summary([[Pass; 2]; 4]), (Some(64), true));
+        assert_eq!(
+            ladder_summary([[Fail; 2], [Pass, Fail], [Pass; 2], [Pass; 2]]),
+            (Some(96), false)
+        );
+        assert_eq!(
+            ladder_summary([[Pass; 2], [Fail; 2], [Pass; 2], [Pass; 2]]),
+            (Some(64), false)
+        );
+        assert_eq!(
+            ladder_summary([[Fail; 2], [Missing; 2], [Pass; 2], [Pass; 2]]),
+            (Some(96), false)
+        );
+    }
+
+    #[test]
+    fn byte_ladder_distinguishes_verified_fit_enospc_and_incomplete_updates() {
+        use LadderOutcome::{Fail, Missing, Pass};
+
+        assert_eq!(ladder_outcome(Some(0), false, true, true), Pass);
+        assert_eq!(ladder_outcome(Some(100), true, false, false), Fail);
+        assert_eq!(ladder_outcome(Some(100), false, false, false), Missing);
+        assert_eq!(ladder_outcome(Some(100), true, false, true), Missing);
+        assert_eq!(ladder_outcome(Some(0), false, false, true), Missing);
+        assert_eq!(ladder_outcome(None, false, false, false), Missing);
+    }
+
+    #[test]
     fn quota_last_failed_teardown_stops_replay_and_leaves_a_recoverable_ledger() {
         let target = crate::fixture::test_dir("cell-measure-replay-recovery").unwrap();
         let parent = RunDir::create(&target, "isolation".into()).unwrap();
@@ -860,6 +1024,12 @@ mod tests {
             ]
         );
         assert!(evidence.contains("case=one_index teardown=teardown"));
+        assert_eq!(
+            evidence
+                .matches("case=bytes_ladder lowest_passing_rung_mib=none consistent=false")
+                .count(),
+            1
+        );
         assert!(evidence.contains("case=one_index device=0:55"));
         assert!(evidence.contains("uid=0 gid=0 mode=0755"));
         let ledger = RunDir::latest(&target).unwrap().unwrap();

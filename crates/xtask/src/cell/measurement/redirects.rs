@@ -10,6 +10,38 @@ use super::*;
 
 const HEADER_LIMIT: usize = 32 << 10;
 const MAX_HOPS: usize = 5;
+const REDIRECT_URL_TAG: &str = "redirect-url=";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Refusal {
+    status: &'static str,
+    reason: &'static str,
+    curl_exit: Option<i32>,
+}
+
+type RedirectResult<T> = Result<T, Refusal>;
+
+impl Refusal {
+    const fn new(status: &'static str, reason: &'static str) -> Self {
+        Self {
+            status,
+            reason,
+            curl_exit: None,
+        }
+    }
+
+    const fn malformed(reason: &'static str) -> Self {
+        Self::new("malformed", reason)
+    }
+
+    const fn missing(reason: &'static str) -> Self {
+        Self::new("missing", reason)
+    }
+
+    const fn with_exit(self, curl_exit: Option<i32>) -> Self {
+        Self { curl_exit, ..self }
+    }
+}
 
 pub(super) struct Reply<'a> {
     pub(super) status: u16,
@@ -17,53 +49,77 @@ pub(super) struct Reply<'a> {
     pub(super) length: Option<u64>,
 }
 
-pub(super) fn parse_headers(text: &str) -> Field<Reply<'_>> {
+pub(super) fn parse_headers(text: &str) -> RedirectResult<Reply<'_>> {
     let mut lines = text.lines();
     loop {
-        let status_line = lines.next().ok_or("missing")?;
+        let status_line = lines
+            .next()
+            .ok_or(Refusal::missing("missing_status_line"))?;
         let mut parts = status_line.split_ascii_whitespace();
         if !matches!(
             parts.next(),
             Some("HTTP/1.0" | "HTTP/1.1" | "HTTP/2" | "HTTP/3")
         ) {
-            return Err("malformed");
+            return Err(Refusal::malformed("unsupported_http_version"));
         }
         let status = parts
             .next()
             .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
             .and_then(|s| s.parse().ok())
             .filter(|status| (100..=599).contains(status))
-            .ok_or("malformed")?;
+            .ok_or(Refusal::malformed("invalid_status_code"))?;
         let mut reply = Reply {
             status,
             location: None,
             length: None,
         };
         loop {
-            let line = lines.next().ok_or("malformed")?;
+            let line = lines
+                .next()
+                .ok_or(Refusal::malformed("unterminated_header_block"))?;
             if line.is_empty() {
                 break;
             }
-            let (name, value) = line.split_once(':').ok_or("malformed")?;
+            let (name, value) = line
+                .split_once(':')
+                .ok_or(Refusal::malformed("invalid_header_line"))?;
             let value = value.trim_matches([' ', '\t']);
             if name.eq_ignore_ascii_case("Location") {
-                if reply.location.is_some() || !safe_location(value) {
-                    return Err("malformed");
+                if reply.location.is_some() {
+                    return Err(Refusal::malformed("duplicate_location"));
+                }
+                if !safe_location(value) {
+                    return Err(Refusal::malformed("invalid_location"));
                 }
                 reply.location = Some(value);
             } else if name.eq_ignore_ascii_case("Content-Length") {
-                if reply.length.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err("malformed");
+                if reply.length.is_some() {
+                    return Err(Refusal::malformed("duplicate_content_length"));
                 }
-                reply.length = Some(value.parse().map_err(|_| "malformed")?);
+                if !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(Refusal::malformed("invalid_content_length"));
+                }
+                reply.length = Some(
+                    value
+                        .parse()
+                        .map_err(|_| Refusal::malformed("invalid_content_length"))?,
+                );
             }
         }
         if status >= 200 {
-            return if lines.next().is_none() {
-                Ok(reply)
-            } else {
-                Err("malformed")
+            let Some(trailing) = lines.next() else {
+                return Ok(reply);
             };
+            let reason = if status_line.eq_ignore_ascii_case("HTTP/1.1 200 Connection established")
+                || status_line.eq_ignore_ascii_case("HTTP/1.0 200 Connection established")
+            {
+                "unexpected_proxy_connect"
+            } else if trailing.starts_with("HTTP/") {
+                "unexpected_extra_header_block"
+            } else {
+                "unexpected_data_after_headers"
+            };
+            return Err(Refusal::malformed(reason));
         }
     }
 }
@@ -109,8 +165,9 @@ pub(super) fn redirect_action(origin: &str, next: &str, followed: usize) -> Fiel
     })
 }
 
-fn request(curl: &Path, url: &str) -> Field<String> {
+fn request(curl: &Path, url: &str) -> RedirectResult<(Option<i32>, String)> {
     let mut command = scrubbed(curl);
+    let write_out = format!("\n{REDIRECT_URL_TAG}%{{redirect_url}}\n");
     command.args([
         "--disable",
         "--silent",
@@ -130,22 +187,84 @@ fn request(curl: &Path, url: &str) -> Field<String> {
         "--max-filesize",
         "1024",
         "--write-out",
-        "\n%{redirect_url}\n",
+        &write_out,
         "--",
         url,
     ]);
-    let (code, bytes) = bounded_output(&mut command, None, HEADER_LIMIT)?;
-    // Curl can refuse an oversized body after it has received the headers.
-    if bytes.is_empty() || !matches!(code, Some(0 | 28 | 63)) {
-        return Err("missing");
-    }
-    String::from_utf8(bytes).map_err(|_| "malformed")
+    decode_capture(bounded_output(
+        &mut command,
+        None,
+        HEADER_LIMIT + REDIRECT_URL_TAG.len(),
+    ))
 }
 
-fn exchange(text: &str) -> Field<(Reply<'_>, &str)> {
-    let text = text.strip_suffix('\n').ok_or("malformed")?;
-    let (headers, next) = text.rsplit_once('\n').ok_or("malformed")?;
-    Ok((parse_headers(headers)?, next))
+fn decode_capture(
+    capture: Result<(Option<i32>, Vec<u8>), &'static str>,
+) -> RedirectResult<(Option<i32>, String)> {
+    let (code, bytes) = capture.map_err(|error| match error {
+        "malformed" => Refusal::malformed("header_output_limit"),
+        _ => Refusal::missing("curl_run_failed"),
+    })?;
+    // Curl can refuse an oversized body after it has received the headers.
+    if bytes.is_empty() {
+        return Err(Refusal::missing("curl_no_output").with_exit(code));
+    }
+    if !matches!(code, Some(0 | 28 | 63)) {
+        return Err(Refusal::missing("curl_unexpected_exit").with_exit(code));
+    }
+    String::from_utf8(bytes)
+        .map(|text| (code, text))
+        .map_err(|_| Refusal::malformed("invalid_header_utf8").with_exit(code))
+}
+
+fn parse_capture(text: &str, code: Option<i32>) -> RedirectResult<(Reply<'_>, &str)> {
+    let invalid = |reason| Refusal::malformed(reason).with_exit(code);
+    let text = text
+        .strip_suffix('\n')
+        .ok_or_else(|| invalid("unterminated_write_out"))?;
+    let (headers, next) = text
+        .rsplit_once('\n')
+        .ok_or_else(|| invalid("missing_write_out_marker"))?;
+    let next = next
+        .strip_prefix(REDIRECT_URL_TAG)
+        .ok_or_else(|| invalid("missing_write_out_marker"))?;
+    Ok((
+        parse_headers(headers).map_err(|refusal| refusal.with_exit(code))?,
+        next,
+    ))
+}
+
+fn note_refusal(
+    output: &mut Evidence,
+    class: &str,
+    hop: usize,
+    refusal: Refusal,
+) -> Result<(), Failure> {
+    let code = field_text(refusal.curl_exit.ok_or("missing"));
+    output.note(
+        "redirect_refusal",
+        format_args!(
+            "{class} hop={hop} reason={} curl_exit={code}",
+            refusal.reason,
+        ),
+    )
+}
+
+fn note_refused_hop(
+    output: &mut Evidence,
+    class: &str,
+    hop: usize,
+    (scheme, host): (&str, &str),
+    refusal: Refusal,
+) -> Result<(), Failure> {
+    let status = refusal.status;
+    output.note(
+        "redirect_hop",
+        format_args!(
+            "{class} hop={hop} scheme={scheme} host={host} status={status} location={status}"
+        ),
+    )?;
+    note_refusal(output, class, hop, refusal)
 }
 
 fn route(
@@ -164,32 +283,38 @@ fn route(
     let mut final_status: Field<u16> = Err("missing");
     let mut final_length: Field<u64> = Err("missing");
 
-    let start = url.and_then(|url| {
-        let (scheme, origin) = endpoint(&url)?;
-        if scheme != "https" {
-            return Err("malformed");
-        }
-        let origin = origin.to_owned();
-        Ok((url, origin, curl.ok_or("missing")?))
-    });
+    let start = url
+        .map_err(|status| Refusal::new(status, "request_url_unavailable"))
+        .and_then(|url| {
+            let (scheme, origin) =
+                endpoint(&url).map_err(|_| Refusal::malformed("invalid_request_url"))?;
+            if scheme != "https" {
+                return Err(Refusal::malformed("request_scheme_not_https"));
+            }
+            let origin = origin.to_owned();
+            Ok((
+                url,
+                origin,
+                curl.ok_or(Refusal::missing("curl_unavailable"))?,
+            ))
+        });
     match start {
         Ok((mut url, origin, curl)) => {
             for hop in 0..=MAX_HOPS {
                 let response = request(curl, &url);
                 let reply = response
-                    .as_deref()
+                    .as_ref()
                     .map_err(|&error| error)
-                    .and_then(exchange);
+                    .and_then(|(code, text)| parse_capture(text, *code));
                 let endpoint = endpoint(&url).unwrap_or(("malformed", "malformed"));
                 let (scheme, host) = endpoint;
                 let (reply, next) = match reply {
                     Ok(reply) => reply,
-                    Err(error) => {
-                        output.note("redirect_hop", format_args!(
-                            "{class} hop={hop} scheme={scheme} host={host} status={error} location={error}"
-                        ))?;
-                        final_status = Err(error);
-                        final_length = Err(error);
+                    Err(refusal) => {
+                        let status = refusal.status;
+                        note_refused_hop(output, class, hop, endpoint, refusal)?;
+                        final_status = Err(status);
+                        final_length = Err(status);
                         break;
                     }
                 };
@@ -216,21 +341,26 @@ fn route(
                         field_text(action)
                     ),
                 )?;
+                if action.is_err() {
+                    let code = response.as_ref().ok().and_then(|(code, _)| *code);
+                    note_refusal(
+                        output,
+                        class,
+                        hop,
+                        Refusal::malformed("invalid_redirect_url").with_exit(code),
+                    )?;
+                }
                 if action != Ok("follow") {
                     break;
                 }
                 url = next.to_owned();
             }
         }
-        Err(error) => {
-            output.note(
-                "redirect_hop",
-                format_args!(
-                    "{class} hop=0 scheme={error} host={error} status={error} location={error}"
-                ),
-            )?;
-            final_status = Err(error);
-            final_length = Err(error);
+        Err(refusal) => {
+            let status = refusal.status;
+            note_refused_hop(output, class, 0, (status, status), refusal)?;
+            final_status = Err(status);
+            final_length = Err(status);
         }
     }
     output.note(
@@ -380,3 +510,6 @@ pub(super) fn measure<R: Run>(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
