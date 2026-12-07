@@ -6,7 +6,6 @@
 use std::process::Stdio;
 
 use crate::Command;
-use crate::cell::runtime::read_capped;
 
 use super::*;
 
@@ -36,6 +35,25 @@ pub(super) fn bounded_output(
     input: Option<&[u8]>,
     limit: usize,
 ) -> Result<(Option<i32>, Vec<u8>), &'static str> {
+    let capture = capture_output(command, input, limit)?;
+    if capture.capped {
+        Err("malformed")
+    } else {
+        Ok((capture.code, capture.bytes))
+    }
+}
+
+pub(super) struct OutputCapture {
+    pub(super) bytes: Vec<u8>,
+    pub(super) code: Option<i32>,
+    pub(super) capped: bool,
+}
+
+pub(super) fn capture_output(
+    command: &mut Command,
+    input: Option<&[u8]>,
+    limit: usize,
+) -> Result<OutputCapture, &'static str> {
     let mut child = command
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -49,23 +67,30 @@ pub(super) fn bounded_output(
 
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
-    let (written, bytes) = std::thread::scope(|scope| {
+    let mut bytes = Vec::new();
+    let (written, read) = std::thread::scope(|scope| {
         let writer = scope.spawn(|| match (stdin, input) {
             (Some(mut pipe), Some(input)) => pipe.write_all(input),
             _ => Ok(()),
         });
-        let bytes = read_capped(stdout, limit, || {
-            let _ = child.kill();
-        });
-        if bytes.is_err() {
+        let wanted = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+        let read = stdout.map_or(Ok(0), |pipe| pipe.take(wanted).read_to_end(&mut bytes));
+        if read.is_err() || bytes.len() > limit {
             let _ = child.kill();
         }
-        (writer.join(), bytes)
+        (writer.join(), read)
     });
     let status = child.wait().map_err(|_| "missing")?;
-    let bytes = bytes.map_err(|_| "missing")?.ok_or("malformed")?;
-    written.map_err(|_| "missing")?.map_err(|_| "missing")?;
-    Ok((status.code(), bytes))
+    read.map_err(|_| "missing")?;
+    let capped = bytes.len() > limit;
+    if !capped {
+        written.map_err(|_| "missing")?.map_err(|_| "missing")?;
+    }
+    Ok(OutputCapture {
+        bytes,
+        code: status.code(),
+        capped,
+    })
 }
 
 pub(super) struct HostHash {

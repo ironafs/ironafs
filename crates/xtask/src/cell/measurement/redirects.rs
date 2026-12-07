@@ -3,7 +3,9 @@
 
 //! Bounded host observations of the pinned snapshot's HTTP routes.
 
-use super::host_tools::{bounded_output, scrubbed, system_tool};
+use std::fmt::Write as _;
+
+use super::host_tools::{OutputCapture, capture_output, scrubbed, system_tool};
 use super::identity::{Field, field_text};
 use super::quota_evidence::signed_package_indexes;
 use super::*;
@@ -11,6 +13,8 @@ use super::*;
 const HEADER_LIMIT: usize = 32 << 10;
 const MAX_HOPS: usize = 5;
 const REDIRECT_URL_TAG: &str = "redirect-url=";
+const META_MARKER: &str = "\nredirect-meta=";
+const HEADER_PREFIX_LIMIT: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Refusal {
@@ -165,9 +169,11 @@ pub(super) fn redirect_action(origin: &str, next: &str, followed: usize) -> Fiel
     })
 }
 
-fn request(curl: &Path, url: &str) -> RedirectResult<(Option<i32>, String)> {
+fn request(curl: &Path, url: &str) -> RedirectResult<OutputCapture> {
     let mut command = scrubbed(curl);
-    let write_out = format!("\n{REDIRECT_URL_TAG}%{{redirect_url}}\n");
+    let write_out = format!(
+        "{META_MARKER}%{{http_version}} %{{response_code}} %{{num_headers}}\n{REDIRECT_URL_TAG}%{{redirect_url}}\n"
+    );
     command.args([
         "--disable",
         "--silent",
@@ -191,29 +197,27 @@ fn request(curl: &Path, url: &str) -> RedirectResult<(Option<i32>, String)> {
         "--",
         url,
     ]);
-    decode_capture(bounded_output(
+    capture_output(
         &mut command,
         None,
-        HEADER_LIMIT + REDIRECT_URL_TAG.len(),
-    ))
+        HEADER_LIMIT + REDIRECT_URL_TAG.len() + 64,
+    )
+    .map_err(|_| Refusal::missing("curl_run_failed"))
 }
 
-fn decode_capture(
-    capture: Result<(Option<i32>, Vec<u8>), &'static str>,
-) -> RedirectResult<(Option<i32>, String)> {
-    let (code, bytes) = capture.map_err(|error| match error {
-        "malformed" => Refusal::malformed("header_output_limit"),
-        _ => Refusal::missing("curl_run_failed"),
-    })?;
+fn decode_capture(capture: &OutputCapture) -> RedirectResult<&str> {
+    let code = capture.code;
     // Curl can refuse an oversized body after it has received the headers.
-    if bytes.is_empty() {
+    if capture.capped {
+        return Err(Refusal::malformed("header_output_limit").with_exit(code));
+    }
+    if capture.bytes.is_empty() {
         return Err(Refusal::missing("curl_no_output").with_exit(code));
     }
     if !matches!(code, Some(0 | 28 | 63)) {
         return Err(Refusal::missing("curl_unexpected_exit").with_exit(code));
     }
-    String::from_utf8(bytes)
-        .map(|text| (code, text))
+    std::str::from_utf8(&capture.bytes)
         .map_err(|_| Refusal::malformed("invalid_header_utf8").with_exit(code))
 }
 
@@ -222,12 +226,15 @@ fn parse_capture(text: &str, code: Option<i32>) -> RedirectResult<(Reply<'_>, &s
     let text = text
         .strip_suffix('\n')
         .ok_or_else(|| invalid("unterminated_write_out"))?;
-    let (headers, next) = text
+    let (headers_and_meta, next) = text
         .rsplit_once('\n')
         .ok_or_else(|| invalid("missing_write_out_marker"))?;
     let next = next
         .strip_prefix(REDIRECT_URL_TAG)
         .ok_or_else(|| invalid("missing_write_out_marker"))?;
+    let (headers, _) = headers_and_meta
+        .rsplit_once(META_MARKER)
+        .ok_or_else(|| invalid("missing_write_out_metadata"))?;
     Ok((
         parse_headers(headers).map_err(|refusal| refusal.with_exit(code))?,
         next,
@@ -239,6 +246,8 @@ fn note_refusal(
     class: &str,
     hop: usize,
     refusal: Refusal,
+    host: &str,
+    capture: Option<&OutputCapture>,
 ) -> Result<(), Failure> {
     let code = field_text(refusal.curl_exit.ok_or("missing"));
     output.note(
@@ -247,6 +256,146 @@ fn note_refusal(
             "{class} hop={hop} reason={} curl_exit={code}",
             refusal.reason,
         ),
+    )?;
+    note_capture_diagnostic(output, class, hop, host, capture)
+}
+
+fn header_prefix(headers: &[u8], host: &str) -> String {
+    let prefix = headers.get(..HEADER_PREFIX_LIMIT).unwrap_or(headers);
+    let mut escaped = String::new();
+    let mut private = false;
+    for line in prefix.split_inclusive(|&byte| byte == b'\n') {
+        let continuation = matches!(line.first(), Some(b' ' | b'\t'));
+        private = (continuation && private) || private_header(line, host);
+        if private {
+            let name = line.split(|&byte| byte == b':').next().unwrap_or_default();
+            if name.len() < line.len() && !continuation {
+                escape_header_bytes(&mut escaped, name);
+                escaped.push_str(": ");
+            }
+            escaped.push_str("<redacted>");
+            let end = if line.ends_with(b"\r\n") {
+                b"\r\n".as_slice()
+            } else if line.ends_with(b"\n") {
+                b"\n".as_slice()
+            } else {
+                b"".as_slice()
+            };
+            escape_header_bytes(&mut escaped, end);
+        } else {
+            escape_header_bytes(&mut escaped, line);
+        }
+    }
+    escaped
+}
+
+fn private_header(line: &[u8], host: &str) -> bool {
+    let Some(colon) = line.iter().position(|&byte| byte == b':') else {
+        return false;
+    };
+    let (name, value) = line.split_at(colon);
+    let name = name.trim_ascii();
+    if name.eq_ignore_ascii_case(b"Location") {
+        let value = std::str::from_utf8(value.get(1..).unwrap_or_default().trim_ascii()).ok();
+        // A clipped Location cannot establish that the entire URI is public.
+        return !line.ends_with(b"\n")
+            || value.is_none_or(|uri| {
+                !safe_location(uri)
+                    || !(uri.starts_with('/') && !uri.starts_with("//")
+                        || endpoint(uri).is_ok_and(|(scheme, authority)| {
+                            scheme == "https" && authority.eq_ignore_ascii_case(host)
+                        }))
+            });
+    }
+    [
+        b"cookie".as_slice(),
+        b"set-cookie",
+        b"set-cookie2",
+        b"authorization",
+        b"proxy-authorization",
+        b"www-authenticate",
+        b"proxy-authenticate",
+        b"authentication-info",
+        b"proxy-authentication-info",
+        b"link",
+        b"refresh",
+        b"content-location",
+    ]
+    .iter()
+    .any(|header| name.eq_ignore_ascii_case(header))
+        || value.windows(2).any(|bytes| bytes == b"//")
+}
+
+fn escape_header_bytes(output: &mut String, bytes: &[u8]) {
+    for &byte in bytes {
+        if (b' '..=b'~').contains(&byte) {
+            output.push(char::from(byte));
+        } else {
+            let _ = write!(output, r"\x{byte:02x}");
+        }
+    }
+}
+
+fn note_capture_diagnostic(
+    output: &mut Evidence,
+    class: &str,
+    hop: usize,
+    host: &str,
+    capture: Option<&OutputCapture>,
+) -> Result<(), Failure> {
+    let Some(capture) = capture else {
+        return output.note("redirect_capture", format_args!(
+            "{class} hop={hop} capture_bytes=missing curl_exit=missing http_version=missing response_code=missing num_headers=missing header_prefix=missing"
+        ));
+    };
+    let bytes = capture.bytes.as_slice();
+    let marker = META_MARKER.as_bytes();
+    let meta_offset = bytes
+        .windows(marker.len())
+        .rposition(|window| window == marker);
+    let (headers, meta) = if let Some(offset) = meta_offset {
+        let (headers, trailer) = bytes.split_at(offset);
+        let meta = trailer
+            .get(marker.len()..)
+            .and_then(|tail| tail.split(|&byte| byte == b'\n').next());
+        (headers, meta)
+    } else {
+        // Suppress any standalone URL footer if curl omitted the metadata line.
+        let headers = bytes
+            .windows(REDIRECT_URL_TAG.len() + 1)
+            .rposition(|window| window.strip_prefix(b"\n") == Some(REDIRECT_URL_TAG.as_bytes()))
+            .and_then(|offset| bytes.get(..offset))
+            .unwrap_or(bytes);
+        (headers, None)
+    };
+    let (http_version, response_code, num_headers) = response_metadata(meta);
+    let count = if capture.capped { "at_least" } else { "exact" };
+    let prefix = header_prefix(headers, host);
+    output.note("redirect_capture", format_args!(
+        "{class} hop={hop} capture_bytes={} count={count} curl_exit={} http_version={http_version} response_code={response_code} num_headers={num_headers} header_prefix={prefix}",
+        bytes.len(), field_text(capture.code.ok_or("missing")),
+    ))
+}
+
+fn response_metadata(meta: Option<&[u8]>) -> (&str, &str, String) {
+    let text = meta
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .unwrap_or("");
+    let mut fields = text.split_ascii_whitespace();
+    let version = fields.next().filter(|value| {
+        matches!(
+            *value,
+            "0" | "1" | "1.0" | "1.1" | "2" | "2.0" | "3" | "3.0"
+        )
+    });
+    let code = fields
+        .next()
+        .filter(|value| value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_digit()));
+    let headers = fields.next().and_then(|value| value.parse::<u32>().ok());
+    (
+        version.unwrap_or("missing"),
+        code.unwrap_or("missing"),
+        field_text(headers.ok_or("missing")),
     )
 }
 
@@ -256,6 +405,7 @@ fn note_refused_hop(
     hop: usize,
     (scheme, host): (&str, &str),
     refusal: Refusal,
+    capture: Option<&OutputCapture>,
 ) -> Result<(), Failure> {
     let status = refusal.status;
     output.note(
@@ -264,7 +414,50 @@ fn note_refused_hop(
             "{class} hop={hop} scheme={scheme} host={host} status={status} location={status}"
         ),
     )?;
-    note_refusal(output, class, hop, refusal)
+    note_refusal(output, class, hop, refusal, host, capture)
+}
+
+fn follow_redirect(
+    output: &mut Evidence,
+    class: &str,
+    hop: usize,
+    reply: &Reply<'_>,
+    (origin, host, next): (&str, &str, &str),
+    capture: Option<&OutputCapture>,
+) -> Result<bool, Failure> {
+    let code = capture.and_then(|capture| capture.code);
+    if !(300..400).contains(&reply.status) || reply.location.is_none() {
+        let reason = if (300..400).contains(&reply.status) {
+            "missing_location"
+        } else {
+            "unexpected_http_status"
+        };
+        note_refusal(
+            output,
+            class,
+            hop,
+            Refusal::missing(reason).with_exit(code),
+            host,
+            capture,
+        )?;
+        return Ok(false);
+    }
+    let action = redirect_action(origin, next, hop);
+    let (next_scheme, next_host) = endpoint(next).unwrap_or(("malformed", "malformed"));
+    output.note(
+        "redirect_target",
+        format_args!(
+            "{class} hop={hop} scheme={next_scheme} host={next_host} action={}",
+            field_text(action)
+        ),
+    )?;
+    let refusal = match action {
+        Ok("follow") => return Ok(true),
+        Ok(reason) => Refusal::missing(reason),
+        Err(_) => Refusal::malformed("invalid_redirect_url"),
+    };
+    note_refusal(output, class, hop, refusal.with_exit(code), host, capture)?;
+    Ok(false)
 }
 
 fn route(
@@ -305,14 +498,21 @@ fn route(
                 let reply = response
                     .as_ref()
                     .map_err(|&error| error)
-                    .and_then(|(code, text)| parse_capture(text, *code));
+                    .and_then(|capture| parse_capture(decode_capture(capture)?, capture.code));
                 let endpoint = endpoint(&url).unwrap_or(("malformed", "malformed"));
                 let (scheme, host) = endpoint;
                 let (reply, next) = match reply {
                     Ok(reply) => reply,
                     Err(refusal) => {
                         let status = refusal.status;
-                        note_refused_hop(output, class, hop, endpoint, refusal)?;
+                        note_refused_hop(
+                            output,
+                            class,
+                            hop,
+                            endpoint,
+                            refusal,
+                            response.as_ref().ok(),
+                        )?;
                         final_status = Err(status);
                         final_length = Err(status);
                         break;
@@ -328,29 +528,8 @@ fn route(
                     final_length = reply.length.ok_or("missing");
                     break;
                 }
-                if !(300..400).contains(&status) || reply.location.is_none() {
-                    break;
-                }
-                let action = redirect_action(&origin, next, hop);
-                let (next_scheme, next_host) =
-                    self::endpoint(next).unwrap_or(("malformed", "malformed"));
-                output.note(
-                    "redirect_target",
-                    format_args!(
-                        "{class} hop={hop} scheme={next_scheme} host={next_host} action={}",
-                        field_text(action)
-                    ),
-                )?;
-                if action.is_err() {
-                    let code = response.as_ref().ok().and_then(|(code, _)| *code);
-                    note_refusal(
-                        output,
-                        class,
-                        hop,
-                        Refusal::malformed("invalid_redirect_url").with_exit(code),
-                    )?;
-                }
-                if action != Ok("follow") {
+                let capture = response.as_ref().ok();
+                if !follow_redirect(output, class, hop, &reply, (&origin, host, next), capture)? {
                     break;
                 }
                 url = next.to_owned();
@@ -358,7 +537,7 @@ fn route(
         }
         Err(refusal) => {
             let status = refusal.status;
-            note_refused_hop(output, class, 0, (status, status), refusal)?;
+            note_refused_hop(output, class, 0, (status, status), refusal, None)?;
             final_status = Err(status);
             final_length = Err(status);
         }

@@ -83,12 +83,33 @@ fn ladder_summary(outcomes: ByteLadder) -> (Option<u32>, bool) {
     (lowest_passing, consistent)
 }
 
+#[derive(Clone, Copy)]
+struct ReplayEvidence {
+    has_peaks: bool,
+    max_retained_file: Option<u64>,
+}
+
+impl ReplayEvidence {
+    fn files_within_limit(&self) -> bool {
+        self.max_retained_file
+            .is_some_and(|size| size <= FILE_BYTES)
+    }
+
+    fn complete(&self) -> bool {
+        self.has_peaks && self.files_within_limit()
+    }
+}
+
 fn ladder_outcome(
     exit: Option<i32>,
     enospc: bool,
     verified: bool,
     downstream: bool,
+    evidence: ReplayEvidence,
 ) -> LadderOutcome {
+    if !evidence.complete() {
+        return LadderOutcome::Missing;
+    }
     match (exit, enospc, verified, downstream) {
         (Some(0), false, true, _) => LadderOutcome::Pass,
         (Some(100), true, false, false) => LadderOutcome::Fail,
@@ -802,16 +823,18 @@ impl<R: Run> Replay<'_, R> {
             _ => false,
         });
         let downstream = self.release_used || self.index_used;
-        let files_within_limit = self
-            .max_retained_file
-            .is_some_and(|size| size <= FILE_BYTES);
+        let evidence = ReplayEvidence {
+            has_peaks: self.peaks.is_some(),
+            max_retained_file: self.max_retained_file,
+        };
+        let files_within_limit = evidence.files_within_limit();
         let (pressure, expected_failure, verdict) = match case.kind {
             CaseKind::Boundary(expected) => {
                 let should_fail = expected == Expected::Exhaustion;
                 let used = if should_fail { downstream } else { verified };
                 let mut verdict =
                     boundary_result(expected, self.exit, self.enospc, used, exhausted);
-                if verdict == Observation::Pass && (!files_within_limit || self.peaks.is_none()) {
+                if verdict == Observation::Pass && !evidence.complete() {
                     verdict = Observation::Missing;
                 }
                 (
@@ -821,7 +844,8 @@ impl<R: Run> Replay<'_, R> {
                 )
             }
             CaseKind::Rung { .. } => {
-                let measured = ladder_outcome(self.exit, self.enospc, verified, downstream);
+                let measured =
+                    ladder_outcome(self.exit, self.enospc, verified, downstream, evidence);
                 if let Some(outcome) = outcome {
                     *outcome = measured;
                 }
@@ -979,12 +1003,48 @@ mod tests {
     fn byte_ladder_distinguishes_verified_fit_enospc_and_incomplete_updates() {
         use LadderOutcome::{Fail, Missing, Pass};
 
-        assert_eq!(ladder_outcome(Some(0), false, true, true), Pass);
-        assert_eq!(ladder_outcome(Some(100), true, false, false), Fail);
-        assert_eq!(ladder_outcome(Some(100), false, false, false), Missing);
-        assert_eq!(ladder_outcome(Some(100), true, false, true), Missing);
-        assert_eq!(ladder_outcome(Some(0), false, false, true), Missing);
-        assert_eq!(ladder_outcome(None, false, false, false), Missing);
+        let evidence = ReplayEvidence {
+            has_peaks: true,
+            max_retained_file: Some(FILE_BYTES),
+        };
+        assert_eq!(ladder_outcome(Some(0), false, true, true, evidence), Pass);
+        assert_eq!(
+            ladder_outcome(Some(100), true, false, false, evidence),
+            Fail
+        );
+        assert_eq!(
+            ladder_outcome(Some(100), false, false, false, evidence),
+            Missing
+        );
+        assert_eq!(
+            ladder_outcome(Some(100), true, false, true, evidence),
+            Missing
+        );
+        assert_eq!(
+            ladder_outcome(Some(0), false, false, true, evidence),
+            Missing
+        );
+        assert_eq!(ladder_outcome(None, false, false, false, evidence), Missing);
+    }
+
+    #[test]
+    fn byte_ladder_requires_peaks_and_retained_files_within_limit() {
+        for (has_peaks, max_retained_file) in
+            [(false, Some(0)), (true, None), (true, Some(FILE_BYTES + 1))]
+        {
+            let evidence = ReplayEvidence {
+                has_peaks,
+                max_retained_file,
+            };
+            assert_eq!(
+                ladder_outcome(Some(0), false, true, true, evidence),
+                LadderOutcome::Missing
+            );
+            assert_eq!(
+                ladder_outcome(Some(100), true, false, false, evidence),
+                LadderOutcome::Missing
+            );
+        }
     }
 
     #[test]
