@@ -271,8 +271,9 @@ record and the deciding entry's `approval`, `custody_opening` and
 observation and intake comparison by its raw file digest. Missing evidence
 remains pending. `reviewed_route` cites the exact route file when a dispatch
 packet is available. For the held route, `archive_manifest` is the
-independently pinned input archive manifest and `ci_equivalence` points to
-the approved equivalent-revisions row for the current event base.
+independently pinned input archive manifest. Set `ci_equivalence` to cite
+`equivalent-revisions-r4.json` at `/equivalent_revisions/3` for the current
+event base. Use the SHA-256 of the whole registry file in the reference.
 
 Preserve the contents of each runner evidence artifact at the embedded
 archive-relative paths. `runner_original` cites the original `miri_trial`

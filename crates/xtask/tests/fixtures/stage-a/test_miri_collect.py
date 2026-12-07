@@ -314,6 +314,16 @@ class MiriCollectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "collector and archived workflow differ"):
                     self.collector.collect(self.root, f"wrong-{held}", refs)
 
+    def test_equivalent_ci_accepts_r4_event_base_and_refuses_r3_digest(self):
+        reference = {"path": "equivalent-revisions-r4.json", "member": None, "locator": "/equivalent_revisions/3",
+                     "sha256": "a02ab300d61b60a3bcf80803671bba64c7444b42eed32b86995aa8fec9faba60"}
+        row = {"base_commit": "8fdff00d4b964079f8175af836ad687e420cc401", "ci_yml_sha256": EVENT_CI_SHA256}
+        old = reference | {"sha256": "f06a48017370d9c0caae846d025ec2f7b37943f19c18d8f0f9f35c688e086ddb"}
+        with patch.object(self.collector, "read_reference", return_value=row):
+            self.assertEqual(self.collector.equivalent_ci(self.root, reference, None), reference)
+            with self.assertRaisesRegex(ValueError, "unreviewed CI-equivalence index"):
+                self.collector.equivalent_ci(self.root, old, None)
+
     def test_receipt_binds_standalone_intake_and_retains_unknown_slots(self):
         refs = self.collection_inputs()
         reference = self.collector.collect(self.root, "evidence", refs)

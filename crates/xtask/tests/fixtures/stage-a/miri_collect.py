@@ -24,7 +24,7 @@ from miri_run import CAPTURE_CAP, DRIVER, WORKFLOW, validate_selection
 
 REPOSITORY = "ironafs/ironafs"
 ACCESS_PATHS_SHA256 = "6b325f9e5707de75c460e17b06a2dfd5ee41643aae2d19a15529f1cdd582e05d"
-CI_EQUIVALENCE_SHA256 = "f06a48017370d9c0caae846d025ec2f7b37943f19c18d8f0f9f35c688e086ddb"
+CI_EQUIVALENCE_SHA256 = "a02ab300d61b60a3bcf80803671bba64c7444b42eed32b86995aa8fec9faba60"
 ZIP_ERRORS = (BadZipFile, LargeZipFile)
 EVIDENCE_ERRORS = (ValueError, OSError, KeyError, TypeError) + ZIP_ERRORS
 EVIDENCE_FIELDS = ("trial_log", "selected_manifest", "source_snapshot", "toolchain_manifest",
