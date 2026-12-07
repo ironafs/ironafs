@@ -82,13 +82,15 @@ Codex `gpt-6.2-sol` implemented the slices and fixes. GLM's code reviews
 were read-only. The code and security verdicts below are recorded as
 uncalibrated on IronAFS. The Opus seat ran at the Claude lane's default
 effort. The table gives the findings as raised, with dispositions below.
+GLM's required code review of slices 2a and 2b used two path slices
+over the same commit range.
 
 | Round | Seat, family and model | Scope | Verdict and findings |
 |---|---|---|---|
 | Slice 1 | Required code, `glm`, Zhipu `glm-5.4` high | `67a11eb7..0d9f1059` | PASS, no findings |
 | Slice 1 | Added code, `claude-code`, Anthropic `claude-opus-5-5` | `67a11eb7..0d9f1059` | PASS, 5 minors |
-| Slice 2a | Required code, `glm`, Zhipu `glm-5.4` high | `fa05405e..8e023913` | PASS, no findings |
-| Slice 2b | Required code, `glm`, Zhipu `glm-5.4` high | `8e023913..8f774d1e` | PASS, 1 minor |
+| Slices 2a and 2b, path slice 1 of 2 | Required code, `glm`, Zhipu `glm-5.4` high | `fa05405e..8f774d1e`, scalar operand proofs, grammar support, production sites and fixtures | PASS, no findings |
+| Slices 2a and 2b, path slice 2 of 2 | Required code, `glm`, Zhipu `glm-5.4` high | `fa05405e..8f774d1e`, ABI layout and declaration reading, shared integer reader, binding and gap enforcement, and self-tests | PASS, 1 minor |
 | Slices 2a and 2b | Added code, `claude-code`, Anthropic `claude-opus-5-5` | `fa05405e..8f774d1e` | PASS, 5 minors, 1 nit |
 | Slices 2a and 2b | Scoped security, `gemini`, Google `gemini-4-neon-high` | `fa05405e..8f774d1e` | FAIL, 3 blockers, 6 majors, 1 minor |
 | Fix round 1 verification | Scoped security, `gemini`, Google `gemini-4-neon-high` | `8f774d1e..a51a9478` | FAIL, 2 majors, 1 minor |
@@ -111,9 +113,12 @@ ran the counterexamples on `8f774d1e` and used `fa05405e` where a
 baseline was needed. Execution refuted the first five scalar-review findings.
 
 - P1-1 and P1-2, three proposed forms of constant shadowing and the
-  raw-identifier variants. Rust rejected the constant-shadowing
-  bindings with E0530. Part A also refused the binding or raw token.
-  The proposed enum arm depended on the same shadowing binding.
+  raw-identifier variants. A `rustc` rerun refused all three forms with
+  E0530. For `let X @ _` and `let mut X` it reported “let bindings
+  cannot shadow constants”. For a `mut X` parameter it reported
+  “function parameters cannot shadow constants”. Part A also refused
+  the binding or raw token. The proposed enum arm depended on the
+  same shadowing binding.
 - P1-3, a same-named type from another module producing a wrong ABI
   size. A compile-time ABI assertion failed. With that assertion
   disabled in the probe, the declaration reader still refused the
@@ -230,6 +235,7 @@ code head is `f9e6830b` (tree `46dc8c39`).
 | Security A, `glm`, Zhipu `glm-5.4` max | `67a11eb7..3a8a9a7b`, operand reader, adoption and array-output modules and their interfaces | PASS, no findings, uncalibrated on IronAFS |
 | Security B, `glm`, Zhipu `glm-5.4` max | `67a11eb7..3a8a9a7b`, the rest of the change, including ABI and lexer, grammar, scan, binding, contract, gaps and source rewrites | PASS, no findings, uncalibrated on IronAFS |
 | Added code, `claude-code`, Anthropic `claude-opus-5-5`, default effort | `8f774d1e..3a8a9a7b`, following the same seat's slice 1 and 2 reads | PASS, 3 minors and 3 nits, uncalibrated on IronAFS |
+| Final code verification by security `glm`, Zhipu `glm-5.4` max, and added code `claude-code`, Anthropic `claude-opus-5-5`, default effort | `3a8a9a7b..f9e6830b`, scoped follow-up on the whole-change fixes | Both PASS, no findings, uncalibrated on IronAFS. Opus reran two plants, `check-os`, `check-os --self-test` and the `xtask` nextest suite. |
 
 The Opus seat ran 30 plants against the production sources and found
 no false pass. It also checked that all 33 pins removed in that range
@@ -265,8 +271,8 @@ also removes a stale self-test comment (F9), corrects the C-string
 lexer documentation (F10), reports indirect imports at the import
 span (F11, verified with a multiline import probe), and uses checked
 subtraction for the producer lookup (security A note, carried as F12).
-These consistency, coverage and defensive fixes were recorded, and
-review stopped under the minors rule.
+Both seats passed the scoped follow-up on these consistency, coverage
+and defensive fixes. Review then stopped under the minors rule.
 
 ## The Neon High live trial
 
@@ -291,9 +297,11 @@ The final minors run on the code at `f9e6830b` recorded these results.
 | `cargo xtask check-os --self-test` | Three accepted forms passed and 204 plants were caught |
 | `cargo xtask check-abi --self-test` | Fixture passed, 13 planted assertion mismatches and 11 declaration refusals caught |
 
-#343 remains responsible for the 12 pins, including the evidence gate
-for row 14. CI on the final head is still to run, including the native
-Linux checks for the three rewrites.
+Eleven pins belong to #343 (nine evidence clauses and two source rules).
+#348's row 14 `role(received_fd)` stays pinned until #343's
+`reviewed(fdpass_message_and_adoption)` evidence is current on both GNU
+targets. CI on the final head is still to run, including the native Linux
+checks for the three rewrites.
 
 ## Credit
 
@@ -301,17 +309,21 @@ Assisted-by: `codex:gpt-6.2-sol` for the design revision, implementation,
 fixes and this record. Two seats qualify as `AI-Reviewed-by` candidates
 under [ADR 0002](../adr/0002-ai-use-and-attribution.md) and [AI.md](../../AI.md).
 
-- `glm:glm-5.4`. The Max security slices together passed the full
-  range, and the closing commit recorded the defensive lookup fix
-  from security A. GLM High's last code pass was on slice 5.
-  The full-range basis for this trailer is the Max security review.
+- `glm:glm-5.4`. The two Max security slices passed the full change
+  through `3a8a9a7b`. The same seat passed the scoped follow-up over
+  `3a8a9a7b..f9e6830b` with no findings, extending coverage to the
+  final code head.
 - `claude-code:claude-opus-5-5`. The owner's added counted code seat
   passed slices 1 and 2, then the remaining range including both
-  fix rounds and slices 3–5. The closing commit records its own
-  minor fixes.
+  fix rounds and slices 3–5 through `3a8a9a7b`. The seat passed the
+  scoped follow-up through the final code head `f9e6830b` with no
+  findings after rerunning its checks.
 
 Neon's last PASS covered only the fix round 2 delta for slice 2, so
 its verification stays in the round record. The design seats' verdicts
 cover the design text.
+
+GLM and DeepSeek checked the documentation in review-record commit
+`ce505119`.
 
 Written by codex:gpt-6.2-sol for the maintainer.
