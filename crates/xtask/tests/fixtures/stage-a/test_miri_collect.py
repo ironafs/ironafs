@@ -277,11 +277,14 @@ class MiriCollectionTests(unittest.TestCase):
         refs = self.collection_inputs()
         self.set_creation(refs, created_at="2026-12-06T20:53:58Z")
         self.collector.collect(self.root, "before", refs)
-        for index, time in enumerate(("2026-12-06T20:53:59Z", "2026-12-06T20:54:00Z")):
+        held_times = ("2026-12-06T20:53:59Z", "2026-12-06T20:53:59.569Z", "2026-12-06T20:54:00Z")
+        for index, time in enumerate(held_times):
             with self.subTest(time=time):
                 self.set_creation(refs, created_at=time)
+                output = f"held-{index}"
                 with self.assertRaisesRegex(ValueError, "held-run evidence requires"):
-                    self.collector.collect(self.root, f"held-{index}", refs)
+                    self.collector.collect(self.root, output, refs)
+                self.assertFalse((self.root / output).exists())
 
     def test_missing_or_invalid_creation_time_is_rejected_before_writing(self):
         invalid_fields = ({}, {"created_at": None}, {"created_at": ""},
