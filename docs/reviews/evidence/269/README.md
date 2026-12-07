@@ -35,3 +35,23 @@ SHA-256 of each file:
     08bb19aafdefbfa0e24d41e14ba2c7936a0e6c44cc8190ed22d78c16b03b80ed  run-47742796599-ubuntu-24.04.log
     8cd1edda4f872ffc49bf7b95ed0bf5ff8997e901beb0353c41368a8c620bf8cf  run-47742796599-ubuntu-26.04-arm.log
     4d262bdb3e1957623e6c51bba177328ac4dd304d52c27f3d9c488b7a16f39b48  run-47742796599-ubuntu-26.04.log
+
+## Run 47769697201: image identity, snapshot routes and the signed-snapshot quota replay
+
+The complete job logs of run 47769697201 (harness revision `0520f6efba42a69a70d94bf43d329ee95bd819af`, source revision `67a11eb7`), one per venue. The workflow file is unchanged from run 47742796599. Besides the criterion-2 isolation measurement, this harness revision records, as evidence that cannot change `decision=`: the engine versions, storage driver and its status report; cold and warm `RepoDigests`, inspect `Id` and its relation to the pinned manifest and index digests; the saved-image descriptor, manifest and config digests, hashed on the host with a cleared environment and three controls; the launched container's `Image`; the redirect hops of the CA, InRelease, compressed index, by-hash index and pool URLs; and a replay of the signed `apt-get update` in a 512 MiB, 8,192-inode work store with byte and inode boundary runs.
+
+Each venue ended `decision=qualify`, and each job printed `frame=verified`. Checked again before committing, outside GitHub: each log is complete (1,536 lines, ending with GitHub's orphan-process cleanup); each block has exactly one header naming `0520f6ef` and its own venue; the recomputed digest equals the footer; every line inside the block matches the frame grammar; no masked value (`***`) is inside a block (the only ones are the checkout step's token and the verifier's own source text); the only filesystem paths are the hosted runner's `/home/runner`. GitHub's terminal colour codes, which are outside the blocks, are removed.
+
+Evidence-block footers:
+
+    93b17243e92b8b1426e74520f86a12da93b87c51dd147bfbd969a392f7dfa2ec  ubuntu-24.04
+    accf2b0c18c96319fce0db2fac84642e1aac7adecd9334760eeed398ae597703  ubuntu-24.04-arm
+    f206fc59327f6b97425eb2e6cafe9e5b159ffbf4bdf0ce1597afb6f23ba88d5e  ubuntu-26.04
+    c6f73feefef081e3a34a28334f3d0d94179259af6f5b1201a18797d599ac8d74  ubuntu-26.04-arm
+
+SHA-256 of each file:
+
+    bef5aafdf75bb2550ea99b4c25843678f6733e11ba285b0e6c12436616fe166f  run-47769697201-ubuntu-24.04-arm.log
+    c166f9517b3e07243dd5290088af4d1f578ebbe525025ceabee1ddf1908e64a4  run-47769697201-ubuntu-24.04.log
+    14d1522377ee11c9c9d9f5c9c486150eaa57698c41de27ea2bbcd4ac623b3d29  run-47769697201-ubuntu-26.04-arm.log
+    60189b58c03a8422cbdc454dd70be1cd650096d205a504e8dd38b00a63f81479  run-47769697201-ubuntu-26.04.log
