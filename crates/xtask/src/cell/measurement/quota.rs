@@ -5,10 +5,13 @@
 
 use super::*;
 
-pub(super) const LIMITS: &str = r#"awk -v path="$1" '$5 == path {print $3, $6, $(NF-2), $NF}' /proc/self/mountinfo
-stat -f -c '%S %b %c' "$1" || exit "$?"
-stat -c '%u %g %a' "$1" || :
+const LIMITS: &str = r#"awk -v path="$1" '$5 == path {print $3, $6, $(NF-2), $NF}' /proc/self/mountinfo
+stat -f -c '%S %b %c' "$1"
 "#;
+
+pub(super) fn rooted_limits() -> String {
+    format!("{LIMITS}stat -c '%u %g %a' \"$1\"\n")
+}
 
 // Two indexes are individually below the file ceiling. copy: forces real list writes
 // even though the fixture repositories are local to this networkless container.
@@ -183,8 +186,12 @@ pub(super) fn mount_fields(text: &str, kib: u32, inodes: u32) -> Result<String, 
     ))
 }
 
+fn capacity_mount_arg(kib: u32, inodes: u32) -> String {
+    format!("{WORK}:rw,nosuid,nodev,noexec,size={kib}k,nr_inodes={inodes}")
+}
+
 pub(super) fn mount_arg(kib: u32, inodes: u32) -> String {
-    format!("{WORK}:rw,nosuid,nodev,noexec,size={kib}k,nr_inodes={inodes},uid=0,gid=0,mode=0755")
+    format!("{},uid=0,gid=0,mode=0755", capacity_mount_arg(kib, inodes))
 }
 
 struct Quota {
@@ -202,9 +209,14 @@ impl Quota {
         dir: &RunDir,
         state: &mut State<files::Disk>,
         base: &str,
+        policy_label: Option<&str>,
     ) -> Result<Observation, Failure> {
         let name = format!("ironafs-cell-{}-quota-{}", dir.id, self.case);
-        let mount = mount_arg(self.kib, self.inodes);
+        let (mount, limits) = if policy_label.is_some() {
+            (mount_arg(self.kib, self.inodes), rooted_limits())
+        } else {
+            (capacity_mount_arg(self.kib, self.inodes), LIMITS.to_owned())
+        };
         state.record(dir, Object::Container(name.clone()))?;
         run_step(
             run,
@@ -230,7 +242,7 @@ impl Quota {
             &exec(
                 &name,
                 "inspect effective tmpfs",
-                &["sh", "-c", LIMITS, "sh", WORK],
+                &["sh", "-c", &limits, "sh", WORK],
             ),
         )?;
         let checked =
@@ -250,10 +262,22 @@ impl Quota {
             return Ok(Observation::Reject);
         }
 
-        let count = if self.case == "one_index" { "1" } else { "2" };
-        if count == "1" && mount_fields(&output, self.kib, self.inodes).is_err() {
-            return Ok(Observation::Missing);
-        }
+        let count = if let Some(label) = policy_label {
+            let mount = mount_fields(&output, self.kib, self.inodes);
+            run.note(
+                "tmpfs_policy",
+                format_args!(
+                    "{label} case=one_index {}",
+                    super::identity::field_text(mount.as_deref().map_err(|&error| error))
+                ),
+            )?;
+            if mount.is_err() {
+                return Ok(Observation::Missing);
+            }
+            "1"
+        } else {
+            "2"
+        };
         let step = exec(
             &name,
             "measure real apt update",
@@ -384,7 +408,7 @@ pub(super) fn measure<R: Run>(
     ];
     let mut observed = Vec::new();
     for case in cases {
-        let result = case.observe(run, dir, state, base);
+        let result = case.observe(run, dir, state, base, None);
         run.result(case.case, result)?;
         if let Some(value) = run.observations.last() {
             observed.push(*value);
@@ -409,6 +433,7 @@ pub(super) fn one_index<R: Run>(
     dir: &RunDir,
     state: &mut State<files::Disk>,
     base: &str,
+    label: &str,
 ) -> Result<Observation, Failure> {
     Quota {
         case: "one_index",
@@ -417,7 +442,7 @@ pub(super) fn one_index<R: Run>(
         rows: "650",
         pressure: "none",
     }
-    .observe(run, dir, state, base)
+    .observe(run, dir, state, base, Some(label))
 }
 
 pub(super) fn file_limit_result(ran: &Ran) -> Observation {

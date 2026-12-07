@@ -923,10 +923,13 @@ fn quota_round_signed_routes_report_absent_and_refuse_ambiguous_by_hash() {
 
 #[test]
 fn quota_round_host_pipes_are_drained_while_stdin_is_written() {
-    if !Path::new("/usr/bin/perl").is_file() {
-        return;
-    }
-    let mut command = crate::Command::new("/usr/bin/perl");
+    let perl = Path::new("/usr/bin/perl");
+    assert!(
+        perl.is_file(),
+        "pipe-drain regression requires {}",
+        perl.display()
+    );
+    let mut command = crate::Command::new(perl);
     command.env_clear().args([
         "-e",
         r#"
@@ -1207,4 +1210,93 @@ fn quota_round_extra_allowlist_requires_the_signed_index_path_or_digest() {
     assert_eq!(check(&format!("by-hash/SHA256/{IDENTITY_INDEX}")), None);
     assert_eq!(check("Packages.gz"), None);
     assert_eq!(check("Packages.xz.attestation"), None);
+}
+
+#[test]
+fn quota_last_synthetic_mounts_match_the_original_arguments() {
+    let target = crate::fixture::test_dir("cell-measure-original-quota-mounts").unwrap();
+    let dir = super::RunDir::create(&target, "synthetic".into()).unwrap();
+    let mut fake = FakeRun::strict();
+    fake.respond("launch quota fixture", |_| ok(b""));
+    fake.respond("inspect effective tmpfs", |_| {
+        failed(1, b"fixture stops after launch")
+    });
+    let (mounts, _) = trace_evidence("original-quota-mounts", Engine::Docker, fake, |run| {
+        let mut state = super::State::with_staging(crate::files::Disk);
+        super::quota::measure(run, &dir, &mut state, CONTAINER_ID).unwrap();
+        run.run
+            .steps
+            .iter()
+            .filter(|step| step.name == "launch quota fixture")
+            .map(|step| {
+                step.args
+                    .windows(2)
+                    .find(|pair| pair[0] == "--tmpfs")
+                    .unwrap()[1]
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        mounts,
+        [
+            "/ironafs-cell-work:rw,nosuid,nodev,noexec,size=524288k,nr_inodes=8192",
+            "/ironafs-cell-work:rw,nosuid,nodev,noexec,size=128k,nr_inodes=128",
+            "/ironafs-cell-work:rw,nosuid,nodev,noexec,size=128k,nr_inodes=128",
+            "/ironafs-cell-work:rw,nosuid,nodev,noexec,size=1024k,nr_inodes=64",
+            "/ironafs-cell-work:rw,nosuid,nodev,noexec,size=1024k,nr_inodes=64",
+        ]
+    );
+}
+
+#[test]
+fn quota_last_plain_index_has_the_same_redirect_and_fetch_identity() {
+    let release = format!(
+        "Codename: trixie\nAcquire-By-Hash: yes\nSHA256:\n {IDENTITY_MANIFEST} 42 main/binary-amd64/Packages\n"
+    );
+    let root = "https://snapshot.debian.org/archive/debian/20261120T023438Z";
+    let directory = "main/binary-amd64";
+    let canonical = format!("{root}/dists/trixie/{directory}/Packages");
+    let by_hash = format!("by-hash/SHA256/{IDENTITY_MANIFEST}");
+    assert_eq!(
+        super::redirects::index_routes(&release, root, "trixie", directory, ""),
+        Ok((
+            "plain",
+            canonical,
+            Some(format!("{root}/dists/trixie/{directory}/{by_hash}"))
+        )),
+    );
+    for name in ["Packages", &by_hash] {
+        assert_eq!(
+            super::quota_evidence::package_compression(
+                release.as_bytes(),
+                "trixie",
+                directory,
+                name
+            ),
+            Some("plain")
+        );
+    }
+}
+
+#[test]
+fn quota_last_indented_enospc_requires_an_apt_error_block() {
+    use super::quota_snapshot::apt_enospc;
+    let reason = "  Error writing to file - write (28: No space left on device)";
+    assert!(apt_enospc(&format!(
+        "Err:1 https://snapshot.debian.org InRelease\n{reason}\n"
+    )));
+    assert!(apt_enospc(
+        "W: Failed to fetch an index  No space left on device\n"
+    ));
+    assert!(!apt_enospc(reason));
+    assert!(!apt_enospc(&format!(
+        " -> https:600 URI Acquire\n{reason}\n"
+    )));
+    assert!(!apt_enospc(&format!(
+        "Err:1 https://snapshot.debian.org InRelease\nGet:2 other\n{reason}\n"
+    )));
+    assert!(!apt_enospc(&format!("Err:not-a-number\n{reason}\n")));
+    assert!(!apt_enospc(&format!("Err:1 update\n \n{reason}\n")));
 }

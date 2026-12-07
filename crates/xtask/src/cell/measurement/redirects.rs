@@ -5,6 +5,7 @@
 
 use super::host_tools::{bounded_output, scrubbed, system_tool};
 use super::identity::{Field, field_text};
+use super::quota_evidence::signed_package_indexes;
 use super::*;
 
 const HEADER_LIMIT: usize = 32 << 10;
@@ -244,8 +245,6 @@ fn route(
 
 type IndexRoute = (&'static str, String, Option<String>);
 
-pub(super) const COMPRESSIONS: [&str; 6] = ["xz", "gz", "bz2", "lzma", "zst", "lz4"];
-
 fn planned_uri(line: &str) -> Option<&str> {
     line.strip_prefix('\'')?
         .split_once("' ")
@@ -276,33 +275,20 @@ pub(super) fn index_routes(
     directory: &str,
     plan: &str,
 ) -> Field<IndexRoute> {
-    use crate::cell::index::{IndexError, release_entry};
-
     let by_hash = by_hash_setting(release)?;
-    let mut signed = Vec::new();
     let base = format!("{root}/dists/{suite}/{directory}");
-    for compression in COMPRESSIONS {
-        let path = format!("{directory}/Packages.{compression}");
-        match release_entry(release.as_bytes(), suite, &path) {
-            Ok((_, digest)) => signed.push((
-                compression,
-                format!("{base}/Packages.{compression}"),
-                digest,
-            )),
-            Err(IndexError::ReleaseEntry { count: 0, .. }) => {}
-            Err(_) => return Err("malformed"),
-        }
-    }
+    let signed = signed_package_indexes(release.as_bytes(), suite, directory)?;
     let mut requested = plan.lines().filter_map(planned_uri);
-    let selected = requested.find_map(|uri| signed.iter().position(|(_, path, _)| path == uri));
-    let (compression, canonical, digest) = signed
-        .into_iter()
-        .nth(selected.unwrap_or(0))
-        .ok_or("missing")?;
+    let selected = requested.find_map(|uri| {
+        let filename = uri.strip_prefix(&base)?.strip_prefix('/')?;
+        signed.iter().position(|index| index.filename == filename)
+    });
+    let index = signed.get(selected.unwrap_or(0)).ok_or("missing")?;
+    let canonical = format!("{base}/{}", index.filename);
     let by_hash = by_hash
         .unwrap_or(false)
-        .then(|| format!("{base}/by-hash/SHA256/{digest}"));
-    Ok((compression, canonical, by_hash))
+        .then(|| format!("{base}/by-hash/SHA256/{}", index.digest));
+    Ok((index.compression, canonical, by_hash))
 }
 
 pub(super) fn measure<R: Run>(
@@ -342,7 +328,7 @@ pub(super) fn measure<R: Run>(
             std::str::from_utf8(bytes).map_err(|_| "malformed")
         });
     let index = release.and_then(|text| index_routes(text, &root, suite, &directory, plan));
-    let (canonical, by_hash) = match index {
+    let (class, canonical, by_hash) = match index {
         Ok((compression, canonical, by_hash)) => {
             let planned = plan
                 .lines()
@@ -366,11 +352,16 @@ pub(super) fn measure<R: Run>(
                     arch.debian()
                 ),
             )?;
-            (Ok(canonical), by_hash.ok_or("missing"))
+            let class = if compression == "plain" {
+                "packages_plain"
+            } else {
+                "packages_compressed"
+            };
+            (class, Ok(canonical), by_hash.ok_or("missing"))
         }
         Err(error) => {
             run.note("redirect_index_selection", error)?;
-            (Err(error), Err(error))
+            ("packages_compressed", Err(error), Err(error))
         }
     };
     run.note(
@@ -381,7 +372,7 @@ pub(super) fn measure<R: Run>(
     for (class, url) in [
         ("ca", Ok(format!("{root}/{}", def.ca.filename))),
         ("release", Ok(format!("{root}/dists/{suite}/InRelease"))),
-        ("packages_compressed", canonical),
+        (class, canonical),
         ("packages_by_hash", by_hash),
         ("pool", ordinary.ok_or("missing")),
     ] {

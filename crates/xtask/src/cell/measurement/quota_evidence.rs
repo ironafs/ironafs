@@ -3,6 +3,9 @@
 
 //! Bounded parsing and classification of signed snapshot quota evidence.
 
+use crate::cell::definition::Digest;
+use crate::cell::index::{IndexError, release_entry};
+
 use super::identity::Field;
 use super::{Observation, WORK};
 
@@ -424,6 +427,40 @@ pub(super) fn verifier_samples(text: &[u8]) -> (Vec<u8>, Field<Peaks>) {
     (signers, samples(&metrics))
 }
 
+pub(super) struct SignedPackageIndex {
+    pub(super) compression: &'static str,
+    pub(super) filename: &'static str,
+    pub(super) digest: Digest,
+}
+
+pub(super) fn signed_package_indexes(
+    release: &[u8],
+    suite: &str,
+    directory: &str,
+) -> Field<Vec<SignedPackageIndex>> {
+    let mut signed = Vec::new();
+    for (compression, filename) in [
+        ("xz", "Packages.xz"),
+        ("gz", "Packages.gz"),
+        ("bz2", "Packages.bz2"),
+        ("lzma", "Packages.lzma"),
+        ("zst", "Packages.zst"),
+        ("lz4", "Packages.lz4"),
+        ("plain", "Packages"),
+    ] {
+        match release_entry(release, suite, &format!("{directory}/{filename}")) {
+            Ok((_, digest)) => signed.push(SignedPackageIndex {
+                compression,
+                filename,
+                digest,
+            }),
+            Err(IndexError::ReleaseEntry { count: 0, .. }) => {}
+            Err(_) => return Err("malformed"),
+        }
+    }
+    Ok(signed)
+}
+
 pub(super) fn package_compression(
     release: &[u8],
     suite: &str,
@@ -432,21 +469,10 @@ pub(super) fn package_compression(
 ) -> Option<&'static str> {
     let by_hash = name
         .strip_prefix("by-hash/SHA256/")
-        .and_then(crate::cell::definition::Digest::parse_hex);
-    for format in super::redirects::COMPRESSIONS.into_iter().chain(["plain"]) {
-        let canonical = if format == "plain" {
-            "Packages".to_owned()
-        } else {
-            format!("Packages.{format}")
-        };
-        if name == canonical || by_hash.is_some() {
-            let path = format!("{directory}/{canonical}");
-            if crate::cell::index::release_entry(release, suite, &path)
-                .is_ok_and(|(_, expected)| name == canonical || by_hash == Some(expected))
-            {
-                return Some(format);
-            }
-        }
-    }
-    None
+        .and_then(Digest::parse_hex);
+    signed_package_indexes(release, suite, directory)
+        .ok()?
+        .into_iter()
+        .find(|index| name == index.filename || by_hash == Some(index.digest))
+        .map(|index| index.compression)
 }

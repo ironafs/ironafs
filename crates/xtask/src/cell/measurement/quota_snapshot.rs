@@ -91,7 +91,7 @@ impl<R: Run> Replay<'_, R> {
             &exec(
                 self.name,
                 "inspect signed quota mount",
-                &["sh", "-c", quota::LIMITS, "sh", WORK],
+                &["sh", "-c", &quota::rooted_limits(), "sh", WORK],
             ),
         )?;
         let mount = quota::mount_fields(&output, kib, inodes)
@@ -170,12 +170,7 @@ impl<R: Run> Replay<'_, R> {
         let ran = self.run.run(&call)?;
         self.exit = ran.code;
         let stderr = std::str::from_utf8(&ran.stderr).unwrap_or("");
-        self.enospc = stderr.lines().any(|line| {
-            line.contains("No space left on device")
-                && ["E: ", "W: ", "Err:"]
-                    .iter()
-                    .any(|prefix| line.starts_with(prefix))
-        });
+        self.enospc = apt_enospc(stderr);
         let stdout = std::str::from_utf8(&ran.stdout).unwrap_or("");
         let text = format!("{}{stdout}", self.baseline);
         self.peaks = samples(&text).ok();
@@ -502,7 +497,6 @@ impl<R: Run> Run for Replay<'_, R> {
 struct Snapshot<'a> {
     definition: &'a Definition,
     parent: &'a RunDir,
-    ledger_parent: &'a Path,
     deadline: u64,
     venue: &'a str,
     arch: Arch,
@@ -511,8 +505,13 @@ struct Snapshot<'a> {
 
 impl Snapshot<'_> {
     fn ledger(&self, case: &str) -> Result<RunDir, Failure> {
-        let id = format!("{}-quota-{case}", self.parent.id);
-        let root = self.ledger_parent.join(format!("ironafs-cell-{id}"));
+        let id = format!("{}-quota-{}", self.parent.id, case.replace('_', "-"));
+        let root = self
+            .parent
+            .root
+            .parent()
+            .ok_or_else(|| missing("quota ledger parent"))?
+            .join(&id);
         state::private_dir_builder()
             .create(&root)
             .map_err(Failure::io("create quota ledger", &root))?;
@@ -555,32 +554,24 @@ impl Snapshot<'_> {
         );
         let recorded = replay.finish(&acquired, demand);
         let cleanup = state::teardown(&mut replay, &dir, &state);
-        let cleanup_label = cleanup
-            .as_ref()
-            .map_or_else(|error| failure_kind(error), |()| "removed");
         let label = replay.label();
-        run_note_cleanup(&mut replay, &label, cleanup_label)?;
+        note_cleanup(replay.run, &dir, &label, cleanup)?;
         recorded?;
         Ok(replay.peaks.filter(|_| acquired.is_ok()))
     }
 
     fn measure<R: Run>(&self, run: &mut Trace<R>) -> Result<(), Failure> {
         let label = format!("venue={} arch={}", self.venue, self.arch.debian());
-        let one = self.ledger("one-index").and_then(|dir| {
-            let mut state = State::with_staging(files::Disk);
-            let result = quota::one_index(run, &dir, &mut state, self.base);
-            let cleanup = state::teardown(run, &dir, &state);
-            run.note(
-                "tmpfs_cleanup",
-                format_args!(
-                    "{label} case=one_index teardown={}",
-                    cleanup
-                        .as_ref()
-                        .map_or_else(|error| failure_kind(error), |()| "removed")
-                ),
-            )?;
-            result
-        });
+        let one = match self.ledger("one-index") {
+            Ok(dir) => {
+                let mut state = State::with_staging(files::Disk);
+                let result = quota::one_index(run, &dir, &mut state, self.base, &label);
+                let cleanup = state::teardown(run, &dir, &state);
+                note_cleanup(run, &dir, &format!("{label} case=one_index"), cleanup)?;
+                result
+            }
+            Err(error) => Err(error),
+        };
         run.note(
             "tmpfs_boundary",
             format_args!(
@@ -600,7 +591,10 @@ impl Snapshot<'_> {
             axis: "baseline",
             should_fail: false,
         };
-        let measured = self.observe(run, &base, None);
+        let measured = match self.observe(run, &base, None) {
+            Err(error @ Failure::Teardown(_)) => return Err(error),
+            measured => measured,
+        };
         if let Err(error) = &measured {
             run.note(
                 "tmpfs_boundary",
@@ -637,6 +631,9 @@ impl Snapshot<'_> {
                 should_fail,
             };
             if let Err(error) = self.observe(run, &case, Some(demand)) {
+                if matches!(error, Failure::Teardown(_)) {
+                    return Err(error);
+                }
                 run.note(
                     "tmpfs_boundary",
                     format_args!(
@@ -650,14 +647,40 @@ impl Snapshot<'_> {
     }
 }
 
-fn run_note_cleanup<R: Run>(
-    replay: &mut Replay<'_, R>,
+fn note_cleanup<R>(
+    run: &mut Trace<R>,
+    dir: &RunDir,
     label: &str,
-    status: &str,
+    cleanup: Result<(), Failure>,
 ) -> Result<(), Failure> {
-    replay
-        .run
-        .note("tmpfs_cleanup", format_args!("{label} teardown={status}"))
+    if let Err(error) = cleanup {
+        // Keep the isolation run's latest marker until a replay needs recovery.
+        let publish = dir
+            .root
+            .parent()
+            .ok_or_else(|| missing("quota ledger parent"))
+            .and_then(|parent| {
+                files::replace_staged(
+                    &files::Disk,
+                    &parent.join("latest"),
+                    dir.id.as_bytes(),
+                    |operation, path, error| Failure::io(operation, path)(error),
+                )
+            });
+        let recovery = publish
+            .as_ref()
+            .map_or_else(|error| failure_kind(error), |()| "latest");
+        run.note(
+            "tmpfs_cleanup",
+            format_args!(
+                "{label} teardown={} ledger={} recovery_marker={recovery}",
+                failure_kind(&error),
+                dir.id,
+            ),
+        )?;
+        return Err(error);
+    }
+    run.note("tmpfs_cleanup", format_args!("{label} teardown=removed"))
 }
 
 impl<R: Run> Replay<'_, R> {
@@ -760,24 +783,101 @@ pub(super) fn measure<R: Run>(
         .ok()
         .filter(|value| evidence::public_token(value))
         .unwrap_or_else(|| "local".to_owned());
-    // The main measurement removes its scratch directory even if advisory
-    // cleanup fails. Keep these separate ledgers in the qualified target.
-    let ledger_parent = parent
-        .root
-        .ancestors()
-        .nth(3)
-        .ok_or_else(|| missing("quota ledger parent"))?;
     let deadline = host_uptime()
         .and_then(|now| now.checked_add(SNAPSHOT_BUDGET))
         .ok_or_else(|| missing("quota monotonic clock"))?;
     Snapshot {
         definition: &prepared.definition,
         parent,
-        ledger_parent,
         deadline,
         venue: &venue,
         arch,
         base: &prepared.base.id,
     }
     .measure(run)
+}
+
+pub(super) fn apt_enospc(stderr: &str) -> bool {
+    let mut apt_error = false;
+    stderr.lines().any(|line| {
+        if line.trim().is_empty() {
+            apt_error = false;
+            return false;
+        }
+        if line.starts_with([' ', '\t']) {
+            return apt_error && line.contains("No space left on device");
+        }
+        apt_error = line
+            .strip_prefix("Err:")
+            .filter(|rest| rest.as_bytes().first().is_some_and(u8::is_ascii_digit))
+            .and_then(|rest| rest.split_ascii_whitespace().next())
+            .is_some_and(|number| number.bytes().all(|byte| byte.is_ascii_digit()));
+        (apt_error || line.starts_with("E: ") || line.starts_with("W: "))
+            && line.contains("No space left on device")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::cell::runtime::tests::{FakeRun, failed, ok};
+
+    use super::*;
+
+    #[test]
+    fn quota_last_failed_teardown_stops_replay_and_leaves_a_recoverable_ledger() {
+        let target = crate::fixture::test_dir("cell-measure-replay-recovery").unwrap();
+        let parent = RunDir::create(&target, "isolation".into()).unwrap();
+        let definition = definition::parse(include_str!("../../../cell/pins.txt")).unwrap();
+        let snapshot = Snapshot {
+            definition: &definition,
+            parent: &parent,
+            deadline: 0,
+            venue: "test",
+            arch: Arch::Amd64,
+            base: "held-image",
+        };
+        let mut fake = FakeRun::strict();
+        fake.script_ok(&["launch quota fixture"]);
+        fake.script("inspect effective tmpfs", ok(b"0:55 rw,nosuid,nodev,noexec tmpfs rw,size=128k,nr_inodes=128\n4096 32 128\n0 0 755\n"));
+        fake.script(
+            "measure real apt update",
+            ok(b"96200\n0\nboundary=none\napt=0\nspill=no\nfree_blocks=3 free_inodes=20\n"),
+        );
+        fake.script("remove container", failed(1, b"fixture teardown refused"));
+        fake.script_ok(&["inspect signed quota workers", "count signed quota residue"]);
+        let ((result, steps), evidence) =
+            super::super::tests::trace_evidence("quota-recovery", Engine::Docker, fake, |run| {
+                (snapshot.measure(run), run.run.names())
+            });
+        assert!(matches!(result, Err(Failure::Teardown(_))));
+        assert_eq!(
+            steps,
+            [
+                "launch quota fixture",
+                "inspect effective tmpfs",
+                "measure real apt update",
+                "remove container"
+            ]
+        );
+        assert!(evidence.contains("case=one_index teardown=teardown"));
+        assert!(evidence.contains("case=one_index device=0:55"));
+        assert!(evidence.contains("uid=0 gid=0 mode=0755"));
+        let ledger = RunDir::latest(&target).unwrap().unwrap();
+        assert_eq!(ledger.id, "isolation-quota-one-index");
+        assert_eq!(ledger.root.parent(), parent.root.parent());
+        let mut retry = FakeRun::strict();
+        retry.script_ok(&["remove container"]);
+        assert_eq!(
+            state::down(&mut retry, &target, state::Unknown::Keep),
+            Ok(Some(ledger.id))
+        );
+        assert_eq!(
+            retry.removals(),
+            [vec![
+                OsString::from("rm"),
+                OsString::from("-f"),
+                OsString::from("ironafs-cell-isolation-quota-one-index-quota-one_index"),
+            ]]
+        );
+    }
 }
