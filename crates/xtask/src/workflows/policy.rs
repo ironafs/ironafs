@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Classification, Destination, Inventory, Role, Workflow, blob_id, matrix,
+    Classification, Destination, Inventory, LOCAL_ACTION_FILES, Role, Workflow, blob_id, matrix,
     yaml::{self, Node},
 };
 
@@ -447,8 +447,37 @@ fn alternate_routes(
         if let Some(call) = scalar(job, "uses") {
             return Err(call_diagnostic(call, inventory, inventories));
         }
+        if let Some(action) = job
+            .get("steps")
+            .and_then(Node::seq)
+            .into_iter()
+            .flatten()
+            .filter_map(|step| scalar(step, "uses"))
+            .find(|action| action.starts_with("./"))
+        {
+            return Err(local_action_diagnostic(action, inventory));
+        }
     }
     Ok(())
+}
+
+/// A local step resolves only against the tree that supplies the workflow.
+fn local_action_diagnostic(action: &str, inventory: &Inventory) -> String {
+    let directory = action
+        .strip_prefix("./")
+        .unwrap_or_default()
+        .trim_end_matches('/');
+    for file in LOCAL_ACTION_FILES {
+        let path = if directory.is_empty() {
+            (*file).to_owned()
+        } else {
+            format!("{directory}/{file}")
+        };
+        if inventory.local_actions.contains(&path) {
+            return format!("(3) local action resolved to {path} and requires policy review");
+        }
+    }
+    format!("(3) local action {action:?} is absent from the supplied inventory")
 }
 
 fn call_diagnostic(call: &str, inventory: &Inventory, inventories: &[Inventory]) -> String {
@@ -628,9 +657,6 @@ fn check_action(action: &str, step: &Node, candidate: bool) -> Result<(), &'stat
     }
     if action_name.contains("artifact") {
         return Err("(12) artifact flow");
-    }
-    if action.starts_with("./") {
-        return Err("(3) unresolved local action requires policy review");
     }
     if action != CHECKOUT || !candidate {
         return Err("(6) unapproved action or checkout boundary");

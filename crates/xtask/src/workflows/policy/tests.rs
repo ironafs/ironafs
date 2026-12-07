@@ -89,3 +89,27 @@ fn review_compatibility_job_refuses_a_checkout_and_changes_to_validation() {
         );
     }
 }
+
+#[test]
+fn minor_local_action_without_inventory_metadata_is_refused_as_absent() {
+    use crate::workflows::{Inventory, Role, Workflow};
+
+    let changed = PR.replacen(super::CHECKOUT, "./.github/actions/example", 1);
+    assert_ne!(changed, PR);
+    let file = Workflow::new("ci.yml".into(), changed).unwrap();
+    let inventory = Inventory {
+        role: Role::Candidate,
+        reference: String::new(),
+        tree: String::new(),
+        commit: String::new(),
+        local_actions: std::collections::BTreeSet::new(),
+        files: Vec::new(),
+    };
+    assert_eq!(
+        super::classify(&file, &inventory, None, std::slice::from_ref(&inventory)),
+        Err(
+            "(3) local action \"./.github/actions/example\" is absent from the supplied inventory"
+                .into()
+        ),
+    );
+}

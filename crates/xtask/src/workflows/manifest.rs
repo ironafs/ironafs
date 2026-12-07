@@ -3,9 +3,13 @@
 
 //! Destination evidence consumed by workflow admission.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use super::{Destination, Inventory, MAX_FILES, Role, Workflow, is_oid, read_text, refusal};
+use super::{
+    Destination, Inventory, LOCAL_ACTION_FILES, MAX_FILES, Role, Workflow, is_oid, read_text,
+    refusal,
+};
 use crate::{
     Error,
     json::{self, Value},
@@ -35,6 +39,10 @@ pub(super) const MAIN: &str = "refs/heads/main";
 ///   `files` is the complete mapping of workflow basenames to objects
 ///   with `oid` and exact UTF-8 `text` from regular Git blobs. An absent
 ///   workflow directory is represented by an empty mapping.
+///   An optional `actions` object maps repository-relative paths ending in
+///   `action.yml`, `action.yaml` or `Dockerfile` to the object IDs of regular
+///   files in the same tree. These identities are used only for diagnostics.
+///   Every local action is refused, including one with a supplied identity.
 /// - `other` is an array of snapshots of any additional relevant refs.
 ///   The merge snapshot uses `refs/pull/<pr>/merge` for an existing PR,
 ///   or the candidate ref for a prospective PR with no number yet.
@@ -211,11 +219,17 @@ struct Snapshot<'a> {
     commit: &'a str,
     tree: &'a str,
     files: Object<'a>,
+    actions: BTreeMap<&'a str, &'a str>,
 }
 
 impl<'a> Snapshot<'a> {
     fn parse(value: &'a Value) -> Result<Self, Error> {
-        let object = Object::new(value, &["ref", "commit", "tree", "files"])?;
+        let keys: &[&str] = if value.get("actions").is_some() {
+            &["ref", "commit", "tree", "files", "actions"]
+        } else {
+            &["ref", "commit", "tree", "files"]
+        };
+        let object = Object::new(value, keys)?;
         let files = Object::members(object.get("files")?)?;
         if files.0.len() > MAX_FILES {
             return Err(refusal("workflow inventory exceeds the file limit"));
@@ -225,6 +239,7 @@ impl<'a> Snapshot<'a> {
             commit: object.oid("commit", false)?,
             tree: object.oid("tree", false)?,
             files,
+            actions: action_files(value.get("actions"))?,
         })
     }
 
@@ -241,7 +256,8 @@ impl<'a> Snapshot<'a> {
     }
 
     fn same_files(&self, other: &Self) -> bool {
-        self.files.0.len() == other.files.0.len()
+        self.actions == other.actions
+            && self.files.0.len() == other.files.0.len()
             && self.files.0.iter().all(|(name, left)| {
                 other
                     .files
@@ -276,8 +292,43 @@ impl<'a> Snapshot<'a> {
             tree: self.tree.to_owned(),
             commit: self.commit.to_owned(),
             files,
+            local_actions: self.actions.into_keys().map(str::to_owned).collect(),
         })
     }
+}
+
+fn action_files(value: Option<&Value>) -> Result<BTreeMap<&str, &str>, Error> {
+    let Some(value) = value else {
+        return Ok(BTreeMap::new());
+    };
+    let paths = Object::members(value)?.0;
+    if paths.len() > MAX_FILES {
+        return Err(refusal("local action inventory exceeds the file limit"));
+    }
+    paths
+        .iter()
+        .map(|(path, oid)| {
+            if path.len() > 256
+                || path.split('/').any(|part| {
+                    matches!(part, "" | "." | "..")
+                        || !part.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
+                        })
+                })
+                || path
+                    .rsplit('/')
+                    .next()
+                    .is_none_or(|name| !LOCAL_ACTION_FILES.contains(&name))
+            {
+                return Err(refusal("invalid local action inventory path"));
+            }
+            let oid = oid
+                .as_str()
+                .filter(|oid| is_oid(oid) && *oid != ZERO)
+                .ok_or_else(|| refusal("invalid local action blob identity"))?;
+            Ok((path.as_str(), oid))
+        })
+        .collect()
 }
 
 struct Object<'a>(&'a [(String, Value)]);

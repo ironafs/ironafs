@@ -306,6 +306,7 @@ fn inventory(role: Role, files: &[(&str, &str)]) -> Result<Inventory, Error> {
         reference: String::new(),
         tree: String::new(),
         commit: String::new(),
+        local_actions: std::collections::BTreeSet::new(),
         files: files
             .iter()
             .map(|(name, text)| Workflow::new((*name).into(), (*text).into()))
@@ -554,6 +555,7 @@ fn check_cross_ref(output: &mut impl Write, dest: &Destination) -> Result<(), Er
                 commit: "5555555555555555555555555555555555555555".into(),
                 tree: "6666666666666666666666666666666666666666".into(),
                 files: vec![listener],
+                local_actions: std::collections::BTreeSet::new(),
             });
         } else {
             let source = sources
@@ -727,6 +729,23 @@ fn check_parked_cross_ref(
         ..dest.clone()
     };
     let archive = [("ci.yml", MIXED), (file, contents)];
+    let glm_on_parked = Destination {
+        glm: true,
+        ..dest.clone()
+    };
+    let report = admitted(&glm_on_parked, &archive)?;
+    check(
+        output,
+        "parked GLM-bearing tree",
+        &report,
+        Some("measurement route with GLM-bearing provenance"),
+        Classification::Refused,
+    )?;
+    expect(
+        "parked GLM-bearing tree has no parked classification",
+        &report,
+        !report.classes.contains(&Classification::Parked),
+    )?;
     check(
         output,
         "parked blob on GLM PR candidate",

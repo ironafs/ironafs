@@ -118,3 +118,49 @@ fn review_yaml_refuses_unsupported_characters_before_comment_stripping() {
         );
     }
 }
+
+#[test]
+fn minor_flow_sequence_refuses_comment_before_closing_bracket() {
+    for source in ["key: [ # foo]\n", "key: [a, # foo]\n"] {
+        assert_eq!(
+            parse(source).unwrap_err().to_string(),
+            "line 2: unparsed yaml: invalid literal sequence item",
+            "{source}",
+        );
+    }
+}
+
+#[test]
+fn minor_block_sequence_keeps_comment_colons_out_of_mapping_detection() {
+    for (source, expected) in [
+        ("items:\n  - main # note: only main\n", "main"),
+        ("items:\n  - 'foo' # note: bar\n", "foo"),
+    ] {
+        let parsed = parse(source).unwrap();
+        assert_eq!(
+            parsed.get("items").and_then(Node::seq).unwrap(),
+            [Node::Scalar(expected.into())],
+        );
+    }
+}
+
+#[test]
+fn minor_block_sequence_preserves_comments_inside_flow_item_quotes() {
+    let parsed = parse("items:\n  - ['a # b: note'] # trailing: comment\n").unwrap();
+    assert_eq!(
+        parsed.get("items").and_then(Node::seq).unwrap(),
+        [Node::Seq(vec![Node::Scalar("a # b: note".into())])],
+    );
+}
+
+#[test]
+fn minor_mapping_pair_refuses_text_after_quoted_key_or_colon_in_comment() {
+    for source in [
+        "'key' trailing: text",
+        "'key' # comment: value",
+        "foo # comment: bar",
+    ] {
+        assert_eq!(super::pair(source), None, "{source}");
+    }
+    assert_eq!(super::pair("'key' : value"), Some(("'key'", "value")));
+}

@@ -241,14 +241,16 @@ impl<'a> Parser<'a> {
                 .strip_prefix('-')
                 .unwrap_or_default()
                 .trim_start_matches(' ');
-            let node = match without_comment(item).as_bytes().first() {
+            let node = match item.as_bytes().first() {
                 Some(b'*') => {
                     let aliases = self.alias(without_comment(item), place)?;
                     self.at += 1;
                     aliases
                 }
                 Some(b'&') => self.anchor(without_comment(item), indent, place)?,
-                _ if pair(item).is_some() => self.sequence_mapping(indent, item)?,
+                _ if !item.starts_with('[') && pair(item).is_some() => {
+                    self.sequence_mapping(indent, item)?
+                }
                 _ => {
                     self.at += 1;
                     self.value(indent, Place::Other, item)?
@@ -419,6 +421,14 @@ fn pair(text: &str) -> Option<(&str, &str)> {
         0
     };
     let (key_tail, rest) = text.get(at..)?.split_once(':')?;
+    let valid_tail = if at == 0 {
+        !key_tail.starts_with('#') && !key_tail.contains(" #")
+    } else {
+        key_tail.trim_matches(' ').is_empty()
+    };
+    if !valid_tail {
+        return None;
+    }
     let key = text.get(..at.checked_add(key_tail.len())?)?;
     (rest.is_empty() || rest.starts_with(' '))
         .then(|| (key.trim_end_matches(' '), rest.trim_start_matches(' ')))
@@ -463,6 +473,9 @@ fn flow_sequence(mut rest: &str) -> Option<Vec<Node>> {
     let mut items = Vec::new();
     loop {
         rest = rest.trim_start_matches(' ');
+        if rest.starts_with('#') {
+            return None;
+        }
         if let Some(tail) = rest.strip_prefix(']') {
             return (tail.is_empty()
                 || (tail.starts_with(' ') && without_comment(tail).is_empty()))

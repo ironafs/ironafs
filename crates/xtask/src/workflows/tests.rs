@@ -12,6 +12,7 @@ fn empty_definition_is_refused_as_empty() {
         reference: String::new(),
         tree: String::new(),
         commit: String::new(),
+        local_actions: std::collections::BTreeSet::new(),
         files: vec![
             Workflow::new("ci.yml".into(), String::new()).unwrap(),
             Workflow::new(
@@ -68,6 +69,7 @@ fn review_mixed_ci_requires_the_clean_measurement_destination() {
         reference: super::policy::MEASUREMENT_REF.into(),
         tree: "1".repeat(40),
         commit: "2".repeat(40),
+        local_actions: std::collections::BTreeSet::new(),
         files: vec![
             Workflow::new(
                 "ci.yml".into(),

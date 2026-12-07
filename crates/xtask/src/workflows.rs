@@ -22,6 +22,7 @@ mod tests;
 
 const CHECK: &str = "check-workflows";
 const MAX_FILES: usize = 32;
+const LOCAL_ACTION_FILES: &[&str] = &["action.yml", "action.yaml", "Dockerfile"];
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -78,6 +79,7 @@ struct Inventory {
     tree: String,
     commit: String,
     files: Vec<Workflow>,
+    local_actions: BTreeSet<String>,
 }
 
 #[derive(Clone)]
@@ -319,6 +321,7 @@ fn inspect(root: &Path) -> Result<Inventory, Error> {
         tree: String::new(),
         commit: String::new(),
         files,
+        local_actions: BTreeSet::new(),
     })
 }
 
