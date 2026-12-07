@@ -86,6 +86,7 @@ fn ladder_summary(outcomes: ByteLadder) -> (Option<u32>, bool) {
 #[derive(Clone, Copy)]
 struct ReplayEvidence {
     has_peaks: bool,
+    exhausted: bool,
     max_retained_file: Option<u64>,
 }
 
@@ -110,9 +111,9 @@ fn ladder_outcome(
     if !evidence.complete() {
         return LadderOutcome::Missing;
     }
-    match (exit, enospc, verified, downstream) {
-        (Some(0), false, true, _) => LadderOutcome::Pass,
-        (Some(100), true, false, false) => LadderOutcome::Fail,
+    match (exit, enospc, verified, downstream, evidence.exhausted) {
+        (Some(0), false, true, _, _) => LadderOutcome::Pass,
+        (Some(100), true, false, false, true) => LadderOutcome::Fail,
         _ => LadderOutcome::Missing,
     }
 }
@@ -825,6 +826,7 @@ impl<R: Run> Replay<'_, R> {
         let downstream = self.release_used || self.index_used;
         let evidence = ReplayEvidence {
             has_peaks: self.peaks.is_some(),
+            exhausted,
             max_retained_file: self.max_retained_file,
         };
         let files_within_limit = evidence.files_within_limit();
@@ -1005,6 +1007,7 @@ mod tests {
 
         let evidence = ReplayEvidence {
             has_peaks: true,
+            exhausted: true,
             max_retained_file: Some(FILE_BYTES),
         };
         assert_eq!(ladder_outcome(Some(0), false, true, true, evidence), Pass);
@@ -1028,12 +1031,31 @@ mod tests {
     }
 
     #[test]
+    fn byte_ladder_requires_sampled_exhaustion_for_a_verified_failure() {
+        use LadderOutcome::{Missing, Pass};
+
+        let evidence = ReplayEvidence {
+            has_peaks: true,
+            exhausted: false,
+            max_retained_file: Some(FILE_BYTES),
+        };
+        let unverified = ladder_outcome(Some(100), true, false, false, evidence);
+        assert_eq!(unverified, Missing);
+        assert_eq!(ladder_outcome(Some(0), false, true, true, evidence), Pass);
+        assert_eq!(
+            ladder_summary([[unverified; 2], [Pass; 2], [Pass; 2], [Pass; 2]]),
+            (Some(80), false)
+        );
+    }
+
+    #[test]
     fn byte_ladder_requires_peaks_and_retained_files_within_limit() {
         for (has_peaks, max_retained_file) in
             [(false, Some(0)), (true, None), (true, Some(FILE_BYTES + 1))]
         {
             let evidence = ReplayEvidence {
                 has_peaks,
+                exhausted: true,
                 max_retained_file,
             };
             assert_eq!(

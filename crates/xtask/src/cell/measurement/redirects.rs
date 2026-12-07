@@ -261,69 +261,105 @@ fn note_refusal(
 }
 
 fn header_prefix(headers: &[u8], host: &str) -> String {
-    let prefix = headers.get(..HEADER_PREFIX_LIMIT).unwrap_or(headers);
+    let mut remaining = HEADER_PREFIX_LIMIT;
     let mut escaped = String::new();
-    let mut private = false;
-    for line in prefix.split_inclusive(|&byte| byte == b'\n') {
-        let continuation = matches!(line.first(), Some(b' ' | b'\t'));
-        private = (continuation && private) || private_header(line, host);
-        if private {
-            let name = line.split(|&byte| byte == b':').next().unwrap_or_default();
-            if name.len() < line.len() && !continuation {
-                escape_header_bytes(&mut escaped, name);
-                escaped.push_str(": ");
-            }
-            escaped.push_str("<redacted>");
-            let end = if line.ends_with(b"\r\n") {
-                b"\r\n".as_slice()
-            } else if line.ends_with(b"\n") {
-                b"\n".as_slice()
-            } else {
-                b"".as_slice()
-            };
-            escape_header_bytes(&mut escaped, end);
-        } else {
-            escape_header_bytes(&mut escaped, line);
+    let mut lines = headers.split_inclusive(|&byte| byte == b'\n').peekable();
+    while let Some(line) = lines.next_if(|_| remaining > 0) {
+        let line = line.get(..remaining).unwrap_or(line);
+        remaining -= line.len();
+        let field = header_field(line);
+        let folded = lines.peek().is_some_and(|line| is_continuation(line));
+        let public = public_header(line, field, host, folded)
+            && !lines
+                .clone()
+                .take_while(|line| is_continuation(line))
+                .any(contains_url);
+        escape_header_line(&mut escaped, line, field.map(|(name, _)| name), public);
+        while let Some(line) = lines.next_if(|line| remaining > 0 && is_continuation(line)) {
+            let line = line.get(..remaining).unwrap_or(line);
+            remaining -= line.len();
+            escape_header_line(&mut escaped, line, None, public);
         }
     }
     escaped
 }
 
-fn private_header(line: &[u8], host: &str) -> bool {
-    let Some(colon) = line.iter().position(|&byte| byte == b':') else {
-        return false;
+fn is_continuation(line: &[u8]) -> bool {
+    matches!(line.first(), Some(b' ' | b'\t'))
+}
+
+fn header_field(line: &[u8]) -> Option<(&[u8], &[u8])> {
+    let mut parts = line.splitn(2, |&byte| byte == b':');
+    let name = parts.next()?.trim_ascii();
+    let value = parts.next()?.trim_ascii();
+    (!is_continuation(line)
+        && !name.is_empty()
+        && name
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_\x60|~".contains(byte)))
+    .then_some((name, value))
+}
+
+fn public_header(line: &[u8], field: Option<(&[u8], &[u8])>, host: &str, folded: bool) -> bool {
+    let Some((name, value)) = field else {
+        let mut words = line.splitn(2, |&byte| matches!(byte, b' ' | b'\t'));
+        let status_line = words
+            .next()
+            .and_then(|word| word.strip_prefix(b"HTTP/"))
+            .is_some_and(|version| {
+                !version.is_empty()
+                    && version
+                        .iter()
+                        .all(|byte| byte.is_ascii_digit() || *byte == b'.')
+            })
+            && words.next().is_some();
+        return !folded && (line.trim_ascii().is_empty() || status_line && !contains_url(line));
     };
-    let (name, value) = line.split_at(colon);
-    let name = name.trim_ascii();
     if name.eq_ignore_ascii_case(b"Location") {
-        let value = std::str::from_utf8(value.get(1..).unwrap_or_default().trim_ascii()).ok();
-        // A clipped Location cannot establish that the entire URI is public.
-        return !line.ends_with(b"\n")
-            || value.is_none_or(|uri| {
-                !safe_location(uri)
-                    || !(uri.starts_with('/') && !uri.starts_with("//")
+        // A folded URI introduces whitespace. A clipped one is incomplete.
+        return !folded
+            && line.ends_with(b"\n")
+            && std::str::from_utf8(value).is_ok_and(|uri| {
+                safe_location(uri)
+                    && (uri.starts_with('/') && !uri.starts_with("//")
                         || endpoint(uri).is_ok_and(|(scheme, authority)| {
                             scheme == "https" && authority.eq_ignore_ascii_case(host)
                         }))
             });
     }
     [
-        b"cookie".as_slice(),
-        b"set-cookie",
-        b"set-cookie2",
-        b"authorization",
-        b"proxy-authorization",
-        b"www-authenticate",
-        b"proxy-authenticate",
-        b"authentication-info",
-        b"proxy-authentication-info",
-        b"link",
-        b"refresh",
-        b"content-location",
+        b"content-length".as_slice(),
+        b"transfer-encoding",
+        b"content-type",
+        b"date",
+        b"server",
+        b"via",
+        b"connection",
     ]
     .iter()
     .any(|header| name.eq_ignore_ascii_case(header))
-        || value.windows(2).any(|bytes| bytes == b"//")
+        && !contains_url(value)
+}
+
+fn contains_url(bytes: &[u8]) -> bool {
+    bytes.windows(2).any(|bytes| bytes == b"//")
+}
+
+fn escape_header_line(output: &mut String, line: &[u8], name: Option<&[u8]>, public: bool) {
+    if public {
+        escape_header_bytes(output, line);
+        return;
+    }
+    if let Some(name) = name {
+        escape_header_bytes(output, name);
+        output.push_str(": ");
+    }
+    output.push_str("<redacted>");
+    if line.ends_with(b"\r\n") {
+        escape_header_bytes(output, b"\r\n");
+    } else if line.ends_with(b"\n") {
+        escape_header_bytes(output, b"\n");
+    }
 }
 
 fn escape_header_bytes(output: &mut String, bytes: &[u8]) {

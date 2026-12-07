@@ -171,7 +171,7 @@ fn redirect_capture_pairs_framed_refusal_with_escaped_capture() {
     let (result, frame) =
         super::super::tests::trace_evidence("redirect-refusal", Engine::Docker, fake, |trace| {
             let fixture =
-                "HTTP/2 200\r\nx-test: opaque\r\n\nredirect-meta=2 200 7\nredirect-url=\n";
+                "HTTP/2 200\r\nServer: opaque\r\n\nredirect-meta=2 200 7\nredirect-url=\n";
             let Err(refusal) = parse_capture(fixture, Some(63)) else {
                 panic!("accepted truncated headers")
             };
@@ -194,7 +194,7 @@ fn redirect_capture_pairs_framed_refusal_with_escaped_capture() {
         frame.contains("redirect_refusal=ca hop=1 reason=unterminated_header_block curl_exit=63\n")
     );
     assert!(frame.contains("redirect_hop=ca hop=1 scheme=https host=snapshot.debian.org status=malformed location=malformed\n"));
-    assert!(frame.contains(r"header_prefix=HTTP/2 200\x0d\x0ax-test: opaque\x0d\x0a"));
+    assert!(frame.contains(r"header_prefix=HTTP/2 200\x0d\x0aServer: opaque\x0d\x0a"));
     assert!(
         super::super::evidence::verify(
             &frame,
@@ -207,7 +207,7 @@ fn redirect_capture_pairs_framed_refusal_with_escaped_capture() {
 
 #[test]
 fn redirect_capture_refusal_logs_a_bounded_public_prefix_and_curl_metadata() {
-    let mut raw = b"HTTP/2 200\r\nX-Test: /private-fixture/path\0\xff\r\nLocation: https://snapshot.debian.org/file/public\r\nSet-Cookie: internal-value\r\n continuation-value\r\nLink: <https://example.test/?credential=private>\r\nX-Pad: ".to_vec();
+    let mut raw = b"HTTP/2 200\r\nServer: /private-fixture/path\0\xff\r\nLocation: https://snapshot.debian.org/file/public\r\nSet-Cookie: internal-value\r\n continuation-value\r\nLink: <https://example.test/?credential=private>\r\nContent-Type: ".to_vec();
     raw.resize(512, b'a');
     raw.extend_from_slice(b"beyond-prefix\r\n\nredirect-meta=2 200 7\nredirect-url=https://snapshot.debian.org/private?never-log=yes\n");
     let capture = OutputCapture {
@@ -243,13 +243,12 @@ fn redirect_capture_refusal_logs_a_bounded_public_prefix_and_curl_metadata() {
         .unwrap();
     assert!(line.contains(&format!("capture_bytes={expected_bytes}")));
     assert!(line.contains("curl_exit=63 http_version=2 response_code=200 num_headers=7"));
-    assert!(line.contains(r"HTTP/2 200\x0d\x0aX-Test: <private-target>/path\x00\xff\x0d\x0a"));
+    assert!(line.contains(r"HTTP/2 200\x0d\x0aServer: <private-target>/path\x00\xff\x0d\x0a"));
     assert!(line.contains("Location: https://snapshot.debian.org/file/public"));
     assert!(!line.contains("internal-value"));
     assert!(!line.contains("continuation-value"));
     assert!(!line.contains("credential=private"));
     assert!(!line.contains("beyond-prefix"));
-    assert!(!line.contains("never-log"));
     assert!(line.ends_with('a'));
     assert!(
         super::super::evidence::verify(
@@ -258,5 +257,84 @@ fn redirect_capture_refusal_logs_a_bounded_public_prefix_and_curl_metadata() {
             "ubuntu-24.04"
         )
         .is_ok()
+    );
+}
+
+#[test]
+fn redirect_capture_evaluates_folded_values_with_their_header() {
+    let headers = b"HTTP/2 302\r\nLocation: /file/example\r\n\t?token=fixture\r\nServer: example\r\n\thttps://other.example\r\nVia: 1.1\r\n proxy.example\r\n\r\n";
+    assert_eq!(
+        header_prefix(headers, "snapshot.debian.org"),
+        concat!(
+            r"HTTP/2 302\x0d\x0aLocation: <redacted>\x0d\x0a<redacted>\x0d\x0a",
+            r"Server: <redacted>\x0d\x0a<redacted>\x0d\x0a",
+            r"Via: 1.1\x0d\x0a proxy.example\x0d\x0a\x0d\x0a",
+        )
+    );
+}
+
+#[test]
+fn redirect_capture_allows_only_named_header_values() {
+    let headers = b"HTTP/1.1 302 Redirect: Found\r\nlocATion: /file/example\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\nContent-Type: text/plain\r\nDate: Mon, 07 Dec 2026 10:00:00 GMT\r\nServer: example\r\nVia: 1.1 example\r\nConnection: close\r\nX-Api-Key: fixture-one\r\nAuthorization: fixture-two\r\nX-Other: fixture-three\r\n\r\n";
+    assert_eq!(
+        header_prefix(headers, "snapshot.debian.org"),
+        concat!(
+            r"HTTP/1.1 302 Redirect: Found\x0d\x0alocATion: /file/example\x0d\x0a",
+            r"Content-Length: 0\x0d\x0aTransfer-Encoding: chunked\x0d\x0a",
+            r"Content-Type: text/plain\x0d\x0aDate: Mon, 07 Dec 2026 10:00:00 GMT\x0d\x0a",
+            r"Server: example\x0d\x0aVia: 1.1 example\x0d\x0aConnection: close\x0d\x0a",
+            r"X-Api-Key: <redacted>\x0d\x0aAuthorization: <redacted>\x0d\x0aX-Other: <redacted>\x0d\x0a\x0d\x0a",
+        )
+    );
+}
+
+fn short_capture_line(name: &str, bytes: &[u8]) -> String {
+    assert!(bytes.len() < HEADER_PREFIX_LIMIT);
+    let capture = OutputCapture {
+        bytes: bytes.to_vec(),
+        code: Some(63),
+        capped: false,
+    };
+    let fake = crate::cell::runtime::tests::FakeRun::strict();
+    let (result, frame) =
+        super::super::tests::trace_evidence(name, Engine::Docker, fake, |trace| {
+            note_capture_diagnostic(
+                &mut trace.output,
+                "ca",
+                1,
+                "snapshot.debian.org",
+                Some(&capture),
+            )?;
+            trace.output.finish(Decision::Inconclusive)
+        });
+    result.unwrap();
+    frame
+        .lines()
+        .find(|line| line.starts_with("redirect_capture="))
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn redirect_capture_suppresses_the_complete_trailer() {
+    let raw = b"HTTP/2 200\r\nContent-Length: 0\r\n\r\n\nredirect-meta=2 200 1\nredirect-url=https://snapshot.debian.org/file/example?query=fixture\n";
+    assert_eq!(
+        short_capture_line("redirect-short-trailer", raw),
+        format!(
+            r"redirect_capture=ca hop=1 capture_bytes={} count=exact curl_exit=63 http_version=2 response_code=200 num_headers=1 header_prefix=HTTP/2 200\x0d\x0aContent-Length: 0\x0d\x0a\x0d\x0a",
+            raw.len()
+        )
+    );
+}
+
+#[test]
+fn redirect_capture_suppresses_the_url_trailer_without_metadata() {
+    let raw = b"HTTP/2 200\r\nContent-Length: 0\r\n\r\n\nredirect-url=https://snapshot.debian.org/file/example?query=fixture\n";
+    assert_eq!(
+        short_capture_line("redirect-short-url-trailer", raw),
+        format!(
+            r"redirect_capture=ca hop=1 capture_bytes={} count=exact curl_exit=63 http_version=missing response_code=missing num_headers=missing header_prefix=HTTP/2 200\x0d\x0aContent-Length: 0\x0d\x0a\x0d\x0a",
+            raw.len()
+        )
     );
 }
