@@ -54,13 +54,46 @@ jobs:
           if [ -f "$IRONAFS_CELL_MEASUREMENT_EVIDENCE" ]; then
             cat "$IRONAFS_CELL_MEASUREMENT_EVIDENCE"
           fi
+          verify_frame() {
+            local file=$IRONAFS_CELL_MEASUREMENT_EVIDENCE headers footer sum
+            local expected="evidence-begin format=1 harness_revision=$GITHUB_SHA venue=$IRONAFS_CELL_MEASUREMENT_VENUE"
+            export LC_ALL=C
+            if [ ! -s "$file" ]; then
+              printf 'no-header\n'
+              return 1
+            fi
+            headers=$(grep -aEc '^evidence-begin( |$)' "$file" || :)
+            if [ "$headers" = 0 ]; then
+              printf 'no-header\n'
+            elif [ "$headers" != 1 ]; then
+              printf 'multiple-headers\n'
+            elif grep -aFq '***' "$file"; then
+              printf 'masked\n'
+            elif ! sed -n '1p' "$file" | grep -aFxq "$expected" || ! printf '%s\n' "$GITHUB_SHA" | grep -Eq '^[[:xdigit:]]{40}$'; then
+              printf 'unexpected-header\n'
+            elif ! IFS= read -r footer < <(sed -n '$p' "$file") || [[ "$footer" != evidence-sha256=* ]]; then
+              printf 'missing-footer\n'
+            elif sed '1d;$d' "$file" | grep -aEv '^[a-z][a-z0-9_]*=[^[:cntrl:]]*$' >/dev/null; then
+              printf 'interleaved\n'
+            elif ! sum=$(sed '$d' "$file" | sha256sum) || ! sed -n '$p' "$file" | grep -aFxq "evidence-sha256=${sum%% *}"; then
+              printf 'digest-mismatch\n'
+            elif ! sed -n '$!{h;d;};x;p' "$file" | grep -Eq '^decision=(qualify|reject|inconclusive)$'; then
+              printf 'missing-decision\n'
+            else
+              return 0
+            fi
+            return 1
+          }
+          if reason=$(verify_frame); then
+            printf 'frame=verified\n'
+          else
+            printf 'frame=inconclusive reason=%s\n' "$reason"
+            exit 1
+          fi
           exit "$status"
       - name: Preserve evidence when the harness cannot start
         if: always()
         run: |
           if [ ! -s "$IRONAFS_CELL_MEASUREMENT_EVIDENCE" ]; then
-            printf 'harness_revision=%s\nvenue=%s\ndecision=inconclusive\nmissing=harness did not start\n' \
-              "$GITHUB_SHA" "$IRONAFS_CELL_MEASUREMENT_VENUE" | tee "$IRONAFS_CELL_MEASUREMENT_EVIDENCE"
-          elif ! grep -q '^decision=' "$IRONAFS_CELL_MEASUREMENT_EVIDENCE"; then
-            printf 'decision=inconclusive\nmissing=harness did not finish\n' | tee -a "$IRONAFS_CELL_MEASUREMENT_EVIDENCE"
+            printf 'measurement diagnostic: harness produced no evidence frame\n'
           fi

@@ -11,6 +11,193 @@ use super::{Decision, Observation, Probe, Trace, classify, probe_receipts};
 use crate::cell::runtime::Engine;
 use crate::cell::runtime::tests::{FakeRun, failed, ok};
 
+#[test]
+fn evidence_trace_starts_with_the_versioned_header() {
+    let (result, evidence) =
+        trace_evidence("frame-header", Engine::Docker, FakeRun::strict(), |run| {
+            run.note("sample", "selected metadata")
+        });
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        evidence,
+        format!("{FRAME_HEADER}\nsample=selected metadata\n")
+    );
+}
+
+const FRAME_REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
+const FRAME_VENUE: &str = "ubuntu-24.04";
+const FRAME_HEADER: &str = "evidence-begin format=1 harness_revision=0123456789abcdef0123456789abcdef01234567 venue=ubuntu-24.04";
+const FRAME_FOOTER: &str =
+    "evidence-sha256=8f591dda6a450c1100ab8125c06c7a693c8e81bc4dcc0c0d958eafe67607032c";
+
+fn framed_fixture() -> String {
+    format!("{FRAME_HEADER}\nsample=selected metadata\ndecision=inconclusive\n{FRAME_FOOTER}\n")
+}
+
+#[test]
+fn evidence_verifies_a_timestamped_block_in_job_noise() {
+    let block = framed_fixture();
+    let mut log = String::new();
+    for line in ["job setup"]
+        .into_iter()
+        .chain(block.lines())
+        .chain(["frame=verified", "job teardown ***"])
+    {
+        log.push_str("2026-12-06T13:22:04.1234567Z ");
+        log.push_str(line);
+        log.push('\n');
+    }
+    assert_eq!(
+        super::evidence::verify(&log, FRAME_REVISION, FRAME_VENUE),
+        Ok(block.lines().collect())
+    );
+}
+
+#[test]
+fn evidence_verification_reports_each_capture_failure() {
+    let good = framed_fixture();
+    for (log, reason) in [
+        ("unrelated job output\n".into(), "no-header"),
+        (format!("{good}{good}"), "multiple-headers"),
+        (good.replace("format=1", "format=2"), "unexpected-header"),
+        (
+            good.replace(FRAME_REVISION, &"a".repeat(40)),
+            "unexpected-header",
+        ),
+        (good.replace(FRAME_VENUE, "local"), "unexpected-header"),
+        (
+            good.replace("sample=", "interleaved\nsample="),
+            "interleaved",
+        ),
+        (good.replace("metadata", "***"), "masked"),
+        (good.replace(FRAME_REVISION, "***"), "masked"),
+        (good.replace(FRAME_FOOTER, "evidence-sha256=***"), "masked"),
+        (
+            good.replace(&format!("{FRAME_FOOTER}\n"), ""),
+            "missing-footer",
+        ),
+        (good.trim_end().into(), "missing-footer"),
+        (good.replace("metadata", "observations"), "digest-mismatch"),
+    ] {
+        assert_eq!(
+            super::evidence::verify(&log, FRAME_REVISION, FRAME_VENUE),
+            Err(reason)
+        );
+    }
+}
+
+#[test]
+fn evidence_sanitizer_keeps_argument_boundaries_and_prefers_nested_paths() {
+    use std::path::Path;
+
+    let ((), evidence) =
+        trace_evidence("private-paths", Engine::Docker, FakeRun::strict(), |run| {
+            for (prefix, placeholder) in [
+                ("/fixture/home", "<private-home>"),
+                ("/fixture/home/workspace", "<private-workspace>"),
+                ("/fixture/home/workspace/target", "<private-target>"),
+                (
+                    "/fixture/home/workspace/target/scratch",
+                    "<private-scratch>",
+                ),
+                (
+                    "/fixture/home/workspace/target/scratch/run",
+                    "<private-run>",
+                ),
+                (
+                    "/fixture/home/workspace/target/scratch/handoff",
+                    "<private-handoff>",
+                ),
+                ("/fixture/tmp", "<private-temp>"),
+            ] {
+                run.output
+                    .sanitizer
+                    .add_path(Path::new(prefix), placeholder);
+            }
+            let step = super::Step::new(
+                "test boundaries",
+                [
+                    "source=/fixture/home/workspace/target/scratch/handoff/a b,ro",
+                    "/fixture/home/workspace/target/scratch/run/engine",
+                    "/fixture/home/workspace/target/scratch/item",
+                    "/fixture/home/workspace/target/item",
+                    "/fixture/home/workspace/item",
+                    "/fixture/home/item",
+                    "/fixture/tmp/item",
+                    "",
+                ],
+            );
+            run.command_result(&step, &Ok(ok(b"unselected command output")))
+                .unwrap();
+            run.note(
+                "selected",
+                "/fixture/home/workspace/target/item\nsecond line",
+            )
+            .unwrap();
+        });
+    assert!(evidence.contains(concat!(
+        "argv=[\"source=<private-handoff>/a b,ro\", \"<private-run>/engine\", ",
+        "\"<private-scratch>/item\", \"<private-target>/item\", \"<private-workspace>/item\", ",
+        "\"<private-home>/item\", \"<private-temp>/item\", \"\"] exit=Some(0)\n",
+    )));
+    assert!(evidence.contains("selected=<private-target>/item\\nsecond line\n"));
+    assert!(!evidence.contains("/fixture/"));
+    assert!(!evidence.contains("unselected command output"));
+}
+
+#[test]
+fn evidence_decision_seals_the_exact_file_and_rejects_invalid_revision() {
+    let ((), evidence) = trace_evidence("seal", Engine::Docker, FakeRun::strict(), |run| {
+        run.note("sample", "selected metadata").unwrap();
+        run.output.finish(Decision::Inconclusive).unwrap();
+        assert!(run.output.finish(Decision::Inconclusive).is_err());
+    });
+    assert_eq!(evidence, framed_fixture());
+    assert!(super::evidence::header("not-a-revision", FRAME_VENUE).is_none());
+}
+
+#[test]
+fn evidence_withholds_secret_step_arguments_and_streams() {
+    let (result, evidence) =
+        trace_evidence("secret-step", Engine::Docker, FakeRun::strict(), |run| {
+            let mut step = super::Step::new("secret step", ["fixture-arg", "fixture-value"]);
+            step.secret = true;
+            step.stdin = Some(b"fixture-stdin".to_vec());
+            run.command_result(&step, &Ok(failed(7, b"fixture-stderr")))
+        });
+    assert_eq!(result, Ok(()));
+    assert!(evidence.contains("argv=[\"<withheld>\", \"<withheld>\"] exit=Some(7)"));
+    assert!(!evidence.contains("fixture-"));
+}
+
+#[test]
+fn evidence_sha256_matches_known_digests_across_padding_boundaries() {
+    for (length, expected) in [
+        (
+            0,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            55,
+            "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318",
+        ),
+        (
+            56,
+            "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a",
+        ),
+        (
+            64,
+            "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
+        ),
+    ] {
+        let mut digest = super::sha256::Sha256::new();
+        for chunk in vec![b'a'; length].chunks(5) {
+            digest.update(chunk);
+        }
+        assert_eq!(digest.finish().to_string(), expected);
+    }
+}
+
 const CONTAINER_ID: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const HOST_ACL_WITH_DEFAULT: &str = "user::rwx\ngroup::r-x\nother::r-x\n\
 default:user::rwx\ndefault:user:runner:rwx\ndefault:group::r-x\ndefault:mask::rwx\n\
@@ -67,7 +254,13 @@ pub(super) fn trace_evidence<T>(
     let mut trace = Trace {
         run: fake,
         engine,
-        output: File::create(&path).unwrap(),
+        output: super::Evidence::begin(
+            File::create(&path).unwrap(),
+            FRAME_REVISION,
+            FRAME_VENUE,
+            super::Sanitizer::default(),
+        )
+        .unwrap(),
         handoff: None,
         pulls: 0,
         observations: Vec::new(),

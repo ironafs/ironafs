@@ -3,10 +3,12 @@
 
 //! Disposable install-isolation measurements. The ignored test is the entry point.
 
+mod evidence;
 mod host;
 mod installer;
 mod quota;
 mod readback;
+mod sha256;
 mod tests;
 
 use std::ffi::OsString;
@@ -22,6 +24,8 @@ use crate::cell::runtime::{Engine, EngineRun, Ran, Run, Step, run_bytes, run_ste
 use crate::cell::state::{self, Object, RunDir, State};
 use crate::cell::{Failure, pin};
 use crate::{check, files, json};
+
+use self::evidence::{Evidence, Sanitizer};
 
 const INPUT: &str = "/ironafs-cell-input";
 const WORK: &str = "/ironafs-cell-work";
@@ -115,7 +119,7 @@ fn receipts(log: &str, namespace: &str, probe: [Probe; 3]) -> (Observation, Vec<
 struct Trace<R> {
     run: R,
     engine: Engine,
-    output: File,
+    output: Evidence,
     handoff: Option<PathBuf>,
     pulls: usize,
     observations: Vec<Observation>,
@@ -123,8 +127,7 @@ struct Trace<R> {
 
 impl<R> Trace<R> {
     fn note(&mut self, key: &str, value: impl std::fmt::Display) -> Result<(), Failure> {
-        writeln!(self.output, "{key}={value}")
-            .map_err(Failure::io("write evidence", Path::new("evidence")))
+        self.output.note(key, value)
     }
 
     fn observe(&mut self, key: &str, value: Observation) -> Result<(), Failure> {
@@ -147,19 +150,14 @@ impl<R> Trace<R> {
         step: &Step,
         result: &Result<Ran, Failure>,
     ) -> Result<(), Failure> {
-        let source = self.handoff.as_deref().and_then(Path::to_str);
-        let args: Vec<_> = step
-            .args
-            .iter()
-            .map(|arg| {
-                let text = arg.to_string_lossy();
-                if let Some(source) = source {
-                    text.replace(source, "<private-handoff>")
-                } else {
-                    text.into_owned()
-                }
-            })
-            .collect();
+        let args: Vec<_> = if step.secret {
+            vec!["<withheld>".to_owned(); step.args.len()]
+        } else {
+            step.args
+                .iter()
+                .map(|arg| self.output.sanitizer.redact(&arg.to_string_lossy()))
+                .collect()
+        };
         let status = result.as_ref().ok().and_then(|ran| ran.code);
         self.note(
             "command",
@@ -455,11 +453,17 @@ fn prepare<R: Run>(
     let derived = pin::render(&original, &packages);
     let derived_digest = measure_bytes(run, "hash derived pins", &builder, derived.as_bytes())?;
     run.note("derived_pin_digest", derived_digest)?;
-    for line in derived
-        .lines()
-        .filter(|line| !line.starts_with('#') && !line.is_empty())
-    {
-        run.note("derived_pin", line)?;
+    for pin in packages.iter().filter(|pin| pin.arch == arch) {
+        run.note(
+            "derived_pin",
+            format_args!(
+                "{} {} {} {}",
+                pin.arch.debian(),
+                pin.name,
+                pin.version,
+                pin.sha256
+            ),
+        )?;
     }
     let definition = definition::parse(&derived).map_err(Failure::Definition)?;
     host::guard(handoff, owner)?;
@@ -520,15 +524,22 @@ fn measure_isolation() {
         || PathBuf::from("cell-isolation-evidence.txt"),
         PathBuf::from,
     );
-    let decision = host::measure(&evidence).unwrap_or_else(|failure| {
-        panic!(
-            "could not write measurement evidence ({})",
-            failure_kind(&failure)
-        )
-    });
-    assert_eq!(
-        decision,
-        Decision::Qualify,
-        "see the cell isolation evidence"
+    let target = std::env::var_os("IRONAFS_CELL_MEASUREMENT_TARGET").map(PathBuf::from);
+    let sanitizer = Sanitizer::host(target.as_deref());
+    let decision =
+        host::measure(&evidence, target.as_deref(), sanitizer.clone()).unwrap_or_else(|failure| {
+            let message = format!(
+                "could not write measurement evidence ({})",
+                failure_kind(&failure)
+            );
+            panic!("{}", sanitizer.single_line(&message));
+        });
+    assert!(
+        decision == Decision::Qualify,
+        "{}",
+        sanitizer.single_line(&format!(
+            "measurement {}; see the cell isolation evidence",
+            decision.text()
+        ))
     );
 }

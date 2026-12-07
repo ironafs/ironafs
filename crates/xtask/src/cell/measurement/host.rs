@@ -5,15 +5,8 @@
 
 use crate::Command;
 
+use super::evidence::public_token;
 use super::*;
-
-fn public_token(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 100
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._+-:".contains(&byte))
-}
 
 pub(super) fn host_output(program: &str, args: &[&str]) -> Result<String, Failure> {
     let output = Command::new(program)
@@ -203,12 +196,14 @@ fn full_run<R: Run>(
         .create(target.join("xtask-cell"))
         .map_err(Failure::io("create private state parent", target))?;
     let dir = RunDir::create_new(target, std::process::id())?;
+    run.output.sanitizer.add_path(&dir.root, "<private-run>");
     let mut state = State::with_staging(files::Disk);
     let handoff = target.join(format!("xtask-cell-handoff-{}", dir.id));
     let result = (|| {
         state::private_dir_builder()
             .create(&handoff)
             .map_err(Failure::io("create private handoff", &handoff))?;
+        run.output.sanitizer.add_path(&handoff, "<private-handoff>");
         run.handoff = Some(handoff.clone());
         guard(&handoff, uid)?;
         super::run_cases(run, &dir, &mut state, arch, &handoff, uid)
@@ -224,55 +219,57 @@ fn full_run<R: Run>(
     result
 }
 
-fn venue_metadata(file: &mut File) -> Result<(), Failure> {
+fn venue_metadata(output: &mut Evidence, revision: &str, venue: &str) -> Result<(), Failure> {
     let now = host_output("date", &["-u", "+%Y-%m-%dT%H:%M:%SZ"])?;
     let kernel = host_output("uname", &["-r"])?;
-    let revision = host_output("git", &["rev-parse", "--verify", "HEAD"])?;
-    let venue =
-        std::env::var("IRONAFS_CELL_MEASUREMENT_VENUE").unwrap_or_else(|_| "local".to_owned());
-    writeln!(file, "source_revision={PRISTINE_REVISION}")
-        .map_err(Failure::io("write source revision", Path::new("evidence")))?;
+    output.note("source_revision", PRISTINE_REVISION)?;
     for (key, value) in [
-        ("harness_revision", revision.trim()),
+        ("harness_revision", revision),
         ("utc", now.trim()),
         ("kernel", kernel.trim()),
         ("os", std::env::consts::OS),
         ("platform", std::env::consts::ARCH),
-        ("venue", &venue),
+        ("venue", venue),
     ] {
         if public_token(value) {
-            writeln!(file, "{key}={value}")
-                .map_err(Failure::io("write venue metadata", Path::new("evidence")))?;
+            output.note(key, value)?;
         }
     }
     Ok(())
 }
 
-pub(super) fn measure(evidence: &Path) -> Result<Decision, Failure> {
-    let mut file = File::create(evidence).map_err(Failure::io("open evidence", evidence))?;
+pub(super) fn measure(
+    evidence: &Path,
+    target: Option<&Path>,
+    sanitizer: Sanitizer,
+) -> Result<Decision, Failure> {
+    let file = File::create(evidence).map_err(Failure::io("open evidence", evidence))?;
+    let revision = host_output("git", &["rev-parse", "--verify", "HEAD"])?;
+    let revision = revision.trim();
+    let venue =
+        std::env::var("IRONAFS_CELL_MEASUREMENT_VENUE").unwrap_or_else(|_| "local".to_owned());
+    let mut output = Evidence::begin(file, revision, &venue, sanitizer)?;
     let preflight = (|| {
-        venue_metadata(&mut file)?;
+        venue_metadata(&mut output, revision, &venue)?;
         let engine = Engine::choose(
             std::env::var_os(crate::cell::runtime::ENGINE_VARIABLE).as_deref(),
             check::in_path,
         )?;
         let dry =
             std::env::var_os("IRONAFS_CELL_MEASUREMENT_DRY_RUN").is_some_and(|value| value == "1");
-        let target = PathBuf::from(
-            std::env::var_os("IRONAFS_CELL_MEASUREMENT_TARGET")
-                .ok_or_else(|| missing("private measurement target unavailable"))?,
-        );
+        let target = target.ok_or_else(|| missing("private measurement target unavailable"))?;
         let uid = host_output("id", &["-u"])?;
         if !dry {
             if !cfg!(target_os = "linux") || !local_connection(engine) {
                 return Err(missing("qualified local Linux backing path unavailable"));
             }
-            guard(&target, uid.trim())?;
+            guard(target, uid.trim())?;
         }
         let scratch = target.join(format!("measurement-{}", std::process::id()));
         state::private_dir_builder()
             .create(&scratch)
             .map_err(Failure::io("create private measurement scratch", &scratch))?;
+        output.sanitizer.add_path(&scratch, "<private-scratch>");
         let runner = EngineRun::new(engine, &scratch);
         if runner.is_err() {
             fs::remove_dir_all(&scratch)
@@ -283,19 +280,15 @@ pub(super) fn measure(evidence: &Path) -> Result<Decision, Failure> {
     let (engine, runner, scratch, uid, dry) = match preflight {
         Ok(values) => values,
         Err(failure) => {
-            writeln!(
-                file,
-                "missing={}\ndecision=inconclusive",
-                failure_kind(&failure)
-            )
-            .map_err(Failure::io("write preflight evidence", evidence))?;
+            output.note("missing", failure_kind(&failure))?;
+            output.finish(Decision::Inconclusive)?;
             return Ok(Decision::Inconclusive);
         }
     };
     let mut run = Trace {
         run: runner,
         engine,
-        output: file,
+        output,
         handoff: None,
         pulls: 0,
         observations: Vec::new(),
@@ -320,6 +313,6 @@ pub(super) fn measure(evidence: &Path) -> Result<Decision, Failure> {
         run.result("scratch_cleanup", cleanup.map(|()| Observation::Pass))?;
     }
     let decision = classify(&run.observations);
-    run.note("decision", decision.text())?;
+    run.output.finish(decision)?;
     Ok(decision)
 }
