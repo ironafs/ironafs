@@ -19,6 +19,14 @@ mod json;
 mod metadata;
 mod os;
 mod pure;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "internal plumbing for the object-only controller checks"
+    )
+)]
+mod quarantine;
 mod rust_source;
 mod seams;
 mod trailers;

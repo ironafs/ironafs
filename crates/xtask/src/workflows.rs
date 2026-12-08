@@ -356,7 +356,7 @@ fn read_text(path: &Path, cap: usize) -> Result<String, Error> {
     String::from_utf8(bytes).map_err(|_| refusal("workflow input is not UTF-8"))
 }
 
-fn is_oid(value: &str) -> bool {
+pub(super) fn is_oid(value: &str) -> bool {
     value.len() == 40
         && value
             .bytes()
