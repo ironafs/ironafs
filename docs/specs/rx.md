@@ -2555,4 +2555,7 @@ Reviewed by GLM and DeepSeek in three rounds on 2026-11-21, and by GLM
 in a fourth check of the third round's fixes; the record is
 [2026-11-21-m2a-55-rx](../reviews/2026-11-21-m2a-55-rx.md).
 
-The review record for this revision is pending.
+GLM 5.4 high and Gemini Neon High reviewed the stage A revision in
+four rounds on 2026-12-08, including verification of three fix rounds.
+The record is
+[2026-12-08-55-rx-stage-a](../reviews/2026-12-08-55-rx-stage-a.md).
