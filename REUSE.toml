@@ -23,6 +23,7 @@ path = [
   "crates/xtask/tests/fixtures/cell/packages-*.txt",
   "crates/xtask/tests/fixtures/cell/release-*.txt",
   "crates/xtask/tests/fixtures/cell/first-push-manifest.json",
+  "crates/xtask/cell/measurement-first-push/manifest.json",
   "docs/reviews/evidence/269/*.log",
   "docs/reviews/evidence/269/measure-356.txt",
   "docs/reviews/evidence/269/macos-baseline.txt",

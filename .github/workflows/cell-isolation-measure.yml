@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-name: Cell isolation measurement
+name: Cell first-push measurement
 
 on:
   push:
@@ -19,81 +19,85 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04, ubuntu-26.04-arm]
-    env:
-      IRONAFS_CELL_ENGINE: docker
-      IRONAFS_CELL_MEASUREMENT_VENUE: ${{ matrix.runner }}
-      IRONAFS_CELL_MEASUREMENT_EVIDENCE: cell-isolation-evidence.txt
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Provision the measurement venue
+      - name: Prepare and measure the native base
+        id: measure
+        shell: bash
         run: |
-          if ! command -v getfacl >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install --no-install-recommends -y acl
-          fi
-          measurement_target=$(mktemp -d "$HOME/ironafs-cell-measure.XXXXXXXX")
-          printf 'IRONAFS_CELL_MEASUREMENT_TARGET=%s\n' "$measurement_target" >> "$GITHUB_ENV"
-          # The harness requires base ACLs on every ancestor; print what each has.
-          dir=$measurement_target
-          while :; do
-            stat -c '%n owner=%u mode=%a' -- "$dir"
-            stat -f -c '%n fs=%T' -- "$dir"
-            getfacl -cp -- "$dir"
-            [ "$dir" = / ] && break
-            dir=$(dirname -- "$dir")
-          done
-          rustup toolchain install --profile minimal --no-self-update --no-update
-      - name: Measure the disposable installers
-        run: |
-          export IRONAFS_CELL_MEASUREMENT_EVIDENCE="$GITHUB_WORKSPACE/$IRONAFS_CELL_MEASUREMENT_EVIDENCE"
-          status=0
-          cargo test --locked -p xtask --lib cell::measurement::measure_isolation -- --ignored --exact > cell-isolation.log 2>&1 || status=$?
-          cat cell-isolation.log
-          if [ -f "$IRONAFS_CELL_MEASUREMENT_EVIDENCE" ]; then
-            cat "$IRONAFS_CELL_MEASUREMENT_EVIDENCE"
-          fi
-          verify_frame() {
-            local file=$IRONAFS_CELL_MEASUREMENT_EVIDENCE headers footer sum
-            local expected="evidence-begin format=1 harness_revision=$GITHUB_SHA venue=$IRONAFS_CELL_MEASUREMENT_VENUE"
-            export LC_ALL=C
-            if [ ! -s "$file" ]; then
-              printf 'no-header\n'
-              return 1
-            fi
-            headers=$(grep -aEc '^evidence-begin( |$)' "$file" || :)
-            if [ "$headers" = 0 ]; then
-              printf 'no-header\n'
-            elif [ "$headers" != 1 ]; then
-              printf 'multiple-headers\n'
-            elif grep -aFq '***' "$file"; then
-              printf 'masked\n'
-            elif ! sed -n '1p' "$file" | grep -aFxq "$expected" || ! printf '%s\n' "$GITHUB_SHA" | grep -Eq '^[[:xdigit:]]{40}$'; then
-              printf 'unexpected-header\n'
-            elif ! IFS= read -r footer < <(sed -n '$p' "$file") || [[ "$footer" != evidence-sha256=* ]]; then
-              printf 'missing-footer\n'
-            elif sed '1d;$d' "$file" | grep -aEv '^[a-z][a-z0-9_]*=[ -~]*$' >/dev/null; then
-              printf 'interleaved\n'
-            elif ! sum=$(sed '$d' "$file" | sha256sum) || ! sed -n '$p' "$file" | grep -aFxq "evidence-sha256=${sum%% *}"; then
-              printf 'digest-mismatch\n'
-            elif ! sed -n '$!{h;d;};x;p' "$file" | grep -Eq '^decision=(qualify|reject|inconclusive)$'; then
-              printf 'missing-decision\n'
-            else
-              return 0
-            fi
-            return 1
-          }
-          if reason=$(verify_frame); then
-            printf 'frame=verified\n'
-          else
-            printf 'frame=inconclusive reason=%s\n' "$reason"
+          umask 077
+          stage="$HOME/ironafs-cell-first-push"
+          capture="$GITHUB_WORKSPACE/cell-first-push-evidence.txt"
+          if ! mkdir -m 0700 -- "$stage" 2>/dev/null; then
+            printf 'first-push diagnostic: private job directory unavailable\n'
             exit 1
           fi
-          exit "$status"
-      - name: Preserve evidence when the harness cannot start
-        if: always()
-        run: |
-          if [ ! -s "$IRONAFS_CELL_MEASUREMENT_EVIDENCE" ]; then
-            printf 'measurement diagnostic: harness produced no evidence frame\n'
+          printf 'owned=yes\n' >> "$GITHUB_OUTPUT"
+          if [[ -e "$capture" || -L "$capture" ]]; then
+            printf 'first-push diagnostic: capture path already exists\n'
+            exit 1
           fi
+          provision() {
+            if ! command -v getfacl >/dev/null; then
+              sudo apt-get update || return 1
+              sudo apt-get install --no-install-recommends -y acl || return 1
+            fi
+            rustup toolchain install --profile minimal --no-self-update --no-update
+          }
+          if ! provision > "$stage/provision.log" 2>&1; then
+            printf 'first-push diagnostic: venue provisioning failed\n'
+            exit 1
+          fi
+          printf 'capture=yes\n' >> "$GITHUB_OUTPUT"
+          IRONAFS_CELL_MEASUREMENT_VENUE='${{ matrix.runner }}' \
+            cargo test --locked -p xtask --lib \
+            cell::measurement::first_push::hosted::measure_first_push -- --ignored --exact \
+            > "$stage/measure.log" 2>&1
+      - name: Validate and publish the job frame
+        if: always()
+        shell: bash
+        run: |
+          umask 077
+          stage="$HOME/ironafs-cell-first-push"
+          capture="$GITHUB_WORKSPACE/cell-first-push-evidence.txt"
+          # This copy checks publication. The Rust measurement checks its own pin.
+          expected=ff00023ccff7a490c09cd40514ecd945ca13e825732ccbe6d22c2a072c452836
+          if [[ '${{ steps.measure.outputs.owned == 'yes' }}' != true ]]; then
+            printf 'first-push diagnostic: job produced no owned capture\n'
+            exit 1
+          fi
+          clean() {
+            local failed=0
+            rm -f -- "$stage/provision.log" "$stage/measure.log" "$stage/validate.log" "$stage/verified-frame" 2>/dev/null || failed=1
+            if [[ '${{ steps.measure.outputs.capture == 'yes' }}' == true ]]; then
+              rm -f -- "$capture" 2>/dev/null || failed=1
+            fi
+            if (( failed )); then
+              printf 'first-push diagnostic: private job file cleanup failed\n'
+              exit 1
+            fi
+            # A preserved measurement directory contains a failed teardown's ledger.
+            if [[ ! -d "$stage/measurement" ]] && ! rmdir -- "$stage" 2>/dev/null; then
+              printf 'first-push diagnostic: private job directory cleanup failed\n'
+              exit 1
+            fi
+          }
+          trap clean EXIT
+          if [[ '${{ steps.measure.outputs.capture == 'yes' }}' != true || ! -s "$capture" ]]; then
+            printf 'first-push diagnostic: job produced no evidence frame\n'
+            exit 1
+          fi
+          if ! IRONAFS_CELL_MEASUREMENT_VENUE='${{ matrix.runner }}' IRONAFS_FIRST_PUSH_FRAME_PIN="$expected" \
+            cargo test --locked -p xtask --lib \
+            cell::measurement::first_push::hosted::validate_first_push_frame -- --ignored --exact \
+            > "$stage/validate.log" 2>&1 || [[ ! -s "$stage/verified-frame" ]]; then
+            printf 'first-push diagnostic: evidence frame unavailable or invalid\n'
+            exit 1
+          fi
+          if ! cat -- "$stage/verified-frame" 2>/dev/null; then
+            printf 'first-push diagnostic: validated frame could not be published\n'
+            exit 1
+          fi
+          grep -Fxq 'decision=qualify' "$stage/verified-frame" 2>/dev/null

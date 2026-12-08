@@ -37,6 +37,7 @@ pub(in crate::cell::measurement) const KEYRINGS: [(&str, &str); 4] = [
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::cell::measurement) struct Base {
+    pub(in crate::cell::measurement) incomplete: bool,
     pub(in crate::cell::measurement) tools: BTreeMap<&'static str, Tool>,
     pub(in crate::cell::measurement) lookups: Inventory,
     pub(in crate::cell::measurement) apt: Inventory,
@@ -64,13 +65,19 @@ pub(super) fn parse(value: &Value, arch: Arch) -> Field<Base> {
     let mut endpoints = BTreeMap::new();
     let mut tools = BTreeMap::new();
     check_tools(member(value, "tools")?, &TOOLS, &mut endpoints, &mut tools)?;
-    check_tools(
-        member(value, "helpers")?,
-        &HELPERS,
-        &mut endpoints,
-        &mut tools,
-    )?;
-    let lookups = inventory(member(value, "lookups")?, 1, 256, Scope::Lookup)?;
+    let helpers = member(value, "helpers")?;
+    let missing_helpers = helpers.as_str() == Some("MISSING");
+    if !missing_helpers {
+        check_tools(helpers, &HELPERS, &mut endpoints, &mut tools)?;
+    }
+    let lookup_rows = array(member(value, "lookups")?, 1, 256, "inventory count")?;
+    let (lookup_rows, missing_lookups) = match lookup_rows.split_last() {
+        Some((marker, rows)) if marker.as_str() == Some("MISSING") && !rows.is_empty() => {
+            (rows, true)
+        }
+        _ => (lookup_rows, false),
+    };
+    let lookups = inventory_rows(lookup_rows, Scope::Lookup)?;
     for (name, record) in &lookups {
         if endpoints
             .get(name.as_str())
@@ -79,7 +86,13 @@ pub(super) fn parse(value: &Value, arch: Arch) -> Field<Base> {
             return Err("tool endpoint identity");
         }
     }
-    let apt = inventory(member(value, "apt_inputs")?, 1, 256, Scope::Apt)?;
+    let apt = member(value, "apt_inputs")?;
+    let missing_apt = apt.as_str() == Some("MISSING");
+    let apt = if missing_apt {
+        Inventory::new()
+    } else {
+        inventory(apt, 1, 256, Scope::Apt)?
+    };
     directory_ancestors(&lookups, &lookups, "lookup ancestor")?;
     directory_ancestors(&apt, &apt, "APT input ancestor")?;
     directory_ancestors(&apt, &lookups, "APT input ancestor")?;
@@ -98,6 +111,7 @@ pub(super) fn parse(value: &Value, arch: Arch) -> Field<Base> {
         return Err("status length");
     }
     Ok(Base {
+        incomplete: missing_helpers || missing_lookups || missing_apt,
         tools,
         lookups,
         apt,
@@ -162,8 +176,12 @@ pub(in crate::cell::measurement) enum Entry {
 }
 
 fn inventory(value: &Value, min: usize, max: usize, scope: Scope) -> Field<Inventory> {
+    inventory_rows(array(value, min, max, "inventory count")?, scope)
+}
+
+fn inventory_rows(rows: &[Value], scope: Scope) -> Field<Inventory> {
     let mut found = BTreeMap::new();
-    for row in array(value, min, max, "inventory count")? {
+    for row in rows {
         let name = path(string(row, "path")?)?;
         let kind = string(row, "kind")?;
         let fields_for_kind: &[&str] = match kind {

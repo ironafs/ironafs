@@ -1,0 +1,292 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Dedicated hosted entry and publication check for native base measurements.
+
+use super::*;
+use crate::{check, files::Staging};
+
+#[cfg(test)]
+mod tests;
+
+const MANIFEST: &str = "crates/xtask/cell/measurement-first-push/manifest.json";
+const PINS: &str = "crates/xtask/cell/pins.txt";
+const PIN: &str = "ff00023ccff7a490c09cd40514ecd945ca13e825732ccbe6d22c2a072c452836";
+const CAPTURE: &str = "cell-first-push-evidence.txt";
+const STAGE: &str = "ironafs-cell-first-push";
+const VERIFIED: &str = "verified-frame";
+
+struct Job<'a> {
+    root: &'a Path,
+    stage: PathBuf,
+    revision: String,
+    venue: String,
+    expected: Digest,
+}
+
+impl Job<'_> {
+    fn new() -> Result<Self, &'static str> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .ok_or("checkout root")?;
+        let stage = PathBuf::from(std::env::var_os("HOME").ok_or("job home")?).join(STAGE);
+        let revision = std::env::var("GITHUB_SHA").map_err(|_| "job revision")?;
+        let venue = std::env::var("IRONAFS_CELL_MEASUREMENT_VENUE").map_err(|_| "job venue")?;
+        if !evidence::first_push::lowercase_revision(&revision)
+            || !inputs::VENUES.iter().any(|(name, _)| *name == venue)
+        {
+            return Err("job identity");
+        }
+        let root_text = root.to_str().ok_or("checkout encoding")?;
+        let head = host::host_output("git", &["-C", root_text, "rev-parse", "--verify", "HEAD"])
+            .map_err(|_| "checkout revision")?;
+        if head.strip_suffix('\n') != Some(&revision) {
+            return Err("checkout revision");
+        }
+        let expected = Digest::parse_hex(PIN).ok_or("compiled manifest pin")?;
+        Ok(Self {
+            root,
+            stage,
+            revision,
+            venue,
+            expected,
+        })
+    }
+
+    fn paths(&self) -> Sanitizer {
+        let mut paths = Sanitizer::host(Some(&self.stage));
+        paths.add_path(self.root, "<private-workspace>");
+        paths.add_path(&self.root.join(CAPTURE), "<private-evidence>");
+        if let Some(path) = std::env::var_os("RUNNER_TEMP") {
+            paths.add_path(Path::new(&path), "<private-temp>");
+        }
+        paths
+    }
+}
+
+#[test]
+#[ignore = "first-push native measurement; requires a dedicated hosted venue"]
+fn measure_first_push() {
+    assert!(
+        Job::new()
+            .and_then(|job| measure_job(&job))
+            .is_ok_and(|result| result == Decision::Qualify),
+        "first-push measurement did not qualify"
+    );
+}
+
+#[test]
+#[ignore = "first-push job publication; requires its capture file"]
+fn validate_first_push_frame() {
+    assert!(
+        Job::new()
+            .and_then(|job| {
+                let pin = std::env::var("IRONAFS_FIRST_PUSH_FRAME_PIN")
+                    .map_err(|_| "publication manifest pin")?;
+                publish(&job, &pin)
+            })
+            .is_ok(),
+        "first-push frame unavailable or invalid"
+    );
+}
+
+fn publish(job: &Job<'_>, comparison_pin: &str) -> Result<(), &'static str> {
+    if Digest::parse_hex(comparison_pin) != Some(job.expected) {
+        return Err("publication manifest pin");
+    }
+    let bytes = bounded_file(&job.root.join(CAPTURE), evidence::first_push::LIMIT)
+        .map_err(|_| "frame file")?;
+    evidence::first_push::validate(
+        &bytes,
+        &job.revision,
+        &job.venue,
+        job.expected,
+        &job.paths(),
+    )?;
+    private_file(&job.stage.join(VERIFIED))
+        .and_then(|mut file| file.write_all(&bytes))
+        .map_err(|_| "verified frame file")
+}
+
+fn private_file(path: &Path) -> io::Result<File> {
+    let file = files::Disk.create_new(path)?;
+    files::Disk.make_readable(&file)?;
+    Ok(file)
+}
+
+fn bounded_file(path: &Path, limit: usize) -> Checked<Vec<u8>> {
+    if !fs::symlink_metadata(path).is_ok_and(|data| data.is_file()) {
+        return Err(Refusal::Missing("bounded input file"));
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|_| Refusal::Missing("bounded input file"))?;
+    if bytes.len() > limit {
+        return Err(Refusal::Reject("bounded input length"));
+    }
+    Ok(bytes)
+}
+
+fn read_inputs(root: &Path) -> Checked<(Vec<u8>, Vec<u8>)> {
+    Ok((
+        bounded_file(&root.join(MANIFEST), inputs::MANIFEST_LIMIT)?,
+        bounded_file(&root.join(PINS), inputs::PINS_LIMIT)?,
+    ))
+}
+
+fn scratch(job: &Job<'_>) -> Checked<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return Err(Refusal::Missing("native Linux measurement"));
+    }
+    let uid = host::host_output("id", &["-u"]).map_err(|_| Refusal::Missing("host uid"))?;
+    host::guard(&job.stage, uid.trim())
+        .map_err(|_| Refusal::Missing("private measurement target"))?;
+    let scratch = job.stage.join("measurement");
+    state::private_dir_builder()
+        .create(&scratch)
+        .map_err(|_| Refusal::Missing("measurement scratch"))?;
+    Ok(scratch)
+}
+
+fn measure_job(job: &Job<'_>) -> Result<Decision, &'static str> {
+    let capture = private_file(&job.root.join(CAPTURE)).map_err(|_| "create evidence")?;
+    let mut output = Evidence::begin(capture, &job.revision, &job.venue, job.paths())
+        .map_err(|_| "begin evidence")?;
+    announce(&mut output, job.expected).map_err(|_| "announce input")?;
+    let scratch = match scratch(job) {
+        Ok(scratch) => scratch,
+        Err(refusal) => {
+            record_packet(&mut output, "not_checked", None)
+                .map_err(|_| "record unchecked input")?;
+            return finish(output, Err(refusal), "not_checked");
+        }
+    };
+    let host_hash = host_tools::HostHash::resolve();
+    let hash = |bytes: &[u8]| host_hash.as_ref().ok_or("missing")?.hash(bytes);
+    let inherited = || {
+        host_hash
+            .as_ref()
+            .ok_or("missing")?
+            .inherited_control(&scratch)
+    };
+    let connect = || {
+        let engine = Engine::Docker;
+        if !host::local_connection(engine) || !check::in_path(engine.program()) {
+            return Err(Refusal::Missing("local Docker engine"));
+        }
+        EngineRun::new(engine, &scratch).map_err(|_| Refusal::Missing("engine scratch"))
+    };
+    let (output, result, preserve) = run_packet(
+        output,
+        job,
+        &scratch,
+        &hash,
+        inherited,
+        native_arch(),
+        connect,
+    );
+    finish(output, result, clean_scratch(&scratch, preserve))
+}
+
+fn clean_scratch(scratch: &Path, preserve: bool) -> &'static str {
+    if !preserve && fs::remove_dir_all(scratch).is_ok() {
+        "pass"
+    } else {
+        "missing"
+    }
+}
+
+fn run_packet<R: Run>(
+    mut output: Evidence,
+    job: &Job<'_>,
+    scratch: &Path,
+    hash: &impl Fn(&[u8]) -> identity::Field<Digest>,
+    inherited: impl FnOnce() -> identity::Field<Digest>,
+    native: Option<Arch>,
+    connect: impl FnOnce() -> Checked<R>,
+) -> (Evidence, Checked<Option<fresh::CheckedBase>>, bool) {
+    let packet = (|| {
+        let inputs = check_packet(&mut output, job.expected, hash, inherited, || {
+            read_inputs(job.root)
+        })?;
+        let arch = native.ok_or(Refusal::Missing("native pinned platform"))?;
+        Ok((inputs, arch))
+    })();
+    let (packet, arch) = match packet {
+        Ok(packet) => packet,
+        Err(refusal) => return (output, Err(refusal), false),
+    };
+    let engine = Engine::Docker;
+    let prepared = (|| {
+        let plan = launch_plan(&mut output, &packet, &job.venue, arch, fresh::preflight)?;
+        let runner = connect()?;
+        input_note(&mut output, "engine", engine.program())?;
+        let dir = RunDir::create_new(scratch, std::process::id())
+            .map_err(|_| Refusal::Missing("identity journal"))?;
+        Ok((plan, runner, dir))
+    })();
+    let ((venue, image), runner, dir) = match prepared {
+        Ok(ready) => ready,
+        Err(refusal) => return (output, Err(refusal), false),
+    };
+    output.sanitizer.add_path(&dir.root, "<private-run>");
+    let mut run = Trace {
+        run: runner,
+        engine,
+        output,
+        handoff: None,
+        pulls: 0,
+        image_measure: None,
+        verified_release: None,
+        observations: Vec::new(),
+    };
+    let result = with_identity(&mut run, &dir, |run, state| {
+        if let Some(image) = verify_image(run, &dir, state, venue, image, hash)? {
+            fresh::qualify(run, &dir, state, &image, hash).map(Some)
+        } else {
+            Ok(None)
+        }
+    });
+    // A retained run directory contains the ownership journal for a
+    // failed teardown. Removing its parent would lose that record.
+    let preserve = !matches!(dir.root.try_exists(), Ok(false));
+    (run.output, result, preserve)
+}
+
+fn finish(
+    mut output: Evidence,
+    result: Checked<Option<fresh::CheckedBase>>,
+    cleanup: &str,
+) -> Result<Decision, &'static str> {
+    output
+        .note("scratch_cleanup", cleanup)
+        .map_err(|_| "record cleanup")?;
+    let (kind, decision) = match result {
+        Err(refusal) => {
+            note_refusal(&mut output, &refusal).map_err(|_| "record refusal")?;
+            let decision = if matches!(refusal, Refusal::Reject(_)) {
+                Decision::Reject
+            } else {
+                Decision::Inconclusive
+            };
+            ("refused", decision)
+        }
+        Ok(_) if cleanup != "pass" => {
+            note_refusal(
+                &mut output,
+                &Refusal::Missing("measurement scratch cleanup"),
+            )
+            .map_err(|_| "record refusal")?;
+            ("refused", Decision::Inconclusive)
+        }
+        Ok(Some(_)) => ("base", Decision::Qualify),
+        Ok(None) => ("save_only", Decision::Inconclusive),
+    };
+    output
+        .note("first_push_result", kind)
+        .map_err(|_| "record result")?;
+    output.finish(decision).map_err(|_| "finish evidence")?;
+    Ok(decision)
+}

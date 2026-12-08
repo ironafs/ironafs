@@ -15,8 +15,8 @@ use super::super::{Arch, Digest, definition, identity, json::Value};
 pub(in crate::cell::measurement) use config::Config;
 use identity::{Field, member, string};
 
-const MANIFEST_LIMIT: usize = 256 << 10;
-const PINS_LIMIT: usize = 128 << 10;
+pub(super) const MANIFEST_LIMIT: usize = 256 << 10;
+pub(super) const PINS_LIMIT: usize = 128 << 10;
 const MAX_DEPTH: usize = 8;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -50,6 +50,7 @@ pub(in crate::cell::measurement) struct Venue {
     pub(in crate::cell::measurement) allow_omitted_platform: bool,
     pub(in crate::cell::measurement) saved_descriptor: Option<Digest>,
     pub(super) save_only: bool,
+    approved: bool,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -72,6 +73,9 @@ impl Inputs {
         let entry = self.venues.get(venue).ok_or("venue name")?;
         if entry.arch != native {
             return Err("venue platform");
+        }
+        if !entry.approved {
+            return Err("approved venue selector");
         }
         let image = self.images.get(&native).ok_or("image record")?;
         Ok((entry, image))
@@ -321,7 +325,7 @@ fn images(value: &Value, pins: &definition::ImagePin) -> Field<BTreeMap<Arch, Im
     Ok(images)
 }
 
-const VENUES: [(&str, Arch); 4] = [
+pub(in crate::cell::measurement) const VENUES: [(&str, Arch); 4] = [
     ("ubuntu-24.04", Arch::Amd64),
     ("ubuntu-24.04-arm", Arch::Arm64),
     ("ubuntu-26.04", Arch::Amd64),
@@ -407,17 +411,21 @@ fn venue(entry: &Value, arch: Arch) -> Field<Venue> {
         Value::String(value) if safe_text(value, 1, 256) => Some(value.clone()),
         _ => return Err("store selector"),
     };
-    let saved_descriptor = optional_digest(member(entry, "saved_descriptor_digest")?)?;
-    let (id_mode, save_only) = match (
-        string(entry, "id_mode")?,
-        string(entry, "mode")?,
-        saved_descriptor,
-    ) {
-        ("config", "save-only", None) => (IdMode::Config, true),
-        ("config", "base", Some(_)) => (IdMode::Config, false),
-        ("manifest", "base", None) => (IdMode::Manifest, false),
-        _ => return Err("venue mode"),
-    };
+    let id_mode = string(entry, "id_mode")?;
+    let mode = string(entry, "mode")?;
+    let saved = member(entry, "saved_descriptor_digest")?;
+    let (id_mode, save_only, saved_descriptor) =
+        if (id_mode, mode, saved.as_str()) == ("config", "MISSING", Some("MISSING")) {
+            (IdMode::Config, false, None)
+        } else {
+            let saved = optional_digest(saved)?;
+            match (id_mode, mode, saved) {
+                ("config", "save-only", None) => (IdMode::Config, true, None),
+                ("config", "base", Some(_)) => (IdMode::Config, false, saved),
+                ("manifest", "base" | "MISSING", None) => (IdMode::Manifest, false, None),
+                _ => return Err("venue mode"),
+            }
+        };
     let allow_omitted_platform = match string(entry, "descriptor_platform")? {
         "allow-omitted" => true,
         "required" => false,
@@ -433,6 +441,7 @@ fn venue(entry: &Value, arch: Arch) -> Field<Venue> {
         allow_omitted_platform,
         saved_descriptor,
         save_only,
+        approved: mode != "MISSING",
     })
 }
 

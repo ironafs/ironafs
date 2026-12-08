@@ -4,6 +4,7 @@
 //! Pre-launch identity checks for the disposable measurement.
 
 mod fresh;
+mod hosted;
 pub(super) mod inputs;
 
 #[cfg(test)]
@@ -143,56 +144,94 @@ fn measure_checked<R: Run, T>(
         VerifiedImage<'_>,
     ) -> Checked<T>,
 ) -> Checked<Option<T>> {
-    let mut state = State::with_staging(files::Disk);
-    let mut manifest_check = "not_checked";
-    let mut closure = None;
+    let result = with_identity(run, dir, |run, state| {
+        announce(&mut run.output, request.expected)?;
+        let inputs = check_packet(&mut run.output, request.expected, &hash, inherited, || {
+            Ok((request.manifest, request.pins))
+        })?;
+        let (venue, image) = launch_plan(
+            &mut run.output,
+            &inputs,
+            request.venue,
+            request.native,
+            preflight,
+        )?;
+        if let Some(verified) = verify_image(run, dir, state, venue, image, &hash)? {
+            use_image(run, dir, state, verified).map(Some)
+        } else {
+            Ok(None)
+        }
+    });
+    if let Err(refusal) = &result {
+        note_refusal(&mut run.output, refusal)?;
+    }
+    result
+}
+
+fn input_note(output: &mut Evidence, key: &str, value: impl std::fmt::Display) -> Checked<()> {
+    output
+        .note(key, value)
+        .map_err(|_| Refusal::Missing("identity evidence"))
+}
+
+fn announce(output: &mut Evidence, expected: Digest) -> Checked<()> {
+    input_note(output, "measurement_mode", "first_push")?;
+    input_note(output, "input_manifest_sha256", expected)
+}
+
+fn check_packet<M: AsRef<[u8]>, P: AsRef<[u8]>>(
+    output: &mut Evidence,
+    expected: Digest,
+    hash: &impl Fn(&[u8]) -> identity::Field<Digest>,
+    inherited: impl FnOnce() -> identity::Field<Digest>,
+    read: impl FnOnce() -> Checked<(M, P)>,
+) -> Checked<inputs::Inputs> {
+    let mut verdict = "not_checked";
     let result = (|| {
-        note(run, "measurement_mode", "first_push")?;
-        note(run, "input_manifest_sha256", request.expected)?;
-        match host_tools::hash_controls(&mut run.output, &hash, inherited)
+        match host_tools::hash_controls(output, hash, inherited)
             .map_err(|_| Refusal::Missing("identity evidence"))?
         {
             Observation::Pass => (),
             Observation::Missing => return Err(Refusal::Missing("host hash control")),
             Observation::Reject => return Err(Refusal::Reject("host hash control")),
         }
-        let inputs = inputs::load(request.manifest, request.expected, request.pins, &hash)
-            .map_err(|error| {
-                manifest_check = match error {
+        let (manifest, pins) = read().inspect_err(|err| {
+            verdict = if matches!(err, Refusal::Missing(_)) {
+                "unavailable"
+            } else {
+                "invalid"
+            };
+        })?;
+        let inputs =
+            inputs::load(manifest.as_ref(), expected, pins.as_ref(), hash).map_err(|err| {
+                verdict = match err {
                     "input hash unavailable" => "unavailable",
                     "manifest digest" | "pins digest" => "mismatch",
                     _ => "invalid",
                 };
-                if manifest_check == "unavailable" {
-                    Refusal::Missing(error)
+                if verdict == "unavailable" {
+                    Refusal::Missing(err)
                 } else {
-                    Refusal::Reject(error)
+                    Refusal::Reject(err)
                 }
             })?;
-        manifest_check = "verified";
-        closure = Some(inputs.closure);
-        let (venue, image) = inputs
-            .select(request.venue, request.native)
-            .map_err(Refusal::Reject)?;
-        note(run, "original_pin_digest", inputs.pins_digest)?;
-        note(run, "pinned_index_digest", inputs.image_index)?;
-        if !venue.save_only {
-            preflight(image)?;
-        }
-        let verified = verify_image(run, dir, &mut state, venue, image, &hash)?;
-        if let Some(verified) = verified {
-            use_image(run, dir, &mut state, verified).map(Some)
-        } else {
-            Ok(None)
-        }
+        verdict = "verified";
+        Ok(inputs)
     })();
-    let cleanup = state::teardown(run, dir, &state);
-    let recorded = note(
-        run,
-        "identity_cleanup",
-        if cleanup.is_ok() { "pass" } else { "missing" },
-    );
-    note(run, "input_manifest_check", manifest_check)?;
+    record_packet(
+        output,
+        verdict,
+        result.as_ref().ok().map(|inputs| inputs.closure),
+    )?;
+    result
+}
+
+fn record_packet(
+    output: &mut Evidence,
+    verdict: &str,
+    closure: Option<inputs::Closure>,
+) -> Checked<()> {
+    input_note(output, "input_manifest_check", verdict)?;
     let (status, digest) = closure.map_or_else(
         || ("not_checked", "not_checked".to_owned()),
         |closure| {
@@ -204,23 +243,60 @@ fn measure_checked<R: Run, T>(
             )
         },
     );
-    note(run, "closure_packet_status", status)?;
-    note(run, "closure_packet_sha256", digest)?;
-    if let Err(refusal) = &result {
-        note(
-            run,
-            "identity_refusal",
-            match refusal {
-                Refusal::Reject(reason) => format!("reject {reason}"),
-                Refusal::Missing(reason) => format!("inconclusive {reason}"),
-            },
-        )?;
+    input_note(output, "closure_packet_status", status)?;
+    input_note(output, "closure_packet_sha256", digest)
+}
+
+fn launch_plan<'a>(
+    output: &mut Evidence,
+    inputs: &'a inputs::Inputs,
+    venue: &str,
+    native: Arch,
+    preflight: impl FnOnce(&Image) -> Checked<()>,
+) -> Checked<(&'a Venue, &'a Image)> {
+    let (venue, image) = inputs.select(venue, native).map_err(|err| {
+        if err == "approved venue selector" {
+            Refusal::Missing(err)
+        } else {
+            Refusal::Reject(err)
+        }
+    })?;
+    input_note(output, "original_pin_digest", inputs.pins_digest)?;
+    input_note(output, "pinned_index_digest", inputs.image_index)?;
+    if !venue.save_only {
+        preflight(image)?;
     }
+    Ok((venue, image))
+}
+
+fn with_identity<R: Run, T>(
+    run: &mut Trace<R>,
+    dir: &RunDir,
+    action: impl FnOnce(&mut Trace<R>, &mut State<files::Disk>) -> Checked<T>,
+) -> Checked<T> {
+    let mut state = State::with_staging(files::Disk);
+    let result = action(run, &mut state);
+    let cleanup = state::teardown(run, dir, &state);
+    note(
+        run,
+        "identity_cleanup",
+        if cleanup.is_ok() { "pass" } else { "missing" },
+    )?;
     result.and_then(|value| {
         cleanup.map_err(|_| Refusal::Missing("identity cleanup"))?;
-        recorded?;
         Ok(value)
     })
+}
+
+fn note_refusal(output: &mut Evidence, refusal: &Refusal) -> Checked<()> {
+    input_note(
+        output,
+        "identity_refusal",
+        match refusal {
+            Refusal::Reject(reason) => format!("reject {reason}"),
+            Refusal::Missing(reason) => format!("inconclusive {reason}"),
+        },
+    )
 }
 
 fn note(run: &mut Trace<impl Run>, key: &str, value: impl std::fmt::Display) -> Checked<()> {

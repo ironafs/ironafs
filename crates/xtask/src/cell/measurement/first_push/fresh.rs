@@ -59,7 +59,7 @@ pub(super) fn measure_base(
     )
 }
 
-fn preflight(image: &Image) -> Checked<()> {
+pub(super) fn preflight(image: &Image) -> Checked<()> {
     if image.config.acquisition_path().map_err(Refusal::Reject)? != REVIEWED_PATH {
         return Err(Refusal::Reject("base command PATH"));
     }
@@ -75,7 +75,7 @@ fn verifier_env() -> [String; 3] {
     ]
 }
 
-fn qualify(
+pub(super) fn qualify(
     run: &mut Trace<impl Run>,
     dir: &RunDir,
     state: &mut State<files::Disk>,

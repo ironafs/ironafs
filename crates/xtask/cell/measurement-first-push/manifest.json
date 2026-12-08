@@ -1,0 +1,2143 @@
+{
+  "format": 1,
+  "pins_sha256": "2a559f13b6ff7b990e4b94a982ee9ecfe508a13fa5b29cf0b818cefe983159e4",
+  "image_index_digest": "9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6",
+  "images": [
+    {
+      "platform": "linux/amd64",
+      "manifest_digest": "bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99",
+      "config_digest": "51e269e6af18ae477f7880a0820f34863e34366c621d93b0dd939260ea62e59b",
+      "config_bytes": 451,
+      "config": {
+        "entrypoint": [],
+        "cmd": [
+          "bash"
+        ],
+        "env": [
+          "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        ],
+        "user": "0",
+        "working_dir": "",
+        "volumes": []
+      },
+      "tools": [
+        {
+          "role": "sh",
+          "path": "usr/bin/dash",
+          "sha256": "a6f559e00b69a4aa4d8cb607be18d9386c5aee55c509e2c075549dcf00e00fc7"
+        },
+        {
+          "role": "sqv",
+          "path": "usr/bin/sqv",
+          "sha256": "48c720d78ad921e2f6d948ee4bf6d2e4bf5e2249e52a67a07f501c5a8b599815"
+        },
+        {
+          "role": "sha256sum",
+          "path": "usr/bin/sha256sum",
+          "sha256": "89f8c1d1ba3c76138f3771e1a91e2796ade6180b1c1e4258c04698ff32787c97"
+        },
+        {
+          "role": "prlimit",
+          "path": "usr/bin/prlimit",
+          "sha256": "06275e616ca2b721482aeb564260489be3fdc6d5f86836b4a78e96485845f060"
+        },
+        {
+          "role": "apt-get",
+          "path": "usr/bin/apt-get",
+          "sha256": "67072be139e90c73ed25007ac92f0525909a7c6d6829aecc2ceff86f9568f98b"
+        },
+        {
+          "role": "apt-helper",
+          "path": "usr/lib/apt/apt-helper",
+          "sha256": "8518da94c98728bffd3747cf90aa74cd70addd08979ec140721abdccde7ca391"
+        },
+        {
+          "role": "apt-config",
+          "path": "usr/bin/apt-config",
+          "sha256": "a1175fcf1318063cc60e71902fa9473760eac2bcbdf65557fc8b99543a8e2d88"
+        },
+        {
+          "role": "apt-https",
+          "path": "usr/lib/apt/methods/http",
+          "sha256": "8560079cec507b8fddf422f705c0be7beae0c637a494c20a842a23ece95b1e92"
+        },
+        {
+          "role": "cp",
+          "path": "usr/bin/cp",
+          "sha256": "5a3a8808bab81a67c6ac578670f5608595f1569948d4dc7d7d604c1d08d596d9"
+        },
+        {
+          "role": "dpkg",
+          "path": "usr/bin/dpkg",
+          "sha256": "0a20f6015fbb7c011571f3ed227a138b12ce282e46b7fdfc239558bc5a7bc9e5"
+        },
+        {
+          "role": "dpkg-deb",
+          "path": "usr/bin/dpkg-deb",
+          "sha256": "5346e5fdfdc81d58bbc9d2a3de20ff3738dc479cdb04cc52b91503cbb13440eb"
+        },
+        {
+          "role": "dpkg-query",
+          "path": "usr/bin/dpkg-query",
+          "sha256": "095817337215129933918cacae5fd62e86202fe238591bea207a75b73561e8c5"
+        },
+        {
+          "role": "tar",
+          "path": "usr/bin/tar",
+          "sha256": "38adf50825f773d353d6bda1a7cd70c22f8877823e44821c1d2bd0a52ddc3871"
+        }
+      ],
+      "helpers": "MISSING",
+      "lookups": [
+        {
+          "path": "bin",
+          "kind": "symlink",
+          "target": "usr/bin"
+        },
+        {
+          "path": "sbin",
+          "kind": "symlink",
+          "target": "usr/sbin"
+        },
+        {
+          "path": "usr",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/bin",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/bin/apt-config",
+          "kind": "file",
+          "sha256": "a1175fcf1318063cc60e71902fa9473760eac2bcbdf65557fc8b99543a8e2d88"
+        },
+        {
+          "path": "usr/bin/apt-get",
+          "kind": "file",
+          "sha256": "67072be139e90c73ed25007ac92f0525909a7c6d6829aecc2ceff86f9568f98b"
+        },
+        {
+          "path": "usr/bin/cp",
+          "kind": "file",
+          "sha256": "5a3a8808bab81a67c6ac578670f5608595f1569948d4dc7d7d604c1d08d596d9"
+        },
+        {
+          "path": "usr/bin/dash",
+          "kind": "file",
+          "sha256": "a6f559e00b69a4aa4d8cb607be18d9386c5aee55c509e2c075549dcf00e00fc7"
+        },
+        {
+          "path": "usr/bin/dpkg",
+          "kind": "file",
+          "sha256": "0a20f6015fbb7c011571f3ed227a138b12ce282e46b7fdfc239558bc5a7bc9e5"
+        },
+        {
+          "path": "usr/bin/dpkg-deb",
+          "kind": "file",
+          "sha256": "5346e5fdfdc81d58bbc9d2a3de20ff3738dc479cdb04cc52b91503cbb13440eb"
+        },
+        {
+          "path": "usr/bin/dpkg-query",
+          "kind": "file",
+          "sha256": "095817337215129933918cacae5fd62e86202fe238591bea207a75b73561e8c5"
+        },
+        {
+          "path": "usr/bin/prlimit",
+          "kind": "file",
+          "sha256": "06275e616ca2b721482aeb564260489be3fdc6d5f86836b4a78e96485845f060"
+        },
+        {
+          "path": "usr/bin/sh",
+          "kind": "symlink",
+          "target": "dash"
+        },
+        {
+          "path": "usr/bin/sha256sum",
+          "kind": "file",
+          "sha256": "89f8c1d1ba3c76138f3771e1a91e2796ade6180b1c1e4258c04698ff32787c97"
+        },
+        {
+          "path": "usr/bin/sqv",
+          "kind": "file",
+          "sha256": "48c720d78ad921e2f6d948ee4bf6d2e4bf5e2249e52a67a07f501c5a8b599815"
+        },
+        {
+          "path": "usr/bin/tar",
+          "kind": "file",
+          "sha256": "38adf50825f773d353d6bda1a7cd70c22f8877823e44821c1d2bd0a52ddc3871"
+        },
+        {
+          "path": "usr/lib",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/lib/apt",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/lib/apt/apt-helper",
+          "kind": "file",
+          "sha256": "8518da94c98728bffd3747cf90aa74cd70addd08979ec140721abdccde7ca391"
+        },
+        {
+          "path": "usr/lib/apt/methods",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/lib/apt/methods/http",
+          "kind": "file",
+          "sha256": "8560079cec507b8fddf422f705c0be7beae0c637a494c20a842a23ece95b1e92"
+        },
+        {
+          "path": "usr/lib/apt/methods/https",
+          "kind": "symlink",
+          "target": "http"
+        },
+        {
+          "path": "usr/local",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/local/bin",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/local/bin/apt-config",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/apt-get",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/cp",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/dpkg",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/dpkg-deb",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/dpkg-query",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/prlimit",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/sh",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/sha256sum",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/sqv",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/tar",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/local/sbin/apt-config",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/apt-get",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/cp",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/dpkg",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/dpkg-deb",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/dpkg-query",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/prlimit",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/sh",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/sha256sum",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/sqv",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/tar",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/sbin/apt-config",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/apt-get",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/cp",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/dpkg",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/dpkg-deb",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/dpkg-query",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/prlimit",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/sh",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/sha256sum",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/sqv",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/tar",
+          "kind": "absent"
+        },
+        "MISSING"
+      ],
+      "apt_inputs": "MISSING",
+      "keyrings": [
+        {
+          "path": "etc/apt/keyrings",
+          "kind": "directory"
+        },
+        {
+          "path": "etc/apt/trusted.gpg",
+          "kind": "absent"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d",
+          "kind": "directory"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-bookworm-automatic.asc",
+          "kind": "file",
+          "sha256": "c2a9a16fde95e037bafd0fa6b7e31f41b4ff1e85851de5558f19a2a2f0e955e2"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-bookworm-security-automatic.asc",
+          "kind": "file",
+          "sha256": "74f81645b4e3156d1e9a88c8dd9259271b89c7099d64af89a2a6996b592faa1f"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-bookworm-stable.asc",
+          "kind": "file",
+          "sha256": "521e9f6a9f9b92ee8d5ce74345e8cfd04028dae9db6f571259d584b293549824"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-bullseye-automatic.asc",
+          "kind": "file",
+          "sha256": "0b7dc94b880f0b63e2093394b113cafd870badb86e020a35614f49b9d83beb1e"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-bullseye-security-automatic.asc",
+          "kind": "file",
+          "sha256": "716e79393c724d14ecba8be46e99ecbe1b689f67ceff3cb3cab28f6e69e8b8b8"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-bullseye-stable.asc",
+          "kind": "file",
+          "sha256": "fb260ce8521a2faa4937d98a29a5347807e10614b97d510fbabe5480c803bda9"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-trixie-automatic.asc",
+          "kind": "file",
+          "sha256": "6f1d277429dd7ffedcc6f8688a7ad9a458859b1139ffa026d1eeaadcbffb0da7"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-trixie-security-automatic.asc",
+          "kind": "file",
+          "sha256": "844c07d242db37f283afab9d5531270a0550841e90f9f1a9c3bd599722b808b7"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-trixie-stable.asc",
+          "kind": "file",
+          "sha256": "4d097bb93f83d731f475c5b92a0c2fcf108cfce1d4932792fca72d00b48d198b"
+        },
+        {
+          "path": "usr/share/keyrings",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bookworm-automatic.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-bookworm-automatic.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bookworm-automatic.pgp",
+          "kind": "file",
+          "sha256": "59dbde1397f8edc4e4aa24829ba36f9583ea5b4480091c34b89dad9e56360a19"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bookworm-security-automatic.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-bookworm-security-automatic.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bookworm-security-automatic.pgp",
+          "kind": "file",
+          "sha256": "8bdddebd345030721f22d0f6a7291a4791a2183621bd444cc6a683d7ade73a6e"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bookworm-stable.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-bookworm-stable.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bookworm-stable.pgp",
+          "kind": "file",
+          "sha256": "1891e84fa2e1ff6db0acfbc0e398824379b415534dd0154ecb1d21e70fe2ac62"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bullseye-automatic.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-bullseye-automatic.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bullseye-automatic.pgp",
+          "kind": "file",
+          "sha256": "9395df01c1c6226584206a77d237c60fdc7039a015ece4e6bd3b1947db6c3b1e"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bullseye-security-automatic.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-bullseye-security-automatic.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bullseye-security-automatic.pgp",
+          "kind": "file",
+          "sha256": "e551f90fa954a65b3b6c54160f9d8485bee806318afe7a6998c4d9bece8e0df3"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bullseye-stable.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-bullseye-stable.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bullseye-stable.pgp",
+          "kind": "file",
+          "sha256": "0cdd043ff2e04448802488fd4a4e3812c298a1ab5d81374ea9a9693a274cef8c"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-keyring.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-keyring.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-keyring.pgp",
+          "kind": "file",
+          "sha256": "506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-removed-keys.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-removed-keys.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-removed-keys.pgp",
+          "kind": "file",
+          "sha256": "0ff45da93c7fd62cc3f10b4c5019985caf49e5959bb3bf992f558d11963870fa"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-trixie-automatic.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-trixie-automatic.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-trixie-automatic.pgp",
+          "kind": "file",
+          "sha256": "8dbd0029697f8c9b009eeb9a153c6536b62ca031fa0a5b4cec74e8d718fccef6"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-trixie-security-automatic.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-trixie-security-automatic.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-trixie-security-automatic.pgp",
+          "kind": "file",
+          "sha256": "be1a7981908ab9010352131fcbf101a9556f6a61db76a19a1c146d31ef2d72d8"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-trixie-stable.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-trixie-stable.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-trixie-stable.pgp",
+          "kind": "file",
+          "sha256": "abced156a22aa8683b228299ac35c1ea51515eef900cec0e562f56716dfe3915"
+        }
+      ],
+      "status": {
+        "bytes": 69810,
+        "sha256": "0702973f302c065dec7bb21d5c611e5b4d7718afafa7a7e3b9ec139b87e0b77d"
+      },
+      "pending": [
+        {
+          "path": "var/lib/dpkg/updates",
+          "kind": "directory"
+        },
+        {
+          "path": "var/lib/dpkg/triggers",
+          "kind": "directory"
+        },
+        {
+          "path": "var/lib/dpkg/triggers/File",
+          "kind": "file",
+          "bytes": 144
+        },
+        {
+          "path": "var/lib/dpkg/triggers/Lock",
+          "kind": "file",
+          "bytes": 0
+        },
+        {
+          "path": "var/lib/dpkg/triggers/Unincorp",
+          "kind": "file",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "path": "var/lib/dpkg/triggers/ldconfig",
+          "kind": "file",
+          "bytes": 9
+        }
+      ],
+      "base_rows": [
+        {
+          "name": "apt",
+          "architecture": "amd64",
+          "version": "3.0.4",
+          "status": "install ok installed"
+        },
+        {
+          "name": "base-files",
+          "architecture": "amd64",
+          "version": "13.8+deb13u7",
+          "status": "install ok installed"
+        },
+        {
+          "name": "base-passwd",
+          "architecture": "amd64",
+          "version": "3.6.7",
+          "status": "install ok installed"
+        },
+        {
+          "name": "bash",
+          "architecture": "amd64",
+          "version": "5.2.37-2+b10",
+          "status": "install ok installed"
+        },
+        {
+          "name": "bsdutils",
+          "architecture": "amd64",
+          "version": "1:2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "coreutils",
+          "architecture": "amd64",
+          "version": "9.7-3",
+          "status": "install ok installed"
+        },
+        {
+          "name": "dash",
+          "architecture": "amd64",
+          "version": "0.5.12-12",
+          "status": "install ok installed"
+        },
+        {
+          "name": "debconf",
+          "architecture": "all",
+          "version": "1.5.91",
+          "status": "install ok installed"
+        },
+        {
+          "name": "debian-archive-keyring",
+          "architecture": "all",
+          "version": "2025.1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "debianutils",
+          "architecture": "amd64",
+          "version": "5.23.2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "diffutils",
+          "architecture": "amd64",
+          "version": "1:3.10-4",
+          "status": "install ok installed"
+        },
+        {
+          "name": "dpkg",
+          "architecture": "amd64",
+          "version": "1.22.22",
+          "status": "install ok installed"
+        },
+        {
+          "name": "findutils",
+          "architecture": "amd64",
+          "version": "4.10.0-3",
+          "status": "install ok installed"
+        },
+        {
+          "name": "gcc-14-base",
+          "architecture": "amd64",
+          "version": "14.2.0-19",
+          "status": "install ok installed"
+        },
+        {
+          "name": "grep",
+          "architecture": "amd64",
+          "version": "3.11-4",
+          "status": "install ok installed"
+        },
+        {
+          "name": "gzip",
+          "architecture": "amd64",
+          "version": "1.13-1+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "hostname",
+          "architecture": "amd64",
+          "version": "3.25",
+          "status": "install ok installed"
+        },
+        {
+          "name": "init-system-helpers",
+          "architecture": "all",
+          "version": "1.69~deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libacl1",
+          "architecture": "amd64",
+          "version": "2.3.2-2+b1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libapt-pkg7.0",
+          "architecture": "amd64",
+          "version": "3.0.4",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libattr1",
+          "architecture": "amd64",
+          "version": "1:2.5.2-3",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libaudit-common",
+          "architecture": "all",
+          "version": "1:4.0.2-2+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libaudit1",
+          "architecture": "amd64",
+          "version": "1:4.0.2-2+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libblkid1",
+          "architecture": "amd64",
+          "version": "2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libbsd0",
+          "architecture": "amd64",
+          "version": "0.12.2-2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libbz2-1.0",
+          "architecture": "amd64",
+          "version": "1.0.8-6",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libc-bin",
+          "architecture": "amd64",
+          "version": "2.41-12+deb13u4",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libc6",
+          "architecture": "amd64",
+          "version": "2.41-12+deb13u4",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libcap-ng0",
+          "architecture": "amd64",
+          "version": "0.8.5-4+b1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libcap2",
+          "architecture": "amd64",
+          "version": "1:2.75-10+deb13u1+b3",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libcrypt1",
+          "architecture": "amd64",
+          "version": "1:4.4.38-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libdb5.3t64",
+          "architecture": "amd64",
+          "version": "5.3.28+dfsg2-9",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libdebconfclient0",
+          "architecture": "amd64",
+          "version": "0.280",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libgcc-s1",
+          "architecture": "amd64",
+          "version": "14.2.0-19",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libgmp10",
+          "architecture": "amd64",
+          "version": "2:6.3.0+dfsg-3",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libhogweed6t64",
+          "architecture": "amd64",
+          "version": "3.10.1-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "liblastlog2-2",
+          "architecture": "amd64",
+          "version": "2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "liblz4-1",
+          "architecture": "amd64",
+          "version": "1.10.0-4",
+          "status": "install ok installed"
+        },
+        {
+          "name": "liblzma5",
+          "architecture": "amd64",
+          "version": "5.8.1-1+deb13u2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libmd0",
+          "architecture": "amd64",
+          "version": "1.1.0-2+b1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libmount1",
+          "architecture": "amd64",
+          "version": "2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libnettle8t64",
+          "architecture": "amd64",
+          "version": "3.10.1-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libpam-modules",
+          "architecture": "amd64",
+          "version": "1.7.0-5",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libpam-modules-bin",
+          "architecture": "amd64",
+          "version": "1.7.0-5",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libpam-runtime",
+          "architecture": "all",
+          "version": "1.7.0-5",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libpam0g",
+          "architecture": "amd64",
+          "version": "1.7.0-5",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libpcre2-8-0",
+          "architecture": "amd64",
+          "version": "10.46-1~deb13u3",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libseccomp2",
+          "architecture": "amd64",
+          "version": "2.6.0-2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libselinux1",
+          "architecture": "amd64",
+          "version": "3.8.1-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libsemanage-common",
+          "architecture": "all",
+          "version": "3.8.1-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libsemanage2",
+          "architecture": "amd64",
+          "version": "3.8.1-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libsepol2",
+          "architecture": "amd64",
+          "version": "3.8.1-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libsmartcols1",
+          "architecture": "amd64",
+          "version": "2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libsqlite3-0",
+          "architecture": "amd64",
+          "version": "3.46.1-7+deb13u2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libssl3t64",
+          "architecture": "amd64",
+          "version": "3.5.7-1~deb13u3",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libstdc++6",
+          "architecture": "amd64",
+          "version": "14.2.0-19",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libsystemd0",
+          "architecture": "amd64",
+          "version": "257.13-1~deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libtinfo6",
+          "architecture": "amd64",
+          "version": "6.5+20250216-2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libudev1",
+          "architecture": "amd64",
+          "version": "257.13-1~deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libuuid1",
+          "architecture": "amd64",
+          "version": "2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libxxhash0",
+          "architecture": "amd64",
+          "version": "0.8.3-2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libzstd1",
+          "architecture": "amd64",
+          "version": "1.5.7+dfsg-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "login",
+          "architecture": "amd64",
+          "version": "1:4.16.0-2+really2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "login.defs",
+          "architecture": "all",
+          "version": "1:4.17.4-2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "mawk",
+          "architecture": "amd64",
+          "version": "1.3.4.20250131-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "mount",
+          "architecture": "amd64",
+          "version": "2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "ncurses-base",
+          "architecture": "all",
+          "version": "6.5+20250216-2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "ncurses-bin",
+          "architecture": "amd64",
+          "version": "6.5+20250216-2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "openssl-provider-legacy",
+          "architecture": "amd64",
+          "version": "3.5.7-1~deb13u3",
+          "status": "install ok installed"
+        },
+        {
+          "name": "passwd",
+          "architecture": "amd64",
+          "version": "1:4.17.4-2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "perl-base",
+          "architecture": "amd64",
+          "version": "5.40.1-6+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "sed",
+          "architecture": "amd64",
+          "version": "4.9-2+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "sqv",
+          "architecture": "amd64",
+          "version": "1.3.0-3+b2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "sysvinit-utils",
+          "architecture": "amd64",
+          "version": "3.14-4",
+          "status": "install ok installed"
+        },
+        {
+          "name": "tar",
+          "architecture": "amd64",
+          "version": "1.35+dfsg-3.1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "tzdata",
+          "architecture": "all",
+          "version": "2026f-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "util-linux",
+          "architecture": "amd64",
+          "version": "2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "zlib1g",
+          "architecture": "amd64",
+          "version": "1:1.3.dfsg+really1.3.1-1+b1",
+          "status": "install ok installed"
+        }
+      ]
+    },
+    {
+      "platform": "linux/arm64",
+      "manifest_digest": "e529717ccc8118a0b9d38525f2b4e78cf150dbe470ad60d733c7c0023cabc3b0",
+      "config_digest": "fed135679c98b17d66a68b7569f030c17cb6a27b5186073abc2bc045da1d2e9b",
+      "config_bytes": 466,
+      "config": {
+        "entrypoint": [],
+        "cmd": [
+          "bash"
+        ],
+        "env": [
+          "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        ],
+        "user": "0",
+        "working_dir": "",
+        "volumes": []
+      },
+      "tools": [
+        {
+          "role": "sh",
+          "path": "usr/bin/dash",
+          "sha256": "367967c823a0c391e5049b15a67c6a0a629c88b9b6dcdca75ef13ac9d65334b1"
+        },
+        {
+          "role": "sqv",
+          "path": "usr/bin/sqv",
+          "sha256": "0bb84a94982de8ce5481d2d32b91bc14d7510c6665d6714bef01ad57c3aee061"
+        },
+        {
+          "role": "sha256sum",
+          "path": "usr/bin/sha256sum",
+          "sha256": "7911a1f0aec4678c540bd78ff886f48d42790c8689a82ed0ae25ed79ed5dd512"
+        },
+        {
+          "role": "prlimit",
+          "path": "usr/bin/prlimit",
+          "sha256": "fdf7f9a19d4368b5049b0c57875e7b51e86de04f3f410bd000bfbc86155620ed"
+        },
+        {
+          "role": "apt-get",
+          "path": "usr/bin/apt-get",
+          "sha256": "8124a02e29b28b0f0164a816f4b2ad5ceae457cfa49fe75d89dc5d4ff52754ef"
+        },
+        {
+          "role": "apt-helper",
+          "path": "usr/lib/apt/apt-helper",
+          "sha256": "4a317aaf367a70deb4f784032f3c4ee969dd26b7f27b74b86aa9e8b49a6abf1f"
+        },
+        {
+          "role": "apt-config",
+          "path": "usr/bin/apt-config",
+          "sha256": "be26a131ad92fb3eb495f91cfb506f7b1c1b99fe6739148c5df0131fa58c4cc2"
+        },
+        {
+          "role": "apt-https",
+          "path": "usr/lib/apt/methods/http",
+          "sha256": "8b1d01d3bf78606af1d150e1ff79537b8ffbcdb36ea891a7e26920fd50a95ab2"
+        },
+        {
+          "role": "cp",
+          "path": "usr/bin/cp",
+          "sha256": "175656d7957b42e9be1dadce5621cdc3c8ba76a552f9c84a2457f287618fc5a0"
+        },
+        {
+          "role": "dpkg",
+          "path": "usr/bin/dpkg",
+          "sha256": "d8878dcd8949b2d18359b98082e18b2c3bb77f4cbe14e7a90f58b3fad2670e79"
+        },
+        {
+          "role": "dpkg-deb",
+          "path": "usr/bin/dpkg-deb",
+          "sha256": "496045198f358af6537c40a217ac56d43f14a36a8864778f4e6f5fc5bc6290c1"
+        },
+        {
+          "role": "dpkg-query",
+          "path": "usr/bin/dpkg-query",
+          "sha256": "a5377f6b04e6d251d013c13a2399cb83db8462bf249949b5d76ae0e22842e83a"
+        },
+        {
+          "role": "tar",
+          "path": "usr/bin/tar",
+          "sha256": "3063698897279d7eec9cc81da6c191d1e148b96044f0362d023e4a8285f21df0"
+        }
+      ],
+      "helpers": "MISSING",
+      "lookups": [
+        {
+          "path": "bin",
+          "kind": "symlink",
+          "target": "usr/bin"
+        },
+        {
+          "path": "sbin",
+          "kind": "symlink",
+          "target": "usr/sbin"
+        },
+        {
+          "path": "usr",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/bin",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/bin/apt-config",
+          "kind": "file",
+          "sha256": "be26a131ad92fb3eb495f91cfb506f7b1c1b99fe6739148c5df0131fa58c4cc2"
+        },
+        {
+          "path": "usr/bin/apt-get",
+          "kind": "file",
+          "sha256": "8124a02e29b28b0f0164a816f4b2ad5ceae457cfa49fe75d89dc5d4ff52754ef"
+        },
+        {
+          "path": "usr/bin/cp",
+          "kind": "file",
+          "sha256": "175656d7957b42e9be1dadce5621cdc3c8ba76a552f9c84a2457f287618fc5a0"
+        },
+        {
+          "path": "usr/bin/dash",
+          "kind": "file",
+          "sha256": "367967c823a0c391e5049b15a67c6a0a629c88b9b6dcdca75ef13ac9d65334b1"
+        },
+        {
+          "path": "usr/bin/dpkg",
+          "kind": "file",
+          "sha256": "d8878dcd8949b2d18359b98082e18b2c3bb77f4cbe14e7a90f58b3fad2670e79"
+        },
+        {
+          "path": "usr/bin/dpkg-deb",
+          "kind": "file",
+          "sha256": "496045198f358af6537c40a217ac56d43f14a36a8864778f4e6f5fc5bc6290c1"
+        },
+        {
+          "path": "usr/bin/dpkg-query",
+          "kind": "file",
+          "sha256": "a5377f6b04e6d251d013c13a2399cb83db8462bf249949b5d76ae0e22842e83a"
+        },
+        {
+          "path": "usr/bin/prlimit",
+          "kind": "file",
+          "sha256": "fdf7f9a19d4368b5049b0c57875e7b51e86de04f3f410bd000bfbc86155620ed"
+        },
+        {
+          "path": "usr/bin/sh",
+          "kind": "symlink",
+          "target": "dash"
+        },
+        {
+          "path": "usr/bin/sha256sum",
+          "kind": "file",
+          "sha256": "7911a1f0aec4678c540bd78ff886f48d42790c8689a82ed0ae25ed79ed5dd512"
+        },
+        {
+          "path": "usr/bin/sqv",
+          "kind": "file",
+          "sha256": "0bb84a94982de8ce5481d2d32b91bc14d7510c6665d6714bef01ad57c3aee061"
+        },
+        {
+          "path": "usr/bin/tar",
+          "kind": "file",
+          "sha256": "3063698897279d7eec9cc81da6c191d1e148b96044f0362d023e4a8285f21df0"
+        },
+        {
+          "path": "usr/lib",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/lib/apt",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/lib/apt/apt-helper",
+          "kind": "file",
+          "sha256": "4a317aaf367a70deb4f784032f3c4ee969dd26b7f27b74b86aa9e8b49a6abf1f"
+        },
+        {
+          "path": "usr/lib/apt/methods",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/lib/apt/methods/http",
+          "kind": "file",
+          "sha256": "8b1d01d3bf78606af1d150e1ff79537b8ffbcdb36ea891a7e26920fd50a95ab2"
+        },
+        {
+          "path": "usr/lib/apt/methods/https",
+          "kind": "symlink",
+          "target": "http"
+        },
+        {
+          "path": "usr/local",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/local/bin",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/local/bin/apt-config",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/apt-get",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/cp",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/dpkg",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/dpkg-deb",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/dpkg-query",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/prlimit",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/sh",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/sha256sum",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/sqv",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/tar",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/local/sbin/apt-config",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/apt-get",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/cp",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/dpkg",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/dpkg-deb",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/dpkg-query",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/prlimit",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/sh",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/sha256sum",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/sqv",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/tar",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/sbin/apt-config",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/apt-get",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/cp",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/dpkg",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/dpkg-deb",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/dpkg-query",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/prlimit",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/sh",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/sha256sum",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/sqv",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/tar",
+          "kind": "absent"
+        },
+        "MISSING"
+      ],
+      "apt_inputs": "MISSING",
+      "keyrings": [
+        {
+          "path": "etc/apt/keyrings",
+          "kind": "directory"
+        },
+        {
+          "path": "etc/apt/trusted.gpg",
+          "kind": "absent"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d",
+          "kind": "directory"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-bookworm-automatic.asc",
+          "kind": "file",
+          "sha256": "c2a9a16fde95e037bafd0fa6b7e31f41b4ff1e85851de5558f19a2a2f0e955e2"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-bookworm-security-automatic.asc",
+          "kind": "file",
+          "sha256": "74f81645b4e3156d1e9a88c8dd9259271b89c7099d64af89a2a6996b592faa1f"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-bookworm-stable.asc",
+          "kind": "file",
+          "sha256": "521e9f6a9f9b92ee8d5ce74345e8cfd04028dae9db6f571259d584b293549824"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-bullseye-automatic.asc",
+          "kind": "file",
+          "sha256": "0b7dc94b880f0b63e2093394b113cafd870badb86e020a35614f49b9d83beb1e"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-bullseye-security-automatic.asc",
+          "kind": "file",
+          "sha256": "716e79393c724d14ecba8be46e99ecbe1b689f67ceff3cb3cab28f6e69e8b8b8"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-bullseye-stable.asc",
+          "kind": "file",
+          "sha256": "fb260ce8521a2faa4937d98a29a5347807e10614b97d510fbabe5480c803bda9"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-trixie-automatic.asc",
+          "kind": "file",
+          "sha256": "6f1d277429dd7ffedcc6f8688a7ad9a458859b1139ffa026d1eeaadcbffb0da7"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-trixie-security-automatic.asc",
+          "kind": "file",
+          "sha256": "844c07d242db37f283afab9d5531270a0550841e90f9f1a9c3bd599722b808b7"
+        },
+        {
+          "path": "etc/apt/trusted.gpg.d/debian-archive-trixie-stable.asc",
+          "kind": "file",
+          "sha256": "4d097bb93f83d731f475c5b92a0c2fcf108cfce1d4932792fca72d00b48d198b"
+        },
+        {
+          "path": "usr/share/keyrings",
+          "kind": "directory"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bookworm-automatic.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-bookworm-automatic.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bookworm-automatic.pgp",
+          "kind": "file",
+          "sha256": "59dbde1397f8edc4e4aa24829ba36f9583ea5b4480091c34b89dad9e56360a19"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bookworm-security-automatic.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-bookworm-security-automatic.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bookworm-security-automatic.pgp",
+          "kind": "file",
+          "sha256": "8bdddebd345030721f22d0f6a7291a4791a2183621bd444cc6a683d7ade73a6e"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bookworm-stable.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-bookworm-stable.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bookworm-stable.pgp",
+          "kind": "file",
+          "sha256": "1891e84fa2e1ff6db0acfbc0e398824379b415534dd0154ecb1d21e70fe2ac62"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bullseye-automatic.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-bullseye-automatic.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bullseye-automatic.pgp",
+          "kind": "file",
+          "sha256": "9395df01c1c6226584206a77d237c60fdc7039a015ece4e6bd3b1947db6c3b1e"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bullseye-security-automatic.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-bullseye-security-automatic.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bullseye-security-automatic.pgp",
+          "kind": "file",
+          "sha256": "e551f90fa954a65b3b6c54160f9d8485bee806318afe7a6998c4d9bece8e0df3"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bullseye-stable.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-bullseye-stable.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-bullseye-stable.pgp",
+          "kind": "file",
+          "sha256": "0cdd043ff2e04448802488fd4a4e3812c298a1ab5d81374ea9a9693a274cef8c"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-keyring.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-keyring.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-keyring.pgp",
+          "kind": "file",
+          "sha256": "506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-removed-keys.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-removed-keys.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-removed-keys.pgp",
+          "kind": "file",
+          "sha256": "0ff45da93c7fd62cc3f10b4c5019985caf49e5959bb3bf992f558d11963870fa"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-trixie-automatic.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-trixie-automatic.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-trixie-automatic.pgp",
+          "kind": "file",
+          "sha256": "8dbd0029697f8c9b009eeb9a153c6536b62ca031fa0a5b4cec74e8d718fccef6"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-trixie-security-automatic.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-trixie-security-automatic.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-trixie-security-automatic.pgp",
+          "kind": "file",
+          "sha256": "be1a7981908ab9010352131fcbf101a9556f6a61db76a19a1c146d31ef2d72d8"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-trixie-stable.gpg",
+          "kind": "symlink",
+          "target": "debian-archive-trixie-stable.pgp"
+        },
+        {
+          "path": "usr/share/keyrings/debian-archive-trixie-stable.pgp",
+          "kind": "file",
+          "sha256": "abced156a22aa8683b228299ac35c1ea51515eef900cec0e562f56716dfe3915"
+        }
+      ],
+      "status": {
+        "bytes": 69883,
+        "sha256": "12fd4fdb47c0c6c30c82ca8047dc6953239d860525b213a85135387c8f1ef238"
+      },
+      "pending": [
+        {
+          "path": "var/lib/dpkg/updates",
+          "kind": "directory"
+        },
+        {
+          "path": "var/lib/dpkg/triggers",
+          "kind": "directory"
+        },
+        {
+          "path": "var/lib/dpkg/triggers/File",
+          "kind": "file",
+          "bytes": 174
+        },
+        {
+          "path": "var/lib/dpkg/triggers/Lock",
+          "kind": "file",
+          "bytes": 0
+        },
+        {
+          "path": "var/lib/dpkg/triggers/Unincorp",
+          "kind": "file",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "path": "var/lib/dpkg/triggers/ldconfig",
+          "kind": "file",
+          "bytes": 9
+        }
+      ],
+      "base_rows": [
+        {
+          "name": "apt",
+          "architecture": "arm64",
+          "version": "3.0.4",
+          "status": "install ok installed"
+        },
+        {
+          "name": "base-files",
+          "architecture": "arm64",
+          "version": "13.8+deb13u7",
+          "status": "install ok installed"
+        },
+        {
+          "name": "base-passwd",
+          "architecture": "arm64",
+          "version": "3.6.7",
+          "status": "install ok installed"
+        },
+        {
+          "name": "bash",
+          "architecture": "arm64",
+          "version": "5.2.37-2+b10",
+          "status": "install ok installed"
+        },
+        {
+          "name": "bsdutils",
+          "architecture": "arm64",
+          "version": "1:2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "coreutils",
+          "architecture": "arm64",
+          "version": "9.7-3",
+          "status": "install ok installed"
+        },
+        {
+          "name": "dash",
+          "architecture": "arm64",
+          "version": "0.5.12-12",
+          "status": "install ok installed"
+        },
+        {
+          "name": "debconf",
+          "architecture": "all",
+          "version": "1.5.91",
+          "status": "install ok installed"
+        },
+        {
+          "name": "debian-archive-keyring",
+          "architecture": "all",
+          "version": "2025.1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "debianutils",
+          "architecture": "arm64",
+          "version": "5.23.2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "diffutils",
+          "architecture": "arm64",
+          "version": "1:3.10-4",
+          "status": "install ok installed"
+        },
+        {
+          "name": "dpkg",
+          "architecture": "arm64",
+          "version": "1.22.22",
+          "status": "install ok installed"
+        },
+        {
+          "name": "findutils",
+          "architecture": "arm64",
+          "version": "4.10.0-3",
+          "status": "install ok installed"
+        },
+        {
+          "name": "gcc-14-base",
+          "architecture": "arm64",
+          "version": "14.2.0-19",
+          "status": "install ok installed"
+        },
+        {
+          "name": "grep",
+          "architecture": "arm64",
+          "version": "3.11-4+b1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "gzip",
+          "architecture": "arm64",
+          "version": "1.13-1+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "hostname",
+          "architecture": "arm64",
+          "version": "3.25",
+          "status": "install ok installed"
+        },
+        {
+          "name": "init-system-helpers",
+          "architecture": "all",
+          "version": "1.69~deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libacl1",
+          "architecture": "arm64",
+          "version": "2.3.2-2+b1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libapt-pkg7.0",
+          "architecture": "arm64",
+          "version": "3.0.4",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libattr1",
+          "architecture": "arm64",
+          "version": "1:2.5.2-3",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libaudit-common",
+          "architecture": "all",
+          "version": "1:4.0.2-2+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libaudit1",
+          "architecture": "arm64",
+          "version": "1:4.0.2-2+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libblkid1",
+          "architecture": "arm64",
+          "version": "2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libbsd0",
+          "architecture": "arm64",
+          "version": "0.12.2-2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libbz2-1.0",
+          "architecture": "arm64",
+          "version": "1.0.8-6",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libc-bin",
+          "architecture": "arm64",
+          "version": "2.41-12+deb13u4",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libc6",
+          "architecture": "arm64",
+          "version": "2.41-12+deb13u4",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libcap-ng0",
+          "architecture": "arm64",
+          "version": "0.8.5-4+b1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libcap2",
+          "architecture": "arm64",
+          "version": "1:2.75-10+deb13u1+b3",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libcrypt1",
+          "architecture": "arm64",
+          "version": "1:4.4.38-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libdb5.3t64",
+          "architecture": "arm64",
+          "version": "5.3.28+dfsg2-9",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libdebconfclient0",
+          "architecture": "arm64",
+          "version": "0.280",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libgcc-s1",
+          "architecture": "arm64",
+          "version": "14.2.0-19",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libgmp10",
+          "architecture": "arm64",
+          "version": "2:6.3.0+dfsg-3",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libhogweed6t64",
+          "architecture": "arm64",
+          "version": "3.10.1-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "liblastlog2-2",
+          "architecture": "arm64",
+          "version": "2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "liblz4-1",
+          "architecture": "arm64",
+          "version": "1.10.0-4",
+          "status": "install ok installed"
+        },
+        {
+          "name": "liblzma5",
+          "architecture": "arm64",
+          "version": "5.8.1-1+deb13u2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libmd0",
+          "architecture": "arm64",
+          "version": "1.1.0-2+b1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libmount1",
+          "architecture": "arm64",
+          "version": "2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libnettle8t64",
+          "architecture": "arm64",
+          "version": "3.10.1-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libpam-modules",
+          "architecture": "arm64",
+          "version": "1.7.0-5",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libpam-modules-bin",
+          "architecture": "arm64",
+          "version": "1.7.0-5",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libpam-runtime",
+          "architecture": "all",
+          "version": "1.7.0-5",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libpam0g",
+          "architecture": "arm64",
+          "version": "1.7.0-5",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libpcre2-8-0",
+          "architecture": "arm64",
+          "version": "10.46-1~deb13u3",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libseccomp2",
+          "architecture": "arm64",
+          "version": "2.6.0-2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libselinux1",
+          "architecture": "arm64",
+          "version": "3.8.1-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libsemanage-common",
+          "architecture": "all",
+          "version": "3.8.1-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libsemanage2",
+          "architecture": "arm64",
+          "version": "3.8.1-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libsepol2",
+          "architecture": "arm64",
+          "version": "3.8.1-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libsmartcols1",
+          "architecture": "arm64",
+          "version": "2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libsqlite3-0",
+          "architecture": "arm64",
+          "version": "3.46.1-7+deb13u2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libssl3t64",
+          "architecture": "arm64",
+          "version": "3.5.7-1~deb13u3",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libstdc++6",
+          "architecture": "arm64",
+          "version": "14.2.0-19",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libsystemd0",
+          "architecture": "arm64",
+          "version": "257.13-1~deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libtinfo6",
+          "architecture": "arm64",
+          "version": "6.5+20250216-2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libudev1",
+          "architecture": "arm64",
+          "version": "257.13-1~deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libuuid1",
+          "architecture": "arm64",
+          "version": "2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libxxhash0",
+          "architecture": "arm64",
+          "version": "0.8.3-2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "libzstd1",
+          "architecture": "arm64",
+          "version": "1.5.7+dfsg-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "login",
+          "architecture": "arm64",
+          "version": "1:4.16.0-2+really2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "login.defs",
+          "architecture": "all",
+          "version": "1:4.17.4-2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "mawk",
+          "architecture": "arm64",
+          "version": "1.3.4.20250131-1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "mount",
+          "architecture": "arm64",
+          "version": "2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "ncurses-base",
+          "architecture": "all",
+          "version": "6.5+20250216-2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "ncurses-bin",
+          "architecture": "arm64",
+          "version": "6.5+20250216-2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "openssl-provider-legacy",
+          "architecture": "arm64",
+          "version": "3.5.7-1~deb13u3",
+          "status": "install ok installed"
+        },
+        {
+          "name": "passwd",
+          "architecture": "arm64",
+          "version": "1:4.17.4-2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "perl-base",
+          "architecture": "arm64",
+          "version": "5.40.1-6+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "sed",
+          "architecture": "arm64",
+          "version": "4.9-2+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "sqv",
+          "architecture": "arm64",
+          "version": "1.3.0-3+b2",
+          "status": "install ok installed"
+        },
+        {
+          "name": "sysvinit-utils",
+          "architecture": "arm64",
+          "version": "3.14-4",
+          "status": "install ok installed"
+        },
+        {
+          "name": "tar",
+          "architecture": "arm64",
+          "version": "1.35+dfsg-3.1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "tzdata",
+          "architecture": "all",
+          "version": "2026f-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "util-linux",
+          "architecture": "arm64",
+          "version": "2.41.5-0+deb13u1",
+          "status": "install ok installed"
+        },
+        {
+          "name": "zlib1g",
+          "architecture": "arm64",
+          "version": "1:1.3.dfsg+really1.3.1-1+b1",
+          "status": "install ok installed"
+        }
+      ]
+    }
+  ],
+  "venues": [
+    {
+      "venue": "ubuntu-24.04",
+      "platform": "linux/amd64",
+      "platform_manifest_digest": "bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99",
+      "kind": "docker",
+      "client_version": "28.0.4",
+      "server_version": "28.0.4",
+      "driver": "overlay2",
+      "driver_status": {
+        "shape": "pairs",
+        "key": "driver-type",
+        "value": null
+      },
+      "id_mode": "config",
+      "save_form": "oci-single-with-docker-manifest-ustar",
+      "descriptor_platform": "allow-omitted",
+      "repository_rule": "debian-docker-hub-v5",
+      "mode": "MISSING",
+      "saved_descriptor_digest": "MISSING"
+    },
+    {
+      "venue": "ubuntu-24.04-arm",
+      "platform": "linux/arm64",
+      "platform_manifest_digest": "e529717ccc8118a0b9d38525f2b4e78cf150dbe470ad60d733c7c0023cabc3b0",
+      "kind": "docker",
+      "client_version": "28.0.4",
+      "server_version": "28.0.4",
+      "driver": "overlay2",
+      "driver_status": {
+        "shape": "pairs",
+        "key": "driver-type",
+        "value": null
+      },
+      "id_mode": "config",
+      "save_form": "oci-single-with-docker-manifest-ustar",
+      "descriptor_platform": "allow-omitted",
+      "repository_rule": "debian-docker-hub-v5",
+      "mode": "MISSING",
+      "saved_descriptor_digest": "MISSING"
+    },
+    {
+      "venue": "ubuntu-26.04",
+      "platform": "linux/amd64",
+      "platform_manifest_digest": "bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99",
+      "kind": "docker",
+      "client_version": "29.4.2",
+      "server_version": "29.4.2",
+      "driver": "overlayfs",
+      "driver_status": {
+        "shape": "pairs",
+        "key": "driver-type",
+        "value": "io.containerd.snapshotter.v1"
+      },
+      "id_mode": "manifest",
+      "save_form": "oci-single-with-docker-manifest-ustar",
+      "descriptor_platform": "allow-omitted",
+      "repository_rule": "debian-docker-hub-v5",
+      "mode": "MISSING",
+      "saved_descriptor_digest": null
+    },
+    {
+      "venue": "ubuntu-26.04-arm",
+      "platform": "linux/arm64",
+      "platform_manifest_digest": "e529717ccc8118a0b9d38525f2b4e78cf150dbe470ad60d733c7c0023cabc3b0",
+      "kind": "docker",
+      "client_version": "29.4.2",
+      "server_version": "29.4.2",
+      "driver": "overlayfs",
+      "driver_status": {
+        "shape": "pairs",
+        "key": "driver-type",
+        "value": "io.containerd.snapshotter.v1"
+      },
+      "id_mode": "manifest",
+      "save_form": "oci-single-with-docker-manifest-ustar",
+      "descriptor_platform": "allow-omitted",
+      "repository_rule": "debian-docker-hub-v5",
+      "mode": "MISSING",
+      "saved_descriptor_digest": null
+    }
+  ],
+  "snapshot": {
+    "origin": "https://snapshot.debian.org/archive/debian",
+    "timestamp": "20261120T023438Z",
+    "suite": "trixie",
+    "component": "main",
+    "release_sha256": "8604eb6fba4e103b48f029f4d945e8c96d07a418b663de8386617d0b78bd3bcf"
+  },
+  "closure_packet": {
+    "status": "pending",
+    "sha256": null
+  },
+  "base_export_hardlinks": "global"
+}

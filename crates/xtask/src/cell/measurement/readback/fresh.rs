@@ -184,6 +184,9 @@ fn selected(expected: &base::Base, name: &str) -> bool {
 }
 
 pub(in crate::cell::measurement) fn check_apt_roots(expected: &base::Base) -> Checked<()> {
+    if expected.incomplete {
+        return Err(Refusal::Missing("approved fresh-base inputs"));
+    }
     let expected = &expected.apt;
     if !matches!(
         expected.get(APT_MAIN),

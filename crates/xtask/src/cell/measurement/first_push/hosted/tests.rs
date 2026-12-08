@@ -1,0 +1,348 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::collections::BTreeMap;
+
+use super::*;
+use crate::cell::{
+    measurement::first_push::inputs::tests::{
+        EXPECTED, MANIFEST as FIXTURE, PINS as FIXTURE_PINS, hash,
+    },
+    runtime::tests::FakeRun,
+};
+
+const REV: &str = "1234567890abcdef1234567890abcdef12345678";
+const VENUE: &str = "ubuntu-24.04";
+
+fn job(root: &Path, expected: Digest) -> Job<'_> {
+    let stage = root.join("host-stage");
+    state::private_dir_builder().create(&stage).unwrap();
+    Job {
+        root,
+        stage,
+        revision: REV.to_owned(),
+        venue: VENUE.to_owned(),
+        expected,
+    }
+}
+
+fn output(job: &Job<'_>, file: &Path) -> Evidence {
+    let mut output = Evidence::begin(
+        private_file(file).unwrap(),
+        &job.revision,
+        &job.venue,
+        job.paths(),
+    )
+    .unwrap();
+    announce(&mut output, job.expected).unwrap();
+    output
+}
+
+fn put_inputs(root: &Path, manifest: &[u8], pins: &[u8]) {
+    for (name, bytes) in [(MANIFEST, manifest), (PINS, pins)] {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+}
+
+#[test]
+fn public_packet_is_pinned_and_refuses_every_unapproved_selector() {
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    let (manifest, pins) = read_inputs(checkout).unwrap();
+    let expected = Digest::parse_hex(PIN).unwrap();
+    assert_eq!(hash(&manifest), expected);
+    let root = crate::fixture::test_dir("first-push-public-packet").unwrap();
+    put_inputs(&root, &manifest, &pins);
+    let mut job = job(&root, expected);
+    for (venue, arch) in inputs::VENUES {
+        job.venue = venue.to_owned();
+        let capture = root.join(venue);
+        let (output, result, preserve) = run_packet(
+            output(&job, &capture),
+            &job,
+            &job.stage,
+            &|b| Ok(hash(b)),
+            || Ok(hash(b"abc")),
+            Some(arch),
+            || -> Checked<FakeRun> { panic!("unapproved selector reached engine selection") },
+        );
+        assert_eq!(
+            result.as_ref().map(|_| ()),
+            Err(&Refusal::Missing("approved venue selector")),
+            "{venue}"
+        );
+        assert!(!preserve);
+        assert_eq!(finish(output, result, "pass"), Ok(Decision::Inconclusive));
+        let bytes = fs::read(capture).unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(text.contains("input_manifest_check=verified\nclosure_packet_status=pending\nclosure_packet_sha256=none\n"));
+        assert_eq!(
+            evidence::first_push::validate(&bytes, REV, venue, expected, &job.paths()),
+            Ok(Decision::Inconclusive)
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn hosted_packet_refuses_missing_base_fields_only_when_base_is_requested() {
+    let expected = Digest::parse_hex(EXPECTED).unwrap();
+    let original =
+        inputs::load(FIXTURE.as_bytes(), expected, FIXTURE_PINS, |b| Ok(hash(b))).unwrap();
+    let (_, image) = original.select(VENUE, Arch::Amd64).unwrap();
+    assert!(
+        fresh::preflight(image).is_err(),
+        "the isolated sample PATH differs from the reviewed PATH"
+    );
+    let (_, approved_base) = original.select("ubuntu-26.04", Arch::Amd64).unwrap();
+    assert!(!approved_base.base.incomplete);
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    let (manifest, _) = read_inputs(root).unwrap();
+    let text = std::str::from_utf8(&manifest).unwrap();
+    let mut changed = text.replacen("\"mode\": \"MISSING\"", "\"mode\": \"save-only\"", 1);
+    changed = changed.replacen(
+        "\"saved_descriptor_digest\": \"MISSING\"",
+        "\"saved_descriptor_digest\": null",
+        1,
+    );
+    let inputs = inputs::load(
+        changed.as_bytes(),
+        hash(changed.as_bytes()),
+        FIXTURE_PINS,
+        |b| Ok(hash(b)),
+    )
+    .unwrap();
+    let (venue, image) = inputs.select(VENUE, Arch::Amd64).unwrap();
+    assert!(venue.save_only);
+    assert!(image.base.incomplete);
+    assert_eq!(
+        readback::fresh::check_apt_roots(&image.base),
+        Err(Refusal::Missing("approved fresh-base inputs"))
+    );
+}
+
+#[test]
+fn hosted_packet_reads_only_after_controls_and_refuses_changed_bytes() {
+    let root = crate::fixture::test_dir("first-push-packet-order").unwrap();
+    let job = job(&root, Digest::parse_hex(EXPECTED).unwrap());
+    let capture = root.join("controls");
+    let mut output = output(&job, &capture);
+    let result = check_packet(
+        &mut output,
+        job.expected,
+        &|_| Ok(hash(b"wrong")),
+        || Ok(hash(b"abc")),
+        || -> Checked<(&[u8], &[u8])> { panic!("packet read before qualified hasher") },
+    );
+    assert_eq!(result, Err(Refusal::Reject("host hash control")));
+    assert_eq!(
+        finish(output, result.map(|_| None), "pass"),
+        Ok(Decision::Reject)
+    );
+    let mut changed = FIXTURE.as_bytes().to_vec();
+    changed.extend(b"\n");
+    for (name, manifest, pins, why) in [
+        (
+            "manifest-byte",
+            changed.as_slice(),
+            FIXTURE_PINS,
+            "manifest digest",
+        ),
+        (
+            "pins-byte",
+            FIXTURE.as_bytes(),
+            b"changed pins".as_slice(),
+            "pins digest",
+        ),
+    ] {
+        let capture = root.join(name);
+        let mut output =
+            Evidence::begin(private_file(&capture).unwrap(), REV, VENUE, job.paths()).unwrap();
+        announce(&mut output, job.expected).unwrap();
+        let result = check_packet(
+            &mut output,
+            job.expected,
+            &|b| Ok(hash(b)),
+            || Ok(hash(b"abc")),
+            || Ok((manifest, pins)),
+        );
+        assert_eq!(result, Err(Refusal::Reject(why)), "{name}");
+        let data = fs::read_to_string(capture).unwrap();
+        assert!(data.contains("input_manifest_check=mismatch\n"), "{name}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn read_bounds_and_explicit_absence_are_refused() {
+    let root = crate::fixture::test_dir("first-push-file-bounds").unwrap();
+    let file = root.join("raw");
+    assert_eq!(
+        bounded_file(&file, 8),
+        Err(Refusal::Missing("bounded input file"))
+    );
+    assert_eq!(
+        bounded_file(&root, 8),
+        Err(Refusal::Missing("bounded input file"))
+    );
+    fs::write(&file, b"line\r\nxx").unwrap();
+    assert_eq!(bounded_file(&file, 8), Ok(b"line\r\nxx".to_vec()));
+    assert_eq!(
+        bounded_file(&file, 7),
+        Err(Refusal::Reject("bounded input length"))
+    );
+    #[cfg(unix)]
+    {
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert_eq!(
+            bounded_file(&link, 8),
+            Err(Refusal::Missing("bounded input file"))
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unavailable_or_wrong_native_platform_stops_before_the_engine() {
+    let root = crate::fixture::test_dir("first-push-native-platform").unwrap();
+    let job = job(&root, Digest::parse_hex(EXPECTED).unwrap());
+    put_inputs(&root, FIXTURE.as_bytes(), FIXTURE_PINS);
+    for (name, native, expected) in [
+        (
+            "unavailable",
+            None,
+            Refusal::Missing("native pinned platform"),
+        ),
+        (
+            "wrong",
+            Some(Arch::Arm64),
+            Refusal::Reject("venue platform"),
+        ),
+    ] {
+        let capture = root.join(name);
+        let (_, result, preserve) = run_packet(
+            output(&job, &capture),
+            &job,
+            &job.stage,
+            &|b| Ok(hash(b)),
+            || Ok(hash(b"abc")),
+            native,
+            || -> Checked<FakeRun> { panic!("unmatched platform reached the engine") },
+        );
+        assert_eq!(result.map(|_| ()), Err(expected));
+        assert!(!preserve);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn publication_gate_copies_only_the_validated_exact_frame() {
+    let root = crate::fixture::test_dir("first-push-publish").unwrap();
+    let job = job(&root, hash(b"frame input"));
+    let capture = root.join(CAPTURE);
+    let verified = job.stage.join(VERIFIED);
+    let mut evidence = output(&job, &capture);
+    record_packet(&mut evidence, "not_checked", None).unwrap();
+    finish(evidence, Err(Refusal::Missing("synthetic control")), "pass").unwrap();
+    assert_eq!(
+        publish(&job, &hash(b"wrong workflow pin").to_string()),
+        Err("publication manifest pin")
+    );
+    assert!(!verified.exists());
+    let exact = fs::read(&capture).unwrap();
+    let mut trailing = exact.clone();
+    trailing.extend(b"unverified text\n");
+    fs::write(&capture, &trailing).unwrap();
+    assert_eq!(
+        publish(&job, &job.expected.to_string()),
+        Err("surrounding frame text")
+    );
+    assert!(!verified.exists());
+    fs::write(&capture, &exact).unwrap();
+    publish(&job, &job.expected.to_string()).unwrap();
+    assert_eq!(fs::read(&verified).unwrap(), exact);
+    assert_eq!(
+        publish(&job, &job.expected.to_string()),
+        Err("verified frame file")
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn hosted_save_only_replay_cleans_scratch_and_finishes_inconclusive() {
+    let root = crate::fixture::test_dir("first-push-save-only-hosted").unwrap();
+    let job = job(&root, Digest::parse_hex(EXPECTED).unwrap());
+    put_inputs(&root, FIXTURE.as_bytes(), FIXTURE_PINS);
+    let scratch = job.stage.join("measurement");
+    state::private_dir_builder().create(&scratch).unwrap();
+    let capture = root.join(CAPTURE);
+    let (output, result, preserve) = run_packet(
+        output(&job, &capture),
+        &job,
+        &scratch,
+        &|b| Ok(hash(b)),
+        || Ok(hash(b"abc")),
+        Some(Arch::Amd64),
+        || {
+            let mut run = super::super::tests::store();
+            super::super::tests::clean_saves(&mut run);
+            run.script_ok(&["remove image"]);
+            Ok(run)
+        },
+    );
+    assert!(matches!(result, Ok(None)));
+    assert!(!preserve);
+    let cleanup = clean_scratch(&scratch, preserve);
+    assert_eq!(cleanup, "pass");
+    assert!(!scratch.exists());
+    assert_eq!(finish(output, result, cleanup), Ok(Decision::Inconclusive));
+    let bytes = fs::read(capture).unwrap();
+    assert!(
+        std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains("first_push_result=save_only\n")
+    );
+    assert_eq!(
+        evidence::first_push::validate(&bytes, REV, VENUE, job.expected, &job.paths()),
+        Ok(Decision::Inconclusive)
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn hosted_cleanup_withholds_qualification_and_preserves_a_failed_ledger() {
+    let root = crate::fixture::test_dir("first-push-retained-ownership").unwrap();
+    let job = job(&root, hash(b"synthetic packet"));
+    let scratch = job.stage.join("measurement");
+    state::private_dir_builder().create(&scratch).unwrap();
+    let ledger = scratch.join("ownership");
+    fs::write(&ledger, b"retained record").unwrap();
+    let cleanup = clean_scratch(&scratch, true);
+    assert_eq!(cleanup, "missing");
+    assert_eq!(fs::read(&ledger).unwrap(), b"retained record");
+    let capture = root.join(CAPTURE);
+    let mut output = output(&job, &capture);
+    record_packet(&mut output, "not_checked", None).unwrap();
+    let base = fresh::CheckedBase {
+        tools: BTreeMap::new(),
+        keyrings: BTreeMap::new(),
+        rows: BTreeMap::new(),
+    };
+    assert_eq!(
+        finish(output, Ok(Some(base)), cleanup),
+        Ok(Decision::Inconclusive)
+    );
+    let text = fs::read_to_string(capture).unwrap();
+    assert!(text.contains("scratch_cleanup=missing\n"));
+    assert!(text.contains("identity_refusal=inconclusive measurement scratch cleanup\n"));
+    fs::remove_dir_all(root).unwrap();
+}

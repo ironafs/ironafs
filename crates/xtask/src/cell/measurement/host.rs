@@ -182,7 +182,7 @@ pub(super) fn engine_info<R: Run>(run: &mut Trace<R>, dry: bool) -> Result<(), F
     Ok(())
 }
 
-fn local_connection(engine: Engine) -> bool {
+pub(super) fn local_connection(engine: Engine) -> bool {
     match engine {
         Engine::Docker => {
             std::env::var_os("DOCKER_CONTEXT").is_none()
