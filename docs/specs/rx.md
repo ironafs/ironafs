@@ -2546,8 +2546,8 @@ offsets are decimal, zero-based from the start of the UDP payload.
   count. Can a later negative entry withdraw a positive entry, and
   what does a retransmission timeout do to the positive entry?
   Use the simulator's reordering cases and a later campaign with
-  deliberate reordering. The crate's (c) window and retransmission
-  work waits on this question. This revision can proceed.
+  deliberate reordering. The crate's transmit-window and
+  retransmission work waits on this question. This revision can proceed.
 
 ## 14. Review
 
