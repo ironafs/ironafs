@@ -601,6 +601,11 @@ fn review_git_hunk_shape_controls() {
             "@@ -1,2 +1,3 @@\n-a\n+A\n+extra\n b\n@@ -4,2 +5,2 @@\n-c\n+C\n d\n",
             "A\nextra\nb\nu\nC\nd\nz\n",
         ),
+        (
+            "a\nb\nu\nc\nd\n",
+            "@@ -1,2 +1,3 @@\n-a\n+A\n+extra\n b\n@@ -4,2 +5,2 @@\n c\n-d\n+D\n",
+            "A\nextra\nb\nu\nc\nD\n",
+        ),
     ] {
         let old = git.hash_blob(base.as_bytes()).unwrap();
         let root = fixture.mktree(&format!("100644 blob {}\tpublic.txt\n", old.as_str()));

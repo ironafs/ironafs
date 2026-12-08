@@ -107,29 +107,43 @@ impl Store {
         let lock_was_absent = metadata(&self.index_lock)?.is_none();
         let result = operation();
         if result.is_err() && lock_was_absent {
-            self.check_index_parent()?;
-            match fs::remove_file(&self.index_lock) {
-                Ok(()) => {}
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(Error::path_io(
-                        "remove quarantine index lock",
-                        &self.index_lock,
-                    )(error));
-                }
-            }
+            self.remove_index_lock()?;
         }
         result
     }
 
+    /// Holds the same lock that Git takes before changing the scratch index.
     pub(super) fn discard_index(&self) -> Result<(), Error> {
         self.check_index_parent()?;
-        match fs::remove_file(&self.index) {
+        let lock = File::options()
+            .write(true)
+            .create_new(true)
+            .open(&self.index_lock)
+            .map_err(Error::path_io(
+                "lock quarantine index for discard",
+                &self.index_lock,
+            ))?;
+        let result = self.with_index_lock(|| match fs::remove_file(&self.index) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
             Err(error) => Err(Error::path_io("discard quarantine index", &self.index)(
                 error,
             )),
+        });
+        drop(lock);
+        self.remove_index_lock()?;
+        result
+    }
+
+    fn remove_index_lock(&self) -> Result<(), Error> {
+        self.check_index_parent()?;
+        match fs::remove_file(&self.index_lock) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(Error::path_io(
+                "remove quarantine index lock",
+                &self.index_lock,
+            )(error)),
         }
     }
 

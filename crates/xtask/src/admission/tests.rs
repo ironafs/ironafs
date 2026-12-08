@@ -772,3 +772,81 @@ fn review_rejects_malformed_reviewed_inventory_rows_and_evidence() {
         );
     }
 }
+
+#[test]
+fn refused_staging_preserves_the_lock_holders_index() {
+    let fixture = Fixture::new("admission-held-index");
+    let git = fixture.store();
+    let index = fixture.index();
+    let before = fs::read(&index).unwrap();
+    let lock = index.with_extension("index.lock");
+    fs::write(&lock, b"holder").unwrap();
+    let attempt = attempt(Rc::default());
+    let review = reviewed("tools/runner\n-- inventory --\nsynthetic reviewed inventory");
+    let revision = policy_revision(&attempt, review).unwrap();
+    let base = fixture.mktree("");
+    let handoff = frame(
+        &attempt,
+        &base,
+        &patch("notes", Add, "", NEW),
+        &[("notes", Add)],
+    );
+    let brief = approved(&base, &["notes"], revision);
+
+    refuses(
+        &fixture,
+        |reason| {
+            matches!(
+                reason,
+                Refusal::Quarantine(Error::Failed {
+                    command: "git read-tree",
+                    ..
+                })
+            )
+        },
+        || admit(&attempt, &git, &brief, &handoff, Some(review)),
+    );
+    assert_eq!(
+        fs::read(index).as_deref().ok(),
+        Some(before.as_slice()),
+        "the contender removed the holder's index"
+    );
+    assert_eq!(fs::read(lock).unwrap(), b"holder");
+}
+
+#[test]
+fn applied_adds_with_case_aliases_are_refused() {
+    let fixture = Fixture::new("admission-result-alias");
+    let git = fixture.store();
+    let attempt = attempt(Rc::default());
+    let review = reviewed("tools/runner\n-- inventory --\nsynthetic reviewed inventory");
+    let revision = policy_revision(&attempt, review).unwrap();
+    let base = fixture.mktree("");
+    let diff = patch("Foo", Add, "", OLD) + &patch("foo", Add, "", NEW);
+    let handoff = frame(&attempt, &base, &diff, &[("Foo", Add), ("foo", Add)]);
+    let brief = approved(&base, &["Foo", "foo"], revision);
+    let applied = Cell::new(false);
+
+    refuses(
+        &fixture,
+        |reason| matches!(reason, Refusal::Alias),
+        || {
+            admit_with(
+                &attempt,
+                &git,
+                &brief,
+                &handoff,
+                Some(review),
+                |git, prepared| {
+                    let result = git.apply_patch(prepared)?;
+                    applied.set(true);
+                    Ok(result)
+                },
+            )
+        },
+    );
+    assert!(
+        applied.get(),
+        "case aliases must reach result-tree validation"
+    );
+}

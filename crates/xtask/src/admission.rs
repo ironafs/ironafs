@@ -201,9 +201,9 @@ fn admit_with(
         {
             return Err(Refusal::Copy);
         }
-        staged = true;
         git.read_tree(brief.base, tree::ENTRIES)
             .map_err(Refusal::Quarantine)?;
+        staged = true;
         let tree = apply(&git, &prepared).map_err(Refusal::Quarantine)?;
         let result = tree::read(&git, &tree, &mut aliases)?;
         let delta = compare(&git, &base, &result, prepared.into_changes(), authorize)?;

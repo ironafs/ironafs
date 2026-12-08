@@ -1054,3 +1054,24 @@ fn review_child_deadline_clamps_to_attempt_with_injected_time() {
         });
     }
 }
+
+#[test]
+fn discard_refuses_to_remove_an_index_with_a_held_lock() {
+    let fixture = Fixture::new("discard-held-index");
+    let git = fixture.store();
+    let index = fixture.index();
+    let before = fs::read(&index).unwrap();
+    let lock = index.with_extension("index.lock");
+    fs::write(&lock, b"holder").unwrap();
+
+    let result = git.discard_index();
+    assert_eq!(
+        fs::read(index).as_deref().ok(),
+        Some(before.as_slice()),
+        "discard removed the holder's index"
+    );
+    assert_eq!(fs::read(lock).unwrap(), b"holder");
+    assert!(
+        matches!(result, Err(Error::PathIo { source, .. }) if source.kind() == std::io::ErrorKind::AlreadyExists)
+    );
+}
