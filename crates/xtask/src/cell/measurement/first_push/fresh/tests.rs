@@ -2060,6 +2060,39 @@ fn fresh_preflight_requires_both_apt_roots_before_engine() {
 }
 
 #[test]
+fn direct_export_requires_both_apt_roots_before_engine() {
+    let outcomes = [
+        ("fresh-export-no-apt-main", "etc/apt/apt.conf"),
+        ("fresh-export-no-apt-parts", "etc/apt/apt.conf.d"),
+    ]
+    .map(|(label, root)| {
+        let mut fixture = Fixture::new();
+        let outside_root = |path: &String| {
+            path != root
+                && !path
+                    .strip_prefix(root)
+                    .is_some_and(|tail| tail.starts_with('/'))
+        };
+        fixture.base.apt.retain(|path, _| outside_root(path));
+        fixture.files.retain(|path, _| outside_root(path));
+        let mut run = FakeRun::strict();
+        run.script(EXPORT, ok(&fixture.bytes()));
+        trace_evidence(label, Engine::Docker, run, |trace| {
+            let result = fresh::export(trace, VIEW, &fixture.base, &|bytes| Ok(hash(bytes)));
+            (result.map(|_| ()), trace.run.steps.len())
+        })
+        .0
+    });
+    assert_eq!(
+        outcomes,
+        [
+            (Err(Refusal::Reject("base APT roots")), 0),
+            (Err(Refusal::Reject("base APT roots")), 0),
+        ]
+    );
+}
+
+#[test]
 fn lookup_rejects_absolute_links_and_file_valued_intermediate_targets() {
     let mut fixture = Fixture::new();
     https_link(&mut fixture, "https", "/usr/lib/apt/methods/http");

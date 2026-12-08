@@ -203,6 +203,7 @@ pub(in crate::cell::measurement) fn export<'a>(
     expected: &'a base::Base,
     hash: &impl Fn(&[u8]) -> identity::Field<Digest>,
 ) -> Checked<Fresh<'a>> {
+    check_apt_roots(expected)?;
     // Exact descendants are selected for the protected trees. Other paths
     // enter the capture only as explicit names or structural ancestors.
     let protected = expected
