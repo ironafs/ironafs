@@ -8,6 +8,39 @@ use std::ffi::OsString;
 use super::{CellCommand, Task, TrailerMode, UsageError, parse};
 
 #[test]
+fn parse_selects_a6_only_for_the_literal_check_arguments() {
+    assert_eq!(
+        parse(["check"].into_iter().map(OsString::from)),
+        Ok(Task::Check)
+    );
+    assert_eq!(
+        parse(["check", "--a6"].into_iter().map(OsString::from)),
+        Ok(Task::CheckA6)
+    );
+    for (args, unexpected) in [
+        (&["check", "--a6", ""][..], ""),
+        (&["check", "--a6", "--a6"][..], "--a6"),
+        (&["check", "--a6", "--self-test"][..], "--self-test"),
+        (&["check", "--", "--a6"][..], "--"),
+        (&["check", "extra", "--a6"][..], "extra"),
+        (&["check", "--A6"][..], "--A6"),
+        (&["check", "-a6"][..], "-a6"),
+        (&["check", "--a6=true"][..], "--a6=true"),
+        (&["check", "--a6 "][..], "--a6 "),
+        (&["check-workflows", "--a6"][..], "--a6"),
+    ] {
+        assert_eq!(
+            parse(args.iter().map(OsString::from)),
+            Err(UsageError::UnexpectedArgument(unexpected.into())),
+        );
+    }
+    assert_eq!(
+        parse(["--a6", "check"].into_iter().map(OsString::from)),
+        Err(UsageError::UnknownCommand("--a6".into())),
+    );
+}
+
+#[test]
 fn parse_rejects_unknown_command() {
     assert_eq!(
         parse(["unknown"].into_iter().map(OsString::from)),

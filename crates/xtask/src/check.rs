@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Runs local checks in order and reports missing optional tools.
+//! Runs the aggregate checks in order with local or supervised licences.
 
+use std::fmt;
 use std::io::{self, Write};
 use std::process::{ExitStatus, Stdio};
 
@@ -11,14 +12,188 @@ use crate::{Command, Error};
 #[cfg(test)]
 mod tests;
 
-/// Runs the local checks, printing a skip for each absent optional tool.
+/// Selects locally launched or supervisor-owned licence checks.
+pub(super) enum Mode<'a> {
+    Local,
+    A6(&'a mut LicencePort<'a>),
+}
+
+/// Requests one action and returns its single terminal response.
+///
+/// A port checks response cardinality before returning success, including any
+/// trailing response on the final request. An absent response and multiple
+/// responses have separate errors. An action is never retried.
+type LicencePort<'a> = dyn FnMut(LicenceAction) -> Result<LicenceResponse, ReplyError> + 'a;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LicenceAction {
+    ReuseLint,
+    CargoDenyLockedOfflineCheck,
+}
+
+#[derive(Debug)]
+pub(super) struct LicenceResponse {
+    pub(super) action: LicenceAction,
+    pub(super) outcome: LicenceOutcome,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "rule 14: terminal outcomes belong to the supervisor port contract"
+    )
+)]
+#[derive(Debug)]
+pub(super) enum LicenceOutcome {
+    /// The child was waited on. A status without a numeric exit code fails.
+    Completed(Option<i32>),
+    ToolMissing,
+    NotRun,
+    Refused(LicenceRefusal),
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "rule 14: refusal reasons come from the supervisor"
+    )
+)]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum LicenceRefusal {
+    MissingAdvisoryData,
+    ExpiredAdvisoryData,
+    Policy,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "rule 14: the supervisor port reports missing responses and transport failures"
+    )
+)]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ReplyError {
+    SupervisorUnavailable,
+    MissingResponse,
+    DuplicateResponse,
+    TransportFailure,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum LicenceFailure {
+    Reply(ReplyError),
+    ReorderedResponse(LicenceAction),
+    ToolMissing,
+    NotRun,
+    Refused(LicenceRefusal),
+    NonzeroExit(Option<i32>),
+}
+
+impl fmt::Display for LicenceFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let message = match self {
+            Self::Reply(ReplyError::SupervisorUnavailable) => "supervisor unavailable",
+            Self::Reply(ReplyError::MissingResponse) => "missing supervisor response",
+            Self::Reply(ReplyError::DuplicateResponse) => "duplicate supervisor response",
+            Self::Reply(ReplyError::TransportFailure) => "supervisor transport failed",
+            Self::ReorderedResponse(received) => {
+                return write!(formatter, "out-of-order supervisor response for {received}");
+            }
+            Self::ToolMissing => "required tool missing",
+            Self::NotRun => "required check did not run",
+            Self::Refused(LicenceRefusal::MissingAdvisoryData) => {
+                "supervisor refused missing advisory data"
+            }
+            Self::Refused(LicenceRefusal::ExpiredAdvisoryData) => {
+                "supervisor refused expired advisory data"
+            }
+            Self::Refused(LicenceRefusal::Policy) => "supervisor refused the action",
+            Self::NonzeroExit(Some(code)) => return write!(formatter, "exit status {code}"),
+            Self::NonzeroExit(None) => "child terminated without an exit code",
+        };
+        formatter.write_str(message)
+    }
+}
+
+impl fmt::Display for LicenceAction {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::ReuseLint => "reuse lint",
+            Self::CargoDenyLockedOfflineCheck => "cargo deny --locked --offline check",
+        })
+    }
+}
+
+pub(super) fn no_supervisor(_: LicenceAction) -> Result<LicenceResponse, ReplyError> {
+    Err(ReplyError::SupervisorUnavailable)
+}
+
+/// Runs the local checks with the selected licence policy.
 ///
 /// # Errors
 ///
 /// Returns the first check failure, including failure to start a required tool.
-pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
-    crate::workflows::run(&crate::workflows::Mode::Inspect, output)?;
-    crate::workflows::run(&crate::workflows::Mode::SelfTest, output)?;
+pub(super) fn run(mode: Mode<'_>, output: &mut impl Write) -> Result<(), Error> {
+    run_with(
+        mode,
+        output,
+        crate::workflows::run,
+        run_checks,
+        run_optional_licences,
+    )
+}
+
+fn run_with<W: Write>(
+    mode: Mode<'_>,
+    output: &mut W,
+    mut workflow: impl FnMut(&crate::workflows::Mode, &mut W) -> Result<(), Error>,
+    checks: impl FnOnce(&mut W) -> Result<(), Error>,
+    optional_licences: impl FnOnce(&mut W) -> Result<(), Error>,
+) -> Result<(), Error> {
+    workflow(&crate::workflows::Mode::Inspect, output)?;
+    workflow(&crate::workflows::Mode::SelfTest, output)?;
+    checks(output)?;
+    match mode {
+        Mode::Local => optional_licences(output),
+        Mode::A6(port) => run_a6_licences(port, output),
+    }
+}
+
+fn run_a6_licences(port: &mut LicencePort<'_>, output: &mut impl Write) -> Result<(), Error> {
+    let mut previous = None;
+    for action in [
+        LicenceAction::ReuseLint,
+        LicenceAction::CargoDenyLockedOfflineCheck,
+    ] {
+        let refused = |failure| Error::A6 { action, failure };
+        let response = port(action).map_err(|error| refused(LicenceFailure::Reply(error)))?;
+        if response.action != action {
+            let failure = if Some(response.action) == previous {
+                LicenceFailure::Reply(ReplyError::DuplicateResponse)
+            } else {
+                LicenceFailure::ReorderedResponse(response.action)
+            };
+            return Err(refused(failure));
+        }
+        let failure = match response.outcome {
+            LicenceOutcome::Completed(Some(0)) => {
+                previous = Some(action);
+                continue;
+            }
+            LicenceOutcome::Completed(code) => LicenceFailure::NonzeroExit(code),
+            LicenceOutcome::ToolMissing => LicenceFailure::ToolMissing,
+            LicenceOutcome::NotRun => LicenceFailure::NotRun,
+            LicenceOutcome::Refused(reason) => LicenceFailure::Refused(reason),
+        };
+        return Err(refused(failure));
+    }
+    writeln!(output, "check --a6: passed").map_err(Error::io("report a6 aggregate pass"))
+}
+
+fn run_checks(output: &mut impl Write) -> Result<(), Error> {
     run_command(
         Command::new("cargo").args(["fmt", "--all", "--check"]),
         "cargo fmt --all --check",
@@ -69,8 +244,10 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     // fuzz job runs it. Its judgement is proven here.
     crate::fuzz::run(true, output)?;
     crate::wipe::run(false, output)?;
-    crate::wipe::run(true, output)?;
+    crate::wipe::run(true, output)
+}
 
+fn run_optional_licences(output: &mut impl Write) -> Result<(), Error> {
     check_reuse_result(
         Command::new("reuse").arg("lint").status(),
         || in_path("reuse"),

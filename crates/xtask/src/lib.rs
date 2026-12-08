@@ -49,6 +49,10 @@ pub(crate) type Command = std::process::Command;
 #[derive(Debug)]
 enum Error {
     Usage(args::UsageError),
+    A6 {
+        action: check::LicenceAction,
+        failure: check::LicenceFailure,
+    },
     Io {
         operation: &'static str,
         source: io::Error,
@@ -128,6 +132,7 @@ impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Usage(error) => write!(formatter, "{error}"),
+            Self::A6 { action, failure } => write!(formatter, "check --a6: {action}: {failure}"),
             Self::Io { operation, source } => write!(formatter, "{operation}: {source}"),
             Self::Failed { command, status } => write!(formatter, "{command} failed with {status}"),
             Self::UnexpectedOutput(command) => {
@@ -174,7 +179,8 @@ fn run_task(
     output: &mut impl Write,
 ) -> Result<(), Error> {
     match args::parse(arguments).map_err(Error::Usage)? {
-        args::Task::Check => check::run(output),
+        args::Task::Check => check::run(check::Mode::Local, output),
+        args::Task::CheckA6 => check::run(check::Mode::A6(&mut check::no_supervisor), output),
         args::Task::CheckWorkflows(mode) => workflows::run(&mode, output),
         args::Task::CheckBans { self_test } => bans::run(self_test, output),
         args::Task::CheckDeps { self_test } => deps::run(self_test, output),

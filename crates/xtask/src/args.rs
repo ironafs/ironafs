@@ -15,6 +15,7 @@ mod tests;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Task {
     Check,
+    CheckA6,
     CheckWorkflows(crate::workflows::Mode),
     CheckBans {
         self_test: bool,
@@ -117,7 +118,7 @@ impl fmt::Display for UsageError {
         }?;
         write!(
             formatter,
-            "\nusage: cargo xtask check | check-workflows [--self-test | --manifest <file>] | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-fuzz-manifest [--self-test] | check-grants [--self-test] | check-pure [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | hooks install [--force] | hooks uninstall | trailers pr | trailers commit <file> | trailers main [file] | cell pin"
+            "\nusage: cargo xtask check [--a6] | check-workflows [--self-test | --manifest <file>] | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-fuzz-manifest [--self-test] | check-grants [--self-test] | check-pure [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | hooks install [--force] | hooks uninstall | trailers pr | trailers commit <file> | trailers main [file] | cell pin"
         )
     }
 }
@@ -130,7 +131,11 @@ impl fmt::Display for UsageError {
 pub(super) fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Task, UsageError> {
     let command = arguments.next().ok_or(UsageError::MissingCommand)?;
     let task = match command.to_str() {
-        Some("check") => Task::Check,
+        Some("check") => match arguments.next() {
+            None => Task::Check,
+            Some(argument) if argument == "--a6" => Task::CheckA6,
+            Some(argument) => return Err(UsageError::UnexpectedArgument(argument)),
+        },
         Some("check-workflows") => Task::CheckWorkflows(parse_workflows(&mut arguments)?),
         Some("check-bans") => Task::CheckBans {
             self_test: parse_self_test(&mut arguments)?,
