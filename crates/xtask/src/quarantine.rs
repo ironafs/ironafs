@@ -6,8 +6,19 @@
 //! The typed operations supply no worktree, commit, ref update, or arbitrary
 //! command. The controller provisions the reviewed executable, serializes
 //! access to the store and index, and keeps their files and ancestors outside
-//! candidate write access. On refusal it can discard the scratch index and
-//! unreferenced objects. The accepted tree is an immutable object.
+//! candidate write access. Candidate bytes enter the store only as Git objects.
+//! The controller pins the real Git binary by digest at deployment and owns
+//! its ancestors across the path check and spawn. The macOS /usr/bin/git
+//! launcher is suitable for fixtures only.
+//!
+//! The per-child deadline kills the direct Git process. Fixed plumbing has
+//! transports disabled, empty hooks and no pager or editor, so it should spawn
+//! no helpers. A descendant holding a pipe open could retain a pipe worker.
+//! Process-group or job-object termination needs OS facilities outside safe
+//! std and a separate ADR.
+//!
+//! On refusal the controller can discard the scratch index and unreferenced
+//! objects. The accepted tree is an immutable object.
 
 mod process;
 mod store;
@@ -15,13 +26,16 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-use std::{fmt::Write, path::Path};
+use std::{collections::BTreeSet, fmt::Write, path::Path};
 
 use crate::Error;
 use store::Store;
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const HEADER: usize = 96;
+const MAX_TREE_DEPTH: usize = 64;
+const INDEX_IDENTITY: &str = "scratch index does not reproduce the tree";
+const NONCANONICAL_MODE: &str = "noncanonical git tree mode";
 
 /// A full nonzero lowercase SHA-1 object ID.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,7 +156,15 @@ impl Git {
     /// Refuses missing or inconsistent objects and reads over the byte limit.
     pub(super) fn read_object(&self, id: &Oid, cap: usize) -> Result<Object, Error> {
         let cap = byte_limit(cap)?;
-        let (kind, size) = self.object_info(id)?;
+        self.read_body(id, self.object_info(id)?, cap)
+    }
+
+    fn read_body(
+        &self,
+        id: &Oid,
+        (kind, size): (Kind, usize),
+        cap: usize,
+    ) -> Result<Object, Error> {
         if size > cap {
             return Err(refusal("object exceeds the byte limit"));
         }
@@ -175,11 +197,21 @@ impl Git {
     /// output. Entry IDs identify the links in the tree object. Use
     /// [`Self::verify`] to require a linked object in this store.
     pub(super) fn tree_entries(&self, tree: &Oid, cap: usize) -> Result<Vec<Entry>, Error> {
-        let object = self.read_object(tree, cap)?;
-        if object.kind != Kind::Tree {
+        self.read_tree_entries(tree, cap, NONCANONICAL_MODE)
+    }
+
+    fn read_tree_entries(
+        &self,
+        tree: &Oid,
+        cap: usize,
+        invalid_mode: &'static str,
+    ) -> Result<Vec<Entry>, Error> {
+        let info = self.object_info(tree)?;
+        if info.0 != Kind::Tree {
             return Err(refusal("object has the wrong type"));
         }
-        tree_entries(&object.bytes)
+        let object = self.read_body(tree, info, byte_limit(cap)?)?;
+        tree_entries(&object.bytes, invalid_mode)
     }
 
     /// Writes the scratch index as a tree and verifies its identity.
@@ -188,33 +220,60 @@ impl Git {
     ///
     /// Refuses failed plumbing or an invalid tree identity.
     pub(super) fn write_tree(&self) -> Result<Oid, Error> {
-        let output = self
-            .0
-            .run("git write-tree", &["write-tree"], None, HEADER)?;
+        self.0
+            .with_index_lock(|| self.write_index_tree(&["write-tree"]))
+    }
+
+    fn write_index_tree(&self, args: &[&str]) -> Result<Oid, Error> {
+        let output = self.0.run("git write-tree", args, None, HEADER)?;
         let tree = oid_line(&output)?;
         self.verify(&tree, Kind::Tree)?;
         Ok(tree)
     }
 
-    /// Replaces the scratch index from a tree and checks its resulting identity.
+    /// Replaces the scratch index after bounding recursive entries and depth.
     ///
     /// # Errors
     ///
-    /// Refuses a wrong-role or missing tree, failed plumbing, or an index
-    /// that cannot reproduce the tree. Discard the scratch index on refusal.
-    pub(super) fn read_tree(&self, tree: &Oid) -> Result<Oid, Error> {
-        self.verify(tree, Kind::Tree)?;
-        self.0.run(
-            "git read-tree",
-            &["read-tree", "--no-sparse-checkout", tree.as_str()],
-            None,
-            0,
-        )?;
-        let actual = self.write_tree()?;
-        if actual != *tree {
-            return Err(refusal("scratch index does not reproduce the tree"));
+    /// Refuses a wrong-role or missing tree, budget exhaustion, failed plumbing,
+    /// or an index that cannot reproduce the tree. Discard the index on refusal.
+    pub(super) fn read_tree(&self, tree: &Oid, entry_cap: usize) -> Result<Oid, Error> {
+        self.check_expansion(tree, entry_cap)?;
+        self.0.with_index_lock(|| {
+            self.0.run(
+                "git read-tree",
+                &["read-tree", "--no-sparse-checkout", tree.as_str()],
+                None,
+                0,
+            )?;
+            // read-tree can put the supplied tree ID in the cache even when
+            // rebuilding from the actual index entries would change it.
+            let actual = self.write_index_tree(&["write-tree", "--ignore-cache-tree"])?;
+            if actual != *tree {
+                return Err(refusal(INDEX_IDENTITY));
+            }
+            Ok(actual)
+        })
+    }
+
+    fn check_expansion(&self, root: &Oid, mut remaining: usize) -> Result<(), Error> {
+        let mut pending = vec![(root.clone(), 0)];
+        while let Some((tree, depth)) = pending.pop() {
+            if depth > MAX_TREE_DEPTH {
+                return Err(refusal("recursive git tree exceeds the depth limit"));
+            }
+            // A noncanonical mode cannot reproduce its stored spelling.
+            let entries = self.read_tree_entries(&tree, MAX_BYTES, INDEX_IDENTITY)?;
+            remaining = remaining
+                .checked_sub(entries.len())
+                .ok_or_else(|| refusal("recursive git tree exceeds the entry limit"))?;
+            for entry in entries {
+                if entry.mode == Mode::Directory {
+                    pending.push((entry.id, depth + 1));
+                }
+            }
         }
-        Ok(actual)
+        Ok(())
     }
 
     /// Verifies existence under the full ID and the expected object type.
@@ -298,29 +357,51 @@ fn object_header(header: &[u8], requested: &Oid) -> Result<(Kind, usize), Error>
 
 /// Reads the stored modes. Git's ls-tree can normalize a noncanonical mode
 /// such as 100664 to 100644, hiding a change in the tree bytes.
-fn tree_entries(mut bytes: &[u8]) -> Result<Vec<Entry>, Error> {
+fn tree_entries(mut bytes: &[u8], invalid_mode: &'static str) -> Result<Vec<Entry>, Error> {
     let bad = || Error::UnexpectedOutput("git tree entry");
     let mut entries = Vec::new();
     while !bytes.is_empty() {
         let (mode, rest) = split_at_byte(bytes, b' ').ok_or_else(bad)?;
         let (path, rest) = split_at_byte(rest, 0).ok_or_else(bad)?;
         let (id, remaining) = rest.split_at_checked(20).ok_or_else(bad)?;
-        entries.push(tree_entry(mode, path, id)?);
+        entries.push(tree_entry(mode, path, id, invalid_mode)?);
         bytes = remaining;
+    }
+    let mut names = BTreeSet::new();
+    for entry in &entries {
+        if !names.insert(entry.path.as_slice()) {
+            return Err(refusal("duplicate git tree path component"));
+        }
+    }
+    if !entries.is_sorted_by(|left, right| tree_sort_key(left).lt(tree_sort_key(right))) {
+        return Err(refusal("git tree entries are out of order"));
     }
     Ok(entries)
 }
 
-fn tree_entry(mode: &[u8], path: &[u8], id: &[u8]) -> Result<Entry, Error> {
+fn tree_sort_key(entry: &Entry) -> impl Iterator<Item = u8> + '_ {
+    entry
+        .path
+        .iter()
+        .copied()
+        .chain((entry.mode == Mode::Directory).then_some(b'/'))
+}
+
+fn tree_entry(
+    mode: &[u8],
+    path: &[u8],
+    id: &[u8],
+    invalid_mode: &'static str,
+) -> Result<Entry, Error> {
     let (mode, kind) = match mode {
         b"100644" => (Mode::Regular, Kind::Blob),
         b"100755" => (Mode::Executable, Kind::Blob),
         b"40000" => (Mode::Directory, Kind::Tree),
         b"120000" => (Mode::Symlink, Kind::Blob),
         b"160000" => (Mode::Gitlink, Kind::Commit),
-        _ => return Err(refusal("noncanonical git tree mode")),
+        _ => return Err(refusal(invalid_mode)),
     };
-    if path.is_empty() || path.contains(&b'/') {
+    if matches!(path, b"" | b"." | b"..") || path.contains(&b'/') {
         return Err(refusal("invalid git tree path component"));
     }
     let mut hex = String::with_capacity(40);
