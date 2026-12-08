@@ -85,6 +85,7 @@ fn limited_json_charges_each_role_before_building_the_next_entry() {
         (Role::Handoff, 512, 160, 3),
         (Role::ChatCompletions, 2048, 512, 8),
         (Role::ReadBack, 65_536, 16_384, 16),
+        (Role::Lineage, 8192, 4096, 4),
     ] {
         let at_nodes = format!("[{}0]", "0,".repeat(nodes - 2));
         let at_members = format!("{{{}\"z\":0}}", "\"x\":0,".repeat(members - 1));

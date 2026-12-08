@@ -7,7 +7,7 @@ use super::display;
 use crate::{
     json::{self, Value},
     oid::is_oid,
-    patch_text::{Entry, Operation, name_byte, valid_path, validate_diff_text},
+    patch_text::{Entry, Operation, valid_path, valid_task, validate_diff_text},
 };
 
 /// The checked fields, with strings borrowed from the parsed JSON document.
@@ -50,13 +50,7 @@ pub(super) fn parse<T>(
         return Err(Refusal::Invalid("version"));
     }
     let task = text(&document, "task")?;
-    if task.len() > 64
-        || !task
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        || !task.bytes().all(name_byte)
-    {
+    if !valid_task(task) {
         return Err(Refusal::Invalid("task"));
     }
     let base_tree = text(&document, "base_tree")?;

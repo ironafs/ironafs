@@ -10,7 +10,7 @@ use std::io::Read;
 
 use super::handoff;
 use super::{Attempt, Digest, Excerpt, Hold, Observation, Origin, Reason, Role, display};
-pub(crate) use crate::patch_text::{Entry, Operation, valid_path};
+pub(crate) use crate::patch_text::{Entry, Operation, valid_path, valid_task};
 
 /// Handoff bound to the outstanding request, with the decoded diff intact.
 pub(crate) struct Handoff<'a> {

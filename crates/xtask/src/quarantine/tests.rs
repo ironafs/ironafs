@@ -374,6 +374,8 @@ fn quarantine_refuses_alternates_hooks_and_attributes() {
             "objects/info/http-alternates",
             "alternate objects are forbidden",
         ),
+        ("shallow", "shallow history is forbidden"),
+        ("info/grafts", "grafted history is forbidden"),
         ("hooks/post-index-change", "hooks directory is not empty"),
         ("info/attributes", "repository attributes are forbidden"),
         ("config.worktree", "worktree configuration is forbidden"),
@@ -383,6 +385,25 @@ fn quarantine_refuses_alternates_hooks_and_attributes() {
         fixture.refuse(diagnostic, || store.write_tree());
         fs::remove_file(path).unwrap();
     }
+}
+
+#[test]
+fn quarantine_reads_original_object_with_replacement_ref_present() {
+    let fixture = Fixture::new("original-object");
+    let store = fixture.store();
+    let original = store.hash_blob(PUBLIC).unwrap();
+    let replacement = store.hash_blob(FRESH).unwrap();
+    let refs = fixture.repo().join("refs/replace");
+    fs::create_dir_all(&refs).unwrap();
+    fs::write(
+        refs.join(original.as_str()),
+        format!("{}\n", replacement.as_str()),
+    )
+    .unwrap();
+    assert_eq!(
+        store.read_object(&original, PUBLIC.len()).unwrap().bytes,
+        PUBLIC
+    );
 }
 
 #[test]

@@ -79,6 +79,7 @@ pub(crate) enum Role {
     )]
     ChatCompletions,
     ReadBack,
+    Lineage,
 }
 
 impl Role {
@@ -86,6 +87,7 @@ impl Role {
     pub(crate) const fn byte_cap(self) -> usize {
         match self {
             Self::Handoff | Self::ReadBack => 2 * 1024 * 1024,
+            Self::Lineage => 256 * 1024,
             Self::ChatCompletions => 8 * 1024 * 1024,
         }
     }
@@ -140,6 +142,7 @@ pub(crate) fn parse_limited_traced(
         Role::Handoff => (512, 160, 3),
         Role::ChatCompletions => (2048, 512, 8),
         Role::ReadBack => (65_536, 16_384, 16),
+        Role::Lineage => (8192, 4096, 4),
     };
     if bytes.len() > cap {
         return Err(ParseError {

@@ -45,6 +45,16 @@ pub(crate) fn validate_diff_text(diff: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Checks a controller task identifier shared by handoff and lineage records.
+pub(crate) fn valid_task(task: &str) -> bool {
+    task.len() <= 64
+        && task
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && task.bytes().all(name_byte)
+}
+
 /// Whether an ASCII byte can occur in a name.
 pub(crate) fn name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
