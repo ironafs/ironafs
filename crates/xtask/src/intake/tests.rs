@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use super::*;
 
-pub(super) const ORIGIN: Origin<'static> = Origin {
+pub(crate) const ORIGIN: Origin<'static> = Origin {
     role: Role::HostedLog,
     source: "fixture",
     repo: "owner/repository",
@@ -17,11 +17,11 @@ pub(super) const ORIGIN: Origin<'static> = Origin {
     job: 3,
     step: "check",
 };
-pub(super) fn digest(bytes: &[u8]) -> Digest {
-    Digest::for_test(digest_bytes(bytes))
+pub(crate) fn digest(bytes: &[u8]) -> Digest {
+    Digest::from_bytes(digest_bytes(bytes))
 }
 
-fn digest_bytes(bytes: &[u8]) -> [u8; 32] {
+pub(crate) fn digest_bytes(bytes: &[u8]) -> [u8; 32] {
     // A deterministic provider double. The tests check the slice and its label.
     let mut output = [0; 32];
     output[..8].copy_from_slice(&(bytes.len() as u64).to_be_bytes());
@@ -503,7 +503,7 @@ fn sha256_provider_receives_remaining_attempt_budget() {
 #[test]
 fn capture_uses_one_sample_for_stop_and_pre_hash_deadline() {
     let elapsed = Rc::new(Cell::new(Duration::ZERO));
-    let clock = Clock::Sampled(Box::new({
+    let clock = Clock::Sampled(Rc::new({
         let elapsed = Rc::clone(&elapsed);
         move || {
             let sampled = elapsed.get();

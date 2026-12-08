@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{Command, Error, cell::read_capped};
+use crate::{Command, Error, cell::read_capped, intake::Clock};
 
 use super::refusal;
 
@@ -37,10 +37,12 @@ pub(super) fn run(
     operation: &'static str,
     input: Option<Vec<u8>>,
     stdout_cap: usize,
+    attempt: Option<&Clock>,
 ) -> Result<Vec<u8>, Error> {
     let started = clock();
     run_until(command, operation, input, stdout_cap, || {
-        DEADLINE.saturating_sub(clock().saturating_duration_since(started))
+        let child = DEADLINE.saturating_sub(clock().saturating_duration_since(started));
+        attempt.map_or(child, |attempt| child.min(attempt.remaining()))
     })
 }
 
@@ -51,6 +53,9 @@ pub(super) fn run_until(
     stdout_cap: usize,
     remaining: impl Fn() -> Duration,
 ) -> Result<Vec<u8>, Error> {
+    if remaining().is_zero() {
+        return Err(refusal("git operation exceeded its wall time limit"));
+    }
     let mut child = command
         .stdin(if input.is_some() {
             Stdio::piped()

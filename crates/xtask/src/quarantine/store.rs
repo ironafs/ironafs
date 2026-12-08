@@ -10,13 +10,13 @@ use std::fs::{self, File, Metadata};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::{Command, Error, cell::read_capped};
+use crate::{Command, Error, cell::read_capped, intake::Clock};
 
 const SEPARATE: &str = "repository, scratch index and empty inputs must be separate";
 
 use super::{process, refusal};
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Store {
     executable: PathBuf,
     repo: PathBuf,
@@ -24,6 +24,7 @@ pub(super) struct Store {
     index_lock: PathBuf,
     global: PathBuf,
     home: PathBuf,
+    pub(super) clock: Option<Clock>,
 }
 
 impl Store {
@@ -73,6 +74,7 @@ impl Store {
             index_lock,
             global,
             home,
+            clock: None,
         };
         store.preflight()?;
         Ok(store)
@@ -87,7 +89,13 @@ impl Store {
         cap: usize,
     ) -> Result<Vec<u8>, Error> {
         self.preflight()?;
-        process::run(self.command().args(args), operation, input, cap)
+        process::run(
+            self.command().args(args),
+            operation,
+            input,
+            cap,
+            self.clock.as_ref(),
+        )
     }
 
     /// Cleans a lock left by a failed index operation under controller serialization.

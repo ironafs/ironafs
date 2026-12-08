@@ -130,6 +130,30 @@ impl Git {
         Ok(Self(Store::open(executable, repo, index, global, home)?))
     }
 
+    /// Keeps the same store and index, with all children sharing an attempt clock.
+    pub(super) fn during(&self, clock: &crate::intake::Clock) -> Self {
+        let mut store = self.0.clone();
+        store.clock = Some(clock.clone());
+        Self(store)
+    }
+
+    /// Applies fully parsed bytes to the controller-serialized scratch index.
+    ///
+    /// # Errors
+    ///
+    /// Refuses failed or timed-out plumbing. Discard the scratch index on refusal.
+    pub(super) fn apply_patch(&self, patch: &crate::patch::Patch<'_>) -> Result<Oid, Error> {
+        self.0.with_index_lock(|| {
+            self.0.run(
+                "git apply",
+                &["apply", "--cached", "--whitespace=nowarn", "-"],
+                Some(patch.bytes().to_vec()),
+                0,
+            )?;
+            self.write_index_tree(&["write-tree", "--ignore-cache-tree"])
+        })
+    }
+
     /// Writes bytes as a regular Git blob, with no path or conversion.
     ///
     /// # Errors

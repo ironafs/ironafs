@@ -4,6 +4,11 @@
 //! The `cargo xtask` entry point and its diagnostic and exit-status handling.
 
 mod abi;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "internal patch admission for the controller")
+)]
+mod admission;
 mod args;
 mod bans;
 mod cell;

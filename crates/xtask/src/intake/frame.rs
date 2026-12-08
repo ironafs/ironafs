@@ -4,7 +4,7 @@
 //! Schema and literal path validation for the handoff frame.
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::io::Read;
 

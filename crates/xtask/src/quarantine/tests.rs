@@ -474,11 +474,12 @@ fn quarantine_refuses_parent_alternates_stderr_overflow_and_timeout() {
     );
     assert_eq!(fixture.accepted(), before, "accepted tree and refs");
     fixture.refuse("git stderr exceeds the byte limit", || {
-        super::process::run(&mut probe, "test quarantine stderr", None, 4096)
+        super::process::run(&mut probe, "test quarantine stderr", None, 4096, None)
     });
     fixture.refuse("git operation exceeded its wall time limit", || {
+        let budget = std::cell::Cell::new(std::time::Duration::from_secs(1));
         super::process::run_until(&mut probe, "test quarantine deadline", None, 4096, || {
-            std::time::Duration::ZERO
+            budget.replace(std::time::Duration::ZERO)
         })
     });
 }

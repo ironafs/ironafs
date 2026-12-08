@@ -14,7 +14,7 @@ mod digest;
 mod display;
 pub(crate) mod frame;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::io::{self, Read};
 use std::time::{Duration, Instant};
@@ -114,12 +114,20 @@ pub(crate) struct ReadBackBudget {
     bytes: usize,
 }
 
-enum Clock {
+/// The attempt's remaining wall-clock budget, shared with subprocesses.
+#[derive(Clone)]
+pub(crate) enum Clock {
     Monotonic(Instant),
     #[cfg(test)]
     Elapsed(std::rc::Rc<std::cell::Cell<Duration>>),
     #[cfg(test)]
-    Sampled(Box<dyn Fn() -> Duration>),
+    Sampled(std::rc::Rc<dyn Fn() -> Duration>),
+}
+
+impl std::fmt::Debug for Clock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Clock").finish_non_exhaustive()
+    }
 }
 
 impl Clock {
@@ -127,7 +135,7 @@ impl Clock {
         clippy::disallowed_methods,
         reason = "rule 7: this is the monotonic sampling seam for intake"
     )]
-    fn remaining(&self) -> Duration {
+    pub(crate) fn remaining(&self) -> Duration {
         let elapsed = match self {
             Self::Monotonic(start) => start.elapsed(),
             #[cfg(test)]
@@ -181,11 +189,24 @@ impl<'a> Attempt<'a> {
     }
 
     #[cfg(test)]
-    fn with_elapsed(
+    pub(crate) fn with_elapsed(
         sha256: &'a Provider<'a>,
         elapsed: std::rc::Rc<std::cell::Cell<Duration>>,
     ) -> Self {
         Self::with_clock(sha256, Clock::Elapsed(elapsed))
+    }
+
+    /// Borrows the same clock that bounds capture and validation.
+    pub(crate) fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
+    /// Measures trusted policy data within the remaining attempt budget.
+    pub(crate) fn measure(&self, bytes: &[u8]) -> Result<Digest, Reason> {
+        self.check_deadline()?;
+        let result = Digest::measure(self.sha256, bytes, self.clock.remaining());
+        self.check_deadline()?;
+        result.map_err(|error| Reason::Hash(error.kind()))
     }
 
     /// Reads a decoded stream with its independently supplied identity.

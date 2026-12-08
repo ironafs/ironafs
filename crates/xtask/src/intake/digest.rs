@@ -18,7 +18,7 @@ impl Digest {
         bytes: &[u8],
         remaining: Duration,
     ) -> io::Result<Self> {
-        provider(bytes, remaining).map(Self)
+        provider(bytes, remaining).map(Self::from_bytes)
     }
 
     /// Borrows the measured SHA-256 bytes.
@@ -26,8 +26,8 @@ impl Digest {
         &self.0
     }
 
-    #[cfg(test)]
-    pub(super) const fn for_test(bytes: [u8; 32]) -> Self {
+    /// Imports a pinned SHA-256 value for comparison with a measurement.
+    pub(crate) const fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 }

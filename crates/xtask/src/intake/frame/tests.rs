@@ -23,7 +23,7 @@ const FRAME: Origin<'static> = Origin {
     ..ORIGIN
 };
 
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     let mut output = String::from("\"");
     for character in text.chars() {
         match character {
