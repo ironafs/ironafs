@@ -2,23 +2,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Bounded intake of controller-acquired evidence.
+//!
+//! Production must supply a SHA-256 provider whose executable or implementation
+//! the controller pins. The provider receives the remaining attempt budget
+//! and may decline if it cannot finish within that budget. At zero budget,
+//! only a captured cap witness is offered for measurement.
+//! Intake checks time between bounded reads. The controller must give any
+//! single blocking read a timeout or a cancellation path.
 
+mod digest;
 mod display;
 pub(crate) mod frame;
 #[cfg(test)]
 mod tests;
 
 use std::io::{self, Read};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::{
-    cell::{Digest, read_prefix},
-    json,
-};
+use crate::{cell::read_prefix, json};
 
+pub(crate) use digest::Digest;
+use digest::Provider;
 use display::Excerpt;
 
 const MIB: usize = 1024 * 1024;
+const TOTAL_BYTES: usize = 8 * MIB;
+const READ_CHUNK: usize = 8192;
 const EXTENT_BYTES: usize = 65_536;
 const ATTEMPT_LIMIT: Duration = Duration::from_secs(120);
 
@@ -64,6 +73,8 @@ pub(crate) struct Origin<'a> {
 pub(crate) enum Fingerprint {
     Full(Digest),
     Prefix(Digest),
+    /// The cap witness was read, and the budgeted provider failed to hash it.
+    UnhashedPrefix,
 }
 
 /// The measured byte count, a lower bound for a prefix.
@@ -103,33 +114,82 @@ pub(crate) struct ReadBackBudget {
     bytes: usize,
 }
 
-/// An attempt shares the hosted log budget and the controller's deadline.
-/// The SHA-256 provider hashes the exact supplied slice in the trusted venue.
+enum Clock {
+    Monotonic(Instant),
+    #[cfg(test)]
+    Elapsed(std::rc::Rc<std::cell::Cell<Duration>>),
+}
+
+impl Clock {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "rule 7: this is the monotonic sampling seam for intake"
+    )]
+    fn remaining(&self) -> Duration {
+        let elapsed = match self {
+            Self::Monotonic(start) => start.elapsed(),
+            #[cfg(test)]
+            Self::Elapsed(elapsed) => elapsed.get(),
+        };
+        ATTEMPT_LIMIT.saturating_sub(elapsed)
+    }
+}
+
+/// Checks the clock before every bounded read. The outer cap reader retains
+/// a cap+1 witness even when that last read consumes the remaining budget.
+struct TimedReader<'a, R> {
+    clock: &'a Clock,
+    reader: R,
+}
+
+impl<R: Read> Read for TimedReader<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.clock.remaining().is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let limit = out.len().min(READ_CHUNK);
+        let chunk = out.get_mut(..limit).ok_or(io::ErrorKind::InvalidInput)?;
+        self.reader.read(chunk)
+    }
+}
+
+/// An attempt shares the hosted and artifact budgets and the controller's deadline.
 pub(crate) struct Attempt<'a> {
-    sha256: &'a dyn Fn(&[u8]) -> io::Result<Digest>,
-    elapsed: &'a dyn Fn() -> Duration,
+    sha256: &'a Provider<'a>,
+    clock: Clock,
     hosted_bytes: usize,
+    artifact_bytes: usize,
 }
 
 impl<'a> Attempt<'a> {
-    /// Starts intake with a trusted digest provider and a clock reporting
-    /// elapsed time since the controller started the admission attempt.
-    pub(crate) fn new(
-        sha256: &'a dyn Fn(&[u8]) -> io::Result<Digest>,
-        elapsed: &'a dyn Fn() -> Duration,
-    ) -> Self {
+    /// Uses the monotonic start of admission and the pinned SHA-256 provider.
+    pub(crate) const fn new(sha256: &'a Provider<'a>, started: Instant) -> Self {
+        Self::with_clock(sha256, Clock::Monotonic(started))
+    }
+
+    const fn with_clock(sha256: &'a Provider<'a>, clock: Clock) -> Self {
         Self {
             sha256,
-            elapsed,
+            clock,
             hosted_bytes: 0,
+            artifact_bytes: 0,
         }
+    }
+
+    #[cfg(test)]
+    fn with_elapsed(
+        sha256: &'a Provider<'a>,
+        elapsed: std::rc::Rc<std::cell::Cell<Duration>>,
+    ) -> Self {
+        Self::with_clock(sha256, Clock::Elapsed(elapsed))
     }
 
     /// Reads a decoded stream with its independently supplied identity.
     /// The controller supplies a deadline-aware reader and digest provider.
     /// The reader reports incomplete transport as an error, and EOF only
     /// after the full decoded input.
-    /// `stop` cancels acquisition at cap+1 or an already elapsed deadline.
+    /// `stop` cancels acquisition on a missing read-back budget, read
+    /// failure, cap+1 witness, or deadline reached during capture.
     ///
     /// # Errors
     ///
@@ -143,24 +203,48 @@ impl<'a> Attempt<'a> {
         stop: impl FnOnce(),
         operation: Option<&mut ReadBackBudget>,
     ) -> Result<Evidence<'b>, Box<Hold<'b>>> {
-        let budget = match (expected.role, origin.role) {
-            (_, Role::UnexpectedArtifact) | (Role::HostedLog, _) => Some(&mut self.hosted_bytes),
-            (Role::ReadBack, _) => Some(
-                &mut operation
-                    .ok_or_else(|| {
-                        Box::new(Hold {
-                            origin,
-                            reason: Reason::ReadBackBudget,
-                            observed: None,
-                        })
-                    })?
-                    .bytes,
-            ),
+        let cap = origin.role.cap().min(expected.role.cap());
+        if origin.role == Role::UnexpectedArtifact {
+            let hold = match Self::capture(
+                self.sha256,
+                &self.clock,
+                origin,
+                reader,
+                stop,
+                cap,
+                Some(&mut self.artifact_bytes),
+            ) {
+                Ok((_, observed)) => Box::new(Hold {
+                    origin,
+                    reason: Reason::Artifact,
+                    observed: Some(observed),
+                }),
+                Err(mut hold) => {
+                    if hold.reason == Reason::ByteLimit {
+                        hold.reason = Reason::Artifact;
+                    }
+                    hold
+                }
+            };
+            return Err(hold);
+        }
+        let budget = match expected.role {
+            Role::HostedLog => Some(&mut self.hosted_bytes),
+            Role::ReadBack => {
+                let Some(operation) = operation else {
+                    stop();
+                    return Err(Box::new(Hold {
+                        origin,
+                        reason: Reason::ReadBackBudget,
+                        observed: None,
+                    }));
+                };
+                Some(&mut operation.bytes)
+            }
             _ => None,
         };
-        let cap = origin.role.cap().min(expected.role.cap());
         let (bytes, observed) =
-            Self::capture(self.sha256, self.elapsed, origin, reader, stop, cap, budget)?;
+            Self::capture(self.sha256, &self.clock, origin, reader, stop, cap, budget)?;
         let hold = |reason| {
             Box::new(Hold {
                 origin,
@@ -168,9 +252,6 @@ impl<'a> Attempt<'a> {
                 observed: Some(observed),
             })
         };
-        if origin.role == Role::UnexpectedArtifact {
-            return Err(hold(Reason::Artifact));
-        }
         if origin != expected || origin.role == Role::Handoff {
             return Err(hold(Reason::Identity));
         }
@@ -201,7 +282,7 @@ impl<'a> Attempt<'a> {
     }
 
     fn check_deadline(&self) -> Result<(), Reason> {
-        if (self.elapsed)() >= ATTEMPT_LIMIT {
+        if self.clock.remaining().is_zero() {
             Err(Reason::Deadline)
         } else {
             Ok(())
@@ -210,8 +291,8 @@ impl<'a> Attempt<'a> {
 
     /// Preserves the cap+1 byte through hashing. Nothing reads beyond it.
     fn capture<'b>(
-        sha256: &dyn Fn(&[u8]) -> io::Result<Digest>,
-        elapsed: &dyn Fn() -> Duration,
+        sha256: &Provider<'_>,
+        clock: &Clock,
         origin: Origin<'b>,
         reader: impl Read,
         stop: impl FnOnce(),
@@ -225,47 +306,61 @@ impl<'a> Attempt<'a> {
                 observed,
             })
         };
-        if elapsed() >= ATTEMPT_LIMIT {
-            stop();
-            return Err(hold(Reason::Deadline, None));
-        }
         if let Some(used) = budget.as_deref() {
-            cap = cap.min((8 * MIB) - *used);
+            cap = cap.min(TOTAL_BYTES - *used);
         }
-        let bytes = read_prefix(reader, cap).map_err(|error| {
-            let reason = if elapsed() >= ATTEMPT_LIMIT {
-                Reason::Deadline
-            } else {
-                Reason::Read(error.kind())
-            };
-            hold(reason, None)
-        })?;
+        let bytes = match read_prefix(TimedReader { clock, reader }, cap) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                stop();
+                let reason = if clock.remaining().is_zero() {
+                    Reason::Deadline
+                } else {
+                    Reason::Read(error.kind())
+                };
+                return Err(hold(reason, None));
+            }
+        };
         let over = bytes.len() > cap;
-        if over {
+        if over || clock.remaining().is_zero() {
             stop();
         }
         if let Some(used) = budget {
-            // The counter clamps at exhaustion even if an over-cap prefix
-            // included the witness byte.
-            *used += bytes.len().min((8 * MIB) - *used);
+            // The counter clamps at exhaustion even when the prefix includes
+            // the extra witness byte.
+            *used += bytes.len().min(TOTAL_BYTES - *used);
         }
-        if elapsed() >= ATTEMPT_LIMIT {
+        let remaining = clock.remaining();
+        if !over && remaining.is_zero() {
             return Err(hold(Reason::Deadline, None));
         }
-        let digest = sha256(&bytes).map_err(|error| hold(Reason::Hash(error.kind()), None))?;
+        // Preserve a captured witness even at expiry. A provider that cannot
+        // hash within the remaining budget can decline the measurement.
+        let fingerprint = match Digest::measure(sha256, &bytes, remaining) {
+            Ok(digest) if over => Fingerprint::Prefix(digest),
+            Ok(digest) => Fingerprint::Full(digest),
+            Err(error) => {
+                let observed = over.then_some(Observation {
+                    bytes: bytes.len(),
+                    fingerprint: Fingerprint::UnhashedPrefix,
+                });
+                let reason = if clock.remaining().is_zero() {
+                    Reason::Deadline
+                } else {
+                    Reason::Hash(error.kind())
+                };
+                return Err(hold(reason, observed));
+            }
+        };
         let observed = Observation {
             bytes: bytes.len(),
-            fingerprint: if over {
-                Fingerprint::Prefix(digest)
-            } else {
-                Fingerprint::Full(digest)
-            },
+            fingerprint,
         };
+        if clock.remaining().is_zero() {
+            return Err(hold(Reason::Deadline, Some(observed)));
+        }
         if over {
             return Err(hold(Reason::ByteLimit, Some(observed)));
-        }
-        if elapsed() >= ATTEMPT_LIMIT {
-            return Err(hold(Reason::Deadline, Some(observed)));
         }
         Ok((bytes, observed))
     }

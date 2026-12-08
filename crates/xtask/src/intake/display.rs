@@ -63,7 +63,7 @@ fn token(input: &str) -> Option<(Cow<'_, str>, &str)> {
 
 // Unicode 17.0 General_Category Cf (including Bidi_Control), Zl and Zp.
 // https://www.unicode.org/Public/17.0.0/ucd/extracted/DerivedGeneralCategory.txt
-fn format_or_separator(ch: char) -> bool {
+pub(super) fn format_or_separator(ch: char) -> bool {
     matches!(u32::from(ch),
         0x00AD | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891 |
         0x08E2 | 0x180E | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x2064 |

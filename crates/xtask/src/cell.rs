@@ -12,7 +12,6 @@
 mod archive;
 mod ca;
 mod definition;
-pub(crate) use definition::Digest;
 mod index;
 #[cfg_attr(
     not(test),

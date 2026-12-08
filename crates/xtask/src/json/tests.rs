@@ -141,3 +141,37 @@ fn limited_json_preserves_seeded_values_and_rejects_trailers() {
         },
     );
 }
+
+#[test]
+fn limited_json_checks_role_byte_cap_before_decoding() {
+    use super::{Role, parse_limited};
+    for (role, cap) in [
+        (Role::Handoff, 2 << 20),
+        (Role::ReadBack, 2 << 20),
+        (Role::ChatCompletions, 8 << 20),
+    ] {
+        let mut wire = vec![b' '; cap];
+        wire[0] = b'0';
+        assert_eq!(parse_limited(&wire, role), Ok(Value::Number("0".into())));
+        wire.push(0xff);
+        assert_eq!(
+            parse_limited(&wire, role),
+            Err(ParseError {
+                offset: cap,
+                reason: "document byte limit"
+            })
+        );
+    }
+}
+
+#[test]
+fn exact_keys_cannot_count_duplicates_as_missing_members() {
+    let parsed = parse(r#"{"op":"add","op":"delete"}"#).unwrap();
+    assert!(matches!(
+        super::unique_members(&parsed),
+        Err(super::ObjectError::Duplicate)
+    ));
+    let parsed = parse(r#"{"op":"add","path":"a"}"#).unwrap();
+    let members = super::unique_members(&parsed).ok().unwrap();
+    assert!(super::exact_keys(&members, &["op", "path"]));
+}

@@ -66,9 +66,24 @@ impl<'a> Handoff<'a> {
         (self.diff.as_bytes(), self.diff_digest)
     }
 
-    /// Borrows the inventory and departure report. They grant no permission.
-    pub(crate) fn declarations(&self) -> (&[Entry], &[String]) {
+    /// Borrows literal inventory for patch reconciliation and the original
+    /// departure strings for controller custody. Seat display uses excerpts.
+    pub(crate) fn controller_declarations(&self) -> (&[Entry], &[String]) {
         (&self.inventory, &self.departures)
+    }
+
+    /// Renders one path excerpt per inventory entry, with its operation.
+    pub(crate) fn inventory_excerpts(&self) -> impl Iterator<Item = (Operation, Excerpt)> + '_ {
+        self.inventory
+            .iter()
+            .map(|entry| (entry.op, display::chunk(&mut entry.path.as_str())))
+    }
+
+    /// Renders one plain-text excerpt per departure, in frame order.
+    pub(crate) fn departure_excerpts(&self) -> impl Iterator<Item = Excerpt> + '_ {
+        self.departures
+            .iter()
+            .map(|line| display::chunk(&mut line.as_str()))
     }
 
     /// Renders every part of the diff in order. Seat delivery requires all
@@ -97,7 +112,7 @@ impl<'a> Handoff<'a> {
 }
 
 impl Attempt<'_> {
-    /// Reads a handoff and binds its task and base tree to the outstanding
+    /// Binds acquisition identity, task and base tree to the outstanding
     /// request. The controller provides the origin and owns the deadline.
     ///
     /// # Errors
@@ -105,6 +120,7 @@ impl Attempt<'_> {
     /// Returns a hold for malformed, mismatched, incomplete or over-limit input.
     pub(crate) fn handoff<'a>(
         &self,
+        expected_origin: Origin<'a>,
         origin: Origin<'a>,
         expected: (&str, &str),
         reader: impl Read,
@@ -112,11 +128,11 @@ impl Attempt<'_> {
     ) -> Result<Handoff<'a>, Box<Hold<'a>>> {
         let (bytes, frame) = Self::capture(
             self.sha256,
-            self.elapsed,
+            &self.clock,
             origin,
             reader,
             stop,
-            Role::Handoff.cap(),
+            origin.role.cap().min(Role::Handoff.cap()),
             None,
         )?;
         let hold = |reason| {
@@ -126,7 +142,7 @@ impl Attempt<'_> {
                 observed: Some(frame),
             })
         };
-        if origin.role != Role::Handoff {
+        if origin != expected_origin || origin.role != Role::Handoff {
             return Err(hold(Reason::Identity));
         }
         let document =
@@ -164,9 +180,12 @@ impl Attempt<'_> {
         validate_diff_text(diff).map_err(hold)?;
         let inventory = inventory(&document).map_err(hold)?;
         let departures = departures(&document).map_err(hold)?;
-        self.check_deadline().map_err(hold)?;
-        let diff_digest =
-            (self.sha256)(diff.as_bytes()).map_err(|error| hold(Reason::Hash(error.kind())))?;
+        let remaining = self.clock.remaining();
+        if remaining.is_zero() {
+            return Err(hold(Reason::Deadline));
+        }
+        let diff_digest = Digest::measure(self.sha256, diff.as_bytes(), remaining)
+            .map_err(|error| hold(Reason::Hash(error.kind())))?;
         self.check_deadline().map_err(hold)?;
         Ok(Handoff {
             origin,
@@ -182,7 +201,7 @@ impl Attempt<'_> {
 }
 
 fn exact(value: &Value, keys: &[&str], field: &'static str) -> Result<(), Reason> {
-    if json::unique_members(value).is_ok_and(|members| json::exact_keys(members, keys)) {
+    if json::unique_members(value).is_ok_and(|members| json::exact_keys(&members, keys)) {
         Ok(())
     } else {
         Err(Reason::Invalid(field))
@@ -200,12 +219,17 @@ fn validate_diff_text(diff: &str) -> Result<(), Reason> {
     if diff.is_empty() || diff.len() > 512 * 1024 {
         return Err(Reason::Invalid("diff bytes"));
     }
+    let mut hunks = 0;
     for (index, line) in diff.split_terminator('\n').enumerate() {
         if index >= 32_768 {
             return Err(Reason::Invalid("diff lines"));
         }
         if line.len() > 8192 {
             return Err(Reason::Invalid("diff line bytes"));
+        }
+        hunks += usize::from(line.starts_with("@@ "));
+        if hunks > 1024 {
+            return Err(Reason::Invalid("diff hunks"));
         }
         if line.chars().any(forbidden_text) {
             return Err(Reason::Invalid("diff characters"));
@@ -295,8 +319,9 @@ fn departures(document: &Value) -> Result<Vec<String>, Reason> {
                 .as_str()
                 .filter(|line| {
                     (1..=512).contains(&line.len())
-                        && !line.contains('\n')
-                        && !line.chars().any(forbidden_text)
+                        && !line
+                            .chars()
+                            .any(|ch| ch.is_control() || display::format_or_separator(ch))
                 })
                 .ok_or(Reason::Invalid("departure text"))?;
             remaining = remaining

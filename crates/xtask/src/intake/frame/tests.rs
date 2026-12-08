@@ -45,7 +45,7 @@ fn frame(diff: &str, entries: &str, departures: &str) -> String {
 const ENTRY: &str = r#"{"op":"modify","path":"src/a.rs"}"#;
 
 fn handoff(raw: &[u8]) -> Result<Handoff<'static>, Box<Hold<'static>>> {
-    attempt().handoff(FRAME, ("job-1", TREE), raw, || ())
+    attempt().handoff(FRAME, FRAME, ("job-1", TREE), raw, || ())
 }
 
 #[track_caller]
@@ -175,7 +175,7 @@ fn frame_caps_decoded_diff_inventory_and_departures() {
         .concat()
         .join(",");
     let accepted = handoff(frame("x", &entries, &notes).as_bytes()).unwrap();
-    let (inventory, departures) = accepted.declarations();
+    let (inventory, departures) = accepted.controller_declarations();
     assert_eq!(inventory.len(), 64);
     assert_eq!(inventory.first().unwrap().op, Operation::Add);
     assert_eq!(departures.len(), 32);
@@ -221,11 +221,9 @@ fn frame_caps_decoded_diff_inventory_and_departures() {
             Reason::Invalid("departure text"),
         );
     }
-    assert_eq!(
-        handoff(frame("x", ENTRY, &quote("a\tb")).as_bytes())
-            .unwrap()
-            .departures,
-        ["a\tb"]
+    refuses(
+        frame("x", ENTRY, &quote("a\tb")),
+        Reason::Invalid("departure text"),
     );
 }
 
@@ -297,7 +295,7 @@ fn frame_requires_ordered_unique_inventory_and_portable_literal_paths() {
 
 #[test]
 fn diff_excerpts_cover_every_chunk_with_full_diff_metadata() {
-    let diff = "\t".repeat(8192) + "\n" + &"é://WwW.\u{e0001}\n".repeat(501);
+    let diff = "x\n".to_owned() + &"\t".repeat(8192) + "\n" + &"é://WwW.\u{e0001}\n".repeat(501);
     let accepted = handoff(frame(&diff, ENTRY, "").as_bytes()).unwrap();
     let parts = accepted.diff_excerpts();
     assert!(parts.len() >= 3);
@@ -308,14 +306,17 @@ fn diff_excerpts_cover_every_chunk_with_full_diff_metadata() {
         assert_eq!(part.part, index + 1);
         assert_eq!(part.total, parts.len());
         assert_eq!(part.bytes, diff.len());
-        assert_eq!(part.lines, 502);
+        assert_eq!(part.lines, 503);
         assert_eq!(part.digest, digest(diff.as_bytes()));
         assert!(!chunk.ends_with("\\u{"));
         text.push_str(chunk);
     }
     assert_eq!(
         text,
-        r"\u{0009}".repeat(8192) + "\n" + &"é[:]//WwW[.]\\u{E0001}\n".repeat(501)
+        "x\n".to_owned()
+            + &r"\u{0009}".repeat(8192)
+            + "\n"
+            + &"é[:]//WwW[.]\\u{E0001}\n".repeat(501)
     );
 }
 
@@ -332,5 +333,127 @@ fn frame_preserves_seeded_decoded_bytes_and_refuses_a_second_document() {
             assert_eq!(handoff(raw.as_bytes()).unwrap().diff, *diff);
             refuses(format!("{raw} null"), Reason::Json);
         },
+    );
+}
+
+#[test]
+fn departures_refuse_control_and_format_characters() {
+    let raw = r#"{"version":1,"task":"job-1","base_tree":"0123456789abcdef0123456789abcdef01234567","diff":"+x\n","inventory":[{"op":"add","path":"www.evil.invalid"}],"departures":["\tsee https://evil.invalid and www.evil.invalid\u200b\u00ad\ufeff\udb40\udc41"]}"#;
+    refuses(raw, Reason::Invalid("departure text"));
+    for character in [
+        '\t',
+        '\u{200b}',
+        '\u{ad}',
+        '\u{feff}',
+        '\u{e0041}',
+        '\u{2028}',
+        '\u{2029}',
+    ] {
+        refuses(
+            frame("+x\n", ENTRY, &quote(&format!("see{character}"))),
+            Reason::Invalid("departure text"),
+        );
+    }
+}
+
+#[test]
+fn declarations_have_inert_path_and_departure_displays() {
+    let raw = frame(
+        "+x\n",
+        r#"{"op":"add","path":"www.evil.invalid"}"#,
+        &quote("https://evil.invalid and www.evil.invalid"),
+    );
+    let accepted = handoff(raw.as_bytes()).unwrap();
+    let (op, path) = accepted.inventory_excerpts().next().unwrap();
+    assert_eq!(op, Operation::Add);
+    assert_eq!(path.as_plain_text(), "www[.]evil.invalid");
+    let note = accepted.departure_excerpts().next().unwrap();
+    assert_eq!(
+        note.as_plain_text(),
+        "https[:]//evil.invalid and www[.]evil.invalid"
+    );
+    let (entries, departures) = accepted.controller_declarations();
+    assert_eq!(entries.first().unwrap().path, "www.evil.invalid");
+    assert_eq!(
+        departures.first().unwrap(),
+        "https://evil.invalid and www.evil.invalid"
+    );
+}
+
+#[test]
+fn handoff_refuses_json_limits_at_intake_boundary() {
+    crate::intake::tests::json_limits(512, 160, 3, |wire, refused| {
+        let reason = if refused {
+            Reason::Json
+        } else {
+            Reason::Invalid("frame members")
+        };
+        refuses(wire, reason);
+    });
+}
+
+#[test]
+fn handoff_refuses_every_mismatched_origin_field() {
+    let raw = frame("+x\n", ENTRY, "");
+    for origin in [
+        Origin {
+            source: "other",
+            ..FRAME
+        },
+        Origin {
+            repo: "other",
+            ..FRAME
+        },
+        Origin { run: 2, ..FRAME },
+        Origin {
+            attempt: 1,
+            ..FRAME
+        },
+        Origin { job: 4, ..FRAME },
+        Origin {
+            step: "other",
+            ..FRAME
+        },
+    ] {
+        let hold = attempt()
+            .handoff(FRAME, origin, ("job-1", TREE), raw.as_bytes(), || ())
+            .err()
+            .expect("mismatched handoff released");
+        assert_eq!(hold.reason, Reason::Identity);
+        assert_eq!(hold.origin, origin);
+        assert_eq!(
+            hold.observed.unwrap().fingerprint,
+            Fingerprint::Full(digest(raw.as_bytes()))
+        );
+    }
+}
+
+#[test]
+fn handoff_wrong_role_keeps_the_smaller_capture_cap() {
+    let origin = Origin {
+        role: Role::Extent { offset: 0 },
+        ..FRAME
+    };
+    let hold = attempt()
+        .handoff(FRAME, origin, ("job-1", TREE), &b"x"[..], || ())
+        .err()
+        .unwrap();
+    assert_eq!(hold.reason, Reason::Identity);
+    let wire = vec![b'x'; 65_538];
+    let hold = attempt()
+        .handoff(FRAME, origin, ("job-1", TREE), wire.as_slice(), || ())
+        .err()
+        .unwrap();
+    assert_eq!(hold.reason, Reason::ByteLimit);
+    assert_eq!(hold.observed.unwrap().bytes, 65_537);
+}
+
+#[test]
+fn handoff_caps_hunk_prefixes_without_parsing_grammar() {
+    let at = "@@ data\n+line\n".repeat(1024);
+    assert!(handoff(frame(&at, ENTRY, "").as_bytes()).is_ok());
+    refuses(
+        frame(&(at + "@@ overflow\n"), ENTRY, ""),
+        Reason::Invalid("diff hunks"),
     );
 }

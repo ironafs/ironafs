@@ -154,12 +154,22 @@ pub(crate) enum ObjectError {
     Duplicate,
 }
 
+/// Object members whose decoded keys are unique.
+pub(crate) struct UniqueMembers<'a>(&'a [(String, Value)]);
+
+impl<'a> UniqueMembers<'a> {
+    /// Borrows the checked entries in wire order.
+    pub(crate) const fn entries(&self) -> &'a [(String, Value)] {
+        self.0
+    }
+}
+
 /// Borrows an object after rejecting any duplicate decoded key.
 ///
 /// # Errors
 ///
 /// Returns an error for a non-object or a duplicate key.
-pub(crate) fn unique_members(value: &Value) -> Result<&[(String, Value)], ObjectError> {
+pub(crate) fn unique_members(value: &Value) -> Result<UniqueMembers<'_>, ObjectError> {
     let Value::Object(members) = value else {
         return Err(ObjectError::NotObject);
     };
@@ -167,11 +177,12 @@ pub(crate) fn unique_members(value: &Value) -> Result<&[(String, Value)], Object
     if members.iter().any(|(key, _)| !names.insert(key)) {
         return Err(ObjectError::Duplicate);
     }
-    Ok(members)
+    Ok(UniqueMembers(members))
 }
 
 /// Checks the complete key set of previously checked unique members.
-pub(crate) fn exact_keys(members: &[(String, Value)], keys: &[&str]) -> bool {
+pub(crate) fn exact_keys(members: &UniqueMembers<'_>, keys: &[&str]) -> bool {
+    let members = members.entries();
     members.len() == keys.len() && members.iter().all(|(key, _)| keys.contains(&key.as_str()))
 }
 
