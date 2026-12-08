@@ -408,11 +408,11 @@ fn listener_state_preserves_podman_started_at_exactly() {
 }
 
 #[track_caller]
-pub(super) fn trace_evidence<T>(
+pub(super) fn trace_evidence<T, R: super::Run>(
     name: &str,
     engine: Engine,
-    fake: FakeRun,
-    test: impl FnOnce(&mut Trace<FakeRun>) -> T,
+    fake: R,
+    test: impl FnOnce(&mut Trace<R>) -> T,
 ) -> (T, String) {
     let dir =
         crate::fixture::test_dir(&format!("cell-measure-{name}-{}", engine.program())).unwrap();

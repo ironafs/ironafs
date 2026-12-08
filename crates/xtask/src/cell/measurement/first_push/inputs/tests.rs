@@ -440,3 +440,19 @@ fn manifest_refuses_conflicting_ancestors_and_nonempty_digest_for_empty_pending_
         ),
     ]);
 }
+
+pub(in crate::cell::measurement) fn base_fixture() -> base::Base {
+    let inputs = load(
+        MANIFEST.as_bytes(),
+        Digest::parse_hex(EXPECTED).unwrap(),
+        PINS,
+        |bytes| Ok(hash(bytes)),
+    )
+    .unwrap();
+    inputs
+        .images
+        .into_values()
+        .find(|image| image.arch == Arch::Amd64)
+        .unwrap()
+        .base
+}

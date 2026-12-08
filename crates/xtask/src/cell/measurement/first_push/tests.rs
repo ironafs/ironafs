@@ -47,7 +47,7 @@ fn archive_with_extra_manifest_member(config: &str, extra: &str) -> (Digest, Vec
     )
 }
 
-fn manifest_for_base() -> String {
+pub(super) fn manifest_for_base() -> String {
     let (saved, _) = archive(CONFIG);
     MANIFEST.replacen(
         r#""mode":"save-only","saved_descriptor_digest":null"#,
@@ -60,7 +60,7 @@ fn inspect_image(repo: &str) -> Ran {
     ok(format!(r#"{{"Id":"sha256:{}","Os":"linux","Architecture":"amd64","RepoDigests":["{repo}@sha256:{PLATFORM}"],"Config":{{"Cmd":["bash"],"Env":["PATH=/usr/bin"],"WorkingDir":""}}}}"#, config_id()).as_bytes())
 }
 
-fn store() -> FakeRun {
+pub(super) fn store() -> FakeRun {
     let mut run = FakeRun::strict();
     run.script(
         "check engine versions",
@@ -82,7 +82,7 @@ fn replay<T>(
         &mut Trace<FakeRun>,
         &RunDir,
         &mut State<files::Disk>,
-        VerifiedImage,
+        VerifiedImage<'_>,
     ) -> Result<T, Refusal>,
 ) -> (Result<Option<T>, Refusal>, String, Vec<Step>) {
     let ((result, steps), frame) = trace_evidence(name, Engine::Docker, run, |trace| {
@@ -118,16 +118,16 @@ fn replay<T>(
     (result, frame, steps)
 }
 
-fn no_launch(
+pub(super) fn no_launch(
     _: &mut Trace<FakeRun>,
     _: &RunDir,
     _: &mut State<files::Disk>,
-    _: VerifiedImage,
+    _: VerifiedImage<'_>,
 ) -> Result<(), Refusal> {
     panic!("unverified image reached its consumer")
 }
 
-fn clean_saves(run: &mut FakeRun) {
+pub(super) fn clean_saves(run: &mut FakeRun) {
     run.script("check cold presence", no_such_image());
     run.script_ok(&["pull image"]);
     run.script("inspect image for identity", inspect_image("debian"));
@@ -535,7 +535,7 @@ fn identity_refuses_save_only_descriptor_drift_and_cleans() {
     assert_eq!(steps.last().unwrap().name, "remove image");
 }
 
-fn scratch(name: &str) -> (PathBuf, RunDir) {
+pub(super) fn scratch(name: &str) -> (PathBuf, RunDir) {
     let path =
         std::env::temp_dir().join(format!("ironafs-first-push-{name}-{}", std::process::id()));
     state::private_dir_builder().create(&path).unwrap();
@@ -936,7 +936,7 @@ fn identity_manifest_id_mode_uses_the_manifest_for_both_saves() {
             &request,
             |b| Ok(hash(b)),
             || Ok(hash(b"abc")),
-            |_, _, _, image| Ok(image.0),
+            |_, _, _, image| Ok(image.id),
         );
         fs::remove_dir_all(path).unwrap();
         result

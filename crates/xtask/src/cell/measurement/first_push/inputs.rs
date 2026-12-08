@@ -3,7 +3,7 @@
 
 //! Reviewed comparison inputs for native image measurements.
 
-mod base;
+pub(in crate::cell::measurement) mod base;
 mod config;
 
 #[cfg(test)]
@@ -36,6 +36,7 @@ pub(in crate::cell::measurement) struct Image {
     pub(in crate::cell::measurement) config_digest: Digest,
     pub(in crate::cell::measurement) config_bytes: u64,
     pub(in crate::cell::measurement) config: Config,
+    pub(in crate::cell::measurement) base: base::Base,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -58,6 +59,11 @@ pub(in crate::cell::measurement) enum IdMode {
 }
 
 impl Inputs {
+    #[cfg(test)]
+    pub(super) fn replace_test_base(&mut self, base: base::Base) {
+        self.images.get_mut(&Arch::Amd64).unwrap().base = base;
+    }
+
     pub(in crate::cell::measurement) fn select(
         &self,
         venue: &str,
@@ -306,8 +312,8 @@ fn images(value: &Value, pins: &definition::ImagePin) -> Field<BTreeMap<Arch, Im
             config_bytes,
             config_digest: digest(member(entry, "config_digest")?)?,
             config: Config::expected(member(entry, "config")?)?,
+            base: base::parse(entry, arch)?,
         };
-        base::validate(entry, arch)?;
         if images.insert(arch, image).is_some() {
             return Err("duplicate image platform");
         }

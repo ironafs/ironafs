@@ -3,7 +3,9 @@
 
 //! Shape checks for the comparison records consumed by stopped readback.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+
+use crate::cell::measurement::readback::Rows;
 
 use super::{
     Arch, Digest, Field, Value, array, definition, digest, fields, member, number, path, safe_text,
@@ -26,21 +28,52 @@ const TOOLS: [&str; 13] = [
     "tar",
 ];
 const HELPERS: [&str; 4] = ["env", "mktemp", "cat", "rm"];
-const KEYRINGS: [(&str, &str); 4] = [
+pub(in crate::cell::measurement) const KEYRINGS: [(&str, &str); 4] = [
     ("usr/share/keyrings", "directory"),
     ("etc/apt/keyrings", "directory"),
     ("etc/apt/trusted.gpg", "absent"),
     ("etc/apt/trusted.gpg.d", "directory"),
 ];
 
-pub(super) fn validate(value: &Value, arch: Arch) -> Field<()> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::cell::measurement) struct Base {
+    pub(in crate::cell::measurement) tools: BTreeMap<&'static str, Tool>,
+    pub(in crate::cell::measurement) lookups: Inventory,
+    pub(in crate::cell::measurement) apt: Inventory,
+    pub(in crate::cell::measurement) keyrings: Inventory,
+    pub(in crate::cell::measurement) status: File,
+    pub(in crate::cell::measurement) pending: BTreeMap<String, Option<File>>,
+    pub(in crate::cell::measurement) rows: Rows,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::cell::measurement) struct Tool {
+    pub(in crate::cell::measurement) path: String,
+    pub(in crate::cell::measurement) digest: Digest,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(in crate::cell::measurement) struct File {
+    pub(in crate::cell::measurement) bytes: u64,
+    pub(in crate::cell::measurement) digest: Option<Digest>,
+}
+
+pub(in crate::cell::measurement) type Inventory = BTreeMap<String, Entry>;
+
+pub(super) fn parse(value: &Value, arch: Arch) -> Field<Base> {
     let mut endpoints = BTreeMap::new();
-    check_tools(member(value, "tools")?, &TOOLS, &mut endpoints)?;
-    check_tools(member(value, "helpers")?, &HELPERS, &mut endpoints)?;
+    let mut tools = BTreeMap::new();
+    check_tools(member(value, "tools")?, &TOOLS, &mut endpoints, &mut tools)?;
+    check_tools(
+        member(value, "helpers")?,
+        &HELPERS,
+        &mut endpoints,
+        &mut tools,
+    )?;
     let lookups = inventory(member(value, "lookups")?, 1, 256, Scope::Lookup)?;
     for (name, record) in &lookups {
         if endpoints
-            .get(name)
+            .get(name.as_str())
             .is_some_and(|expected| *record != Entry::File(*expected))
         {
             return Err("tool endpoint identity");
@@ -56,34 +89,56 @@ pub(super) fn validate(value: &Value, arch: Arch) -> Field<()> {
             return Err("APT input identity");
         }
     }
-    check_keyrings(member(value, "keyrings")?)?;
+    let keyrings = check_keyrings(member(value, "keyrings")?)?;
     let status = member(value, "status")?;
     fields(status, &["bytes", "sha256"])?;
-    digest(member(status, "sha256")?)?;
-    if !(1..=16 << 20).contains(&number(member(status, "bytes")?)?) {
+    let hash = digest(member(status, "sha256")?)?;
+    let bytes = number(member(status, "bytes")?)?;
+    if !(1..=16 << 20).contains(&bytes) {
         return Err("status length");
     }
-    check_pending(member(value, "pending")?)?;
-    check_packages(member(value, "base_rows")?, arch)
+    Ok(Base {
+        tools,
+        lookups,
+        apt,
+        keyrings,
+        status: File {
+            bytes,
+            digest: Some(hash),
+        },
+        pending: check_pending(member(value, "pending")?)?,
+        rows: check_packages(member(value, "base_rows")?, arch)?,
+    })
 }
 
 fn check_tools<'a>(
     tools: &'a Value,
-    roles: &[&str],
+    roles: &[&'static str],
     endpoints: &mut BTreeMap<&'a str, Digest>,
+    found: &mut BTreeMap<&'static str, Tool>,
 ) -> Field<()> {
-    let mut seen = BTreeSet::new();
     for tool in array(tools, roles.len(), roles.len(), "tool count")? {
         fields(tool, &["role", "path", "sha256"])?;
         let role = string(tool, "role")?;
-        if !roles.contains(&role) {
-            return Err("tool role");
-        }
-        if !seen.insert(role) {
-            return Err("duplicate tool role");
-        }
+        let role = roles
+            .iter()
+            .copied()
+            .find(|name| *name == role)
+            .ok_or("tool role")?;
         let name = path(string(tool, "path")?)?;
         let hash = digest(member(tool, "sha256")?)?;
+        if found
+            .insert(
+                role,
+                Tool {
+                    path: name.to_owned(),
+                    digest: hash,
+                },
+            )
+            .is_some()
+        {
+            return Err("duplicate tool role");
+        }
         if endpoints.insert(name, hash).is_some_and(|old| old != hash) {
             return Err("tool endpoint identity");
         }
@@ -98,20 +153,15 @@ enum Scope {
     Keyring,
 }
 
-#[derive(PartialEq, Eq)]
-enum Entry<'a> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::cell::measurement) enum Entry {
     File(Digest),
     Directory,
     Absent,
-    Symlink(&'a str),
+    Symlink(String),
 }
 
-fn inventory(
-    value: &Value,
-    min: usize,
-    max: usize,
-    scope: Scope,
-) -> Field<BTreeMap<&str, Entry<'_>>> {
+fn inventory(value: &Value, min: usize, max: usize, scope: Scope) -> Field<Inventory> {
     let mut found = BTreeMap::new();
     for row in array(value, min, max, "inventory count")? {
         let name = path(string(row, "path")?)?;
@@ -142,11 +192,11 @@ fn inventory(
                 if scope == Scope::Lookup && !target_within_root(name, target) {
                     return Err("inventory target");
                 }
-                Entry::Symlink(target)
+                Entry::Symlink(target.to_owned())
             }
             _ => return Err("inventory kind"),
         };
-        if found.insert(name, record).is_some() {
+        if found.insert(name.to_owned(), record).is_some() {
             return Err("duplicate inventory path");
         }
     }
@@ -154,12 +204,12 @@ fn inventory(
 }
 
 fn directory_ancestors(
-    entries: &BTreeMap<&str, Entry<'_>>,
-    parents: &BTreeMap<&str, Entry<'_>>,
+    entries: &Inventory,
+    parents: &Inventory,
     reason: &'static str,
 ) -> Field<()> {
     for name in entries.keys() {
-        let mut current = *name;
+        let mut current = name.as_str();
         while let Some((parent, _)) = current.rsplit_once('/') {
             if parents
                 .get(parent)
@@ -190,7 +240,7 @@ fn target_within_root(name: &str, target: &str) -> bool {
     depth != 0
 }
 
-fn check_keyrings(value: &Value) -> Field<()> {
+fn check_keyrings(value: &Value) -> Field<Inventory> {
     let found = inventory(value, 35, 35, Scope::Keyring)?;
     for (root, kind) in KEYRINGS {
         let expected = if kind == "directory" {
@@ -206,7 +256,7 @@ fn check_keyrings(value: &Value) -> Field<()> {
         if KEYRINGS.iter().any(|(root, _)| root == name) {
             continue;
         }
-        let mut current = *name;
+        let mut current = name.as_str();
         loop {
             let (parent, _) = current.rsplit_once('/').ok_or("keyring parent")?;
             if found.get(parent) != Some(&Entry::Directory) {
@@ -234,11 +284,11 @@ fn check_keyrings(value: &Value) -> Field<()> {
             _ => (),
         }
     }
-    Ok(())
+    Ok(found)
 }
 
-fn check_pending(value: &Value) -> Field<()> {
-    let mut seen = BTreeSet::new();
+fn check_pending(value: &Value) -> Field<BTreeMap<String, Option<File>>> {
+    let mut found = BTreeMap::new();
     for row in array(value, 6, 6, "pending count")? {
         let name = string(row, "path")?;
         let expected_kind = match name {
@@ -249,37 +299,52 @@ fn check_pending(value: &Value) -> Field<()> {
             | "var/lib/dpkg/triggers/ldconfig" => "file",
             _ => return Err("pending path"),
         };
-        if !seen.insert(name) {
-            return Err("duplicate pending path");
-        }
         let kind = string(row, "kind")?;
         if kind != expected_kind {
             return Err("pending kind");
         }
         if kind == "directory" {
             fields(row, &["path", "kind"])?;
+            if found.insert(name.to_owned(), None).is_some() {
+                return Err("duplicate pending path");
+            }
             continue;
         }
         let unincorp = name == "var/lib/dpkg/triggers/Unincorp";
-        if unincorp {
+        let hash = if unincorp {
             fields(row, &["path", "kind", "bytes", "sha256"])?;
+            let hash = digest(member(row, "sha256")?)?;
             let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-            if Some(digest(member(row, "sha256")?)?) != Digest::parse_hex(empty) {
+            if Some(hash) != Digest::parse_hex(empty) {
                 return Err("pending digest");
             }
+            Some(hash)
         } else {
             fields(row, &["path", "kind", "bytes"])?;
-        }
+            None
+        };
         let bytes = number(member(row, "bytes")?)?;
         if bytes > 16 << 20 || (unincorp && bytes != 0) {
             return Err("pending size");
         }
+        if found
+            .insert(
+                name.to_owned(),
+                Some(File {
+                    bytes,
+                    digest: hash,
+                }),
+            )
+            .is_some()
+        {
+            return Err("duplicate pending path");
+        }
     }
-    Ok(())
+    Ok(found)
 }
 
-fn check_packages(value: &Value, arch: Arch) -> Field<()> {
-    let mut keys = BTreeSet::new();
+fn check_packages(value: &Value, arch: Arch) -> Field<Rows> {
+    let mut rows = BTreeMap::new();
     for row in array(value, 78, 78, "package count")? {
         fields(row, &["name", "architecture", "version", "status"])?;
         let name = string(row, "name")?;
@@ -295,11 +360,17 @@ fn check_packages(value: &Value, arch: Arch) -> Field<()> {
         {
             return Err("package row");
         }
-        if !keys.insert((name, architecture)) {
+        if rows
+            .insert(
+                (name.to_owned(), architecture.to_owned()),
+                (version.to_owned(), status.to_owned()),
+            )
+            .is_some()
+        {
             return Err("duplicate package row");
         }
     }
-    Ok(())
+    Ok(rows)
 }
 
 fn package_status(value: &str) -> bool {

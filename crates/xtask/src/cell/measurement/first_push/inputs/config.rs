@@ -61,6 +61,13 @@ impl Config {
         )
     }
 
+    pub(in crate::cell::measurement) fn acquisition_path(&self) -> Field<&str> {
+        match self.env.as_slice() {
+            [path] => path.strip_prefix("PATH=").ok_or("acquisition environment"),
+            _ => Err("acquisition environment"),
+        }
+    }
+
     fn project(
         entrypoint: Vec<String>,
         cmd: &Value,

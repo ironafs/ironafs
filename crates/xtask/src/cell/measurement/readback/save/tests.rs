@@ -93,6 +93,7 @@ fn expected_image(archive: &Archive) -> Image {
         config_digest: archive.config_id,
         config_bytes: archive.config.len() as u64,
         config: projection(CONFIG),
+        base: inputs::tests::base_fixture(),
     }
 }
 

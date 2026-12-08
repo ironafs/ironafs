@@ -41,6 +41,7 @@ pub(in crate::cell::measurement) fn checked_save<R: Run>(
                 |_| false,
                 |path| matches!(path, "blobs" | "blobs/sha256"),
                 true,
+                |_| false,
             )
             .inspect_err(|error| parse_error = Some(error.kind()))
         },

@@ -10,6 +10,7 @@ use super::*;
 #[cfg(test)]
 pub(super) mod tests;
 
+pub(super) mod fresh;
 pub(super) mod save;
 
 const INVENTORY_LIMIT: usize = 100_000;
@@ -248,7 +249,7 @@ fn end_records(read: &mut impl Read) -> io::Result<()> {
 fn require_ancestors(
     entries: &BTreeMap<String, Entry>,
     is_selected: &impl Fn(&str, Option<u64>) -> bool,
-    is_ancestor: Select,
+    is_ancestor: &impl Fn(&str) -> bool,
 ) -> io::Result<()> {
     for selected_path in entries.keys() {
         let mut part = selected_path.as_str();
@@ -264,18 +265,25 @@ fn require_ancestors(
     Ok(())
 }
 
-fn keyring_link(path: &str, header: &[u8], target: Option<String>) -> io::Result<String> {
-    if !path
-        .rsplit_once('/')
-        .is_some_and(|(parent, _)| within(parent, KEYRINGS))
-    {
-        return Err(bad());
-    }
+fn archive_link(
+    path: &str,
+    header: &[u8],
+    target: Option<String>,
+    lookup: bool,
+) -> io::Result<String> {
     let target = match target {
         Some(target) => target,
         None => field(header.get(157..257).ok_or_else(bad)?)?.to_owned(),
     };
-    if matches!(target.as_str(), "" | "." | "..") || target.contains(['/', '\0']) {
+    if lookup && !within(path, KEYRINGS) {
+        return Ok(target);
+    }
+    if !path
+        .rsplit_once('/')
+        .is_some_and(|(parent, _)| within(parent, KEYRINGS))
+        || matches!(target.as_str(), "" | "." | "..")
+        || target.contains(['/', '\0'])
+    {
         return Err(bad());
     }
     Ok(target)
@@ -283,7 +291,9 @@ fn keyring_link(path: &str, header: &[u8], target: Option<String>) -> io::Result
 
 fn require_link_targets(entries: &BTreeMap<String, Entry>) -> io::Result<()> {
     for (path, entry) in entries {
-        if let Some(target) = &entry.link {
+        if let Some(target) = &entry.link
+            && within(path, KEYRINGS)
+        {
             let (parent, _) = path.rsplit_once('/').ok_or_else(bad)?;
             if entries
                 .get(&format!("{parent}/{target}"))
@@ -301,15 +311,16 @@ fn inventory(
     is_selected: impl Fn(&str, Option<u64>) -> bool,
     is_ancestor: Select,
 ) -> io::Result<Inventory> {
-    read_inventory(input, is_selected, is_ancestor, |_| false, false)
+    read_inventory(input, is_selected, is_ancestor, |_| false, false, |_| false)
 }
 
 fn read_inventory(
     input: &mut dyn Read,
     is_selected: impl Fn(&str, Option<u64>) -> bool,
-    is_ancestor: Select,
+    is_ancestor: impl Fn(&str) -> bool,
     optional_directory: Select,
     plain: bool,
+    lookup_link: impl Fn(&str) -> bool,
 ) -> io::Result<Inventory> {
     let mut read = input.take(STREAM_LIMIT + 1);
     let mut out = Inventory::default();
@@ -380,7 +391,7 @@ fn read_inventory(
             remaining = remaining.checked_sub(size).ok_or_else(bad)?;
             let mode = octal(header.get(100..108).ok_or_else(bad)?)?;
             let link = if kind == b'2' {
-                let target = keyring_link(path, &header, link)?;
+                let target = archive_link(path, &header, link, lookup_link(path))?;
                 name_bytes = name_bytes.checked_sub(target.len()).ok_or_else(bad)?;
                 Some(target)
             } else {
@@ -391,7 +402,7 @@ fn read_inventory(
                 path.to_owned(),
                 Entry {
                     kind: if kind == 0 { b'0' } else { kind },
-                    // Keyring links are compared by path and target.
+                    // Link comparisons use the path and target.
                     mode: if kind == b'2' { 0 } else { mode },
                     bytes,
                     link,
@@ -407,7 +418,7 @@ fn read_inventory(
     if out.bytes > STREAM_LIMIT || out.bytes % 512 != 0 {
         return Err(bad());
     }
-    require_ancestors(&out.entries, &is_selected, is_ancestor)?;
+    require_ancestors(&out.entries, &is_selected, &is_ancestor)?;
     require_link_targets(&out.entries)?;
     Ok(out)
 }
@@ -909,7 +920,7 @@ fn view<R: Run>(
     Ok((id.to_owned(), archive))
 }
 
-type Rows = BTreeMap<(String, String), (String, String)>;
+pub(in crate::cell::measurement) type Rows = BTreeMap<(String, String), (String, String)>;
 
 const QUERY: &str = r#"set -eu
 dir=$(mktemp -d)
@@ -927,6 +938,10 @@ fn packages(run: &mut impl Run, container: &str, status: &[u8]) -> Result<Rows, 
     step.args.insert(1, "-i".into());
     step.stdin = Some(status.to_vec());
     let output = run_step(run, &step)?;
+    package_rows(&output)
+}
+
+pub(in crate::cell::measurement) fn package_rows(output: &str) -> Result<Rows, Failure> {
     let mut rows = Rows::new();
     for line in output.lines() {
         let fields: Vec<_> = line.split('\t').collect();

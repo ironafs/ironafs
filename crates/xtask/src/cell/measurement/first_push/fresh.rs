@@ -1,0 +1,421 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Run the fresh-base query only after stopped and running verifications.
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+
+use super::*;
+use inputs::base;
+use readback::{
+    Rows,
+    fresh::{self, Fresh},
+};
+
+const IDLE: &str = "IFS= read -r ignored";
+const VERIFIER_INSPECT: &str = concat!(
+    r#"{"Id":{{json .Id}},"Image":{{json .Image}},"State":{{json .State}},"#,
+    r#""NetworkMode":{{json .HostConfig.NetworkMode}},"Mounts":{{json .Mounts}},"#,
+    r#""Binds":{{json .HostConfig.Binds}},"Tmpfs":{{json .HostConfig.Tmpfs}},"#,
+    r#""Config":{{json .Config}},"Path":{{json .Path}},"Args":{{json .Args}},"#,
+    r#""Restart":{{json .HostConfig.RestartPolicy}},"AutoRemove":{{json .HostConfig.AutoRemove}}}"#,
+);
+const SCRATCH: &str = "/tmp/ironafs-query.";
+const QUERY: &str = r#"set -eu
+umask 077
+trap '"$2" -rf -- "$TMPDIR"' EXIT
+"$1" > "$TMPDIR/status"
+"$3" --admindir="$TMPDIR" -W -f='${Package}\t${Architecture}\t${Version}\t${Status}\n'
+"$2" -rf -- "$TMPDIR"
+trap - EXIT
+"#;
+const EXEC_LIMIT: usize = 128 << 10;
+
+#[derive(Debug)]
+pub(super) struct CheckedBase {
+    pub(super) tools: BTreeMap<&'static str, base::Tool>,
+    pub(super) keyrings: base::Inventory,
+    pub(super) rows: Rows,
+}
+
+pub(super) fn measure_base(
+    run: &mut Trace<impl Run>,
+    dir: &RunDir,
+    request: &Request<'_>,
+    hash: impl Fn(&[u8]) -> identity::Field<Digest>,
+    inherited: impl FnOnce() -> identity::Field<Digest>,
+) -> Checked<Option<CheckedBase>> {
+    measure(
+        run,
+        dir,
+        request,
+        &hash,
+        inherited,
+        |run, dir, state, image| qualify(run, dir, state, &image, &hash),
+    )
+}
+
+fn qualify(
+    run: &mut Trace<impl Run>,
+    dir: &RunDir,
+    state: &mut State<files::Disk>,
+    image: &VerifiedImage<'_>,
+    hash: &impl Fn(&[u8]) -> identity::Field<Digest>,
+) -> Checked<CheckedBase> {
+    let id = image.create_stopped(run, dir, state)?;
+    let expected = &image.expected.base;
+    let path = image
+        .expected
+        .config
+        .acquisition_path()
+        .map_err(Refusal::Reject)?;
+    let mut checked = fresh::export(run, &id, expected, path, hash)?;
+    note(run, "base_export", "verified")?;
+    note(
+        run,
+        "base_status",
+        format_args!(
+            "{} bytes {}",
+            expected.status.bytes,
+            expected
+                .status
+                .digest
+                .ok_or(Refusal::Reject("base status digest"))?
+        ),
+    )?;
+    note(
+        run,
+        "base_pending",
+        format_args!("verified {} paths", expected.pending.len()),
+    )?;
+    note(run, "base_cp_selection", "verified image PATH cp -P")?;
+
+    let verifier = start(run, dir, state, &image.id, &checked)?;
+    let apt_config = absolute(checked.tool("apt-config")?);
+    let dump = exec(
+        run,
+        &verifier,
+        &checked,
+        "read effective APT selectors",
+        &[&apt_config, "dump"],
+        None,
+    )?;
+    let methods = apt_methods(&dump)?;
+    checked.https(methods)?;
+    note(
+        run,
+        "base_https_selection",
+        "verified apt-get and apt-helper methods",
+    )?;
+
+    let status = checked.take_status()?;
+    let rows = query(run, &verifier, &checked, status)?;
+    compare_rows(&rows, &expected.rows, image.expected.arch)?;
+    let result = CheckedBase {
+        tools: expected.tools.clone(),
+        keyrings: expected.keyrings.clone(),
+        rows,
+    };
+    result.record(run)?;
+    Ok(result)
+}
+
+impl CheckedBase {
+    fn record(&self, run: &mut Trace<impl Run>) -> Checked<()> {
+        for (role, tool) in &self.tools {
+            note(
+                run,
+                "base_tool",
+                format_args!("{role} {} {}", tool.path, tool.digest),
+            )?;
+        }
+        for (path, entry) in &self.keyrings {
+            let identity = match entry {
+                base::Entry::File(digest) => format!("file {digest}"),
+                base::Entry::Directory => "directory".to_owned(),
+                base::Entry::Absent => "absent".to_owned(),
+                base::Entry::Symlink(target) => format!("symlink {target}"),
+            };
+            note(run, "base_keyring", format_args!("{path} {identity}"))?;
+        }
+        for ((name, architecture), (version, status)) in &self.rows {
+            note(
+                run,
+                "base_package",
+                format_args!("{name} {architecture} {version} {status}"),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn absolute(tool: &base::Tool) -> String {
+    format!("/{}", tool.path)
+}
+
+fn start(
+    run: &mut Trace<impl Run>,
+    dir: &RunDir,
+    state: &mut State<files::Disk>,
+    image: &str,
+    checked: &Fresh<'_>,
+) -> Checked<String> {
+    let name = format!("ironafs-cell-{}-base-verifier", dir.id);
+    let shell = absolute(checked.tool("sh")?);
+    state
+        .record(dir, Object::Container(name.clone()))
+        .map_err(|_| Refusal::Missing("verifier journal"))?;
+    let mut create = Step::new(
+        "create base verifier",
+        [
+            "create",
+            "--name",
+            &name,
+            "--pull=never",
+            "--network=none",
+            "--restart=no",
+            "--user=0",
+            "--workdir=/",
+            "--interactive",
+            "--entrypoint",
+            &shell,
+        ],
+    );
+    for setting in ENV.into_iter().skip(2) {
+        create
+            .args
+            .extend([OsString::from("--env"), setting.into()]);
+    }
+    create.args.extend([image, "-c", IDLE].map(OsString::from));
+    let created = engine_text(run, create)?;
+    let id = object_id(&created).ok_or(Refusal::Reject("verifier ID"))?;
+    inspect_verifier(run, id, image, &shell, false)?;
+    engine_text(run, Step::new("start base verifier", ["start", id]))?;
+    inspect_verifier(run, id, image, &shell, true)?;
+    note(run, "base_verifier", "checked stopped then running")?;
+    Ok(id.to_owned())
+}
+
+fn inspect_verifier(
+    run: &mut impl Run,
+    id: &str,
+    image: &str,
+    shell: &str,
+    running: bool,
+) -> Checked<()> {
+    let phase = if running {
+        "inspect running base verifier"
+    } else {
+        "inspect stopped base verifier"
+    };
+    let value = inspect_json(
+        run,
+        Step::new(
+            phase,
+            ["container", "inspect", "--format", VERIFIER_INSPECT, id],
+        ),
+    )?;
+    if identity::string(&value, "Id") != Ok(id) || identity::string(&value, "Image") != Ok(image) {
+        return Err(Refusal::Reject("verifier identity"));
+    }
+    if !isolated(&value, running) {
+        return Err(Refusal::Reject("verifier isolation"));
+    }
+    let config = value
+        .get("Config")
+        .ok_or(Refusal::Reject("verifier configuration"))?;
+    if identity::string(&value, "Path") != Ok(shell)
+        || !arguments(&value, "Args", &["-c", IDLE])
+        || !arguments(config, "Entrypoint", &[shell])
+        || !arguments(config, "Cmd", &["-c", IDLE])
+        || identity::string(config, "User") != Ok("0")
+        || identity::string(config, "WorkingDir") != Ok("/")
+        || config.get("OpenStdin") != Some(&Value::Bool(true))
+        || config.get("StdinOnce") != Some(&Value::Bool(false))
+        || config.get("Tty") != Some(&Value::Bool(false))
+        || !environment(config)
+    {
+        return Err(Refusal::Reject("verifier configuration"));
+    }
+    Ok(())
+}
+
+fn isolated(value: &Value, running: bool) -> bool {
+    let Some(state) = value.get("State") else {
+        return false;
+    };
+    let Some(restart) = value.get("Restart") else {
+        return false;
+    };
+    let status = if running { "running" } else { "created" };
+    identity::string(state, "Status") == Ok(status)
+        && state.get("Running") == Some(&Value::Bool(running))
+        && isolated_mounts(value)
+        && identity::string(restart, "Name") == Ok("no")
+        && restart
+            .get("MaximumRetryCount")
+            .is_some_and(|n| matches!(n, Value::Number(n) if n == "0"))
+        && value.get("AutoRemove") == Some(&Value::Bool(false))
+}
+
+fn arguments(value: &Value, key: &str, expected: &[&str]) -> bool {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            items
+                .iter()
+                .map(Value::as_str)
+                .eq(expected.iter().copied().map(Some))
+        })
+}
+
+fn environment(config: &Value) -> bool {
+    config
+        .get("Env")
+        .and_then(Value::as_array)
+        .is_some_and(|env| {
+            env.len() == ENV.len() - 2
+                && ENV
+                    .into_iter()
+                    .skip(2)
+                    .all(|key| env.iter().any(|row| row.as_str() == Some(key)))
+        })
+}
+
+fn apt_methods(dump: &str) -> Checked<&str> {
+    const REQUIRED: [(&str, &str); 3] = [
+        ("Dir::Etc::main", "apt.conf"),
+        ("Dir::Etc::parts", "apt.conf.d"),
+        ("Dir::Bin::methods", "/usr/lib/apt/methods"),
+    ];
+    crate::cell::archive::check_apt_config("effective APT selection", dump)
+        .map_err(|_| Refusal::Reject("base APT selectors"))?;
+    let mut found = [false; REQUIRED.len()];
+    let mut methods = None;
+    for line in dump.lines() {
+        let (key, value) = line
+            .strip_suffix("\";")
+            .and_then(|s| s.split_once(" \""))
+            .ok_or(Refusal::Reject("base APT selectors"))?;
+        for ((name, approved), seen) in REQUIRED.iter().zip(&mut found) {
+            if key.eq_ignore_ascii_case(name) {
+                let value = if approved.starts_with('/') {
+                    value.strip_suffix('/').unwrap_or(value)
+                } else {
+                    value
+                };
+                if *seen || value != *approved {
+                    return Err(Refusal::Reject("base APT selectors"));
+                }
+                if approved.starts_with('/') {
+                    methods = value.strip_prefix('/');
+                }
+                *seen = true;
+            }
+        }
+    }
+    if found.into_iter().all(|seen| seen) {
+        methods.ok_or(Refusal::Reject("base APT selectors"))
+    } else {
+        Err(Refusal::Reject("base APT selectors"))
+    }
+}
+
+fn scratch_path(output: &str) -> Checked<&str> {
+    let path = output
+        .strip_suffix('\n')
+        .ok_or(Refusal::Reject("base query scratch"))?;
+    let token = path
+        .strip_prefix(SCRATCH)
+        .ok_or(Refusal::Reject("base query scratch"))?;
+    if token.len() != 10 || !token.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Err(Refusal::Reject("base query scratch"));
+    }
+    Ok(path)
+}
+
+fn query(
+    run: &mut Trace<impl Run>,
+    id: &str,
+    checked: &Fresh<'_>,
+    status: Vec<u8>,
+) -> Checked<Rows> {
+    let mktemp = absolute(checked.tool("mktemp")?);
+    let output = exec(
+        run,
+        id,
+        checked,
+        "create private base query directory",
+        &[&mktemp, "-d", "/tmp/ironafs-query.XXXXXXXXXX"],
+        None,
+    )?;
+    let scratch = scratch_path(&output)?;
+    let tmp = format!("TMPDIR={scratch}");
+    let shell = absolute(checked.tool("sh")?);
+    let cat = absolute(checked.tool("cat")?);
+    let rm = absolute(checked.tool("rm")?);
+    let dpkg = absolute(checked.tool("dpkg-query")?);
+    let output = exec(
+        run,
+        id,
+        checked,
+        "query verified base packages",
+        &[&tmp, &shell, "-c", QUERY, "query", &cat, &rm, &dpkg],
+        Some(status),
+    )?;
+    if !output.ends_with('\n') || output.contains('\r') {
+        return Err(Refusal::Reject("base query row framing"));
+    }
+    readback::package_rows(&output).map_err(|_| Refusal::Reject("base query rows"))
+}
+
+fn compare_rows(rows: &Rows, expected: &Rows, arch: Arch) -> Checked<()> {
+    if rows != expected {
+        return Err(Refusal::Reject("base package rows"));
+    }
+    for (name, arch, version) in [
+        ("sqv", arch.debian(), "1.3.0-3+b2"),
+        ("debian-archive-keyring", "all", "2025.1"),
+    ] {
+        if rows
+            .get(&(name.to_owned(), arch.to_owned()))
+            .is_none_or(|(v, status)| v != version || status != "install ok installed")
+        {
+            return Err(Refusal::Reject("base package identities"));
+        }
+    }
+    Ok(())
+}
+
+fn exec(
+    run: &mut Trace<impl Run>,
+    id: &str,
+    checked: &Fresh<'_>,
+    phase: &'static str,
+    args: &[&str],
+    stdin: Option<Vec<u8>>,
+) -> Checked<String> {
+    let mut step = Step::new(phase, ["exec"]);
+    if stdin.is_some() {
+        step.args.push("-i".into());
+    }
+    step.args
+        .extend([OsString::from(id), absolute(checked.tool("env")?).into()]);
+    step.args
+        .extend(ENV.into_iter().skip(1).map(OsString::from));
+    step.args.extend(args.iter().map(OsString::from));
+    step.stdin = stdin;
+    step.limit = EXEC_LIMIT;
+    step.secret = true;
+    crate::cell::runtime::checked_output(run, &step).map_err(|err| match err {
+        Failure::Step { .. }
+        | Failure::Stderr { .. }
+        | Failure::UnexpectedOutput { .. }
+        | Failure::OutputLimit { .. } => Refusal::Reject(phase),
+        _ => Refusal::Missing(phase),
+    })
+}

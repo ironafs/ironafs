@@ -3,6 +3,7 @@
 
 //! Pre-launch identity checks for the disposable measurement.
 
+mod fresh;
 pub(super) mod inputs;
 
 #[cfg(test)]
@@ -32,9 +33,12 @@ pub(super) enum Refusal {
 type Checked<T> = Result<T, Refusal>;
 
 #[derive(Debug)]
-struct VerifiedImage(String);
+struct VerifiedImage<'a> {
+    id: String,
+    expected: &'a Image,
+}
 
-impl VerifiedImage {
+impl VerifiedImage<'_> {
     /// Create and inspect a stopped view. Its caller may export it only
     /// after this succeeds. Nothing here starts the container.
     fn create_stopped(
@@ -57,7 +61,7 @@ impl VerifiedImage {
                     &name,
                     "--pull=never",
                     "--network=none",
-                    self.0.as_str(),
+                    self.id.as_str(),
                 ],
             ),
         )?;
@@ -74,7 +78,7 @@ impl VerifiedImage {
         }
         let image =
             identity::string(&value, "Image").map_err(|_| Refusal::Reject("container image"))?;
-        if image != self.0 {
+        if image != self.id {
             return Err(Refusal::Reject("container image"));
         }
         let state = value
@@ -82,19 +86,23 @@ impl VerifiedImage {
             .ok_or(Refusal::Reject("container isolation"))?;
         if identity::string(state, "Status") != Ok("created")
             || state.get("Running") != Some(&Value::Bool(false))
-            || identity::string(&value, "NetworkMode") != Ok("none")
-            || ["Mounts", "Binds"].into_iter().any(|key| {
-                !matches!(value.get(key), Some(Value::Null))
-                    && value.get(key).and_then(Value::as_array) != Some(&[])
-            })
-            || !(matches!(value.get("Tmpfs"), Some(Value::Null))
-                || matches!(value.get("Tmpfs"), Some(Value::Object(entries)) if entries.is_empty()))
+            || !isolated_mounts(&value)
         {
             return Err(Refusal::Reject("container isolation"));
         }
         note(run, "image_launch", "verified_stopped")?;
         Ok(id.to_owned())
     }
+}
+
+fn isolated_mounts(value: &Value) -> bool {
+    identity::string(value, "NetworkMode") == Ok("none")
+        && ["Mounts", "Binds"].into_iter().all(|key| {
+            matches!(value.get(key), Some(Value::Null))
+                || value.get(key).and_then(Value::as_array) == Some(&[])
+        })
+        && (matches!(value.get("Tmpfs"), Some(Value::Null))
+            || matches!(value.get("Tmpfs"), Some(Value::Object(entries)) if entries.is_empty()))
 }
 
 struct Request<'a> {
@@ -111,7 +119,12 @@ fn measure<R: Run, T>(
     request: &Request<'_>,
     hash: impl Fn(&[u8]) -> identity::Field<Digest>,
     inherited: impl FnOnce() -> identity::Field<Digest>,
-    use_image: impl FnOnce(&mut Trace<R>, &RunDir, &mut State<files::Disk>, VerifiedImage) -> Checked<T>,
+    use_image: impl FnOnce(
+        &mut Trace<R>,
+        &RunDir,
+        &mut State<files::Disk>,
+        VerifiedImage<'_>,
+    ) -> Checked<T>,
 ) -> Checked<Option<T>> {
     let mut state = State::with_staging(files::Disk);
     let mut manifest_check = "not_checked";
@@ -321,14 +334,14 @@ fn require_cold(run: &mut Trace<impl Run>, reference: &str) -> Checked<()> {
     note(run, "cold_presence", "absent")
 }
 
-fn verify_image(
+fn verify_image<'a>(
     run: &mut Trace<impl Run>,
     dir: &RunDir,
     state: &mut State<files::Disk>,
     venue: &Venue,
-    image: &Image,
+    image: &'a Image,
     hash: &impl Fn(&[u8]) -> identity::Field<Digest>,
-) -> Checked<Option<VerifiedImage>> {
+) -> Checked<Option<VerifiedImage<'a>>> {
     check_store(run, venue)?;
     let platform = format!("linux/{}", image.arch.debian());
     let reference = format!("{REPOSITORY}@sha256:{}", image.manifest);
@@ -374,7 +387,10 @@ fn verify_image(
         note(run, "image_launch", "save_only")?;
         Ok(None)
     } else {
-        Ok(Some(VerifiedImage(id)))
+        Ok(Some(VerifiedImage {
+            id,
+            expected: image,
+        }))
     }
 }
 
