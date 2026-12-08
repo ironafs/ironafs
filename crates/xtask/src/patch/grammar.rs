@@ -60,13 +60,10 @@ impl<'a> Patch<'a> {
     ///
     /// Refuses noncanonical grammar, resource limits and mismatched inventory.
     pub(crate) fn parse(diff: &'a [u8], inventory: &[Entry]) -> Result<Self, Refusal> {
-        if diff.len() > DIFF_BYTES {
-            return Err(Refusal::Grammar("diff bytes"));
-        }
-        let text = std::str::from_utf8(diff).map_err(|_| Refusal::Grammar("diff utf-8"))?;
-        validate_diff_text(text).map_err(Refusal::Grammar)?;
-        let sections = sections(text)?;
-        let patch = Self { diff, sections };
+        let patch = Self {
+            diff,
+            sections: parse_grammar(diff)?,
+        };
         if !patch.declarations().eq(inventory
             .iter()
             .map(|entry| (entry.path.as_str(), entry.op)))
@@ -78,10 +75,29 @@ impl<'a> Patch<'a> {
 
     /// Lists the checked path/operation pairs by literal path.
     pub(crate) fn declarations(&self) -> impl Iterator<Item = (&'a str, Operation)> + '_ {
-        self.sections
-            .iter()
-            .map(|(&path, section)| (path, section.op))
+        declarations(&self.sections)
     }
+}
+
+/// Parses the bounded diff grammar before inventory reconciliation.
+///
+/// # Errors
+///
+/// Refuses noncanonical grammar or resource limits.
+pub(super) fn parse_grammar(diff: &[u8]) -> Result<BTreeMap<&str, Section<'_>>, Refusal> {
+    if diff.len() > DIFF_BYTES {
+        return Err(Refusal::Grammar("diff bytes"));
+    }
+    let text = std::str::from_utf8(diff).map_err(|_| Refusal::Grammar("diff utf-8"))?;
+    validate_diff_text(text).map_err(Refusal::Grammar)?;
+    sections(text)
+}
+
+/// Lists the declarations in literal path order.
+pub(super) fn declarations<'a>(
+    sections: &BTreeMap<&'a str, Section<'a>>,
+) -> impl Iterator<Item = (&'a str, Operation)> {
+    sections.iter().map(|(&path, section)| (path, section.op))
 }
 
 /// Consumes every line in order. A section has no generic header fallback.

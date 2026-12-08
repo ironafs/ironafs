@@ -68,7 +68,8 @@ fn has_anchor_finds_a_public_function_or_method_and_nothing_else() {
                   fn parse(input: &[u8]) {}\n\
                   impl Name {\n    pub fn new(input: &[u8]) -> Self {}\n}\n\
                   pub fn decode_traced<'a, T>(bytes: &'a [u8]) {}\n";
-    assert!(has_anchor(source, "new"));
+    assert!(has_anchor(source, "Name::new"));
+    assert!(!has_anchor(source, "new"));
     assert!(has_anchor(source, "decode_traced"));
     assert!(!has_anchor(source, "decode"));
     assert!(!has_anchor(source, "parse"));
@@ -93,4 +94,32 @@ fn seed_gaps_follow_d9_for_each_kind_of_bound() {
         seed_gaps(Bound::FixedWidth(4), &[4, 5]),
         [Gap::LongerThan(4)]
     );
+}
+
+#[test]
+fn has_anchor_refuses_unqualified_nested_decoders() {
+    for source in [
+        "#[cfg(test)] mod tests { pub(super) fn decode() {} }",
+        "fn outer() { pub fn decode() {} }",
+        "macro_rules! helper { () => { pub fn decode() {} }; }",
+    ] {
+        assert!(!has_anchor(source, "decode"), "{source}");
+    }
+}
+
+#[test]
+fn has_anchor_refuses_self_visibility() {
+    assert!(!has_anchor("pub(self) fn decode() {}", "decode"));
+}
+
+#[test]
+fn has_anchor_refuses_trait_impls() {
+    let source = "impl Decoder for Other { pub fn decode() {} }";
+    assert!(!has_anchor(source, "Decoder::decode"));
+}
+
+#[test]
+fn has_anchor_refuses_nested_functions_in_an_inherent_impl() {
+    let source = "impl Decoder { fn helper() { pub fn decode() {} } }";
+    assert!(!has_anchor(source, "Decoder::decode"));
 }

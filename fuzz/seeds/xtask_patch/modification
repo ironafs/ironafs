@@ -1,0 +1,9 @@
+diff --git a/note.txt b/note.txt
+index 1111111111111111111111111111111111111111..2222222222222222222222222222222222222222 100644
+--- a/note.txt
++++ b/note.txt
+@@ -1,2 +1,2 @@
+ context
+-old
++new
+\ No newline at end of file

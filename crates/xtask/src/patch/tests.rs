@@ -828,5 +828,32 @@ fn review_reconstruction_deadline_before_during_and_after_git() {
 
 #[test]
 fn replay_tracked_fuzz_seeds() {
-    crate::fuzz::replay_seeds("xtask_patch", fuzz_invariants::check_input);
+    crate::fuzz::replay_seeds("xtask_patch", |input| {
+        let _ = fuzz_invariants::check_input(input);
+    });
+}
+
+#[test]
+fn patch_fuzz_seed_accepts_modification() {
+    let input = include_bytes!("../../../../fuzz/seeds/xtask_patch/modification");
+    let patch = fuzz_invariants::check_input(input).expect("modification seed should decode");
+    assert!(patch.declarations().eq([("note.txt", Modify)]));
+}
+
+#[test]
+fn patch_fuzz_seed_accepts_deletion() {
+    let input = include_bytes!("../../../../fuzz/seeds/xtask_patch/deletion");
+    let patch = fuzz_invariants::check_input(input).expect("deletion seed should decode");
+    assert!(patch.declarations().eq([("old.txt", Delete)]));
+}
+
+#[test]
+fn patch_fuzz_seed_accepts_multiple_sections() {
+    let input = include_bytes!("../../../../fuzz/seeds/xtask_patch/multiple-sections");
+    let patch = fuzz_invariants::check_input(input).expect("multi-file seed should decode");
+    assert!(
+        patch
+            .declarations()
+            .eq([("fixture.txt", Add), ("old.txt", Delete)])
+    );
 }

@@ -571,3 +571,48 @@ fn review_policy_measure_uses_one_pre_provider_sample() {
 fn replay_tracked_fuzz_seeds() {
     crate::fuzz::replay_seeds("xtask_handoff_frame", fuzz_invariants::check_input);
 }
+
+#[test]
+fn handoff_fuzz_accounting_refuses_undercharged_node() {
+    let value = json::Value::Array(vec![json::Value::Null]);
+    let usage = json::Usage {
+        nodes: 1,
+        members: 0,
+        depth: 1,
+    };
+    assert!(
+        std::panic::catch_unwind(|| fuzz_invariants::check_document(6, &value, &usage)).is_err(),
+        "the invariant check accepted an undercharged node"
+    );
+}
+
+#[test]
+fn handoff_fuzz_accounting_refuses_undercharged_member() {
+    let value = json::Value::Object(vec![("key".to_owned(), json::Value::Null)]);
+    let usage = json::Usage {
+        nodes: 2,
+        members: 0,
+        depth: 1,
+    };
+    assert!(
+        std::panic::catch_unwind(|| fuzz_invariants::check_document(12, &value, &usage)).is_err(),
+        "the invariant check accepted an undercharged member"
+    );
+}
+
+#[test]
+fn handoff_fuzz_accounting_checks_byte_limit_on_json_success() {
+    let value = json::Value::Null;
+    let usage = json::Usage {
+        nodes: 1,
+        members: 0,
+        depth: 0,
+    };
+    let limit = json::Role::Handoff.byte_cap();
+    fuzz_invariants::check_document(limit, &value, &usage);
+    assert!(
+        std::panic::catch_unwind(|| fuzz_invariants::check_document(limit + 1, &value, &usage))
+            .is_err(),
+        "the invariant check accepted JSON over the byte limit"
+    );
+}

@@ -12,17 +12,30 @@ use crate::patch_text;
 ///
 /// Panics if the decoder violates an invariant.
 #[track_caller]
-pub(super) fn check_input(input: &[u8]) {
-    let inventory = [patch_text::Entry {
-        path: "fixture.txt".to_owned(),
-        op: patch_text::Operation::Add,
-    }];
-    let first = grammar::Patch::parse(input, &inventory);
+pub(super) fn check_input(input: &[u8]) -> Result<grammar::Patch<'_>, grammar::Refusal> {
+    let sections = grammar::parse_grammar(input);
+    // Supply the complete parser with the grammar's literal declarations
+    // in path order. Compare the full tree or refusal from both parses.
+    let inventory: Vec<_> = sections
+        .as_ref()
+        .into_iter()
+        .flat_map(grammar::declarations)
+        .map(|(path, op)| patch_text::Entry {
+            path: path.to_owned(),
+            op,
+        })
+        .collect();
+    let checked = grammar::Patch::parse(input, &inventory);
     assert!(
-        first.eq(&grammar::Patch::parse(input, &inventory)),
+        checked
+            .as_ref()
+            .map(|patch| &patch.sections)
+            .eq(&sections.as_ref()),
         "patch parse changed between calls"
     );
-    if first.is_ok() {
+    if let Ok(patch) = &checked {
         assert!(input.len() <= patch_text::DIFF_BYTES);
+        assert!(patch.diff.eq(input), "patch bytes changed during parsing");
     }
+    checked
 }

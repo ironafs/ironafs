@@ -20,8 +20,8 @@ crate	ironafs-xdr	decoders
 # xtask reads workflow YAML, handoff frames and patches from outside the checker.
 crate	xtask	decoders
 decoder	ironafs-config	crates/ironafs-config/src/syntax.rs	parse	ironafs-config_syntax
-decoder	ironafs-config	crates/ironafs-config/src/cell_name.rs	new	ironafs-config_cell_name
-decoder	ironafs-fuse	crates/ironafs-fuse/src/session.rs	decode	ironafs-fuse_codec
+decoder	ironafs-config	crates/ironafs-config/src/cell_name.rs	CellName::new	ironafs-config_cell_name
+decoder	ironafs-fuse	crates/ironafs-fuse/src/session.rs	Session::decode	ironafs-fuse_codec
 decoder	ironafs-vfs	crates/ironafs-vfs/src/name/linux.rs	decode	ironafs-vfs_name_linux
 decoder	ironafs-xdr	crates/ironafs-xdr/src/decode.rs	decode_traced	ironafs-xdr_decode
 decoder	xtask	crates/xtask/src/workflows/yaml.rs	parse	xtask_workflow_yaml

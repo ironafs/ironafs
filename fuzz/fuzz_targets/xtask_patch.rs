@@ -26,5 +26,5 @@ mod patch_text;
 mod invariants;
 
 fuzz_target!(|input: &[u8]| {
-    invariants::check_input(input);
+    let _ = invariants::check_input(input);
 });

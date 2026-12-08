@@ -301,16 +301,16 @@ pub(crate) fn appendix(adr: &str) -> Result<Vec<AppendixRow>, String> {
     Ok(rows)
 }
 
-/// Finds a `pub`, `pub(super)` or `pub(crate)` function. A qualified
-/// `Type::method` names a direct member of a module-level inherent impl
-/// of the unqualified type, with optional generics. This is a source
+/// Finds a module-level `pub`, `pub(super)` or `pub(crate)` function.
+/// A qualified `Type::method` names a direct member of a module-level
+/// inherent impl of the unqualified type, with optional generics. This is a source
 /// anchor. Review checks that the target calls the named decoder.
 pub(crate) fn has_anchor(source: &str, item: &str) -> bool {
     let Ok(tokens) = rust_source::tokens(source) else {
         return false;
     };
     let Some((owner, method)) = item.split_once("::") else {
-        return (0..tokens.len()).any(|at| function_anchor(&tokens, at, item));
+        return direct_tokens(&tokens).any(|at| function_anchor(&tokens, at, item));
     };
     direct_tokens(&tokens).any(|at| {
         inherent_body(&tokens, at, owner)
@@ -356,8 +356,7 @@ fn inherent_body<'a>(tokens: &'a [Token], at: usize, owner: &str) -> Option<&'a 
     tokens.get(open + 1..close)
 }
 
-/// Skips complete delimited token groups so nested functions do not count
-/// as direct members of an impl.
+/// Skips delimited groups to keep the scan at the current scope.
 fn direct_tokens(tokens: &[Token]) -> impl Iterator<Item = usize> {
     let mut at = 0;
     std::iter::from_fn(move || {
