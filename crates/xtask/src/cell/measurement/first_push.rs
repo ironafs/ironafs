@@ -14,7 +14,7 @@ use super::*;
 use inputs::{IdMode, Image, Venue};
 use json::Value;
 
-const REPOSITORY: &str = "docker.io/library/debian";
+pub(super) const REPOSITORY: &str = "docker.io/library/debian";
 const IMAGE_INSPECT: &str = concat!(
     r#"{"Id":{{json .Id}},"Os":{{json .Os}},"Architecture":{{json .Architecture}},"#,
     r#""RepoDigests":{{json .RepoDigests}},"Config":{{json .Config}}}"#,

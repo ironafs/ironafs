@@ -4,7 +4,8 @@
 //! Verify the exact frame bytes before any of them reach the job log.
 
 use super::*;
-use crate::cell::definition::Digest;
+use crate::cell::definition::{Arch, Digest};
+use crate::cell::measurement::first_push::{REPOSITORY, inputs};
 
 #[cfg(test)]
 mod tests;
@@ -28,13 +29,13 @@ pub(in crate::cell::measurement) fn validate(
     if bytes.len() > LIMIT {
         return Err("frame limit");
     }
-    if !lowercase_revision(revision)
-        || !super::super::first_push::inputs::VENUES
-            .iter()
-            .any(|(name, _)| *name == venue)
-    {
+    if !lowercase_revision(revision) {
         return Err("unexpected header");
     }
+    let arch = inputs::VENUES
+        .iter()
+        .find_map(|(name, arch)| (*name == venue).then_some(*arch))
+        .ok_or("unexpected header")?;
     if !bytes.ends_with(b"\n") {
         return Err("incomplete frame");
     }
@@ -68,7 +69,7 @@ pub(in crate::cell::measurement) fn validate(
         record(&frame, "first_push_result")?,
     ) {
         ("qualify", "base") if input == "verified" => {
-            complete_identity(&frame)?;
+            complete_identity(&frame, arch)?;
             complete_base(&frame)?;
             Ok(Decision::Qualify)
         }
@@ -90,7 +91,7 @@ pub(in crate::cell::measurement) fn validate(
             }
         }
         ("inconclusive", "save_only") if input == "verified" => {
-            complete_identity(&frame)?;
+            complete_identity(&frame, arch)?;
             if record(&frame, "image_launch")? != "save_only" {
                 return Err("save-only evidence");
             }
@@ -100,7 +101,13 @@ pub(in crate::cell::measurement) fn validate(
     }
 }
 
-fn complete_identity(frame: &[&str]) -> Result<(), &'static str> {
+fn complete_identity(frame: &[&str], arch: Arch) -> Result<(), &'static str> {
+    if frame
+        .iter()
+        .any(|line| line.starts_with("identity_refusal="))
+    {
+        return Err("frame refusal");
+    }
     for key in [
         "identity_cleanup",
         "scratch_cleanup",
@@ -110,12 +117,87 @@ fn complete_identity(frame: &[&str]) -> Result<(), &'static str> {
         "warm_repository",
         "warm_save",
         "warm_reuse",
+        "host_sha256_known_bytes",
+        "host_sha256_changed_byte",
+        "host_sha256_inherited_environment",
     ] {
         if record(frame, key)? != "pass" {
             return Err("identity evidence");
         }
     }
+    for (key, value) in [
+        ("engine", "docker"),
+        ("engine_driver_status_shape", "pairs"),
+        ("cold_presence", "absent"),
+    ] {
+        if record(frame, key)? != value {
+            return Err("identity evidence");
+        }
+    }
+    for (key, plus) in [
+        ("client_version", true),
+        ("server_version", true),
+        ("engine_driver", false),
+    ] {
+        if !inputs::selector_token(record(frame, key)?, plus) {
+            return Err("identity evidence");
+        }
+    }
+    let discriminator = record(frame, "engine_store_discriminator")?;
+    if discriminator != "absent"
+        && !discriminator
+            .strip_prefix("present ")
+            .is_some_and(|value| (1..=256).contains(&value.len()))
+    {
+        return Err("identity evidence");
+    }
+    if record(frame, "identity_platform")?.strip_prefix("linux/") != Some(arch.debian()) {
+        return Err("identity evidence");
+    }
+    complete_image(frame)
+}
+
+fn complete_image(frame: &[&str]) -> Result<(), &'static str> {
+    for key in [
+        "original_pin_digest",
+        "pinned_index_digest",
+        "pinned_config_digest",
+    ] {
+        if Digest::parse_hex(record(frame, key)?).is_none() {
+            return Err("identity evidence");
+        }
+    }
+    if record(frame, "input_manifest")?
+        .strip_prefix(REPOSITORY)
+        .and_then(|reference| reference.strip_prefix('@'))
+        .and_then(image_id)
+        .is_none()
+    {
+        return Err("identity evidence");
+    }
+    for (cold, warm, digest) in [
+        (
+            "cold_inspect_id",
+            "warm_inspect_id",
+            image_id as fn(&str) -> Option<Digest>,
+        ),
+        (
+            "cold_saved_descriptor_digest",
+            "warm_saved_descriptor_digest",
+            Digest::parse_hex,
+        ),
+    ] {
+        let cold = digest(record(frame, cold)?);
+        let warm = digest(record(frame, warm)?);
+        if cold.is_none() || cold != warm {
+            return Err("identity evidence");
+        }
+    }
     Ok(())
+}
+
+fn image_id(value: &str) -> Option<Digest> {
+    Digest::parse_hex(value.strip_prefix("sha256:")?)
 }
 
 fn complete_base(frame: &[&str]) -> Result<(), &'static str> {
@@ -123,10 +205,25 @@ fn complete_base(frame: &[&str]) -> Result<(), &'static str> {
         ("image_launch", "verified_stopped"),
         ("base_export", "verified"),
         ("base_verifier", "checked stopped then running"),
+        ("base_pending", "verified 6 paths"),
+        ("base_cp_selection", "verified image PATH cp -P"),
+        (
+            "base_https_selection",
+            "verified apt-get and apt-helper methods",
+        ),
     ] {
         if record(frame, key)? != value {
             return Err("base evidence");
         }
+    }
+    let status = record(frame, "base_status")?;
+    if !status.split_once(" bytes ").is_some_and(|(bytes, digest)| {
+        bytes
+            .parse::<u64>()
+            .is_ok_and(|size| (1..=16 << 20).contains(&size))
+            && Digest::parse_hex(digest).is_some()
+    }) {
+        return Err("base evidence");
     }
     for (prefix, count) in [
         ("base_tool=", 17),

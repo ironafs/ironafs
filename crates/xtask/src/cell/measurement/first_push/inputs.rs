@@ -26,7 +26,7 @@ pub(in crate::cell::measurement) struct Inputs {
     pub(super) image_index: Digest,
     pub(super) closure: Closure,
     images: BTreeMap<Arch, Image>,
-    venues: BTreeMap<String, Venue>,
+    venues: BTreeMap<String, (Arch, Option<Venue>)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -41,7 +41,6 @@ pub(in crate::cell::measurement) struct Image {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::cell::measurement) struct Venue {
-    pub(super) arch: Arch,
     pub(super) client: String,
     pub(super) server: String,
     pub(super) driver: String,
@@ -50,7 +49,6 @@ pub(in crate::cell::measurement) struct Venue {
     pub(in crate::cell::measurement) allow_omitted_platform: bool,
     pub(in crate::cell::measurement) saved_descriptor: Option<Digest>,
     pub(super) save_only: bool,
-    approved: bool,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -70,13 +68,11 @@ impl Inputs {
         venue: &str,
         native: Arch,
     ) -> Field<(&Venue, &Image)> {
-        let entry = self.venues.get(venue).ok_or("venue name")?;
-        if entry.arch != native {
+        let (arch, entry) = self.venues.get(venue).ok_or("venue name")?;
+        if *arch != native {
             return Err("venue platform");
         }
-        if !entry.approved {
-            return Err("approved venue selector");
-        }
+        let entry = entry.as_ref().ok_or("approved venue selector")?;
         let image = self.images.get(&native).ok_or("image record")?;
         Ok((entry, image))
     }
@@ -343,7 +339,10 @@ pub(in crate::cell::measurement) fn selector_token(value: &str, plus: bool) -> b
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b) || (plus && b == b'+'))
 }
 
-fn venues(value: &Value, images: &BTreeMap<Arch, Image>) -> Field<BTreeMap<String, Venue>> {
+fn venues(
+    value: &Value,
+    images: &BTreeMap<Arch, Image>,
+) -> Field<BTreeMap<String, (Arch, Option<Venue>)>> {
     let mut venues = BTreeMap::new();
     for entry in array(value, 4, 4, "venue count")? {
         fields(
@@ -378,20 +377,37 @@ fn venues(value: &Value, images: &BTreeMap<Arch, Image>) -> Field<BTreeMap<Strin
         if digest(member(entry, "platform_manifest_digest")?)? != image.manifest {
             return Err("venue pin association");
         }
-        let venue = venue(entry, arch)?;
-        if venues.insert(name.to_owned(), venue).is_some() {
+        let venue = venue(entry)?;
+        if venues.insert(name.to_owned(), (arch, venue)).is_some() {
             return Err("duplicate venue");
         }
     }
     Ok(venues)
 }
 
-fn venue(entry: &Value, arch: Arch) -> Field<Venue> {
+fn venue(entry: &Value) -> Field<Option<Venue>> {
     if string(entry, "kind")? != "docker"
         || string(entry, "save_form")? != "oci-single-with-docker-manifest-ustar"
         || string(entry, "repository_rule")? != "debian-docker-hub-v5"
     {
         return Err("venue rule");
+    }
+    let mode = string(entry, "mode")?;
+    if mode == "MISSING" {
+        for field in [
+            "client_version",
+            "server_version",
+            "driver",
+            "driver_status",
+            "id_mode",
+            "descriptor_platform",
+            "saved_descriptor_digest",
+        ] {
+            if member(entry, field)?.as_str() != Some("MISSING") {
+                return Err("pending venue selector");
+            }
+        }
+        return Ok(None);
     }
     let client = string(entry, "client_version")?;
     let server = string(entry, "server_version")?;
@@ -400,6 +416,7 @@ fn venue(entry: &Value, arch: Arch) -> Field<Venue> {
     fields(status, &["shape", "key", "value"])?;
     if string(status, "shape")? != "pairs"
         || string(status, "key")? != "driver-type"
+        || [client, server, driver].contains(&"MISSING")
         || !selector_token(client, true)
         || !selector_token(server, true)
         || !selector_token(driver, false)
@@ -408,31 +425,24 @@ fn venue(entry: &Value, arch: Arch) -> Field<Venue> {
     }
     let discriminator = match member(status, "value")? {
         Value::Null => None,
-        Value::String(value) if safe_text(value, 1, 256) => Some(value.clone()),
+        Value::String(value) if value != "MISSING" && safe_text(value, 1, 256) => {
+            Some(value.clone())
+        }
         _ => return Err("store selector"),
     };
-    let id_mode = string(entry, "id_mode")?;
-    let mode = string(entry, "mode")?;
-    let saved = member(entry, "saved_descriptor_digest")?;
-    let (id_mode, save_only, saved_descriptor) =
-        if (id_mode, mode, saved.as_str()) == ("config", "MISSING", Some("MISSING")) {
-            (IdMode::Config, false, None)
-        } else {
-            let saved = optional_digest(saved)?;
-            match (id_mode, mode, saved) {
-                ("config", "save-only", None) => (IdMode::Config, true, None),
-                ("config", "base", Some(_)) => (IdMode::Config, false, saved),
-                ("manifest", "base" | "MISSING", None) => (IdMode::Manifest, false, None),
-                _ => return Err("venue mode"),
-            }
-        };
+    let saved_descriptor = optional_digest(member(entry, "saved_descriptor_digest")?)?;
+    let (id_mode, save_only) = match (string(entry, "id_mode")?, mode, saved_descriptor) {
+        ("config", "save-only", None) => (IdMode::Config, true),
+        ("config", "base", Some(_)) => (IdMode::Config, false),
+        ("manifest", "base", None) => (IdMode::Manifest, false),
+        _ => return Err("venue mode"),
+    };
     let allow_omitted_platform = match string(entry, "descriptor_platform")? {
         "allow-omitted" => true,
         "required" => false,
         _ => return Err("descriptor platform rule"),
     };
-    Ok(Venue {
-        arch,
+    Ok(Some(Venue {
         client: client.to_owned(),
         server: server.to_owned(),
         driver: driver.to_owned(),
@@ -441,8 +451,7 @@ fn venue(entry: &Value, arch: Arch) -> Field<Venue> {
         allow_omitted_platform,
         saved_descriptor,
         save_only,
-        approved: mode != "MISSING",
-    })
+    }))
 }
 
 pub(super) fn safe_text(value: &str, min: usize, max: usize) -> bool {

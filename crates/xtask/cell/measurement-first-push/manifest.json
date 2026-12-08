@@ -2052,17 +2052,13 @@
       "platform": "linux/amd64",
       "platform_manifest_digest": "bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99",
       "kind": "docker",
-      "client_version": "28.0.4",
-      "server_version": "28.0.4",
-      "driver": "overlay2",
-      "driver_status": {
-        "shape": "pairs",
-        "key": "driver-type",
-        "value": null
-      },
-      "id_mode": "config",
+      "client_version": "MISSING",
+      "server_version": "MISSING",
+      "driver": "MISSING",
+      "driver_status": "MISSING",
+      "id_mode": "MISSING",
       "save_form": "oci-single-with-docker-manifest-ustar",
-      "descriptor_platform": "allow-omitted",
+      "descriptor_platform": "MISSING",
       "repository_rule": "debian-docker-hub-v5",
       "mode": "MISSING",
       "saved_descriptor_digest": "MISSING"
@@ -2072,17 +2068,13 @@
       "platform": "linux/arm64",
       "platform_manifest_digest": "e529717ccc8118a0b9d38525f2b4e78cf150dbe470ad60d733c7c0023cabc3b0",
       "kind": "docker",
-      "client_version": "28.0.4",
-      "server_version": "28.0.4",
-      "driver": "overlay2",
-      "driver_status": {
-        "shape": "pairs",
-        "key": "driver-type",
-        "value": null
-      },
-      "id_mode": "config",
+      "client_version": "MISSING",
+      "server_version": "MISSING",
+      "driver": "MISSING",
+      "driver_status": "MISSING",
+      "id_mode": "MISSING",
       "save_form": "oci-single-with-docker-manifest-ustar",
-      "descriptor_platform": "allow-omitted",
+      "descriptor_platform": "MISSING",
       "repository_rule": "debian-docker-hub-v5",
       "mode": "MISSING",
       "saved_descriptor_digest": "MISSING"
@@ -2092,40 +2084,32 @@
       "platform": "linux/amd64",
       "platform_manifest_digest": "bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99",
       "kind": "docker",
-      "client_version": "29.4.2",
-      "server_version": "29.4.2",
-      "driver": "overlayfs",
-      "driver_status": {
-        "shape": "pairs",
-        "key": "driver-type",
-        "value": "io.containerd.snapshotter.v1"
-      },
-      "id_mode": "manifest",
+      "client_version": "MISSING",
+      "server_version": "MISSING",
+      "driver": "MISSING",
+      "driver_status": "MISSING",
+      "id_mode": "MISSING",
       "save_form": "oci-single-with-docker-manifest-ustar",
-      "descriptor_platform": "allow-omitted",
+      "descriptor_platform": "MISSING",
       "repository_rule": "debian-docker-hub-v5",
       "mode": "MISSING",
-      "saved_descriptor_digest": null
+      "saved_descriptor_digest": "MISSING"
     },
     {
       "venue": "ubuntu-26.04-arm",
       "platform": "linux/arm64",
       "platform_manifest_digest": "e529717ccc8118a0b9d38525f2b4e78cf150dbe470ad60d733c7c0023cabc3b0",
       "kind": "docker",
-      "client_version": "29.4.2",
-      "server_version": "29.4.2",
-      "driver": "overlayfs",
-      "driver_status": {
-        "shape": "pairs",
-        "key": "driver-type",
-        "value": "io.containerd.snapshotter.v1"
-      },
-      "id_mode": "manifest",
+      "client_version": "MISSING",
+      "server_version": "MISSING",
+      "driver": "MISSING",
+      "driver_status": "MISSING",
+      "id_mode": "MISSING",
       "save_form": "oci-single-with-docker-manifest-ustar",
-      "descriptor_platform": "allow-omitted",
+      "descriptor_platform": "MISSING",
       "repository_rule": "debian-docker-hub-v5",
       "mode": "MISSING",
-      "saved_descriptor_digest": null
+      "saved_descriptor_digest": "MISSING"
     }
   ],
   "snapshot": {

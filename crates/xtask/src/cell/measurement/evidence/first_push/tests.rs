@@ -314,11 +314,37 @@ fn identity() -> Vec<String> {
     ] {
         body.push(format!("{key}=pass"));
     }
+    body.extend(
+        [
+            "engine=docker",
+            "client_version=28.0.4",
+            "server_version=28.0.4",
+            "engine_driver=overlay2",
+            "engine_driver_status_shape=pairs",
+            "engine_store_discriminator=absent",
+            "identity_platform=linux/amd64",
+            "cold_presence=absent",
+            "host_sha256_known_bytes=pass",
+            "host_sha256_changed_byte=pass",
+            "host_sha256_inherited_environment=pass",
+        ]
+        .map(str::to_owned),
+    );
+    let digest = expected();
+    body.extend([
+        format!("input_manifest=docker.io/library/debian@sha256:{digest}"),
+        format!("original_pin_digest={digest}"),
+        format!("pinned_index_digest={digest}"),
+        format!("pinned_config_digest={digest}"),
+        format!("cold_inspect_id=sha256:{digest}"),
+        format!("warm_inspect_id=sha256:{digest}"),
+        format!("cold_saved_descriptor_digest={digest}"),
+        format!("warm_saved_descriptor_digest={digest}"),
+    ]);
     body
 }
 
-#[test]
-fn qualification_requires_completed_base_and_cleanup() {
+fn qualifying_base() -> Vec<String> {
     let mut body = identity();
     change(&mut body, "first_push_result", "base");
     body.extend(
@@ -326,6 +352,9 @@ fn qualification_requires_completed_base_and_cleanup() {
             "image_launch=verified_stopped",
             "base_export=verified",
             "base_verifier=checked stopped then running",
+            "base_pending=verified 6 paths",
+            "base_cp_selection=verified image PATH cp -P",
+            "base_https_selection=verified apt-get and apt-helper methods",
         ]
         .map(str::to_owned),
     );
@@ -336,7 +365,14 @@ fn qualification_requires_completed_base_and_cleanup() {
     ] {
         body.extend((0..count).map(|n| format!("{key}=fixture{n}")));
     }
+    body.push(format!("base_status=69810 bytes {}", expected()));
     body.push("decision=qualify".to_owned());
+    body
+}
+
+#[test]
+fn qualification_requires_completed_base_and_cleanup() {
+    let body = qualifying_base();
     assert_eq!(
         check(frame(&body, REVISION, VENUE).as_bytes()),
         Ok(Decision::Qualify)
@@ -374,6 +410,94 @@ fn qualification_requires_completed_base_and_cleanup() {
 }
 
 #[test]
+fn qualification_requires_every_identity_and_base_record() {
+    let body = qualifying_base();
+    for key in [
+        "engine",
+        "client_version",
+        "server_version",
+        "engine_driver",
+        "engine_driver_status_shape",
+        "engine_store_discriminator",
+        "identity_platform",
+        "input_manifest",
+        "pinned_config_digest",
+        "original_pin_digest",
+        "pinned_index_digest",
+        "cold_presence",
+        "cold_inspect_id",
+        "warm_inspect_id",
+        "cold_saved_descriptor_digest",
+        "warm_saved_descriptor_digest",
+        "host_sha256_known_bytes",
+        "host_sha256_changed_byte",
+        "host_sha256_inherited_environment",
+        "base_status",
+        "base_pending",
+        "base_cp_selection",
+        "base_https_selection",
+    ] {
+        let mut missing = body.clone();
+        missing.retain(|line| line.split_once('=').unwrap().0 != key);
+        assert_eq!(
+            check(frame(&missing, REVISION, VENUE).as_bytes()),
+            Err("frame singleton"),
+            "{key}"
+        );
+    }
+    for (key, value, error) in [
+        ("base_status", "0 bytes wrong", "base evidence"),
+        ("base_pending", "verified 5 paths", "base evidence"),
+        ("base_cp_selection", "unchecked", "base evidence"),
+        ("base_https_selection", "unchecked", "base evidence"),
+        ("cold_inspect_id", "tag", "identity evidence"),
+        (
+            "warm_inspect_id",
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "identity evidence",
+        ),
+        (
+            "warm_saved_descriptor_digest",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "identity evidence",
+        ),
+        ("pinned_index_digest", "not-a-digest", "identity evidence"),
+        ("original_pin_digest", "not-a-digest", "identity evidence"),
+        ("pinned_config_digest", "not-a-digest", "identity evidence"),
+        ("input_manifest", "some-tag", "identity evidence"),
+        ("identity_platform", "linux/arm64", "identity evidence"),
+        ("client_version", "bad version", "identity evidence"),
+        ("server_version", "bad version", "identity evidence"),
+        ("engine_driver", "bad driver", "identity evidence"),
+        ("engine_store_discriminator", "garbage", "identity evidence"),
+        ("engine_driver_status_shape", "unknown", "identity evidence"),
+        ("engine", "podman", "identity evidence"),
+        ("cold_presence", "present", "identity evidence"),
+        ("host_sha256_known_bytes", "fail", "identity evidence"),
+        ("host_sha256_changed_byte", "fail", "identity evidence"),
+        (
+            "host_sha256_inherited_environment",
+            "fail",
+            "identity evidence",
+        ),
+    ] {
+        let mut changed = body.clone();
+        change(&mut changed, key, value);
+        assert_eq!(
+            check(frame(&changed, REVISION, VENUE).as_bytes()),
+            Err(error),
+            "{key}"
+        );
+    }
+    let mut contradictory = body.clone();
+    contradictory.insert(1, "identity_refusal=reject synthetic".to_owned());
+    assert_eq!(
+        check(frame(&contradictory, REVISION, VENUE).as_bytes()),
+        Err("frame refusal")
+    );
+}
+
+#[test]
 fn save_only_cannot_be_published_as_a_qualified_job() {
     let mut body = identity();
     change(&mut body, "first_push_result", "save_only");
@@ -381,6 +505,12 @@ fn save_only_cannot_be_published_as_a_qualified_job() {
     assert_eq!(
         check(frame(&body, REVISION, VENUE).as_bytes()),
         Ok(Decision::Inconclusive)
+    );
+    let mut contradictory = body.clone();
+    contradictory.insert(1, "identity_refusal=inconclusive synthetic".to_owned());
+    assert_eq!(
+        check(frame(&contradictory, REVISION, VENUE).as_bytes()),
+        Err("frame refusal")
     );
     change(&mut body, "image_launch", "verified_stopped");
     assert_eq!(

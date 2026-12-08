@@ -11,7 +11,7 @@ mod tests;
 
 const MANIFEST: &str = "crates/xtask/cell/measurement-first-push/manifest.json";
 const PINS: &str = "crates/xtask/cell/pins.txt";
-const PIN: &str = "ff00023ccff7a490c09cd40514ecd945ca13e825732ccbe6d22c2a072c452836";
+const PIN: &str = "ddd4b92c095fa92935e4a62ffbd52e5ee288e018caf19ce0837f9de6f4c35e64";
 const CAPTURE: &str = "cell-first-push-evidence.txt";
 const STAGE: &str = "ironafs-cell-first-push";
 const VERIFIED: &str = "verified-frame";
@@ -30,7 +30,8 @@ impl Job<'_> {
             .ancestors()
             .nth(2)
             .ok_or("checkout root")?;
-        let stage = PathBuf::from(std::env::var_os("HOME").ok_or("job home")?).join(STAGE);
+        let home = std::env::var_os("HOME").ok_or("job home")?;
+        let stage = stage_path(Path::new(&home))?;
         let revision = std::env::var("GITHUB_SHA").map_err(|_| "job revision")?;
         let venue = std::env::var("IRONAFS_CELL_MEASUREMENT_VENUE").map_err(|_| "job venue")?;
         if !evidence::first_push::lowercase_revision(&revision)
@@ -63,6 +64,13 @@ impl Job<'_> {
         }
         paths
     }
+}
+
+fn stage_path(home: &Path) -> Result<PathBuf, &'static str> {
+    if !home.is_absolute() {
+        return Err("job home");
+    }
+    Ok(home.join(STAGE))
 }
 
 #[test]
@@ -116,17 +124,79 @@ fn private_file(path: &Path) -> io::Result<File> {
 }
 
 fn bounded_file(path: &Path, limit: usize) -> Checked<Vec<u8>> {
-    if !fs::symlink_metadata(path).is_ok_and(|data| data.is_file()) {
+    let missing = |_| Refusal::Missing("bounded input file");
+    let file = open_no_follow(path).map_err(missing)?;
+    if !regular_file(&file.metadata().map_err(missing)?) {
         return Err(Refusal::Missing("bounded input file"));
     }
     let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut bytes))
-        .map_err(|_| Refusal::Missing("bounded input file"))?;
+    file.take((limit as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(missing)?;
     if bytes.len() > limit {
         return Err(Refusal::Reject("bounded input length"));
     }
     Ok(bytes)
+}
+
+#[cfg(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+fn open_no_follow(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    // O_NOFOLLOW protects the final component. O_NONBLOCK makes opening a
+    // substituted FIFO safe before checking the open descriptor's type.
+    #[cfg(target_os = "macos")]
+    let (no_follow, nonblock) = (0x100, 0x4);
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    let (no_follow, nonblock) = (0x2_0000, 0x800);
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    let (no_follow, nonblock) = (0x8000, 0x800);
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(no_follow | nonblock)
+        .open(path)
+}
+
+#[cfg(windows)]
+fn open_no_follow(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+)))]
+fn open_no_follow(_path: &Path) -> io::Result<File> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+fn regular_file(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+
+        const REPARSE_POINT: u32 = 0x0000_0400;
+        if metadata.file_attributes() & REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    metadata.is_file()
 }
 
 fn read_inputs(root: &Path) -> Checked<(Vec<u8>, Vec<u8>)> {

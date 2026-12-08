@@ -53,6 +53,23 @@ fn public_packet_is_pinned_and_refuses_every_unapproved_selector() {
         .nth(2)
         .unwrap();
     let (manifest, pins) = read_inputs(checkout).unwrap();
+    let text = std::str::from_utf8(&manifest).unwrap();
+    let value = crate::json::parse(text).unwrap();
+    let venues = value.get("venues").unwrap().as_array().unwrap();
+    for entry in venues {
+        for key in [
+            "client_version",
+            "server_version",
+            "driver",
+            "driver_status",
+            "id_mode",
+            "descriptor_platform",
+            "mode",
+            "saved_descriptor_digest",
+        ] {
+            assert_eq!(entry.get(key).unwrap().as_str(), Some("MISSING"), "{key}");
+        }
+    }
     let expected = Digest::parse_hex(PIN).unwrap();
     assert_eq!(hash(&manifest), expected);
     let root = crate::fixture::test_dir("first-push-public-packet").unwrap();
@@ -90,43 +107,66 @@ fn public_packet_is_pinned_and_refuses_every_unapproved_selector() {
 
 #[test]
 fn hosted_packet_refuses_missing_base_fields_only_when_base_is_requested() {
-    let expected = Digest::parse_hex(EXPECTED).unwrap();
-    let original =
-        inputs::load(FIXTURE.as_bytes(), expected, FIXTURE_PINS, |b| Ok(hash(b))).unwrap();
-    let (_, image) = original.select(VENUE, Arch::Amd64).unwrap();
-    assert!(
-        fresh::preflight(image).is_err(),
-        "the isolated sample PATH differs from the reviewed PATH"
-    );
-    let (_, approved_base) = original.select("ubuntu-26.04", Arch::Amd64).unwrap();
-    assert!(!approved_base.base.incomplete);
-
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .unwrap();
-    let (manifest, _) = read_inputs(root).unwrap();
-    let text = std::str::from_utf8(&manifest).unwrap();
-    let mut changed = text.replacen("\"mode\": \"MISSING\"", "\"mode\": \"save-only\"", 1);
-    changed = changed.replacen(
-        "\"saved_descriptor_digest\": \"MISSING\"",
-        "\"saved_descriptor_digest\": null",
-        1,
-    );
-    let inputs = inputs::load(
-        changed.as_bytes(),
-        hash(changed.as_bytes()),
+    let root = crate::fixture::test_dir("first-push-missing-base").unwrap();
+    let fixture = FIXTURE.replacen("PATH=/usr/bin", &format!("PATH={}", readback::fresh::REVIEWED_PATH), 1)
+        .replacen(
+            r#"{"path":"etc/apt/apt.conf","kind":"absent"}"#,
+            r#"{"path":"etc/apt/apt.conf","kind":"absent"},{"path":"etc/apt/apt.conf.d","kind":"absent"}"#,
+            1,
+        );
+    let approved = inputs::load(
+        fixture.as_bytes(),
+        hash(fixture.as_bytes()),
         FIXTURE_PINS,
         |b| Ok(hash(b)),
     )
     .unwrap();
-    let (venue, image) = inputs.select(VENUE, Arch::Amd64).unwrap();
-    assert!(venue.save_only);
-    assert!(image.base.incomplete);
-    assert_eq!(
-        readback::fresh::check_apt_roots(&image.base),
-        Err(Refusal::Missing("approved fresh-base inputs"))
-    );
+    let (_, image) = approved.select("ubuntu-26.04", Arch::Amd64).unwrap();
+    assert_eq!(fresh::preflight(image), Ok(()));
+    for (label, end, start, replacement) in [
+        (
+            "helpers",
+            "helpers",
+            "lookups",
+            r#""helpers":"MISSING","lookups":"#,
+        ),
+        (
+            "lookups",
+            "lookups",
+            "apt_inputs",
+            r#""lookups":[{"path":"usr","kind":"directory"},"MISSING"],"apt_inputs":"#,
+        ),
+        (
+            "apt",
+            "apt_inputs",
+            "keyrings",
+            r#""apt_inputs":"MISSING","keyrings":"#,
+        ),
+    ] {
+        let (_, tail) = fixture.split_once(&format!(r#""{end}":"#)).unwrap();
+        let (old, _) = tail.split_once(&format!(r#""{start}":"#)).unwrap();
+        let changed = fixture.replacen(&format!(r#""{end}":{old}"{start}":"#), replacement, 1);
+        let case_root = root.join(label);
+        fs::create_dir(&case_root).unwrap();
+        put_inputs(&case_root, changed.as_bytes(), FIXTURE_PINS);
+        let mut job = job(&case_root, hash(changed.as_bytes()));
+        job.venue = "ubuntu-26.04".to_owned();
+        let (output, result, _) = run_packet(
+            output(&job, &case_root.join("frame")),
+            &job,
+            &job.stage,
+            &|b| Ok(hash(b)),
+            || Ok(hash(b"abc")),
+            Some(Arch::Amd64),
+            || -> Checked<FakeRun> { panic!("incomplete base reached engine selection") },
+        );
+        assert!(
+            matches!(result, Err(Refusal::Missing("approved fresh-base inputs"))),
+            "{label}"
+        );
+        assert_eq!(finish(output, result, "pass"), Ok(Decision::Inconclusive));
+    }
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -195,6 +235,7 @@ fn read_bounds_and_explicit_absence_are_refused() {
     );
     fs::write(&file, b"line\r\nxx").unwrap();
     assert_eq!(bounded_file(&file, 8), Ok(b"line\r\nxx".to_vec()));
+    assert_eq!(bounded_file(&file, usize::MAX), Ok(b"line\r\nxx".to_vec()));
     assert_eq!(
         bounded_file(&file, 7),
         Err(Refusal::Reject("bounded input length"))
@@ -280,8 +321,14 @@ fn publication_gate_copies_only_the_validated_exact_frame() {
 #[test]
 fn hosted_save_only_replay_cleans_scratch_and_finishes_inconclusive() {
     let root = crate::fixture::test_dir("first-push-save-only-hosted").unwrap();
-    let job = job(&root, Digest::parse_hex(EXPECTED).unwrap());
-    put_inputs(&root, FIXTURE.as_bytes(), FIXTURE_PINS);
+    let partial = FIXTURE.replacen(
+        r#""apt_inputs":[{"path":"etc/apt/apt.conf","kind":"absent"}]"#,
+        r#""apt_inputs":"MISSING""#,
+        1,
+    );
+    assert_ne!(partial, FIXTURE);
+    let job = job(&root, hash(partial.as_bytes()));
+    put_inputs(&root, partial.as_bytes(), FIXTURE_PINS);
     let scratch = job.stage.join("measurement");
     state::private_dir_builder().create(&scratch).unwrap();
     let capture = root.join(CAPTURE);
@@ -344,5 +391,35 @@ fn hosted_cleanup_withholds_qualification_and_preserves_a_failed_ledger() {
     let text = fs::read_to_string(capture).unwrap();
     assert!(text.contains("scratch_cleanup=missing\n"));
     assert!(text.contains("identity_refusal=inconclusive measurement scratch cleanup\n"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn stage_requires_an_absolute_home() {
+    assert_eq!(stage_path(Path::new("")), Err("job home"));
+    assert_eq!(stage_path(Path::new("relative/home")), Err("job home"));
+    let absolute = std::env::temp_dir();
+    assert_eq!(stage_path(&absolute), Ok(absolute.join(STAGE)));
+}
+
+#[cfg(unix)]
+#[test]
+fn bounded_file_refuses_a_fifo_without_waiting_for_a_writer() {
+    let root = crate::fixture::test_dir("first-push-fifo").unwrap();
+    let fifo = root.join("fifo");
+    assert!(
+        crate::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (send, receive) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || send.send(bounded_file(&fifo, 8)));
+    assert_eq!(
+        receive.recv_timeout(std::time::Duration::from_secs(3)),
+        Ok(Err(Refusal::Missing("bounded input file")))
+    );
+    reader.join().unwrap().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

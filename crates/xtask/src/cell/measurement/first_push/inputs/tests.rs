@@ -456,3 +456,113 @@ pub(in crate::cell::measurement) fn base_fixture() -> base::Base {
         .unwrap()
         .base
 }
+
+fn set_member(object: &mut Value, key: &str, value: Value) {
+    let Value::Object(members) = object else {
+        panic!("fixture object");
+    };
+    let (_, entry) = members.iter_mut().find(|(name, _)| name == key).unwrap();
+    *entry = value;
+}
+
+#[test]
+fn pending_venue_requires_every_selector_field_to_be_missing() {
+    let original = fixture_array("venues").remove(0);
+    let pending = || Value::String("MISSING".to_owned());
+    let fields = [
+        "client_version",
+        "server_version",
+        "driver",
+        "driver_status",
+        "id_mode",
+        "descriptor_platform",
+        "saved_descriptor_digest",
+    ];
+    for retained in fields {
+        let mut mixed = fixture_array("venues").remove(0);
+        set_member(&mut mixed, "mode", pending());
+        for key in fields {
+            if key != retained {
+                set_member(&mut mixed, key, pending());
+            }
+        }
+        assert_eq!(venue(&mixed), Err("pending venue selector"), "{retained}");
+    }
+
+    let mut inactive = original;
+    for key in fields.into_iter().chain(["mode"]) {
+        set_member(&mut inactive, key, pending());
+    }
+    assert_eq!(venue(&inactive), Ok(None));
+}
+
+#[test]
+fn active_venue_refuses_missing_selector_fields_and_invalid_mode_mapping_pairs() {
+    for (field, error) in [
+        ("client_version", "store selector"),
+        ("server_version", "store selector"),
+        ("driver", "store selector"),
+        ("driver_status", "manifest fields"),
+        ("id_mode", "venue mode"),
+        ("descriptor_platform", "descriptor platform rule"),
+    ] {
+        let mut entry = fixture_array("venues").remove(0);
+        set_member(&mut entry, field, Value::String("MISSING".to_owned()));
+        assert_eq!(venue(&entry), Err(error), "{field}");
+    }
+    let mut entry = fixture_array("venues").remove(0);
+    let status =
+        identity::unique_json(r#"{"shape":"pairs","key":"driver-type","value":"MISSING"}"#)
+            .unwrap();
+    set_member(&mut entry, "driver_status", status);
+    assert_eq!(venue(&entry), Err("store selector"));
+
+    for (id, mode, saved, error) in [
+        ("config", "MISSING", "null", "pending venue selector"),
+        ("config", "base", r#""MISSING""#, "manifest digest format"),
+        (
+            "manifest",
+            "MISSING",
+            r#""MISSING""#,
+            "pending venue selector",
+        ),
+        ("config", "base", "null", "venue mode"),
+        ("manifest", "save-only", "null", "venue mode"),
+    ] {
+        let mut entry = fixture_array("venues").remove(0);
+        set_member(&mut entry, "id_mode", Value::String(id.to_owned()));
+        set_member(&mut entry, "mode", Value::String(mode.to_owned()));
+        set_member(
+            &mut entry,
+            "saved_descriptor_digest",
+            identity::unique_json(saved).unwrap(),
+        );
+        assert_eq!(venue(&entry), Err(error), "{id}/{mode}/{saved}");
+    }
+}
+
+#[test]
+fn partial_lookups_accept_only_a_single_terminal_missing_marker_after_records() {
+    let lookup = r#"{"path":"usr","kind":"directory"}"#;
+    let pending = r#""MISSING""#;
+    for (label, data) in [
+        ("bare", format!("[{pending}]")),
+        ("nonterminal", format!("[{pending},{lookup}]")),
+        ("duplicate", format!("[{lookup},{pending},{pending}]")),
+    ] {
+        let mut image = fixture_array("images").remove(0);
+        set_member(&mut image, "lookups", identity::unique_json(&data).unwrap());
+        assert_eq!(
+            base::parse(&image, Arch::Amd64).unwrap_err(),
+            "malformed",
+            "{label}"
+        );
+    }
+    let mut image = fixture_array("images").remove(0);
+    set_member(
+        &mut image,
+        "lookups",
+        identity::unique_json(&format!("[{lookup},{pending}]")).unwrap(),
+    );
+    assert!(base::parse(&image, Arch::Amd64).unwrap().incomplete);
+}
