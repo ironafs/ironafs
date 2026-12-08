@@ -69,8 +69,8 @@ fn includes(text: &str) -> Checked<Vec<&str>> {
         if line.is_empty() || line.starts_with("//") {
             continue;
         }
-        if line.starts_with('#') {
-            if !directive_line(line) {
+        if let Some(body) = line.strip_prefix('#') {
+            if hash_comment(body) {
                 continue;
             }
             if depth != 0 || awaiting_brace {
@@ -123,20 +123,17 @@ fn open_block<'a>(tail: &'a str, depth: &mut usize) -> Checked<&'a str> {
     Ok(horizontal(tail))
 }
 
-fn directive_line(line: &str) -> bool {
-    ["#include", "#clear"].iter().any(|keyword| {
-        line.split_at_checked(keyword.len())
-            .is_some_and(|(name, tail)| {
-                // Reserve malformed directive spellings too. The directive parser
-                // still requires the exact spelling and syntax it accepted before.
-                name.eq_ignore_ascii_case(keyword)
-                    && (tail.starts_with("/*")
-                        || tail.starts_with("//")
-                        || tail.as_bytes().first().is_none_or(|byte| {
-                            !byte.is_ascii_alphanumeric() && !b"/-:._+".contains(byte)
-                        }))
-            })
-    })
+// Only skip unmistakable hash comments. All other hash lines must pass
+// the directive parser, including lines with an ambiguous comment boundary.
+fn hash_comment(body: &str) -> bool {
+    if !body.is_empty() && !body.starts_with([' ', '\t']) {
+        return false;
+    }
+    if body.contains("/*") || body.contains("*/") {
+        return false;
+    }
+    let body = body.trim_ascii().to_ascii_lowercase();
+    !body.starts_with("include") && !body.starts_with("clear")
 }
 
 fn directive(line: &str) -> Checked<Option<&str>> {

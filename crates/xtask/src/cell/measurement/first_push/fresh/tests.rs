@@ -897,6 +897,7 @@ fn stopped_export_checks_apt_includes_before_apt_exec() {
             "apt-malformed-directive",
             "#include\"/etc/apt/fixture-include\";",
         ),
+        ("apt-unknown-directive", "#unknown x;"),
     ] {
         let mut fixture = Fixture::new();
         apt_input(&mut fixture, FRAGMENT, data);
@@ -913,7 +914,7 @@ fn stopped_export_checks_apt_includes_before_apt_exec() {
     apt_input(
         &mut fixture,
         FRAGMENT,
-        "#unknown x;\n#include \"/etc/apt/fixture-include\";",
+        "# reviewed fragment\n#include \"/etc/apt/fixture-include\";",
     );
     apt_input(
         &mut fixture,

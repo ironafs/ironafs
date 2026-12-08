@@ -54,9 +54,10 @@ fn measured_apt_inputs_pass() {
 fn whole_hash_comment_does_not_open_or_close_blocks() {
     let config = concat!(
         "# { top-level comment\n",
+        "#\n",
         "APT {\n",
         "  # } inside a block\n",
-        "  #included in the commentary {\n",
+        "  #\ta comment with an opening brace {\n",
         "  Acquire::Languages \"none\";\n",
         "};\n",
     );
@@ -95,7 +96,18 @@ fn split_scope_requires_an_immediate_brace_after_blank_and_comment_lines() {
             "APT // comment\n{ Child \"entry\"; };\n",
         ),
         ("forbidden key", "Dir::Etc\n{ Child \"entry\"; };\n"),
+        ("split Dir", "Dir\n{ Child \"entry\"; };\n"),
+        (
+            "nested split RootDir",
+            "APT {\nRootDir\n{ Child \"entry\"; };\n};\n",
+        ),
         ("key after opening", "APT { Child\n{ \"entry\"; };\n};\n"),
+        (
+            "key after split opening",
+            "APT\n{ Child\n{ \"entry\"; };\n};\n",
+        ),
+        ("brace in comment", "APT\n# {\nChild \"entry\";\n};\n"),
+        ("close before opening", "APT {\n Child\n};\n"),
         (
             "block comment",
             "APT\n/* comment */\n{ Child \"entry\"; };\n",
@@ -112,6 +124,20 @@ fn block_depth_is_bounded_with_same_and_split_lines() {
         assert_eq!(includes(&at_limit), Ok(vec![]));
         let over_limit = opener.repeat(MAX_DEPTH + 1) + &"};\n".repeat(MAX_DEPTH + 1);
         assert_eq!(includes(&over_limit), Err(UNSAFE));
+    }
+}
+
+#[test]
+fn mixed_scope_openers_share_the_depth_limit() {
+    let mixed = "Scope {\nScope\n{\n".repeat(8);
+    let closed = "};\n".repeat(16);
+    assert_eq!(includes(&format!("{mixed}{closed}")), Ok(vec![]));
+    for (label, extra) in [("same", "Scope {\n"), ("split", "Scope\n{\n")] {
+        assert_eq!(
+            includes(&format!("{mixed}{extra}}};\n{closed}")),
+            Err(UNSAFE),
+            "{label}"
+        );
     }
 }
 
@@ -141,6 +167,55 @@ fn hash_comments_do_not_hide_directives_or_extend_inline_syntax() {
             "after directive",
             "#include \"/etc/apt/reviewed\"; # comment\n",
         ),
+    ] {
+        assert_eq!(includes(text), Err(UNSAFE), "{label}");
+    }
+}
+
+#[test]
+fn only_unambiguous_hash_comments_are_skipped() {
+    for (label, text) in [
+        ("spliced include", "#/*x*/include \"/etc/apt/x\";\n"),
+        ("attached path", "#include/x\n"),
+        ("relative dot path", "#include./x;\n"),
+        ("parent dot path", "#include../x;\n"),
+        ("attached scope", "#clear::Dir;\n"),
+        ("attached colon", "#clear:Dir;\n"),
+        ("attached dash", "#clear-Dir::Etc;\n"),
+        ("attached underscore", "#include_x\n"),
+        ("spaced include", "# include \"x\";\n"),
+        ("spaced clear", "# clear Dir::Etc;\n"),
+        ("trimmed mixed case", "#\t  InClUdE \"x\";\n"),
+        ("clear prefix", "# Clearwater note\n"),
+        ("include prefix", "# included in the notes\n"),
+        ("unknown word", "#x\n"),
+        ("unknown statement", "#unknown; Dir::Etc \"/tmp/x\";\n"),
+        ("block start", "# a /* b\n"),
+        ("block end", "# a */ b\n"),
+        ("cross-line key", "# /*\n# */ Dir::Etc \"/tmp/x\";\n"),
+        (
+            "cross-line include",
+            "# /*\n# */ #include \"/etc/apt/x\";\n",
+        ),
+    ] {
+        assert_eq!(includes(text), Err(UNSAFE), "{label}");
+    }
+}
+
+#[test]
+fn hash_directives_still_require_exact_top_level_syntax() {
+    for (label, text) in [
+        ("include slash comment", "#include//comment\n"),
+        ("clear slash comment", "#clear//comment\n"),
+        ("empty include", "#include\n"),
+        ("empty clear", "#clear\n"),
+        ("nested clear", "APT {\n#clear Acquire::Retries;\n};\n"),
+        ("wrong-case clear", "#Clear Acquire::Retries;\n"),
+        (
+            "block comment after clear",
+            "#clear/* note */ Acquire::Retries;\n",
+        ),
+        ("unseparated clear", "#clear\"Acquire::Retries\";\n"),
     ] {
         assert_eq!(includes(text), Err(UNSAFE), "{label}");
     }
