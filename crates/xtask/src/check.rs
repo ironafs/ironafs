@@ -15,15 +15,22 @@ mod tests;
 /// Selects locally launched or supervisor-owned licence checks.
 pub(super) enum Mode<'a> {
     Local,
-    A6(&'a mut LicencePort<'a>),
+    A6(&'a mut dyn LicencePort),
 }
 
-/// Requests one action and returns its single terminal response.
-///
-/// A port checks response cardinality before returning success, including any
-/// trailing response on the final request. An absent response and multiple
-/// responses have separate errors. An action is never retried.
-type LicencePort<'a> = dyn FnMut(LicenceAction) -> Result<LicenceResponse, ReplyError> + 'a;
+/// Exchanges licence requests with the supervisor and ends the session.
+pub(super) trait LicencePort {
+    /// Returns the single response bound to this request instance.
+    ///
+    /// The transport correlates each reply with its request using a sequence
+    /// or challenge and refuses unsolicited frames.
+    fn request(&mut self, action: LicenceAction) -> Result<LicenceResponse, ReplyError>;
+
+    /// Ends the request stream and drains replies to the end of the session.
+    ///
+    /// Returns an error for a trailing response or an unclean end.
+    fn finish(&mut self) -> Result<(), ReplyError>;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LicenceAction {
@@ -37,48 +44,90 @@ pub(super) struct LicenceResponse {
     pub(super) outcome: LicenceOutcome,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "rule 14: terminal outcomes belong to the supervisor port contract"
-    )
-)]
 #[derive(Debug)]
 pub(super) enum LicenceOutcome {
     /// The child was waited on. A status without a numeric exit code fails.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "TODO(#282): the A6 supervisor adapter reports a waited exit"
+        )
+    )]
     Completed(Option<i32>),
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "TODO(#282): the A6 supervisor adapter reports a missing tool"
+        )
+    )]
     ToolMissing,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "TODO(#282): the A6 supervisor adapter reports a skipped action"
+        )
+    )]
     NotRun,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "TODO(#282): the A6 supervisor adapter reports a refusal"
+        )
+    )]
     Refused(LicenceRefusal),
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "rule 14: refusal reasons come from the supervisor"
-    )
-)]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum LicenceRefusal {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "TODO(#282): the A6 supervisor adapter reports missing advisory data"
+        )
+    )]
     MissingAdvisoryData,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "TODO(#282): the A6 supervisor adapter reports expired advisory data"
+        )
+    )]
     ExpiredAdvisoryData,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "TODO(#282): the A6 supervisor adapter reports a policy refusal"
+        )
+    )]
     Policy,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "rule 14: the supervisor port reports missing responses and transport failures"
-    )
-)]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ReplyError {
     SupervisorUnavailable,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "TODO(#282): the A6 supervisor adapter reports a missing response"
+        )
+    )]
     MissingResponse,
     DuplicateResponse,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "TODO(#282): the A6 supervisor adapter reports a transport failure"
+        )
+    )]
     TransportFailure,
 }
 
@@ -127,8 +176,17 @@ impl fmt::Display for LicenceAction {
     }
 }
 
-pub(super) fn no_supervisor(_: LicenceAction) -> Result<LicenceResponse, ReplyError> {
-    Err(ReplyError::SupervisorUnavailable)
+/// Refuses supervisor operations when no channel has been supplied.
+pub(super) struct NoSupervisor;
+
+impl LicencePort for NoSupervisor {
+    fn request(&mut self, _: LicenceAction) -> Result<LicenceResponse, ReplyError> {
+        Err(ReplyError::SupervisorUnavailable)
+    }
+
+    fn finish(&mut self) -> Result<(), ReplyError> {
+        Err(ReplyError::SupervisorUnavailable)
+    }
 }
 
 /// Runs the local checks with the selected licence policy.
@@ -162,14 +220,19 @@ fn run_with<W: Write>(
     }
 }
 
-fn run_a6_licences(port: &mut LicencePort<'_>, output: &mut impl Write) -> Result<(), Error> {
+fn run_a6_licences(port: &mut dyn LicencePort, output: &mut impl Write) -> Result<(), Error> {
     let mut previous = None;
     for action in [
         LicenceAction::ReuseLint,
         LicenceAction::CargoDenyLockedOfflineCheck,
     ] {
-        let refused = |failure| Error::A6 { action, failure };
-        let response = port(action).map_err(|error| refused(LicenceFailure::Reply(error)))?;
+        let refused = |failure| Error::A6 {
+            action: Some(action),
+            failure,
+        };
+        let response = port
+            .request(action)
+            .map_err(|error| refused(LicenceFailure::Reply(error)))?;
         if response.action != action {
             let failure = if Some(response.action) == previous {
                 LicenceFailure::Reply(ReplyError::DuplicateResponse)
@@ -190,6 +253,10 @@ fn run_a6_licences(port: &mut LicencePort<'_>, output: &mut impl Write) -> Resul
         };
         return Err(refused(failure));
     }
+    port.finish().map_err(|error| Error::A6 {
+        action: None,
+        failure: LicenceFailure::Reply(error),
+    })?;
     writeln!(output, "check --a6: passed").map_err(Error::io("report a6 aggregate pass"))
 }
 

@@ -3,28 +3,82 @@
 
 //! Tests for aggregate ordering, optional tools and supervised licence outcomes.
 
-use std::io;
-
+use std::cell::RefCell;
 use std::ffi::OsStr;
+use std::io::{self, Write};
 
 use super::{
+    LicenceAction,
     LicenceAction::{CargoDenyLockedOfflineCheck, ReuseLint},
-    LicenceFailure, LicenceOutcome, LicenceRefusal, LicenceResponse, Mode, ReplyError,
-    check_reuse_result, lists_deny, no_supervisor, report_skipped, run_a6_licences, run_with,
+    LicenceFailure, LicenceOutcome, LicencePort, LicenceRefusal, LicenceResponse, Mode,
+    NoSupervisor, ReplyError, check_reuse_result, lists_deny, report_skipped, run_a6_licences,
+    run_with,
 };
 use crate::Error;
+
+struct TestPort<Request, Finish> {
+    request: Request,
+    finish: Finish,
+}
+
+impl<Request, Finish> LicencePort for TestPort<Request, Finish>
+where
+    Request: FnMut(LicenceAction) -> Result<LicenceResponse, ReplyError>,
+    Finish: FnMut() -> Result<(), ReplyError>,
+{
+    fn request(&mut self, action: LicenceAction) -> Result<LicenceResponse, ReplyError> {
+        (self.request)(action)
+    }
+
+    fn finish(&mut self) -> Result<(), ReplyError> {
+        (self.finish)()
+    }
+}
+
+fn request_only(
+    request: impl FnMut(LicenceAction) -> Result<LicenceResponse, ReplyError>,
+) -> impl LicencePort {
+    TestPort {
+        request,
+        finish: || panic!("an unsuccessful aggregate must not finish the licence session"),
+    }
+}
+
+#[derive(Default)]
+struct Transcript(RefCell<Vec<u8>>);
+
+impl Write for &Transcript {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn workflow_step(mode: &crate::workflows::Mode) -> &'static str {
+    use crate::workflows::Mode::{Admit, Inspect, SelfTest};
+
+    match mode {
+        Inspect => "workflow inspection",
+        SelfTest => "workflow self-test",
+        Admit(_) => panic!("the aggregate selected workflow admission"),
+    }
+}
 
 #[test]
 fn a6_aggregate_refuses_skipped_licence_checks() {
     for skipped in [ReuseLint, CargoDenyLockedOfflineCheck] {
-        let mut port = |action| {
+        let mut port = request_only(|action| {
             let outcome = if action == skipped {
                 LicenceOutcome::NotRun
             } else {
                 LicenceOutcome::Completed(Some(0))
             };
             Ok(LicenceResponse { action, outcome })
-        };
+        });
         let mut output = Vec::new();
         let result = run_with(
             Mode::A6(&mut port),
@@ -37,7 +91,7 @@ fn a6_aggregate_refuses_skipped_licence_checks() {
             },
         );
         assert!(
-            matches!(result, Err(Error::A6 { action, failure: LicenceFailure::NotRun }) if action == skipped),
+            matches!(result, Err(Error::A6 { action: Some(action), failure: LicenceFailure::NotRun }) if action == skipped),
             "expected a refusal for skipped {skipped:?}, got {result:?}",
         );
         assert_eq!(output, [] as [u8; 0]);
@@ -47,26 +101,94 @@ fn a6_aggregate_refuses_skipped_licence_checks() {
 #[test]
 fn a6_aggregate_requests_each_exact_licence_action_in_order() {
     let mut requests = Vec::new();
-    let mut port = |action| {
-        requests.push(action);
-        Ok(completed(action))
+    let transcript = Transcript::default();
+    let mut port = TestPort {
+        request: |action| {
+            requests.push(action);
+            writeln!(&transcript, "{action}").unwrap();
+            Ok(completed(action))
+        },
+        finish: || {
+            writeln!(&transcript, "finish").unwrap();
+            Ok(())
+        },
     };
-    let mut output = Vec::new();
     run_with(
         Mode::A6(&mut port),
-        &mut output,
-        |_, _| Ok(()),
-        |_| Ok(()),
+        &mut &transcript,
+        |mode, output| {
+            writeln!(output, "{}", workflow_step(mode)).unwrap();
+            Ok(())
+        },
+        |output| {
+            writeln!(output, "remaining checks").unwrap();
+            Ok(())
+        },
         |_| panic!("a6 entered the optional licence path"),
     )
     .unwrap();
 
     assert_eq!(requests, [ReuseLint, CargoDenyLockedOfflineCheck]);
     assert_eq!(
-        requests.iter().map(ToString::to_string).collect::<Vec<_>>(),
-        ["reuse lint", "cargo deny --locked --offline check"]
+        transcript.0.into_inner(),
+        b"workflow inspection\nworkflow self-test\nremaining checks\n\
+          reuse lint\ncargo deny --locked --offline check\nfinish\ncheck --a6: passed\n"
     );
-    assert_eq!(output, b"check --a6: passed\n");
+}
+
+#[test]
+fn a6_aggregate_stops_before_the_port_on_workflow_or_check_failure() {
+    for failed in [
+        "workflow inspection",
+        "workflow self-test",
+        "remaining checks",
+    ] {
+        let check = |step| {
+            if step == failed {
+                Err(Error::UnexpectedOutput(step))
+            } else {
+                Ok(())
+            }
+        };
+        let mut output = Vec::new();
+        let error = run_with(
+            Mode::A6(&mut request_only(|_| {
+                panic!("licence requested after an earlier failure")
+            })),
+            &mut output,
+            |mode, _| check(workflow_step(mode)),
+            |_| check("remaining checks"),
+            |_| panic!("a6 entered the optional licence path"),
+        )
+        .unwrap_err();
+        assert!(matches!(error, Error::UnexpectedOutput(step) if step == failed));
+        assert_eq!(output, [] as [u8; 0]);
+    }
+}
+
+#[test]
+fn a6_aggregate_refuses_trailing_responses_at_finish() {
+    let mut output = Vec::new();
+    let mut actions = [ReuseLint, CargoDenyLockedOfflineCheck].into_iter();
+    let mut port = TestPort {
+        request: |action| {
+            assert_eq!(Some(action), actions.next());
+            Ok(completed(action))
+        },
+        finish: || Err(ReplyError::DuplicateResponse),
+    };
+    let error = run_a6_licences(&mut port, &mut output).unwrap_err();
+    assert!(actions.next().is_none());
+    assert_eq!(
+        error.to_string(),
+        "check --a6: finish supervisor session: duplicate supervisor response"
+    );
+    assert_a6_failure(
+        error,
+        None,
+        &LicenceFailure::Reply(ReplyError::DuplicateResponse),
+    );
+    assert_eq!(output, [] as [u8; 0]);
 }
 
 #[test]
@@ -105,8 +227,9 @@ fn a6_aggregate_refuses_tool_and_advisory_failures() {
                 action: failed,
                 outcome,
             })]);
-        let error = run_a6_licences(&mut |_| replies.next().unwrap(), &mut output).unwrap_err();
-        assert_a6_failure(error, failed, &expected);
+        let error = run_a6_licences(&mut request_only(|_| replies.next().unwrap()), &mut output)
+            .unwrap_err();
+        assert_a6_failure(error, Some(failed), &expected);
         assert!(replies.next().is_none());
         assert_eq!(output, [] as [u8; 0]);
     }
@@ -131,9 +254,10 @@ fn a6_aggregate_refuses_missing_duplicate_reordered_and_failed_responses() {
             .then(|| Ok(completed(ReuseLint)))
             .into_iter()
             .chain([response]);
-        let error = run_a6_licences(&mut |_| replies.next().unwrap(), &mut output).unwrap_err();
+        let error = run_a6_licences(&mut request_only(|_| replies.next().unwrap()), &mut output)
+            .unwrap_err();
         let action = if reuse_passed { deny } else { ReuseLint };
-        assert_a6_failure(error, action, &expected);
+        assert_a6_failure(error, Some(action), &expected);
         assert!(replies.next().is_none());
         assert_eq!(output, [] as [u8; 0]);
     }
@@ -143,7 +267,7 @@ fn a6_aggregate_refuses_missing_duplicate_reordered_and_failed_responses() {
 fn a6_aggregate_without_a_supervisor_fails_closed() {
     let mut output = Vec::new();
     let error = run_with(
-        Mode::A6(&mut no_supervisor),
+        Mode::A6(&mut NoSupervisor),
         &mut output,
         |_, _| Ok(()),
         |_| Ok(()),
@@ -157,13 +281,13 @@ fn a6_aggregate_without_a_supervisor_fails_closed() {
     );
     assert_a6_failure(
         error,
-        ReuseLint,
+        Some(ReuseLint),
         &LicenceFailure::Reply(ReplyError::SupervisorUnavailable),
     );
     assert_eq!(output, [] as [u8; 0]);
 }
 
-fn completed(action: super::LicenceAction) -> LicenceResponse {
+fn completed(action: LicenceAction) -> LicenceResponse {
     LicenceResponse {
         action,
         outcome: LicenceOutcome::Completed(Some(0)),
@@ -173,7 +297,7 @@ fn completed(action: super::LicenceAction) -> LicenceResponse {
 #[track_caller]
 fn assert_a6_failure(
     error: Error,
-    expected_action: super::LicenceAction,
+    expected_action: Option<LicenceAction>,
     expected_failure: &LicenceFailure,
 ) {
     let Error::A6 { action, failure } = error else {
@@ -185,18 +309,12 @@ fn assert_a6_failure(
 
 #[test]
 fn ordinary_aggregate_preserves_workflow_order_and_optional_skips() {
-    use crate::workflows::Mode::{Admit, Inspect, SelfTest};
-
     let mut output = Vec::new();
     run_with(
         Mode::Local,
         &mut output,
         |mode, output| {
-            output.extend_from_slice(match mode {
-                Inspect => b"workflow inspection\n",
-                SelfTest => b"workflow self-test\n",
-                Admit(_) => panic!("the aggregate selected workflow admission"),
-            });
+            writeln!(output, "{}", workflow_step(mode)).unwrap();
             Ok(())
         },
         |output| {
