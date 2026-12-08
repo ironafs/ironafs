@@ -4,6 +4,7 @@
 //! Bounded intake of controller-acquired evidence.
 
 mod display;
+pub(crate) mod frame;
 #[cfg(test)]
 mod tests;
 
