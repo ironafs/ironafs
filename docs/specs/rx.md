@@ -512,7 +512,7 @@ here changes by a pull request of class S.
 | `rx.in.conn_idle` | 60 s | an incoming connection with no live call is retired after this | frees acceptor state |
 | `rx.unverified_factor` | 2 | bytes sent to an unverified peer, as a multiple of bytes received from it | 5.10, point 7 |
 | `rx.drop_table_entries` | 256 sources | the per-source drop counter table (ADR 0006, item 7) | a fixed table; an aggregate counter beyond it |
-| `rx.unmatched_rate` | 100 packets per second per source | unmatched packets from one source counted as ordinary drops; beyond it they are counted as `over_rate` (ADR 0006, item 7) | separates a flood from stray traffic in diagnostics without extra work per packet |
+| `rx.unmatched_rate` | 100 packets per second per source | rate for unmatched and pre-lookup drops as defined in 5.9, point 4 (ADR 0006, item 7) | separates a flood from stray traffic in diagnostics without extra work per packet |
 | `rx.drop_report_interval` | 60 s | how often the drop counts are handed to the user | one event per interval, never one per packet |
 | `rx.icmp_table_entries` | 64 peers | the per-peer ICMP and socket-error counter table (5.9, point 9) | a fixed table; an aggregate counter beyond it |
 | `rx.event_queue_bytes` | 262 144 bytes | events waiting for the user, beyond the reserved slots (5.11, "The event queue") | a fixed bound however fast a peer can make events; an event that does not fit is counted, never queued |
@@ -560,9 +560,10 @@ IronAFS sends and accepts is recorded per field in 5.4 and 5.5.
 ### 5.4 Decoding
 
 The checks run in this order on every received datagram. Each failure
-drops the datagram, counts it under the reason named (5.11), sends
-nothing, and changes no other state `[OWN]`, so that a malformed or
-unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
+drops the datagram, counts it under the reason named subject to the
+rate in 5.9, point 4 (5.11), sends nothing, and changes no other
+state `[OWN]`. A malformed or unplaceable packet costs only bounded
+counting (ADR 0006 D1.4: Firm).
 
 1. **Size.** A datagram longer than `rx.packet_max` is dropped
    (`too_long`). The driver reads into a buffer of `rx.packet_max` + 1
@@ -585,13 +586,15 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
      (`mapped_source`): the IPv6 socket is set to carry IPv6 only (5.12,
      point 1), so such a source can only be forged or misrouted;
    - source port 0 is dropped (`bad_source`).
+   See 5.9, point 4, for the drop counts.
    Matching compares normalised endpoints and the receiving local
    endpoint exactly; there is no other conversion.
 4. **Type.** A type outside 1 to 13 is dropped (`unknown_type`). Types
    8 to 13 are dropped (`unused_type`) `[OWN]`. This includes the
    captured 29-byte type-`0x0d` form `[O27: OBSERVED (12.1 O27)]`.
    In either role the drop is before connection lookup and body
-   parsing. It costs only bounded counting and sends no reply.
+   parsing. It costs only bounded counting (5.9, point 4) and sends
+   no reply.
    X1 says an unrecognised type draws a protocol-error abort and that
    a peer may answer VERSION `[X1 "Packet Formats and Protocol
    Constants", "Packet Types": UNVERIFIED]`. IronAFS avoids reflection
@@ -609,6 +612,7 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
    `[X1 "Jumbograms": UNVERIFIED]`, and a decoder for them would be code
    with no use. Bit 5 is clear in the observed DATA
    `[O13: OBSERVED (12.1 O13)]`. Its jumbo meaning remains UNVERIFIED.
+   See 5.9, point 4, for the drop counts.
 7. **Lookup.** The common connection lookup (5.6, point 6) runs with the
    receiving local endpoint, the peer endpoint, the direction (the
    received packet's client-initiated flag), the epoch word and the
@@ -638,7 +642,7 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
    non-DATA types stays `[X1 "Rx Connections": UNVERIFIED]`. Nothing
    IronAFS does depends on the field on non-DATA packets.
 10. **Serial** is never an acceptance condition (ADR 0006, item 2).
-    Same-call ACKs arrived with serials 29 then 28
+    Same-call ACKs were captured with serials 29 then 28
     `[O7: OBSERVED (12.1 O7)]`. There is no drop for a gap or decrease
     in header serials, and DATA order comes from sequence. The header
     serial is read to echo in an ACK. The separate ACK body serial
@@ -940,6 +944,11 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
    - a soft-acknowledged packet (bit 1) is kept but not retransmitted; a
      negatively acknowledged one is retransmitted as flow control allows
      `[X1 "Call Layer": UNVERIFIED]`;
+   - once a SACK positively acknowledges a sequence, it stays positively
+     acknowledged for that call. Later negative entries for that
+     sequence are ignored for retransmission and congestion control
+     `[OWN]`. ACKs with the same first packet were captured with
+     decreasing upper endpoints and serials (O7 and O20);
    - previous packet is not used `[OWN]`: X1 calls it unreliable without
      the extended-SACK flag `[X1 "Call Layer": UNVERIFIED]`, and IronAFS
      needs it in neither format.
@@ -1025,7 +1034,9 @@ wire fact, since it governs only what IronAFS sends.
       timeout, the threshold becomes half the effective window, at least
       2; a timeout resets the window to 1; below the threshold the window
       grows by 1 per newly acknowledged packet, at or above it by 1 per
-      ACK `[X1 "Call Layer" ("Flow Control"): UNVERIFIED]`.
+      ACK `[X1 "Call Layer" ("Flow Control"): UNVERIFIED]`. An ACK
+      counts as negative for this threshold only if it has a negative
+      entry that point 6 uses.
 12. **Keepalive and timeout**, per live call, with T its idle timeout and
     KT = T ÷ 6. The captured active-call code-6 ACKs draw code-7 ACKs
     echoing the ping's serial `[X1 "Call Layer": OBSERVED (12.1 O25)]`.
@@ -1228,8 +1239,9 @@ remain UNVERIFIED. Q1 and Q22 name the remaining observations.
    receiving local endpoint, on its own wire identity and class (D1.3).
    A repeated CHALLENGE is answered again under the same limits, so a
    lost RESPONSE or a restarted peer recovers (specification item 6).
-4. **Anything that does not match** (D1.4; specification item 7) is
-   dropped without a reply, with no allocation, and counted:
+4. **Unmatched and pre-lookup drops** (D1.4; specification item 7).
+   Packets that do not match and packets dropped at 5.4, points 3, 4
+   and 6 are dropped without a reply or allocation and counted:
    - per source address, in a table of `rx.drop_table_entries` entries
      fixed at start; once the table is full, a source not in it is
      counted in one aggregate counter;
@@ -1243,10 +1255,11 @@ remain UNVERIFIED. Q1 and Q22 name the remaining observations.
      filled once is not full forever: a source that stops sending frees
      its entry after one quiet interval. A source first seen while the
      table is full is counted in the aggregate until an entry frees;
-   - each table entry also holds a per-source rate: unmatched packets
-     from that source beyond `rx.unmatched_rate` in a second are counted
-     as `over_rate`, and the source is marked as flooding in the next
-     report; the packets are dropped either way, with the same work;
+   - each table entry also tracks the source's rate for these drops.
+     Up to `rx.unmatched_rate` in a second, each drop counts under its
+     ordinary reason. Beyond that rate it counts as `over_rate` and
+     the source is marked as flooding in the next report. The work per
+     drop is the same;
    - no log line is written per packet; Rx hands the user the counts at
      most once per `rx.drop_report_interval`, as one `DropCounts` event;
    - the driver reads at most `rx.read_batch` datagrams before it runs
@@ -1423,9 +1436,8 @@ callbacks (C4, point 4).
      opens nothing is dropped (5.4, point 7).
    - Type `0x0d` is dropped at 5.4, point 4, for sources with or
      without a connection. It creates no connection or call and earns
-     no bytes in a connection's budget. Every pre-lookup
-     `unused_type` drop feeds the per-source rate in 5.9, point 4
-     and counts as `over_rate` beyond `rx.unmatched_rate` `[OWN]`.
+     no bytes in a connection's budget `[OWN]`. See 5.9, point 4,
+     for the drop counts.
    - To the peer of an incoming connection that is not yet verified: in
      total, at most `rx.unverified_factor` times the bytes received from
      it on that connection, counting every header. Reply DATA and PINGs
@@ -2025,6 +2037,9 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   ACKs with valid body fields and header serials 29 then 28 (O7).
   Both run the normal ACK checks and are processed. A valid second
   ACK that advances first packet releases the newly covered data.
+  After a SACK `01`, three reordered ACKs with the same first packet
+  and `00` for that sequence as their only negative entry cause no
+  retransmission or increase in the negative-ACK count.
 - **A25 Idle timeout and keepalive.** With a silent peer, PINGs go out
   every T ÷ 6 and the call fails `Timeout` at T; with a peer that answers
   PINGs but never replies, the call fails `DeadlineExceeded` at its
