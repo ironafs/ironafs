@@ -354,25 +354,29 @@ from the start of the UDP payload unless stated otherwise.
 
    | Offset | Width | Field | Meaning |
    |---|---|---|---|
-   | 0 | 4 | epoch word | Stable within each observed DATA/ACK call, high bit set `[X1 "Rx Connections": OBSERVED (12.1 SA2)]`. The ignore-source meaning of bit 31 and the choice of the lower 31 bits are `[X1 "Rx Connections": UNVERIFIED]`. |
-   | 4 | 4 | connection word | A second identity word in the observed calls, always with its low two bits clear `[X1 "Rx Connections": OBSERVED (12.1 SA3)]`. The division into a 30-bit connection id and a 2-bit channel is `[X1 "Rx Connections": UNVERIFIED]`. |
+   | 0 | 4 | epoch word | Stable within each observed DATA/ACK call `[X1 "Rx Connections": OBSERVED (12.1 SA2)]`. Bit 31 is set on those words `[SA2: OBSERVED (12.1 SA2)]`. The ignore-source meaning of bit 31 and the choice of the lower 31 bits are `[X1 "Rx Connections": UNVERIFIED]`. |
+   | 4 | 4 | connection word | A second identity word in the observed calls `[X1 "Rx Connections": OBSERVED (12.1 SA3)]`. Its low two bits are clear in those calls `[SA3: OBSERVED (12.1 SA3)]`. The division into a 30-bit connection id and a 2-bit channel is `[X1 "Rx Connections": UNVERIFIED]`. |
    | 8 | 4 | call number | Distinguishes observed DATA/ACK calls on repeated identities `[X1 "Rx Connections": OBSERVED (12.1 SA4)]`. The general use of zero for connection-level packets is `[X1 "Rx Connections", "Packet Types": UNVERIFIED]`. |
-   | 12 | 4 | sequence | Positions from 1 independently in each observed DATA direction and 0 on the observed ACKs `[X1 "Rx Connections": OBSERVED (12.1 SA6)]`. The zero on type `0x0d` is recorded in SA27. Sequences on other types are `[X1 "Rx Connections": UNVERIFIED]`. |
+   | 12 | 4 | sequence | Positions from 1 independently in each observed DATA direction and 0 on the observed ACKs `[X1 "Rx Connections": OBSERVED (12.1 SA6)]`. The type-`0x0d` probes during the 003 idle interval carry zero (SA27). Sequences on other types are `[X1 "Rx Connections": UNVERIFIED]`. |
    | 16 | 4 | serial | A sender's packet number across DATA, ACK and successive calls on an observed identity `[X1 "Rx Connections": OBSERVED (12.1 SA7)]`. Serials can be received out of numeric order `[SA7: OBSERVED (12.1 SA7)]`. Peer allocation order, numbering on retransmission and wrap are `[X1 "Rx Connections": UNVERIFIED]`. |
-   | 20 | 1 | type | Distinguishes observed DATA, ACK and type `0x0d` (point 2, SA8 and SA27). |
+   | 20 | 1 | type | Distinguishes observed DATA, ACK and type `0x0d` (point 2 and SA8). |
    | 21 | 1 | flags | The observed bits and their associations are in point 3. |
    | 22 | 1 | user status | service-specific, 0 unless a service defines it `[X1 "Rx Connections": UNVERIFIED]` |
    | 23 | 1 | security index | Zero on the known null-class traffic `[X1 "Rx Connections": OBSERVED (12.1 SA16)]`. Class selection and other class assignments are `[X1 "Rx Connections": UNVERIFIED]`. |
    | 24 | 2 | security-specific | Seven null-class ACKs carry nonzero bytes `[SA17: OBSERVED (12.1 SA17)]`. Class ownership is `[X1 "Rx Connections": UNVERIFIED]`. IronAFS sends zero for the null class and accepts any received value on that class (5.8, point 10) `[OWN]`. |
    | 26 | 2 | service id | A service-correlated slice in the observed calls `[X1 "Rx Connections": OBSERVED (12.1 SA18)]`. Service selection and caching are `[X1 "Rx Connections": UNVERIFIED]`. |
 
-2. **Packet types** and IronAFS's handling. The DATA and ACK rows
-   describe the captured forms `[X1 "Packet Formats and Protocol Constants",
-   "Packet Types": OBSERVED (12.1 SA8)]`. The type-`0x0d` body is
-   `[SA27: OBSERVED (12.1 SA27)]`. Its proposed VERSION operation and
-   context, all other assignments and their contexts and the general
-   use of call number 0 as a connection context are `[X1 "Packet
-   Formats and Protocol Constants", "Packet Types": UNVERIFIED]`.
+2. **Packet types** and IronAFS's handling. The observed DATA (type 1)
+   and ACK (type 2) have distinct sequence and body patterns
+   `[X1 "Packet Formats and Protocol Constants", "Packet Types": OBSERVED (12.1 SA8)]`.
+   Their captured call numbers are nonzero
+   `[X1 "Packet Types": OBSERVED (12.1 SA4)]`. Point 5 gives the
+   labels for the ACK payload. The observed type-`0x0d` packets have
+   one zero body byte `[SA8: OBSERVED (12.1 SA8)]`. The contexts in
+   the table, including the call-only restriction for DATA and ACK,
+   the proposed VERSION operation, the other type assignments and
+   the general use of call number 0 as a connection context are
+   `[X1 "Packet Formats and Protocol Constants", "Packet Types": UNVERIFIED]`.
 
    | Value | Type | Context | Payload | IronAFS receives | IronAFS sends |
    |---|---|---|---|---|---|
@@ -407,15 +411,16 @@ from the start of the UDP payload unless stated otherwise.
    Bit 0 marks the initiator on the observed DATA/ACK calls in either
    direction `[X1 "Rx Connections": OBSERVED (12.1 SA9)]`. IronAFS uses
    it as the packet's **direction** for lookup. Bit 1 requests an ACK
-   on the observed DATA and appears on the ACK ping
-   `[X1 "Rx Connections": OBSERVED (12.1 SA10, SA25)]`. Bit 2 marks
+   on the paired reply DATA in 002
+   `[X1 "Rx Connections": OBSERVED (12.1 SA10)]`. It also appears on
+   the captured ACK pings `[SA25: OBSERVED (12.1 SA25)]`. Bit 2 marks
    final DATA in the observed call directions
    `[X1 "Rx Connections": OBSERVED (12.1 SA11)]`. Bit 3 appears on
    some nonfinal DATA `[SA12: OBSERVED (12.1 SA12)]`. Bit 5 appears on
    every captured ACK `[SA13: OBSERVED (12.1 SA13)]`. The reserved or
    unassigned roles of bits 4, 6 and 7 remain UNVERIFIED (SA14).
    On the observed type-`0x0d` packets, bit 0 is clear and bit 2 is set
-   `[SA27: OBSERVED (12.1 SA27)]`. Their meaning on that type is open.
+   `[SA8: OBSERVED (12.1 SA8)]`. Their meaning on that type is open.
 
 4. **ABORT payload:** one 4-byte code, read as a signed 32-bit integer
    `[X1 "Packet Types": UNVERIFIED]`. Rx does not interpret it (C46,
@@ -590,7 +595,8 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
    endpoint exactly; there is no other conversion.
 4. **Type.** A type outside 1 to 13 is dropped (`unknown_type`). Types
    8 to 13 are dropped (`unused_type`) `[OWN]`. This includes the
-   captured 29-byte type-`0x0d` form `[SA27: OBSERVED (12.1 SA27)]`.
+   29-byte type-`0x0d` probes in the 003 idle interval
+   `[SA27: OBSERVED (12.1 SA27)]`.
    In either role the drop is before connection lookup and body
    parsing. It costs only bounded counting and sends no reply.
    X1 says an unrecognised type draws a protocol-error abort and that
@@ -642,9 +648,9 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
     Same-call ACKs were captured with serials 29 then 28
     `[SA7: OBSERVED (12.1 SA7)]`. There is no drop for a gap or decrease
     in header serials, and DATA order comes from sequence. The header
-    serial is read to echo in an ACK. The separate ACK body serial
-    can match a packet IronAFS sent (5.7, points 9, 11 and 12, and 5.10,
-    point 7).
+    serial is read to echo in an ACK (5.7, points 9 and 12). The
+    separate ACK body serial can match a packet IronAFS sent (5.7,
+    point 11, and 5.10, point 7).
 11. **Flags** not defined for the type, and the reserved bit 0x10, are
     ignored `[OWN]`: X1 defines no rejection for them, and their values
     change nothing IronAFS does. User status is ignored on receipt
@@ -704,8 +710,10 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
 1. **Header.** IronAFS sends the whole epoch word of the connection.
    On outgoing connections it sets bit 31 clear
    `[ADR 0006 D1.1: Firm]`. On incoming connections it preserves the
-   initiator's word (5.6, point 5) `[OWN]`. Sequence is 0 on non-DATA
-   packets, as observed on ACKs (SA6). The other non-DATA cases remain
+   initiator's word (5.6, point 5) `[OWN]`. IronAFS sets sequence to
+   0 on non-DATA packets because its receiver ignores the field
+   (5.4, point 9) `[OWN]`. The captured ACKs carry zero
+   `[X1 "Rx Connections": OBSERVED (12.1 SA6)]`. X1's general rule remains
    `[X1 "Rx Connections": UNVERIFIED]`. User status is 0 because no
    IronAFS service defines it (Q8) `[OWN]`. The security-specific
    field is set as the class specifies, 0 for the null class (5.8,
@@ -802,8 +810,9 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
    under another epoch (ADR 0006 D2.1). A packet for a retired identity
    matches nothing and is dropped as `unmatched`.
 3. **Channels and call numbers.** Within each observed identity the
-   call starts increase by one, with low connection-word bits 00
-   `[X1 "Rx Connections": OBSERVED (12.1 SA3, SA4)]`. Four-channel
+   call starts increase by one
+   `[X1 "Rx Connections": OBSERVED (12.1 SA4)]`. The low
+   connection-word bits are 00 `[SA3: OBSERVED (12.1 SA3)]`. Four-channel
    operation, the limit of one call at a time per channel, channel
    reuse and acceptance of a first call above 1 remain
    `[X1 "Rx Connections": UNVERIFIED]`.
@@ -883,11 +892,14 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
    inside its deadline. A keepalive call is the exception (5.6, point
    3): it takes only a channel that has carried no call on its
    connection, which is always free, and if the connection has none it
-   is refused at once with `StartRefused`, never left waiting. A call
-   starts by sending DATA with sequence 1
+   is refused at once with `StartRefused`, never left waiting.
+   IronAFS starts a call with DATA sequence 1, matching the
+   call-start check in 5.4, point 7 `[OWN]`. The captured requests
+   start with DATA sequence 1
    `[X1 "Call Layer": OBSERVED (12.1 SA6)]`.
 2. **Request.** DATA packets carry the request in order, sequence 1, 2,
-   and so on. The observed single-packet requests carry sequence 1
+   and so on `[X1 "Call Layer", "RPC Layer": UNVERIFIED]`. The observed
+   single-packet requests carry sequence 1
    and the last-packet flag
    `[X1 "Call Layer", "RPC Layer": OBSERVED (12.1 SA6, SA11)]`.
    Multi-packet and empty requests remain
@@ -917,6 +929,7 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
 6. **Receiving an ACK** for a live call (it matched the call lookup).
    The captured positive runs have one `01` entry per sequence,
    starting at first packet `[X1 "Call Layer": OBSERVED (12.1 SA20)]`.
+   The effect of reordered ACKs on SACK state remains open (Q26).
    Process the reported sequences under these checks without ordering
    ACKs by their header serial (5.4, point 10):
    - a first packet lower than the highest first packet already seen on
@@ -947,8 +960,10 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
 7. **Trailers received** set the sender's view of the peer, each kept
    until the next accepted ACK that updates it. If reordered ACKs have the same
    first packet, an earlier advertisement can replace a later one
-   until another accepted ACK updates that field. The four word positions
-   and values in the captures are `[X1 "Call Layer": OBSERVED (12.1 SA24)]`.
+   until another accepted ACK updates that field (Q26). The four word
+   positions are `[X1 "Call Layer": OBSERVED (12.1 SA24)]`. The
+   captured values vary across senders and can change within a call
+   `[SA24: OBSERVED (12.1 SA24)]`.
    The size, window and aggregation meanings remain UNVERIFIED (Q12).
    IronAFS applies these bounds to the draft fields:
    - maximum and recommended packet size: a value below 28 + the class's
@@ -981,13 +996,16 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
    The ACKs this point sends are limited to one per received DATA packet.
 9. **Sending ACKs.** A PING follows point 12. For other packets IronAFS
    answers an ACK request at once with reason requested and echoes
-   the packet's serial. The observed ACK requests on reply DATA draw
+   the packet's serial. The paired ACK requests on reply DATA in 002 draw
    code 1 with that echo `[X1 "Call Layer": OBSERVED (12.1 SA10, SA21, SA22)]`.
-   Other ACK request cases stay `[X1 "Call Layer": UNVERIFIED]`.
+   The code and echo for the three bit-1 reply DATA packets in 001
+   and other ACK request cases stay `[X1 "Call Layer": UNVERIFIED]`.
    IronAFS sends reason delay after `rx.ack_delay` while received
    DATA is unacknowledged. It sends at once when the last reply packet
    completes an outgoing call, with reason requested if asked and delay
-   otherwise. IronAFS omits reasons idle and no space `[OWN]`. It holds
+   otherwise `[OWN]`. The assignment of code 8 to reason delay stays
+   `[X1 "Packet Formats and Protocol Constants": UNVERIFIED]`. IronAFS
+   omits reasons idle and no space `[OWN]`. It holds
    only what its window allows. The captures show codes 8 and 9 during
    the read `[SA28: OBSERVED (12.1 SA28)]` and after final DATA
    `[SA26: OBSERVED (12.1 SA26)]`.
@@ -1027,6 +1045,8 @@ wire fact, since it governs only what IronAFS sends.
       2; a timeout resets the window to 1; below the threshold the window
       grows by 1 per newly acknowledged packet, at or above it by 1 per
       ACK `[X1 "Call Layer" ("Flow Control"): UNVERIFIED]`.
+      The effect of reordered ACKs on negative-ACK counting and
+      retransmission remains open (Q26).
 12. **Keepalive and timeout**, per live call, with T its idle timeout and
     KT = T ÷ 6. The captured active-call code-6 ACKs draw code-7 ACKs
     echoing the ping's serial `[X1 "Call Layer": OBSERVED (12.1 SA25)]`.
@@ -1446,9 +1466,9 @@ callbacks (C4, point 4).
      no longer applies; the caps of points 2 to 6 still do. This
      comparison uses the ACK body echo (SA25). Header serial order and
      null-class bytes 24–25 are immaterial (5.4, point 10 and 5.8,
-     point 10). The observed ping used the full ACK form
-     `[SA25: OBSERVED (12.1 SA25)]`. Peer acceptance of the 46-byte
-     form remains UNVERIFIED (Q7).
+     point 10). The captured ACK pings used the full ACK form
+     `[SA23, SA24, SA25: OBSERVED (12.1 SA23, SA24, SA25)]`. Peer
+     acceptance of the 46-byte form remains UNVERIFIED (Q7).
    - The residual: IronAFS allocates serials from 1, so an off-path
      sender that forged the connection can guess the PING's serial
      and verify itself.
@@ -2078,6 +2098,7 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
 
 - Peer behaviour is OBSERVED only for the cases in 12.1. The remaining
   capture work and reduced fixtures are in Q1.
+- Q26 gates transmit-window and retransmission work on reordered ACKs.
 - ADR 0006's test 14 is the test cell's, not this crate's.
 - A13 and A14 need the driver and the callback service; until both
   exist they run against the simulator's driver model.
@@ -2235,9 +2256,10 @@ offsets are decimal, zero-based from the start of the UDP payload.
    repeat the call number. Examples are calls 1 and 2 in 001 C1–6 /
    S1–6 and calls 5 and 6 in 002 C5–87 / S3–85, bytes 8–11.
    In 002 the observed starts continue through 10 on one identity
-   (C5,10,88,403,710,1014 / S3,8,86,401,708,1012). Type `0x0d`
-   carries zero (SA27). The meaning of zero in general and acceptance
-   of other first numbers remain open (Q2 and Q17).
+   (C5,10,88,403,710,1014 / S3,8,86,401,708,1012). The 003 idle
+   probes carry call number zero (SA27). The meaning of zero in
+   general and acceptance of other first numbers remain open
+   (Q2 and Q17).
 5. **SA5. Call shapes.** An initiator DATA at sequence 1 starts each
    counted instance. Counting by call number, low connection-word
    bits, service slice and first body word gives 31 client-facing
@@ -2246,12 +2268,12 @@ offsets are decimal, zero-based from the start of the UDP payload.
    ignored. See the starts in 001 C1–82 / S1–88, 002 C5,10,88,403,710,1014 /
    S3,8,86,401,708,1012 and 003 C77 / S87, bytes 4–15, 20–21 and
    26–31. The first word is an opcode candidate.
-6. **SA6. Sequence.** DATA starts at sequence 1 independently in
-   each direction. In call 6 the request at 002 C10 / S8 is sequence
-   1 and the reply at C11–82 / S9–79 advances from 1 to 47. The
-   observed ACKs carry zero, including C12,87 / S10,85. Type `0x0d`
-   also carries zero, for example 003 C5 / S3. See bytes 8–15 and
-   type byte 20. Other types remain open.
+6. **SA6. Sequence.** In the captured DATA exchanges, each direction
+   starts at sequence 1 independently. In call 6 the request at
+   002 C10 / S8 is sequence 1 and the reply at C11–82 / S9–79
+   advances from 1 to 47. The observed ACKs carry zero, including
+   C12,87 / S10,85. The 003 idle probes also carry zero, for example
+   C5 / S3. See bytes 8–15 and type byte 20. Other types remain open.
 7. **SA7. Serial.** The observed serial counts are separate for each
    sender and identity and span DATA, ACK and successive calls. The
    client sends serial 1 on four different identities in 001
@@ -2266,14 +2288,16 @@ offsets are decimal, zero-based from the start of the UDP payload.
    (`02`) and `0d`. For the DATA and ACK sequence and body
    differences, see 002 C10–22 / S8–20, bytes 12–15 and 28 onward.
    The UDP inventory has only these three types (001 C1–126 /
-   S1–144, 002 C1–1369 / S1–1381, 003 C1–113 / S1–133). The
-   VERSION, DEBUG and other optional and control exchanges remain
-   unobserved (SA27, Q21 and Q22).
+   S1–144, 002 C1–1369 / S1–1381, 003 C1–113 / S1–133). The 130
+   client-facing type-`0x0d` datagrams have flags `04` and one zero
+   body byte (bytes 20–21 and 28). See SA27 for the layout of the
+   003 idle probes. VERSION, DEBUG and other optional and control
+   exchanges remain unobserved (Q21 and Q22).
 9. **SA9. Direction flag.** Bit 0 at byte 21 is set on the initiator's
    DATA and ACK and clear on the acceptor's in the observed calls.
    Compare the client-started 001 C7–9 / S7–9 and the fileserver-
    started 001 C10–12 / S13–15 and 003 C77–79 / S87–89. The
-   standalone `0x0d` packets have bit 0 clear (SA27). The direction
+   observed `0x0d` packets have bit 0 clear (SA8). The direction
    rule on other types remains open.
 10. **SA10. Request-ack flag.** On each of the five longer replies in
     002, sequences 1, 2 and 3 set bit 1 and draw code-1 ACKs echoing
@@ -2290,7 +2314,8 @@ offsets are decimal, zero-based from the start of the UDP payload.
     The two-packet reply in 001 changes flags from `02` to `04`
     (C25→27 / S28→30). The 28-byte empty
     replies carry `04` (001 C14,48 / S17,54 and 003 C78 / S88).
-    See bytes 12–15 and 20–21. Type `0x0d` also sets bit 2 (SA27).
+    See bytes 12–15 and 20–21. The captured `0x0d` packets also set
+    bit 2 (SA8).
     Its meaning there remains open.
 12. **SA12. Bit 3.** In 002, all 640 fileserver DATA packets with
     bit 3 set have another same-call sequence. Another 146 nonfinal
@@ -2323,7 +2348,7 @@ offsets are decimal, zero-based from the start of the UDP payload.
 18. **SA18. Service slice.** Bytes 26–27 carry `0034` on the
     volume-location calls in 001 C1–6 / S1–6 and `0001` on the
     fileserver calls in C7–9,16–17 / S7–9,19–20 and callbacks in
-    C10–12 / S13–15. The type-`0x0d` packets have zero there
+    C10–12 / S13–15. The 003 idle probes have zero there
     (SA27). Service selection, the significance of the high byte
     and caching remain open (Q9).
 19. **SA19. First ACK body bytes.** Bytes 28–31 are zero in every
@@ -2417,7 +2442,8 @@ offsets are decimal, zero-based from the start of the UDP payload.
   results, relabel or correct the claims they settle and add reduced,
   synthetic fixtures with provenance under
   `crates/ironafs-rx/tests/fixtures/`. #55 and work on the
-  `ironafs-rx` crate wait on this work.
+  `ironafs-rx` crate wait on this work. Q26 also gates the crate's
+  transmit-window and retransmission work.
 - **Q2. Random first call number** for calls other than the keepalive
   (ADR 0006, item 4): 1 until the test cell shows peers accept a random
   start; then drawn from `Rng` in 1 to 2³⁰.
@@ -2436,11 +2462,11 @@ offsets are decimal, zero-based from the start of the UDP payload.
   stores and sends the initiator's whole word. The exact comparison
   in 5.6, point 6 accepts that word and always checks the endpoint.
   An IronAFS-initiated connection has bit 31 clear. A peer's reply
-  that changes only that bit would fail the comparison. The only
-  captured clear-bit words are in the unanswered type-`0x0d` probes
-  (SA27). They leave replies to clear-bit call starts open. Observe
-  those replies. Vary the bit and the endpoint separately in the
-  isolated lab to test the proposed ignore-source meaning.
+  that changes only that bit would fail the comparison. The
+  unanswered type-`0x0d` probes in the 003 idle interval have bit 31
+  clear (SA27). They leave replies to clear-bit call starts open.
+  Observe those replies. Vary the bit and the endpoint separately
+  in the isolated lab to test the proposed ignore-source meaning.
 - **Q5. Rx's own abort codes.** MISSING: X1 names a protocol-error abort
   but gives no code values for it or for Rx's other failures (call dead,
   timeout). The error registry the claim record cites as `[DES-055]`
@@ -2556,9 +2582,5 @@ offsets are decimal, zero-based from the start of the UDP payload.
 
 ## 14. Review
 
-Reviewed by GLM and DeepSeek in three rounds on 2026-11-21, and by GLM
-in a fourth check of the third round's fixes; the record is
-[2026-11-21-m2a-55-rx](../reviews/2026-11-21-m2a-55-rx.md).
-
-GLM 5.4 high and Gemini Neon High reviewed the stage A revision.
-[2026-12-08-55-rx-stage-a](../reviews/2026-12-08-55-rx-stage-a.md).
+- [First version review record](../reviews/2026-11-21-m2a-55-rx.md)
+- [Stage A review record](../reviews/2026-12-08-55-rx-stage-a.md)
