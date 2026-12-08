@@ -95,3 +95,25 @@ SHA-256 of the original transcript, kept privately.
 SHA-256 of the public file.
 
     e006d554f1e1218c61c09c5e121dcbcf448ab4bf97f9864707a347af442e0ddd  measure-356.txt
+
+## #269 macOS host baseline
+
+The file `macos-baseline.txt` contains 411 `key=value` records from the
+#269 macOS host baseline. The probe `macos-baseline-probe.sh` ran on the
+owner's macOS 27.2.1 build 26B131 arm64 host on 2026-12-07; the output
+file was written at 08:28:50 UTC with empty standard error. Its exit
+status was not recorded.
+
+This is the sanitized public copy. Account and group UUIDs other than
+the public everyone group are replaced by `<UUID-n>`, and the run
+account's UID by `<RUN-UID>`. The account name, home and fixture paths
+were already shown as `<user>`, `<home>` and `<fixture>`.
+
+SHA-256 of the original transcript, kept privately.
+
+    2ee083290187574425527b05be837331065f84d1e39d779b094584cd1ca05d57  macos-baseline.txt (original)
+
+SHA-256 of the public files.
+
+    8d419c58ae3f0e69cc2858df6f1373cc7af551db69e0ef8b261db8fa379f3e36  macos-baseline.txt
+    4e0dd6afb190906281afdd196c7d2a4049ec1560e7738f7bba861cc432579db9  macos-baseline-probe.sh
