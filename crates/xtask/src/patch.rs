@@ -8,19 +8,14 @@ mod grammar;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
-
 use crate::{
     Error,
-    intake::{
-        Clock, Reason,
-        frame::{self, Entry, Operation},
-    },
+    intake::Clock,
+    patch_text::{Operation, forbidden_text},
     quarantine::{Git, Kind, Mode, Oid},
 };
-use grammar::Section;
-
-const BLOB_BYTES: usize = 512 * 1024;
+pub(super) use grammar::Patch;
+use grammar::{BLOB_BYTES, Refusal as GrammarRefusal};
 const CHANGED_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -35,6 +30,17 @@ pub(super) enum Refusal {
     Index,
     NoChange,
     Quarantine(Error),
+}
+
+impl From<GrammarRefusal> for Refusal {
+    fn from(refusal: GrammarRefusal) -> Self {
+        match refusal {
+            GrammarRefusal::Grammar(reason) => Self::Grammar(reason),
+            GrammarRefusal::Inventory => Self::Inventory,
+            GrammarRefusal::Hunk => Self::Hunk,
+            GrammarRefusal::BlobLimit => Self::BlobLimit,
+        }
+    }
 }
 
 impl From<Refusal> for Error {
@@ -56,13 +62,6 @@ impl From<Refusal> for Error {
             violations: vec![reason.into()],
         }
     }
-}
-
-/// A complete parsed patch that agrees with the literal inventory.
-#[derive(Debug)]
-pub(super) struct Patch<'a> {
-    diff: &'a [u8],
-    sections: BTreeMap<&'a str, Section<'a>>,
 }
 
 /// Original patch bytes bound to a completed, deadline-checked reconstruction.
@@ -99,38 +98,6 @@ pub(super) struct Change<'a> {
 }
 
 impl<'a> Patch<'a> {
-    /// Parses the complete diff and reconciles its path/operation pairs.
-    ///
-    /// # Errors
-    ///
-    /// Refuses noncanonical grammar, resource limits and mismatched inventory.
-    pub(super) fn parse(diff: &'a [u8], inventory: &[Entry]) -> Result<Self, Refusal> {
-        if diff.len() > frame::DIFF_BYTES {
-            return Err(Refusal::Grammar("diff bytes"));
-        }
-        let text = std::str::from_utf8(diff).map_err(|_| Refusal::Grammar("diff utf-8"))?;
-        frame::validate_diff_text(text).map_err(|reason| match reason {
-            Reason::Invalid(reason) => Refusal::Grammar(reason),
-            _ => Refusal::Grammar("diff text"),
-        })?;
-        let sections = grammar::sections(text)?;
-        let patch = Self { diff, sections };
-        if !patch.declarations().eq(inventory
-            .iter()
-            .map(|entry| (entry.path.as_str(), entry.op)))
-        {
-            return Err(Refusal::Inventory);
-        }
-        Ok(patch)
-    }
-
-    /// Lists the checked path/operation pairs by literal path.
-    pub(super) fn declarations(&self) -> impl Iterator<Item = (&'a str, Operation)> + '_ {
-        self.sections
-            .iter()
-            .map(|(&path, section)| (path, section.op))
-    }
-
     /// Reads affected old blobs and reconstructs their complete new content.
     /// The lookup must resolve literal paths in the verified, pinned base tree.
     ///
@@ -177,7 +144,7 @@ impl<'a> Patch<'a> {
                         return Err(Refusal::BaseEntry);
                     }
                     if !std::str::from_utf8(&blob.bytes)
-                        .is_ok_and(|text| !text.chars().any(frame::forbidden_text))
+                        .is_ok_and(|text| !text.chars().any(forbidden_text))
                     {
                         return Err(Refusal::BlobText);
                     }

@@ -159,8 +159,8 @@ fn admit_with(
             return Err(Refusal::Revision);
         }
         let (diff, diff_digest) = handoff.diff();
-        let patch =
-            Patch::parse(diff, handoff.controller_declarations().0).map_err(Refusal::Patch)?;
+        let patch = Patch::parse(diff, handoff.controller_declarations().0)
+            .map_err(|refusal| Refusal::Patch(refusal.into()))?;
         let mut aliases = tree::Aliases::new();
         let base = tree::read(&git, brief.base, &mut aliases)?;
         let (ancestors, protected_ids) = policy.base_denials(&base);

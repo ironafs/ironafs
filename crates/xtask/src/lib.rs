@@ -27,6 +27,7 @@ mod hooks;
 mod intake;
 mod json;
 mod metadata;
+mod oid;
 mod os;
 #[cfg_attr(
     not(test),
@@ -36,6 +37,7 @@ mod os;
     )
 )]
 mod patch;
+mod patch_text;
 mod pure;
 #[cfg_attr(
     not(test),

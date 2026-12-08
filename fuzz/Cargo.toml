@@ -97,6 +97,27 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "xtask_workflow_yaml"
+path = "fuzz_targets/xtask_workflow_yaml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xtask_handoff_frame"
+path = "fuzz_targets/xtask_handoff_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xtask_patch"
+path = "fuzz_targets/xtask_patch.rs"
+test = false
+doc = false
+bench = false
+
 # The workspace's lints, which an excluded crate cannot inherit.
 [lints.rust]
 unsafe_code = "forbid"

@@ -28,6 +28,8 @@ use registry::Registry;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::replay_seeds;
 
 const CHECK: &str = "fuzz";
 

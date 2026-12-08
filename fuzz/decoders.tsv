@@ -15,12 +15,18 @@ crate	ironafs-test-support	tooling	Test generators and helpers; never built into
 crate	ironafs-time	none	Clock and randomness interfaces and time types; no decoder.
 crate	ironafs-vfs	decoders
 crate	ironafs-xdr	decoders
-crate	xtask	tooling	Repository automation; reads only the repository and tool output.
+# These xtask decoder rows are registered by hand for #282's stage B review tooling.
+# https://github.com/ironafs/ironafs/issues/288 owns the general rule for automation codecs.
+# xtask reads workflow YAML, handoff frames and patches from outside the checker.
+crate	xtask	decoders
 decoder	ironafs-config	crates/ironafs-config/src/syntax.rs	parse	ironafs-config_syntax
 decoder	ironafs-config	crates/ironafs-config/src/cell_name.rs	new	ironafs-config_cell_name
 decoder	ironafs-fuse	crates/ironafs-fuse/src/session.rs	decode	ironafs-fuse_codec
 decoder	ironafs-vfs	crates/ironafs-vfs/src/name/linux.rs	decode	ironafs-vfs_name_linux
 decoder	ironafs-xdr	crates/ironafs-xdr/src/decode.rs	decode_traced	ironafs-xdr_decode
+decoder	xtask	crates/xtask/src/workflows/yaml.rs	parse	xtask_workflow_yaml
+decoder	xtask	crates/xtask/src/intake/handoff.rs	parse	xtask_handoff_frame
+decoder	xtask	crates/xtask/src/patch/grammar.rs	Patch::parse	xtask_patch
 site	linux-clock	ironafs-os_clock
 site	linux-random	none	Fills opaque bytes and handles count and status (`linux_random::getrandom`, `random::fill_with`).
 site	unix-nodump	none	Reads back the process's own dump setting (`unix_nodump::dumpable`, `dump::disable_with`).
@@ -40,3 +46,6 @@ target	ironafs-os_peercred	fixed_width	41
 target	ironafs-os_statvfs	fixed_width	16
 target	ironafs-vfs_name_linux	cap	255
 target	ironafs-xdr_decode	cap	256
+target	xtask_handoff_frame	cap	2097152
+target	xtask_patch	cap	524288
+target	xtask_workflow_yaml	cap	131072

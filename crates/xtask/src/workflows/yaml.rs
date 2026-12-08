@@ -54,9 +54,16 @@ pub(super) struct ParseError {
     reason: &'static str,
 }
 
+impl ParseError {
+    /// One-based location. End-of-input errors can name the next line.
+    pub(super) const fn line(&self) -> usize {
+        self.line
+    }
+}
+
 impl fmt::Display for ParseError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "line {}: {}", self.line, self.reason)
+        write!(formatter, "line {}: {}", self.line(), self.reason)
     }
 }
 

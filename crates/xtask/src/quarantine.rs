@@ -29,16 +29,13 @@ pub(super) mod tests;
 use std::{collections::BTreeSet, fmt::Write, path::Path};
 
 use crate::Error;
+pub(super) use crate::oid::Oid;
 use store::Store;
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const HEADER: usize = 96;
 const MAX_TREE_DEPTH: usize = 64;
 const INDEX_IDENTITY: &str = "scratch index does not reproduce the tree";
-
-/// A full nonzero lowercase SHA-1 object ID.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Oid(String);
 
 impl Oid {
     /// Accepts a full object ID.
@@ -47,15 +44,7 @@ impl Oid {
     ///
     /// Refuses revision expressions, abbreviated and invalid IDs.
     pub(super) fn parse(text: &str) -> Result<Self, Error> {
-        if !super::workflows::is_oid(text) || text.bytes().all(|byte| byte == b'0') {
-            return Err(refusal("invalid object id"));
-        }
-        Ok(Self(text.to_owned()))
-    }
-
-    /// Returns the full ID as hexadecimal text.
-    pub(super) fn as_str(&self) -> &str {
-        &self.0
+        Self::new(text).ok_or_else(|| refusal("invalid object id"))
     }
 }
 

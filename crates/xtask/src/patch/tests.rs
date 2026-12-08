@@ -3,12 +3,15 @@
 
 //! Synthetic object fixtures and independent text patch cases.
 
+mod fuzz_invariants;
+
 use std::fmt::Write as _;
 use std::fs;
 
 use ironafs_test_support::Property;
 
 use super::*;
+use crate::intake::frame::Entry;
 use crate::intake::{
     Clock,
     frame::Operation::{Add, Delete, Modify},
@@ -42,10 +45,10 @@ fn deletion(path: &str) -> String {
 }
 
 #[track_caller]
-fn refuses<T: std::fmt::Debug>(
+fn refuses<T: std::fmt::Debug, E: std::fmt::Debug>(
     fixture: &Fixture,
-    expected: impl FnOnce(&Refusal) -> bool,
-    run: impl FnOnce() -> Result<T, Refusal>,
+    expected: impl FnOnce(&E) -> bool,
+    run: impl FnOnce() -> Result<T, E>,
 ) {
     let accepted = fixture.accepted();
     let index = fs::read(fixture.index()).unwrap();
@@ -60,7 +63,7 @@ fn refuses<T: std::fmt::Debug>(
 fn grammar(fixture: &Fixture, diff: &str, entries: &[Entry], why: &'static str) {
     refuses(
         fixture,
-        |error| matches!(error, Refusal::Grammar(reason) if *reason == why),
+        |error| matches!(error, GrammarRefusal::Grammar(reason) if *reason == why),
         || Patch::parse(diff.as_bytes(), entries),
     );
 }
@@ -254,7 +257,7 @@ fn patch_grammar_refuses_every_unconsumed_line_and_wrong_shape() {
     ] {
         refuses(
             &fixture,
-            |error| matches!(error, Refusal::Inventory),
+            |error| matches!(error, GrammarRefusal::Inventory),
             || Patch::parse(MODIFY.as_bytes(), &entries),
         );
     }
@@ -482,12 +485,12 @@ fn patch_parser_seeded_cases_require_the_complete_section() {
             let wrong = addition(&path, &body, &format!("1,{}", count + 1));
             assert!(matches!(
                 Patch::parse(wrong.as_bytes(), &entries),
-                Err(Refusal::Grammar("hunk body"))
+                Err(GrammarRefusal::Grammar("hunk body"))
             ));
             let wrong = diff + "trailing\n";
             assert!(matches!(
                 Patch::parse(wrong.as_bytes(), &entries),
-                Err(Refusal::Grammar("section start"))
+                Err(GrammarRefusal::Grammar("section start"))
             ));
             assert_eq!(fixture.accepted(), accepted);
             assert_eq!(fs::read(fixture.index()).unwrap(), index);
@@ -682,7 +685,7 @@ fn review_section_and_line_boundaries() {
     );
     refuses(
         &fixture,
-        |reason| matches!(reason, Refusal::Grammar("diff utf-8")),
+        |reason| matches!(reason, GrammarRefusal::Grammar("diff utf-8")),
         || Patch::parse(b"\xff\n", &[entry("public.txt", Add)]),
     );
 }
@@ -821,4 +824,9 @@ fn review_reconstruction_deadline_before_during_and_after_git() {
         |reason| matches!(reason, Refusal::Deadline),
         || patch.reconstruct(&git, &clock, |_| Some((Mode::Regular, &oid))),
     );
+}
+
+#[test]
+fn replay_tracked_fuzz_seeds() {
+    crate::fuzz::replay_seeds("xtask_patch", fuzz_invariants::check_input);
 }

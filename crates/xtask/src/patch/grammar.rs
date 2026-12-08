@@ -5,39 +5,87 @@
 
 use std::{collections::BTreeMap, iter::Peekable, ops::Range, str::SplitInclusive};
 
-use super::{BLOB_BYTES, Refusal};
 use crate::{
-    intake::frame::{Operation, valid_path},
-    quarantine::Oid,
+    oid::Oid,
+    patch_text::{DIFF_BYTES, Entry, Operation, valid_path, validate_diff_text},
 };
+
+pub(super) const BLOB_BYTES: usize = 512 * 1024;
+
+/// Why a diff could not be parsed or its hunks could not rebuild a blob.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Refusal {
+    Grammar(&'static str),
+    Inventory,
+    Hunk,
+    BlobLimit,
+}
 
 const ZERO: &str = "0000000000000000000000000000000000000000";
 const MARKER: &str = "\\ No newline at end of file\n";
 type Lines<'a> = Peekable<SplitInclusive<'a, char>>;
 
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 pub(super) struct Section<'a> {
     pub(super) op: Operation,
     pub(super) index: Option<(Option<Oid>, Option<Oid>)>,
     hunks: Vec<Hunk<'a>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 struct Hunk<'a> {
     old: Range<usize>,
     new: Range<usize>,
     body: Vec<Line<'a>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 struct Line<'a> {
     old: bool,
     new: bool,
     bytes: &'a [u8],
 }
 
+/// A complete parsed patch that agrees with the literal inventory.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct Patch<'a> {
+    pub(super) diff: &'a [u8],
+    pub(super) sections: BTreeMap<&'a str, Section<'a>>,
+}
+
+impl<'a> Patch<'a> {
+    /// Parses the complete diff and reconciles its path/operation pairs.
+    ///
+    /// # Errors
+    ///
+    /// Refuses noncanonical grammar, resource limits and mismatched inventory.
+    pub(crate) fn parse(diff: &'a [u8], inventory: &[Entry]) -> Result<Self, Refusal> {
+        if diff.len() > DIFF_BYTES {
+            return Err(Refusal::Grammar("diff bytes"));
+        }
+        let text = std::str::from_utf8(diff).map_err(|_| Refusal::Grammar("diff utf-8"))?;
+        validate_diff_text(text).map_err(Refusal::Grammar)?;
+        let sections = sections(text)?;
+        let patch = Self { diff, sections };
+        if !patch.declarations().eq(inventory
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.op)))
+        {
+            return Err(Refusal::Inventory);
+        }
+        Ok(patch)
+    }
+
+    /// Lists the checked path/operation pairs by literal path.
+    pub(crate) fn declarations(&self) -> impl Iterator<Item = (&'a str, Operation)> + '_ {
+        self.sections
+            .iter()
+            .map(|(&path, section)| (path, section.op))
+    }
+}
+
 /// Consumes every line in order. A section has no generic header fallback.
-pub(super) fn sections(text: &str) -> Result<BTreeMap<&str, Section<'_>>, Refusal> {
+fn sections(text: &str) -> Result<BTreeMap<&str, Section<'_>>, Refusal> {
     if !text.ends_with('\n') {
         return Err(Refusal::Grammar("final lf"));
     }
@@ -125,8 +173,12 @@ fn section<'a>(path: &str, lines: &mut Lines<'a>) -> Result<Section<'a>, Refusal
             return Err(Refusal::Grammar("newline marker"));
         }
         match op {
-            Operation::Add if old.end != 0 => return Err(Refusal::Grammar("hunk coordinates")),
-            Operation::Delete if new.end != 0 => return Err(Refusal::Grammar("hunk coordinates")),
+            Operation::Add if old.end != 0 => {
+                return Err(Refusal::Grammar("hunk coordinates"));
+            }
+            Operation::Delete if new.end != 0 => {
+                return Err(Refusal::Grammar("hunk coordinates"));
+            }
             _ => {}
         }
         let body = hunk_body(lines, old.len(), new.len())?;
@@ -174,9 +226,9 @@ fn index_line(line: &str, op: Operation) -> Result<(Option<Oid>, Option<Oid>), R
 
 fn index_oid(text: &str, present: bool) -> Result<Option<Oid>, Refusal> {
     if present {
-        Oid::parse(text)
+        Oid::new(text)
             .map(Some)
-            .map_err(|_| Refusal::Grammar("index line"))
+            .ok_or(Refusal::Grammar("index line"))
     } else if text == ZERO {
         Ok(None)
     } else {

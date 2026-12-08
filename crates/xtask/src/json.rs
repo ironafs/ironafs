@@ -30,9 +30,16 @@ pub(crate) struct ParseError {
     reason: &'static str,
 }
 
+impl ParseError {
+    /// Byte offset of the error, possibly at end of input.
+    pub(crate) const fn offset(&self) -> usize {
+        self.offset
+    }
+}
+
 impl fmt::Display for ParseError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{} at byte {}", self.reason, self.offset)
+        write!(formatter, "{} at byte {}", self.reason, self.offset())
     }
 }
 
@@ -90,7 +97,13 @@ impl Role {
 ///
 /// Returns the offset and reason of the first thing that is not JSON.
 pub(crate) fn parse(text: &str) -> Result<Value, ParseError> {
-    parse_document(text, usize::MAX, usize::MAX, MAX_DEPTH)
+    parse_document(
+        text,
+        usize::MAX,
+        usize::MAX,
+        MAX_DEPTH,
+        &mut Usage::default(),
+    )
 }
 
 /// Parses a byte-bounded document, charging nodes, members and container depth
@@ -100,6 +113,28 @@ pub(crate) fn parse(text: &str) -> Result<Value, ParseError> {
 ///
 /// Returns the first syntax or limit error with its byte offset.
 pub(crate) fn parse_limited(bytes: &[u8], role: Role) -> Result<Value, ParseError> {
+    parse_limited_traced(bytes, role, &mut Usage::default())
+}
+
+/// The parser's charged nodes, charged members and deepest entered container.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(crate) struct Usage {
+    pub(crate) nodes: usize,
+    pub(crate) members: usize,
+    pub(crate) depth: usize,
+}
+
+/// Parses with accounting for this call, including work before a refusal.
+///
+/// # Errors
+///
+/// Returns the first syntax or limit error with its byte offset.
+pub(crate) fn parse_limited_traced(
+    bytes: &[u8],
+    role: Role,
+    usage: &mut Usage,
+) -> Result<Value, ParseError> {
+    *usage = Usage::default();
     let cap = role.byte_cap();
     let (nodes, members, depth) = match role {
         Role::Handoff => (512, 160, 3),
@@ -116,7 +151,7 @@ pub(crate) fn parse_limited(bytes: &[u8], role: Role) -> Result<Value, ParseErro
         offset: error.valid_up_to(),
         reason: "invalid UTF-8",
     })?;
-    parse_document(text, nodes, members, depth)
+    parse_document(text, nodes, members, depth, usage)
 }
 
 fn parse_document(
@@ -124,6 +159,7 @@ fn parse_document(
     nodes: usize,
     members: usize,
     max_depth: usize,
+    usage: &mut Usage,
 ) -> Result<Value, ParseError> {
     let mut parser = Parser {
         bytes: text.as_bytes(),
@@ -131,13 +167,15 @@ fn parse_document(
         nodes,
         members,
         max_depth,
+        depth: 0,
     };
-    let value = parser.value(0)?;
-    parser.skip_whitespace();
-    if parser.peek().is_some() {
-        return Err(parser.error("trailing characters"));
-    }
-    Ok(value)
+    let result = parser.document();
+    *usage = Usage {
+        nodes: nodes - parser.nodes,
+        members: members - parser.members,
+        depth: parser.depth,
+    };
+    result
 }
 
 struct Parser<'a> {
@@ -146,6 +184,7 @@ struct Parser<'a> {
     nodes: usize,
     members: usize,
     max_depth: usize,
+    depth: usize,
 }
 
 /// Why a JSON value cannot supply unique object members.
@@ -187,6 +226,15 @@ pub(crate) fn exact_keys(members: &UniqueMembers<'_>, keys: &[&str]) -> bool {
 }
 
 impl Parser<'_> {
+    fn document(&mut self) -> Result<Value, ParseError> {
+        let value = self.value(0)?;
+        self.skip_whitespace();
+        if self.peek().is_some() {
+            return Err(self.error("trailing characters"));
+        }
+        Ok(value)
+    }
+
     fn peek(&self) -> Option<u8> {
         self.bytes.get(self.offset).copied()
     }
@@ -249,6 +297,7 @@ impl Parser<'_> {
     }
 
     fn object(&mut self, depth: usize) -> Result<Value, ParseError> {
+        self.depth = self.depth.max(depth);
         self.offset += 1;
         let mut members = Vec::new();
         self.skip_whitespace();
@@ -281,6 +330,7 @@ impl Parser<'_> {
     }
 
     fn array(&mut self, depth: usize) -> Result<Value, ParseError> {
+        self.depth = self.depth.max(depth);
         self.offset += 1;
         let mut items = Vec::new();
         self.skip_whitespace();

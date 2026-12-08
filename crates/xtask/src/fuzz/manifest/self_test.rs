@@ -392,6 +392,19 @@ const CASES: &[Case] = &[
         members: MEMBERS,
         expect: |found| matches!(found, Violation::DecoderItem { line: 6, .. }),
     },
+    Case {
+        name: "an associated decoder named only by a different impl",
+        when: When::Before,
+        change: |dir| {
+            edit(dir, REGISTRY, "\tdecode\t", "\tDecoder::decode\t")?;
+            write_file(
+                &dir.join(SOURCE),
+                "impl Decoder {}\nimpl Other {\n    pub(super) fn decode(bytes: &[u8]) {}\n}\n",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::DecoderItem { line: 6, item, .. } if item == "Decoder::decode"),
+    },
     // Item 4.
     Case {
         name: "an implemented site without a site row",
@@ -799,7 +812,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<(), Error> {
 fn judge(
     dir: &Path,
     when: When,
-    change: fn(&Path) -> Result<(), Error>,
+    change: impl Fn(&Path) -> Result<(), Error>,
     members: &[&str],
 ) -> Result<Result<super::Census, Vec<Violation>>, Error> {
     fixture::remove_dir(dir)?;
@@ -843,6 +856,37 @@ fn run_cases(root: &Path, output: &mut impl Write) -> Result<(), Error> {
                 found.iter().map(ToString::to_string).collect(),
             ));
         }
+    }
+    let mut missing = Vec::new();
+    for (name, item, source) in [
+        (
+            "a decoder with restricted visibility",
+            "decode",
+            "pub(super) fn decode(bytes: &[u8]) {}\n",
+        ),
+        (
+            "an associated decoder in an inherent impl",
+            "Decoder::decode",
+            "impl<'a> Decoder<'a> {\n    pub(crate) fn decode(bytes: &'a [u8]) {}\n}\n",
+        ),
+    ] {
+        let plant_anchor = |dir: &Path| {
+            edit(dir, REGISTRY, "\tdecode\t", &format!("\t{item}\t"))?;
+            write_file(&dir.join(SOURCE), source)
+        };
+        match judge(&dir, When::Before, plant_anchor, MEMBERS)? {
+            Ok(_) => report(format!("passed: {name}"))?,
+            Err(found) => {
+                missing.extend(found.iter().map(|violation| format!("{name}: {violation}")));
+            }
+        }
+    }
+    if !missing.is_empty() {
+        return Err(Error::self_test(
+            CHECK,
+            "registered decoder anchors",
+            missing,
+        ));
     }
     for case in CASES {
         match judge(&dir, case.when, case.change, case.members)? {

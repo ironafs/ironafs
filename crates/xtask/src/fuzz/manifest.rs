@@ -7,7 +7,7 @@
 //! point 5).
 //!
 //! Every member has one crate row; every `decoders` crate declares its
-//! decoders, each anchored to a public function of a tracked source file;
+//! decoders, each anchored to a named function of a tracked source file;
 //! every implemented OS site has one site row, as ADR 0008's appendix
 //! classifies it; every declared decoder and site pairs with one registered
 //! target; every registered target pairs with one `[[bin]]`, one tracked
@@ -31,6 +31,7 @@ use super::{
     FUZZ_DIR, MANIFEST, SEEDS, bin_paths, git_ls_files, plan, seed_list, seed_size, seeds,
 };
 use crate::os::inventory::{self, split_cells};
+use crate::rust_source::{self, Token, ident, punct};
 use crate::{Error, metadata};
 
 #[cfg(test)]
@@ -79,7 +80,7 @@ pub(crate) enum Violation {
     /// A decoder row whose source is not a tracked regular file under its
     /// crate's `src/`.
     DecoderPath { line: usize, path: String },
-    /// A decoder row whose source has no line starting `pub fn <item>`.
+    /// A decoder row whose source has no matching function anchor.
     DecoderItem {
         line: usize,
         path: String,
@@ -161,7 +162,7 @@ impl fmt::Display for Violation {
             ),
             Self::DecoderItem { line, path, item } => write!(
                 formatter,
-                "{file}:{line}: {path} has no line starting pub fn {item}( or pub fn {item}<: \
+                "{file}:{line}: {path} has no function anchor for {item}: \
                  a renamed or moved decoder needs its row updated"
             ),
             Self::SiteWithoutRow { id } => write!(
@@ -300,14 +301,73 @@ pub(crate) fn appendix(adr: &str) -> Result<Vec<AppendixRow>, String> {
     Ok(rows)
 }
 
-/// Whether `source` has a line that, trimmed, starts `pub fn <item>`
-/// followed by `(` or `<`: a text anchor, not proof the target calls it.
+/// Finds a `pub`, `pub(super)` or `pub(crate)` function. A qualified
+/// `Type::method` names a direct member of a module-level inherent impl
+/// of the unqualified type, with optional generics. This is a source
+/// anchor. Review checks that the target calls the named decoder.
 pub(crate) fn has_anchor(source: &str, item: &str) -> bool {
-    let start = format!("pub fn {item}");
-    source.lines().any(|line| {
-        line.trim()
-            .strip_prefix(&start)
-            .is_some_and(|rest| rest.starts_with('(') || rest.starts_with('<'))
+    let Ok(tokens) = rust_source::tokens(source) else {
+        return false;
+    };
+    let Some((owner, method)) = item.split_once("::") else {
+        return (0..tokens.len()).any(|at| function_anchor(&tokens, at, item));
+    };
+    direct_tokens(&tokens).any(|at| {
+        inherent_body(&tokens, at, owner)
+            .is_some_and(|body| direct_tokens(body).any(|at| function_anchor(body, at, method)))
+    })
+}
+
+fn function_anchor(tokens: &[Token], at: usize, item: &str) -> bool {
+    if ident(tokens.get(at)) != Some("pub") {
+        return false;
+    }
+    let mut function = at + 1;
+    if punct(tokens.get(function)) == Some('(') {
+        if !matches!(ident(tokens.get(function + 1)), Some("super" | "crate"))
+            || punct(tokens.get(function + 2)) != Some(')')
+        {
+            return false;
+        }
+        function += 3;
+    }
+    ident(tokens.get(function)) == Some("fn")
+        && ident(tokens.get(function + 1)) == Some(item)
+        && matches!(punct(tokens.get(function + 2)), Some('(' | '<'))
+}
+
+fn inherent_body<'a>(tokens: &'a [Token], at: usize, owner: &str) -> Option<&'a [Token]> {
+    let after_generics = |at| {
+        if punct(tokens.get(at)) == Some('<') {
+            rust_source::angle_closing(tokens, at).map(|close| close + 1)
+        } else {
+            Some(at)
+        }
+    };
+    if ident(tokens.get(at)) != Some("impl") {
+        return None;
+    }
+    let name = after_generics(at + 1)?;
+    if ident(tokens.get(name)) != Some(owner) {
+        return None;
+    }
+    let open = after_generics(name + 1)?;
+    let close = rust_source::matching(tokens, open, '{', '}')?;
+    tokens.get(open + 1..close)
+}
+
+/// Skips complete delimited token groups so nested functions do not count
+/// as direct members of an impl.
+fn direct_tokens(tokens: &[Token]) -> impl Iterator<Item = usize> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let current = at;
+        let token = tokens.get(at)?;
+        at = match punct(Some(token)) {
+            Some('(' | '[' | '{') => rust_source::closing(tokens, at)? + 1,
+            _ => at + 1,
+        };
+        Some(current)
     })
 }
 

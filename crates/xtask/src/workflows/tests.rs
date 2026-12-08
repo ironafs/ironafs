@@ -3,7 +3,9 @@
 
 //! Deciding workflow policy tests.
 
-use super::{Classification, Inventory, Role, Workflow, evaluate, self_test};
+mod fuzz_invariants;
+
+use super::{Classification, Inventory, Role, Workflow, evaluate, self_test, yaml};
 
 #[test]
 fn empty_definition_is_refused_as_empty() {
@@ -112,4 +114,9 @@ fn review_mixed_ci_requires_the_clean_measurement_destination() {
             .iter()
             .any(|outcome| outcome.contains("mixed CI, no route from this destination"))
     );
+}
+
+#[test]
+fn replay_tracked_fuzz_seeds() {
+    crate::fuzz::replay_seeds("xtask_workflow_yaml", fuzz_invariants::check_input);
 }

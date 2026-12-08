@@ -3,9 +3,8 @@
 
 //! Tests for reading the fuzz manifest and judging a replay.
 
-use std::path::PathBuf;
-
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use super::{Violation, failing_seed, plan, seed_list, targets, verdict};
 
@@ -450,5 +449,33 @@ fn targets_refuses_a_key_with_an_escape() {
             Err(Violation::UnreadableTarget { line }),
             "{manifest}"
         );
+    }
+}
+
+/// Replays the target's seed directory in path order.
+///
+/// # Panics
+///
+/// Panics if the directory is missing or empty, a seed cannot be read, or
+/// the target's assertions fail.
+#[track_caller]
+pub(crate) fn replay_seeds(target: &str, check_input: fn(&[u8])) {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fuzz/seeds")
+        .join(target);
+    let entries = fs::read_dir(&directory).unwrap_or_else(|error| panic!("{target}: {error}"));
+    let mut paths: Vec<_> = entries
+        .map(|entry| {
+            entry
+                .unwrap_or_else(|error| panic!("{target}: {error}"))
+                .path()
+        })
+        .collect();
+    assert!(!paths.is_empty(), "{target}: no seeds to replay");
+    paths.sort();
+    for path in paths {
+        let input = fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        println!("replay seed {}", path.display());
+        check_input(&input);
     }
 }

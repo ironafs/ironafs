@@ -3,6 +3,8 @@
 
 //! Independent fixtures for the evidence boundary.
 
+mod fuzz_invariants;
+
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -563,4 +565,9 @@ fn review_policy_measure_uses_one_pre_provider_sample() {
     assert_eq!(attempt.measure(b"policy"), Err(Reason::Deadline));
     assert_eq!(observed.get(), Some(Duration::from_secs(1)));
     assert_eq!(samples.get(), 2);
+}
+
+#[test]
+fn replay_tracked_fuzz_seeds() {
+    crate::fuzz::replay_seeds("xtask_handoff_frame", fuzz_invariants::check_input);
 }

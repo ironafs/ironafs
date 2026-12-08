@@ -9,6 +9,8 @@ mod policy;
 mod self_test;
 mod yaml;
 
+use crate::oid::is_oid;
+
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Write;
@@ -354,14 +356,6 @@ fn read_text(path: &Path, cap: usize) -> Result<String, Error> {
         .map_err(Error::path_io("read workflow input", path))?
         .ok_or_else(|| refusal("workflow input exceeds the byte limit"))?;
     String::from_utf8(bytes).map_err(|_| refusal("workflow input is not UTF-8"))
-}
-
-/// Checks the literal spelling of a lowercase SHA-1 object ID.
-pub(crate) fn is_oid(value: &str) -> bool {
-    value.len() == 40
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
 /// Hashes the same bytes the reader will inspect. Stdin and --no-filters
