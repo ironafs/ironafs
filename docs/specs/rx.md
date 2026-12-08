@@ -6,8 +6,8 @@
 Status: draft (2026-12-08). Raised in issue #55. The first version was
 written from documents only. This second version records the stage A
 observations of run `P20261208T150938Z-c5e368826004`. ADR 0006's test 14,
-the sender-dependent cases of #236 and the keepalive receipt on #81
-remain due. The `ironafs-rx` crate waits as Q1 says.
+the sender-dependent cases and the keepalive receipt remain due (Q1).
+The `ironafs-rx` crate waits as Q1 says.
 
 Kind: protocol. Class: S. Every reply, callback and abort the client
 receives passes through this layer first, any host that can reach the
@@ -357,7 +357,7 @@ from the start of the UDP payload unless stated otherwise.
    | 0 | 4 | epoch word | Stable within each observed DATA/ACK call `[X1 "Rx Connections": OBSERVED (12.1 SA2)]`. Bit 31 is set on those words `[SA2: OBSERVED (12.1 SA2)]`. The ignore-source meaning of bit 31 and the choice of the lower 31 bits are `[X1 "Rx Connections": UNVERIFIED]`. |
    | 4 | 4 | connection word | A second identity word in the observed calls `[X1 "Rx Connections": OBSERVED (12.1 SA3)]`. Its low two bits are clear in those calls `[SA3: OBSERVED (12.1 SA3)]`. The division into a 30-bit connection id and a 2-bit channel is `[X1 "Rx Connections": UNVERIFIED]`. |
    | 8 | 4 | call number | Distinguishes observed DATA/ACK calls on repeated identities `[X1 "Rx Connections": OBSERVED (12.1 SA4)]`. The general use of zero for connection-level packets is `[X1 "Rx Connections", "Packet Types": UNVERIFIED]`. |
-   | 12 | 4 | sequence | Positions from 1 independently in each observed DATA direction and 0 on the observed ACKs `[X1 "Rx Connections": OBSERVED (12.1 SA6)]`. The type-`0x0d` probes during the 003 idle interval carry zero (SA27). Sequences on other types are `[X1 "Rx Connections": UNVERIFIED]`. |
+   | 12 | 4 | sequence | Positions from 1 independently in each observed DATA direction and 0 on the observed ACKs `[X1 "Rx Connections": OBSERVED (12.1 SA6)]`. The type-`0x0d` probes during the 003 idle interval carry zero `[SA27: OBSERVED (12.1 SA27)]`. Sequences on other types are `[X1 "Rx Connections": UNVERIFIED]`. |
    | 16 | 4 | serial | A sender's packet number across DATA, ACK and successive calls on an observed identity `[X1 "Rx Connections": OBSERVED (12.1 SA7)]`. Serials can be received out of numeric order `[SA7: OBSERVED (12.1 SA7)]`. Peer allocation order, numbering on retransmission and wrap are `[X1 "Rx Connections": UNVERIFIED]`. |
    | 20 | 1 | type | Distinguishes observed DATA, ACK and type `0x0d` (point 2 and SA8). |
    | 21 | 1 | flags | The observed bits and their associations are in point 3. |
