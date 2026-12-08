@@ -160,13 +160,7 @@ impl Attempt<'_> {
             return Err(hold(Reason::Invalid("version")));
         }
         let task = text(&document, "task").map_err(hold)?;
-        if task.len() > 64
-            || !task
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphanumeric)
-            || !task.bytes().all(name_byte)
-        {
+        if !valid_task(task) {
             return Err(hold(Reason::Invalid("task")));
         }
         let base_tree = text(&document, "base_tree").map_err(hold)?;
@@ -279,6 +273,16 @@ fn inventory(document: &Value) -> Result<Vec<Entry>, Reason> {
             })
         })
         .collect()
+}
+
+/// Checks a controller task identifier shared by handoff and lineage records.
+pub(crate) fn valid_task(task: &str) -> bool {
+    task.len() <= 64
+        && task
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && task.bytes().all(name_byte)
 }
 
 fn name_byte(byte: u8) -> bool {

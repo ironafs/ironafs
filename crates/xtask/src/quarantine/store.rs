@@ -178,6 +178,11 @@ impl Store {
         for name in ["objects/info/alternates", "objects/info/http-alternates"] {
             absent(&self.repo.join(name), "alternate objects are forbidden")?;
         }
+        absent(&self.repo.join("shallow"), "shallow history is forbidden")?;
+        absent(
+            &self.repo.join("info/grafts"),
+            "grafted history is forbidden",
+        )?;
         let hooks = self.repo.join("hooks");
         if metadata(&hooks)?.is_some() && !empty_directory(&hooks)? {
             return Err(refusal("hooks directory is not empty"));
@@ -213,6 +218,7 @@ impl Store {
             .env("HOME", &self.home) // Sets Git's home to the empty directory.
             .env("LC_ALL", "C") // Selects a stable locale.
             .env("GIT_ATTR_NOSYSTEM", "1") // Disables system attributes.
+            .env("GIT_NO_REPLACE_OBJECTS", "1") // Reads only original objects.
             .env("GIT_NO_LAZY_FETCH", "1") // Backs up the transport denial.
             .args(["--no-pager", "--no-replace-objects"])
             // Preflight refuses hooks, fsmonitor and local attribute inputs.

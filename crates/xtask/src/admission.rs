@@ -43,6 +43,7 @@ pub(super) struct DeltaEntry {
 /// An immutable, checked result for the controller's next transition.
 #[derive(Debug)]
 pub(super) struct Accepted {
+    pub(super) task: String,
     pub(super) base: Oid,
     pub(super) tree: Oid,
     pub(super) delta: Vec<DeltaEntry>,
@@ -208,6 +209,7 @@ fn admit_with(
         let result = tree::read(&git, &tree, &mut aliases)?;
         let delta = compare(&git, &base, &result, prepared.into_changes(), authorize)?;
         Ok(Accepted {
+            task: brief.task.to_owned(),
             base: brief.base.clone(),
             tree,
             delta,

@@ -26,6 +26,11 @@ mod hooks;
 )]
 mod intake;
 mod json;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "internal lineage validation for the controller")
+)]
+mod lineage;
 mod metadata;
 mod os;
 #[cfg_attr(
