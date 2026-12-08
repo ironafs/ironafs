@@ -39,7 +39,6 @@ use state::{RunDir, State};
 
 use ca::CaError;
 use definition::DefinitionError;
-pub(crate) use definition::hex_bytes;
 use index::IndexError;
 use install::InstallViolation;
 use pin::BindError;

@@ -10,6 +10,7 @@ mod tree;
 
 use std::collections::BTreeSet;
 
+pub(super) use crate::tree_delta::DeltaEntry;
 use crate::{
     Error,
     intake::{
@@ -29,15 +30,6 @@ pub(super) struct Brief<'a> {
     pub(super) base: &'a Oid,
     pub(super) paths: &'a [&'a str],
     pub(super) revision: Option<PinnedDigest>,
-}
-
-/// Literal file delta with mode and identity on each present side.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct DeltaEntry {
-    pub(super) path: String,
-    pub(super) op: Operation,
-    pub(super) old: Option<(Mode, Oid)>,
-    pub(super) new: Option<(Mode, Oid)>,
 }
 
 /// An immutable, checked result for the controller's next transition.

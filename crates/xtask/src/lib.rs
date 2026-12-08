@@ -19,6 +19,7 @@ mod fixture;
 mod fuzz;
 mod fuzz_deny;
 mod grants;
+mod hex;
 mod hooks;
 #[expect(
     dead_code,
@@ -55,6 +56,7 @@ mod quarantine;
 mod rust_source;
 mod seams;
 mod trailers;
+mod tree_delta;
 mod wipe;
 mod workflows;
 

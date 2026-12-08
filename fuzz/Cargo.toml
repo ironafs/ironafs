@@ -118,6 +118,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "xtask_lineage_record"
+path = "fuzz_targets/xtask_lineage_record.rs"
+test = false
+doc = false
+bench = false
+
 # The workspace's lints, which an excluded crate cannot inherit.
 [lints.rust]
 unsafe_code = "forbid"

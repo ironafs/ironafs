@@ -30,6 +30,7 @@ use std::{collections::BTreeSet, fmt::Write, path::Path};
 
 use crate::Error;
 pub(super) use crate::oid::Oid;
+pub(super) use crate::tree_delta::Mode;
 use store::Store;
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -67,16 +68,6 @@ impl Kind {
             _ => None,
         }
     }
-}
-
-/// The canonical mode of a tree entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Mode {
-    Regular,
-    Executable,
-    Directory,
-    Symlink,
-    Gitlink,
 }
 
 /// An immediate entry in a verified tree.

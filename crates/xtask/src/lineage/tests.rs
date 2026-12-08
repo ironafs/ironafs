@@ -3,6 +3,8 @@
 
 //! Lineage replay with synthetic objects and deciding receipts.
 
+mod fuzz_invariants;
+
 use ironafs_test_support::Property;
 
 use super::*;
@@ -1217,4 +1219,9 @@ fn lineage_restore_refuses_task_with_later_committed_discard() {
         Lineage::restore(&landed, pins(), &evidence, &journal).unwrap_err(),
         Refusal::Closed
     );
+}
+
+#[test]
+fn replay_tracked_fuzz_seeds() {
+    crate::fuzz::replay_seeds("xtask_lineage_record", fuzz_invariants::check_input);
 }

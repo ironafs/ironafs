@@ -9,6 +9,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use super::Failure;
+pub(crate) use crate::hex::hex_bytes;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -244,28 +245,6 @@ impl Digest {
     /// Reads exactly 64 lowercase hexadecimal digits.
     pub(crate) fn parse_hex(text: &str) -> Option<Self> {
         hex_bytes(text).map(Self)
-    }
-}
-
-/// Reads exactly `2 * N` lowercase hexadecimal digits as `N` bytes.
-pub(crate) fn hex_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
-    let digits = text.as_bytes();
-    if digits.len() != 2 * N {
-        return None;
-    }
-    let mut bytes = [0; N];
-    let (pairs, _) = digits.as_chunks::<2>();
-    for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
-        *byte = (hex_digit(*high)? << 4) | hex_digit(*low)?;
-    }
-    Some(bytes)
-}
-
-fn hex_digit(digit: u8) -> Option<u8> {
-    match digit {
-        b'0'..=b'9' => Some(digit - b'0'),
-        b'a'..=b'f' => Some(digit - b'a' + 10),
-        _ => None,
     }
 }
 

@@ -20,6 +20,7 @@ mod grammar;
 )]
 mod oid;
 #[path = "../../crates/xtask/src/patch_text.rs"]
+#[expect(dead_code, reason = "patch parsing has no task identifier")]
 mod patch_text;
 
 #[path = "../../crates/xtask/src/patch/tests/fuzz_invariants.rs"]

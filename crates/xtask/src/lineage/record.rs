@@ -3,17 +3,76 @@
 
 //! Bounded reader for the versioned controller transition record.
 
-use super::{Author, Outcome, Pins, Pointer, Record, Refusal};
 use crate::{
-    admission::DeltaEntry,
-    cell::hex_bytes,
-    intake::frame::{Operation, valid_path, valid_task},
+    hex::hex_bytes,
     json::{self, Role, Value},
-    quarantine::{Mode, Oid},
+    oid::Oid,
+    patch_text::{Operation, valid_path, valid_task},
+    tree_delta::{DeltaEntry, Mode},
 };
 
 const PARENTS: usize = 16;
 const CHANGES: usize = 512;
+
+/// Identifies a specific state in one task. Transition zero is the baseline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Pointer {
+    pub(crate) task: String,
+    pub(crate) transition: u64,
+    pub(crate) tree: Oid,
+}
+
+/// Policy and deployed checker SHA-256 pins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Pins {
+    pub(crate) policy: [u8; 32],
+    pub(crate) checker: [u8; 32],
+}
+
+/// Author identity and serving evidence from intake.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Author {
+    pub(crate) id: String,
+    pub(crate) served_model: Option<String>,
+    pub(crate) glm: bool,
+}
+
+/// The two deciding results that can support acceptance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    Green,
+    ExpectedRed,
+}
+
+/// The persisted transition claim. Parsing does not establish provenance.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Record {
+    pub(crate) result: Pointer,
+    pub(crate) parents: Vec<Pointer>,
+    pub(crate) patch: [u8; 32],
+    pub(crate) changes: Vec<DeltaEntry>,
+    pub(crate) author: Author,
+    pub(crate) receipt: [u8; 32],
+    pub(crate) outcome: Outcome,
+    pub(crate) pins: Pins,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    Json(json::ParseError),
+    Field(&'static str),
+    Baseline,
+    Task,
+    Journal,
+    Closed,
+    Predecessor,
+    Parents,
+    Policy,
+    Checker,
+    Applied,
+    Author,
+    Evidence,
+}
 
 impl Record {
     /// Parses one complete record, with exact keys and no duplicate members.
@@ -110,7 +169,7 @@ fn digest(value: &Value, name: &'static str) -> Result<[u8; 32], Refusal> {
 }
 
 fn oid(value: &Value, name: &'static str) -> Result<Oid, Refusal> {
-    Oid::parse(text(value, name)?).map_err(|_| Refusal::Field(name))
+    Oid::new(text(value, name)?).ok_or(Refusal::Field(name))
 }
 
 fn pointer(value: &Value) -> Result<Pointer, Refusal> {

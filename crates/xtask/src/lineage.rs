@@ -11,24 +11,9 @@ mod tests;
 use crate::{
     admission::{Accepted, DeltaEntry},
     intake::frame::valid_task,
-    json,
     quarantine::Oid,
 };
-
-/// Identifies a specific state in one task. Transition zero is the baseline.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Pointer {
-    pub(super) task: String,
-    pub(super) transition: u64,
-    pub(super) tree: Oid,
-}
-
-/// Controller-supplied policy and deployed checker SHA-256 pins.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Pins {
-    pub(super) policy: [u8; 32],
-    pub(super) checker: [u8; 32],
-}
+pub(super) use record::{Author, Outcome, Pins, Pointer, Record, Refusal};
 
 /// A candidate baseline whose landed and clean provenance must be verified.
 #[derive(Debug, PartialEq, Eq)]
@@ -36,34 +21,6 @@ pub(super) struct Baseline {
     pub(super) task: String,
     pub(super) commit: Oid,
     pub(super) tree: Oid,
-}
-
-/// Author identity and serving evidence from the controller's intake.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Author {
-    pub(super) id: String,
-    pub(super) served_model: Option<String>,
-    pub(super) glm: bool,
-}
-
-/// The two deciding results that can support acceptance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Outcome {
-    Green,
-    ExpectedRed,
-}
-
-/// The persisted transition claim. Parsing does not establish provenance.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Record {
-    pub(super) result: Pointer,
-    pub(super) parents: Vec<Pointer>,
-    pub(super) patch: [u8; 32],
-    pub(super) changes: Vec<DeltaEntry>,
-    pub(super) author: Author,
-    pub(super) receipt: [u8; 32],
-    pub(super) outcome: Outcome,
-    pub(super) pins: Pins,
 }
 
 /// Independently resolved first-parent delta and retained patch identity.
@@ -132,23 +89,6 @@ pub(super) trait Evidence {
     /// Authenticates the receipt and checks its subject and applicable checks.
     /// Missing, failed, blocked and inconclusive evidence supply no outcome.
     fn decide(&self, record: &Record) -> Option<Outcome>;
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Refusal {
-    Json(json::ParseError),
-    Field(&'static str),
-    Baseline,
-    Task,
-    Journal,
-    Closed,
-    Predecessor,
-    Parents,
-    Policy,
-    Checker,
-    Applied,
-    Author,
-    Evidence,
 }
 
 /// Verified restriction and deciding outcome for an exact installed pointer.
