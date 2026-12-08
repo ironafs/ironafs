@@ -118,6 +118,8 @@ enum Clock {
     Monotonic(Instant),
     #[cfg(test)]
     Elapsed(std::rc::Rc<std::cell::Cell<Duration>>),
+    #[cfg(test)]
+    Sampled(Box<dyn Fn() -> Duration>),
 }
 
 impl Clock {
@@ -130,6 +132,8 @@ impl Clock {
             Self::Monotonic(start) => start.elapsed(),
             #[cfg(test)]
             Self::Elapsed(elapsed) => elapsed.get(),
+            #[cfg(test)]
+            Self::Sampled(sample) => sample(),
         };
         ATTEMPT_LIMIT.saturating_sub(elapsed)
     }
@@ -322,7 +326,8 @@ impl<'a> Attempt<'a> {
             }
         };
         let over = bytes.len() > cap;
-        if over || clock.remaining().is_zero() {
+        let remaining = clock.remaining();
+        if over || remaining.is_zero() {
             stop();
         }
         if let Some(used) = budget {
@@ -330,7 +335,6 @@ impl<'a> Attempt<'a> {
             // the extra witness byte.
             *used += bytes.len().min(TOTAL_BYTES - *used);
         }
-        let remaining = clock.remaining();
         if !over && remaining.is_zero() {
             return Err(hold(Reason::Deadline, None));
         }

@@ -3,7 +3,11 @@
 
 //! Independent fixtures for handoff grammar and diff excerpts.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
+use std::io;
+use std::rc::Rc;
+use std::time::Duration;
 
 use ironafs_test_support::Property;
 
@@ -456,4 +460,38 @@ fn handoff_caps_hunk_prefixes_without_parsing_grammar() {
         frame(&(at + "@@ overflow\n"), ENTRY, ""),
         Reason::Invalid("diff hunks"),
     );
+}
+
+#[test]
+fn handoff_classifies_failed_diff_hash_by_deadline() {
+    let diff = "+x\n";
+    let raw = frame(diff, ENTRY, "");
+    for (elapsed_on_error, reason) in [
+        (119, Reason::Hash(io::ErrorKind::Other)),
+        (120, Reason::Deadline),
+    ] {
+        let elapsed = Rc::new(Cell::new(Duration::from_secs(119)));
+        let provider = |bytes: &[u8], _: Duration| {
+            if bytes == diff.as_bytes() {
+                elapsed.set(Duration::from_secs(elapsed_on_error));
+                Err(io::ErrorKind::Other.into())
+            } else {
+                assert_eq!(bytes, raw.as_bytes());
+                Ok(*digest(bytes).as_bytes())
+            }
+        };
+        let hold = Attempt::with_elapsed(&provider, Rc::clone(&elapsed))
+            .handoff(FRAME, FRAME, ("job-1", TREE), raw.as_bytes(), || ())
+            .err()
+            .expect("a failed diff hash must hold the handoff");
+        assert_eq!(hold.origin, FRAME);
+        assert_eq!(
+            hold.observed,
+            Some(Observation {
+                bytes: raw.len(),
+                fingerprint: Fingerprint::Full(digest(raw.as_bytes())),
+            })
+        );
+        assert_eq!(hold.reason, reason);
+    }
 }

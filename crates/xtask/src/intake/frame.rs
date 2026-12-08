@@ -184,8 +184,14 @@ impl Attempt<'_> {
         if remaining.is_zero() {
             return Err(hold(Reason::Deadline));
         }
-        let diff_digest = Digest::measure(self.sha256, diff.as_bytes(), remaining)
-            .map_err(|error| hold(Reason::Hash(error.kind())))?;
+        let diff_digest =
+            Digest::measure(self.sha256, diff.as_bytes(), remaining).map_err(|error| {
+                hold(
+                    self.check_deadline()
+                        .err()
+                        .unwrap_or(Reason::Hash(error.kind())),
+                )
+            })?;
         self.check_deadline().map_err(hold)?;
         Ok(Handoff {
             origin,

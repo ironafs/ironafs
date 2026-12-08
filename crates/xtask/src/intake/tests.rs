@@ -499,3 +499,46 @@ fn sha256_provider_receives_remaining_attempt_budget() {
         Fingerprint::Full(digest(b"x"))
     );
 }
+
+#[test]
+fn capture_uses_one_sample_for_stop_and_pre_hash_deadline() {
+    let elapsed = Rc::new(Cell::new(Duration::ZERO));
+    let clock = Clock::Sampled(Box::new({
+        let elapsed = Rc::clone(&elapsed);
+        move || {
+            let sampled = elapsed.get();
+            if sampled == Duration::from_secs(119) {
+                elapsed.set(ATTEMPT_LIMIT);
+            }
+            sampled
+        }
+    }));
+    let mut wire = b"x".as_slice();
+    let reader = ReaderFn(|out: &mut [u8]| {
+        let n = wire.read(out)?;
+        if n == 0 {
+            elapsed.set(Duration::from_secs(119));
+        }
+        Ok(n)
+    });
+    let stopped = Cell::new(false);
+    let hold = Attempt::with_clock(
+        &|bytes, remaining| {
+            assert_eq!(remaining, Duration::from_secs(1));
+            Ok(digest_bytes(bytes))
+        },
+        clock,
+    )
+    .read(ORIGIN, ORIGIN, reader, || stopped.set(true), None)
+    .err()
+    .expect("the post-hash sample must hold the evidence");
+    assert_eq!(hold.reason, Reason::Deadline);
+    assert!(!stopped.get());
+    assert_eq!(
+        hold.observed,
+        Some(Observation {
+            bytes: 1,
+            fingerprint: Fingerprint::Full(digest(b"x")),
+        })
+    );
+}
