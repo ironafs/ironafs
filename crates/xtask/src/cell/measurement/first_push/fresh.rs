@@ -12,7 +12,7 @@ use super::*;
 use inputs::base;
 use readback::{
     Rows,
-    fresh::{self, Fresh},
+    fresh::{self, Fresh, METHODS, REVIEWED_PATH},
 };
 
 const IDLE: &str = "IFS= read -r ignored";
@@ -48,14 +48,31 @@ pub(super) fn measure_base(
     hash: impl Fn(&[u8]) -> identity::Field<Digest>,
     inherited: impl FnOnce() -> identity::Field<Digest>,
 ) -> Checked<Option<CheckedBase>> {
-    measure(
+    measure_checked(
         run,
         dir,
         request,
         &hash,
         inherited,
+        preflight,
         |run, dir, state, image| qualify(run, dir, state, &image, &hash),
     )
+}
+
+fn preflight(image: &Image) -> Checked<()> {
+    if image.config.acquisition_path().map_err(Refusal::Reject)? != REVIEWED_PATH {
+        return Err(Refusal::Reject("base command PATH"));
+    }
+    fresh::check_apt_roots(&image.base)
+}
+
+fn verifier_env() -> [String; 3] {
+    let [_, _, _, locale, frontend] = ENV;
+    [
+        format!("PATH={REVIEWED_PATH}"),
+        locale.to_owned(),
+        frontend.to_owned(),
+    ]
 }
 
 fn qualify(
@@ -67,12 +84,8 @@ fn qualify(
 ) -> Checked<CheckedBase> {
     let id = image.create_stopped(run, dir, state)?;
     let expected = &image.expected.base;
-    let path = image
-        .expected
-        .config
-        .acquisition_path()
-        .map_err(Refusal::Reject)?;
-    let mut checked = fresh::export(run, &id, expected, path, hash)?;
+    let mut checked = fresh::export(run, &id, expected, hash)?;
+    let status = checked.take_status()?;
     note(run, "base_export", "verified")?;
     note(
         run,
@@ -111,7 +124,6 @@ fn qualify(
         "verified apt-get and apt-helper methods",
     )?;
 
-    let status = checked.take_status()?;
     let rows = query(run, &verifier, &checked, status)?;
     compare_rows(&rows, &expected.rows, image.expected.arch)?;
     let result = CheckedBase {
@@ -184,7 +196,7 @@ fn start(
             &shell,
         ],
     );
-    for setting in ENV.into_iter().skip(2) {
+    for setting in verifier_env() {
         create
             .args
             .extend([OsString::from("--env"), setting.into()]);
@@ -278,10 +290,10 @@ fn environment(config: &Value) -> bool {
         .get("Env")
         .and_then(Value::as_array)
         .is_some_and(|env| {
-            env.len() == ENV.len() - 2
-                && ENV
-                    .into_iter()
-                    .skip(2)
+            let expected = verifier_env();
+            env.len() == expected.len()
+                && expected
+                    .iter()
                     .all(|key| env.iter().any(|row| row.as_str() == Some(key)))
         })
 }
@@ -290,7 +302,7 @@ fn apt_methods(dump: &str) -> Checked<&str> {
     const REQUIRED: [(&str, &str); 3] = [
         ("Dir::Etc::main", "apt.conf"),
         ("Dir::Etc::parts", "apt.conf.d"),
-        ("Dir::Bin::methods", "/usr/lib/apt/methods"),
+        ("Dir::Bin::methods", METHODS),
     ];
     crate::cell::archive::check_apt_config("effective APT selection", dump)
         .map_err(|_| Refusal::Reject("base APT selectors"))?;
@@ -301,18 +313,24 @@ fn apt_methods(dump: &str) -> Checked<&str> {
             .strip_suffix("\";")
             .and_then(|s| s.split_once(" \""))
             .ok_or(Refusal::Reject("base APT selectors"))?;
+        if key.to_ascii_lowercase().starts_with("dir::bin::methods::") {
+            return Err(Refusal::Reject("base APT selectors"));
+        }
         for ((name, approved), seen) in REQUIRED.iter().zip(&mut found) {
             if key.eq_ignore_ascii_case(name) {
-                let value = if approved.starts_with('/') {
-                    value.strip_suffix('/').unwrap_or(value)
-                } else {
-                    value
-                };
-                if *seen || value != *approved {
-                    return Err(Refusal::Reject("base APT selectors"));
+                if *name == "Dir::Bin::methods" {
+                    let path = value
+                        .strip_prefix('/')
+                        .ok_or(Refusal::Reject("base APT selectors"))?;
+                    methods = Some(path.strip_suffix('/').unwrap_or(path));
                 }
-                if approved.starts_with('/') {
-                    methods = value.strip_prefix('/');
+                if *seen
+                    || methods
+                        .filter(|_| *name == "Dir::Bin::methods")
+                        .unwrap_or(value)
+                        != *approved
+                {
+                    return Err(Refusal::Reject("base APT selectors"));
                 }
                 *seen = true;
             }
@@ -350,7 +368,7 @@ fn query(
         id,
         checked,
         "create private base query directory",
-        &[&mktemp, "-d", "/tmp/ironafs-query.XXXXXXXXXX"],
+        &[&mktemp, "-d", &format!("{SCRATCH}XXXXXXXXXX")],
         None,
     )?;
     let scratch = scratch_path(&output)?;
@@ -405,8 +423,8 @@ fn exec(
     }
     step.args
         .extend([OsString::from(id), absolute(checked.tool("env")?).into()]);
-    step.args
-        .extend(ENV.into_iter().skip(1).map(OsString::from));
+    step.args.push("-i".into());
+    step.args.extend(verifier_env().map(OsString::from));
     step.args.extend(args.iter().map(OsString::from));
     step.stdin = stdin;
     step.limit = EXEC_LIMIT;

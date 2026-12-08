@@ -17,7 +17,8 @@ const UPDATES: &str = "var/lib/dpkg/updates";
 const TRIGGERS: &str = "var/lib/dpkg/triggers";
 const PRELOAD: &str = "etc/ld.so.preload";
 pub(in crate::cell::measurement) const METHODS: &str = "usr/lib/apt/methods";
-const EXEC_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
+pub(in crate::cell::measurement) const REVIEWED_PATH: &str =
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 type Checked<T> = Result<T, Refusal>;
 
@@ -53,22 +54,19 @@ impl Fresh<'_> {
         Ok(())
     }
 
-    fn search(&self, role: &str, path: &str) -> Checked<()> {
-        for component in path.split(':') {
-            let dir = component
-                .strip_prefix('/')
-                .filter(|dir| {
-                    !dir.is_empty() && dir.split('/').all(|p| !matches!(p, "" | "." | ".."))
-                })
-                .ok_or(Refusal::Reject("base command PATH"))?;
-            if let Some(found) = self.resolve(&format!("{dir}/{role}"), &mut 0)? {
-                if found == self.tool(role)?.path {
-                    return Ok(());
-                }
-                return Err(Refusal::Reject("base command selection"));
+    fn search(&self, role: &str) -> Checked<()> {
+        let mut first = None;
+        for component in REVIEWED_PATH.split(':') {
+            let dir = component.trim_start_matches('/');
+            let candidate = self.resolve(&format!("{dir}/{role}"), &mut 0)?;
+            if first.is_none() {
+                first = candidate;
             }
         }
-        Err(Refusal::Reject("base command selection"))
+        if first.as_deref() != Some(self.tool(role)?.path.as_str()) {
+            return Err(Refusal::Reject("base command selection"));
+        }
+        Ok(())
     }
 
     // Resolve one component at a time. A link's target must exist in its
@@ -79,6 +77,7 @@ impl Fresh<'_> {
         let mut parts = path.split('/').peekable();
         while let Some(part) = parts.next() {
             match part {
+                "" => return Err(refused),
                 "." => continue,
                 ".." => {
                     if parent.is_empty() {
@@ -103,6 +102,9 @@ impl Fresh<'_> {
                         .link
                         .as_deref()
                         .ok_or(Refusal::Reject("base lookup link"))?;
+                    if target.starts_with('/') {
+                        return Err(Refusal::Reject("base lookup absolute target"));
+                    }
                     if *links == 16 {
                         return Err(Refusal::Reject("base lookup link limit"));
                     }
@@ -137,22 +139,18 @@ impl Fresh<'_> {
         Ok(Some(parent))
     }
 
-    fn commands(&self, acquisition_path: &str) -> Checked<()> {
-        for role in self.expected.tools.keys().filter(|&&role| {
-            !matches!(
-                role,
-                "apt-https" | "apt-helper" | "env" | "mktemp" | "cat" | "rm"
-            )
-        }) {
-            self.search(role, acquisition_path)?;
+    fn commands(&self) -> Checked<()> {
+        for role in self
+            .expected
+            .tools
+            .keys()
+            .filter(|&&role| !matches!(role, "apt-https" | "apt-helper"))
+        {
+            self.search(role)?;
         }
         self.selection("sh", "usr/bin/dash")?;
         self.selection("apt-helper", "usr/lib/apt/apt-helper")?;
-        self.https(METHODS)?;
-        for role in ["env", "mktemp", "cat", "rm"] {
-            self.search(role, EXEC_PATH)?;
-        }
-        Ok(())
+        self.https(METHODS)
     }
 }
 
@@ -177,16 +175,32 @@ fn selected(expected: &base::Base, name: &str) -> bool {
         || within(name, UPDATES)
         || within(name, TRIGGERS)
         || expected.tools.values().any(|tool| name == tool.path)
-        || expected.lookups.contains_key(name)
+        || expected
+            .lookups
+            .iter()
+            .any(|(path, entry)| name == path || (*entry == Expected::Absent && within(name, path)))
         || keyring_scope(name)
         || apt_scope(expected, name)
+}
+
+pub(in crate::cell::measurement) fn check_apt_roots(expected: &base::Base) -> Checked<()> {
+    let expected = &expected.apt;
+    if !matches!(
+        expected.get(APT_MAIN),
+        Some(Expected::Absent | Expected::File(_))
+    ) || !matches!(
+        expected.get(APT_PARTS),
+        Some(Expected::Absent | Expected::Directory)
+    ) {
+        return Err(Refusal::Reject("base APT roots"));
+    }
+    Ok(())
 }
 
 pub(in crate::cell::measurement) fn export<'a>(
     run: &mut Trace<impl Run>,
     id: &str,
     expected: &'a base::Base,
-    acquisition_path: &str,
     hash: &impl Fn(&[u8]) -> identity::Field<Digest>,
 ) -> Checked<Fresh<'a>> {
     // Exact descendants are selected for the protected trees. Other paths
@@ -237,7 +251,7 @@ pub(in crate::cell::measurement) fn export<'a>(
     })?;
     let fresh = Fresh { expected, archive };
     fresh.compare(hash)?;
-    fresh.commands(acquisition_path)?;
+    fresh.commands()?;
     Ok(fresh)
 }
 
@@ -282,15 +296,6 @@ impl Fresh<'_> {
 
     fn compare_apt(&self, hash: &impl Fn(&[u8]) -> identity::Field<Digest>) -> Checked<()> {
         let expected = &self.expected.apt;
-        if !matches!(
-            expected.get(APT_MAIN),
-            Some(Expected::Absent | Expected::File(_))
-        ) || !matches!(
-            expected.get(APT_PARTS),
-            Some(Expected::Absent | Expected::Directory)
-        ) {
-            return Err(Refusal::Reject("base APT roots"));
-        }
         let entries = &self.archive.entries;
         for name in expected.keys() {
             let mut path = name.as_str();

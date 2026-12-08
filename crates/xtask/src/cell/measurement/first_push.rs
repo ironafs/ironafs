@@ -126,6 +126,23 @@ fn measure<R: Run, T>(
         VerifiedImage<'_>,
     ) -> Checked<T>,
 ) -> Checked<Option<T>> {
+    measure_checked(run, dir, request, hash, inherited, |_| Ok(()), use_image)
+}
+
+fn measure_checked<R: Run, T>(
+    run: &mut Trace<R>,
+    dir: &RunDir,
+    request: &Request<'_>,
+    hash: impl Fn(&[u8]) -> identity::Field<Digest>,
+    inherited: impl FnOnce() -> identity::Field<Digest>,
+    preflight: impl FnOnce(&Image) -> Checked<()>,
+    use_image: impl FnOnce(
+        &mut Trace<R>,
+        &RunDir,
+        &mut State<files::Disk>,
+        VerifiedImage<'_>,
+    ) -> Checked<T>,
+) -> Checked<Option<T>> {
     let mut state = State::with_staging(files::Disk);
     let mut manifest_check = "not_checked";
     let mut closure = None;
@@ -159,6 +176,9 @@ fn measure<R: Run, T>(
             .map_err(Refusal::Reject)?;
         note(run, "original_pin_digest", inputs.pins_digest)?;
         note(run, "pinned_index_digest", inputs.image_index)?;
+        if !venue.save_only {
+            preflight(image)?;
+        }
         let verified = verify_image(run, dir, &mut state, venue, image, &hash)?;
         if let Some(verified) = verified {
             use_image(run, dir, &mut state, verified).map(Some)

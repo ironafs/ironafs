@@ -79,6 +79,7 @@ impl Fixture {
             "tmp",
             "usr",
             "usr/bin",
+            "usr/local",
             "usr/sbin",
             "usr/lib",
             "usr/lib/apt",
@@ -111,10 +112,7 @@ impl Fixture {
             base.lookups
                 .insert(name.to_owned(), Want::Symlink(target.to_owned()));
         }
-        for role in ["env", "mktemp", "cat", "rm", "cp"] {
-            base.lookups
-                .insert(format!("usr/sbin/{role}"), Want::Absent);
-        }
+        record_path_absences(&mut base);
         base.apt
             .insert("etc/apt/apt.conf.d".to_owned(), Want::Directory);
         files.insert("etc/apt/apt.conf.d".to_owned(), node(b'5', ""));
@@ -197,6 +195,17 @@ impl Fixture {
     }
 }
 
+fn record_path_absences(base: &mut base::Base) {
+    use base::Entry as Want;
+    for path in ["usr/local/bin", "usr/local/sbin"] {
+        base.lookups.insert(path.to_owned(), Want::Absent);
+    }
+    for role in base.tools.keys() {
+        base.lookups
+            .insert(format!("usr/sbin/{role}"), Want::Absent);
+    }
+}
+
 fn verifier_json(image: &str, running: bool) -> String {
     let state = if running { "running" } else { "created" };
     format!(
@@ -205,7 +214,7 @@ fn verifier_json(image: &str, running: bool) -> String {
             r#""NetworkMode":"none","Mounts":[],"Binds":null,"Tmpfs":{{}},"#,
             r#""Config":{{"User":"0","WorkingDir":"/","OpenStdin":true,"StdinOnce":false,"Tty":false,"#,
             r#""Entrypoint":["/usr/bin/dash"],"Cmd":["-c","{idle}"],"#,
-            r#""Env":["PATH=/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL=C","DEBIAN_FRONTEND=noninteractive"]}},"#,
+            r#""Env":["PATH={path}","LC_ALL=C","DEBIAN_FRONTEND=noninteractive"]}},"#,
             r#""Path":"/usr/bin/dash","Args":["-c","{idle}"],"#,
             r#""Restart":{{"Name":"no","MaximumRetryCount":0}},"AutoRemove":false}}"#,
         ),
@@ -213,27 +222,34 @@ fn verifier_json(image: &str, running: bool) -> String {
         image = image,
         state = state,
         running = running,
-        idle = IDLE
+        idle = IDLE,
+        path = REVIEWED_PATH
     )
 }
 
+fn fresh_config() -> String {
+    identity_tests::CONFIG.replace("/usr/bin", REVIEWED_PATH)
+}
+
 fn image_id() -> String {
-    // The checked image's digest is read from the frozen synthetic fixture.
-    let inputs = inputs::load(
-        MANIFEST.as_bytes(),
-        Digest::parse_hex(EXPECTED).unwrap(),
-        PINS,
-        |b| Ok(hash(b)),
-    )
-    .unwrap();
-    format!(
-        "sha256:{}",
-        inputs
-            .select("ubuntu-24.04", Arch::Amd64)
-            .unwrap()
-            .1
-            .config_digest
-    )
+    format!("sha256:{}", hash(fresh_config().as_bytes()))
+}
+
+fn manifest(path: &str, saved: Digest) -> String {
+    let config = fresh_config();
+    let prior = identity_tests::CONFIG;
+    identity_tests::manifest_with_saved(saved)
+        .replacen(
+            &hash(prior.as_bytes()).to_string(),
+            &hash(config.as_bytes()).to_string(),
+            1,
+        )
+        .replacen(
+            &format!("\"config_bytes\":{}", prior.len()),
+            &format!("\"config_bytes\":{}", config.len()),
+            1,
+        )
+        .replacen("PATH=/usr/bin", &format!("PATH={path}"), 1)
 }
 
 fn script(fixture: &Fixture, changed: &[(&str, Ran)]) -> FakeRun {
@@ -242,7 +258,7 @@ fn script(fixture: &Fixture, changed: &[(&str, Ran)]) -> FakeRun {
         r#"{{"Id":"{VIEW}","Image":"{image}","State":{{"Status":"created","Running":false}},"NetworkMode":"none","Mounts":[],"Binds":null,"Tmpfs":null}}"#
     );
     let mut run = identity_tests::store();
-    identity_tests::clean_saves(&mut run);
+    identity_tests::clean_saves_for_config(&mut run, &fresh_config());
     for (step, default) in [
         ("create verified stopped view", ok(VIEW.as_bytes())),
         ("inspect verified stopped view", ok(view.as_bytes())),
@@ -269,9 +285,19 @@ fn replay(
     fixture: &Fixture,
     run: FakeRun,
 ) -> (Checked<CheckedBase>, Vec<Step>, String) {
+    replay_with_hash(name, fixture, run, |b| Ok(hash(b)))
+}
+
+fn replay_with_hash(
+    name: &str,
+    fixture: &Fixture,
+    run: FakeRun,
+    hasher: impl Fn(&[u8]) -> identity::Field<Digest>,
+) -> (Checked<CheckedBase>, Vec<Step>, String) {
     let ((result, steps), frame) = trace_evidence(name, Engine::Docker, ExportRun(run), |trace| {
         let (path, dir) = identity_tests::scratch(name);
-        let manifest = identity_tests::manifest_for_base();
+        let saved = identity_tests::clean_saves_for_config(&mut FakeRun::strict(), &fresh_config());
+        let manifest = manifest(REVIEWED_PATH, saved);
         let mut packet = inputs::load(manifest.as_bytes(), hash(manifest.as_bytes()), PINS, |b| {
             Ok(hash(b))
         })
@@ -282,7 +308,8 @@ fn replay(
         let checked = verify_image(trace, &dir, &mut state, venue, image, &|b| Ok(hash(b)))
             .unwrap()
             .unwrap();
-        let result = qualify(trace, &dir, &mut state, &checked, &|b| Ok(hash(b)));
+        preflight(image).unwrap();
+        let result = qualify(trace, &dir, &mut state, &checked, &hasher);
         state::teardown(trace, &dir, &state).unwrap();
         assert!(!dir.root.exists());
         fs::remove_dir_all(path).unwrap();
@@ -391,6 +418,10 @@ fn stopped_export_precedes_single_verified_start_and_scrubbed_query() {
             "remove image",
         ]
     );
+    assert_eq!(
+        &steps[0].args[3..],
+        os(&["--pull=never", "--network=none", &image_id()])
+    );
     assert_eq!(steps[2].args, os(&["export", VIEW]));
     let create = &steps[3].args;
     assert_eq!(
@@ -405,7 +436,7 @@ fn stopped_export_precedes_single_verified_start_and_scrubbed_query() {
             "--entrypoint",
             "/usr/bin/dash",
             "--env",
-            "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+            &format!("PATH={REVIEWED_PATH}"),
             "--env",
             "LC_ALL=C",
             "--env",
@@ -420,7 +451,7 @@ fn stopped_export_precedes_single_verified_start_and_scrubbed_query() {
         VERIFIER,
         "/usr/bin/env",
         "-i",
-        "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+        &format!("PATH={REVIEWED_PATH}"),
         "LC_ALL=C",
         "DEBIAN_FRONTEND=noninteractive",
     ];
@@ -821,16 +852,6 @@ fn stopped_export_checks_apt_roots_ancestors_and_exact_inventory() {
         }
         refusal(label, &fixture, &[], Refusal::Reject(reason), EXPORT, 1);
     }
-    let mut fixture = Fixture::new();
-    fixture.base.apt.remove("etc/apt/apt.conf");
-    refusal(
-        "apt-root-unreviewed",
-        &fixture,
-        &[],
-        Refusal::Reject("base APT roots"),
-        EXPORT,
-        1,
-    );
     let mut fixture = Fixture::new();
     fixture
         .base
@@ -1489,20 +1510,6 @@ fn base_query_independently_corroborates_sqv_and_keyring_packages() {
     }
 }
 
-fn export_only(
-    label: &str,
-    fixture: &Fixture,
-    path: &str,
-    hasher: impl Fn(&[u8]) -> identity::Field<Digest>,
-) -> Checked<()> {
-    let mut run = FakeRun::strict();
-    run.script(EXPORT, ok(&fixture.bytes()));
-    trace_evidence(label, Engine::Docker, run, |trace| {
-        fresh::export(trace, VIEW, &fixture.base, path, &hasher).map(|_| ())
-    })
-    .0
-}
-
 #[test]
 fn stopped_export_rejects_unavailable_or_malformed_host_hashes() {
     let fixture = Fixture::new();
@@ -1518,56 +1525,607 @@ fn stopped_export_rejects_unavailable_or_malformed_host_hashes() {
             Refusal::Reject("base host hash"),
         ),
     ] {
-        assert_eq!(
-            export_only(label, &fixture, "/usr/bin", |bytes| {
+        let (result, steps, _) =
+            replay_with_hash(label, &fixture, script(&fixture, &[]), |bytes| {
                 if bytes == b"executable fixture cp" {
                     Err(error)
                 } else {
                     Ok(hash(bytes))
                 }
-            }),
-            Err(refusal),
-            "{label}"
+            });
+        assert_eq!(result.map(|_| ()), Err(refusal), "{label}");
+        assert_eq!(steps[steps.len() - 3].name, EXPORT);
+        assert_eq!(steps[steps.len() - 2].name, "remove container");
+        assert_eq!(steps.last().unwrap().name, "remove image");
+    }
+}
+
+fn run_base(
+    label: &str,
+    manifest: &str,
+    run: FakeRun,
+) -> (Checked<Option<CheckedBase>>, Vec<Step>) {
+    trace_evidence(label, Engine::Docker, ExportRun(run), |trace| {
+        let (path, dir) = identity_tests::scratch(label);
+        let request = Request {
+            manifest: manifest.as_bytes(),
+            expected: hash(manifest.as_bytes()),
+            pins: PINS,
+            venue: "ubuntu-24.04",
+            native: Arch::Amd64,
+        };
+        let result = measure_base(trace, &dir, &request, |b| Ok(hash(b)), || Ok(hash(b"abc")));
+        assert!(!dir.root.exists());
+        fs::remove_dir_all(path).unwrap();
+        (result, trace.run.0.steps.clone())
+    })
+    .0
+}
+
+#[test]
+fn fresh_preflight_refuses_image_environment_and_entire_path_before_engine() {
+    let saved = identity_tests::clean_saves_for_config(&mut FakeRun::strict(), &fresh_config());
+    let approved = manifest(REVIEWED_PATH, saved);
+    for (label, env, reason) in [
+        (
+            "extra-env",
+            format!(r#"["PATH={REVIEWED_PATH}","LD_PRELOAD=/tmp/loader"]"#),
+            "acquisition environment",
+        ),
+        (
+            "extra-only",
+            r#"["LC_ALL=C"]"#.to_owned(),
+            "acquisition environment",
+        ),
+        ("empty-env", "[]".to_owned(), "acquisition environment"),
+        ("empty-path", r#"["PATH="]"#.to_owned(), "base command PATH"),
+        (
+            "relative-path",
+            r#"["PATH=usr/bin"]"#.to_owned(),
+            "base command PATH",
+        ),
+        (
+            "trailing-colon",
+            format!(r#"["PATH={REVIEWED_PATH}:"]"#),
+            "base command PATH",
+        ),
+        (
+            "trailing-dot",
+            format!(r#"["PATH={REVIEWED_PATH}:."]"#),
+            "base command PATH",
+        ),
+        (
+            "trailing-dot-parent",
+            format!(r#"["PATH={REVIEWED_PATH}:/usr/../evil"]"#),
+            "base command PATH",
+        ),
+        (
+            "trailing-dot-self",
+            format!(r#"["PATH={REVIEWED_PATH}:/usr/./bin"]"#),
+            "base command PATH",
+        ),
+    ] {
+        let changed = approved.replacen(&format!(r#"["PATH={REVIEWED_PATH}"]"#), &env, 1);
+        let (result, steps) = run_base(label, &changed, FakeRun::default());
+        assert_eq!(result.map(|_| ()), Err(Refusal::Reject(reason)), "{label}");
+        assert_eq!(steps, [], "{label}");
+    }
+}
+
+#[test]
+fn absent_lookup_rejects_orphans_below_its_exact_path() {
+    for (label, path) in [
+        ("absent-shadow", "usr/local/bin/cp"),
+        ("absent-deep-shadow", "usr/local/bin/nested/cp"),
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.files.insert(path.to_owned(), node(b'0', "shadow"));
+        refusal(
+            label,
+            &fixture,
+            &[],
+            Refusal::Reject("base export"),
+            EXPORT,
+            1,
         );
     }
 }
 
 #[test]
-fn stopped_export_rejects_ambiguous_path_and_missing_command() {
-    let fixture = Fixture::new();
-    for (label, path) in [
-        ("relative-path", "usr/bin"),
-        ("empty-path", ":/usr/bin"),
-        ("dot-path", "/usr/../bin"),
-    ] {
-        assert_eq!(
-            export_only(label, &fixture, path, |b| Ok(hash(b))),
-            Err(Refusal::Reject("base command PATH")),
-            "{label}"
-        );
-    }
+fn later_path_candidates_have_to_be_reviewed() {
     let mut fixture = Fixture::new();
-    for role in fixture.base.tools.keys() {
-        fixture
-            .base
-            .lookups
-            .insert(format!("usr/sbin/{role}"), base::Entry::Absent);
-    }
-    assert_eq!(
-        export_only("no-command", &fixture, "/usr/sbin", |b| Ok(hash(b))),
-        Err(Refusal::Reject("base command selection")),
-        "no-command"
+    fixture.base.lookups.remove("usr/sbin/cp");
+    // Force an earlier approved match, but an unresolved later directory
+    // alias. Both /bin and /sbin are part of the reviewed PATH.
+    fixture.files.insert("sbin".to_owned(), link("usr/missing"));
+    fixture.base.lookups.insert(
+        "sbin".to_owned(),
+        base::Entry::Symlink("usr/missing".to_owned()),
+    );
+    fixture
+        .base
+        .lookups
+        .insert("usr/missing".to_owned(), base::Entry::Absent);
+    fixture
+        .base
+        .lookups
+        .insert("usr/sbin/cp".to_owned(), base::Entry::Absent);
+    refusal(
+        "late-path",
+        &fixture,
+        &[],
+        Refusal::Reject("base lookup target"),
+        EXPORT,
+        1,
     );
 }
 
 #[test]
-fn acquisition_selection_requires_the_reviewed_path_as_the_only_image_environment() {
-    for environment in [
-        r#"["PATH=/usr/bin","LD_PRELOAD=/tmp/loader"]"#,
-        r#"["LANG=C"]"#,
+fn stopped_view_checks_all_fields_before_export() {
+    let fixture = Fixture::new();
+    let image = image_id();
+    let valid = format!(
+        r#"{{"Id":"{VIEW}","Image":"{image}","State":{{"Status":"created","Running":false}},"NetworkMode":"none","Mounts":[],"Binds":null,"Tmpfs":null}}"#
+    );
+    let phase = "inspect verified stopped view";
+    for (label, from, to, reason) in [
+        ("view-id", VIEW, VERIFIER, "container ID"),
+        (
+            "view-state",
+            r#""Status":"created""#,
+            r#""Status":"exited""#,
+            "container isolation",
+        ),
+        (
+            "view-running",
+            r#""Running":false"#,
+            r#""Running":true"#,
+            "container isolation",
+        ),
+        (
+            "view-network",
+            r#""NetworkMode":"none""#,
+            r#""NetworkMode":"bridge""#,
+            "container isolation",
+        ),
+        (
+            "view-mounts",
+            r#""Mounts":[]"#,
+            r#""Mounts":[{}]"#,
+            "container isolation",
+        ),
+        (
+            "view-binds",
+            r#""Binds":null"#,
+            r#""Binds":["/bad"]"#,
+            "container isolation",
+        ),
+        (
+            "view-tmpfs",
+            r#""Tmpfs":null"#,
+            r#""Tmpfs":{"/bad":""}"#,
+            "container isolation",
+        ),
+        (
+            "view-duplicate",
+            r#""Running":false"#,
+            r#""Running":false,"\u0052unning":false"#,
+            phase,
+        ),
     ] {
-        let raw = format!(r#"{{"Env":{environment},"Cmd":["bash"]}}"#);
-        let config = inputs::Config::observed(&identity::unique_json(&raw).unwrap()).unwrap();
-        assert_eq!(config.acquisition_path(), Err("acquisition environment"));
+        let altered = valid.replacen(from, to, 1);
+        assert_ne!(valid, altered);
+        refusal(
+            label,
+            &fixture,
+            &[(phase, ok(altered.as_bytes()))],
+            Refusal::Reject(reason),
+            phase,
+            1,
+        );
+    }
+    let create = "create verified stopped view";
+    for (label, response, error) in [
+        (
+            "view-create-failed",
+            failed_with_output(VIEW.as_bytes()),
+            Refusal::Missing(create),
+        ),
+        (
+            "view-create-malformed",
+            ok(b"not an ID"),
+            Refusal::Reject("container ID"),
+        ),
+    ] {
+        refusal(label, &fixture, &[(create, response)], error, create, 1);
+    }
+}
+
+#[test]
+fn apt_input_rejects_ambiguous_line_and_key_syntax() {
+    for (label, entry) in [
+        ("quoted-main", r#""Dir::Etc::main" "/tmp/other";"#),
+        ("quoted-parts", r#""Dir::Etc::parts" "/tmp/other";"#),
+        ("quoted-root", r#""RootDir" "/tmp/other";"#),
+        ("quoted-dir", r#""Dir" "/tmp/other";"#),
+        (
+            "quoted-in-scope",
+            r#"Binary::apt-config { "Dir" "/tmp/other"; };"#,
+        ),
+        ("quoted-clear", r#"#clear "Dir::Etc::parts";"#),
+        ("quoted-component", r#"Dir::"Etc"::parts "/tmp/other";"#),
+        ("trailing-qualifier", "#clear Dir::;"),
+        ("escaped-quote", "A \"x\\\";\n#include \"/tmp/other\";\n\""),
+        ("multiline-value", "A \"before\nafter\";"),
+        ("etc-redirect", r#"Dir::Etc "/tmp/other";"#),
+        ("parts-redirect", r#"DIR::Etc::Parts "/tmp/other";"#),
+        ("parts-clear", "#clear Dir::Etc::Parts;"),
+        ("unquoted-include", "#include /etc/apt/absent;"),
+        ("unterminated-include", r#"#include "/etc/apt/absent""#),
+        ("parent-in-include", r#"#include "/etc/apt/../apt/absent";"#),
+        ("nested-include", "APT {\n#include \"/etc/apt/absent\";\n};"),
+    ] {
+        let mut fixture = Fixture::new();
+        apt_input(&mut fixture, "etc/apt/apt.conf.d/90fixture", entry);
+        apt_input(&mut fixture, "etc/apt/absent", r#"APT::Quiet "1";"#);
+        refusal(
+            label,
+            &fixture,
+            &[],
+            Refusal::Reject("base APT configuration input"),
+            EXPORT,
+            1,
+        );
+    }
+}
+
+#[test]
+fn apt_input_checks_include_graph_and_present_regular_members() {
+    const ROOT: &str = "etc/apt/apt.conf.d/90fixture";
+    for (label, a, b, extra) in [
+        (
+            "slashless-directory",
+            r#"#include "/etc/apt/apt.conf.d";"#,
+            "",
+            "",
+        ),
+        ("include-absent", r#"#include "/etc/apt/optional";"#, "", ""),
+        (
+            "include-repeat",
+            "#include \"/etc/apt/b\";\n#include \"/etc/apt/b\";",
+            "",
+            "",
+        ),
+        (
+            "include-diamond",
+            "#include \"/etc/apt/b\";\n#include \"/etc/apt/c\";",
+            r#"#include "/etc/apt/d";"#,
+            r#"#include "/etc/apt/d";"#,
+        ),
+        (
+            "include-invalid-child",
+            r#"#include "/etc/apt/b";"#,
+            r#""RootDir" "/tmp/other";"#,
+            "",
+        ),
+        (
+            "include-child-reads-unreviewed",
+            r#"#include "/etc/apt/b";"#,
+            r#"#include "/tmp/other";"#,
+            "",
+        ),
+    ] {
+        let mut fixture = Fixture::new();
+        apt_input(&mut fixture, ROOT, a);
+        apt_input(&mut fixture, "etc/apt/b", b);
+        apt_input(&mut fixture, "etc/apt/c", extra);
+        apt_input(&mut fixture, "etc/apt/d", "");
+        fixture
+            .base
+            .apt
+            .insert("etc/apt/optional".to_owned(), base::Entry::Absent);
+        refusal(
+            label,
+            &fixture,
+            &[],
+            Refusal::Reject("base APT configuration input"),
+            EXPORT,
+            1,
+        );
+    }
+    let mut fixture = Fixture::new();
+    apt_input(&mut fixture, ROOT, r#"#include "/etc/apt/level0";"#);
+    for index in 0..17 {
+        apt_input(
+            &mut fixture,
+            &format!("etc/apt/level{index}"),
+            &if index == 16 {
+                String::new()
+            } else {
+                format!("#include \"/etc/apt/level{}\";", index + 1)
+            },
+        );
+    }
+    refusal(
+        "include-depth",
+        &fixture,
+        &[],
+        Refusal::Reject("base APT configuration input"),
+        EXPORT,
+        1,
+    );
+}
+
+#[test]
+fn apt_parts_and_raw_bytes_are_checked_before_verifier() {
+    let mut fixture = Fixture::new();
+    let name = "etc/apt/apt.conf.d/90fixture";
+    apt_input(&mut fixture, name, "unique-payload");
+    let mut archive = fixture.bytes();
+    let offset = archive
+        .windows(14)
+        .position(|bytes| bytes == b"unique-payload")
+        .unwrap();
+    archive[offset] = 0xff;
+    fixture.base.apt.insert(
+        name.to_owned(),
+        base::Entry::File(hash(&archive[offset..offset + 14])),
+    );
+    refusal(
+        "apt-not-utf8",
+        &fixture,
+        &[(EXPORT, ok(&archive))],
+        Refusal::Reject("base APT configuration input"),
+        EXPORT,
+        1,
+    );
+}
+
+#[test]
+fn apt_effective_methods_refuses_subkeys_and_runtime_capture_failures() {
+    let fixture = Fixture::new();
+    let dump = format!("{APT}Dir::Bin::Methods::https \"/tmp/other\";\n");
+    refusal(
+        "apt-method-child",
+        &fixture,
+        &[(APT_STEP, ok(dump.as_bytes()))],
+        Refusal::Reject("base APT selectors"),
+        APT_STEP,
+        2,
+    );
+    for (label, phase) in [("pre-inspect-failed", PRE), ("post-inspect-failed", POST)] {
+        let projection = verifier_json(&image_id(), phase == POST);
+        refusal(
+            label,
+            &fixture,
+            &[(phase, failed_with_output(projection.as_bytes()))],
+            Refusal::Missing(phase),
+            phase,
+            2,
+        );
+    }
+    for (phase, output, prefix) in [(APT_STEP, APT, "apt"), (PREPARE, SCRATCH_OUTPUT, "scratch")] {
+        let mut dirty = ok(output.as_bytes());
+        dirty.stderr = b"warning".to_vec();
+        for (name, response) in [
+            ("stderr", dirty),
+            ("oversize", ok(&vec![b'x'; EXEC_LIMIT + 1])),
+            ("utf8", ok(b"\xff\n")),
+        ] {
+            refusal(
+                &format!("{prefix}-{name}"),
+                &fixture,
+                &[(phase, response)],
+                Refusal::Reject(phase),
+                phase,
+                2,
+            );
+        }
+    }
+    refusal(
+        "query-empty",
+        &fixture,
+        &[(QUERY_STEP, ok(b""))],
+        Refusal::Reject("base query row framing"),
+        QUERY_STEP,
+        2,
+    );
+}
+
+#[test]
+fn sqv_has_to_match_its_independently_reviewed_architecture() {
+    let mut fixture = Fixture::new();
+    let row = fixture
+        .base
+        .rows
+        .remove(&("sqv".to_owned(), "amd64".to_owned()))
+        .unwrap();
+    fixture
+        .base
+        .rows
+        .insert(("sqv".to_owned(), "all".to_owned()), row);
+    refusal(
+        "sqv-wrong-architecture",
+        &fixture,
+        &[],
+        Refusal::Reject("base package identities"),
+        QUERY_STEP,
+        2,
+    );
+}
+
+fn inventory_json(inventory: &base::Inventory) -> String {
+    let records = inventory
+        .iter()
+        .map(|(path, entry)| match entry {
+            base::Entry::Directory => format!(r#"{{"path":{path:?},"kind":"directory"}}"#),
+            base::Entry::Absent => format!(r#"{{"path":{path:?},"kind":"absent"}}"#),
+            base::Entry::File(sha) => {
+                format!(r#"{{"path":{path:?},"kind":"file","sha256":"{sha}"}}"#)
+            }
+            base::Entry::Symlink(target) => {
+                format!(r#"{{"path":{path:?},"kind":"symlink","target":{target:?}}}"#)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("[{records}]")
+}
+
+fn full_manifest(fixture: &Fixture) -> String {
+    let config = fresh_config();
+    let saved = identity_tests::clean_saves_for_config(&mut FakeRun::strict(), &config);
+    let original = manifest(REVIEWED_PATH, saved);
+    let (before, images) = original.split_once(r#""images":["#).unwrap();
+    let (_, after) = images.split_once(r#",{"platform":"linux/arm64""#).unwrap();
+    let base = &fixture.base;
+    let roles = |want_helpers| {
+        base.tools
+            .iter()
+            .filter(|(role, _)| matches!(**role, "cat" | "env" | "mktemp" | "rm") == want_helpers)
+            .map(|(role, tool)| {
+                format!(
+                    r#"{{"role":{role:?},"path":{:?},"sha256":"{}"}}"#,
+                    tool.path, tool.digest
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let rows = base.rows.iter().map(|((name, arch), (version, status))| {
+        format!(r#"{{"name":{name:?},"architecture":{arch:?},"version":{version:?},"status":{status:?}}}"#)
+    }).collect::<Vec<_>>().join(",");
+    let pending = base
+        .pending
+        .iter()
+        .map(|(path, file)| match file {
+            Some(file) => {
+                let digest = file
+                    .digest
+                    .map_or_else(String::new, |d| format!(r#","sha256":"{d}""#));
+                format!(
+                    r#"{{"path":{path:?},"kind":"file","bytes":{}{digest}}}"#,
+                    file.bytes
+                )
+            }
+            None => format!(r#"{{"path":{path:?},"kind":"directory"}}"#),
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let hash = hash(config.as_bytes());
+    let bytes = config.len();
+    let platform = identity_tests::PLATFORM;
+    let tools = roles(false);
+    let helpers = roles(true);
+    let lookups = inventory_json(&base.lookups);
+    let apt = inventory_json(&base.apt);
+    let keyrings = inventory_json(&base.keyrings);
+    let status_bytes = base.status.bytes;
+    let status_sha = base.status.digest.unwrap();
+    format!(
+        r#"{before}"images":[{{"platform":"linux/amd64","manifest_digest":"{platform}","config_digest":"{hash}","config_bytes":{bytes},"config":{{"entrypoint":[],"cmd":["bash"],"env":["PATH={REVIEWED_PATH}"],"user":"0","working_dir":"","volumes":[]}},"tools":[{tools}],"helpers":[{helpers}],"lookups":{lookups},"apt_inputs":{apt},"keyrings":{keyrings},"status":{{"bytes":{status_bytes},"sha256":"{status_sha}"}},"pending":[{pending}],"base_rows":[{rows}]}},{{"platform":"linux/arm64"{after}"#
+    )
+}
+
+#[test]
+fn full_measurement_uses_reviewed_manifest_and_returns_all_base_rows() {
+    let fixture = Fixture::new();
+    let (result, steps) = run_base(
+        "fresh-reviewed-wrapper",
+        &full_manifest(&fixture),
+        script(&fixture, &[]),
+    );
+    assert_eq!(result.unwrap().unwrap().rows, fixture.base.rows);
+    assert_eq!(steps.iter().filter(|step| step.name == START).count(), 1);
+    assert_eq!(steps.last().unwrap().name, "remove image");
+}
+
+#[test]
+fn fresh_preflight_requires_both_apt_roots_before_engine() {
+    for path in ["etc/apt/apt.conf", "etc/apt/apt.conf.d"] {
+        let mut fixture = Fixture::new();
+        fixture.base.apt.remove(path);
+        let (result, steps) = run_base(
+            "fresh-apt-root",
+            &full_manifest(&fixture),
+            FakeRun::default(),
+        );
+        assert_eq!(
+            result.map(|_| ()),
+            Err(Refusal::Reject("base APT roots")),
+            "{path}"
+        );
+        assert_eq!(steps, [], "{path}");
+    }
+}
+
+#[test]
+fn lookup_rejects_absolute_links_and_file_valued_intermediate_targets() {
+    let mut fixture = Fixture::new();
+    https_link(&mut fixture, "https", "/usr/lib/apt/methods/http");
+    refusal(
+        "absolute-link",
+        &fixture,
+        &[],
+        Refusal::Reject("base lookup absolute target"),
+        EXPORT,
+        1,
+    );
+    let mut fixture = Fixture::new();
+    fixture.files.insert("sbin".to_owned(), link("usr/bin/cp"));
+    fixture.base.lookups.insert(
+        "sbin".to_owned(),
+        base::Entry::Symlink("usr/bin/cp".to_owned()),
+    );
+    for role in fixture.base.tools.keys() {
+        fixture
+            .base
+            .lookups
+            .insert(format!("usr/bin/cp/{role}"), base::Entry::Absent);
+    }
+    refusal(
+        "file-valued-intermediate",
+        &fixture,
+        &[],
+        Refusal::Reject("base lookup resolution"),
+        EXPORT,
+        1,
+    );
+}
+
+#[test]
+fn common_path_detects_tool_and_helper_shadows() {
+    for (label, dir, role) in [
+        ("usr-sbin-sqv", "usr/sbin", "sqv"),
+        ("usr-local-bin-cat", "usr/local/bin", "cat"),
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.files.insert(dir.to_owned(), node(b'5', ""));
+        fixture
+            .base
+            .lookups
+            .insert(dir.to_owned(), base::Entry::Directory);
+        for role in fixture.base.tools.keys() {
+            fixture
+                .base
+                .lookups
+                .insert(format!("{dir}/{role}"), base::Entry::Absent);
+        }
+        let name = format!("{dir}/{role}");
+        fixture
+            .files
+            .insert(name.clone(), node(b'0', "reviewed nonwinning executable"));
+        fixture.base.lookups.insert(
+            name,
+            base::Entry::File(hash(b"reviewed nonwinning executable")),
+        );
+        refusal(
+            label,
+            &fixture,
+            &[],
+            Refusal::Reject("base command selection"),
+            EXPORT,
+            1,
+        );
     }
 }

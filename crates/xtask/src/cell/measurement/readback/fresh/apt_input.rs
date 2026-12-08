@@ -5,6 +5,12 @@
 
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
+const MAX_INCLUDES: usize = 256;
+const MAX_DEPTH: usize = 16;
+
 const UNSAFE: Refusal = Refusal::Reject("base APT configuration input");
 
 pub(super) fn check(expected: &base::Inventory, entries: &BTreeMap<String, Entry>) -> Checked<()> {
@@ -25,7 +31,10 @@ pub(super) fn check(expected: &base::Inventory, entries: &BTreeMap<String, Entry
             dependencies.insert(name.as_str(), targets);
         }
     }
-    while !dependencies.is_empty() {
+    for _ in 0..=MAX_DEPTH {
+        if dependencies.is_empty() {
+            return Ok(());
+        }
         let before = dependencies.len();
         let names: std::collections::BTreeSet<_> = dependencies.keys().copied().collect();
         dependencies.retain(|_, targets| targets.iter().any(|target| names.contains(target)));
@@ -33,80 +42,127 @@ pub(super) fn check(expected: &base::Inventory, entries: &BTreeMap<String, Entry
             return Err(UNSAFE);
         }
     }
-    Ok(())
+    if dependencies.is_empty() {
+        Ok(())
+    } else {
+        Err(UNSAFE)
+    }
 }
 
-fn includes(mut rest: &str) -> Checked<Vec<&str>> {
-    if rest.contains('\0') {
-        return Err(UNSAFE);
-    }
+// Accept an ASCII line grammar with bare qualified keys, one quoted value
+// per statement, balanced blocks and quoted list entries. Only horizontal
+// whitespace separates tokens. Double quotes end at the next double quote
+// on the same line: backslash escapes and quoted keys are outside the grammar.
+fn includes(text: &str) -> Checked<Vec<&str>> {
+    let mut depth = 0_usize;
     let mut targets = Vec::new();
-    loop {
-        rest = rest.trim_ascii_start();
-        let Some(first) = rest.chars().next() else {
-            return Ok(targets);
-        };
-        if let Some(comment) = rest.strip_prefix("//") {
-            rest = comment.split_once('\n').map_or("", |(_, next)| next);
-        } else if let Some(comment) = rest.strip_prefix("/*") {
-            rest = comment.split_once("*/").ok_or(UNSAFE)?.1;
-        } else if let Some(directive) = rest.strip_prefix('#') {
-            let (directive, next) = word(directive.trim_ascii_start());
-            rest = match directive.to_ascii_lowercase().as_str() {
-                "clear" => next,
-                "include" => {
-                    let (target, next) = quoted(next.trim_ascii_start())?;
-                    let target = target.strip_prefix('/').ok_or(UNSAFE)?;
-                    if target.is_empty()
-                        || target
-                            .split('/')
-                            .any(|part| matches!(part, "" | "." | ".."))
-                        || target.contains(['\\', '"'])
-                        || targets.len() == 256
-                    {
-                        return Err(UNSAFE);
-                    }
-                    targets.push(target);
-                    next.trim_ascii_start().strip_prefix(';').ok_or(UNSAFE)?
-                }
-                _ => return Err(UNSAFE),
-            };
-        } else if first == '"' {
-            rest = quoted(rest)?.1;
-        } else if key_char(first) {
-            let (key, next) = word(rest);
-            let key = key.to_ascii_lowercase();
-            if key
-                .split("::")
-                .any(|part| matches!(part, "etc" | "rootdir"))
-                || key.rsplit("::").next() == Some("dir")
-            {
+    for mut line in text.split_terminator('\n') {
+        if !line
+            .bytes()
+            .all(|byte| byte == b'\t' || (b' '..=b'~').contains(&byte))
+        {
+            return Err(UNSAFE);
+        }
+        line = horizontal(line);
+        if line.starts_with('#') {
+            if depth != 0 {
                 return Err(UNSAFE);
             }
-            rest = next;
-        } else {
-            rest = rest.get(first.len_utf8()..).ok_or(UNSAFE)?;
+            if let Some(target) = directive(line)? {
+                if targets.len() == MAX_INCLUDES {
+                    return Err(UNSAFE);
+                }
+                targets.push(target);
+            }
+            continue;
         }
+        while !line.is_empty() && !line.starts_with("//") {
+            if let Some(tail) = line.strip_prefix('}') {
+                depth = depth.checked_sub(1).ok_or(UNSAFE)?;
+                line = semicolon(tail)?;
+            } else if depth != 0 && line.starts_with('"') {
+                line = semicolon(quoted(line)?.1)?;
+            } else {
+                let tail = key(line)?;
+                if let Some(tail) = tail.strip_prefix('{') {
+                    if depth == MAX_DEPTH {
+                        return Err(UNSAFE);
+                    }
+                    depth += 1;
+                    line = horizontal(tail);
+                } else {
+                    line = semicolon(quoted(tail)?.1)?;
+                }
+            }
+        }
+    }
+    if depth == 0 { Ok(targets) } else { Err(UNSAFE) }
+}
+
+fn directive(line: &str) -> Checked<Option<&str>> {
+    let (directive, tail) = line
+        .find([' ', '\t'])
+        .and_then(|n| line.split_at_checked(n))
+        .ok_or(UNSAFE)?;
+    let (target, rest) = match directive {
+        "#clear" => (None, key(horizontal(tail))?),
+        "#include" => {
+            let (path, rest) = quoted(horizontal(tail))?;
+            let relative = path.strip_prefix('/').ok_or(UNSAFE)?;
+            if relative.split('/').any(|part| {
+                matches!(part, "" | "." | "..")
+                    || !part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+            }) {
+                return Err(UNSAFE);
+            }
+            (Some(relative), rest)
+        }
+        _ => return Err(UNSAFE),
+    };
+    let rest = semicolon(rest)?;
+    if rest.is_empty() || rest.starts_with("//") {
+        Ok(target)
+    } else {
+        Err(UNSAFE)
     }
 }
 
-fn key_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '-')
-}
-
-fn word(text: &str) -> (&str, &str) {
-    let next = text.trim_start_matches(key_char);
-    (text.strip_suffix(next).unwrap_or_default(), next)
-}
-
-fn quoted(text: &str) -> Checked<(&str, &str)> {
-    let text = text.strip_prefix('"').ok_or(UNSAFE)?;
-    let mut escaped = false;
-    for (offset, ch) in text.char_indices() {
-        if ch == '"' && !escaped {
-            return text.get(..offset).zip(text.get(offset + 1..)).ok_or(UNSAFE);
-        }
-        escaped = ch == '\\' && !escaped;
+fn key(line: &str) -> Checked<&str> {
+    let next = line
+        .trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '-'));
+    let name = line
+        .strip_suffix(next)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if name.split("::").any(|part| {
+        part.is_empty() || part.contains(':') || matches!(part, "etc" | "rootdir" | "methods")
+    }) || name.rsplit("::").next() == Some("dir")
+    {
+        return Err(UNSAFE);
     }
-    Err(UNSAFE)
+    Ok(horizontal(next))
+}
+
+fn horizontal(tail: &str) -> &str {
+    tail.trim_start_matches([' ', '\t'])
+}
+
+fn semicolon(tail: &str) -> Checked<&str> {
+    horizontal(tail)
+        .strip_prefix(';')
+        .map(horizontal)
+        .ok_or(UNSAFE)
+}
+
+fn quoted(line: &str) -> Checked<(&str, &str)> {
+    let (value, tail) = line
+        .strip_prefix('"')
+        .and_then(|rest| rest.split_once('"'))
+        .ok_or(UNSAFE)?;
+    if value.contains('\\') {
+        return Err(UNSAFE);
+    }
+    Ok((value, tail))
 }

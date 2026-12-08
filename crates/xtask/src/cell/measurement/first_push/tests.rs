@@ -6,8 +6,9 @@ use super::*;
 use crate::cell::measurement::{readback::tests::tar, tests::trace_evidence};
 use crate::cell::runtime::tests::{FakeRun, failed, no_such_image, ok, os};
 
-const CONFIG: &str = r#"{"os":"linux","architecture":"amd64","config":{"Cmd":["bash"],"Env":["PATH=/usr/bin"],"WorkingDir":""}}"#;
-const PLATFORM: &str = "bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99";
+pub(super) const CONFIG: &str = r#"{"os":"linux","architecture":"amd64","config":{"Cmd":["bash"],"Env":["PATH=/usr/bin"],"WorkingDir":""}}"#;
+pub(super) const PLATFORM: &str =
+    "bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99";
 const CONTAINER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 fn config_id() -> Digest {
@@ -19,10 +20,14 @@ fn archive(config: &str) -> (Digest, Vec<u8>) {
 }
 
 fn archive_with_extra_manifest_member(config: &str, extra: &str) -> (Digest, Vec<u8>) {
-    let cfg = config_id();
+    archive_for_identity(config, CONFIG, extra)
+}
+
+fn archive_for_identity(config: &str, approved: &str, extra: &str) -> (Digest, Vec<u8>) {
+    let cfg = hash(approved.as_bytes());
     let manifest = format!(
         r#"{{"schemaVersion":2,{extra}"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:{cfg}","size":{}}},"layers":[]}}"#,
-        CONFIG.len()
+        approved.len()
     );
     let saved = hash(manifest.as_bytes());
     let index = format!(
@@ -48,7 +53,10 @@ fn archive_with_extra_manifest_member(config: &str, extra: &str) -> (Digest, Vec
 }
 
 pub(super) fn manifest_for_base() -> String {
-    let (saved, _) = archive(CONFIG);
+    manifest_with_saved(archive(CONFIG).0)
+}
+
+pub(super) fn manifest_with_saved(saved: Digest) -> String {
     MANIFEST.replacen(
         r#""mode":"save-only","saved_descriptor_digest":null"#,
         &format!(r#""mode":"base","saved_descriptor_digest":"{saved}""#),
@@ -118,7 +126,7 @@ fn replay<T>(
     (result, frame, steps)
 }
 
-pub(super) fn no_launch(
+fn no_launch(
     _: &mut Trace<FakeRun>,
     _: &RunDir,
     _: &mut State<files::Disk>,
@@ -128,15 +136,27 @@ pub(super) fn no_launch(
 }
 
 pub(super) fn clean_saves(run: &mut FakeRun) {
+    clean_saves_for_config(run, CONFIG);
+}
+
+pub(super) fn clean_saves_for_config(run: &mut FakeRun, config: &str) -> Digest {
+    let (saved, bytes) = archive_for_identity(config, config, "");
+    let id = hash(config.as_bytes());
+    let (_, settings) = config.split_once(r#""config":"#).unwrap();
+    let settings = settings.strip_suffix('}').unwrap();
+    let inspect = |repo| {
+        ok(format!(r#"{{"Id":"sha256:{id}","Os":"linux","Architecture":"amd64","RepoDigests":["{repo}@sha256:{PLATFORM}"],"Config":{settings}}}"#).as_bytes())
+    };
     run.script("check cold presence", no_such_image());
     run.script_ok(&["pull image"]);
-    run.script("inspect image for identity", inspect_image("debian"));
-    run.script("save cold image", ok(&archive(CONFIG).1));
+    run.script("inspect image for identity", inspect("debian"));
+    run.script("save cold image", ok(&bytes));
     run.script(
         "inspect image for identity",
-        inspect_image("docker.io/library/debian"),
+        inspect("docker.io/library/debian"),
     );
-    run.script("save warm image", ok(&archive(CONFIG).1));
+    run.script("save warm image", ok(&bytes));
+    saved
 }
 
 #[test]
