@@ -221,8 +221,12 @@ fn text<'a>(value: &'a Value, key: &'static str) -> Result<&'a str, Reason> {
         .ok_or(Reason::Invalid(key))
 }
 
-fn validate_diff_text(diff: &str) -> Result<(), Reason> {
-    if diff.is_empty() || diff.len() > 512 * 1024 {
+/// Maximum decoded patch size before consuming its text.
+pub(crate) const DIFF_BYTES: usize = 512 * 1024;
+
+/// Checks the shared diff limits and character rules.
+pub(crate) fn validate_diff_text(diff: &str) -> Result<(), Reason> {
+    if diff.is_empty() || diff.len() > DIFF_BYTES {
         return Err(Reason::Invalid("diff bytes"));
     }
     let mut hunks = 0;
@@ -338,7 +342,8 @@ fn departures(document: &Value) -> Result<Vec<String>, Reason> {
         .collect()
 }
 
-fn forbidden_text(ch: char) -> bool {
+/// Whether a character is barred in a diff or changed blob.
+pub(crate) fn forbidden_text(ch: char) -> bool {
     (ch.is_control() && !matches!(ch, '\t' | '\n'))
         || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }

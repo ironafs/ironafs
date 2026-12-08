@@ -13,7 +13,7 @@ use crate::{Command, Error, cell::read_capped};
 
 use super::refusal;
 
-const DEADLINE: Duration = Duration::from_secs(15);
+const DEADLINE: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(5);
 const STDERR_LIMIT: usize = 16 * 1024;
 

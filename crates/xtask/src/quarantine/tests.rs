@@ -18,7 +18,7 @@ const SEPARATE: &str = "repository, scratch index and empty inputs must be separ
 const TEST: &str = "quarantine::tests::quarantine_git_uses_only_the_approved_environment";
 const PROBE: &str = "IRONAFS_QUARANTINE_TEST_ROOT";
 
-struct Fixture {
+pub(crate) struct Fixture {
     root: PathBuf,
     git: PathBuf,
     blob: Oid,
@@ -26,7 +26,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let mut fixture = Self {
             root: fixture::test_dir(&format!("quarantine-{name}"))
                 .unwrap()
@@ -78,7 +78,7 @@ impl Fixture {
         self.root.join("store.git")
     }
 
-    fn index(&self) -> PathBuf {
+    pub(crate) fn index(&self) -> PathBuf {
         self.root.join("scratch.index")
     }
 
@@ -88,6 +88,10 @@ impl Fixture {
 
     fn global(&self) -> PathBuf {
         self.root.join("empty-config")
+    }
+
+    pub(crate) fn store(&self) -> Git {
+        self.open(&self.git).unwrap()
     }
 
     fn open(&self, git: &Path) -> Result<Git, Error> {
@@ -100,7 +104,7 @@ impl Fixture {
         )
     }
 
-    fn accepted(&self) -> Vec<(PathBuf, Vec<u8>)> {
+    pub(crate) fn accepted(&self) -> Vec<(PathBuf, Vec<u8>)> {
         let mut state = Vec::new();
         snapshot(&self.repo().join("refs"), &mut state);
         for path in [
@@ -141,7 +145,7 @@ impl Fixture {
         Oid::parse(text.trim_end()).unwrap()
     }
 
-    fn mktree(&self, text: &str) -> Oid {
+    pub(crate) fn mktree(&self, text: &str) -> Oid {
         Oid::parse(self.raw(&["mktree"], text.as_bytes()).trim_end()).unwrap()
     }
 

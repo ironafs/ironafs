@@ -24,7 +24,7 @@ mod process;
 mod store;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::{collections::BTreeSet, fmt::Write, path::Path};
 

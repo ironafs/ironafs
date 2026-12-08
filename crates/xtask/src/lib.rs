@@ -23,6 +23,14 @@ mod intake;
 mod json;
 mod metadata;
 mod os;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "internal grammar and reconstruction for patch admission"
+    )
+)]
+mod patch;
 mod pure;
 #[cfg_attr(
     not(test),
