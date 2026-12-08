@@ -31,6 +31,7 @@ pub(super) struct Pins {
 }
 
 /// A candidate baseline whose landed and clean provenance must be verified.
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Baseline {
     pub(super) task: String,
     pub(super) commit: Oid,
@@ -65,24 +66,57 @@ pub(super) struct Record {
     pub(super) pins: Pins,
 }
 
-/// Controller evidence for the exact applied tree and first-parent delta.
+/// Independently resolved first-parent delta and retained patch identity.
+#[derive(Clone, Copy)]
+pub(super) struct ResolvedDelta<'a> {
+    pub(super) tree: &'a Oid,
+    pub(super) patch: [u8; 32],
+    pub(super) delta: &'a [DeltaEntry],
+    pub(super) policy: [u8; 32],
+}
+
+/// Inputs to fresh acceptance. Ordinary patches must pass admission first.
 pub(super) enum Applied<'a> {
     Patch(&'a Accepted),
-    /// From a controller-reviewed merge whose objects were independently
-    /// resolved. The patch digest covers the retained first-parent diff.
-    Merge {
-        tree: &'a Oid,
-        patch: [u8; 32],
-        delta: &'a [DeltaEntry],
+    Merge(ResolvedDelta<'a>),
+}
+
+/// Independently resolved transition inputs in actual parent order.
+pub(super) struct Resolved<'a, T = Applied<'a>> {
+    pub(super) parents: &'a [Pointer],
+    pub(super) author: &'a Author,
+    pub(super) applied: T,
+}
+
+/// Exact entry the controller must bind to its authoritative journal.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum JournalEntry<'a> {
+    Start {
+        baseline: &'a Baseline,
+        pins: Pins,
+    },
+    Advance {
+        before: &'a Pointer,
+        after: &'a Pointer,
+        record: &'a [u8],
+    },
+    Discard {
+        pointer: &'a Pointer,
+        pins: Pins,
     },
 }
 
-/// Independently resolved input for a transition, in actual parent order.
-/// Derive these facts from the trusted store, intake and journal.
-pub(super) struct Resolved<'a> {
-    pub(super) parents: &'a [Pointer],
-    pub(super) author: &'a Author,
-    pub(super) applied: Applied<'a>,
+/// The controller's authoritative, transaction-consistent journal view.
+pub(super) trait Journal {
+    /// Checks global task-ID non-reuse, including discarded tasks. The
+    /// controller repeats this check when reserving the ID in its transaction.
+    fn fresh_task(&self, task: &str) -> bool;
+
+    /// Confirms the exact entry is in the committed history. For an advance,
+    /// the record bytes and predecessor/result pointers must be bound together.
+    /// Read from the authoritative transaction, excluding partial writes and
+    /// objects merely staged for publication.
+    fn committed(&self, entry: JournalEntry<'_>) -> bool;
 }
 
 /// Verification at the controller boundary. The result is bound to the
@@ -101,6 +135,8 @@ pub(super) enum Refusal {
     Json(json::ParseError),
     Field(&'static str),
     Baseline,
+    Task,
+    Journal,
     Closed,
     Predecessor,
     Parents,
@@ -111,160 +147,310 @@ pub(super) enum Refusal {
     Evidence,
 }
 
-/// An in-memory proof produced by replay. The private journal decides whether
-/// this proposed state becomes current.
+/// Verified restriction and deciding outcome for an exact installed pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Status {
+    pub(super) restricted: bool,
+    pub(super) outcome: Outcome,
+}
+
+/// A validated state change awaiting journal confirmation.
+#[derive(Debug)]
+pub(super) struct Proposal<'a> {
+    next: Lineage,
+    pending: Pending<'a>,
+}
+
+#[derive(Debug)]
+enum Pending<'a> {
+    Start(&'a Baseline),
+    Advance {
+        before: &'a Pointer,
+        record: &'a [u8],
+    },
+    Discard,
+}
+
+impl Proposal<'_> {
+    /// Returns the exact entry for the controller's compare-and-swap.
+    pub(super) fn entry(&self) -> JournalEntry<'_> {
+        match self.pending {
+            Pending::Start(baseline) => JournalEntry::Start {
+                baseline,
+                pins: self.next.pins,
+            },
+            Pending::Advance { before, record } => JournalEntry::Advance {
+                before,
+                after: &self.next.head,
+                record,
+            },
+            Pending::Discard => JournalEntry::Discard {
+                pointer: &self.next.head,
+                pins: self.next.pins,
+            },
+        }
+    }
+
+    /// Produces a lineage proof once the authoritative journal confirms
+    /// installation of this exact state change.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an uncommitted or mismatched entry.
+    pub(super) fn install(self, journal: &impl Journal) -> Result<Lineage, Refusal> {
+        if !journal.committed(self.entry()) {
+            return Err(Refusal::Journal);
+        }
+        Ok(self.next)
+    }
+}
+
+/// An installed lineage state proved against the controller's journal.
+/// A caller supplies the authoritative current pointer when using this proof.
 #[derive(Debug)]
 pub(super) struct Lineage {
     head: Pointer,
-    restricted: bool,
+    status: Status,
     pins: Pins,
     closed: bool,
 }
 
 impl Lineage {
-    /// Starts a fresh task. The journal allocates globally unique task IDs.
+    /// Proposes a clean baseline with a globally unused task ID.
     ///
     /// # Errors
     ///
-    /// Refuses an invalid task or a baseline without verified clean provenance.
-    pub(super) fn start(
+    /// Refuses reused IDs, missing pins and unverified baselines.
+    pub(super) fn start<'a>(
+        baseline: &'a Baseline,
+        pins: Pins,
+        evidence: &impl Evidence,
+        journal: &impl Journal,
+    ) -> Result<Proposal<'a>, Refusal> {
+        let proposal = Self::baseline(baseline, pins, evidence)?;
+        if !journal.fresh_task(&baseline.task) {
+            return Err(Refusal::Task);
+        }
+        Ok(proposal)
+    }
+
+    /// Restores the verified baseline of a committed task for replay.
+    ///
+    /// # Errors
+    ///
+    /// Refuses missing pins, unverified baselines and missing journal entries.
+    pub(super) fn restore(
         baseline: &Baseline,
         pins: Pins,
         evidence: &impl Evidence,
+        journal: &impl Journal,
     ) -> Result<Self, Refusal> {
+        Self::baseline(baseline, pins, evidence)?.install(journal)
+    }
+
+    fn baseline<'a>(
+        baseline: &'a Baseline,
+        pins: Pins,
+        evidence: &impl Evidence,
+    ) -> Result<Proposal<'a>, Refusal> {
+        if pins.policy == [0; 32] {
+            return Err(Refusal::Policy);
+        }
+        if pins.checker == [0; 32] {
+            return Err(Refusal::Checker);
+        }
         if !valid_task(&baseline.task) || !evidence.clean_landed(baseline, pins) {
             return Err(Refusal::Baseline);
         }
-        Ok(Self {
-            head: Pointer {
-                task: baseline.task.clone(),
-                transition: 0,
-                tree: baseline.tree.clone(),
+        Ok(Proposal {
+            pending: Pending::Start(baseline),
+            next: Self {
+                head: Pointer {
+                    task: baseline.task.clone(),
+                    transition: 0,
+                    tree: baseline.tree.clone(),
+                },
+                status: Status {
+                    restricted: false,
+                    outcome: Outcome::Green,
+                },
+                pins,
+                closed: false,
             },
-            restricted: false,
-            pins,
-            closed: false,
         })
     }
 
-    /// Returns the pointer to publish with a validated transition.
+    /// Returns the pointer represented by this installed state.
     pub(super) fn pointer(&self) -> &Pointer {
         &self.head
     }
 
-    /// Returns the restriction for an independently expected exact pointer.
+    /// Checks the independently expected pointer and deployment.
     ///
     /// # Errors
     ///
-    /// Refuses closed tasks and any mismatch in the task, transition or tree.
-    pub(super) fn require(&self, expected: &Pointer) -> Result<bool, Refusal> {
+    /// Refuses closed tasks and mismatched pointers or pins.
+    pub(super) fn require(&self, expected: &Pointer, pins: Pins) -> Result<Status, Refusal> {
         if self.closed {
             return Err(Refusal::Closed);
         }
         if &self.head != expected {
             return Err(Refusal::Predecessor);
         }
-        Ok(self.restricted)
+        self.check_pins(pins)?;
+        Ok(self.status)
     }
 
-    /// Prepares a successor without changing the current proof. Every extra
-    /// parent must have its own complete authorized replay, in parent order.
+    /// Prepares a successor from fresh patch admission or a reviewed merge.
     ///
     /// # Errors
     ///
     /// Refuses mismatched or missing provenance, pins, delta or evidence.
-    pub(super) fn advance(
-        &self,
-        bytes: &[u8],
+    pub(super) fn advance<'a>(
+        &'a self,
+        bytes: &'a [u8],
         resolved: &Resolved<'_>,
         extra: &[&Self],
         evidence: &impl Evidence,
-    ) -> Result<Self, Refusal> {
+    ) -> Result<Proposal<'a>, Refusal> {
         let record = Record::parse(bytes)?;
         let (first, rest) = record.parents.split_first().ok_or(Refusal::Parents)?;
-        let mut restricted = self.require(first)?;
-        if self.head.task != record.result.task
-            || self.head.transition.checked_add(1) != Some(record.result.transition)
-        {
-            return Err(Refusal::Predecessor);
-        }
-        self.check_pins(record.pins)?;
-        if record.parents != resolved.parents || rest.len() != extra.len() {
-            return Err(Refusal::Parents);
-        }
-        for (parent, proof) in rest.iter().zip(extra) {
-            self.check_pins(proof.pins)?;
-            restricted |= proof.require(parent).map_err(|_| Refusal::Parents)?;
-        }
-        let (tree, patch, delta) = match &resolved.applied {
+        let applied = match resolved.applied {
             Applied::Patch(accepted) if rest.is_empty() => {
                 if accepted.task != first.task || accepted.base != first.tree {
                     return Err(Refusal::Applied);
                 }
-                if accepted.policy.as_bytes() != &self.pins.policy {
-                    return Err(Refusal::Policy);
+                ResolvedDelta {
+                    tree: &accepted.tree,
+                    patch: *accepted.diff.as_bytes(),
+                    delta: &accepted.delta,
+                    policy: *accepted.policy.as_bytes(),
                 }
-                if accepted.tree == first.tree || accepted.delta.is_empty() {
-                    return Err(Refusal::Applied);
-                }
-                (
-                    &accepted.tree,
-                    *accepted.diff.as_bytes(),
-                    accepted.delta.as_slice(),
-                )
             }
-            Applied::Merge { tree, patch, delta } if !rest.is_empty() => (*tree, *patch, *delta),
+            Applied::Merge(delta) if !rest.is_empty() => delta,
             _ => return Err(Refusal::Applied),
         };
+        let resolved = Resolved {
+            parents: resolved.parents,
+            author: resolved.author,
+            applied,
+        };
+        self.prepare(bytes, &record, &resolved, extra, evidence)
+    }
+
+    /// Replays an already committed transition using independently resolved
+    /// objects and authenticated evidence from its original acceptance.
+    ///
+    /// # Errors
+    ///
+    /// Refuses mismatched provenance or absence of the complete journal entry.
+    pub(super) fn replay(
+        &self,
+        bytes: &[u8],
+        resolved: &Resolved<'_, ResolvedDelta<'_>>,
+        extra: &[&Self],
+        evidence: &impl Evidence,
+        journal: &impl Journal,
+    ) -> Result<Self, Refusal> {
+        let record = Record::parse(bytes)?;
+        self.prepare(bytes, &record, resolved, extra, evidence)?
+            .install(journal)
+    }
+
+    fn prepare<'a>(
+        &'a self,
+        bytes: &'a [u8],
+        record: &Record,
+        resolved: &Resolved<'_, ResolvedDelta<'_>>,
+        extra: &[&Self],
+        evidence: &impl Evidence,
+    ) -> Result<Proposal<'a>, Refusal> {
+        let (first, rest) = record.parents.split_first().ok_or(Refusal::Parents)?;
+        let mut restricted = self.require(first, record.pins)?.restricted;
+        if record.parents != resolved.parents || rest.len() != extra.len() {
+            return Err(Refusal::Parents);
+        }
+        for (parent, proof) in rest.iter().zip(extra) {
+            let status = proof
+                .require(parent, record.pins)
+                .map_err(|error| match error {
+                    Refusal::Policy | Refusal::Checker => error,
+                    _ => Refusal::Parents,
+                })?;
+            restricted |= status.restricted;
+        }
+        let ResolvedDelta {
+            tree,
+            patch,
+            delta,
+            policy,
+        } = resolved.applied;
+        if policy != self.pins.policy {
+            return Err(Refusal::Policy);
+        }
         if (&record.result.tree, record.patch, record.changes.as_slice()) != (tree, patch, delta)
             || delta.is_empty() != (*tree == first.tree)
+            || (rest.is_empty() && delta.is_empty())
         {
             return Err(Refusal::Applied);
         }
         if &record.author != resolved.author {
             return Err(Refusal::Author);
         }
-        if evidence.decide(&record) != Some(record.outcome) {
+        if evidence.decide(record) != Some(record.outcome) {
             return Err(Refusal::Evidence);
         }
-        Ok(Self {
-            head: record.result.clone(),
-            restricted: restricted || record.author.glm,
-            pins: self.pins,
-            closed: false,
+        Ok(Proposal {
+            pending: Pending::Advance {
+                before: &self.head,
+                record: bytes,
+            },
+            next: Self {
+                head: record.result.clone(),
+                status: Status {
+                    restricted: restricted || record.author.glm,
+                    outcome: record.outcome,
+                },
+                pins: self.pins,
+                closed: false,
+            },
         })
     }
 
-    /// Prepares a terminal state for the exact current pointer.
+    /// Prepares a terminal entry for the expected pointer and deployment.
     ///
     /// # Errors
     ///
-    /// Refuses a stale pointer or an already discarded task.
-    pub(super) fn discard(&self, expected: &Pointer) -> Result<Self, Refusal> {
-        self.require(expected)?;
-        Ok(Self {
-            head: self.head.clone(),
-            restricted: self.restricted,
-            pins: self.pins,
-            closed: true,
+    /// Refuses a stale pointer, obsolete pins or an already discarded task.
+    pub(super) fn discard(&self, expected: &Pointer, pins: Pins) -> Result<Proposal<'_>, Refusal> {
+        let status = self.require(expected, pins)?;
+        Ok(Proposal {
+            pending: Pending::Discard,
+            next: Self {
+                head: self.head.clone(),
+                status,
+                pins: self.pins,
+                closed: true,
+            },
         })
     }
 
-    /// Starts a distinct task after discarding this one.
+    /// Proposes a new task from an installed discard and a verified baseline.
     ///
     /// # Errors
     ///
-    /// Refuses an active task, reuse of its identity or an unverified baseline.
-    pub(super) fn restart(
+    /// Refuses an active task, reused identity, missing pins or unverified baseline.
+    pub(super) fn restart<'a>(
         &self,
-        baseline: &Baseline,
+        baseline: &'a Baseline,
         pins: Pins,
         evidence: &impl Evidence,
-    ) -> Result<Self, Refusal> {
+        journal: &impl Journal,
+    ) -> Result<Proposal<'a>, Refusal> {
         if !self.closed || baseline.task == self.head.task {
             return Err(Refusal::Baseline);
         }
-        Self::start(baseline, pins, evidence)
+        Self::start(baseline, pins, evidence, journal)
     }
 
     fn check_pins(&self, pins: Pins) -> Result<(), Refusal> {

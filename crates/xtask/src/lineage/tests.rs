@@ -35,11 +35,11 @@ fn lineage_retains_glm_after_non_glm_transition() {
     let green = pointer("task-a", 2, '3');
     let state = Lineage::fixture(initial);
     let state = step(&state, &red, true);
-    assert_eq!(state.require(&red), Ok(true));
+    assert_eq!(restriction(&state, &red), Ok(true));
     let state = step(&state, &green, false);
     assert_eq!(state.head, green);
     assert_eq!(
-        state.require(&green),
+        restriction(&state, &green),
         Ok(true),
         "restriction survives a later author"
     );
@@ -61,7 +61,13 @@ impl Lineage {
             baseline: Some(&baseline),
             transition: None,
         };
-        Self::start(&baseline, pins(), &evidence).unwrap()
+        Self::start(&baseline, pins(), &evidence, &FixtureJournal::default())
+            .unwrap()
+            .install(&FixtureJournal::only(JournalEntry::Start {
+                baseline: &baseline,
+                pins: pins(),
+            }))
+            .unwrap()
     }
 }
 
@@ -71,12 +77,11 @@ struct FixtureEvidence<'a> {
 }
 
 impl Evidence for FixtureEvidence<'_> {
-    fn clean_landed(&self, baseline: &Baseline, deployment: Pins) -> bool {
-        deployment == pins()
-            && self.baseline.is_some_and(|proof| {
-                (proof.task.as_str(), &proof.commit, &proof.tree)
-                    == (baseline.task.as_str(), &baseline.commit, &baseline.tree)
-            })
+    fn clean_landed(&self, baseline: &Baseline, _deployment: Pins) -> bool {
+        self.baseline.is_some_and(|proof| {
+            (proof.task.as_str(), &proof.commit, &proof.tree)
+                == (baseline.task.as_str(), &baseline.commit, &baseline.tree)
+        })
     }
 
     fn decide(&self, record: &Record) -> Option<Outcome> {
@@ -137,17 +142,39 @@ impl Change {
         let applied = if self.expected.parents.len() == 1 {
             Applied::Patch(&self.applied)
         } else {
-            Applied::Merge {
-                tree: &self.applied.tree,
-                patch: *self.applied.diff.as_bytes(),
-                delta: &self.applied.delta,
-            }
+            Applied::Merge(self.delta())
         };
         Resolved {
             parents: &self.expected.parents,
             applied,
             author: &self.expected.author,
         }
+    }
+
+    fn delta(&self) -> ResolvedDelta<'_> {
+        ResolvedDelta {
+            tree: &self.applied.tree,
+            patch: *self.applied.diff.as_bytes(),
+            delta: &self.applied.delta,
+            policy: *self.applied.policy.as_bytes(),
+        }
+    }
+
+    fn entry<'a>(&'a self, wire: &'a str) -> JournalEntry<'a> {
+        JournalEntry::Advance {
+            before: self.expected.parents.first().unwrap(),
+            after: &self.expected.result,
+            record: wire.as_bytes(),
+        }
+    }
+
+    fn propose<'a>(
+        &self,
+        state: &'a Lineage,
+        wire: &'a str,
+        extra: &[&Lineage],
+    ) -> Result<Proposal<'a>, Refusal> {
+        state.advance(wire.as_bytes(), &self.resolved(), extra, &self.evidence())
     }
 
     fn evidence(&self) -> FixtureEvidence<'_> {
@@ -158,7 +185,8 @@ impl Change {
     }
 
     fn advance(&self, state: &Lineage, wire: &str, extra: &[&Lineage]) -> Result<Lineage, Refusal> {
-        state.advance(wire.as_bytes(), &self.resolved(), extra, &self.evidence())
+        self.propose(state, wire, extra)?
+            .install(&FixtureJournal::only(self.entry(wire)))
     }
 
     fn wire(&self) -> String {
@@ -247,7 +275,7 @@ fn hex(digest: &[u8; 32]) -> String {
 #[track_caller]
 fn current(state: &Lineage, expected: &Pointer, restricted: bool) {
     assert_eq!(state.pointer(), expected);
-    assert_eq!(state.require(expected), Ok(restricted));
+    assert_eq!(restriction(state, expected), Ok(restricted));
 }
 
 #[test]
@@ -301,8 +329,11 @@ fn lineage_retains_restriction_across_move_and_identical_tree() {
     current(&reverted_state, &reverted, true);
     let clean = Lineage::fixture(pointer("clean", 0, '1'));
     current(&clean, &pointer("clean", 0, '1'), false);
-    assert_eq!(clean.require(&reverted), Err(Refusal::Predecessor));
-    assert_eq!(reverted_state.require(&base), Err(Refusal::Predecessor));
+    assert_eq!(restriction(&clean, &reverted), Err(Refusal::Predecessor));
+    assert_eq!(
+        restriction(&reverted_state, &base),
+        Err(Refusal::Predecessor)
+    );
 }
 
 #[test]
@@ -399,7 +430,7 @@ fn lineage_refuses_missing_or_substituted_transition_evidence() {
             .unwrap_err(),
         Refusal::Evidence
     );
-    assert_eq!(state.require(&green), Err(Refusal::Predecessor));
+    assert_eq!(restriction(&state, &green), Err(Refusal::Predecessor));
     current(&state, &red, true);
 }
 
@@ -435,42 +466,6 @@ fn lineage_refuses_missing_or_mismatched_checker_and_policy_pins() {
 }
 
 #[test]
-fn lineage_racing_or_interrupted_proposals_require_current_predecessor() {
-    let base = pointer("task-a", 0, '1');
-    let winner = pointer("task-a", 1, '2');
-    let loser = pointer("task-a", 1, '3');
-    let state = Lineage::fixture(base.clone());
-    let first = Change::new(&state, &winner, PATH, true);
-    let second = Change::new(&state, &loser, "a.txt", false);
-    let uninstalled = first.advance(&state, &first.wire(), &[]).unwrap();
-    current(&uninstalled, &winner, true);
-    let dir = crate::fixture::test_dir("lineage-interrupted").unwrap();
-    let journal = dir.join("journal");
-    std::fs::write(&journal, pointer_json(&base)).unwrap();
-    let result = crate::files::write_staged(
-        &dir,
-        "journal",
-        |file| std::io::Write::write_all(file, first.wire().as_bytes()),
-        |_| Err(std::io::ErrorKind::Interrupted),
-        |_, _, error| error.kind(),
-    );
-    assert_eq!(result, Err(std::io::ErrorKind::Interrupted));
-    assert_eq!(
-        std::fs::read_to_string(&journal).unwrap(),
-        pointer_json(&base)
-    );
-    current(&state, &base, false);
-    let competing = second.advance(&state, &second.wire(), &[]).unwrap();
-    current(&competing, &loser, false);
-    let installed = first.advance(&state, &first.wire(), &[]).unwrap();
-    assert_eq!(
-        second.advance(&installed, &second.wire(), &[]).unwrap_err(),
-        Refusal::Predecessor
-    );
-    current(&installed, &winner, true);
-}
-
-#[test]
 fn lineage_discard_closes_and_restart_requires_new_verified_baseline() {
     let red = pointer("task-a", 1, '2');
     let state = step(&Lineage::fixture(pointer("task-a", 0, '1')), &red, true);
@@ -484,17 +479,21 @@ fn lineage_discard_closes_and_restart_requires_new_verified_baseline() {
         transition: None,
     };
     assert_eq!(
-        state.restart(&clean, pins(), &proof).unwrap_err(),
+        state
+            .restart(&clean, pins(), &proof, &FixtureJournal::default())
+            .unwrap_err(),
         Refusal::Baseline
     );
     assert_eq!(
-        state.discard(&pointer("task-a", 0, '1')).unwrap_err(),
+        state
+            .discard(&pointer("task-a", 0, '1'), pins())
+            .unwrap_err(),
         Refusal::Predecessor
     );
-    let discarded = state.discard(&red).unwrap();
+    let discarded = close(&state, &red);
     assert_eq!(discarded.pointer(), &red);
-    assert!(discarded.restricted);
-    assert_eq!(discarded.require(&red), Err(Refusal::Closed));
+    assert!(discarded.status.restricted);
+    assert_eq!(restriction(&discarded, &red), Err(Refusal::Closed));
     let fixture = Change::new(&state, &pointer("task-a", 2, '3'), "a.txt", false);
     assert_eq!(
         fixture
@@ -520,11 +519,20 @@ fn lineage_discard_closes_and_restart_requires_new_verified_baseline() {
         },
     ] {
         assert_eq!(
-            discarded.restart(&wrong, pins(), &proof).unwrap_err(),
+            discarded
+                .restart(&wrong, pins(), &proof, &FixtureJournal::default())
+                .unwrap_err(),
             Refusal::Baseline
         );
     }
-    let restarted = discarded.restart(&clean, pins(), &proof).unwrap();
+    let restarted = discarded
+        .restart(&clean, pins(), &proof, &FixtureJournal::default())
+        .unwrap()
+        .install(&FixtureJournal::only(JournalEntry::Start {
+            baseline: &clean,
+            pins: pins(),
+        }))
+        .unwrap();
     current(&restarted, &pointer("task-b", 0, '1'), false);
 }
 
@@ -581,4 +589,542 @@ fn record_reader_preserves_seeded_claims_and_rejects_trailing_values() {
             ));
         },
     );
+}
+
+#[test]
+fn record_requires_distinct_parent_tasks() {
+    let state = Lineage::fixture(pointer("task-a", 0, '1'));
+    let result = pointer("task-a", 1, '2');
+    let mut fixture = Change::new(&state, &result, PATH, true);
+    for extra in [
+        state.head.clone(),
+        pointer("task-a", 7, '7'),
+        result.clone(),
+    ] {
+        fixture.expected.parents.push(extra);
+        assert_eq!(
+            Record::parse(fixture.wire().as_bytes()),
+            Err(Refusal::Field("parents"))
+        );
+        fixture.expected.parents.pop();
+    }
+    fixture.expected.parents.push(pointer("task-b", 0, '5'));
+    fixture.expected.parents.push(pointer("task-b", 1, '6'));
+    assert_eq!(
+        Record::parse(fixture.wire().as_bytes()),
+        Err(Refusal::Field("parents"))
+    );
+}
+
+#[test]
+fn record_requires_result_to_follow_first_parent() {
+    let state = Lineage::fixture(pointer("task-a", 0, '1'));
+    let result = pointer("task-a", 1, '2');
+    let mut fixture = Change::new(&state, &result, PATH, true);
+    for wrong in [pointer("task-b", 1, '2'), pointer("task-a", 2, '2')] {
+        fixture.expected.result = wrong;
+        assert_eq!(
+            Record::parse(fixture.wire().as_bytes()),
+            Err(Refusal::Field("transition"))
+        );
+    }
+    fixture.expected.parents[0].transition = u64::MAX;
+    assert_eq!(
+        Record::parse(fixture.wire().as_bytes()),
+        Err(Refusal::Field("transition"))
+    );
+}
+
+#[test]
+fn record_refuses_zero_digests() {
+    let state = Lineage::fixture(pointer("task-a", 0, '1'));
+    let fixture = Change::new(&state, &pointer("task-a", 1, '2'), PATH, true);
+    let wire = fixture.wire();
+    for (field, value) in [
+        ("policy", fixture.expected.pins.policy),
+        ("checker", fixture.expected.pins.checker),
+        ("patch", fixture.expected.patch),
+        ("receipt", fixture.expected.receipt),
+    ] {
+        let bad = wire.replace(&hex(&value), &hex(&[0; 32]));
+        assert_eq!(Record::parse(bad.as_bytes()), Err(Refusal::Field(field)));
+    }
+}
+
+#[test]
+fn lineage_fresh_patch_requires_exact_admitted_task_and_base() {
+    let base = pointer("task-a", 0, '1');
+    let state = Lineage::fixture(base.clone());
+    let result = pointer("task-a", 1, '2');
+    for (task, tree) in [("task-b", '1'), ("task-a", '7')] {
+        let mut fixture = Change::new(&state, &result, PATH, true);
+        fixture.applied.task = task.into();
+        fixture.applied.base = oid(tree);
+        assert_eq!(
+            fixture.advance(&state, &fixture.wire(), &[]).unwrap_err(),
+            Refusal::Applied
+        );
+        current(&state, &base, false);
+    }
+}
+
+#[test]
+fn lineage_fresh_patch_refuses_empty_delta() {
+    let base = pointer("task-a", 0, '1');
+    let state = Lineage::fixture(base.clone());
+    let mut fixture = Change::new(&state, &pointer("task-a", 1, '1'), PATH, true);
+    fixture.applied.delta.clear();
+    fixture.expected.changes.clear();
+    assert_eq!(
+        fixture.advance(&state, &fixture.wire(), &[]).unwrap_err(),
+        Refusal::Applied
+    );
+    current(&state, &base, false);
+}
+
+#[test]
+fn record_requires_strict_path_order() {
+    let state = Lineage::fixture(pointer("task-a", 0, '1'));
+    let mut fixture = Change::new(&state, &pointer("task-a", 1, '2'), PATH, true);
+    let duplicate = |path: &str| DeltaEntry {
+        path: path.into(),
+        op: crate::intake::frame::Operation::Add,
+        old: None,
+        new: Some((Mode::Regular, oid('a'))),
+    };
+    for path in ["a.txt", PATH] {
+        fixture.expected.changes.push(duplicate(path));
+        assert_eq!(
+            Record::parse(fixture.wire().as_bytes()),
+            Err(Refusal::Field("changes order"))
+        );
+        fixture.expected.changes.pop();
+    }
+}
+
+#[test]
+fn record_refuses_unchanged_sides() {
+    let state = Lineage::fixture(pointer("task-a", 0, '1'));
+    let mut fixture = Change::new(&state, &pointer("task-a", 1, '2'), PATH, true);
+    let entry = fixture.expected.changes.first_mut().unwrap();
+    entry.old = entry.new.clone();
+    assert_eq!(
+        Record::parse(fixture.wire().as_bytes()),
+        Err(Refusal::Field("unchanged path"))
+    );
+}
+
+#[test]
+fn record_refuses_missing_glm_served_model() {
+    let state = Lineage::fixture(pointer("task-a", 0, '1'));
+    let mut fixture = Change::new(&state, &pointer("task-a", 1, '2'), PATH, true);
+    fixture.expected.author.served_model = None;
+    assert_eq!(
+        Record::parse(fixture.wire().as_bytes()),
+        Err(Refusal::Field("served_model"))
+    );
+}
+
+#[test]
+fn record_allows_human_author_without_served_model() {
+    let state = Lineage::fixture(pointer("task-a", 0, '1'));
+    let mut fixture = Change::new(&state, &pointer("task-a", 1, '2'), PATH, false);
+    fixture.expected.author.served_model = None;
+    assert_eq!(
+        Record::parse(fixture.wire().as_bytes()),
+        Ok(fixture.expected)
+    );
+}
+
+fn restriction(state: &Lineage, pointer: &Pointer) -> Result<bool, Refusal> {
+    state
+        .require(pointer, pins())
+        .map(|status| status.restricted)
+}
+
+#[derive(Default)]
+struct FixtureJournal<'a> {
+    reserved: &'a [&'a str],
+    entry: Option<JournalEntry<'a>>,
+}
+
+impl<'a> FixtureJournal<'a> {
+    fn only(entry: JournalEntry<'a>) -> Self {
+        Self {
+            entry: Some(entry),
+            ..Self::default()
+        }
+    }
+}
+
+impl Journal for FixtureJournal<'_> {
+    fn fresh_task(&self, task: &str) -> bool {
+        !self.reserved.contains(&task)
+    }
+
+    fn committed(&self, entry: JournalEntry<'_>) -> bool {
+        self.entry.as_ref() == Some(&entry)
+    }
+}
+
+fn close(state: &Lineage, at: &Pointer) -> Lineage {
+    state
+        .discard(at, pins())
+        .unwrap()
+        .install(&FixtureJournal::only(JournalEntry::Discard {
+            pointer: at,
+            pins: pins(),
+        }))
+        .unwrap()
+}
+
+fn baseline(task: &str) -> Baseline {
+    Baseline {
+        task: task.into(),
+        commit: oid('b'),
+        tree: oid('1'),
+    }
+}
+
+fn baseline_evidence(baseline: &Baseline) -> FixtureEvidence<'_> {
+    FixtureEvidence {
+        baseline: Some(baseline),
+        transition: None,
+    }
+}
+
+#[test]
+fn lineage_replay_resolves_committed_patch_without_fresh_admission() {
+    let landed = baseline("task-a");
+    let journal = FixtureJournal {
+        reserved: &["task-a"],
+        entry: Some(JournalEntry::Start {
+            baseline: &landed,
+            pins: pins(),
+        }),
+    };
+    let state = Lineage::restore(&landed, pins(), &baseline_evidence(&landed), &journal).unwrap();
+    let red = pointer("task-a", 1, '2');
+    let fixture = Change::new(&state, &red, PATH, true);
+    let wire = fixture.wire();
+    let journal = FixtureJournal::only(fixture.entry(&wire));
+    let mut resolved = Resolved {
+        parents: &fixture.expected.parents,
+        author: &fixture.expected.author,
+        applied: fixture.delta(),
+    };
+    let replay = state
+        .replay(
+            wire.as_bytes(),
+            &resolved,
+            &[],
+            &fixture.evidence(),
+            &journal,
+        )
+        .unwrap();
+    current(&replay, &red, true);
+    assert_eq!(
+        state
+            .replay(
+                wire.as_bytes(),
+                &resolved,
+                &[],
+                &fixture.evidence(),
+                &FixtureJournal::default()
+            )
+            .unwrap_err(),
+        Refusal::Journal
+    );
+    resolved.applied.patch = [0x44; 32];
+    assert_eq!(
+        state
+            .replay(
+                wire.as_bytes(),
+                &resolved,
+                &[],
+                &fixture.evidence(),
+                &journal
+            )
+            .unwrap_err(),
+        Refusal::Applied
+    );
+}
+
+#[test]
+fn lineage_uncommitted_proofs_cannot_install_or_enable_restart() {
+    let base = pointer("task-a", 0, '1');
+    let state = Lineage::fixture(base.clone());
+    let red = pointer("task-a", 1, '2');
+    let fixture = Change::new(&state, &red, PATH, true);
+    let wire = fixture.wire();
+    let empty = FixtureJournal::default();
+    assert_eq!(
+        fixture
+            .propose(&state, &wire, &[])
+            .unwrap()
+            .install(&empty)
+            .unwrap_err(),
+        Refusal::Journal
+    );
+    let changed_wire = wire.clone() + " ";
+    let substituted = FixtureJournal::only(fixture.entry(&changed_wire));
+    assert_eq!(
+        fixture
+            .propose(&state, &wire, &[])
+            .unwrap()
+            .install(&substituted)
+            .unwrap_err(),
+        Refusal::Journal
+    );
+    assert_eq!(
+        state
+            .discard(&base, pins())
+            .unwrap()
+            .install(&empty)
+            .unwrap_err(),
+        Refusal::Journal
+    );
+    let next = baseline("task-b");
+    assert_eq!(
+        state
+            .restart(&next, pins(), &baseline_evidence(&next), &empty)
+            .unwrap_err(),
+        Refusal::Baseline
+    );
+    current(&state, &base, false);
+}
+
+#[test]
+fn lineage_start_and_restart_refuse_globally_reserved_ids() {
+    let a = baseline("task-a");
+    let b = baseline("task-b");
+    let first = Lineage::fixture(pointer("task-a", 0, '1'));
+    let first = step(&first, &pointer("task-a", 1, '2'), true);
+    let abandoned = close(&first, first.pointer());
+    let reserved_a = FixtureJournal {
+        reserved: &["task-a"],
+        entry: None,
+    };
+    let restarted = abandoned
+        .restart(&b, pins(), &baseline_evidence(&b), &reserved_a)
+        .unwrap()
+        .install(&FixtureJournal::only(JournalEntry::Start {
+            baseline: &b,
+            pins: pins(),
+        }))
+        .unwrap();
+    let abandoned_b = close(&restarted, restarted.pointer());
+    let reserved_both = FixtureJournal {
+        reserved: &["task-a", "task-b"],
+        entry: None,
+    };
+    assert_eq!(
+        Lineage::start(&a, pins(), &baseline_evidence(&a), &reserved_both).unwrap_err(),
+        Refusal::Task
+    );
+    assert_eq!(
+        abandoned_b
+            .restart(&a, pins(), &baseline_evidence(&a), &reserved_both)
+            .unwrap_err(),
+        Refusal::Task
+    );
+}
+
+#[test]
+fn lineage_require_checks_deployment_pins() {
+    let base = Lineage::fixture(pointer("task-a", 0, '1'));
+    let red = step(&base, &pointer("task-a", 1, '2'), true);
+    let policy = Pins {
+        policy: [0x77; 32],
+        ..pins()
+    };
+    let checker = Pins {
+        checker: [0x77; 32],
+        ..pins()
+    };
+    assert_eq!(red.require(red.pointer(), policy), Err(Refusal::Policy));
+    assert_eq!(red.require(red.pointer(), checker), Err(Refusal::Checker));
+    current(&red, &pointer("task-a", 1, '2'), true);
+}
+
+#[test]
+fn lineage_required_status_preserves_checkpoint_outcome() {
+    let base = Lineage::fixture(pointer("task-a", 0, '1'));
+    let red = step(&base, &pointer("task-a", 1, '2'), true);
+    let green = step(&red, &pointer("task-a", 2, '3'), false);
+    for (state, expected) in [
+        (&base, Outcome::Green),
+        (&red, Outcome::ExpectedRed),
+        (&green, Outcome::Green),
+    ] {
+        assert_eq!(
+            state.require(state.pointer(), pins()),
+            Ok(Status {
+                restricted: state.pointer().transition != 0,
+                outcome: expected,
+            })
+        );
+    }
+}
+
+#[test]
+fn lineage_merge_requires_the_resolver_policy() {
+    let base = Lineage::fixture(pointer("task-a", 0, '1'));
+    let extra = Lineage::fixture(pointer("task-b", 0, '3'));
+    let mut fixture = Change::new(&base, &pointer("task-a", 1, '2'), PATH, true);
+    fixture.expected.parents.push(extra.head.clone());
+    let wire = fixture.wire();
+    let accepted = fixture.advance(&base, &wire, &[&extra]).unwrap();
+    current(&accepted, &fixture.expected.result, true);
+    fixture.applied.policy = digest(b"stale merge policy");
+    assert_eq!(
+        fixture.advance(&base, &wire, &[&extra]).unwrap_err(),
+        Refusal::Policy
+    );
+    current(&base, &fixture.expected.parents[0], false);
+}
+
+#[test]
+fn lineage_start_refuses_zero_pins_even_with_clean_evidence() {
+    let base = baseline("task-a");
+    let evidence = baseline_evidence(&base);
+    let journal = FixtureJournal::default();
+    for (bad, refusal) in [
+        (
+            Pins {
+                policy: [0; 32],
+                ..pins()
+            },
+            Refusal::Policy,
+        ),
+        (
+            Pins {
+                checker: [0; 32],
+                ..pins()
+            },
+            Refusal::Checker,
+        ),
+    ] {
+        assert_eq!(
+            Lineage::start(&base, bad, &evidence, &journal).unwrap_err(),
+            refusal
+        );
+    }
+}
+
+struct DiskJournal<'a> {
+    dir: &'a std::path::Path,
+    before: &'a Pointer,
+}
+
+impl Journal for DiskJournal<'_> {
+    fn fresh_task(&self, _: &str) -> bool {
+        false
+    }
+
+    fn committed(&self, entry: JournalEntry<'_>) -> bool {
+        let JournalEntry::Advance {
+            before,
+            after,
+            record,
+        } = entry
+        else {
+            return false;
+        };
+        before == self.before
+            && std::fs::read(self.dir.join("record")).is_ok_and(|bytes| bytes == record)
+            && std::fs::read_to_string(self.dir.join("head"))
+                .is_ok_and(|head| head == pointer_json(after))
+    }
+}
+
+#[test]
+fn lineage_interrupted_publication_recovers_prior_record_and_pointer() {
+    use std::{
+        fs,
+        io::{ErrorKind, Write},
+    };
+
+    let old = Lineage::fixture(pointer("task-a", 0, '1'));
+    let red = pointer("task-a", 1, '2');
+    let prior = Change::new(&old, &red, PATH, true);
+    let prior_wire = prior.wire();
+    let state = prior.advance(&old, &prior_wire, &[]).unwrap();
+    let next = Change::new(&state, &pointer("task-a", 2, '3'), "next.rs", false);
+    let wire = next.wire();
+    let loser = Change::new(&state, &pointer("task-a", 2, '4'), "loser.rs", false);
+    let losing_wire = loser.wire();
+    let competing = loser.propose(&state, &losing_wire, &[]).unwrap();
+
+    let dir = crate::fixture::test_dir("lineage-interrupted").unwrap();
+    let head = dir.join("head");
+    let record = dir.join("record");
+    let prior_record = dir.join("prior");
+    fs::write(&prior_record, &prior_wire).unwrap();
+    fs::write(&head, pointer_json(&red)).unwrap();
+    let journal = DiskJournal {
+        dir: &dir,
+        before: &red,
+    };
+    // Install the new record durably, then fail the manifest publication.
+    let interrupted = crate::files::write_staged(
+        &dir,
+        "record",
+        |file| {
+            file.write_all(wire.as_bytes())?;
+            file.sync_all()
+        },
+        |staged| {
+            fs::rename(staged, &record).map_err(|error| error.kind())?;
+            crate::files::write_staged(
+                &dir,
+                "head",
+                |file| {
+                    file.write_all(pointer_json(&next.expected.result).as_bytes())?;
+                    file.sync_all()
+                },
+                |_| Err(ErrorKind::Interrupted),
+                |_, _, error| error.kind(),
+            )
+        },
+        |_, _, error| error.kind(),
+    );
+    assert_eq!(interrupted, Err(ErrorKind::Interrupted));
+    assert_eq!(fs::read_to_string(&record).unwrap(), wire);
+    assert_eq!(fs::read_to_string(&head).unwrap(), pointer_json(&red));
+    assert_eq!(
+        Record::parse(&fs::read(&prior_record).unwrap()).unwrap(),
+        prior.expected
+    );
+    assert_eq!(
+        next.propose(&state, &wire, &[])
+            .unwrap()
+            .install(&journal)
+            .unwrap_err(),
+        Refusal::Journal
+    );
+    current(&state, &red, true);
+    // The complementary partial state also fails at the proof boundary.
+    fs::remove_file(&record).unwrap();
+    fs::write(&head, pointer_json(&next.expected.result)).unwrap();
+    assert_eq!(
+        next.propose(&state, &wire, &[])
+            .unwrap()
+            .install(&journal)
+            .unwrap_err(),
+        Refusal::Journal
+    );
+    fs::write(&record, &wire).unwrap();
+    let installed = next
+        .propose(&state, &wire, &[])
+        .unwrap()
+        .install(&journal)
+        .unwrap();
+    assert_eq!(competing.install(&journal).unwrap_err(), Refusal::Journal);
+    assert_eq!(
+        loser.propose(&installed, &losing_wire, &[]).unwrap_err(),
+        Refusal::Predecessor
+    );
+    current(&installed, &next.expected.result, true);
+    fs::remove_dir_all(dir).unwrap();
 }

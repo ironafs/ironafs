@@ -43,14 +43,15 @@ impl Record {
             .iter()
             .map(pointer)
             .collect::<Result<Vec<_>, _>>()?;
-        if result.transition == 0 || parents.is_empty() {
+        let first = parents.first().ok_or(Refusal::Field("parents"))?;
+        if first.task != result.task || first.transition.checked_add(1) != Some(result.transition) {
             return Err(Refusal::Field("transition"));
         }
         for (index, parent) in parents.iter().enumerate() {
             if parents
                 .iter()
                 .take(index)
-                .any(|prior| prior.task == parent.task && prior.transition == parent.transition)
+                .any(|prior| prior.task == parent.task)
             {
                 return Err(Refusal::Field("parents"));
             }
@@ -103,7 +104,9 @@ fn array<'a>(value: &'a Value, name: &'static str, cap: usize) -> Result<&'a [Va
 }
 
 fn digest(value: &Value, name: &'static str) -> Result<[u8; 32], Refusal> {
-    hex_bytes(text(value, name)?).ok_or(Refusal::Field(name))
+    hex_bytes(text(value, name)?)
+        .filter(|digest| *digest != [0; 32])
+        .ok_or(Refusal::Field(name))
 }
 
 fn oid(value: &Value, name: &'static str) -> Result<Oid, Refusal> {
