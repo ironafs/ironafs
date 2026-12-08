@@ -146,6 +146,11 @@ fn identity_save_only_records_checks_and_cleans_without_creation() {
     run.script_ok(&["remove image"]);
     let (result, frame, steps) = replay("save-only", run, MANIFEST, || Ok(hash(b"abc")), no_launch);
     assert_eq!(result, Ok(None));
+    assert!(
+        frame
+            .lines()
+            .any(|line| line == "closure_packet_sha256=none")
+    );
     assert!(frame.contains("cold_repository=pass\n") && frame.contains("warm_save=pass\n"));
     assert!(frame.contains("image_launch=save_only\n"));
     let target = format!("sha256:{}", config_id());
@@ -157,6 +162,42 @@ fn identity_save_only_records_checks_and_cleans_without_creation() {
     }
     assert_eq!(steps.iter().filter(|s| s.name == "pull image").count(), 1);
     assert_eq!(steps.last().unwrap().name, "remove image");
+}
+
+#[test]
+fn identity_records_ready_closure_and_exact_digest() {
+    let digest = hash(b"synthetic ready closure");
+    let manifest = MANIFEST.replacen(
+        r#""closure_packet":{"status":"pending","sha256":null}"#,
+        &format!(r#""closure_packet":{{"status":"ready","sha256":"{digest}"}}"#),
+        1,
+    );
+    let mut run = store();
+    clean_saves(&mut run);
+    run.script_ok(&["remove image"]);
+    let (result, frame, _) = replay(
+        "ready-closure",
+        run,
+        &manifest,
+        || Ok(hash(b"abc")),
+        no_launch,
+    );
+    assert_eq!(result, Ok(None));
+    assert!(
+        frame
+            .lines()
+            .any(|line| line == "input_manifest_check=verified")
+    );
+    assert!(
+        frame
+            .lines()
+            .any(|line| line == "closure_packet_status=ready")
+    );
+    let digest_line = format!("closure_packet_sha256={digest}");
+    assert!(
+        frame.lines().any(|line| line == digest_line),
+        "{digest_line}"
+    );
 }
 
 #[test]
@@ -578,6 +619,63 @@ fn identity_invalid_input_never_reaches_engine_and_records_its_verdict() {
         };
         assert!(frame.contains(&format!("closure_packet_status={closure_status}\n")));
     }
+}
+
+#[test]
+fn identity_records_invalid_manifest_after_hash_match() {
+    let manifest = MANIFEST.replacen(r#""format":1"#, r#""format":0"#, 1);
+    let (result, frame, steps) = replay(
+        "manifest-invalid",
+        FakeRun::strict(),
+        &manifest,
+        || Ok(hash(b"abc")),
+        no_launch,
+    );
+    assert_eq!(result, Err(Refusal::Reject("manifest format")));
+    assert_eq!(steps, []);
+    assert!(
+        frame
+            .lines()
+            .any(|line| line == "input_manifest_check=invalid")
+    );
+}
+
+#[test]
+fn identity_records_unavailable_manifest_hash_after_host_controls_pass() {
+    let name = "manifest-unavailable";
+    let (result, frame) = trace_evidence(name, Engine::Docker, FakeRun::strict(), |trace| {
+        let (path, dir) = scratch(name);
+        let request = Request {
+            manifest: MANIFEST.as_bytes(),
+            expected: Digest::parse_hex(EXPECTED).unwrap(),
+            pins: PINS,
+            venue: "ubuntu-24.04",
+            native: Arch::Amd64,
+        };
+        let result = measure(
+            trace,
+            &dir,
+            &request,
+            |bytes| {
+                if bytes == request.manifest {
+                    Err("missing")
+                } else {
+                    Ok(hash(bytes))
+                }
+            },
+            || Ok(hash(b"abc")),
+            no_launch,
+        );
+        fs::remove_dir_all(path).unwrap();
+        assert_eq!(trace.run.steps, []);
+        result
+    });
+    assert_eq!(result, Err(Refusal::Missing("input hash unavailable")));
+    assert!(
+        frame
+            .lines()
+            .any(|line| line == "input_manifest_check=unavailable")
+    );
 }
 
 #[test]
