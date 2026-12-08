@@ -76,3 +76,68 @@ fn parse_rejects_nesting_beyond_the_depth_cap() {
         })
     );
 }
+
+#[test]
+fn limited_json_charges_each_role_before_building_the_next_entry() {
+    use super::{Role, parse_limited};
+
+    for (role, nodes, members, depth) in [
+        (Role::Handoff, 512, 160, 3),
+        (Role::ChatCompletions, 2048, 512, 8),
+        (Role::ReadBack, 65_536, 16_384, 16),
+    ] {
+        let at_nodes = format!("[{}0]", "0,".repeat(nodes - 2));
+        let at_members = format!("{{{}\"z\":0}}", "\"x\":0,".repeat(members - 1));
+        let at_depth = "[".repeat(depth) + &"]".repeat(depth);
+        for at_limit in [&at_nodes, &at_members, &at_depth] {
+            assert!(parse_limited(at_limit.as_bytes(), role).is_ok());
+        }
+        // An invalid next token, key or child proves the cap wins before
+        // the parser decodes or allocates that entry.
+        for (over, offset, reason) in [
+            (
+                format!("[{}!]", "0,".repeat(nodes - 1)),
+                2 * nodes - 1,
+                "value node limit",
+            ),
+            (
+                format!("{{{}\"\\x\":0}}", "\"x\":0,".repeat(members)),
+                6 * members + 1,
+                "object member limit",
+            ),
+            (
+                "[".repeat(depth + 1) + &"]".repeat(depth + 1),
+                depth,
+                "nesting too deep",
+            ),
+        ] {
+            assert_eq!(
+                parse_limited(over.as_bytes(), role),
+                Err(ParseError { offset, reason })
+            );
+        }
+    }
+}
+
+#[test]
+fn limited_json_preserves_seeded_values_and_rejects_trailers() {
+    use super::{Role, parse_limited};
+    use ironafs_test_support::Property;
+
+    Property::new("bounded json retains raw numbers and decodes strings").check(
+        |source| {
+            let number = source.usize_in(0..=999);
+            format!(r#"{{"n":{number}e0,"s":"\u00e9"}}"#)
+        },
+        |wire| {
+            assert_eq!(parse_limited(wire.as_bytes(), Role::Handoff), parse(wire));
+            assert_eq!(
+                parse_limited(format!("{wire} []").as_bytes(), Role::Handoff),
+                Err(ParseError {
+                    offset: wire.len() + 1,
+                    reason: "trailing characters"
+                })
+            );
+        },
+    );
+}

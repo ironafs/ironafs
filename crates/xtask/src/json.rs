@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A small JSON reader for the output of `cargo metadata`.
+//! A small JSON reader with role-specific limits for untrusted input.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 #[cfg(test)]
@@ -61,15 +62,75 @@ impl Value {
     }
 }
 
-/// Parses one JSON document.
+/// The pinned budgets for an untrusted JSON document.
+#[derive(Clone, Copy)]
+pub(crate) enum Role {
+    Handoff,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the transport adapter uses this role")
+    )]
+    ChatCompletions,
+    ReadBack,
+}
+
+impl Role {
+    /// Maximum decoded bytes for this role.
+    pub(crate) const fn byte_cap(self) -> usize {
+        match self {
+            Self::Handoff | Self::ReadBack => 2 * 1024 * 1024,
+            Self::ChatCompletions => 8 * 1024 * 1024,
+        }
+    }
+}
+
+/// Parses one trusted JSON document.
 ///
 /// # Errors
 ///
 /// Returns the offset and reason of the first thing that is not JSON.
 pub(crate) fn parse(text: &str) -> Result<Value, ParseError> {
+    parse_document(text, usize::MAX, usize::MAX, MAX_DEPTH)
+}
+
+/// Parses a byte-bounded document, charging nodes, members and container depth
+/// before reading their contents.
+///
+/// # Errors
+///
+/// Returns the first syntax or limit error with its byte offset.
+pub(crate) fn parse_limited(bytes: &[u8], role: Role) -> Result<Value, ParseError> {
+    let cap = role.byte_cap();
+    let (nodes, members, depth) = match role {
+        Role::Handoff => (512, 160, 3),
+        Role::ChatCompletions => (2048, 512, 8),
+        Role::ReadBack => (65_536, 16_384, 16),
+    };
+    if bytes.len() > cap {
+        return Err(ParseError {
+            offset: cap,
+            reason: "document byte limit",
+        });
+    }
+    let text = std::str::from_utf8(bytes).map_err(|error| ParseError {
+        offset: error.valid_up_to(),
+        reason: "invalid UTF-8",
+    })?;
+    parse_document(text, nodes, members, depth)
+}
+
+fn parse_document(
+    text: &str,
+    nodes: usize,
+    members: usize,
+    max_depth: usize,
+) -> Result<Value, ParseError> {
     let mut parser = Parser {
         bytes: text.as_bytes(),
         offset: 0,
+        nodes,
+        members,
+        max_depth,
     };
     let value = parser.value(0)?;
     parser.skip_whitespace();
@@ -82,6 +143,36 @@ pub(crate) fn parse(text: &str) -> Result<Value, ParseError> {
 struct Parser<'a> {
     bytes: &'a [u8],
     offset: usize,
+    nodes: usize,
+    members: usize,
+    max_depth: usize,
+}
+
+/// Why a JSON value cannot supply unique object members.
+pub(crate) enum ObjectError {
+    NotObject,
+    Duplicate,
+}
+
+/// Borrows an object after rejecting any duplicate decoded key.
+///
+/// # Errors
+///
+/// Returns an error for a non-object or a duplicate key.
+pub(crate) fn unique_members(value: &Value) -> Result<&[(String, Value)], ObjectError> {
+    let Value::Object(members) = value else {
+        return Err(ObjectError::NotObject);
+    };
+    let mut names = BTreeSet::new();
+    if members.iter().any(|(key, _)| !names.insert(key)) {
+        return Err(ObjectError::Duplicate);
+    }
+    Ok(members)
+}
+
+/// Checks the complete key set of previously checked unique members.
+pub(crate) fn exact_keys(members: &[(String, Value)], keys: &[&str]) -> bool {
+    members.len() == keys.len() && members.iter().all(|(key, _)| keys.contains(&key.as_str()))
 }
 
 impl Parser<'_> {
@@ -114,8 +205,12 @@ impl Parser<'_> {
 
     fn value(&mut self, depth: usize) -> Result<Value, ParseError> {
         self.skip_whitespace();
+        self.nodes = self
+            .nodes
+            .checked_sub(1)
+            .ok_or_else(|| self.error("value node limit"))?;
         match self.peek() {
-            Some(b'{' | b'[') if depth >= MAX_DEPTH => Err(self.error("nesting too deep")),
+            Some(b'{' | b'[') if depth >= self.max_depth => Err(self.error("nesting too deep")),
             Some(b'{') => self.object(depth + 1),
             Some(b'[') => self.array(depth + 1),
             Some(b'"') => self.string().map(Value::String),
@@ -155,6 +250,10 @@ impl Parser<'_> {
             if self.peek() != Some(b'"') {
                 return Err(self.error("expected a string"));
             }
+            self.members = self
+                .members
+                .checked_sub(1)
+                .ok_or_else(|| self.error("object member limit"))?;
             let name = self.string()?;
             self.expect(b':', "expected ':'")?;
             members.push((name, self.value(depth)?));

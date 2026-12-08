@@ -335,24 +335,17 @@ struct Object<'a>(&'a [(String, Value)]);
 
 impl<'a> Object<'a> {
     fn members(value: &'a Value) -> Result<Self, Error> {
-        let Value::Object(members) = value else {
-            return Err(refusal("expected destination manifest object"));
-        };
-        let mut names = std::collections::BTreeSet::new();
-        if members.iter().any(|(key, _)| !names.insert(key)) {
-            return Err(refusal("duplicate destination manifest key"));
-        }
-        Ok(Self(members))
+        json::unique_members(value)
+            .map(Self)
+            .map_err(|error| match error {
+                json::ObjectError::NotObject => refusal("expected destination manifest object"),
+                json::ObjectError::Duplicate => refusal("duplicate destination manifest key"),
+            })
     }
 
     fn new(value: &'a Value, keys: &[&str]) -> Result<Self, Error> {
         let object = Self::members(value)?;
-        if object.0.len() != keys.len()
-            || object
-                .0
-                .iter()
-                .any(|(key, _)| !keys.contains(&key.as_str()))
-        {
+        if !json::exact_keys(object.0, keys) {
             return Err(refusal(
                 "unexpected or missing destination manifest members",
             ));
