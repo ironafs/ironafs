@@ -66,7 +66,7 @@ fn includes(text: &str) -> Checked<Vec<&str>> {
             return Err(UNSAFE);
         }
         line = horizontal(line);
-        if line.is_empty() || line.starts_with("//") {
+        if line.is_empty() || slash_comment(line)? {
             continue;
         }
         if let Some(body) = line.strip_prefix('#') {
@@ -89,7 +89,7 @@ fn includes(text: &str) -> Checked<Vec<&str>> {
             line = open_block(line.strip_prefix('{').ok_or(UNSAFE)?, &mut depth)?;
             awaiting_brace = false;
         }
-        while !line.is_empty() && !line.starts_with("//") {
+        while !line.is_empty() && !slash_comment(line)? {
             if let Some(tail) = line.strip_prefix('}') {
                 depth = depth.checked_sub(1).ok_or(UNSAFE)?;
                 line = semicolon(tail)?;
@@ -129,11 +129,23 @@ fn hash_comment(body: &str) -> bool {
     if !body.is_empty() && !body.starts_with([' ', '\t']) {
         return false;
     }
-    if body.contains("/*") || body.contains("*/") {
+    if has_block_comment_marker(body) {
         return false;
     }
     let body = body.trim_ascii().to_ascii_lowercase();
     !body.starts_with("include") && !body.starts_with("clear")
+}
+
+fn slash_comment(line: &str) -> Checked<bool> {
+    match line.strip_prefix("//") {
+        Some(body) if has_block_comment_marker(body) => Err(UNSAFE),
+        Some(_) => Ok(true),
+        None => Ok(false),
+    }
+}
+
+fn has_block_comment_marker(body: &str) -> bool {
+    body.contains("/*") || body.contains("*/")
 }
 
 fn directive(line: &str) -> Checked<Option<&str>> {
@@ -159,7 +171,7 @@ fn directive(line: &str) -> Checked<Option<&str>> {
         _ => return Err(UNSAFE),
     };
     let rest = semicolon(rest)?;
-    if rest.is_empty() || rest.starts_with("//") {
+    if rest.is_empty() || slash_comment(rest)? {
         Ok(target)
     } else {
         Err(UNSAFE)
@@ -169,6 +181,9 @@ fn directive(line: &str) -> Checked<Option<&str>> {
 fn key(line: &str) -> Checked<&str> {
     let next = line
         .trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '-'));
+    if next.starts_with('"') {
+        return Err(UNSAFE);
+    }
     let name = line
         .strip_suffix(next)
         .unwrap_or_default()

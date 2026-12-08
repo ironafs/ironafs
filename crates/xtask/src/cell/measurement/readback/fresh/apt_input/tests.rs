@@ -30,6 +30,24 @@ fn apt_grammar_accepts_scalar_lists_comments_and_clear() {
 }
 
 #[test]
+fn quoted_values_require_horizontal_whitespace_after_the_key() {
+    for text in [r#"Key"v";"#, r#"Dir::Et"c";"#] {
+        assert_eq!(includes(text), Err(UNSAFE), "{text}");
+    }
+    assert_eq!(includes("Key\t\"v\";"), Ok(vec![]));
+}
+
+#[test]
+fn slash_comments_refuse_block_comment_delimiters() {
+    for prefix in ["", "Key \"v\"; ", "#include \"/etc/apt/reviewed\"; "] {
+        for marker in ["/*", "*/"] {
+            let text = format!("{prefix}// comment {marker}\n");
+            assert_eq!(includes(&text), Err(UNSAFE), "{text:?}");
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires byte-exact APT inputs extracted from the pinned Debian layers"]
 fn measured_apt_inputs_pass() {
     let fixtures = std::path::PathBuf::from(
