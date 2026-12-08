@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use crate::{
     Error,
     intake::{
-        Reason,
+        Clock, Reason,
         frame::{self, Entry, Operation},
     },
     quarantine::{Git, Kind, Mode, Oid},
@@ -30,6 +30,7 @@ pub(super) enum Refusal {
     BaseEntry,
     BlobText,
     BlobLimit,
+    Deadline,
     Hunk,
     Index,
     NoChange,
@@ -44,6 +45,7 @@ impl From<Refusal> for Error {
             Refusal::BaseEntry => "patch operation conflicts with the base entry",
             Refusal::BlobText => "changed base blob is not admitted text",
             Refusal::BlobLimit => "changed blobs exceed the byte limit",
+            Refusal::Deadline => "patch reconstruction deadline expired",
             Refusal::Hunk => "hunk disagrees with exact old or new blob content",
             Refusal::Index => "index header disagrees with the blob identities",
             Refusal::NoChange => "modify section has no blob change",
@@ -61,6 +63,30 @@ impl From<Refusal> for Error {
 pub(super) struct Patch<'a> {
     diff: &'a [u8],
     sections: BTreeMap<&'a str, Section<'a>>,
+}
+
+/// Original patch bytes bound to a completed, deadline-checked reconstruction.
+#[derive(Debug)]
+pub(super) struct Reconstructed<'a> {
+    diff: &'a [u8],
+    changes: Vec<Change<'a>>,
+}
+
+impl<'a> Reconstructed<'a> {
+    /// Borrows the bytes that were used to reconstruct the delta.
+    pub(super) fn bytes(&self) -> &'a [u8] {
+        self.diff
+    }
+
+    /// Borrows the expected changes in literal path order.
+    pub(super) fn changes(&self) -> &[Change<'a>] {
+        &self.changes
+    }
+
+    /// Releases the expected changes for result comparison.
+    pub(super) fn into_changes(self) -> Vec<Change<'a>> {
+        self.changes
+    }
 }
 
 /// A reconstructed change. Every present side has regular (100644) mode.
@@ -98,11 +124,6 @@ impl<'a> Patch<'a> {
         Ok(patch)
     }
 
-    /// Borrows the original, fully parsed diff bytes.
-    pub(super) fn bytes(&self) -> &'a [u8] {
-        self.diff
-    }
-
     /// Lists the checked path/operation pairs by literal path.
     pub(super) fn declarations(&self) -> impl Iterator<Item = (&'a str, Operation)> + '_ {
         self.sections
@@ -119,6 +140,25 @@ impl<'a> Patch<'a> {
     pub(super) fn reconstruct<'b>(
         &self,
         git: &Git,
+        clock: &Clock,
+        base_entry: impl Fn(&str) -> Option<(Mode, &'b Oid)>,
+    ) -> Result<Reconstructed<'a>, Refusal> {
+        if clock.remaining().is_zero() {
+            return Err(Refusal::Deadline);
+        }
+        let changes = self.reconstruct_changes(&git.during(clock), base_entry);
+        if clock.remaining().is_zero() {
+            return Err(Refusal::Deadline);
+        }
+        Ok(Reconstructed {
+            diff: self.diff,
+            changes: changes?,
+        })
+    }
+
+    fn reconstruct_changes<'b>(
+        &self,
+        git: &Git,
         base_entry: impl Fn(&str) -> Option<(Mode, &'b Oid)>,
     ) -> Result<Vec<Change<'a>>, Refusal> {
         let mut remaining = CHANGED_BYTES;
@@ -129,7 +169,10 @@ impl<'a> Patch<'a> {
                 (Operation::Modify | Operation::Delete, Some((Mode::Regular, id))) => {
                     let blob = git
                         .read_object(id, BLOB_BYTES.min(remaining))
-                        .map_err(Refusal::Quarantine)?;
+                        .map_err(|error| match error {
+                            Error::QuarantineObjectLimit => Refusal::BlobLimit,
+                            error => Refusal::Quarantine(error),
+                        })?;
                     if blob.kind != Kind::Blob {
                         return Err(Refusal::BaseEntry);
                     }

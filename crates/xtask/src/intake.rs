@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 use crate::{cell::read_prefix, json};
 
-pub(crate) use digest::Digest;
 use digest::Provider;
+pub(crate) use digest::{Digest, PinnedDigest};
 use display::Excerpt;
 
 const MIB: usize = 1024 * 1024;
@@ -203,8 +203,11 @@ impl<'a> Attempt<'a> {
 
     /// Measures trusted policy data within the remaining attempt budget.
     pub(crate) fn measure(&self, bytes: &[u8]) -> Result<Digest, Reason> {
-        self.check_deadline()?;
-        let result = Digest::measure(self.sha256, bytes, self.clock.remaining());
+        let remaining = self.clock.remaining();
+        if remaining.is_zero() {
+            return Err(Reason::Deadline);
+        }
+        let result = Digest::measure(self.sha256, bytes, remaining);
         self.check_deadline()?;
         result.map_err(|error| Reason::Hash(error.kind()))
     }

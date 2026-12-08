@@ -33,7 +33,7 @@ fn attempt(time: Rc<Cell<Duration>>) -> Attempt<'static> {
 fn reviewed(data: &str) -> Reviewed<'_> {
     Reviewed {
         data,
-        digest: digest(data.as_bytes()),
+        digest: digest(data.as_bytes()).into(),
     }
 }
 
@@ -76,7 +76,7 @@ fn approved<'a>(base: &'a Oid, paths: &'a [&'a str], revision: Digest) -> Brief<
         task: TASK,
         base,
         paths,
-        revision: Some(revision),
+        revision: Some(revision.into()),
     }
 }
 
@@ -135,7 +135,7 @@ fn patch_refuses_protected_old_side_after_rename() {
     let fixture = Fixture::new("admission-protected-move");
     let git = fixture.store();
     let attempt = attempt(Rc::default());
-    let reviewed = reviewed("\n\nsynthetic reviewed inventory");
+    let reviewed = reviewed("inputs/fixture\n-- inventory --\nsynthetic reviewed inventory");
     let revision = policy_revision(&attempt, reviewed).unwrap();
     let old = git.hash_blob(OLD.as_bytes()).unwrap();
     let destination = "renamed.txt";
@@ -183,7 +183,7 @@ fn patch_admits_literal_delta_and_preserves_unchanged_executable() {
     let fixture = Fixture::new("admission-allowed-delta");
     let git = fixture.store();
     let attempt = attempt(Rc::default());
-    let reviewed = reviewed("\n\nsynthetic reviewed inventory");
+    let reviewed = reviewed("inputs/fixture\n-- inventory --\nsynthetic reviewed inventory");
     let old = git.hash_blob(OLD.as_bytes()).unwrap();
     let new = git.hash_blob(NEW.as_bytes()).unwrap();
     let base = fixture.mktree(
@@ -249,7 +249,7 @@ fn patch_refuses_denials_and_protected_copy_sources() {
     let fixture = Fixture::new("admission-denials");
     let git = fixture.store();
     let attempt = attempt(Rc::default());
-    let reviewed = reviewed("tools/runner\n\nsynthetic reviewed inventory");
+    let reviewed = reviewed("tools/runner\n-- inventory --\nsynthetic reviewed inventory");
     let revision = policy_revision(&attempt, reviewed).unwrap();
     let blob = git.hash_blob(OLD.as_bytes()).unwrap();
     let empty = fixture.mktree("");
@@ -301,21 +301,25 @@ fn patch_refuses_mismatched_policy_brief_and_expired_attempt() {
     let git = fixture.store();
     let time = Rc::new(Cell::new(Duration::from_secs(119)));
     let attempt = attempt(Rc::clone(&time));
-    let review = reviewed("\n\nsynthetic reviewed inventory");
+    let review = reviewed("inputs/fixture\n-- inventory --\nsynthetic reviewed inventory");
     let revision = policy_revision(&attempt, review).unwrap();
     let base = fixture.mktree("");
     let diff = patch("notes", Add, "", NEW);
     let handoff = frame(&attempt, &base, &diff, &[("notes", Add)]);
     let brief = approved(&base, &["notes"], revision);
-    let substitute = "\n\nsubstituted reviewed inventory";
+    let substitute = "inputs/fixture\n-- inventory --\nsubstituted reviewed inventory";
     for (pin, review, matches_reason) in [
-        (Some(revision), None, "unresolved"),
-        (Some(revision), Some(reviewed("")), "syntax"),
+        (Some(revision.into()), None, "unresolved"),
+        (Some(revision.into()), Some(reviewed("")), "syntax"),
         (None, Some(review), "revision"),
-        (Some(digest(b"other")), Some(review), "revision"),
-        (Some(revision), Some(reviewed(substitute)), "revision"),
+        (Some(digest(b"other").into()), Some(review), "revision"),
         (
-            Some(revision),
+            Some(revision.into()),
+            Some(reviewed(substitute)),
+            "revision",
+        ),
+        (
+            Some(revision.into()),
             Some(Reviewed {
                 data: substitute,
                 ..review
@@ -400,7 +404,7 @@ fn patch_refuses_base_modes_and_tree_aliases() {
     let fixture = Fixture::new("admission-trees");
     let git = fixture.store();
     let attempt = attempt(Rc::default());
-    let review = reviewed("\n\nsynthetic reviewed inventory");
+    let review = reviewed("inputs/fixture\n-- inventory --\nsynthetic reviewed inventory");
     let revision = policy_revision(&attempt, review).unwrap();
     let old = git.hash_blob(OLD.as_bytes()).unwrap();
     let diff = patch("notes", Add, "", NEW);
@@ -453,7 +457,7 @@ fn patch_refuses_divergent_result() {
     let fixture = Fixture::new("admission-result");
     let git = fixture.store();
     let attempt = attempt(Rc::default());
-    let review = reviewed("\n\nsynthetic reviewed inventory");
+    let review = reviewed("inputs/fixture\n-- inventory --\nsynthetic reviewed inventory");
     let revision = policy_revision(&attempt, review).unwrap();
     let old = git.hash_blob(OLD.as_bytes()).unwrap();
     let new = git.hash_blob(NEW.as_bytes()).unwrap();
@@ -502,7 +506,9 @@ fn policy_matches_whole_folded_components() {
     let attempt = attempt(Rc::default());
     let policy = Policy::load(
         &attempt,
-        Some(reviewed("tools/runner\n\nsynthetic reviewed inventory")),
+        Some(reviewed(
+            "tools/runner\n-- inventory --\nsynthetic reviewed inventory",
+        )),
     )
     .unwrap();
     Property::new("protected components fold and reject prefix lookalikes").check(
@@ -514,7 +520,255 @@ fn policy_matches_whole_folded_components() {
             assert!(policy.denies(&format!(".GitHub/item-{n}")));
             assert!(!policy.denies(&format!(".GitHub-old/item-{n}")));
             assert!(policy.denies("TOOLS/runner"));
-            assert!(!policy.denies("TOOLS/runner/child"));
+            assert!(policy.denies("TOOLS/runner/child"));
         },
     );
+}
+
+#[test]
+fn review_preapply_refusals_preserve_scratch_and_accepted_state() {
+    let fixture = Fixture::new("admission-preapply-review");
+    let git = fixture.store();
+    let attempt = attempt(Rc::default());
+    let review = reviewed("tools/runner\n-- inventory --\nsynthetic reviewed inventory");
+    let revision = policy_revision(&attempt, review).unwrap();
+    let old = git.hash_blob(OLD.as_bytes()).unwrap();
+    let root = tree_at(&fixture, "notes", &old, "100644");
+    let bad_diff = patch("notes", Modify, OLD, NEW);
+    let missing = Oid::parse(&"1".repeat(40)).unwrap();
+    let missing_root = fixture.missing_tree("notes", &missing);
+    let oversized = git.hash_blob(&vec![b'x'; 512 * 1024 + 1]).unwrap();
+    let big_root = tree_at(&fixture, "notes", &oversized, "100644");
+    for (diff, base, reason) in [
+        (format!("preamble\n{bad_diff}"), &root, "grammar"),
+        (
+            format!("{bad_diff}--- a/public\n+++ b/public\n@@ -1 +1 @@\n-a\n+b\n"),
+            &root,
+            "grammar",
+        ),
+        (
+            "diff --git a/notes b/shifted\nrename from notes\nrename to shifted\n".into(),
+            &root,
+            "rename",
+        ),
+        (bad_diff.clone(), &missing_root, "missing"),
+        (bad_diff.clone(), &big_root, "oversized"),
+        (patch("notes", Modify, "wrong\n", NEW), &root, "hunk"),
+    ] {
+        let wire = frame(&attempt, base, &diff, &[("notes", Modify)]);
+        let brief = approved(base, &["notes"], revision);
+        let index = fs::read(fixture.index()).unwrap();
+        refuses(
+            &fixture,
+            |error| {
+                matches!(
+                    (reason, error),
+                    (
+                        "grammar",
+                        Refusal::Patch(patch::Refusal::Grammar("section start"))
+                    ) | (
+                        "rename",
+                        Refusal::Patch(patch::Refusal::Grammar("rename or copy"))
+                    ) | (
+                        "missing",
+                        Refusal::Patch(patch::Refusal::Quarantine(Error::Rules { .. }))
+                    ) | ("hunk", Refusal::Patch(patch::Refusal::Hunk))
+                        | ("oversized", Refusal::Patch(patch::Refusal::BlobLimit))
+                )
+            },
+            || {
+                admit_with(&attempt, &git, &brief, &wire, Some(review), |_, _| {
+                    panic!("unchecked patch reached the apply boundary");
+                })
+            },
+        );
+        assert_eq!(fs::read(fixture.index()).unwrap(), index);
+    }
+}
+
+#[test]
+fn review_rejects_aliases_before_staging() {
+    let fixture = Fixture::new("admission-alias-before-apply");
+    let git = fixture.store();
+    let attempt = attempt(Rc::default());
+    let review = reviewed("tools/runner\n-- inventory --\nsynthetic reviewed inventory");
+    let revision = policy_revision(&attempt, review).unwrap();
+    let oid = git.hash_blob(OLD.as_bytes()).unwrap();
+    for (base_path, path) in [
+        ("Dir/kept", "dir/new"),
+        ("file", "file/new"),
+        ("dir/kept", "dir"),
+    ] {
+        let root = tree_at(&fixture, base_path, &oid, "100644");
+        let wire = frame(&attempt, &root, &patch(path, Add, "", NEW), &[(path, Add)]);
+        let paths = [path];
+        let brief = approved(&root, &paths, revision);
+        let index = fs::read(fixture.index()).unwrap();
+        refuses(
+            &fixture,
+            |reason| matches!(reason, Refusal::Alias),
+            || {
+                admit_with(&attempt, &git, &brief, &wire, Some(review), |_, _| {
+                    panic!("base alias reached the apply boundary");
+                })
+            },
+        );
+        assert_eq!(fs::read(fixture.index()).unwrap(), index);
+    }
+}
+
+#[test]
+fn review_discards_scratch_index_after_refused_apply() {
+    let fixture = Fixture::new("admission-reset-scratch");
+    let git = fixture.store();
+    let time = Rc::new(Cell::new(Duration::from_secs(119)));
+    let attempt = attempt(Rc::clone(&time));
+    let review = reviewed("tools/runner\n-- inventory --\nsynthetic reviewed inventory");
+    let revision = policy_revision(&attempt, review).unwrap();
+    let root = fixture.mktree("");
+    let wire = frame(
+        &attempt,
+        &root,
+        &patch("notes", Add, "", NEW),
+        &[("notes", Add)],
+    );
+    let brief = approved(&root, &["notes"], revision);
+    for expires in [false, true] {
+        refuses(
+            &fixture,
+            |reason| {
+                matches!(
+                    (expires, reason),
+                    (false, Refusal::Delta) | (true, Refusal::Deadline)
+                )
+            },
+            || {
+                admit_with(
+                    &attempt,
+                    &git,
+                    &brief,
+                    &wire,
+                    Some(review),
+                    |git, prepared| {
+                        let _ = git.apply_patch(prepared)?;
+                        assert!(fixture.index().exists());
+                        if expires {
+                            time.set(Duration::from_secs(120));
+                        }
+                        Ok(root.clone())
+                    },
+                )
+            },
+        );
+        assert!(
+            !fixture.index().exists(),
+            "refused scratch index must be removed"
+        );
+    }
+}
+
+#[test]
+fn review_distinguishes_policy_hash_quarantine_and_base_identity() {
+    let fixture = Fixture::new("admission-review-errors");
+    let git = fixture.store();
+    let good = attempt(Rc::default());
+    let broken = Attempt::with_elapsed(
+        &|_, _| Err(std::io::ErrorKind::BrokenPipe.into()),
+        Rc::default(),
+    );
+    let review = reviewed("tools/runner\n-- inventory --\nsynthetic reviewed inventory");
+    let revision = policy_revision(&good, review).unwrap();
+    let missing = Oid::parse(&"1".repeat(40)).unwrap();
+    let root = fixture.mktree("");
+    let diff = patch("notes", Add, "", NEW);
+    let handoff = frame(&good, &root, &diff, &[("notes", Add)]);
+    let wrong_base = frame(&good, &missing, &diff, &[("notes", Add)]);
+    let brief = approved(&root, &["notes"], revision);
+    refuses(
+        &fixture,
+        |reason| {
+            matches!(
+                reason,
+                Refusal::Hash(Reason::Hash(std::io::ErrorKind::BrokenPipe))
+            )
+        },
+        || admit(&broken, &git, &brief, &handoff, Some(review)),
+    );
+    refuses(
+        &fixture,
+        |reason| matches!(reason, Refusal::Identity),
+        || admit(&good, &git, &brief, &wrong_base, Some(review)),
+    );
+    refuses(
+        &fixture,
+        |reason| matches!(reason, Refusal::Quarantine(Error::Rules { violations, .. }) if violations == &["object is missing"]),
+        || {
+            admit(
+                &good,
+                &git,
+                &approved(&missing, &["notes"], revision),
+                &wrong_base,
+                Some(review),
+            )
+        },
+    );
+}
+
+#[test]
+fn review_protects_absent_ancestors_and_subtrees() {
+    let fixture = Fixture::new("admission-absent-policy");
+    let git = fixture.store();
+    let attempt = attempt(Rc::default());
+    let review = reviewed("tools/runner\n-- inventory --\nsynthetic reviewed inventory");
+    let revision = policy_revision(&attempt, review).unwrap();
+    let root = fixture.mktree("");
+    for path in [
+        "TOOLS",
+        "tools/runner/child",
+        "fuzz/decoders.tsv/child",
+        "AI.md/child",
+        "docs",
+        "fuzz",
+    ] {
+        let wire = frame(&attempt, &root, &patch(path, Add, "", NEW), &[(path, Add)]);
+        let paths = [path];
+        refuses(
+            &fixture,
+            |reason| matches!(reason, Refusal::Protected),
+            || {
+                admit(
+                    &attempt,
+                    &git,
+                    &approved(&root, &paths, revision),
+                    &wire,
+                    Some(review),
+                )
+            },
+        );
+    }
+}
+
+#[test]
+fn review_rejects_malformed_reviewed_inventory_rows_and_evidence() {
+    let attempt = attempt(Rc::default());
+    for data in [
+        "\n\na/protected\n\ninventory",
+        "a/first\n\nb/second\n\ninventory",
+        "a/path\n\n \n\t",
+        "b/path\na/path\n-- inventory --\nevidence",
+        "a/path\na/path\n-- inventory --\nevidence",
+        "-not/path\n-- inventory --\nevidence",
+        "\n-- inventory --\nevidence",
+        "a/path\n\nb/path\n-- inventory --\nevidence",
+        "a/path\n-- inventory --\n",
+        "a/path\n-- inventory --\n \n\t",
+    ] {
+        assert!(
+            matches!(
+                Policy::load(&attempt, Some(reviewed(data))),
+                Err(Refusal::ClosureData)
+            ),
+            "{data:?}"
+        );
+    }
 }

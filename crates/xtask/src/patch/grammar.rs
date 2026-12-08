@@ -286,7 +286,7 @@ impl Section<'_> {
             return Err(Refusal::BlobLimit);
         }
         let mut output = Vec::with_capacity(len);
-        let mut lines = old.split_inclusive(|&byte| byte == b'\n');
+        let mut lines = old.split_inclusive(|&byte| byte == b'\n').peekable();
         let mut old_end = 0;
         for hunk in &self.hunks {
             for _ in old_end..hunk.old.start {
@@ -301,14 +301,14 @@ impl Section<'_> {
                 }
             }
             old_end = hunk.old.end;
-        }
-        let first = self.hunks.first().ok_or(Refusal::Hunk)?;
-        if first.has_context() {
-            for line in lines {
-                append(&mut output, line, len)?;
+            // Git anchors a hunk with no trailing context at old EOF.
+            if !hunk.body.last().is_some_and(|line| line.old && line.new) && lines.peek().is_some()
+            {
+                return Err(Refusal::Hunk);
             }
-        } else if lines.next().is_some() {
-            return Err(Refusal::Hunk);
+        }
+        for line in lines {
+            append(&mut output, line, len)?;
         }
         if output.len() != len {
             return Err(Refusal::Hunk);

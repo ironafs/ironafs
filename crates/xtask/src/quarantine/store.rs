@@ -122,6 +122,17 @@ impl Store {
         result
     }
 
+    pub(super) fn discard_index(&self) -> Result<(), Error> {
+        self.check_index_parent()?;
+        match fs::remove_file(&self.index) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(Error::path_io("discard quarantine index", &self.index)(
+                error,
+            )),
+        }
+    }
+
     fn check_index_parent(&self) -> Result<(), Error> {
         check_directory(
             self.index

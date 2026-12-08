@@ -137,12 +137,15 @@ impl Git {
         Self(store)
     }
 
-    /// Applies fully parsed bytes to the controller-serialized scratch index.
+    /// Applies reconstructed patch bytes to the controller-serialized scratch index.
     ///
     /// # Errors
     ///
     /// Refuses failed or timed-out plumbing. Discard the scratch index on refusal.
-    pub(super) fn apply_patch(&self, patch: &crate::patch::Patch<'_>) -> Result<Oid, Error> {
+    pub(super) fn apply_patch(
+        &self,
+        patch: &crate::patch::Reconstructed<'_>,
+    ) -> Result<Oid, Error> {
         self.0.with_index_lock(|| {
             self.0.run(
                 "git apply",
@@ -152,6 +155,11 @@ impl Git {
             )?;
             self.write_index_tree(&["write-tree", "--ignore-cache-tree"])
         })
+    }
+
+    /// Discards the scratch index after a refused attempt without running Git.
+    pub(super) fn discard_index(&self) -> Result<(), Error> {
+        self.0.discard_index()
     }
 
     /// Writes bytes as a regular Git blob, with no path or conversion.
@@ -189,11 +197,11 @@ impl Git {
         cap: usize,
     ) -> Result<Object, Error> {
         if size > cap {
-            return Err(refusal("object exceeds the byte limit"));
+            return Err(Error::QuarantineObjectLimit);
         }
         let limit = size
             .checked_add(HEADER)
-            .ok_or_else(|| refusal("object exceeds the byte limit"))?;
+            .ok_or(Error::QuarantineObjectLimit)?;
         let output = self.batch(id, "--batch", limit)?;
         let (header, bytes) =
             split_at_byte(&output, b'\n').ok_or(Error::UnexpectedOutput("git cat-file body"))?;

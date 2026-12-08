@@ -84,6 +84,7 @@ enum Error {
         status: ExitStatus,
     },
     UnexpectedOutput(&'static str),
+    QuarantineObjectLimit,
     ForeignHook(PathBuf),
     PathIo {
         operation: &'static str,
@@ -158,6 +159,9 @@ impl fmt::Display for Error {
             Self::Failed { command, status } => write!(formatter, "{command} failed with {status}"),
             Self::UnexpectedOutput(command) => {
                 write!(formatter, "unexpected output from {command}")
+            }
+            Self::QuarantineObjectLimit => {
+                write!(formatter, "quarantine object exceeds the byte limit")
             }
             Self::ForeignHook(path) => {
                 write!(

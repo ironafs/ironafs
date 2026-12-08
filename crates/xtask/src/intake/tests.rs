@@ -18,7 +18,7 @@ pub(crate) const ORIGIN: Origin<'static> = Origin {
     step: "check",
 };
 pub(crate) fn digest(bytes: &[u8]) -> Digest {
-    Digest::from_bytes(digest_bytes(bytes))
+    Digest::for_test(digest_bytes(bytes))
 }
 
 pub(crate) fn digest_bytes(bytes: &[u8]) -> [u8; 32] {
@@ -541,4 +541,26 @@ fn capture_uses_one_sample_for_stop_and_pre_hash_deadline() {
             fingerprint: Fingerprint::Full(digest(b"x")),
         })
     );
+}
+
+#[test]
+fn review_policy_measure_uses_one_pre_provider_sample() {
+    let samples = Rc::new(Cell::new(0));
+    let observed = Cell::new(None);
+    let provider = |bytes: &[u8], remaining| {
+        observed.set(Some(remaining));
+        Ok(digest_bytes(bytes))
+    };
+    let clock = Clock::Sampled(Rc::new({
+        let samples = Rc::clone(&samples);
+        move || {
+            let count = samples.get();
+            samples.set(count + 1);
+            Duration::from_secs(if count == 0 { 119 } else { 120 })
+        }
+    }));
+    let attempt = Attempt::with_clock(&provider, clock);
+    assert_eq!(attempt.measure(b"policy"), Err(Reason::Deadline));
+    assert_eq!(observed.get(), Some(Duration::from_secs(1)));
+    assert_eq!(samples.get(), 2);
 }

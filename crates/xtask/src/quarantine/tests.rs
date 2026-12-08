@@ -53,6 +53,10 @@ impl Fixture {
         fixture
     }
 
+    pub(crate) fn apply_bytes(&self, bytes: &[u8]) {
+        self.raw(&["apply", "--cached", "--whitespace=nowarn", "-"], bytes);
+    }
+
     fn raw(&self, args: &[&str], input: &[u8]) -> String {
         let mut child = Command::new(&self.git)
             .env_clear()
@@ -143,6 +147,15 @@ impl Fixture {
             bytes,
         );
         Oid::parse(text.trim_end()).unwrap()
+    }
+
+    pub(crate) fn missing_tree(&self, path: &str, id: &Oid) -> Oid {
+        let row = format!("100644 blob {}\t{path}\n", id.as_str());
+        Oid::parse(
+            self.raw(&["mktree", "--missing"], row.as_bytes())
+                .trim_end(),
+        )
+        .unwrap()
     }
 
     pub(crate) fn mktree(&self, text: &str) -> Oid {
@@ -1012,4 +1025,32 @@ fn quarantine_leaves_index_locks_when_parent_becomes_a_symlink() {
             .to_string()
             .contains("quarantine directory must be an absolute regular directory")
     );
+}
+
+#[test]
+fn review_child_deadline_clamps_to_attempt_with_injected_time() {
+    use crate::intake::Clock;
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    let fixture = Fixture::new("quarantine-child-deadlines");
+    for (attempt_elapsed, limit) in [(0, 10), (118, 2)] {
+        let attempt = Clock::Elapsed(Rc::new(Cell::new(Duration::from_secs(attempt_elapsed))));
+        assert_eq!(
+            super::process::remaining(Duration::ZERO, Some(&attempt)),
+            Duration::from_secs(limit)
+        );
+        let child_clock = Cell::new(Duration::ZERO);
+        let mut command = Command::new(&fixture.git);
+        command.arg("--version");
+        fixture.refuse("git operation exceeded its wall time limit", || {
+            super::process::run_bounded(
+                &mut command,
+                "test git deadline",
+                None,
+                4096,
+                Some(&attempt),
+                || child_clock.replace(Duration::from_secs(10)),
+            )
+        });
+    }
 }

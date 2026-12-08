@@ -13,10 +13,10 @@ use std::collections::BTreeSet;
 use crate::{
     Error,
     intake::{
-        Attempt, Digest, Fingerprint, Reason,
+        Attempt, Digest, Fingerprint, PinnedDigest, Reason,
         frame::{Handoff, Operation},
     },
-    patch::{self, Change, Patch},
+    patch::{self, Change, Patch, Reconstructed},
     quarantine::{Git, Kind, Mode, Oid},
 };
 use policy::Policy;
@@ -28,7 +28,7 @@ pub(super) struct Brief<'a> {
     pub(super) task: &'a str,
     pub(super) base: &'a Oid,
     pub(super) paths: &'a [&'a str],
-    pub(super) revision: Option<Digest>,
+    pub(super) revision: Option<PinnedDigest>,
 }
 
 /// Literal file delta with mode and identity on each present side.
@@ -120,7 +120,7 @@ pub(super) fn policy_revision(
 /// # Errors
 ///
 /// Refuses unresolved or mismatched inputs, budget expiry and any delta
-/// disagreement. On refusal the controller may discard the scratch index.
+/// disagreement. A refusal after staging discards the scratch index.
 pub(super) fn admit(
     attempt: &Attempt<'_>,
     git: &Git,
@@ -137,12 +137,13 @@ fn admit_with(
     brief: &Brief<'_>,
     handoff: &Handoff<'_>,
     reviewed: Option<Reviewed<'_>>,
-    apply: impl FnOnce(&Git, &Patch<'_>) -> Result<Oid, Error>,
+    apply: impl FnOnce(&Git, &Reconstructed<'_>) -> Result<Oid, Error>,
 ) -> Result<Accepted, Refusal> {
     if attempt.clock().remaining().is_zero() {
         return Err(Refusal::Deadline);
     }
     let git = git.during(attempt.clock());
+    let mut staged = false;
     let outcome = (|| {
         let Fingerprint::Full(frame) = handoff.record().1.fingerprint else {
             return Err(Refusal::Identity);
@@ -151,7 +152,10 @@ fn admit_with(
             return Err(Refusal::Identity);
         }
         let policy = Policy::load(attempt, reviewed)?;
-        if brief.revision != Some(policy.revision) {
+        if !brief
+            .revision
+            .is_some_and(|pin| pin.matches(policy.revision))
+        {
             return Err(Refusal::Revision);
         }
         let (diff, diff_digest) = handoff.diff();
@@ -169,8 +173,11 @@ fn admit_with(
                 Ok(())
             }
         };
-        for (path, _) in patch.declarations() {
+        for (path, op) in patch.declarations() {
             authorize(path)?;
+            if op == Operation::Add {
+                tree::check_add(path, &aliases)?;
+            }
             if base
                 .get(path)
                 .is_some_and(|(mode, _)| *mode == Mode::Executable)
@@ -178,21 +185,28 @@ fn admit_with(
                 return Err(Refusal::Executable);
             }
         }
-        let changes = patch
-            .reconstruct(&git, |path| base.get(path).map(|(mode, id)| (*mode, id)))
-            .map_err(Refusal::Patch)?;
-        if changes
+        let prepared = patch
+            .reconstruct(&git, attempt.clock(), |path| {
+                base.get(path).map(|(mode, id)| (*mode, id))
+            })
+            .map_err(|error| match error {
+                patch::Refusal::Deadline => Refusal::Deadline,
+                error => Refusal::Patch(error),
+            })?;
+        if prepared
+            .changes()
             .iter()
             .filter_map(|change| change.new.as_ref())
             .any(|(id, _)| protected_ids.contains(id.as_str()))
         {
             return Err(Refusal::Copy);
         }
+        staged = true;
         git.read_tree(brief.base, tree::ENTRIES)
             .map_err(Refusal::Quarantine)?;
-        let tree = apply(&git, &patch).map_err(Refusal::Quarantine)?;
+        let tree = apply(&git, &prepared).map_err(Refusal::Quarantine)?;
         let result = tree::read(&git, &tree, &mut aliases)?;
-        let delta = compare(&git, &base, &result, changes, authorize)?;
+        let delta = compare(&git, &base, &result, prepared.into_changes(), authorize)?;
         Ok(Accepted {
             base: brief.base.clone(),
             tree,
@@ -202,8 +216,13 @@ fn admit_with(
             diff: diff_digest,
         })
     })();
-    if attempt.clock().remaining().is_zero() {
-        return Err(Refusal::Deadline);
+    let outcome = if attempt.clock().remaining().is_zero() {
+        Err(Refusal::Deadline)
+    } else {
+        outcome
+    };
+    if staged && outcome.is_err() {
+        git.discard_index().map_err(Refusal::Quarantine)?;
     }
     outcome
 }

@@ -40,10 +40,27 @@ pub(super) fn run(
     attempt: Option<&Clock>,
 ) -> Result<Vec<u8>, Error> {
     let started = clock();
-    run_until(command, operation, input, stdout_cap, || {
-        let child = DEADLINE.saturating_sub(clock().saturating_duration_since(started));
-        attempt.map_or(child, |attempt| child.min(attempt.remaining()))
+    run_bounded(command, operation, input, stdout_cap, attempt, || {
+        clock().saturating_duration_since(started)
     })
+}
+
+pub(super) fn run_bounded(
+    command: &mut Command,
+    operation: &'static str,
+    input: Option<Vec<u8>>,
+    stdout_cap: usize,
+    attempt: Option<&Clock>,
+    elapsed: impl Fn() -> Duration,
+) -> Result<Vec<u8>, Error> {
+    run_until(command, operation, input, stdout_cap, || {
+        remaining(elapsed(), attempt)
+    })
+}
+
+pub(super) fn remaining(elapsed: Duration, attempt: Option<&Clock>) -> Duration {
+    let child = DEADLINE.saturating_sub(elapsed);
+    attempt.map_or(child, |attempt| child.min(attempt.remaining()))
 }
 
 pub(super) fn run_until(

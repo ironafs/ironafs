@@ -9,10 +9,17 @@ use std::fs;
 use ironafs_test_support::Property;
 
 use super::*;
-use crate::intake::frame::Operation::{Add, Delete, Modify};
+use crate::intake::{
+    Clock,
+    frame::Operation::{Add, Delete, Modify},
+};
 use crate::quarantine::tests::Fixture;
 
 const MODIFY: &str = "diff --git a/public.txt b/public.txt\n--- a/public.txt\n+++ b/public.txt\n@@ -1 +1 @@\n-public fixture\n+new\n";
+fn test_clock() -> Clock {
+    Clock::Elapsed(std::rc::Rc::default())
+}
+
 const MARKER: &str = "\\ No newline at end of file\n";
 
 fn entry(path: &str, op: Operation) -> Entry {
@@ -115,16 +122,16 @@ fn patch_reconstructs_add_modify_delete_and_unprotected_move() {
         entry("public.txt", Modify),
     ];
     let patch = Patch::parse(diff.as_bytes(), &entries).unwrap();
-    assert_eq!(patch.bytes(), diff.as_bytes());
+    assert_eq!(patch.diff, diff.as_bytes());
     let changes = patch
-        .reconstruct(&git, |path| {
+        .reconstruct(&git, &test_clock(), |path| {
             base_entries
                 .iter()
                 .find(|entry| entry.path == path.as_bytes())
                 .map(|entry| (entry.mode, &entry.id))
         })
         .unwrap();
-    let [added, deleted, modified] = changes.as_slice() else {
+    let [added, deleted, modified] = changes.changes() else {
         panic!("expected exactly three changed paths")
     };
     assert_eq!(
@@ -156,7 +163,7 @@ fn patch_grammar_refuses_every_unconsumed_line_and_wrong_shape() {
     let fixture = Fixture::new("patch-grammar");
     let entries = [entry("public.txt", Modify)];
     assert_eq!(
-        Patch::parse(MODIFY.as_bytes(), &entries).unwrap().bytes(),
+        Patch::parse(MODIFY.as_bytes(), &entries).unwrap().diff,
         MODIFY.as_bytes()
     );
     for (diff, reason) in [
@@ -275,7 +282,7 @@ fn patch_accepts_exact_diff_byte_line_and_hunk_caps() {
         (at_bytes, more_bytes, "diff bytes"),
     ] {
         assert_eq!(
-            Patch::parse(at.as_bytes(), &entries).unwrap().bytes(),
+            Patch::parse(at.as_bytes(), &entries).unwrap().diff,
             at.as_bytes()
         );
         grammar(&fixture, &over, &entries, reason);
@@ -284,18 +291,18 @@ fn patch_accepts_exact_diff_byte_line_and_hunk_caps() {
     let at_hunks = (0..1024).fold(
         "diff --git a/public.txt b/public.txt\n--- a/public.txt\n+++ b/public.txt\n".into(),
         |mut diff: String, index| {
-            let start = index * 2 + 1;
-            writeln!(diff, "@@ -{start},2 +{start},2 @@\n x\n-a\n+b").unwrap();
+            let start = index * 3 + 1;
+            writeln!(diff, "@@ -{start},3 +{start},3 @@\n x\n-a\n+b\n z").unwrap();
             diff
         },
     );
     assert_eq!(
-        Patch::parse(at_hunks.as_bytes(), &entries).unwrap().bytes(),
+        Patch::parse(at_hunks.as_bytes(), &entries).unwrap().diff,
         at_hunks.as_bytes()
     );
     grammar(
         &fixture,
-        &(at_hunks + "@@ -2049,2 +2049,2 @@\n x\n-a\n+b\n"),
+        &(at_hunks + "@@ -3073,3 +3073,3 @@\n x\n-a\n+b\n z\n"),
         &entries,
         "diff hunks",
     );
@@ -325,14 +332,20 @@ fn patch_reconstructs_exact_final_newline_and_untouched_bytes() {
         let diff = format!("{header}{hunk}");
         let patch = Patch::parse(diff.as_bytes(), &entries).unwrap();
         let changes = patch
-            .reconstruct(&git, |_| Some((Mode::Regular, &base)))
+            .reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &base)))
             .unwrap();
-        assert_eq!(changes[0].new.as_ref().unwrap().1, expected.as_bytes());
+        assert_eq!(
+            changes.changes()[0].new.as_ref().unwrap().1,
+            expected.as_bytes()
+        );
     }
     let add = addition("public.txt", &format!("+new\n{MARKER}"), "1");
     let patch = Patch::parse(add.as_bytes(), &[entry("public.txt", Add)]).unwrap();
     assert_eq!(
-        patch.reconstruct(&git, |_| None).unwrap()[0]
+        patch
+            .reconstruct(&git, &test_clock(), |_| None)
+            .unwrap()
+            .changes()[0]
             .new
             .as_ref()
             .unwrap()
@@ -344,8 +357,9 @@ fn patch_reconstructs_exact_final_newline_and_untouched_bytes() {
     let patch = Patch::parse(delete.as_bytes(), &[entry("public.txt", Delete)]).unwrap();
     assert!(
         patch
-            .reconstruct(&git, |_| Some((Mode::Regular, &base)))
-            .unwrap()[0]
+            .reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &base)))
+            .unwrap()
+            .changes()[0]
             .new
             .is_none()
     );
@@ -361,14 +375,14 @@ fn patch_refuses_bad_base_bytes_modes_sizes_and_context() {
     refuses(
         &fixture,
         |error| matches!(error, Refusal::BaseEntry),
-        || patch.reconstruct(&git, |_| None),
+        || patch.reconstruct(&git, &test_clock(), |_| None),
     );
     let absent = Oid::parse(&"1".repeat(40)).unwrap();
     let present = git.hash_blob(b"public fixture\n").unwrap();
     refuses(
         &fixture,
         |error| matches!(error, Refusal::Quarantine(Error::Rules { violations, .. }) if violations == &["object is missing"]),
-        || patch.reconstruct(&git, |_| Some((Mode::Regular, &absent))),
+        || patch.reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &absent))),
     );
     for mode in [
         Mode::Executable,
@@ -379,14 +393,14 @@ fn patch_refuses_bad_base_bytes_modes_sizes_and_context() {
         refuses(
             &fixture,
             |error| matches!(error, Refusal::BaseEntry),
-            || patch.reconstruct(&git, |_| Some((mode, &present))),
+            || patch.reconstruct(&git, &test_clock(), |_| Some((mode, &present))),
         );
     }
     let oversized = git.hash_blob(&vec![b'x'; 512 * 1024 + 1]).unwrap();
     refuses(
         &fixture,
-        |error| matches!(error, Refusal::Quarantine(Error::Rules { violations, .. }) if violations == &["object exceeds the byte limit"]),
-        || patch.reconstruct(&git, |_| Some((Mode::Regular, &oversized))),
+        |error| matches!(error, Refusal::BlobLimit),
+        || patch.reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &oversized))),
     );
     for suffix in [
         b"\x7f".as_slice(),
@@ -400,7 +414,7 @@ fn patch_refuses_bad_base_bytes_modes_sizes_and_context() {
         refuses(
             &fixture,
             |error| matches!(error, Refusal::BlobText),
-            || patch.reconstruct(&git, |_| Some((Mode::Regular, &base))),
+            || patch.reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &base))),
         );
     }
 
@@ -423,7 +437,7 @@ fn patch_refuses_bad_base_bytes_modes_sizes_and_context() {
         refuses(
             &fixture,
             |error| matches!(error, Refusal::Hunk),
-            || patch.reconstruct(&git, |_| Some((Mode::Regular, &base))),
+            || patch.reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &base))),
         );
     }
     let bad_index = MODIFY.replace(
@@ -438,14 +452,14 @@ fn patch_refuses_bad_base_bytes_modes_sizes_and_context() {
     refuses(
         &fixture,
         |error| matches!(error, Refusal::Index),
-        || patch.reconstruct(&git, |_| Some((Mode::Regular, &present))),
+        || patch.reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &present))),
     );
     let same = MODIFY.replace("+new", "+public fixture");
     let patch = Patch::parse(same.as_bytes(), &entries).unwrap();
     refuses(
         &fixture,
         |error| matches!(error, Refusal::NoChange),
-        || patch.reconstruct(&git, |_| Some((Mode::Regular, &present))),
+        || patch.reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &present))),
     );
 }
 
@@ -462,7 +476,7 @@ fn patch_parser_seeded_cases_require_the_complete_section() {
             let diff = addition(&path, &body, &format!("1,{count}"));
             let entries = [entry(&path, Add)];
             assert_eq!(
-                Patch::parse(diff.as_bytes(), &entries).unwrap().bytes(),
+                Patch::parse(diff.as_bytes(), &entries).unwrap().diff,
                 diff.as_bytes()
             );
             let wrong = addition(&path, &body, &format!("1,{}", count + 1));
@@ -496,7 +510,7 @@ fn patch_bounds_each_blob_and_the_total_reconstruction() {
     refuses(
         &fixture,
         |error| matches!(error, Refusal::BlobLimit),
-        || patch.reconstruct(&git, |_| Some((Mode::Regular, &base))),
+        || patch.reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &base))),
     );
 
     let mut diff = String::new();
@@ -508,11 +522,12 @@ fn patch_bounds_each_blob_and_the_total_reconstruction() {
     }
     let patch = Patch::parse(diff.as_bytes(), &entries).unwrap();
     let changes = patch
-        .reconstruct(&git, |_| Some((Mode::Regular, &base)))
+        .reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &base)))
         .unwrap();
-    assert_eq!(changes.len(), 8);
+    assert_eq!(changes.changes().len(), 8);
     assert!(
         changes
+            .changes()
             .iter()
             .all(|change| change.new.as_ref().unwrap().1.len() == 512 * 1024)
     );
@@ -524,9 +539,281 @@ fn patch_bounds_each_blob_and_the_total_reconstruction() {
         &fixture,
         |error| matches!(error, Refusal::BlobLimit),
         || {
-            patch.reconstruct(&git, |path| {
+            patch.reconstruct(&git, &test_clock(), |path| {
                 (path != "z.txt").then_some((Mode::Regular, &base))
             })
         },
+    );
+}
+
+#[test]
+fn review_trailing_context_guards_git_eof_anchor() {
+    let fixture = Fixture::new("patch-eof-anchor");
+    let git = fixture.store();
+    let old = git.hash_blob(b"1\n2\n3\n2\n3\n").unwrap();
+    let root = fixture.mktree(&format!("100644 blob {}\tpublic.txt\n", old.as_str()));
+    let header = MODIFY.split_once("@@").unwrap().0;
+    let diff = format!("{header}@@ -2,2 +2,2 @@\n 2\n-3\n+X\n");
+    let patch = Patch::parse(diff.as_bytes(), &[entry("public.txt", Modify)]).unwrap();
+
+    // Git can apply the bytes but relocates this hunk to EOF.
+    git.read_tree(&root, 1).unwrap();
+    fixture.apply_bytes(diff.as_bytes());
+    let applied = git.write_tree().unwrap();
+    let files = git.tree_entries(&applied, 4096).unwrap();
+    assert_eq!(
+        git.read_object(&files[0].id, 4096).unwrap().bytes,
+        b"1\n2\n3\n2\nX\n"
+    );
+    refuses(
+        &fixture,
+        |reason| matches!(reason, Refusal::Hunk),
+        || patch.reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &old))),
+    );
+}
+
+#[test]
+fn review_git_hunk_shape_controls() {
+    let fixture = Fixture::new("patch-git-shapes");
+    let git = fixture.store();
+    let header = MODIFY.split_once("@@").unwrap().0;
+    for (base, ranges, result) in [
+        (
+            "2\n3\n1\n2\n3\n",
+            "@@ -4,2 +4,2 @@\n-2\n+X\n 3\n",
+            "2\n3\n1\nX\n3\n",
+        ),
+        (
+            "a\nb\na\nb\n",
+            "@@ -1,2 +1,2 @@\n-a\n+X\n b\n",
+            "X\nb\na\nb\n",
+        ),
+        ("", "@@ -0,0 +1 @@\n+X\n", "X\n"),
+        ("a\n", "@@ -1 +0,0 @@\n-a\n", ""),
+        ("a\nb\n", "@@ -1 +1,2 @@\n+X\n a\n", "X\na\nb\n"),
+        (
+            "a\nb\nu\nc\nd\nz\n",
+            "@@ -1,2 +1,2 @@\n-a\n+A\n b\n@@ -4,2 +4,2 @@\n-c\n+C\n d\n",
+            "A\nb\nu\nC\nd\nz\n",
+        ),
+        (
+            "a\nb\nu\nc\nd\nz\n",
+            "@@ -1,2 +1,3 @@\n-a\n+A\n+extra\n b\n@@ -4,2 +5,2 @@\n-c\n+C\n d\n",
+            "A\nextra\nb\nu\nC\nd\nz\n",
+        ),
+    ] {
+        let old = git.hash_blob(base.as_bytes()).unwrap();
+        let root = fixture.mktree(&format!("100644 blob {}\tpublic.txt\n", old.as_str()));
+        let diff = format!("{header}{ranges}");
+        let patch = Patch::parse(diff.as_bytes(), &[entry("public.txt", Modify)]).unwrap();
+        let changes = patch
+            .reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &old)))
+            .unwrap();
+        git.read_tree(&root, 1).unwrap();
+        let applied = git.apply_patch(&changes).unwrap();
+        let files = git.tree_entries(&applied, 4096).unwrap();
+        let blob = git.read_object(&files[0].id, 4096).unwrap();
+        assert_eq!(blob.bytes, result.as_bytes());
+        assert_eq!(blob.bytes, changes.changes()[0].new.as_ref().unwrap().1);
+    }
+    for (base, hunk, relocated) in [
+        (
+            "2\n3\n1\n2\n3\n",
+            "@@ -3,2 +3,2 @@\n-2\n+X\n 3\n",
+            "2\n3\n1\nX\n3\n",
+        ),
+        (
+            "a\nb\nu\nc\nd\nz\n",
+            "@@ -1,2 +1,2 @@\n-a\n+A\n b\n@@ -3,2 +3,2 @@\n-c\n+C\n d\n",
+            "A\nb\nu\nC\nd\nz\n",
+        ),
+    ] {
+        let old = git.hash_blob(base.as_bytes()).unwrap();
+        let diff = format!("{header}{hunk}");
+        let patch = Patch::parse(diff.as_bytes(), &[entry("public.txt", Modify)]).unwrap();
+        refuses(
+            &fixture,
+            |reason| matches!(reason, Refusal::Hunk),
+            || patch.reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &old))),
+        );
+        let root = fixture.mktree(&format!("100644 blob {}\tpublic.txt\n", old.as_str()));
+        git.read_tree(&root, 1).unwrap();
+        fixture.apply_bytes(diff.as_bytes());
+        let tree = git.write_tree().unwrap();
+        let files = git.tree_entries(&tree, 4096).unwrap();
+        assert_eq!(
+            git.read_object(&files[0].id, 4096).unwrap().bytes,
+            relocated.as_bytes()
+        );
+    }
+}
+
+#[test]
+fn review_section_and_line_boundaries() {
+    let fixture = Fixture::new("patch-section-and-line-caps");
+    let names: Vec<_> = (0..65).map(|index| format!("p{index:02}")).collect();
+    let entries: Vec<_> = names.iter().map(|name| entry(name, Add)).collect();
+    let mut exact: String = names[..64]
+        .iter()
+        .map(|name| addition(name, "+a\n", "1"))
+        .collect();
+    assert_eq!(
+        Patch::parse(exact.as_bytes(), &entries[..64])
+            .unwrap()
+            .declarations()
+            .count(),
+        64
+    );
+    exact.push_str(&addition(&names[64], "+a\n", "1"));
+    grammar(&fixture, &exact, &entries, "section count");
+    let at_line = addition("public.txt", &format!("+{}\n", "x".repeat(8191)), "1");
+    assert!(Patch::parse(at_line.as_bytes(), &[entry("public.txt", Add)]).is_ok());
+    let over_line = addition("public.txt", &format!("+{}\n", "x".repeat(8192)), "1");
+    grammar(
+        &fixture,
+        &over_line,
+        &[entry("public.txt", Add)],
+        "diff line bytes",
+    );
+    refuses(
+        &fixture,
+        |reason| matches!(reason, Refusal::Grammar("diff utf-8")),
+        || Patch::parse(b"\xff\n", &[entry("public.txt", Add)]),
+    );
+}
+
+#[test]
+fn review_negative_reconstruction_and_index_cases() {
+    let fixture = Fixture::new("patch-review-negatives");
+    let git = fixture.store();
+    let id = git.hash_blob(b"old\nend\ntail\n").unwrap();
+    let directory = fixture.mktree("");
+    let add = addition("public.txt", "+new\n", "1");
+    let delete = deletion("public.txt");
+    let header = MODIFY.split_once("@@").unwrap().0;
+    let entries = [entry("public.txt", Modify)];
+    for (diff, op, base) in [(&add, Add, Some(&id)), (&delete, Delete, None)] {
+        let parsed = Patch::parse(diff.as_bytes(), &[entry("public.txt", op)]).unwrap();
+        refuses(
+            &fixture,
+            |reason| matches!(reason, Refusal::BaseEntry),
+            || parsed.reconstruct(&git, &test_clock(), |_| base.map(|id| (Mode::Regular, id))),
+        );
+    }
+    let parsed = Patch::parse(MODIFY.as_bytes(), &entries).unwrap();
+    refuses(
+        &fixture,
+        |reason| matches!(reason, Refusal::BaseEntry),
+        || parsed.reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &directory))),
+    );
+    let diff = format!("{header}@@ -1,2 +1,2 @@\n old\n-end\n+new\n{MARKER}");
+    let parsed = Patch::parse(diff.as_bytes(), &entries).unwrap();
+    refuses(
+        &fixture,
+        |reason| matches!(reason, Refusal::Hunk),
+        || parsed.reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &id))),
+    );
+
+    for (hunks, diagnostic) in [
+        ("@@ -2 +2 @@\n-old\n+new\n", "partial zero-context hunk"),
+        (
+            "@@ -1 +1 @@\n-old\n+new\n@@ -2,2 +2,2 @@\n keep\n-end\n+new\n",
+            "partial zero-context hunk",
+        ),
+        (
+            "@@ -1,2 +1,2 @@\n-old\n+new\n keep\n@@ -2,2 +2,2 @@\n keep\n-end\n+new\n",
+            "hunk coordinates",
+        ),
+        (
+            "@@ -3,2 +3,2 @@\n-old\n+new\n keep\n@@ -1,2 +1,2 @@\n keep\n-end\n+new\n",
+            "hunk coordinates",
+        ),
+    ] {
+        grammar(&fixture, &format!("{header}{hunks}"), &entries, diagnostic);
+    }
+    let zero = "0".repeat(40);
+    let one = "1".repeat(40);
+    for (diff, op, before, index) in [
+        (MODIFY, Modify, "--- a", format!("{one}..{one}")),
+        (MODIFY, Modify, "--- a", format!("{one}..{zero} 100644")),
+        (&add, Add, "--- /dev/null", format!("{one}..{one}")),
+        (&add, Add, "--- /dev/null", format!("{zero}..{one} 100644")),
+        (&delete, Delete, "--- a", format!("{one}..{one}")),
+        (&delete, Delete, "--- a", format!("{zero}..{zero}")),
+    ] {
+        grammar(
+            &fixture,
+            &diff.replacen(before, &format!("index {index}\n{before}"), 1),
+            &[entry("public.txt", op)],
+            "index line",
+        );
+    }
+}
+
+#[test]
+fn review_reconstructs_seeded_multi_hunk_edits() {
+    let fixture = Fixture::new("patch-seeded-multi");
+    let git = fixture.store();
+    let header = MODIFY.split_once("@@").unwrap().0;
+    let entries = [entry("public.txt", Modify)];
+    Property::new("two exact edits preserve gaps, shifted coordinates and final lf").cases(48).check(
+        |source| (source.usize_in(0..=999), source.usize_in(1..=6), source.usize_in(0..=1) == 0),
+        |&(number, gap, final_lf)| {
+            let untouched = "untouched\n".repeat(gap);
+            let lf = if final_lf { "\n" } else { "" };
+            let old = format!("head\n{number}\nctx\n{untouched}tail-{number}");
+            let old = old + lf;
+            let insertion = format!("new-{number}\nextra\n");
+            let expected = format!("head\n{insertion}ctx\n{untouched}end-{number}");
+            let old_line = 4 + gap;
+            let new_line = old_line + 1;
+            let tail_marker = if final_lf { "" } else { MARKER };
+            let diff = format!("{header}@@ -1,3 +1,4 @@\n head\n-{number}\n+new-{number}\n+extra\n ctx\n@@ -{old_line} +{new_line} @@\n-tail-{number}\n{tail_marker}+end-{number}\n{MARKER}");
+            // A final context line in the first hunk anchors the unchanged gap.
+            let diff = diff.replace(&format!("@@ -{old_line} +{new_line} @@"), &format!("@@ -{},2 +{},2 @@\n untouched", old_line - 1, new_line - 1));
+            let oid = git.hash_blob(old.as_bytes()).unwrap();
+            let patch = Patch::parse(diff.as_bytes(), &entries).unwrap();
+            let rebuilt = patch.reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &oid))).unwrap();
+            assert_eq!(rebuilt.changes()[0].new.as_ref().unwrap().1, expected.as_bytes());
+            let mismatch = diff.replacen(&format!("-{number}\n"), "-wrong\n", 1);
+            let patch = Patch::parse(mismatch.as_bytes(), &entries).unwrap();
+            refuses(&fixture, |reason| matches!(reason, Refusal::Hunk),
+                || patch.reconstruct(&git, &test_clock(), |_| Some((Mode::Regular, &oid))));
+        },
+    );
+}
+
+#[test]
+fn review_reconstruction_deadline_before_during_and_after_git() {
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    let fixture = Fixture::new("patch-attempt-deadline");
+    let git = fixture.store();
+    let oid = git.hash_blob(b"public fixture\n").unwrap();
+    let patch = Patch::parse(MODIFY.as_bytes(), &[entry("public.txt", Modify)]).unwrap();
+    for live_samples in [0, 2] {
+        let samples = Cell::new(0);
+        let clock = Clock::Sampled(Rc::new(move || {
+            let count = samples.get();
+            samples.set(count + 1);
+            Duration::from_secs(if count < live_samples { 119 } else { 120 })
+        }));
+        refuses(
+            &fixture,
+            |reason| matches!(reason, Refusal::Deadline),
+            || patch.reconstruct(&git, &clock, |_| Some((Mode::Regular, &oid))),
+        );
+    }
+    let elapsed = Rc::new(Cell::new(Duration::from_secs(119)));
+    let clock = Clock::Elapsed(Rc::clone(&elapsed));
+    let changes = patch
+        .reconstruct(&git, &clock, |_| Some((Mode::Regular, &oid)))
+        .unwrap();
+    assert_eq!(changes.changes()[0].new.as_ref().unwrap().1, b"new\n");
+    elapsed.set(Duration::from_secs(120));
+    refuses(
+        &fixture,
+        |reason| matches!(reason, Refusal::Deadline),
+        || patch.reconstruct(&git, &clock, |_| Some((Mode::Regular, &oid))),
     );
 }

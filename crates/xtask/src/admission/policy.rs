@@ -9,7 +9,7 @@ use super::{
     Refusal,
     tree::{self, Tree},
 };
-use crate::intake::{Attempt, Digest, frame::valid_path};
+use crate::intake::{Attempt, Digest, PinnedDigest, frame::valid_path};
 
 const PREFIXES: &[&str] = &[
     ".github",
@@ -79,17 +79,18 @@ const VERIFIED_INPUTS: &[&str] = &[
 ];
 
 /// Controller-reviewed path projection and supporting inventory as UTF-8.
-/// Byte-sorted literal paths separated by LF come first, then two LF bytes
-/// and the nonempty inventory. The digest covers all bytes. Absence means unresolved.
+/// One or more byte-sorted paths precede a literal `-- inventory --` delimiter
+/// line and nonblank evidence. The pin covers all bytes. Absence means unresolved.
 #[derive(Clone, Copy)]
 pub(crate) struct Reviewed<'a> {
     pub(crate) data: &'a str,
-    pub(crate) digest: Digest,
+    pub(crate) digest: PinnedDigest,
 }
 
 pub(super) struct Policy {
     pub(super) revision: Digest,
-    inputs: BTreeSet<String>,
+    rooted: BTreeSet<String>,
+    ancestors: BTreeSet<String>,
 }
 
 impl Policy {
@@ -104,26 +105,37 @@ impl Policy {
         }
         let (paths, _) = reviewed
             .data
-            .split_once("\n\n")
-            .filter(|(_, evidence)| !evidence.is_empty())
+            .split_once("\n-- inventory --\n")
+            .filter(|(paths, evidence)| !paths.is_empty() && !evidence.trim().is_empty())
             .ok_or(Refusal::ClosureData)?;
         let mut inputs = BTreeSet::new();
         let mut last = "";
-        for (index, path) in paths.split_terminator('\n').enumerate() {
+        for (index, path) in paths.split('\n').enumerate() {
             if index >= tree::ENTRIES || path <= last || !valid_path(path) {
                 return Err(Refusal::ClosureData);
             }
             inputs.insert(fold(path));
             last = path;
         }
-        if attempt
+        let inventory = attempt
             .measure(reviewed.data.as_bytes())
-            .map_err(Refusal::Hash)?
-            != reviewed.digest
-        {
+            .map_err(Refusal::Hash)?;
+        if !reviewed.digest.matches(inventory) {
             return Err(Refusal::ClosureDigest);
         }
-        let mut canonical = b"ironafs-protected-path-policy-v1\n".to_vec();
+        inputs.extend(
+            PREFIXES
+                .iter()
+                .chain(EXACT)
+                .chain(VERIFIED_INPUTS)
+                .map(|path| (*path).to_owned()),
+        );
+        let ancestors = inputs
+            .iter()
+            .flat_map(|path| parents(path))
+            .map(str::to_owned)
+            .collect();
+        let mut canonical = b"ironafs-protected-path-policy-v2\n".to_vec();
         for (tag, rules) in [
             (b'p', PREFIXES),
             (b'c', COMPONENTS),
@@ -136,41 +148,42 @@ impl Policy {
                 canonical.push(b'\n');
             }
         }
-        canonical.extend_from_slice(reviewed.digest.as_bytes());
+        canonical.extend_from_slice(inventory.as_bytes());
         let revision = attempt.measure(&canonical).map_err(Refusal::Hash)?;
-        Ok(Self { revision, inputs })
+        Ok(Self {
+            revision,
+            rooted: inputs,
+            ancestors,
+        })
     }
 
     pub(super) fn denies(&self, path: &str) -> bool {
         let key = fold(path);
         key.split('/').any(|part| COMPONENTS.contains(&part))
-            || PREFIXES.iter().any(|prefix| {
-                key == *prefix
-                    || key
-                        .strip_prefix(prefix)
-                        .is_some_and(|rest| rest.starts_with('/'))
-            })
-            || EXACT.contains(&key.as_str())
-            || VERIFIED_INPUTS.contains(&key.as_str())
-            || self.inputs.contains(&key)
+            || self.rooted.contains(&key)
+            || parents(&key).any(|ancestor| self.rooted.contains(ancestor))
     }
 
     /// Collects protected base content and the ancestors needed to resolve it.
     pub(super) fn base_denials<'a>(&self, tree: &'a Tree) -> (BTreeSet<String>, BTreeSet<&'a str>) {
-        let mut ancestors = BTreeSet::new();
+        let mut ancestors = self.ancestors.clone();
         let mut ids = BTreeSet::new();
         for (path, (_, id)) in tree.iter().filter(|(path, _)| self.denies(path)) {
             ids.insert(id.as_str());
-            for (end, _) in path.match_indices('/') {
-                if let Some(ancestor) = path.get(..end) {
-                    ancestors.insert(fold(ancestor));
-                }
-            }
+            ancestors.extend(parents(path).map(fold));
         }
         (ancestors, ids)
     }
 }
 
+pub(super) fn parents(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/')
+        .filter_map(|(end, _)| path.get(..end))
+}
+
 pub(super) fn fold(path: &str) -> String {
     path.to_ascii_lowercase()
 }
+
+#[cfg(test)]
+mod tests;

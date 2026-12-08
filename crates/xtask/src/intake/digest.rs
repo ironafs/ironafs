@@ -18,7 +18,7 @@ impl Digest {
         bytes: &[u8],
         remaining: Duration,
     ) -> io::Result<Self> {
-        provider(bytes, remaining).map(Self::from_bytes)
+        provider(bytes, remaining).map(Self)
     }
 
     /// Borrows the measured SHA-256 bytes.
@@ -26,8 +26,30 @@ impl Digest {
         &self.0
     }
 
-    /// Imports a pinned SHA-256 value for comparison with a measurement.
+    #[cfg(test)]
+    pub(super) const fn for_test(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+}
+
+/// A separately supplied SHA-256 pin for comparison with a measurement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PinnedDigest([u8; 32]);
+
+impl PinnedDigest {
+    /// Imports the controller's expected bytes without measuring anything.
     pub(crate) const fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
+    }
+
+    /// Checks that the measured bytes agree with this pin.
+    pub(crate) fn matches(self, measured: Digest) -> bool {
+        self.0 == measured.0
+    }
+}
+
+impl From<Digest> for PinnedDigest {
+    fn from(measured: Digest) -> Self {
+        Self::from_bytes(measured.0)
     }
 }
