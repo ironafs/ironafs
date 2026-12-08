@@ -3,7 +3,7 @@
 
 //! Independent grammar fixtures for workflow YAML.
 
-use super::{Node, parse};
+use super::{MAX_BYTES, Node, parse};
 
 #[test]
 fn install_step_alias_expands_to_the_same_mapping() {
@@ -99,6 +99,24 @@ fn review_yaml_folds_blank_lines_between_plain_lines() {
 }
 
 #[test]
+fn yaml_accepts_the_byte_limit_and_refuses_one_more_byte() {
+    let mut source = String::from("key: value\n# é");
+    source.push_str(&"x".repeat(MAX_BYTES - source.len()));
+    assert_eq!(source.len(), 131_072);
+    assert_eq!(
+        parse(&source).unwrap().get("key").and_then(Node::scalar),
+        Some("value")
+    );
+
+    source.push('x');
+    assert_eq!(source.len(), MAX_BYTES + 1);
+    assert_eq!(
+        parse(&source).unwrap_err().to_string(),
+        "line 1: unparsed yaml: exceeds the byte limit"
+    );
+}
+
+#[test]
 fn review_yaml_refuses_unsupported_characters_before_comment_stripping() {
     for ch in [
         '\r', '\u{7f}', '\u{85}', '\u{2028}', '\u{2029}', '\u{feff}', '\u{a0}', '\u{2000}',
@@ -108,13 +126,13 @@ fn review_yaml_refuses_unsupported_characters_before_comment_stripping() {
             parse(&format!("key: a # comment{ch}\n"))
                 .unwrap_err()
                 .to_string(),
-            "line 1: unparsed yaml: size limit or unsupported character"
+            "line 1: unparsed yaml: unsupported character"
         );
     }
     for source in ["example\u{a0}: false\n", "key: \u{a0}value\n"] {
         assert_eq!(
             parse(source).unwrap_err().to_string(),
-            "line 1: unparsed yaml: size limit or unsupported character"
+            "line 1: unparsed yaml: unsupported character"
         );
     }
 }
