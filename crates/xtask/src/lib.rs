@@ -15,6 +15,11 @@ mod fuzz;
 mod fuzz_deny;
 mod grants;
 mod hooks;
+#[expect(
+    dead_code,
+    reason = "bounded intake is an internal API for the admission controller"
+)]
+mod intake;
 mod json;
 mod metadata;
 mod os;

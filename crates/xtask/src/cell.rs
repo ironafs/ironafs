@@ -23,7 +23,7 @@ mod index;
 mod install;
 mod pin;
 mod runtime;
-pub(crate) use runtime::read_capped;
+pub(crate) use runtime::{read_capped, read_prefix};
 mod state;
 
 use std::fmt;

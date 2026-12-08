@@ -231,7 +231,7 @@ impl<'a> Snapshot<'a> {
         };
         let object = Object::new(value, keys)?;
         let files = Object::members(object.get("files")?)?;
-        if files.0.len() > MAX_FILES {
+        if files.0.entries().len() > MAX_FILES {
             return Err(refusal("workflow inventory exceeds the file limit"));
         }
         Ok(Self {
@@ -257,11 +257,12 @@ impl<'a> Snapshot<'a> {
 
     fn same_files(&self, other: &Self) -> bool {
         self.actions == other.actions
-            && self.files.0.len() == other.files.0.len()
-            && self.files.0.iter().all(|(name, left)| {
+            && self.files.0.entries().len() == other.files.0.entries().len()
+            && self.files.0.entries().iter().all(|(name, left)| {
                 other
                     .files
                     .0
+                    .entries()
                     .iter()
                     .find(|(key, _)| key == name)
                     .is_some_and(|(_, right)| {
@@ -276,6 +277,7 @@ impl<'a> Snapshot<'a> {
         let files = self
             .files
             .0
+            .entries()
             .iter()
             .map(|(name, value)| {
                 let blob = Object::new(value, &["oid", "text"])?;
@@ -301,7 +303,7 @@ fn action_files(value: Option<&Value>) -> Result<BTreeMap<&str, &str>, Error> {
     let Some(value) = value else {
         return Ok(BTreeMap::new());
     };
-    let paths = Object::members(value)?.0;
+    let paths = Object::members(value)?.0.entries();
     if paths.len() > MAX_FILES {
         return Err(refusal("local action inventory exceeds the file limit"));
     }
@@ -331,28 +333,21 @@ fn action_files(value: Option<&Value>) -> Result<BTreeMap<&str, &str>, Error> {
         .collect()
 }
 
-struct Object<'a>(&'a [(String, Value)]);
+struct Object<'a>(json::UniqueMembers<'a>);
 
 impl<'a> Object<'a> {
     fn members(value: &'a Value) -> Result<Self, Error> {
-        let Value::Object(members) = value else {
-            return Err(refusal("expected destination manifest object"));
-        };
-        let mut names = std::collections::BTreeSet::new();
-        if members.iter().any(|(key, _)| !names.insert(key)) {
-            return Err(refusal("duplicate destination manifest key"));
-        }
-        Ok(Self(members))
+        json::unique_members(value)
+            .map(Self)
+            .map_err(|error| match error {
+                json::ObjectError::NotObject => refusal("expected destination manifest object"),
+                json::ObjectError::Duplicate => refusal("duplicate destination manifest key"),
+            })
     }
 
     fn new(value: &'a Value, keys: &[&str]) -> Result<Self, Error> {
         let object = Self::members(value)?;
-        if object.0.len() != keys.len()
-            || object
-                .0
-                .iter()
-                .any(|(key, _)| !keys.contains(&key.as_str()))
-        {
+        if !json::exact_keys(&object.0, keys) {
             return Err(refusal(
                 "unexpected or missing destination manifest members",
             ));
@@ -362,6 +357,7 @@ impl<'a> Object<'a> {
 
     fn get(&self, key: &'static str) -> Result<&'a Value, Error> {
         self.0
+            .entries()
             .iter()
             .find(|(name, _)| name == key)
             .map(|(_, value)| value)

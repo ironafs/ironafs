@@ -416,12 +416,23 @@ pub(crate) fn read_capped(
     let Some(reader) = reader else {
         return Ok(Some(Vec::new()));
     };
-    let mut bytes = Vec::new();
-    let wanted = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
-    reader.take(wanted).read_to_end(&mut bytes)?;
+    let bytes = read_prefix(reader, limit)?;
     if bytes.len() > limit {
         stop();
         return Ok(None);
     }
     Ok(Some(bytes))
+}
+
+/// Reads through EOF or the first byte past the cap. The extra byte lets the
+/// caller distinguish a complete input from a prefix without another read.
+///
+/// # Errors
+///
+/// Returns the underlying read error.
+pub(crate) fn read_prefix(reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let wanted = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    reader.take(wanted).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
