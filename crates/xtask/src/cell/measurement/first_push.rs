@@ -1,0 +1,427 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Pre-launch identity checks for the disposable measurement.
+
+pub(super) mod inputs;
+
+#[cfg(test)]
+mod tests;
+
+use super::*;
+use inputs::{IdMode, Image, Venue};
+use json::Value;
+
+const REPOSITORY: &str = "docker.io/library/debian";
+const IMAGE_INSPECT: &str = concat!(
+    r#"{"Id":{{json .Id}},"Os":{{json .Os}},"Architecture":{{json .Architecture}},"#,
+    r#""RepoDigests":{{json .RepoDigests}},"Config":{{json .Config}}}"#,
+);
+const VIEW_INSPECT: &str = concat!(
+    r#"{"Id":{{json .Id}},"Image":{{json .Image}},"State":{{json .State}},"#,
+    r#""NetworkMode":{{json .HostConfig.NetworkMode}},"Mounts":{{json .Mounts}},"#,
+    r#""Binds":{{json .HostConfig.Binds}},"Tmpfs":{{json .HostConfig.Tmpfs}}}"#,
+);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Refusal {
+    Reject(&'static str),
+    Missing(&'static str),
+}
+
+type Checked<T> = Result<T, Refusal>;
+
+#[derive(Debug)]
+struct VerifiedImage(String);
+
+impl VerifiedImage {
+    /// Create and inspect a stopped view. Its caller may export it only
+    /// after this succeeds. Nothing here starts the container.
+    fn create_stopped(
+        &self,
+        run: &mut Trace<impl Run>,
+        dir: &RunDir,
+        state: &mut State<files::Disk>,
+    ) -> Checked<String> {
+        let name = format!("ironafs-cell-{}-first-base-view", dir.id);
+        state
+            .record(dir, Object::Container(name.clone()))
+            .map_err(|_| Refusal::Missing("container journal"))?;
+        let created = engine_text(
+            run,
+            Step::new(
+                "create verified stopped view",
+                [
+                    "create",
+                    "--name",
+                    &name,
+                    "--pull=never",
+                    "--network=none",
+                    self.0.as_str(),
+                ],
+            ),
+        )?;
+        let id = object_id(&created).ok_or(Refusal::Reject("container ID"))?;
+        let value = inspect_json(
+            run,
+            Step::new(
+                "inspect verified stopped view",
+                ["container", "inspect", "--format", VIEW_INSPECT, id],
+            ),
+        )?;
+        if identity::string(&value, "Id") != Ok(id) {
+            return Err(Refusal::Reject("container ID"));
+        }
+        let image =
+            identity::string(&value, "Image").map_err(|_| Refusal::Reject("container image"))?;
+        if image != self.0 {
+            return Err(Refusal::Reject("container image"));
+        }
+        let state = value
+            .get("State")
+            .ok_or(Refusal::Reject("container isolation"))?;
+        if identity::string(state, "Status") != Ok("created")
+            || state.get("Running") != Some(&Value::Bool(false))
+            || identity::string(&value, "NetworkMode") != Ok("none")
+            || ["Mounts", "Binds"].into_iter().any(|key| {
+                !matches!(value.get(key), Some(Value::Null))
+                    && value.get(key).and_then(Value::as_array) != Some(&[])
+            })
+            || !(matches!(value.get("Tmpfs"), Some(Value::Null))
+                || matches!(value.get("Tmpfs"), Some(Value::Object(entries)) if entries.is_empty()))
+        {
+            return Err(Refusal::Reject("container isolation"));
+        }
+        note(run, "image_launch", "verified_stopped")?;
+        Ok(id.to_owned())
+    }
+}
+
+struct Request<'a> {
+    manifest: &'a [u8],
+    expected: Digest,
+    pins: &'a [u8],
+    venue: &'a str,
+    native: Arch,
+}
+
+fn measure<R: Run, T>(
+    run: &mut Trace<R>,
+    dir: &RunDir,
+    request: &Request<'_>,
+    hash: impl Fn(&[u8]) -> identity::Field<Digest>,
+    inherited: impl FnOnce() -> identity::Field<Digest>,
+    use_image: impl FnOnce(&mut Trace<R>, &RunDir, &mut State<files::Disk>, VerifiedImage) -> Checked<T>,
+) -> Checked<Option<T>> {
+    let mut state = State::with_staging(files::Disk);
+    let result = (|| {
+        note(run, "input_manifest_sha256", request.expected)?;
+        match host_tools::hash_controls(&mut run.output, &hash, inherited)
+            .map_err(|_| Refusal::Missing("identity evidence"))?
+        {
+            Observation::Pass => (),
+            Observation::Missing => return Err(Refusal::Missing("host hash control")),
+            Observation::Reject => return Err(Refusal::Reject("host hash control")),
+        }
+        let inputs = inputs::load(request.manifest, request.expected, request.pins, &hash)
+            .map_err(|error| {
+                if error == "input hash unavailable" {
+                    Refusal::Missing(error)
+                } else {
+                    Refusal::Reject(error)
+                }
+            })?;
+        let (venue, image) = inputs
+            .select(request.venue, request.native)
+            .map_err(Refusal::Reject)?;
+        note(run, "input_manifest_check", "verified")?;
+        note(run, "original_pin_digest", inputs.pins_digest)?;
+        note(run, "pinned_index_digest", inputs.image_index)?;
+        let verified = verify_image(run, dir, &mut state, venue, image, &hash)?;
+        if let Some(verified) = verified {
+            use_image(run, dir, &mut state, verified).map(Some)
+        } else {
+            Ok(None)
+        }
+    })();
+    let cleanup = state::teardown(run, dir, &state);
+    let recorded = note(
+        run,
+        "identity_cleanup",
+        if cleanup.is_ok() { "pass" } else { "missing" },
+    );
+    if let Err(refusal) = &result {
+        note(
+            run,
+            "identity_refusal",
+            match refusal {
+                Refusal::Reject(reason) => format!("reject {reason}"),
+                Refusal::Missing(reason) => format!("inconclusive {reason}"),
+            },
+        )?;
+    }
+    result.and_then(|value| {
+        cleanup.map_err(|_| Refusal::Missing("identity cleanup"))?;
+        recorded?;
+        Ok(value)
+    })
+}
+
+fn note(run: &mut Trace<impl Run>, key: &str, value: impl std::fmt::Display) -> Checked<()> {
+    run.note(key, value)
+        .map_err(|_| Refusal::Missing("identity evidence"))
+}
+
+fn engine_text(run: &mut impl Run, step: Step) -> Checked<String> {
+    let name = step.name;
+    identity::engine_output(run, step).map_err(|error| {
+        if error == "malformed" {
+            Refusal::Reject(name)
+        } else {
+            Refusal::Missing(name)
+        }
+    })
+}
+
+fn inspect_json(run: &mut impl Run, step: Step) -> Checked<Value> {
+    let reason = step.name;
+    identity::unique_json(&engine_text(run, step)?).map_err(|_| Refusal::Reject(reason))
+}
+
+fn check_store(run: &mut Trace<impl Run>, venue: &Venue) -> Checked<()> {
+    if run.engine != Engine::Docker {
+        return Err(Refusal::Missing("store selector"));
+    }
+    let versions = inspect_json(
+        run,
+        Step::new(
+            "check engine versions",
+            [
+                "version",
+                "--format",
+                r#"{"Client":{{json .Client.Version}},"Server":{{json .Server.Version}}}"#,
+            ],
+        ),
+    )?;
+    let version = |key| {
+        identity::string(&versions, key)
+            .ok()
+            .filter(|v| inputs::selector_token(v, true))
+            .ok_or(Refusal::Reject("engine version"))
+    };
+    let (client, server) = (version("Client")?, version("Server")?);
+    let info = inspect_json(
+        run,
+        Step::new(
+            "check engine store",
+            [
+                "info",
+                "--format",
+                r#"{"Driver":{{json .Driver}},"DriverStatus":{{json .DriverStatus}}}"#,
+            ],
+        ),
+    )?;
+    let driver = identity::string(&info, "Driver")
+        .ok()
+        .filter(|v| inputs::selector_token(v, false))
+        .ok_or(Refusal::Reject("engine driver"))?;
+    let status = match identity::driver_status(&info) {
+        Ok(pairs) => pairs,
+        Err("missing") => return Err(Refusal::Missing("store selector")),
+        Err(_) => return Err(Refusal::Reject("store status")),
+    };
+    if status.len() > 64
+        || status.iter().any(|[key, value]| {
+            key.len() > 128
+                || value.len() > 256
+                || key.chars().any(char::is_control)
+                || value.chars().any(char::is_control)
+        })
+    {
+        return Err(Refusal::Reject("store status"));
+    }
+    let discriminator = status
+        .iter()
+        .find_map(|[key, value]| (*key == "driver-type").then_some(*value));
+    if (client, server, driver, discriminator)
+        != (
+            venue.client.as_str(),
+            venue.server.as_str(),
+            venue.driver.as_str(),
+            venue.discriminator.as_deref(),
+        )
+    {
+        return Err(Refusal::Missing("store selector"));
+    }
+    note(run, "client_version", client)?;
+    note(run, "server_version", server)?;
+    note(run, "engine_driver", driver)?;
+    note(run, "engine_driver_status_shape", "pairs")?;
+    note(
+        run,
+        "engine_store_discriminator",
+        discriminator.unwrap_or("absent"),
+    )
+}
+
+fn require_cold(run: &mut Trace<impl Run>, reference: &str) -> Checked<()> {
+    let step = Step::new(
+        "check cold presence",
+        [
+            "image",
+            "inspect",
+            "--format",
+            "{{.Os}}/{{.Architecture}}",
+            reference,
+        ],
+    );
+    let ran = run
+        .run(&step)
+        .map_err(|_| Refusal::Missing("cold image presence"))?;
+    if ran.success && ran.stderr.is_empty() {
+        return Err(Refusal::Missing("preloaded image"));
+    }
+    // Only the Docker no-image response for this reference is evidence
+    // of absence. Other failures must not authorize a pull or removal.
+    let absent = std::str::from_utf8(&ran.stderr).is_ok_and(|stderr| {
+        [
+            "Error response from daemon: No such image",
+            "Error: No such image",
+        ]
+        .into_iter()
+        .any(|prefix| {
+            let tail = stderr.strip_suffix('\n').unwrap_or(stderr);
+            tail == prefix
+                || tail.strip_prefix(prefix).and_then(|s| s.strip_prefix(": ")) == Some(reference)
+        })
+    });
+    if ran.code != Some(1) || ran.success || !ran.stdout.is_empty() || !absent {
+        return Err(Refusal::Missing("cold image presence"));
+    }
+    note(run, "cold_presence", "absent")
+}
+
+fn verify_image(
+    run: &mut Trace<impl Run>,
+    dir: &RunDir,
+    state: &mut State<files::Disk>,
+    venue: &Venue,
+    image: &Image,
+    hash: &impl Fn(&[u8]) -> identity::Field<Digest>,
+) -> Checked<Option<VerifiedImage>> {
+    check_store(run, venue)?;
+    let platform = format!("linux/{}", image.arch.debian());
+    let reference = format!("{REPOSITORY}@sha256:{}", image.manifest);
+    let id = match venue.id_mode {
+        IdMode::Config => image.config_digest,
+        IdMode::Manifest => image.manifest,
+    };
+    let id = format!("sha256:{id}");
+    note(run, "input_manifest", &reference)?;
+    note(run, "pinned_config_digest", image.config_digest)?;
+    note(run, "identity_platform", &platform)?;
+    require_cold(run, &reference)?;
+    state
+        .record(dir, Object::Pulled(reference.clone()))
+        .map_err(|_| Refusal::Missing("image journal"))?;
+    let pulled = run
+        .run(&Step::new(
+            "pull image",
+            ["pull", "--platform", &platform, &reference],
+        ))
+        .map_err(|_| Refusal::Missing("image pull"))?;
+    if !pulled.success {
+        return Err(Refusal::Missing("image pull"));
+    }
+    note(run, "cold_pull", "pass")?;
+    inspect_image(run, &reference, &id, image)?;
+    note(run, "cold_repository", "pass")?;
+    note(run, "cold_inspect_id", &id)?;
+    let cold = readback::save::checked_save(run, &id, "save cold image", venue, image, hash)?;
+    note(run, "cold_saved_descriptor_digest", cold)?;
+    note(run, "cold_save", "pass")?;
+    inspect_image(run, &reference, &id, image)?;
+    note(run, "warm_repository", "pass")?;
+    note(run, "warm_inspect_id", &id)?;
+    let warm = readback::save::checked_save(run, &id, "save warm image", venue, image, hash)?;
+    note(run, "warm_saved_descriptor_digest", warm)?;
+    if cold != warm {
+        return Err(Refusal::Reject("cold and warm saved descriptors"));
+    }
+    note(run, "warm_reuse", "pass")?;
+    note(run, "warm_save", "pass")?;
+    if venue.save_only {
+        note(run, "image_launch", "save_only")?;
+        Ok(None)
+    } else {
+        Ok(Some(VerifiedImage(id)))
+    }
+}
+
+fn inspect_image(run: &mut impl Run, reference: &str, id: &str, image: &Image) -> Checked<()> {
+    let value = inspect_json(
+        run,
+        Step::new(
+            "inspect image for identity",
+            ["image", "inspect", "--format", IMAGE_INSPECT, reference],
+        ),
+    )?;
+    if identity::string(&value, "Os") != Ok("linux")
+        || identity::string(&value, "Architecture") != Ok(image.arch.debian())
+    {
+        return Err(Refusal::Reject("image platform"));
+    }
+    let entries =
+        identity::repo_digests(&value).map_err(|_| Refusal::Reject("repository digest list"))?;
+    let wanted = reference.split_once('@').map(|(_, digest)| digest);
+    let mut matched = false;
+    for entry in entries {
+        let (repo, digest) = entry
+            .split_once('@')
+            .ok_or(Refusal::Reject("repository digest list"))?;
+        if !repository_name(repo) {
+            return Err(Refusal::Reject("repository digest list"));
+        }
+        matched |= matches!(repo, REPOSITORY | "debian") && Some(digest) == wanted;
+    }
+    if !matched {
+        return Err(Refusal::Reject("repository association"));
+    }
+
+    if identity::string(&value, "Id") != Ok(id) {
+        return Err(Refusal::Reject("image ID"));
+    }
+    if value
+        .get("Config")
+        .and_then(|config| inputs::Config::observed(config).ok())
+        .as_ref()
+        != Some(&image.config)
+    {
+        return Err(Refusal::Reject("inspect config"));
+    }
+    Ok(())
+}
+
+fn repository_name(repo: &str) -> bool {
+    fn component(value: &str) -> bool {
+        let alphanumeric = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+        value.bytes().next().is_some_and(alphanumeric)
+            && value.bytes().next_back().is_some_and(alphanumeric)
+            && !value.contains("..")
+            && value
+                .bytes()
+                .all(|b| alphanumeric(b) || b"._-".contains(&b))
+    }
+    if repo.len() > 255 {
+        return false;
+    }
+    if let Some((authority, path)) = repo.split_once('/')
+        && let Some((host, port)) = authority.split_once(':')
+    {
+        return component(host)
+            && port.parse::<u16>().is_ok_and(|port| port != 0)
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && path.split('/').all(component);
+    }
+    repo.split('/').all(component)
+}

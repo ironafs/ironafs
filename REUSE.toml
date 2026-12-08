@@ -22,6 +22,7 @@ path = [
   "crates/xtask/tests/fixtures/cell/print-uris-*.txt",
   "crates/xtask/tests/fixtures/cell/packages-*.txt",
   "crates/xtask/tests/fixtures/cell/release-*.txt",
+  "crates/xtask/tests/fixtures/cell/first-push-manifest.json",
   "docs/reviews/evidence/269/*.log",
 ]
 precedence = "aggregate"

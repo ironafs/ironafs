@@ -73,7 +73,7 @@ pub(super) fn engine_output(run: &mut impl Run, step: Step) -> Field<String> {
     })
 }
 
-fn driver_status(value: &json::Value) -> Field<Vec<[&str; 2]>> {
+pub(super) fn driver_status(value: &json::Value) -> Field<Vec<[&str; 2]>> {
     let status = member(value, "DriverStatus")?;
     if matches!(status, json::Value::Null) {
         return Err("missing");

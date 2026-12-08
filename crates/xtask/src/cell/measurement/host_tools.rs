@@ -230,23 +230,52 @@ impl HostHash {
             .as_ref()
             .map_or_else(|| "missing".into(), |tool| tool.tool.to_string_lossy());
         output.note("host_sha256_path", path)?;
-        let expected = Digest::parse_hex(KNOWN_DIGEST);
-        let compare = |result: Result<Digest, &'static str>, equal: bool| match result {
-            Ok(digest) if (Some(digest) == expected) == equal => "pass",
-            _ => "fail",
-        };
-        let controls = match &tool {
-            Some(tool) => [
-                compare(tool.hash(KNOWN_BYTES), true),
-                compare(tool.hash(b"abd"), false),
-                compare(tool.inherited_control(scratch), true),
-            ],
-            None => ["fail"; 3],
-        };
-        let [known, changed, inherited] = controls;
-        output.note("host_sha256_known_bytes", known)?;
-        output.note("host_sha256_changed_byte", changed)?;
-        output.note("host_sha256_inherited_environment", inherited)?;
+        if let Some(tool) = &tool {
+            hash_controls(
+                output,
+                |bytes| tool.hash(bytes),
+                || tool.inherited_control(scratch),
+            )?;
+        } else {
+            hash_controls(output, |_| Err("missing"), || Err("missing"))?;
+        }
         Ok(tool)
     }
+}
+
+/// Records the same three controls used by the advisory measurement and
+/// gives the checked path a result it can require before reading inputs.
+pub(super) fn hash_controls(
+    output: &mut Evidence,
+    hash: impl Fn(&[u8]) -> identity::Field<Digest>,
+    inherited: impl FnOnce() -> identity::Field<Digest>,
+) -> Result<Observation, Failure> {
+    let expected = Digest::parse_hex(KNOWN_DIGEST);
+    let controls = [
+        ("host_sha256_known_bytes", hash(KNOWN_BYTES), true),
+        ("host_sha256_changed_byte", hash(b"abd"), false),
+        ("host_sha256_inherited_environment", inherited(), true),
+    ];
+    let mut result = Observation::Pass;
+    for (key, actual, equal) in controls {
+        let observed = match actual {
+            Ok(digest) if (Some(digest) == expected) == equal => Observation::Pass,
+            Ok(_) | Err("malformed") => Observation::Reject,
+            Err(_) => Observation::Missing,
+        };
+        output.note(
+            key,
+            if observed == Observation::Pass {
+                "pass"
+            } else {
+                "fail"
+            },
+        )?;
+        match observed {
+            Observation::Reject => result = Observation::Reject,
+            Observation::Missing if result == Observation::Pass => result = Observation::Missing,
+            _ => (),
+        }
+    }
+    Ok(result)
 }

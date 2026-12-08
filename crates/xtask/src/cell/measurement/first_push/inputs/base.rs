@@ -1,0 +1,307 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Shape checks for the comparison records consumed by stopped readback.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{
+    Arch, Digest, Field, Value, array, definition, digest, fields, member, number, path, safe_text,
+    string,
+};
+
+const TOOLS: [&str; 13] = [
+    "sh",
+    "sqv",
+    "sha256sum",
+    "prlimit",
+    "apt-get",
+    "apt-helper",
+    "apt-config",
+    "apt-https",
+    "cp",
+    "dpkg",
+    "dpkg-deb",
+    "dpkg-query",
+    "tar",
+];
+const HELPERS: [&str; 4] = ["env", "mktemp", "cat", "rm"];
+const KEYRINGS: [(&str, &str); 4] = [
+    ("usr/share/keyrings", "directory"),
+    ("etc/apt/keyrings", "directory"),
+    ("etc/apt/trusted.gpg", "absent"),
+    ("etc/apt/trusted.gpg.d", "directory"),
+];
+
+pub(super) fn validate(value: &Value, arch: Arch) -> Field<()> {
+    let mut endpoints = BTreeMap::new();
+    check_tools(member(value, "tools")?, &TOOLS, &mut endpoints)?;
+    check_tools(member(value, "helpers")?, &HELPERS, &mut endpoints)?;
+    let lookups = inventory(member(value, "lookups")?, 1, 256, Scope::Lookup)?;
+    for (name, record) in &lookups {
+        if endpoints
+            .get(name)
+            .is_some_and(|expected| *record != Entry::File(*expected))
+        {
+            return Err("tool endpoint identity");
+        }
+    }
+    inventory(member(value, "apt_inputs")?, 1, 256, Scope::Apt)?;
+    check_keyrings(member(value, "keyrings")?)?;
+    let status = member(value, "status")?;
+    fields(status, &["bytes", "sha256"])?;
+    digest(member(status, "sha256")?)?;
+    if !(1..=16 << 20).contains(&number(member(status, "bytes")?)?) {
+        return Err("status length");
+    }
+    check_pending(member(value, "pending")?)?;
+    check_packages(member(value, "base_rows")?, arch)
+}
+
+fn check_tools<'a>(
+    tools: &'a Value,
+    roles: &[&str],
+    endpoints: &mut BTreeMap<&'a str, Digest>,
+) -> Field<()> {
+    let mut seen = BTreeSet::new();
+    for tool in array(tools, roles.len(), roles.len(), "tool count")? {
+        fields(tool, &["role", "path", "sha256"])?;
+        let role = string(tool, "role")?;
+        if !roles.contains(&role) {
+            return Err("tool role");
+        }
+        if !seen.insert(role) {
+            return Err("duplicate tool role");
+        }
+        let name = path(string(tool, "path")?)?;
+        let hash = digest(member(tool, "sha256")?)?;
+        if endpoints.insert(name, hash).is_some_and(|old| old != hash) {
+            return Err("tool endpoint identity");
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Lookup,
+    Apt,
+    Keyring,
+}
+
+#[derive(PartialEq, Eq)]
+enum Entry<'a> {
+    File(Digest),
+    Directory,
+    Absent,
+    Symlink(&'a str),
+}
+
+fn inventory(
+    value: &Value,
+    min: usize,
+    max: usize,
+    scope: Scope,
+) -> Field<BTreeMap<&str, Entry<'_>>> {
+    let mut found = BTreeMap::new();
+    for row in array(value, min, max, "inventory count")? {
+        let name = path(string(row, "path")?)?;
+        let kind = string(row, "kind")?;
+        let fields_for_kind: &[&str] = match kind {
+            "file" => &["path", "kind", "sha256"],
+            "symlink" => &["path", "kind", "target"],
+            "absent" | "directory" => &["path", "kind"],
+            _ => return Err("inventory kind"),
+        };
+        fields(row, fields_for_kind)?;
+        let record = match kind {
+            "file" => Entry::File(digest(member(row, "sha256")?)?),
+            "directory" => Entry::Directory,
+            "absent" => Entry::Absent,
+            "symlink" if scope == Scope::Apt => return Err("APT input symlink"),
+            "symlink" => {
+                let target = string(row, "target")?;
+                if !safe_text(target, 1, 4096)
+                    || target.starts_with('/')
+                    || target.contains('\\')
+                    || target
+                        .split('/')
+                        .any(|part| part.is_empty() || part.len() > 255)
+                {
+                    return Err("inventory target");
+                }
+                if scope == Scope::Lookup && !target_within_root(name, target) {
+                    return Err("inventory target");
+                }
+                Entry::Symlink(target)
+            }
+            _ => return Err("inventory kind"),
+        };
+        if found.insert(name, record).is_some() {
+            return Err("duplicate inventory path");
+        }
+    }
+    if scope == Scope::Apt {
+        for name in found.keys() {
+            let mut current = *name;
+            while let Some((parent, _)) = current.rsplit_once('/') {
+                if found
+                    .get(parent)
+                    .is_some_and(|entry| *entry != Entry::Directory)
+                {
+                    return Err("APT input ancestor");
+                }
+                current = parent;
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn target_within_root(name: &str, target: &str) -> bool {
+    let mut depth = name.bytes().filter(|&byte| byte == b'/').count();
+    for component in target.split('/') {
+        match component {
+            "." => (),
+            ".." => {
+                let Some(parent) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = parent;
+            }
+            _ => depth += 1,
+        }
+    }
+    depth != 0
+}
+
+fn check_keyrings(value: &Value) -> Field<()> {
+    let found = inventory(value, 35, 35, Scope::Keyring)?;
+    for (root, kind) in KEYRINGS {
+        let expected = if kind == "directory" {
+            Entry::Directory
+        } else {
+            Entry::Absent
+        };
+        if found.get(root) != Some(&expected) {
+            return Err("keyring root");
+        }
+    }
+    for (name, record) in &found {
+        if KEYRINGS.iter().any(|(root, _)| root == name) {
+            continue;
+        }
+        let mut current = *name;
+        loop {
+            let (parent, _) = current.rsplit_once('/').ok_or("keyring parent")?;
+            if found.get(parent) != Some(&Entry::Directory) {
+                return Err("keyring parent");
+            }
+            if KEYRINGS.iter().any(|(root, _)| *root == parent) {
+                break;
+            }
+            current = parent;
+        }
+        match record {
+            Entry::Absent => return Err("keyring descendant absence"),
+            Entry::Symlink(target)
+                if name.rsplit_once('/').map(|(parent, _)| parent)
+                    != Some("usr/share/keyrings")
+                    || target.contains('/')
+                    || path(target).is_err()
+                    || !matches!(
+                        found.get(format!("usr/share/keyrings/{target}").as_str()),
+                        Some(Entry::File(_))
+                    ) =>
+            {
+                return Err("keyring sibling");
+            }
+            _ => (),
+        }
+    }
+    Ok(())
+}
+
+fn check_pending(value: &Value) -> Field<()> {
+    let mut seen = BTreeSet::new();
+    for row in array(value, 6, 6, "pending count")? {
+        let name = string(row, "path")?;
+        let expected_kind = match name {
+            "var/lib/dpkg/updates" | "var/lib/dpkg/triggers" => "directory",
+            "var/lib/dpkg/triggers/File"
+            | "var/lib/dpkg/triggers/Lock"
+            | "var/lib/dpkg/triggers/Unincorp"
+            | "var/lib/dpkg/triggers/ldconfig" => "file",
+            _ => return Err("pending path"),
+        };
+        if !seen.insert(name) {
+            return Err("duplicate pending path");
+        }
+        let kind = string(row, "kind")?;
+        if kind != expected_kind {
+            return Err("pending kind");
+        }
+        if kind == "directory" {
+            fields(row, &["path", "kind"])?;
+            continue;
+        }
+        let unincorp = name == "var/lib/dpkg/triggers/Unincorp";
+        if unincorp {
+            fields(row, &["path", "kind", "bytes", "sha256"])?;
+            digest(member(row, "sha256")?)?;
+        } else {
+            fields(row, &["path", "kind", "bytes"])?;
+        }
+        let bytes = number(member(row, "bytes")?)?;
+        if bytes > 16 << 20 || (unincorp && bytes != 0) {
+            return Err("pending size");
+        }
+    }
+    Ok(())
+}
+
+fn check_packages(value: &Value, arch: Arch) -> Field<()> {
+    let mut keys = BTreeSet::new();
+    for row in array(value, 78, 78, "package count")? {
+        fields(row, &["name", "architecture", "version", "status"])?;
+        let name = string(row, "name")?;
+        let architecture = string(row, "architecture")?;
+        let version = string(row, "version")?;
+        let status = string(row, "status")?;
+        if !(2..=128).contains(&name.len())
+            || !definition::is_package_name(name)
+            || (architecture != "all" && architecture != arch.debian())
+            || version.len() > 256
+            || !definition::exact_version(version)
+            || !package_status(status)
+        {
+            return Err("package row");
+        }
+        if !keys.insert((name, architecture)) {
+            return Err("duplicate package row");
+        }
+    }
+    Ok(())
+}
+
+fn package_status(value: &str) -> bool {
+    let mut parts = value.split(' ');
+    matches!(
+        parts.next(),
+        Some("unknown" | "install" | "hold" | "deinstall" | "purge")
+    ) && matches!(parts.next(), Some("ok" | "reinstreq"))
+        && matches!(
+            parts.next(),
+            Some(
+                "not-installed"
+                    | "config-files"
+                    | "half-installed"
+                    | "unpacked"
+                    | "half-configured"
+                    | "triggers-awaited"
+                    | "triggers-pending"
+                    | "installed"
+            )
+        )
+        && parts.next().is_none()
+}

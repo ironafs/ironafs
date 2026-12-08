@@ -21,7 +21,7 @@ const MANIFEST_ID: &str = "a65e17ff21d2e983825a0da17bd403e794522b21a1ae4d4d8e8f1
 const OTHER_MANIFEST_ID: &str = "4a2af0928f0380e40cf40c9cf65f52f784cb53bc527576055cee64bc4453edc8";
 const OTHER_ID: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
-fn tar(files: &[(&str, u8, &str, &str)]) -> Vec<u8> {
+pub(in crate::cell::measurement) fn tar(files: &[(&str, u8, &str, &str)]) -> Vec<u8> {
     let mut tar = Vec::new();
     for (path, kind, contents, target) in files {
         let mut header = [0; 512];

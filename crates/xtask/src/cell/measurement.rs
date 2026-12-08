@@ -4,6 +4,7 @@
 //! Disposable install-isolation measurements. The ignored test is the entry point.
 
 mod evidence;
+mod first_push;
 mod host;
 mod host_tools;
 mod identity;

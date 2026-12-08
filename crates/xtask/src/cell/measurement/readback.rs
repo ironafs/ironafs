@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
+
+pub(super) mod save;
 
 const INVENTORY_LIMIT: usize = 100_000;
 const NAME_BYTES_LIMIT: usize = 16 << 20;
@@ -299,6 +301,15 @@ fn inventory(
     is_selected: impl Fn(&str, Option<u64>) -> bool,
     is_ancestor: Select,
 ) -> io::Result<Inventory> {
+    read_inventory(input, is_selected, is_ancestor, false)
+}
+
+fn read_inventory(
+    input: &mut dyn Read,
+    is_selected: impl Fn(&str, Option<u64>) -> bool,
+    is_ancestor: Select,
+    plain: bool,
+) -> io::Result<Inventory> {
     let mut read = input.take(STREAM_LIMIT + 1);
     let mut out = Inventory::default();
     let mut names = BTreeSet::new();
@@ -320,6 +331,9 @@ fn inventory(
             return Err(bad());
         }
         let (magic, kind, size) = tar_header(&header)?;
+        if plain && matches!(kind, b'1' | b'K' | b'L' | b'x') {
+            return Err(bad());
+        }
         if matches!(kind, b'K' | b'L' | b'x') {
             if size > 64 * 1024 {
                 return Err(bad());
@@ -334,6 +348,9 @@ fn inventory(
             return Err(bad());
         }
         let path = tar_path(&header, magic, ext.path.take())?;
+        if plain && kind != b'5' && (path == "." || path.ends_with('/')) {
+            return Err(bad());
+        }
         let path = archive_path(&path)?;
         name_bytes = name_bytes.checked_sub(path.len()).ok_or_else(bad)?;
         if !names.insert(path.to_owned()) {
@@ -401,13 +418,12 @@ fn stream<R: Run>(
     is_selected: impl Fn(&str, Option<u64>) -> bool + Send,
     is_ancestor: Select,
 ) -> Result<Inventory, Failure> {
-    let mut validated = None;
-    let ran = run.stream(step, |reader| {
-        validated = Some(inventory(reader, is_selected, is_ancestor)?);
-        Ok(())
-    })?;
-    crate::cell::runtime::require_success(step, &ran)?;
-    let value = validated.ok_or_else(|| missing(step.name))?;
+    let value = archive_stream(
+        run,
+        step,
+        |reader| inventory(reader, is_selected, is_ancestor),
+        false,
+    )?;
     run.note(
         "archive",
         format_args!(
@@ -423,6 +439,24 @@ fn stream<R: Run>(
         ),
     )?;
     Ok(value)
+}
+
+fn archive_stream<R: Run>(
+    run: &mut Trace<R>,
+    step: &Step,
+    read: impl FnOnce(&mut dyn Read) -> io::Result<Inventory> + Send,
+    clean_stderr: bool,
+) -> Result<Inventory, Failure> {
+    let mut validated = None;
+    let ran = run.stream(step, |reader| {
+        validated = Some(read(reader)?);
+        Ok(())
+    })?;
+    crate::cell::runtime::require_success(step, &ran)?;
+    if clean_stderr && !ran.stderr.is_empty() {
+        return Err(missing(step.name));
+    }
+    validated.ok_or_else(|| missing(step.name))
 }
 
 fn config_path(path: &str, id: &str) -> bool {
@@ -680,18 +714,20 @@ fn save_inventory<R: Run>(
     stream(
         run,
         &step,
-        |path, size| {
-            // The manifest blob can come before the index, among the layer blobs.
-            matches!(path, "manifest.json" | "oci-layout" | "index.json")
-                || config_path(path, id)
-                || (size.is_none_or(|size| size <= FILE_LIMIT)
-                    && path
-                        .strip_prefix(OCI_BLOBS)
-                        .and_then(Digest::parse_hex)
-                        .is_some())
-        },
+        |path, size| save_member(path, size, id),
         |_| false,
     )
+}
+
+fn save_member(path: &str, size: Option<u64>, id: &str) -> bool {
+    // The manifest blob can come before the index, among the layer blobs.
+    matches!(path, "manifest.json" | "oci-layout" | "index.json")
+        || config_path(path, id)
+        || (size.is_none_or(|size| size <= FILE_LIMIT)
+            && path
+                .strip_prefix(OCI_BLOBS)
+                .and_then(Digest::parse_hex)
+                .is_some())
 }
 
 fn measure_saved_identity<R: Run>(
