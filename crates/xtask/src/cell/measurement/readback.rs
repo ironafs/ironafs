@@ -301,13 +301,14 @@ fn inventory(
     is_selected: impl Fn(&str, Option<u64>) -> bool,
     is_ancestor: Select,
 ) -> io::Result<Inventory> {
-    read_inventory(input, is_selected, is_ancestor, false)
+    read_inventory(input, is_selected, is_ancestor, |_| false, false)
 }
 
 fn read_inventory(
     input: &mut dyn Read,
     is_selected: impl Fn(&str, Option<u64>) -> bool,
     is_ancestor: Select,
+    optional_directory: Select,
     plain: bool,
 ) -> io::Result<Inventory> {
     let mut read = input.take(STREAM_LIMIT + 1);
@@ -331,7 +332,12 @@ fn read_inventory(
             return Err(bad());
         }
         let (magic, kind, size) = tar_header(&header)?;
-        if plain && matches!(kind, b'1' | b'K' | b'L' | b'x') {
+        if kind == b'1' {
+            return Err(bad());
+        }
+        if plain
+            && (header.get(257..265) != Some(b"ustar\x0000") || !matches!(kind, 0 | b'0' | b'5'))
+        {
             return Err(bad());
         }
         if matches!(kind, b'K' | b'L' | b'x') {
@@ -344,7 +350,7 @@ fn read_inventory(
             pending = true;
             continue;
         }
-        if !matches!(kind, 0 | b'0'..=b'6') {
+        if !matches!(kind, 0 | b'0' | b'2' | b'5') {
             return Err(bad());
         }
         let path = tar_path(&header, magic, ext.path.take())?;
@@ -359,14 +365,8 @@ fn read_inventory(
         let size = ext.size.take().unwrap_or(size);
         let link = ext.link.take();
         pending = false;
-        if kind == b'1' {
-            let target = archive_path(
-                link.as_deref()
-                    .unwrap_or(field(header.get(157..257).ok_or_else(bad)?)?),
-            )?;
-            if is_selected(target, None) || is_ancestor(target) {
-                return Err(bad());
-            }
+        if optional_directory(path) && (kind != b'5' || size != 0) {
+            return Err(bad());
         }
         let keep = is_selected(path, Some(size));
         if keep || is_ancestor(path) {

@@ -46,7 +46,16 @@ pub(super) fn validate(value: &Value, arch: Arch) -> Field<()> {
             return Err("tool endpoint identity");
         }
     }
-    inventory(member(value, "apt_inputs")?, 1, 256, Scope::Apt)?;
+    let apt = inventory(member(value, "apt_inputs")?, 1, 256, Scope::Apt)?;
+    directory_ancestors(&lookups, &lookups, "lookup ancestor")?;
+    directory_ancestors(&apt, &apt, "APT input ancestor")?;
+    directory_ancestors(&apt, &lookups, "APT input ancestor")?;
+    directory_ancestors(&lookups, &apt, "APT input ancestor")?;
+    for (name, entry) in &apt {
+        if lookups.get(name).is_some_and(|lookup| lookup != entry) {
+            return Err("APT input identity");
+        }
+    }
     check_keyrings(member(value, "keyrings")?)?;
     let status = member(value, "status")?;
     fields(status, &["bytes", "sha256"])?;
@@ -141,21 +150,27 @@ fn inventory(
             return Err("duplicate inventory path");
         }
     }
-    if scope == Scope::Apt {
-        for name in found.keys() {
-            let mut current = *name;
-            while let Some((parent, _)) = current.rsplit_once('/') {
-                if found
-                    .get(parent)
-                    .is_some_and(|entry| *entry != Entry::Directory)
-                {
-                    return Err("APT input ancestor");
-                }
-                current = parent;
+    Ok(found)
+}
+
+fn directory_ancestors(
+    entries: &BTreeMap<&str, Entry<'_>>,
+    parents: &BTreeMap<&str, Entry<'_>>,
+    reason: &'static str,
+) -> Field<()> {
+    for name in entries.keys() {
+        let mut current = *name;
+        while let Some((parent, _)) = current.rsplit_once('/') {
+            if parents
+                .get(parent)
+                .is_some_and(|entry| *entry != Entry::Directory)
+            {
+                return Err(reason);
             }
+            current = parent;
         }
     }
-    Ok(found)
+    Ok(())
 }
 
 fn target_within_root(name: &str, target: &str) -> bool {
@@ -248,7 +263,10 @@ fn check_pending(value: &Value) -> Field<()> {
         let unincorp = name == "var/lib/dpkg/triggers/Unincorp";
         if unincorp {
             fields(row, &["path", "kind", "bytes", "sha256"])?;
-            digest(member(row, "sha256")?)?;
+            let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+            if Some(digest(member(row, "sha256")?)?) != Digest::parse_hex(empty) {
+                return Err("pending digest");
+            }
         } else {
             fields(row, &["path", "kind", "bytes"])?;
         }

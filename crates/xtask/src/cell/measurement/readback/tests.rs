@@ -393,3 +393,15 @@ fn image_save_refuses_a_manifest_id_with_a_mismatched_config_digest() {
             .any(|line| line.starts_with("command=\"hash offline base config\""))
     );
 }
+
+#[test]
+fn export_refuses_a_hard_link_between_unselected_paths() {
+    let keys = [
+        ("unselected-source", b'1', "", "unselected-target"),
+        ("unselected-target", b'0', "data", ""),
+    ];
+    assert_eq!(
+        export_fixture(&keys).err().map(|err| err.kind()),
+        Some(ErrorKind::InvalidData)
+    );
+}

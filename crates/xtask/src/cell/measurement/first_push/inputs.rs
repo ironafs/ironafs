@@ -24,6 +24,7 @@ pub(in crate::cell::measurement) struct Inputs {
     pub(super) digest: Digest,
     pub(super) pins_digest: Digest,
     pub(super) image_index: Digest,
+    pub(super) closure: Closure,
     images: BTreeMap<Arch, Image>,
     venues: BTreeMap<String, Venue>,
 }
@@ -121,13 +122,14 @@ pub(in crate::cell::measurement) fn load(
         return Err("image index association");
     }
     check_snapshot(member(&value, "snapshot")?, &pinned.snapshot)?;
-    check_closure(member(&value, "closure_packet")?)?;
+    let closure = check_closure(member(&value, "closure_packet")?)?;
     let images = images(member(&value, "images")?, &pinned.image)?;
     let venues = venues(member(&value, "venues")?, &images)?;
     Ok(Inputs {
         digest: expected,
         pins_digest,
         image_index,
+        closure,
         images,
         venues,
     })
@@ -251,15 +253,21 @@ fn check_snapshot(snapshot: &Value, pin: &definition::Snapshot) -> Field<()> {
     Ok(())
 }
 
-fn check_closure(closure: &Value) -> Field<()> {
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(super) struct Closure {
+    pub(super) status: &'static str,
+    pub(super) digest: Option<Digest>,
+}
+
+fn check_closure(closure: &Value) -> Field<Closure> {
     fields(closure, &["status", "sha256"])?;
-    match (
-        string(closure, "status")?,
-        optional_digest(member(closure, "sha256")?)?,
-    ) {
-        ("pending", _) | ("ready", Some(_)) => Ok(()),
-        _ => Err("closure record"),
-    }
+    let digest = optional_digest(member(closure, "sha256")?)?;
+    let status = match (string(closure, "status")?, digest) {
+        ("pending", _) => "pending",
+        ("ready", Some(_)) => "ready",
+        _ => return Err("closure record"),
+    };
+    Ok(Closure { status, digest })
 }
 
 fn images(value: &Value, pins: &definition::ImagePin) -> Field<BTreeMap<Arch, Image>> {
@@ -422,7 +430,7 @@ fn venue(entry: &Value, arch: Arch) -> Field<Venue> {
     })
 }
 
-fn safe_text(value: &str, min: usize, max: usize) -> bool {
+pub(super) fn safe_text(value: &str, min: usize, max: usize) -> bool {
     (min..=max).contains(&value.len()) && !value.chars().any(char::is_control)
 }
 

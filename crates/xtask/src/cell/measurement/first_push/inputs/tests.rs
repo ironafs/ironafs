@@ -215,3 +215,228 @@ fn manifest_distinguishes_unavailable_hash_from_bad_digest() {
         "pins length"
     );
 }
+
+#[test]
+fn manifest_select_refuses_unknown_venue_and_wrong_native_platform() {
+    let inputs = load(MANIFEST.as_bytes(), hash(MANIFEST.as_bytes()), PINS, |b| {
+        Ok(hash(b))
+    })
+    .unwrap();
+    assert_eq!(
+        inputs.select("unknown", Arch::Amd64).unwrap_err(),
+        "venue name"
+    );
+    assert_eq!(
+        inputs.select("ubuntu-24.04", Arch::Arm64).unwrap_err(),
+        "venue platform"
+    );
+}
+
+#[test]
+fn manifest_closure_binds_ready_and_pending_records() {
+    let digest = hash(b"synthetic closure");
+    for status in ["pending", "ready"] {
+        let ready = format!(r#"{{"status":"{status}","sha256":"{digest}"}}"#);
+        assert!(check_closure(&identity::unique_json(&ready).unwrap()).is_ok());
+    }
+    assert!(
+        check_closure(&identity::unique_json(r#"{"status":"pending","sha256":null}"#).unwrap())
+            .is_ok()
+    );
+    for (record, error) in [
+        (r#"{"status":"ready","sha256":null}"#, "closure record"),
+        (r#"{"status":"reviewed","sha256":null}"#, "closure record"),
+        (
+            r#"{"status":"pending","sha256":"wrong"}"#,
+            "manifest digest format",
+        ),
+        (r#"{"status":"pending"}"#, "manifest fields"),
+        (
+            r#"{"status":"pending","sha256":null,"extra":true}"#,
+            "manifest fields",
+        ),
+    ] {
+        assert_eq!(
+            check_closure(&identity::unique_json(record).unwrap()).unwrap_err(),
+            error
+        );
+    }
+}
+
+fn fixture_array(key: &str) -> Vec<Value> {
+    let Value::Object(entries) = identity::unique_json(MANIFEST).unwrap() else {
+        panic!("fixture object");
+    };
+    let (_, Value::Array(items)) = entries.into_iter().find(|(name, _)| name == key).unwrap()
+    else {
+        panic!("fixture array");
+    };
+    items
+}
+
+#[test]
+fn manifest_refuses_wrong_counts_and_duplicate_record_keys() {
+    let pins = definition::parse(std::str::from_utf8(PINS).unwrap()).unwrap();
+    let manifest_images = images(&Value::Array(fixture_array("images")), &pins.image).unwrap();
+    let mut image_rows = fixture_array("images");
+    let mut venue_rows = fixture_array("venues");
+    image_rows.pop();
+    venue_rows.pop();
+    assert_eq!(
+        images(&Value::Array(image_rows), &pins.image).unwrap_err(),
+        "image count"
+    );
+    assert_eq!(
+        venues(&Value::Array(venue_rows), &manifest_images).unwrap_err(),
+        "venue count"
+    );
+    let image = || fixture_array("images").remove(0);
+    let mut extra_images = fixture_array("images");
+    extra_images.push(image());
+    let mut extra_venues = fixture_array("venues");
+    extra_venues.push(fixture_array("venues").remove(0));
+    assert_eq!(
+        images(&Value::Array(extra_images), &pins.image).unwrap_err(),
+        "image count"
+    );
+    assert_eq!(
+        venues(&Value::Array(extra_venues), &manifest_images).unwrap_err(),
+        "venue count"
+    );
+    let mut venue_rows = fixture_array("venues");
+    *venue_rows.last_mut().unwrap() = fixture_array("venues").remove(0);
+    assert_eq!(
+        images(&Value::Array(vec![image(), image()]), &pins.image).unwrap_err(),
+        "duplicate image platform"
+    );
+    assert_eq!(
+        venues(&Value::Array(venue_rows), &manifest_images).unwrap_err(),
+        "duplicate venue"
+    );
+}
+
+#[test]
+fn manifest_refuses_bad_identity_values() {
+    let wrong = hash(b"wrong digest");
+    for (field, error) in [
+        ("image_index_digest", "image index association"),
+        ("platform_manifest_digest", "venue pin association"),
+    ] {
+        let needle = format!("\"{field}\":\"");
+        let (_, suffix) = MANIFEST.split_once(&needle).unwrap();
+        let (old, _) = suffix.split_once('"').unwrap();
+        refuse_altered(&[(
+            &format!("{needle}{old}\""),
+            &format!("{needle}{wrong}\""),
+            error,
+        )]);
+    }
+    refuse_altered(&[
+        (
+            r#""config_bytes":103"#,
+            r#""config_bytes":0"#,
+            "config length",
+        ),
+        (
+            r#""config_bytes":103"#,
+            r#""config_bytes":16777217"#,
+            "config length",
+        ),
+        (
+            r#""platform":"linux/amd64""#,
+            r#""platform":"linux/i386""#,
+            "platform",
+        ),
+        (
+            &hash(PINS).to_string(),
+            &hash(PINS).to_string().to_uppercase(),
+            "manifest digest format",
+        ),
+    ]);
+}
+
+#[test]
+fn manifest_refuses_malformed_pins_after_exact_hash() {
+    for (pins, expected) in [
+        (b"\xff".as_slice(), "pins UTF-8"),
+        (b"unexpected pin line\n", "pin definition"),
+    ] {
+        let fixture = MANIFEST.replace(&hash(PINS).to_string(), &hash(pins).to_string());
+        assert_eq!(
+            load(fixture.as_bytes(), hash(fixture.as_bytes()), pins, |b| Ok(
+                hash(b)
+            ))
+            .unwrap_err(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn manifest_refuses_bad_venue_selectors_and_report_mode() {
+    refuse_altered(&[
+        (r#""kind":"docker""#, r#""kind":"podman""#, "venue rule"),
+        (
+            "oci-single-with-docker-manifest-ustar",
+            "different-save",
+            "venue rule",
+        ),
+        ("allow-omitted", "any-platform", "descriptor platform rule"),
+        (r#""mode":"base""#, r#""mode":"report""#, "venue mode"),
+        (r#""shape":"pairs""#, r#""shape":"null""#, "store selector"),
+        (
+            r#""key":"driver-type""#,
+            r#""key":"other""#,
+            "store selector",
+        ),
+        (r#""value":null"#, r#""value":4"#, "store selector"),
+        (r#""value":null"#, r#""value":"""#, "store selector"),
+        (
+            r#""client_version":"28.0.4""#,
+            r#""client_version":"?""#,
+            "store selector",
+        ),
+        (
+            r#""server_version":"28.0.4""#,
+            r#""server_version":"?""#,
+            "store selector",
+        ),
+        (
+            r#""driver":"overlay2""#,
+            r#""driver":"overlay+2""#,
+            "store selector",
+        ),
+    ]);
+}
+
+#[test]
+fn manifest_refuses_conflicting_ancestors_and_nonempty_digest_for_empty_pending_file() {
+    let lookups = r#""lookups":[{"path":"usr","kind":"directory"}]"#;
+    refuse_altered(&[
+        (
+            lookups,
+            r#""lookups":[{"path":"etc/apt","kind":"symlink","target":"other"}]"#,
+            "APT input ancestor",
+        ),
+        (
+            lookups,
+            r#""lookups":[{"path":"usr","kind":"absent"},{"path":"usr/bin","kind":"directory"}]"#,
+            "lookup ancestor",
+        ),
+        (
+            lookups,
+            r#""lookups":[{"path":"etc/apt/apt.conf","kind":"directory"}]"#,
+            "APT input identity",
+        ),
+        (
+            lookups,
+            r#""lookups":[{"path":"etc/apt/apt.conf/child","kind":"absent"}]"#,
+            "APT input ancestor",
+        ),
+        (
+            &hash(b"").to_string(),
+            &hash(b"different").to_string(),
+            "pending digest",
+        ),
+    ]);
+}

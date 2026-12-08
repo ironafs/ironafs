@@ -493,3 +493,498 @@ fn identity_refuses_save_only_descriptor_drift_and_cleans() {
     );
     assert_eq!(steps.last().unwrap().name, "remove image");
 }
+
+fn scratch(name: &str) -> (PathBuf, RunDir) {
+    let path =
+        std::env::temp_dir().join(format!("ironafs-first-push-{name}-{}", std::process::id()));
+    state::private_dir_builder().create(&path).unwrap();
+    let dir = RunDir::create(&path, "replay".to_owned()).unwrap();
+    (path, dir)
+}
+
+#[test]
+fn identity_invalid_input_never_reaches_engine_and_records_its_verdict() {
+    for (name, expected, pins, venue, native, error, status) in [
+        (
+            "bad-manifest",
+            Digest([0; 32]),
+            PINS,
+            "ubuntu-24.04",
+            Arch::Amd64,
+            "manifest digest",
+            "mismatch",
+        ),
+        (
+            "bad-pins",
+            hash(MANIFEST.as_bytes()),
+            b"wrong".as_slice(),
+            "ubuntu-24.04",
+            Arch::Amd64,
+            "pins digest",
+            "mismatch",
+        ),
+        (
+            "bad-venue",
+            hash(MANIFEST.as_bytes()),
+            PINS,
+            "unapproved",
+            Arch::Amd64,
+            "venue name",
+            "verified",
+        ),
+        (
+            "bad-arch",
+            hash(MANIFEST.as_bytes()),
+            PINS,
+            "ubuntu-24.04",
+            Arch::Arm64,
+            "venue platform",
+            "verified",
+        ),
+    ] {
+        let ((result, steps, removed), frame) =
+            trace_evidence(name, Engine::Docker, FakeRun::default(), |trace| {
+                let (path, dir) = scratch(name);
+                let request = Request {
+                    manifest: MANIFEST.as_bytes(),
+                    expected,
+                    pins,
+                    venue,
+                    native,
+                };
+                let result = measure(
+                    trace,
+                    &dir,
+                    &request,
+                    |b| Ok(hash(b)),
+                    || Ok(hash(b"abc")),
+                    no_launch,
+                );
+                let removed = !dir.root.exists();
+                fs::remove_dir_all(path).unwrap();
+                (result, trace.run.steps.clone(), removed)
+            });
+        assert_eq!(result, Err(Refusal::Reject(error)), "{name}");
+        assert_eq!(steps, []);
+        assert!(removed);
+        assert!(
+            frame.contains(&format!("input_manifest_check={status}\n")),
+            "{name}\n{frame}"
+        );
+        let closure_status = if status == "verified" {
+            "pending"
+        } else {
+            "not_checked"
+        };
+        assert!(frame.contains(&format!("closure_packet_status={closure_status}\n")));
+    }
+}
+
+#[test]
+fn identity_malformed_host_control_rejects_before_manifest_or_engine() {
+    let (result, frame, steps) = replay(
+        "malformed-host",
+        FakeRun::strict(),
+        MANIFEST,
+        || Err("malformed"),
+        no_launch,
+    );
+    assert_eq!(result, Err(Refusal::Reject("host hash control")));
+    assert_eq!(steps, []);
+    assert!(frame.contains("input_manifest_check=not_checked\n"));
+    assert!(frame.contains("closure_packet_status=not_checked\n"));
+    assert!(frame.contains("closure_packet_sha256=not_checked\n"));
+}
+
+#[test]
+fn identity_cleanup_failure_withholds_a_successful_verified_view() {
+    let mut run = store();
+    clean_saves(&mut run);
+    run.script("create verified stopped view", ok(CONTAINER.as_bytes()));
+    run.script("inspect verified stopped view", ok(view_json().as_bytes()));
+    run.script("remove container", failed(1, b"failed to remove"));
+    run.script_ok(&["remove image"]);
+    let ((result, retained), frame) =
+        trace_evidence("failed-cleanup", Engine::Docker, run, |trace| {
+            let (path, dir) = scratch("failed-cleanup");
+            let manifest = manifest_for_base();
+            let request = Request {
+                manifest: manifest.as_bytes(),
+                expected: hash(manifest.as_bytes()),
+                pins: PINS,
+                venue: "ubuntu-24.04",
+                native: Arch::Amd64,
+            };
+            let result = measure(
+                trace,
+                &dir,
+                &request,
+                |b| Ok(hash(b)),
+                || Ok(hash(b"abc")),
+                |run, dir, state, image| image.create_stopped(run, dir, state),
+            );
+            let retained = fs::read_to_string(dir.root.join("state.txt")).unwrap();
+            fs::remove_dir_all(path).unwrap();
+            (result, retained)
+        });
+    assert_eq!(result, Err(Refusal::Missing("identity cleanup")));
+    assert!(retained.contains("first-base-view"));
+    assert!(!retained.contains(PLATFORM));
+    assert!(frame.contains("identity_cleanup=missing\n"));
+}
+
+fn view_json() -> String {
+    format!(
+        r#"{{"Image":"sha256:{}","Id":"{CONTAINER}","State":{{"Status":"created","Running":false}},"NetworkMode":"none","Mounts":[],"Binds":null,"Tmpfs":{{}}}}"#,
+        config_id()
+    )
+}
+
+#[test]
+fn identity_stopped_view_refuses_wrong_id_state_network_binds_and_tmpfs() {
+    let valid = view_json();
+    for (name, before, after, reason) in [
+        ("view-id", CONTAINER, PLATFORM, "container ID"),
+        (
+            "view-status",
+            r#""Status":"created""#,
+            r#""Status":"running""#,
+            "container isolation",
+        ),
+        (
+            "view-running",
+            r#""Running":false"#,
+            r#""Running":true"#,
+            "container isolation",
+        ),
+        (
+            "view-network",
+            r#""NetworkMode":"none""#,
+            r#""NetworkMode":"bridge""#,
+            "container isolation",
+        ),
+        (
+            "view-binds",
+            r#""Binds":null"#,
+            r#""Binds":["/x:/x"]"#,
+            "container isolation",
+        ),
+        (
+            "view-tmpfs",
+            r#""Tmpfs":{}"#,
+            r#""Tmpfs":{"/scratch":""}"#,
+            "container isolation",
+        ),
+    ] {
+        let mut run = store();
+        clean_saves(&mut run);
+        run.script("create verified stopped view", ok(CONTAINER.as_bytes()));
+        run.script(
+            "inspect verified stopped view",
+            ok(valid.replacen(before, after, 1).as_bytes()),
+        );
+        run.script_ok(&["remove container", "remove image"]);
+        let (result, _, steps) = replay(
+            name,
+            run,
+            &manifest_for_base(),
+            || Ok(hash(b"abc")),
+            |run, dir, state, image| image.create_stopped(run, dir, state),
+        );
+        assert_eq!(result, Err(Refusal::Reject(reason)), "{name}");
+        assert_eq!(steps.last().unwrap().name, "remove image");
+    }
+}
+
+#[test]
+fn identity_stopped_view_refuses_malformed_create_response() {
+    let mut run = store();
+    clean_saves(&mut run);
+    run.script("create verified stopped view", ok(b"not a container ID"));
+    run.script_ok(&["remove container", "remove image"]);
+    let (result, _, steps) = replay(
+        "view-create-output",
+        run,
+        &manifest_for_base(),
+        || Ok(hash(b"abc")),
+        |run, dir, state, image| image.create_stopped(run, dir, state),
+    );
+    assert_eq!(result, Err(Refusal::Reject("container ID")));
+    assert!(
+        steps
+            .iter()
+            .all(|step| step.name != "inspect verified stopped view")
+    );
+}
+
+fn inspect_case(text: &str) -> Checked<()> {
+    let inputs = inputs::load(MANIFEST.as_bytes(), hash(MANIFEST.as_bytes()), PINS, |b| {
+        Ok(hash(b))
+    })
+    .unwrap();
+    let (_, image) = inputs.select("ubuntu-24.04", Arch::Amd64).unwrap();
+    let mut run = FakeRun::strict();
+    run.script("inspect image for identity", ok(text.as_bytes()));
+    super::inspect_image(
+        &mut run,
+        &format!("{REPOSITORY}@sha256:{PLATFORM}"),
+        &format!("sha256:{}", config_id()),
+        image,
+    )
+}
+
+#[test]
+fn identity_inspect_requires_platform_projected_config_and_matching_digest() {
+    let valid = String::from_utf8(inspect_image("debian").stdout).unwrap();
+    for (before, after, error) in [
+        (r#""Os":"linux""#, r#""Os":"windows""#, "image platform"),
+        (
+            r#""Architecture":"amd64""#,
+            r#""Architecture":"arm64""#,
+            "image platform",
+        ),
+        (r#""Cmd":["bash"]"#, r#""Cmd":["dash"]"#, "inspect config"),
+        (PLATFORM, CONTAINER, "repository association"),
+    ] {
+        assert_eq!(
+            inspect_case(&valid.replacen(before, after, 1)),
+            Err(Refusal::Reject(error)),
+            "{after}"
+        );
+    }
+}
+
+#[test]
+fn identity_inspect_parses_every_repository_and_digest() {
+    let valid = String::from_utf8(inspect_image("debian").stdout).unwrap();
+    let expected = format!("sha256:{PLATFORM}");
+    let raw = [
+        String::new(),
+        "not-a-digest".to_owned(),
+        format!("sha512:{PLATFORM}"),
+        format!("sha256:{}", PLATFORM.to_uppercase()),
+        format!("sha256:{PLATFORM}0"),
+        format!("sha256:{}", PLATFORM.strip_suffix('9').unwrap()),
+    ];
+    for digest in raw {
+        let fixture = valid.replacen(
+            r#""RepoDigests":["#,
+            &format!(r#""RepoDigests":["registry.invalid/team/image@{digest}","#),
+            1,
+        );
+        assert_eq!(
+            inspect_case(&fixture),
+            Err(Refusal::Reject("repository digest list")),
+            "{digest}"
+        );
+    }
+    for repo in [
+        "registry.invalid:0443/team/image",
+        "registry_bad.invalid/team/image",
+        "team/image___test",
+        "team/image._-test",
+    ] {
+        let fixture = valid.replacen(
+            r#""RepoDigests":["#,
+            &format!(r#""RepoDigests":["{repo}@{expected}","#),
+            1,
+        );
+        assert_eq!(
+            inspect_case(&fixture),
+            Err(Refusal::Reject("repository digest list")),
+            "{repo}"
+        );
+    }
+}
+
+#[test]
+fn identity_manifest_id_mode_uses_the_manifest_for_both_saves() {
+    let (saved, bytes) = archive(CONFIG);
+    let pins = std::str::from_utf8(PINS)
+        .unwrap()
+        .replace(PLATFORM, &saved.to_string());
+    let manifest = MANIFEST
+        .replace(PLATFORM, &saved.to_string())
+        .replace(&hash(PINS).to_string(), &hash(pins.as_bytes()).to_string());
+    let mut run = FakeRun::strict();
+    run.script(
+        "check engine versions",
+        ok(br#"{"Client":"29.4.2","Server":"29.4.2"}"#),
+    );
+    run.script("check engine store", ok(br#"{"Driver":"overlayfs","DriverStatus":[["driver-type","io.containerd.snapshotter.v1"]]}"#));
+    run.script("check cold presence", no_such_image());
+    run.script_ok(&["pull image"]);
+    let inspect = String::from_utf8(inspect_image("debian").stdout)
+        .unwrap()
+        .replace(PLATFORM, &saved.to_string())
+        .replace(&config_id().to_string(), &saved.to_string());
+    run.script("inspect image for identity", ok(inspect.as_bytes()));
+    run.script("save cold image", ok(&bytes));
+    run.script("inspect image for identity", ok(inspect.as_bytes()));
+    run.script("save warm image", ok(&bytes));
+    run.script_ok(&["remove image"]);
+    let (result, frame) = trace_evidence("manifest-mode", Engine::Docker, run, |trace| {
+        let (path, dir) = scratch("manifest-mode");
+        let request = Request {
+            manifest: manifest.as_bytes(),
+            expected: hash(manifest.as_bytes()),
+            pins: pins.as_bytes(),
+            venue: "ubuntu-26.04",
+            native: Arch::Amd64,
+        };
+        let result = measure(
+            trace,
+            &dir,
+            &request,
+            |b| Ok(hash(b)),
+            || Ok(hash(b"abc")),
+            |_, _, _, image| Ok(image.0),
+        );
+        fs::remove_dir_all(path).unwrap();
+        result
+    });
+    let id = format!("sha256:{saved}");
+    assert_eq!(result, Ok(Some(id.clone())));
+    assert_eq!(
+        frame
+            .matches(&format!("\"image\", \"save\", \"{id}\""))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn identity_store_refuses_non_docker_and_mismatched_selector_fields() {
+    let inputs = inputs::load(MANIFEST.as_bytes(), hash(MANIFEST.as_bytes()), PINS, |b| {
+        Ok(hash(b))
+    })
+    .unwrap();
+    let (venue, _) = inputs.select("ubuntu-24.04", Arch::Amd64).unwrap();
+    let versions = r#"{"Client":"28.0.4","Server":"28.0.4"}"#;
+    let info = r#"{"Driver":"overlay2","DriverStatus":[]}"#;
+    let extra = r#"{"Driver":"overlay2","DriverStatus":[["driver-type","different"]]}"#;
+    for (name, engine, version, details, expected) in [
+        (
+            "store-kind",
+            Engine::Podman,
+            versions.to_owned(),
+            info,
+            Refusal::Missing("store selector"),
+        ),
+        (
+            "store-client",
+            Engine::Docker,
+            versions.replacen("28.0.4", "28.1.0", 1),
+            info,
+            Refusal::Missing("store selector"),
+        ),
+        (
+            "store-server",
+            Engine::Docker,
+            r#"{"Client":"28.0.4","Server":"28.1.0"}"#.to_owned(),
+            info,
+            Refusal::Missing("store selector"),
+        ),
+        (
+            "store-version-token",
+            Engine::Docker,
+            versions.replacen("28.0.4", ".", 1),
+            info,
+            Refusal::Reject("engine version"),
+        ),
+        (
+            "store-driver-token",
+            Engine::Docker,
+            versions.to_owned(),
+            r#"{"Driver":"overlay+2","DriverStatus":[]}"#,
+            Refusal::Reject("engine driver"),
+        ),
+        (
+            "store-driver",
+            Engine::Docker,
+            versions.to_owned(),
+            r#"{"Driver":"different","DriverStatus":[]}"#,
+            Refusal::Missing("store selector"),
+        ),
+        (
+            "store-discriminator",
+            Engine::Docker,
+            versions.to_owned(),
+            extra,
+            Refusal::Missing("store selector"),
+        ),
+    ] {
+        let mut run = FakeRun::strict();
+        run.script("check engine versions", ok(version.as_bytes()));
+        run.script("check engine store", ok(details.as_bytes()));
+        let (result, _) = trace_evidence(name, engine, run, |trace| check_store(trace, venue));
+        assert_eq!(result, Err(expected), "{name}");
+    }
+}
+
+#[test]
+fn identity_store_refuses_driver_status_outside_bounds() {
+    let inputs = inputs::load(MANIFEST.as_bytes(), hash(MANIFEST.as_bytes()), PINS, |b| {
+        Ok(hash(b))
+    })
+    .unwrap();
+    let (venue, _) = inputs.select("ubuntu-24.04", Arch::Amd64).unwrap();
+    let pairs = (0..65)
+        .map(|n| format!(r#"["item{n}","value"]"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    for (name, pairs) in [
+        ("store-too-many", pairs),
+        (
+            "store-key-length",
+            format!(r#"["{}","value"]"#, "a".repeat(129)),
+        ),
+        (
+            "store-value-length",
+            format!(r#"["key","{}"]"#, "a".repeat(257)),
+        ),
+        ("store-key-control", r#"["bad\u0000","value"]"#.to_owned()),
+        ("store-value-control", r#"["key","bad\u0000"]"#.to_owned()),
+    ] {
+        let mut run = FakeRun::strict();
+        run.script(
+            "check engine versions",
+            ok(br#"{"Client":"28.0.4","Server":"28.0.4"}"#),
+        );
+        run.script(
+            "check engine store",
+            ok(format!(r#"{{"Driver":"overlay2","DriverStatus":[{pairs}]}}"#).as_bytes()),
+        );
+        let (result, _) =
+            trace_evidence(name, Engine::Docker, run, |trace| check_store(trace, venue));
+        assert_eq!(result, Err(Refusal::Reject("store status")), "{name}");
+    }
+}
+
+#[test]
+fn identity_store_records_present_absent_string_distinctly() {
+    let fixture = MANIFEST.replacen(
+        r#""key":"driver-type","value":null"#,
+        r#""key":"driver-type","value":"absent""#,
+        1,
+    );
+    let inputs = inputs::load(fixture.as_bytes(), hash(fixture.as_bytes()), PINS, |b| {
+        Ok(hash(b))
+    })
+    .unwrap();
+    let (venue, _) = inputs.select("ubuntu-24.04", Arch::Amd64).unwrap();
+    let mut run = FakeRun::strict();
+    run.script(
+        "check engine versions",
+        ok(br#"{"Client":"28.0.4","Server":"28.0.4"}"#),
+    );
+    run.script(
+        "check engine store",
+        ok(br#"{"Driver":"overlay2","DriverStatus":[["driver-type","absent"]]}"#),
+    );
+    let (result, frame) = trace_evidence("store-present-absent", Engine::Docker, run, |trace| {
+        check_store(trace, venue)
+    });
+    assert_eq!(result, Ok(()));
+    assert!(frame.contains("engine_store_discriminator=present absent\n"));
+}

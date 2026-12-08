@@ -114,7 +114,10 @@ fn measure<R: Run, T>(
     use_image: impl FnOnce(&mut Trace<R>, &RunDir, &mut State<files::Disk>, VerifiedImage) -> Checked<T>,
 ) -> Checked<Option<T>> {
     let mut state = State::with_staging(files::Disk);
+    let mut manifest_check = "not_checked";
+    let mut closure = None;
     let result = (|| {
+        note(run, "measurement_mode", "first_push")?;
         note(run, "input_manifest_sha256", request.expected)?;
         match host_tools::hash_controls(&mut run.output, &hash, inherited)
             .map_err(|_| Refusal::Missing("identity evidence"))?
@@ -125,16 +128,22 @@ fn measure<R: Run, T>(
         }
         let inputs = inputs::load(request.manifest, request.expected, request.pins, &hash)
             .map_err(|error| {
-                if error == "input hash unavailable" {
+                manifest_check = match error {
+                    "input hash unavailable" => "unavailable",
+                    "manifest digest" | "pins digest" => "mismatch",
+                    _ => "invalid",
+                };
+                if manifest_check == "unavailable" {
                     Refusal::Missing(error)
                 } else {
                     Refusal::Reject(error)
                 }
             })?;
+        manifest_check = "verified";
+        closure = Some(inputs.closure);
         let (venue, image) = inputs
             .select(request.venue, request.native)
             .map_err(Refusal::Reject)?;
-        note(run, "input_manifest_check", "verified")?;
         note(run, "original_pin_digest", inputs.pins_digest)?;
         note(run, "pinned_index_digest", inputs.image_index)?;
         let verified = verify_image(run, dir, &mut state, venue, image, &hash)?;
@@ -150,6 +159,20 @@ fn measure<R: Run, T>(
         "identity_cleanup",
         if cleanup.is_ok() { "pass" } else { "missing" },
     );
+    note(run, "input_manifest_check", manifest_check)?;
+    let (status, digest) = closure.map_or_else(
+        || ("not_checked", "not_checked".to_owned()),
+        |closure| {
+            (
+                closure.status,
+                closure
+                    .digest
+                    .map_or_else(|| "none".to_owned(), |d| d.to_string()),
+            )
+        },
+    );
+    note(run, "closure_packet_status", status)?;
+    note(run, "closure_packet_sha256", digest)?;
     if let Err(refusal) = &result {
         note(
             run,
@@ -232,10 +255,7 @@ fn check_store(run: &mut Trace<impl Run>, venue: &Venue) -> Checked<()> {
     };
     if status.len() > 64
         || status.iter().any(|[key, value]| {
-            key.len() > 128
-                || value.len() > 256
-                || key.chars().any(char::is_control)
-                || value.chars().any(char::is_control)
+            !inputs::safe_text(key, 1, 128) || !inputs::safe_text(value, 0, 256)
         })
     {
         return Err(Refusal::Reject("store status"));
@@ -260,7 +280,7 @@ fn check_store(run: &mut Trace<impl Run>, venue: &Venue) -> Checked<()> {
     note(
         run,
         "engine_store_discriminator",
-        discriminator.unwrap_or("absent"),
+        discriminator.map_or_else(|| "absent".to_owned(), |value| format!("present {value}")),
     )
 }
 
@@ -403,25 +423,65 @@ fn inspect_image(run: &mut impl Run, reference: &str, id: &str, image: &Image) -
 }
 
 fn repository_name(repo: &str) -> bool {
-    fn component(value: &str) -> bool {
-        let alphanumeric = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-        value.bytes().next().is_some_and(alphanumeric)
-            && value.bytes().next_back().is_some_and(alphanumeric)
-            && !value.contains("..")
-            && value
-                .bytes()
-                .all(|b| alphanumeric(b) || b"._-".contains(&b))
-    }
     if repo.len() > 255 {
         return false;
     }
-    if let Some((authority, path)) = repo.split_once('/')
-        && let Some((host, port)) = authority.split_once(':')
-    {
-        return component(host)
-            && port.parse::<u16>().is_ok_and(|port| port != 0)
-            && port.bytes().all(|b| b.is_ascii_digit())
-            && path.split('/').all(component);
+    let Some((first, rest)) = repo.split_once('/') else {
+        return repository_component(repo);
+    };
+    if first.contains(['.', ':']) || first == "localhost" {
+        return registry(first) && rest.split('/').all(repository_component);
     }
-    repo.split('/').all(component)
+    repo.split('/').all(repository_component)
+}
+
+fn registry(authority: &str) -> bool {
+    let host = if let Some((host, port)) = authority.split_once(':') {
+        if port.starts_with('0')
+            || !port.bytes().all(|b| b.is_ascii_digit())
+            || port.parse::<u16>().is_err()
+        {
+            return false;
+        }
+        host
+    } else {
+        authority
+    };
+    host.split('.').all(|label| {
+        label.bytes().next().is_some_and(repository_alphanumeric)
+            && label
+                .bytes()
+                .next_back()
+                .is_some_and(repository_alphanumeric)
+            && label
+                .bytes()
+                .all(|b| repository_alphanumeric(b) || b == b'-')
+    })
+}
+
+fn repository_alphanumeric(byte: u8) -> bool {
+    byte.is_ascii_lowercase() || byte.is_ascii_digit()
+}
+
+fn repository_component(mut text: &str) -> bool {
+    loop {
+        let word =
+            text.trim_start_matches(|ch: char| ch.is_ascii_lowercase() || ch.is_ascii_digit());
+        if word.len() == text.len() {
+            return false;
+        }
+        if word.is_empty() {
+            return true;
+        }
+        text = if let Some(rest) = word
+            .strip_prefix("__")
+            .or_else(|| word.strip_prefix(['.', '_']))
+        {
+            rest
+        } else if word.starts_with('-') {
+            word.trim_start_matches('-')
+        } else {
+            return false;
+        };
+    }
 }

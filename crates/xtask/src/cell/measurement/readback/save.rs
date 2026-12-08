@@ -37,11 +37,9 @@ pub(in crate::cell::measurement) fn checked_save<R: Run>(
         |reader| {
             read_inventory(
                 reader,
-                |path, size| {
-                    (size.is_some() && matches!(path, "blobs" | "blobs/sha256"))
-                        || save_member(path, size, &config_id)
-                },
+                |path, size| save_member(path, size, &config_id),
                 |_| false,
+                |path| matches!(path, "blobs" | "blobs/sha256"),
                 true,
             )
             .inspect_err(|error| parse_error = Some(error.kind()))
@@ -62,12 +60,6 @@ fn check_saved_archive(
     hash: &impl Fn(&[u8]) -> identity::Field<Digest>,
 ) -> Result<Digest, Refusal> {
     let entries = &archive.entries;
-    if ["blobs", "blobs/sha256"]
-        .into_iter()
-        .any(|path| entries.get(path).is_some_and(|entry| entry.kind != b'5'))
-    {
-        return Err(Refusal::Reject("save blob ancestor"));
-    }
     let layout = saved_json(entries, "oci-layout", "save layout")?;
     if identity::string(&layout, "imageLayoutVersion") != Ok("1.0.0") {
         return Err(Refusal::Reject("save layout"));
@@ -78,7 +70,7 @@ fn check_saved_archive(
     }
     let descriptor =
         identity::saved_descriptor(&index).map_err(|_| Refusal::Reject("save descriptor"))?;
-    if !media_type(descriptor, OCI_MANIFEST) {
+    if identity::string(descriptor, "mediaType") != Ok(OCI_MANIFEST) {
         return Err(Refusal::Reject("save descriptor"));
     }
     if descriptor.get("platform").is_some() {
