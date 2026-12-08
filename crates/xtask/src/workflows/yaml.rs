@@ -96,10 +96,16 @@ pub(super) fn parse(text: &str) -> Result<Node, ParseError> {
 /// Reads one indentation-delimited mapping. Only the install step can
 /// carry an anchor. Its two later aliases expand to independent step nodes.
 pub(super) fn read(text: &str) -> Result<Document, ParseError> {
-    if text.len() > MAX_BYTES || !supported_characters(text) {
+    if text.len() > MAX_BYTES {
         return Err(ParseError {
             line: 1,
-            reason: "unparsed yaml: size limit or unsupported character",
+            reason: "unparsed yaml: exceeds the byte limit",
+        });
+    }
+    if !supported_characters(text) {
+        return Err(ParseError {
+            line: 1,
+            reason: "unparsed yaml: unsupported character",
         });
     }
     let mut parser = Parser {
