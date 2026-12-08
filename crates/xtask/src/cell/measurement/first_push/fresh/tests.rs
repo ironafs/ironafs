@@ -893,7 +893,10 @@ fn stopped_export_checks_apt_includes_before_apt_exec() {
         ("apt-field-nul", "Acquire::Retries \"0\";\0"),
         ("apt-unclosed-comment", "/*"),
         ("apt-unclosed-string", "Acquire::Retries \"0"),
-        ("apt-unknown-directive", "#unknown x;"),
+        (
+            "apt-malformed-directive",
+            "#include\"/etc/apt/fixture-include\";",
+        ),
     ] {
         let mut fixture = Fixture::new();
         apt_input(&mut fixture, FRAGMENT, data);
@@ -910,7 +913,7 @@ fn stopped_export_checks_apt_includes_before_apt_exec() {
     apt_input(
         &mut fixture,
         FRAGMENT,
-        "#include \"/etc/apt/fixture-include\";",
+        "#unknown x;\n#include \"/etc/apt/fixture-include\";",
     );
     apt_input(
         &mut fixture,

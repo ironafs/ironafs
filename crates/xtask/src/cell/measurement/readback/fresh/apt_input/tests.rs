@@ -28,3 +28,120 @@ fn apt_grammar_accepts_scalar_lists_comments_and_clear() {
     );
     assert_eq!(includes(config).unwrap(), ["etc/apt/config-file"]);
 }
+
+#[test]
+#[ignore = "requires byte-exact APT inputs extracted from the pinned Debian layers"]
+fn measured_apt_inputs_pass() {
+    let fixtures = std::path::PathBuf::from(
+        std::env::var_os("IRONAFS_APT_INPUT_FIXTURES").expect("APT fixture directory"),
+    );
+    for arch in ["amd64", "arm64"] {
+        for name in [
+            "01autoremove",
+            "70debconf",
+            "docker-autoremove-suggests",
+            "docker-clean",
+            "docker-gzip-indexes",
+            "docker-no-languages",
+        ] {
+            let text = std::fs::read_to_string(fixtures.join(arch).join(name)).unwrap();
+            assert_eq!(includes(&text), Ok(vec![]), "{arch}/{name}");
+        }
+    }
+}
+
+#[test]
+fn whole_hash_comment_does_not_open_or_close_blocks() {
+    let config = concat!(
+        "# { top-level comment\n",
+        "APT {\n",
+        "  # } inside a block\n",
+        "  #included in the commentary {\n",
+        "  Acquire::Languages \"none\";\n",
+        "};\n",
+    );
+    assert_eq!(includes(config), Ok(vec![]));
+}
+
+#[test]
+fn split_scope_accepts_blank_and_comment_lines() {
+    let config = "APT \t\n\t\n  # a comment with a brace {\n  // another }\n  {\nChild\n\t{ \"entry\"; };\n};\n";
+    assert_eq!(includes(config), Ok(vec![]));
+}
+
+#[test]
+fn split_scope_requires_an_immediate_brace_after_blank_and_comment_lines() {
+    for (label, text) in [
+        (
+            "statement",
+            "APT\n  # comment\nAcquire::Languages \"none\";\n{ Child \"entry\"; };\n",
+        ),
+        (
+            "include",
+            "APT\n#include \"/etc/apt/reviewed\";\n{ Child \"entry\"; };\n",
+        ),
+        (
+            "clear",
+            "APT\n#clear Acquire::Retries;\n{ Child \"entry\"; };\n",
+        ),
+        ("value", "APT\n\"value\";\n"),
+        ("dangling", "APT\n# comment\n"),
+        (
+            "key after statement",
+            "Acquire::Languages \"none\"; APT\n{ Child \"entry\"; };\n",
+        ),
+        (
+            "key with trailing comment",
+            "APT // comment\n{ Child \"entry\"; };\n",
+        ),
+        ("forbidden key", "Dir::Etc\n{ Child \"entry\"; };\n"),
+        ("key after opening", "APT { Child\n{ \"entry\"; };\n};\n"),
+        (
+            "block comment",
+            "APT\n/* comment */\n{ Child \"entry\"; };\n",
+        ),
+    ] {
+        assert_eq!(includes(text), Err(UNSAFE), "{label}");
+    }
+}
+
+#[test]
+fn block_depth_is_bounded_with_same_and_split_lines() {
+    for opener in ["Scope {\n", "Scope\n{\n"] {
+        let at_limit = opener.repeat(MAX_DEPTH) + &"};\n".repeat(MAX_DEPTH);
+        assert_eq!(includes(&at_limit), Ok(vec![]));
+        let over_limit = opener.repeat(MAX_DEPTH + 1) + &"};\n".repeat(MAX_DEPTH + 1);
+        assert_eq!(includes(&over_limit), Err(UNSAFE));
+    }
+}
+
+#[test]
+fn hash_comments_do_not_hide_directives_or_extend_inline_syntax() {
+    let checked = "# ordinary comment\n#include \"/etc/apt/reviewed\";\n";
+    assert_eq!(includes(checked), Ok(vec!["etc/apt/reviewed"]));
+    for (label, text) in [
+        (
+            "unquoted",
+            "# ordinary comment\n#include /etc/apt/reviewed;\n",
+        ),
+        (
+            "nested",
+            "APT {\n# ordinary comment\n#include \"/etc/apt/reviewed\";\n};\n",
+        ),
+        ("no separator", "#include\"/etc/apt/reviewed\";\n"),
+        ("wrong case", "#Include \"/etc/apt/reviewed\";\n"),
+        (
+            "directive with block comment",
+            "#include/* note */ \"/etc/apt/reviewed\";\n",
+        ),
+        ("clear banned key", "#clear Dir::Etc;\n"),
+        ("after statement", "APT::Quiet \"1\"; # comment\n"),
+        ("after opening", "APT { # comment\n};\n"),
+        (
+            "after directive",
+            "#include \"/etc/apt/reviewed\"; # comment\n",
+        ),
+    ] {
+        assert_eq!(includes(text), Err(UNSAFE), "{label}");
+    }
+}

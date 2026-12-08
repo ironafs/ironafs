@@ -50,11 +50,13 @@ pub(super) fn check(expected: &base::Inventory, entries: &BTreeMap<String, Entry
 }
 
 // Accept an ASCII line grammar with bare qualified keys, one quoted value
-// per statement, balanced blocks and quoted list entries. Only horizontal
-// whitespace separates tokens. Double quotes end at the next double quote
-// on the same line: backslash escapes and quoted keys are outside the grammar.
+// per statement, balanced blocks and quoted list entries. A line containing
+// only a key can open a block on a later line, with blank lines or whole-line
+// comments in between. Double quotes end at the next double quote on the same
+// line: backslash escapes and quoted keys are outside the grammar.
 fn includes(text: &str) -> Checked<Vec<&str>> {
     let mut depth = 0_usize;
+    let mut awaiting_brace = false;
     let mut targets = Vec::new();
     for mut line in text.split_terminator('\n') {
         if !line
@@ -64,8 +66,14 @@ fn includes(text: &str) -> Checked<Vec<&str>> {
             return Err(UNSAFE);
         }
         line = horizontal(line);
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
         if line.starts_with('#') {
-            if depth != 0 {
+            if !directive_line(line) {
+                continue;
+            }
+            if depth != 0 || awaiting_brace {
                 return Err(UNSAFE);
             }
             if let Some(target) = directive(line)? {
@@ -76,6 +84,11 @@ fn includes(text: &str) -> Checked<Vec<&str>> {
             }
             continue;
         }
+        let start = line;
+        if awaiting_brace {
+            line = open_block(line.strip_prefix('{').ok_or(UNSAFE)?, &mut depth)?;
+            awaiting_brace = false;
+        }
         while !line.is_empty() && !line.starts_with("//") {
             if let Some(tail) = line.strip_prefix('}') {
                 depth = depth.checked_sub(1).ok_or(UNSAFE)?;
@@ -85,18 +98,45 @@ fn includes(text: &str) -> Checked<Vec<&str>> {
             } else {
                 let tail = key(line)?;
                 if let Some(tail) = tail.strip_prefix('{') {
-                    if depth == MAX_DEPTH {
-                        return Err(UNSAFE);
-                    }
-                    depth += 1;
-                    line = horizontal(tail);
+                    line = open_block(tail, &mut depth)?;
+                } else if tail.is_empty() && line == start {
+                    awaiting_brace = true;
+                    break;
                 } else {
                     line = semicolon(quoted(tail)?.1)?;
                 }
             }
         }
     }
-    if depth == 0 { Ok(targets) } else { Err(UNSAFE) }
+    if depth == 0 && !awaiting_brace {
+        Ok(targets)
+    } else {
+        Err(UNSAFE)
+    }
+}
+
+fn open_block<'a>(tail: &'a str, depth: &mut usize) -> Checked<&'a str> {
+    if *depth == MAX_DEPTH {
+        return Err(UNSAFE);
+    }
+    *depth += 1;
+    Ok(horizontal(tail))
+}
+
+fn directive_line(line: &str) -> bool {
+    ["#include", "#clear"].iter().any(|keyword| {
+        line.split_at_checked(keyword.len())
+            .is_some_and(|(name, tail)| {
+                // Reserve malformed directive spellings too. The directive parser
+                // still requires the exact spelling and syntax it accepted before.
+                name.eq_ignore_ascii_case(keyword)
+                    && (tail.starts_with("/*")
+                        || tail.starts_with("//")
+                        || tail.as_bytes().first().is_none_or(|byte| {
+                            !byte.is_ascii_alphanumeric() && !b"/-:._+".contains(byte)
+                        }))
+            })
+    })
 }
 
 fn directive(line: &str) -> Checked<Option<&str>> {
