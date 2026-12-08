@@ -75,3 +75,23 @@ SHA-256 of each file:
     1bf02fce2a192d69a2990c69e188182f12fce23ef1a76acba03041c9589ea4b1  run-47783450998-ubuntu-24.04-arm.log
     b3531f24a32095dcc86f6c424de91c8b4c1a8a49a0c322b988b3e4e91f4d39d1  run-47783450998-ubuntu-26.04.log
     3db3641c7477226da5028d76e320b81632c1e627be3a469b224ee7d696919df6  run-47783450998-ubuntu-26.04-arm.log
+
+## #356 macOS host measurement
+
+The file `measure-356.txt` contains 599 records from the #356 macOS host
+measurement. Probe revision `6a7c1e83` ran on the owner's macOS 27.2.1
+build 26B131 arm64 host on 2026-12-08. The run used the local-directory
+precondition (`--local-directory`).
+
+This is the sanitized public copy. Byte and length counts were removed from
+every record that held a redacted value. The home path is spelled
+`/Users/<RUN-ACCOUNT>`. The placeholders `<ACCOUNT-OR-GROUP>`, `<HOSTNAME>`, and
+`<UUID>` each stand for several values.
+
+SHA-256 of the original transcript, kept privately.
+
+    a9b082f0c89b6548523d6fa6e819f5d962e2e2fdf317e0670605daf43eb76f87  measure-356.txt (original)
+
+SHA-256 of the public file.
+
+    e006d554f1e1218c61c09c5e121dcbcf448ab4bf97f9864707a347af442e0ddd  measure-356.txt

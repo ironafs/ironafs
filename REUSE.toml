@@ -24,6 +24,7 @@ path = [
   "crates/xtask/tests/fixtures/cell/release-*.txt",
   "crates/xtask/tests/fixtures/cell/first-push-manifest.json",
   "docs/reviews/evidence/269/*.log",
+  "docs/reviews/evidence/269/measure-356.txt",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Adrian Ana <adrian@adrianana.com>"
