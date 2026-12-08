@@ -22,14 +22,14 @@ pub(crate) struct Pointer {
     pub(crate) tree: Oid,
 }
 
-/// Policy and deployed checker SHA-256 pins.
+/// Controller-supplied policy and deployed checker SHA-256 pins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Pins {
     pub(crate) policy: [u8; 32],
     pub(crate) checker: [u8; 32],
 }
 
-/// Author identity and serving evidence from intake.
+/// Author identity and serving evidence from the controller's intake.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Author {
     pub(crate) id: String,
