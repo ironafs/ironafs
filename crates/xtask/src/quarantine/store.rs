@@ -95,9 +95,11 @@ impl Store {
         &self,
         operation: impl FnOnce() -> Result<T, Error>,
     ) -> Result<T, Error> {
+        self.check_index_parent()?;
         let lock_was_absent = metadata(&self.index_lock)?.is_none();
         let result = operation();
         if result.is_err() && lock_was_absent {
+            self.check_index_parent()?;
             match fs::remove_file(&self.index_lock) {
                 Ok(()) => {}
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -112,14 +114,18 @@ impl Store {
         result
     }
 
-    fn preflight(&self) -> Result<(), Error> {
-        check_executable(&self.executable)?;
-        check_directory(&self.repo)?;
+    fn check_index_parent(&self) -> Result<(), Error> {
         check_directory(
             self.index
                 .parent()
                 .ok_or_else(|| refusal("scratch index must have a parent"))?,
-        )?;
+        )
+    }
+
+    fn preflight(&self) -> Result<(), Error> {
+        check_executable(&self.executable)?;
+        check_directory(&self.repo)?;
+        self.check_index_parent()?;
         if std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES").is_some() {
             return Err(refusal(
                 "alternate objects are forbidden in the parent environment",

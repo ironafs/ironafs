@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use super::{Git, Kind, Mode, NONCANONICAL_MODE, Oid};
+use super::{Git, Kind, Mode, Oid};
 use crate::{Command, Error, files, fixture};
 
 const PUBLIC: &[u8] = b"public fixture\n";
@@ -485,25 +485,27 @@ fn quarantine_tree_records_preserve_literal_paths_and_refuse_missing_delimiters(
 
     Property::new("literal git tree entry paths").check(
         |source| {
-            (0..source.usize_in(1..=80))
+            let mut path: Vec<_> = (0..source.usize_in(1..=80))
                 .map(|_| match u8::try_from(source.usize_in(1..=255)).unwrap() {
                     b'/' => b'_',
                     byte => byte,
                 })
-                .collect::<Vec<_>>()
+                .collect();
+            if matches!(path.as_slice(), b"." | b"..") {
+                path.push(b'_');
+            }
+            path
         },
         |path| {
             let mut record = b"100644 ".to_vec();
             record.extend_from_slice(path);
             assert_eq!(
-                super::tree_entries(&record, NONCANONICAL_MODE)
-                    .unwrap_err()
-                    .to_string(),
+                super::tree_entries(&record).unwrap_err().to_string(),
                 "unexpected output from git tree entry"
             );
             record.push(0);
             record.extend([0x11; 20]);
-            let entries = super::tree_entries(&record, NONCANONICAL_MODE).unwrap();
+            let entries = super::tree_entries(&record).unwrap();
             assert_eq!(entries.first().unwrap().path.as_slice(), path.as_slice());
         },
     );
@@ -511,17 +513,14 @@ fn quarantine_tree_records_preserve_literal_paths_and_refuse_missing_delimiters(
 
 #[test]
 fn quarantine_refuses_noncanonical_stored_tree_modes() {
-    let fixture = Fixture::new("tree-records-preserve-literal-paths-and-refuse-missing-delimiters");
-    let mut raw = b"100664 public.txt\0".to_vec();
-    raw.extend([0x11; 20]);
-    let text = fixture.raw(
-        &["hash-object", "-w", "--literally", "-t", "tree", "--stdin"],
-        &raw,
-    );
-    let malformed = Oid::parse(text.trim_end()).unwrap();
+    let fixture = Fixture::new("noncanonical-stored-tree-mode");
+    let malformed = fixture.tree(&records(&[b"100664 public.txt"]));
     let store = fixture.open(&fixture.git).unwrap();
     fixture.refuse("noncanonical git tree mode", || {
         store.tree_entries(&malformed, 4096)
+    });
+    fixture.refuse("noncanonical git tree mode", || {
+        store.read_tree(&malformed, 100)
     });
 }
 
@@ -862,7 +861,7 @@ fn records(names: &[&[u8]]) -> Vec<u8> {
 #[test]
 fn quarantine_refuses_dot_tree_paths() {
     for name in [b"100644 .".as_slice(), b"40000 .."] {
-        let error = super::tree_entries(&records(&[name]), NONCANONICAL_MODE).unwrap_err();
+        let error = super::tree_entries(&records(&[name])).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -877,7 +876,7 @@ fn quarantine_refuses_duplicate_tree_names() {
         [b"100644 a".as_slice(), b"100644 a", b"100644 b"],
         [b"100644 a".as_slice(), b"100644 a.", b"40000 a"],
     ] {
-        let error = super::tree_entries(&records(&entries), NONCANONICAL_MODE).unwrap_err();
+        let error = super::tree_entries(&records(&entries)).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -889,15 +888,12 @@ fn quarantine_refuses_duplicate_tree_names() {
 #[test]
 fn quarantine_checks_git_tree_sort_order() {
     let good = records(&[b"100644 a.", b"40000 a", b"100644 a0"]);
-    assert_eq!(
-        super::tree_entries(&good, NONCANONICAL_MODE).unwrap().len(),
-        3
-    );
+    assert_eq!(super::tree_entries(&good).unwrap().len(), 3);
     for entries in [
         [b"100644 z".as_slice(), b"100644 a"],
         [b"40000 a".as_slice(), b"100644 a."],
     ] {
-        let error = super::tree_entries(&records(&entries), NONCANONICAL_MODE).unwrap_err();
+        let error = super::tree_entries(&records(&entries)).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -940,20 +936,14 @@ fn quarantine_refuses_trees_the_index_cannot_reproduce() {
     let accepted = fixture.accepted();
     let empty = fixture.mktree("");
     let with_empty_subtree = fixture.mktree(&format!("040000 tree {}\tempty\n", empty.as_str()));
-    let mut raw = b"100664 public.txt\0".to_vec();
-    let body = store.read_object(&fixture.tree, 4096).unwrap().bytes;
-    raw.extend_from_slice(body.splitn(2, |byte| *byte == 0).nth(1).unwrap());
-    let noncanonical = fixture.tree(&raw);
-    for tree in [with_empty_subtree, noncanonical] {
-        let error = store.read_tree(&tree, 100).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("scratch index does not reproduce the tree"),
-            "{error}"
-        );
-        assert_eq!(fixture.accepted(), accepted);
-    }
+    let error = store.read_tree(&with_empty_subtree, 100).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("scratch index does not reproduce the tree"),
+        "{error}"
+    );
+    assert_eq!(fixture.accepted(), accepted);
 }
 
 #[test]
@@ -977,4 +967,44 @@ fn quarantine_cleans_only_index_locks_created_by_failed_operations() {
             .with_index_lock(|| Err::<(), _>(super::refusal("failed index operation")))
     });
     assert_eq!(fs::read(&lock).unwrap(), b"preexisting");
+}
+
+#[cfg(unix)]
+#[test]
+fn quarantine_leaves_index_locks_when_parent_becomes_a_symlink() {
+    let fixture = Fixture::new("index-lock-parent-swap");
+    let parent = fixture.root.join("index-parent");
+    let moved = fixture.root.join("moved-index-parent");
+    let outside = fixture.root.join("outside");
+    fs::create_dir(&parent).unwrap();
+    fs::create_dir(&outside).unwrap();
+    let index = parent.join("index");
+    let lock = "index.lock";
+    let unrelated = outside.join(lock);
+    fs::write(&unrelated, b"unrelated lock").unwrap();
+    let store = Git::open(
+        &fixture.git,
+        &fixture.repo(),
+        &index,
+        &fixture.global(),
+        &fixture.home(),
+    )
+    .unwrap();
+    let result = store.0.with_index_lock(|| {
+        fs::write(parent.join(lock), b"operation lock").unwrap();
+        fs::rename(&parent, &moved).unwrap();
+        std::os::unix::fs::symlink(&outside, &parent).unwrap();
+        Err::<(), _>(super::refusal("failed index operation"))
+    });
+    assert_eq!(
+        fs::read(&unrelated).as_deref().ok(),
+        Some(b"unrelated lock".as_slice())
+    );
+    assert_eq!(fs::read(moved.join(lock)).unwrap(), b"operation lock");
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("quarantine directory must be an absolute regular directory")
+    );
 }

@@ -35,7 +35,6 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 const HEADER: usize = 96;
 const MAX_TREE_DEPTH: usize = 64;
 const INDEX_IDENTITY: &str = "scratch index does not reproduce the tree";
-const NONCANONICAL_MODE: &str = "noncanonical git tree mode";
 
 /// A full nonzero lowercase SHA-1 object ID.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,21 +196,12 @@ impl Git {
     /// output. Entry IDs identify the links in the tree object. Use
     /// [`Self::verify`] to require a linked object in this store.
     pub(super) fn tree_entries(&self, tree: &Oid, cap: usize) -> Result<Vec<Entry>, Error> {
-        self.read_tree_entries(tree, cap, NONCANONICAL_MODE)
-    }
-
-    fn read_tree_entries(
-        &self,
-        tree: &Oid,
-        cap: usize,
-        invalid_mode: &'static str,
-    ) -> Result<Vec<Entry>, Error> {
         let info = self.object_info(tree)?;
         if info.0 != Kind::Tree {
             return Err(refusal("object has the wrong type"));
         }
         let object = self.read_body(tree, info, byte_limit(cap)?)?;
-        tree_entries(&object.bytes, invalid_mode)
+        tree_entries(&object.bytes)
     }
 
     /// Writes the scratch index as a tree and verifies its identity.
@@ -262,8 +252,7 @@ impl Git {
             if depth > MAX_TREE_DEPTH {
                 return Err(refusal("recursive git tree exceeds the depth limit"));
             }
-            // A noncanonical mode cannot reproduce its stored spelling.
-            let entries = self.read_tree_entries(&tree, MAX_BYTES, INDEX_IDENTITY)?;
+            let entries = self.tree_entries(&tree, MAX_BYTES)?;
             remaining = remaining
                 .checked_sub(entries.len())
                 .ok_or_else(|| refusal("recursive git tree exceeds the entry limit"))?;
@@ -357,14 +346,14 @@ fn object_header(header: &[u8], requested: &Oid) -> Result<(Kind, usize), Error>
 
 /// Reads the stored modes. Git's ls-tree can normalize a noncanonical mode
 /// such as 100664 to 100644, hiding a change in the tree bytes.
-fn tree_entries(mut bytes: &[u8], invalid_mode: &'static str) -> Result<Vec<Entry>, Error> {
+fn tree_entries(mut bytes: &[u8]) -> Result<Vec<Entry>, Error> {
     let bad = || Error::UnexpectedOutput("git tree entry");
     let mut entries = Vec::new();
     while !bytes.is_empty() {
         let (mode, rest) = split_at_byte(bytes, b' ').ok_or_else(bad)?;
         let (path, rest) = split_at_byte(rest, 0).ok_or_else(bad)?;
         let (id, remaining) = rest.split_at_checked(20).ok_or_else(bad)?;
-        entries.push(tree_entry(mode, path, id, invalid_mode)?);
+        entries.push(tree_entry(mode, path, id)?);
         bytes = remaining;
     }
     let mut names = BTreeSet::new();
@@ -387,19 +376,14 @@ fn tree_sort_key(entry: &Entry) -> impl Iterator<Item = u8> + '_ {
         .chain((entry.mode == Mode::Directory).then_some(b'/'))
 }
 
-fn tree_entry(
-    mode: &[u8],
-    path: &[u8],
-    id: &[u8],
-    invalid_mode: &'static str,
-) -> Result<Entry, Error> {
+fn tree_entry(mode: &[u8], path: &[u8], id: &[u8]) -> Result<Entry, Error> {
     let (mode, kind) = match mode {
         b"100644" => (Mode::Regular, Kind::Blob),
         b"100755" => (Mode::Executable, Kind::Blob),
         b"40000" => (Mode::Directory, Kind::Tree),
         b"120000" => (Mode::Symlink, Kind::Blob),
         b"160000" => (Mode::Gitlink, Kind::Commit),
-        _ => return Err(refusal(invalid_mode)),
+        _ => return Err(refusal("noncanonical git tree mode")),
     };
     if matches!(path, b"" | b"." | b"..") || path.contains(&b'/') {
         return Err(refusal("invalid git tree path component"));
