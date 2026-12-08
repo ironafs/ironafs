@@ -58,7 +58,7 @@ impl Lineage {
             tree: head.tree,
         };
         let evidence = FixtureEvidence {
-            baseline: Some(&baseline),
+            baseline: Some((&baseline, pins())),
             transition: None,
         };
         Self::start(&baseline, pins(), &evidence, &FixtureJournal::default())
@@ -72,16 +72,13 @@ impl Lineage {
 }
 
 struct FixtureEvidence<'a> {
-    baseline: Option<&'a Baseline>,
+    baseline: Option<(&'a Baseline, Pins)>,
     transition: Option<&'a Record>,
 }
 
 impl Evidence for FixtureEvidence<'_> {
-    fn clean_landed(&self, baseline: &Baseline, _deployment: Pins) -> bool {
-        self.baseline.is_some_and(|proof| {
-            (proof.task.as_str(), &proof.commit, &proof.tree)
-                == (baseline.task.as_str(), &baseline.commit, &baseline.tree)
-        })
+    fn clean_landed(&self, baseline: &Baseline, deployment: Pins) -> bool {
+        self.baseline == Some((baseline, deployment))
     }
 
     fn decide(&self, record: &Record) -> Option<Outcome> {
@@ -475,7 +472,7 @@ fn lineage_discard_closes_and_restart_requires_new_verified_baseline() {
         tree: oid('1'),
     };
     let proof = FixtureEvidence {
-        baseline: Some(&clean),
+        baseline: Some((&clean, pins())),
         transition: None,
     };
     assert_eq!(
@@ -746,6 +743,7 @@ fn restriction(state: &Lineage, pointer: &Pointer) -> Result<bool, Refusal> {
 struct FixtureJournal<'a> {
     reserved: &'a [&'a str],
     entry: Option<JournalEntry<'a>>,
+    terminal: Option<JournalEntry<'a>>,
 }
 
 impl<'a> FixtureJournal<'a> {
@@ -763,7 +761,13 @@ impl Journal for FixtureJournal<'_> {
     }
 
     fn committed(&self, entry: JournalEntry<'_>) -> bool {
-        self.entry.as_ref() == Some(&entry)
+        self.entry.as_ref() == Some(&entry) || self.terminal.as_ref() == Some(&entry)
+    }
+
+    fn discarded(&self, task: &str) -> bool {
+        self.entry.iter().chain(&self.terminal).any(
+            |entry| matches!(entry, JournalEntry::Discard { pointer, .. } if pointer.task == task),
+        )
     }
 }
 
@@ -788,7 +792,7 @@ fn baseline(task: &str) -> Baseline {
 
 fn baseline_evidence(baseline: &Baseline) -> FixtureEvidence<'_> {
     FixtureEvidence {
-        baseline: Some(baseline),
+        baseline: Some((baseline, pins())),
         transition: None,
     }
 }
@@ -798,10 +802,10 @@ fn lineage_replay_resolves_committed_patch_without_fresh_admission() {
     let landed = baseline("task-a");
     let journal = FixtureJournal {
         reserved: &["task-a"],
-        entry: Some(JournalEntry::Start {
+        ..FixtureJournal::only(JournalEntry::Start {
             baseline: &landed,
             pins: pins(),
-        }),
+        })
     };
     let state = Lineage::restore(&landed, pins(), &baseline_evidence(&landed), &journal).unwrap();
     let red = pointer("task-a", 1, '2');
@@ -903,7 +907,7 @@ fn lineage_start_and_restart_refuse_globally_reserved_ids() {
     let abandoned = close(&first, first.pointer());
     let reserved_a = FixtureJournal {
         reserved: &["task-a"],
-        entry: None,
+        ..FixtureJournal::default()
     };
     let restarted = abandoned
         .restart(&b, pins(), &baseline_evidence(&b), &reserved_a)
@@ -916,7 +920,7 @@ fn lineage_start_and_restart_refuse_globally_reserved_ids() {
     let abandoned_b = close(&restarted, restarted.pointer());
     let reserved_both = FixtureJournal {
         reserved: &["task-a", "task-b"],
-        entry: None,
+        ..FixtureJournal::default()
     };
     assert_eq!(
         Lineage::start(&a, pins(), &baseline_evidence(&a), &reserved_both).unwrap_err(),
@@ -1036,6 +1040,10 @@ impl Journal for DiskJournal<'_> {
             && std::fs::read_to_string(self.dir.join("head"))
                 .is_ok_and(|head| head == pointer_json(after))
     }
+
+    fn discarded(&self, _: &str) -> bool {
+        false
+    }
 }
 
 #[test]
@@ -1127,4 +1135,86 @@ fn lineage_interrupted_publication_recovers_prior_record_and_pointer() {
     );
     current(&installed, &next.expected.result, true);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn lineage_start_and_restore_bind_clean_evidence_to_deployment_pins() {
+    let landed = baseline("task-a");
+    let approved = Pins {
+        policy: [0x44; 32],
+        checker: [0x55; 32],
+    };
+    let evidence = FixtureEvidence {
+        baseline: Some((&landed, approved)),
+        transition: None,
+    };
+    let journal = FixtureJournal::only(JournalEntry::Start {
+        baseline: &landed,
+        pins: approved,
+    });
+    let installed = Lineage::start(&landed, approved, &evidence, &journal)
+        .unwrap()
+        .install(&journal)
+        .unwrap();
+    let restored = Lineage::restore(&landed, approved, &evidence, &journal).unwrap();
+    let head = pointer("task-a", 0, '1');
+    for state in [&installed, &restored] {
+        assert_eq!(
+            state.require(&head, approved),
+            Ok(Status {
+                restricted: false,
+                outcome: Outcome::Green,
+            })
+        );
+    }
+    for wrong in [
+        Pins {
+            policy: [0x66; 32],
+            ..approved
+        },
+        Pins {
+            checker: [0x77; 32],
+            ..approved
+        },
+    ] {
+        let journal = FixtureJournal::only(JournalEntry::Start {
+            baseline: &landed,
+            pins: wrong,
+        });
+        let start = Lineage::start(&landed, wrong, &evidence, &journal).map(drop);
+        let restore = Lineage::restore(&landed, wrong, &evidence, &journal).map(drop);
+        assert_eq!(
+            [start, restore],
+            [Err(Refusal::Baseline), Err(Refusal::Baseline)]
+        );
+    }
+}
+
+#[test]
+fn lineage_restore_refuses_task_with_later_committed_discard() {
+    let landed = baseline("task-a");
+    let evidence = baseline_evidence(&landed);
+    let mut journal = FixtureJournal::only(JournalEntry::Start {
+        baseline: &landed,
+        pins: pins(),
+    });
+    let state = Lineage::restore(&landed, pins(), &evidence, &journal).unwrap();
+    current(&state, &pointer("task-a", 0, '1'), false);
+    let terminal = pointer("task-a", 1, '2');
+    journal.terminal = Some(JournalEntry::Discard {
+        pointer: &terminal,
+        pins: pins(),
+    });
+    assert!(journal.committed(JournalEntry::Start {
+        baseline: &landed,
+        pins: pins()
+    }));
+    assert!(journal.committed(JournalEntry::Discard {
+        pointer: &terminal,
+        pins: pins()
+    }));
+    assert_eq!(
+        Lineage::restore(&landed, pins(), &evidence, &journal).unwrap_err(),
+        Refusal::Closed
+    );
 }

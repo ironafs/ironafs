@@ -117,6 +117,10 @@ pub(super) trait Journal {
     /// Read from the authoritative transaction, excluding partial writes and
     /// objects merely staged for publication.
     fn committed(&self, entry: JournalEntry<'_>) -> bool;
+
+    /// Checks for a committed terminal discard for this task in the same
+    /// journal snapshot, including entries after the baseline.
+    fn discarded(&self, task: &str) -> bool;
 }
 
 /// Verification at the controller boundary. The result is bound to the
@@ -238,14 +242,19 @@ impl Lineage {
     ///
     /// # Errors
     ///
-    /// Refuses missing pins, unverified baselines and missing journal entries.
+    /// Refuses missing pins, unverified baselines, missing journal entries
+    /// and tasks with a committed terminal discard.
     pub(super) fn restore(
         baseline: &Baseline,
         pins: Pins,
         evidence: &impl Evidence,
         journal: &impl Journal,
     ) -> Result<Self, Refusal> {
-        Self::baseline(baseline, pins, evidence)?.install(journal)
+        let installed = Self::baseline(baseline, pins, evidence)?.install(journal)?;
+        if journal.discarded(&baseline.task) {
+            return Err(Refusal::Closed);
+        }
+        Ok(installed)
     }
 
     fn baseline<'a>(
