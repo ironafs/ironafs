@@ -267,19 +267,37 @@ fn identity_missing_or_unknown_store_never_pulls() {
 
 #[test]
 fn identity_preloaded_or_ambiguous_cold_never_takes_ownership() {
-    for (name, answer, reason) in [
-        ("preloaded", ok(b"linux/amd64\n"), "preloaded image"),
+    for (name, answer, reason, exit, stderr) in [
+        (
+            "preloaded",
+            ok(b"linux/amd64\n"),
+            "preloaded image",
+            "Some(0)",
+            "",
+        ),
         (
             "daemon-error",
             failed(1, b"context unavailable: no such image cache\n"),
             "cold image presence",
+            "Some(1)",
+            "context unavailable: no such image cache",
         ),
     ] {
         let mut run = store();
         run.script("check cold presence", answer);
-        let (result, _, steps) = replay(name, run, MANIFEST, || Ok(hash(b"abc")), no_launch);
+        let (result, frame, steps) = replay(name, run, MANIFEST, || Ok(hash(b"abc")), no_launch);
         assert_eq!(result, Err(Refusal::Missing(reason)));
         assert_eq!(steps.last().unwrap().name, "check cold presence");
+        assert!(
+            frame
+                .lines()
+                .any(|line| line == format!("cold_presence_exit={exit}"))
+        );
+        assert!(
+            frame
+                .lines()
+                .any(|line| line == format!("cold_presence_stderr={stderr}"))
+        );
     }
 }
 
@@ -339,6 +357,59 @@ fn cold_presence_accepts_familiar_references_and_records_evidence() {
         );
         let expected = format!("cold_presence_stderr={}", stderr.trim_end_matches('\n'));
         assert!(frame.lines().any(|line| line == expected), "{frame}");
+    }
+}
+
+#[test]
+fn cold_presence_derives_only_unambiguous_familiar_names() {
+    for (label, repository, reported, absent) in [
+        (
+            "nested-library",
+            "docker.io/library/team/debian",
+            "team/debian",
+            false,
+        ),
+        (
+            "nested-hub",
+            "docker.io/library/team/debian",
+            "library/team/debian",
+            true,
+        ),
+        (
+            "localhost",
+            "docker.io/localhost/debian",
+            "localhost/debian",
+            false,
+        ),
+        (
+            "domain",
+            "docker.io/example.com/debian",
+            "example.com/debian",
+            false,
+        ),
+        (
+            "port",
+            "docker.io/example:5000/debian",
+            "example:5000/debian",
+            false,
+        ),
+        ("other-registry", "ghcr.io/library/debian", "debian", false),
+        (
+            "other-repository",
+            "docker.io/library/debian",
+            "ubuntu",
+            false,
+        ),
+    ] {
+        let reference = format!("{repository}@sha256:{PLATFORM}");
+        let stderr = format!("Error: No such image: {reported}@sha256:{PLATFORM}\n");
+        let (result, _) = replay_cold_presence(label, &reference, failed(1, stderr.as_bytes()));
+        let expected = if absent {
+            Ok(())
+        } else {
+            Err(Refusal::Missing("cold image presence"))
+        };
+        assert_eq!(result, expected, "{label}");
     }
 }
 
@@ -413,14 +484,14 @@ fn cold_presence_refuses_non_exact_responses_and_records_evidence() {
 #[test]
 fn cold_presence_bounds_and_escapes_stderr() {
     let reference = format!("docker.io/library/debian@sha256:{PLATFORM}");
-    let mut stderr = b"failed\t\x00\xff".to_vec();
+    let mut stderr = b"failed\t\r\x00\xff".to_vec();
     stderr.extend(b"x".repeat(300));
     stderr.extend(b"\nlater stderr\n");
     let (result, frame) = replay_cold_presence("cold-bounded", &reference, failed(1, &stderr));
     assert_eq!(result, Err(Refusal::Missing("cold image presence")));
     let expected = format!(
-        r"cold_presence_stderr=failed\t\0\u{{fffd}}{}",
-        "x".repeat(247)
+        r"cold_presence_stderr=failed\t\r\0\u{{fffd}}{}",
+        "x".repeat(246)
     );
     assert!(frame.lines().any(|line| line == expected), "{frame}");
     assert!(!frame.contains("later stderr"));

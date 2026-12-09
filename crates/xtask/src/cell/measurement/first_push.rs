@@ -426,10 +426,7 @@ fn require_cold(run: &mut Trace<impl Run>, reference: &str) -> Checked<()> {
     }
     // Only the Docker no-image response for this reference is evidence
     // of absence. Other failures must not authorize a pull or removal.
-    let familiar = reference
-        .strip_prefix("docker.io/library/")
-        .or_else(|| reference.strip_prefix("docker.io/"))
-        .unwrap_or(reference);
+    let familiar = familiar_reference(reference);
     let absent = std::str::from_utf8(&ran.stderr).is_ok_and(|stderr| {
         let message = stderr.strip_suffix('\n').unwrap_or(stderr);
         [
@@ -449,6 +446,19 @@ fn require_cold(run: &mut Trace<impl Run>, reference: &str) -> Checked<()> {
         return Err(Refusal::Missing("cold image presence"));
     }
     note(run, "cold_presence", "absent")
+}
+
+fn familiar_reference(reference: &str) -> &str {
+    let Some(name) = reference.strip_prefix("docker.io/") else {
+        return reference;
+    };
+    let first = name.split(['/', '@']).next().unwrap_or_default();
+    if first.is_empty() || registry_like(first) {
+        return reference;
+    }
+    name.strip_prefix("library/")
+        .filter(|leaf| !leaf.is_empty() && !leaf.contains('/'))
+        .unwrap_or(name)
 }
 
 fn verify_image<'a>(
@@ -562,10 +572,14 @@ fn repository_name(repo: &str) -> bool {
     let Some((first, rest)) = repo.split_once('/') else {
         return repository_component(repo);
     };
-    if first.contains(['.', ':']) || first == "localhost" {
+    if registry_like(first) {
         return registry(first) && rest.split('/').all(repository_component);
     }
     repo.split('/').all(repository_component)
+}
+
+fn registry_like(name: &str) -> bool {
+    name.contains(['.', ':']) || name == "localhost"
 }
 
 fn registry(authority: &str) -> bool {

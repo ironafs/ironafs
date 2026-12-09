@@ -52,6 +52,7 @@ jobs:
           fi
           printf 'capture=yes\n' >> "$GITHUB_OUTPUT"
           IRONAFS_CELL_MEASUREMENT_VENUE='${{ matrix.runner }}' \
+            env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
             cargo test --locked -p xtask --lib \
             cell::measurement::first_push::hosted::measure_first_push -- --ignored --exact \
             > "$stage/measure.log" 2>&1
@@ -79,7 +80,7 @@ jobs:
               exit 1
             fi
             # A preserved measurement directory contains a failed teardown's ledger.
-            if [[ ! -d "$stage/measurement" ]] && ! rmdir -- "$stage" 2>/dev/null; then
+            if [[ -L "$stage/measurement" ]] || { [[ ! -d "$stage/measurement" ]] && ! rmdir -- "$stage" 2>/dev/null; }; then
               printf 'first-push diagnostic: private job directory cleanup failed\n'
               exit 1
             fi
@@ -89,10 +90,17 @@ jobs:
             printf 'first-push diagnostic: job produced no evidence frame\n'
             exit 1
           fi
+          if ! rm -f -- "$stage/verified-frame" 2>/dev/null; then
+            printf 'first-push diagnostic: prior verified frame could not be removed\n'
+            exit 1
+          fi
           if ! IRONAFS_CELL_MEASUREMENT_VENUE='${{ matrix.runner }}' IRONAFS_FIRST_PUSH_FRAME_PIN="$expected" \
+            env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
             cargo test --locked -p xtask --lib \
             cell::measurement::first_push::hosted::validate_first_push_frame -- --ignored --exact \
-            > "$stage/validate.log" 2>&1 || [[ ! -s "$stage/verified-frame" ]]; then
+            > "$stage/validate.log" 2>&1 ||
+            ! grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured;' "$stage/validate.log" 2>/dev/null ||
+            [[ ! -s "$stage/verified-frame" ]]; then
             printf 'first-push diagnostic: evidence frame unavailable or invalid\n'
             exit 1
           fi
