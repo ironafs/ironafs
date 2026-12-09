@@ -406,14 +406,128 @@ fn hosted_save_only_replay_cleans_scratch_and_finishes_inconclusive() {
     assert!(!scratch.exists());
     assert_eq!(finish(output, result, cleanup), Ok(Decision::Inconclusive));
     let bytes = fs::read(capture).unwrap();
-    assert!(
-        std::str::from_utf8(&bytes)
-            .unwrap()
-            .contains("first_push_result=save_only\n")
-    );
+    let frame = std::str::from_utf8(&bytes).unwrap();
+    assert!(frame.contains("first_push_result=save_only\n"));
+    assert!(!frame.lines().any(|line| line.starts_with("engine_1_")));
     assert_eq!(
         evidence::first_push::validate(&bytes, REV, VENUE, job.expected, &job.paths()),
         Ok(Decision::Inconclusive)
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn hosted_engine_failure_records_bounded_sanitized_evidence() {
+    let root = crate::fixture::test_dir("first-push-engine-diagnostic").unwrap();
+    let job = job(&root, Digest::parse_hex(EXPECTED).unwrap());
+    put_inputs(&root, FIXTURE.as_bytes(), FIXTURE_PINS);
+    let diagnostic = format!(
+        "failed at {}\r{}\ndecision=qualify\n",
+        job.stage.display(),
+        "x".repeat(256)
+    );
+    let mut expected = format!("failed at {}\r", job.stage.display());
+    expected.push_str(&"x".repeat(256 - expected.len()));
+    let paths = job.paths();
+    let expected = paths.single_line(&expected);
+    let capture = root.join(CAPTURE);
+    let (output, result, preserve) = run_packet(
+        output(&job, &capture),
+        &job,
+        &job.stage,
+        &|bytes| Ok(hash(bytes)),
+        || Ok(hash(b"abc")),
+        Some(Arch::Amd64),
+        || {
+            use crate::cell::runtime::tests::{failed, no_such_image};
+
+            let mut run = super::super::tests::store();
+            run.script("check cold presence", no_such_image());
+            let mut response = failed(7, diagnostic.as_bytes());
+            response.stdout = b"private fixture stdout".to_vec();
+            run.script("pull image", response);
+            run.script_ok(&["remove image"]);
+            Ok(run)
+        },
+    );
+    assert!(matches!(result, Err(Refusal::Missing("image pull"))));
+    assert!(!preserve);
+    assert_eq!(finish(output, result, "pass"), Ok(Decision::Inconclusive));
+    let bytes = fs::read(capture).unwrap();
+    let frame = std::str::from_utf8(&bytes).unwrap();
+    for record in [
+        "exit=Some(7)".to_owned(),
+        "stdout_bytes=22".to_owned(),
+        format!("stderr_bytes={}", diagnostic.len()),
+        "stderr_lines=2".to_owned(),
+        format!("stderr={expected}"),
+    ] {
+        assert!(
+            frame
+                .lines()
+                .any(|line| line == format!("engine_4_pull_image_{record}")),
+            "missing {record}"
+        );
+    }
+    assert!(frame.contains("\nengine_1_check_engine_versions_exit=Some(0)\n"));
+    assert!(frame.contains("\nengine_2_check_engine_store_exit=Some(0)\n"));
+    assert!(frame.contains(r"<private-target>\r"));
+    assert!(!frame.contains("private fixture stdout"));
+    assert!(!frame.contains("decision=qualify"));
+    assert_eq!(
+        evidence::first_push::validate(&bytes, REV, VENUE, job.expected, &paths),
+        Ok(Decision::Inconclusive)
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn hosted_engine_success_records_evidence_when_its_output_is_refused() {
+    let root = crate::fixture::test_dir("first-push-engine-refused-output").unwrap();
+    let job = job(&root, Digest::parse_hex(EXPECTED).unwrap());
+    put_inputs(&root, FIXTURE.as_bytes(), FIXTURE_PINS);
+    let capture = root.join(CAPTURE);
+    let (output, result, preserve) = run_packet(
+        output(&job, &capture),
+        &job,
+        &job.stage,
+        &|bytes| Ok(hash(bytes)),
+        || Ok(hash(b"abc")),
+        Some(Arch::Amd64),
+        || {
+            use crate::cell::runtime::tests::ok;
+
+            let mut run = FakeRun::strict();
+            run.script("check engine versions", ok(b"invalid JSON"));
+            Ok(run)
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(Refusal::Reject("check engine versions"))
+    ));
+    assert!(!preserve);
+    assert_eq!(finish(output, result, "pass"), Ok(Decision::Reject));
+    let bytes = fs::read(capture).unwrap();
+    let frame = std::str::from_utf8(&bytes).unwrap();
+    for record in [
+        "exit=Some(0)",
+        "stdout_bytes=12",
+        "stderr_bytes=0",
+        "stderr_lines=0",
+        "stderr=",
+    ] {
+        assert!(
+            frame
+                .lines()
+                .any(|line| line == format!("engine_1_check_engine_versions_{record}")),
+            "missing {record}"
+        );
+    }
+    assert!(!frame.contains("invalid JSON"));
+    assert_eq!(
+        evidence::first_push::validate(&bytes, REV, VENUE, job.expected, &job.paths()),
+        Ok(Decision::Reject)
     );
     fs::remove_dir_all(root).unwrap();
 }

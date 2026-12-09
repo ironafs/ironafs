@@ -275,8 +275,19 @@ fn with_identity<R: Run, T>(
     action: impl FnOnce(&mut Trace<R>, &mut State<files::Disk>) -> Checked<T>,
 ) -> Checked<T> {
     let mut state = State::with_staging(files::Disk);
+    run.engine_diagnostics = Some(EngineDiagnostics::default());
     let result = action(run, &mut state);
     let cleanup = state::teardown(run, dir, &state);
+    let diagnostics = run.engine_diagnostics.take();
+    if (result.is_err() || cleanup.is_err())
+        && let Some(diagnostics) = diagnostics
+    {
+        for diagnostic in diagnostics.successful {
+            diagnostic
+                .record(&mut run.output)
+                .map_err(|_| Refusal::Missing("identity evidence"))?;
+        }
+    }
     note(
         run,
         "identity_cleanup",
@@ -394,7 +405,6 @@ fn check_store(run: &mut Trace<impl Run>, venue: &Venue) -> Checked<()> {
 }
 
 fn require_cold(run: &mut Trace<impl Run>, reference: &str) -> Checked<()> {
-    const STDERR_LIMIT: usize = 256;
     let step = Step::new(
         "check cold presence",
         [
@@ -405,33 +415,9 @@ fn require_cold(run: &mut Trace<impl Run>, reference: &str) -> Checked<()> {
             reference,
         ],
     );
-    let result = run.run(&step);
-    let response = result.as_ref().ok();
-    let code = response.and_then(|ran| ran.code);
-    let stderr: &[u8] = response.map_or(&[], |ran| ran.stderr.as_slice());
-    let preview = stderr.get(..STDERR_LIMIT).unwrap_or(stderr);
-    let first_line = preview
-        .split(|byte| *byte == b'\n')
-        .next()
-        .unwrap_or_default();
-    note(run, "cold_presence_exit", format_args!("{code:?}"))?;
-    note(
-        run,
-        "cold_presence_stdout_bytes",
-        response.map_or(0, |ran| ran.stdout.len()),
-    )?;
-    note(run, "cold_presence_stderr_bytes", stderr.len())?;
-    note(
-        run,
-        "cold_presence_stderr_lines",
-        stderr.split_inclusive(|byte| *byte == b'\n').count(),
-    )?;
-    note(
-        run,
-        "cold_presence_stderr",
-        String::from_utf8_lossy(first_line),
-    )?;
-    let ran = result.map_err(|_| Refusal::Missing("cold image presence"))?;
+    let ran = run
+        .run_command(&step, Some("cold_presence"))
+        .map_err(|_| Refusal::Missing("cold image presence"))?;
     if ran.success && ran.stderr.is_empty() {
         return Err(Refusal::Missing("preloaded image"));
     }

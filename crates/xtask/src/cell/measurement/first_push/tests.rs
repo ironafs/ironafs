@@ -139,6 +139,79 @@ pub(super) fn clean_saves(run: &mut FakeRun) {
     clean_saves_for_config(run, CONFIG);
 }
 
+#[test]
+fn failed_stream_keeps_engine_diagnostics_when_reader_refuses() {
+    let mut run = store();
+    run.script("check cold presence", no_such_image());
+    run.script_ok(&["pull image"]);
+    run.script("inspect image for identity", inspect_image("debian"));
+    let mut response = failed(3, b"engine save failed\n");
+    response.stdout = b"truncated archive".to_vec();
+    run.script("save cold image", response);
+    run.script_ok(&["remove image"]);
+    let (result, frame, _) = replay(
+        "failed-save-diagnostic",
+        run,
+        MANIFEST,
+        || Ok(hash(b"abc")),
+        no_launch,
+    );
+    assert_eq!(result, Err(Refusal::Missing("save archive")));
+    for record in [
+        "exit=Some(3)",
+        "stdout_bytes=17",
+        "stderr_bytes=19",
+        "stderr_lines=1",
+        "stderr=engine save failed",
+    ] {
+        assert!(
+            frame
+                .lines()
+                .any(|line| line == format!("engine_6_save_cold_image_{record}")),
+            "missing {record}"
+        );
+    }
+    assert!(!frame.contains("truncated archive"));
+}
+
+#[test]
+fn diagnostics_separate_repeated_steps_and_withhold_secret_streams() {
+    let name = "repeated-secret-engine-diagnostic";
+    let mut run = FakeRun::strict();
+    run.script("stage status", failed(7, b"public failure\n"));
+    run.script("stage status", failed(8, b"fixture private stderr\n"));
+    let (result, frame) = trace_evidence(name, Engine::Docker, run, |trace| {
+        let (parent, dir) = scratch(name);
+        let result = with_identity(trace, &dir, |trace, _| {
+            let public = Step::new("stage status", ["public"]);
+            assert!(!trace.run(&public).unwrap().success);
+            let mut secret = Step::new("stage status", ["fixture private argv"]);
+            secret.secret = true;
+            assert!(!trace.run(&secret).unwrap().success);
+            Err::<(), _>(Refusal::Missing("stage status"))
+        });
+        assert!(!dir.root.exists());
+        fs::remove_dir_all(parent).unwrap();
+        result
+    });
+    assert_eq!(result, Err(Refusal::Missing("stage status")));
+    for expected in [
+        "engine_1_stage_status_exit=Some(7)",
+        "engine_1_stage_status_stderr=public failure",
+        "engine_2_stage_status_exit=Some(8)",
+        "engine_2_stage_status_stdout_bytes=withheld",
+        "engine_2_stage_status_stderr_bytes=withheld",
+        "engine_2_stage_status_stderr_lines=withheld",
+        "engine_2_stage_status_stderr=<withheld>",
+    ] {
+        assert!(
+            frame.lines().any(|line| line == expected),
+            "missing {expected}"
+        );
+    }
+    assert!(!frame.contains("fixture private"));
+}
+
 pub(super) fn clean_saves_for_config(run: &mut FakeRun, config: &str) -> Digest {
     let (saved, bytes) = archive_for_identity(config, config, "");
     let id = hash(config.as_bytes());

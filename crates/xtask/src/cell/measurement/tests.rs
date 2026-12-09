@@ -432,6 +432,7 @@ pub(super) fn trace_evidence<T, R: super::Run>(
         image_measure: None,
         verified_release: None,
         observations: Vec::new(),
+        engine_diagnostics: None,
     };
     let result = test(&mut trace);
     drop(trace);

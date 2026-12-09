@@ -122,7 +122,7 @@ fn receipts(log: &str, namespace: &str, probe: [Probe; 3]) -> (Observation, Vec<
     (observation, allowlisted)
 }
 
-/// Emits only selected observations and controller-supplied command arguments.
+/// Emits selected observations, command arguments and first-push diagnostics.
 struct Trace<R> {
     run: R,
     engine: Engine,
@@ -132,6 +132,75 @@ struct Trace<R> {
     image_measure: Option<identity::ImageMeasure>,
     verified_release: Option<Vec<u8>>,
     observations: Vec<Observation>,
+    engine_diagnostics: Option<EngineDiagnostics>,
+}
+
+#[derive(Default)]
+struct EngineDiagnostics {
+    sequence: usize,
+    successful: Vec<EngineDiagnostic>,
+}
+
+struct EngineDiagnostic {
+    key: String,
+    exit: Option<i32>,
+    stdout_bytes: Option<usize>,
+    stderr_bytes: Option<usize>,
+    stderr_lines: Option<usize>,
+    stderr: String,
+    secret: bool,
+}
+
+impl EngineDiagnostic {
+    fn capture(key: String, step: &Step, ran: Option<&Ran>, streamed_bytes: Option<usize>) -> Self {
+        const STDERR_LIMIT: usize = 256;
+        let public = ran.filter(|_| !step.secret);
+        let stderr = public.map(|ran| ran.stderr.as_slice());
+        let preview = stderr.map_or(&[][..], |bytes| bytes.get(..STDERR_LIMIT).unwrap_or(bytes));
+        let first_line = preview
+            .split(|byte| *byte == b'\n')
+            .next()
+            .unwrap_or_default();
+        Self {
+            key,
+            exit: ran.and_then(|ran| ran.code),
+            stdout_bytes: if step.secret {
+                None
+            } else {
+                streamed_bytes.or_else(|| public.map(|ran| ran.stdout.len()))
+            },
+            stderr_bytes: stderr.map(<[u8]>::len),
+            stderr_lines: stderr.map(|bytes| bytes.split_inclusive(|byte| *byte == b'\n').count()),
+            stderr: if step.secret {
+                "<withheld>".to_owned()
+            } else {
+                String::from_utf8_lossy(first_line).into_owned()
+            },
+            secret: step.secret,
+        }
+    }
+
+    fn record(&self, output: &mut Evidence) -> Result<(), Failure> {
+        let key = &self.key;
+        let count = |value: Option<usize>| {
+            value.map_or_else(
+                || {
+                    if self.secret {
+                        "withheld"
+                    } else {
+                        "unavailable"
+                    }
+                    .to_owned()
+                },
+                |value| value.to_string(),
+            )
+        };
+        output.note(&format!("{key}_exit"), format_args!("{:?}", self.exit))?;
+        output.note(&format!("{key}_stdout_bytes"), count(self.stdout_bytes))?;
+        output.note(&format!("{key}_stderr_bytes"), count(self.stderr_bytes))?;
+        output.note(&format!("{key}_stderr_lines"), count(self.stderr_lines))?;
+        output.note(&format!("{key}_stderr"), &self.stderr)
+    }
 }
 
 impl<R> Trace<R> {
@@ -173,10 +242,54 @@ impl<R> Trace<R> {
             format_args!("{:?} argv={args:?} exit={status:?}", step.name),
         )
     }
+
+    fn record_engine_result(
+        &mut self,
+        step: &Step,
+        result: &Result<Ran, Failure>,
+        fixed_key: Option<&str>,
+        streamed_bytes: Option<usize>,
+    ) -> Result<(), Failure> {
+        let numbered_key = if let Some(trace) = &mut self.engine_diagnostics {
+            trace.sequence = trace
+                .sequence
+                .checked_add(1)
+                .ok_or_else(|| missing("engine diagnostics"))?;
+            let slug: String = step
+                .name
+                .bytes()
+                .map(|byte| {
+                    if byte.is_ascii_alphanumeric() {
+                        char::from(byte.to_ascii_lowercase())
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            Some(format!("engine_{}_{slug}", trace.sequence))
+        } else {
+            None
+        };
+        let Some(key) = fixed_key.map(str::to_owned).or(numbered_key) else {
+            return Ok(());
+        };
+        let ran = result.as_ref().ok();
+        let diagnostic = EngineDiagnostic::capture(key, step, ran, streamed_bytes);
+        if let Some(trace) = &mut self.engine_diagnostics
+            && fixed_key.is_none()
+            && ran.is_some_and(|ran| ran.success && ran.code == Some(0))
+        {
+            // A check can refuse a join over several successful commands.
+            trace.successful.push(diagnostic);
+            Ok(())
+        } else {
+            diagnostic.record(&mut self.output)
+        }
+    }
 }
 
-impl<R: Run> Run for Trace<R> {
-    fn run(&mut self, step: &Step) -> Result<Ran, Failure> {
+impl<R: Run> Trace<R> {
+    fn run_command(&mut self, step: &Step, diagnostic_key: Option<&str>) -> Result<Ran, Failure> {
         let result = self.run.run(step);
         if step.name == "pull image" && result.as_ref().is_ok_and(|ran| ran.success) {
             self.pulls += 1;
@@ -189,16 +302,30 @@ impl<R: Run> Run for Trace<R> {
                 .map(|ran| ran.stdout.clone());
         }
         self.command_result(step, &result)?;
+        self.record_engine_result(step, &result, diagnostic_key, None)?;
         result
+    }
+}
+
+impl<R: Run> Run for Trace<R> {
+    fn run(&mut self, step: &Step) -> Result<Ran, Failure> {
+        self.run_command(step, None)
     }
 
     fn stream(
         &mut self,
         step: &Step,
-        read: impl FnOnce(&mut dyn Read) -> io::Result<()> + Send,
+        read: impl FnOnce(&mut dyn Read) -> bool + Send,
     ) -> Result<Ran, Failure> {
-        let result = self.run.stream(step, read);
+        let mut bytes = None;
+        let result = self.run.stream(step, |reader| {
+            let mut reader = reader.take(u64::MAX);
+            let result = read(&mut reader);
+            bytes = usize::try_from(u64::MAX - reader.limit()).ok();
+            result
+        });
         self.command_result(step, &result)?;
+        self.record_engine_result(step, &result, None, bytes)?;
         result
     }
 }

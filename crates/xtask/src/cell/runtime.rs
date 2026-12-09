@@ -82,17 +82,16 @@ pub(crate) trait Run {
     fn run(&mut self, step: &Step) -> Result<Ran, Failure>;
 
     /// Feeds a measurement stream to a bounded reader and discards the bytes.
+    /// The reader returns false to stop the child. The caller retains its error,
+    /// while this returns the child's status and captured stderr if available.
     #[cfg(test)]
     fn stream(
         &mut self,
         step: &Step,
-        read: impl FnOnce(&mut dyn Read) -> io::Result<()> + Send,
+        read: impl FnOnce(&mut dyn Read) -> bool + Send,
     ) -> Result<Ran, Failure> {
         let mut ran = self.run(step)?;
-        if ran.success {
-            read(&mut ran.stdout.as_slice())
-                .map_err(Failure::io("read measurement stream", Path::new(step.name)))?;
-        }
+        let _ = read(&mut ran.stdout.as_slice());
         ran.stdout.clear();
         Ok(ran)
     }
@@ -235,18 +234,17 @@ impl Run for EngineRun {
     fn stream(
         &mut self,
         step: &Step,
-        read: impl FnOnce(&mut dyn Read) -> io::Result<()> + Send,
+        read: impl FnOnce(&mut dyn Read) -> bool + Send,
     ) -> Result<Ran, Failure> {
         collect_with(
             self.spawn(step)?,
             step,
             self.engine.program(),
             |pipe, stop| {
-                let result = read(&mut pipe.ok_or(io::ErrorKind::BrokenPipe)?);
-                if result.is_err() {
+                if !read(&mut pipe.ok_or(io::ErrorKind::BrokenPipe)?) {
                     stop();
                 }
-                result.map(|()| Some(Vec::new()))
+                Ok(Some(Vec::new()))
             },
         )
     }

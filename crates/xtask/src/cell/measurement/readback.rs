@@ -458,16 +458,24 @@ fn archive_stream<R: Run>(
     read: impl FnOnce(&mut dyn Read) -> io::Result<Inventory> + Send,
     clean_stderr: bool,
 ) -> Result<Inventory, Failure> {
-    let mut validated = None;
+    let mut parsed = None;
     let ran = run.stream(step, |reader| {
-        validated = Some(read(reader)?);
-        Ok(())
+        let result = read(reader);
+        let accepted = result.is_ok();
+        parsed = Some(result);
+        accepted
     })?;
+    let value = parsed
+        .ok_or_else(|| missing(step.name))?
+        .map_err(Failure::io(
+            "read the container engine's output",
+            Path::new(step.name),
+        ))?;
     crate::cell::runtime::require_success(step, &ran)?;
     if clean_stderr && !ran.stderr.is_empty() {
         return Err(missing(step.name));
     }
-    validated.ok_or_else(|| missing(step.name))
+    Ok(value)
 }
 
 fn config_path(path: &str, id: &str) -> bool {

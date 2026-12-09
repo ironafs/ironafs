@@ -294,7 +294,7 @@ fn replay_with_hash(
     run: FakeRun,
     hasher: impl Fn(&[u8]) -> identity::Field<Digest>,
 ) -> (Checked<CheckedBase>, Vec<Step>, String) {
-    let ((result, steps), frame) = trace_evidence(name, Engine::Docker, ExportRun(run), |trace| {
+    let ((result, steps), frame) = trace_evidence(name, Engine::Docker, run, |trace| {
         let (path, dir) = identity_tests::scratch(name);
         let saved = identity_tests::clean_saves_for_config(&mut FakeRun::strict(), &fresh_config());
         let manifest = manifest(REVIEWED_PATH, saved);
@@ -313,33 +313,9 @@ fn replay_with_hash(
         state::teardown(trace, &dir, &state).unwrap();
         assert!(!dir.root.exists());
         fs::remove_dir_all(path).unwrap();
-        (result, trace.run.0.steps.clone())
+        (result, trace.run.steps.clone())
     });
     (result, steps, frame)
-}
-
-struct ExportRun(FakeRun);
-
-impl Run for ExportRun {
-    fn run(&mut self, step: &Step) -> Result<Ran, Failure> {
-        self.0.run(step)
-    }
-
-    fn stream(
-        &mut self,
-        step: &Step,
-        read: impl FnOnce(&mut dyn std::io::Read) -> std::io::Result<()> + Send,
-    ) -> Result<Ran, Failure> {
-        if step.name != EXPORT {
-            return self.0.stream(step, read);
-        }
-        let mut result = self.run(step)?;
-        // The real reader can complete before engine exit, even on failure.
-        read(&mut result.stdout.as_slice())
-            .map_err(Failure::io("read export replay", Path::new(step.name)))?;
-        result.stdout.clear();
-        Ok(result)
-    }
 }
 
 fn refusal(
@@ -1549,7 +1525,7 @@ fn run_base(
     manifest: &str,
     run: FakeRun,
 ) -> (Checked<Option<CheckedBase>>, Vec<Step>) {
-    trace_evidence(label, Engine::Docker, ExportRun(run), |trace| {
+    trace_evidence(label, Engine::Docker, run, |trace| {
         let (path, dir) = identity_tests::scratch(label);
         let request = Request {
             manifest: manifest.as_bytes(),
@@ -1561,7 +1537,7 @@ fn run_base(
         let result = measure_base(trace, &dir, &request, |b| Ok(hash(b)), || Ok(hash(b"abc")));
         assert!(!dir.root.exists());
         fs::remove_dir_all(path).unwrap();
-        (result, trace.run.0.steps.clone())
+        (result, trace.run.steps.clone())
     })
     .0
 }

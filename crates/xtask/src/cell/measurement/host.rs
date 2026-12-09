@@ -303,6 +303,7 @@ pub(super) fn measure(
         image_measure: None,
         verified_release: None,
         observations: Vec::new(),
+        engine_diagnostics: None,
     };
     run.note("engine", engine.program())?;
     let metadata = engine_info(&mut run, dry);

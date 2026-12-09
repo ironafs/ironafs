@@ -311,6 +311,7 @@ fn run_packet<R: Run>(
         image_measure: None,
         verified_release: None,
         observations: Vec::new(),
+        engine_diagnostics: None,
     };
     let result = with_identity(&mut run, &dir, |run, state| {
         if let Some(image) = verify_image(run, &dir, state, venue, image, hash)? {
