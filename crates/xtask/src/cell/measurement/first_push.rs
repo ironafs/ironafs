@@ -394,6 +394,7 @@ fn check_store(run: &mut Trace<impl Run>, venue: &Venue) -> Checked<()> {
 }
 
 fn require_cold(run: &mut Trace<impl Run>, reference: &str) -> Checked<()> {
+    const STDERR_LIMIT: usize = 256;
     let step = Step::new(
         "check cold presence",
         [
@@ -404,24 +405,44 @@ fn require_cold(run: &mut Trace<impl Run>, reference: &str) -> Checked<()> {
             reference,
         ],
     );
-    let ran = run
-        .run(&step)
-        .map_err(|_| Refusal::Missing("cold image presence"))?;
+    let result = run.run(&step);
+    let response = result.as_ref().ok();
+    let code = response.and_then(|ran| ran.code);
+    let stderr: &[u8] = response.map_or(&[], |ran| ran.stderr.as_slice());
+    let preview = stderr.get(..STDERR_LIMIT).unwrap_or(stderr);
+    let first_line = preview
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    note(run, "cold_presence_exit", format_args!("{code:?}"))?;
+    note(
+        run,
+        "cold_presence_stderr",
+        String::from_utf8_lossy(first_line),
+    )?;
+    let ran = result.map_err(|_| Refusal::Missing("cold image presence"))?;
     if ran.success && ran.stderr.is_empty() {
         return Err(Refusal::Missing("preloaded image"));
     }
     // Only the Docker no-image response for this reference is evidence
     // of absence. Other failures must not authorize a pull or removal.
+    let familiar = reference
+        .strip_prefix("docker.io/library/")
+        .or_else(|| reference.strip_prefix("docker.io/"))
+        .unwrap_or(reference);
     let absent = std::str::from_utf8(&ran.stderr).is_ok_and(|stderr| {
+        let message = stderr.strip_suffix('\n').unwrap_or(stderr);
         [
             "Error response from daemon: No such image",
             "Error: No such image",
         ]
         .into_iter()
         .any(|prefix| {
-            let tail = stderr.strip_suffix('\n').unwrap_or(stderr);
-            tail == prefix
-                || tail.strip_prefix(prefix).and_then(|s| s.strip_prefix(": ")) == Some(reference)
+            message == prefix
+                || message
+                    .strip_prefix(prefix)
+                    .and_then(|tail| tail.strip_prefix(": "))
+                    .is_some_and(|name| name == reference || name == familiar)
         })
     });
     if ran.code != Some(1) || ran.success || !ran.stdout.is_empty() || !absent {

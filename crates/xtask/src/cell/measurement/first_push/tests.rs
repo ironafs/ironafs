@@ -283,6 +283,149 @@ fn identity_preloaded_or_ambiguous_cold_never_takes_ownership() {
     }
 }
 
+fn replay_cold_presence(name: &str, reference: &str, response: Ran) -> (Checked<()>, String) {
+    let mut run = FakeRun::strict();
+    run.script("check cold presence", response);
+    trace_evidence(name, Engine::Docker, run, |trace| {
+        let result = require_cold(trace, reference);
+        trace.output.finish(Decision::Inconclusive).unwrap();
+        result
+    })
+}
+
+#[test]
+fn cold_presence_accepts_familiar_references_and_records_evidence() {
+    let qualified = format!("docker.io/library/debian@sha256:{PLATFORM}");
+    let named = format!("docker.io/example/debian@sha256:{PLATFORM}");
+    for (name, reference, stderr) in [
+        (
+            "cold-familiar-daemon",
+            qualified.as_str(),
+            format!("Error response from daemon: No such image: debian@sha256:{PLATFORM}\n"),
+        ),
+        (
+            "cold-familiar-cli",
+            &qualified,
+            format!("Error: No such image: debian@sha256:{PLATFORM}\n"),
+        ),
+        (
+            "cold-familiar-namespace",
+            &named,
+            format!("Error: No such image: example/debian@sha256:{PLATFORM}\n"),
+        ),
+        (
+            "cold-qualified",
+            &qualified,
+            format!("Error response from daemon: No such image: {qualified}"),
+        ),
+        (
+            "cold-bare-cli",
+            &qualified,
+            "Error: No such image\n".to_owned(),
+        ),
+        (
+            "cold-bare-daemon",
+            &qualified,
+            "Error response from daemon: No such image\n".to_owned(),
+        ),
+    ] {
+        let (result, frame) = replay_cold_presence(name, reference, failed(1, stderr.as_bytes()));
+        assert_eq!(result, Ok(()), "{name}");
+        assert!(frame.lines().any(|line| line == "cold_presence=absent"));
+        assert!(
+            frame
+                .lines()
+                .any(|line| line == "cold_presence_exit=Some(1)")
+        );
+        let expected = format!("cold_presence_stderr={}", stderr.trim_end_matches('\n'));
+        assert!(frame.lines().any(|line| line == expected), "{frame}");
+    }
+}
+
+#[test]
+fn cold_presence_refuses_non_exact_responses_and_records_evidence() {
+    let reference = format!("docker.io/library/debian@sha256:{PLATFORM}");
+    let absent = format!("Error: No such image: {reference}");
+    for (name, response) in [
+        (
+            "cold-other-digest",
+            failed(
+                1,
+                format!("Error: No such image: debian@sha256:{}\n", "0".repeat(64)).as_bytes(),
+            ),
+        ),
+        (
+            "cold-extra-suffix",
+            failed(1, format!("{absent} extra\n").as_bytes()),
+        ),
+        (
+            "cold-substring",
+            failed(1, format!("context unavailable: {absent}\n").as_bytes()),
+        ),
+        (
+            "cold-extra-line",
+            failed(1, format!("{absent}\nsecond line\n").as_bytes()),
+        ),
+        (
+            "cold-extra-newline",
+            failed(1, format!("{absent}\n\n").as_bytes()),
+        ),
+        ("cold-other-exit", failed(2, absent.as_bytes())),
+        ("cold-zero-exit", failed(0, absent.as_bytes())),
+        (
+            "cold-missing-exit",
+            Ran {
+                code: None,
+                ..failed(1, absent.as_bytes())
+            },
+        ),
+        (
+            "cold-success",
+            Ran {
+                success: true,
+                ..failed(1, absent.as_bytes())
+            },
+        ),
+        (
+            "cold-output",
+            Ran {
+                stdout: b"linux/amd64\n".to_vec(),
+                ..failed(1, absent.as_bytes())
+            },
+        ),
+    ] {
+        let stderr = std::str::from_utf8(&response.stderr).unwrap();
+        let expected = format!("cold_presence_stderr={}", stderr.lines().next().unwrap());
+        let exit = format!("cold_presence_exit={:?}", response.code);
+        let (result, frame) = replay_cold_presence(name, &reference, response);
+        assert_eq!(
+            result,
+            Err(Refusal::Missing("cold image presence")),
+            "{name}"
+        );
+        assert!(!frame.lines().any(|line| line == "cold_presence=absent"));
+        assert!(frame.lines().any(|line| line == exit), "{frame}");
+        assert!(frame.lines().any(|line| line == expected), "{frame}");
+        assert!(!frame.contains("second line"));
+    }
+}
+
+#[test]
+fn cold_presence_bounds_and_escapes_stderr() {
+    let reference = format!("docker.io/library/debian@sha256:{PLATFORM}");
+    let mut stderr = b"failed\t\x00\xff".to_vec();
+    stderr.extend(b"x".repeat(300));
+    stderr.extend(b"\nlater stderr\n");
+    let (result, frame) = replay_cold_presence("cold-bounded", &reference, failed(1, &stderr));
+    assert_eq!(result, Err(Refusal::Missing("cold image presence")));
+    let expected = format!(
+        r"cold_presence_stderr=failed\t\0\u{{fffd}}{}",
+        "x".repeat(247)
+    );
+    assert!(frame.lines().any(|line| line == expected), "{frame}");
+    assert!(!frame.contains("later stderr"));
+}
+
 #[test]
 fn identity_refuses_invalid_repo_and_save_and_removes_owned_image() {
     for (name, repo, config, reason) in [
