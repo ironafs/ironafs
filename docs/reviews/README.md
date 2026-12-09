@@ -134,8 +134,9 @@ the evidence that refutes it.
 | [2026-12-08-55-rx-stage-a](2026-12-08-55-rx-stage-a.md) | Issue #55: stage A observations and review of the capture-backed Rx specification revision |
 | [2026-12-08-356-adr-0009](2026-12-08-356-adr-0009.md) | Issue #356: ADR 0009 design and security reviews, macOS probe and public evidence |
 
-ADRs carry their review records in their own Review sections
-([docs/adr/](../adr/README.md)).
+ADRs record their rounds in their own Review sections
+([docs/adr/](../adr/README.md)). Companion reviews of probes or
+evidence can also have a record indexed here.
 
 ## The format
 

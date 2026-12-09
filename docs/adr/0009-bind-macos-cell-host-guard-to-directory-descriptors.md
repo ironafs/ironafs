@@ -3,11 +3,12 @@
 
 # 0009: Bind the macOS cell host guard to directory descriptors
 
-Status: accepted (2026-12-08). Raised in issue #356. Class S, milestone M2a.
+Status: accepted 2026-12-08 by the owner (#356). Class S, milestone M2a.
 
 ## Context
 
-- **INSPECTED** at `e05a7225`. [Issue #356](https://github.com/ironafs/ironafs/issues/356)
+- **INSPECTED** at `e05a7225` on branch `m2a-269-cell-trust`.
+  [Issue #356](https://github.com/ironafs/ironafs/issues/356)
   records the approved design constraints from
   [#269](https://github.com/ironafs/ironafs/issues/269), including the
   workspace-wide ban on unsafe code, the single home ACL exception,
@@ -15,7 +16,7 @@ Status: accepted (2026-12-08). Raised in issue #356. Class S, milestone M2a.
   account and trusted host administrators as authorized writers.
 - **EXECUTED — owner's macOS 27.2.1, build 26B131, arm64.** The
   sanitized [#269 baseline transcript](../reviews/evidence/269/macos-baseline.txt)
-  (committed at `718688af`, SHA-256
+  (SHA-256
   `8d419c58ae3f0e69cc2858df6f1373cc7af551db69e0ef8b261db8fa379f3e36`)
   records a run-owned `0750` diagnostic home with one UUID-form
   deny-delete entry, an ACL-free `0755` diagnostic target, and an
@@ -32,7 +33,7 @@ Status: accepted (2026-12-08). Raised in issue #356. Class S, milestone M2a.
   name-resolution conditions, and the correction that retains the
   sticky bit. (Baseline lines 83–96 and 214–411.)
 - **INSPECTED.** The corrected [#269 probe](../reviews/evidence/269/macos-baseline-probe.sh)
-  (committed at `718688af`, SHA-256
+  (SHA-256
   `4e0dd6afb190906281afdd196c7d2a4049ec1560e7738f7bba861cc432579db9`)
   used a caller home and pathname ACL listings. It supplies no held
   descriptor ACL, effective-UID account record or direct Data mirror
@@ -164,7 +165,7 @@ the exact recorded relative link value `private/var`, inspect it
 relative to that root, and resume from the independently qualified,
 held `/private/var` destination after checking its full ancestry.
 Never follow an unapproved link. `/etc` is a diagnostic alias and
-remains ineligible in this draft. Refuse `/tmp`, `/private/tmp` and
+remains ineligible. Refuse `/tmp`, `/private/tmp` and
 the direct Data spelling as ancestors, and refuse equivalent spellings
 and aliases by physical identity. To identify the forbidden destination,
 inspect `tmp` without following it from the held System root and
@@ -288,8 +289,8 @@ its decoder inventory with #268.
 
 **Firm.** Use one guard at every macOS host-state entry point. The
 descriptor contract applies to create, discovery, reuse, publish,
-teardown and the pin path. **INSPECTED** at `e05a7225`. The existing
-Linux measurement guard in
+teardown and the pin path. **INSPECTED** at `e05a7225` on branch
+`m2a-269-cell-trust`. The existing Linux measurement guard in
 [`host.rs`](../reviews/evidence/269/e05a7225/host.rs.txt) lines
 11–107 uses pathname inspection and unbounded tool capture. Reuse
 its ownership/mode policy and failure conventions where they meet
@@ -359,8 +360,8 @@ this historical baseline. The pinned probe's usage line retains its
 earlier filename, `measure-macos-host.sh` (line 78).
 
 The sanitized [baseline transcript](../reviews/evidence/269/macos-baseline.txt)
-and [probe](../reviews/evidence/269/macos-baseline-probe.sh) are committed
-at `718688af`. Both files passed review by two families. The
+and [probe](../reviews/evidence/269/macos-baseline-probe.sh) both passed
+review by two families. The
 [evidence README](../reviews/evidence/269/README.md#269-macos-host-baseline)
 records both public SHA-256 digests. The diagnostic home and target
 carry no eligibility verdict.
@@ -645,7 +646,7 @@ one blocker, four majors and two minors.
 
 | Finding | Disposition |
 | --- | --- |
-| Blocker. Sanitized baseline had not been committed and the draft cited the private transcript pin and a non-existent sidecar. | Fixed. The reviewed baseline transcript and probe are committed at `718688af` with public pins. Consequences records the available metadata and its limits. |
+| Blocker. Sanitized baseline had not been committed and the draft cited the private transcript pin and a non-existent sidecar. | Fixed. The reviewed baseline transcript and probe are in the [macOS evidence archive](../reviews/evidence/269/README.md#269-macos-host-baseline) with public SHA-256 pins. Consequences records the available metadata and its limits. |
 | Major 1. The draft reproduced a redacted UID-query output length. | Fixed. M2 uses only the public decode outcome and exit status. No redacted count is repeated. |
 | Major 2. Run 2 used the wrong digest and status, cited a sidecar and repeated scrubbed ACL-read output sizes. | Fixed. The committed file and evidence README supply the public digest. M1 records the public status and error class. |
 | Major 3. Owner options misstated rule 21 and omitted unsafe FFI, target, coverage and linkage costs. | Fixed. Alternatives records rule 21, third-party exception requirements, where the checks apply, the target split and the open System Library decision. |
@@ -660,7 +661,7 @@ separate served-model field.
 | Finding | Disposition |
 | --- | --- |
 | Major 1. The Run 2 source conflated the private and committed public copies. | Fixed. The public file and evidence README supply the digest and line citations. |
-| Major 2. Baseline was uncommitted or cited using stale pins. | Fixed. The sanitized transcript and probe are committed at `718688af` with verified public pins. The recorded run metadata and its limits appear in Consequences. |
+| Major 2. Baseline was uncommitted or cited using stale pins. | Fixed. The sanitized transcript and probe are in the [macOS evidence archive](../reviews/evidence/269/README.md#269-macos-host-baseline) with verified public SHA-256 pins. The recorded run metadata and its limits appear in Consequences. |
 | Minor 1. M1 omitted the ACL-free fd-path controls and asserted a scrubbed output size. | Fixed. M1 cites public lines 175–192 and relies on status and diagnostic class. |
 | Minor 2. The alternatives omitted unique-account selection and practical binding coverage gaps. | Fixed. Alternatives and M2 require multiplicity-aware lookup and a candidate-specific capability matrix. |
 | Minor 3. Direct Data duplicated the shared suffix walk and could double count the home ACL or descriptors. | Fixed. Decision 3 compares both prefixes to held equal endpoints, walks the suffix once and counts repeated physical directories once for the ACL cap. Actual descriptor acquisitions and walk steps still consume their respective limits. |
@@ -674,7 +675,7 @@ no separate served-model field.
 
 | Finding | Disposition |
 | --- | --- |
-| Baseline publication and run metadata were missing. | Fixed in round 8. Both reviewed artifacts and their public pins are committed at `718688af`. Consequences records the historical metadata, with the unrecorded exit status as a limit. |
+| Baseline publication and run metadata were missing. | Fixed in round 8. Both reviewed artifacts and their public SHA-256 pins are in the [macOS evidence archive](../reviews/evidence/269/README.md#269-macos-host-baseline). Consequences records the historical metadata, with the unrecorded exit status as a limit. |
 
 ### Fix round 8 verification, revision `07ced8ab`
 
@@ -684,8 +685,16 @@ separate served-model field.
 
 **Class S security verification seat `glm:glm-5.4`, max, served
 `glm-5.4`.** PASS with zero findings. The seat verified the seven
-earlier security findings as resolved and left two editorial notes
-that required no fix.
+earlier security findings as resolved. Both editorial notes were
+optional for PASS.
+
+### Record round 9, revision `cb2e26b8`
+
+Starting from `07ced8ab`, this round marked the round 7 baseline blocker
+fixed in round 8, recorded both round 8 PASS verdicts and their
+dispositions, and replaced the missing-verdict notice with the pending
+landing steps. The ADR stayed proposed. The round applied both optional
+wording edits below.
 
 | Editorial note | Disposition |
 | --- | --- |
@@ -696,4 +705,14 @@ that required no fix.
 
 > ADR 0009 ACCEPTED with the macOS venue gated; the #269 criterion-6 macOS work moved to issue #359 (filed today, blocked by #356; all four routes open).
 
-Close #356 when the landing PR merges.
+### Landing review of `396a6cf0`
+
+The landing preparation applied the owner’s acceptance, routed the
+gated macOS follow-up to #359, indexed the ADR and review record, and
+placed the evidence and source citations in the tree. The landing fix
+round clarified attribution, provenance and review scope, named the
+accepting party in the status line, and removed draft wording from the
+unchanged `/etc` eligibility rule. The [review record](../reviews/2026-12-08-356-adr-0009.md#landing-review-of-396a6cf0)
+has the landing verdicts and dispositions. Review trailer credit for
+the final landing change is pending. Close #356 when the landing PR
+merges.

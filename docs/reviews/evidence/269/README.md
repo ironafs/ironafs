@@ -21,9 +21,10 @@ Public SHA-256 digests:
 ## #269 macOS host baseline
 
 [Public baseline transcript](macos-baseline.txt) and
-[baseline probe](macos-baseline-probe.sh) were reviewed at `718688af`. The
-output was written on macOS 27.2.1 build 26B131 arm64 at
-`2026-12-07T08:28:50Z` with empty standard error. The exact invocation
+[baseline probe](macos-baseline-probe.sh) were first archived at
+`718688af` on branch `m2a-269-cell-trust`. The output was written on
+macOS 27.2.1 build 26B131 arm64 at `2026-12-07T08:28:50Z` with empty
+standard error. The exact invocation
 and exit status were not recorded. The probe's usage text retains its
 earlier filename. Its output needs a separate privacy review before
 publication, including sanitization of numeric user and ACL identities.
@@ -39,10 +40,11 @@ Public SHA-256 digests:
 
 ## Source inspected by ADR 0009
 
-These byte-identical snapshots from `e05a7225` preserve the line references
-used in decision 5. They are review evidence stored as text.
+These byte-identical snapshots from `e05a7225` on branch
+`m2a-269-cell-trust` preserve the line references used in decision 5.
+They are review evidence stored as text.
 
-| Snapshot | Path at `e05a7225` |
+| Snapshot | Original source path |
 |---|---|
 | [host.rs](e05a7225/host.rs.txt) | `crates/xtask/src/cell/measurement/host.rs` |
 | [host_tools.rs](e05a7225/host_tools.rs.txt) | `crates/xtask/src/cell/measurement/host_tools.rs` |
