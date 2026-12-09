@@ -131,6 +131,7 @@ the evidence that refutes it.
 | [2026-12-06-282-glm-patch-protocol-stage-a](2026-12-06-282-glm-patch-protocol-stage-a.md) | Issue #282: Stage A plan and probe review evidence, measurement entries and the inspected hosted CI test contexts under Decision A |
 | [2026-12-06-348-check-os-operand-predicates](2026-12-06-348-check-os-operand-predicates.md) | Issue #348: check-os proves ADR 0005 operand predicates, roles and origins, leaving 11 pinned clauses for #343 (nine evidence clauses and two source rules) and #348's row 14 `role(received_fd)` until #343's evidence is current on both GNU targets |
 | [2026-12-06-workflow-gemini-neon](2026-12-06-workflow-gemini-neon.md) | Gemini seats on Neon, with Carbon at the same effort as a recorded fallback, and which Gemini pins are calibrated |
+| [2026-12-08-55-rx-stage-a](2026-12-08-55-rx-stage-a.md) | Issue #55: stage A observations and review of the capture-backed Rx specification revision |
 
 ADRs carry their review records in their own Review sections
 ([docs/adr/](../adr/README.md)).
