@@ -705,14 +705,13 @@ wording edits below.
 
 > ADR 0009 ACCEPTED with the macOS venue gated; the #269 criterion-6 macOS work moved to issue #359 (filed today, blocked by #356; all four routes open).
 
-### Landing review of `396a6cf0`
+### Landing review
 
 The landing preparation applied the owner’s acceptance, routed the
 gated macOS follow-up to #359, indexed the ADR and review record, and
 placed the evidence and source citations in the tree. The landing fix
 round clarified attribution, provenance and review scope, named the
 accepting party in the status line, and removed draft wording from the
-unchanged `/etc` eligibility rule. The [review record](../reviews/2026-12-08-356-adr-0009.md#landing-review-of-396a6cf0)
-has the landing verdicts and dispositions. Review trailer credit for
-the final landing change is pending. Close #356 when the landing PR
-merges.
+unchanged `/etc` eligibility rule. The [review record](../reviews/2026-12-08-356-adr-0009.md#landing-review)
+gives the verdicts and dispositions for the pre-squash landing branch
+commits. Close #356 when the landing PR merges.
