@@ -361,6 +361,27 @@ fn cold_presence_accepts_familiar_references_and_records_evidence() {
 }
 
 #[test]
+fn cold_presence_accepts_single_lf_stdout_and_records_counts() {
+    let reference = format!("docker.io/library/debian@sha256:{PLATFORM}");
+    let stderr = format!("Error response from daemon: No such image: debian@sha256:{PLATFORM}\n");
+    let response = Ran {
+        stdout: b"\n".to_vec(),
+        ..failed(1, stderr.as_bytes())
+    };
+    let (result, frame) = replay_cold_presence("cold-single-lf", &reference, response);
+    assert_eq!(result, Ok(()));
+    let stderr_bytes = format!("cold_presence_stderr_bytes={}", stderr.len());
+    for line in [
+        "cold_presence=absent",
+        "cold_presence_stdout_bytes=1",
+        &stderr_bytes,
+        "cold_presence_stderr_lines=1",
+    ] {
+        assert!(frame.lines().any(|actual| actual == line), "{frame}");
+    }
+}
+
+#[test]
 fn cold_presence_derives_only_unambiguous_familiar_names() {
     for (label, repository, reported, absent) in [
         ("single-unscoped", "docker.io/debian", "debian", false),
@@ -471,10 +492,29 @@ fn cold_presence_refuses_non_exact_responses_and_records_evidence() {
                 ..failed(1, absent.as_bytes())
             },
         ),
+        (
+            "cold-two-lf-output",
+            Ran {
+                stdout: b"\n\n".to_vec(),
+                ..failed(1, absent.as_bytes())
+            },
+        ),
+        (
+            "cold-space-lf-output",
+            Ran {
+                stdout: b" \n".to_vec(),
+                ..failed(1, absent.as_bytes())
+            },
+        ),
     ] {
         let stderr = std::str::from_utf8(&response.stderr).unwrap();
         let expected = format!("cold_presence_stderr={}", stderr.lines().next().unwrap());
         let exit = format!("cold_presence_exit={:?}", response.code);
+        let counts = [
+            format!("cold_presence_stdout_bytes={}", response.stdout.len()),
+            format!("cold_presence_stderr_bytes={}", stderr.len()),
+            format!("cold_presence_stderr_lines={}", stderr.lines().count()),
+        ];
         let (result, frame) = replay_cold_presence(name, &reference, response);
         assert_eq!(
             result,
@@ -484,6 +524,9 @@ fn cold_presence_refuses_non_exact_responses_and_records_evidence() {
         assert!(!frame.lines().any(|line| line == "cold_presence=absent"));
         assert!(frame.lines().any(|line| line == exit), "{frame}");
         assert!(frame.lines().any(|line| line == expected), "{frame}");
+        for count in counts {
+            assert!(frame.lines().any(|line| line == count), "{frame}");
+        }
         assert!(!frame.contains("second line"));
     }
 }

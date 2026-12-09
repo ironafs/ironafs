@@ -417,6 +417,17 @@ fn require_cold(run: &mut Trace<impl Run>, reference: &str) -> Checked<()> {
     note(run, "cold_presence_exit", format_args!("{code:?}"))?;
     note(
         run,
+        "cold_presence_stdout_bytes",
+        response.map_or(0, |ran| ran.stdout.len()),
+    )?;
+    note(run, "cold_presence_stderr_bytes", stderr.len())?;
+    note(
+        run,
+        "cold_presence_stderr_lines",
+        stderr.split_inclusive(|byte| *byte == b'\n').count(),
+    )?;
+    note(
+        run,
         "cold_presence_stderr",
         String::from_utf8_lossy(first_line),
     )?;
@@ -442,7 +453,11 @@ fn require_cold(run: &mut Trace<impl Run>, reference: &str) -> Checked<()> {
                     .is_some_and(|name| name == reference || name == familiar)
         })
     });
-    if ran.code != Some(1) || ran.success || !ran.stdout.is_empty() || !absent {
+    if ran.code != Some(1)
+        || ran.success
+        || !matches!(ran.stdout.as_slice(), b"" | b"\n")
+        || !absent
+    {
         return Err(Refusal::Missing("cold image presence"));
     }
     note(run, "cold_presence", "absent")
