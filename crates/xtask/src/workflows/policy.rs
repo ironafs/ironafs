@@ -22,7 +22,7 @@ const PR_BLOBS: &[&str] = &[
 const MAIN_BLOB: &str = "a4a42d57a74ffd4c02d88225180971ac7a3b1ce5";
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
 const MEASUREMENT_PATH: &str = "cell-isolation-measure.yml";
-const MEASUREMENT_BLOB: &str = "ee411d76b03a1bddf320126c88272cef41f7945b";
+const MEASUREMENT_BLOB: &str = "f004bbd7ed5d033b0e9619fe7fc482fe65ca0dc3";
 
 const MIXED_CI_BLOB: &str = "ad76a3f6596f91129b497cd783f472707a963b63";
 
