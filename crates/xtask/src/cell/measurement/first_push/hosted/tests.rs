@@ -46,62 +46,115 @@ fn put_inputs(root: &Path, manifest: &[u8], pins: &[u8]) {
     }
 }
 
-#[test]
-fn public_packet_is_pinned_and_refuses_every_unapproved_selector() {
+fn public_inputs() -> (Vec<u8>, Vec<u8>) {
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
         .unwrap();
-    let (manifest, pins) = read_inputs(checkout).unwrap();
-    let text = std::str::from_utf8(&manifest).unwrap();
-    let value = crate::json::parse(text).unwrap();
-    let venues = value.get("venues").unwrap().as_array().unwrap();
-    for entry in venues {
-        for key in [
-            "client_version",
-            "server_version",
-            "driver",
-            "driver_status",
-            "id_mode",
-            "descriptor_platform",
-            "mode",
-            "saved_descriptor_digest",
-        ] {
-            assert_eq!(entry.get(key).unwrap().as_str(), Some("MISSING"), "{key}");
+    read_inputs(checkout).unwrap()
+}
+
+#[test]
+fn public_packet_is_pinned_and_selects_every_approved_venue() {
+    let (manifest, pins) = public_inputs();
+    assert!(!std::str::from_utf8(&manifest).unwrap().contains("MISSING"));
+    let pin = Digest::parse_hex(PIN).unwrap();
+    let packet = inputs::load(&manifest, pin, &pins, |bytes| Ok(hash(bytes))).unwrap();
+    for (name, arch, version, driver, discriminator, id_mode, save_only) in [
+        (
+            "ubuntu-24.04",
+            Arch::Amd64,
+            "28.0.4",
+            "overlay2",
+            None,
+            IdMode::Config,
+            true,
+        ),
+        (
+            "ubuntu-24.04-arm",
+            Arch::Arm64,
+            "28.0.4",
+            "overlay2",
+            None,
+            IdMode::Config,
+            true,
+        ),
+        (
+            "ubuntu-26.04",
+            Arch::Amd64,
+            "29.4.2",
+            "overlayfs",
+            Some("io.containerd.snapshotter.v1"),
+            IdMode::Manifest,
+            false,
+        ),
+        (
+            "ubuntu-26.04-arm",
+            Arch::Arm64,
+            "29.4.2",
+            "overlayfs",
+            Some("io.containerd.snapshotter.v1"),
+            IdMode::Manifest,
+            false,
+        ),
+    ] {
+        let (selector, image) = packet.select(name, arch).unwrap();
+        assert_eq!(image.arch, arch, "{name}");
+        assert_eq!(
+            (
+                selector.client.as_str(),
+                selector.server.as_str(),
+                selector.driver.as_str(),
+                selector.discriminator.as_deref()
+            ),
+            (version, version, driver, discriminator),
+            "{name}"
+        );
+        assert!(selector.allow_omitted_platform, "{name}");
+        assert_eq!(
+            (
+                selector.id_mode,
+                selector.save_only,
+                selector.saved_descriptor
+            ),
+            (id_mode, save_only, None),
+            "{name}"
+        );
+        if !save_only {
+            assert_eq!(fresh::preflight(image), Ok(()), "{name}");
         }
     }
-    let expected = Digest::parse_hex(PIN).unwrap();
-    assert_eq!(hash(&manifest), expected);
-    let root = crate::fixture::test_dir("first-push-public-packet").unwrap();
+}
+
+#[test]
+fn public_packet_refuses_stale_pin_before_engine_selection() {
+    let (manifest, pins) = public_inputs();
+    let stale_pin =
+        Digest::parse_hex("ddd4b92c095fa92935e4a62ffbd52e5ee288e018caf19ce0837f9de6f4c35e64")
+            .unwrap();
+    let root = crate::fixture::test_dir("first-push-public-stale-pin").unwrap();
     put_inputs(&root, &manifest, &pins);
-    let mut job = job(&root, expected);
-    for (venue, arch) in inputs::VENUES {
-        job.venue = venue.to_owned();
-        let capture = root.join(venue);
-        let (output, result, preserve) = run_packet(
-            output(&job, &capture),
-            &job,
-            &job.stage,
-            &|b| Ok(hash(b)),
-            || Ok(hash(b"abc")),
-            Some(arch),
-            || -> Checked<FakeRun> { panic!("unapproved selector reached engine selection") },
-        );
-        assert_eq!(
-            result.as_ref().map(|_| ()),
-            Err(&Refusal::Missing("approved venue selector")),
-            "{venue}"
-        );
-        assert!(!preserve);
-        assert_eq!(finish(output, result, "pass"), Ok(Decision::Inconclusive));
-        let bytes = fs::read(capture).unwrap();
-        let text = std::str::from_utf8(&bytes).unwrap();
-        assert!(text.contains("input_manifest_check=verified\nclosure_packet_status=pending\nclosure_packet_sha256=none\n"));
-        assert_eq!(
-            evidence::first_push::validate(&bytes, REV, venue, expected, &job.paths()),
-            Ok(Decision::Inconclusive)
-        );
-    }
+    let job = job(&root, stale_pin);
+    let capture = root.join("frame");
+    let (output, result, preserve) = run_packet(
+        output(&job, &capture),
+        &job,
+        &job.stage,
+        &|bytes| Ok(hash(bytes)),
+        || Ok(hash(b"abc")),
+        Some(Arch::Amd64),
+        || -> Checked<FakeRun> { panic!("stale pin reached engine selection") },
+    );
+    assert!(matches!(result, Err(Refusal::Reject("manifest digest"))));
+    assert!(!preserve);
+    assert_eq!(finish(output, result, "pass"), Ok(Decision::Reject));
+    let bytes = fs::read(capture).unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    assert!(text.contains("input_manifest_check=mismatch\n"));
+    assert_eq!(
+        evidence::first_push::validate(&bytes, REV, VENUE, stale_pin, &job.paths()),
+        Ok(Decision::Reject)
+    );
     fs::remove_dir_all(root).unwrap();
 }
 

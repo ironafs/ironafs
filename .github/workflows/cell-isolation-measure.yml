@@ -63,7 +63,7 @@ jobs:
           stage="$HOME/ironafs-cell-first-push"
           capture="$GITHUB_WORKSPACE/cell-first-push-evidence.txt"
           # This copy checks publication. The Rust measurement checks its own pin.
-          expected=ddd4b92c095fa92935e4a62ffbd52e5ee288e018caf19ce0837f9de6f4c35e64
+          expected=98b410a4dbfdcbed9078244f40705d5a6d7bd6687a7cd40448d5e5ebad84385c
           if [[ '${{ steps.measure.outputs.owned == 'yes' }}' != true ]]; then
             printf 'first-push diagnostic: job produced no owned capture\n'
             exit 1

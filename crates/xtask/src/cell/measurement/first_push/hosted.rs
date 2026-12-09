@@ -11,7 +11,7 @@ mod tests;
 
 const MANIFEST: &str = "crates/xtask/cell/measurement-first-push/manifest.json";
 const PINS: &str = "crates/xtask/cell/pins.txt";
-const PIN: &str = "ddd4b92c095fa92935e4a62ffbd52e5ee288e018caf19ce0837f9de6f4c35e64";
+const PIN: &str = "98b410a4dbfdcbed9078244f40705d5a6d7bd6687a7cd40448d5e5ebad84385c";
 const CAPTURE: &str = "cell-first-push-evidence.txt";
 const STAGE: &str = "ironafs-cell-first-push";
 const VERIFIED: &str = "verified-frame";

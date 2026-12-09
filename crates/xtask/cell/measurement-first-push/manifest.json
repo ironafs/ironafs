@@ -87,7 +87,28 @@
           "sha256": "38adf50825f773d353d6bda1a7cd70c22f8877823e44821c1d2bd0a52ddc3871"
         }
       ],
-      "helpers": "MISSING",
+      "helpers": [
+        {
+          "role": "env",
+          "path": "usr/bin/env",
+          "sha256": "eb1c64bbc9908afcdf8cb48524f17112d8dd76a249f80dee2f01da14747b3b6e"
+        },
+        {
+          "role": "mktemp",
+          "path": "usr/bin/mktemp",
+          "sha256": "61f09af83b1ccbd744d424ba5ad19b2af4edb5ad67c367cc092f58422b7bbb7c"
+        },
+        {
+          "role": "cat",
+          "path": "usr/bin/cat",
+          "sha256": "8a5c20c3400a4058a487cd806111cc5138ef4d0fbc6714ff67c9432e38c2705a"
+        },
+        {
+          "role": "rm",
+          "path": "usr/bin/rm",
+          "sha256": "c959a237e7b95d229eea44764b2246fcb61a95dc679a10ad0cc97ad84c2316c1"
+        }
+      ],
       "lookups": [
         {
           "path": "bin",
@@ -342,9 +363,123 @@
           "path": "usr/sbin/tar",
           "kind": "absent"
         },
-        "MISSING"
+        {
+          "path": "usr/bin/cat",
+          "kind": "file",
+          "sha256": "8a5c20c3400a4058a487cd806111cc5138ef4d0fbc6714ff67c9432e38c2705a"
+        },
+        {
+          "path": "usr/bin/env",
+          "kind": "file",
+          "sha256": "eb1c64bbc9908afcdf8cb48524f17112d8dd76a249f80dee2f01da14747b3b6e"
+        },
+        {
+          "path": "usr/bin/mktemp",
+          "kind": "file",
+          "sha256": "61f09af83b1ccbd744d424ba5ad19b2af4edb5ad67c367cc092f58422b7bbb7c"
+        },
+        {
+          "path": "usr/bin/rm",
+          "kind": "file",
+          "sha256": "c959a237e7b95d229eea44764b2246fcb61a95dc679a10ad0cc97ad84c2316c1"
+        },
+        {
+          "path": "usr/local/bin/cat",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/env",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/mktemp",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/rm",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/cat",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/env",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/mktemp",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/rm",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/cat",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/env",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/mktemp",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/rm",
+          "kind": "absent"
+        }
       ],
-      "apt_inputs": "MISSING",
+      "apt_inputs": [
+        {
+          "path": "etc",
+          "kind": "directory"
+        },
+        {
+          "path": "etc/apt",
+          "kind": "directory"
+        },
+        {
+          "path": "etc/apt/apt.conf",
+          "kind": "absent"
+        },
+        {
+          "path": "etc/apt/apt.conf.d",
+          "kind": "directory"
+        },
+        {
+          "path": "etc/apt/apt.conf.d/01autoremove",
+          "kind": "file",
+          "sha256": "35b4360d9126e5e5efc1ce42cea8a957ba42921de749ad8502922d536c9f385c"
+        },
+        {
+          "path": "etc/apt/apt.conf.d/70debconf",
+          "kind": "file",
+          "sha256": "db749e19baf3b72ca2c157c70c52522cae23d94bc8b2dc5793fd43d427445367"
+        },
+        {
+          "path": "etc/apt/apt.conf.d/docker-autoremove-suggests",
+          "kind": "file",
+          "sha256": "e34a13a90adbd88a66e1273ef3aa8f0be1d76336539ef94b6a6a1fb5704e6b09"
+        },
+        {
+          "path": "etc/apt/apt.conf.d/docker-clean",
+          "kind": "file",
+          "sha256": "484f60f8d215bf22008b5fe7dd8484350d7abd44655ea79accee79ce11976c81"
+        },
+        {
+          "path": "etc/apt/apt.conf.d/docker-gzip-indexes",
+          "kind": "file",
+          "sha256": "9da4604fbac169caa47e787b4d85c8e06c887603878afa2a61f39fd551a41359"
+        },
+        {
+          "path": "etc/apt/apt.conf.d/docker-no-languages",
+          "kind": "file",
+          "sha256": "a7fea31d968796bf459a439279abdf8d45f5e3f68bbaa9e09dbd9e7f3bd831f6"
+        }
+      ],
       "keyrings": [
         {
           "path": "etc/apt/keyrings",
@@ -1108,7 +1243,28 @@
           "sha256": "3063698897279d7eec9cc81da6c191d1e148b96044f0362d023e4a8285f21df0"
         }
       ],
-      "helpers": "MISSING",
+      "helpers": [
+        {
+          "role": "env",
+          "path": "usr/bin/env",
+          "sha256": "a1a366aeec990c18d7ff97358e523925e449e2df224029fe048fc3ae35a97720"
+        },
+        {
+          "role": "mktemp",
+          "path": "usr/bin/mktemp",
+          "sha256": "321488fd7287d0fdf33d38527b74d80fa629b6cd89276a114ae721aa2fc39b0d"
+        },
+        {
+          "role": "cat",
+          "path": "usr/bin/cat",
+          "sha256": "0d5a5dd543ed8d31220320eb513e4680ab303e48cb22a5edbf27a5a91561a71e"
+        },
+        {
+          "role": "rm",
+          "path": "usr/bin/rm",
+          "sha256": "0bc3147fa63e9dba4eac651f71e09c41c663f539566e39e870b1d1e65795e106"
+        }
+      ],
       "lookups": [
         {
           "path": "bin",
@@ -1363,9 +1519,123 @@
           "path": "usr/sbin/tar",
           "kind": "absent"
         },
-        "MISSING"
+        {
+          "path": "usr/bin/cat",
+          "kind": "file",
+          "sha256": "0d5a5dd543ed8d31220320eb513e4680ab303e48cb22a5edbf27a5a91561a71e"
+        },
+        {
+          "path": "usr/bin/env",
+          "kind": "file",
+          "sha256": "a1a366aeec990c18d7ff97358e523925e449e2df224029fe048fc3ae35a97720"
+        },
+        {
+          "path": "usr/bin/mktemp",
+          "kind": "file",
+          "sha256": "321488fd7287d0fdf33d38527b74d80fa629b6cd89276a114ae721aa2fc39b0d"
+        },
+        {
+          "path": "usr/bin/rm",
+          "kind": "file",
+          "sha256": "0bc3147fa63e9dba4eac651f71e09c41c663f539566e39e870b1d1e65795e106"
+        },
+        {
+          "path": "usr/local/bin/cat",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/env",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/mktemp",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/bin/rm",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/cat",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/env",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/mktemp",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/local/sbin/rm",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/cat",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/env",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/mktemp",
+          "kind": "absent"
+        },
+        {
+          "path": "usr/sbin/rm",
+          "kind": "absent"
+        }
       ],
-      "apt_inputs": "MISSING",
+      "apt_inputs": [
+        {
+          "path": "etc",
+          "kind": "directory"
+        },
+        {
+          "path": "etc/apt",
+          "kind": "directory"
+        },
+        {
+          "path": "etc/apt/apt.conf",
+          "kind": "absent"
+        },
+        {
+          "path": "etc/apt/apt.conf.d",
+          "kind": "directory"
+        },
+        {
+          "path": "etc/apt/apt.conf.d/01autoremove",
+          "kind": "file",
+          "sha256": "35b4360d9126e5e5efc1ce42cea8a957ba42921de749ad8502922d536c9f385c"
+        },
+        {
+          "path": "etc/apt/apt.conf.d/70debconf",
+          "kind": "file",
+          "sha256": "db749e19baf3b72ca2c157c70c52522cae23d94bc8b2dc5793fd43d427445367"
+        },
+        {
+          "path": "etc/apt/apt.conf.d/docker-autoremove-suggests",
+          "kind": "file",
+          "sha256": "e34a13a90adbd88a66e1273ef3aa8f0be1d76336539ef94b6a6a1fb5704e6b09"
+        },
+        {
+          "path": "etc/apt/apt.conf.d/docker-clean",
+          "kind": "file",
+          "sha256": "484f60f8d215bf22008b5fe7dd8484350d7abd44655ea79accee79ce11976c81"
+        },
+        {
+          "path": "etc/apt/apt.conf.d/docker-gzip-indexes",
+          "kind": "file",
+          "sha256": "9da4604fbac169caa47e787b4d85c8e06c887603878afa2a61f39fd551a41359"
+        },
+        {
+          "path": "etc/apt/apt.conf.d/docker-no-languages",
+          "kind": "file",
+          "sha256": "a7fea31d968796bf459a439279abdf8d45f5e3f68bbaa9e09dbd9e7f3bd831f6"
+        }
+      ],
       "keyrings": [
         {
           "path": "etc/apt/keyrings",
@@ -2052,64 +2322,80 @@
       "platform": "linux/amd64",
       "platform_manifest_digest": "bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99",
       "kind": "docker",
-      "client_version": "MISSING",
-      "server_version": "MISSING",
-      "driver": "MISSING",
-      "driver_status": "MISSING",
-      "id_mode": "MISSING",
+      "client_version": "28.0.4",
+      "server_version": "28.0.4",
+      "driver": "overlay2",
+      "driver_status": {
+        "shape": "pairs",
+        "key": "driver-type",
+        "value": null
+      },
+      "id_mode": "config",
       "save_form": "oci-single-with-docker-manifest-ustar",
-      "descriptor_platform": "MISSING",
+      "descriptor_platform": "allow-omitted",
       "repository_rule": "debian-docker-hub-v5",
-      "mode": "MISSING",
-      "saved_descriptor_digest": "MISSING"
+      "mode": "save-only",
+      "saved_descriptor_digest": null
     },
     {
       "venue": "ubuntu-24.04-arm",
       "platform": "linux/arm64",
       "platform_manifest_digest": "e529717ccc8118a0b9d38525f2b4e78cf150dbe470ad60d733c7c0023cabc3b0",
       "kind": "docker",
-      "client_version": "MISSING",
-      "server_version": "MISSING",
-      "driver": "MISSING",
-      "driver_status": "MISSING",
-      "id_mode": "MISSING",
+      "client_version": "28.0.4",
+      "server_version": "28.0.4",
+      "driver": "overlay2",
+      "driver_status": {
+        "shape": "pairs",
+        "key": "driver-type",
+        "value": null
+      },
+      "id_mode": "config",
       "save_form": "oci-single-with-docker-manifest-ustar",
-      "descriptor_platform": "MISSING",
+      "descriptor_platform": "allow-omitted",
       "repository_rule": "debian-docker-hub-v5",
-      "mode": "MISSING",
-      "saved_descriptor_digest": "MISSING"
+      "mode": "save-only",
+      "saved_descriptor_digest": null
     },
     {
       "venue": "ubuntu-26.04",
       "platform": "linux/amd64",
       "platform_manifest_digest": "bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99",
       "kind": "docker",
-      "client_version": "MISSING",
-      "server_version": "MISSING",
-      "driver": "MISSING",
-      "driver_status": "MISSING",
-      "id_mode": "MISSING",
+      "client_version": "29.4.2",
+      "server_version": "29.4.2",
+      "driver": "overlayfs",
+      "driver_status": {
+        "shape": "pairs",
+        "key": "driver-type",
+        "value": "io.containerd.snapshotter.v1"
+      },
+      "id_mode": "manifest",
       "save_form": "oci-single-with-docker-manifest-ustar",
-      "descriptor_platform": "MISSING",
+      "descriptor_platform": "allow-omitted",
       "repository_rule": "debian-docker-hub-v5",
-      "mode": "MISSING",
-      "saved_descriptor_digest": "MISSING"
+      "mode": "base",
+      "saved_descriptor_digest": null
     },
     {
       "venue": "ubuntu-26.04-arm",
       "platform": "linux/arm64",
       "platform_manifest_digest": "e529717ccc8118a0b9d38525f2b4e78cf150dbe470ad60d733c7c0023cabc3b0",
       "kind": "docker",
-      "client_version": "MISSING",
-      "server_version": "MISSING",
-      "driver": "MISSING",
-      "driver_status": "MISSING",
-      "id_mode": "MISSING",
+      "client_version": "29.4.2",
+      "server_version": "29.4.2",
+      "driver": "overlayfs",
+      "driver_status": {
+        "shape": "pairs",
+        "key": "driver-type",
+        "value": "io.containerd.snapshotter.v1"
+      },
+      "id_mode": "manifest",
       "save_form": "oci-single-with-docker-manifest-ustar",
-      "descriptor_platform": "MISSING",
+      "descriptor_platform": "allow-omitted",
       "repository_rule": "debian-docker-hub-v5",
-      "mode": "MISSING",
-      "saved_descriptor_digest": "MISSING"
+      "mode": "base",
+      "saved_descriptor_digest": null
     }
   ],
   "snapshot": {
