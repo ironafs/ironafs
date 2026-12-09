@@ -22,7 +22,7 @@ const PR_BLOBS: &[&str] = &[
 const MAIN_BLOB: &str = "a4a42d57a74ffd4c02d88225180971ac7a3b1ce5";
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
 const MEASUREMENT_PATH: &str = "cell-isolation-measure.yml";
-const MEASUREMENT_BLOB: &str = "2f8526e08ba8cbe2d55b07ea37a6587c9719e643";
+const MEASUREMENT_BLOB: &str = "ee411d76b03a1bddf320126c88272cef41f7945b";
 
 const MIXED_CI_BLOB: &str = "ad76a3f6596f91129b497cd783f472707a963b63";
 
@@ -257,8 +257,8 @@ fn measurement(
     {
         return Err("branch measurement is missing its exact push guard");
     }
-    // The exact blob also binds the approved steps, permissions and the
-    // absence of PR/output edges.
+    // The exact blob also binds the steps, permissions and in-job step
+    // outputs. There is no PR trigger or cross-workflow run output route.
     Ok(if destination.is_some() {
         Classification::Measurement
     } else {

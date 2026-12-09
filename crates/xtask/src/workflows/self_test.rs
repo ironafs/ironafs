@@ -797,9 +797,9 @@ fn check_measurement(output: &mut impl Write) -> Result<(), Error> {
     let [pr, main] = SPLIT;
     let dest = Destination {
         reference: super::policy::MEASUREMENT_REF.into(),
-        head: "0520f6efba42a69a70d94bf43d329ee95bd819af".into(),
+        head: "9fb27885d4dd9c7d5e3e062711f34a23d1e12100".into(),
         base: STAND_IN_BASE.into(),
-        tree: "afad699c01cfa6e26cc91cd8c23883dcacd8b315".into(),
+        tree: "0cccd699a2c3e39d1c6a97f281342fcef2feaa0f".into(),
         glm: false,
         pr: None,
     };
