@@ -452,12 +452,17 @@ fn familiar_reference(reference: &str) -> &str {
     let Some(name) = reference.strip_prefix("docker.io/") else {
         return reference;
     };
-    let first = name.split(['/', '@']).next().unwrap_or_default();
-    if first.is_empty() || registry_like(first) {
+    let repository = name
+        .split_once('@')
+        .map_or(name, |(repository, _)| repository);
+    let Some((namespace, path)) = repository.split_once('/') else {
+        return reference;
+    };
+    if namespace.is_empty() || registry_like(namespace) || path.split('/').any(str::is_empty) {
         return reference;
     }
     name.strip_prefix("library/")
-        .filter(|leaf| !leaf.is_empty() && !leaf.contains('/'))
+        .filter(|_| !path.contains('/'))
         .unwrap_or(name)
 }
 

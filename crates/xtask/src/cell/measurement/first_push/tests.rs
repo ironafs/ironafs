@@ -363,6 +363,13 @@ fn cold_presence_accepts_familiar_references_and_records_evidence() {
 #[test]
 fn cold_presence_derives_only_unambiguous_familiar_names() {
     for (label, repository, reported, absent) in [
+        ("single-unscoped", "docker.io/debian", "debian", false),
+        (
+            "single-qualified",
+            "docker.io/debian",
+            "docker.io/debian",
+            true,
+        ),
         (
             "nested-library",
             "docker.io/library/team/debian",
