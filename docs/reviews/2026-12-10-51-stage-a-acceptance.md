@@ -44,3 +44,21 @@ The manifest and capture digests were checked against the import report
 and recomputed from the retained files. OpenAFS 1.8.11 and 1.6.25
 remain unrun in the observation matrix. AuriStorFS remains deferred
 pending the licence and terms check in [ADR 0001](../adr/0001-licence-and-dont-copy.md#test-tools-and-test-data).
+
+## Independent review
+
+Class I. The review covered the campaign summary, isolation check and
+manifest extract in `66d10a13e7487f7559580f01ffae693a696b763b` to
+`ba26a9e91c98c34e3e70a9b369a867705b18d3f9` (tree
+`d6b882fd680583fba437fcbf660853cb447e7b70`). It checked the draft against
+the verified run results, manifest fields and Rx §12.1 excerpt.
+
+| Round | Seat | Verdict | Quota headroom before and after |
+|---|---|---|---|
+| 1 | Gemini `gemini-4-neon-medium`, Medium (uncalibrated on IronAFS) | PASS, zero findings | Not reported |
+
+The controller resolved the review's evidence questions locally. The
+ADR link resolves to the required licence and terms check. Each manifest
+labels the two capture sides and records no shaping. The pinned lab
+revision's point 6 check requires the marked echo in both directions in
+both captures.
