@@ -614,10 +614,61 @@ fn cold_presence_bounds_and_escapes_stderr() {
     assert_eq!(result, Err(Refusal::Missing("cold image presence")));
     let expected = format!(
         r"cold_presence_stderr=failed\t\r\0\u{{fffd}}{}",
-        "x".repeat(246)
+        "x".repeat(236)
     );
     assert!(frame.lines().any(|line| line == expected), "{frame}");
     assert!(!frame.contains("later stderr"));
+
+    let prefix = "x".repeat(255);
+    let stderr = format!("{prefix}\r\nlater stderr\n");
+    let (result, frame) = replay_cold_presence(
+        "cold-bounded-escape",
+        &reference,
+        failed(1, stderr.as_bytes()),
+    );
+    assert_eq!(result, Err(Refusal::Missing("cold image presence")));
+    assert!(
+        frame
+            .lines()
+            .any(|line| line == format!("cold_presence_stderr={prefix}"))
+    );
+}
+
+#[test]
+fn cold_presence_records_unavailable_when_the_runner_returns_no_result() {
+    let mut run = FakeRun::strict();
+    run.respond("check cold presence", |step| {
+        failed(1, &vec![b'x'; step.limit + 1])
+    });
+    let reference = format!("docker.io/library/debian@sha256:{PLATFORM}");
+    let (result, frame) = trace_evidence("cold-no-result", Engine::Docker, run, |trace| {
+        let result = require_cold(trace, &reference);
+        trace.output.finish(Decision::Inconclusive).unwrap();
+        result
+    });
+    assert_eq!(result, Err(Refusal::Missing("cold image presence")));
+    for record in [
+        "cold_presence_exit=None",
+        "cold_presence_stdout_bytes=unavailable",
+        "cold_presence_stderr_bytes=unavailable",
+        "cold_presence_stderr_lines=unavailable",
+        "cold_presence_stderr=<unavailable>",
+    ] {
+        assert!(frame.lines().any(|line| line == record), "missing {record}");
+    }
+    assert!(!frame.contains("cold_presence=absent"));
+}
+
+#[test]
+fn cold_presence_distinguishes_evidence_failure_from_engine_failure() {
+    let mut run = FakeRun::strict();
+    run.script("check cold presence", no_such_image());
+    let reference = format!("docker.io/library/debian@sha256:{PLATFORM}");
+    let (result, _) = trace_evidence("cold-evidence-failure", Engine::Docker, run, |trace| {
+        assert!(trace.note("invalid-key", "close evidence").is_err());
+        require_cold(trace, &reference)
+    });
+    assert_eq!(result, Err(Refusal::Missing("identity evidence")));
 }
 
 #[test]

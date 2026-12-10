@@ -421,15 +421,16 @@ fn hosted_engine_failure_records_bounded_sanitized_evidence() {
     let root = crate::fixture::test_dir("first-push-engine-diagnostic").unwrap();
     let job = job(&root, Digest::parse_hex(EXPECTED).unwrap());
     put_inputs(&root, FIXTURE.as_bytes(), FIXTURE_PINS);
+    let prefix = "x".repeat(236);
+    assert!(prefix.len() + job.stage.as_os_str().len() > 256);
     let diagnostic = format!(
-        "failed at {}\r{}\ndecision=qualify\n",
+        "{prefix}{}\r{}\ndecision=qualify\n",
         job.stage.display(),
         "x".repeat(256)
     );
-    let mut expected = format!("failed at {}\r", job.stage.display());
-    expected.push_str(&"x".repeat(256 - expected.len()));
+    let expected = format!(r"{prefix}<private-target>\rxx");
+    assert_eq!(expected.len(), 256);
     let paths = job.paths();
-    let expected = paths.single_line(&expected);
     let capture = root.join(CAPTURE);
     let (output, result, preserve) = run_packet(
         output(&job, &capture),

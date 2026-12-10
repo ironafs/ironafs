@@ -417,6 +417,7 @@ fn require_cold(run: &mut Trace<impl Run>, reference: &str) -> Checked<()> {
     );
     let ran = run
         .run_command(&step, Some("cold_presence"))
+        .map_err(|_| Refusal::Missing("identity evidence"))?
         .map_err(|_| Refusal::Missing("cold image presence"))?;
     if ran.success && ran.stderr.is_empty() {
         return Err(Refusal::Missing("preloaded image"));

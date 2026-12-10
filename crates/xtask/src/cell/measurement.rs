@@ -152,15 +152,16 @@ struct EngineDiagnostic {
 }
 
 impl EngineDiagnostic {
-    fn capture(key: String, step: &Step, ran: Option<&Ran>, streamed_bytes: Option<usize>) -> Self {
+    fn capture(
+        key: String,
+        step: &Step,
+        ran: Option<&Ran>,
+        streamed_bytes: Option<usize>,
+        sanitizer: &Sanitizer,
+    ) -> Self {
         const STDERR_LIMIT: usize = 256;
         let public = ran.filter(|_| !step.secret);
         let stderr = public.map(|ran| ran.stderr.as_slice());
-        let preview = stderr.map_or(&[][..], |bytes| bytes.get(..STDERR_LIMIT).unwrap_or(bytes));
-        let first_line = preview
-            .split(|byte| *byte == b'\n')
-            .next()
-            .unwrap_or_default();
         Self {
             key,
             exit: ran.and_then(|ran| ran.code),
@@ -173,8 +174,14 @@ impl EngineDiagnostic {
             stderr_lines: stderr.map(|bytes| bytes.split_inclusive(|byte| *byte == b'\n').count()),
             stderr: if step.secret {
                 "<withheld>".to_owned()
+            } else if let Some(bytes) = stderr {
+                let first_line = bytes
+                    .split(|byte| *byte == b'\n')
+                    .next()
+                    .unwrap_or_default();
+                sanitizer.bounded_line(&String::from_utf8_lossy(first_line), STDERR_LIMIT)
             } else {
-                String::from_utf8_lossy(first_line).into_owned()
+                "<unavailable>".to_owned()
             },
             secret: step.secret,
         }
@@ -199,7 +206,7 @@ impl EngineDiagnostic {
         output.note(&format!("{key}_stdout_bytes"), count(self.stdout_bytes))?;
         output.note(&format!("{key}_stderr_bytes"), count(self.stderr_bytes))?;
         output.note(&format!("{key}_stderr_lines"), count(self.stderr_lines))?;
-        output.note(&format!("{key}_stderr"), &self.stderr)
+        output.note_sanitized(&format!("{key}_stderr"), &self.stderr)
     }
 }
 
@@ -274,7 +281,8 @@ impl<R> Trace<R> {
             return Ok(());
         };
         let ran = result.as_ref().ok();
-        let diagnostic = EngineDiagnostic::capture(key, step, ran, streamed_bytes);
+        let diagnostic =
+            EngineDiagnostic::capture(key, step, ran, streamed_bytes, &self.output.sanitizer);
         if let Some(trace) = &mut self.engine_diagnostics
             && fixed_key.is_none()
             && ran.is_some_and(|ran| ran.success && ran.code == Some(0))
@@ -289,7 +297,12 @@ impl<R> Trace<R> {
 }
 
 impl<R: Run> Trace<R> {
-    fn run_command(&mut self, step: &Step, diagnostic_key: Option<&str>) -> Result<Ran, Failure> {
+    /// Returns evidence failures separately from the runner's result.
+    fn run_command(
+        &mut self,
+        step: &Step,
+        diagnostic_key: Option<&str>,
+    ) -> Result<Result<Ran, Failure>, Failure> {
         let result = self.run.run(step);
         if step.name == "pull image" && result.as_ref().is_ok_and(|ran| ran.success) {
             self.pulls += 1;
@@ -303,13 +316,13 @@ impl<R: Run> Trace<R> {
         }
         self.command_result(step, &result)?;
         self.record_engine_result(step, &result, diagnostic_key, None)?;
-        result
+        Ok(result)
     }
 }
 
 impl<R: Run> Run for Trace<R> {
     fn run(&mut self, step: &Step) -> Result<Ran, Failure> {
-        self.run_command(step, None)
+        self.run_command(step, None)?
     }
 
     fn stream(

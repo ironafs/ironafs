@@ -86,12 +86,22 @@ impl Sanitizer {
     }
 
     pub(super) fn single_line(&self, value: &str) -> String {
+        self.bounded_line(value, usize::MAX)
+    }
+
+    pub(super) fn bounded_line(&self, value: &str, limit: usize) -> String {
         let mut line = String::new();
+        // Redact the complete input so no path can be cut before it matches.
         for ch in self.redact(value).chars() {
+            let start = line.len();
             match ch {
                 ' '..='~' => line.push(ch),
                 ch if ch.is_ascii() => line.extend(ch.escape_debug()),
                 ch => line.extend(ch.escape_unicode()),
+            }
+            if line.len() > limit {
+                line.truncate(start);
+                break;
             }
         }
         line
@@ -160,7 +170,12 @@ impl Evidence {
 
     pub(super) fn note(&mut self, key: &str, value: impl std::fmt::Display) -> Result<(), Failure> {
         let value = self.sanitizer.single_line(&value.to_string());
-        if !valid_record(key, &value) {
+        self.note_sanitized(key, &value)
+    }
+
+    /// Records a value already processed by the sanitizer.
+    pub(super) fn note_sanitized(&mut self, key: &str, value: &str) -> Result<(), Failure> {
+        if !valid_record(key, value) {
             self.digest = None;
             return Err(missing("invalid evidence record"));
         }
