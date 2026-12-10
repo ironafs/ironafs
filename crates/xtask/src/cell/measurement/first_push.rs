@@ -21,8 +21,7 @@ const IMAGE_INSPECT: &str = concat!(
 );
 const VIEW_INSPECT: &str = concat!(
     r#"{"Id":{{json .Id}},"Image":{{json .Image}},"State":{{json .State}},"#,
-    r#""NetworkMode":{{json .HostConfig.NetworkMode}},"Mounts":{{json .Mounts}},"#,
-    r#""Binds":{{json .HostConfig.Binds}},"Tmpfs":{{json .HostConfig.Tmpfs}}}"#,
+    r#""Mounts":{{json .Mounts}},"HostConfig":{{json .HostConfig}}}"#,
 );
 
 #[derive(Debug, PartialEq, Eq)]
@@ -87,7 +86,7 @@ impl VerifiedImage<'_> {
             .ok_or(Refusal::Reject("container isolation"))?;
         if identity::string(state, "Status") != Ok("created")
             || state.get("Running") != Some(&Value::Bool(false))
-            || !isolated_mounts(&value)
+            || isolated_host_config(&value).is_none()
         {
             return Err(Refusal::Reject("container isolation"));
         }
@@ -96,14 +95,19 @@ impl VerifiedImage<'_> {
     }
 }
 
-fn isolated_mounts(value: &Value) -> bool {
-    identity::string(value, "NetworkMode") == Ok("none")
-        && ["Mounts", "Binds"].into_iter().all(|key| {
-            matches!(value.get(key), Some(Value::Null))
-                || value.get(key).and_then(Value::as_array) == Some(&[])
-        })
-        && (matches!(value.get("Tmpfs"), Some(Value::Null))
-            || matches!(value.get("Tmpfs"), Some(Value::Object(entries)) if entries.is_empty()))
+fn isolated_host_config(value: &Value) -> Option<&Value> {
+    let host = value.get("HostConfig")?;
+    let empty_list = |entries: Option<&Value>| {
+        matches!(entries, Some(Value::Null)) || entries.and_then(Value::as_array) == Some(&[])
+    };
+    (identity::string(host, "NetworkMode") == Ok("none")
+        && empty_list(value.get("Mounts"))
+        && empty_list(host.get("Binds"))
+        && host.get("Tmpfs").is_none_or(|tmpfs| {
+            matches!(tmpfs, Value::Null)
+                || matches!(tmpfs, Value::Object(entries) if entries.is_empty())
+        }))
+    .then_some(host)
 }
 
 struct Request<'a> {

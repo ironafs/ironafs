@@ -18,10 +18,8 @@ use readback::{
 const IDLE: &str = "IFS= read -r ignored";
 const VERIFIER_INSPECT: &str = concat!(
     r#"{"Id":{{json .Id}},"Image":{{json .Image}},"State":{{json .State}},"#,
-    r#""NetworkMode":{{json .HostConfig.NetworkMode}},"Mounts":{{json .Mounts}},"#,
-    r#""Binds":{{json .HostConfig.Binds}},"Tmpfs":{{json .HostConfig.Tmpfs}},"#,
-    r#""Config":{{json .Config}},"Path":{{json .Path}},"Args":{{json .Args}},"#,
-    r#""Restart":{{json .HostConfig.RestartPolicy}},"AutoRemove":{{json .HostConfig.AutoRemove}}}"#,
+    r#""Mounts":{{json .Mounts}},"HostConfig":{{json .HostConfig}},"#,
+    r#""Config":{{json .Config}},"Path":{{json .Path}},"Args":{{json .Args}}}"#,
 );
 const SCRATCH: &str = "/tmp/ironafs-query.";
 const QUERY: &str = r#"set -eu
@@ -259,18 +257,20 @@ fn isolated(value: &Value, running: bool) -> bool {
     let Some(state) = value.get("State") else {
         return false;
     };
-    let Some(restart) = value.get("Restart") else {
+    let Some(host) = isolated_host_config(value) else {
+        return false;
+    };
+    let Some(restart) = host.get("RestartPolicy") else {
         return false;
     };
     let status = if running { "running" } else { "created" };
     identity::string(state, "Status") == Ok(status)
         && state.get("Running") == Some(&Value::Bool(running))
-        && isolated_mounts(value)
         && identity::string(restart, "Name") == Ok("no")
         && restart
             .get("MaximumRetryCount")
             .is_some_and(|n| matches!(n, Value::Number(n) if n == "0"))
-        && value.get("AutoRemove") == Some(&Value::Bool(false))
+        && host.get("AutoRemove") == Some(&Value::Bool(false))
 }
 
 fn arguments(value: &Value, key: &str, expected: &[&str]) -> bool {

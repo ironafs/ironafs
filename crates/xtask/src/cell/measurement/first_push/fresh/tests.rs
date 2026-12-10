@@ -211,12 +211,12 @@ fn verifier_json(image: &str, running: bool) -> String {
     format!(
         concat!(
             r#"{{"Id":"{id}","Image":"{image}","State":{{"Status":"{state}","Running":{running}}},"#,
-            r#""NetworkMode":"none","Mounts":[],"Binds":null,"Tmpfs":{{}},"#,
+            r#""Mounts":[],"HostConfig":{{"NetworkMode":"none","Binds":null,"#,
+            r#""RestartPolicy":{{"Name":"no","MaximumRetryCount":0}},"AutoRemove":false}},"#,
             r#""Config":{{"User":"0","WorkingDir":"/","OpenStdin":true,"StdinOnce":false,"Tty":false,"#,
             r#""Entrypoint":["/usr/bin/dash"],"Cmd":["-c","{idle}"],"#,
             r#""Env":["PATH={path}","LC_ALL=C","DEBIAN_FRONTEND=noninteractive"]}},"#,
-            r#""Path":"/usr/bin/dash","Args":["-c","{idle}"],"#,
-            r#""Restart":{{"Name":"no","MaximumRetryCount":0}},"AutoRemove":false}}"#,
+            r#""Path":"/usr/bin/dash","Args":["-c","{idle}"]}}"#,
         ),
         id = VERIFIER,
         image = image,
@@ -233,6 +233,12 @@ fn fresh_config() -> String {
 
 fn image_id() -> String {
     format!("sha256:{}", hash(fresh_config().as_bytes()))
+}
+
+fn stopped_json(image: &str) -> String {
+    format!(
+        r#"{{"Id":"{VIEW}","Image":"{image}","State":{{"Status":"created","Running":false}},"Mounts":[],"HostConfig":{{"NetworkMode":"none","Binds":null}}}}"#
+    )
 }
 
 fn manifest(path: &str, saved: Digest) -> String {
@@ -254,14 +260,14 @@ fn manifest(path: &str, saved: Digest) -> String {
 
 fn script(fixture: &Fixture, changed: &[(&str, Ran)]) -> FakeRun {
     let image = image_id();
-    let view = format!(
-        r#"{{"Id":"{VIEW}","Image":"{image}","State":{{"Status":"created","Running":false}},"NetworkMode":"none","Mounts":[],"Binds":null,"Tmpfs":null}}"#
-    );
     let mut run = identity_tests::store();
     identity_tests::clean_saves_for_config(&mut run, &fresh_config());
     for (step, default) in [
         ("create verified stopped view", ok(VIEW.as_bytes())),
-        ("inspect verified stopped view", ok(view.as_bytes())),
+        (
+            "inspect verified stopped view",
+            ok(stopped_json(&image).as_bytes()),
+        ),
         (EXPORT, ok(&fixture.bytes())),
         (CREATE, ok(VERIFIER.as_bytes())),
         (PRE, ok(verifier_json(&image, false).as_bytes())),
@@ -465,9 +471,7 @@ fn stopped_export_precedes_single_verified_start_and_scrubbed_query() {
 #[test]
 fn stopped_view_identity_and_export_capture_fail_before_create() {
     let fixture = Fixture::new();
-    let wrong_view = format!(
-        r#"{{"Id":"{VIEW}","Image":"sha256:{VIEW}","State":{{"Status":"created","Running":false}},"NetworkMode":"none","Mounts":[],"Binds":null,"Tmpfs":null}}"#
-    );
+    let wrong_view = stopped_json(&format!("sha256:{VIEW}"));
     let mut dirty = ok(&fixture.bytes());
     dirty.stderr = b"export warning".to_vec();
     let mut unsuccessful = failed(1, b"");
@@ -1040,6 +1044,28 @@ fn stopped_export_resolves_reviewed_relative_links_only() {
 }
 
 #[test]
+fn verifier_accepts_omitted_null_and_empty_tmpfs() {
+    let image = image_id();
+    for (phase, running) in [(PRE, false), (POST, true)] {
+        let valid = verifier_json(&image, running);
+        for (label, binds) in [
+            ("omitted", r#""Binds":null"#),
+            ("null", r#""Binds":null,"Tmpfs":null"#),
+            ("empty", r#""Binds":[],"Tmpfs":{}"#),
+        ] {
+            let mut run = FakeRun::strict();
+            let output = valid.replacen(r#""Binds":null"#, binds, 1);
+            run.script(phase, ok(output.as_bytes()));
+            assert_eq!(
+                inspect_verifier(&mut run, VERIFIER, &image, "/usr/bin/dash", running),
+                Ok(()),
+                "{phase}, {label}"
+            );
+        }
+    }
+}
+
+#[test]
 fn verifier_refuses_modified_isolation_before_and_after_start() {
     let fixture = Fixture::new();
     let image = image_id();
@@ -1105,8 +1131,8 @@ fn verifier_refuses_modified_isolation_before_and_after_start() {
                 ),
                 (
                     "verifier-tmpfs",
-                    r#""Tmpfs":{}"#,
-                    r#""Tmpfs":{"/bad":""}"#,
+                    r#""Binds":null"#,
+                    r#""Binds":null,"Tmpfs":{"/bad":""}"#,
                     "verifier isolation",
                 ),
                 (
@@ -1133,6 +1159,83 @@ fn verifier_refuses_modified_isolation_before_and_after_start() {
 }
 
 #[test]
+fn verifier_requires_well_formed_host_config_before_and_after_start() {
+    let fixture = Fixture::new();
+    let image = image_id();
+    let host = r#""HostConfig":{"NetworkMode":"none","Binds":null,"RestartPolicy":{"Name":"no","MaximumRetryCount":0},"AutoRemove":false},"#;
+    for (phase, running) in [(PRE, false), (POST, true)] {
+        verifier_changes(
+            &fixture,
+            phase,
+            running,
+            &verifier_json(&image, running),
+            &[
+                (
+                    "verifier-missing-binds",
+                    r#""Binds":null,"#,
+                    "",
+                    "verifier isolation",
+                ),
+                (
+                    "verifier-malformed-binds",
+                    r#""Binds":null"#,
+                    r#""Binds":{}"#,
+                    "verifier isolation",
+                ),
+                (
+                    "verifier-host-config",
+                    host,
+                    r#""HostConfig":null,"#,
+                    "verifier isolation",
+                ),
+                (
+                    "verifier-missing-host-config",
+                    host,
+                    "",
+                    "verifier isolation",
+                ),
+                (
+                    "verifier-tmpfs-list",
+                    r#""Binds":null"#,
+                    r#""Binds":null,"Tmpfs":[]"#,
+                    "verifier isolation",
+                ),
+                (
+                    "verifier-tmpfs-scalar",
+                    r#""Binds":null"#,
+                    r#""Binds":null,"Tmpfs":false"#,
+                    "verifier isolation",
+                ),
+                (
+                    "verifier-missing-restart",
+                    r#""RestartPolicy":{"Name":"no","MaximumRetryCount":0},"#,
+                    "",
+                    "verifier isolation",
+                ),
+                (
+                    "verifier-malformed-restart",
+                    r#""RestartPolicy":{"Name":"no","MaximumRetryCount":0}"#,
+                    r#""RestartPolicy":[]"#,
+                    "verifier isolation",
+                ),
+                (
+                    "verifier-missing-remove",
+                    r#","AutoRemove":false"#,
+                    "",
+                    "verifier isolation",
+                ),
+                (
+                    "verifier-malformed-remove",
+                    r#""AutoRemove":false"#,
+                    r#""AutoRemove":0"#,
+                    "verifier isolation",
+                ),
+            ],
+        );
+    }
+}
+
+#[test]
 fn verifier_refuses_modified_pid1_before_and_after_start() {
     let fixture = Fixture::new();
     let image = image_id();
@@ -1144,6 +1247,12 @@ fn verifier_refuses_modified_pid1_before_and_after_start() {
             running,
             &valid,
             &[
+                (
+                    "verifier-missing-config",
+                    r#""Config":"#,
+                    r#""OtherConfig":"#,
+                    "verifier configuration",
+                ),
                 (
                     "verifier-path",
                     r#""Path":"/usr/bin/dash""#,
@@ -1643,10 +1752,7 @@ fn later_path_candidates_have_to_be_reviewed() {
 #[test]
 fn stopped_view_checks_all_fields_before_export() {
     let fixture = Fixture::new();
-    let image = image_id();
-    let valid = format!(
-        r#"{{"Id":"{VIEW}","Image":"{image}","State":{{"Status":"created","Running":false}},"NetworkMode":"none","Mounts":[],"Binds":null,"Tmpfs":null}}"#
-    );
+    let valid = stopped_json(&image_id());
     let phase = "inspect verified stopped view";
     for (label, from, to, reason) in [
         ("view-id", VIEW, VERIFIER, "container ID"),
@@ -1682,8 +1788,8 @@ fn stopped_view_checks_all_fields_before_export() {
         ),
         (
             "view-tmpfs",
-            r#""Tmpfs":null"#,
-            r#""Tmpfs":{"/bad":""}"#,
+            r#""Binds":null"#,
+            r#""Binds":null,"Tmpfs":{"/bad":""}"#,
             "container isolation",
         ),
         (

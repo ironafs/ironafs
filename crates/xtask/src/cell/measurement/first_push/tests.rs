@@ -703,42 +703,64 @@ fn identity_refuses_invalid_repo_and_save_and_removes_owned_image() {
 
 #[test]
 fn identity_consumer_creates_by_verified_id_and_cleans_after_wrong_image() {
-    for (name, image, mounts, expected) in [
+    for (name, image, mounts, tmpfs, expected) in [
         (
             "verified",
             config_id().to_string(),
             "[]",
+            "",
+            Ok(Some(CONTAINER.to_owned())),
+        ),
+        (
+            "null-tmpfs",
+            config_id().to_string(),
+            "[]",
+            r#","Tmpfs":null"#,
+            Ok(Some(CONTAINER.to_owned())),
+        ),
+        (
+            "empty-tmpfs",
+            config_id().to_string(),
+            "[]",
+            r#","Tmpfs":{}"#,
             Ok(Some(CONTAINER.to_owned())),
         ),
         (
             "wrong-image",
             CONTAINER.to_owned(),
             "[]",
+            "",
             Err(Refusal::Reject("container image")),
         ),
         (
             "bad-mount-type",
             config_id().to_string(),
             r#""""#,
+            "",
             Err(Refusal::Reject("container isolation")),
         ),
         (
             "unexpected-mount",
             config_id().to_string(),
             "[{}]",
+            "",
             Err(Refusal::Reject("container isolation")),
         ),
         (
             "duplicate-mount",
             config_id().to_string(),
             r#"[{"Source":"x","\u0053ource":"x"}]"#,
+            "",
             Err(Refusal::Reject("inspect verified stopped view")),
         ),
     ] {
         let mut run = store();
         clean_saves(&mut run);
         run.script("create verified stopped view", ok(CONTAINER.as_bytes()));
-        run.script("inspect verified stopped view", ok(format!(r#"{{"Image":"sha256:{image}","Id":"{CONTAINER}","State":{{"Status":"created","Running":false}},"NetworkMode":"none","Mounts":{mounts},"Binds":null,"Tmpfs":{{}}}}"#).as_bytes()));
+        run.script(
+            "inspect verified stopped view",
+            ok(view_json(&image, mounts, tmpfs).as_bytes()),
+        );
         run.script_ok(&["remove container", "remove image"]);
         let (result, _, steps) = replay(
             name,
@@ -1107,7 +1129,10 @@ fn identity_cleanup_failure_withholds_a_successful_verified_view() {
     let mut run = store();
     clean_saves(&mut run);
     run.script("create verified stopped view", ok(CONTAINER.as_bytes()));
-    run.script("inspect verified stopped view", ok(view_json().as_bytes()));
+    run.script(
+        "inspect verified stopped view",
+        ok(view_json(&config_id().to_string(), "[]", "").as_bytes()),
+    );
     run.script("remove container", failed(1, b"failed to remove"));
     run.script_ok(&["remove image"]);
     let ((result, retained), frame) =
@@ -1139,16 +1164,15 @@ fn identity_cleanup_failure_withholds_a_successful_verified_view() {
     assert!(frame.contains("identity_cleanup=missing\n"));
 }
 
-fn view_json() -> String {
+fn view_json(image: &str, mounts: &str, tmpfs: &str) -> String {
     format!(
-        r#"{{"Image":"sha256:{}","Id":"{CONTAINER}","State":{{"Status":"created","Running":false}},"NetworkMode":"none","Mounts":[],"Binds":null,"Tmpfs":{{}}}}"#,
-        config_id()
+        r#"{{"Image":"sha256:{image}","Id":"{CONTAINER}","State":{{"Status":"created","Running":false}},"Mounts":{mounts},"HostConfig":{{"NetworkMode":"none","Binds":null{tmpfs}}}}}"#
     )
 }
 
 #[test]
 fn identity_stopped_view_refuses_wrong_id_state_network_binds_and_tmpfs() {
-    let valid = view_json();
+    let valid = view_json(&config_id().to_string(), "[]", "");
     for (name, before, after, reason) in [
         ("view-id", CONTAINER, PLATFORM, "container ID"),
         (
@@ -1176,19 +1200,54 @@ fn identity_stopped_view_refuses_wrong_id_state_network_binds_and_tmpfs() {
             "container isolation",
         ),
         (
+            "view-missing-binds",
+            r#","Binds":null"#,
+            "",
+            "container isolation",
+        ),
+        (
+            "view-malformed-binds",
+            r#""Binds":null"#,
+            r#""Binds":{}"#,
+            "container isolation",
+        ),
+        (
+            "view-missing-host-config",
+            r#","HostConfig":{"NetworkMode":"none","Binds":null}"#,
+            "",
+            "container isolation",
+        ),
+        (
+            "view-malformed-host-config",
+            r#""HostConfig":{"NetworkMode":"none","Binds":null}"#,
+            r#""HostConfig":[]"#,
+            "container isolation",
+        ),
+        (
             "view-tmpfs",
-            r#""Tmpfs":{}"#,
-            r#""Tmpfs":{"/scratch":""}"#,
+            r#""Binds":null"#,
+            r#""Binds":null,"Tmpfs":{"/scratch":""}"#,
+            "container isolation",
+        ),
+        (
+            "view-tmpfs-list",
+            r#""Binds":null"#,
+            r#""Binds":null,"Tmpfs":[]"#,
+            "container isolation",
+        ),
+        (
+            "view-tmpfs-scalar",
+            r#""Binds":null"#,
+            r#""Binds":null,"Tmpfs":false"#,
             "container isolation",
         ),
     ] {
         let mut run = store();
         clean_saves(&mut run);
         run.script("create verified stopped view", ok(CONTAINER.as_bytes()));
-        run.script(
-            "inspect verified stopped view",
-            ok(valid.replacen(before, after, 1).as_bytes()),
-        );
+        let changed = valid.replacen(before, after, 1);
+        assert_ne!(valid, changed, "{name}");
+        run.script("inspect verified stopped view", ok(changed.as_bytes()));
         run.script_ok(&["remove container", "remove image"]);
         let (result, _, steps) = replay(
             name,
