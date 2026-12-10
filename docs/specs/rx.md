@@ -565,10 +565,12 @@ IronAFS sends and accepts is recorded per field in 5.4 and 5.5.
 
 ### 5.4 Decoding
 
-The checks run in this order on every received datagram. Each failure
-drops the datagram, counts it under the reason named (5.11), sends
-nothing, and changes no other state `[OWN]`, so that a malformed or
-unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
+Run the applicable checks in the order below on each received datagram.
+An ordinary refusal drops the datagram, counts the first applicable
+reason once (5.11), sends nothing, and changes no other state `[OWN]`.
+An unplaceable packet costs only bounded counting (ADR 0006 D1.4:
+Firm). The explicit feedback, rekey and overload outcomes follow 5.7,
+5.8 and 5.10 respectively.
 
 1. **Size.** A datagram longer than `rx.packet_max` is dropped
    (`too_long`). The driver reads into a buffer of `rx.packet_max` + 1
@@ -619,22 +621,23 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
 7. **Lookup.** The common connection lookup (5.6, point 6) runs with the
    receiving local endpoint, the peer endpoint, the direction (the
    received packet's client-initiated flag), the epoch word and the
-   connection id.
-   - **Found:** the packet goes to its type's handler: 5.7 for DATA, ACK
-     and ACKALL, except that a DATA packet with sequence 1 that starts a
-     new call on an incoming connection goes to 5.10, point 3; 5.9 for
-     ABORT, BUSY, CHALLENGE and RESPONSE.
-   - **Not found, and the packet is DATA with sequence 1 and the
-     client-initiated flag set:** it may open an incoming connection or
-     call (5.10). Any other check of 5.10 that fails drops it.
-   - **Not found otherwise:** dropped (`unmatched`), counted per source
-     (5.9, point 4).
+   connection id. Use the call identity and channel state where the
+   type requires them (5.6, point 7). Lookups and eligibility checks
+   inspect current state without changing it.
+   - For DATA, use point 15 for placement, validation and dispatch.
+   - For other types on a found connection, dispatch after the
+     applicable checks: 5.7 for ACK and ACKALL, and 5.9 for ABORT, BUSY,
+     CHALLENGE and RESPONSE.
+   - Other types without a connection match are dropped (`unmatched`)
+     and counted per source (5.9, point 4).
 8. **Service id and security index** on a found connection are compared
    with the connection's own. A difference is counted
    (`service_mismatch`, `security_index_mismatch`) and does not by itself
    drop the packet (ADR 0006 D1.1: Firm; its decided question 2); the
-   connection's own values are used. The service-correlated slice and
-   the null-class index are `[X1 "Rx Connections": OBSERVED (12.1 SA16, SA18)]`.
+   connection's own values are used. For DATA, remember any mismatch
+   for the diagnostic at the outcome in point 15. The service-correlated
+   slice and the null-class index are
+   `[X1 "Rx Connections": OBSERVED (12.1 SA16, SA18)]`.
    X1 says peers cache a connection's service and ignore later values
    `[X1 "Rx Connections": UNVERIFIED]`. The null class ignores bytes
    24–25 (5.8, point 10).
@@ -688,22 +691,61 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
     point 13. The captures have no BUSY or ACKALL examples
     `[SA8: OBSERVED (12.1 SA8)]`. Their lengths and contexts remain
     UNVERIFIED.
-15. **DATA payload** is handed to the connection's security class (5.8,
-    point 5). A payload longer than `rx.payload_max` after the class is
-    dropped (`data_too_long`) `[OWN]`; under the null class it cannot
-    happen, since point 1 bounds the payload at `rx.packet_max` less the
-    header, which is `rx.payload_max`. A DATA packet with an empty
-    payload is valid only with the last-packet flag; otherwise it is
-    dropped (`empty_data`) `[OWN]`: an empty packet in the middle of a
-    call carries nothing and would let a peer spend a window slot for no
-    byte. The header-only DATA replies in the captures have the
-    last-packet flag `[X1 "Rx Connections": OBSERVED (12.1 SA11)]`.
+15. **DATA placement, validation and dispatch** `[OWN]`.
+    - An exact live-call match uses its connection's stored service id
+      and security class. Refuse sequence 0 (`bad_sequence`) before
+      opening DATA. For another sequence on that call, continue to
+      the payload check with the stored class. The received service id
+      and index cannot change that selection on an existing connection.
+    - Without a live-call match, apply the incoming call-number checks
+      when the connection lookup finds an incoming connection, or
+      when it finds nothing and the packet is client-initiated DATA
+      at sequence 1. Point 5 already refused call number 0. Count
+      `stale_call` for a number above 2³¹ − 1 or at or below the
+      remembered number on the channel if it has one. This includes
+      a repeat of the last call's number after that call has ended
+      (5.6, point 3). Other unmatched DATA reaches start selection
+      only with sequence 1, the client-initiated flag, and either no
+      connection or an incoming connection able to take new calls.
+      A connection retiring under 5.8, point 7 takes no new call.
+      Without an eligible path, count `unmatched` (5.9, point 4).
+      Use 5.7, point 14 to select the BUSY or admission path on an
+      existing incoming connection.
+    - For a proposed new connection, check registration of the
+      received service id (`no_service`), then acceptance of the
+      received index (`bad_security_index`). Use the registered class
+      for validation. For a proposed start on an existing incoming
+      connection, including a BUSY candidate, check registration and
+      index acceptance against its stored values and use its bound
+      class. These checks use 5.10, point 1 and need no new connection,
+      channel reservation or charge.
+    - Open DATA as 5.8, point 5 specifies. The null class uses the
+      received payload in place and ignores bytes 24–25. After a
+      successful open, check the length against `rx.payload_max`
+      (`data_too_long`), then require the last-packet flag if the
+      resulting payload is empty (`empty_data`). The null-class length
+      bound follows from point 1. An empty non-final packet would
+      spend a window slot without carrying any bytes. The header-only
+      DATA replies in the captures have the last-packet flag
+      `[X1 "Rx Connections": OBSERVED (12.1 SA11)]`.
+    - After validation, continue with the call's receive rules in 5.7
+      or with admission or BUSY under 5.10, point 3 and 5.7, point 14.
+      Emit the remembered mismatch diagnostics only when the packet
+      enters receive state or is classified as valid BUSY, duplicate
+      or exceeds-window feedback, even if the response is skipped
+      under 5.10, point 7. Every other DATA outcome leaves the
+      diagnostics unchanged, including `bad_sequence`, `after_last`,
+      rekey and overload.
 16. **No allocation per dropped packet.** Every check of points 1 to
     14, and point 15 under the null class, runs on the received buffer
     without allocating; the buffer is reused (ADR 0006 D1.4: Firm).
-    Another class's open (5.8, point 5) runs only on a DATA packet that
-    matched a live call or opens one; whether it allocates, and how much,
-    is bounded by its own specification.
+    A non-null class's open runs at the eligibility and workspace
+    bounds of 5.8, point 5. Before DATA validation succeeds, no call or
+    connection state, charge, deadline, peer-heard time, receive
+    credit or send queue changes. A validation failure sends nothing
+    and creates no event beyond bounded drop reporting. The distinct
+    rekey outcome is in 5.8, point 6. A validated datagram refused
+    solely at a cap follows 5.10, points 4 to 6.
 
 ### 5.5 Encoding
 
@@ -840,10 +882,11 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
      field as signed `[X1 "Rx Connections": UNVERIFIED]`. When a channel
      would need a number above 2³¹ − 1, the connection takes no new call
      and retires when its live calls end; the user opens another;
-   - **incoming:** a DATA packet with sequence 1 and a call number above
-     the channel's current one starts a new call there (5.10). A call
-     number of 0 or above 2³¹ − 1, or below the channel's current one, is
-     dropped (`stale_call`) `[OWN]`, for the signed reading above.
+   - **incoming:** 5.4, point 15 checks the call number and remembered
+     channel number before a new start. It applies the signed bound
+     above and rejects a repeat of an ended call. A qualified start
+     uses sequence 1 and a higher number if the channel has carried
+     a call, subject to 5.7, point 14 and 5.10, point 3.
 4. **Serials.** IronAFS starts its send counter at 1 per connection
    and advances it by 1 for each packet, across types and
    calls and for retransmissions. After 2³² − 1 it wraps to 1. This
@@ -979,7 +1022,8 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
    The captured DATA starts at sequence 1 and marks final DATA
    `[X1 "Call Layer": OBSERVED (12.1 SA6, SA11)]`. The receiver applies
    these window and sequence checks:
-   - sequence 0: dropped (`bad_sequence`);
+   - sequence 0: dropped (`bad_sequence`) before class open under 5.4,
+     point 15;
    - offset sequence − E (section 6) at least W: dropped, with an ACK of
      reason exceeds window `[X1 "Call Layer": UNVERIFIED]`;
    - a sequence already held or already given to the user: dropped, with
@@ -988,8 +1032,10 @@ unplaceable packet costs only bounded counting (ADR 0006 D1.4: Firm).
      (`after_last`) `[OWN]`;
    - a second packet with the last-packet flag at a different sequence:
      dropped (`after_last`) `[OWN]`;
-   - otherwise it is held; if it is not E, an ACK of reason out of
-     sequence is sent `[X1 "Call Layer": UNVERIFIED]`;
+   - otherwise, for an incoming call, check admission under 5.10,
+     point 3 before keeping new payload. Hold accepted payload; if it
+     is not E, send an ACK of reason out of sequence
+     `[X1 "Call Layer": UNVERIFIED]`;
    - held packets from E on are given to the user in order; giving them
      advances E and so first packet in the next ACK `[X1 "Call Layer"
      ("Flow Control"): UNVERIFIED]`.
@@ -1059,10 +1105,17 @@ wire fact, since it governs only what IronAFS sends.
     - a received ACK of reason ping with request-ack, on a live call,
       draws one ACK of reason ping response carrying the ping's serial,
       at most one per `rx.ping_reply_interval` per connection;
-    - any packet received on the call that passes 5.4 and the call lookup
-      counts as hearing from the peer; a forged packet that matches the
-      call identity can therefore keep a call alive until its deadline,
-      never past it;
+    - a control packet received on the call that passes 5.4 and the call
+      lookup counts as hearing from the peer. For DATA, count hearing
+      only on acceptance into the call's receive state or classification
+      as valid duplicate or exceeds-window feedback for that call. A
+      successful start establishes the new call's receive time. BUSY
+      feedback to a higher start does not refresh the previous call.
+      Every other DATA outcome leaves peer-heard time unchanged,
+      including payload and class refusals, rekey, `bad_sequence`,
+      `early_reply`, `after_last` and cap-only overload. A forged packet
+      that meets the applicable conditions can keep a call alive until
+      its deadline, never past it;
     - with nothing heard for T, the call fails with `Timeout`; at its
       deadline it fails with `DeadlineExceeded`, whatever is heard.
 13. **Rx never retries a call** `[OWN]`, from N45, point 4, and ADR 0006
@@ -1083,11 +1136,11 @@ wire fact, since it governs only what IronAFS sends.
     by point 8, up to the service's request cap. Rx holds the request,
     charged as 5.10, point 2, says, until it is complete, and then gives
     it to the service once, whole; the window of point 8 bounds only the
-    packets held beyond E. While the service has not
-    finished the reply, a DATA packet with sequence 1 for a higher call
-    number on the same channel draws one BUSY for that call number, sent
-    within the unverified budget (5.10, point 7), and is dropped
-    `[X1 "Packet Types": UNVERIFIED]`. The service submits the reply
+    packets held beyond E. While the service has not finished the reply,
+    a higher start on the same channel that passes 5.4, point 15 draws
+    one BUSY for that call number, sent within the unverified budget
+    (5.10, point 7), and is dropped `[X1 "Packet Types": UNVERIFIED]`.
+    The BUSY path opens no call. The service submits the reply
     whole; Rx takes it only if it is at most the service's reply cap and
     its bytes can be charged (5.10, point 2), and otherwise refuses the
     submission, counts it (`reply_refused`), sends no reply DATA, and
@@ -1097,9 +1150,10 @@ wire fact, since it governs only what IronAFS sends.
     The reply is sent as DATA with the last-packet flag on its final
     packet. The observed replies include a header-only final DATA
     `[X1 "Call Layer": OBSERVED (12.1 SA11)]`. The call completes
-    when the peer acknowledges every reply packet, or when the peer
-    starts a higher call number on the channel, which acknowledges the
-    previous call `[OWN]`. It fails at `rx.in.request_deadline` for an
+    when the peer acknowledges every reply packet, or in the same
+    transition that admits a higher call number on the channel under
+    5.10, point 3. The admitted start acknowledges the previous reply
+    `[OWN]`. It fails at `rx.in.request_deadline` for an
     incomplete request (5.10, point 9), and at `rx.in.reply_deadline`
     after the request was complete if by then the reply is not
     submitted or not every reply packet is acknowledged (`reply_expired`)
@@ -1147,15 +1201,33 @@ design `[OWN]`, from N45 and ADR 0006; X1 does not specify classes
    the security-specific field, or `KeyExhausted`. Rx keeps the payload
    before sealing and seals again for each transmission, since the class
    may bind the serial.
-5. **Open.** For each received DATA packet that matched a live call (or,
-   as acceptor, opens one), Rx gives the class the received header and
-   payload; the class returns the payload or a rejection. A rejected
-   packet is dropped (`class_reject`): no reply, no change to the call,
-   and it does not count as hearing from the peer (5.7, point 12)
-   `[OWN]`.
+5. **Open.** Open runs for DATA with an exact live-call match or for
+   DATA placed on an incoming connection or call path by 5.4, point
+   15, including the higher-call BUSY path. Rx gives the selected class
+   the received header and payload. The class uses a read-only view of
+   its bound state on an existing connection and only its own
+   specification's provisional inputs for a new connection. The
+   specification bounds temporary workspace and work for a non-null
+   class, with the bounds checked before use. It must be reviewed for
+   those bounds, the inputs and the state transition before a service
+   enables an incoming non-null class. Callback registration accepts
+   only the null class in this version (5.10, point 1).
+
+   Open returns plaintext with any proposed class-state update, a
+   rejection, or a rekey request. The machine applies the proposed
+   update only when accepting DATA into receive state. Every other
+   path releases temporary data and discards the update, including
+   BUSY, duplicate and exceeds-window feedback, rekey and overload.
+   A rejection is `class_reject` before checking plaintext length or
+   emptiness in 5.4, point 15. An empty sealed payload alone cannot
+   decide `empty_data` for a non-null class `[OWN]`.
 6. **Rekey request** (N45, point 1). A class may report, from seal or
-   open, that it asks for a new key or a reconnect. Rx hands it to the
-   user as `RekeyRequested` on that connection and changes nothing else.
+   open, that it asks for a new key or a reconnect. On an existing
+   connection, Rx hands it to the user as `RekeyRequested` and changes
+   nothing else. The received DATA that prompted the request does not
+   enter receive or admission and earns no credit. A rekey request from
+   open on a proposed connection that does not exist counts as
+   `class_reject` and creates no state or credit.
    The user runs N7's predicate and then either installs a new class
    object on the connection, if the class supports rekeying in place, or
    opens a new connection. Requests not yet sent continue on the new key
@@ -1375,19 +1447,34 @@ callbacks (C4, point 4).
    no received datagram waits on it. `rx.in.peer_bytes` covers one call
    at both ceilings with its records (5.2), so a service registered at
    both ceilings can complete its largest call from one peer.
-3. **Admission.** A DATA packet with sequence 1 and the client-initiated
-   flag that matches no connection opens an incoming connection, and one
-   that matches an incoming connection but no live call on its channel
-   opens a call there (5.6, point 3), only if all of these hold: the
-   service is registered and accepts the index (point 1); the peer has
-   fewer than `rx.in.conns_per_peer_max` incoming connections; the
-   charges fit `rx.in.peer_bytes` and the total as point 2 says. A later
-   DATA packet of an admitted call is admitted only if its payload's
-   charge fits both and the service's request cap.
+3. **Admission.** Eligible sequence-1 DATA opens a connection and call,
+   or a call on an existing incoming connection, only after the
+   placement, registration and payload checks in 5.4, point 15. Apply
+   5.7, point 14 to its channel. A validated higher start that meets
+   that point's BUSY conditions follows its BUSY path. Where a higher
+   start can acknowledge the previous reply, check admission before
+   acknowledging or freeing the previous call.
+
+   When creating a connection, check `rx.in.conns_per_peer_max`. Check
+   the service's request cap, `rx.in.peer_bytes`, and the total
+   according to point 2 before creating or growing receive state.
+   For an incoming call in progress, check the charges only when
+   5.7, point 8 would keep or deliver new payload. Duplicate and
+   exceeds-window feedback consume no new receive charge.
+
+   For a permitted replacement, use checked arithmetic to test the
+   peer and total charges against the state that would remain after
+   completing the old call. Release the old charge and charge the
+   replacement before creating its state. A successful start admits
+   the new call and completes the old one in the same machine
+   transition. A refusal leaves the previous call, its charge and
+   its queued reply intact.
 4. **At a cap: the overload event** (C31, the rate-limit row). A packet
-   that point 3 refuses only because of a cap, a per-peer connection
-   limit or the service's request cap is an **overload**. Rx records the
-   overload with the peer address, and hands the user an `Overload`
+   that point 3 refuses only because of a cap is an **overload**. A
+   failed payload or class check takes precedence over every cap and
+   cannot hold bytes, queue overload, request pause, or acknowledge
+   or complete an older call. Rx records an overload with the peer
+   address and hands the user an `Overload`
    event with an id and that source. If `rx.in.overloads_max` events are
    already unconfirmed, the new overload joins one pending event whose
    source is "unknown"; while that event is pending, every further
@@ -1402,8 +1489,9 @@ callbacks (C4, point 4).
    fill the held allowance and cause point 6's pause; the cost is the
    fence that pause raises for every server on the socket. While paused,
    the kernel may drop any server's datagrams, but none before that
-   server's suspect epoch has moved (point 6; section 8). Nothing held
-   is processed, acknowledged or answered. When the user **confirms** an
+   server's suspect epoch has moved (point 6; section 8). While held,
+   the datagram is not processed further, acknowledged or answered.
+   When the user **confirms** an
    event (the callback service confirms only after the suspect epoch of
    the affected servers has advanced, under its own specification),
    every datagram held under it is dropped and counted (`overload_dropped`), and its
@@ -1448,8 +1536,16 @@ callbacks (C4, point 4).
      in the bounded drop counts (5.11) `[OWN]`.
    - To the peer of an incoming connection that is not yet verified: in
      total, at most `rx.unverified_factor` times the bytes received from
-     it on that connection, counting every header. Reply DATA and PINGs
-     that do not fit wait, at most until the call's
+     it on that connection, counting each credited datagram's full
+     wire length including the header. Credit DATA only when it enters
+     receive state or is classified as valid BUSY, duplicate or
+     exceeds-window feedback. Apply the credit before checking the
+     reply budget for that feedback. A skipped response retains its
+     classification and credit. Every other DATA outcome earns no
+     credit, including payload and class refusals, rekey,
+     `bad_sequence`, `early_reply`, `after_last` and cap-only overload.
+     A held datagram earns no credit on confirmation. Reply DATA and
+     PINGs that do not fit wait, at most until the call's
      `rx.in.reply_deadline` (5.7, point 14), and are dropped with the
      call (5.12, point 4); ACK, BUSY and ABORT packets that do not fit
      are skipped, never queued `[OWN]`, so nothing outlives the call or
@@ -1651,8 +1747,10 @@ Every value read from a packet is untrusted (coding standards rule 2).
 
 ## 7. Errors and failure
 
-1. **Dropped packets** are not errors: they are counters (5.11). No drop
-   panics, allocates per packet, or changes state other than its counter.
+1. **Ordinary receive validation drops** update only their bounded
+   drop count (5.11). Allocation limits are in 5.4, point 16 and 5.8,
+   point 5. Explicit feedback, rekey and overload outcomes follow
+   5.7, 5.8 and 5.10 respectively.
 2. **Call outcomes**, a closed set `[OWN]`; tests assert the exact kind
    (coding standards rule 15):
 
@@ -1724,6 +1822,7 @@ anyone who can forge a source address (off the path) or see the traffic
 | C24, point 7, and C32, point 1: trust only from a reply matched by its random identity | 5.6, point 3 (keepalive call number from `Rng`); 5.7, point 5 (outcome carries the endpoint) | A18 |
 | C30, points 1 and 2: one socket per family, one `rx` thread, no cache lock | 5.12, points 1 and 3 | review of `ironafs-net` |
 | C31, rate-limit row, and point 2: epoch moves before work is dropped | 5.10, points 4 to 6 | A12, A13, A14 |
+| DATA validation precedes admission, liveness and receive credit | 5.4, points 15 and 16; 5.7, points 12 and 14; 5.8, points 5 and 6; 5.10, points 3, 4 and 7 | R11, R14, A28 |
 | C32, point 5: checked at serve time | 5.10, point 6, and 5.12, point 5: a generation the serve path reads | A14 |
 | C39, point 3: queues bounded in bytes | 5.2; 5.10, point 2; 5.11, "The event queue"; 5.7, point 14 (`rx.in.reply_deadline`) | A11; A16; A22; A23; A26 |
 | N5, point 2: aborts are hints | 5.9, points 1 and 2 | A2, A6 |
@@ -1812,10 +1911,10 @@ named counter and no other change:
 | R8 | a valid ACK for a live call, cut to 17 bytes of payload; with N = 10 and 27 bytes of payload | `ack_short` | 5.4, point 12 |
 | R9 | ABORT payload of 0, 3, 5 and 8 bytes on a live call | `abort_length` | 5.4, point 13 |
 | R10 | BUSY and ACKALL with 1 byte of payload | `busy_length`, `ackall_length` | 5.4, point 14 |
-| R11 | DATA with sequence 0 on a live call | `bad_sequence` | 5.7, point 8 |
+| R11 | DATA with sequence 0 on a live call, including an empty non-final payload | `bad_sequence` | 5.4, point 15; 5.7, point 8 |
 | R12 | an ACK acknowledging a sequence never sent | `ack_invalid` | 5.7, point 6 |
-| R13 | an incoming DATA with call number 2³¹, and with 0 | `stale_call`, `bad_context` | 5.6, point 3 |
-| R14 | an empty DATA payload without the last-packet flag | `empty_data` | 5.4, point 15 |
+| R13 | an incoming sequence-1 DATA with call number 2³¹, and with 0 | `stale_call`, `bad_context` | 5.4, points 5 and 15 |
+| R14 | empty DATA without the last-packet flag on a live call, on a fresh incoming connection start and on a new call start on a matched incoming connection | `empty_data` | 5.4, point 15 |
 | R15 | a DATA on a live call whose fixture class's open returns 1417 bytes | `data_too_long` | 5.4, point 15 |
 
 ### 10.4 Fuzz targets
@@ -2093,6 +2192,24 @@ the callback service's tests carry (#66); A3 carries Rx's part of test
   sent, no connection or call state is allocated, and no budget or
   timer on the live call changes. With more sources than the fixed
   table holds, excess sources count in the aggregate (5.11).
+- **A28 DATA validation and admission.** Use the simulated machine
+  to compare its state before and after each case. Check the named
+  drop count and any specified feedback separately from receive state.
+
+  | Case | Expected result |
+  |---|---|
+  | R14 on a fresh incoming connection or a new call on a matched incoming connection | Only `empty_data` is counted. No new state, reply, credit, timer or charge. A valid repeat for the same identity can still start the call. |
+  | R14 with connection slots or bytes exhausted, including a full held allowance | Only `empty_data` is counted. No hold, overload event or pause. With valid DATA and an admission cap as the sole refusal, including the service's request cap, take A12 or A13. |
+  | Valid continuation on a live incoming call that point 8 of 5.7 would retain but for a cap | Hold or enter pause. No peer-heard update, credit, mismatch diagnostic, ACK or request growth. On confirmation the held datagram is dropped and uncharged. |
+  | Oversize datagram, missing service, or disallowed index with an otherwise empty payload | The earlier check wins: `too_long`, `no_service`, or `bad_security_index` respectively. A service miss takes precedence over index acceptance. |
+  | R14 on a stored null-class connection with a changed header service or index | Only `empty_data` is counted. Repeat with valid DATA: the stored class decides and the mismatch is counted as a diagnostic. |
+  | Higher start before or after the previous service reply is finished | An invalid start draws no BUSY or implicit ACK. A valid BUSY candidate follows 5.7, point 14. A valid replacement refused solely at a cap holds or enters pause while the old reply and charges stand. Successful replacement completes the old call once. |
+  | R11 on a fixture class | Only `bad_sequence` is counted. The class does not run, and there is no new diagnostic or receive credit. |
+  | Valid duplicate, exceeds-window or higher-call BUSY feedback on an incoming connection, with and without a reply fitting the send budget | Credit the datagram once even when the response is skipped. Only duplicate and exceeds-window feedback refresh the matched call. No class-state update or new receive charge. |
+  | Ended incoming call number repeated, or new start on a connection retiring from key exhaustion | `stale_call` for the repeat and `unmatched` for the retiring connection's new start. Neither invokes open or alters the connection. |
+  | Header-only null DATA with the last-packet flag and all other checks satisfied | The transport accepts it. The service applies its own request contract. |
+  | Fixture non-null open rejection, oversized plaintext, empty non-final plaintext, or rekey | Count `class_reject`, `data_too_long` or `empty_data` on the respective refusals. No new publication, credit or partial class-state update. Rekey on an existing connection emits only its class event; on an unpublished connection it counts as `class_reject`. |
+  | Unmatched nonstarter, stale incoming call number, or matched control packet with a mismatching service or index | Unmatched traffic does not invoke open. Preserve the relevant match refusal and the control diagnostic under ADR 0006 D1.1. |
 
 ### 10.6 Gaps
 
@@ -2584,3 +2701,4 @@ offsets are decimal, zero-based from the start of the UDP payload.
 
 - [First version review record](../reviews/2026-11-21-m2a-55-rx.md)
 - [Stage A review record](../reviews/2026-12-08-55-rx-stage-a.md)
+- [DATA validation and admission review record](../reviews/2026-12-10-55-data-admission.md)
