@@ -36,3 +36,25 @@ The design was checked against ADR 0004 C30–C32 and N45, ADR 0006 D1.1
 and D1.4, and the existing observation labels in the Rx specification.
 The admission order is IronAFS's own rule. R11–R14 and A28 specify
 checks for the later machine implementation.
+
+## Applied specification review
+
+The applied reviews covered `docs/specs/rx.md` and the design record in
+`66d10a13e7487f7559580f01ffae693a696b763b` to
+`78a649aa92351dd47ee3335525cc80507f77cb68`, tree
+`b227aa761bb6462fa0dd7eb75ed3e869312f9a30`.
+
+| Seat | Model and effort | Verdict | Quota headroom before and after |
+|---|---|---|---|
+| Primary consistency | GLM `glm-5.4`, High | Incomplete after two wall-clock limits on the same session | Not reported |
+| Fallback consistency | DeepSeek `deepseek-flash`, default (uncalibrated on IronAFS) | PASS, zero findings | Not reported |
+| Independent security | Gemini `gemini-4-neon-high`, High (uncalibrated on IronAFS) | PASS, zero findings | Not reported |
+
+DeepSeek and Gemini checked the committed ordering against the
+approved design. The controller confirmed that 5.6, point 7 defines
+the call lookup cited by 5.4, point 7 and checked preserved ACK length,
+receive-window, pause generation and observation text against the
+base. The offline repository check passed with 1,764 workspace tests
+and the doc tests. Formatting and Clippy also passed. The ABI check
+was inapplicable on the local macOS host. The Rx machine cases remain
+specified for the later implementation.
