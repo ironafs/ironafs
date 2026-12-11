@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::{Disk, Staging, remove_dir, replace_staged, staged_path, write_staged};
+use super::{Disk, Staging, publish_staged, remove_dir, replace_staged, staged_path, write_staged};
 
 /// Which step of a staged write [`Faults`] fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -446,6 +446,120 @@ fn write_staged_cleanup_failure_after_publish_is_still_reported() {
     assert_eq!(result, Err("remove temporary file".to_owned()));
     assert_eq!(fs::read_to_string(&target).unwrap(), "r1");
     assert!(staged_at.unwrap().is_dir());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn publish_staged_removes_nothing_after_a_rename_that_took_effect() {
+    let dir = fresh("publish-rename");
+    let target = dir.join("latest");
+    let faults = Faults::new().fail(1, Fault::RemoveAfterRename);
+
+    let result = publish_staged(
+        &faults,
+        &dir,
+        "latest",
+        |file| file.write_all(b"r1"),
+        |staged| {
+            staged.rename(&target).map_err(|error| error.to_string())?;
+            // Something else now holds the staged name.
+            fs::write(staged.path(), b"other").unwrap();
+            Ok(())
+        },
+        describe(),
+    );
+
+    let log = faults.log();
+    assert_eq!(result, Ok(()));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "r1");
+    assert_eq!(fs::read_to_string(staged_of(&log)).unwrap(), "other");
+    assert_eq!(faults.unused(), [(1, Fault::RemoveAfterRename)]);
+    assert_eq!(
+        calls(&log),
+        [(1, Call::Create, true), (1, Call::Rename, true)]
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn publish_staged_reports_an_error_that_follows_the_rename_and_removes_nothing() {
+    let dir = fresh("publish-error-after-rename");
+    let target = dir.join("latest");
+    let faults = Faults::new().fail(1, Fault::RemoveAfterRename);
+
+    let result = publish_staged(
+        &faults,
+        &dir,
+        "latest",
+        |file| file.write_all(b"r1"),
+        |staged| {
+            staged.rename(&target).map_err(|error| error.to_string())?;
+            Err("report failed".to_owned())
+        },
+        describe(),
+    );
+
+    assert_eq!(result, Err("report failed".to_owned()));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "r1");
+    assert_eq!(entries(&dir), ["latest"]);
+    assert_eq!(faults.unused(), [(1, Fault::RemoveAfterRename)]);
+    assert_eq!(
+        calls(&faults.log()),
+        [(1, Call::Create, true), (1, Call::Rename, true)]
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn publish_staged_failed_rename_removes_the_staged_file_and_reports_the_rename() {
+    let dir = fresh("publish-rename-fails");
+    let target = dir.join("latest");
+    let faults = Faults::new().fail(1, Fault::Rename);
+
+    let result = publish_staged(
+        &faults,
+        &dir,
+        "latest",
+        |file| file.write_all(b"r1"),
+        |staged| staged.rename(&target).map_err(|_| "replace".to_owned()),
+        describe(),
+    );
+
+    assert_eq!(result, Err("replace".to_owned()));
+    assert_eq!(entries(&dir), Vec::<String>::new());
+    assert_eq!(
+        calls(&faults.log()),
+        [
+            (1, Call::Create, true),
+            (1, Call::Rename, false),
+            (1, Call::Remove, true)
+        ]
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn publish_staged_link_publishes_and_removes_the_staged_file() {
+    let dir = fresh("publish-link");
+    let target = dir.join("latest");
+    let faults = Faults::new();
+
+    let result = publish_staged(
+        &faults,
+        &dir,
+        "latest",
+        |file| file.write_all(b"r1"),
+        |staged| fs::hard_link(staged.path(), &target).map_err(|error| error.to_string()),
+        describe(),
+    );
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "r1");
+    assert_eq!(entries(&dir), ["latest"]);
+    assert_eq!(
+        calls(&faults.log()),
+        [(1, Call::Create, true), (1, Call::Remove, true)]
+    );
     fs::remove_dir_all(&dir).unwrap();
 }
 
