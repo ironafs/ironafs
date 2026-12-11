@@ -2409,5 +2409,5 @@
     "status": "pending",
     "sha256": null
   },
-  "base_export_hardlinks": "global"
+  "base_export_hardlinks": "measured-perl-pair"
 }

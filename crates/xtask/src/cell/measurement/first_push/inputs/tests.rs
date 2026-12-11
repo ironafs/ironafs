@@ -9,13 +9,13 @@ pub(in crate::cell::measurement) const MANIFEST: &str =
 pub(in crate::cell::measurement) const PINS: &[u8] = include_bytes!("../../../../../cell/pins.txt");
 pub(in crate::cell::measurement) const EXPECTED: &str =
     "e39faa0b9939d85a06966a6edab4e8c53554db362135b342a5dfe2c82c7200ea";
-pub(in crate::cell::measurement) const APPROVED: &str =
+pub(in crate::cell::measurement) const PUBLISHED_MANIFEST: &str =
     include_str!("../../../../../cell/measurement-first-push/manifest.json");
 
-pub(in crate::cell::measurement) fn measured_manifest() -> String {
-    APPROVED.replacen(
-        r#""base_export_hardlinks": "global""#,
+pub(in crate::cell::measurement) fn global_manifest() -> String {
+    PUBLISHED_MANIFEST.replacen(
         r#""base_export_hardlinks": "measured-perl-pair""#,
+        r#""base_export_hardlinks": "global""#,
         1,
     )
 }
@@ -42,18 +42,19 @@ fn manifest_accepts_the_pinned_fixture() {
 
 #[test]
 fn alternate_manifest_requires_the_exact_measured_packet() {
-    let alternate = measured_manifest();
-    let digest = hash(alternate.as_bytes());
+    let global = global_manifest();
+    let global_digest = hash(global.as_bytes());
+    let digest = hash(PUBLISHED_MANIFEST.as_bytes());
     assert_eq!(
         digest.to_string(),
         "482bcc58dc8033dfa99f49981d5830f2f48d17d6b7db8b86b2c90f73e13592af"
     );
     assert_eq!(
-        hash(APPROVED.as_bytes()).to_string(),
+        global_digest.to_string(),
         "98b410a4dbfdcbed9078244f40705d5a6d7bd6687a7cd40448d5e5ebad84385c"
     );
     let load_packet = |bytes, pin| load(bytes, pin, PINS, |b| Ok(hash(b)));
-    let changed = format!("{alternate}\n");
+    let changed = format!("{PUBLISHED_MANIFEST}\n");
     assert_eq!(
         load_packet(changed.as_bytes(), digest).unwrap_err(),
         "manifest digest"
@@ -62,8 +63,8 @@ fn alternate_manifest_requires_the_exact_measured_packet() {
         load_packet(changed.as_bytes(), hash(changed.as_bytes())).unwrap_err(),
         "export hard links"
     );
-    let strict = load_packet(APPROVED.as_bytes(), hash(APPROVED.as_bytes())).unwrap();
-    let packet = load_packet(alternate.as_bytes(), digest).unwrap();
+    let strict = load_packet(global.as_bytes(), global_digest).unwrap();
+    let packet = load_packet(PUBLISHED_MANIFEST.as_bytes(), digest).unwrap();
     for (name, arch) in VENUES {
         let (venue, _) = packet.select(name, arch).unwrap();
         assert_eq!(venue.save_only, name.starts_with("ubuntu-24.04"));

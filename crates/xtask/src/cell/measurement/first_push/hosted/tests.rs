@@ -56,42 +56,42 @@ fn check_capture(job: &Job<'_>, bytes: &[u8]) -> Result<Decision, &'static str> 
 #[test]
 fn hosted_measured_pair_is_published_only_after_all_following_checks() {
     use super::fresh::tests::{ReplayFault as Fault, approved_replay};
-    use inputs::tests::{APPROVED, measured_manifest};
+    use inputs::tests::{PUBLISHED_MANIFEST, global_manifest};
 
-    let alternate = measured_manifest();
+    let global = global_manifest();
     for (label, manifest, fault, scratch_failure, expected) in [
         (
             "qualified",
-            alternate.as_str(),
+            PUBLISHED_MANIFEST,
             Fault::None,
             false,
             Decision::Qualify,
         ),
-        ("strict", APPROVED, Fault::None, false, Decision::Reject),
+        ("strict", &global, Fault::None, false, Decision::Reject),
         (
             "base",
-            alternate.as_str(),
+            PUBLISHED_MANIFEST,
             Fault::Base,
             false,
             Decision::Reject,
         ),
         (
             "verifier",
-            alternate.as_str(),
+            PUBLISHED_MANIFEST,
             Fault::Verifier,
             false,
             Decision::Inconclusive,
         ),
         (
             "ownership",
-            alternate.as_str(),
+            PUBLISHED_MANIFEST,
             Fault::IdentityCleanup,
             false,
             Decision::Inconclusive,
         ),
         (
             "scratch",
-            alternate.as_str(),
+            PUBLISHED_MANIFEST,
             Fault::None,
             true,
             Decision::Inconclusive,

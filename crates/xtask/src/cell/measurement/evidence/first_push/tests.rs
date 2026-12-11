@@ -6,11 +6,11 @@ use std::fmt::Write as _;
 use super::*;
 use crate::cell::definition::Arch;
 use crate::cell::measurement::first_push::inputs::tests::{
-    APPROVED, PINS, hash, measured_manifest,
+    PINS, PUBLISHED_MANIFEST, global_manifest, hash,
 };
 
 fn expected() -> Digest {
-    hash(APPROVED.as_bytes())
+    hash(global_manifest().as_bytes())
 }
 
 const REVISION: &str = "abc123abc123abc123abc123abc123abc123abc1";
@@ -45,7 +45,7 @@ fn sign(body: &str) -> String {
 }
 
 fn check(bytes: &[u8]) -> Result<Decision, &'static str> {
-    check_at(bytes, VENUE, APPROVED)
+    check_at(bytes, VENUE, &global_manifest())
 }
 
 fn load(manifest: &str, pin: Digest) -> Result<inputs::Inputs, &'static str> {
@@ -60,7 +60,7 @@ fn check_at(bytes: &[u8], venue: &str, manifest: &str) -> Result<Decision, &'sta
 }
 
 fn check_base(bytes: &[u8]) -> Result<Decision, &'static str> {
-    check_at(bytes, BASE_VENUE, APPROVED)
+    check_at(bytes, BASE_VENUE, &global_manifest())
 }
 
 #[test]
@@ -357,7 +357,7 @@ fn identity(venue: &str, arch: Arch) -> Vec<String> {
         ]
         .map(str::to_owned),
     );
-    let packet = load(APPROVED, expected()).unwrap();
+    let packet = load(&global_manifest(), expected()).unwrap();
     let (selector, image) = packet.select(venue, arch).unwrap();
     let id = match selector.id_mode {
         inputs::IdMode::Config => image.config_digest,
@@ -574,13 +574,19 @@ fn save_only_cannot_be_published_as_a_qualified_job() {
 
 #[test]
 fn publication_binds_the_observation_to_both_native_base_rows() {
-    let alternate = measured_manifest();
-    let pin = hash(alternate.as_bytes());
+    let global = global_manifest();
+    let global_pin = hash(global.as_bytes());
+    let pin = hash(PUBLISHED_MANIFEST.as_bytes());
     for (venue, arch) in [(BASE_VENUE, Arch::Amd64), ("ubuntu-26.04-arm", Arch::Arm64)] {
         let mut body = qualifying_base(venue, arch);
         change(&mut body, "input_manifest_sha256", &pin.to_string());
-        let check =
-            |body: &[String]| check_at(frame(body, REVISION, venue).as_bytes(), venue, &alternate);
+        let check = |body: &[String]| {
+            check_at(
+                frame(body, REVISION, venue).as_bytes(),
+                venue,
+                PUBLISHED_MANIFEST,
+            )
+        };
         assert_eq!(check(&body), Err("base hard-link observation"));
         body.insert(0, format!("{HARDLINK_KEY}={HARDLINK_VALUE}"));
         assert_eq!(check(&body), Ok(Decision::Qualify));
@@ -592,7 +598,7 @@ fn publication_binds_the_observation_to_both_native_base_rows() {
                 venue,
                 pin,
                 &Sanitizer::default(),
-                || load(APPROVED, expected())
+                || load(&global, global_pin)
             ),
             Err("publication manifest pin")
         );
@@ -602,9 +608,9 @@ fn publication_binds_the_observation_to_both_native_base_rows() {
         body.insert(0, format!("{HARDLINK_KEY}={HARDLINK_VALUE}"));
         assert_eq!(check(&body), Err("base hard-link observation"));
         body.remove(0);
-        change(&mut body, "input_manifest_sha256", &expected().to_string());
+        change(&mut body, "input_manifest_sha256", &global_pin.to_string());
         assert_eq!(
-            check_at(frame(&body, REVISION, venue).as_bytes(), venue, APPROVED),
+            check_at(frame(&body, REVISION, venue).as_bytes(), venue, &global),
             Err("base hard-link observation")
         );
     }
@@ -612,6 +618,7 @@ fn publication_binds_the_observation_to_both_native_base_rows() {
 
 #[test]
 fn publication_checks_approved_identity_on_base_and_save_only() {
+    let global = global_manifest();
     for (venue, mut body) in [
         (BASE_VENUE, qualifying_base(BASE_VENUE, Arch::Amd64)),
         (VENUE, {
@@ -622,7 +629,7 @@ fn publication_checks_approved_identity_on_base_and_save_only() {
         }),
     ] {
         let check =
-            |body: &[String]| check_at(frame(body, REVISION, venue).as_bytes(), venue, APPROVED);
+            |body: &[String]| check_at(frame(body, REVISION, venue).as_bytes(), venue, &global);
         assert!(check(&body).is_ok());
         for (key, wrong) in [
             ("client_version", "29.4.3".to_owned()),
@@ -668,14 +675,17 @@ fn publication_checks_approved_identity_on_base_and_save_only() {
             "{venue}: matching alternate saved descriptors"
         );
         if venue == VENUE {
-            let alternate = measured_manifest();
             change(
                 &mut body,
                 "input_manifest_sha256",
-                &hash(alternate.as_bytes()).to_string(),
+                &hash(PUBLISHED_MANIFEST.as_bytes()).to_string(),
             );
             let check = |body: &[String]| {
-                check_at(frame(body, REVISION, venue).as_bytes(), venue, &alternate)
+                check_at(
+                    frame(body, REVISION, venue).as_bytes(),
+                    venue,
+                    PUBLISHED_MANIFEST,
+                )
             };
             assert_eq!(check(&body), Ok(Decision::Inconclusive));
             body.insert(0, format!("{HARDLINK_KEY}={HARDLINK_VALUE}"));

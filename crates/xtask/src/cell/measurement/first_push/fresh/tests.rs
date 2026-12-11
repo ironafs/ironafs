@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::super::{
-    inputs::tests::{EXPECTED, MANIFEST, PINS, base_fixture, hash},
+    inputs::tests::{EXPECTED, MANIFEST, PINS, PUBLISHED_MANIFEST, base_fixture, hash},
     tests as identity_tests,
 };
 use super::*;
@@ -408,17 +408,34 @@ pub(in crate::cell::measurement::first_push) fn approved_replay(
 }
 
 #[test]
-fn measurement_helper_selects_the_exact_candidate_on_all_four_native_rows() {
-    let alternate = inputs::tests::measured_manifest();
-    let pin = hash(alternate.as_bytes());
-    let inputs = inputs::load(alternate.as_bytes(), pin, PINS, |b| Ok(hash(b))).unwrap();
-    for (name, arch) in inputs::VENUES {
+fn published_manifest_selects_measurement_policy_on_all_four_native_rows() {
+    let manifest = PUBLISHED_MANIFEST.as_bytes();
+    let pin = hash(manifest);
+    let inputs = inputs::load(manifest, pin, PINS, |b| Ok(hash(b))).unwrap();
+    for (name, arch, save_only, hardlinks) in [
+        ("ubuntu-24.04", Arch::Amd64, true, Hardlinks::Global),
+        (
+            "ubuntu-26.04",
+            Arch::Amd64,
+            false,
+            Hardlinks::MeasuredPerlPair,
+        ),
+        ("ubuntu-24.04-arm", Arch::Arm64, true, Hardlinks::Global),
+        (
+            "ubuntu-26.04-arm",
+            Arch::Arm64,
+            false,
+            Hardlinks::MeasuredPerlPair,
+        ),
+    ] {
         let (venue, image) = inputs.select(name, arch).unwrap();
+        assert_eq!(venue.save_only, save_only, "{name}");
+        assert_eq!(inputs.export_hardlinks(venue), hardlinks, "{name}");
         let (run, fake_hash) = approved_replay(venue, image, ReplayFault::None);
         trace_evidence(name, Engine::Docker, run, |trace| {
             let (parent, dir) = identity_tests::scratch(name);
             let request = Request {
-                manifest: alternate.as_bytes(),
+                manifest,
                 expected: pin,
                 pins: PINS,
                 venue: name,
@@ -428,9 +445,9 @@ fn measurement_helper_selects_the_exact_candidate_on_all_four_native_rows() {
                 measure_base(trace, &dir, &request, fake_hash, || Ok(hash(b"abc"))).unwrap();
             assert_eq!(
                 result.map(|base| base.measured_pair),
-                if venue.save_only { None } else { Some(true) }
+                if save_only { None } else { Some(true) }
             );
-            assert_eq!(trace.run.names().contains(&EXPORT), !venue.save_only);
+            assert_eq!(trace.run.names().contains(&EXPORT), !save_only);
             assert!(!dir.root.exists());
             fs::remove_dir_all(parent).unwrap();
         });
