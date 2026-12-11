@@ -8,7 +8,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use crate::{Command, Error, files};
+use crate::files::{self, Disk, Staged};
+use crate::{Command, Error};
 
 #[cfg(test)]
 mod tests;
@@ -90,7 +91,8 @@ fn install_hook(
     force: bool,
     output: &mut impl Write,
 ) -> Result<(), Error> {
-    files::write_staged(
+    files::publish_staged(
+        &Disk,
         directory,
         hook.name,
         |file| write_hook(file, hook.command),
@@ -112,14 +114,16 @@ fn write_hook(file: &mut File, command: &str) -> io::Result<()> {
 }
 
 fn publish_hook(
-    staged: &Path,
+    staged: &mut Staged<'_, Disk>,
     path: &Path,
     force: bool,
     output: &mut impl Write,
 ) -> Result<(), Error> {
     if force {
         let backup = backup_foreign_hook(path)?;
-        let replaced = fs::rename(staged, path).map_err(Error::path_io("replace hook", path));
+        let replaced = staged
+            .rename(path)
+            .map_err(Error::path_io("replace hook", path));
         if let Some(backup) = backup {
             let reported = writeln!(output, "moved existing hook to {}", backup.display())
                 .map_err(Error::io("report hook backup"));
@@ -129,7 +133,7 @@ fn publish_hook(
     }
 
     // A hard link publishes the complete hook and fails if another hook took the path.
-    match fs::hard_link(staged, path) {
+    match fs::hard_link(staged.path(), path) {
         Err(error)
             if error.kind() == io::ErrorKind::AlreadyExists && managed_hook_exists(path)? =>
         {
