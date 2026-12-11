@@ -1,0 +1,110 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Cell stopped-base export headers
+
+on:
+  push:
+    branches: [m2a-269-base-export-diagnostic]
+
+permissions:
+  contents: read
+
+jobs:
+  headers:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/m2a-269-base-export-diagnostic' && github.ref_type == 'branch'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, ubuntu-26.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Observe native stopped-base archive headers
+        shell: bash
+        run: |
+          umask 077
+          export LC_ALL=C
+          stage="$HOME/ironafs-cell-first-push"
+          result="$stage/header-diagnostic.txt"
+          incomplete() {
+            printf '%s\n' 'status=diagnostic_failed label=test_incomplete cleanup=unknown'
+          }
+          if ! mkdir -m 0700 -- "$stage" 2>/dev/null; then
+            incomplete
+            exit 1
+          fi
+          cleanup() {
+            rm -f -- "$stage/provision.log" "$stage/test.log" "$result" 2>/dev/null &&
+              [[ ! -L "$stage/measurement" ]] &&
+              { [[ -d "$stage/measurement" ]] || rmdir -- "$stage" 2>/dev/null; }
+          }
+          trap cleanup EXIT
+          provision() {
+            if ! command -v getfacl >/dev/null; then
+              sudo apt-get update || return 1
+              sudo apt-get install --no-install-recommends -y acl || return 1
+            fi
+            rustup toolchain install --profile minimal --no-self-update --no-update
+          }
+          if ! provision > "$stage/provision.log" 2>&1 || [[ -e "$result" || -L "$result" ]]; then
+            incomplete
+            exit 1
+          fi
+
+          venue='${{ matrix.runner }}'
+          case "$venue" in
+            ubuntu-26.04)
+              arch='amd64'
+              image='bfc36aecdece0387418759dba474aa856c026ca8087da3606b41b90ab0509c99'
+              ;;
+            ubuntu-26.04-arm)
+              arch='arm64'
+              image='e529717ccc8118a0b9d38525f2b4e78cf150dbe470ad60d733c7c0023cabc3b0'
+              ;;
+            *) incomplete; exit 1 ;;
+          esac
+          passed=false
+          if IRONAFS_CELL_MEASUREMENT_VENUE="$venue" \
+            env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STEP_SUMMARY -u GITHUB_STATE \
+            cargo test --locked -p xtask --lib \
+            cell::measurement::first_push::hosted::export_diagnostic::measure_base_export_headers -- --ignored --exact \
+            > "$stage/test.log" 2>&1 &&
+            [[ "$(grep -Ec '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured;' "$stage/test.log")" == 1 ]]; then
+            passed=true
+          fi
+
+          line=''
+          if [[ -f "$result" && ! -L "$result" ]]; then
+            size=$(wc -c < "$result")
+            if (( size > 0 && size <= 1024 )); then
+              if ! line=$(cat -- "$result" 2>/dev/null) || (( size != ${#line} + 1 )); then
+                line=''
+              fi
+            fi
+          fi
+          manifest='98b410a4dbfdcbed9078244f40705d5a6d7bd6687a7cd40448d5e5ebad84385c'
+          member='((missing,none,none,none,none)|((file|directory|symlink),(bare|dot),none,none,none)|(hardlink,(bare|dot),(peer|other),(bare|dot),0))'
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || { incomplete; exit 1; }
+          venue_pattern=${venue//./\\.}
+          complete="^status=diagnostic_complete revision=$GITHUB_SHA manifest_sha256=$manifest venue=$venue_pattern platform=linux/$arch"
+          complete+=' client_version=29\.4\.2 server_version=29\.4\.2 driver=overlayfs store=io\.containerd\.snapshotter\.v1'
+          complete+=" image_id=sha256:$image"' archive_sha256=[0-9a-f]{64} bytes=[1-9][0-9]* hardlinks=[0-9]+ first_offset=(none|[0-9]+)'
+          complete+=" perl=$member perl5_40_1=$member cleanup=pass$"
+          failed='^status=diagnostic_failed label=(venue_identity|malformed_archive|unsupported_tar|archive_limit|engine_exit|cleanup) cleanup=(pass|missing)$'
+          if [[ "$passed" == true && "$line" =~ $complete && ! -e "$stage/measurement" && ! -L "$stage/measurement" ]]; then
+            trap - EXIT
+            if cleanup; then
+              printf '%s\n' "$line"
+              exit 0
+            fi
+            printf '%s\n' 'status=diagnostic_failed label=cleanup cleanup=missing'
+          elif [[ "$line" =~ $failed ]]; then
+            printf '%s\n' "$line"
+          else
+            incomplete
+          fi
+          exit 1

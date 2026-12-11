@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 
 #[cfg(test)]
+pub(super) mod export_headers;
+#[cfg(test)]
 pub(super) mod tests;
 
 pub(super) mod fresh;

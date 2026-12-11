@@ -7,6 +7,8 @@ use super::*;
 use crate::{check, files::Staging};
 
 #[cfg(test)]
+mod export_diagnostic;
+#[cfg(test)]
 mod tests;
 
 const MANIFEST: &str = "crates/xtask/cell/measurement-first-push/manifest.json";
