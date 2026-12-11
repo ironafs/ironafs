@@ -271,24 +271,25 @@ fn start(
     create.args.extend([image, "-c", IDLE].map(OsString::from));
     let created = engine_text(run, create)?;
     let id = object_id(&created).ok_or(Refusal::Reject("verifier ID"))?;
-    inspect_verifier(run, id, image, &shell, false)?;
+    inspect_verifier(run, id, image, &shell, false, note)?;
     engine_text(run, Step::new("start base verifier", ["start", id]))?;
-    inspect_verifier(run, id, image, &shell, true)?;
+    inspect_verifier(run, id, image, &shell, true, note)?;
     note(run, "base_verifier", "checked stopped then running")?;
     Ok(id.to_owned())
 }
 
-fn inspect_verifier(
-    run: &mut impl Run,
+fn inspect_verifier<R: Run>(
+    run: &mut R,
     id: &str,
     image: &str,
     shell: &str,
     running: bool,
+    report: impl FnOnce(&mut R, &'static str, String) -> Checked<()>,
 ) -> Checked<()> {
-    let phase = if running {
-        "inspect running base verifier"
+    let (phase, stage) = if running {
+        ("inspect running base verifier", "running")
     } else {
-        "inspect stopped base verifier"
+        ("inspect stopped base verifier", "stopped")
     };
     let value = inspect_json(
         run,
@@ -303,23 +304,50 @@ fn inspect_verifier(
     if !isolated(&value, running) {
         return Err(Refusal::Reject("verifier isolation"));
     }
-    let config = value
-        .get("Config")
-        .ok_or(Refusal::Reject("verifier configuration"))?;
-    if identity::string(&value, "Path") != Ok(shell)
-        || !arguments(&value, "Args", &["-c", IDLE])
-        || !arguments(config, "Entrypoint", &[shell])
-        || !arguments(config, "Cmd", &["-c", IDLE])
-        || identity::string(config, "User") != Ok("0")
-        || identity::string(config, "WorkingDir") != Ok("/")
-        || config.get("OpenStdin") != Some(&Value::Bool(true))
-        || config.get("StdinOnce") != Some(&Value::Bool(false))
-        || config.get("Tty") != Some(&Value::Bool(false))
-        || !environment(config)
-    {
+    let failed = configuration_mismatches(&value, shell);
+    if !failed.is_empty() {
+        report(
+            run,
+            "base_verifier_config_mismatch",
+            format!("{stage} {}", failed.join(",")),
+        )?;
         return Err(Refusal::Reject("verifier configuration"));
     }
     Ok(())
+}
+
+/// Evaluates every applicable predicate and reports only fixed labels.
+fn configuration_mismatches(value: &Value, shell: &str) -> Vec<&'static str> {
+    let mut failed = Vec::new();
+    let mut check = |label: &'static str, matches: bool| {
+        if !matches {
+            failed.push(label);
+        }
+    };
+    check("Path", identity::string(value, "Path") == Ok(shell));
+    check("Args", arguments(value, "Args", &["-c", IDLE]));
+    let Ok(config) = identity::member(value, "Config").and_then(identity::object) else {
+        failed.push("Config");
+        return failed;
+    };
+    check("Entrypoint", arguments(config, "Entrypoint", &[shell]));
+    check("Cmd", arguments(config, "Cmd", &["-c", IDLE]));
+    check("User", identity::string(config, "User") == Ok("0"));
+    check(
+        "WorkingDir",
+        identity::string(config, "WorkingDir") == Ok("/"),
+    );
+    check(
+        "OpenStdin",
+        config.get("OpenStdin") == Some(&Value::Bool(true)),
+    );
+    check(
+        "StdinOnce",
+        config.get("StdinOnce") == Some(&Value::Bool(false)),
+    );
+    check("Tty", config.get("Tty") == Some(&Value::Bool(false)));
+    environment_mismatches(config, &mut failed);
+    failed
 }
 
 fn isolated(value: &Value, running: bool) -> bool {
@@ -354,17 +382,23 @@ fn arguments(value: &Value, key: &str, expected: &[&str]) -> bool {
         })
 }
 
-fn environment(config: &Value) -> bool {
-    config
-        .get("Env")
-        .and_then(Value::as_array)
-        .is_some_and(|env| {
-            let expected = verifier_env();
-            env.len() == expected.len()
-                && expected
-                    .iter()
-                    .all(|key| env.iter().any(|row| row.as_str() == Some(key)))
-        })
+fn environment_mismatches(config: &Value, failed: &mut Vec<&'static str>) {
+    let Some(env) = config.get("Env").and_then(Value::as_array) else {
+        failed.push("Env");
+        return;
+    };
+    let expected = verifier_env();
+    if env.len() != expected.len() {
+        failed.push("Env.count");
+    }
+    for (label, entry) in ["Env.PATH", "Env.LC_ALL", "Env.DEBIAN_FRONTEND"]
+        .into_iter()
+        .zip(expected)
+    {
+        if !env.iter().any(|row| row.as_str() == Some(entry.as_str())) {
+            failed.push(label);
+        }
+    }
 }
 
 fn apt_methods(dump: &str) -> Checked<&str> {

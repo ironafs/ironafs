@@ -59,44 +59,29 @@ fn hosted_measured_pair_is_published_only_after_all_following_checks() {
     use inputs::tests::{PUBLISHED_MANIFEST, global_manifest};
 
     let global = global_manifest();
-    for (label, manifest, fault, scratch_failure, expected) in [
+    for (label, fault, expected) in [
+        ("qualified", Fault::None, Decision::Qualify),
+        ("strict", Fault::None, Decision::Reject),
+        ("base", Fault::Base, Decision::Reject),
+        ("verifier", Fault::Verifier, Decision::Inconclusive),
         (
-            "qualified",
-            PUBLISHED_MANIFEST,
-            Fault::None,
-            false,
-            Decision::Qualify,
-        ),
-        ("strict", &global, Fault::None, false, Decision::Reject),
-        (
-            "base",
-            PUBLISHED_MANIFEST,
-            Fault::Base,
-            false,
+            "stopped-config",
+            Fault::VerifierConfig(false),
             Decision::Reject,
         ),
         (
-            "verifier",
-            PUBLISHED_MANIFEST,
-            Fault::Verifier,
-            false,
-            Decision::Inconclusive,
+            "running-config",
+            Fault::VerifierConfig(true),
+            Decision::Reject,
         ),
-        (
-            "ownership",
-            PUBLISHED_MANIFEST,
-            Fault::IdentityCleanup,
-            false,
-            Decision::Inconclusive,
-        ),
-        (
-            "scratch",
-            PUBLISHED_MANIFEST,
-            Fault::None,
-            true,
-            Decision::Inconclusive,
-        ),
+        ("ownership", Fault::IdentityCleanup, Decision::Inconclusive),
+        ("scratch", Fault::None, Decision::Inconclusive),
     ] {
+        let manifest = if label == "strict" {
+            &global
+        } else {
+            PUBLISHED_MANIFEST
+        };
         let root = crate::fixture::test_dir(&format!("hosted-pair-{label}")).unwrap();
         let pin = hash(manifest.as_bytes());
         let mut job = job(&root, pin);
@@ -134,7 +119,7 @@ fn hosted_measured_pair_is_published_only_after_all_following_checks() {
                     .is_file()
             );
         }
-        if scratch_failure {
+        if label == "scratch" {
             // Plant a filesystem failure at the cleanup seam.
             fs::remove_dir_all(&scratch).unwrap();
         }
@@ -156,8 +141,24 @@ fn hosted_measured_pair_is_published_only_after_all_following_checks() {
     }
 }
 
+#[track_caller]
 fn assert_hosted_pair_frame(label: &str, bytes: &[u8], decision: Decision) {
     let frame = std::str::from_utf8(bytes).unwrap();
+    let expected_config = match label {
+        "stopped-config" => Some("stopped User"),
+        "running-config" => Some("running User"),
+        _ => None,
+    };
+    let config: Vec<_> = frame
+        .lines()
+        .filter_map(|line| line.strip_prefix("base_verifier_config_mismatch="))
+        .collect();
+    assert_eq!(
+        config,
+        expected_config.into_iter().collect::<Vec<_>>(),
+        "{label}"
+    );
+    assert!(!frame.contains("fixture-untrusted"), "{label}");
     assert_eq!(
         frame
             .lines()
@@ -170,6 +171,7 @@ fn assert_hosted_pair_frame(label: &str, bytes: &[u8], decision: Decision) {
         "strict" => "reject base export",
         "base" => "reject base tool digest",
         "verifier" => "inconclusive inspect stopped base verifier",
+        "stopped-config" | "running-config" => "reject verifier configuration",
         "ownership" => "inconclusive identity cleanup",
         "scratch" => "inconclusive measurement scratch cleanup",
         _ => return,

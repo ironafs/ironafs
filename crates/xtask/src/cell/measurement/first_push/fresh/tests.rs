@@ -329,6 +329,7 @@ pub(in crate::cell::measurement::first_push) enum ReplayFault {
     None,
     Base,
     Verifier,
+    VerifierConfig(bool),
     IdentityCleanup,
 }
 
@@ -391,13 +392,16 @@ pub(in crate::cell::measurement::first_push) fn approved_replay(
             let tool = image.base.tools.get("sh").unwrap();
             fixture.files.get_mut(&tool.path).unwrap().data = "changed fixture tool".to_owned();
         }
-        let inspect_failure = [(PRE, failed(1, b"fixture verifier error"))];
-        let changes = if fault == ReplayFault::Verifier {
-            inspect_failure.as_slice()
-        } else {
-            &[]
+        let change = match fault {
+            ReplayFault::Verifier => Some((PRE, failed(1, b"fixture verifier error"))),
+            ReplayFault::VerifierConfig(running) => {
+                let value = verifier_json(&id, running)
+                    .replace(r#""User":"0""#, r#""User":"fixture-untrusted""#);
+                Some((if running { POST } else { PRE }, ok(value.as_bytes())))
+            }
+            _ => None,
         };
-        run = script_base(run, &fixture, changes, &id);
+        run = script_base(run, &fixture, change.as_slice(), &id);
     }
     (run, move |bytes| {
         Ok(std::str::from_utf8(bytes)
@@ -903,6 +907,7 @@ fn measured_export_rechecks_the_effective_lookup_against_the_archive() {
     }
 }
 
+#[track_caller]
 fn refusal(
     label: &str,
     fixture: &Fixture,
@@ -910,8 +915,8 @@ fn refusal(
     expected: Refusal,
     last: &str,
     removals: usize,
-) {
-    let (result, steps, _) = replay(label, fixture, script(fixture, changed));
+) -> String {
+    let (result, steps, frame) = replay(label, fixture, script(fixture, changed));
     assert_eq!(result.map(|_| ()), Err(expected), "{label}");
     let (work, teardown) = steps.split_at(steps.len() - removals - 1);
     assert_eq!(work.last().unwrap().name, last, "{label}");
@@ -919,6 +924,7 @@ fn refusal(
         teardown.iter().map(|step| step.name).collect::<Vec<_>>(),
         [vec!["remove container"; removals], vec!["remove image"]].concat()
     );
+    frame
 }
 
 #[test]
@@ -1636,7 +1642,14 @@ fn verifier_accepts_omitted_null_and_empty_tmpfs() {
             let output = valid.replacen(r#""Binds":null"#, binds, 1);
             run.script(phase, ok(output.as_bytes()));
             assert_eq!(
-                inspect_verifier(&mut run, VERIFIER, &image, "/usr/bin/dash", running),
+                inspect_verifier(
+                    &mut run,
+                    VERIFIER,
+                    &image,
+                    "/usr/bin/dash",
+                    running,
+                    |_, _, _| { panic!("a clean inspect reported a mismatch") }
+                ),
                 Ok(()),
                 "{phase}, {label}"
             );
@@ -1812,6 +1825,225 @@ fn verifier_requires_well_formed_host_config_before_and_after_start() {
             ],
         );
     }
+}
+
+#[test]
+fn verifier_diagnostic_lists_all_failed_stopped_predicates_in_order() {
+    all_failed_verifier_predicates(false);
+}
+
+#[test]
+fn verifier_diagnostic_lists_all_failed_running_predicates_in_order() {
+    all_failed_verifier_predicates(true);
+}
+
+#[track_caller]
+fn all_failed_verifier_predicates(running: bool) {
+    let (phase, stage) = if running {
+        (POST, "running")
+    } else {
+        (PRE, "stopped")
+    };
+    let inspect = verifier_json(&image_id(), running)
+        .replace(
+            r#""Path":"/usr/bin/dash""#,
+            r#""Path":"fixture-untrusted-path""#,
+        )
+        .replace(
+            r#""Args":["-c","IFS= read -r ignored"]"#,
+            r#""Args":["-c",null]"#,
+        )
+        .replace(
+            r#""Entrypoint":["/usr/bin/dash"]"#,
+            r#""Entrypoint":[false]"#,
+        )
+        .replace(
+            r#""Cmd":["-c","IFS= read -r ignored"]"#,
+            r#""Cmd":["-c",0]"#,
+        )
+        .replace(r#""User":"0""#, r#""User":"fixture-untrusted-user""#)
+        .replace(
+            r#""WorkingDir":"/""#,
+            r#""WorkingDir":"fixture-untrusted-workdir""#,
+        )
+        .replace(r#""OpenStdin":true"#, r#""OpenStdin":false"#)
+        .replace(r#""StdinOnce":false"#, r#""StdinOnce":true"#)
+        .replace(r#""Tty":false"#, r#""Tty":true"#)
+        .replace(&verifier_env_fixture(), r#"["fixture-untrusted-env"]"#);
+    assert_verifier_diagnostic(
+        &format!("pid1-all-{stage}"),
+        phase,
+        &inspect,
+        "verifier configuration",
+        Some(&format!(
+            "{stage} Path,Args,Entrypoint,Cmd,User,WorkingDir,OpenStdin,StdinOnce,Tty,Env.count,Env.PATH,Env.LC_ALL,Env.DEBIAN_FRONTEND"
+        )),
+    );
+}
+
+#[test]
+fn verifier_diagnostic_distinguishes_config_env_and_membership_failures() {
+    let valid = verifier_json(&image_id(), false);
+    let env = verifier_env_fixture();
+    let (_, rest) = valid.split_once(r#""Config":"#).unwrap();
+    let (config, _) = rest.split_once(r#","Path":"#).unwrap();
+    let config_member = format!(r#""Config":{config},"#);
+    let env_member = format!(r#","Env":{env}"#);
+    for (name, inspect, expected) in [
+        (
+            "missing-config",
+            valid.replace(&config_member, ""),
+            "stopped Config",
+        ),
+        (
+            "invalid-config",
+            valid
+                .replace(&config_member, r#""Config":[],"#)
+                .replace(r#""Path":"/usr/bin/dash""#, r#""Path":null"#),
+            "stopped Path,Config",
+        ),
+        ("missing-env", valid.replace(&env_member, ""), "stopped Env"),
+        ("invalid-env", valid.replace(&env, "false"), "stopped Env"),
+        (
+            "extra-env-row",
+            valid.replace(&env, &env.replace(']', r#","fixture-untrusted-extra"]"#)),
+            "stopped Env.count",
+        ),
+        (
+            "wrong-env-row",
+            valid.replace(r#""LC_ALL=C""#, r#""LC_ALL=fixture-untrusted""#),
+            "stopped Env.LC_ALL",
+        ),
+        (
+            "non-string-env-row",
+            valid.replace(r#""LC_ALL=C""#, "null"),
+            "stopped Env.LC_ALL",
+        ),
+        (
+            "duplicate-env-row",
+            valid.replace(r#""LC_ALL=C""#, r#""DEBIAN_FRONTEND=noninteractive""#),
+            "stopped Env.LC_ALL",
+        ),
+    ] {
+        assert_ne!(valid, inspect, "{name}");
+        assert_verifier_diagnostic(
+            name,
+            PRE,
+            &inspect,
+            "verifier configuration",
+            Some(expected),
+        );
+    }
+}
+
+#[test]
+fn verifier_diagnostic_is_absent_on_earlier_inspection_refusals() {
+    for (phase, running) in [(PRE, false), (POST, true)] {
+        let wrong_config = verifier_json(&image_id(), running)
+            .replace(r#""User":"0""#, r#""User":"fixture-untrusted""#);
+        for (name, inspect, reason) in [
+            ("bad-json", "{".to_owned(), phase),
+            (
+                "wrong-id",
+                wrong_config.replace(VERIFIER, VIEW),
+                "verifier identity",
+            ),
+            (
+                "wrong-isolation",
+                wrong_config.replace(r#""NetworkMode":"none""#, r#""NetworkMode":"bridge""#),
+                "verifier isolation",
+            ),
+        ] {
+            assert_verifier_diagnostic(&format!("{name}-{running}"), phase, &inspect, reason, None);
+        }
+    }
+}
+
+#[test]
+fn verifier_diagnostic_is_absent_with_the_expected_environment_in_any_order() {
+    let fixture = Fixture::new();
+    let image = image_id();
+    let env = verifier_env_fixture();
+    let reordered =
+        format!(r#"["LC_ALL=C","DEBIAN_FRONTEND=noninteractive","PATH={REVIEWED_PATH}"]"#);
+    let changed = [(PRE, false), (POST, true)].map(|(phase, running)| {
+        (
+            phase,
+            ok(verifier_json(&image, running)
+                .replace(&env, &reordered)
+                .as_bytes()),
+        )
+    });
+    let (result, _, frame) = replay("pid1-reordered-env", &fixture, script(&fixture, &changed));
+    assert_eq!(result.map(|_| ()), Ok(()));
+    assert!(frame.contains("base_verifier=checked stopped then running\n"));
+    assert!(!frame.contains("base_verifier_config_mismatch="));
+}
+
+fn verifier_env_fixture() -> String {
+    format!(r#"["PATH={REVIEWED_PATH}","LC_ALL=C","DEBIAN_FRONTEND=noninteractive"]"#)
+}
+
+#[test]
+fn verifier_diagnostic_propagates_the_evidence_write_failure() {
+    let image = image_id();
+    let value = verifier_json(&image, false).replace(r#""Tty":false"#, r#""Tty":true"#);
+    let mut run = FakeRun::strict();
+    run.script(PRE, ok(value.as_bytes()));
+    let ((), frame) = trace_evidence("pid1-writer-failure", Engine::Docker, run, |trace| {
+        assert_eq!(
+            trace.output.note_sanitized("invalid-key", "fixture"),
+            Err(missing("invalid evidence record"))
+        );
+        // Independently replay the inspect so its ordinary command note
+        // cannot mask a failure writing the configuration record.
+        let result = inspect_verifier(
+            &mut trace.run,
+            VERIFIER,
+            &image,
+            "/usr/bin/dash",
+            false,
+            |_, key, diagnostic| input_note(&mut trace.output, key, diagnostic),
+        );
+        assert_eq!(result, Err(Refusal::Missing("identity evidence")));
+        assert_eq!(trace.run.names(), [PRE]);
+        assert_eq!(
+            trace.output.finish(Decision::Qualify),
+            Err(missing("evidence closed"))
+        );
+    });
+    assert_eq!(frame.lines().count(), 1);
+    assert!(frame.starts_with("evidence-begin "));
+}
+
+#[track_caller]
+fn assert_verifier_diagnostic(
+    name: &str,
+    phase: &'static str,
+    inspect: &str,
+    reason: &'static str,
+    expected: Option<&str>,
+) {
+    let frame = refusal(
+        name,
+        &Fixture::new(),
+        &[(phase, ok(inspect.as_bytes()))],
+        Refusal::Reject(reason),
+        phase,
+        2,
+    );
+    let reported: Vec<_> = frame
+        .lines()
+        .filter_map(|line| line.strip_prefix("base_verifier_config_mismatch="))
+        .collect();
+    assert_eq!(reported, expected.into_iter().collect::<Vec<_>>(), "{name}");
+    assert_eq!(
+        frame.contains("command=\"start base verifier\""),
+        phase == POST,
+        "{name}"
+    );
+    assert!(!frame.contains("argv=[\"exec\""), "{name}");
+    assert!(!frame.contains("fixture-untrusted"), "{name}");
 }
 
 #[test]
