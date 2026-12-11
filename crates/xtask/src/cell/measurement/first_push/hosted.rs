@@ -111,6 +111,11 @@ fn publish(job: &Job<'_>, comparison_pin: &str) -> Result<(), &'static str> {
         &job.venue,
         job.expected,
         &job.paths(),
+        || {
+            let (manifest, pins) = read_inputs(job.root).map_err(|_| "publication input files")?;
+            let hasher = host_tools::HostHash::resolve().ok_or("publication host hash")?;
+            inputs::load(&manifest, job.expected, &pins, |bytes| hasher.hash(bytes))
+        },
     )?;
     private_file(&job.stage.join(VERIFIED))
         .and_then(|mut file| file.write_all(&bytes))
@@ -254,7 +259,7 @@ fn measure_job(job: &Job<'_>) -> Result<Decision, &'static str> {
         &scratch,
         &hash,
         inherited,
-        native_arch(),
+        (native_arch(), || read_inputs(job.root)),
         connect,
     );
     finish(output, result, clean_scratch(&scratch, preserve))
@@ -268,19 +273,18 @@ fn clean_scratch(scratch: &Path, preserve: bool) -> &'static str {
     }
 }
 
-fn run_packet<R: Run>(
+fn run_packet<R: Run, M: AsRef<[u8]>, P: AsRef<[u8]>>(
     mut output: Evidence,
     job: &Job<'_>,
     scratch: &Path,
     hash: &impl Fn(&[u8]) -> identity::Field<Digest>,
     inherited: impl FnOnce() -> identity::Field<Digest>,
-    native: Option<Arch>,
+    source: (Option<Arch>, impl FnOnce() -> Checked<(M, P)>),
     connect: impl FnOnce() -> Checked<R>,
 ) -> (Evidence, Checked<Option<fresh::CheckedBase>>, bool) {
     let packet = (|| {
-        let inputs = check_packet(&mut output, job.expected, hash, inherited, || {
-            read_inputs(job.root)
-        })?;
+        let (native, read) = source;
+        let inputs = check_packet(&mut output, job.expected, hash, inherited, read)?;
         let arch = native.ok_or(Refusal::Missing("native pinned platform"))?;
         Ok((inputs, arch))
     })();
@@ -290,14 +294,14 @@ fn run_packet<R: Run>(
     };
     let engine = Engine::Docker;
     let prepared = (|| {
-        let plan = launch_plan(&mut output, &packet, &job.venue, arch, fresh::preflight)?;
+        let plan = fresh::Qualification::select(&mut output, &packet, &job.venue, arch)?;
         let runner = connect()?;
         input_note(&mut output, "engine", engine.program())?;
         let dir = RunDir::create_new(scratch, std::process::id())
             .map_err(|_| Refusal::Missing("identity journal"))?;
         Ok((plan, runner, dir))
     })();
-    let ((venue, image), runner, dir) = match prepared {
+    let (plan, runner, dir) = match prepared {
         Ok(ready) => ready,
         Err(refusal) => return (output, Err(refusal), false),
     };
@@ -314,11 +318,7 @@ fn run_packet<R: Run>(
         engine_diagnostics: None,
     };
     let result = with_identity(&mut run, &dir, |run, state| {
-        if let Some(image) = verify_image(run, &dir, state, venue, image, hash)? {
-            fresh::qualify(run, &dir, state, &image, hash).map(Some)
-        } else {
-            Ok(None)
-        }
+        plan.measure(run, &dir, state, hash)
     });
     // A retained run directory contains the ownership journal for a
     // failed teardown. Removing its parent would lose that record.
@@ -352,7 +352,17 @@ fn finish(
             .map_err(|_| "record refusal")?;
             ("refused", Decision::Inconclusive)
         }
-        Ok(Some(_)) => ("base", Decision::Qualify),
+        Ok(Some(base)) => {
+            if base.measured_pair {
+                output
+                    .note(
+                        evidence::first_push::HARDLINK_KEY,
+                        evidence::first_push::HARDLINK_VALUE,
+                    )
+                    .map_err(|_| "record hard-link observation")?;
+            }
+            ("base", Decision::Qualify)
+        }
         Ok(None) => ("save_only", Decision::Inconclusive),
     };
     output

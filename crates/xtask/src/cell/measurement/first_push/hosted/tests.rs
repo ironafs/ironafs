@@ -46,6 +46,142 @@ fn put_inputs(root: &Path, manifest: &[u8], pins: &[u8]) {
     }
 }
 
+fn check_capture(job: &Job<'_>, bytes: &[u8]) -> Result<Decision, &'static str> {
+    evidence::first_push::validate(bytes, REV, &job.venue, job.expected, &job.paths(), || {
+        let (manifest, pins) = read_inputs(job.root).map_err(|_| "publication input files")?;
+        inputs::load(&manifest, job.expected, &pins, |b| Ok(hash(b)))
+    })
+}
+
+#[test]
+fn hosted_measured_pair_is_published_only_after_all_following_checks() {
+    use super::fresh::tests::{ReplayFault as Fault, approved_replay};
+    use inputs::tests::{APPROVED, measured_manifest};
+
+    let alternate = measured_manifest();
+    for (label, manifest, fault, scratch_failure, expected) in [
+        (
+            "qualified",
+            alternate.as_str(),
+            Fault::None,
+            false,
+            Decision::Qualify,
+        ),
+        ("strict", APPROVED, Fault::None, false, Decision::Reject),
+        (
+            "base",
+            alternate.as_str(),
+            Fault::Base,
+            false,
+            Decision::Reject,
+        ),
+        (
+            "verifier",
+            alternate.as_str(),
+            Fault::Verifier,
+            false,
+            Decision::Inconclusive,
+        ),
+        (
+            "ownership",
+            alternate.as_str(),
+            Fault::IdentityCleanup,
+            false,
+            Decision::Inconclusive,
+        ),
+        (
+            "scratch",
+            alternate.as_str(),
+            Fault::None,
+            true,
+            Decision::Inconclusive,
+        ),
+    ] {
+        let root = crate::fixture::test_dir(&format!("hosted-pair-{label}")).unwrap();
+        let pin = hash(manifest.as_bytes());
+        let mut job = job(&root, pin);
+        job.venue = "ubuntu-26.04".to_owned();
+        let scratch = job.stage.join("measurement");
+        state::private_dir_builder().create(&scratch).unwrap();
+        let packet = || inputs::load(manifest.as_bytes(), pin, FIXTURE_PINS, |b| Ok(hash(b)));
+        let inputs = packet().unwrap();
+        let (venue, image) = inputs.select(&job.venue, Arch::Amd64).unwrap();
+        let (run, fake_hash) = approved_replay(venue, image, fault);
+        let capture = root.join(CAPTURE);
+        let (output, result, preserve) = run_packet(
+            output(&job, &capture),
+            &job,
+            &scratch,
+            &fake_hash,
+            || Ok(hash(b"abc")),
+            (Some(Arch::Amd64), || {
+                Ok((manifest.as_bytes(), FIXTURE_PINS))
+            }),
+            || Ok(run),
+        );
+        assert_eq!(
+            preserve,
+            fault == Fault::IdentityCleanup,
+            "{label}: {result:?}"
+        );
+        if preserve {
+            assert!(
+                RunDir::latest(&scratch)
+                    .unwrap()
+                    .unwrap()
+                    .root
+                    .join("state.txt")
+                    .is_file()
+            );
+        }
+        if scratch_failure {
+            // Plant a filesystem failure at the cleanup seam.
+            fs::remove_dir_all(&scratch).unwrap();
+        }
+        let decision = finish(output, result, clean_scratch(&scratch, preserve));
+        assert_eq!(
+            decision,
+            Ok(expected),
+            "{label}: {}",
+            fs::read_to_string(&capture).unwrap()
+        );
+        let bytes = fs::read(capture).unwrap();
+        assert_hosted_pair_frame(label, &bytes, expected);
+        assert_eq!(
+            evidence::first_push::validate(&bytes, REV, &job.venue, pin, &job.paths(), packet),
+            Ok(expected),
+            "{label}"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+fn assert_hosted_pair_frame(label: &str, bytes: &[u8], decision: Decision) {
+    let frame = std::str::from_utf8(bytes).unwrap();
+    assert_eq!(
+        frame
+            .lines()
+            .filter(|line| *line == "base_export_hardlink=measured-perl-pair")
+            .count(),
+        usize::from(decision == Decision::Qualify),
+        "{label}"
+    );
+    let reason = match label {
+        "strict" => "reject base export",
+        "base" => "reject base tool digest",
+        "verifier" => "inconclusive inspect stopped base verifier",
+        "ownership" => "inconclusive identity cleanup",
+        "scratch" => "inconclusive measurement scratch cleanup",
+        _ => return,
+    };
+    assert!(
+        frame
+            .lines()
+            .any(|line| line == format!("identity_refusal={reason}")),
+        "{label}: {frame}"
+    );
+}
+
 fn public_inputs() -> (Vec<u8>, Vec<u8>) {
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -142,7 +278,7 @@ fn public_packet_refuses_stale_pin_before_engine_selection() {
         &job.stage,
         &|bytes| Ok(hash(bytes)),
         || Ok(hash(b"abc")),
-        Some(Arch::Amd64),
+        (Some(Arch::Amd64), || read_inputs(job.root)),
         || -> Checked<FakeRun> { panic!("stale pin reached engine selection") },
     );
     assert!(matches!(result, Err(Refusal::Reject("manifest digest"))));
@@ -151,10 +287,7 @@ fn public_packet_refuses_stale_pin_before_engine_selection() {
     let bytes = fs::read(capture).unwrap();
     let text = std::str::from_utf8(&bytes).unwrap();
     assert!(text.contains("input_manifest_check=mismatch\n"));
-    assert_eq!(
-        evidence::first_push::validate(&bytes, REV, VENUE, stale_pin, &job.paths()),
-        Ok(Decision::Reject)
-    );
+    assert_eq!(check_capture(&job, &bytes), Ok(Decision::Reject));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -210,7 +343,7 @@ fn hosted_packet_refuses_missing_base_fields_only_when_base_is_requested() {
             &job.stage,
             &|b| Ok(hash(b)),
             || Ok(hash(b"abc")),
-            Some(Arch::Amd64),
+            (Some(Arch::Amd64), || read_inputs(job.root)),
             || -> Checked<FakeRun> { panic!("incomplete base reached engine selection") },
         );
         assert!(
@@ -329,7 +462,7 @@ fn unavailable_or_wrong_native_platform_stops_before_the_engine() {
             &job.stage,
             &|b| Ok(hash(b)),
             || Ok(hash(b"abc")),
-            native,
+            (native, || read_inputs(job.root)),
             || -> Checked<FakeRun> { panic!("unmatched platform reached the engine") },
         );
         assert_eq!(result.map(|_| ()), Err(expected));
@@ -391,7 +524,7 @@ fn hosted_save_only_replay_cleans_scratch_and_finishes_inconclusive() {
         &scratch,
         &|b| Ok(hash(b)),
         || Ok(hash(b"abc")),
-        Some(Arch::Amd64),
+        (Some(Arch::Amd64), || read_inputs(job.root)),
         || {
             let mut run = super::super::tests::store();
             super::super::tests::clean_saves(&mut run);
@@ -409,10 +542,7 @@ fn hosted_save_only_replay_cleans_scratch_and_finishes_inconclusive() {
     let frame = std::str::from_utf8(&bytes).unwrap();
     assert!(frame.contains("first_push_result=save_only\n"));
     assert!(!frame.lines().any(|line| line.starts_with("engine_1_")));
-    assert_eq!(
-        evidence::first_push::validate(&bytes, REV, VENUE, job.expected, &job.paths()),
-        Ok(Decision::Inconclusive)
-    );
+    assert_eq!(check_capture(&job, &bytes), Ok(Decision::Inconclusive));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -430,7 +560,6 @@ fn hosted_engine_failure_records_bounded_sanitized_evidence() {
     );
     let expected = format!(r"{prefix}<private-target>\rxx");
     assert_eq!(expected.len(), 256);
-    let paths = job.paths();
     let capture = root.join(CAPTURE);
     let (output, result, preserve) = run_packet(
         output(&job, &capture),
@@ -438,7 +567,7 @@ fn hosted_engine_failure_records_bounded_sanitized_evidence() {
         &job.stage,
         &|bytes| Ok(hash(bytes)),
         || Ok(hash(b"abc")),
-        Some(Arch::Amd64),
+        (Some(Arch::Amd64), || read_inputs(job.root)),
         || {
             use crate::cell::runtime::tests::{failed, no_such_image};
 
@@ -475,10 +604,7 @@ fn hosted_engine_failure_records_bounded_sanitized_evidence() {
     assert!(frame.contains(r"<private-target>\r"));
     assert!(!frame.contains("private fixture stdout"));
     assert!(!frame.contains("decision=qualify"));
-    assert_eq!(
-        evidence::first_push::validate(&bytes, REV, VENUE, job.expected, &paths),
-        Ok(Decision::Inconclusive)
-    );
+    assert_eq!(check_capture(&job, &bytes), Ok(Decision::Inconclusive));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -494,7 +620,7 @@ fn hosted_engine_success_records_evidence_when_its_output_is_refused() {
         &job.stage,
         &|bytes| Ok(hash(bytes)),
         || Ok(hash(b"abc")),
-        Some(Arch::Amd64),
+        (Some(Arch::Amd64), || read_inputs(job.root)),
         || {
             use crate::cell::runtime::tests::ok;
 
@@ -526,10 +652,7 @@ fn hosted_engine_success_records_evidence_when_its_output_is_refused() {
         );
     }
     assert!(!frame.contains("invalid JSON"));
-    assert_eq!(
-        evidence::first_push::validate(&bytes, REV, VENUE, job.expected, &job.paths()),
-        Ok(Decision::Reject)
-    );
+    assert_eq!(check_capture(&job, &bytes), Ok(Decision::Reject));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -551,12 +674,14 @@ fn hosted_cleanup_withholds_qualification_and_preserves_a_failed_ledger() {
         tools: BTreeMap::new(),
         keyrings: BTreeMap::new(),
         rows: BTreeMap::new(),
+        measured_pair: true,
     };
     assert_eq!(
         finish(output, Ok(Some(base)), cleanup),
         Ok(Decision::Inconclusive)
     );
     let text = fs::read_to_string(capture).unwrap();
+    assert!(!text.contains("base_export_hardlink="));
     assert!(text.contains("scratch_cleanup=missing\n"));
     assert!(text.contains("identity_refusal=inconclusive measurement scratch cleanup\n"));
     fs::remove_dir_all(root).unwrap();

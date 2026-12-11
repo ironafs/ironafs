@@ -4,14 +4,18 @@
 use std::fmt::Write as _;
 
 use super::*;
-use crate::cell::measurement::first_push::inputs::tests::hash;
+use crate::cell::definition::Arch;
+use crate::cell::measurement::first_push::inputs::tests::{
+    APPROVED, PINS, hash, measured_manifest,
+};
 
 fn expected() -> Digest {
-    hash(b"synthetic manifest")
+    hash(APPROVED.as_bytes())
 }
 
 const REVISION: &str = "abc123abc123abc123abc123abc123abc123abc1";
 const VENUE: &str = "ubuntu-24.04";
+const BASE_VENUE: &str = "ubuntu-26.04";
 
 fn records() -> Vec<String> {
     let expected = expected();
@@ -41,7 +45,29 @@ fn sign(body: &str) -> String {
 }
 
 fn check(bytes: &[u8]) -> Result<Decision, &'static str> {
-    validate(bytes, REVISION, VENUE, expected(), &Sanitizer::default())
+    check_at(bytes, VENUE, APPROVED)
+}
+
+fn load(manifest: &str, pin: Digest) -> Result<inputs::Inputs, &'static str> {
+    inputs::load(manifest.as_bytes(), pin, PINS, |bytes| Ok(hash(bytes)))
+}
+
+fn check_at(bytes: &[u8], venue: &str, manifest: &str) -> Result<Decision, &'static str> {
+    let pin = hash(manifest.as_bytes());
+    validate(bytes, REVISION, venue, pin, &Sanitizer::default(), || {
+        load(manifest, pin)
+    })
+}
+
+fn check_base(bytes: &[u8]) -> Result<Decision, &'static str> {
+    check_at(bytes, BASE_VENUE, APPROVED)
+}
+
+#[test]
+fn refusal_cannot_publish_hardlink_observation() {
+    let mut body = records();
+    body.insert(0, "base_export_hardlink=measured-perl-pair".to_owned());
+    assert!(check(frame(&body, REVISION, VENUE).as_bytes()).is_err());
 }
 
 fn change(records: &mut [String], key: &str, value: &str) {
@@ -179,7 +205,8 @@ fn publication_binds_lowercase_revision_venue_and_manifest() {
                 revision,
                 venue,
                 pin,
-                &Sanitizer::default()
+                &Sanitizer::default(),
+                || panic!("invalid header or pin loaded inputs"),
             ),
             Err(why),
             "{label}"
@@ -299,7 +326,7 @@ fn publication_checks_packet_status_and_disposition() {
     }
 }
 
-fn identity() -> Vec<String> {
+fn identity(venue: &str, arch: Arch) -> Vec<String> {
     let mut body = records();
     body.retain(|line| !line.starts_with("identity_refusal=") && !line.starts_with("decision="));
     for key in [
@@ -330,22 +357,43 @@ fn identity() -> Vec<String> {
         ]
         .map(str::to_owned),
     );
-    let digest = expected();
+    let packet = load(APPROVED, expected()).unwrap();
+    let (selector, image) = packet.select(venue, arch).unwrap();
+    let id = if selector.save_only {
+        image.config_digest
+    } else {
+        image.manifest
+    };
+    for (key, value) in [
+        ("client_version", selector.client.clone()),
+        ("server_version", selector.server.clone()),
+        ("engine_driver", selector.driver.clone()),
+        (
+            "engine_store_discriminator",
+            selector
+                .discriminator
+                .as_ref()
+                .map_or("absent".to_owned(), |v| format!("present {v}")),
+        ),
+        ("identity_platform", format!("linux/{}", arch.debian())),
+    ] {
+        change(&mut body, key, &value);
+    }
     body.extend([
-        format!("input_manifest=docker.io/library/debian@sha256:{digest}"),
-        format!("original_pin_digest={digest}"),
-        format!("pinned_index_digest={digest}"),
-        format!("pinned_config_digest={digest}"),
-        format!("cold_inspect_id=sha256:{digest}"),
-        format!("warm_inspect_id=sha256:{digest}"),
-        format!("cold_saved_descriptor_digest={digest}"),
-        format!("warm_saved_descriptor_digest={digest}"),
+        format!("input_manifest={REPOSITORY}@sha256:{}", image.manifest),
+        format!("original_pin_digest={}", packet.pins_digest),
+        format!("pinned_index_digest={}", packet.image_index),
+        format!("pinned_config_digest={}", image.config_digest),
+        format!("cold_inspect_id=sha256:{id}"),
+        format!("warm_inspect_id=sha256:{id}"),
+        format!("cold_saved_descriptor_digest={}", image.manifest),
+        format!("warm_saved_descriptor_digest={}", image.manifest),
     ]);
     body
 }
 
-fn qualifying_base() -> Vec<String> {
-    let mut body = identity();
+fn qualifying_base(venue: &str, arch: Arch) -> Vec<String> {
+    let mut body = identity(venue, arch);
     change(&mut body, "first_push_result", "base");
     body.extend(
         [
@@ -372,9 +420,9 @@ fn qualifying_base() -> Vec<String> {
 
 #[test]
 fn qualification_requires_completed_base_and_cleanup() {
-    let body = qualifying_base();
+    let body = qualifying_base(BASE_VENUE, Arch::Amd64);
     assert_eq!(
-        check(frame(&body, REVISION, VENUE).as_bytes()),
+        check_base(frame(&body, REVISION, BASE_VENUE).as_bytes()),
         Ok(Decision::Qualify)
     );
     for (label, index, error) in [
@@ -388,7 +436,7 @@ fn qualification_requires_completed_base_and_cleanup() {
         let mut change_body = body.clone();
         change(&mut change_body, index, "missing");
         assert_eq!(
-            check(frame(&change_body, REVISION, VENUE).as_bytes()),
+            check_base(frame(&change_body, REVISION, BASE_VENUE).as_bytes()),
             Err(error),
             "{label}"
         );
@@ -402,7 +450,7 @@ fn qualification_requires_completed_base_and_cleanup() {
                 .unwrap(),
         );
         assert_eq!(
-            check(frame(&changed, REVISION, VENUE).as_bytes()),
+            check_base(frame(&changed, REVISION, BASE_VENUE).as_bytes()),
             Err("base evidence"),
             "{key}"
         );
@@ -411,7 +459,7 @@ fn qualification_requires_completed_base_and_cleanup() {
 
 #[test]
 fn qualification_requires_every_identity_and_base_record() {
-    let body = qualifying_base();
+    let body = qualifying_base(BASE_VENUE, Arch::Amd64);
     for key in [
         "engine",
         "client_version",
@@ -440,7 +488,7 @@ fn qualification_requires_every_identity_and_base_record() {
         let mut missing = body.clone();
         missing.retain(|line| line.split_once('=').unwrap().0 != key);
         assert_eq!(
-            check(frame(&missing, REVISION, VENUE).as_bytes()),
+            check_base(frame(&missing, REVISION, BASE_VENUE).as_bytes()),
             Err("frame singleton"),
             "{key}"
         );
@@ -484,7 +532,7 @@ fn qualification_requires_every_identity_and_base_record() {
         let mut changed = body.clone();
         change(&mut changed, key, value);
         assert_eq!(
-            check(frame(&changed, REVISION, VENUE).as_bytes()),
+            check_base(frame(&changed, REVISION, BASE_VENUE).as_bytes()),
             Err(error),
             "{key}"
         );
@@ -492,14 +540,14 @@ fn qualification_requires_every_identity_and_base_record() {
     let mut contradictory = body.clone();
     contradictory.insert(1, "identity_refusal=reject synthetic".to_owned());
     assert_eq!(
-        check(frame(&contradictory, REVISION, VENUE).as_bytes()),
+        check_base(frame(&contradictory, REVISION, BASE_VENUE).as_bytes()),
         Err("frame refusal")
     );
 }
 
 #[test]
 fn save_only_cannot_be_published_as_a_qualified_job() {
-    let mut body = identity();
+    let mut body = identity(VENUE, Arch::Amd64);
     change(&mut body, "first_push_result", "save_only");
     body.extend(["image_launch=save_only", "decision=inconclusive"].map(str::to_owned));
     assert_eq!(
@@ -526,6 +574,97 @@ fn save_only_cannot_be_published_as_a_qualified_job() {
 }
 
 #[test]
+fn publication_binds_the_observation_to_both_native_base_rows() {
+    let alternate = measured_manifest();
+    let pin = hash(alternate.as_bytes());
+    for (venue, arch) in [(BASE_VENUE, Arch::Amd64), ("ubuntu-26.04-arm", Arch::Arm64)] {
+        let mut body = qualifying_base(venue, arch);
+        change(&mut body, "input_manifest_sha256", &pin.to_string());
+        let check =
+            |body: &[String]| check_at(frame(body, REVISION, venue).as_bytes(), venue, &alternate);
+        assert_eq!(check(&body), Err("base hard-link observation"));
+        body.insert(0, format!("{HARDLINK_KEY}={HARDLINK_VALUE}"));
+        assert_eq!(check(&body), Ok(Decision::Qualify));
+        let bytes = frame(&body, REVISION, venue);
+        assert_eq!(
+            validate(
+                bytes.as_bytes(),
+                REVISION,
+                venue,
+                pin,
+                &Sanitizer::default(),
+                || load(APPROVED, expected())
+            ),
+            Err("publication manifest pin")
+        );
+        change(&mut body, HARDLINK_KEY, "other");
+        assert_eq!(check(&body), Err("base hard-link observation"));
+        change(&mut body, HARDLINK_KEY, HARDLINK_VALUE);
+        body.insert(0, format!("{HARDLINK_KEY}={HARDLINK_VALUE}"));
+        assert_eq!(check(&body), Err("base hard-link observation"));
+        body.remove(0);
+        change(&mut body, "input_manifest_sha256", &expected().to_string());
+        assert_eq!(
+            check_at(frame(&body, REVISION, venue).as_bytes(), venue, APPROVED),
+            Err("base hard-link observation")
+        );
+    }
+}
+
+#[test]
+fn publication_checks_approved_identity_on_base_and_save_only() {
+    for (venue, mut body) in [
+        (BASE_VENUE, qualifying_base(BASE_VENUE, Arch::Amd64)),
+        (VENUE, {
+            let mut rows = identity(VENUE, Arch::Amd64);
+            change(&mut rows, "first_push_result", "save_only");
+            rows.extend(["image_launch=save_only", "decision=inconclusive"].map(str::to_owned));
+            rows
+        }),
+    ] {
+        let check =
+            |body: &[String]| check_at(frame(body, REVISION, venue).as_bytes(), venue, APPROVED);
+        assert!(check(&body).is_ok());
+        for (key, wrong) in [
+            ("client_version", "29.4.3".to_owned()),
+            ("server_version", "29.4.3".to_owned()),
+            ("engine_driver", "other".to_owned()),
+            ("engine_store_discriminator", "present other".to_owned()),
+            ("identity_platform", "linux/arm64".to_owned()),
+            (
+                "input_manifest",
+                format!("{REPOSITORY}@sha256:{}", hash(b"wrong image")),
+            ),
+            ("pinned_config_digest", hash(b"wrong config").to_string()),
+            ("cold_inspect_id", format!("sha256:{}", hash(b"wrong ID"))),
+            ("warm_inspect_id", format!("sha256:{}", hash(b"wrong ID"))),
+        ] {
+            let mut changed = body.clone();
+            change(&mut changed, key, &wrong);
+            assert_eq!(check(&changed), Err("identity evidence"), "{venue}: {key}");
+        }
+        if venue == VENUE {
+            let alternate = measured_manifest();
+            change(
+                &mut body,
+                "input_manifest_sha256",
+                &hash(alternate.as_bytes()).to_string(),
+            );
+            let check = |body: &[String]| {
+                check_at(frame(body, REVISION, venue).as_bytes(), venue, &alternate)
+            };
+            assert_eq!(check(&body), Ok(Decision::Inconclusive));
+            body.insert(0, format!("{HARDLINK_KEY}={HARDLINK_VALUE}"));
+            assert_eq!(check(&body), Err("base hard-link observation"));
+            body.remove(0);
+            change(&mut body, "decision", "qualify");
+            change(&mut body, "first_push_result", "base");
+            assert_eq!(check(&body), Err("frame venue mode"));
+        }
+    }
+}
+
+#[test]
 fn publication_rejects_literal_and_escaped_private_paths() {
     let path = Path::new("/private-test/scratch \"with\\escapes\"/leaf");
     let mut paths = Sanitizer::default();
@@ -545,7 +684,8 @@ fn publication_rejects_literal_and_escaped_private_paths() {
                 REVISION,
                 VENUE,
                 expected(),
-                &paths
+                &paths,
+                || panic!("private frame loaded inputs"),
             ),
             Err("private path"),
             "{value}"

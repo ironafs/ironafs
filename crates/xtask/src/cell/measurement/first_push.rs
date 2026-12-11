@@ -4,6 +4,7 @@
 //! Pre-launch identity checks for the disposable measurement.
 
 mod fresh;
+pub(super) use fresh::StoppedExport;
 mod hosted;
 pub(super) mod inputs;
 
@@ -131,7 +132,25 @@ fn measure<R: Run, T>(
         VerifiedImage<'_>,
     ) -> Checked<T>,
 ) -> Checked<Option<T>> {
-    measure_checked(run, dir, request, hash, inherited, |_| Ok(()), use_image)
+    measure_checked(
+        run,
+        dir,
+        request,
+        &hash,
+        inherited,
+        |run, dir, state, inputs| {
+            let (venue, image) = launch_plan(
+                &mut run.output,
+                inputs,
+                request.venue,
+                request.native,
+                |_| Ok(()),
+            )?;
+            verify_image(run, dir, state, venue, image, &hash)?
+                .map(|image| use_image(run, dir, state, image))
+                .transpose()
+        },
+    )
 }
 
 fn measure_checked<R: Run, T>(
@@ -140,31 +159,19 @@ fn measure_checked<R: Run, T>(
     request: &Request<'_>,
     hash: impl Fn(&[u8]) -> identity::Field<Digest>,
     inherited: impl FnOnce() -> identity::Field<Digest>,
-    preflight: impl FnOnce(&Image) -> Checked<()>,
-    use_image: impl FnOnce(
+    measure: impl FnOnce(
         &mut Trace<R>,
         &RunDir,
         &mut State<files::Disk>,
-        VerifiedImage<'_>,
-    ) -> Checked<T>,
+        &inputs::Inputs,
+    ) -> Checked<Option<T>>,
 ) -> Checked<Option<T>> {
     let result = with_identity(run, dir, |run, state| {
         announce(&mut run.output, request.expected)?;
         let inputs = check_packet(&mut run.output, request.expected, &hash, inherited, || {
             Ok((request.manifest, request.pins))
         })?;
-        let (venue, image) = launch_plan(
-            &mut run.output,
-            &inputs,
-            request.venue,
-            request.native,
-            preflight,
-        )?;
-        if let Some(verified) = verify_image(run, dir, state, venue, image, &hash)? {
-            use_image(run, dir, state, verified).map(Some)
-        } else {
-            Ok(None)
-        }
+        measure(run, dir, state, &inputs)
     });
     if let Err(refusal) = &result {
         note_refusal(&mut run.output, refusal)?;

@@ -25,31 +25,35 @@ fn archive_with_extra_manifest_member(config: &str, extra: &str) -> (Digest, Vec
 
 fn archive_for_identity(config: &str, approved: &str, extra: &str) -> (Digest, Vec<u8>) {
     let cfg = hash(approved.as_bytes());
-    let manifest = format!(
-        r#"{{"schemaVersion":2,{extra}"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:{cfg}","size":{}}},"layers":[]}}"#,
-        approved.len()
-    );
+    let manifest = saved_manifest(cfg, approved.len(), extra);
     let saved = hash(manifest.as_bytes());
+    (saved, save_fixture(config, cfg, saved, &manifest))
+}
+
+pub(super) fn saved_manifest(cfg: Digest, bytes: usize, extra: &str) -> String {
+    format!(
+        r#"{{"schemaVersion":2,{extra}"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:{cfg}","size":{bytes}}},"layers":[]}}"#
+    )
+}
+
+pub(super) fn save_fixture(config: &str, cfg: Digest, saved: Digest, manifest: &str) -> Vec<u8> {
     let index = format!(
         r#"{{"schemaVersion":2,"manifests":[{{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:{saved}","size":{}}}]}}"#,
         manifest.len()
     );
     let pointer = format!("blobs/sha256/{cfg}");
-    (
-        saved,
-        tar(&[
-            ("oci-layout", b'0', r#"{"imageLayoutVersion":"1.0.0"}"#, ""),
-            ("index.json", b'0', &index, ""),
-            (&format!("blobs/sha256/{saved}"), b'0', &manifest, ""),
-            (&pointer, b'0', config, ""),
-            (
-                "manifest.json",
-                b'0',
-                &format!(r#"[{{"Config":"{pointer}"}}]"#),
-                "",
-            ),
-        ]),
-    )
+    tar(&[
+        ("oci-layout", b'0', r#"{"imageLayoutVersion":"1.0.0"}"#, ""),
+        ("index.json", b'0', &index, ""),
+        (&format!("blobs/sha256/{saved}"), b'0', manifest, ""),
+        (&pointer, b'0', config, ""),
+        (
+            "manifest.json",
+            b'0',
+            &format!(r#"[{{"Config":"{pointer}"}}]"#),
+            "",
+        ),
+    ])
 }
 
 pub(super) fn manifest_for_base() -> String {

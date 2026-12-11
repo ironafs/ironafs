@@ -7,7 +7,7 @@ mod apt_input;
 
 use super::*;
 use crate::cell::measurement::first_push::{
-    Refusal,
+    Refusal, StoppedExport,
     inputs::base::{self, Entry as Expected, Tool},
 };
 
@@ -28,6 +28,10 @@ pub(in crate::cell::measurement) struct Fresh<'a> {
 }
 
 impl Fresh<'_> {
+    pub(in crate::cell::measurement) fn measured_pair(&self) -> bool {
+        self.archive.measured_pair
+    }
+
     pub(in crate::cell::measurement) fn tool(&self, role: &str) -> Checked<&Tool> {
         self.expected
             .tools
@@ -48,7 +52,7 @@ impl Fresh<'_> {
     }
 
     fn selection(&self, role: &str, path: &str) -> Checked<()> {
-        if self.resolve(path, &mut 0)?.as_deref() != Some(self.tool(role)?.path.as_str()) {
+        if self.resolve(path)?.as_deref() != Some(self.tool(role)?.path.as_str()) {
             return Err(Refusal::Reject("base command selection"));
         }
         Ok(())
@@ -58,7 +62,7 @@ impl Fresh<'_> {
         let mut first = None;
         for component in REVIEWED_PATH.split(':') {
             let dir = component.trim_start_matches('/');
-            let candidate = self.resolve(&format!("{dir}/{role}"), &mut 0)?;
+            let candidate = self.resolve(&format!("{dir}/{role}"))?;
             if first.is_none() {
                 first = candidate;
             }
@@ -69,74 +73,28 @@ impl Fresh<'_> {
         Ok(())
     }
 
-    // Resolve one component at a time. A link's target must exist in its
-    // own right before looking up any suffix of the original path.
-    fn resolve(&self, path: &str, links: &mut u8) -> Checked<Option<String>> {
-        let refused = Refusal::Reject("base lookup resolution");
-        let mut parent = String::new();
-        let mut parts = path.split('/').peekable();
-        while let Some(part) = parts.next() {
-            match part {
-                "" => return Err(refused),
-                "." => continue,
-                ".." => {
-                    if parent.is_empty() {
-                        return Err(refused);
-                    }
-                    parent.truncate(parent.rfind('/').unwrap_or(0));
-                    continue;
-                }
-                _ => (),
+    fn resolve(&self, path: &str) -> Checked<Option<String>> {
+        resolve(
+            path,
+            &mut 0,
+            &|name| self.lookup(name),
+            self.archive.measured_pair,
+        )
+    }
+
+    fn lookup(&self, name: &str) -> Option<Lookup<'_>> {
+        match self.archive.entries.get(name) {
+            Some(entry) => match entry.kind {
+                b'5' => Some(Lookup::Directory),
+                b'0' => Some(Lookup::File),
+                b'2' => entry.link.as_deref().map(Lookup::Link),
+                _ => None,
+            },
+            None if self.expected.lookups.get(name) == Some(&Expected::Absent) => {
+                Some(Lookup::Absent)
             }
-            let name = if parent.is_empty() {
-                part.to_owned()
-            } else {
-                format!("{parent}/{part}")
-            };
-            let have_suffix = parts.peek().is_some();
-            match self.archive.entries.get(&name) {
-                Some(entry) if entry.kind == b'5' => parent = name,
-                Some(entry) if entry.kind == b'0' && !have_suffix => return Ok(Some(name)),
-                Some(entry) if entry.kind == b'2' => {
-                    let target = entry
-                        .link
-                        .as_deref()
-                        .ok_or(Refusal::Reject("base lookup link"))?;
-                    if target.starts_with('/') {
-                        return Err(Refusal::Reject("base lookup absolute target"));
-                    }
-                    if *links == 16 {
-                        return Err(Refusal::Reject("base lookup link limit"));
-                    }
-                    *links += 1;
-                    let target = if parent.is_empty() {
-                        target.to_owned()
-                    } else {
-                        format!("{parent}/{target}")
-                    };
-                    let resolved = self
-                        .resolve(&target, links)?
-                        .ok_or(Refusal::Reject("base lookup target"))?;
-                    if !have_suffix {
-                        return Ok(Some(resolved));
-                    }
-                    if self
-                        .archive
-                        .entries
-                        .get(&resolved)
-                        .is_none_or(|entry| entry.kind != b'5')
-                    {
-                        return Err(refused);
-                    }
-                    parent = resolved;
-                }
-                None if self.expected.lookups.get(&name) == Some(&Expected::Absent) => {
-                    return Ok(None);
-                }
-                _ => return Err(refused),
-            }
+            None => None,
         }
-        Ok(Some(parent))
     }
 
     fn commands(&self) -> Checked<()> {
@@ -152,6 +110,82 @@ impl Fresh<'_> {
         self.selection("apt-helper", "usr/lib/apt/apt-helper")?;
         self.https(METHODS)
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lookup<'a> {
+    Directory,
+    File,
+    Link(&'a str),
+    Absent,
+}
+
+// Resolve one component at a time. A link's target must exist in its
+// own right before looking up any suffix of the original path.
+fn resolve<'a>(
+    path: &str,
+    links: &mut u8,
+    lookup: &impl Fn(&str) -> Option<Lookup<'a>>,
+    measured: bool,
+) -> Checked<Option<String>> {
+    let refused = Refusal::Reject("base lookup resolution");
+    let mut parent = String::new();
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        match part {
+            "" => return Err(refused),
+            "." => continue,
+            ".." => {
+                if parent.is_empty() {
+                    return Err(refused);
+                }
+                parent.truncate(parent.rfind('/').unwrap_or(0));
+                continue;
+            }
+            _ => (),
+        }
+        let name = if parent.is_empty() {
+            part.to_owned()
+        } else {
+            format!("{parent}/{part}")
+        };
+        let have_suffix = parts.peek().is_some();
+        if measured && touches_perl_pair(&name) {
+            return Err(Refusal::Reject("base hard-link lookup"));
+        }
+        match lookup(&name) {
+            Some(Lookup::Directory) => parent = name,
+            Some(Lookup::File) if !have_suffix => return Ok(Some(name)),
+            Some(Lookup::Link(target)) => {
+                if target.starts_with('/') {
+                    return Err(Refusal::Reject("base lookup absolute target"));
+                }
+                if *links == 16 {
+                    return Err(Refusal::Reject("base lookup link limit"));
+                }
+                *links += 1;
+                let target = if parent.is_empty() {
+                    target.to_owned()
+                } else {
+                    format!("{parent}/{target}")
+                };
+                let resolved = resolve(&target, links, lookup, measured)?
+                    .ok_or(Refusal::Reject("base lookup target"))?;
+                if !have_suffix {
+                    return Ok(Some(resolved));
+                }
+                if lookup(&resolved) != Some(Lookup::Directory) {
+                    return Err(refused);
+                }
+                parent = resolved;
+            }
+            Some(Lookup::Absent) => {
+                return Ok(None);
+            }
+            _ => return Err(refused),
+        }
+    }
+    Ok(Some(parent))
 }
 
 fn apt_scope(expected: &base::Base, name: &str) -> bool {
@@ -200,25 +234,78 @@ pub(in crate::cell::measurement) fn check_apt_roots(expected: &base::Base) -> Ch
     Ok(())
 }
 
-pub(in crate::cell::measurement) fn export<'a>(
-    run: &mut Trace<impl Run>,
-    id: &str,
-    expected: &'a base::Base,
-    hash: &impl Fn(&[u8]) -> identity::Field<Digest>,
-) -> Checked<Fresh<'a>> {
-    check_apt_roots(expected)?;
-    // Exact descendants are selected for the protected trees. Other paths
-    // enter the capture only as explicit names or structural ancestors.
-    let protected = expected
+// Protected subtrees remain selected by the existing inventory predicate.
+fn protected_paths(expected: &base::Base) -> impl Iterator<Item = &str> {
+    expected
         .tools
         .values()
         .map(|tool| tool.path.as_str())
         .chain(expected.lookups.keys().map(String::as_str))
         .chain(expected.apt.keys().map(String::as_str))
         .chain(base::KEYRINGS.into_iter().map(|(root, _)| root))
-        .chain([STATUS, PRELOAD, UPDATES, TRIGGERS, APT_MAIN, APT_PARTS]);
+        .chain([STATUS, PRELOAD, UPDATES, TRIGGERS, APT_MAIN, APT_PARTS])
+}
+
+pub(in crate::cell::measurement) fn check_pair_preflight(expected: &base::Base) -> Checked<()> {
+    for endpoint in [PERL_TARGET, PERL_LINK] {
+        if selected(expected, endpoint)
+            || protected_paths(expected).any(|path| within(path, endpoint))
+        {
+            return Err(Refusal::Reject("base hard-link overlap"));
+        }
+    }
+    check_pair_lookups(expected, &|name| {
+        expected.lookups.get(name).map(|entry| match entry {
+            Expected::File(_) => Lookup::File,
+            Expected::Directory => Lookup::Directory,
+            Expected::Symlink(target) => Lookup::Link(target),
+            Expected::Absent => Lookup::Absent,
+        })
+    })
+}
+
+fn check_pair_lookups<'a>(
+    expected: &base::Base,
+    lookup: &impl Fn(&str) -> Option<Lookup<'a>>,
+) -> Checked<()> {
+    for (path, entry) in &expected.lookups {
+        match entry {
+            Expected::Symlink(_) => {
+                resolve(path, &mut 0, lookup, true)?;
+            }
+            Expected::Absent => {
+                if let Some((parent, leaf)) = path.rsplit_once('/')
+                    && let Some(parent) = resolve(parent, &mut 0, lookup, true)?
+                {
+                    if lookup(&parent) != Some(Lookup::Directory) {
+                        return Err(Refusal::Reject("base lookup resolution"));
+                    }
+                    let effective = format!("{parent}/{leaf}");
+                    if [PERL_TARGET, PERL_LINK].into_iter().any(|endpoint| {
+                        within(&effective, endpoint) || within(endpoint, &effective)
+                    }) {
+                        return Err(Refusal::Reject("base hard-link lookup"));
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::cell::measurement) fn export<'a>(
+    run: &mut Trace<impl Run>,
+    stopped: &StoppedExport<'a>,
+    hash: &impl Fn(&[u8]) -> identity::Field<Digest>,
+) -> Checked<Fresh<'a>> {
+    let expected = stopped.expected();
+    check_apt_roots(expected)?;
+    if stopped.observes_pair() {
+        check_pair_preflight(expected)?;
+    }
     let mut ancestors = std::collections::BTreeSet::new();
-    for name in protected {
+    for name in protected_paths(expected) {
         let mut path = name;
         while let Some((parent, _)) = path.rsplit_once('/') {
             ancestors.insert(parent);
@@ -226,12 +313,12 @@ pub(in crate::cell::measurement) fn export<'a>(
         }
     }
     let mut invalid = false;
-    let step = Step::new("export checked stopped base", ["export", id]);
+    let step = Step::new("export checked stopped base", ["export", stopped.id()]);
     let archive = archive_stream(
         run,
         &step,
         |input| {
-            read_inventory(
+            read_stopped_inventory(
                 input,
                 |name, _| selected(expected, name),
                 |name| ancestors.contains(name),
@@ -241,6 +328,7 @@ pub(in crate::cell::measurement) fn export<'a>(
                     !apt_scope(expected, name)
                         && matches!(expected.lookups.get(name), Some(Expected::Symlink(_)))
                 },
+                Some(stopped),
             )
             .inspect_err(|err| invalid = err.kind() == io::ErrorKind::InvalidData)
         },
@@ -254,6 +342,9 @@ pub(in crate::cell::measurement) fn export<'a>(
         }
     })?;
     let fresh = Fresh { expected, archive };
+    if fresh.measured_pair() {
+        check_pair_lookups(expected, &|name| fresh.lookup(name))?;
+    }
     fresh.compare(hash)?;
     fresh.commands()?;
     Ok(fresh)

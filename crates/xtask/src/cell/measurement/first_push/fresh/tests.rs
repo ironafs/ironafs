@@ -69,6 +69,32 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn add_perl_pair(&mut self) {
+        self.files
+            .insert("usr/bin/perl".to_owned(), node(b'0', "fixture"));
+        self.files.insert(
+            "usr/bin/perl5.40.1".to_owned(),
+            Member {
+                kind: b'1',
+                ..link("usr/bin/perl")
+            },
+        );
+        for (name, file) in &self.files {
+            if file.kind == b'5' {
+                self.base
+                    .lookups
+                    .entry(name.clone())
+                    .or_insert(base::Entry::Directory);
+            }
+        }
+        for tool in self.base.tools.values() {
+            self.base
+                .lookups
+                .entry(tool.path.clone())
+                .or_insert(base::Entry::File(tool.digest));
+        }
+    }
+
     fn new() -> Self {
         use base::Entry as Want;
         let mut base = base_fixture();
@@ -176,9 +202,7 @@ impl Fixture {
             let mut record = tar(&[(path, member.kind, &member.data, &member.target)]);
             record.truncate(record.len() - 1024);
             record[100..108].copy_from_slice(format!("{:07o}\0", member.mode).as_bytes());
-            record[148..156].fill(b' ');
-            let sum: u32 = record[..512].iter().copied().map(u32::from).sum();
-            record[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+            checksum(&mut record[..512]);
             bytes.extend(record);
         }
         bytes.resize(bytes.len() + 1024, 0);
@@ -193,6 +217,12 @@ impl Fixture {
         }
         output
     }
+}
+
+fn checksum(header: &mut [u8]) {
+    header[148..156].fill(b' ');
+    let sum: u32 = header.iter().copied().map(u32::from).sum();
+    header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
 }
 
 fn record_path_absences(base: &mut base::Base) {
@@ -259,20 +289,28 @@ fn manifest(path: &str, saved: Digest) -> String {
 }
 
 fn script(fixture: &Fixture, changed: &[(&str, Ran)]) -> FakeRun {
-    let image = image_id();
     let mut run = identity_tests::store();
     identity_tests::clean_saves_for_config(&mut run, &fresh_config());
+    script_base(run, fixture, changed, &image_id())
+}
+
+fn script_base(
+    mut run: FakeRun,
+    fixture: &Fixture,
+    changed: &[(&str, Ran)],
+    image: &str,
+) -> FakeRun {
     for (step, default) in [
         ("create verified stopped view", ok(VIEW.as_bytes())),
         (
             "inspect verified stopped view",
-            ok(stopped_json(&image).as_bytes()),
+            ok(stopped_json(image).as_bytes()),
         ),
         (EXPORT, ok(&fixture.bytes())),
         (CREATE, ok(VERIFIER.as_bytes())),
-        (PRE, ok(verifier_json(&image, false).as_bytes())),
+        (PRE, ok(verifier_json(image, false).as_bytes())),
         (START, ok(VERIFIER.as_bytes())),
-        (POST, ok(verifier_json(&image, true).as_bytes())),
+        (POST, ok(verifier_json(image, true).as_bytes())),
         (APT_STEP, ok(APT.as_bytes())),
         (PREPARE, ok(SCRATCH_OUTPUT.as_bytes())),
         (QUERY_STEP, ok(fixture.query_output().as_bytes())),
@@ -284,6 +322,174 @@ fn script(fixture: &Fixture, changed: &[(&str, Ran)]) -> FakeRun {
     }
     run.script_ok(&["remove container", "remove container", "remove image"]);
     run
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::cell::measurement::first_push) enum ReplayFault {
+    None,
+    Base,
+    Verifier,
+    IdentityCleanup,
+}
+
+// Model publisher blobs and measured file digests at the existing host hash
+// seam. The manifest and package pin bytes still use the real test hasher.
+pub(in crate::cell::measurement::first_push) fn approved_replay(
+    venue: &Venue,
+    image: &Image,
+    fault: ReplayFault,
+) -> (FakeRun, impl Fn(&[u8]) -> identity::Field<Digest> + use<>) {
+    let mut run = if venue.save_only {
+        identity_tests::store()
+    } else {
+        let mut run = FakeRun::strict();
+        run.script(
+            "check engine versions",
+            ok(br#"{"Client":"29.4.2","Server":"29.4.2"}"#),
+        );
+        run.script("check engine store", ok(br#"{"Driver":"overlayfs","DriverStatus":[["driver-type","io.containerd.snapshotter.v1"]]}"#));
+        run
+    };
+    run.script(
+        "check cold presence",
+        crate::cell::runtime::tests::no_such_image(),
+    );
+    run.script_ok(&["pull image"]);
+    let platform = image.manifest;
+    let immutable = if venue.save_only {
+        image.config_digest
+    } else {
+        platform
+    };
+    let id = format!("sha256:{immutable}");
+    let arch = image.arch.debian();
+    let inspection = format!(
+        r#"{{"Id":"{id}","Os":"linux","Architecture":"{arch}","RepoDigests":["debian@sha256:{platform}"],"Config":{{"Cmd":["bash"],"Env":["PATH={REVIEWED_PATH}"],"WorkingDir":""}}}}"#
+    );
+    let config_len = usize::try_from(image.config_bytes).unwrap();
+    let mut config = format!(
+        r#"{{"os":"linux","architecture":"{arch}","config":{{"Cmd":["bash"],"Env":["PATH={REVIEWED_PATH}"],"WorkingDir":""}}}}"#
+    );
+    config.push_str(&" ".repeat(config_len - config.len()));
+    let manifest = identity_tests::saved_manifest(image.config_digest, config.len(), "");
+    let save =
+        identity_tests::save_fixture(&config, image.config_digest, image.manifest, &manifest);
+    for phase in ["save cold image", "save warm image"] {
+        run.script("inspect image for identity", ok(inspection.as_bytes()));
+        run.script(phase, ok(&save));
+    }
+    if fault == ReplayFault::IdentityCleanup {
+        run.script("remove container", failed(1, b"fixture removal error"));
+    }
+    let mut digests = BTreeMap::from([(config, image.config_digest), (manifest, image.manifest)]);
+    if venue.save_only {
+        run.script_ok(&["remove image"]);
+    } else {
+        let mut fixture = approved_base_fixture(&image.base, &mut digests);
+        fixture.add_perl_pair();
+        if fault == ReplayFault::Base {
+            let tool = image.base.tools.get("sh").unwrap();
+            fixture.files.get_mut(&tool.path).unwrap().data = "changed fixture tool".to_owned();
+        }
+        let inspect_failure = [(PRE, failed(1, b"fixture verifier error"))];
+        let changes = if fault == ReplayFault::Verifier {
+            inspect_failure.as_slice()
+        } else {
+            &[]
+        };
+        run = script_base(run, &fixture, changes, &id);
+    }
+    (run, move |bytes| {
+        Ok(std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| digests.get(text).copied())
+            .unwrap_or_else(|| hash(bytes)))
+    })
+}
+
+#[test]
+fn measurement_helper_selects_the_exact_candidate_on_all_four_native_rows() {
+    let alternate = inputs::tests::measured_manifest();
+    let pin = hash(alternate.as_bytes());
+    let inputs = inputs::load(alternate.as_bytes(), pin, PINS, |b| Ok(hash(b))).unwrap();
+    for (name, arch) in inputs::VENUES {
+        let (venue, image) = inputs.select(name, arch).unwrap();
+        let (run, fake_hash) = approved_replay(venue, image, ReplayFault::None);
+        trace_evidence(name, Engine::Docker, run, |trace| {
+            let (parent, dir) = identity_tests::scratch(name);
+            let request = Request {
+                manifest: alternate.as_bytes(),
+                expected: pin,
+                pins: PINS,
+                venue: name,
+                native: arch,
+            };
+            let result =
+                measure_base(trace, &dir, &request, fake_hash, || Ok(hash(b"abc"))).unwrap();
+            assert_eq!(
+                result.map(|base| base.measured_pair),
+                if venue.save_only { None } else { Some(true) }
+            );
+            assert_eq!(trace.run.names().contains(&EXPORT), !venue.save_only);
+            assert!(!dir.root.exists());
+            fs::remove_dir_all(parent).unwrap();
+        });
+    }
+}
+
+fn approved_base_fixture(expected: &base::Base, digests: &mut BTreeMap<String, Digest>) -> Fixture {
+    use base::Entry as Want;
+    let mut files = BTreeMap::from([("tmp".to_owned(), node(b'5', ""))]);
+    for (path, entry) in expected
+        .lookups
+        .iter()
+        .chain(&expected.apt)
+        .chain(&expected.keyrings)
+    {
+        let member = match entry {
+            Want::Absent => continue,
+            Want::Directory => node(b'5', ""),
+            Want::Symlink(target) => link(target),
+            Want::File(digest) => {
+                let content = format!("# fixture {path}\n");
+                digests.insert(content.clone(), *digest);
+                node(b'0', content)
+            }
+        };
+        files.insert(path.clone(), member);
+    }
+    for (path, entry) in expected
+        .pending
+        .iter()
+        .map(|(path, file)| (path.as_str(), *file))
+        .chain([("var/lib/dpkg/status", Some(expected.status))])
+    {
+        let member = entry.map_or_else(
+            || node(b'5', ""),
+            |file| {
+                let content = "x".repeat(usize::try_from(file.bytes).unwrap());
+                if let Some(digest) = file.digest {
+                    digests.insert(content.clone(), digest);
+                }
+                node(b'0', content)
+            },
+        );
+        files.insert(path.to_owned(), member);
+    }
+    let paths: Vec<_> = files.keys().cloned().collect();
+    for path in paths {
+        let mut remaining = path.as_str();
+        while let Some((parent, _)) = remaining.rsplit_once('/') {
+            files
+                .entry(parent.to_owned())
+                .or_insert_with(|| node(b'5', ""));
+            remaining = parent;
+        }
+    }
+    Fixture {
+        base: expected.clone(),
+        files,
+    }
 }
 
 fn replay(
@@ -300,6 +506,16 @@ fn replay_with_hash(
     run: FakeRun,
     hasher: impl Fn(&[u8]) -> identity::Field<Digest>,
 ) -> (Checked<CheckedBase>, Vec<Step>, String) {
+    replay_with_policy(name, fixture, run, hasher, Hardlinks::Global)
+}
+
+fn replay_with_policy(
+    name: &str,
+    fixture: &Fixture,
+    run: FakeRun,
+    hasher: impl Fn(&[u8]) -> identity::Field<Digest>,
+    hardlinks: Hardlinks,
+) -> (Checked<CheckedBase>, Vec<Step>, String) {
     let ((result, steps), frame) = trace_evidence(name, Engine::Docker, run, |trace| {
         let (path, dir) = identity_tests::scratch(name);
         let saved = identity_tests::clean_saves_for_config(&mut FakeRun::strict(), &fresh_config());
@@ -315,13 +531,316 @@ fn replay_with_hash(
             .unwrap()
             .unwrap();
         preflight(image).unwrap();
-        let result = qualify(trace, &dir, &mut state, &checked, &hasher);
+        let result = qualify(trace, &dir, &mut state, &checked, hardlinks, &hasher);
         state::teardown(trace, &dir, &state).unwrap();
         assert!(!dir.root.exists());
         fs::remove_dir_all(path).unwrap();
         (result, trace.run.steps.clone())
     });
     (result, steps, frame)
+}
+
+#[test]
+fn measured_policy_accepts_the_exact_stopped_pair() {
+    let mut fixture = Fixture::new();
+    fixture.add_perl_pair();
+    let (strict, _, _) = replay("strict-perl-pair", &fixture, script(&fixture, &[]));
+    assert_eq!(strict.unwrap_err(), Refusal::Reject("base export"));
+    // The fixture stands in for already verified image bytes.
+    let (measured, _, _) = replay_with_policy(
+        "measured-perl-pair",
+        &fixture,
+        script(&fixture, &[]),
+        |b| Ok(hash(b)),
+        Hardlinks::MeasuredPerlPair,
+    );
+    assert!(measured.unwrap().measured_pair);
+}
+
+fn measured_export_refuses(case: &str, fixture: &Fixture, bytes: Ran, refusal: Refusal) {
+    let run = script(fixture, &[(EXPORT, bytes)]);
+    let (result, steps, _) = replay_with_policy(
+        case,
+        fixture,
+        run,
+        |b| Ok(hash(b)),
+        Hardlinks::MeasuredPerlPair,
+    );
+    assert_eq!(result.map(|_| ()), Err(refusal), "{case}");
+    assert!(!steps.iter().any(|step| step.name == CREATE), "{case}");
+}
+
+#[test]
+fn measured_export_requires_the_exact_members_and_directories() {
+    let mut fixture = Fixture::new();
+    fixture.add_perl_pair();
+    let files = &fixture.files;
+    let pair = [
+        ("usr/bin/perl", b'0', "fixture", ""),
+        ("usr/bin/perl5.40.1", b'1', "", "usr/bin/perl"),
+    ];
+    for (case, records) in [
+        ("missing-link", vec![pair[0]]),
+        ("missing-target", vec![pair[1]]),
+        ("wrong-order", vec![pair[1], pair[0]]),
+        (
+            "extra-link",
+            vec![pair[0], pair[1], ("extra", b'1', "", "usr/bin/perl")],
+        ),
+        ("duplicate-target", vec![pair[0], pair[0], pair[1]]),
+        ("duplicate-link", vec![pair[0], pair[1], pair[1]]),
+        (
+            "wrong-target-kind",
+            vec![("usr/bin/perl", b'5', "", ""), pair[1]],
+        ),
+        (
+            "wrong-link-member",
+            vec![pair[0], ("usr/bin/perl-other", b'1', "", "usr/bin/perl")],
+        ),
+        (
+            "wrong-link-target",
+            vec![pair[0], ("usr/bin/perl5.40.1", b'1', "", "./usr/bin/perl")],
+        ),
+        (
+            "nonempty-link",
+            vec![
+                pair[0],
+                ("usr/bin/perl5.40.1", b'1', "fixture", "usr/bin/perl"),
+            ],
+        ),
+        (
+            "descendant",
+            vec![
+                pair[0],
+                pair[1],
+                ("usr/bin/perl/child", b'0', "fixture", ""),
+            ],
+        ),
+        (
+            "duplicate-directory",
+            vec![pair[0], pair[1], ("./usr/bin/", b'5', "", "")],
+        ),
+        (
+            "extended-target",
+            vec![("meta", b'x', "12 mtime=1.0\n", ""), pair[0], pair[1]],
+        ),
+        (
+            "extended-link",
+            vec![pair[0], ("meta", b'x', "12 mtime=1.0\n", ""), pair[1]],
+        ),
+    ] {
+        let entries: Vec<_> = files
+            .iter()
+            .filter(|(name, _)| !matches!(name.as_str(), "usr/bin/perl" | "usr/bin/perl5.40.1"))
+            .map(|(name, member)| {
+                (
+                    name.as_str(),
+                    member.kind,
+                    member.data.as_str(),
+                    member.target.as_str(),
+                )
+            })
+            .chain(records)
+            .collect();
+        measured_export_refuses(
+            case,
+            &fixture,
+            ok(&tar(&entries)),
+            Refusal::Reject("base export"),
+        );
+    }
+    let mut invalid = fixture.bytes();
+    let directory = member_header(&mut invalid, "usr/bin");
+    directory[156] = b'0';
+    checksum(directory);
+    measured_export_refuses(
+        "wrong-dir-kind",
+        &fixture,
+        ok(&invalid),
+        Refusal::Reject("base export"),
+    );
+    let directory = member_header(&mut invalid, "usr/bin");
+    directory[156] = b'5';
+    directory[134] = b'1';
+    checksum(directory);
+    measured_export_refuses(
+        "wrong-dir-size",
+        &fixture,
+        ok(&invalid),
+        Refusal::Reject("base export"),
+    );
+}
+
+fn member_header<'a>(bytes: &'a mut [u8], name: &str) -> &'a mut [u8] {
+    bytes
+        .as_chunks_mut::<512>()
+        .0
+        .iter_mut()
+        .find(|record| {
+            record[..100]
+                .strip_prefix(name.as_bytes())
+                .is_some_and(|rest| rest.iter().all(|b| *b == 0))
+        })
+        .unwrap()
+}
+
+#[test]
+fn measured_export_checks_the_wire_layout_and_completion() {
+    let mut fixture = Fixture::new();
+    fixture.add_perl_pair();
+    let valid = fixture.bytes();
+    for (label, offset, byte) in [
+        ("raw-name-padding", 99, b'x'),
+        ("raw-link-padding", 256, b'x'),
+        ("raw-prefix-padding", 499, b'x'),
+        ("gnu-magic", 262, b' '),
+        ("wrong-version", 264, b'1'),
+    ] {
+        for (role, name) in [("target", "usr/bin/perl"), ("link", "usr/bin/perl5.40.1")] {
+            let mut malformed = valid.clone();
+            let header = member_header(&mut malformed, name);
+            header[offset] = byte;
+            checksum(header);
+            measured_export_refuses(
+                &format!("{role}-{label}"),
+                &fixture,
+                ok(&malformed),
+                Refusal::Reject("base export"),
+            );
+        }
+    }
+    let mut bad_checksum = valid.clone();
+    member_header(&mut bad_checksum, "usr/bin/perl5.40.1")[99] = b'x';
+    measured_export_refuses(
+        "pair-bad-checksum",
+        &fixture,
+        ok(&bad_checksum),
+        Refusal::Reject("base export"),
+    );
+    measured_export_refuses(
+        "pair-missing-end-record",
+        &fixture,
+        ok(&valid[..valid.len() - 512]),
+        Refusal::Missing("base export"),
+    );
+    let mut dirty = ok(&valid);
+    dirty.stderr = b"fixture exporter warning".to_vec();
+    measured_export_refuses(
+        "pair-stderr",
+        &fixture,
+        dirty,
+        Refusal::Missing("base export"),
+    );
+    let mut failed = failed(1, b"fixture exporter failure");
+    failed.stdout = valid.clone();
+    measured_export_refuses(
+        "pair-output-failure",
+        &fixture,
+        failed,
+        Refusal::Missing("base export"),
+    );
+    let mut trailing = valid;
+    trailing.extend([b'x'; 512]);
+    measured_export_refuses(
+        "pair-trailing-data",
+        &fixture,
+        ok(&trailing),
+        Refusal::Reject("base export"),
+    );
+}
+
+#[test]
+fn measured_export_checks_protected_overlap_and_absence_before_export() {
+    use base::Entry as Want;
+    for (label, path, entry, reason) in [
+        (
+            "selected",
+            "usr/bin/perl",
+            Want::Absent,
+            "base hard-link overlap",
+        ),
+        (
+            "ancestor",
+            "usr/bin/perl5.40.1/fixture",
+            Want::Absent,
+            "base hard-link overlap",
+        ),
+        (
+            "aliased-absence",
+            "bin/perl",
+            Want::Absent,
+            "base hard-link lookup",
+        ),
+        (
+            "unresolved",
+            "unknown/fixture",
+            Want::Absent,
+            "base lookup resolution",
+        ),
+        (
+            "aliased-command",
+            "usr/bin/sh",
+            Want::Symlink("perl".to_owned()),
+            "base hard-link lookup",
+        ),
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.add_perl_pair();
+        fixture.base.lookups.insert(path.to_owned(), entry);
+        assert_eq!(
+            fresh::check_pair_preflight(&fixture.base),
+            Err(Refusal::Reject(reason))
+        );
+        trace_evidence(label, Engine::Docker, FakeRun::strict(), |trace| {
+            let stopped = StoppedExport {
+                id: VIEW.to_owned(),
+                expected: &fixture.base,
+                hardlinks: Hardlinks::MeasuredPerlPair,
+            };
+            assert_eq!(
+                fresh::export(trace, &stopped, &|b| Ok(hash(b))).err(),
+                Some(Refusal::Reject(reason))
+            );
+            assert_eq!(trace.run.names(), [] as [&str; 0]);
+        });
+    }
+}
+
+#[test]
+fn measured_export_rechecks_the_effective_lookup_against_the_archive() {
+    let mut fixture = Fixture::new();
+    fixture.add_perl_pair();
+    fixture
+        .base
+        .lookups
+        .insert("bin/fixture".to_owned(), base::Entry::Absent);
+    assert_eq!(fresh::check_pair_preflight(&fixture.base), Ok(()));
+    fixture.files.get_mut("bin").unwrap().target = "usr/bin/perl".to_owned();
+    measured_export_refuses(
+        "changed-perl-alias",
+        &fixture,
+        ok(&fixture.bytes()),
+        Refusal::Reject("base hard-link lookup"),
+    );
+
+    let mut fixture = Fixture::new();
+    fixture.add_perl_pair();
+    fixture.base.lookups.insert(
+        "alias".to_owned(),
+        base::Entry::Symlink("usr/sbin".to_owned()),
+    );
+    fixture
+        .base
+        .lookups
+        .insert("alias/perl".to_owned(), base::Entry::Absent);
+    assert_eq!(fresh::check_pair_preflight(&fixture.base), Ok(()));
+    fixture.files.insert("alias".to_owned(), link("usr/bin"));
+    measured_export_refuses(
+        "changed-absence-parent",
+        &fixture,
+        ok(&fixture.bytes()),
+        Refusal::Reject("base hard-link lookup"),
+    );
 }
 
 fn refusal(
@@ -2164,7 +2683,12 @@ fn direct_export_requires_both_apt_roots_before_engine() {
         let mut run = FakeRun::strict();
         run.script(EXPORT, ok(&fixture.bytes()));
         trace_evidence(label, Engine::Docker, run, |trace| {
-            let result = fresh::export(trace, VIEW, &fixture.base, &|bytes| Ok(hash(bytes)));
+            let stopped = StoppedExport {
+                id: VIEW.to_owned(),
+                expected: &fixture.base,
+                hardlinks: Hardlinks::Global,
+            };
+            let result = fresh::export(trace, &stopped, &|bytes| Ok(hash(bytes)));
             (result.map(|_| ()), trace.run.steps.len())
         })
         .0

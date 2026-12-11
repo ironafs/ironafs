@@ -4,11 +4,12 @@
 //! Run the fresh-base query only after stopped and running verifications.
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::collections::BTreeMap;
 
 use super::*;
+use inputs::Hardlinks;
 use inputs::base;
 use readback::{
     Rows,
@@ -37,6 +38,65 @@ pub(super) struct CheckedBase {
     pub(super) tools: BTreeMap<&'static str, base::Tool>,
     pub(super) keyrings: base::Inventory,
     pub(super) rows: Rows,
+    pub(super) measured_pair: bool,
+}
+
+pub(super) struct Qualification<'a> {
+    venue: &'a Venue,
+    image: &'a Image,
+    hardlinks: Hardlinks,
+}
+
+impl<'a> Qualification<'a> {
+    pub(super) fn select(
+        output: &mut Evidence,
+        inputs: &'a inputs::Inputs,
+        name: &str,
+        native: Arch,
+    ) -> Checked<Self> {
+        let (venue, image) = launch_plan(output, inputs, name, native, preflight)?;
+        let hardlinks = inputs.export_hardlinks(venue);
+        if hardlinks == Hardlinks::MeasuredPerlPair {
+            fresh::check_pair_preflight(&image.base)?;
+        }
+        Ok(Self {
+            venue,
+            image,
+            hardlinks,
+        })
+    }
+
+    pub(super) fn measure(
+        self,
+        run: &mut Trace<impl Run>,
+        dir: &RunDir,
+        state: &mut State<files::Disk>,
+        hash: &impl Fn(&[u8]) -> identity::Field<Digest>,
+    ) -> Checked<Option<CheckedBase>> {
+        verify_image(run, dir, state, self.venue, self.image, hash)?
+            .map(|image| qualify(run, dir, state, &image, self.hardlinks, hash))
+            .transpose()
+    }
+}
+
+pub(in crate::cell::measurement) struct StoppedExport<'a> {
+    id: String,
+    expected: &'a base::Base,
+    hardlinks: Hardlinks,
+}
+
+impl<'a> StoppedExport<'a> {
+    pub(in crate::cell::measurement) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(in crate::cell::measurement) fn expected(&self) -> &'a base::Base {
+        self.expected
+    }
+
+    pub(in crate::cell::measurement) fn observes_pair(&self) -> bool {
+        self.hardlinks == Hardlinks::MeasuredPerlPair
+    }
 }
 
 pub(super) fn measure_base(
@@ -52,8 +112,10 @@ pub(super) fn measure_base(
         request,
         &hash,
         inherited,
-        preflight,
-        |run, dir, state, image| qualify(run, dir, state, &image, &hash),
+        |run, dir, state, inputs| {
+            Qualification::select(&mut run.output, inputs, request.venue, request.native)?
+                .measure(run, dir, state, &hash)
+        },
     )
 }
 
@@ -73,16 +135,22 @@ fn verifier_env() -> [String; 3] {
     ]
 }
 
-pub(super) fn qualify(
+fn qualify(
     run: &mut Trace<impl Run>,
     dir: &RunDir,
     state: &mut State<files::Disk>,
     image: &VerifiedImage<'_>,
+    hardlinks: Hardlinks,
     hash: &impl Fn(&[u8]) -> identity::Field<Digest>,
 ) -> Checked<CheckedBase> {
     let id = image.create_stopped(run, dir, state)?;
     let expected = &image.expected.base;
-    let mut checked = fresh::export(run, &id, expected, hash)?;
+    let stopped = StoppedExport {
+        id,
+        expected,
+        hardlinks,
+    };
+    let mut checked = fresh::export(run, &stopped, hash)?;
     let status = checked.take_status()?;
     note(run, "base_export", "verified")?;
     note(
@@ -128,6 +196,7 @@ pub(super) fn qualify(
         tools: expected.tools.clone(),
         keyrings: expected.keyrings.clone(),
         rows,
+        measured_pair: checked.measured_pair(),
     };
     result.record(run)?;
     Ok(result)

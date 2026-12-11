@@ -90,6 +90,7 @@ struct Inventory {
     bytes: u64,
     count: usize,
     extended: bool,
+    measured_pair: bool,
 }
 
 fn bad() -> io::Error {
@@ -322,6 +323,29 @@ fn read_inventory(
     plain: bool,
     lookup_link: impl Fn(&str) -> bool,
 ) -> io::Result<Inventory> {
+    read_stopped_inventory(
+        input,
+        is_selected,
+        is_ancestor,
+        optional_directory,
+        plain,
+        lookup_link,
+        None,
+    )
+}
+
+fn read_stopped_inventory(
+    input: &mut dyn Read,
+    is_selected: impl Fn(&str, Option<u64>) -> bool,
+    is_ancestor: impl Fn(&str) -> bool,
+    optional_directory: Select,
+    plain: bool,
+    lookup_link: impl Fn(&str) -> bool,
+    stopped: Option<&super::first_push::StoppedExport<'_>>,
+) -> io::Result<Inventory> {
+    let mut pair = stopped
+        .filter(|permit| permit.observes_pair())
+        .map(|_| PerlPair::default());
     let mut read = input.take(STREAM_LIMIT + 1);
     let mut out = Inventory::default();
     let mut names = BTreeSet::new();
@@ -343,7 +367,7 @@ fn read_inventory(
             return Err(bad());
         }
         let (magic, kind, size) = tar_header(&header)?;
-        if kind == b'1' {
+        if kind == b'1' && pair.is_none() {
             return Err(bad());
         }
         if plain
@@ -361,7 +385,7 @@ fn read_inventory(
             pending = true;
             continue;
         }
-        if !matches!(kind, 0 | b'0' | b'2' | b'5') {
+        if !matches!(kind, 0 | b'0' | b'1' | b'2' | b'5') {
             return Err(bad());
         }
         let path = tar_path(&header, magic, ext.path.take())?;
@@ -375,12 +399,22 @@ fn read_inventory(
         }
         let size = ext.size.take().unwrap_or(size);
         let link = ext.link.take();
+        let observed = if let Some(pair) = &mut pair {
+            pair.observe(path, &header, kind, size, pending)?
+        } else {
+            false
+        };
         pending = false;
         if optional_directory(path) && (kind != b'5' || size != 0) {
             return Err(bad());
         }
         let keep = is_selected(path, Some(size));
-        if keep || is_ancestor(path) {
+        if observed {
+            if keep || is_ancestor(path) {
+                return Err(bad());
+            }
+            discard(&mut read, size)?;
+        } else if keep || is_ancestor(path) {
             if (is_ancestor(path) && !keep && kind != b'5')
                 || !matches!(kind, 0 | b'0' | b'2' | b'5')
                 || size > FILE_LIMIT
@@ -389,38 +423,161 @@ fn read_inventory(
                 return Err(bad());
             }
             remaining = remaining.checked_sub(size).ok_or_else(bad)?;
-            let mode = octal(header.get(100..108).ok_or_else(bad)?)?;
-            let link = if kind == b'2' {
-                let target = archive_link(path, &header, link, lookup_link(path))?;
+            let entry = capture_entry(
+                &mut read,
+                &header,
+                path,
+                kind,
+                size,
+                link,
+                lookup_link(path),
+            )?;
+            if let Some(target) = &entry.link {
                 name_bytes = name_bytes.checked_sub(target.len()).ok_or_else(bad)?;
-                Some(target)
-            } else {
-                None
-            };
-            let bytes = archive_bytes(&mut read, size)?;
-            out.entries.insert(
-                path.to_owned(),
-                Entry {
-                    kind: if kind == 0 { b'0' } else { kind },
-                    // Link comparisons use the path and target.
-                    mode: if kind == b'2' { 0 } else { mode },
-                    bytes,
-                    link,
-                },
-            );
+            }
+            out.entries.insert(path.to_owned(), entry);
         } else {
             discard(&mut read, size)?;
         }
         discard(&mut read, (512 - size % 512) % 512)?;
     }
-    end_records(&mut read)?;
+    finish_inventory(&mut read, out, pair, &is_selected, &is_ancestor)
+}
+
+fn capture_entry(
+    read: &mut impl Read,
+    header: &[u8],
+    path: &str,
+    kind: u8,
+    size: u64,
+    target: Option<String>,
+    lookup: bool,
+) -> io::Result<Entry> {
+    let mode = octal(header.get(100..108).ok_or_else(bad)?)?;
+    let link = if kind == b'2' {
+        Some(archive_link(path, header, target, lookup)?)
+    } else {
+        None
+    };
+    Ok(Entry {
+        kind: if kind == 0 { b'0' } else { kind },
+        // Link comparisons use the path and target.
+        mode: if kind == b'2' { 0 } else { mode },
+        bytes: archive_bytes(read, size)?,
+        link,
+    })
+}
+
+fn finish_inventory(
+    read: &mut io::Take<&mut dyn Read>,
+    mut out: Inventory,
+    pair: Option<PerlPair>,
+    is_selected: &impl Fn(&str, Option<u64>) -> bool,
+    is_ancestor: &impl Fn(&str) -> bool,
+) -> io::Result<Inventory> {
+    end_records(read)?;
     out.bytes = STREAM_LIMIT + 1 - read.limit();
-    if out.bytes > STREAM_LIMIT || out.bytes % 512 != 0 {
+    if out.bytes > STREAM_LIMIT || !out.bytes.is_multiple_of(512) {
         return Err(bad());
     }
-    require_ancestors(&out.entries, &is_selected, &is_ancestor)?;
+    require_ancestors(&out.entries, is_selected, is_ancestor)?;
     require_link_targets(&out.entries)?;
+    if let Some(pair) = pair {
+        if !pair.complete() {
+            return Err(bad());
+        }
+        out.measured_pair = true;
+    }
     Ok(out)
+}
+
+const PERL_TARGET: &str = "usr/bin/perl";
+const PERL_LINK: &str = "usr/bin/perl5.40.1";
+
+fn touches_perl_pair(path: &str) -> bool {
+    [PERL_TARGET, PERL_LINK]
+        .into_iter()
+        .any(|endpoint| within(path, endpoint))
+}
+
+#[derive(Default)]
+struct PerlPair {
+    usr: bool,
+    bin: bool,
+    members: PerlMembers,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum PerlMembers {
+    #[default]
+    Missing,
+    Target,
+    Complete,
+}
+
+impl PerlPair {
+    fn observe(
+        &mut self,
+        path: &str,
+        header: &[u8],
+        kind: u8,
+        size: u64,
+        pending: bool,
+    ) -> io::Result<bool> {
+        match path {
+            "usr" | "usr/bin" if kind == b'5' && size == 0 => {
+                if octal(header.get(124..136).ok_or_else(bad)?)? != 0 {
+                    return Err(bad());
+                }
+                if path == "usr" {
+                    self.usr = true;
+                } else {
+                    self.bin = true;
+                }
+            }
+            PERL_TARGET | PERL_LINK => {
+                let link = if path == PERL_TARGET && kind == b'0' {
+                    ""
+                } else if path == PERL_LINK
+                    && kind == b'1'
+                    && size == 0
+                    && self.members == PerlMembers::Target
+                {
+                    PERL_TARGET
+                } else {
+                    return Err(bad());
+                };
+                if pending
+                    || header.get(257..265) != Some(b"ustar\x0000")
+                    || !zero_filled(header.get(..100), path)
+                    || !zero_filled(header.get(157..257), link)
+                    || !zero_filled(header.get(345..500), "")
+                {
+                    return Err(bad());
+                }
+                if path == PERL_TARGET {
+                    self.members = PerlMembers::Target;
+                } else {
+                    self.members = PerlMembers::Complete;
+                }
+                return Ok(true);
+            }
+            "usr" | "usr/bin" => return Err(bad()),
+            _ if kind == b'1' || touches_perl_pair(path) => return Err(bad()),
+            _ => (),
+        }
+        Ok(false)
+    }
+
+    fn complete(&self) -> bool {
+        self.usr && self.bin && self.members == PerlMembers::Complete
+    }
+}
+
+fn zero_filled(field: Option<&[u8]>, expected: &str) -> bool {
+    field
+        .and_then(|field| field.strip_prefix(expected.as_bytes()))
+        .is_some_and(|rest| rest.iter().all(|byte| *byte == 0))
 }
 
 fn stream<R: Run>(

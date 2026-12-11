@@ -4,13 +4,15 @@
 //! Verify the exact frame bytes before any of them reach the job log.
 
 use super::*;
-use crate::cell::definition::{Arch, Digest};
+use crate::cell::definition::Digest;
 use crate::cell::measurement::first_push::{REPOSITORY, inputs};
 
 #[cfg(test)]
 mod tests;
 
 pub(in crate::cell::measurement) const LIMIT: usize = 1 << 20;
+pub(in crate::cell::measurement) const HARDLINK_KEY: &str = "base_export_hardlink";
+pub(in crate::cell::measurement) use inputs::MEASURED_PERL_PAIR as HARDLINK_VALUE;
 
 pub(in crate::cell::measurement) fn lowercase_revision(value: &str) -> bool {
     value.len() == 40
@@ -25,6 +27,7 @@ pub(in crate::cell::measurement) fn validate(
     venue: &str,
     expected: Digest,
     paths: &Sanitizer,
+    load: impl FnOnce() -> Result<inputs::Inputs, &'static str>,
 ) -> Result<Decision, &'static str> {
     if bytes.len() > LIMIT {
         return Err("frame limit");
@@ -68,12 +71,37 @@ pub(in crate::cell::measurement) fn validate(
         record(&frame, "decision")?,
         record(&frame, "first_push_result")?,
     ) {
-        ("qualify", "base") if input == "verified" => {
-            complete_identity(&frame, arch)?;
-            complete_base(&frame)?;
-            Ok(Decision::Qualify)
+        (decision @ ("qualify" | "inconclusive"), mode @ ("base" | "save_only"))
+            if input == "verified" =>
+        {
+            if (decision, mode) != ("qualify", "base")
+                && (decision, mode) != ("inconclusive", "save_only")
+            {
+                return Err("frame decision");
+            }
+            let packet = load()?;
+            if packet.digest != expected {
+                return Err("publication manifest pin");
+            }
+            let (selected, image) = packet.select(venue, arch)?;
+            if selected.save_only != (mode == "save_only") {
+                return Err("frame venue mode");
+            }
+            complete_identity(&frame, &packet, selected, image)?;
+            let measured = packet.export_hardlinks(selected) == inputs::Hardlinks::MeasuredPerlPair;
+            observation(&frame, measured)?;
+            if selected.save_only {
+                if record(&frame, "image_launch")? != "save_only" {
+                    return Err("save-only evidence");
+                }
+                Ok(Decision::Inconclusive)
+            } else {
+                complete_base(&frame)?;
+                Ok(Decision::Qualify)
+            }
         }
         ("reject" | "inconclusive", "refused") => {
+            observation(&frame, false)?;
             let decision = record(&frame, "decision")?;
             let refusal = record(&frame, "identity_refusal")?;
             if let Some(reason) = refusal
@@ -90,18 +118,27 @@ pub(in crate::cell::measurement) fn validate(
                 Err("frame refusal")
             }
         }
-        ("inconclusive", "save_only") if input == "verified" => {
-            complete_identity(&frame, arch)?;
-            if record(&frame, "image_launch")? != "save_only" {
-                return Err("save-only evidence");
-            }
-            Ok(Decision::Inconclusive)
-        }
         _ => Err("frame decision"),
     }
 }
 
-fn complete_identity(frame: &[&str], arch: Arch) -> Result<(), &'static str> {
+fn observation(frame: &[&str], measured: bool) -> Result<(), &'static str> {
+    let mut values = frame.iter().filter_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key == HARDLINK_KEY).then_some(value)
+    });
+    match (measured, values.next(), values.next()) {
+        (true, Some(HARDLINK_VALUE), None) | (false, None, None) => Ok(()),
+        _ => Err("base hard-link observation"),
+    }
+}
+
+fn complete_identity(
+    frame: &[&str],
+    packet: &inputs::Inputs,
+    venue: &inputs::Venue,
+    image: &inputs::Image,
+) -> Result<(), &'static str> {
     if frame
         .iter()
         .any(|line| line.starts_with("identity_refusal="))
@@ -134,36 +171,40 @@ fn complete_identity(frame: &[&str], arch: Arch) -> Result<(), &'static str> {
             return Err("identity evidence");
         }
     }
-    for (key, plus) in [
-        ("client_version", true),
-        ("server_version", true),
-        ("engine_driver", false),
+    for (key, value) in [
+        ("client_version", venue.client.as_str()),
+        ("server_version", venue.server.as_str()),
+        ("engine_driver", venue.driver.as_str()),
     ] {
-        if !inputs::selector_token(record(frame, key)?, plus) {
+        if record(frame, key)? != value {
             return Err("identity evidence");
         }
     }
     let discriminator = record(frame, "engine_store_discriminator")?;
-    if discriminator != "absent"
-        && !discriminator
-            .strip_prefix("present ")
-            .is_some_and(|value| (1..=256).contains(&value.len()))
+    let store = match venue.discriminator.as_deref() {
+        Some(value) => discriminator.strip_prefix("present ") == Some(value),
+        None => discriminator == "absent",
+    };
+    if !store
+        || record(frame, "identity_platform")?.strip_prefix("linux/") != Some(image.arch.debian())
     {
         return Err("identity evidence");
     }
-    if record(frame, "identity_platform")?.strip_prefix("linux/") != Some(arch.debian()) {
-        return Err("identity evidence");
-    }
-    complete_image(frame)
+    complete_image(frame, packet, venue, image)
 }
 
-fn complete_image(frame: &[&str]) -> Result<(), &'static str> {
-    for key in [
-        "original_pin_digest",
-        "pinned_index_digest",
-        "pinned_config_digest",
+fn complete_image(
+    frame: &[&str],
+    packet: &inputs::Inputs,
+    venue: &inputs::Venue,
+    image: &inputs::Image,
+) -> Result<(), &'static str> {
+    for (key, expected) in [
+        ("original_pin_digest", packet.pins_digest),
+        ("pinned_index_digest", packet.image_index),
+        ("pinned_config_digest", image.config_digest),
     ] {
-        if Digest::parse_hex(record(frame, key)?).is_none() {
+        if Digest::parse_hex(record(frame, key)?) != Some(expected) {
             return Err("identity evidence");
         }
     }
@@ -171,27 +212,23 @@ fn complete_image(frame: &[&str]) -> Result<(), &'static str> {
         .strip_prefix(REPOSITORY)
         .and_then(|reference| reference.strip_prefix('@'))
         .and_then(image_id)
-        .is_none()
+        != Some(image.manifest)
     {
         return Err("identity evidence");
     }
-    for (cold, warm, digest) in [
-        (
-            "cold_inspect_id",
-            "warm_inspect_id",
-            image_id as fn(&str) -> Option<Digest>,
-        ),
-        (
-            "cold_saved_descriptor_digest",
-            "warm_saved_descriptor_digest",
-            Digest::parse_hex,
-        ),
-    ] {
-        let cold = digest(record(frame, cold)?);
-        let warm = digest(record(frame, warm)?);
-        if cold.is_none() || cold != warm {
+    let (id, saved) = match venue.id_mode {
+        inputs::IdMode::Config => (image.config_digest, venue.saved_descriptor),
+        inputs::IdMode::Manifest => (image.manifest, Some(image.manifest)),
+    };
+    for key in ["cold_inspect_id", "warm_inspect_id"] {
+        if image_id(record(frame, key)?) != Some(id) {
             return Err("identity evidence");
         }
+    }
+    let cold = Digest::parse_hex(record(frame, "cold_saved_descriptor_digest")?);
+    let warm = Digest::parse_hex(record(frame, "warm_saved_descriptor_digest")?);
+    if cold.is_none() || cold != warm || saved.is_some_and(|digest| cold != Some(digest)) {
+        return Err("identity evidence");
     }
     Ok(())
 }

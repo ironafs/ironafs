@@ -18,15 +18,24 @@ use identity::{Field, member, string};
 pub(super) const MANIFEST_LIMIT: usize = 256 << 10;
 pub(super) const PINS_LIMIT: usize = 128 << 10;
 const MAX_DEPTH: usize = 8;
+const MEASURED_MANIFEST: &str = "482bcc58dc8033dfa99f49981d5830f2f48d17d6b7db8b86b2c90f73e13592af";
+pub(in crate::cell::measurement) const MEASURED_PERL_PAIR: &str = "measured-perl-pair";
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(in crate::cell::measurement) enum Hardlinks {
+    Global,
+    MeasuredPerlPair,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::cell::measurement) struct Inputs {
-    pub(super) digest: Digest,
-    pub(super) pins_digest: Digest,
-    pub(super) image_index: Digest,
+    pub(in crate::cell::measurement) digest: Digest,
+    pub(in crate::cell::measurement) pins_digest: Digest,
+    pub(in crate::cell::measurement) image_index: Digest,
     pub(super) closure: Closure,
     images: BTreeMap<Arch, Image>,
     venues: BTreeMap<String, (Arch, Option<Venue>)>,
+    hardlinks: Hardlinks,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -41,14 +50,14 @@ pub(in crate::cell::measurement) struct Image {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::cell::measurement) struct Venue {
-    pub(super) client: String,
-    pub(super) server: String,
-    pub(super) driver: String,
-    pub(super) discriminator: Option<String>,
+    pub(in crate::cell::measurement) client: String,
+    pub(in crate::cell::measurement) server: String,
+    pub(in crate::cell::measurement) driver: String,
+    pub(in crate::cell::measurement) discriminator: Option<String>,
     pub(in crate::cell::measurement) id_mode: IdMode,
     pub(in crate::cell::measurement) allow_omitted_platform: bool,
     pub(in crate::cell::measurement) saved_descriptor: Option<Digest>,
-    pub(super) save_only: bool,
+    pub(in crate::cell::measurement) save_only: bool,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -58,6 +67,14 @@ pub(in crate::cell::measurement) enum IdMode {
 }
 
 impl Inputs {
+    pub(in crate::cell::measurement) fn export_hardlinks(&self, venue: &Venue) -> Hardlinks {
+        if venue.save_only {
+            Hardlinks::Global
+        } else {
+            self.hardlinks
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn replace_test_base(&mut self, base: base::Base) {
         self.images.get_mut(&Arch::Amd64).unwrap().base = base;
@@ -111,9 +128,13 @@ pub(in crate::cell::measurement) fn load(
     if number(member(&value, "format")?) != Ok(1) {
         return Err("manifest format");
     }
-    if string(&value, "base_export_hardlinks")? != "global" {
-        return Err("export hard links");
-    }
+    let hardlinks = match string(&value, "base_export_hardlinks")? {
+        "global" => Hardlinks::Global,
+        MEASURED_PERL_PAIR if Digest::parse_hex(MEASURED_MANIFEST) == Some(expected) => {
+            Hardlinks::MeasuredPerlPair
+        }
+        _ => return Err("export hard links"),
+    };
     let pins_digest = digest(member(&value, "pins_sha256")?)?;
     if pins.len() > PINS_LIMIT {
         return Err("pins length");
@@ -138,6 +159,7 @@ pub(in crate::cell::measurement) fn load(
         closure,
         images,
         venues,
+        hardlinks,
     })
 }
 
