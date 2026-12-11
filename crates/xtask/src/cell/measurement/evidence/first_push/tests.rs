@@ -359,10 +359,9 @@ fn identity(venue: &str, arch: Arch) -> Vec<String> {
     );
     let packet = load(APPROVED, expected()).unwrap();
     let (selector, image) = packet.select(venue, arch).unwrap();
-    let id = if selector.save_only {
-        image.config_digest
-    } else {
-        image.manifest
+    let id = match selector.id_mode {
+        inputs::IdMode::Config => image.config_digest,
+        inputs::IdMode::Manifest => image.manifest,
     };
     for (key, value) in [
         ("client_version", selector.client.clone()),
@@ -635,6 +634,14 @@ fn publication_checks_approved_identity_on_base_and_save_only() {
                 "input_manifest",
                 format!("{REPOSITORY}@sha256:{}", hash(b"wrong image")),
             ),
+            (
+                "original_pin_digest",
+                hash(b"wrong original pin").to_string(),
+            ),
+            (
+                "pinned_index_digest",
+                hash(b"wrong image index").to_string(),
+            ),
             ("pinned_config_digest", hash(b"wrong config").to_string()),
             ("cold_inspect_id", format!("sha256:{}", hash(b"wrong ID"))),
             ("warm_inspect_id", format!("sha256:{}", hash(b"wrong ID"))),
@@ -643,6 +650,23 @@ fn publication_checks_approved_identity_on_base_and_save_only() {
             change(&mut changed, key, &wrong);
             assert_eq!(check(&changed), Err("identity evidence"), "{venue}: {key}");
         }
+        let mut matching_saves = body.clone();
+        let other_descriptor = hash(b"different observed descriptor").to_string();
+        for key in [
+            "cold_saved_descriptor_digest",
+            "warm_saved_descriptor_digest",
+        ] {
+            change(&mut matching_saves, key, &other_descriptor);
+        }
+        assert_eq!(
+            check(&matching_saves),
+            if venue == VENUE {
+                Ok(Decision::Inconclusive)
+            } else {
+                Err("identity evidence")
+            },
+            "{venue}: matching alternate saved descriptors"
+        );
         if venue == VENUE {
             let alternate = measured_manifest();
             change(

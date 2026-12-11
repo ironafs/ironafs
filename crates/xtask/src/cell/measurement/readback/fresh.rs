@@ -273,7 +273,7 @@ fn check_pair_lookups<'a>(
             Expected::Symlink(_) => {
                 resolve(path, &mut 0, lookup, true)?;
             }
-            Expected::Absent => {
+            Expected::File(_) | Expected::Directory | Expected::Absent => {
                 if let Some((parent, leaf)) = path.rsplit_once('/')
                     && let Some(parent) = resolve(parent, &mut 0, lookup, true)?
                 {
@@ -281,14 +281,18 @@ fn check_pair_lookups<'a>(
                         return Err(Refusal::Reject("base lookup resolution"));
                     }
                     let effective = format!("{parent}/{leaf}");
-                    if [PERL_TARGET, PERL_LINK].into_iter().any(|endpoint| {
-                        within(&effective, endpoint) || within(endpoint, &effective)
-                    }) {
+                    // An absent row also protects its subtree. Present
+                    // directory rows such as usr/bin protect their exact path.
+                    if touches_perl_pair(&effective)
+                        || (*entry == Expected::Absent
+                            && [PERL_TARGET, PERL_LINK]
+                                .into_iter()
+                                .any(|endpoint| within(endpoint, &effective)))
+                    {
                         return Err(Refusal::Reject("base hard-link lookup"));
                     }
                 }
             }
-            _ => (),
         }
     }
     Ok(())

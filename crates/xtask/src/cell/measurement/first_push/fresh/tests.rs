@@ -765,6 +765,7 @@ fn measured_export_checks_protected_overlap_and_absence_before_export() {
             Want::Absent,
             "base hard-link overlap",
         ),
+        ("absent-root", "usr", Want::Absent, "base hard-link overlap"),
         (
             "aliased-absence",
             "bin/perl",
@@ -784,26 +785,51 @@ fn measured_export_checks_protected_overlap_and_absence_before_export() {
             "base hard-link lookup",
         ),
     ] {
-        let mut fixture = Fixture::new();
-        fixture.add_perl_pair();
-        fixture.base.lookups.insert(path.to_owned(), entry);
-        assert_eq!(
-            fresh::check_pair_preflight(&fixture.base),
-            Err(Refusal::Reject(reason))
-        );
-        trace_evidence(label, Engine::Docker, FakeRun::strict(), |trace| {
-            let stopped = StoppedExport {
-                id: VIEW.to_owned(),
-                expected: &fixture.base,
-                hardlinks: Hardlinks::MeasuredPerlPair,
-            };
-            assert_eq!(
-                fresh::export(trace, &stopped, &|b| Ok(hash(b))).err(),
-                Some(Refusal::Reject(reason))
-            );
-            assert_eq!(trace.run.names(), [] as [&str; 0]);
-        });
+        measured_preflight_refuses(label, path, entry, reason);
     }
+}
+
+#[test]
+fn measured_export_refuses_an_aliased_protected_file_before_export() {
+    measured_preflight_refuses(
+        "aliased-file",
+        "bin/perl",
+        base::Entry::File(hash(b"fixture")),
+        "base hard-link lookup",
+    );
+}
+
+#[test]
+fn measured_export_refuses_an_aliased_protected_directory_before_export() {
+    measured_preflight_refuses(
+        "aliased-directory",
+        "bin/perl5.40.1/fixture",
+        base::Entry::Directory,
+        "base hard-link lookup",
+    );
+}
+
+fn measured_preflight_refuses(label: &str, path: &str, entry: base::Entry, reason: &'static str) {
+    let mut fixture = Fixture::new();
+    fixture.add_perl_pair();
+    fixture.base.lookups.insert(path.to_owned(), entry);
+    assert_eq!(
+        fresh::check_pair_preflight(&fixture.base),
+        Err(Refusal::Reject(reason)),
+        "{label}"
+    );
+    trace_evidence(label, Engine::Docker, FakeRun::strict(), |trace| {
+        let stopped = StoppedExport {
+            id: VIEW.to_owned(),
+            expected: &fixture.base,
+            hardlinks: Hardlinks::MeasuredPerlPair,
+        };
+        assert_eq!(
+            fresh::export(trace, &stopped, &|b| Ok(hash(b))).err(),
+            Some(Refusal::Reject(reason))
+        );
+        assert_eq!(trace.run.names(), [] as [&str; 0]);
+    });
 }
 
 #[test]
@@ -823,24 +849,41 @@ fn measured_export_rechecks_the_effective_lookup_against_the_archive() {
         Refusal::Reject("base hard-link lookup"),
     );
 
-    let mut fixture = Fixture::new();
-    fixture.add_perl_pair();
-    fixture.base.lookups.insert(
-        "alias".to_owned(),
-        base::Entry::Symlink("usr/sbin".to_owned()),
-    );
-    fixture
-        .base
-        .lookups
-        .insert("alias/perl".to_owned(), base::Entry::Absent);
-    assert_eq!(fresh::check_pair_preflight(&fixture.base), Ok(()));
-    fixture.files.insert("alias".to_owned(), link("usr/bin"));
-    measured_export_refuses(
-        "changed-absence-parent",
-        &fixture,
-        ok(&fixture.bytes()),
-        Refusal::Reject("base hard-link lookup"),
-    );
+    for (label, path, entry) in [
+        ("changed-absence-parent", "alias/perl", base::Entry::Absent),
+        (
+            "changed-file-parent",
+            "alias/perl",
+            base::Entry::File(hash(b"fixture")),
+        ),
+        (
+            "changed-directory-parent",
+            "alias/perl5.40.1/fixture",
+            base::Entry::Directory,
+        ),
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.add_perl_pair();
+        fixture.base.lookups.insert(
+            "alias".to_owned(),
+            base::Entry::Symlink("usr/sbin".to_owned()),
+        );
+        let directory = "usr/sbin/perl5.40.1";
+        fixture
+            .base
+            .lookups
+            .insert(directory.to_owned(), base::Entry::Directory);
+        fixture.files.insert(directory.to_owned(), node(b'5', ""));
+        fixture.base.lookups.insert(path.to_owned(), entry);
+        assert_eq!(fresh::check_pair_preflight(&fixture.base), Ok(()));
+        fixture.files.insert("alias".to_owned(), link("usr/bin"));
+        measured_export_refuses(
+            label,
+            &fixture,
+            ok(&fixture.bytes()),
+            Refusal::Reject("base hard-link lookup"),
+        );
+    }
 }
 
 fn refusal(
