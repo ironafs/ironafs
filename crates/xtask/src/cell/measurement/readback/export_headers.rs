@@ -153,10 +153,10 @@ fn scan(input: &mut dyn io::Read, limit: u64, max_members: usize) -> Result<Head
             return Err(ScanError::Malformed);
         }
         let raw = tar_path(&header, magic, None)?;
-        if kind != b'5' && (raw == "." || raw.ends_with('/')) {
+        let path = archive_path(&raw)?;
+        if kind != b'5' && (path.is_empty() || raw.ends_with('/')) {
             return Err(ScanError::Malformed);
         }
-        let path = archive_path(&raw)?;
         let link = if kind == b'1' {
             let raw = field(&header[157..257])?;
             let normalized = archive_path(raw)?;
@@ -201,7 +201,7 @@ fn scan(input: &mut dyn io::Read, limit: u64, max_members: usize) -> Result<Head
     }
     end_records(&mut input)?;
     if !input.bytes.is_multiple_of(512) {
-        return Err(ScanError::Malformed);
+        return Err(ScanError::Truncated);
     }
     Ok(Headers {
         bytes: input.bytes,
@@ -254,7 +254,28 @@ mod tests {
             assert_eq!(result.perl[index].target, "peer");
             assert_eq!(result.perl[index].target_prefix, "dot");
             assert_eq!(result.perl[index].declared_size, Some(0));
+            assert_eq!(
+                result.perl[1 - index].to_string(),
+                "file,bare,none,none,none"
+            );
             assert!(!format!("{result:?}").contains("unrelated"));
+        }
+    }
+
+    #[test]
+    fn mixed_prefixes_and_non_perl_targets_use_closed_labels() {
+        for (name, prefix) in [("usr/bin/perl", "bare"), ("./usr/bin/perl5.40.1", "dot")] {
+            let archive = tar(&[(name, b'1', "", "unrelated::name")]);
+            let result = observe(&archive).unwrap();
+            let member = result
+                .perl
+                .into_iter()
+                .find(|entry| entry.kind == "hardlink")
+                .unwrap();
+            assert_eq!(
+                member.to_string(),
+                format!("hardlink,{prefix},other,bare,0")
+            );
         }
     }
 
@@ -263,12 +284,15 @@ mod tests {
         for archive in [
             tar(&[(PERL, b'0', "", ""), ("./usr/bin/perl", b'0', "", "")]),
             tar(&[("/usr/bin/perl", b'0', "", "")]),
+            tar(&[("", b'0', "", "")]),
+            tar(&[("./.", b'2', "", "/proc/self/mounts")]),
             tar(&[(PERL, b'1', "", "/usr/bin/perl5.40.1")]),
             tar(&[(PERL, b'1', "payload", VERSIONED)]),
         ] {
             assert_eq!(observe(&archive), Err(ScanError::Malformed));
         }
         for archive in [
+            Vec::new(),
             tar(&[("file", b'0', "", "")])[..1024].to_vec(),
             tar(&[("file", b'0', "payload", "")])[..518].to_vec(),
         ] {
@@ -282,7 +306,7 @@ mod tests {
         assert_eq!(observe(&archive), Err(ScanError::Malformed));
         let mut archive = tar(&[("file", b'0', "", "")]);
         archive.extend([0; 100]);
-        assert_eq!(observe(&archive), Err(ScanError::Malformed));
+        assert_eq!(observe(&archive), Err(ScanError::Truncated));
         archive.extend([1; 412]);
         assert_eq!(observe(&archive), Err(ScanError::Malformed));
     }

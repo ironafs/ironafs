@@ -86,8 +86,7 @@ jobs:
 
           line=''
           if [[ -f "$result" && ! -L "$result" ]]; then
-            size=$(wc -c < "$result")
-            if (( size > 0 && size <= 1024 )); then
+            if size=$(wc -c 2>/dev/null < "$result") && (( size > 0 && size <= 1024 )); then
               if ! line=$(cat -- "$result" 2>/dev/null) || (( size != ${#line} + 1 )); then
                 line=''
               fi
