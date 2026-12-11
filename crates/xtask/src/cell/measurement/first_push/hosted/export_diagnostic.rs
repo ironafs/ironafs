@@ -122,12 +122,14 @@ fn collect_headers(run: &mut Trace<impl Run>, view: &str) -> Checked<Headers> {
     let mut result = None;
     let command = run.stream(&Step::new(EXPORT, ["export", view]), |reader| {
         let parsed = export_headers::observe(reader);
-        let accepted = parsed.is_ok();
+        // EOF has already drained stdout. Let the engine report its exit
+        // so a transport failure stays distinct from a clean short archive.
+        let drained = matches!(parsed, Ok(_) | Err(ScanError::Truncated));
         result = Some(parsed);
-        accepted
+        drained
     });
-    let headers = match result {
-        Some(Ok(headers)) => headers,
+    let observed = match result {
+        Some(result @ (Ok(_) | Err(ScanError::Truncated))) => result,
         Some(Err(ScanError::Malformed)) => return Err(Refusal::Reject("malformed_archive")),
         Some(Err(ScanError::Unsupported)) => return Err(Refusal::Reject("unsupported_tar")),
         Some(Err(ScanError::Limit)) => return Err(Refusal::Reject("archive_limit")),
@@ -137,7 +139,7 @@ fn collect_headers(run: &mut Trace<impl Run>, view: &str) -> Checked<Headers> {
     if !command.success || !command.stderr.is_empty() {
         return Err(Refusal::Missing("engine_exit"));
     }
-    Ok(headers)
+    observed.map_err(|_| Refusal::Reject("malformed_archive"))
 }
 
 fn complete(job: &Job<'_>, arch: Arch, venue: &Venue, image: &str, headers: &Headers) -> String {
@@ -206,6 +208,31 @@ mod tests {
                 collect_headers(run, "test-view")
             });
         assert_eq!(result, Err(Refusal::Reject("unsupported_tar")));
+    }
+
+    #[test]
+    fn a_failed_engine_owns_empty_or_truncated_streams() {
+        for bytes in [b"".as_slice(), &tar(&[("file", b'0', "", "")])[..512]] {
+            let mut output = failed(1, b"private engine text");
+            output.stdout = bytes.to_vec();
+            let mut engine = FakeRun::strict();
+            engine.script(EXPORT, output);
+            let (result, _) =
+                trace_evidence("export-header-truncated", Engine::Docker, engine, |run| {
+                    collect_headers(run, "test-view")
+                });
+            assert_eq!(result, Err(Refusal::Missing("engine_exit")));
+        }
+    }
+
+    #[test]
+    fn a_clean_engine_with_a_short_stream_is_still_refused() {
+        let mut engine = FakeRun::strict();
+        engine.script(EXPORT, ok(&tar(&[("file", b'0', "", "")])[..1024]));
+        let (result, _) = trace_evidence("export-header-short", Engine::Docker, engine, |run| {
+            collect_headers(run, "test-view")
+        });
+        assert_eq!(result, Err(Refusal::Reject("malformed_archive")));
     }
 
     #[test]

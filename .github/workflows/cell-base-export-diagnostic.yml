@@ -42,6 +42,13 @@ jobs:
               [[ ! -L "$stage/measurement" ]] &&
               { [[ -d "$stage/measurement" ]] || rmdir -- "$stage" 2>/dev/null; }
           }
+          verify_cleanup() {
+            local retained=false
+            if [[ -e "$stage/measurement" || -L "$stage/measurement" ]]; then
+              retained=true
+            fi
+            cleanup && [[ "$retained" == false ]]
+          }
           trap cleanup EXIT
           provision() {
             if ! command -v getfacl >/dev/null; then
@@ -95,14 +102,20 @@ jobs:
           complete+=" image_id=sha256:$image"' archive_sha256=[0-9a-f]{64} bytes=[1-9][0-9]* hardlinks=[0-9]+ first_offset=(none|[0-9]+)'
           complete+=" perl=$member perl5_40_1=$member cleanup=pass$"
           failed='^status=diagnostic_failed label=(venue_identity|malformed_archive|unsupported_tar|archive_limit|engine_exit|cleanup) cleanup=(pass|missing)$'
-          if [[ "$passed" == true && "$line" =~ $complete && ! -e "$stage/measurement" && ! -L "$stage/measurement" ]]; then
+          if [[ "$passed" == true && "$line" =~ $complete ]]; then
             trap - EXIT
-            if cleanup; then
+            if verify_cleanup; then
               printf '%s\n' "$line"
               exit 0
             fi
             printf '%s\n' 'status=diagnostic_failed label=cleanup cleanup=missing'
           elif [[ "$line" =~ $failed ]]; then
+            if [[ "$line" == *' cleanup=pass' ]]; then
+              trap - EXIT
+              if ! verify_cleanup; then
+                line="${line% cleanup=pass} cleanup=missing"
+              fi
+            fi
             printf '%s\n' "$line"
           else
             incomplete

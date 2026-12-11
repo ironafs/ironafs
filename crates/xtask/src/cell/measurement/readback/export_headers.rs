@@ -15,16 +15,17 @@ const PERL_PATHS: [&str; 2] = ["usr/bin/perl", "usr/bin/perl5.40.1"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::cell::measurement) enum ScanError {
     Malformed,
+    Truncated,
     Unsupported,
     Limit,
 }
 
 impl From<io::Error> for ScanError {
     fn from(error: io::Error) -> Self {
-        if error.kind() == io::ErrorKind::FileTooLarge {
-            Self::Limit
-        } else {
-            Self::Malformed
+        match error.kind() {
+            io::ErrorKind::FileTooLarge => Self::Limit,
+            io::ErrorKind::UnexpectedEof => Self::Truncated,
+            _ => Self::Malformed,
         }
     }
 }
@@ -264,10 +265,14 @@ mod tests {
             tar(&[("/usr/bin/perl", b'0', "", "")]),
             tar(&[(PERL, b'1', "", "/usr/bin/perl5.40.1")]),
             tar(&[(PERL, b'1', "payload", VERSIONED)]),
+        ] {
+            assert_eq!(observe(&archive), Err(ScanError::Malformed));
+        }
+        for archive in [
             tar(&[("file", b'0', "", "")])[..1024].to_vec(),
             tar(&[("file", b'0', "payload", "")])[..518].to_vec(),
         ] {
-            assert_eq!(observe(&archive), Err(ScanError::Malformed));
+            assert_eq!(observe(&archive), Err(ScanError::Truncated));
         }
         let mut archive = tar(&[("file", b'0', "a", "")]);
         archive[513] = 1;
