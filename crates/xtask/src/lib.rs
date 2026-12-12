@@ -23,6 +23,7 @@ mod rust_source;
 mod seams;
 mod trailers;
 mod wipe;
+mod workflows;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -174,6 +175,7 @@ fn run_task(
 ) -> Result<(), Error> {
     match args::parse(arguments).map_err(Error::Usage)? {
         args::Task::Check => check::run(output),
+        args::Task::CheckWorkflows(mode) => workflows::run(&mode, output),
         args::Task::CheckBans { self_test } => bans::run(self_test, output),
         args::Task::CheckDeps { self_test } => deps::run(self_test, output),
         args::Task::CheckFuzzDeny { self_test } => fuzz_deny::run(self_test, output),

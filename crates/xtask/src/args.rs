@@ -15,6 +15,7 @@ mod tests;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Task {
     Check,
+    CheckWorkflows(crate::workflows::Mode),
     CheckBans {
         self_test: bool,
     },
@@ -79,6 +80,7 @@ pub(super) enum UsageError {
     MissingTrailerMode,
     MissingCommitMessagePath,
     MissingTarget,
+    MissingWorkflowManifest,
     MissingCellSubcommand,
     UnknownCommand(OsString),
     UnknownCellSubcommand(OsString),
@@ -94,6 +96,7 @@ impl fmt::Display for UsageError {
             Self::MissingHookSubcommand => write!(formatter, "missing hooks subcommand"),
             Self::MissingTrailerMode => write!(formatter, "missing trailers mode"),
             Self::MissingCommitMessagePath => write!(formatter, "missing commit message file path"),
+            Self::MissingWorkflowManifest => write!(formatter, "missing workflow manifest path"),
             Self::MissingTarget => write!(formatter, "missing target triple"),
             Self::UnknownCommand(command) => {
                 write!(formatter, "unknown command {}", command.display())
@@ -114,7 +117,7 @@ impl fmt::Display for UsageError {
         }?;
         write!(
             formatter,
-            "\nusage: cargo xtask check | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-fuzz-manifest [--self-test] | check-grants [--self-test] | check-pure [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | hooks install [--force] | hooks uninstall | trailers pr | trailers commit <file> | trailers main [file] | cell pin"
+            "\nusage: cargo xtask check | check-workflows [--self-test | --manifest <file>] | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-fuzz-manifest [--self-test] | check-grants [--self-test] | check-pure [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | hooks install [--force] | hooks uninstall | trailers pr | trailers commit <file> | trailers main [file] | cell pin"
         )
     }
 }
@@ -128,6 +131,7 @@ pub(super) fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Tas
     let command = arguments.next().ok_or(UsageError::MissingCommand)?;
     let task = match command.to_str() {
         Some("check") => Task::Check,
+        Some("check-workflows") => Task::CheckWorkflows(parse_workflows(&mut arguments)?),
         Some("check-bans") => Task::CheckBans {
             self_test: parse_self_test(&mut arguments)?,
         },
@@ -175,6 +179,23 @@ fn parse_self_test(arguments: &mut impl Iterator<Item = OsString>) -> Result<boo
         Some(argument) if argument == OsStr::new("--self-test") => Ok(true),
         Some(argument) => Err(UsageError::UnexpectedArgument(argument)),
         None => Ok(false),
+    }
+}
+
+fn parse_workflows(
+    arguments: &mut impl Iterator<Item = OsString>,
+) -> Result<crate::workflows::Mode, UsageError> {
+    use crate::workflows::Mode;
+
+    match arguments.next() {
+        None => Ok(Mode::Inspect),
+        Some(argument) if argument == "--self-test" => Ok(Mode::SelfTest),
+        Some(argument) if argument == "--manifest" => arguments
+            .next()
+            .filter(|path| !path.as_encoded_bytes().starts_with(b"--"))
+            .map(|path| Mode::Admit(path.into()))
+            .ok_or(UsageError::MissingWorkflowManifest),
+        Some(argument) => Err(UsageError::UnexpectedArgument(argument)),
     }
 }
 
