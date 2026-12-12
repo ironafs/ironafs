@@ -51,7 +51,7 @@ security-review preference (above). In short:
 
 | Lane | Light | Standard | Ordinary class S and R reviews | Strongest |
 |---|---|---|---|---|
-| codex (GPT) | `gpt-6.2-sol` medium | `gpt-6.2-sol` high | `gpt-6.2-sol` xhigh | `gpt-6.2-astra` xhigh |
+| codex (GPT) | `gpt-6.2-sol` medium | `gpt-6.2-sol` high | `gpt-6.2-sol` xhigh | `gpt-6.3-astra` xhigh |
 | gemini | `gemini-3.8-flash-medium` (helpers), `gemini-4-argon-medium` (gathering) | `gemini-4-neon-medium` | `gemini-4-neon-high` | `gemini-4-neon-high`, also for security reviews and security disputes |
 | glm | `glm-5.3-flash` (helpers), `glm-5.3` high (gathering) | `glm-5.3` high | `glm-5.3` high | `glm-5.3` max |
 | deepseek | `deepseek-flash` default | `deepseek-flash` default | `deepseek-flash` default | `deepseek-flash` max |
@@ -67,9 +67,8 @@ security-review preference (above). In short:
   inheriting the session's.
 - Outside the strongest row, promotion is only for implementation, after
   two completed attempts on the same defect fail at the seat's pinned
-  tier, each recorded. Codex implementation may also start at
-  `gpt-6.2-astra` with `xhigh` effort when the controller records in the
-  brief why the task's difficulty warrants it (owner's decision,
+  tier, each recorded. Codex implementation starts at the strongest GPT
+  pin, `gpt-6.3-astra` at `xhigh` in fast mode (owner's decision,
   2026-12-11). See "Promotion" in `docs/workflow.md` §2.
 - DeepSeek runs off-peak only. Check `agy models` before pinning a Gemini
   id; ids change.
