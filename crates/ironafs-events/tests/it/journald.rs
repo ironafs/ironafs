@@ -6,7 +6,7 @@
 
 use ironafs_events::journald::JOURNALD_MAX_DATAGRAM;
 use ironafs_events::{
-    CapError, DataClass, Delivery, Dropped, EncodeError, Event, Policy, Reference, Role, catalogue,
+    CapError, DataClass, EncodeError, Event, EventError, Policy, Reference, Role, catalogue,
 };
 use ironafs_test_support::{Property, Source};
 
@@ -201,21 +201,11 @@ fn every_encoding_parses_names_well_and_stays_within_its_cap() {
                         }
                     }
                     Err(EncodeError::OverSizeLimit { stream, id }) => {
-                        assert_eq!((stream, id), (event.def().stream(), event.def().id()));
-                        // The replacement goes through the same encoder.
-                        let dropped = match stream {
-                            catalogue::Stream::Diagnostic => Dropped::Diagnostic { id },
-                            catalogue::Stream::Audit => Dropped::Audit { id, sequence: 1 },
-                        };
-                        let delivery = if event.is_direct() {
-                            Delivery::Direct
-                        } else {
-                            Delivery::Ordinary
-                        };
-                        let replacement =
-                            Event::over_size(dropped, Role::Daemon, delivery).unwrap();
-                        assert_eq!(replacement.is_direct(), event.is_direct());
-                        assert!(sink.encode(&replacement).is_ok());
+                        // A qualified cap carries every current catalogue
+                        // event, fitted where necessary, so a refusal is a
+                        // defect here (a refusal and its same-sink
+                        // replacement are in `it::fit`).
+                        panic!("a qualified cap refused {stream:?} event {id}");
                     }
                 }
             },
@@ -230,6 +220,35 @@ fn every_event_fits_the_full_journald_cap() {
             .unwrap();
         assert!(encoded.bytes().len() <= JOURNALD_MAX_DATAGRAM);
     });
+}
+
+#[test]
+fn the_public_role_restriction_is_the_one_build_enforces() {
+    for def in catalogue::ALL {
+        assert_eq!(def.set_by().is_some(), def.unset_template().is_some());
+    }
+    // `events.over_size` may be built by any role, and carries a sequence
+    // (naming an audit event) only from the daemon.
+    let def = &catalogue::EVENTS_OVER_SIZE;
+    let set_by = def.set_by().unwrap();
+    assert!(set_by.contains(Role::Daemon));
+    assert!(!set_by.contains(Role::Cli));
+    let audit_drop = |role| {
+        Event::builder(def, role)
+            .unwrap()
+            .with("stream", "audit")
+            .unwrap()
+            .with("event", 65_u64)
+            .unwrap()
+            .with("sequence", 1_u64)
+            .unwrap()
+            .build()
+    };
+    assert!(audit_drop(Role::Daemon).is_ok());
+    assert!(matches!(
+        audit_drop(Role::Cli),
+        Err(EventError::RoleNotAllowed { .. })
+    ));
 }
 
 #[test]

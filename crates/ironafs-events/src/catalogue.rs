@@ -473,6 +473,17 @@ impl EventDef {
         }
     }
 
+    /// The roles that may emit the event with its conditional fields set,
+    /// if it has a condition; `build` refuses any other role
+    /// (`docs/specs/events.md` §5.1, point 10).
+    #[must_use]
+    pub const fn set_by(&self) -> Option<Roles> {
+        match self.condition {
+            Some(condition) => Some(condition.set_by),
+            None => None,
+        }
+    }
+
     /// What the event means.
     #[must_use]
     pub const fn meaning(&self) -> &'static str {

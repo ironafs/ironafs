@@ -51,27 +51,28 @@ fn outputs(bytes: &[u8]) -> Vec<String> {
 }
 
 /// The first printable run of `input`, at least [`RUN_MIN`] bytes long,
-/// that `output` holds and none of `fixed` does. `fixed` is what IronAFS
-/// writes for text of the same length, so a run found there is IronAFS's
-/// own text (a field name, a template word), not a sign of a leak.
-fn surviving_run(input: &[u8], output: &[u8], fixed: &[String]) -> Option<String> {
+/// that `output` holds and `fixed` does not. `fixed` is what IronAFS writes
+/// in the same place for text of the same length, so a run found there is
+/// IronAFS's own text (a field name, a template word), not a sign of a
+/// leak. A run is exempt only in the output it is IronAFS's own text in.
+fn surviving_run(input: &[u8], output: &[u8], fixed: &str) -> Option<String> {
     let holds =
         |text: &[u8], window: &[u8]| text.windows(RUN_MIN).any(|candidate| candidate == window);
     input
         .split(|byte| !(0x20..=0x7e).contains(byte))
         .flat_map(|run| run.windows(RUN_MIN))
-        .find(|window| {
-            holds(output, window) && !fixed.iter().any(|text| holds(text.as_bytes(), window))
-        })
+        .find(|window| holds(output, window) && !holds(fixed.as_bytes(), window))
         .map(|window| String::from_utf8_lossy(window).into_owned())
 }
 
 #[track_caller]
 fn assert_no_run_survives(input: &[u8]) {
     let fixed = outputs(&vec![0; input.len()]);
-    for output in outputs(input) {
+    let outputs = outputs(input);
+    assert_eq!(outputs.len(), fixed.len());
+    for (output, fixed) in outputs.iter().zip(&fixed) {
         assert_eq!(
-            surviving_run(input, output.as_bytes(), &fixed),
+            surviving_run(input, output.as_bytes(), fixed),
             None,
             "in {output:?}"
         );
@@ -81,18 +82,28 @@ fn assert_no_run_survives(input: &[u8]) {
 #[test]
 fn a_planted_pass_through_is_found() {
     let input = b"token=s3cr3t /vicepa/u";
-    let fixed = outputs(&vec![0; input.len()]);
+    let fixed = "MESSAGE=volume 1 offline: [server text, length 22]";
     let mut output = b"MESSAGE=volume 1 offline: ".to_vec();
     output.extend_from_slice(input);
     assert_eq!(
-        surviving_run(input, &output, &fixed),
+        surviving_run(input, &output, fixed),
         Some(String::from("token=s3"))
+    );
+    // A run that is IronAFS's own text in another output is still found in
+    // an output where it is not: the exemption is per output.
+    let input = b"PRIORITY=4 xx";
+    let own = "PRIORITY=4\nMESSAGE=[server text, length 13]";
+    let other = "<4>ironafsd msg=\"[server text, length 13]\"";
+    assert_eq!(surviving_run(input, own.as_bytes(), own), None);
+    assert_eq!(
+        surviving_run(input, format!("{other} PRIORITY=4 xx").as_bytes(), other),
+        Some(String::from("PRIORITY"))
     );
     // An escaped copy keeps its printable runs, so it is found too.
     let input = b"a\n/vicepa/u";
-    let fixed = outputs(&vec![0; input.len()]);
+    let fixed = "msg=\"[server text, length 10]\"";
     assert_eq!(
-        surviving_run(input, b"msg=\"a\\x0a/vicepa/u\"", &fixed),
+        surviving_run(input, b"msg=\"a\\x0a/vicepa/u\"", fixed),
         Some(String::from("/vicepa/"))
     );
 }

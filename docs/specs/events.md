@@ -300,9 +300,10 @@ Section 9 shows where each is kept and which test fails if it is broken.
     template, which is the message when it leaves its fields unset and
     names none of them, and the roles that may emit the event with its
     fields set; `build` refuses any other role (`RoleNotAllowed`).
-    `EventDef::template` is the base template and
-    `EventDef::unset_template` the condition's; `Event::template` is the
-    one that event's message uses.
+    `EventDef::template` is the base template,
+    `EventDef::unset_template` the condition's and
+    `EventDef::set_by` its roles; `Event::template` is the one that
+    event's message uses.
     `events.over_size` has the condition `stream`, `diagnostic`,
     (`sequence`), set only by the daemon; `audit.gap` has `kind`,
     `possible-loss`, (`first`, `last`), set only by the daemon.
@@ -802,8 +803,10 @@ property tests over arbitrary bytes cover it.
    abstraction (rates 1 and 2, bursts 1 to 3, two subsystems and audit,
    time steps of 0 and of plus or minus half a second): 398,580
    sequences, within the sweep's bound of 1,000,000. The sweep prints
-   the count of each (event, outcome) pair and fails if one the
-   abstraction allows is never reached.
+   the count of each (bucket state, event kind, time step) combination
+   and fails unless exactly the reachable ones occur: an audit event
+   meets no bucket, and a diagnostic event meets each bucket state,
+   after each kind of time step.
 
 ### 10.6 Gaps
 
