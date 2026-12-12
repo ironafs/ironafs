@@ -107,7 +107,7 @@ aggregate was green. Hosted results for `cf596e63` are MISSING here.
 
 ## Consistency pass
 
-Commit: eeb03699a3f9fd7e145db9335e7861ffc00978c6
+Commit: 9bc945f1c2dada87eb979bb74172a249f5230e9b
 
 EXECUTED locally on 2026-12-12. `xtask reuse-report 998b6f9f..cf596e63`
 reproduced the saved report byte for byte. It lists 21 added and 5
@@ -230,3 +230,11 @@ workflow lint change, without conflicts. It touched the CI workflows,
 this change touches none of those files. The four reviewed files and the contracts the read
 checked are unchanged, so the whole-change read still covers the
 candidate. The consistency pass names the new merge commit.
+
+INSPECTED, third merge of `main`. The branch merged `main` again at
+`9bc945f1`, with target base `991ea2e8` (#123's squash merge), without
+conflicts. #123 added `ironafs-sim`, `ironafs-test-support` changes,
+`xtask` dependency and seam checks and its review record. Apart from the
+review index, this change touches none of those files, and the contracts
+the whole-change read checked are unchanged. The consistency pass names
+the new merge commit.
