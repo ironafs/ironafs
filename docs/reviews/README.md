@@ -135,6 +135,7 @@ the evidence that refutes it.
 | [2026-12-08-356-adr-0009](2026-12-08-356-adr-0009.md) | Issue #356: ADR 0009 design and security reviews, macOS probe and public evidence |
 | [2026-12-11-workflow-codex-implementer](2026-12-11-workflow-codex-implementer.md) | PR #363 makes codex the default implementer, updates the GPT and GLM pins, records the Mythos preference and aligns ADR 0002 |
 | [2026-11-21-m2a-33-events](2026-11-21-m2a-33-events.md) | PR #142 (issue #94, part 1) covers `ironafs-events`, its specification, the journald and syslog encoders and the server-text ruling through `c7f246d5` |
+| [2026-12-12-149-reuse-report-a](2026-12-12-149-reuse-report-a.md) | Issue #149, stage A: `cargo xtask reuse-report`, its self-test and historical fixtures, reviewed by GLM and DeepSeek through `84579bf5` |
 
 ADRs record their rounds in their own Review sections
 ([docs/adr/](../adr/README.md)). Companion reviews of probes or
@@ -169,4 +170,3 @@ record lists:
 Records are written from the lanes' output and redacted: no paths outside the
 repository, hostnames, cell names, keys or other projects. Raw transcripts are
 not published, because they can contain secrets and personal data.
-| [2026-12-12-149-reuse-report-a](2026-12-12-149-reuse-report-a.md) | Issue #149, stage A: `cargo xtask reuse-report`, its self-test and historical fixtures, reviewed by GLM and DeepSeek through `84579bf5` |
