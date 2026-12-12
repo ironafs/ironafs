@@ -229,30 +229,19 @@ fn check_packet<M: AsRef<[u8]>, P: AsRef<[u8]>>(
         verdict = "verified";
         Ok(inputs)
     })();
-    record_packet(
-        output,
-        verdict,
-        result.as_ref().ok().map(|inputs| inputs.closure),
-    )?;
+    record_packet(output, verdict, result.as_ref().ok())?;
     result
 }
 
 fn record_packet(
     output: &mut Evidence,
     verdict: &str,
-    closure: Option<inputs::Closure>,
+    packet: Option<&inputs::Inputs>,
 ) -> Checked<()> {
     input_note(output, "input_manifest_check", verdict)?;
-    let (status, digest) = closure.map_or_else(
+    let (status, digest) = packet.map_or_else(
         || ("not_checked", "not_checked".to_owned()),
-        |closure| {
-            (
-                closure.status,
-                closure
-                    .digest
-                    .map_or_else(|| "none".to_owned(), |d| d.to_string()),
-            )
-        },
+        inputs::Inputs::closure_record,
     );
     input_note(output, "closure_packet_status", status)?;
     input_note(output, "closure_packet_sha256", digest)
@@ -290,7 +279,10 @@ fn with_identity<R: Run, T>(
     let result = action(run, &mut state);
     let cleanup = state::teardown(run, dir, &state);
     let diagnostics = run.engine_diagnostics.take();
-    if (result.is_err() || cleanup.is_err())
+    // An exact absence can discharge ownership even though the engine
+    // command failed. Such a run cannot supply completed measurements.
+    let failed = diagnostics.as_ref().is_some_and(|trace| trace.failed);
+    if (result.is_err() || cleanup.is_err() || failed)
         && let Some(diagnostics) = diagnostics
     {
         for diagnostic in diagnostics.successful {
@@ -306,6 +298,9 @@ fn with_identity<R: Run, T>(
     )?;
     result.and_then(|value| {
         cleanup.map_err(|_| Refusal::Missing("identity cleanup"))?;
+        if failed {
+            return Err(Refusal::Missing("engine step"));
+        }
         Ok(value)
     })
 }
@@ -411,7 +406,7 @@ fn check_store(run: &mut Trace<impl Run>, venue: &Venue) -> Checked<()> {
     note(
         run,
         "engine_store_discriminator",
-        discriminator.map_or_else(|| "absent".to_owned(), |value| format!("present {value}")),
+        venue.store_discriminator(),
     )
 }
 
@@ -435,48 +430,14 @@ fn require_cold(run: &mut Trace<impl Run>, reference: &str) -> Checked<()> {
     }
     // Only the Docker no-image response for this reference is evidence
     // of absence. Other failures must not authorize a pull or removal.
-    let familiar = familiar_reference(reference);
-    let absent = std::str::from_utf8(&ran.stderr).is_ok_and(|stderr| {
-        let message = stderr.strip_suffix('\n').unwrap_or(stderr);
-        [
-            "Error response from daemon: No such image",
-            "Error: No such image",
-        ]
-        .into_iter()
-        .any(|prefix| {
-            message == prefix
-                || message
-                    .strip_prefix(prefix)
-                    .and_then(|tail| tail.strip_prefix(": "))
-                    .is_some_and(|name| name == reference || name == familiar)
+    if !matches!(ran.stdout.as_slice(), b"" | b"\n")
+        || !state::absence_message(&ran).is_some_and(|message| {
+            state::cold_absences(reference).any(|spelling| spelling == message)
         })
-    });
-    if ran.code != Some(1)
-        || ran.success
-        || !matches!(ran.stdout.as_slice(), b"" | b"\n")
-        || !absent
     {
         return Err(Refusal::Missing("cold image presence"));
     }
     note(run, "cold_presence", "absent")
-}
-
-fn familiar_reference(reference: &str) -> &str {
-    let Some(name) = reference.strip_prefix("docker.io/") else {
-        return reference;
-    };
-    let repository = name
-        .split_once('@')
-        .map_or(name, |(repository, _)| repository);
-    let Some((namespace, path)) = repository.split_once('/') else {
-        return reference;
-    };
-    if namespace.is_empty() || registry_like(namespace) || path.split('/').any(str::is_empty) {
-        return reference;
-    }
-    name.strip_prefix("library/")
-        .filter(|_| !path.contains('/'))
-        .unwrap_or(name)
 }
 
 fn verify_image<'a>(
@@ -489,7 +450,7 @@ fn verify_image<'a>(
 ) -> Checked<Option<VerifiedImage<'a>>> {
     check_store(run, venue)?;
     let platform = format!("linux/{}", image.arch.debian());
-    let reference = format!("{REPOSITORY}@sha256:{}", image.manifest);
+    let reference = image.reference();
     let id = match venue.id_mode {
         IdMode::Config => image.config_digest,
         IdMode::Manifest => image.manifest,
@@ -590,14 +551,10 @@ fn repository_name(repo: &str) -> bool {
     let Some((first, rest)) = repo.split_once('/') else {
         return repository_component(repo);
     };
-    if registry_like(first) {
+    if state::registry_like(first) {
         return registry(first) && rest.split('/').all(repository_component);
     }
     repo.split('/').all(repository_component)
-}
-
-fn registry_like(name: &str) -> bool {
-    name.contains(['.', ':']) || name == "localhost"
 }
 
 fn registry(authority: &str) -> bool {

@@ -166,7 +166,7 @@ fn failed_stream_keeps_engine_diagnostics_when_reader_refuses() {
         "stdout_bytes=17",
         "stderr_bytes=19",
         "stderr_lines=1",
-        "stderr=engine save failed",
+        "stderr=<nonempty>",
     ] {
         assert!(
             frame
@@ -176,6 +176,7 @@ fn failed_stream_keeps_engine_diagnostics_when_reader_refuses() {
         );
     }
     assert!(!frame.contains("truncated archive"));
+    assert!(!frame.contains("engine save failed"));
 }
 
 #[test]
@@ -201,7 +202,7 @@ fn diagnostics_separate_repeated_steps_and_withhold_secret_streams() {
     assert_eq!(result, Err(Refusal::Missing("stage status")));
     for expected in [
         "engine_1_stage_status_exit=Some(7)",
-        "engine_1_stage_status_stderr=public failure",
+        "engine_1_stage_status_stderr=<nonempty>",
         "engine_2_stage_status_exit=Some(8)",
         "engine_2_stage_status_stdout_bytes=withheld",
         "engine_2_stage_status_stderr_bytes=withheld",
@@ -213,6 +214,7 @@ fn diagnostics_separate_repeated_steps_and_withhold_secret_streams() {
             "missing {expected}"
         );
     }
+    assert!(!frame.contains("public failure"));
     assert!(!frame.contains("fixture private"));
 }
 
@@ -350,14 +352,14 @@ fn identity_preloaded_or_ambiguous_cold_never_takes_ownership() {
             ok(b"linux/amd64\n"),
             "preloaded image",
             "Some(0)",
-            "",
+            "<empty>",
         ),
         (
             "daemon-error",
             failed(1, b"context unavailable: no such image cache\n"),
             "cold image presence",
             "Some(1)",
-            "context unavailable: no such image cache",
+            "<nonempty>",
         ),
     ] {
         let mut run = store();
@@ -432,7 +434,8 @@ fn cold_presence_accepts_familiar_references_and_records_evidence() {
                 .lines()
                 .any(|line| line == "cold_presence_exit=Some(1)")
         );
-        let expected = format!("cold_presence_stderr={}", stderr.trim_end_matches('\n'));
+        let expected = "cold_presence_stderr=<nonempty>";
+        assert!(!frame.contains("No such image"));
         assert!(frame.lines().any(|line| line == expected), "{frame}");
     }
 }
@@ -585,7 +588,7 @@ fn cold_presence_refuses_non_exact_responses_and_records_evidence() {
         ),
     ] {
         let stderr = std::str::from_utf8(&response.stderr).unwrap();
-        let expected = format!("cold_presence_stderr={}", stderr.lines().next().unwrap());
+        let expected = "cold_presence_stderr=<nonempty>";
         let exit = format!("cold_presence_exit={:?}", response.code);
         let counts = [
             format!("cold_presence_stdout_bytes={}", response.stdout.len()),
@@ -609,33 +612,22 @@ fn cold_presence_refuses_non_exact_responses_and_records_evidence() {
 }
 
 #[test]
-fn cold_presence_bounds_and_escapes_stderr() {
+fn cold_presence_withholds_printable_and_invalid_stderr_on_refusal() {
     let reference = format!("docker.io/library/debian@sha256:{PLATFORM}");
-    let mut stderr = b"failed\t\r\x00\xff".to_vec();
+    let mut stderr = b"fixture-cold-canary\t\r\x00\xff".to_vec();
     stderr.extend(b"x".repeat(300));
     stderr.extend(b"\nlater stderr\n");
-    let (result, frame) = replay_cold_presence("cold-bounded", &reference, failed(1, &stderr));
+    let (result, frame) = replay_cold_presence("cold-classified", &reference, failed(1, &stderr));
     assert_eq!(result, Err(Refusal::Missing("cold image presence")));
-    let expected = format!(
-        r"cold_presence_stderr=failed\t\r\0\u{{fffd}}{}",
-        "x".repeat(236)
-    );
-    assert!(frame.lines().any(|line| line == expected), "{frame}");
+    for row in [
+        "cold_presence_stderr=<nonempty>".to_owned(),
+        format!("cold_presence_stderr_bytes={}", stderr.len()),
+        "cold_presence_stderr_lines=2".to_owned(),
+    ] {
+        assert!(frame.lines().any(|line| line == row), "{row}");
+    }
+    assert!(!frame.contains("fixture-cold-canary"));
     assert!(!frame.contains("later stderr"));
-
-    let prefix = "x".repeat(255);
-    let stderr = format!("{prefix}\r\nlater stderr\n");
-    let (result, frame) = replay_cold_presence(
-        "cold-bounded-escape",
-        &reference,
-        failed(1, stderr.as_bytes()),
-    );
-    assert_eq!(result, Err(Refusal::Missing("cold image presence")));
-    assert!(
-        frame
-            .lines()
-            .any(|line| line == format!("cold_presence_stderr={prefix}"))
-    );
 }
 
 #[test]

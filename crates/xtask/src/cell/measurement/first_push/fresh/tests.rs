@@ -335,6 +335,8 @@ pub(in crate::cell::measurement::first_push) enum ReplayFault {
     None,
     Base,
     Verifier,
+    Start,
+    ImageAbsent,
     VerifierConfig(bool),
     VerifierStdinOnce {
         running: bool,
@@ -394,6 +396,9 @@ pub(in crate::cell::measurement::first_push) fn approved_replay(
     }
     if fault == ReplayFault::IdentityCleanup {
         run.script("remove container", failed(1, b"fixture removal error"));
+    } else if fault == ReplayFault::ImageAbsent {
+        let message = format!("Error: No such image: debian@sha256:{platform}\n");
+        run.script("remove image", failed(1, message.as_bytes()));
     }
     let mut digests = BTreeMap::from([(config, image.config_digest), (manifest, image.manifest)]);
     if venue.save_only {
@@ -419,6 +424,7 @@ pub(in crate::cell::measurement::first_push) fn approved_replay(
                 );
                 Some((QUERY_STEP, ok(output.as_bytes())))
             }
+            ReplayFault::Start => Some((START, failed(7, b"fixture start error"))),
             ReplayFault::Verifier => Some((PRE, failed(1, b"fixture verifier error"))),
             ReplayFault::VerifierConfig(running) => {
                 let value = verifier_json(&id, running)

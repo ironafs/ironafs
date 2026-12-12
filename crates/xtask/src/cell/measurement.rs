@@ -138,6 +138,7 @@ struct Trace<R> {
 #[derive(Default)]
 struct EngineDiagnostics {
     sequence: usize,
+    failed: bool,
     successful: Vec<EngineDiagnostic>,
 }
 
@@ -147,19 +148,17 @@ struct EngineDiagnostic {
     stdout_bytes: Option<usize>,
     stderr_bytes: Option<usize>,
     stderr_lines: Option<usize>,
-    stderr: String,
+    stderr: &'static str,
     secret: bool,
 }
 
 impl EngineDiagnostic {
-    fn capture(
-        key: String,
-        step: &Step,
-        ran: Option<&Ran>,
-        streamed_bytes: Option<usize>,
-        sanitizer: &Sanitizer,
-    ) -> Self {
-        const STDERR_LIMIT: usize = 256;
+    const WITHHELD: &str = "<withheld>";
+    const UNAVAILABLE: &str = "<unavailable>";
+    const EMPTY: &str = "<empty>";
+    const NONEMPTY: &str = "<nonempty>";
+
+    fn capture(key: String, step: &Step, ran: Option<&Ran>, streamed_bytes: Option<usize>) -> Self {
         let public = ran.filter(|_| !step.secret);
         let stderr = public.map(|ran| ran.stderr.as_slice());
         Self {
@@ -172,16 +171,11 @@ impl EngineDiagnostic {
             },
             stderr_bytes: stderr.map(<[u8]>::len),
             stderr_lines: stderr.map(|bytes| bytes.split_inclusive(|byte| *byte == b'\n').count()),
-            stderr: if step.secret {
-                "<withheld>".to_owned()
-            } else if let Some(bytes) = stderr {
-                let first_line = bytes
-                    .split(|byte| *byte == b'\n')
-                    .next()
-                    .unwrap_or_default();
-                sanitizer.bounded_line(&String::from_utf8_lossy(first_line), STDERR_LIMIT)
-            } else {
-                "<unavailable>".to_owned()
+            stderr: match stderr {
+                _ if step.secret => Self::WITHHELD,
+                None => Self::UNAVAILABLE,
+                Some([]) => Self::EMPTY,
+                Some(_) => Self::NONEMPTY,
             },
             secret: step.secret,
         }
@@ -206,7 +200,7 @@ impl EngineDiagnostic {
         output.note(&format!("{key}_stdout_bytes"), count(self.stdout_bytes))?;
         output.note(&format!("{key}_stderr_bytes"), count(self.stderr_bytes))?;
         output.note(&format!("{key}_stderr_lines"), count(self.stderr_lines))?;
-        output.note_sanitized(&format!("{key}_stderr"), &self.stderr)
+        output.note_sanitized(&format!("{key}_stderr"), self.stderr)
     }
 }
 
@@ -281,18 +275,18 @@ impl<R> Trace<R> {
             return Ok(());
         };
         let ran = result.as_ref().ok();
-        let diagnostic =
-            EngineDiagnostic::capture(key, step, ran, streamed_bytes, &self.output.sanitizer);
+        let diagnostic = EngineDiagnostic::capture(key, step, ran, streamed_bytes);
         if let Some(trace) = &mut self.engine_diagnostics
             && fixed_key.is_none()
-            && ran.is_some_and(|ran| ran.success && ran.code == Some(0))
         {
-            // A check can refuse a join over several successful commands.
-            trace.successful.push(diagnostic);
-            Ok(())
-        } else {
-            diagnostic.record(&mut self.output)
+            if ran.is_some_and(|ran| ran.success && ran.code == Some(0)) {
+                // A check can refuse a join over several successful commands.
+                trace.successful.push(diagnostic);
+                return Ok(());
+            }
+            trace.failed = true;
         }
+        diagnostic.record(&mut self.output)
     }
 }
 

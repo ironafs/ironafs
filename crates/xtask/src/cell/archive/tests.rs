@@ -702,7 +702,10 @@ fn cold_pull_failing_before_the_reference_appears_is_torn_down() {
     run.script("inspect base image", no_such_image());
     run.script("pull image", failed(1, b"Error: network is unreachable\n"));
     // Nothing was pulled, so the engine reports the image already gone.
-    run.script("remove image", no_such_image());
+    run.script(
+        "remove image",
+        failed(1, format!("Error: No such image: {BASE}\n").as_bytes()),
+    );
 
     let definition = committed_definition();
     let prepared = prepare(
@@ -733,6 +736,39 @@ fn cold_pull_failing_before_the_reference_appears_is_torn_down() {
     assert_eq!(run.unused(), Vec::<&str>::new());
     assert!(!dir.root.exists());
     fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn cold_pull_failing_with_unnamed_removal_keeps_the_reference() {
+    let (target, dir) = keyed_run_dir("cold-unnamed");
+    let mut run = FakeRun::strict();
+    run.script("inspect base image", no_such_image());
+    run.script("pull image", failed(1, b"unreachable"));
+    run.script("remove image", no_such_image());
+
+    let (prepared, torn_down) = prepare_then_teardown_from_disk(&mut run, &dir);
+    assert_eq!(
+        prepared,
+        Err(Failure::Step {
+            name: "pull image",
+            code: Some(1),
+            detail: "unreachable".to_owned(),
+        })
+    );
+    assert_eq!(
+        torn_down,
+        Err(Failure::Teardown(vec![Failure::Step {
+            name: "remove image",
+            code: Some(1),
+            detail: "Error response from daemon: No such image".to_owned(),
+        }]))
+    );
+    assert_eq!(run.removals(), [os(&["rmi", BASE])]);
+    assert_eq!(
+        fs::read_to_string(dir.root.join("state.txt")).unwrap(),
+        format!("pulled {BASE}\n")
+    );
+    fs::remove_dir_all(target).unwrap();
 }
 
 #[test]

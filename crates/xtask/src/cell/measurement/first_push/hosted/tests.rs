@@ -87,63 +87,160 @@ fn hosted_measured_pair_is_published_only_after_all_following_checks() {
         } else {
             PUBLISHED_MANIFEST
         };
-        let root = crate::fixture::test_dir(&format!("hosted-pair-{label}")).unwrap();
-        let pin = hash(manifest.as_bytes());
-        let mut job = job(&root, pin);
-        job.venue = "ubuntu-26.04".to_owned();
-        let scratch = job.stage.join("measurement");
-        state::private_dir_builder().create(&scratch).unwrap();
-        let packet = || inputs::load(manifest.as_bytes(), pin, FIXTURE_PINS, |b| Ok(hash(b)));
-        let inputs = packet().unwrap();
-        let (venue, image) = inputs.select(&job.venue, Arch::Amd64).unwrap();
-        let (run, fake_hash) = approved_replay(venue, image, fault);
-        let capture = root.join(CAPTURE);
-        let (output, result, preserve) = run_packet(
-            output(&job, &capture),
-            &job,
-            &scratch,
-            &fake_hash,
-            || Ok(hash(b"abc")),
-            (Some(Arch::Amd64), || {
-                Ok((manifest.as_bytes(), FIXTURE_PINS))
-            }),
-            || Ok(run),
-        );
-        assert_eq!(
-            preserve,
-            fault == Fault::IdentityCleanup,
-            "{label}: {result:?}"
-        );
-        if preserve {
-            assert!(
-                RunDir::latest(&scratch)
-                    .unwrap()
-                    .unwrap()
-                    .root
-                    .join("state.txt")
-                    .is_file()
-            );
-        }
-        if label == "scratch" {
-            // Plant a filesystem failure at the cleanup seam.
-            fs::remove_dir_all(&scratch).unwrap();
-        }
-        let decision = finish(output, result, clean_scratch(&scratch, preserve));
-        assert_eq!(
-            decision,
-            Ok(expected),
-            "{label}: {}",
-            fs::read_to_string(&capture).unwrap()
-        );
-        let bytes = fs::read(capture).unwrap();
-        assert_hosted_pair_frame(label, &bytes, expected);
-        assert_eq!(
-            evidence::first_push::validate(&bytes, REV, &job.venue, pin, &job.paths(), packet),
-            Ok(expected),
-            "{label}"
-        );
-        fs::remove_dir_all(root).unwrap();
+        replay_pair(label, manifest, fault, expected);
     }
+}
+
+#[test]
+fn hosted_named_absence_discharges_ownership_but_refuses_completion() {
+    let frame = replay_pair(
+        "gone",
+        inputs::tests::PUBLISHED_MANIFEST,
+        Fault::ImageAbsent,
+        Decision::Inconclusive,
+    );
+    for row in [
+        "identity_cleanup=pass",
+        "scratch_cleanup=pass",
+        "identity_refusal=inconclusive engine step",
+        "first_push_result=refused",
+        "decision=inconclusive",
+        "engine_21_remove_image_exit=Some(1)",
+        "engine_21_remove_image_stderr=<nonempty>",
+    ] {
+        assert_eq!(
+            frame.lines().filter(|line| *line == row).count(),
+            1,
+            "{row}"
+        );
+    }
+    assert!(!frame.contains("base_export_hardlink="));
+    assert!(!frame.contains("No such image"));
+}
+
+#[test]
+fn hosted_inventory_redacted_by_job_paths_still_qualifies() {
+    let frame = replay_pair(
+        "redacted",
+        inputs::tests::PUBLISHED_MANIFEST,
+        Fault::None,
+        Decision::Qualify,
+    );
+    assert!(
+        frame
+            .lines()
+            .any(|line| line == "base_keyring=etc<private-workspace> directory")
+    );
+    assert!(!frame.contains("/apt/keyrings"));
+}
+
+#[test]
+fn hosted_start_and_inspect_and_removal_withhold_engine_text() {
+    for (label, fault, key, code, canary) in [
+        (
+            "start",
+            Fault::Start,
+            "engine_14_start_base_verifier",
+            7,
+            "fixture start error",
+        ),
+        (
+            "inspect",
+            Fault::Verifier,
+            "engine_13_inspect_stopped_base_verifier",
+            1,
+            "fixture verifier error",
+        ),
+        (
+            "removal",
+            Fault::IdentityCleanup,
+            "engine_19_remove_container",
+            1,
+            "fixture removal error",
+        ),
+    ] {
+        let frame = replay_pair(
+            label,
+            inputs::tests::PUBLISHED_MANIFEST,
+            fault,
+            Decision::Inconclusive,
+        );
+        assert_public_failure(&frame, key, code, 0, canary.len(), 1);
+        assert!(!frame.contains(canary));
+    }
+}
+
+#[track_caller]
+fn replay_pair(label: &str, manifest: &str, fault: Fault, expected: Decision) -> String {
+    let root = crate::fixture::test_dir(&format!("hosted-pair-{label}")).unwrap();
+    let pin = hash(manifest.as_bytes());
+    let mut job = job(&root, pin);
+    job.venue = "ubuntu-26.04".to_owned();
+    if label == "redacted" {
+        job.root = Path::new("/apt/keyrings");
+    }
+    let scratch = job.stage.join("measurement");
+    state::private_dir_builder().create(&scratch).unwrap();
+    let packet = || inputs::load(manifest.as_bytes(), pin, FIXTURE_PINS, |b| Ok(hash(b)));
+    let inputs = packet().unwrap();
+    let (venue, image) = inputs.select(&job.venue, Arch::Amd64).unwrap();
+    let (run, fake_hash) = approved_replay(venue, image, fault);
+    let capture = root.join(CAPTURE);
+    let (output, result, preserve) = run_packet(
+        output(&job, &capture),
+        &job,
+        &scratch,
+        &fake_hash,
+        || Ok(hash(b"abc")),
+        (Some(Arch::Amd64), || {
+            Ok((manifest.as_bytes(), FIXTURE_PINS))
+        }),
+        || Ok(run),
+    );
+    assert_eq!(
+        preserve,
+        fault == Fault::IdentityCleanup,
+        "{label}: {result:?}"
+    );
+    if preserve {
+        assert!(
+            RunDir::latest(&scratch)
+                .unwrap()
+                .unwrap()
+                .root
+                .join("state.txt")
+                .is_file()
+        );
+    }
+    if label == "gone" {
+        assert_eq!(
+            result.as_ref().err(),
+            Some(&Refusal::Missing("engine step"))
+        );
+        assert_eq!(RunDir::latest(&scratch).unwrap(), None);
+    }
+    if label == "scratch" {
+        // Plant a filesystem failure at the cleanup seam.
+        fs::remove_dir_all(&scratch).unwrap();
+    }
+    let decision = finish(output, result, clean_scratch(&scratch, preserve));
+    assert_eq!(decision, Ok(expected), "{label}");
+    let frame = fs::read_to_string(capture).unwrap();
+    assert_hosted_pair_frame(label, &frame, expected);
+    assert_eq!(
+        evidence::first_push::validate(
+            frame.as_bytes(),
+            REV,
+            &job.venue,
+            pin,
+            &job.paths(),
+            packet
+        ),
+        Ok(expected),
+        "{label}"
+    );
+    fs::remove_dir_all(root).unwrap();
+    frame
 }
 
 fn stdin_once_replay_faults() -> [(&'static str, Fault); 6] {
@@ -173,8 +270,7 @@ fn stdin_once_replay_faults() -> [(&'static str, Fault); 6] {
 }
 
 #[track_caller]
-fn assert_hosted_pair_frame(label: &str, bytes: &[u8], decision: Decision) {
-    let frame = std::str::from_utf8(bytes).unwrap();
+fn assert_hosted_pair_frame(label: &str, frame: &str, decision: Decision) {
     let (expected_config, expected_classification) = match label {
         "stopped-config" => (Some("stopped User"), None),
         "running-config" => (Some("running User"), None),
@@ -267,11 +363,7 @@ fn assert_secret_exec(frame: &str, key: &str, exit: i32) {
 }
 
 fn public_inputs() -> (Vec<u8>, Vec<u8>) {
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .unwrap();
-    read_inputs(checkout).unwrap()
+    read_inputs(checkout_root().unwrap()).unwrap()
 }
 
 #[test]
@@ -626,20 +718,36 @@ fn hosted_save_only_replay_cleans_scratch_and_finishes_inconclusive() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[track_caller]
+fn assert_public_failure(
+    frame: &str,
+    key: &str,
+    exit: i32,
+    stdout: usize,
+    stderr: usize,
+    lines: usize,
+) {
+    for row in [
+        format!("{key}_exit=Some({exit})"),
+        format!("{key}_stdout_bytes={stdout}"),
+        format!("{key}_stderr_bytes={stderr}"),
+        format!("{key}_stderr_lines={lines}"),
+        format!("{key}_stderr=<nonempty>"),
+    ] {
+        assert_eq!(
+            frame.lines().filter(|line| *line == row).count(),
+            1,
+            "{row}"
+        );
+    }
+}
+
 #[test]
-fn hosted_engine_failure_records_bounded_sanitized_evidence() {
+fn hosted_engine_failure_records_classifications_and_counts_only() {
     let root = crate::fixture::test_dir("first-push-engine-diagnostic").unwrap();
     let job = job(&root, Digest::parse_hex(EXPECTED).unwrap());
     put_inputs(&root, FIXTURE.as_bytes(), FIXTURE_PINS);
-    let prefix = "x".repeat(236);
-    assert!(prefix.len() + job.stage.as_os_str().len() > 256);
-    let diagnostic = format!(
-        "{prefix}{}\r{}\ndecision=qualify\n",
-        job.stage.display(),
-        "x".repeat(256)
-    );
-    let expected = format!(r"{prefix}<private-target>\rxx");
-    assert_eq!(expected.len(), 256);
+    let diagnostic = b"fixture-pull-canary\ndecision=qualify\n";
     let capture = root.join(CAPTURE);
     let (output, result, preserve) = run_packet(
         output(&job, &capture),
@@ -653,10 +761,12 @@ fn hosted_engine_failure_records_bounded_sanitized_evidence() {
 
             let mut run = super::super::tests::store();
             run.script("check cold presence", no_such_image());
-            let mut response = failed(7, diagnostic.as_bytes());
+            let mut response = failed(7, diagnostic);
             response.stdout = b"private fixture stdout".to_vec();
             run.script("pull image", response);
-            run.script_ok(&["remove image"]);
+            let mut removal = crate::cell::runtime::tests::ok(b"");
+            removal.stderr = b"fixture-deferred-canary".to_vec();
+            run.script("remove image", removal);
             Ok(run)
         },
     );
@@ -665,23 +775,15 @@ fn hosted_engine_failure_records_bounded_sanitized_evidence() {
     assert_eq!(finish(output, result, "pass"), Ok(Decision::Inconclusive));
     let bytes = fs::read(capture).unwrap();
     let frame = std::str::from_utf8(&bytes).unwrap();
-    for record in [
-        "exit=Some(7)".to_owned(),
-        "stdout_bytes=22".to_owned(),
-        format!("stderr_bytes={}", diagnostic.len()),
-        "stderr_lines=2".to_owned(),
-        format!("stderr={expected}"),
-    ] {
-        assert!(
-            frame
-                .lines()
-                .any(|line| line == format!("engine_4_pull_image_{record}")),
-            "missing {record}"
-        );
-    }
+    assert_public_failure(frame, "engine_4_pull_image", 7, 22, diagnostic.len(), 2);
     assert!(frame.contains("\nengine_1_check_engine_versions_exit=Some(0)\n"));
     assert!(frame.contains("\nengine_2_check_engine_store_exit=Some(0)\n"));
-    assert!(frame.contains(r"<private-target>\r"));
+    assert!(frame.contains("\nengine_5_remove_image_exit=Some(0)\n"));
+    assert!(frame.contains("\nengine_5_remove_image_stderr=<nonempty>\n"));
+    assert!(frame.contains("\nengine_5_remove_image_stderr_bytes=23\n"));
+    assert!(!frame.contains("fixture-deferred-canary"));
+    assert!(!frame.contains("fixture-pull-canary"));
+    assert!(!frame.contains("No such image"));
     assert!(!frame.contains("private fixture stdout"));
     assert!(!frame.contains("decision=qualify"));
     assert_eq!(check_capture(&job, &bytes), Ok(Decision::Inconclusive));
@@ -722,7 +824,7 @@ fn hosted_engine_success_records_evidence_when_its_output_is_refused() {
         "stdout_bytes=12",
         "stderr_bytes=0",
         "stderr_lines=0",
-        "stderr=",
+        "stderr=<empty>",
     ] {
         assert!(
             frame

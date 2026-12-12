@@ -7,8 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::cell::definition::Digest;
+use crate::cell::measurement::EngineDiagnostic;
 use crate::cell::measurement::first_push::{REPOSITORY, inputs};
 use crate::cell::measurement::readback::Rows;
+use crate::cell::state;
 use inputs::base;
 
 #[cfg(test)]
@@ -95,36 +97,23 @@ pub(in crate::cell::measurement) fn validate(
         return Err("frame input identity");
     }
     let input = record(&frame, "input_manifest_check")?;
-    let closure = record(&frame, "closure_packet_status")?;
-    let digest = record(&frame, "closure_packet_sha256")?;
-    match (input, closure, digest) {
-        ("verified", "pending", "none")
-        | ("unavailable" | "mismatch" | "invalid" | "not_checked", "not_checked", "not_checked") => {
-        }
-        ("verified", "pending" | "ready", digest) if Digest::parse_hex(digest).is_some() => {}
-        _ => return Err("frame packet status"),
-    }
-    match (
-        record(&frame, "decision")?,
-        record(&frame, "first_push_result")?,
-    ) {
-        (decision @ ("qualify" | "inconclusive"), mode @ ("base" | "save_only"))
-            if input == "verified" =>
-        {
+    let packet = verified_packet(&frame, input, expected, load)?;
+    let decision = record(&frame, "decision")?;
+    let result = record(&frame, "first_push_result")?;
+    match (decision, result) {
+        (decision @ ("qualify" | "inconclusive"), mode @ ("base" | "save_only")) => {
+            let packet = packet.as_ref().ok_or("frame decision")?;
             if (decision, mode) != ("qualify", "base")
                 && (decision, mode) != ("inconclusive", "save_only")
             {
                 return Err("frame decision");
             }
-            let packet = load()?;
-            if packet.digest != expected {
-                return Err("publication manifest pin");
-            }
             let (selected, image) = packet.select(venue, arch)?;
             if selected.save_only != (mode == "save_only") {
                 return Err("frame venue mode");
             }
-            complete_identity(&frame, &packet, selected, image)?;
+            complete_identity(&frame, packet, selected, image, paths)?;
+            engine_diagnostics(&frame, Some(image))?;
             let measured = packet.export_hardlinks(selected) == inputs::Hardlinks::MeasuredPerlPair;
             observation(&frame, measured)?;
             if records(&frame, VERIFIER_CONFIG_MISMATCH_KEY)
@@ -140,15 +129,21 @@ pub(in crate::cell::measurement) fn validate(
                 }
                 Ok(Decision::Inconclusive)
             } else {
-                complete_base(&frame, &image.base)?;
+                complete_base(&frame, &image.base, paths)?;
                 Ok(Decision::Qualify)
             }
         }
         ("reject" | "inconclusive", "refused") => {
+            engine_diagnostics(&frame, None)?;
             observation(&frame, false)?;
-            let decision = record(&frame, "decision")?;
             let refusal = record(&frame, "identity_refusal")?;
-            verifier_diagnostic(&frame, input, decision, refusal)?;
+            if verifier_diagnostic(&frame, input, decision, refusal)? {
+                let packet = packet.as_ref().ok_or("base verifier diagnostic")?;
+                let (selected, _) = packet.select(venue, arch)?;
+                if selected.save_only {
+                    return Err("frame venue mode");
+                }
+            }
             if let Some(reason) = refusal
                 .strip_prefix(decision)
                 .and_then(|s| s.strip_prefix(' '))
@@ -167,6 +162,122 @@ pub(in crate::cell::measurement) fn validate(
     }
 }
 
+/// A verified verdict commits even a refusal to the pinned packet.
+/// Early input failures carry no closure evidence and need no loader.
+fn verified_packet(
+    frame: &[&str],
+    input: &str,
+    expected: Digest,
+    load: impl FnOnce() -> Result<inputs::Inputs, &'static str>,
+) -> Result<Option<inputs::Inputs>, &'static str> {
+    let closure = record(frame, "closure_packet_status")?;
+    let digest = record(frame, "closure_packet_sha256")?;
+    match (input, closure, digest) {
+        ("verified", _, _) => {
+            let packet = load()?;
+            if packet.digest != expected {
+                return Err("publication manifest pin");
+            }
+            let (status, sha256) = packet.closure_record();
+            if closure != status || digest != sha256 {
+                return Err("frame packet status");
+            }
+            Ok(Some(packet))
+        }
+        ("unavailable" | "mismatch" | "invalid" | "not_checked", "not_checked", "not_checked") => {
+            Ok(None)
+        }
+        _ => Err("frame packet status"),
+    }
+}
+
+const DIAGNOSTIC_ERROR: &str = "engine diagnostic";
+
+/// Recognise the reserved namespace even when the sequence would overflow.
+fn numbered_step(key: &str) -> Option<&str> {
+    let (sequence, step) = key.strip_prefix("engine_")?.split_once('_')?;
+    (!sequence.is_empty() && sequence.bytes().all(|b| b.is_ascii_digit())).then_some(step)
+}
+
+fn engine_diagnostics(
+    frame: &[&str],
+    completed: Option<&inputs::Image>,
+) -> Result<(), &'static str> {
+    if let Some(image) = completed {
+        complete_cold(frame, image)?;
+    }
+    for line in frame {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let numbered = numbered_step(key);
+        let name = match numbered {
+            Some(_) if completed.is_some() => return Err(DIAGNOSTIC_ERROR),
+            Some(step) => step,
+            None if key.starts_with("cold_presence_") => key,
+            None => continue,
+        };
+        let (step, valid) = if let Some(step) = name.strip_suffix("_exit") {
+            let canonical = value
+                .strip_prefix("Some(")
+                .and_then(|s| s.strip_suffix(')'))
+                .is_some_and(|s| s.parse::<i32>().is_ok_and(|n| n.to_string() == s));
+            (step, value == "None" || canonical)
+        } else if let Some(step) = name.strip_suffix("_stderr") {
+            // Completed cold stderr is bound to the selected image by complete_cold.
+            (
+                step,
+                completed.is_some()
+                    || matches!(
+                        value,
+                        EngineDiagnostic::WITHHELD
+                            | EngineDiagnostic::UNAVAILABLE
+                            | EngineDiagnostic::EMPTY
+                            | EngineDiagnostic::NONEMPTY
+                    ),
+            )
+        } else {
+            let step = ["_stdout_bytes", "_stderr_bytes", "_stderr_lines"]
+                .into_iter()
+                .find_map(|suffix| name.strip_suffix(suffix))
+                .ok_or(DIAGNOSTIC_ERROR)?;
+            let count = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+            (step, count || matches!(value, "withheld" | "unavailable"))
+        };
+        let valid_step = if numbered.is_some() {
+            !step.is_empty()
+        } else {
+            step == "cold_presence"
+        };
+        if !valid_step || !valid {
+            return Err(DIAGNOSTIC_ERROR);
+        }
+    }
+    Ok(())
+}
+
+fn complete_cold(frame: &[&str], image: &inputs::Image) -> Result<(), &'static str> {
+    let exit = record(frame, "cold_presence_exit")?;
+    let stdout = record(frame, "cold_presence_stdout_bytes")?;
+    let lines = record(frame, "cold_presence_stderr_lines")?;
+    let stderr = record(frame, "cold_presence_stderr")?;
+    let bytes = record(frame, "cold_presence_stderr_bytes")?
+        .parse::<usize>()
+        .map_err(|_| DIAGNOSTIC_ERROR)?;
+    if exit != "Some(1)" || !matches!(stdout, "0" | "1") || lines != "1" {
+        return Err(DIAGNOSTIC_ERROR);
+    }
+    // An archived preview must account for its own bytes, including
+    // the optional terminal LF. A classification can match any spelling.
+    if !state::cold_absences(&image.reference()).any(|spelling| {
+        (stderr == EngineDiagnostic::NONEMPTY || stderr == spelling)
+            && (bytes == spelling.len() || spelling.len().checked_add(1) == Some(bytes))
+    }) {
+        return Err(DIAGNOSTIC_ERROR);
+    }
+    Ok(())
+}
+
 fn observation(frame: &[&str], measured: bool) -> Result<(), &'static str> {
     let mut values = records(frame, HARDLINK_KEY);
     match (measured, values.next(), values.next()) {
@@ -175,19 +286,20 @@ fn observation(frame: &[&str], measured: bool) -> Result<(), &'static str> {
     }
 }
 
+/// Returns true only for a validated configuration refusal requiring a base venue.
 fn verifier_diagnostic(
     frame: &[&str],
     input: &str,
     decision: &str,
     refusal: &str,
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     let mut classifications = records(frame, STDIN_ONCE_KEY);
     let mut mismatches = records(frame, VERIFIER_CONFIG_MISMATCH_KEY);
     let diagnostic_error = "base verifier diagnostic";
     let configuration_refusal = refusal == "reject verifier configuration";
     let Some(mismatch) = mismatches.next() else {
         return if !configuration_refusal && classifications.next().is_none() {
-            Ok(())
+            Ok(false)
         } else {
             Err(diagnostic_error)
         };
@@ -220,7 +332,7 @@ fn verifier_diagnostic(
             true,
             Some(STDIN_ONCE_FALSE | STDIN_ONCE_ABSENT | STDIN_ONCE_NULL | STDIN_ONCE_OTHER_TYPE),
             None,
-        ) => Ok(()),
+        ) => Ok(true),
         _ => Err(diagnostic_error),
     }
 }
@@ -230,6 +342,7 @@ fn complete_identity(
     packet: &inputs::Inputs,
     venue: &inputs::Venue,
     image: &inputs::Image,
+    paths: &Sanitizer,
 ) -> Result<(), &'static str> {
     if frame
         .iter()
@@ -267,20 +380,15 @@ fn complete_identity(
         ("client_version", venue.client.as_str()),
         ("server_version", venue.server.as_str()),
         ("engine_driver", venue.driver.as_str()),
+        ("engine_store_discriminator", &venue.store_discriminator()),
+        (
+            "identity_platform",
+            &format!("linux/{}", image.arch.debian()),
+        ),
     ] {
-        if record(frame, key)? != value {
+        if record(frame, key)? != paths.single_line(value) {
             return Err("identity evidence");
         }
-    }
-    let discriminator = record(frame, "engine_store_discriminator")?;
-    let store = match venue.discriminator.as_deref() {
-        Some(value) => discriminator.strip_prefix("present ") == Some(value),
-        None => discriminator == "absent",
-    };
-    if !store
-        || record(frame, "identity_platform")?.strip_prefix("linux/") != Some(image.arch.debian())
-    {
-        return Err("identity evidence");
     }
     complete_image(frame, packet, venue, image)
 }
@@ -329,7 +437,7 @@ fn image_id(value: &str) -> Option<Digest> {
     Digest::parse_hex(value.strip_prefix("sha256:")?)
 }
 
-fn complete_base(frame: &[&str], base: &base::Base) -> Result<(), &'static str> {
+fn complete_base(frame: &[&str], base: &base::Base, paths: &Sanitizer) -> Result<(), &'static str> {
     for (key, value) in [
         ("image_launch", "verified_stopped"),
         ("base_export", "verified"),
@@ -346,23 +454,29 @@ fn complete_base(frame: &[&str], base: &base::Base) -> Result<(), &'static str> 
     }
     let digest = base.status.digest.ok_or("base evidence")?;
     if base.incomplete
-        || record(frame, "base_status")? != format!("{} bytes {digest}", base.status.bytes)
-        || record(frame, "base_pending")? != format!("verified {} paths", base.pending.len())
+        || record(frame, "base_status")?
+            != paths.single_line(&format!("{} bytes {digest}", base.status.bytes))
+        || record(frame, "base_pending")?
+            != paths.single_line(&format!("verified {} paths", base.pending.len()))
     {
         return Err("base evidence");
     }
     for (key, mut expected) in base_inventory(&base.tools, &base.keyrings, &base.rows) {
         let mut observed: Vec<_> = records(frame, key).collect();
+        for value in &mut expected {
+            *value = paths.single_line(value);
+        }
         expected.sort_unstable();
         observed.sort_unstable();
-        if observed != expected {
+        // Distinct inventory identities must remain distinguishable after redaction.
+        if observed != expected || !expected.is_sorted_by(|a, b| a < b) {
             return Err("base evidence");
         }
     }
     Ok(())
 }
 
-/// The published spelling of the base identities, shared by measurement and validation.
+/// Base identities before publication sanitization, shared by measurement and validation.
 pub(in crate::cell::measurement) fn base_inventory(
     tools: &BTreeMap<&str, base::Tool>,
     keyrings: &base::Inventory,

@@ -59,6 +59,14 @@ fn check_at(bytes: &[u8], venue: &str, manifest: &str) -> Result<Decision, &'sta
     })
 }
 
+fn check_rows(body: &[String], venue: &str) -> Result<Decision, &'static str> {
+    check_at(
+        frame(body, REVISION, venue).as_bytes(),
+        venue,
+        &global_manifest(),
+    )
+}
+
 fn check_base(bytes: &[u8]) -> Result<Decision, &'static str> {
     check_at(bytes, BASE_VENUE, &global_manifest())
 }
@@ -70,16 +78,19 @@ fn refusal_cannot_publish_hardlink_observation() {
     assert!(check(frame(&body, REVISION, VENUE).as_bytes()).is_err());
 }
 
-#[test]
-fn verifier_diagnostics_cannot_publish_on_base_or_save_only() {
-    let base = qualifying_base(BASE_VENUE, Arch::Amd64);
-    let mut save_only = identity(VENUE, Arch::Amd64);
-    change(&mut save_only, "first_push_result", "save_only");
-    save_only.extend(["image_launch=save_only", "decision=inconclusive"].map(str::to_owned));
-    for (venue, body, expected) in [
+fn completed() -> [(&'static str, Vec<String>, Decision); 2] {
+    let packet = load(&global_manifest(), expected()).unwrap();
+    let base = qualifying_base_for(BASE_VENUE, Arch::Amd64, &packet);
+    let save_only = save_only_for(VENUE, Arch::Amd64, &packet);
+    [
         (BASE_VENUE, base, Decision::Qualify),
         (VENUE, save_only, Decision::Inconclusive),
-    ] {
+    ]
+}
+
+#[test]
+fn verifier_diagnostics_cannot_publish_on_base_or_save_only() {
+    for (venue, body, expected) in completed() {
         let check = |body: &[String]| {
             check_at(
                 frame(body, REVISION, venue).as_bytes(),
@@ -532,14 +543,24 @@ fn publication_checks_packet_status_and_disposition() {
         change(&mut body, "closure_packet_status", "not_checked");
         change(&mut body, "closure_packet_sha256", "not_checked");
         assert_eq!(
-            check(frame(&body, REVISION, VENUE).as_bytes()),
+            validate(
+                frame(&body, REVISION, VENUE).as_bytes(),
+                REVISION,
+                VENUE,
+                expected(),
+                &Sanitizer::default(),
+                || panic!("early {verdict} read inputs")
+            ),
             Ok(Decision::Inconclusive)
         );
     }
 }
 
-fn identity(venue: &str, arch: Arch) -> Vec<String> {
-    identity_for(venue, arch, &load(&global_manifest(), expected()).unwrap())
+fn save_only_for(venue: &str, arch: Arch, packet: &inputs::Inputs) -> Vec<String> {
+    let mut body = identity_for(venue, arch, packet);
+    change(&mut body, "first_push_result", "save_only");
+    body.extend(["image_launch=save_only", "decision=inconclusive"].map(str::to_owned));
+    body
 }
 
 fn identity_for(venue: &str, arch: Arch, packet: &inputs::Inputs) -> Vec<String> {
@@ -572,6 +593,11 @@ fn identity_for(venue: &str, arch: Arch, packet: &inputs::Inputs) -> Vec<String>
             "engine_store_discriminator=absent",
             "identity_platform=linux/amd64",
             "cold_presence=absent",
+            "cold_presence_exit=Some(1)",
+            "cold_presence_stdout_bytes=0",
+            "cold_presence_stderr_bytes=20",
+            "cold_presence_stderr_lines=1",
+            "cold_presence_stderr=<nonempty>",
             "host_sha256_known_bytes=pass",
             "host_sha256_changed_byte=pass",
             "host_sha256_inherited_environment=pass",
@@ -851,9 +877,8 @@ fn qualification_requires_every_identity_and_base_record() {
 
 #[test]
 fn save_only_cannot_be_published_as_a_qualified_job() {
-    let mut body = identity(VENUE, Arch::Amd64);
-    change(&mut body, "first_push_result", "save_only");
-    body.extend(["image_launch=save_only", "decision=inconclusive"].map(str::to_owned));
+    let packet = load(&global_manifest(), expected()).unwrap();
+    let mut body = save_only_for(VENUE, Arch::Amd64, &packet);
     assert_eq!(
         check(frame(&body, REVISION, VENUE).as_bytes()),
         Ok(Decision::Inconclusive)
@@ -924,18 +949,10 @@ fn publication_binds_the_observation_to_both_native_base_rows() {
 #[test]
 fn publication_checks_approved_identity_on_base_and_save_only() {
     let global = global_manifest();
-    for (venue, mut body) in [
-        (BASE_VENUE, qualifying_base(BASE_VENUE, Arch::Amd64)),
-        (VENUE, {
-            let mut rows = identity(VENUE, Arch::Amd64);
-            change(&mut rows, "first_push_result", "save_only");
-            rows.extend(["image_launch=save_only", "decision=inconclusive"].map(str::to_owned));
-            rows
-        }),
-    ] {
+    for (venue, mut body, expected) in completed() {
         let check =
             |body: &[String]| check_at(frame(body, REVISION, venue).as_bytes(), venue, &global);
-        assert!(check(&body).is_ok());
+        assert_eq!(check(&body), Ok(expected));
         for (key, wrong) in [
             ("client_version", "29.4.3".to_owned()),
             ("server_version", "29.4.3".to_owned()),
@@ -999,6 +1016,418 @@ fn publication_checks_approved_identity_on_base_and_save_only() {
             change(&mut body, "decision", "qualify");
             change(&mut body, "first_push_result", "base");
             assert_eq!(check(&body), Err("frame venue mode"));
+        }
+    }
+}
+
+#[test]
+fn verified_results_bind_both_closure_fields_to_the_loaded_packet() {
+    let digest = hash(b"closure").to_string();
+    let other = hash(b"other closure").to_string();
+    for (venue, body, decision) in
+        completed()
+            .into_iter()
+            .chain([(VENUE, records(), Decision::Inconclusive)])
+    {
+        for (status, alternate) in [("pending", "ready"), ("ready", "pending")] {
+            let manifest = global_manifest().replace(
+                "\"status\": \"pending\",\n    \"sha256\": null",
+                &format!("\"status\": \"{status}\",\n    \"sha256\": \"{digest}\""),
+            );
+            let mut exact = body.clone();
+            change(
+                &mut exact,
+                "input_manifest_sha256",
+                &hash(manifest.as_bytes()).to_string(),
+            );
+            change(&mut exact, "closure_packet_status", status);
+            change(&mut exact, "closure_packet_sha256", &digest);
+            let check = |rows: &[String]| {
+                check_at(frame(rows, REVISION, venue).as_bytes(), venue, &manifest)
+            };
+            assert_eq!(check(&exact), Ok(decision), "{venue}: {status}");
+            for (key, value) in [
+                ("closure_packet_status", alternate),
+                ("closure_packet_sha256", &other),
+            ] {
+                let mut changed = exact.clone();
+                change(&mut changed, key, value);
+                assert_eq!(
+                    check(&changed),
+                    Err("frame packet status"),
+                    "{venue}: {decision:?} {key}"
+                );
+            }
+        }
+        let mut changed = body.clone();
+        change(&mut changed, "closure_packet_sha256", &digest);
+        assert_eq!(check_rows(&changed, venue), Err("frame packet status"));
+    }
+}
+
+#[test]
+fn verified_refusal_propagates_input_errors_and_checks_the_pin() {
+    let bytes = frame(&records(), REVISION, VENUE);
+    let paths = Sanitizer::default();
+    for error in [
+        "publication input files",
+        "publication host hash",
+        "manifest digest",
+        "pins digest",
+    ] {
+        assert_eq!(
+            validate(
+                bytes.as_bytes(),
+                REVISION,
+                VENUE,
+                expected(),
+                &paths,
+                || Err(error)
+            ),
+            Err(error)
+        );
+    }
+    assert_eq!(
+        validate(
+            bytes.as_bytes(),
+            REVISION,
+            VENUE,
+            expected(),
+            &paths,
+            || { load(PUBLISHED_MANIFEST, hash(PUBLISHED_MANIFEST.as_bytes())) }
+        ),
+        Err("publication manifest pin")
+    );
+}
+
+#[test]
+fn verifier_refusals_require_a_selected_base_venue() {
+    let manifest = inputs::tests::MANIFEST;
+    let (head, selector) = manifest.split_once(r#""client_version":"28.0.4""#).unwrap();
+    let (_, tail) = selector
+        .split_once(r#""saved_descriptor_digest":null"#)
+        .unwrap();
+    let pending = format!(
+        r#"{head}"client_version":"MISSING","server_version":"MISSING","driver":"MISSING","driver_status":"MISSING","id_mode":"MISSING","save_form":"oci-single-with-docker-manifest-ustar","descriptor_platform":"MISSING","repository_rule":"debian-docker-hub-v5","mode":"MISSING","saved_descriptor_digest":"MISSING"{tail}"#
+    );
+    for row in [
+        "base_verifier_config_mismatch=stopped User",
+        "base_verifier_config_mismatch=running User",
+    ] {
+        let mut body = verifier_refusal(&["identity_refusal=reject verifier configuration", row]);
+        assert_eq!(
+            check_base(frame(&body, REVISION, BASE_VENUE).as_bytes()),
+            Ok(Decision::Reject)
+        );
+        let bytes = frame(&body, REVISION, VENUE);
+        assert_eq!(check(bytes.as_bytes()), Err("frame venue mode"), "{row}");
+        assert_eq!(
+            validate(
+                bytes.as_bytes(),
+                REVISION,
+                VENUE,
+                expected(),
+                &Sanitizer::default(),
+                || { load(PUBLISHED_MANIFEST, hash(PUBLISHED_MANIFEST.as_bytes())) }
+            ),
+            Err("publication manifest pin")
+        );
+        change(
+            &mut body,
+            "input_manifest_sha256",
+            &hash(pending.as_bytes()).to_string(),
+        );
+        assert_eq!(
+            check_at(frame(&body, REVISION, VENUE).as_bytes(), VENUE, &pending),
+            Err("approved venue selector")
+        );
+    }
+}
+
+#[test]
+fn qualification_compares_the_complete_published_discriminator() {
+    for (value, path, published) in [
+        (
+            "store/private-name",
+            "/private-name",
+            "present store<private>",
+        ),
+        (
+            "store/private-name",
+            "present store/private-name",
+            "<private>",
+        ),
+        ("store-é", "/private-name", r"present store-\u{e9}"),
+    ] {
+        let manifest = global_manifest().replace("io.containerd.snapshotter.v1", value);
+        let pin = hash(manifest.as_bytes());
+        let packet = load(&manifest, pin).unwrap();
+        let mut body = qualifying_base_for(BASE_VENUE, Arch::Amd64, &packet);
+        let mut paths = Sanitizer::default();
+        paths.add_path(Path::new(path), "<private>");
+        let check = |body: &[String]| {
+            validate(
+                frame(body, REVISION, BASE_VENUE).as_bytes(),
+                REVISION,
+                BASE_VENUE,
+                pin,
+                &paths,
+                || load(&manifest, pin),
+            )
+        };
+        change(&mut body, "engine_store_discriminator", published);
+        assert_eq!(check(&body), Ok(Decision::Qualify), "{value}");
+        change(&mut body, "engine_store_discriminator", "present other");
+        assert_eq!(check(&body), Err("identity evidence"));
+    }
+}
+
+#[test]
+fn qualification_preserves_inventory_multiplicity_and_rejects_redaction_collisions() {
+    let original = qualifying_base(BASE_VENUE, Arch::Amd64);
+    let mut paths = Sanitizer::default();
+    let first = "etc/apt/keyrings";
+    let second = "usr/share/keyrings";
+    paths.add_path(Path::new(first), "<private>");
+    let check = |body: &[String], paths: &Sanitizer| {
+        validate(
+            frame(body, REVISION, BASE_VENUE).as_bytes(),
+            REVISION,
+            BASE_VENUE,
+            expected(),
+            paths,
+            || load(&global_manifest(), expected()),
+        )
+    };
+    assert_eq!(check(&original, &paths), Err("private path"));
+    let mut body: Vec<_> = original
+        .iter()
+        .map(|row| row.replace(first, "<private>"))
+        .collect();
+    assert_eq!(check(&body, &paths), Ok(Decision::Qualify));
+    let index = body
+        .iter()
+        .position(|row| row == "base_keyring=<private> directory")
+        .unwrap();
+    let mut changed = body.clone();
+    changed[index].push('x');
+    assert_eq!(check(&changed, &paths), Err("base evidence"));
+    let mut duplicate = body.clone();
+    duplicate.insert(index, body[index].clone());
+    assert_eq!(check(&duplicate, &paths), Err("base evidence"));
+    paths.add_path(Path::new(second), "<private>");
+    for row in &mut body {
+        *row = row.replace(second, "<private>");
+    }
+    assert_eq!(
+        body.iter()
+            .filter(|row| row.as_str() == "base_keyring=<private> directory")
+            .count(),
+        2
+    );
+    assert_eq!(check(&body, &paths), Err("base evidence"));
+}
+
+#[test]
+fn refusal_diagnostics_accept_only_fixed_values_in_both_namespaces() {
+    let mut body = records();
+    for row in [
+        "engine_0_step_exit=Some(-2147483648)",
+        "engine_0001_multi_word_step_exit=Some(2147483647)",
+        "engine_999999999999999999999999_step_exit=None",
+        "engine_1_step_stdout_bytes=0002",
+        "engine_1_step_stderr_bytes=withheld",
+        "engine_1_step_stderr_lines=unavailable",
+        "engine_1_step_stderr=<withheld>",
+        "engine_2_step_stderr=<empty>",
+        "engine_3_step_stderr=<unavailable>",
+        "cold_presence_stderr=<nonempty>",
+    ] {
+        body.insert(0, row.to_owned());
+    }
+    assert_eq!(
+        check(frame(&body, REVISION, VENUE).as_bytes()),
+        Ok(Decision::Inconclusive)
+    );
+    for row in [
+        "engine_1_step_exit=canary",
+        "engine_1_step_exit=Some(01)",
+        "engine_1_step_exit=Some(+1)",
+        "engine_1_step_exit=Some(-0)",
+        "engine_1_step_exit=Some(2147483648)",
+        "engine_1_step_stdout_bytes=1canary",
+        "engine_1_step_stderr_lines=-1",
+        "engine_1_step_stderr_bytes=",
+        "engine_1_step_stderr=canary",
+        "engine_1_step_stderr_preview=<empty>",
+        "engine_1__stderr=<empty>",
+        "engine_1_exit=None",
+        "engine_01_step_stderr=canary",
+        "engine_999999999999999999999999_step_stderr=canary",
+        "cold_presence_exit=canary",
+        "cold_presence_note=canary",
+        "cold_presence_step_stderr=<empty>",
+        "cold_presence_stderr_bytes=canary",
+        "cold_presence_stderr=<other>",
+        "cold_presence_stderr=Error: No such image",
+    ] {
+        let mut changed = body.clone();
+        changed.insert(0, row.to_owned());
+        assert_eq!(
+            check(frame(&changed, REVISION, VENUE).as_bytes()),
+            Err("engine diagnostic"),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn completed_frames_exclude_all_numbered_diagnostics() {
+    for (venue, body, _) in completed() {
+        for rows in [
+            &["engine_1_step_exit=Some(1)"][..],
+            &["engine_01_step_exit=None"],
+            &["engine_1_step_exit=Some(0)"],
+            &["engine_1_step_exit=Some(0)", "engine_1_step_exit=Some(2)"],
+            &["engine_999999999999999999999999_step_stdout_bytes=1"],
+            &["engine_1_step_stderr=<empty>"],
+            &["cold_presence_note=canary"],
+        ] {
+            let mut changed = body.clone();
+            changed.splice(0..0, rows.iter().map(|s| (*s).to_owned()));
+            assert_eq!(
+                check_rows(&changed, venue),
+                Err("engine diagnostic"),
+                "{venue}: {rows:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn completed_frames_require_each_cold_row_once() {
+    for (venue, body, _) in completed() {
+        for key in [
+            "cold_presence",
+            "cold_presence_exit",
+            "cold_presence_stdout_bytes",
+            "cold_presence_stderr_bytes",
+            "cold_presence_stderr_lines",
+            "cold_presence_stderr",
+        ] {
+            let mut changed = body.clone();
+            let position = changed
+                .iter()
+                .position(|row| row.starts_with(&format!("{key}=")))
+                .unwrap();
+            let row = changed.remove(position);
+            assert_eq!(
+                check_rows(&changed, venue),
+                Err("frame singleton"),
+                "{venue}: missing {key}"
+            );
+            changed.splice(0..0, [row.clone(), row]);
+            assert_eq!(
+                check_rows(&changed, venue),
+                Err("frame singleton"),
+                "{venue}: duplicate {key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn completion_requires_consistent_cold_counts_and_classification() {
+    for (venue, body, _) in completed() {
+        for (key, value) in [
+            ("cold_presence_exit", "Some(0)"),
+            ("cold_presence_exit", "None"),
+            ("cold_presence_stdout_bytes", "2"),
+            ("cold_presence_stdout_bytes", "withheld"),
+            ("cold_presence_stderr_bytes", "0"),
+            ("cold_presence_stderr_bytes", "1400"),
+            ("cold_presence_stderr_bytes", "18446744073709551616"),
+            ("cold_presence_stderr_lines", "2"),
+            ("cold_presence_stderr", "<empty>"),
+            ("cold_presence_stderr", "<unavailable>"),
+            ("cold_presence_stderr", "<withheld>"),
+            (
+                "cold_presence_stderr",
+                "Error response from daemon: No such image",
+            ),
+            ("cold_presence_stderr", "Error: No such other"),
+        ] {
+            let mut changed = body.clone();
+            change(&mut changed, key, value);
+            assert_eq!(
+                check_rows(&changed, venue),
+                Err("engine diagnostic"),
+                "{venue}: {key}={value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn completed_cold_absence_binds_legacy_spelling_and_length_to_the_selected_image() {
+    let manifest = global_manifest();
+    let packet = load(&manifest, expected()).unwrap();
+    for (venue, arch) in inputs::VENUES {
+        let (selector, image) = packet.select(venue, arch).unwrap();
+        let (mut body, decision) = if selector.save_only {
+            (save_only_for(venue, arch, &packet), Decision::Inconclusive)
+        } else {
+            (qualifying_base_for(venue, arch, &packet), Decision::Qualify)
+        };
+        let check =
+            |rows: &[String]| check_at(frame(rows, REVISION, venue).as_bytes(), venue, &manifest);
+        for prefix in [
+            "Error: No such image",
+            "Error response from daemon: No such image",
+        ] {
+            for suffix in [
+                String::new(),
+                format!(": debian@sha256:{}", image.manifest),
+                format!(": docker.io/library/debian@sha256:{}", image.manifest),
+            ] {
+                let spelling = format!("{prefix}{suffix}");
+                assert!(spelling.len() < 256);
+                for lf in [0, 1] {
+                    change(&mut body, "cold_presence_stdout_bytes", &lf.to_string());
+                    change(
+                        &mut body,
+                        "cold_presence_stderr_bytes",
+                        &(spelling.len() + lf).to_string(),
+                    );
+                    for value in [spelling.as_str(), "<nonempty>"] {
+                        change(&mut body, "cold_presence_stderr", value);
+                        assert_eq!(check(&body), Ok(decision), "{venue}: {value}, LF={lf}");
+                    }
+                }
+                change(&mut body, "cold_presence_stderr", &spelling);
+                let other_length = if spelling.len() == 20 { "41" } else { "20" };
+                change(&mut body, "cold_presence_stderr_bytes", other_length);
+                assert_eq!(
+                    check(&body),
+                    Err("engine diagnostic"),
+                    "{venue}: {spelling}"
+                );
+                if !suffix.is_empty() {
+                    change(
+                        &mut body,
+                        "cold_presence_stderr_bytes",
+                        &spelling.len().to_string(),
+                    );
+                    let wrong =
+                        spelling.replace(&image.manifest.to_string(), &hash(b"other").to_string());
+                    change(&mut body, "cold_presence_stderr", &wrong);
+                    assert_eq!(
+                        check(&body),
+                        Err("engine diagnostic"),
+                        "{venue}: other digest"
+                    );
+                }
+            }
         }
     }
 }

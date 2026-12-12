@@ -86,22 +86,12 @@ impl Sanitizer {
     }
 
     pub(super) fn single_line(&self, value: &str) -> String {
-        self.bounded_line(value, usize::MAX)
-    }
-
-    pub(super) fn bounded_line(&self, value: &str, limit: usize) -> String {
         let mut line = String::new();
-        // Redact the complete input so no path can be cut before it matches.
         for ch in self.redact(value).chars() {
-            let start = line.len();
             match ch {
                 ' '..='~' => line.push(ch),
                 ch if ch.is_ascii() => line.extend(ch.escape_debug()),
                 ch => line.extend(ch.escape_unicode()),
-            }
-            if line.len() > limit {
-                line.truncate(start);
-                break;
             }
         }
         line

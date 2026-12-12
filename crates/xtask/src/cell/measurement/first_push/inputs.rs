@@ -32,7 +32,7 @@ pub(in crate::cell::measurement) struct Inputs {
     pub(in crate::cell::measurement) digest: Digest,
     pub(in crate::cell::measurement) pins_digest: Digest,
     pub(in crate::cell::measurement) image_index: Digest,
-    pub(super) closure: Closure,
+    closure: Closure,
     images: BTreeMap<Arch, Image>,
     venues: BTreeMap<String, (Arch, Option<Venue>)>,
     hardlinks: Hardlinks,
@@ -66,7 +66,29 @@ pub(in crate::cell::measurement) enum IdMode {
     Manifest,
 }
 
+impl Venue {
+    pub(in crate::cell::measurement) fn store_discriminator(&self) -> String {
+        self.discriminator
+            .as_deref()
+            .map_or_else(|| "absent".to_owned(), |value| format!("present {value}"))
+    }
+}
+
+impl Image {
+    pub(in crate::cell::measurement) fn reference(&self) -> String {
+        format!("{}@sha256:{}", super::REPOSITORY, self.manifest)
+    }
+}
+
 impl Inputs {
+    pub(in crate::cell::measurement) fn closure_record(&self) -> (&'static str, String) {
+        let digest = self
+            .closure
+            .digest
+            .map_or_else(|| "none".to_owned(), |digest| digest.to_string());
+        (self.closure.status, digest)
+    }
+
     pub(in crate::cell::measurement) fn export_hardlinks(&self, venue: &Venue) -> Hardlinks {
         if venue.save_only {
             Hardlinks::Global
@@ -282,9 +304,9 @@ fn check_snapshot(snapshot: &Value, pin: &definition::Snapshot) -> Field<()> {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub(super) struct Closure {
-    pub(super) status: &'static str,
-    pub(super) digest: Option<Digest>,
+struct Closure {
+    status: &'static str,
+    digest: Option<Digest>,
 }
 
 fn check_closure(closure: &Value) -> Field<Closure> {

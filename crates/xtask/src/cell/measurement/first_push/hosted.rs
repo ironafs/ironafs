@@ -24,12 +24,16 @@ struct Job<'a> {
     expected: Digest,
 }
 
+fn checkout_root() -> Result<&'static Path, &'static str> {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .ok_or("checkout root")
+}
+
 impl Job<'_> {
     fn new() -> Result<Self, &'static str> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .ok_or("checkout root")?;
+        let root = checkout_root()?;
         let home = std::env::var_os("HOME").ok_or("job home")?;
         let stage = stage_path(Path::new(&home))?;
         let revision = std::env::var("GITHUB_SHA").map_err(|_| "job revision")?;
@@ -99,27 +103,88 @@ fn validate_first_push_frame() {
     );
 }
 
+#[test]
+#[ignore = "offline replay of an archived first-push frame"]
+fn replay_first_push_frame() {
+    let replay = || {
+        let file = std::env::var_os("IRONAFS_FIRST_PUSH_FRAME").ok_or("frame file")?;
+        let revision =
+            std::env::var("IRONAFS_FIRST_PUSH_FRAME_REVISION").map_err(|_| "frame revision")?;
+        let venue = std::env::var("IRONAFS_CELL_MEASUREMENT_VENUE").map_err(|_| "frame venue")?;
+        let expected = std::env::var("IRONAFS_FIRST_PUSH_FRAME_PIN")
+            .ok()
+            .and_then(|pin| Digest::parse_hex(&pin))
+            .ok_or("publication manifest pin")?;
+        let paths = match std::env::var("IRONAFS_FIRST_PUSH_SANITIZER").as_deref() {
+            Ok("empty") => Sanitizer::default(),
+            Ok("hosted") => {
+                let workspace = std::env::var_os("GITHUB_WORKSPACE").ok_or("job workspace")?;
+                let stage = std::env::var_os("IRONAFS_FIRST_PUSH_STAGE").ok_or("job stage")?;
+                std::env::var_os("RUNNER_TEMP").ok_or("job temp")?;
+                let job = Job {
+                    root: Path::new(&workspace),
+                    stage: PathBuf::from(stage),
+                    revision: revision.clone(),
+                    venue: venue.clone(),
+                    expected,
+                };
+                let mut paths = job.paths();
+                // The hosted stage is a direct child of the original job home.
+                paths.add_path(job.stage.parent().ok_or("job home")?, "<private-home>");
+                paths
+            }
+            _ => return Err("frame sanitizer"),
+        };
+        validate_file(
+            Path::new(&file),
+            &revision,
+            &venue,
+            expected,
+            &paths,
+            checkout_root()?,
+        )
+    };
+    match replay() {
+        Ok((_, decision)) => println!("{decision:?}"),
+        Err(error) => println!("{error}"),
+    }
+}
+
 fn publish(job: &Job<'_>, comparison_pin: &str) -> Result<(), &'static str> {
     if Digest::parse_hex(comparison_pin) != Some(job.expected) {
         return Err("publication manifest pin");
     }
-    let bytes = bounded_file(&job.root.join(CAPTURE), evidence::first_push::LIMIT)
-        .map_err(|_| "frame file")?;
-    evidence::first_push::validate(
-        &bytes,
+    let (bytes, _) = validate_file(
+        &job.root.join(CAPTURE),
         &job.revision,
         &job.venue,
         job.expected,
         &job.paths(),
-        || {
-            let (manifest, pins) = read_inputs(job.root).map_err(|_| "publication input files")?;
-            let hasher = host_tools::HostHash::resolve().ok_or("publication host hash")?;
-            inputs::load(&manifest, job.expected, &pins, |bytes| hasher.hash(bytes))
-        },
+        job.root,
     )?;
     private_file(&job.stage.join(VERIFIED))
         .and_then(|mut file| file.write_all(&bytes))
         .map_err(|_| "verified frame file")
+}
+
+/// Replay uses the archived job layout for redaction and the local checkout
+/// for the pinned inputs. Publication uses the same checkout for both.
+fn validate_file(
+    file: &Path,
+    revision: &str,
+    venue: &str,
+    expected: Digest,
+    paths: &Sanitizer,
+    root: &Path,
+) -> Result<(Vec<u8>, Decision), &'static str> {
+    let bytes = bounded_file(file, evidence::first_push::LIMIT).map_err(|_| "frame file")?;
+    let decision =
+        evidence::first_push::validate(&bytes, revision, venue, expected, paths, || {
+            let (manifest, pins) = read_inputs(root).map_err(|_| "publication input files")?;
+            let hasher = host_tools::HostHash::resolve().ok_or("publication host hash")?;
+            inputs::load(&manifest, expected, &pins, |bytes| hasher.hash(bytes))
+        })?;
+    Ok((bytes, decision))
 }
 
 fn private_file(path: &Path) -> io::Result<File> {

@@ -8,7 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::runtime::{Run, Step, require_success};
+use super::runtime::{Ran, Run, Step, require_success};
 use super::{Failure, finish};
 use crate::files::{self, Disk, Staging};
 
@@ -129,22 +129,62 @@ const STATE_FILE: &str = "state.txt";
 /// The directory in a run directory holding its keys.
 pub(crate) const KEYS: &str = "keys";
 
-/// Markers in a failed image step's error output that say the engine has
-/// no such image. Docker and Podman word it differently. These words are
-/// assumed from the engines' usual messages, not yet observed on a venue
-/// for both `image inspect` and `rmi`; a failure without them is never
-/// read as absent.
-const NO_SUCH_IMAGE: &[&str] = &["no such image", "image not known"];
-
-/// Whether `stderr` from a failed image step says the engine has no such
-/// image.
+/// Archive inspection recognises these markers before acquisition.
+/// Removal and cold inspection require an exact response instead.
 pub(crate) fn image_absent(stderr: &[u8]) -> bool {
-    has_marker(stderr, NO_SUCH_IMAGE)
+    let text = String::from_utf8_lossy(stderr).to_lowercase();
+    text.contains("no such image") || text.contains("image not known")
 }
 
-fn has_marker(stderr: &[u8], markers: &[&str]) -> bool {
-    let text = String::from_utf8_lossy(stderr).to_lowercase();
-    markers.iter().any(|marker| text.contains(marker))
+/// Only one optional terminal LF belongs to the engine's response.
+pub(super) fn absence_message(ran: &Ran) -> Option<&str> {
+    if ran.success || ran.code != Some(1) {
+        return None;
+    }
+    let stderr = std::str::from_utf8(&ran.stderr).ok()?;
+    Some(stderr.strip_suffix('\n').unwrap_or(stderr))
+}
+
+const DOCKER_ABSENCE: [&str; 2] = [
+    "Error response from daemon: No such image",
+    "Error: No such image",
+];
+
+fn named_image_absences(reference: &str) -> impl Iterator<Item = String> {
+    let familiar = familiar_reference(reference);
+    DOCKER_ABSENCE.into_iter().flat_map(move |prefix| {
+        [reference, familiar]
+            .into_iter()
+            .map(move |name| format!("{prefix}: {name}"))
+    })
+}
+
+/// Cold inspection also permits the two unnamed Docker responses.
+#[cfg(test)]
+pub(super) fn cold_absences(reference: &str) -> impl Iterator<Item = String> {
+    named_image_absences(reference).chain(DOCKER_ABSENCE.map(str::to_owned))
+}
+
+fn familiar_reference(reference: &str) -> &str {
+    let Some(name) = reference.strip_prefix("docker.io/") else {
+        return reference;
+    };
+    let repository = name
+        .split_once('@')
+        .map_or(name, |(repository, _)| repository);
+    let Some((namespace, path)) = repository.split_once('/') else {
+        return reference;
+    };
+    if namespace.is_empty() || registry_like(namespace) || path.split('/').any(str::is_empty) {
+        return reference;
+    }
+    name.strip_prefix("library/")
+        .filter(|_| !path.contains('/'))
+        .unwrap_or(name)
+}
+
+pub(super) fn registry_like(name: &str) -> bool {
+    name.contains(['.', ':']) || name == "localhost"
 }
 
 /// How many ids [`RunDir::create_new`] tries for one process.
@@ -285,13 +325,31 @@ impl Object {
         })
     }
 
-    /// Whether `stderr` from a failed removal says the object is already
-    /// gone. Docker and Podman word it differently.
-    fn already_gone(&self, stderr: &[u8]) -> bool {
+    /// A failed removal releases the journal row only for the recorded
+    /// object. These engine spellings are assumptions pending measurement.
+    fn already_gone(&self, ran: &Ran) -> bool {
+        let Some(message) = absence_message(ran) else {
+            return false;
+        };
+        if !ran.stdout.is_empty() {
+            return false;
+        }
         match self {
-            Self::Container(_) => has_marker(stderr, &["no such container"]),
-            Self::Network(_) => has_marker(stderr, &["no such network", "network not found"]),
-            Self::Image(_) | Self::Pulled(_) | Self::OwnerUnknown(_) => image_absent(stderr),
+            Self::Container(name) => {
+                message == format!("Error response from daemon: No such container: {name}")
+                    || message == format!("Error: No such container: {name}")
+            }
+            Self::Network(name) => {
+                message
+                    == format!(
+                        "Error: unable to find network with name or ID {name}: network not found"
+                    )
+            }
+            Self::Image(name) | Self::Pulled(name) => {
+                named_image_absences(name).any(|spelling| spelling == message)
+                    || message == format!("Error: {name}: image not known")
+            }
+            Self::OwnerUnknown(_) => false,
         }
     }
 
@@ -306,7 +364,7 @@ impl Object {
             return Err(Failure::OwnerUnknown(self.name().to_owned()));
         };
         let ran = run.run(&step)?;
-        if !ran.success && self.already_gone(&ran.stderr) {
+        if self.already_gone(&ran) {
             Ok(())
         } else {
             require_success(&step, &ran)

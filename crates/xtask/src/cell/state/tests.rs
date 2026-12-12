@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Kind, Object, RunDir, State, Unknown, down, teardown};
 use crate::cell::Failure;
+use crate::cell::runtime::Ran;
 use crate::cell::runtime::tests::{FakeRun, failed, ok};
 use crate::files::Disk;
 use crate::files::tests::{Call, Fault, Faults};
@@ -89,6 +90,186 @@ fn teardown_missing_object_is_not_an_error() {
     assert_eq!(teardown(&mut run, &dir, &state), Ok(()));
     assert!(!dir.root.exists());
     fs::remove_dir_all(&target).unwrap();
+}
+
+fn named_absences() -> Vec<(Object, String)> {
+    let mut responses = vec![
+        (
+            Object::Network("net".into()),
+            "Error: unable to find network with name or ID net: network not found".to_owned(),
+        ),
+        (
+            Object::Image("local:tag".into()),
+            "Error: local:tag: image not known".to_owned(),
+        ),
+        (
+            Object::Pulled(BASE.to_owned()),
+            format!("Error: {BASE}: image not known"),
+        ),
+    ];
+    for prefix in ["Error", "Error response from daemon"] {
+        responses.push((
+            Object::Container("box".into()),
+            format!("{prefix}: No such container: box"),
+        ));
+        responses.push((
+            Object::Image("local:tag".into()),
+            format!("{prefix}: No such image: local:tag"),
+        ));
+        for reference in [BASE, BASE.strip_prefix("docker.io/library/").unwrap()] {
+            responses.push((
+                Object::Pulled(BASE.to_owned()),
+                format!("{prefix}: No such image: {reference}"),
+            ));
+        }
+    }
+    responses
+}
+
+#[test]
+fn teardown_discharges_exact_named_absences_with_or_without_lf() {
+    for (object, message) in named_absences() {
+        for ending in ["", "\n"] {
+            let target = target("named-absence");
+            let (dir, state) = recorded(&target, vec![object.clone()]);
+            let mut run = FakeRun::strict();
+            let step = object.removal().unwrap();
+            run.script(
+                step.name,
+                failed(1, format!("{message}{ending}").as_bytes()),
+            );
+            assert_eq!(teardown(&mut run, &dir, &state), Ok(()), "{message:?}");
+            assert_eq!(run.removals(), [step.args]);
+            assert!(!dir.root.exists());
+            fs::remove_dir_all(target).unwrap();
+        }
+    }
+}
+
+#[track_caller]
+fn assert_retained(case: &str, object: &Object, response: Ran) {
+    let target = target(case);
+    let other = Object::Image("other".to_owned());
+    let (dir, state) = recorded(&target, vec![other, object.clone()]);
+    let step = object.removal().unwrap();
+    let error = Failure::Teardown(vec![Failure::Step {
+        name: step.name,
+        code: response.code,
+        detail: String::from_utf8_lossy(&response.stderr)
+            .lines()
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }]);
+    let mut run = FakeRun::strict();
+    run.script(step.name, response.clone());
+    run.script_ok(&["remove image"]);
+    let result = teardown(&mut run, &dir, &state);
+    assert_eq!(result, Err(error), "{object:?}: {response:?}");
+    assert_eq!(run.removals(), [step.args, os(&["rmi", "other"])]);
+    assert_eq!(
+        State::load(&dir).unwrap().objects,
+        std::slice::from_ref(object)
+    );
+    run.script(step.name, response);
+    assert_eq!(down(&mut run, &target, Unknown::Forget).map(|_| ()), result);
+    assert_eq!(
+        State::load(&dir).unwrap().objects,
+        std::slice::from_ref(object)
+    );
+    fs::remove_dir_all(target).unwrap();
+}
+
+#[test]
+fn teardown_retains_ambiguous_messages_and_continues() {
+    for (object, message) in named_absences() {
+        for text in [
+            format!("context: {message}"),
+            format!("{message}2"),
+            format!("{message}\nwarning\n"),
+            format!("{message}\n\n"),
+            format!("{message}\r\n"),
+            message.to_ascii_uppercase(),
+        ] {
+            assert_retained("ambiguous", &object, failed(1, text.as_bytes()));
+        }
+        assert_retained(
+            "ambiguous",
+            &object,
+            failed(1, &[message.as_bytes(), b"\xff"].concat()),
+        );
+    }
+    // Lossy decoding would turn the invalid byte into the recorded character.
+    assert_retained(
+        "ambiguous",
+        &Object::Container("box\u{fffd}".into()),
+        failed(1, b"Error: No such container: box\xff"),
+    );
+}
+
+#[test]
+fn teardown_retains_bare_and_misnamed_absences() {
+    let familiar = BASE.strip_prefix("docker.io/library/").unwrap();
+    let other_repo = familiar.replace("debian", "other");
+    let other_digest = format!("debian@sha256:{}", "0".repeat(64));
+    for (object, message) in [
+        (Object::Container("box".into()), "Error: No such container"),
+        (Object::Network("net".into()), "Error: No such network: net"),
+        (Object::Network("net".into()), "network not found"),
+        (
+            Object::Network("net".into()),
+            "Error: unable to find network with name or ID net2: network not found",
+        ),
+        (Object::Image("local".into()), "Error: No such image"),
+        (
+            Object::Image("local".into()),
+            "Error: local2: image not known",
+        ),
+        (
+            Object::Pulled(BASE.to_owned()),
+            "Error response from daemon: No such image",
+        ),
+        (
+            Object::Pulled(BASE.to_owned()),
+            &format!("Error: No such image: {other_repo}"),
+        ),
+        (
+            Object::Pulled(BASE.to_owned()),
+            &format!("Error: No such image: {other_digest}"),
+        ),
+        (
+            Object::Pulled(BASE.to_owned()),
+            &format!("Error: {familiar}: image not known"),
+        ),
+    ] {
+        assert_retained("misnamed", &object, failed(1, message.as_bytes()));
+    }
+}
+
+#[test]
+fn teardown_requires_exit_one_and_empty_stdout_for_absence() {
+    for (object, message) in named_absences() {
+        let response = failed(1, message.as_bytes());
+        for code in [None, Some(0), Some(2)] {
+            assert_retained(
+                "absence-status",
+                &object,
+                Ran {
+                    code,
+                    ..response.clone()
+                },
+            );
+        }
+        for stdout in [b"\n".to_vec(), b"unexpected".to_vec()] {
+            assert_retained(
+                "absence-status",
+                &object,
+                Ran {
+                    stdout,
+                    ..response.clone()
+                },
+            );
+        }
+    }
 }
 
 #[test]
