@@ -6,14 +6,13 @@ name: CI
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
-  push:
     branches: [main]
 
 permissions: {}
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-pr-${{ github.ref }}
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -26,6 +25,10 @@ env:
 
 jobs:
   lint:
+    if: >-
+      github.event.repository.id > 0 &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.repo.id == github.event.repository.id
     name: lint
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -35,6 +38,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Install Rust
         run: |
           rustup toolchain install --profile minimal --no-self-update --no-update
@@ -58,6 +62,10 @@ jobs:
           install -m 0755 "${archive%.tar.gz}/cargo-deny" "$cargo_bin/cargo-deny"
       - name: Check dependencies
         run: cargo deny --locked check
+      - name: Check workflow execution routes
+        run: cargo --locked xtask check-workflows
+      - name: Prove the workflow check catches planted routes and inputs
+        run: cargo --locked xtask check-workflows --self-test
       - name: Check the clock and randomness bans fire
         run: cargo --locked xtask check-bans
       - name: Prove a removed or misspelt ban is caught
@@ -103,6 +111,10 @@ jobs:
         run: cargo --locked xtask check-os --self-test
 
   test:
+    if: >-
+      github.event.repository.id > 0 &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.repo.id == github.event.repository.id
     name: test
     # Linux only until OS-specific code exists; the Windows and macOS targets
     # are linted from Linux (coding standards rule 15 adds their runners).
@@ -114,6 +126,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Install Rust
         run: |
           rustup toolchain install --profile minimal --no-self-update --no-update
@@ -242,6 +255,10 @@ jobs:
           done
 
   os-linux:
+    if: >-
+      github.event.repository.id > 0 &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.repo.id == github.event.repository.id
     name: os-linux (${{ matrix.runner }}, ${{ matrix.target }})
     # The real-call tests and the ABI check of ironafs-os on each Linux
     # target ADR 0005 allows, each on its own architecture with its own C
@@ -311,6 +328,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Install Rust and the target
         run: |
           rustup toolchain install --profile minimal --no-self-update --no-update
@@ -505,6 +523,10 @@ jobs:
           done
 
   os-linux-glibc-2-28:
+    if: >-
+      github.event.repository.id > 0 &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.repo.id == github.event.repository.id
     name: os-linux (glibc 2.28, ${{ matrix.target }})
     # The oldest glibc of the build goal (ADR 0004, L42, point 3; ADR 0005,
     # point 5.5): ironafs-os built and its tests run on AlmaLinux 8, on
@@ -562,6 +584,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Install a C toolchain and Rust
         run: |
           dnf --assumeyes install gcc
@@ -636,6 +659,10 @@ jobs:
           done
 
   miri:
+    if: >-
+      github.event.repository.id > 0 &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.repo.id == github.event.repository.id
     name: miri
     # The Miri job of coding standards rule 5, with the first crate that
     # holds unsafe (ADR 0005, point 6.5): each foreign call is replaced by
@@ -649,6 +676,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Install the pinned nightly with Miri
         run: |
           rustup toolchain install nightly-2026-11-01 --profile minimal --component miri,rust-src --no-self-update
@@ -700,6 +728,10 @@ jobs:
           done
 
   trailers:
+    if: >-
+      github.event.repository.id > 0 &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.repo.id == github.event.repository.id
     name: trailers
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -709,22 +741,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Install Rust
         run: |
           rustup toolchain install --profile minimal --no-self-update --no-update
           rustc --version
           cargo --version
       - name: Check pull request trailers
-        if: github.event_name == 'pull_request'
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: cargo --locked xtask trailers pr
-      - name: Check landed commit trailers
-        if: github.event_name == 'push'
-        run: cargo --locked xtask trailers main
 
   fuzz:
+    if: >-
+      github.event.repository.id > 0 &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.repo.id == github.event.repository.id
     name: fuzz (${{ matrix.runner }})
     # Fuzzing runs on Linux runners, on the fuzz crate's pinned nightly (ADR
     # 0004, O47, point 4). Pull requests replay the tracked seeds once; the
@@ -742,6 +775,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Install Rust
         run: |
           rustup toolchain install --profile minimal --no-self-update --no-update
@@ -768,8 +802,8 @@ jobs:
       - name: Replay every fuzz target's tracked seeds
         run: cargo --locked xtask fuzz
 
-  ci-ok:
-    name: ci-ok
+  ci-pr-ok:
+    name: ci-pr-ok
     needs: [lint, test, os-linux, os-linux-glibc-2-28, miri, trailers, fuzz]
     if: always()
     runs-on: ubuntu-24.04
@@ -779,6 +813,9 @@ jobs:
     steps:
       - name: Require lint, test, os-linux, glibc 2.28, Miri, trailer and fuzz check success
         env:
+          EVENT_REPO_ID: ${{ github.event.repository.id }}
+          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          BASE_REPO_ID: ${{ github.event.pull_request.base.repo.id }}
           LINT_RESULT: ${{ needs.lint.result }}
           TEST_RESULT: ${{ needs.test.result }}
           OS_LINUX_RESULT: ${{ needs.os-linux.result }}
@@ -787,5 +824,19 @@ jobs:
           TRAILERS_RESULT: ${{ needs.trailers.result }}
           FUZZ_RESULT: ${{ needs.fuzz.result }}
         run: |
+          [[ "$EVENT_REPO_ID" =~ ^[1-9][0-9]*$ && "$HEAD_REPO_ID" == "$EVENT_REPO_ID" && "$BASE_REPO_ID" == "$EVENT_REPO_ID" ]]
           printf 'lint: %s\ntest: %s\nos-linux: %s\nglibc 2.28: %s\nmiri: %s\ntrailers: %s\nfuzz: %s\n' "$LINT_RESULT" "$TEST_RESULT" "$OS_LINUX_RESULT" "$OLD_GLIBC_RESULT" "$MIRI_RESULT" "$TRAILERS_RESULT" "$FUZZ_RESULT"
           [[ "$LINT_RESULT" == success && "$TEST_RESULT" == success && "$OS_LINUX_RESULT" == success && "$OLD_GLIBC_RESULT" == success && "$MIRI_RESULT" == success && "$TRAILERS_RESULT" == success && "$FUZZ_RESULT" == success ]]
+
+  # Remove this compatibility job at stage C after the required check switches.
+  ci-ok:
+    name: ci-ok
+    needs: ci-pr-ok
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require PR CI success
+        env:
+          PR_RESULT: ${{ needs.ci-pr-ok.result }}
+        run: test "$PR_RESULT" = success
