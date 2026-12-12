@@ -204,8 +204,20 @@ The merge preserved all four files. Both reviews cover this diff.
 - `AI-Reviewed-by: codex:gpt-6.2-astra` for the independent review and
   verification of its own minor at the original effort.
 
-MISSING. Merging `main` after review began triggers the fresh whole-change
-read in [workflow §3, step 8](../workflow.md#3-how-a-change-runs).
-The post-merge contract re-check and a required seat's read of the
-candidate squash tree, with target base, PR head, tree, files and
-verdict, remain to be recorded before landing.
+INSPECTED, the whole-change read of
+[workflow §3, step 8](../workflow.md#3-how-a-change-runs). Merging `main`
+after review began required it. `glm:glm-5.3`, high, in a fresh session,
+read the full substantive diff from target base `998b6f9f` to PR head
+`a21354e8` (candidate squash tree `7f80e590`): `crates/xtask/src/files.rs`,
+`files/tests.rs`, `hooks.rs`, `hooks/tests.rs` and this record. It also
+carried out step 3's contract re-check on the merged tree. The re-check
+covered the `Staging` seam, the `write_staged` and `replace_staged`
+callers in the cell state and wipe capture, the hooks contract, and
+main's changes since `66d10a13`. Its verdict was PASS, with no findings.
+Its uncertain notes concern evidence it could not execute in a read-only
+session, and the hosted CI results noted above.
+
+- `AI-Reviewed-by: glm:glm-5.3` for the whole-change read of the
+  candidate tree.
+
+If the PR head or target base moves, the pins are refreshed under step 8.
