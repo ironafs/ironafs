@@ -10,7 +10,8 @@ use std::ops::Range;
 use crate::Error;
 use crate::os::grammar::{self, Item, Kind, first_at_depth};
 use crate::rust_source::{
-    Token, TokenKind, closing, ident, integer_literal, punct, spelled_tokens, type_stop,
+    Token, TokenKind, closing, ident, integer_literal, opening, punct, punct_pair, spelled_tokens,
+    type_stop,
 };
 
 use super::{
@@ -365,6 +366,12 @@ impl File<'_> {
         end: usize,
         owner: &str,
     ) -> Result<Option<(Entry, Range<usize>, usize)>, Error> {
+        // A conditional let has no statement terminator of its own.
+        if (start > 0 && matches!(self.word(start - 1), Some("if" | "while")))
+            || (start >= 2 && punct_pair(&self.tokens, start - 2, '&', '&'))
+        {
+            return Ok(None);
+        }
         let name_at = start + 1 + usize::from(self.word(start + 1) == Some("mut"));
         let Some(name) = ident(self.tokens.get(name_at)) else {
             return Ok(None);
@@ -389,8 +396,19 @@ impl File<'_> {
         if self.word(pipe) != Some("|") {
             return Ok(None);
         }
-        let stop = first_at_depth(&self.tokens, equal + 1, end, &[';'])
-            .ok_or_else(|| self.error(start))?;
+        // A token tree may contain just a fragment. Do not borrow the
+        // next statement's semicolon from outside the enclosing group.
+        let stop = match first_at_depth(&self.tokens, equal + 1, end, &[';', ')', ']', '}']) {
+            Some(at) if self.word(at) == Some(";") => at,
+            _ if owner.ends_with('!') => return Ok(None),
+            Some(close)
+                if opening(&self.tokens, close)
+                    .is_some_and(|open| open > 0 && self.word(open - 1) == Some("!")) =>
+            {
+                return Ok(None);
+            }
+            _ => return Err(self.error(start)),
+        };
         let right = first_at_depth(&self.tokens, pipe + 1, stop, &['|'])
             .ok_or_else(|| self.error(start))?;
         let body = right + 1..stop.min(limit);

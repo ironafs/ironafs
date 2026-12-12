@@ -120,8 +120,30 @@ fn report_ignores_line_drift_but_finds_reordered_and_relocated_functions() {
 }
 
 #[test]
+fn report_tracks_an_unchanged_function_across_an_edited_neighbour() {
+    let old = "fn a() { x(); }\nfn b() { y(); }";
+    let reordered = "fn b() { y(); }\nfn a() { z(); }";
+    assert_eq!(
+        rows(old, reordered),
+        ["moved lib.rs:1 - b fn", "changed lib.rs:2 - a fn"]
+    );
+    assert_eq!(
+        rows(reordered, old),
+        ["changed lib.rs:1 - a fn", "moved lib.rs:2 - b fn"]
+    );
+    assert_eq!(
+        rows(old, "fn a() {\n z();\n}\nfn b() { y(); }"),
+        ["changed lib.rs:1 - a fn"]
+    );
+}
+
+#[test]
 fn report_rejects_partial_parse_and_delimiter_mismatch() {
-    for bad in ["fn ok() {} fn missing()", "fn ok() {} fn broken() { (] }"] {
+    for bad in [
+        "fn ok() {} fn missing()",
+        "fn ok() {} fn broken() { (] }",
+        "fn broken() { let f = || 42 }",
+    ] {
         let sources = Sources::from([("broken.rs".into(), bad.into())]);
         let error = compare(
             &Sources::new(),
@@ -143,6 +165,59 @@ fn report_skips_macro_metavariables_but_reads_written_items() {
     assert_eq!(
         rows("", source),
         ["added lib.rs:1 generate!::impl(Handler,for,$,type) convert fn"]
+    );
+}
+
+#[test]
+fn report_skips_a_let_fragment_in_a_macro_invocation() {
+    let source = "macro_rules! discard { ($($t:tt)*) => {} }
+discard! { let f = || 42 }
+fn kept() {}";
+    assert_eq!(rows("", source), ["added lib.rs:3 - kept fn"]);
+}
+
+#[test]
+fn report_skips_a_let_fragment_in_a_macro_template() {
+    let source = "macro_rules! example { () => { let f = || 42 }; (x) => { let g = || 9; } }
+fn kept() {}";
+    assert_eq!(
+        rows("", source),
+        [
+            "added lib.rs:1 example! g closure",
+            "added lib.rs:2 - kept fn"
+        ]
+    );
+}
+
+#[test]
+fn report_skips_a_closure_operand_of_if_let() {
+    let source = "fn run() { if let f = || 42 { f(); } }";
+    assert_eq!(rows("", source), ["added lib.rs:1 - run fn"]);
+}
+
+#[test]
+fn report_skips_a_closure_operand_of_a_let_chain() {
+    let source = "fn run(ready: bool) { if ready && let f = || 42 { f(); } }";
+    assert_eq!(rows("", source), ["added lib.rs:1 - run fn"]);
+}
+
+#[test]
+fn report_keeps_the_binding_after_a_conditional_let() {
+    for condition in ["let f = || 42", "ready && let f = || 42"] {
+        let followed = format!("fn run(ready: bool) {{ if {condition} {{ f(); }} let g = || 9; }}");
+        assert_eq!(
+            rows("", &followed),
+            ["added lib.rs:1 run g closure", "added lib.rs:1 - run fn"]
+        );
+    }
+}
+
+#[test]
+fn report_keeps_the_binding_after_a_macro_fragment() {
+    let source = "fn run() { discard! { let f = || 42 } let g = || 9; }";
+    assert_eq!(
+        rows("", source),
+        ["added lib.rs:1 run g closure", "added lib.rs:1 - run fn"]
     );
 }
 
@@ -217,18 +292,35 @@ fn report_keeps_a_copy_new_when_the_original_is_edited_in_place() {
     );
 }
 
+const TYPED_CLOSURE: &str =
+    "fn run() -> Buffer<{ N + 1 }> { fn local() {} let map: fn(u8) -> u8 = (|x| x); }";
+
 #[test]
 fn report_reads_nested_functions_inside_const_generic_arguments_and_typed_closures() {
     assert_eq!(
-        rows(
-            "",
-            "fn run() -> Buffer<{ N + 1 }> { fn local() {} let map: fn(u8) -> u8 = (|x| x); }"
-        ),
+        rows("", TYPED_CLOSURE),
         [
             "added lib.rs:1 run local fn",
             "added lib.rs:1 run map closure",
             "added lib.rs:1 - run fn",
         ]
+    );
+}
+
+#[test]
+fn report_matches_a_parenthesized_closure_by_body_alone() {
+    let before = Sources::from([("lib.rs".into(), "fn source() { let other = |n| n; }".into())]);
+    let mut after = before.clone();
+    after.insert("copy.rs".into(), TYPED_CLOSURE.into());
+    let text = compare(&before, &after, &["copy.rs".into()].into()).unwrap();
+    let mut lines = text.lines();
+    assert!(lines.any(|line| line.contains(" run map\tclosure\t")));
+    assert_eq!(
+        lines
+            .next()
+            .and_then(|line| line.split_once("\tclosure\t"))
+            .map(|(hit, _)| hit),
+        Some("  60\tlib.rs:1 source other")
     );
 }
 

@@ -14,6 +14,9 @@ use crate::fuzz::git_in;
 
 use super::{CHECK, Sources, compare, report};
 
+#[cfg(test)]
+mod tests;
+
 const LIB: &str = "crates/alpha/src/lib.rs";
 const BASE: &str = r#"fn original() { let sample = begin(); inspect(sample); finish(sample); }
 fn convert(input: Packet) -> Result<Header, Fault> { decode(input) }
@@ -198,6 +201,12 @@ fn synthetic(text: &str, failures: &mut Vec<String>) {
         {
             failures.push(format!(
                 "expected {status} with bounds for {site}, got {line} {candidates:?}"
+            ));
+        }
+        // The name alone reaches the floor. The equal initializer adds 60.
+        if *name == "RATE" && !text.contains(&format!("{line}\n  100\t")) {
+            failures.push(format!(
+                "{site} expected score 100 for equal name and value"
             ));
         }
     }

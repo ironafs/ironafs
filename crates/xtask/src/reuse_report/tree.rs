@@ -10,9 +10,8 @@ use std::path::{Component, Path};
 
 use crate::Error;
 use crate::fixture::{self, write_file};
-use crate::fuzz::{git_in, git_ls_files};
+use crate::fuzz::{git_in, git_ls_files, is_git_id};
 use crate::metadata;
-use crate::workflows::is_oid;
 
 use super::{Sources, compare, refusal};
 
@@ -31,7 +30,7 @@ fn resolve(root: &Path, revision: &str) -> Result<String, Error> {
         ],
     )?;
     let id = output.trim_end();
-    if !is_oid(id) {
+    if !is_git_id(id) {
         return Err(Error::UnexpectedOutput("git rev-parse"));
     }
     Ok(id.to_owned())
@@ -115,7 +114,7 @@ fn committed(root: &Path, dir: &Path, commit: &str) -> Result<Snapshot, Error> {
             let ["100644" | "100755", "blob", id] = fields.as_slice() else {
                 return Err(refusal(format!("{path}: expected a regular blob")));
             };
-            if !is_oid(id) {
+            if !is_git_id(id) {
                 return Err(Error::UnexpectedOutput("git ls-tree"));
             }
             blobs.insert(path, *id);

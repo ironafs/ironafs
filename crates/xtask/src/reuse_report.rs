@@ -18,7 +18,10 @@
 //!   including changed Rust files without a changed supported item.
 //!
 //! This is a lexical inventory. It does not expand macros, resolve type
-//! aliases or evaluate constant expressions.
+//! aliases or evaluate constant expressions. It reads complete written
+//! `let` statements in macro token trees, skipping closure fragments that
+//! end at a delimiter without a semicolon. Conditional `let` operands
+//! also fall outside the inventory of named closure statements.
 
 mod items;
 mod score;
@@ -112,14 +115,20 @@ struct Change<'a> {
     from: Option<&'a Site>,
 }
 
-/// Keep a longest increasing subsequence of the old offsets. A line
-/// inserted above a group of functions moves none of them. Reordering the
-/// group moves just those outside the retained subsequence.
-fn stationary(pairs: &[(&Entry, &Entry)]) -> BTreeSet<usize> {
+/// Keep a longest increasing subsequence of unchanged items that stayed
+/// on the same side of every edited neighbour. Growing an edited body
+/// shifts the following offsets without moving those items.
+fn stationary(pairs: &[(&Entry, &Entry)], edits: &[(usize, usize)]) -> BTreeSet<usize> {
     let mut tails: Vec<usize> = Vec::new();
     let mut previous = BTreeMap::new();
-    for (old, _) in pairs {
+    for (old, new) in pairs {
         let offset = old.site.start;
+        if edits
+            .iter()
+            .any(|&(before, after)| (offset < before) != (new.site.start < after))
+        {
+            continue;
+        }
         let pos = tails.partition_point(|end| *end < offset);
         if let Some(before) = pos.checked_sub(1).and_then(|i| tails.get(i)) {
             previous.insert(offset, *before);
@@ -157,27 +166,19 @@ fn changes<'a>(
             remaining.push(entry);
         }
     }
-    for pairs in paired.values() {
-        let kept = stationary(pairs);
-        for &(prior, entry) in pairs {
-            if !kept.contains(&prior.site.start) {
-                result.push(Change {
-                    entry,
-                    status: "moved",
-                    from: Some(&prior.site),
-                });
-            }
-        }
-    }
     // An edited original may coexist with an exact copy of its old body.
     // Only a binding that disappeared can supply a move.
+    let mut edits = BTreeMap::<&str, Vec<_>>::new();
     let mut unpaired = Vec::new();
     for entry in remaining {
         if let Some(pos) = old
             .iter()
             .position(|prior| entry.site.same_binding(&prior.site))
         {
-            old.remove(pos);
+            edits
+                .entry(&entry.site.path)
+                .or_default()
+                .push((old.remove(pos).site.start, entry.site.start));
             result.push(Change {
                 entry,
                 status: if entry.declaration {
@@ -189,6 +190,18 @@ fn changes<'a>(
             });
         } else {
             unpaired.push(entry);
+        }
+    }
+    for (path, pairs) in paired {
+        let kept = stationary(&pairs, edits.get(path).map_or(&[], Vec::as_slice));
+        for (prior, entry) in pairs {
+            if !kept.contains(&prior.site.start) {
+                result.push(Change {
+                    entry,
+                    status: "moved",
+                    from: Some(&prior.site),
+                });
+            }
         }
     }
     for entry in unpaired {
