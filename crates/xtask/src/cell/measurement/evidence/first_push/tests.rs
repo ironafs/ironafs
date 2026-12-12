@@ -70,6 +70,150 @@ fn refusal_cannot_publish_hardlink_observation() {
     assert!(check(frame(&body, REVISION, VENUE).as_bytes()).is_err());
 }
 
+#[test]
+fn verifier_diagnostics_cannot_publish_on_base_or_save_only() {
+    let base = qualifying_base(BASE_VENUE, Arch::Amd64);
+    let mut save_only = identity(VENUE, Arch::Amd64);
+    change(&mut save_only, "first_push_result", "save_only");
+    save_only.extend(["image_launch=save_only", "decision=inconclusive"].map(str::to_owned));
+    for (venue, body, expected) in [
+        (BASE_VENUE, base, Decision::Qualify),
+        (VENUE, save_only, Decision::Inconclusive),
+    ] {
+        let check = |body: &[String]| {
+            check_at(
+                frame(body, REVISION, venue).as_bytes(),
+                venue,
+                &global_manifest(),
+            )
+        };
+        assert_eq!(check(&body), Ok(expected), "{venue}");
+        for row in [
+            "base_verifier_config_mismatch=stopped User",
+            "base_verifier_stdin_once=true",
+        ] {
+            let mut changed = body.clone();
+            changed.insert(0, row.to_owned());
+            assert!(check(&changed).is_err(), "{venue}: {row}");
+        }
+    }
+}
+
+fn verifier_refusal(rows: &[&str]) -> Vec<String> {
+    let mut body = records();
+    body.retain(|line| !line.starts_with("identity_refusal="));
+    change(&mut body, "decision", "reject");
+    body.splice(0..0, rows.iter().map(|row| (*row).to_owned()));
+    body
+}
+
+#[test]
+fn verifier_classification_requires_the_stopped_refusal_and_exact_label() {
+    const CLASS: &str = "base_verifier_stdin_once=true";
+    const MISMATCH: &str = "base_verifier_config_mismatch=stopped StdinOnce";
+    const REFUSAL: &str = "identity_refusal=reject verifier configuration";
+    let check =
+        |rows: &[&str]| check_base(frame(&verifier_refusal(rows), REVISION, BASE_VENUE).as_bytes());
+    assert_eq!(check(&[REFUSAL, MISMATCH, CLASS]), Ok(Decision::Reject));
+    for (case, rows) in [
+        ("duplicate-class", &[REFUSAL, MISMATCH, CLASS, CLASS][..]),
+        (
+            "conflicting-class",
+            &[REFUSAL, MISMATCH, CLASS, "base_verifier_stdin_once=null"],
+        ),
+        (
+            "unlisted-class",
+            &[REFUSAL, MISMATCH, "base_verifier_stdin_once=false"],
+        ),
+        ("missing-refusal", &[MISMATCH, CLASS]),
+        ("duplicate-refusal", &[REFUSAL, REFUSAL, MISMATCH, CLASS]),
+        (
+            "inexact-refusal",
+            &[
+                "identity_refusal=reject verifier configuration changed",
+                MISMATCH,
+                CLASS,
+            ],
+        ),
+        ("missing-mismatch", &[REFUSAL, CLASS]),
+        ("duplicate-mismatch", &[REFUSAL, MISMATCH, MISMATCH, CLASS]),
+        (
+            "running",
+            &[
+                REFUSAL,
+                "base_verifier_config_mismatch=running StdinOnce",
+                CLASS,
+            ],
+        ),
+        (
+            "near-match",
+            &[
+                REFUSAL,
+                "base_verifier_config_mismatch=stopped NotStdinOnce",
+                CLASS,
+            ],
+        ),
+        (
+            "also-verified",
+            &[
+                REFUSAL,
+                MISMATCH,
+                CLASS,
+                "base_verifier=checked stopped then running",
+            ],
+        ),
+        ("missing-class", &[REFUSAL, MISMATCH]),
+        (
+            "missing-class-after-another-mismatch",
+            &[
+                REFUSAL,
+                "base_verifier_config_mismatch=stopped User",
+                MISMATCH,
+            ],
+        ),
+    ] {
+        assert!(check(rows).is_err(), "{case}");
+    }
+
+    let mut inconclusive = verifier_refusal(&[MISMATCH, CLASS]);
+    inconclusive.insert(
+        0,
+        "identity_refusal=inconclusive verifier configuration".to_owned(),
+    );
+    change(&mut inconclusive, "decision", "inconclusive");
+    assert!(check_base(frame(&inconclusive, REVISION, BASE_VENUE).as_bytes()).is_err());
+
+    let mut wrong_result = verifier_refusal(&[REFUSAL, MISMATCH, CLASS]);
+    change(&mut wrong_result, "first_push_result", "base");
+    assert_eq!(
+        check_base(frame(&wrong_result, REVISION, BASE_VENUE).as_bytes()),
+        Err("frame decision")
+    );
+}
+
+#[test]
+fn verifier_diagnostics_allow_valid_reject_frames() {
+    for rows in [
+        &[
+            "base_verifier_config_mismatch=stopped User,StdinOnce,Tty",
+            "base_verifier_stdin_once=true",
+        ][..],
+        &["base_verifier_config_mismatch=running StdinOnce"],
+        &["base_verifier_config_mismatch=stopped NotStdinOnce"],
+    ] {
+        let mut body = verifier_refusal(rows);
+        body.insert(
+            0,
+            "identity_refusal=reject verifier configuration".to_owned(),
+        );
+        assert_eq!(
+            check_base(frame(&body, REVISION, BASE_VENUE).as_bytes()),
+            Ok(Decision::Reject),
+            "{rows:?}"
+        );
+    }
+}
+
 fn change(records: &mut [String], key: &str, value: &str) {
     let prefix = format!("{key}=");
     let line = records

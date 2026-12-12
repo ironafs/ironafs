@@ -9,6 +9,10 @@ pub(super) mod tests;
 use std::collections::BTreeMap;
 
 use super::*;
+use evidence::first_push::{
+    STDIN_ONCE_ABSENT, STDIN_ONCE_KEY, STDIN_ONCE_LABEL, STDIN_ONCE_NULL, STDIN_ONCE_OTHER_TYPE,
+    STDIN_ONCE_TRUE, VERIFIER_CONFIG_MISMATCH_KEY,
+};
 use inputs::Hardlinks;
 use inputs::base;
 use readback::{
@@ -284,7 +288,7 @@ fn inspect_verifier<R: Run>(
     image: &str,
     shell: &str,
     running: bool,
-    report: impl FnOnce(&mut R, &'static str, String) -> Checked<()>,
+    mut report: impl FnMut(&mut R, &'static str, String) -> Checked<()>,
 ) -> Checked<()> {
     let (phase, stage) = if running {
         ("inspect running base verifier", "running")
@@ -304,20 +308,27 @@ fn inspect_verifier<R: Run>(
     if !isolated(&value, running) {
         return Err(Refusal::Reject("verifier isolation"));
     }
-    let failed = configuration_mismatches(&value, shell);
+    let (failed, stdin_once) = configuration_mismatches(&value, shell);
     if !failed.is_empty() {
         report(
             run,
-            "base_verifier_config_mismatch",
+            VERIFIER_CONFIG_MISMATCH_KEY,
             format!("{stage} {}", failed.join(",")),
         )?;
+        if !running && let Some(shape) = stdin_once {
+            report(run, STDIN_ONCE_KEY, shape.to_owned())?;
+        }
         return Err(Refusal::Reject("verifier configuration"));
     }
     Ok(())
 }
 
-/// Evaluates every applicable predicate and reports only fixed labels.
-fn configuration_mismatches(value: &Value, shell: &str) -> Vec<&'static str> {
+/// Returns fixed labels for failed predicates and a fixed shape when an
+/// object `Config` has a `StdinOnce` mismatch.
+fn configuration_mismatches(
+    value: &Value,
+    shell: &str,
+) -> (Vec<&'static str>, Option<&'static str>) {
     let mut failed = Vec::new();
     let mut check = |label: &'static str, matches: bool| {
         if !matches {
@@ -328,7 +339,7 @@ fn configuration_mismatches(value: &Value, shell: &str) -> Vec<&'static str> {
     check("Args", arguments(value, "Args", &["-c", IDLE]));
     let Ok(config) = identity::member(value, "Config").and_then(identity::object) else {
         failed.push("Config");
-        return failed;
+        return (failed, None);
     };
     check("Entrypoint", arguments(config, "Entrypoint", &[shell]));
     check("Cmd", arguments(config, "Cmd", &["-c", IDLE]));
@@ -341,13 +352,19 @@ fn configuration_mismatches(value: &Value, shell: &str) -> Vec<&'static str> {
         "OpenStdin",
         config.get("OpenStdin") == Some(&Value::Bool(true)),
     );
-    check(
-        "StdinOnce",
-        config.get("StdinOnce") == Some(&Value::Bool(false)),
-    );
+    let stdin_once = match config.get(STDIN_ONCE_LABEL) {
+        Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some((STDIN_ONCE_LABEL, STDIN_ONCE_TRUE)),
+        None => Some((STDIN_ONCE_LABEL, STDIN_ONCE_ABSENT)),
+        Some(Value::Null) => Some((STDIN_ONCE_LABEL, STDIN_ONCE_NULL)),
+        Some(_) => Some((STDIN_ONCE_LABEL, STDIN_ONCE_OTHER_TYPE)),
+    };
+    if let Some((label, _)) = stdin_once {
+        check(label, false);
+    }
     check("Tty", config.get("Tty") == Some(&Value::Bool(false)));
     environment_mismatches(config, &mut failed);
-    failed
+    (failed, stdin_once.map(|(_, shape)| shape))
 }
 
 fn isolated(value: &Value, running: bool) -> bool {

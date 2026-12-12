@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use super::fresh::tests::{ReplayFault as Fault, approved_replay, assert_verifier_rows};
 use super::*;
 use crate::cell::{
     measurement::first_push::inputs::tests::{
@@ -55,7 +56,6 @@ fn check_capture(job: &Job<'_>, bytes: &[u8]) -> Result<Decision, &'static str> 
 
 #[test]
 fn hosted_measured_pair_is_published_only_after_all_following_checks() {
-    use super::fresh::tests::{ReplayFault as Fault, approved_replay};
     use inputs::tests::{PUBLISHED_MANIFEST, global_manifest};
 
     let global = global_manifest();
@@ -76,7 +76,10 @@ fn hosted_measured_pair_is_published_only_after_all_following_checks() {
         ),
         ("ownership", Fault::IdentityCleanup, Decision::Inconclusive),
         ("scratch", Fault::None, Decision::Inconclusive),
-    ] {
+    ]
+    .into_iter()
+    .chain(stdin_once_replay_faults().map(|(label, fault)| (label, fault, Decision::Reject)))
+    {
         let manifest = if label == "strict" {
             &global
         } else {
@@ -141,23 +144,63 @@ fn hosted_measured_pair_is_published_only_after_all_following_checks() {
     }
 }
 
+fn stdin_once_replay_faults() -> [(&'static str, Fault); 6] {
+    [
+        ("stdin-true", false, r#""StdinOnce":true,"#, false),
+        ("stdin-absent", false, "", false),
+        ("stdin-null", false, r#""StdinOnce":null,"#, false),
+        (
+            "stdin-other",
+            false,
+            r#""StdinOnce":{"fixture-untrusted":"fixture-untrusted"},"#,
+            false,
+        ),
+        ("stdin-among-fields", false, r#""StdinOnce":true,"#, true),
+        ("stdin-running", true, r#""StdinOnce":true,"#, false),
+    ]
+    .map(|(label, running, replacement, other_fields)| {
+        (
+            label,
+            Fault::VerifierStdinOnce {
+                running,
+                replacement,
+                other_fields,
+            },
+        )
+    })
+}
+
 #[track_caller]
 fn assert_hosted_pair_frame(label: &str, bytes: &[u8], decision: Decision) {
     let frame = std::str::from_utf8(bytes).unwrap();
-    let expected_config = match label {
-        "stopped-config" => Some("stopped User"),
-        "running-config" => Some("running User"),
-        _ => None,
+    let (expected_config, expected_classification) = match label {
+        "stopped-config" => (Some("stopped User"), None),
+        "running-config" => (Some("running User"), None),
+        "stdin-true" => (Some("stopped StdinOnce"), Some("true")),
+        "stdin-absent" => (Some("stopped StdinOnce"), Some("absent")),
+        "stdin-null" => (Some("stopped StdinOnce"), Some("null")),
+        "stdin-other" => (Some("stopped StdinOnce"), Some("other-type")),
+        "stdin-among-fields" => (Some("stopped User,StdinOnce,Tty"), Some("true")),
+        "stdin-running" => (Some("running StdinOnce"), None),
+        _ => (None, None),
     };
-    let config: Vec<_> = frame
-        .lines()
-        .filter_map(|line| line.strip_prefix("base_verifier_config_mismatch="))
-        .collect();
-    assert_eq!(
-        config,
-        expected_config.into_iter().collect::<Vec<_>>(),
-        "{label}"
-    );
+    assert_verifier_rows(label, frame, expected_config, expected_classification);
+    if let Some(mismatch) = expected_config {
+        assert_eq!(
+            frame.contains("command=\"start base verifier\""),
+            mismatch.starts_with("running "),
+            "{label}"
+        );
+        assert!(!frame.contains("argv=[\"exec\""), "{label}");
+        assert!(
+            frame.lines().any(|line| line == "identity_cleanup=pass"),
+            "{label}"
+        );
+        assert!(
+            frame.lines().any(|line| line == "scratch_cleanup=pass"),
+            "{label}"
+        );
+    }
     assert!(!frame.contains("fixture-untrusted"), "{label}");
     assert_eq!(
         frame
@@ -171,16 +214,18 @@ fn assert_hosted_pair_frame(label: &str, bytes: &[u8], decision: Decision) {
         "strict" => "reject base export",
         "base" => "reject base tool digest",
         "verifier" => "inconclusive inspect stopped base verifier",
-        "stopped-config" | "running-config" => "reject verifier configuration",
+        _ if expected_config.is_some() => "reject verifier configuration",
         "ownership" => "inconclusive identity cleanup",
         "scratch" => "inconclusive measurement scratch cleanup",
         _ => return,
     };
-    assert!(
+    assert_eq!(
         frame
             .lines()
-            .any(|line| line == format!("identity_refusal={reason}")),
-        "{label}: {frame}"
+            .filter_map(|line| line.strip_prefix("identity_refusal="))
+            .collect::<Vec<_>>(),
+        [reason],
+        "{label}: {frame}",
     );
 }
 
@@ -543,6 +588,7 @@ fn hosted_save_only_replay_cleans_scratch_and_finishes_inconclusive() {
     let bytes = fs::read(capture).unwrap();
     let frame = std::str::from_utf8(&bytes).unwrap();
     assert!(frame.contains("first_push_result=save_only\n"));
+    assert_verifier_rows("save-only", frame, None, None);
     assert!(!frame.lines().any(|line| line.starts_with("engine_1_")));
     assert_eq!(check_capture(&job, &bytes), Ok(Decision::Inconclusive));
     fs::remove_dir_all(root).unwrap();

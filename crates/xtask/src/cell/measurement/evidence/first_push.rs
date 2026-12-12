@@ -13,6 +13,14 @@ mod tests;
 pub(in crate::cell::measurement) const LIMIT: usize = 1 << 20;
 pub(in crate::cell::measurement) const HARDLINK_KEY: &str = "base_export_hardlink";
 pub(in crate::cell::measurement) use inputs::MEASURED_PERL_PAIR as HARDLINK_VALUE;
+pub(in crate::cell::measurement) const VERIFIER_CONFIG_MISMATCH_KEY: &str =
+    "base_verifier_config_mismatch";
+pub(in crate::cell::measurement) const STDIN_ONCE_KEY: &str = "base_verifier_stdin_once";
+pub(in crate::cell::measurement) const STDIN_ONCE_LABEL: &str = "StdinOnce";
+pub(in crate::cell::measurement) const STDIN_ONCE_TRUE: &str = "true";
+pub(in crate::cell::measurement) const STDIN_ONCE_ABSENT: &str = "absent";
+pub(in crate::cell::measurement) const STDIN_ONCE_NULL: &str = "null";
+pub(in crate::cell::measurement) const STDIN_ONCE_OTHER_TYPE: &str = "other-type";
 
 pub(in crate::cell::measurement) fn lowercase_revision(value: &str) -> bool {
     value.len() == 40
@@ -90,6 +98,13 @@ pub(in crate::cell::measurement) fn validate(
             complete_identity(&frame, &packet, selected, image)?;
             let measured = packet.export_hardlinks(selected) == inputs::Hardlinks::MeasuredPerlPair;
             observation(&frame, measured)?;
+            if records(&frame, VERIFIER_CONFIG_MISMATCH_KEY)
+                .next()
+                .is_some()
+                || records(&frame, STDIN_ONCE_KEY).next().is_some()
+            {
+                return Err("base verifier diagnostic");
+            }
             if selected.save_only {
                 if record(&frame, "image_launch")? != "save_only" {
                     return Err("save-only evidence");
@@ -104,6 +119,7 @@ pub(in crate::cell::measurement) fn validate(
             observation(&frame, false)?;
             let decision = record(&frame, "decision")?;
             let refusal = record(&frame, "identity_refusal")?;
+            verifier_diagnostic(&frame, decision, refusal)?;
             if let Some(reason) = refusal
                 .strip_prefix(decision)
                 .and_then(|s| s.strip_prefix(' '))
@@ -123,14 +139,37 @@ pub(in crate::cell::measurement) fn validate(
 }
 
 fn observation(frame: &[&str], measured: bool) -> Result<(), &'static str> {
-    let mut values = frame.iter().filter_map(|line| {
-        let (key, value) = line.split_once('=')?;
-        (key == HARDLINK_KEY).then_some(value)
-    });
+    let mut values = records(frame, HARDLINK_KEY);
     match (measured, values.next(), values.next()) {
         (true, Some(HARDLINK_VALUE), None) | (false, None, None) => Ok(()),
         _ => Err("base hard-link observation"),
     }
+}
+
+fn verifier_diagnostic(frame: &[&str], decision: &str, refusal: &str) -> Result<(), &'static str> {
+    let mut classifications = records(frame, STDIN_ONCE_KEY);
+    let mut mismatches = records(frame, VERIFIER_CONFIG_MISMATCH_KEY);
+    match (classifications.next(), classifications.next()) {
+        (None, None) if !mismatches.any(stopped_stdin_once) => Ok(()),
+        (
+            Some(STDIN_ONCE_TRUE | STDIN_ONCE_ABSENT | STDIN_ONCE_NULL | STDIN_ONCE_OTHER_TYPE),
+            None,
+        ) if decision == "reject"
+            && refusal == "reject verifier configuration"
+            && records(frame, "base_verifier").next().is_none()
+            && mismatches.next().is_some_and(stopped_stdin_once)
+            && mismatches.next().is_none() =>
+        {
+            Ok(())
+        }
+        _ => Err("base verifier diagnostic"),
+    }
+}
+
+fn stopped_stdin_once(mismatch: &str) -> bool {
+    mismatch.split_once(' ').is_some_and(|(stage, labels)| {
+        stage == "stopped" && labels.split(',').any(|label| label == STDIN_ONCE_LABEL)
+    })
 }
 
 fn complete_identity(
@@ -275,14 +314,18 @@ fn complete_base(frame: &[&str]) -> Result<(), &'static str> {
 }
 
 fn record<'a>(frame: &[&'a str], key: &str) -> Result<&'a str, &'static str> {
-    let mut values = frame.iter().filter_map(|line| {
-        let (name, value) = line.split_once('=')?;
-        (name == key).then_some(value)
-    });
+    let mut values = records(frame, key);
     match (values.next(), values.next()) {
         (Some(value), None) => Ok(value),
         _ => Err("frame singleton"),
     }
+}
+
+fn records<'a>(frame: &[&'a str], key: &str) -> impl Iterator<Item = &'a str> {
+    frame.iter().filter_map(move |line| {
+        let (name, value) = line.split_once('=')?;
+        (name == key).then_some(value)
+    })
 }
 
 fn exposes(text: &str, path: &str) -> bool {
