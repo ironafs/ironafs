@@ -102,6 +102,8 @@ const CHANGED_AMD64_SHA256: &str =
 
 /// The SHA-256 of the release fixture, which [`fixture_definition`] pins.
 const RELEASE_SHA256: &str = "1b9e889dd4a433f7f5cf184a8fe0fa03cc2e76c70c4527995b21e0827e00dc7d";
+const OTHER_RELEASE_SHA256: &str =
+    "59cac3033426cffd4a8be429562544be2f3865f80bc2a7c0a94a16d5f20461db";
 
 /// The fixtures' SHA-256 digests, taken with `sha256sum` when they were
 /// written and not derived from anything in these tests. The fake below
@@ -111,10 +113,7 @@ const RELEASE_SHA256: &str = "1b9e889dd4a433f7f5cf184a8fe0fa03cc2e76c70c4527995b
 /// fixture's bytes with the host's own tool.
 const KNOWN: [Fixture; 5] = [
     (RELEASE_TEXT, RELEASE_SHA256),
-    (
-        OTHER_RELEASE,
-        "59cac3033426cffd4a8be429562544be2f3865f80bc2a7c0a94a16d5f20461db",
-    ),
+    (OTHER_RELEASE, OTHER_RELEASE_SHA256),
     (AMD64_PACKAGES.as_bytes(), AMD64_SHA256),
     (
         ARM64_PACKAGES.as_bytes(),
@@ -411,9 +410,9 @@ fn trust_with(name: &'static str, ran: Ran) -> Vec<(&'static str, Ran)> {
 
 /// One unsuitable result at the verifier or index-read boundary.
 pub(in crate::cell) struct PinEvidence {
-    step: &'static str,
-    ran: Ran,
-    last: &'static str,
+    pub(in crate::cell) step: &'static str,
+    pub(in crate::cell) ran: Ran,
+    pub(in crate::cell) last: &'static str,
     pub(in crate::cell) failure: Failure,
 }
 
@@ -423,9 +422,22 @@ impl PinEvidence {
     }
 }
 
-pub(in crate::cell) fn pin_evidence_cases() -> [PinEvidence; 4] {
+pub(in crate::cell) fn pin_evidence_cases() -> [PinEvidence; 7] {
     let size = AMD64_PACKAGES.len() as u64;
     assert_eq!(CHANGED_AMD64_PACKAGES.len() as u64, size);
+    let failed_hash = |step, digest| PinEvidence {
+        step,
+        ran: Ran {
+            stdout: format!("{digest}  -\n").into_bytes(),
+            ..failed(1, b"hash failed\n")
+        },
+        last: step,
+        failure: Failure::Step {
+            name: step,
+            code: Some(1),
+            detail: "hash failed".to_owned(),
+        },
+    };
     [
         PinEvidence {
             step: "verify release",
@@ -461,6 +473,17 @@ pub(in crate::cell) fn pin_evidence_cases() -> [PinEvidence; 4] {
             last: "verify release",
             failure: Failure::Index(IndexError::NoSigner),
         },
+        failed_hash("measure release", RELEASE_SHA256),
+        PinEvidence {
+            step: "verify release",
+            ran: verified(OTHER_RELEASE),
+            last: "measure release",
+            failure: Failure::Index(IndexError::ReleaseNotPinned {
+                expected: Digest::parse_hex(RELEASE_SHA256).unwrap(),
+                found: Digest::parse_hex(OTHER_RELEASE_SHA256).unwrap(),
+            }),
+        },
+        failed_hash("measure index", AMD64_SHA256),
         PinEvidence {
             step: "read index",
             ran: ok(CHANGED_AMD64_PACKAGES),
@@ -1612,6 +1635,121 @@ fn stage_script_refuses_a_linked_or_missing_directory() {
     assert!(checks < stage.find("rm -rf -- \"$to\"").unwrap(), "{stage}");
 }
 
+/// Run the actual staging script and pass its output through the same
+/// refusal check as the builder. Both paths are absolute scratch paths.
+#[cfg(unix)]
+#[track_caller]
+fn stage_in(from: &Path, to: &Path) -> Result<(), Failure> {
+    let mut run = FakeRun::strict();
+    run.respond("stage packages", |step| {
+        let output = crate::Command::new("sh")
+            .args(&step.args[3..])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        ok(&output.stdout)
+    });
+    super::stage(
+        &mut run,
+        "stage packages",
+        BUILDER,
+        from.to_str().unwrap(),
+        to.to_str().unwrap(),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_refuses_linked_ancestors_without_touching_the_target() {
+    let (root, real) = scratch_with("stage-ancestors", "real");
+    let real = real.canonicalize().unwrap();
+    let alias = real.with_file_name("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let from = real.join("downloads");
+    let to = real.join("stage");
+    fs::create_dir(&from).unwrap();
+    fs::create_dir(&to).unwrap();
+    fs::write(from.join("package"), b"new").unwrap();
+    fs::write(to.join("sentinel"), b"old").unwrap();
+
+    for (source, destination) in [
+        (alias.join("downloads"), to.clone()),
+        (from.clone(), alias.join("stage")),
+    ] {
+        let result = stage_in(&source, &destination);
+        assert!(to.join("sentinel").exists(), "staging removed the sentinel");
+        assert_eq!(fs::read(to.join("sentinel")).unwrap(), b"old");
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 1);
+        assert_eq!(fs::read_link(&alias).unwrap(), real);
+        assert_eq!(
+            result,
+            Err(Failure::NotRegular(vec![alias.display().to_string()]))
+        );
+    }
+
+    assert_eq!(stage_in(&from, &to), Ok(()));
+    assert_eq!(fs::read(to.join("package")).unwrap(), b"new");
+    assert!(!to.join("sentinel").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_refuses_hidden_links_and_fifos_before_copy() {
+    let (root, from) = scratch_with("stage-entries", "downloads");
+    let from = from.canonicalize().unwrap();
+    let to = from.with_file_name("stage");
+    fs::write(from.join("package"), b"clean").unwrap();
+    let entry = from.join(".hidden");
+    for fifo in [false, true] {
+        if fifo {
+            assert!(
+                crate::Command::new("mkfifo")
+                    .arg(&entry)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        } else {
+            std::os::unix::fs::symlink("package", &entry).unwrap();
+        }
+        let result = stage_in(&from, &to);
+        assert_eq!(
+            fs::read_dir(&to).unwrap().count(),
+            0,
+            "copied before refusal"
+        );
+        assert_eq!(
+            result,
+            Err(Failure::NotRegular(vec![entry.display().to_string()]))
+        );
+        fs::remove_file(&entry).unwrap();
+    }
+    assert_eq!(stage_in(&from, &to), Ok(()));
+    assert_eq!(fs::read(to.join("package")).unwrap(), b"clean");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_copy_survives_writes_through_a_later_download_hard_link() {
+    let (root, from) = scratch_with("stage-copy", "downloads");
+    let from = from.canonicalize().unwrap();
+    let to = from.with_file_name("stage");
+    let download = from.join("ca.deb");
+    let staged = to.join("ca.deb");
+    fs::write(&download, b"good").unwrap();
+    assert_eq!(stage_in(&from, &to), Ok(()));
+    assert_eq!(fs::read(&staged).unwrap(), b"good");
+
+    let alias = from.join("alias");
+    fs::hard_link(&download, &alias).unwrap();
+    fs::write(alias, b"evil").unwrap();
+    assert_eq!(fs::read(download).unwrap(), b"evil");
+    assert_eq!(fs::read(staged).unwrap(), b"good");
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn prepare_ca_download_holding_a_link_or_special_file_is_refused_before_measuring() {
     let (run, prepared) = prepare_with(
@@ -1934,10 +2072,7 @@ fn prepare_release_other_than_pinned_is_refused_before_it_is_read() {
         prepared,
         Err(Failure::Index(IndexError::ReleaseNotPinned {
             expected: Digest::parse_hex(RELEASE_SHA256).unwrap(),
-            found: Digest::parse_hex(
-                "59cac3033426cffd4a8be429562544be2f3865f80bc2a7c0a94a16d5f20461db"
-            )
-            .unwrap(),
+            found: Digest::parse_hex(OTHER_RELEASE_SHA256).unwrap(),
         }))
     );
     stopped_after(&run, "measure release");

@@ -89,15 +89,55 @@ fn export_accepts_and_compares_keyring_links_to_regular_siblings() {
         let base = export_fixture(&files).unwrap();
         assert_eq!(base.entries[LINK].kind, b'2');
         assert_eq!(base.entries[LINK].link.as_deref(), Some("keyring.pgp"));
-        assert!(filesystem_matches(&base, &export_fixture(&files).unwrap()));
-        let installed = export_fixture(&[
-            (LINK, b'2', "", "other.pgp"),
-            ("usr/share/keyrings/keyring.pgp", b'0', "fixture", ""),
-            ("usr/share/keyrings/other.pgp", b'0', "fixture", ""),
-        ])
-        .unwrap();
-        assert!(!filesystem_matches(&base, &installed));
+        let installed = |target, contents| {
+            export_fixture(&[
+                ("usr/share/keyrings/other.pgp", b'0', "fixture", ""),
+                ("usr/share/keyrings/keyring.pgp", b'0', contents, ""),
+                (LINK, b'2', "", target),
+            ])
+            .unwrap()
+        };
+        assert!(filesystem_matches(
+            &base,
+            &installed("keyring.pgp", "fixture")
+        ));
+        assert!(!filesystem_matches(
+            &base,
+            &installed("other.pgp", "fixture")
+        ));
+        assert!(!filesystem_matches(
+            &base,
+            &installed("keyring.pgp", "fixturE")
+        ));
     }
+}
+
+#[test]
+fn export_refuses_hard_links_to_keyrings_before_or_after_the_target() {
+    let files = [
+        ("usr/share/keyrings/archive.gpg", b'0', "archive", ""),
+        ("usr/share/keyrings/keyring.gpg", b'2', "", "keyring.pgp"),
+        ("usr/share/keyrings/keyring.pgp", b'0', "sibling", ""),
+    ];
+    let clean = export_fixture(&files).unwrap();
+    for target in [
+        "usr/share/keyrings/archive.gpg",
+        "usr/share/keyrings/keyring.pgp",
+    ] {
+        for alias in ["unselected", "usr/share/keyrings/alias.gpg"] {
+            for position in [0, files.len()] {
+                let mut entries = files.to_vec();
+                entries.insert(position, (alias, b'1', "", target));
+                assert_eq!(
+                    export_fixture(&entries).err().map(|error| error.kind()),
+                    Some(ErrorKind::InvalidData),
+                    "{alias} at {position} targeting {target}"
+                );
+            }
+        }
+    }
+    assert_eq!(clean.entries[files[0].0].bytes, b"archive");
+    assert_eq!(clean.entries[files[2].0].bytes, b"sibling");
 }
 
 #[test]

@@ -13,7 +13,7 @@ use super::{
 use crate::cell::Failure;
 use crate::cell::archive::tests::{
     AMD64_PACKAGES, DUMP, TRUST_STEPS, amd64_index, base_image, ca_index_definitions,
-    fixture_definition, key_of, script_cold_start, script_trust,
+    fixture_definition, key_of, pin_evidence_cases, script_cold_start, script_trust, trust_results,
 };
 #[cfg(unix)]
 use crate::cell::archive::tests::{run_script, scratch_with};
@@ -24,7 +24,7 @@ use crate::cell::ca::CaError;
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin};
 use crate::cell::index::parse_packages;
 use crate::cell::runtime::Ran;
-use crate::cell::runtime::tests::{FakeRun, ok, os, run_dir};
+use crate::cell::runtime::tests::{FakeRun, failed, ok, os, run_dir};
 use crate::cell::state::RunDir;
 use crate::cell::state::{State, Unknown, down, teardown};
 use crate::files::tests::{Call, Fault, Faults};
@@ -396,29 +396,152 @@ fn script_clean_after_staging(run: &mut FakeRun, definition: &Definition, stop: 
 /// pins succeed.
 fn clean_engine(definition: &Definition) -> FakeRun {
     let mut run = FakeRun::strict();
-    script_until_download(&mut run, definition);
-    script_clean_after_staging(&mut run, definition, None);
+    script_install(&mut run, definition);
     run
+}
+
+fn script_install(run: &mut FakeRun, definition: &Definition) {
+    script_until_download(run, definition);
+    script_clean_after_staging(run, definition, None);
+}
+
+/// Queue the changed reply first. Leave the whole clean script available
+/// so a missed refusal can reach the protected step and even commit.
+fn install_case(
+    name: &str,
+    definition: &Definition,
+    reply: Option<(&'static str, Ran)>,
+) -> (Result<String, Failure>, FakeRun) {
+    let (target, dir) = run_dir("install", name);
+    let mut run = FakeRun::strict();
+    if let Some((step, ran)) = reply {
+        run.script(step, ran);
+    }
+    script_install(&mut run, definition);
+    let result = install(
+        &mut run,
+        definition,
+        Arch::Amd64,
+        &dir,
+        &mut State::default(),
+    );
+    fs::remove_dir_all(&target).unwrap();
+    (result, run)
+}
+
+#[track_caller]
+fn assert_clean_install(name: &str, definition: &Definition) {
+    let (result, run) = install_case(name, definition, None);
+    assert_eq!(result, Ok("ironafs-cell:r1".to_owned()));
+    assert_eq!(run.names().last(), Some(&"commit image"));
+    assert_eq!(run.unused(), Vec::<&str>::new());
+}
+
+#[test]
+fn install_refuses_unavailable_verifier_and_changed_index_before_download() {
+    let definition = fixture_definition();
+    for case in pin_evidence_cases() {
+        let (result, run) =
+            install_case("index-evidence", &definition, Some((case.step, case.ran)));
+        assert_eq!(result, Err(case.failure));
+        assert_eq!(run.names().last(), Some(&case.last));
+        for forbidden in ["apt-get download", "dpkg -i", "commit image"] {
+            assert!(!run.names().contains(&forbidden), "reached {forbidden}");
+        }
+    }
+    assert_clean_install("index-evidence", &definition);
+}
+
+#[test]
+fn install_failed_measurements_stop_before_extraction_update_or_dpkg() {
+    let definition = fixture_definition();
+    let trust = trust_results(&definition, Arch::Amd64);
+    let packages = ok(measure_output(&expected(&definition)).as_bytes());
+    for (step, consumer) in [
+        ("measure ca package", "list ca members"),
+        ("measure ca bundle", "apt-get update"),
+        ("measure packages", "dpkg -i"),
+    ] {
+        // Even an apparently matching digest is unusable on failure.
+        let stdout = if step == "measure packages" {
+            packages.stdout.clone()
+        } else {
+            trust
+                .iter()
+                .find(|(name, _)| *name == step)
+                .unwrap()
+                .1
+                .stdout
+                .clone()
+        };
+        let reply = Ran {
+            stdout,
+            ..failed(1, b"measurement failed\n")
+        };
+        let (result, run) = install_case("failed-measurement", &definition, Some((step, reply)));
+        assert!(
+            !run.names().contains(&consumer),
+            "{step} reached {consumer}"
+        );
+        assert!(!run.names().contains(&"commit image"));
+        assert_eq!(
+            result,
+            Err(Failure::Step {
+                name: step,
+                code: Some(1),
+                detail: "measurement failed".to_owned(),
+            })
+        );
+    }
+    assert_clean_install("failed-measurement", &definition);
+}
+
+#[test]
+fn install_refuses_tool_scoped_cache_escape_before_fetch_or_commit() {
+    let definition = fixture_definition();
+    let key = "Binary::apt-get::Dir::Cache::pkgcache";
+    let dump = format!("{DUMP}{key} \"/outside/packages.bin\";\n");
+    for (step, installed) in [
+        ("apt-config dump", false),
+        ("apt-config dump after install", true),
+    ] {
+        let (result, run) = install_case(
+            "cache-escape",
+            &definition,
+            Some((step, ok(dump.as_bytes()))),
+        );
+        assert_eq!(result, Err(Failure::AptConfig(key.to_owned())), "{step}");
+        assert_eq!(run.names().last(), Some(&step));
+        assert_eq!(run.names().contains(&"fetch ca package"), installed);
+        assert_eq!(run.names().contains(&"dpkg -i"), installed);
+        assert!(!run.names().contains(&"commit image"));
+    }
+    assert_clean_install("cache-escape", &definition);
+}
+
+#[test]
+fn install_update_out_of_space_stops_before_release_or_commit() {
+    let definition = fixture_definition();
+    let update = failed(100, b"No space left on device\n");
+    let (result, run) = install_case("update-full", &definition, Some(("apt-get update", update)));
+    assert_eq!(
+        result,
+        Err(Failure::Step {
+            name: "apt-get update",
+            code: Some(100),
+            detail: "No space left on device".to_owned(),
+        })
+    );
+    for forbidden in ["verify release", "read index", "dpkg -i", "commit image"] {
+        assert!(!run.names().contains(&forbidden), "reached {forbidden}");
+    }
+    assert_clean_install("update-full", &definition);
 }
 
 #[test]
 fn install_refuses_ca_bootstrap_pin_missing_from_signed_index() {
-    let install_case = |definition: &Definition| {
-        let (target, dir) = run_dir("install", "ca-index");
-        let mut run = clean_engine(definition);
-        let result = install(
-            &mut run,
-            definition,
-            Arch::Amd64,
-            &dir,
-            &mut State::default(),
-        );
-        fs::remove_dir_all(&target).unwrap();
-        (result, run)
-    };
-
     for (change, definition) in ca_index_definitions() {
-        let (result, run) = install_case(&definition);
+        let (result, run) = install_case("ca-index", &definition, None);
 
         let steps = run.names();
         assert_eq!(
@@ -436,10 +559,7 @@ fn install_refuses_ca_bootstrap_pin_missing_from_signed_index() {
         );
     }
 
-    let (result, run) = install_case(&fixture_definition());
-
-    assert_eq!(result, Ok("ironafs-cell:r1".to_owned()));
-    assert_eq!(run.unused(), Vec::<&str>::new());
+    assert_clean_install("ca-index", &fixture_definition());
 }
 
 #[test]

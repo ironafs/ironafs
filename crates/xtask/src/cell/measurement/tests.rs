@@ -629,6 +629,151 @@ fn quota_decisions_require_a_real_failure_and_no_spill() {
     }
 }
 
+#[test]
+fn quota_replay_rejects_update_success_at_byte_or_inode_exhaustion() {
+    // Replay the five synthetic probes. The two 96,200-byte indexes each
+    // fit the file limit, but cannot coexist on the 128 KiB mount.
+    for (unexpected_success, expected) in [
+        ("bytes", Observation::Reject),
+        ("inodes", Observation::Reject),
+        ("neither", Observation::Pass),
+    ] {
+        let mut fake = FakeRun::strict();
+        fake.respond("launch quota fixture", |_| ok(b""));
+        for (blocks, inodes, size, boundary) in [
+            (131_072, 8192, 1776, "none"),
+            (32, 128, 1776, "none"),
+            (32, 128, 96_200, "bytes"),
+            (256, 64, 1776, "none"),
+            (256, 64, 1776, "inodes"),
+        ] {
+            let mount = format!("0:55 rw,nosuid,nodev,noexec tmpfs rw\n4096 {blocks} {inodes}\n");
+            fake.script("inspect effective tmpfs", ok(mount.as_bytes()));
+            let (free_blocks, free_inodes) = match boundary {
+                "bytes" => (0, 100),
+                "inodes" => (200, 0),
+                _ => (10, 20),
+            };
+            let mut update = if boundary == "none" || boundary == unexpected_success {
+                ok(b"")
+            } else {
+                failed(100, b"No space left on device\n")
+            };
+            let code = update.code.unwrap();
+            update.stdout = format!(
+                "{size}\n{size}\nboundary={boundary}\napt={code}\nspill=no\n\
+                 free_blocks={free_blocks} free_inodes={free_inodes}\n"
+            )
+            .into_bytes();
+            fake.script("measure real apt update", update);
+        }
+        let (target, dir) = crate::cell::runtime::tests::run_dir("quota", unexpected_success);
+        let (result, _) = trace_evidence("quota-boundaries", Engine::Docker, fake, |run| {
+            let mut state = super::State::with_staging(crate::files::Disk);
+            let result = super::quota::measure(run, &dir, &mut state, CONTAINER_ID);
+            assert_eq!(run.run.unused(), Vec::<&str>::new());
+            result
+        });
+        fs::remove_dir_all(target).unwrap();
+        assert_eq!(result, Ok(expected), "{unexpected_success}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn handoff_refuses_linked_destination_without_touching_target() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    let dir = crate::fixture::test_dir("cell-handoff-links").unwrap();
+    let dest = dir.join("package.deb");
+    let target = dir.join("target");
+    let write = || super::write_package(&dir, "package.deb", b"new");
+    for kind in ["dangling", "live", "hard"] {
+        if kind != "dangling" {
+            fs::write(&target, b"old").unwrap();
+        }
+        if kind == "hard" {
+            fs::hard_link(&target, &dest).unwrap();
+        } else {
+            symlink(&target, &dest).unwrap();
+        }
+
+        let result = write();
+        assert!(
+            matches!(
+                result,
+                Err(super::Failure::Io {
+                    operation: "write create-new handoff archive",
+                    path,
+                    ..
+                }) if path == dest
+            ),
+            "accepted {kind} link"
+        );
+        if kind == "hard" {
+            assert_eq!(
+                fs::metadata(&dest).unwrap().ino(),
+                fs::metadata(&target).unwrap().ino()
+            );
+        } else {
+            assert_eq!(fs::read_link(&dest).unwrap(), target);
+        }
+        if kind == "dangling" {
+            assert_eq!(
+                fs::symlink_metadata(&target).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        } else {
+            assert_eq!(fs::read(&target).unwrap(), b"old");
+        }
+        fs::remove_file(&dest).unwrap();
+    }
+    assert_eq!(write(), Ok(()));
+    assert_eq!(fs::read(dest).unwrap(), b"new");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn handoff_verification_refuses_same_size_change_after_transfer() {
+    use super::first_push::inputs::tests::hash;
+
+    let dir = crate::fixture::test_dir("cell-handoff-change").unwrap();
+    let mut pin = crate::cell::archive::tests::fixture_definition()
+        .packages
+        .remove(0);
+    pin.sha256 = hash(b"good");
+    let mut fake = FakeRun::strict();
+    fake.script("transfer checked package", ok(b"good"));
+    let (packages, _) = trace_evidence("handoff-change", Engine::Docker, fake, |run| {
+        super::transfer_packages(run, "builder", &dir, vec![(&pin, 4)]).unwrap()
+    });
+    let [package] = packages.as_slice() else {
+        panic!("expected one transferred package");
+    };
+    let name = pin.local_file();
+    let path = dir.join(&name);
+    let input = format!("/ironafs-cell-input/{name}");
+    let mismatch = super::Failure::UnexpectedOutput {
+        step: "handoff size or digest mismatch",
+        line: 1,
+    };
+    for (replacement, expected) in [(None, Ok(())), (Some(b"edit"), Err(mismatch))] {
+        if let Some(bytes) = replacement {
+            fs::write(&path, bytes).unwrap();
+        }
+        let bytes = fs::read(&path).unwrap();
+        let measured = format!("{} {}  {input}\n", bytes.len(), hash(&bytes));
+        let mut run = FakeRun::strict();
+        run.script("verify installer input", ok(measured.as_bytes()));
+        assert_eq!(package.verify(&mut run, "installer"), expected);
+        assert_eq!(
+            run.step("verify installer input").args.last().unwrap(),
+            input.as_str()
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 const IDENTITY_MANIFEST: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const IDENTITY_INDEX: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 

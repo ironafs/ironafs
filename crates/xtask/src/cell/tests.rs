@@ -464,29 +464,62 @@ fn dispatch_pin_refuses_unavailable_verifier_and_changed_index_before_emitting()
     assert_eq!(output, pins.as_bytes());
 }
 
+fn dispatch_case(
+    name: &str,
+    definition: &Definition,
+    arm64: &str,
+) -> (String, Result<(), Error>, Vec<u8>, SharedRun) {
+    let pins = synthetic_pins_with(definition);
+    let mut run = FakeRun::strict();
+    script_pin(
+        &mut run,
+        definition,
+        ok(AMD64.as_bytes()),
+        ok(arm64.as_bytes()),
+    );
+    run.script_ok(&[
+        "remove container",
+        "remove container",
+        "remove image",
+        "remove image",
+    ]);
+    let (result, output, run) = dispatch_with_script(name, &pins, run);
+    (pins, result, output, run)
+}
+
+#[test]
+fn dispatch_pin_changed_resolution_after_index_check_emits_no_pins() {
+    let definition = fixture_definition();
+    // The first architecture has already resolved when APT reports a
+    // different digest for the same file in the second one.
+    let changed = ARM64.replacen("SHA256:81", "SHA256:91", 1);
+    assert_ne!(changed, ARM64);
+    let name = "cell-dispatch-changed-resolution";
+    let (_, result, output, run) = dispatch_case(name, &definition, &changed);
+
+    assert!(output.is_empty(), "changed resolution emitted pin bytes");
+    let Err(Error::Cell(failure)) = result else {
+        panic!("expected a cell failure, got {result:?}");
+    };
+    assert_eq!(
+        failure,
+        Failure::Bind(super::pin::BindError::HashDiffers {
+            file: "krb5-admin-server_1.21.3-5+deb13u1_arm64.deb".to_owned(),
+            algorithm: "SHA-256",
+        })
+    );
+    assert_eq!(index_read_count(&run.0.borrow(), Arch::Arm64), 1);
+
+    let (pins, result, output, _) = dispatch_case(name, &definition, ARM64);
+    result.unwrap();
+    assert_eq!(output, pins.as_bytes());
+}
+
 #[test]
 fn dispatch_pin_refuses_ca_bootstrap_pin_missing_from_signed_index() {
-    let dispatch_case = |definition: &Definition| {
-        let pins = synthetic_pins_with(definition);
-        let mut run = FakeRun::strict();
-        script_pin(
-            &mut run,
-            definition,
-            ok(AMD64.as_bytes()),
-            ok(ARM64.as_bytes()),
-        );
-        run.script_ok(&[
-            "remove container",
-            "remove container",
-            "remove image",
-            "remove image",
-        ]);
-        let (result, output, run) = dispatch_with_script("cell-dispatch-ca-index", &pins, run);
-        (pins, result, output, run)
-    };
-
+    let name = "cell-dispatch-ca-index";
     for (change, definition) in ca_index_definitions() {
-        let (_, result, output, run) = dispatch_case(&definition);
+        let (_, result, output, run) = dispatch_case(name, &definition, ARM64);
 
         assert!(
             output.is_empty(),
@@ -506,7 +539,7 @@ fn dispatch_pin_refuses_ca_bootstrap_pin_missing_from_signed_index() {
         );
     }
 
-    let (pins, result, output, _) = dispatch_case(&fixture_definition());
+    let (pins, result, output, _) = dispatch_case(name, &fixture_definition(), ARM64);
 
     result.unwrap();
     assert_eq!(output, pins.as_bytes());
