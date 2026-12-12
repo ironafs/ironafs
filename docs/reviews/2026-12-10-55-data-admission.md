@@ -232,3 +232,26 @@ Their verdicts cover the applied specification text.
   the measurements in §11, Q13 and Q26. DeepSeek noted that §5.4
   point 8 is the combined passage.
   Point 12 supplies (2).4's body checks before (2).3's classification.
+
+## Step 8 whole-change read
+
+**INSPECTED.** DeepSeek read the full change in a fresh session
+off-peak (56 turns). The pins were target base `6ae35006`, head
+`7577b1d8` and candidate squash tree `8f52880b`. The files read were
+`docs/specs/rx.md` and `docs/reviews/2026-12-10-55-data-admission.md`.
+
+| Seat, model and effort | Verdict | Quota headroom |
+|---|---|---|
+| DeepSeek `deepseek-flash`, max | PASS, zero findings (uncalibrated on IronAFS) | not reported |
+
+The controller found no defect in the five uncertain notes. The
+slot-10 note agrees with this record's zero-based explanation. The
+controller checked row 9–14 of the [Rx §5.11 table](../specs/rx.md#511-counters-and-events)
+and confirmed that `ack_trailer_count` occupies slot 11 (zero-based
+index 10). The other four notes concerned the SA12 citation, ACK-length
+wording, external design facts and unread context. Each asked for
+context outside the scope of the read.
+
+**Carry-forward.** The only change after `7577b1d8` is this section
+recording the read itself. `docs/specs/rx.md` is byte-identical, so
+the verdict still covers the change.
