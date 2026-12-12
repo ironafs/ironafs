@@ -115,7 +115,7 @@ its exact commit message, and nothing lands without their approval.
 | Model (family) | Controller | Writes code | Design and research | Reviews others' code | Security review |
 |---|---|---|---|---|---|
 | Claude Opus 5.5 (Anthropic) | yes | when needed, as subagents | yes | yes (default Claude seat) | no: Mythos takes Claude's security seats |
-| Claude Mythos 5.2 (Anthropic) | | promoted implementation only | the strongest seats: judgements, class R designs, architecture ADRs, load-bearing research synthesis | judgements | yes, every Claude security review, and preferred when eligible under `docs/workflow.md` §2 |
+| Claude Mythos 5.2 (Anthropic) | | promoted implementation only | the strongest seats: judgements, class R designs, architecture ADRs, load-bearing research synthesis | judgements | yes, every Claude security review |
 | GPT-6.2 Sol (OpenAI, via codex; read-only seats also via the API) | | default implementer (codex CLI only) | yes, read-only | yes, read-only, never codex's own work | no: Astra takes GPT's security seats |
 | GPT-6.2 Astra (OpenAI, via codex; read-only seats also via the API) | | harder tasks and promoted implementation under `docs/workflow.md` §2 | the strongest seats: judgements, class R designs, architecture ADRs, load-bearing research synthesis | judgements | yes, the default GPT security seat |
 | Gemini 4 Neon (Google, via agy; Carbon at the same effort under the fallback in `docs/workflow.md` §2) | | when codex is out of quota | | yes | yes, at `gemini-4-neon-high`, when its family wrote none of the change under `docs/workflow.md` §2 (Neon High is not yet calibrated for it; Carbon Medium's [security calibration](docs/reviews/2026-11-22-gemini-security-seat.md) does not cover Neon) |

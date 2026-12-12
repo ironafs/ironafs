@@ -76,7 +76,7 @@ not cover promoted implementation.
 | Role | Who | How |
 |---|---|---|
 | **Controller** | the maintainer's Claude Code session (following the maintainer's private instructions) | Plans, briefs, routes, verifies findings, asks the owner for any fix round past the second (§3, step 7), lands changes after the owner's approval. Writes code itself only for work only it can run; other code comes from the implementers it dispatches. |
-| **Implementer** | codex CLI, `gpt-6.2-sol` by default | `codex exec` with a written brief. Use `medium` effort for mechanical I/P work, `high` for other I/P work and for S and R. See "Promotion" in "Model routing" for when to use Astra. The authorship rule in "Seats by class" excludes OpenAI from the change's required seats when codex implements. For work that needs security review, the controller chooses an eligible family when assigning the contract or design and keeps it free, preferring a Claude Mythos 5.2 seat at the security pin. |
+| **Implementer** | codex CLI, `gpt-6.2-sol` by default | `codex exec` with a written brief. Use `medium` effort for mechanical I/P work, `high` for other I/P work and for S and R. See "Promotion" in "Model routing" for when to use Astra. The authorship rule in "Seats by class" excludes OpenAI from the change's required seats when codex implements. See "Security review" in "Seats by class" for how the controller keeps an eligible family free. |
 | **Implementer when needed** | Claude Code subagents, Opus 5.5 | Dispatched by the controller, one task at a time, with a written brief, test first. |
 | **Implementer when codex is out of quota** | agy CLI (Gemini) | Same brief; a session allowlist that denies git. Brief paths must sit inside `--add-dir`. |
 | **Implementer (GLM), not yet in use** | GLM | No task goes to GLM until the patch protocol issue (#282) lands its change (above). When one does, its required seats follow "Seats by class", which skips Zhipu, and it goes to GLM only if Zhipu held none of its pre-code contract or design seats. |
@@ -140,7 +140,9 @@ Mythos 5.2), GLM, or Gemini at its security pin (Model routing),
 whichever family wrote none of the change under "Seats by class" (no
 retained text or code, and no contract or design it implements). Choose it
 when the contract or design is assigned, so that one stays free, and
-recheck it if the change's authors change. Gemini gets the artefact
+recheck it if the change's authors change. Prefer a Claude seat when
+Anthropic wrote none of the change and the seat is available at Claude's
+pin, Mythos 5.2 (owner's decision, 2026-12-11). Gemini gets the artefact
 inlined, without tools, like every Gemini seat. It first held this seat at
 `gemini-4-carbon-medium`, on the evidence of its security-framed
 calibration runs ([record](reviews/2026-11-22-gemini-security-seat.md));

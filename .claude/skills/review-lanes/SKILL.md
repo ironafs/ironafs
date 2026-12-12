@@ -30,11 +30,15 @@ as `codex`, with the route named in the record; never for writing code
 Use "Seats by class" in `docs/workflow.md` §2; it is authoritative, and
 `AI.md` explains it. Required seats always come from a family that did
 not write the change, as §2 defines it (any of its retained text or code,
-or the design or contract it was built from), counting outside contributors' declared tools. Security reviews go to GPT read-only, a Claude seat, GLM or Gemini
-(at `gemini-4-neon-high`, or `gemini-4-carbon-high` under the fallback), whichever family wrote none of the
-change under the same rule, never to DeepSeek. Embargoed security
-work goes only to the Anthropic and OpenAI lanes until disclosure
-(`docs/workflow.md` §2). A same-family review is an extra
+or the design or contract it was built from), counting outside
+contributors' declared tools. Security reviews go to GPT read-only, a
+Claude seat, GLM or Gemini (at `gemini-4-neon-high`, or
+`gemini-4-carbon-high` under the fallback), whichever family wrote none of
+the change under the same rule, never to DeepSeek. Prefer a Claude seat
+when Anthropic wrote none of the change and the seat is available at
+Claude's pin, Mythos 5.2 (`docs/workflow.md` §2, "Security review").
+Embargoed security work goes only to the Anthropic and OpenAI lanes until
+disclosure (`docs/workflow.md` §2). A same-family review is an extra
 self-check, never a required seat.
 
 ## Model pins and effort
@@ -60,8 +64,12 @@ first, step 1 below). In short:
   inlined, without web access; any other view on the standard tier. Claude Code
   subagents for gathering pass a lighter `model` explicitly instead of
   inheriting the session's.
-- Promotion only for implementation, after two recorded failures on the
-  same defect at the seat's pin.
+- Outside the strongest row, promotion is only for implementation, after
+  two completed attempts on the same defect fail at the seat's pinned
+  tier, each recorded. Codex implementation may also start at
+  `gpt-6.2-astra` with `xhigh` effort when the controller records in the
+  brief why the task's difficulty warrants it (owner's decision,
+  2026-12-11). See "Promotion" in `docs/workflow.md` §2.
 - DeepSeek runs off-peak only. Check `agy models` before pinning a Gemini
   id; ids change.
 - Gemini runs Neon first. Carbon at the same effort only in the two cases
