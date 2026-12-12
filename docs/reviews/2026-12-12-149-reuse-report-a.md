@@ -4,8 +4,8 @@
 # Review record: #149 stage A, `cargo xtask reuse-report`
 
 Class I. Branch `m2a-149-reuse-report`, base `main` at `6ae35006`. The code
-commits are `4b29a6c5`, `1c0fc060` and `84579bf5`. `main` was then merged
-in, at `47b6f7f3`. Stages B (the CI requirement and the process text) and
+commits are `4b29a6c5`, `1c0fc060`, `84579bf5` and fix round 3 (below).
+`main` was merged in at `47b6f7f3` (merge commit `55005a1c`). Stages B (the CI requirement and the process text) and
 C (the backfill) are later pull requests under #149.
 
 ## What the change does
@@ -96,6 +96,9 @@ one verdict per listed item.
   workspace test, both reuse-report modes, REUSE, and `cargo deny check`
   with a live advisory refresh, which the implementer's sandbox could not
   run.
+- EXECUTED, the controller, at the merged head `55005a1c`: `cargo xtask
+  check` exited 0. Hosted CI on the pull request's head `04c30210`: all 18
+  checks passed, `ci-pr-ok` and `ci-ok` included.
 - EXECUTED, the controller: every historical fixture's `git hash-object`
   equals the blob at its named revision (18 of 18). `clean.rs.in` is
   synthetic by design.
@@ -108,7 +111,35 @@ one verdict per listed item.
   `encode`, `decode`), where the cap cuts 23 to 36 candidates. The floor
   of 40 and cap of 5 are kept; stage B's seat reads the cut counts.
 
-## Step 8
+## Step 8 whole-change read
 
-Pending: the whole-change read in a fresh session, at the head this pull
-request lands, after the merge of `main`.
+DeepSeek `deepseek-flash`, max effort, in a fresh session, off-peak (uncalibrated
+on IronAFS). Pins: target base `47b6f7f3`, pull request head `04c30210`,
+candidate squash tree `e1d8b8e5` (`main` is an ancestor of the head). It read
+every changed file under `crates/xtask/src`, `cases.tsv`, this record and the
+index, but not the historical fixtures, which were verified by hash. Verdict: FAIL,
+1 major, 1 minor.
+
+| Finding | Severity | `kind:`, `origin:` | Disposition |
+|---|---|---|---|
+| S1: in a statement scope, the `let`-closure check runs before attributes are consumed, so an attributed named closure is silently dropped. Example: `#[cfg(test)] let observe_wipe = \|…\| …;` in `crates/ironafs-xdr/src/encode.rs` | major | correctness, pre-existing | Confirmed. EXECUTED: in a scratch worktree, an edit inside `observe_wipe` produced only the `encode_message` row and exit 0. Fixed in fix round 3. With the fix, the same edit adds exactly one row, the closure. On a clean checkout the report is unchanged apart from the legend. Red then green: one-attribute and two-attribute tests, plus a change to the attribute alone. |
+| S2: the legend says local and parameter names are normalised, but parameters took their first token (`mut`, `ref`, `(`), and `for`, `match`, `if let` and `while let` binders are not collected | minor | contract, pre-existing | Fixed in fix round 3. Parameter binders now skip `mut` and `ref` and walk simple destructuring, shared by functions and closures. The legend is narrowed to what is normalised: parameter bindings and names after `let` or `let mut`. General loop and match patterns would need broader parsing, which is out of this fix's scope. Red then green: three tests. |
+
+DeepSeek also asked whether any run covered the merged head. One did:
+`cargo xtask check` at `55005a1c`, and hosted CI at `04c30210` (see Evidence).
+Its other two notes did not hold. `reuse lint` passed locally and on CI.
+Its concern about symlinked fixture paths is contradicted by those same
+runs.
+
+## Fix round 3
+
+The controller asked the owner, recommending one round; the owner answered on
+2026-12-12: "permit fix round 3 for PR #368". Rounds 1 and 2 were `1c0fc060`
+and `84579bf5`.
+
+Convergence: the first review raised 1 blocker and 1 major, both refuted, and
+3 real minors. Verification of round 1 raised 1 minor. The step 8 read raised 1
+real major and 1 minor, both pre-existing; no fix introduced them. The defects
+narrowed to Rust forms the reader did not yet handle.
+
+Verification of fix round 3 and the next step 8 read follow.
