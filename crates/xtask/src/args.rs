@@ -15,6 +15,8 @@ mod tests;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Task {
     Check,
+    ReuseReport(crate::reuse_report::Mode),
+    CheckWorkflows(crate::workflows::Mode),
     CheckBans {
         self_test: bool,
     },
@@ -75,10 +77,12 @@ pub(super) enum TrailerMode {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum UsageError {
     MissingCommand,
+    MissingRange,
     MissingHookSubcommand,
     MissingTrailerMode,
     MissingCommitMessagePath,
     MissingTarget,
+    MissingWorkflowManifest,
     MissingCellSubcommand,
     UnknownCommand(OsString),
     UnknownCellSubcommand(OsString),
@@ -90,10 +94,12 @@ pub(super) enum UsageError {
 impl fmt::Display for UsageError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MissingRange => write!(formatter, "missing commit range"),
             Self::MissingCommand => write!(formatter, "missing command"),
             Self::MissingHookSubcommand => write!(formatter, "missing hooks subcommand"),
             Self::MissingTrailerMode => write!(formatter, "missing trailers mode"),
             Self::MissingCommitMessagePath => write!(formatter, "missing commit message file path"),
+            Self::MissingWorkflowManifest => write!(formatter, "missing workflow manifest path"),
             Self::MissingTarget => write!(formatter, "missing target triple"),
             Self::UnknownCommand(command) => {
                 write!(formatter, "unknown command {}", command.display())
@@ -114,7 +120,7 @@ impl fmt::Display for UsageError {
         }?;
         write!(
             formatter,
-            "\nusage: cargo xtask check | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-fuzz-manifest [--self-test] | check-grants [--self-test] | check-pure [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | hooks install [--force] | hooks uninstall | trailers pr | trailers commit <file> | trailers main [file] | cell pin"
+            "\nusage: cargo xtask check | check-workflows [--self-test | --manifest <file>] | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-fuzz-manifest [--self-test] | check-grants [--self-test] | check-pure [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | reuse-report <base>..<head> | reuse-report --worktree [<base>] | reuse-report --require <base> <head> | reuse-report --self-test | hooks install [--force] | hooks uninstall | trailers pr | trailers commit <file> | trailers main [file] | cell pin"
         )
     }
 }
@@ -127,7 +133,9 @@ impl fmt::Display for UsageError {
 pub(super) fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Task, UsageError> {
     let command = arguments.next().ok_or(UsageError::MissingCommand)?;
     let task = match command.to_str() {
+        Some("reuse-report") => Task::ReuseReport(parse_report(&mut arguments)?),
         Some("check") => Task::Check,
+        Some("check-workflows") => Task::CheckWorkflows(parse_workflows(&mut arguments)?),
         Some("check-bans") => Task::CheckBans {
             self_test: parse_self_test(&mut arguments)?,
         },
@@ -175,6 +183,54 @@ fn parse_self_test(arguments: &mut impl Iterator<Item = OsString>) -> Result<boo
         Some(argument) if argument == OsStr::new("--self-test") => Ok(true),
         Some(argument) => Err(UsageError::UnexpectedArgument(argument)),
         None => Ok(false),
+    }
+}
+
+fn parse_report(
+    arguments: &mut impl Iterator<Item = OsString>,
+) -> Result<crate::reuse_report::Mode, UsageError> {
+    use crate::reuse_report::Mode;
+    let rev =
+        |name: &str| !name.is_empty() && !name.starts_with(['-', '.']) && !name.contains("..");
+    let input = arguments.next().ok_or(UsageError::MissingRange)?;
+    let revision = |value: OsString| match value.to_str().filter(|name| rev(name)) {
+        Some(name) => Ok(name.to_owned()),
+        None => Err(UsageError::UnexpectedArgument(value)),
+    };
+    match input.to_str() {
+        Some("--self-test") => Ok(Mode::SelfTest),
+        Some("--require") => Ok(Mode::Require(
+            revision(arguments.next().ok_or(UsageError::MissingRange)?)?,
+            revision(arguments.next().ok_or(UsageError::MissingRange)?)?,
+        )),
+        Some("--worktree") => {
+            revision(arguments.next().unwrap_or_else(|| "HEAD".into())).map(Mode::Worktree)
+        }
+        Some(range)
+            if let Some((base, head)) = range.split_once("..")
+                && rev(base)
+                && rev(head) =>
+        {
+            Ok(Mode::Range(base.to_owned(), head.to_owned()))
+        }
+        _ => Err(UsageError::UnexpectedArgument(input)),
+    }
+}
+
+fn parse_workflows(
+    arguments: &mut impl Iterator<Item = OsString>,
+) -> Result<crate::workflows::Mode, UsageError> {
+    use crate::workflows::Mode;
+
+    match arguments.next() {
+        None => Ok(Mode::Inspect),
+        Some(argument) if argument == "--self-test" => Ok(Mode::SelfTest),
+        Some(argument) if argument == "--manifest" => arguments
+            .next()
+            .filter(|path| !path.as_encoded_bytes().starts_with(b"--"))
+            .map(|path| Mode::Admit(path.into()))
+            .ok_or(UsageError::MissingWorkflowManifest),
+        Some(argument) => Err(UsageError::UnexpectedArgument(argument)),
     }
 }
 

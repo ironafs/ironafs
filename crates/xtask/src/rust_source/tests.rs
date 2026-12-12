@@ -910,3 +910,21 @@ fn matchers_visit_each_token_once() {
         "{angle} steps"
     );
 }
+
+#[test]
+fn spelled_tokens_preserve_literals_raw_names_and_lifetimes_without_comments() {
+    let source = r##"r#fn 'life /* gap */ 'é' '\n' b'Z' b"a" c"b" r#"c"# cr"d" br"e" "f""##;
+    let (tokens, text) = super::spelled_tokens(source).unwrap();
+    assert_eq!(
+        text,
+        [
+            "r#fn", "'life", "'é'", "'\\n'", "b'Z'", "b\"a\"", "c\"b\"", "r#\"c\"#", "cr\"d\"",
+            "br\"e\"", "\"f\""
+        ]
+    );
+    assert_eq!(tokens.len(), text.len());
+    assert_eq!(
+        tokens[2].start,
+        source.chars().position(|c| c == 'é').unwrap() - 1
+    );
+}
