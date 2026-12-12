@@ -81,8 +81,12 @@ security-review preference (above). In short:
   verdict carries "uncalibrated on IronAFS" unless a calibration covers its
   pin, effort and kind of seat (today only Carbon Medium, for code reviews
   and security reviews; #48).
-- A `glm-5.3` verdict carries "uncalibrated on IronAFS" until a calibration
-  on IronAFS material passes (`docs/workflow.md` §2, "GLM: 5.3").
+- At high, `glm-5.3` passed the IronAFS code-review suite
+  ([calibration record](../../../docs/reviews/2026-11-21-lane-calibration.md#what-the-pass-covers)).
+  Verdicts from every other `glm-5.3` seat, including max-effort seats and
+  document reviews, carry "uncalibrated on IronAFS" until a calibration on
+  IronAFS material covering the pin, effort and kind of seat passes
+  (`docs/workflow.md` §2, "GLM: 5.3").
 - A resumed codex session does not keep its model: pass `-m` and the effort
   again on every `codex exec resume`, and read the served model from the
   lane's log.

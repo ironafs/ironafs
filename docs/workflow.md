@@ -299,9 +299,12 @@ skills.
     gives each seat's findings and misses, as evidence for #48.
 - **GLM: 5.3** (owner's decision, 2026-12-11). Use `glm-5.3` for GLM seats
   at the table's high and max efforts to allow more parallel lanes.
-  Verdicts at this pin carry "uncalibrated on IronAFS" until a calibration
-  on IronAFS material passes. Use `glm-5.4` only when the owner chooses it
-  for that seat.
+  At high, `glm-5.3` passed the IronAFS code-review suite
+  ([calibration record](reviews/2026-11-21-lane-calibration.md#what-the-pass-covers)).
+  Verdicts from every other `glm-5.3` seat, including max-effort seats and
+  document reviews, carry "uncalibrated on IronAFS" until a calibration on
+  IronAFS material covering the pin, effort and kind of seat passes. Use
+  `glm-5.4` only when the owner chooses it for that seat.
 - **Fix verification** runs at the pin of the seat whose finding it
   verifies, scoped to the fix's diff. A Gemini finding raised on Carbon is
   verified on Carbon; on Neon it is verified on Neon, and on Carbon only in
@@ -331,7 +334,7 @@ skills.
   model lists before pinning; ids change. Only the owner can change a pin
   without one; that decision is dated in this section, and the pin's
   verdicts carry "uncalibrated on IronAFS" until a calibration passes (the
-  Gemini pins, 2026-12-06).
+  Gemini pins, 2026-12-06, and the GLM pin, 2026-12-11).
 - **Uncalibrated pins.** Until a pin has passed a calibration on IronAFS
   material (known defects planted in IronAFS code or documents, measured as
   "Changing a pin" requires), every verdict from it is recorded with
