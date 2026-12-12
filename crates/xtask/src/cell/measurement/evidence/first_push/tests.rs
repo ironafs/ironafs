@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use super::*;
 use crate::cell::definition::Arch;
 use crate::cell::measurement::first_push::inputs::tests::{
-    PINS, PUBLISHED_MANIFEST, global_manifest, hash,
+    PINS, PUBLISHED_MANIFEST, global_manifest, hash, missing_apt_inputs,
 };
 
 fn expected() -> Digest {
@@ -245,6 +245,10 @@ fn publication_requires_one_fixed_mismatch_for_a_configuration_refusal() {
         &[refusal],
         &[refusal, user, "base_verifier=checked stopped then running"],
         &["identity_refusal=reject verifier identity", user],
+        &[
+            "identity_refusal=reject verifier isolation",
+            "base_verifier_stdin_once=false",
+        ],
         &[
             refusal,
             "base_verifier_config_mismatch=stopped StdinOnce,unknown",
@@ -535,7 +539,16 @@ fn publication_checks_packet_status_and_disposition() {
 }
 
 fn identity(venue: &str, arch: Arch) -> Vec<String> {
+    identity_for(venue, arch, &load(&global_manifest(), expected()).unwrap())
+}
+
+fn identity_for(venue: &str, arch: Arch, packet: &inputs::Inputs) -> Vec<String> {
     let mut body = records();
+    change(
+        &mut body,
+        "input_manifest_sha256",
+        &packet.digest.to_string(),
+    );
     body.retain(|line| !line.starts_with("identity_refusal=") && !line.starts_with("decision="));
     for key in [
         "identity_cleanup",
@@ -565,7 +578,6 @@ fn identity(venue: &str, arch: Arch) -> Vec<String> {
         ]
         .map(str::to_owned),
     );
-    let packet = load(&global_manifest(), expected()).unwrap();
     let (selector, image) = packet.select(venue, arch).unwrap();
     let id = match selector.id_mode {
         inputs::IdMode::Config => image.config_digest,
@@ -600,7 +612,11 @@ fn identity(venue: &str, arch: Arch) -> Vec<String> {
 }
 
 fn qualifying_base(venue: &str, arch: Arch) -> Vec<String> {
-    let mut body = identity(venue, arch);
+    qualifying_base_for(venue, arch, &load(&global_manifest(), expected()).unwrap())
+}
+
+fn qualifying_base_for(venue: &str, arch: Arch, packet: &inputs::Inputs) -> Vec<String> {
+    let mut body = identity_for(venue, arch, packet);
     change(&mut body, "first_push_result", "base");
     body.extend(
         [
@@ -613,7 +629,6 @@ fn qualifying_base(venue: &str, arch: Arch) -> Vec<String> {
         ]
         .map(str::to_owned),
     );
-    let packet = load(&global_manifest(), expected()).unwrap();
     let (_, image) = packet.select(venue, arch).unwrap();
     let base = &image.base;
     for (key, values) in base_inventory(&base.tools, &base.keyrings, &base.rows) {
@@ -626,6 +641,21 @@ fn qualifying_base(venue: &str, arch: Arch) -> Vec<String> {
     ));
     body.push("decision=qualify".to_owned());
     body
+}
+
+#[test]
+fn qualification_refuses_missing_apt_inputs_with_complete_inventory() {
+    let partial = missing_apt_inputs();
+    let packet = load(&partial, hash(partial.as_bytes())).unwrap();
+    let body = qualifying_base_for(BASE_VENUE, Arch::Amd64, &packet);
+    assert_eq!(
+        check_at(
+            frame(&body, REVISION, BASE_VENUE).as_bytes(),
+            BASE_VENUE,
+            &partial
+        ),
+        Err("base evidence")
+    );
 }
 
 #[test]

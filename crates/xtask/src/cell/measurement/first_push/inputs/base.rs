@@ -125,6 +125,14 @@ pub(super) fn parse(value: &Value, arch: Arch) -> Field<Base> {
     })
 }
 
+/// Published paths must survive single-line evidence escaping byte for byte.
+fn published_path(value: &str) -> Field<&str> {
+    if !value.is_ascii() {
+        return Err("manifest path");
+    }
+    path(value)
+}
+
 fn check_tools<'a>(
     tools: &'a Value,
     roles: &[&'static str],
@@ -139,7 +147,7 @@ fn check_tools<'a>(
             .copied()
             .find(|name| *name == role)
             .ok_or("tool role")?;
-        let name = path(string(tool, "path")?)?;
+        let name = published_path(string(tool, "path")?)?;
         let hash = digest(member(tool, "sha256")?)?;
         if found
             .insert(
@@ -182,7 +190,11 @@ fn inventory(value: &Value, min: usize, max: usize, scope: Scope) -> Field<Inven
 fn inventory_rows(rows: &[Value], scope: Scope) -> Field<Inventory> {
     let mut found = BTreeMap::new();
     for row in rows {
-        let name = path(string(row, "path")?)?;
+        let name = string(row, "path")?;
+        let name = match scope {
+            Scope::Keyring => published_path(name)?,
+            Scope::Lookup | Scope::Apt => path(name)?,
+        };
         let kind = string(row, "kind")?;
         let fields_for_kind: &[&str] = match kind {
             "file" => &["path", "kind", "sha256"],
@@ -291,7 +303,7 @@ fn check_keyrings(value: &Value) -> Field<Inventory> {
                 if name.rsplit_once('/').map(|(parent, _)| parent)
                     != Some("usr/share/keyrings")
                     || target.contains('/')
-                    || path(target).is_err()
+                    || published_path(target).is_err()
                     || !matches!(
                         found.get(format!("usr/share/keyrings/{target}").as_str()),
                         Some(Entry::File(_))

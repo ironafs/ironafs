@@ -20,6 +20,16 @@ pub(in crate::cell::measurement) fn global_manifest() -> String {
     )
 }
 
+pub(in crate::cell::measurement) fn missing_apt_inputs() -> String {
+    let partial = MANIFEST.replacen(
+        r#""apt_inputs":[{"path":"etc/apt/apt.conf","kind":"absent"}]"#,
+        r#""apt_inputs":"MISSING""#,
+        1,
+    );
+    assert_ne!(partial, MANIFEST);
+    partial
+}
+
 pub(in crate::cell::measurement) fn hash(bytes: &[u8]) -> Digest {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -181,6 +191,18 @@ fn manifest_refuses_invalid_records_and_pin_joins() {
         .unwrap_err(),
         "pins digest"
     );
+}
+
+#[test]
+fn manifest_refuses_non_ascii_base_inventory_paths() {
+    refuse_altered(&[
+        (
+            "usr/share/keyrings/fixture-0.pgp",
+            "usr/share/keyrings/clé.pgp",
+            "manifest path",
+        ),
+        ("usr/bin/sh", "usr/bin/šh", "manifest path"),
+    ]);
 }
 
 #[test]

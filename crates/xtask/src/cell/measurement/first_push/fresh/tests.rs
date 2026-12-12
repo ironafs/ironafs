@@ -341,6 +341,8 @@ pub(in crate::cell::measurement::first_push) enum ReplayFault {
         replacement: &'static str,
         other_fields: bool,
     },
+    AptExec,
+    QueryRow,
     IdentityCleanup,
 }
 
@@ -404,6 +406,19 @@ pub(in crate::cell::measurement::first_push) fn approved_replay(
             fixture.files.get_mut(&tool.path).unwrap().data = "changed fixture tool".to_owned();
         }
         let change = match fault {
+            ReplayFault::AptExec => {
+                let mut response = failed_with_output(b"fixture-untrusted stdout");
+                response.stderr = b"fixture-untrusted stderr".to_vec();
+                Some((APT_STEP, response))
+            }
+            ReplayFault::QueryRow => {
+                let output = fixture.query_output().replacen(
+                    "install ok installed",
+                    "deinstall ok config-files",
+                    1,
+                );
+                Some((QUERY_STEP, ok(output.as_bytes())))
+            }
             ReplayFault::Verifier => Some((PRE, failed(1, b"fixture verifier error"))),
             ReplayFault::VerifierConfig(running) => {
                 let value = verifier_json(&id, running)

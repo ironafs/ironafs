@@ -7,7 +7,7 @@ use super::fresh::tests::{ReplayFault as Fault, approved_replay, assert_verifier
 use super::*;
 use crate::cell::{
     measurement::first_push::inputs::tests::{
-        EXPECTED, MANIFEST as FIXTURE, PINS as FIXTURE_PINS, hash,
+        EXPECTED, MANIFEST as FIXTURE, PINS as FIXTURE_PINS, hash, missing_apt_inputs,
     },
     runtime::tests::FakeRun,
 };
@@ -64,6 +64,8 @@ fn hosted_measured_pair_is_published_only_after_all_following_checks() {
         ("strict", Fault::None, Decision::Reject),
         ("base", Fault::Base, Decision::Reject),
         ("verifier", Fault::Verifier, Decision::Inconclusive),
+        ("apt-exec", Fault::AptExec, Decision::Reject),
+        ("query-row", Fault::QueryRow, Decision::Reject),
         (
             "stopped-config",
             Fault::VerifierConfig(false),
@@ -220,6 +222,14 @@ fn assert_hosted_pair_frame(label: &str, bytes: &[u8], decision: Decision) {
         "strict" => "reject base export",
         "base" => "reject base tool digest",
         "verifier" => "inconclusive inspect stopped base verifier",
+        "apt-exec" => {
+            assert_secret_exec(frame, "engine_16_read_effective_apt_selectors", 1);
+            "reject read effective APT selectors"
+        }
+        "query-row" => {
+            assert_secret_exec(frame, "engine_18_query_verified_base_packages", 0);
+            "reject base package rows"
+        }
         _ if expected_config.is_some() => "reject verifier configuration",
         "ownership" => "inconclusive identity cleanup",
         "scratch" => "inconclusive measurement scratch cleanup",
@@ -233,6 +243,27 @@ fn assert_hosted_pair_frame(label: &str, bytes: &[u8], decision: Decision) {
         [reason],
         "{label}: {frame}",
     );
+}
+
+#[track_caller]
+fn assert_secret_exec(frame: &str, key: &str, exit: i32) {
+    assert!(
+        frame
+            .lines()
+            .any(|line| line == "base_verifier=checked stopped then running")
+    );
+    for expected in [
+        format!("{key}_exit=Some({exit})"),
+        format!("{key}_stdout_bytes=withheld"),
+        format!("{key}_stderr_bytes=withheld"),
+        format!("{key}_stderr_lines=withheld"),
+        format!("{key}_stderr=<withheld>"),
+    ] {
+        assert!(
+            frame.lines().any(|line| line == expected),
+            "missing {expected}"
+        );
+    }
 }
 
 fn public_inputs() -> (Vec<u8>, Vec<u8>) {
@@ -560,12 +591,7 @@ fn publication_gate_copies_only_the_validated_exact_frame() {
 #[test]
 fn hosted_save_only_replay_cleans_scratch_and_finishes_inconclusive() {
     let root = crate::fixture::test_dir("first-push-save-only-hosted").unwrap();
-    let partial = FIXTURE.replacen(
-        r#""apt_inputs":[{"path":"etc/apt/apt.conf","kind":"absent"}]"#,
-        r#""apt_inputs":"MISSING""#,
-        1,
-    );
-    assert_ne!(partial, FIXTURE);
+    let partial = missing_apt_inputs();
     let job = job(&root, hash(partial.as_bytes()));
     put_inputs(&root, partial.as_bytes(), FIXTURE_PINS);
     let scratch = job.stage.join("measurement");
