@@ -56,14 +56,16 @@ and the maintainer arranges the reviews the class needs (`CONTRIBUTING.md`).
 All lanes were approved for this repository by the owner on 2026-11-18.
 **CLIs first**: Claude Code, the codex CLI and the agy CLI. GLM and
 DeepSeek run through headless Claude Code on their own endpoints. GPT has
-two routes to the same models (owner, 2026-11-23): the codex CLI on the
-ChatGPT subscription, and, for read-only seats, the maintainer's
+two routes (owner, 2026-11-23). The codex CLI uses the ChatGPT
+subscription. Read-only seats may also use the maintainer's
 `openai_lane.py` on the owner's OpenAI API credit (the Responses API, with
 read-only tools confined to the repository, a cost cap per run and a
-did-it-run gate). A read-only seat takes whichever route has quota; the
-seat, its family, its pin (`gpt-6.2-sol` or `gpt-6.3-astra`) and its effort
-are the same either way, read from the lane's own log, and the review
-record names the route. Trailers credit both routes as `codex`, and
+did-it-run gate). Use the API only for pins listed in the lane's tables.
+A `gpt-6.2-sol` seat takes whichever route has quota at the pinned effort.
+Run `gpt-6.3-astra` only through the codex CLI until a route check confirms
+that `openai_lane.py` serves that pin at `xhigh`. Check the served model
+and effort in the lane's own log and name the route in the review
+record. Trailers credit both routes as `codex`, and
 either counts as the OpenAI lane wherever a rule names it (embargoed work
 included). GPT code is written only through the codex CLI. GLM may also
 implement code (owner, 2026-11-29), but it implements nothing until a
@@ -82,7 +84,7 @@ not cover promoted implementation.
 | **Implementer (GLM), not yet in use** | GLM | No task goes to GLM until the patch protocol issue (#282) lands its change (above). When one does, its required seats follow "Seats by class", which skips Zhipu, and it goes to GLM only if Zhipu held none of its pre-code contract or design seats. |
 | **First reviewer of implemented code** | GLM (`glm-review`), for code it did not write | Headless Claude Code on Z.ai's endpoint, read-only. The model and effort come from §2, "Model routing". This is the default; the seat for any change follows "First reviewer, by author" under "Seats by class", which skips GLM when Zhipu wrote any of the change. |
 | **Second family when the class needs two** | GPT read-only, Gemini Neon via agy (`gemini-review`), DeepSeek (`deepseek-review`) or a Claude seat, whichever wrote none of the change and is not already the first reviewer | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
-| **Design, rulings, research, refutations on work codex did not write** | GPT read-only: `codex exec -s read-only -m gpt-6.2-sol - < brief.md`; `-m gpt-6.3-astra -c model_reasoning_effort=xhigh` for the strongest row (§2, "Model routing"); either may run through `openai_lane.py` on the API credit (above) | GLM second when a second view is needed and Zhipu wrote none of the work, at the model and effort for that seat in §2, "Model routing". |
+| **Design, rulings, research, refutations on work codex did not write** | GPT read-only on `gpt-6.2-sol` via `codex exec -s read-only -m gpt-6.2-sol - < brief.md` or `openai_lane.py`. For the strongest row (§2, "Model routing"), use `-m gpt-6.3-astra -c model_reasoning_effort=xhigh` through the codex CLI only until the API route check above passes. | GLM second when a second view is needed and Zhipu wrote none of the work, at the model and effort for that seat in §2, "Model routing". |
 | **Claude seats** (review, reproduction, hard judgement, security) | Claude Code subagents: Opus by default; Mythos 5.2 (`claude-mythos-5-2`, Claude Code's `fable` alias) for the strongest row of §2's "Model routing", including every Claude security review | Never a required seat on Claude-written work. |
 
 **A family never reviews its own work.** Codex is OpenAI-family, so a GPT

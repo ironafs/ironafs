@@ -5,7 +5,7 @@
 
 Class P. Branch `docs-workflow-codex-implementer`, base
 `66d10a13e7487f7559580f01ffae693a696b763b`, through
-`a9dcf7e8e91d0c8f3ceb53421bceadc787b5a11f`.
+`0a27ce2a0c0d4a4c56fa74e28dccf201eeb8b482`.
 
 ## What changed and why
 
@@ -48,9 +48,12 @@ at each revision, where they are dated 2026-12-11.
 
 ## Review
 
-The branch commits credit codex (OpenAI) with the writing. The trailers
-name `gpt-6.2-sol` through `c7212c3f`, `gpt-6.2-astra` for `3724fb3c`
-and `022278f3`, then `gpt-6.3-astra`. Zhipu (GLM, agent `glm`) and
+The branch commits credit codex (OpenAI) and Claude Code (Anthropic).
+The codex trailers name `gpt-6.2-sol` through `c7212c3f`, `gpt-6.2-astra`
+for `3724fb3c` and `022278f3`, then `gpt-6.3-astra`. Commit `0a27ce2a`
+(this record and the #363 reference in ADR 0002) carries both
+`Assisted-by: codex:gpt-6.3-astra` and
+`Assisted-by: claude-code:claude-opus-5-5`. Zhipu (GLM, agent `glm`) and
 DeepSeek (agent `deepseek`) reviewed the change. Neither family wrote
 any of it. Quota headroom was **not reported** for any dispatch.
 
@@ -58,7 +61,7 @@ any of it. Quota headroom was **not reported** for any dispatch.
 |---|---|---|---|---|---|
 | 1, first review | `66d10a13..46aa4dfb` | Zhipu | `glm-5.4` | high | FAIL, 2 majors, 1 minor, uncalibrated on IronAFS |
 | 1v, fresh verification | `46aa4dfb..912b9cdc` | Zhipu | `glm-5.4` | high | PASS, 1 new minor, uncalibrated on IronAFS |
-| 2, second family | `66d10a13..912b9cdc` | DeepSeek | `deepseek-flash` | high | FAIL, 1 major, 3 minors, uncalibrated on IronAFS |
+| 2, second family | `66d10a13..912b9cdc` | DeepSeek | `deepseek-flash` | high | FAIL, 1 major, 3 minors reported (D4 marked "reported, not counted"), uncalibrated on IronAFS |
 | 2v, fresh verification | `912b9cdc..0aee7095` | DeepSeek | `deepseek-flash` | high | PASS, no findings, uncalibrated on IronAFS |
 | GLM pin | `0aee7095..c7212c3f` | DeepSeek | `deepseek-flash` | high | PASS, no findings, uncalibrated on IronAFS |
 | ADR 0002 | `3724fb3c..022278f3` | Zhipu | `glm-5.3` | high | FAIL, 1 major, uncalibrated on IronAFS |
@@ -112,20 +115,20 @@ inconclusive. The GLM 5.3 code result is discussed below.
   `0aee7095` linked the README and both the class S and Mythos rows in
   `AI.md` to §2's security preference. DeepSeek verified them in 2v.
 - **D3, DeepSeek minor** (`origin: 46aa4dfb`, `kind: consistency between parts`).
-  ADR 0002's correction of 2026-11-20 (#40) said the extra-capacity
-  role matched §2. That was now out of date. Deferred with G3 and
-  addressed in `022278f3` by adding a dated correction and keeping the
-  historical entry.
-- **Third reported DeepSeek minor** (`origin: UNVERIFIED`,
-  `kind: UNVERIFIED`). Round 2 counts three minors but identifies only
-  D2 and D3 under DeepSeek. G6 is attributed to GLM. The third minor's
-  identity and disposition remain **UNVERIFIED**.
+  ADR 0002 lines 513–514 were kept to preserve what #40 said about the
+  extra-capacity role. The Review entry dated 2026-12-11 states how
+  the current roles match §2.
+- **D4, third reported DeepSeek minor** (`origin: pre-existing`,
+  `kind: consistency between parts`). Round 2's fourth item was
+  "ADR 0002:14 and 151 known stale (reported, not counted)". It
+  overlaps G3. In `022278f3` the Context and the `codex` agent-id row
+  both name codex as the default implementer.
 
-**Convergence.** No blockers. GLM's majors fell from two to zero and
-DeepSeek's from one to zero. Fix round 1 introduced G6 and D2, both
-consistency findings. The one identified contract finding, D1, closed
-in fix round 2, which introduced no reported findings. The initial
-sequence stopped there with the two ADR consistency points deferred.
+**Convergence.** The original reviews raised no blockers. GLM's majors
+fell from two to zero and DeepSeek's from one to zero. Fix round 1
+introduced G6 and D2, both consistency findings. Fix round 2 closed
+the only contract finding, D1, and introduced no reported findings.
+The remaining consistency points went to the ADR 0002 correction.
 
 ### GLM pin
 
@@ -146,9 +149,11 @@ ADR review entries as history.
   `kind: consistency between parts`). Both found the same defect.
   The correction would still say it awaited approval after merge and
   lacked a PR reference. As in the earlier corrections, `a9dcf7e8`
-  gives the date and says that no decision changes. GLM passed it with a
-  placeholder for the PR number and flagged the risk of leaving it in.
-  This bookkeeping edit supplies **#363**. Under
+  gives the date and says that no decision changes. GLM passed that
+  version with no findings. Its uncertain list included a note about
+  leaving `#PR` in place. The ADR diff from `a9dcf7e8` to
+  `0a27ce2a` changes only `(#PR)` to `(#363)` in the 2026-12-11 entry,
+  matching this PR. Under
   [ADR 0003](../adr/0003-branch-work-and-ai-disclosure.md#decision)
   the maintainer's branch commits need no prior approval. The owner
   approves the exact base, head and squash message before merge.
@@ -168,15 +173,41 @@ ADR review entries as history.
   **UNVERIFIED**. For `022278f3`, the codex rollout records
   `gpt-6.2-astra` as the served model (EXECUTED, 2026-12-11).
 - The [earlier route check](2026-11-23-gpt-api-route.md#the-evidence)
-  exercised GPT-6.2 Astra. Support for `gpt-6.3-astra` on the read-only
-  API route remains **UNVERIFIED**. The wording requires fast mode for
+  exercised GPT-6.2 Astra. The codex CLI served `gpt-6.3-astra` (EXECUTED,
+  rollouts of 2026-12-11). The API route remains **UNVERIFIED** for that
+  pin and the API credit is exhausted. Workflow §2, `AI.md` and the
+  `review-lanes` skill limit its read-only seats to the codex CLI until
+  the API route check passes. The wording requires fast mode for
   implementation only. Rollouts on 2026-12-11 showed the priority
   service tier applied on one `codex exec resume` and not on another
   (EXECUTED), which is why the tier is re-passed and re-checked on every
   resume.
 - The initial GLM and DeepSeek verifications reached `912b9cdc` and
   `0aee7095` respectively. The last GLM pass covered only the changes
-  to three files in `a9dcf7e8`. The owner's permission for a further
-  fix round after the first two and a fresh whole-change read under
-  [workflow §3, steps 7 and 8](../workflow.md#3-how-a-change-runs)
-  remain **UNVERIFIED**. This record assigns no final review credit.
+  to three files in `a9dcf7e8`.
+
+## Fix rounds and whole-change read
+
+The controller counted [step 7](../workflow.md#3-how-a-change-runs)
+fix rounds separately for four parts, each reviewed on its own. The
+owner requested the last three as new work.
+
+- The original change (`46aa4dfb`) had two fix rounds, `912b9cdc` and
+  `0aee7095`. The second verification passed with no findings.
+- The GLM 5.3 pin (`c7212c3f`, owner decision of 2026-12-11) passed with
+  no findings. The minor from the uncertain list was fixed in `3724fb3c`
+  and recorded above without a verification round.
+- The ADR 0002 correction (`022278f3`) drew a major and a minor on the
+  same draft entry. Its one fix in `a9dcf7e8` passed verification.
+- The Astra pin (`8bc93921`, owner decision of 2026-12-11) drew one GLM
+  minor and a DeepSeek pass with no findings. GLM verified the fix in
+  the same `a9dcf7e8` round.
+
+The record and PR number in `0a27ce2a` and this round's record fixes
+are review-only bookkeeping. No part exceeded two fix rounds, so none
+needed the owner's permission for a third.
+
+The whole-change read at `0a27ce2a` returned **FAIL**. A fresh whole-change
+read under step 8 is **pending** against base `66d10a13`, with the PR head
+and candidate squash tree to be pinned. No seat has final
+`AI-Reviewed-by:` credit yet.
