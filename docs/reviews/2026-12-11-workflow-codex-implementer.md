@@ -83,7 +83,6 @@ any of it. Quota headroom was **not reported** for any dispatch.
 | Second whole-change read | `66d10a13..2ae394b6` | Zhipu | `glm-5.3` | high | FAIL, 1 major, 1 minor, uncalibrated on IronAFS |
 | Verification of the record at `3e566ba9` | `2ae394b6..3e566ba9` | Zhipu | `glm-5.3` | high | FAIL, 2 majors (no fix verification at DeepSeek's pin; no refutation seat for the blocker ruling), uncalibrated on IronAFS |
 | Refutation of the first read's blocker | Controller's ruling at `3e566ba9` | Zhipu | `glm-5.3` | high | B holds with one correction, blocker refuted and closed, uncalibrated on IronAFS |
-| DeepSeek fix verification | `0a27ce2a..3e566ba9` | DeepSeek | `deepseek-flash` | max | PASS, 2 record minors, uncalibrated on IronAFS |
 | Verification of the record at `1b388335` | `3e566ba9..1b388335` | Zhipu | `glm-5.3` | high | FAIL, 1 major, 1 minor (row attribution and pins; both fixed in the next commit), uncalibrated on IronAFS |
 | First whole-change read, fix verification | `0a27ce2a..3e566ba9` | DeepSeek | `deepseek-flash` | max | PASS, 2 new minors, uncalibrated on IronAFS |
 
