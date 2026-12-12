@@ -5,7 +5,7 @@
 
 Class P. Branch `docs-workflow-codex-implementer`, base
 `66d10a13e7487f7559580f01ffae693a696b763b`, through
-`3e566ba994075d483035a94ccd204ca10caa7839`.
+`1b388335cb2766e4c07137c591b5849b9f464476`.
 
 ## What changed and why
 
@@ -81,7 +81,10 @@ any of it. Quota headroom was **not reported** for any dispatch.
 | ADR and Astra fix verification | `8bc93921..a9dcf7e8` | Zhipu | `glm-5.3` | high | PASS, no findings, uncalibrated on IronAFS |
 | First whole-change read | `66d10a13..0a27ce2a` | DeepSeek | `deepseek-flash` | max | FAIL, 1 blocker, 2 majors, 2 minors, uncalibrated on IronAFS |
 | Second whole-change read | `66d10a13..2ae394b6` | Zhipu | `glm-5.3` | high | FAIL, 1 major, 1 minor, uncalibrated on IronAFS |
+| Verification of the record at `3e566ba9` | `2ae394b6..3e566ba9` | Zhipu | `glm-5.3` | high | FAIL, 2 majors (no fix verification at DeepSeek's pin; no refutation seat for the blocker ruling), uncalibrated on IronAFS |
 | Refutation of the first read's blocker | Controller's ruling at `3e566ba9` | Zhipu | `glm-5.3` | high | B holds with one correction, blocker refuted and closed, uncalibrated on IronAFS |
+| DeepSeek fix verification | `0a27ce2a..3e566ba9` | DeepSeek | `deepseek-flash` | max | PASS, 2 record minors, uncalibrated on IronAFS |
+| Verification of the record at `1b388335` | `3e566ba9..1b388335` | Zhipu | `glm-5.3` | high | FAIL, 1 major, 1 minor (row attribution and pins; both fixed in the next commit), uncalibrated on IronAFS |
 | First whole-change read, fix verification | `0a27ce2a..3e566ba9` | DeepSeek | `deepseek-flash` | max | PASS, 2 new minors, uncalibrated on IronAFS |
 
 These are Class P workflow document reviews, as in the
@@ -331,7 +334,7 @@ under the minor stop rule (fix, record, stop), without re-verification.
 
 ### Coverage after the second read
 
-**Both of GLM's process findings at `3e566ba9` are closed.**
+**Both process findings of GLM's record verification at `3e566ba9` (table row "Verification of the record at `3e566ba9`") are closed.**
 
 - **API route verification** (`origin: second read follow-up`,
   `kind: correctness`). DeepSeek verified the fix at the same pin it
@@ -345,8 +348,10 @@ GLM's major. The two new minors concerned this record alone. No
 confirmed correctness or contract finding remains open.
 
 Against base `66d10a13`, the candidate squash tree for head `3e566ba9`
-is `e30f505d6a241a2eec8610f763fc400d3e22de14`. That commit and this
-update change only this record. GLM's whole-change read at `2ae394b6`
+is `e30f505d6a241a2eec8610f763fc400d3e22de14`, and for head `1b388335`
+it is `26528001abb6aa6bea95bef11d327e49a6dc8e4c` (main has not moved, so
+each equals its head tree). `3e566ba9`, `1b388335` and the commit after
+it change only this record. GLM's whole-change read at `2ae394b6`
 still covers the substantive diff under
 [ADR 0002](../adr/0002-ai-use-and-attribution.md)'s review-only
 bookkeeping rule. Final `AI-Reviewed-by:` credit requires a verdict
