@@ -137,9 +137,11 @@ the evidence that refutes it.
 | [2026-12-12-365-workflow-lint](2026-12-12-365-workflow-lint.md) | Issue #365: actionlint and ShellCheck in both workflows and aggregate checks derived from each workflow's jobs, reviewed by GLM and DeepSeek at `6f0f6d00` |
 | [2026-11-21-m2a-33-events](2026-11-21-m2a-33-events.md) | PR #142 (issue #94, part 1) covers `ironafs-events`, its specification, the journald and syslog encoders and the server-text ruling through `c7f246d5` |
 | [2026-12-12-367-check-length](2026-12-12-367-check-length.md) | Issue #367: `cargo xtask check-length` enforces rule 10's note on Rust files over 3,000 lines, reviewed by GLM and DeepSeek at `67e79ae1` with the block-style SPDX header ordering fixed in `1b4af6db` |
+| [2026-11-21-m2a-79-sim](2026-11-21-m2a-79-sim.md) | Issue #79, part (a): the simulator's baton scheduler, trace, replay and interleaving witness |
 | [2026-12-12-149-reuse-report-b](2026-12-12-149-reuse-report-b.md) | Issue #149, stage B: `cargo xtask reuse-report --require`, the independent completeness check, the CI step and the review instructions, reviewed by GLM and DeepSeek at `bd123ae1` |
 | [2026-12-12-149-reuse-report-a](2026-12-12-149-reuse-report-a.md) | Issue #149, stage A: `cargo xtask reuse-report`, its self-test and historical fixtures, reviewed by GLM and DeepSeek through fix round 5 (`08f3bba0`), with the whole-change read repeated at the round 5 head |
 | [2026-12-12-366-check-rollup](2026-12-12-366-check-rollup.md) | Issue #366: the `land-change` skill reads GitHub's check rollup for the candidate and approved PR head, reviewed by GLM and DeepSeek at `e5e2f700` |
+| [2026-12-12-335-forced-hook-install-cleanup](2026-12-12-335-forced-hook-install-cleanup.md) | PR #361 closes #335. A forced hook install leaves the staged name alone after a successful rename, even when reporting the backup fails. |
 
 ADRs record their rounds in their own Review sections
 ([docs/adr/](../adr/README.md)). Companion reviews of probes or
