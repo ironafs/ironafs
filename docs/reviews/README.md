@@ -135,6 +135,7 @@ the evidence that refutes it.
 | [2026-12-08-356-adr-0009](2026-12-08-356-adr-0009.md) | Issue #356: ADR 0009 design and security reviews, macOS probe and public evidence |
 | [2026-12-11-workflow-codex-implementer](2026-12-11-workflow-codex-implementer.md) | PR #363 makes codex the default implementer, updates the GPT and GLM pins, records the Mythos preference and aligns ADR 0002 |
 | [2026-11-21-m2a-33-events](2026-11-21-m2a-33-events.md) | PR #142 (issue #94, part 1) covers `ironafs-events`, its specification, the journald and syslog encoders and the server-text ruling through `c7f246d5` |
+| [2026-12-12-367-check-length](2026-12-12-367-check-length.md) | Issue #367: `cargo xtask check-length` enforces rule 10's note on Rust files over 3,000 lines, reviewed by GLM and DeepSeek at `67e79ae1` with the block-style SPDX header ordering fixed in `1b4af6db` |
 | [2026-12-12-149-reuse-report-a](2026-12-12-149-reuse-report-a.md) | Issue #149, stage A: `cargo xtask reuse-report`, its self-test and historical fixtures, reviewed by GLM and DeepSeek through fix round 5 (`08f3bba0`), with the whole-change read repeated at the round 5 head |
 
 ADRs record their rounds in their own Review sections
