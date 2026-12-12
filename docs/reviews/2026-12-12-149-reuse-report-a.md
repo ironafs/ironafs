@@ -175,7 +175,44 @@ Convergence: since fix round 3, the real findings have been minors only, each a
 Rust form the reader did not yet cover; no fix introduced any of them. Every
 blocker and major raised after round 1 that was run either reproduced and was
 fixed (S1) or was refuted by execution and by another family (T1 to T3).
-Under the stop rule, only minors remained, so no further fix round follows the
-round 4 verification. Fix round 4 changed the substantive diff, so step 8's
-whole-change read is repeated in a fresh session at the round 4 head
-(workflow §3, step 8).
+Under the stop rule, only minors remained. Fix round 4 changed the
+substantive diff, so step 8's whole-change read is repeated in a fresh session
+at the round 4 head (workflow §3, step 8).
+
+Verification: DeepSeek `deepseek-flash`, max, on `b80ce029..20e4960a`: PASS,
+no findings (uncalibrated on IronAFS). It listed two doubts. One proved real
+(fix round 5). The other, a macro matcher holding `union <name>`, fails closed
+the same way the existing `struct <name>` matcher does; no change.
+
+## Second fresh step 8 read
+
+GLM `glm-5.3`, high, in a fresh session (uncalibrated on IronAFS). Pins: target
+base `47b6f7f3`, pull request head `c01552dc`, candidate squash tree
+`9a3211e8`. It read every changed file under `crates/xtask/src` to its last
+line, plus `cases.tsv`, this record and the index. Verdict: PASS, no findings.
+
+## Fix round 5
+
+The first doubt in the round 4 verification is a minor, `kind:` correctness,
+`origin:` introduced by fix round 4. A module holding
+`macro_rules! union { … }` and then `union! { … }` compiles, but since round 4
+the report refused it ("cannot read Rust item or delimiter"). A nameless
+`Kind::Union` reached the name requirement instead of being skipped.
+EXECUTED by the controller at `20e4960a` in a scratch worktree: exit 1. At
+`b80ce029`: exit 0.
+
+The controller asked the owner, recommending one round; the owner answered on
+2026-12-12: "permit fix round 5 for PR #368". The fix, `08f3bba0`, gives a row
+only for a named union. Red then green: the new test failed at `c01552dc` with
+"lib.rs:2: cannot read Rust item or delimiter" and passes at `08f3bba0`. The
+named-union test still passes. EXECUTED by the controller at `08f3bba0`:
+`cargo xtask check` exit 0.
+
+Verification: DeepSeek `deepseek-flash`, max, on `c01552dc..08f3bba0`: PASS,
+no findings (uncalibrated on IronAFS).
+
+Convergence: since fix round 3, every real finding has been a minor. Only this
+one was introduced by a fix, and it was a refusal, never a silent miss. The
+second fresh step 8 read found nothing. Fix round 5 changed the substantive
+diff, so step 8's whole-change read is repeated in a fresh session at the
+round 5 head.
