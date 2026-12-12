@@ -144,10 +144,20 @@ fn replay_first_push_frame() {
             checkout_root()?,
         )
     };
-    match replay() {
-        Ok((_, decision)) => println!("{decision:?}"),
-        Err(error) => println!("{error}"),
-    }
+    let outcome = match replay() {
+        Ok((_, decision)) => {
+            println!("{decision:?}");
+            format!("{decision:?}")
+        }
+        Err(error) => {
+            println!("{error}");
+            format!("error:{error}")
+        }
+    };
+    assert!(
+        std::env::var("IRONAFS_FIRST_PUSH_FRAME_EXPECT").as_deref() == Ok(outcome.as_str()),
+        "missing or mismatched IRONAFS_FIRST_PUSH_FRAME_EXPECT"
+    );
 }
 
 fn publish(job: &Job<'_>, comparison_pin: &str) -> Result<(), &'static str> {

@@ -372,7 +372,7 @@ enum Presence {
 /// finds an image pulled by it; that the `{{.Os}}` and `{{.Architecture}}`
 /// fields hold the platform's two parts; that a held image prints exactly
 /// one `<os>/<arch>` line, and nothing else, and exits zero; and that a
-/// missing one exits non-zero with the words [`image_absent`] looks for.
+/// missing one exits with status one and names the inspected reference.
 /// Any other answer stops the run.
 ///
 /// # Errors
@@ -393,7 +393,7 @@ fn base_presence(run: &mut impl Run, image: &str, platform: &str) -> Result<Pres
         ],
     );
     let ran = run.run(&step)?;
-    if !ran.success && image_absent(&ran.stderr) {
+    if image_absent(&ran, image) {
         return Ok(Presence::Absent);
     }
     require_success(&step, &ran)?;

@@ -12,6 +12,7 @@ pub(super) mod inputs;
 mod tests;
 
 use super::*;
+use evidence::first_push::{ENGINE_DRIVER, ENGINE_DRIVER_STATUS_SHAPE, ENGINE_STORE_DISCRIMINATOR};
 use inputs::{IdMode, Image, Venue};
 use json::Value;
 
@@ -20,6 +21,7 @@ const IMAGE_INSPECT: &str = concat!(
     r#"{"Id":{{json .Id}},"Os":{{json .Os}},"Architecture":{{json .Architecture}},"#,
     r#""RepoDigests":{{json .RepoDigests}},"Config":{{json .Config}}}"#,
 );
+pub(super) const STOPPED_VIEW_ID_LABEL: &str = "<stopped-view-id>";
 const VIEW_INSPECT: &str = concat!(
     r#"{"Id":{{json .Id}},"Image":{{json .Image}},"State":{{json .State}},"#,
     r#""Mounts":{{json .Mounts}},"HostConfig":{{json .HostConfig}}}"#,
@@ -71,8 +73,9 @@ impl VerifiedImage<'_> {
             run,
             Step::new(
                 "inspect verified stopped view",
-                ["container", "inspect", "--format", VIEW_INSPECT, id],
-            ),
+                ["container", "inspect", "--format", VIEW_INSPECT],
+            )
+            .with_object_id(id, STOPPED_VIEW_ID_LABEL),
         )?;
         if identity::string(&value, "Id") != Ok(id) {
             return Err(Refusal::Reject("container ID"));
@@ -401,13 +404,9 @@ fn check_store(run: &mut Trace<impl Run>, venue: &Venue) -> Checked<()> {
     }
     note(run, "client_version", client)?;
     note(run, "server_version", server)?;
-    note(run, "engine_driver", driver)?;
-    note(run, "engine_driver_status_shape", "pairs")?;
-    note(
-        run,
-        "engine_store_discriminator",
-        venue.store_discriminator(),
-    )
+    note(run, ENGINE_DRIVER, driver)?;
+    note(run, ENGINE_DRIVER_STATUS_SHAPE, "pairs")?;
+    note(run, ENGINE_STORE_DISCRIMINATOR, venue.store_discriminator())
 }
 
 fn require_cold(run: &mut Trace<impl Run>, reference: &str) -> Checked<()> {

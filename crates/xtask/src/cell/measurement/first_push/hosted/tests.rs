@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use super::fresh::tests::{ReplayFault as Fault, approved_replay, assert_verifier_rows};
+use super::fresh::tests::{
+    ReplayFault as Fault, VERIFIER, VIEW, approved_replay, assert_verifier_rows,
+};
 use super::*;
 use crate::cell::{
     measurement::first_push::inputs::tests::{
@@ -88,6 +90,67 @@ fn hosted_measured_pair_is_published_only_after_all_following_checks() {
             PUBLISHED_MANIFEST
         };
         replay_pair(label, manifest, fault, expected);
+    }
+}
+
+#[test]
+fn hosted_commands_publish_roles_for_engine_supplied_ids() {
+    let frame = replay_pair(
+        "object-roles",
+        inputs::tests::PUBLISHED_MANIFEST,
+        Fault::None,
+        Decision::Qualify,
+    );
+    assert_command_roles(&frame, 5);
+}
+
+#[test]
+fn hosted_commands_hide_ids_even_when_the_inspection_refuses_identity() {
+    for (label, fault, reason, steps) in [
+        ("view-identity", Fault::ViewIdentity, "container ID", 1),
+        (
+            "verifier-identity",
+            Fault::VerifierIdentity,
+            "verifier identity",
+            3,
+        ),
+    ] {
+        let frame = replay_pair(
+            label,
+            inputs::tests::PUBLISHED_MANIFEST,
+            fault,
+            Decision::Reject,
+        );
+        assert!(
+            frame
+                .lines()
+                .any(|row| row == format!("identity_refusal=reject {reason}"))
+        );
+        assert_command_roles(&frame, steps);
+    }
+}
+
+#[track_caller]
+fn assert_command_roles(frame: &str, steps: usize) {
+    assert!(!frame.contains(VIEW));
+    assert!(!frame.contains(VERIFIER));
+    for (name, role) in [
+        ("inspect verified stopped view", "<stopped-view-id>"),
+        ("export checked stopped base", "<stopped-view-id>"),
+        ("inspect stopped base verifier", "<verifier-id>"),
+        ("start base verifier", "<verifier-id>"),
+        ("inspect running base verifier", "<verifier-id>"),
+    ]
+    .into_iter()
+    .take(steps)
+    {
+        let prefix = format!("command={name:?} argv=");
+        assert!(
+            frame
+                .lines()
+                .any(|row| row.starts_with(&prefix) && row.contains(role)),
+            "{name}"
+        );
     }
 }
 

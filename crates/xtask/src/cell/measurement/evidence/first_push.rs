@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 use crate::cell::definition::Digest;
 use crate::cell::measurement::EngineDiagnostic;
-use crate::cell::measurement::first_push::{REPOSITORY, inputs};
+use crate::cell::measurement::first_push::inputs;
 use crate::cell::measurement::readback::Rows;
 use crate::cell::state;
 use inputs::base;
@@ -27,15 +27,36 @@ pub(in crate::cell::measurement) const STDIN_ONCE_ABSENT: &str = "absent";
 pub(in crate::cell::measurement) const STDIN_ONCE_NULL: &str = "null";
 pub(in crate::cell::measurement) const STDIN_ONCE_OTHER_TYPE: &str = "other-type";
 
-// Emit the inspect labels and the publication allowlist from the same vocabulary.
-macro_rules! verifier_labels {
-    ($($label:ident => $word:literal,)+) => {
+// The producer and the publication checks share each fixed vocabulary.
+macro_rules! vocabulary {
+    ($list:ident, $($label:ident => $word:literal,)+) => {
         $(pub(in crate::cell::measurement) const $label: &str = $word;)+
-        const VERIFIER_LABELS: &[&str] = &[$($label,)+];
+        const $list: &[&str] = &[$($label,)+];
     };
 }
 
-verifier_labels! {
+vocabulary! {
+    ENGINE_IDENTITY_KEYS,
+    ENGINE_DRIVER => "engine_driver",
+    ENGINE_DRIVER_STATUS_SHAPE => "engine_driver_status_shape",
+    ENGINE_STORE_DISCRIMINATOR => "engine_store_discriminator",
+}
+
+vocabulary! {
+    VERIFIER_REASONS,
+    VERIFIER_JOURNAL => "verifier journal",
+    VERIFIER_CREATE => "create base verifier",
+    VERIFIER_ID => "verifier ID",
+    VERIFIER_STOPPED => "inspect stopped base verifier",
+    VERIFIER_START => "start base verifier",
+    VERIFIER_RUNNING => "inspect running base verifier",
+    VERIFIER_IDENTITY => "verifier identity",
+    VERIFIER_ISOLATION => "verifier isolation",
+    VERIFIER_CONFIGURATION => "verifier configuration",
+}
+
+vocabulary! {
+    VERIFIER_LABELS,
     PATH_LABEL => "Path",
     ARGS_LABEL => "Args",
     CONFIG_LABEL => "Config",
@@ -136,27 +157,24 @@ pub(in crate::cell::measurement) fn validate(
         ("reject" | "inconclusive", "refused") => {
             engine_diagnostics(&frame, None)?;
             observation(&frame, false)?;
-            let refusal = record(&frame, "identity_refusal")?;
-            if verifier_diagnostic(&frame, input, decision, refusal)? {
+            let reason = record(&frame, "identity_refusal")?
+                .strip_prefix(decision)
+                .and_then(|s| s.strip_prefix(' '))
+                .filter(|s| !s.is_empty())
+                .ok_or("frame refusal")?;
+            verifier_diagnostic(&frame, decision, reason)?;
+            if VERIFIER_REASONS.contains(&reason) {
                 let packet = packet.as_ref().ok_or("base verifier diagnostic")?;
                 let (selected, _) = packet.select(venue, arch)?;
                 if selected.save_only {
                     return Err("frame venue mode");
                 }
             }
-            if let Some(reason) = refusal
-                .strip_prefix(decision)
-                .and_then(|s| s.strip_prefix(' '))
-                && !reason.is_empty()
-            {
-                Ok(if decision == "reject" {
-                    Decision::Reject
-                } else {
-                    Decision::Inconclusive
-                })
+            Ok(if decision == "reject" {
+                Decision::Reject
             } else {
-                Err("frame refusal")
-            }
+                Decision::Inconclusive
+            })
         }
         _ => Err("frame decision"),
     }
@@ -214,6 +232,8 @@ fn engine_diagnostics(
         let name = match numbered {
             Some(_) if completed.is_some() => return Err(DIAGNOSTIC_ERROR),
             Some(step) => step,
+            None if ENGINE_IDENTITY_KEYS.contains(&key) => continue,
+            None if key.starts_with("engine_") => return Err(DIAGNOSTIC_ERROR),
             None if key.starts_with("cold_presence_") => key,
             None => continue,
         };
@@ -286,27 +306,20 @@ fn observation(frame: &[&str], measured: bool) -> Result<(), &'static str> {
     }
 }
 
-/// Returns true only for a validated configuration refusal requiring a base venue.
-fn verifier_diagnostic(
-    frame: &[&str],
-    input: &str,
-    decision: &str,
-    refusal: &str,
-) -> Result<bool, &'static str> {
+/// Only a configuration rejection carries mismatch rows.
+fn verifier_diagnostic(frame: &[&str], decision: &str, reason: &str) -> Result<(), &'static str> {
     let mut classifications = records(frame, STDIN_ONCE_KEY);
     let mut mismatches = records(frame, VERIFIER_CONFIG_MISMATCH_KEY);
     let diagnostic_error = "base verifier diagnostic";
-    let configuration_refusal = refusal == "reject verifier configuration";
+    let configuration_refusal = decision == "reject" && reason == VERIFIER_CONFIGURATION;
     let Some(mismatch) = mismatches.next() else {
         return if !configuration_refusal && classifications.next().is_none() {
-            Ok(false)
+            Ok(())
         } else {
             Err(diagnostic_error)
         };
     };
     if !configuration_refusal
-        || input != "verified"
-        || decision != "reject"
         || records(frame, "base_verifier").next().is_some()
         || mismatches.next().is_some()
     {
@@ -332,7 +345,7 @@ fn verifier_diagnostic(
             true,
             Some(STDIN_ONCE_FALSE | STDIN_ONCE_ABSENT | STDIN_ONCE_NULL | STDIN_ONCE_OTHER_TYPE),
             None,
-        ) => Ok(true),
+        ) => Ok(()),
         _ => Err(diagnostic_error),
     }
 }
@@ -369,7 +382,7 @@ fn complete_identity(
     }
     for (key, value) in [
         ("engine", "docker"),
-        ("engine_driver_status_shape", "pairs"),
+        (ENGINE_DRIVER_STATUS_SHAPE, "pairs"),
         ("cold_presence", "absent"),
     ] {
         if record(frame, key)? != value {
@@ -379,8 +392,9 @@ fn complete_identity(
     for (key, value) in [
         ("client_version", venue.client.as_str()),
         ("server_version", venue.server.as_str()),
-        ("engine_driver", venue.driver.as_str()),
-        ("engine_store_discriminator", &venue.store_discriminator()),
+        (ENGINE_DRIVER, venue.driver.as_str()),
+        (ENGINE_STORE_DISCRIMINATOR, &venue.store_discriminator()),
+        ("input_manifest", &image.reference()),
         (
             "identity_platform",
             &format!("linux/{}", image.arch.debian()),
@@ -407,14 +421,6 @@ fn complete_image(
         if Digest::parse_hex(record(frame, key)?) != Some(expected) {
             return Err("identity evidence");
         }
-    }
-    if record(frame, "input_manifest")?
-        .strip_prefix(REPOSITORY)
-        .and_then(|reference| reference.strip_prefix('@'))
-        .and_then(image_id)
-        != Some(image.manifest)
-    {
-        return Err("identity evidence");
     }
     let (id, saved) = match venue.id_mode {
         inputs::IdMode::Config => (image.config_digest, venue.saved_descriptor),

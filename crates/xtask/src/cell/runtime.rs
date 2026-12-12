@@ -45,6 +45,9 @@ pub(crate) struct Step {
     pub(crate) name: &'static str,
     /// The arguments after the engine's program name.
     pub(crate) args: Vec<OsString>,
+    /// Argument position and public role of an engine-supplied object ID.
+    #[cfg(test)]
+    pub(super) object_id_label: Option<(usize, &'static str)>,
     pub(crate) stdin: Option<Vec<u8>>,
     /// A step that handles key material: its output is never reported.
     pub(crate) secret: bool,
@@ -146,10 +149,20 @@ impl Step {
         Self {
             name,
             args: args.into_iter().map(OsString::from).collect(),
+            #[cfg(test)]
+            object_id_label: None,
             stdin: None,
             secret: false,
             limit: OUTPUT_LIMIT,
         }
+    }
+
+    /// Pass the real ID to the engine and only its role to measurement evidence.
+    #[cfg(test)]
+    pub(super) fn with_object_id(mut self, id: &str, role: &'static str) -> Self {
+        self.object_id_label = Some((self.args.len(), role));
+        self.args.push(OsString::from(id));
+        self
     }
 }
 

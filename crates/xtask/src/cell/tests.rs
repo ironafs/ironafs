@@ -9,15 +9,13 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::runtime::tests::{
-    FakeRun, SharedRun, committed, committed_definition, failed, no_such_image, ok,
-};
+use super::runtime::tests::{FakeRun, SharedRun, committed, committed_definition, failed, ok};
 use super::{Failure, archive, ca, dispatch, finish, install, pin_command};
 use crate::Error;
 use crate::args::CellCommand;
 use crate::cell::archive::tests::{
-    ARM64_PACKAGES, CHANGED_AMD64_PACKAGES, base_image, ca_index_definitions, fixture_definition,
-    index_read_count, pin_evidence_cases, script_cold_start, script_trust,
+    ARM64_PACKAGES, CHANGED_AMD64_PACKAGES, absent_base, base_image, ca_index_definitions,
+    fixture_definition, index_read_count, pin_evidence_cases, script_cold_start, script_trust,
 };
 use crate::cell::definition::Arch;
 use crate::cell::definition::{Definition, parse};
@@ -423,10 +421,10 @@ fn dispatch_pin_refuses_unavailable_verifier_and_changed_index_before_emitting()
     ];
     for case in pin_evidence_cases() {
         let mut run = FakeRun::strict();
-        script_cold_start(&mut run);
+        script_cold_start(&mut run, &base_image(&definition, Arch::Amd64));
         case.script(&mut run);
         run.script("apt-get print uris", ok(AMD64.as_bytes()));
-        script_cold_start(&mut run);
+        script_cold_start(&mut run, &base_image(&definition, Arch::Arm64));
         script_trust(&mut run, &definition, Arch::Arm64);
         run.script("apt-get print uris", ok(ARM64.as_bytes()));
         run.script_ok(&teardown);
@@ -630,10 +628,13 @@ impl PinRun {
         {
             let mut fake = run.0.borrow_mut();
             *fake = FakeRun::strict();
-            script_cold_start(&mut fake);
+            script_cold_start(&mut fake, &base_image(&definition, Arch::Amd64));
             script_trust(&mut fake, &definition, Arch::Amd64);
             fake.script("apt-get print uris", ok(AMD64.as_bytes()));
-            fake.script("inspect base image", no_such_image());
+            fake.script(
+                "inspect base image",
+                absent_base(&base_image(&definition, Arch::Arm64)),
+            );
             fake.script_ok(arm64);
         }
         Self {

@@ -13,7 +13,7 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::archive::tests::{
-    AMD64_PACKAGES, amd64_index, base_image, fixture_definition, md5_of, packages,
+    AMD64_PACKAGES, absent_base, amd64_index, base_image, fixture_definition, md5_of, packages,
     script_cold_start, script_synthetic_trust, script_trust, trust_results,
 };
 use crate::cell::definition::{Arch, Definition, Digest, PackagePin, hex_bytes, parse};
@@ -21,9 +21,7 @@ use crate::cell::index::parse_packages;
 use crate::cell::index::tests::any_digest;
 use crate::cell::install::PACKAGE_LIMIT;
 use crate::cell::runtime::Ran;
-use crate::cell::runtime::tests::{
-    FakeRun, committed, failed, no_such_image, ok, os, run_dir, without_lines,
-};
+use crate::cell::runtime::tests::{FakeRun, committed, failed, ok, os, run_dir, without_lines};
 use crate::cell::state::{State, teardown};
 use crate::files::tests::{Fault, Faults};
 
@@ -67,7 +65,7 @@ pub(in crate::cell) fn script_pin(
     arm64: Ran,
 ) {
     for (arch, printed) in [(Arch::Amd64, amd64), (Arch::Arm64, arm64)] {
-        script_cold_start(run);
+        script_cold_start(run, &base_image(definition, arch));
         script_trust(run, definition, arch);
         run.script("apt-get print uris", printed);
     }
@@ -574,7 +572,7 @@ fn script_shared_package(run: &mut FakeRun, definition: &Definition, size: u64) 
         md5_of(&sha256)
     );
     for (arch, uris) in [(Arch::Amd64, AMD64), (Arch::Arm64, ARM64)] {
-        script_cold_start(run);
+        script_cold_start(run, &base_image(definition, arch));
         script_synthetic_trust(
             run,
             definition,
@@ -757,7 +755,7 @@ fn pin_checks_the_archive_signature_before_resolving() {
     let definition = fixture_definition();
     let (target, dir) = run_dir("pin", "signature");
     let mut run = FakeRun::strict();
-    script_cold_start(&mut run);
+    script_cold_start(&mut run, &base_image(&definition, Arch::Amd64));
     for (name, ran) in trust_results(&definition, Arch::Amd64) {
         if name == "apt-get update" {
             let mut update = ok(b"");
@@ -792,7 +790,7 @@ fn pin_teardown_removes_its_builders_and_only_the_base_it_pulled() {
     run.script_ok(&["start builder"]);
     script_trust(&mut run, &definition, Arch::Amd64);
     run.script("apt-get print uris", ok(AMD64.as_bytes()));
-    script_cold_start(&mut run);
+    script_cold_start(&mut run, &base_image(&definition, Arch::Arm64));
     script_trust(&mut run, &definition, Arch::Arm64);
     run.script("apt-get print uris", ok(ARM64.as_bytes()));
     run.script_ok(&["remove container", "remove container", "remove image"]);
@@ -1023,10 +1021,13 @@ fn pin_with_unpublished_record(
     let definition = fixture_definition();
     let (target, dir) = run_dir("pin", name);
     let mut run = FakeRun::strict();
-    script_cold_start(&mut run);
+    script_cold_start(&mut run, &base_image(&definition, Arch::Amd64));
     script_trust(&mut run, &definition, Arch::Amd64);
     run.script("apt-get print uris", ok(AMD64.as_bytes()));
-    run.script("inspect base image", no_such_image());
+    run.script(
+        "inspect base image",
+        absent_base(&base_image(&definition, Arch::Arm64)),
+    );
     run.script_ok(arm64);
     let mut state = State::with_staging(Faults::new().fail(nth, Fault::Rename));
 

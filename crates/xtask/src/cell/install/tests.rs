@@ -12,8 +12,8 @@ use super::{
 };
 use crate::cell::Failure;
 use crate::cell::archive::tests::{
-    AMD64_PACKAGES, DUMP, TRUST_STEPS, amd64_index, ca_index_definitions, fixture_definition,
-    key_of, script_cold_start, script_trust,
+    AMD64_PACKAGES, DUMP, TRUST_STEPS, amd64_index, base_image, ca_index_definitions,
+    fixture_definition, key_of, script_cold_start, script_trust,
 };
 #[cfg(unix)]
 use crate::cell::archive::tests::{run_script, scratch_with};
@@ -353,7 +353,7 @@ fn parse_dpkg_query_bad_line_reports_unexpected_output() {
 /// fixture snapshot's amd64 index and the base listing, and the download's
 /// result `download`.
 fn script_until_download_with(run: &mut FakeRun, definition: &Definition, download: Ran) {
-    script_cold_start(run);
+    script_cold_start(run, &base_image(definition, Arch::Amd64));
     script_trust(run, definition, Arch::Amd64);
     run.script("list base packages", ok(BASE.as_bytes()));
     run.script("apt-get download", download);
@@ -539,7 +539,7 @@ fn install_pin_not_in_the_signed_index_stops_before_download() {
     kdc.version = "1.21.3-5+deb13u2".to_owned();
     let (target, dir) = run_dir("install", "not-indexed");
     let mut run = FakeRun::strict();
-    script_cold_start(&mut run);
+    script_cold_start(&mut run, &base_image(&definition, Arch::Amd64));
     script_trust(&mut run, &definition, Arch::Amd64);
 
     let result = install(&mut run, &planted, Arch::Amd64, &dir, &mut State::default());

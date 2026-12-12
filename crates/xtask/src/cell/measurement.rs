@@ -234,7 +234,11 @@ impl<R> Trace<R> {
         } else {
             step.args
                 .iter()
-                .map(|arg| self.output.sanitizer.redact(&arg.to_string_lossy()))
+                .enumerate()
+                .map(|(index, arg)| match step.object_id_label {
+                    Some((position, role)) if index == position => role.to_owned(),
+                    _ => self.output.sanitizer.redact(&arg.to_string_lossy()),
+                })
                 .collect()
         };
         let status = result.as_ref().ok().and_then(|ran| ran.code);

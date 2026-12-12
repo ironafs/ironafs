@@ -95,6 +95,10 @@ fn teardown_missing_object_is_not_an_error() {
 fn named_absences() -> Vec<(Object, String)> {
     let mut responses = vec![
         (
+            Object::Container("box".into()),
+            r#"Error: no container with name or ID "box" found: no such container"#.to_owned(),
+        ),
+        (
             Object::Network("net".into()),
             "Error: unable to find network with name or ID net: network not found".to_owned(),
         ),
@@ -213,6 +217,14 @@ fn teardown_retains_bare_and_misnamed_absences() {
     let other_digest = format!("debian@sha256:{}", "0".repeat(64));
     for (object, message) in [
         (Object::Container("box".into()), "Error: No such container"),
+        (
+            Object::Container("box".into()),
+            "Error: no container with name or ID box found: no such container",
+        ),
+        (
+            Object::Container("box".into()),
+            r#"Error: no container with name or ID "other" found: no such container"#,
+        ),
         (Object::Network("net".into()), "Error: No such network: net"),
         (Object::Network("net".into()), "network not found"),
         (

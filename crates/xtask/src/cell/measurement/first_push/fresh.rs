@@ -13,7 +13,9 @@ use evidence::first_push::{
     ARGS_LABEL, CMD_LABEL, CONFIG_LABEL, ENTRYPOINT_LABEL, ENV_COUNT_LABEL, ENV_FRONTEND_LABEL,
     ENV_LABEL, ENV_LC_ALL_LABEL, ENV_PATH_LABEL, OPEN_STDIN_LABEL, PATH_LABEL, STDIN_ONCE_ABSENT,
     STDIN_ONCE_FALSE, STDIN_ONCE_KEY, STDIN_ONCE_LABEL, STDIN_ONCE_NULL, STDIN_ONCE_OTHER_TYPE,
-    TTY_LABEL, USER_LABEL, VERIFIER_CONFIG_MISMATCH_KEY, WORKING_DIR_LABEL, base_inventory,
+    TTY_LABEL, USER_LABEL, VERIFIER_CONFIG_MISMATCH_KEY, VERIFIER_CONFIGURATION, VERIFIER_CREATE,
+    VERIFIER_ID, VERIFIER_IDENTITY, VERIFIER_ISOLATION, VERIFIER_JOURNAL, VERIFIER_RUNNING,
+    VERIFIER_START, VERIFIER_STOPPED, WORKING_DIR_LABEL, base_inventory,
 };
 use inputs::Hardlinks;
 use inputs::base;
@@ -23,6 +25,7 @@ use readback::{
 };
 
 const IDLE: &str = "IFS= read -r ignored";
+const VERIFIER_ID_LABEL: &str = "<verifier-id>";
 const VERIFIER_INSPECT: &str = concat!(
     r#"{"Id":{{json .Id}},"Image":{{json .Image}},"State":{{json .State}},"#,
     r#""Mounts":{{json .Mounts}},"HostConfig":{{json .HostConfig}},"#,
@@ -236,9 +239,9 @@ fn start(
     let shell = absolute(checked.tool("sh")?);
     state
         .record(dir, Object::Container(name.clone()))
-        .map_err(|_| Refusal::Missing("verifier journal"))?;
+        .map_err(|_| Refusal::Missing(VERIFIER_JOURNAL))?;
     let mut create = Step::new(
-        "create base verifier",
+        VERIFIER_CREATE,
         [
             "create",
             "--name",
@@ -260,9 +263,12 @@ fn start(
     }
     create.args.extend([image, "-c", IDLE].map(OsString::from));
     let created = engine_text(run, create)?;
-    let id = object_id(&created).ok_or(Refusal::Reject("verifier ID"))?;
+    let id = object_id(&created).ok_or(Refusal::Reject(VERIFIER_ID))?;
     inspect_verifier(run, id, image, &shell, false, note)?;
-    engine_text(run, Step::new("start base verifier", ["start", id]))?;
+    engine_text(
+        run,
+        Step::new(VERIFIER_START, ["start"]).with_object_id(id, VERIFIER_ID_LABEL),
+    )?;
     inspect_verifier(run, id, image, &shell, true, note)?;
     note(run, "base_verifier", "checked stopped then running")?;
     Ok(id.to_owned())
@@ -277,22 +283,23 @@ fn inspect_verifier<R: Run>(
     mut report: impl FnMut(&mut R, &'static str, String) -> Checked<()>,
 ) -> Checked<()> {
     let (phase, stage) = if running {
-        ("inspect running base verifier", "running")
+        (VERIFIER_RUNNING, "running")
     } else {
-        ("inspect stopped base verifier", "stopped")
+        (VERIFIER_STOPPED, "stopped")
     };
     let value = inspect_json(
         run,
         Step::new(
             phase,
-            ["container", "inspect", "--format", VERIFIER_INSPECT, id],
-        ),
+            ["container", "inspect", "--format", VERIFIER_INSPECT],
+        )
+        .with_object_id(id, VERIFIER_ID_LABEL),
     )?;
     if identity::string(&value, "Id") != Ok(id) || identity::string(&value, "Image") != Ok(image) {
-        return Err(Refusal::Reject("verifier identity"));
+        return Err(Refusal::Reject(VERIFIER_IDENTITY));
     }
     if !isolated(&value, running) {
-        return Err(Refusal::Reject("verifier isolation"));
+        return Err(Refusal::Reject(VERIFIER_ISOLATION));
     }
     let (failed, stdin_once) = configuration_mismatches(&value, shell);
     if !failed.is_empty() {
@@ -304,7 +311,7 @@ fn inspect_verifier<R: Run>(
         if !running && let Some(shape) = stdin_once {
             report(run, STDIN_ONCE_KEY, shape.to_owned())?;
         }
-        return Err(Refusal::Reject("verifier configuration"));
+        return Err(Refusal::Reject(VERIFIER_CONFIGURATION));
     }
     Ok(())
 }

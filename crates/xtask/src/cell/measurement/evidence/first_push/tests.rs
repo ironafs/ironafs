@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use super::*;
 use crate::cell::definition::Arch;
+use crate::cell::measurement::first_push::REPOSITORY;
 use crate::cell::measurement::first_push::inputs::tests::{
     PINS, PUBLISHED_MANIFEST, global_manifest, hash, missing_apt_inputs,
 };
@@ -1100,6 +1101,73 @@ fn verified_refusal_propagates_input_errors_and_checks_the_pin() {
     );
 }
 
+fn verifier_stage_refusals() -> Vec<(String, Vec<String>, Decision)> {
+    let mut cases = Vec::new();
+    for reason in [
+        "verifier ID",
+        "verifier identity",
+        "verifier isolation",
+        "verifier journal",
+        "create base verifier",
+        "inspect stopped base verifier",
+        "start base verifier",
+        "inspect running base verifier",
+    ] {
+        for (verdict, decision) in [
+            ("reject", Decision::Reject),
+            ("inconclusive", Decision::Inconclusive),
+        ] {
+            let refusal = format!("{verdict} {reason}");
+            let mut body = verifier_refusal(&[&format!("identity_refusal={refusal}")]);
+            change(&mut body, "decision", verdict);
+            cases.push((refusal, body, decision));
+        }
+    }
+    for stage in ["stopped", "running"] {
+        cases.push((
+            format!("{stage} configuration"),
+            verifier_refusal(&[
+                "identity_refusal=reject verifier configuration",
+                &format!("base_verifier_config_mismatch={stage} User"),
+            ]),
+            Decision::Reject,
+        ));
+    }
+    cases
+}
+
+#[test]
+fn verifier_stage_refusals_require_base_capability() {
+    for (case, body, decision) in verifier_stage_refusals() {
+        assert_eq!(check_rows(&body, BASE_VENUE), Ok(decision), "{case}");
+        for venue in [VENUE, "ubuntu-24.04-arm"] {
+            assert_eq!(
+                check_rows(&body, venue),
+                Err("frame venue mode"),
+                "{case} on {venue}"
+            );
+        }
+    }
+}
+
+#[test]
+fn verifier_stage_refusals_require_verified_input() {
+    for (case, mut body, _) in verifier_stage_refusals() {
+        for key in [
+            "input_manifest_check",
+            "closure_packet_status",
+            "closure_packet_sha256",
+        ] {
+            change(&mut body, key, "not_checked");
+        }
+        assert_eq!(
+            check_rows(&body, BASE_VENUE),
+            Err("base verifier diagnostic"),
+            "{case}"
+        );
+    }
+}
+
 #[test]
 fn verifier_refusals_require_a_selected_base_venue() {
     let manifest = inputs::tests::MANIFEST;
@@ -1141,6 +1209,34 @@ fn verifier_refusals_require_a_selected_base_venue() {
             check_at(frame(&body, REVISION, VENUE).as_bytes(), VENUE, &pending),
             Err("approved venue selector")
         );
+    }
+}
+
+#[test]
+fn completed_frames_compare_the_published_image_reference() {
+    let mut paths = Sanitizer::default();
+    paths.add_path(Path::new("/library/debian"), "<private>");
+    for (venue, mut body, decision) in completed() {
+        let check = |body: &[String]| {
+            validate(
+                frame(body, REVISION, venue).as_bytes(),
+                REVISION,
+                venue,
+                expected(),
+                &paths,
+                || load(&global_manifest(), expected()),
+            )
+        };
+        for row in &mut body {
+            *row = row.replace("/library/debian", "<private>");
+        }
+        assert_eq!(check(&body), Ok(decision), "{venue}");
+        change(
+            &mut body,
+            "input_manifest",
+            "docker.io<private>@sha256:other",
+        );
+        assert_eq!(check(&body), Err("identity evidence"), "{venue}");
     }
 }
 
@@ -1226,6 +1322,41 @@ fn qualification_preserves_inventory_multiplicity_and_rejects_redaction_collisio
         2
     );
     assert_eq!(check(&body, &paths), Err("base evidence"));
+}
+
+#[test]
+fn engine_namespace_reserves_every_key_except_the_three_identity_fields() {
+    let mut refusal = records();
+    refusal.splice(
+        0..0,
+        [
+            "engine_driver=overlay2".to_owned(),
+            "engine_driver_status_shape=pairs".to_owned(),
+            "engine_store_discriminator=absent".to_owned(),
+        ],
+    );
+    for (venue, body, expected) in
+        completed()
+            .into_iter()
+            .chain([(VENUE, refusal, Decision::Inconclusive)])
+    {
+        assert_eq!(check_rows(&body, venue), Ok(expected));
+        for key in [
+            "engine_1x_stderr",
+            "engine_9",
+            "engine_abc",
+            "engine_",
+            "engine_driverx",
+        ] {
+            let mut changed = body.clone();
+            changed.insert(0, format!("{key}=untrusted text"));
+            assert_eq!(
+                check_rows(&changed, venue),
+                Err("engine diagnostic"),
+                "{venue} {key}"
+            );
+        }
+    }
 }
 
 #[test]

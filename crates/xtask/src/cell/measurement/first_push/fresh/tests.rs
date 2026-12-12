@@ -14,8 +14,10 @@ use crate::cell::{
     runtime::tests::{FakeRun, failed, ok, os},
 };
 
-const VIEW: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const VERIFIER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+pub(in crate::cell::measurement::first_push) const VIEW: &str =
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(in crate::cell::measurement::first_push) const VERIFIER: &str =
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const STATUS_BYTES: &str = "verified synthetic package status\n";
 const APT: &str = concat!(
     "Dir \"/\";\n",
@@ -335,6 +337,8 @@ pub(in crate::cell::measurement::first_push) enum ReplayFault {
     None,
     Base,
     Verifier,
+    ViewIdentity,
+    VerifierIdentity,
     Start,
     ImageAbsent,
     VerifierConfig(bool),
@@ -410,43 +414,7 @@ pub(in crate::cell::measurement::first_push) fn approved_replay(
             let tool = image.base.tools.get("sh").unwrap();
             fixture.files.get_mut(&tool.path).unwrap().data = "changed fixture tool".to_owned();
         }
-        let change = match fault {
-            ReplayFault::AptExec => {
-                let mut response = failed_with_output(b"fixture-untrusted stdout");
-                response.stderr = b"fixture-untrusted stderr".to_vec();
-                Some((APT_STEP, response))
-            }
-            ReplayFault::QueryRow => {
-                let output = fixture.query_output().replacen(
-                    "install ok installed",
-                    "deinstall ok config-files",
-                    1,
-                );
-                Some((QUERY_STEP, ok(output.as_bytes())))
-            }
-            ReplayFault::Start => Some((START, failed(7, b"fixture start error"))),
-            ReplayFault::Verifier => Some((PRE, failed(1, b"fixture verifier error"))),
-            ReplayFault::VerifierConfig(running) => {
-                let value = verifier_json(&id, running)
-                    .replace(r#""User":"0""#, r#""User":"fixture-untrusted""#);
-                Some((if running { POST } else { PRE }, ok(value.as_bytes())))
-            }
-            ReplayFault::VerifierStdinOnce {
-                running,
-                replacement,
-                other_fields,
-            } => {
-                let mut value =
-                    verifier_json(&id, running).replace(r#""StdinOnce":true,"#, replacement);
-                if other_fields {
-                    value = value
-                        .replace(r#""User":"0""#, r#""User":"fixture-untrusted""#)
-                        .replace(r#""Tty":false"#, r#""Tty":true"#);
-                }
-                Some((if running { POST } else { PRE }, ok(value.as_bytes())))
-            }
-            _ => None,
-        };
+        let change = replay_change(fault, &fixture, &id);
         run = script_base(run, &fixture, change.as_slice(), &id);
     }
     (run, move |bytes| {
@@ -455,6 +423,53 @@ pub(in crate::cell::measurement::first_push) fn approved_replay(
             .and_then(|text| digests.get(text).copied())
             .unwrap_or_else(|| hash(bytes)))
     })
+}
+
+fn replay_change(fault: ReplayFault, fixture: &Fixture, id: &str) -> Option<(&'static str, Ran)> {
+    match fault {
+        ReplayFault::AptExec => {
+            let mut response = failed_with_output(b"fixture-untrusted stdout");
+            response.stderr = b"fixture-untrusted stderr".to_vec();
+            Some((APT_STEP, response))
+        }
+        ReplayFault::QueryRow => {
+            let output = fixture.query_output().replacen(
+                "install ok installed",
+                "deinstall ok config-files",
+                1,
+            );
+            Some((QUERY_STEP, ok(output.as_bytes())))
+        }
+        ReplayFault::ViewIdentity => {
+            let value = stopped_json(id).replace(VIEW, VERIFIER);
+            Some(("inspect verified stopped view", ok(value.as_bytes())))
+        }
+        ReplayFault::VerifierIdentity => {
+            let value = verifier_json(id, false).replace(VERIFIER, VIEW);
+            Some((PRE, ok(value.as_bytes())))
+        }
+        ReplayFault::Start => Some((START, failed(7, b"fixture start error"))),
+        ReplayFault::Verifier => Some((PRE, failed(1, b"fixture verifier error"))),
+        ReplayFault::VerifierConfig(running) => {
+            let value = verifier_json(id, running)
+                .replace(r#""User":"0""#, r#""User":"fixture-untrusted""#);
+            Some((if running { POST } else { PRE }, ok(value.as_bytes())))
+        }
+        ReplayFault::VerifierStdinOnce {
+            running,
+            replacement,
+            other_fields,
+        } => {
+            let mut value = verifier_json(id, running).replace(r#""StdinOnce":true,"#, replacement);
+            if other_fields {
+                value = value
+                    .replace(r#""User":"0""#, r#""User":"fixture-untrusted""#)
+                    .replace(r#""Tty":false"#, r#""Tty":true"#);
+            }
+            Some((if running { POST } else { PRE }, ok(value.as_bytes())))
+        }
+        _ => None,
+    }
 }
 
 #[test]

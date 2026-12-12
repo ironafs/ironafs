@@ -129,13 +129,6 @@ const STATE_FILE: &str = "state.txt";
 /// The directory in a run directory holding its keys.
 pub(crate) const KEYS: &str = "keys";
 
-/// Archive inspection recognises these markers before acquisition.
-/// Removal and cold inspection require an exact response instead.
-pub(crate) fn image_absent(stderr: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(stderr).to_lowercase();
-    text.contains("no such image") || text.contains("image not known")
-}
-
 /// Only one optional terminal LF belongs to the engine's response.
 pub(super) fn absence_message(ran: &Ran) -> Option<&str> {
     if ran.success || ran.code != Some(1) {
@@ -143,6 +136,11 @@ pub(super) fn absence_message(ran: &Ran) -> Option<&str> {
     }
     let stderr = std::str::from_utf8(&ran.stderr).ok()?;
     Some(stderr.strip_suffix('\n').unwrap_or(stderr))
+}
+
+/// Unlike the cold probe, acquisition and removal require empty stdout.
+fn named_absence_message(ran: &Ran) -> Option<&str> {
+    absence_message(ran).filter(|_| ran.stdout.is_empty())
 }
 
 const DOCKER_ABSENCE: [&str; 2] = [
@@ -156,6 +154,15 @@ fn named_image_absences(reference: &str) -> impl Iterator<Item = String> {
         [reference, familiar]
             .into_iter()
             .map(move |name| format!("{prefix}: {name}"))
+    })
+}
+
+/// Acquisition and removal accept the same named Docker and Podman
+/// responses. These spellings are assumptions pending measurement.
+pub(super) fn image_absent(ran: &Ran, reference: &str) -> bool {
+    named_absence_message(ran).is_some_and(|message| {
+        named_image_absences(reference).any(|spelling| spelling == message)
+            || message == format!("Error: {reference}: image not known")
     })
 }
 
@@ -328,27 +335,21 @@ impl Object {
     /// A failed removal releases the journal row only for the recorded
     /// object. These engine spellings are assumptions pending measurement.
     fn already_gone(&self, ran: &Ran) -> bool {
-        let Some(message) = absence_message(ran) else {
-            return false;
-        };
-        if !ran.stdout.is_empty() {
-            return false;
-        }
         match self {
-            Self::Container(name) => {
+            Self::Container(name) => named_absence_message(ran).is_some_and(|message| {
                 message == format!("Error response from daemon: No such container: {name}")
                     || message == format!("Error: No such container: {name}")
-            }
-            Self::Network(name) => {
+                    || message == format!(
+                        r#"Error: no container with name or ID "{name}" found: no such container"#
+                    )
+            }),
+            Self::Network(name) => named_absence_message(ran).is_some_and(|message| {
                 message
                     == format!(
                         "Error: unable to find network with name or ID {name}: network not found"
                     )
-            }
-            Self::Image(name) | Self::Pulled(name) => {
-                named_image_absences(name).any(|spelling| spelling == message)
-                    || message == format!("Error: {name}: image not known")
-            }
+            }),
+            Self::Image(name) | Self::Pulled(name) => image_absent(ran, name),
             Self::OwnerUnknown(_) => false,
         }
     }

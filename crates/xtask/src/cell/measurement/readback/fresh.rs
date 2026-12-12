@@ -7,7 +7,7 @@ mod apt_input;
 
 use super::*;
 use crate::cell::measurement::first_push::{
-    Refusal, StoppedExport,
+    Refusal, STOPPED_VIEW_ID_LABEL, StoppedExport,
     inputs::base::{self, Entry as Expected, Tool},
 };
 
@@ -317,7 +317,8 @@ pub(in crate::cell::measurement) fn export<'a>(
         }
     }
     let mut invalid = false;
-    let step = Step::new("export checked stopped base", ["export", stopped.id()]);
+    let step = Step::new("export checked stopped base", ["export"])
+        .with_object_id(stopped.id(), STOPPED_VIEW_ID_LABEL);
     let archive = archive_stream(
         run,
         &step,

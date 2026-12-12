@@ -337,10 +337,15 @@ pub(in crate::cell) fn trust_results(def: &Definition, arch: Arch) -> Vec<(&'sta
     ]
 }
 
+/// A failed inspection naming the exact base being acquired.
+pub(in crate::cell) fn absent_base(image: &str) -> Ran {
+    failed(1, format!("Error: No such image: {image}\n").as_bytes())
+}
+
 /// Scripts a builder's start from a base image the engine does not hold:
 /// the probe finds none, and the pull and the start succeed.
-pub(in crate::cell) fn script_cold_start(run: &mut FakeRun) {
-    run.script("inspect base image", no_such_image());
+pub(in crate::cell) fn script_cold_start(run: &mut FakeRun, image: &str) {
+    run.script("inspect base image", absent_base(image));
     run.script_ok(&["pull image", "start builder"]);
 }
 
@@ -668,7 +673,7 @@ fn warm_base_image_survives_a_builder_failure() {
 fn cold_base_image_pulled_by_the_run_is_removed_once() {
     let (target, dir) = keyed_run_dir("cold-ok");
     let mut run = FakeRun::strict();
-    script_cold_start(&mut run);
+    script_cold_start(&mut run, BASE);
     script_committed_trust(&mut run);
     run.script("remove container", ok(b""));
     run.script("remove image", ok(b""));
@@ -699,7 +704,7 @@ fn cold_base_image_pulled_by_the_run_is_removed_once() {
 fn cold_pull_failing_before_the_reference_appears_is_torn_down() {
     let (target, dir) = keyed_run_dir("cold-before");
     let mut run = FakeRun::strict();
-    run.script("inspect base image", no_such_image());
+    run.script("inspect base image", absent_base(BASE));
     run.script("pull image", failed(1, b"Error: network is unreachable\n"));
     // Nothing was pulled, so the engine reports the image already gone.
     run.script(
@@ -742,7 +747,7 @@ fn cold_pull_failing_before_the_reference_appears_is_torn_down() {
 fn cold_pull_failing_with_unnamed_removal_keeps_the_reference() {
     let (target, dir) = keyed_run_dir("cold-unnamed");
     let mut run = FakeRun::strict();
-    run.script("inspect base image", no_such_image());
+    run.script("inspect base image", absent_base(BASE));
     run.script("pull image", failed(1, b"unreachable"));
     run.script("remove image", no_such_image());
 
@@ -775,7 +780,7 @@ fn cold_pull_failing_with_unnamed_removal_keeps_the_reference() {
 fn cold_pull_interrupted_after_the_reference_appears_is_removed() {
     let (target, dir) = keyed_run_dir("cold-after");
     let mut run = FakeRun::strict();
-    run.script("inspect base image", no_such_image());
+    run.script("inspect base image", absent_base(BASE));
     run.script("pull image", failed(130, b"interrupted\n"));
     run.script("remove image", ok(b""));
 
@@ -793,6 +798,67 @@ fn cold_pull_interrupted_after_the_reference_appears_is_removed() {
     assert_eq!(run.unused(), Vec::<&str>::new());
     assert!(!dir.root.exists());
     fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn base_image_probe_accepts_only_named_absence_spellings() {
+    let familiar = BASE.strip_prefix("docker.io/library/").unwrap();
+    for message in [
+        format!("Error: {BASE}: image not known"),
+        format!("Error: No such image: {BASE}"),
+        format!("Error: No such image: {familiar}"),
+        format!("Error response from daemon: No such image: {BASE}"),
+        format!("Error response from daemon: No such image: {familiar}"),
+    ] {
+        for ending in ["", "\n"] {
+            let mut run = FakeRun::strict();
+            run.script(
+                "inspect base image",
+                failed(1, format!("{message}{ending}").as_bytes()),
+            );
+            assert_eq!(
+                super::base_presence(&mut run, BASE, "linux/amd64"),
+                Ok(super::Presence::Absent)
+            );
+        }
+    }
+}
+
+#[test]
+fn ambiguous_base_image_probe_never_claims_ownership() {
+    for (label, code, message, stdout) in [
+        (
+            "context",
+            1,
+            "context unavailable: no such image cache".to_owned(),
+            "",
+        ),
+        ("other", 1, format!("Error: No such image: {OTHER}"), ""),
+        ("unnamed", 1, "Error: No such image".to_owned(), ""),
+        ("stdout", 1, format!("Error: No such image: {BASE}"), "\n"),
+        ("exit", 2, format!("Error: {BASE}: image not known"), ""),
+    ] {
+        let (target, dir) = keyed_run_dir(&format!("probe-{label}"));
+        let mut run = FakeRun::strict();
+        let mut ran = failed(code, message.as_bytes());
+        ran.stdout = stdout.as_bytes().to_vec();
+        run.script("inspect base image", ran);
+        run.script("pull image", failed(1, b"unexpected pull"));
+        run.script_ok(&["remove image"]);
+        let (prepared, torn_down) = prepare_then_teardown_from_disk(&mut run, &dir);
+        assert_eq!(
+            prepared,
+            Err(Failure::Step {
+                name: "inspect base image",
+                code: Some(code),
+                detail: message,
+            }),
+            "{label}"
+        );
+        assert_eq!(torn_down, Ok(()));
+        assert_eq!(run.names(), ["inspect base image"]);
+        fs::remove_dir_all(target).unwrap();
+    }
 }
 
 #[test]
@@ -851,7 +917,7 @@ fn ownership_not_written_means_nothing_is_pulled() {
     fs::remove_dir_all(&dir.root).unwrap();
     let definition = committed_definition();
     let mut run = FakeRun::strict();
-    run.script("inspect base image", no_such_image());
+    run.script("inspect base image", absent_base(BASE));
     let mut state = State::default();
 
     let prepared = prepare(
@@ -874,7 +940,7 @@ fn ownership_not_written_means_nothing_is_pulled() {
 fn failed_base_removal_is_reported_after_the_rest_and_retried() {
     let (target, dir) = keyed_run_dir("removal-fails");
     let mut run = FakeRun::strict();
-    script_cold_start(&mut run);
+    script_cold_start(&mut run, BASE);
     script_committed_trust(&mut run);
     run.script("remove container", ok(b""));
     run.script(
@@ -1009,7 +1075,7 @@ fn prepare_scripted(
 ) -> (FakeRun, Result<Index, Failure>) {
     let (target, dir) = keyed_run_dir(name);
     let mut run = FakeRun::strict();
-    script_cold_start(&mut run);
+    script_cold_start(&mut run, BASE);
     script(&mut run);
     let result = prepare(
         &mut run,
@@ -2782,7 +2848,7 @@ fn prepare_unpublished_pull_record_pulls_nothing_and_teardown_removes_only_prior
         };
         let (target, dir, mut state) = prior_through(name, &Faults::new().fail(3, Fault::Rename));
         let mut run = FakeRun::strict();
-        run.script("inspect base image", no_such_image());
+        run.script("inspect base image", absent_base(BASE));
         run.script_ok(&["remove container", "remove image"]);
 
         let prepared = prepare_after_prior(&mut run, &dir, &mut state);
@@ -2815,7 +2881,7 @@ fn prepare_unpublished_container_record_starts_nothing_and_teardown_removes_the_
         &Faults::new().fail(4, Fault::Rename),
     );
     let mut run = FakeRun::strict();
-    run.script("inspect base image", no_such_image());
+    run.script("inspect base image", absent_base(BASE));
     run.script_ok(&[
         "pull image",
         "remove container",
@@ -2852,7 +2918,7 @@ fn prepare_pull_record_makes_no_cleanup_call_after_publication_and_pulls() {
     let (target, dir, mut state) = prior_through("published-pull-cleanup", &faults);
     let prior = prior_text();
     let mut run = FakeRun::strict();
-    script_cold_start(&mut run);
+    script_cold_start(&mut run, BASE);
     script_committed_trust(&mut run);
     run.script_ok(&[
         "remove container",
@@ -2889,7 +2955,7 @@ fn prepare_container_record_makes_no_cleanup_call_after_publication_and_starts()
     let (target, dir, mut state) = prior_through("published-container-cleanup", &faults);
     let prior = prior_text();
     let mut run = FakeRun::strict();
-    script_cold_start(&mut run);
+    script_cold_start(&mut run, BASE);
     script_committed_trust(&mut run);
     run.script_ok(&[
         "remove container",
@@ -2920,7 +2986,7 @@ fn prepare_container_record_makes_no_cleanup_call_after_publication_and_starts()
 fn prepare_records_are_readable_when_the_pull_and_the_start_are_issued() {
     let (target, dir, mut state) = prior_through("readable", &Faults::new());
     let mut run = FakeRun::strict();
-    script_cold_start(&mut run);
+    script_cold_start(&mut run, BASE);
     script_committed_trust(&mut run);
     run.read_at("pull image", dir.root.join("state.txt"));
     run.read_at("start builder", dir.root.join("state.txt"));
