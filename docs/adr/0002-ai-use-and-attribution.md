@@ -531,6 +531,7 @@ sentence after the brief rule in "Provenance of AI output" points to
 ADR 0007, which extends that rule to the Linux kernel's FUSE
 implementation and libfuse's implementation files.
 
-Draft correction, 2026-12-11 (pending owner approval). The Context and
-the `codex` agent-id row reflect the return to codex as default implementer
-in `docs/workflow.md` §2. This changes no decision of this ADR.
+Correction, 2026-12-11 (#PR), changing no decision: the Context's roles
+line and the `codex` agent-id row now match `docs/workflow.md` §2, which
+returns codex to the default implementer role. Claude Code subagents
+implement when needed.

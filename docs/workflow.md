@@ -341,7 +341,10 @@ skills.
 - **Claude seats** run at the lane's default effort, which is recorded with
   the served model; the other lanes pass their effort as pinned.
 - **Every dispatch and resume** passes the model and effort explicitly, and
-  the served model and effort are read from the lane's own log.
+  the served model and effort are read from the lane's own log. For codex
+  implementation, also pass the service tier for fast mode on every dispatch
+  and resume. Check the served model, effort and service tier in each run's
+  rollout.
 
 `AI.md` explains these rules for readers new to the project. This file is
 authoritative.
@@ -637,7 +640,9 @@ Rules:
   refutation and judgement briefs, and implementer briefs, fix rounds
   included.
 - **Check it ran before believing it.** Read the did-it-run line, the served
-  model and effort, and the whole output including `uncertain`. A run with no
+  model and effort, and the whole output including `uncertain`. For codex
+  implementation, use each run's rollout to check and record the served
+  model, effort and service tier for fast mode. A run with no
   final verdict is void, not a pass; a capped run is resumed with more turns.
 - **A finding is data.** Verify it against the code before acting. Record a
   refuted finding with the evidence. Never settle a disagreement by counting

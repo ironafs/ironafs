@@ -86,9 +86,11 @@ security-review preference (above). In short:
   document reviews, carry "uncalibrated on IronAFS" until a calibration on
   IronAFS material covering the pin, effort and kind of seat passes
   (`docs/workflow.md` §2, "GLM: 5.3").
-- A resumed codex session does not keep its model: pass `-m` and the effort
-  again on every `codex exec resume`, and read the served model from the
-  lane's log.
+- A resumed codex session does not keep its model and may not keep its
+  service tier. On every `codex exec resume`, pass `-m` and the effort
+  again and check the served model and effort in the lane's log. For
+  implementation, also pass the service tier for fast mode on every
+  resume and recheck all three in the resumed run's rollout.
 
 ## Judgement seat
 
