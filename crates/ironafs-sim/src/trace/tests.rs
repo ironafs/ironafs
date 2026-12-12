@@ -108,6 +108,14 @@ fn vocabulary_accepts_every_code_and_refuses_free_text() {
 }
 
 #[test]
+fn vocabulary_accepts_error_as_an_operation_label_or_object() {
+    for line in ["d0 t0 op error x\n", "d0 t0 op state error 5\n"] {
+        assert!(Op::parse(line.trim_end()).is_some(), "{line}");
+        assert_eq!(check_vocabulary(line), Ok(()), "{line}");
+    }
+}
+
+#[test]
 fn identities_ignore_metadata() {
     let first = "ironafs-sim trace 1\nd0 sched run sample seed=1\n\
                  d0 sched decide [t0,t1] pick=1 drawn draws=1 at=5\n";

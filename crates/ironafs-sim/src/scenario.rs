@@ -111,6 +111,11 @@ pub const SCENARIOS: &[Scenario] = &[
         build: race,
     },
     Scenario {
+        name: "delivery-race",
+        golden_seeds: &[],
+        build: delivery_race,
+    },
+    Scenario {
         name: "segregation",
         golden_seeds: &[],
         build: segregation,
@@ -379,6 +384,28 @@ fn race(setup: &mut Setup, plants: &[Plant]) {
                 pause(cx, Duration::ZERO)?;
             }
             cx.op("b", object, None);
+            Ok(())
+        };
+        if let Err(code) = steps() {
+            cx.error(code);
+        }
+    });
+}
+
+/// A delivery can arrive before or after the only task's step, depending
+/// on whether the sampled latency beats the call's deadline.
+fn delivery_race(setup: &mut Setup, _plants: &[Plant]) {
+    setup.task("caller", |cx: &TaskCx| {
+        let steps = || -> Result<(), ErrorCode> {
+            cx.op("open", "c1", None);
+            // A reply for the earlier call is inside the window too.
+            cx.call(&[], boot_deadline(cx, Duration::from_millis(10))?)
+                .map_err(waited_code)?;
+            let _ = cx.call(&[], boot_deadline(cx, Duration::from_millis(2))?);
+            cx.op("a", "c1", None);
+            // Keep the window open through the maximum delivery latency.
+            pause(cx, Duration::from_millis(5))?;
+            cx.op("close", "c1", None);
             Ok(())
         };
         if let Err(code) = steps() {

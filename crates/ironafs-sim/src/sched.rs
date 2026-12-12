@@ -676,7 +676,9 @@ impl Run {
                 return Some(Failure::Host("virtual-time-overflow"));
             }
             if let Some(name) = each_step.iter_mut().find_map(|check| check().err()) {
-                return Some(Failure::Invariant(name));
+                let mut state = self.shared.lock();
+                state.fail(Failure::Invariant(name));
+                return state.failure.clone();
             }
             self.shared.lock().decision = decision.saturating_add(1);
         }
@@ -873,6 +875,16 @@ impl Run {
             |failure| format!("end failed {}", failure.code()),
         );
         state.emit(format!("d{decision} sched {end}"));
+        let was_clean = failure.is_none();
+        let failure = failure.or_else(|| state.failure.clone());
+        if was_clean
+            && let (Some(host @ Failure::Host("trace-output")), Some(line)) =
+                (&failure, state.lines.last_mut())
+        {
+            // The sink may already have a partial line. Correct the
+            // in-memory terminal without writing to the failed sink again.
+            *line = format!("d{decision} sched end failed {}", host.code());
+        }
         let unused = state
             .replay
             .as_ref()
@@ -916,6 +928,7 @@ impl Run {
         let mut state = self.shared.lock();
         let trace = take_trace(&mut state);
         let failure = match (state.divergence, failure) {
+            (_, Some(host @ Failure::Host("trace-output"))) if was_clean => Some(host),
             (Some(at), _) => Some(Failure::Diverged { decision: at }),
             (None, None) if unused => Some(Failure::Diverged { decision }),
             (None, other) => other,

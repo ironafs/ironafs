@@ -10,18 +10,19 @@
 //! its two named meeting events inside the critical window, both naming
 //! the window's object. A seed where either is missing, or names another
 //! object, is not exercised: never a pass. The race fails unless each
-//! order it claims is witnessed on at least its floor of seeds. Task
-//! hand-offs are not counted: only the named events are.
+//! order it claims is witnessed on at least its floor of seeds. The
+//! report also counts task hand-offs inside the windows.
 
 use std::fmt;
+use std::ops::RangeInclusive;
 
-use crate::trace::{Op, ops};
+use crate::trace::{Decision, Entry, Op, world_reply};
 
 #[cfg(test)]
 mod tests;
 
-/// A race: its critical window and its two meeting events, by the labels
-/// of the operation events that mark them.
+/// A race: its critical window and its two meeting events, by trace
+/// label. A world delivery is labelled `reply` and names its call.
 #[derive(Clone, Copy, Debug)]
 pub struct Race {
     /// The event that opens the window; its object is the contested one.
@@ -45,28 +46,63 @@ pub enum Order {
     SecondThenFirst,
 }
 
+struct Event {
+    decision: u64,
+    label: String,
+    object: String,
+}
+
+impl Event {
+    fn parse(line: &str) -> Option<Self> {
+        if let Some(op) = Op::parse(line) {
+            return Some(Self {
+                decision: op.decision,
+                label: op.label,
+                object: op.object,
+            });
+        }
+        let (decision, call) = world_reply(line)?;
+        Some(Self {
+            decision,
+            label: "reply".to_owned(),
+            object: call.to_owned(),
+        })
+    }
+}
+
 impl Race {
     /// The witness of one trace: the order in which the two meeting
     /// events occurred inside the window, or `None` when the seed did not
     /// exercise the race.
     #[must_use]
     pub fn witness(&self, trace: &str) -> Option<Order> {
-        let events = ops(trace);
-        let open_at = events.iter().position(|op| op.label == self.open)?;
-        let object = &events.get(open_at)?.object;
+        self.inspect(trace)?.1
+    }
+
+    fn inspect(&self, trace: &str) -> Option<(RangeInclusive<u64>, Option<Order>)> {
+        let events: Vec<_> = trace.lines().filter_map(Event::parse).collect();
+        let open_at = events.iter().position(|event| event.label == self.open)?;
+        let open = events.get(open_at)?;
         let inside = events.get(open_at.saturating_add(1)..)?;
         let close_at = inside
             .iter()
-            .position(|op| op.label == self.close && op.object == *object)?;
+            .position(|event| event.label == self.close && event.object == open.object)?;
+        let close = inside.get(close_at)?;
         let window = inside.get(..close_at)?;
-        let find = |label: &str| -> Option<(usize, &Op)> {
-            window.iter().enumerate().find(|(_, op)| op.label == label)
+        Some((
+            open.decision..=close.decision,
+            self.order(window, &open.object),
+        ))
+    }
+
+    fn order(&self, window: &[Event], object: &str) -> Option<Order> {
+        let find = |label: &str| {
+            window
+                .iter()
+                .position(|event| event.label == label && event.object == object)
         };
-        let (first_at, first) = find(self.first)?;
-        let (second_at, second) = find(self.second)?;
-        if first.object != *object || second.object != *object {
-            return None;
-        }
+        let first_at = find(self.first)?;
+        let second_at = find(self.second)?;
         Some(if first_at < second_at {
             Order::FirstThenSecond
         } else {
@@ -78,7 +114,11 @@ impl Race {
     pub fn sweep<'a>(&self, traces: impl IntoIterator<Item = &'a str>) -> Report {
         let mut report = Report::default();
         for trace in traces {
-            match self.witness(trace) {
+            let order = self.inspect(trace).and_then(|(window, order)| {
+                report.task_hand_offs += hand_offs(trace, window);
+                order
+            });
+            match order {
                 Some(Order::FirstThenSecond) => report.first_then_second += 1,
                 Some(Order::SecondThenFirst) => report.second_then_first += 1,
                 None => report.not_exercised += 1,
@@ -88,7 +128,21 @@ impl Race {
     }
 }
 
-/// How many seeds witnessed each order, and how many exercised neither.
+fn hand_offs(trace: &str, window: RangeInclusive<u64>) -> usize {
+    let mut previous = None;
+    let mut count = 0;
+    for decision in trace.lines().filter_map(Decision::parse) {
+        if window.contains(&decision.number)
+            && let Some(Entry::Task(task)) = decision.chosen()
+        {
+            count += usize::from(previous.is_some_and(|id| id != task));
+            previous = Some(task);
+        }
+    }
+    count
+}
+
+/// Seed counts for each order and the hand-offs across closed windows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     /// Seeds whose first meeting event came first.
@@ -97,6 +151,18 @@ pub struct Report {
     pub second_then_first: usize,
     /// Seeds that did not exercise the race.
     pub not_exercised: usize,
+    /// Changes between granted tasks inside the closed race windows.
+    pub task_hand_offs: usize,
+}
+
+impl fmt::Display for Report {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{} first then second, {} second then first, {} not exercised, {} task hand-offs",
+            self.first_then_second, self.second_then_first, self.not_exercised, self.task_hand_offs
+        )
+    }
 }
 
 /// A claimed order witnessed on fewer seeds than the floor.
@@ -117,7 +183,7 @@ impl fmt::Display for Unwitnessed {
         write!(
             formatter,
             "order {:?} witnessed on {} seeds, below the floor of {} ({} exercised the other order, \
-             {} not exercised)",
+             {} not exercised, {} task hand-offs)",
             self.order,
             self.witnessed,
             self.floor,
@@ -125,7 +191,8 @@ impl fmt::Display for Unwitnessed {
                 Order::FirstThenSecond => self.report.second_then_first,
                 Order::SecondThenFirst => self.report.first_then_second,
             },
-            self.report.not_exercised
+            self.report.not_exercised,
+            self.report.task_hand_offs
         )
     }
 }

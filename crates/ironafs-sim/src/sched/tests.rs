@@ -6,6 +6,7 @@
 //! baton; time moves by step cost and jumps; fairness, the budget and the
 //! live-task cap hold.
 
+use std::io::{self, Write};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -68,6 +69,46 @@ fn one_task_runs_to_its_end() {
                d0 t0 end returned\n\
                d1 sched end ok\n"
     );
+}
+
+struct RefuseTerminal;
+
+impl Write for RefuseTerminal {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.ends_with(b" sched end ok") {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_failed_terminal_write_reports_a_host_failure() {
+    let outcome = run(
+        &Config::new("terminal-write", 1),
+        Some(Box::new(RefuseTerminal)),
+        None,
+        |setup| setup.task("worker", |_| {}),
+    );
+    assert_eq!(outcome.failure, Some(Failure::Host("trace-output")));
+    assert_eq!(
+        terminal(&outcome.trace),
+        Some("end failed host:trace-output")
+    );
+
+    let mut stderr = Vec::new();
+    let exit = crate::child::main(
+        ["run", "sample", "1"].map(str::to_owned),
+        &mut io::empty(),
+        Box::new(RefuseTerminal),
+        &mut stderr,
+    );
+    assert_eq!(exit, crate::child::Exit::SimulatorError);
+    assert!(stderr.starts_with(b"host:trace-output\n"));
 }
 
 #[test]
@@ -201,6 +242,25 @@ fn a_task_panic_fails_the_run_and_returns_the_baton() {
         Some("end failed task-panicked:t0")
     );
     assert!(outcome.trace.contains(" t0 end panicked\n"));
+}
+
+#[test]
+fn a_task_panic_takes_precedence_over_a_step_check_failure() {
+    let outcome = run_with(&Config::new("panic-and-check", 1), |setup| {
+        setup.task("panics", |_| std::panic::panic_any("planted panic"));
+        setup.check_each_step(|| Err("failed-check"));
+    });
+    assert_eq!(
+        outcome.failure,
+        Some(Failure::TaskPanicked {
+            task: TaskId(0),
+            message: "planted panic".to_owned(),
+        })
+    );
+    assert_eq!(
+        terminal(&outcome.trace),
+        Some("end failed task-panicked:t0")
+    );
 }
 
 #[test]

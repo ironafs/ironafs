@@ -91,8 +91,8 @@ impl fmt::Display for Entry {
 
 impl Entry {
     fn parse(text: &str) -> Option<Self> {
-        if let Some(number) = text.strip_prefix('t') {
-            return parse_u64(number).map(|id| Self::Task(TaskId(id)));
+        if let Some(task) = parse_task(text) {
+            return Some(Self::Task(task));
         }
         let (kind, creation) = text.split_once('#')?;
         Some(Self::Event {
@@ -222,13 +222,9 @@ impl Op {
     /// Parses an operation line; `None` if `line` is not one.
     #[must_use]
     pub fn parse(line: &str) -> Option<Self> {
-        let rest = line.strip_prefix('d')?;
-        let mut words = rest.split(' ');
-        let decision = words.next().and_then(parse_u64)?;
-        let task = words.next()?.strip_prefix('t').and_then(parse_u64)?;
-        if words.next()? != "op" {
-            return None;
-        }
+        let (decision, actor, fields) = record(line)?;
+        let task = parse_task(actor)?;
+        let mut words = fields.strip_prefix("op ")?.split(' ');
         let label = words.next()?.to_owned();
         let object = words.next()?.to_owned();
         let value = match words.next() {
@@ -240,7 +236,7 @@ impl Op {
         }
         Some(Self {
             decision,
-            task: TaskId(task),
+            task,
             label,
             object,
             value,
@@ -339,16 +335,33 @@ impl std::error::Error for OutsideVocabulary {}
 /// Returns the first line that names anything else.
 pub fn check_vocabulary(trace: &str) -> Result<(), OutsideVocabulary> {
     for (index, line) in trace.lines().enumerate() {
-        let Some((_, error)) = line.split_once(" error ") else {
+        let Some((_, actor, fields)) = record(line) else {
             continue;
         };
-        if ErrorCode::parse(error).is_none() {
+        let (kind, code) = fields.split_once(' ').unwrap_or((fields, ""));
+        if kind == "error" && parse_task(actor).is_some() && ErrorCode::parse(code).is_none() {
             return Err(OutsideVocabulary {
                 line: index.saturating_add(1),
             });
         }
     }
     Ok(())
+}
+
+/// A world delivery's decision and call, in trace order with task events.
+pub(crate) fn world_reply(line: &str) -> Option<(u64, &str)> {
+    let (decision, actor, fields) = record(line)?;
+    if actor != "world" {
+        return None;
+    }
+    let (call, reply) = fields.strip_prefix("reply ")?.split_once(' ')?;
+    parse_u64(call.strip_prefix('c')?)?;
+    let is_hex = !reply.is_empty()
+        && reply.len().is_multiple_of(2)
+        && reply
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    (reply == "-" || is_hex).then_some((decision, call))
 }
 
 /// Every decision line of `trace`, in order.
@@ -384,6 +397,16 @@ pub fn terminal(trace: &str) -> Option<&str> {
         .and_then(|line| line.split_once(" sched "))
         .map(|(_, end)| end)
         .filter(|end| end.starts_with("end "))
+}
+
+fn record(line: &str) -> Option<(u64, &str, &str)> {
+    let (decision, rest) = line.strip_prefix('d')?.split_once(' ')?;
+    let (actor, fields) = rest.split_once(' ')?;
+    Some((parse_u64(decision)?, actor, fields))
+}
+
+fn parse_task(text: &str) -> Option<TaskId> {
+    parse_u64(text.strip_prefix('t')?).map(TaskId)
 }
 
 fn parse_u64(text: &str) -> Option<u64> {
