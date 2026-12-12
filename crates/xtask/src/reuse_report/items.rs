@@ -262,7 +262,7 @@ impl File<'_> {
             Kind::Const => "const",
             Kind::Static => "static",
             Kind::Struct(_) => "struct",
-            Kind::Union => "union",
+            Kind::Union if name.is_some() => "union",
             Kind::Enum => "enum",
             Kind::Type => "type",
             _ => return Ok(()),

@@ -454,6 +454,13 @@ fn report_legend_limits_local_normalization_to_names_after_let_or_let_mut() {
 }
 
 #[test]
+fn report_accepts_a_macro_invocation_named_union() {
+    let source = "macro_rules! union { ($($t:tt)*) => {}; }
+union! { anything here }";
+    assert_eq!(rows("", source), ["manual lib.rs"]);
+}
+
+#[test]
 fn report_lists_unions_at_file_and_block_scope() {
     let source = "pub union U { a: u8, b: u16 }
 fn run() { let union = 1; union Local { value: u8 } }";
