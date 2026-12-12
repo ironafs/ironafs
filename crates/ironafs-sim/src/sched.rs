@@ -61,7 +61,7 @@ pub struct SignalId(u64);
 
 /// What a waiting task waits for (5.6, point 5): its wake condition holds
 /// when any of these is true.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wait {
     /// The signal that ends the wait when raised.
     pub signal: Option<SignalId>,
@@ -69,6 +69,28 @@ pub struct Wait {
     pub cancel: Option<SignalId>,
     /// The deadline: every wait has one.
     pub deadline: Deadline,
+}
+
+impl fmt::Display for Wait {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("wait for ")?;
+        if let Some(SignalId(id)) = self.signal {
+            write!(formatter, "signal {id} or ")?;
+        }
+        if let Some(SignalId(id)) = self.cancel {
+            write!(formatter, "cancel {id} or ")?;
+        }
+        if let Some(at) = self.deadline.boot_at() {
+            write!(formatter, "boot deadline at {} ns", at.instant().as_nanos())?;
+        } else if let Some(at) = self.deadline.awake_at() {
+            write!(
+                formatter,
+                "awake deadline at {} ns",
+                at.instant().as_nanos()
+            )?;
+        }
+        Ok(())
+    }
 }
 
 /// Test plants in the scheduler itself (specification, 10.5, point 6).
@@ -167,6 +189,8 @@ pub enum Failure {
     LostBaton {
         /// The task.
         task: TaskId,
+        /// The wait this grant resumed, or `None` on the first grant.
+        last_yield: Option<Wait>,
         /// The decision whose step it was running.
         decision: u64,
     },
@@ -208,11 +232,21 @@ impl fmt::Display for Failure {
             Self::TaskPanicked { task, message } => {
                 write!(formatter, "task {task} panicked: {message}")
             }
-            Self::LostBaton { task, decision } => write!(
-                formatter,
-                "unconfirmed lost baton: task {task} ran past the watchdog in the step of \
-                 decision {decision}"
-            ),
+            Self::LostBaton {
+                task,
+                last_yield,
+                decision,
+            } => {
+                write!(
+                    formatter,
+                    "unconfirmed lost baton: task {task} ran past the watchdog in the step of \
+                     decision {decision}, last yield: "
+                )?;
+                match last_yield {
+                    Some(wait) => wait.fmt(formatter),
+                    None => formatter.write_str("none"),
+                }
+            }
             other => formatter.write_str(&other.code()),
         }
     }
@@ -790,6 +824,8 @@ impl Run {
         let Some(slot) = state.tasks.get_mut(&id) else {
             return Err(Failure::Misuse("grant-unknown-task"));
         };
+        // Taking the grant clears the wait. Keep it for the watchdog.
+        let last_yield = slot.wake;
         slot.grants = slot.grants.saturating_add(1);
         slot.since = None;
         slot.run = RunState::Running;
@@ -807,6 +843,7 @@ impl Run {
         if waited.timed_out() && state.holder.is_some() {
             return Err(Failure::LostBaton {
                 task: id,
+                last_yield,
                 decision: state.decision,
             });
         }

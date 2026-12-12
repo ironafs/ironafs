@@ -25,7 +25,7 @@ fn boot_in(cx: &TaskCx, after: Duration) -> Deadline {
 #[track_caller]
 #[expect(
     clippy::disallowed_methods,
-    reason = "the jump test counts the awake deadline from its starting sample"
+    reason = "the tests count the awake deadline from their starting sample"
 )]
 fn awake_in(start: &Stamp, after: Duration) -> Deadline {
     Deadline::awake_after(start, start, after).unwrap()
@@ -158,6 +158,7 @@ fn a_failed_teardown_grant_fails_an_otherwise_clean_run() {
     let plain = failed_teardown(None, None);
     let lost = Some(Failure::LostBaton {
         task: TaskId(0),
+        last_yield: None,
         decision: 0,
     });
     assert_eq!([exhausted.failure, plain.failure], [lost.clone(), lost]);
@@ -180,6 +181,7 @@ fn a_late_task_end_leaves_the_teardown_baton_with_its_holder() {
         outcome.failure,
         Some(Failure::LostBaton {
             task: late,
+            last_yield: None,
             decision: 0,
         })
     );
@@ -597,6 +599,7 @@ fn a_real_sleep_past_the_watchdog_is_an_unconfirmed_lost_baton() {
         outcome.failure,
         Some(Failure::LostBaton {
             task: TaskId(0),
+            last_yield: None,
             decision: decisions(&outcome.trace)
                 .iter()
                 .find(|decision| decision.chosen() == Some(Entry::Task(TaskId(0))))
@@ -604,6 +607,8 @@ fn a_real_sleep_past_the_watchdog_is_an_unconfirmed_lost_baton() {
                 .number,
         })
     );
+    let report = outcome.failure.unwrap().to_string();
+    assert!(report.ends_with("last yield: none"), "{report}");
     assert_eq!(terminal(&outcome.trace), Some("end failed lost-baton:t0"));
     assert!(!outcome.trace.contains(" t0 end returned"));
 }
@@ -615,6 +620,12 @@ fn teardown_skips_the_lost_baton_after_a_lower_id_task() {
     config.fairness = 0; // The first decision parks t0 by the task-id tie-break.
     let (release, blocked) = mpsc::channel::<()>();
     let mut run = Run::new(&config, None, None, None);
+    let start = run.shared.clock.sample().unwrap();
+    let wait = Wait {
+        signal: Some(run.shared.lock().new_signal()),
+        cancel: None,
+        deadline: awake_in(&start, Duration::ZERO),
+    };
     run.start(vec![
         (
             "parked",
@@ -628,7 +639,8 @@ fn teardown_skips_the_lost_baton_after_a_lower_id_task() {
         ),
         (
             "blocked",
-            Box::new(move |_| {
+            Box::new(move |cx| {
+                assert_eq!(cx.wait(wait), Waited::DeadlinePassed);
                 let _ = blocked.recv();
             }),
         ),
@@ -651,10 +663,18 @@ fn teardown_skips_the_lost_baton_after_a_lower_id_task() {
         outcome.failure,
         Some(Failure::LostBaton {
             task: TaskId(1),
-            decision: 1,
+            last_yield: Some(wait),
+            decision: 2,
         })
     );
-    assert_eq!(grants, 1, "teardown granted the lost task again");
+    assert!(outcome.trace.contains("d2 t1 waited deadline-passed\n"));
+    let report = outcome.failure.unwrap().to_string();
+    let last = format!(
+        "last yield: wait for signal 0 or awake deadline at {} ns",
+        start.awake.as_nanos()
+    );
+    assert!(report.ends_with(&last), "{report}");
+    assert_eq!(grants, 2, "teardown granted the lost task again");
     assert!(parked_joined, "teardown left the parked task unjoined");
     assert_eq!(terminal(&outcome.trace), Some("end failed lost-baton:t1"));
     assert_eq!(outcome.trace.matches(" sched end ").count(), 1);
