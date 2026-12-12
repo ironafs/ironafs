@@ -5,7 +5,7 @@
 
 Class P. Branch `docs-workflow-codex-implementer`, base
 `66d10a13e7487f7559580f01ffae693a696b763b`, through
-`2ae394b660ff5748ef498668c7e0a192217f7933`.
+`3e566ba994075d483035a94ccd204ca10caa7839`.
 
 ## What changed and why
 
@@ -52,6 +52,9 @@ at each revision, where they are dated 2026-12-11.
   skill now restrict `gpt-6.3-astra` to the codex CLI until a route check
   confirms the API serves it at `xhigh`. The same commit corrected this
   record's round counts, findings and authorship.
+- `3e566ba9` recorded both whole-change reads, counted the API route
+  fix as Astra's second fix round and clarified how two minors closed.
+  It changed only this record.
 
 ## Review
 
@@ -76,8 +79,10 @@ any of it. Quota headroom was **not reported** for any dispatch.
 | Astra pin | `022278f3..8bc93921` | Zhipu | `glm-5.3` | high | PASS, 1 minor, uncalibrated on IronAFS |
 | Astra pin | `022278f3..8bc93921` | DeepSeek | `deepseek-flash` | max | PASS, no findings, uncalibrated on IronAFS |
 | ADR and Astra fix verification | `8bc93921..a9dcf7e8` | Zhipu | `glm-5.3` | high | PASS, no findings, uncalibrated on IronAFS |
-| First whole-change read | `66d10a13..0a27ce2a` | DeepSeek | `deepseek-flash` | unspecified | FAIL, 1 blocker, 2 majors, 2 minors, uncalibrated on IronAFS |
+| First whole-change read | `66d10a13..0a27ce2a` | DeepSeek | `deepseek-flash` | max | FAIL, 1 blocker, 2 majors, 2 minors, uncalibrated on IronAFS |
 | Second whole-change read | `66d10a13..2ae394b6` | Zhipu | `glm-5.3` | high | FAIL, 1 major, 1 minor, uncalibrated on IronAFS |
+| Refutation of the first read's blocker | Controller's ruling at `3e566ba9` | Zhipu | `glm-5.3` | high | B holds with one correction, blocker refuted and closed, uncalibrated on IronAFS |
+| First whole-change read, fix verification | `0a27ce2a..3e566ba9` | DeepSeek | `deepseek-flash` | max | PASS, 2 new minors, uncalibrated on IronAFS |
 
 These are Class P workflow document reviews, as in the
 [Neon change](2026-12-06-workflow-gemini-neon.md). The
@@ -195,8 +200,9 @@ ADR review entries as history.
   (EXECUTED), which is why the tier is re-passed and re-checked on every
   resume.
 - The initial GLM and DeepSeek verifications reached `912b9cdc` and
-  `0aee7095` respectively. The last GLM pass covered only the changes
-  to three files in `a9dcf7e8`.
+  `0aee7095` respectively. GLM's ADR and Astra verification covered the
+  three files changed in `a9dcf7e8`. GLM later read the whole change at
+  `2ae394b6` and returned FAIL with one major and one minor.
 
 ## Fix rounds
 
@@ -212,11 +218,10 @@ owner requested the last three as new work.
 - The ADR 0002 correction (`022278f3`) drew a major and a minor on the
   same draft entry. GLM verified its major in the one fix round,
   `a9dcf7e8`. DeepSeek's minor closed on the recorded fix.
-- The Astra pin (`8bc93921`, owner decision of 2026-12-11) drew one GLM
-  minor and a DeepSeek pass with no findings. GLM verified the first
-  fix in `a9dcf7e8`. The second fix, `2ae394b6`, narrowed the API route
-  rule after DeepSeek's whole-change read. That substantive change
-  required a fresh whole-change read.
+- The Astra pin (`8bc93921`, owner decision of 2026-12-11) had two fix
+  rounds. GLM verified the fast-mode fix in `a9dcf7e8`. DeepSeek
+  verified the API route restriction in `2ae394b6`. That substantive
+  change also required a fresh whole-change read, which GLM performed.
 
 The record and PR number in `0a27ce2a` were bookkeeping. Neither
 whole-change read counts as a fix round. No part exceeded two fix
@@ -225,8 +230,8 @@ rounds, so none needed the owner's permission for a third.
 ## Whole-change reads under step 8
 
 Both reads used target base `66d10a13`. Each candidate squash tree
-equalled the tree of the PR head shown below. The served models come
-from the lanes' own logs.
+equalled the tree of the PR head shown below. The served models and
+efforts come from the lanes' own logs.
 
 | Read | PR head | Candidate squash tree | Verdict |
 |---|---|---|---|
@@ -240,18 +245,23 @@ from the lanes' own logs.
 also included `README.md`, `docs/adr/0002-ai-use-and-attribution.md`
 and `docs/reviews/README.md`.
 
-The findings below are verbatim. Line numbers refer to the head each
-lane read.
+The findings from both whole-change reads are quoted verbatim. Line
+numbers refer to the head each lane read.
 
 ### First whole-change read, DeepSeek at `0a27ce2a`
 
 > blocker at docs/reviews/2026-12-11-workflow-codex-implementer.md:179-182 (also :124, :14-16): The record itself says the owner's permission for a further fix round after the first two and the fresh whole-change read under workflow §3 steps 7-8 remain UNVERIFIED, and that it assigns no final review credit. It lists four rounds after the second (c7212c3f, 022278f3, 8bc93921, a9dcf7e8) but contains none of step 7's request, recommendation, owner's answer or date, and no step 8 pins (target base, PR head, squash tree), files read or verdict. Step 8 makes those merge gates and requires at least one required seat's final verdict to cover the landed tree under ADR 0002's AI-Reviewed-by rule; CI on main requires one for class P. Fix: record the owner's permission for each round past the second with the latest convergence note, run and record the step 8 whole-change read on base 66d10a13..head 0a27ce2a and the squash tree, and assign credit only from a seat whose final verdict covers the landed tree.
 
 **Fix rounds** (`origin: first whole-change read`, `kind: correctness`).
-**The blocker did not hold.** The owner requested `c7212c3f`, `022278f3`
-and `8bc93921` as new work. In `2ae394b6` the controller corrected the
-count by part. No part reached a third fix round. The step 8 pins and
-verdicts are recorded here. Final review credit remains pending.
+**Refuted and closed.** GLM (`glm-5.3` high) reviewed the controller's
+ruling as the refutation seat. Zhipu wrote none of the change, did not
+raise the blocker and was independent of the Anthropic controller.
+GLM upheld the controller's count by part (**B holds**). The owner
+requested `c7212c3f`, `022278f3` and `8bc93921` as new work. GLM made
+one correction to the ruling's wording. Astra took two fix rounds,
+`a9dcf7e8` then `2ae394b6`. No part needed the owner's permission for
+a third. The separate step 8 requirement for a final verdict covering
+the landed tree still applies.
 
 > major at docs/reviews/2026-12-11-workflow-codex-implementer.md:61,119-122 (also :124-128): Round 2 reports 1 major and 3 minors, but the findings section identifies only D1 (major), D2 and D3 (minors) for DeepSeek; G6 belongs to GLM, and the third DeepSeek minor is left origin/kind UNVERIFIED. Step 7 requires every finding tagged by origin and kind; step 8 blocks any open confirmed correctness or contract finding of any severity, and the convergence note says 'No blockers' and DeepSeek's majors fell to zero without resolving the third minor's kind. Fix: recover the third finding from the DeepSeek lane output and record its origin, kind and disposition, or correct the round-2 count with evidence.
 
@@ -288,24 +298,56 @@ replacing `(#PR)` with `(#363)` for this pull request.
 > major at docs/reviews/2026-12-11-workflow-codex-implementer.md:193-206 ("Fix rounds and whole-change read"; also "What changed and why" commit list ending at a9dcf7e8, and the header pin "through 0a27ce2a"): The record never accounts for the substantive rule changes shipped in the head commit 2ae394b6 itself: the codex-CLI-only-until-route-check restriction rewritten into workflow.md §2's route paragraph and "Design, rulings…" row, AI.md's GPT family and Astra rows, and the review-lanes approvals paragraph. These are the fix for the whole-change read's FAIL at 0a27ce2a (the API-route overclaim), yet they appear in no commit bullet, no tagged finding (origin/kind) with a disposition, no review or verification round (the last round covers 8bc93921..a9dcf7e8), and no part's fix-round count; the accounting section characterises the commit only as "this round's record fixes … review-only bookkeeping" while the header still pins coverage "through 0a27ce2a".
 
 **Coverage of the route fix** (`origin: second whole-change read`,
-`kind: consistency between parts`). **Upheld and fixed in this record.**
-The header and commit list now reach `2ae394b6`. This update records
-both reads and counts the route change as the second Astra fix.
+`kind: consistency between parts`). **Upheld and fixed in `3e566ba9`.**
+That commit extended the header and commit list through `2ae394b6`,
+recorded both reads and counted the route change as the second Astra fix.
 
 > minor at docs/reviews/2026-12-11-workflow-codex-implementer.md:64-71 (rounds 2v and "ADR and Astra fix verification") and the G6 / "ADR 0002, GLM major and DeepSeek minor" entries: Two fixes were verified by a different family than the seat that raised the finding: G6 (raised by GLM at glm-5.4 high, found in 1v) was fixed in 0aee7095 and verified only by DeepSeek at deepseek-flash high in 2v, and the DeepSeek minor on 022278f3 was fixed in a9dcf7e8 and verified only by GLM at glm-5.3 high. Workflow §2 "Model routing" requires that "Fix verification runs at the pin of the seat whose finding it verifies", which for a GLM finding means GLM's pin and for a DeepSeek finding DeepSeek's pin.
 
 **Verification of minors** (`origin: second whole-change read`,
-`kind: correctness`). **Clarified in this record.** G6 and the DeepSeek
+`kind: correctness`). **Clarified in `3e566ba9`.** G6 and the DeepSeek
 minor on `022278f3` both closed under the minor stop rule (fix, record,
 stop). Neither required verification by the seat that raised it. The
 entries above identify the other family's later PASS in each case as
 additional evidence.
 
+### DeepSeek fix verification at `3e566ba9`
+
+**PASS.** DeepSeek verified `0a27ce2a..3e566ba9` at the first read's
+pin (`deepseek-flash` max). It marked both majors (the API route and
+the missing D4 entry) and both minors (authorship and PR number)
+**FIXED**. It raised two new minors in this record. Both are fixed here
+under the minor stop rule (fix, record, stop), without re-verification.
+
+- **First read's effort** (`origin: 3e566ba9`, `kind: correctness`,
+  line 79). The table omitted the effort. The `review-lanes` skill
+  requires the lane's own log to establish the model and effort for a
+  conclusive verdict. The log confirms `deepseek-flash` at max, now
+  recorded alongside the original FAIL.
+- **GLM coverage** (`origin: 3e566ba9`, `kind: consistency between parts`,
+  lines 197–199). The limits stopped at the scoped verification in
+  `a9dcf7e8`. They now also give the scope and verdict of GLM's later
+  whole-change read at `2ae394b6`.
+
 ### Coverage after the second read
 
-This update changes only the review record. Under
-[ADR 0002](../adr/0002-ai-use-and-attribution.md) it is review-only
-bookkeeping. GLM's whole-change read at `2ae394b6` will carry forward
-once GLM at `glm-5.3` high verifies the fixes for its two findings on
-this bookkeeping commit. That verification is pending. No seat has final
-`AI-Reviewed-by:` credit yet.
+**Both of GLM's process findings at `3e566ba9` are closed.**
+
+- **API route verification** (`origin: second read follow-up`,
+  `kind: correctness`). DeepSeek verified the fix at the same pin it
+  used when it raised the major, `deepseek-flash` max.
+- **Review of the blocker ruling** (`origin: second read follow-up`,
+  `kind: correctness`). The independent GLM refutation seat upheld
+  the ruling with the Astra correction above.
+
+**Convergence.** DeepSeek's blocker and two majors are closed, as is
+GLM's major. The two new minors concerned this record alone. No
+confirmed correctness or contract finding remains open.
+
+Against base `66d10a13`, the candidate squash tree for head `3e566ba9`
+is `e30f505d6a241a2eec8610f763fc400d3e22de14`. That commit and this
+update change only this record. GLM's whole-change read at `2ae394b6`
+still covers the substantive diff under
+[ADR 0002](../adr/0002-ai-use-and-attribution.md)'s review-only
+bookkeeping rule. Final `AI-Reviewed-by:` credit requires a verdict
+covering the landed tree.
