@@ -107,7 +107,7 @@ aggregate was green. Hosted results for `cf596e63` are MISSING here.
 
 ## Consistency pass
 
-Commit: cf596e637a25f29739b2dbad7318ec34b129cf92
+Commit: eeb03699a3f9fd7e145db9335e7861ffc00978c6
 
 EXECUTED locally on 2026-12-12. `xtask reuse-report 998b6f9f..cf596e63`
 reproduced the saved report byte for byte. It lists 21 added and 5
@@ -221,3 +221,12 @@ session, and the hosted CI results noted above.
   candidate tree.
 
 If the PR head or target base moves, the pins are refreshed under step 8.
+
+INSPECTED, second merge of `main`. The branch merged `main` again at
+`eeb03699`, with target base `c3299e92`. That merge brought in #371's
+workflow lint change, without conflicts. It touched the CI workflows,
+`crates/xtask/src/workflows/`, the `args`, `check` and `lib` wiring in
+`xtask`, `CONTRIBUTING.md` and the review index. Apart from the index,
+this change touches none of those files. The four reviewed files and the contracts the read
+checked are unchanged, so the whole-change read still covers the
+candidate. The consistency pass names the new merge commit.
