@@ -136,6 +136,7 @@ the evidence that refutes it.
 | [2026-12-11-workflow-codex-implementer](2026-12-11-workflow-codex-implementer.md) | PR #363 makes codex the default implementer, updates the GPT and GLM pins, records the Mythos preference and aligns ADR 0002 |
 | [2026-11-21-m2a-33-events](2026-11-21-m2a-33-events.md) | PR #142 (issue #94, part 1) covers `ironafs-events`, its specification, the journald and syslog encoders and the server-text ruling through `c7f246d5` |
 | [2026-12-12-149-reuse-report-a](2026-12-12-149-reuse-report-a.md) | Issue #149, stage A: `cargo xtask reuse-report`, its self-test and historical fixtures, reviewed by GLM and DeepSeek through fix round 5 (`08f3bba0`), with the whole-change read repeated at the round 5 head |
+| [2026-12-12-366-check-rollup](2026-12-12-366-check-rollup.md) | Issue #366: the `land-change` skill reads GitHub's check rollup for the candidate and approved PR head, reviewed by GLM and DeepSeek at `e5e2f700` |
 
 ADRs record their rounds in their own Review sections
 ([docs/adr/](../adr/README.md)). Companion reviews of probes or
