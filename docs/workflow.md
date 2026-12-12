@@ -10,9 +10,9 @@ with the reason in the commit body.
 damage a plausible mistake in it could do. The class decides everything else:
 what must be checked, which models review it, and who may merge it. Routine
 changes stay fast; risky ones get more eyes. Claude Code runs the work as the
-controller and, through the subagents it dispatches, writes most of the code;
-other model families review it, so that no model is the only one checking
-its own work.
+controller. By default, codex (GPT) writes most of the code, and Claude Code
+subagents implement when needed. Other model families review the code, so
+that no model is the only one checking its own work.
 
 ## 1. Classes: the ranking
 
@@ -76,8 +76,8 @@ not cover promoted implementation.
 | Role | Who | How |
 |---|---|---|
 | **Controller** | the maintainer's Claude Code session (following the maintainer's private instructions) | Plans, briefs, routes, verifies findings, asks the owner for any fix round past the second (§3, step 7), lands changes after the owner's approval. Writes code itself only for work only it can run; other code comes from the implementers it dispatches. |
-| **Implementer** | Claude Code subagents, Opus 5.5 | Dispatched by the controller, one task at a time, with a written brief, test first. The default from M2a: the designs are Claude-written, so Claude implementing keeps one author family and leaves GLM and GPT free for the required and security seats. |
-| **Implementer for extra capacity** | codex CLI, `gpt-6.2-sol` | `codex exec` with a written brief, on a task separate from Claude's; `medium` effort for mechanical I/P work, `high` for S and R. Its seats are chosen under "Seats by class", which excludes OpenAI and every other family that wrote any of the change. |
+| **Implementer** | codex CLI, `gpt-6.2-sol` by default | `codex exec` with a written brief. Use `medium` effort for mechanical I/P work, `high` for other I/P work and for S and R. See "Promotion" in "Model routing" for when to use Astra. The authorship rule in "Seats by class" excludes OpenAI from the change's required seats when codex implements. For work that needs security review, the controller chooses an eligible family when assigning the contract or design and keeps it free, preferring a Claude Mythos 5.2 seat at the security pin. |
+| **Implementer when needed** | Claude Code subagents, Opus 5.5 | Dispatched by the controller, one task at a time, with a written brief, test first. |
 | **Implementer when codex is out of quota** | agy CLI (Gemini) | Same brief; a session allowlist that denies git. Brief paths must sit inside `--add-dir`. |
 | **Implementer (GLM), not yet in use** | GLM | No task goes to GLM until the patch protocol issue (#282) lands its change (above). When one does, its required seats follow "Seats by class", which skips Zhipu, and it goes to GLM only if Zhipu held none of its pre-code contract or design seats. |
 | **First reviewer of implemented code** | GLM (`glm-review`), for code it did not write | Headless Claude Code on Z.ai's endpoint, read-only. The model and effort come from §2, "Model routing". This is the default; the seat for any change follows "First reviewer, by author" under "Seats by class", which skips GLM when Zhipu wrote any of the change. |
@@ -112,9 +112,9 @@ draft, gathered or synthesised research the change draws on, or proposed
 fixes that another family wrote in, as long as none of that family's text
 is in the change; such a family may hold a required seat, and the review
 record says what its earlier part was. Outside contributors' declared
-tools count. Most code is written by Claude Code subagents the controller
-dispatches; codex adds capacity on separate tasks, and GLM may once the
-patch protocol issue (#282) lands.
+tools count. By default, codex (GPT) writes most of the code. The controller
+dispatches Claude Code subagents to implement when needed. GLM may implement
+only after the patch protocol issue (#282) lands.
 
 **First reviewer, by author.** The table is an order of preference. Skip every
 family that wrote any part of the change under the rule above. Each row's own order comes first;
@@ -255,9 +255,9 @@ every other model pin in this file, `AI.md` and the skills.
 |---|---|---|---|---|---|
 | **Light:** optional helpers | `gpt-6.2-sol`, medium | Haiku (`claude-haiku-5-5`) | `gemini-3.8-flash-medium` | `glm-5.3-flash` | `deepseek-flash`, default |
 | **Light:** research gathering | `gpt-6.2-sol`, medium | Sonnet (`claude-sonnet-5-5`) | `gemini-4-argon-medium` | `glm-5.4`, high | `deepseek-flash`, default |
-| Class I and P implementation (`high` where it is not mechanical) | `gpt-6.2-sol`, medium (extra capacity) | Opus (`claude-opus-5-5`), the default implementer | `gemini-4-neon-medium` (when codex is out of quota) | — | — |
+| Class I and P implementation (`high` where it is not mechanical) | `gpt-6.2-sol`, medium by default | Opus (`claude-opus-5-5`), when needed | `gemini-4-neon-medium` (when codex is out of quota) | — | — |
 | Class I and P required reviews, P contracts, refutations and verifications on I and P work, research synthesis that is not load-bearing | `gpt-6.2-sol`, high | Opus (`claude-opus-5-5`) | `gemini-4-neon-medium` | `glm-5.4`, high | `deepseek-flash`, default |
-| Class S and R implementation | `gpt-6.2-sol`, high (extra capacity) | Opus (`claude-opus-5-5`), the default implementer | `gemini-4-neon-high` (when codex is out of quota) | — | — |
+| Class S and R implementation | `gpt-6.2-sol`, high by default | Opus (`claude-opus-5-5`), when needed | `gemini-4-neon-high` (when codex is out of quota) | — | — |
 | Ordinary class S and R reviews, S design review before code, refutations on S and R work, reproduction, the consistency pass | `gpt-6.2-sol`, xhigh | Opus (`claude-opus-5-5`) | `gemini-4-neon-high` | `glm-5.4`, high | `deepseek-flash`, default |
 | **Strongest:** the judgement seat, security reviews, class R designs, format freezes, architecture ADRs, promoted implementation, synthesis of a load-bearing research question | `gpt-6.2-astra`, xhigh | Mythos 5.2 (`claude-mythos-5-2`) | `gemini-4-neon-high`, where eligible, also for security reviews and security disputes | `glm-5.4`, max | `deepseek-flash`, max, where eligible |
 
@@ -311,9 +311,12 @@ every other model pin in this file, `AI.md` and the skills.
   inlined; embargoed work keeps its limits on the brief, the dossier, the
   lookups and the record. The controller checks the deciding facts at their
   sources before a design relies on them.
-- **Promotion** outside the strongest row: only for implementation, after
-  two completed attempts on the same defect fail at the seat's pinned tier,
-  each recorded. Nothing else promotes a seat.
+- **Promotion.** Outside the strongest row, promotion is only for
+  implementation, after two completed attempts on the same defect fail at
+  the seat's pinned tier, each recorded. Codex implementation may also
+  start at `gpt-6.2-astra` with `xhigh` effort when the controller records in
+  the brief why the task's difficulty warrants it (owner's decision,
+  2026-12-11).
 - **Changing a pin** needs a recorded benchmark: known defects and clean
   cases, misses, false findings, refusals and cost, a pass threshold, and a
   comparison with the current pin. Check `agy models` and the other lanes'
