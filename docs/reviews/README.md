@@ -169,3 +169,4 @@ record lists:
 Records are written from the lanes' output and redacted: no paths outside the
 repository, hostnames, cell names, keys or other projects. Raw transcripts are
 not published, because they can contain secrets and personal data.
+| [2026-12-12-149-reuse-report-a](2026-12-12-149-reuse-report-a.md) | Issue #149, stage A: `cargo xtask reuse-report`, its self-test and historical fixtures, reviewed by GLM and DeepSeek through `84579bf5` |
