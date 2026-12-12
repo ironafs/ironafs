@@ -27,8 +27,9 @@ still hard-links the hook and removes the staged file.
 | 1, independent second review and consistency pass | `codex:gpt-6.2-astra`, xhigh | `66d10a13..332d77be` | PASS, 1 minor, 0 majors or blockers (uncalibrated on IronAFS) |
 | 2, verification of fix round 1 | `codex:gpt-6.2-astra`, xhigh | `332d77be..b3546abc` | PASS, minor fixed, 0 new findings (uncalibrated on IronAFS) |
 
-Neither seat reported quota headroom. The route (codex CLI or API) is
-unrecorded for both GPT-6.2 Astra dispatches. The [GLM 5.4 high
+Neither seat reported quota headroom. The route (codex CLI or API) of
+the round 1 GPT-6.2 Astra review is unrecorded. The round 2
+verification ran on the codex CLI, which served `gpt-6.2-astra`. The [GLM 5.4 high
 calibration](2026-11-24-glm54-pin.md) covers code review.
 
 INSPECTED on 2026-12-11. Both seats checked the issue and PR contracts and
