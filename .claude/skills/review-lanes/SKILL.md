@@ -53,7 +53,7 @@ security-review preference (above). In short:
 |---|---|---|---|---|
 | codex (GPT) | `gpt-6.2-sol` medium | `gpt-6.2-sol` high | `gpt-6.2-sol` xhigh | `gpt-6.2-astra` xhigh |
 | gemini | `gemini-3.8-flash-medium` (helpers), `gemini-4-argon-medium` (gathering) | `gemini-4-neon-medium` | `gemini-4-neon-high` | `gemini-4-neon-high`, also for security reviews and security disputes |
-| glm | `glm-5.3-flash` (helpers), `glm-5.4` high (gathering) | `glm-5.4` high | `glm-5.4` high | `glm-5.4` max |
+| glm | `glm-5.3-flash` (helpers), `glm-5.3` high (gathering) | `glm-5.3` high | `glm-5.3` high | `glm-5.3` max |
 | deepseek | `deepseek-flash` default | `deepseek-flash` default | `deepseek-flash` default | `deepseek-flash` max |
 | Claude | Haiku (helpers), Sonnet (gathering) | Opus 5.5 | Opus 5.5 | Mythos 5.2 (`fable` alias, serves `claude-mythos-5-2`) |
 
@@ -81,6 +81,8 @@ security-review preference (above). In short:
   verdict carries "uncalibrated on IronAFS" unless a calibration covers its
   pin, effort and kind of seat (today only Carbon Medium, for code reviews
   and security reviews; #48).
+- A `glm-5.3` verdict carries "uncalibrated on IronAFS" until a calibration
+  on IronAFS material passes (`docs/workflow.md` §2, "GLM: 5.3").
 - A resumed codex session does not keep its model: pass `-m` and the effort
   again on every `codex exec resume`, and read the served model from the
   lane's log.
