@@ -169,13 +169,43 @@ pub(crate) fn load_in(
 ) -> Result<Workspace, Error> {
     let mut command = command(manifest, config);
     prepare(&mut command);
-    let output = command
-        .stderr(Stdio::inherit())
-        .output()
-        .map_err(Error::io(COMMAND))?;
-    Error::check_status(COMMAND, output.status)?;
-    let text = String::from_utf8(output.stdout).map_err(|_| Error::UnexpectedOutput(COMMAND))?;
-    parse_workspace(&text)
+    parse_workspace(&output_text(&mut command)?)
+}
+
+fn output_text(command: &mut Command) -> Result<String, Error> {
+    crate::output_text(command.stderr(Stdio::inherit()), COMMAND)
+}
+
+/// Member manifests and target sources without resolving dependencies.
+/// This also works for excluded crates and historical manifests whose
+/// registry packages need not be available locally.
+///
+/// # Errors
+///
+/// Returns an error on a missing member, target or malformed Cargo output.
+pub(crate) fn source_roots(manifest: &Path) -> Result<Vec<(PathBuf, Vec<Target>)>, Error> {
+    let text = output_text(command(Some(manifest), &[]).arg("--no-deps"))?;
+    let unexpected = || Error::UnexpectedOutput(COMMAND);
+    let doc = json::parse(&text).map_err(|_| unexpected())?;
+    let packages = array(&doc, "packages")?;
+    let mut roots = Vec::new();
+    for id in array(&doc, "workspace_members")? {
+        let id = id.as_str().ok_or_else(unexpected)?;
+        let package = package_by_id(packages, id)?;
+        let targets = Targets::read(package)?.sources;
+        if targets.is_empty() {
+            return Err(unexpected());
+        }
+        roots.push((PathBuf::from(string(package, "manifest_path")?), targets));
+    }
+    Ok(roots)
+}
+
+fn package_by_id<'a>(packages: &'a [Value], id: &str) -> Result<&'a Value, Error> {
+    packages
+        .iter()
+        .find(|package| string(package, "id").is_ok_and(|candidate| candidate == id))
+        .ok_or(Error::UnexpectedOutput(COMMAND))
 }
 
 /// A package's declared dependencies.
@@ -282,12 +312,7 @@ pub(crate) fn parse_workspace(text: &str) -> Result<Workspace, Error> {
     let unexpected = || Error::UnexpectedOutput(COMMAND);
     let document = json::parse(text).map_err(|_| unexpected())?;
     let packages = array(&document, "packages")?;
-    let find_package = |id: &str| {
-        packages
-            .iter()
-            .find(|package| string(package, "id").is_ok_and(|candidate| candidate == id))
-            .ok_or_else(unexpected)
-    };
+    let find_package = |id: &str| package_by_id(packages, id);
     let nodes = document
         .get("resolve")
         .map(|resolve| array(resolve, "nodes"))

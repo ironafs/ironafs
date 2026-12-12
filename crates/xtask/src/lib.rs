@@ -19,6 +19,7 @@ mod json;
 mod metadata;
 mod os;
 mod pure;
+mod reuse_report;
 mod rust_source;
 mod seams;
 mod trailers;
@@ -80,7 +81,21 @@ enum Error {
     },
 }
 
+/// Capture UTF-8 stdout only on success. The caller chooses where stderr goes.
+fn output_text(command: &mut Command, name: &'static str) -> Result<String, Error> {
+    let output = command.output().map_err(Error::io(name))?;
+    Error::check_status(name, output.status)?;
+    String::from_utf8(output.stdout).map_err(|_| Error::UnexpectedOutput(name))
+}
+
 impl Error {
+    fn rule(check: &'static str, detail: impl Into<String>) -> Self {
+        Self::Rules {
+            check,
+            violations: vec![detail.into()],
+        }
+    }
+
     fn io(operation: &'static str) -> impl FnOnce(io::Error) -> Self {
         move |source| Self::Io { operation, source }
     }
@@ -174,6 +189,7 @@ fn run_task(
     output: &mut impl Write,
 ) -> Result<(), Error> {
     match args::parse(arguments).map_err(Error::Usage)? {
+        args::Task::ReuseReport(mode) => reuse_report::run(&mode, output),
         args::Task::Check => check::run(output),
         args::Task::CheckWorkflows(mode) => workflows::run(&mode, output),
         args::Task::CheckBans { self_test } => bans::run(self_test, output),

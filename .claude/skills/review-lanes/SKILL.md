@@ -159,9 +159,16 @@ and for implementer and fix-round briefs. A seat's brief then gives:
 2. **Context:** the one-line repository description, decisions that are fixed
    and must not be argued, and what is already known.
 3. **The consistency pass** (`docs/workflow.md` §3a), named in the step 5
-   seat's brief whenever any file is in scope: the path and changed-site
-   inventory and the comparisons `rust-review` sets. For prose that changes
-   a contract, design or review rule, the brief names what it governs
+   seat's brief whenever any file is in scope. Inline the full output of
+   `cargo xtask reuse-report <merge-base>..<head>`. Ask the seat to check
+   the inventory against the diff and make the comparisons in `rust-review`.
+   Ask for a `## Consistency pass` section with `Commit: <full head SHA>`
+   and one `- [label] <identity> | <text>` line for each added or changed
+   definition. Copy the three tab-separated identity fields. Use `reuses`,
+   `extends`, `new`, `departure` or `finding` as in `docs/reviews/README.md`.
+   Ask which candidates the seat inspected and what it compared by hand.
+   For prose that changes a contract, design or review rule, the brief
+   names what it governs
    (decisions, specs, skills, code and tests) and asks for the check
    against each.
 4. **Output rules:** findings with location, defect, consequence and fix; no
