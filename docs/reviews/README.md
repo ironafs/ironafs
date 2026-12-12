@@ -143,7 +143,7 @@ evidence can also have a record indexed here.
 
 ## The format
 
-One file per reviewed change, `YYYY-MM-DD-<slug>.md`, added in the same squash
+Use `YYYY-MM-DD-<slug>.md` for a review record. It lands in the same squash
 commit as the change ([ADR 0002](../adr/0002-ai-use-and-attribution.md)). Each
 record lists:
 
@@ -170,3 +170,48 @@ record lists:
 Records are written from the lanes' output and redacted: no paths outside the
 repository, hostnames, cell names, keys or other projects. Raw transcripts are
 not published, because they can contain secrets and personal data.
+
+## Recording the consistency pass
+
+Use a level 2 or 3 heading with the exact title `Consistency pass`. The
+section ends at the next heading of the same or a higher level.
+`Consistency pass backfill` is a separate title. Write the lines outside
+code fences, as in this example.
+
+```text
+## Consistency pass
+
+Commit: 0123456789abcdef0123456789abcdef01234567
+
+- [reuses] crates/example/src/lib.rs:7 - read	fn	90..135 | Calls the existing decode helper.
+```
+
+Give exactly one `Commit:` line per section, with the reviewed commit's
+40 lowercase hex digits. Use the pull request head or an ancestor.
+The paths in [scope](../workflow.md#3a-reuse-and-consistency) must agree
+at that commit and the head, and at their respective merge bases with
+the pull request base. Record edits alone leave the pass current.
+
+For each `added` or `changed` row, copy the three fields after the status
+from `cargo xtask reuse-report <merge-base>..<commit>`. Keep both tabs in
+`path:line owner name<TAB>kind<TAB>start..end`. Write one list item on
+one line, with one of these labels and text after ` | `.
+
+- `[reuses]` names the item reused.
+- `[extends]` names the item extended.
+- `[new]` names the sites compared when no equivalent was found.
+- `[departure]` names the difference and gives the reason.
+- `[finding]` names the item to reuse or extend.
+
+Cover functions, constants, statics, types and named closures, even
+when there are no candidates. You may split the pass across records.
+Give each identity exactly one verdict across all sections in records
+the pull request adds or modifies. CI refuses missing, duplicate or
+unrelated verdicts. With no added or changed definitions CI requires
+no record.
+
+State which candidates the seat inspected. Give the report's floor and
+cap and note any cut count by item. Account for the manual comparisons
+in [§3a](../workflow.md#3a-reuse-and-consistency), including the sites
+compared and the result. Use ordinary prose for manual, moved, removed,
+declaration and context rows. Scores and counts guide the search.

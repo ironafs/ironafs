@@ -742,6 +742,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
+          fetch-depth: 0
       - name: Install Rust
         run: |
           rustup toolchain install --profile minimal --no-self-update --no-update
@@ -752,6 +753,11 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: cargo --locked xtask trailers pr
+      - name: Require the consistency pass
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: cargo --locked xtask reuse-report --require "$PR_BASE_SHA" "$PR_HEAD_SHA"
 
   fuzz:
     if: >-

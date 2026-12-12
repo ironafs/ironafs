@@ -97,6 +97,24 @@ const CASES: &[Case] = &[
         expected: "(5) missing effective permissions",
     },
     Case {
+        name: "shallow review history",
+        before: "fetch-depth: 0",
+        after: "fetch-depth: 1",
+        expected: "(6) checkout inputs",
+    },
+    Case {
+        name: "full history outside the review job",
+        before: "          persist-credentials: false",
+        after: "          persist-credentials: false\n          fetch-depth: 0",
+        expected: "(6) checkout inputs",
+    },
+    Case {
+        name: "review of the merge commit",
+        before: "github.event.pull_request.head.sha",
+        after: "github.sha",
+        expected: "unreviewed workflow definition",
+    },
+    Case {
         name: "missing persistence setting",
         before: "          persist-credentials: false\n",
         after: "",
@@ -508,6 +526,35 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
         Classification::Refused,
     )?;
     check_cross_ref(output, &dest)?;
+    // Admission sees both sides of a workflow edit. An approved base
+    // cannot authorize removing the review step from a candidate.
+    let (before, rest) = PR
+        .split_once("      - name: Require the consistency pass")
+        .ok_or_else(|| Error::self_test(CHECK, "review step", Vec::new()))?;
+    let (_, after) = rest
+        .split_once("\n  fuzz:")
+        .ok_or_else(|| Error::self_test(CHECK, "review step boundary", Vec::new()))?;
+    let base = format!("{before}\n  fuzz:{after}").replace("          fetch-depth: 0\n", "");
+    let mut sources = admission_inventories(&dest, &SPLIT)?;
+    for source in &mut sources {
+        if matches!(source.role, Role::Base | Role::Default) {
+            source.files = inventory(source.role, &[("ci.yml", &base), SPLIT[1]])?.files;
+        }
+    }
+    check(
+        output,
+        "review job with an approved base",
+        &evaluate(Some(&dest), &sources),
+        None,
+        Classification::Pr,
+    )?;
+    check(
+        output,
+        "candidate without the review job",
+        &inspect(&[("ci.yml", &base), SPLIT[1]])?,
+        Some("unreviewed workflow definition"),
+        Classification::Refused,
+    )?;
     // Validate the second exact PR pin by removing just the compatibility job.
     let marker = "\n  # Remove this compatibility job";
     let (production, _) = PR
