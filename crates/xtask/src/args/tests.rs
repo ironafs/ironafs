@@ -364,6 +364,10 @@ fn parse_reuse_report_pins_both_ends_or_selects_the_worktree() {
     for (args, mode) in [
         (&["a..b"][..], Mode::Range("a".into(), "b".into())),
         (
+            &["--require", "abc1234", "deadbeef"][..],
+            Mode::Require("abc1234".into(), "deadbeef".into()),
+        ),
+        (
             &["--worktree", "origin/main"][..],
             Mode::Worktree("origin/main".into()),
         ),
@@ -383,6 +387,27 @@ fn parse_reuse_report_pins_both_ends_or_selects_the_worktree() {
 
 #[test]
 fn parse_reuse_report_rejects_ambiguous_ranges_and_extra_options() {
+    for (args, error) in [
+        (&["--require"][..], UsageError::MissingRange),
+        (&["--require", "base"][..], UsageError::MissingRange),
+        (
+            &["--require", "base", "--bad"][..],
+            UsageError::UnexpectedArgument("--bad".into()),
+        ),
+        (
+            &["--require", "base", "head", "record.md"][..],
+            UsageError::UnexpectedArgument("record.md".into()),
+        ),
+    ] {
+        assert_eq!(
+            parse(
+                std::iter::once("reuse-report")
+                    .chain(args.iter().copied())
+                    .map(OsString::from)
+            ),
+            Err(error)
+        );
+    }
     for bad in ["a", "..b", "a..", "a...b", "a..b..c", "--bad..b"] {
         assert_eq!(
             parse(["reuse-report", bad].into_iter().map(OsString::from)),

@@ -63,33 +63,24 @@ Cite a rule number in any `#[expect(..., reason)]`.
 Run by someone other than the author, on the implementer's diff, before the
 review seats start.
 
-- **Inventory by path.** Start from the complete changed-path list and read
-  the full diff; in an implementer's working tree include intended new files
-  still untracked. For each path in scope (`docs/workflow.md` §3a), list the
-  added, deleted, moved or modified functions, `const` and `static` items,
-  types, closures, inline logic, workflow steps and configuration entries.
-  A path with no such change is recorded with the reason. The commands
-  below are a first pass over Rust functions only: the regex misses some
-  forms, such as `extern fn` without an ABI string or an attribute on the
-  same line.
-
-  ```sh
-  RE='(pub(\([^)]*\))?[[:space:]]+)?((const|async|unsafe|extern "[^"]*")[[:space:]]+)*fn[[:space:]]'
-  git diff <base> -- crates/ fuzz/ | grep -E "^[-+][[:space:]]*$RE"
-  git ls-files -z --others --exclude-standard -- crates/ fuzz/ |
-    xargs -0 grep -nE "^[[:space:]]*$RE" /dev/null
-  ```
-
+- **Inventory by path.** Read the full diff with
+  `cargo xtask reuse-report <base>..<head>` from the merge base to the
+  pull request head. For the author's self-check use
+  `cargo xtask reuse-report --worktree <base>`, including untracked files.
+  Reconcile the report with every path in scope (`docs/workflow.md` §3a).
+  Include removed, moved and re-declared items. Compare inline logic,
+  workflow steps, configuration entries and every manual row by hand.
+  Record the reason for a path with no changed site.
 - **For each changed site**, test fixtures, case lists and expected results
   included, find the nearest existing equivalent or sibling. Reuse it, or
   extract the shared step, where both implement the same behaviour; if they
   stay separate, record the departure and its reason. Record the sites
   compared and the result. A partial copy that drops a step of the original
   is the defect to look for.
-- **Compare with the neighbours** in the same module: error construction,
-  lock and check order, naming, doc comments, test fixtures. Tests, test
-  doubles and simulators are in scope; a fake that copies a production
-  sequence drifts like any other copy.
+- **Compare with the neighbours** in the same module. Check error style,
+  lock and check order, naming, doc comments, test layout and fixtures.
+  Tests, test doubles and simulators are in scope. A fake that copies a
+  production sequence drifts like any other copy.
 - **Siblings.** Entry points implementing the same input contract share a
   reader; if they stay separate, check for the CI test of §3a (each reader
   fed the same accepted, refused and missing-input cases, each asserted
@@ -100,8 +91,10 @@ review seats start.
   an unnamed difference is a finding.
 - **Departures** from the neighbours are named, with the reason, in the
   change's description; an unnamed one is a finding.
-- **Record** each finding with the item it should reuse or match, or which
-  sites were compared when nothing was found.
+- **Record** one verdict per added or changed function, `const`, `static`,
+  type and named closure in the form in `docs/reviews/README.md`. Name the
+  candidates inspected and account for the manual comparisons. Look beyond
+  the list where needed, even when no candidate reached the floor.
 
 ## Async code additionally
 
