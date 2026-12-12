@@ -133,7 +133,7 @@ the evidence that refutes it.
 | [2026-12-06-workflow-gemini-neon](2026-12-06-workflow-gemini-neon.md) | Gemini seats on Neon, with Carbon at the same effort as a recorded fallback, and which Gemini pins are calibrated |
 | [2026-12-08-55-rx-stage-a](2026-12-08-55-rx-stage-a.md) | Issue #55: stage A observations and review of the capture-backed Rx specification revision |
 | [2026-12-08-356-adr-0009](2026-12-08-356-adr-0009.md) | Issue #356: ADR 0009 design and security reviews, macOS probe and public evidence |
-| [2026-11-21-m2a-33-events](2026-11-21-m2a-33-events.md) | Issue #94, part 1: `ironafs-events`, its catalogue, redaction, limits and the journald and syslog encoders |
+| [2026-11-21-m2a-33-events](2026-11-21-m2a-33-events.md) | PR #142 (issue #94, part 1) covers `ironafs-events`, its specification, the journald and syslog encoders and the server-text ruling through `732b8978` |
 
 ADRs record their rounds in their own Review sections
 ([docs/adr/](../adr/README.md)). Companion reviews of probes or
