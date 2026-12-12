@@ -5,7 +5,6 @@
 //! specification, 5.6, point 6; 10.5, point 6).
 
 use ironafs_sim::child::Exit;
-use ironafs_sim::scenario::find;
 use ironafs_sim::trace::{Entry, TaskId, chosen_identities, ops};
 use ironafs_sim::witness::{Order, Race, Report};
 
@@ -116,22 +115,19 @@ fn segregated(trace: &str) -> bool {
 #[test]
 fn segregated_share_is_measured() {
     // Three tasks of three steps, a uniform draw among enabled entries.
-    // An independent estimate: after the first pick, staying on one task
-    // twice is 1/3 * 1/3, then on the next twice 1/2 * 1/2, so about 1/36
-    // (2.8%) of schedules are fully segregated, when every task is enabled
-    // at every decision. Measured: 54 of 2048 (2.6%), pinned, so a change
-    // moves it deliberately. (An earlier simulator reported about 7%.)
-    let scenario = find("segregation").unwrap();
+    // After the first pick, staying on that task twice has probability
+    // 1/3 * 1/3, then on the next twice 1/2 * 1/2. That gives 1/36 (2.8%)
+    // fully segregated schedules while every unfinished task is enabled.
     let mut count = 0;
     for seed in 0..2048 {
-        let outcome = scenario.run(seed, &[], None, None);
-        assert_eq!(outcome.failure, None, "seed {seed}");
+        let trace = trace("segregation", seed, &[], Exit::Passed);
         assert!(
-            chosen_identities(&outcome.trace)
+            chosen_identities(&trace)
                 .iter()
-                .all(|entry| matches!(entry, Entry::Task(_)))
+                .all(|entry| matches!(entry, Entry::Task(_))),
+            "seed {seed}"
         );
-        if segregated(&outcome.trace) {
+        if segregated(&trace) {
             count += 1;
         }
     }

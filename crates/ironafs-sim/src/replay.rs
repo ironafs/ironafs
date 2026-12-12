@@ -10,9 +10,10 @@
 //! replay is never evidence of determinism.
 
 use std::collections::BTreeMap;
+use std::io::{self, Read};
 
 use crate::sched::Failure;
-use crate::trace::decisions;
+use crate::trace::{self, decisions};
 
 #[cfg(test)]
 mod tests;
@@ -26,11 +27,20 @@ pub struct Replay {
 }
 
 impl Replay {
-    /// A replay of `trace`: its lines, and the index of each of its
-    /// decisions. A decision number logged twice keeps its first index;
-    /// the line comparison catches the extra record.
-    #[must_use]
-    pub fn from_trace(trace: &str) -> Self {
+    /// Reads a recorded trace for strict replay.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from [`trace::read`] if the input cannot be read
+    /// as a complete trace.
+    pub fn read(input: impl Read) -> io::Result<Self> {
+        Ok(Self::from_trace(&trace::read(input)?))
+    }
+
+    /// Indexes an in-memory trace, including deliberately incomplete
+    /// logs in tests. A repeated decision keeps its first index so the
+    /// line comparison catches the extra record.
+    pub(crate) fn from_trace(trace: &str) -> Self {
         let mut picks = BTreeMap::new();
         for decision in decisions(trace) {
             picks.entry(decision.number).or_insert(decision.pick);

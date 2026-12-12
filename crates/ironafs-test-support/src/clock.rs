@@ -6,6 +6,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::ops::ControlFlow::{self, Break, Continue};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -370,58 +371,52 @@ impl Clock for SeededClock {
     }
 
     fn wait(&self, signal: &dyn Watch, deadline: &Deadline, cancel: &dyn Watch) -> Waited {
-        if let Some(outcome) = self.evaluate(signal, deadline, cancel) {
-            return outcome;
-        }
-        let left = {
-            let mut state = self.state();
-            match (deadline.boot_at(), deadline.awake_at()) {
-                (Some(at), _) => state.read_boot().map(|now| at.remaining(now)),
-                (None, Some(at)) => state.read_awake().map(|now| at.remaining(now)),
-                (None, None) => return Waited::ClockFailed,
-            }
-        };
-        let Ok(left) = left else {
-            return Waited::ClockFailed;
+        let evaluate = || self.evaluate_wait(cancel.is_set(), || signal.is_set(), deadline);
+        let left = match evaluate() {
+            Break(outcome) => return outcome,
+            Continue(left) => left,
         };
         if self.advance(left).is_err() {
             return Waited::ClockFailed;
         }
-        self.evaluate(signal, deadline, cancel)
-            .unwrap_or(Waited::DeadlinePassed)
+        evaluate().break_value().unwrap_or(Waited::DeadlinePassed)
     }
 }
 
 impl SeededClock {
-    /// One evaluation of a wait's outcome, in the order of the seams and
-    /// scheduling specification, 5.3, point 4; `None` while undecided.
-    fn evaluate(
+    /// Evaluates a wait without advancing time (5.3, point 4).
+    ///
+    /// A cancelled wait reads neither the signal nor the clock. Otherwise
+    /// the signal is sampled before the deadline's clock and doubt count.
+    /// [`Continue`] gives the time left so the simulator can choose the
+    /// earliest deadline across all parked tasks.
+    pub fn evaluate_wait(
         &self,
-        signal: &dyn Watch,
+        cancelled: bool,
+        signal: impl FnOnce() -> bool,
         deadline: &Deadline,
-        cancel: &dyn Watch,
-    ) -> Option<Waited> {
-        if cancel.is_set() {
-            return Some(Waited::Cancelled);
+    ) -> ControlFlow<Waited, Duration> {
+        if cancelled {
+            return Break(Waited::Cancelled);
         }
-        let raised = signal.is_set();
+        let raised = signal();
         let mut state = self.state();
-        let passed = match (deadline.boot_at(), deadline.awake_at()) {
+        let remaining = match (deadline.boot_at(), deadline.awake_at()) {
             (Some(at), _) => state
                 .read_boot()
-                .map(|now| (at.has_passed(now), state.doubt.boot)),
+                .map(|now| (at.remaining(now), state.doubt.boot)),
             (None, Some(at)) => state
                 .read_awake()
-                .map(|now| (at.has_passed(now), state.doubt.awake)),
-            (None, None) => return Some(Waited::ClockFailed),
+                .map(|now| (at.remaining(now), state.doubt.awake)),
+            (None, None) => return Break(Waited::ClockFailed),
         };
         drop(state);
-        match passed {
-            Err(_) => Some(Waited::ClockFailed),
-            Ok((_, doubt)) if doubt > deadline.latched_doubt() => Some(Waited::ClockFailed),
-            Ok((true, _)) => Some(Waited::DeadlinePassed),
-            Ok((false, _)) if raised => Some(Waited::Signalled),
-            Ok((false, _)) => None,
+        match remaining {
+            Err(_) => Break(Waited::ClockFailed),
+            Ok((_, doubt)) if doubt > deadline.latched_doubt() => Break(Waited::ClockFailed),
+            Ok((left, _)) if left.is_zero() => Break(Waited::DeadlinePassed),
+            Ok(_) if raised => Break(Waited::Signalled),
+            Ok((left, _)) => Continue(left),
         }
     }
 }

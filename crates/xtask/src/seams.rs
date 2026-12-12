@@ -170,10 +170,16 @@ impl Sampling {
 }
 
 /// The workspace's sampling functions: at most one per crate.
-const SAMPLING: &[Sampling] = &[Sampling {
-    krate: "ironafs-client",
-    path: "ironafs_client::time::deadline_after",
-}];
+const SAMPLING: &[Sampling] = &[
+    Sampling {
+        krate: "ironafs-client",
+        path: "ironafs_client::time::deadline_after",
+    },
+    Sampling {
+        krate: "ironafs-sim",
+        path: "ironafs_sim::scenario::scripted_deadline",
+    },
+];
 
 /// One source file, its test items removed.
 #[derive(Debug)]

@@ -360,6 +360,7 @@ fn graph_violations_limit_third_party_crates_of_every_shipped_crate() {
         ("ironafs-net", &["bytes"]),
         ("ironafs-cli", &["bytes"]),
         ("ironafs-sim", &["bytes"]),
+        ("ironafs-test-support", &["bytes"]),
         ("xtask", &["bytes"]),
     ]);
 
@@ -372,6 +373,7 @@ fn graph_violations_limit_third_party_crates_of_every_shipped_crate() {
             third_party("ironafs-net", "bytes"),
             third_party("ironafs-cli", "bytes"),
             third_party("ironafs-sim", "bytes"),
+            third_party("ironafs-test-support", "bytes"),
         ]
     );
     // A test-only crate is limited only when its list is named: a shipped
@@ -503,7 +505,7 @@ fn graph_violations_keep_layers_and_drivers_to_their_lists_and_the_core_off_driv
 fn third_party_lists_name_every_shipped_crate_and_start_empty() {
     for (name, kind) in CRATES {
         let listed = THIRD_PARTY.iter().find(|(listed, _)| listed == name);
-        if *name == "ironafs-sim" {
+        if matches!(*name, "ironafs-sim" | "ironafs-test-support") {
             // Test-only, and limited all the same: no async runtime.
             assert_eq!(listed.map(|(_, allowed)| allowed.len()), Some(0), "{name}");
         } else if matches!(kind, Kind::TestOnly | Kind::Automation) {

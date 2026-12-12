@@ -160,9 +160,10 @@ const THIRD_PARTY: ThirdPartyLists<'static> = &[
     ("ironafs-cloudfiles", &[]),
     ("ironafsd", &[]),
     ("ironafs-cli", &[]),
-    // Test-only, yet limited: the simulator is IronAFS's own code, and no
-    // async runtime enters it (ADR 0004, C3, point 5; issue #79).
+    // The simulator and its test support use no async runtime (ADR 0004,
+    // C3, point 5).
     ("ironafs-sim", &[]),
+    ("ironafs-test-support", &[]),
 ];
 
 /// The two drivers of real I/O and the simulator that replaces both, none

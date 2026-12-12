@@ -7,6 +7,7 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
 use super::{Exit, main};
+use crate::trace::{FIXTURE_CAP, VERSION_LINE};
 
 /// A sink the test can read after the child is done with it.
 #[derive(Clone, Default)]
@@ -55,6 +56,24 @@ fn replay_of_its_own_trace_passes_and_of_another_diverges() {
         err.contains("replay: ironafs-sim replay sample 3 < trace"),
         "{err}"
     );
+}
+
+#[test]
+fn replay_refuses_missing_wrong_version_partial_and_oversized_traces() {
+    let oversized = format!(
+        "{VERSION_LINE}\n{}\nd0 sched end ok\n",
+        "x".repeat(FIXTURE_CAP)
+    );
+    for input in [
+        "",
+        "ironafs-sim trace 10\nd0 sched end ok\n",
+        "ironafs-sim trace 1\nd0 sched spawn t0 worker\n",
+        &oversized,
+    ] {
+        let (exit, out, _) = child(&["replay", "sample", "1"], input);
+        assert_eq!(exit, Exit::Usage);
+        assert_eq!(out, "");
+    }
 }
 
 #[test]

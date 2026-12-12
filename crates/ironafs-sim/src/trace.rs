@@ -18,6 +18,9 @@
 
 use std::fmt;
 use std::fmt::Write as _;
+use std::io::{self, Read};
+
+use ironafs_time::Waited;
 
 #[cfg(test)]
 mod tests;
@@ -27,9 +30,41 @@ mod tests;
 /// regenerated in the same commit.
 pub const VERSION_LINE: &str = "ironafs-sim trace 1";
 
-/// The most bytes a golden fixture may hold (specification, 5.6, point
-/// 11; section 13, Q15).
+/// The byte limit for golden fixtures and replay input (specification,
+/// 5.6, point 11, and section 13, Q15).
 pub const FIXTURE_CAP: usize = 256 * 1024;
+
+/// Reads a golden fixture or replay log, through its terminal line.
+///
+/// # Errors
+///
+/// Returns the read error or [`io::ErrorKind::InvalidData`] for a trace
+/// over [`FIXTURE_CAP`], a different encoding or version, or a partial trace.
+pub fn read(input: impl Read) -> io::Result<String> {
+    let mut trace = String::new();
+    input
+        .take((FIXTURE_CAP + 1) as u64)
+        .read_to_string(&mut trace)?;
+    if trace.len() > FIXTURE_CAP {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "trace exceeds the byte limit",
+        ));
+    }
+    if !trace.is_ascii() || trace.contains('\r') || trace.lines().next() != Some(VERSION_LINE) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid trace encoding or version",
+        ));
+    }
+    if !trace.ends_with('\n') || terminal(&trace).is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "incomplete trace",
+        ));
+    }
+    Ok(trace)
+}
 
 /// A task's identity, assigned by the scheduler from a counter when it
 /// decides to create the task (5.6, point 4).
@@ -244,7 +279,7 @@ impl Op {
     }
 }
 
-/// Whether `word` may appear as a label or object name in a trace: one or
+/// Whether `word` may appear as a label, task or object name in a trace: one or
 /// more of `a-z`, `0-9`, `-`, `_`, `:` and `.`, so a word never holds a
 /// space, a newline or text from outside the code under test's own names.
 #[must_use]
@@ -253,6 +288,16 @@ pub fn is_word(word: &str) -> bool {
         && word
             .bytes()
             .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b':' | b'.'))
+}
+
+/// The name of a wait outcome in the trace.
+pub(crate) const fn waited_name(outcome: Waited) -> &'static str {
+    match outcome {
+        Waited::Cancelled => ErrorCode::Cancelled.name(),
+        Waited::ClockFailed => "clock-failed",
+        Waited::DeadlinePassed => ErrorCode::DeadlinePassed.name(),
+        Waited::Signalled => "signalled",
+    }
 }
 
 /// The closed vocabulary of errors a trace may name (5.6, point 11, (c)):
@@ -391,12 +436,10 @@ pub fn chosen_identities(trace: &str) -> Vec<Entry> {
 /// with a failure.
 #[must_use]
 pub fn terminal(trace: &str) -> Option<&str> {
-    trace
-        .lines()
-        .last()
-        .and_then(|line| line.split_once(" sched "))
-        .map(|(_, end)| end)
-        .filter(|end| end.starts_with("end "))
+    let (_, "sched", end) = record(trace.lines().next_back()?)? else {
+        return None;
+    };
+    (end == "end ok" || end.strip_prefix("end failed ").is_some_and(is_word)).then_some(end)
 }
 
 fn record(line: &str) -> Option<(u64, &str, &str)> {

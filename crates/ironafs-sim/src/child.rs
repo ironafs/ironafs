@@ -84,14 +84,13 @@ pub fn main(
     }
     let replay = match mode.as_str() {
         "run" => None,
-        "replay" => {
-            let mut original = String::new();
-            if stdin.read_to_string(&mut original).is_err() {
-                let _ = writeln!(stderr, "the original trace on standard input is not text");
+        "replay" => match Replay::read(stdin) {
+            Ok(replay) => Some(replay),
+            Err(error) => {
+                let _ = writeln!(stderr, "cannot read the original trace: {error}");
                 return Exit::Usage;
             }
-            Some(Replay::from_trace(&original))
-        }
+        },
         _ => {
             let _ = stderr.write_all(USAGE.as_bytes());
             return Exit::Usage;

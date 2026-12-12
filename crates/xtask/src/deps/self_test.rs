@@ -500,12 +500,16 @@ const CASES: &[Case] = &[
         ],
     },
     Case {
-        name: "the simulator on an async runtime",
+        name: "the simulator and its test support on an async runtime",
         plant: |fixture| {
             fixture.add_third_party("tokio", &[]);
             fixture.depend("ironafs-sim", "tokio");
+            fixture.depend("ironafs-test-support", "tokio");
         },
-        expect: &[|found| is_third_party(found, "ironafs-sim", "tokio")],
+        expect: &[
+            |found| is_third_party(found, "ironafs-sim", "tokio"),
+            |found| is_third_party(found, "ironafs-test-support", "tokio"),
+        ],
     },
     Case {
         name: "a layer crate on a third-party crate",
@@ -1751,6 +1755,7 @@ const NAMED: &[Named] = &[
             },
             expect: &[
                 |found| is_namesake(found, "ironafs-disk"),
+                |found| is_third_party(found, "ironafs-test-support", "ironafs-disk"),
                 |found| {
                     is_edge(
                         found,

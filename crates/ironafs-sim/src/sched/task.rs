@@ -7,13 +7,12 @@
 use std::panic;
 use std::sync::{Arc, Condvar, MutexGuard};
 
-use ironafs_time::{Clock, Rng};
+use ironafs_time::{Clock, Deadline, Rng, Waited};
 
 use super::{
-    Body, Delivery, Failure, Pending, RunState, Shared, SignalId, SimDeadline, State, Wait, Waited,
-    catch, hex,
+    Body, Delivery, Failure, Pending, RunState, Shared, SignalId, State, Wait, catch, hex,
 };
-use crate::trace::{ErrorCode, EventKind, TaskId, is_word};
+use crate::trace::{ErrorCode, EventKind, TaskId, is_word, waited_name};
 
 /// The unwind payload that tears a task down at the end of a run, or at a
 /// crash's cut: never a failure of the task.
@@ -160,8 +159,12 @@ impl TaskCx {
         let outcome = state.outcome(&wait, &self.shared.clock);
         let mut state = state;
         let decision = state.decision;
-        if let Some(outcome) = outcome {
-            state.emit(format!("d{decision} {} waited {}", self.id, outcome.name()));
+        if let Some(outcome) = outcome.break_value() {
+            state.emit(format!(
+                "d{decision} {} waited {}",
+                self.id,
+                waited_name(outcome)
+            ));
             return outcome;
         }
         // Granted with no wake condition holding: the scheduler broke its
@@ -176,7 +179,7 @@ impl TaskCx {
     /// # Errors
     ///
     /// Returns how the wait ended if no reply arrived before it did.
-    pub fn call(&self, request: &[u8], deadline: SimDeadline) -> Result<Vec<u8>, Waited> {
+    pub fn call(&self, request: &[u8], deadline: Deadline) -> Result<Vec<u8>, Waited> {
         let (call, signal) = {
             let mut state = self.shared.lock();
             let call = state.next_call;

@@ -10,42 +10,31 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use ironafs_time::{AwakeDeadline, BootDeadline};
+use ironafs_time::{Clock, ClockError, ClockKind, Deadline, Stamp, Waited};
 
-use super::{
-    Config, Failure, Outcome, Run, SchedPlants, Setup, SimDeadline, TaskCx, Wait, Waited, run,
-};
+use super::{Config, Failure, Outcome, Run, SchedPlants, Setup, TaskCx, Wait, run};
 use crate::replay::Replay;
+use crate::scenario::{boot_deadline, pause, segregation};
 use crate::trace::{Entry, How, TaskId, chosen_identities, decisions, terminal};
 
-fn boot_in(cx: &TaskCx, after: Duration) -> SimDeadline {
-    let now = cx.clock().boot().unwrap();
-    SimDeadline::Boot(BootDeadline::after(now, after).unwrap())
+#[track_caller]
+fn boot_in(cx: &TaskCx, after: Duration) -> Deadline {
+    boot_deadline(cx, after).unwrap()
 }
 
-/// Yields once, to a deadline that has already passed: the task is
-/// enabled again at the next decision.
+#[track_caller]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the jump test counts the awake deadline from its starting sample"
+)]
+fn awake_in(start: &Stamp, after: Duration) -> Deadline {
+    Deadline::awake_after(start, start, after).unwrap()
+}
+
+/// Yields once, to a deadline that has already passed.
+#[track_caller]
 fn step(cx: &TaskCx) {
-    let waited = cx.wait(Wait {
-        signal: None,
-        cancel: None,
-        deadline: boot_in(cx, Duration::ZERO),
-    });
-    assert_eq!(waited, Waited::DeadlinePassed);
-}
-
-/// Three tasks of three steps each, every step an operation event.
-fn three_by_three(setup: &mut Setup) {
-    for name in ["a", "b", "c"] {
-        setup.task("worker", move |cx: &TaskCx| {
-            for round in 0..3_u64 {
-                cx.op("work", name, Some(round));
-                if round < 2 {
-                    step(cx);
-                }
-            }
-        });
-    }
+    pause(cx, Duration::ZERO).unwrap();
 }
 
 fn run_with(config: &Config, scenario: impl FnOnce(&mut Setup)) -> Outcome {
@@ -130,35 +119,35 @@ fn a_terminal_replay_mismatch_takes_precedence_over_a_failed_write() {
 
 #[test]
 fn same_seed_gives_the_same_trace_and_seeds_explore_schedules() {
-    let first = run_with(&Config::new("three", 1), three_by_three);
-    let second = run_with(&Config::new("three", 1), three_by_three);
+    let first = run_with(&Config::new("three", 1), segregation);
+    let second = run_with(&Config::new("three", 1), segregation);
     assert_eq!(first.failure, None);
     assert_eq!(first.trace, second.trace);
     let schedules: std::collections::BTreeSet<Vec<Entry>> = (0..16)
-        .map(|seed| chosen_identities(&run_with(&Config::new("three", seed), three_by_three).trace))
+        .map(|seed| chosen_identities(&run_with(&Config::new("three", seed), segregation).trace))
         .collect();
     assert!(schedules.len() > 8, "only {} schedules", schedules.len());
 }
 
 #[test]
 fn grant_posted_before_the_thread_exists_is_kept() {
-    let plain = run_with(&Config::new("three", 3), three_by_three);
+    let plain = run_with(&Config::new("three", 3), segregation);
     let mut config = Config::new("three", 3);
     config.plants = SchedPlants {
         grant_before_spawn: true,
         ..SchedPlants::default()
     };
-    let planted = run_with(&config, three_by_three);
+    let planted = run_with(&config, segregation);
     assert_eq!(planted.failure, None);
     assert_eq!(planted.trace, plain.trace);
 }
 
 #[test]
 fn spurious_wakes_change_nothing() {
-    let plain = run_with(&Config::new("three", 4), three_by_three);
+    let plain = run_with(&Config::new("three", 4), segregation);
     let mut config = Config::new("three", 4);
     config.plants.spurious_wakes = true;
-    let planted = run_with(&config, three_by_three);
+    let planted = run_with(&config, segregation);
     assert_eq!(planted.failure, None);
     assert_eq!(planted.trace, plain.trace);
 }
@@ -229,6 +218,39 @@ fn cancel_takes_precedence_over_a_raised_signal_and_a_passed_deadline() {
         *outcomes.lock().unwrap(),
         vec![Waited::Signalled, Waited::DeadlinePassed, Waited::Cancelled]
     );
+}
+
+#[test]
+fn a_parked_waiter_stays_enabled_after_a_clock_failure_clears() {
+    let mut run = Run::new(&Config::new("clock", 1), None, None, None);
+    let clock = Arc::clone(&run.shared.clock);
+    run.start(vec![(
+        "waiter",
+        Box::new(|cx| {
+            let waited = cx.wait(Wait {
+                signal: None,
+                cancel: None,
+                deadline: boot_in(cx, Duration::from_secs(1)),
+            });
+            assert_eq!(waited, Waited::ClockFailed);
+        }),
+    )]);
+    // Fail a different clock after the waiter parks and recover before
+    // the scheduler reads the enabled list.
+    let failure = run.drive(
+        &mut [Box::new(move || {
+            clock.set_failing(ClockKind::Wall, true);
+            assert_eq!(clock.wall(), Err(ClockError::new(ClockKind::Wall)));
+            clock.set_failing(ClockKind::Wall, false);
+            clock.sample().unwrap();
+            Ok(())
+        })],
+        &mut [],
+    );
+    let outcome = run.finish(failure);
+    assert_eq!(outcome.failure, None);
+    assert!(outcome.trace.contains("d1 t0 waited clock-failed\n"));
+    assert!(!outcome.trace.contains(" sched time "));
 }
 
 #[test]
@@ -304,18 +326,17 @@ fn time_jumps_to_the_earliest_deadline_and_steps_cost_time() {
     config.step_cost = Duration::from_micros(10);
     let outcome = run_with(&config, move |setup| {
         setup.task("sleeper", move |cx: &TaskCx| {
-            let start = cx.clock().awake().unwrap();
-            let deadline = AwakeDeadline::after(start, Duration::from_millis(5)).unwrap();
+            let start = cx.clock().sample().unwrap();
             let waited = cx.wait(Wait {
                 signal: None,
                 cancel: None,
-                deadline: SimDeadline::Awake(deadline),
+                deadline: awake_in(&start, Duration::from_millis(5)),
             });
             let end = cx.clock().awake().unwrap();
             record
                 .lock()
                 .unwrap()
-                .push((waited, end.checked_duration_since(start).unwrap()));
+                .push((waited, end.checked_duration_since(start.awake).unwrap()));
         });
     });
     assert_eq!(outcome.failure, None);
@@ -336,7 +357,7 @@ fn an_overdue_entry_runs_without_a_draw_within_k_plus_m() {
     let mut config = Config::new("fair", 6);
     config.fairness = 3;
     config.plants.segregate = true;
-    let outcome = run_with(&config, three_by_three);
+    let outcome = run_with(&config, segregation);
     assert_eq!(outcome.failure, None);
     let all = decisions(&outcome.trace);
     assert!(all.iter().any(|decision| decision.how == How::Overdue));
@@ -362,7 +383,7 @@ fn an_overdue_entry_runs_without_a_draw_within_k_plus_m() {
 fn more_tasks_than_the_cap_fail_the_run() {
     let mut config = Config::new("cap", 1);
     config.live_cap = 2;
-    let outcome = run_with(&config, three_by_three);
+    let outcome = run_with(&config, segregation);
     assert_eq!(outcome.failure, Some(Failure::TooManyTasks));
     assert_eq!(terminal(&outcome.trace), Some("end failed too-many-tasks"));
 }
@@ -434,6 +455,19 @@ fn a_broken_invariant_fails_the_run_at_its_step() {
 }
 
 #[test]
+fn a_task_name_outside_the_alphabet_is_a_misuse() {
+    let outcome = run_with(&Config::new("word", 1), |setup| {
+        setup.task("w\nd2 t0 op close x", |_| {});
+    });
+    assert_eq!(outcome.failure, Some(Failure::Misuse("task-name")));
+    assert!(!outcome.trace.contains(" sched spawn "));
+    assert_eq!(
+        terminal(&outcome.trace),
+        Some("end failed misuse:task-name")
+    );
+}
+
+#[test]
 fn an_operation_outside_the_alphabet_is_a_misuse() {
     let outcome = run_with(&Config::new("word", 1), |setup| {
         setup.task("writer", |cx: &TaskCx| cx.op("No such file", "x", None));
@@ -448,7 +482,7 @@ fn a_failed_spawn_at_the_first_grant_is_a_host_failure_not_a_lost_baton() {
     config.watchdog = Duration::from_secs(2);
     config.plants.grant_before_spawn = true;
     config.plants.fail_spawn = true;
-    let outcome = run_with(&config, three_by_three);
+    let outcome = run_with(&config, segregation);
     assert_eq!(outcome.failure, Some(Failure::Host("thread-spawn")));
     assert_eq!(
         terminal(&outcome.trace),
@@ -534,4 +568,6 @@ fn teardown_skips_the_lost_baton_after_a_lower_id_task() {
     );
     assert_eq!(grants, 1, "teardown granted the lost task again");
     assert!(parked_joined, "teardown left the parked task unjoined");
+    assert_eq!(terminal(&outcome.trace), Some("end failed lost-baton:t1"));
+    assert_eq!(outcome.trace.matches(" sched end ").count(), 1);
 }

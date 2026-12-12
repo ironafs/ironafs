@@ -18,24 +18,25 @@
 //!
 //! The one real-time read is the watchdog on the baton (5.6, point 9): a
 //! named departure from coding standards rule 7, in the grant. It
-//! never feeds a decision, so it cannot change a trace.
+//! never feeds a decision. Expiry ends the run with a lost baton.
 
 mod task;
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write;
+use std::ops::ControlFlow;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use ironafs_test_support::{SeededClock, SeededRng};
-use ironafs_time::{AwakeDeadline, BootDeadline, BootInstant, Clock};
+use ironafs_time::{BootInstant, Clock, Deadline, Waited};
 
 use crate::replay::Replay;
 use crate::stream::{Stream, stream_seed};
-use crate::trace::{Decision, Entry, EventKind, How, TaskId, VERSION_LINE};
+use crate::trace::{Decision, Entry, EventKind, How, TaskId, VERSION_LINE, is_word};
 
 pub use task::TaskCx;
 
@@ -53,43 +54,6 @@ pub type Check = Box<dyn FnMut() -> Result<(), &'static str> + Send>;
 /// A server model: the reply to one request's bytes.
 pub type Server = Box<dyn FnMut(&[u8]) -> Vec<u8> + Send>;
 
-/// A deadline on one of the two monotonic clocks. No wait counts on wall
-/// time (ADR 0004, C37, point 1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SimDeadline {
-    /// On the boot clock, which counts suspend.
-    Boot(BootDeadline),
-    /// On the awake clock, which does not.
-    Awake(AwakeDeadline),
-}
-
-/// How a wait ended, in the order of precedence of the specification's
-/// 5.3, point 4.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Waited {
-    /// The cancel token fired.
-    Cancelled,
-    /// The deadline's clock could not be read.
-    ClockFailed,
-    /// The deadline's clock reads at or past it.
-    DeadlinePassed,
-    /// The signal is raised.
-    Signalled,
-}
-
-impl Waited {
-    /// The outcome's name in a trace.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Cancelled => "cancelled",
-            Self::ClockFailed => "clock-failed",
-            Self::DeadlinePassed => "deadline-passed",
-            Self::Signalled => "signalled",
-        }
-    }
-}
-
 /// A flag a task waits on: a signal a producer raises, or a cancel token
 /// an owner fires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -104,7 +68,7 @@ pub struct Wait {
     /// The cancel token that ends the wait when fired.
     pub cancel: Option<SignalId>,
     /// The deadline: every wait has one.
-    pub deadline: SimDeadline,
+    pub deadline: Deadline,
 }
 
 /// Test plants in the scheduler itself (specification, 10.5, point 6).
@@ -257,7 +221,8 @@ impl fmt::Display for Failure {
 /// The result of a run.
 #[derive(Debug)]
 pub struct Outcome {
-    /// The whole trace, through its terminal line.
+    /// The trace through the terminal line, recorded before teardown
+    /// even if a task cannot be joined.
     pub trace: String,
     /// `None` if the run passed.
     pub failure: Option<Failure>,
@@ -282,8 +247,8 @@ impl fmt::Debug for Setup {
 }
 
 impl Setup {
-    /// Adds a task, named for the trace. Task ids follow the order of
-    /// these calls.
+    /// Adds a task, named for the trace. A name outside the trace's
+    /// alphabet fails the run as a misuse. Task ids follow call order.
     pub fn task(&mut self, name: &'static str, body: impl FnOnce(&TaskCx) + Send + 'static) {
         self.tasks.push((name, Box::new(body)));
     }
@@ -459,21 +424,13 @@ impl State {
         signal.is_some_and(|id| self.signals.get(&id).copied().unwrap_or(false))
     }
 
-    /// How a wait on `wait` ends now, if it does, by the precedence of
-    /// 5.3, point 4.
-    fn outcome(&self, wait: &Wait, clock: &SeededClock) -> Option<Waited> {
-        if self.is_set(wait.cancel) {
-            return Some(Waited::Cancelled);
-        }
-        let passed = match wait.deadline {
-            SimDeadline::Boot(deadline) => clock.boot().map(|now| deadline.has_passed(now)),
-            SimDeadline::Awake(deadline) => clock.awake().map(|now| deadline.has_passed(now)),
-        };
-        match passed {
-            Err(_) => Some(Waited::ClockFailed),
-            Ok(true) => Some(Waited::DeadlinePassed),
-            Ok(false) => self.is_set(wait.signal).then_some(Waited::Signalled),
-        }
+    /// The wait's outcome now, or the time left until its deadline.
+    fn outcome(&self, wait: &Wait, clock: &SeededClock) -> ControlFlow<Waited, Duration> {
+        clock.evaluate_wait(
+            self.is_set(wait.cancel),
+            || self.is_set(wait.signal),
+            &wait.deadline,
+        )
     }
 }
 
@@ -547,6 +504,10 @@ impl Run {
         ));
         if tasks.len() > self.config.live_cap {
             state.fail(Failure::TooManyTasks);
+        }
+        if tasks.iter().any(|(name, _)| !is_word(name)) {
+            state.fail(Failure::Misuse("task-name"));
+            return;
         }
         for (index, (name, body)) in tasks.into_iter().enumerate() {
             let id = TaskId(u64::try_from(index).unwrap_or(u64::MAX));
@@ -698,7 +659,7 @@ impl Run {
                     RunState::Starting => true,
                     RunState::Parked => slot
                         .wake
-                        .is_some_and(|wait| state.outcome(&wait, &self.shared.clock).is_some()),
+                        .is_some_and(|wait| state.outcome(&wait, &self.shared.clock).is_break()),
                     RunState::Running | RunState::Ended => false,
                 };
                 (*id, ready)
@@ -776,16 +737,10 @@ impl Run {
             earliest = Some(earliest.map_or(left, |known| known.min(left)));
         };
         for slot in state.tasks.values() {
-            if let (RunState::Parked, Some(wait)) = (slot.run, slot.wake) {
-                let left = match wait.deadline {
-                    SimDeadline::Boot(deadline) => clock.boot().map(|now| deadline.remaining(now)),
-                    SimDeadline::Awake(deadline) => {
-                        clock.awake().map(|now| deadline.remaining(now))
-                    }
-                };
-                if let Ok(left) = left {
-                    consider(left);
-                }
+            if let (RunState::Parked, Some(wait)) = (slot.run, slot.wake)
+                && let ControlFlow::Continue(left) = state.outcome(&wait, clock)
+            {
+                consider(left);
             }
         }
         if let Ok(now) = clock.boot() {
@@ -865,8 +820,9 @@ impl Run {
         state.signals.insert(signal, true);
     }
 
-    /// Ends the run: tears down every task still alive, joins every
-    /// thread, and writes the terminal line.
+    /// Writes the terminal line before teardown. A lost baton holder is
+    /// skipped. Only ended tasks are joined, and a failed teardown grant
+    /// returns the trace without waiting for any joins.
     fn finish(self, failure: Option<Failure>) -> Outcome {
         let mut state = self.shared.lock();
         let decision = state.decision;
