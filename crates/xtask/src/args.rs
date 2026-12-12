@@ -15,6 +15,7 @@ mod tests;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Task {
     Check,
+    ReuseReport(crate::reuse_report::Mode),
     CheckWorkflows(crate::workflows::Mode),
     CheckBans {
         self_test: bool,
@@ -76,6 +77,7 @@ pub(super) enum TrailerMode {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum UsageError {
     MissingCommand,
+    MissingRange,
     MissingHookSubcommand,
     MissingTrailerMode,
     MissingCommitMessagePath,
@@ -92,6 +94,7 @@ pub(super) enum UsageError {
 impl fmt::Display for UsageError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MissingRange => write!(formatter, "missing commit range"),
             Self::MissingCommand => write!(formatter, "missing command"),
             Self::MissingHookSubcommand => write!(formatter, "missing hooks subcommand"),
             Self::MissingTrailerMode => write!(formatter, "missing trailers mode"),
@@ -117,7 +120,7 @@ impl fmt::Display for UsageError {
         }?;
         write!(
             formatter,
-            "\nusage: cargo xtask check | check-workflows [--self-test | --manifest <file>] | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-fuzz-manifest [--self-test] | check-grants [--self-test] | check-pure [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | hooks install [--force] | hooks uninstall | trailers pr | trailers commit <file> | trailers main [file] | cell pin"
+            "\nusage: cargo xtask check | check-workflows [--self-test | --manifest <file>] | check-bans [--self-test] | check-deps [--self-test] | check-fuzz-deny [--self-test] | check-fuzz-manifest [--self-test] | check-grants [--self-test] | check-pure [--self-test] | check-seams [--self-test] | check-os [--self-test] | check-abi [--self-test | --target <triple> [--legacy-glibc-2-28]] | check-wipe [--self-test] | fuzz [--self-test] | reuse-report <base>..<head> | reuse-report --worktree [<base>] | reuse-report --self-test | hooks install [--force] | hooks uninstall | trailers pr | trailers commit <file> | trailers main [file] | cell pin"
         )
     }
 }
@@ -130,6 +133,7 @@ impl fmt::Display for UsageError {
 pub(super) fn parse(mut arguments: impl Iterator<Item = OsString>) -> Result<Task, UsageError> {
     let command = arguments.next().ok_or(UsageError::MissingCommand)?;
     let task = match command.to_str() {
+        Some("reuse-report") => Task::ReuseReport(parse_report(&mut arguments)?),
         Some("check") => Task::Check,
         Some("check-workflows") => Task::CheckWorkflows(parse_workflows(&mut arguments)?),
         Some("check-bans") => Task::CheckBans {
@@ -179,6 +183,33 @@ fn parse_self_test(arguments: &mut impl Iterator<Item = OsString>) -> Result<boo
         Some(argument) if argument == OsStr::new("--self-test") => Ok(true),
         Some(argument) => Err(UsageError::UnexpectedArgument(argument)),
         None => Ok(false),
+    }
+}
+
+fn parse_report(
+    arguments: &mut impl Iterator<Item = OsString>,
+) -> Result<crate::reuse_report::Mode, UsageError> {
+    use crate::reuse_report::Mode;
+    let rev =
+        |name: &str| !name.is_empty() && !name.starts_with(['-', '.']) && !name.contains("..");
+    let input = arguments.next().ok_or(UsageError::MissingRange)?;
+    match input.to_str() {
+        Some("--self-test") => Ok(Mode::SelfTest),
+        Some("--worktree") => {
+            let base = arguments.next().unwrap_or_else(|| "HEAD".into());
+            match base.to_str().filter(|name| rev(name)) {
+                Some(name) => Ok(Mode::Worktree(name.to_owned())),
+                None => Err(UsageError::UnexpectedArgument(base)),
+            }
+        }
+        Some(range)
+            if let Some((base, head)) = range.split_once("..")
+                && rev(base)
+                && rev(head) =>
+        {
+            Ok(Mode::Range(base.to_owned(), head.to_owned()))
+        }
+        _ => Err(UsageError::UnexpectedArgument(input)),
     }
 }
 

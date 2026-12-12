@@ -18,11 +18,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::{
-    CHECK, MANIFEST, Violation, engine_limit, git_digest, git_in, plan, registry, seeds, verdict,
+    CHECK, MANIFEST, Violation, engine_limit, git_digest, plan, registry, seeds, verdict,
     within_limit,
 };
 use crate::Error;
-use crate::fixture::{self, write_file};
+use crate::fixture::{self, git, write_file};
 
 const TARGET: &str = "planted_target";
 const DIGEST: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -170,16 +170,6 @@ const CASES: &[Case] = &[
         expect: |found| matches!(found, Violation::Failed { digest: None, .. }),
     },
 ];
-
-/// Runs `git` with `args` in `dir`, which must succeed.
-fn git(dir: &Path, args: &[&str]) -> Result<(), Error> {
-    let status = git_in(dir)
-        .args(args)
-        .stdout(std::process::Stdio::null())
-        .status()
-        .map_err(Error::io("run git"))?;
-    Error::check_status("git in the planted repository", status)
-}
 
 /// What the seed reader gives in `fuzz_dir` for the planted target.
 fn read_seeds(fuzz_dir: &Path) -> Result<Result<Vec<PathBuf>, Violation>, Error> {

@@ -426,8 +426,7 @@ pub(crate) fn test_dir(test: &str) -> Result<PathBuf, Error> {
 /// # Errors
 ///
 /// Returns an error naming `executable` if it has no directory.
-#[cfg(test)]
-fn build_dir_of(executable: &Path) -> Result<&Path, Error> {
+pub(crate) fn build_dir_of(executable: &Path) -> Result<&Path, Error> {
     executable
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -445,4 +444,14 @@ fn build_dir_of(executable: &Path) -> Result<&Path, Error> {
 /// Returns an error if the directory exists and cannot be removed.
 pub(crate) fn remove_dir(dir: &Path) -> Result<(), Error> {
     crate::files::remove_dir(dir, Error::path_io("remove fixture directory", dir))
+}
+
+/// Runs `git` with `args` in `dir`, which must succeed.
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<(), Error> {
+    let status = crate::fuzz::git_in(dir)
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(Error::io("run git"))?;
+    Error::check_status("git in the planted repository", status)
 }

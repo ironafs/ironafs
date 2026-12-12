@@ -413,7 +413,11 @@ pub(crate) fn git_in(dir: &Path) -> Command {
 
 /// `git ls-files -z` with `options`, for the paths under `dir`, relative
 /// to `fuzz_dir`, in which it runs.
-fn git_ls_files(fuzz_dir: &Path, options: &[&str], dir: &Path) -> Result<Vec<u8>, Error> {
+pub(crate) fn git_ls_files(
+    fuzz_dir: &Path,
+    options: &[&str],
+    dir: &Path,
+) -> Result<Vec<u8>, Error> {
     const COMMAND: &str = "git ls-files";
     let output = git_in(fuzz_dir)
         .args(["ls-files", "-z"])

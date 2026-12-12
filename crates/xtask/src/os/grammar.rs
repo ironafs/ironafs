@@ -461,7 +461,7 @@ pub(crate) fn items(tokens: &[Token], from: usize, to: usize) -> Parsed {
             }
             break;
         }
-        if let Some(found) = item(tokens, start, at, to, attrs) {
+        if let Some(found) = item(tokens, start, at, to, attrs, first_at_depth) {
             at = found.end.max(at + 1);
             parsed.items.push(found);
         } else {
@@ -487,12 +487,21 @@ fn skip_unreadable(tokens: &[Token], at: usize, to: usize) -> usize {
     }
 }
 
-/// Reads one item whose attributes end at `at`.
+/// Reads one item whose attributes end at `at`. The closed row grammar
+/// uses `first_at_depth` for headers. Readers accepting braced const
+/// arguments also skip angle brackets in those headers.
 #[expect(
     clippy::too_many_lines,
     reason = "one arm per item keyword, each reading its own shape"
 )]
-fn item(tokens: &[Token], start: usize, at: usize, to: usize, attrs: Vec<Attr>) -> Option<Item> {
+pub(crate) fn item(
+    tokens: &[Token],
+    start: usize,
+    at: usize,
+    to: usize,
+    attrs: Vec<Attr>,
+    header_end: fn(&[Token], usize, usize, &[char]) -> Option<usize>,
+) -> Option<Item> {
     let (vis, mut at) = visibility(tokens, at);
     // Qualifiers before the keyword.
     loop {
@@ -575,7 +584,7 @@ fn item(tokens: &[Token], start: usize, at: usize, to: usize, attrs: Vec<Attr>) 
             }
             let close = closing(tokens, next)?;
             found.params = Some((next, close));
-            let stop = first_at_depth(tokens, close + 1, to, &['{', ';'])?;
+            let stop = header_end(tokens, close + 1, to, &['{', ';'])?;
             found.kind = Kind::Fn;
             if punct(tokens.get(stop)) == Some('{') {
                 let end = closing(tokens, stop)?;
@@ -609,7 +618,7 @@ fn item(tokens: &[Token], start: usize, at: usize, to: usize, attrs: Vec<Attr>) 
                         found.end = next + 1;
                     }
                     _ => {
-                        let open = first_at_depth(tokens, next, to, &['{', ';'])?;
+                        let open = header_end(tokens, next, to, &['{', ';'])?;
                         if punct(tokens.get(open)) == Some('{') {
                             let close = closing(tokens, open)?;
                             found.body = Some((open, close));
@@ -622,7 +631,7 @@ fn item(tokens: &[Token], start: usize, at: usize, to: usize, attrs: Vec<Attr>) 
                     }
                 },
                 other => {
-                    let open = first_at_depth(tokens, next, to, &['{'])?;
+                    let open = header_end(tokens, next, to, &['{'])?;
                     let close = closing(tokens, open)?;
                     found.body = Some((open, close));
                     found.end = close + 1;
@@ -657,7 +666,7 @@ fn item(tokens: &[Token], start: usize, at: usize, to: usize, attrs: Vec<Attr>) 
                 found.generics = Some(next);
                 next = angle_closing(tokens, next)? + 1;
             }
-            let open = first_at_depth(tokens, next, to, &['{'])?;
+            let open = header_end(tokens, next, to, &['{'])?;
             let close = closing(tokens, open)?;
             found.kind = Kind::Impl(impl_trait(tokens, next, open));
             found.body = Some((open, close));

@@ -357,3 +357,46 @@ fn parse_routes_workflow_modes_and_rejects_mixed_options() {
         assert_eq!(parse(arguments.iter().map(OsString::from)), expected);
     }
 }
+
+#[test]
+fn parse_reuse_report_pins_both_ends_or_selects_the_worktree() {
+    use crate::reuse_report::Mode;
+    for (args, mode) in [
+        (&["a..b"][..], Mode::Range("a".into(), "b".into())),
+        (
+            &["--worktree", "origin/main"][..],
+            Mode::Worktree("origin/main".into()),
+        ),
+        (&["--worktree"][..], Mode::Worktree("HEAD".into())),
+        (&["--self-test"][..], Mode::SelfTest),
+    ] {
+        assert_eq!(
+            parse(
+                std::iter::once("reuse-report")
+                    .chain(args.iter().copied())
+                    .map(OsString::from)
+            ),
+            Ok(Task::ReuseReport(mode))
+        );
+    }
+}
+
+#[test]
+fn parse_reuse_report_rejects_ambiguous_ranges_and_extra_options() {
+    for bad in ["a", "..b", "a..", "a...b", "a..b..c", "--bad..b"] {
+        assert_eq!(
+            parse(["reuse-report", bad].into_iter().map(OsString::from)),
+            Err(UsageError::UnexpectedArgument(bad.into()))
+        );
+    }
+    for option in ["--self-test", "--worktree", "a..b"] {
+        assert_eq!(
+            parse(
+                ["reuse-report", option, "--extra"]
+                    .into_iter()
+                    .map(OsString::from)
+            ),
+            Err(UsageError::UnexpectedArgument("--extra".into()))
+        );
+    }
+}

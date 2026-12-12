@@ -1,0 +1,9 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Unrelated declarations with no candidate above the floor.
+
+fn total_volume(radius: Radius) -> Volume { sphere(radius) }
+fn reserve_slot(queue: &mut Queue) { queue.push(None); }
+struct Handle(u32);
+enum Colour { Red, Blue }

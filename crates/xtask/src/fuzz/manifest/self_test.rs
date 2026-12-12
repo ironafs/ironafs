@@ -13,7 +13,7 @@ use std::path::Path;
 
 use super::{CHECK, Gap, Violation, check};
 use crate::Error;
-use crate::fixture::{self, write_file};
+use crate::fixture::{self, git, write_file};
 use crate::fuzz::registry::Refusal;
 
 /// The planted workspace's members.
@@ -783,16 +783,6 @@ const CASES: &[Case] = &[
         expect: |found| matches!(found, Violation::Unreadable { file, .. } if file == REGISTRY),
     },
 ];
-
-/// Runs `git` with `args` in `dir`, which must succeed.
-fn git(dir: &Path, args: &[&str]) -> Result<(), Error> {
-    let status = crate::fuzz::git_in(dir)
-        .args(args)
-        .stdout(std::process::Stdio::null())
-        .status()
-        .map_err(Error::io("run git"))?;
-    Error::check_status("git in the planted repository", status)
-}
 
 /// The judgement on a planted repository under `dir`, `change` made before
 /// or after git's index takes the tree.
