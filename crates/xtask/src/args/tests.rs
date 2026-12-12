@@ -329,6 +329,43 @@ fn usage_names_the_cell_command() {
 }
 
 #[test]
+fn parse_workflow_lint_requires_both_tools_and_only_allows_self_test() {
+    for self_test in [false, true] {
+        let mut args = vec!["lint-workflows", "bin/actionlint", "bin/shellcheck"];
+        if self_test {
+            args.push("--self-test");
+        }
+        assert_eq!(
+            parse(args.into_iter().map(OsString::from)),
+            Ok(Task::LintWorkflows {
+                actionlint: "bin/actionlint".into(),
+                shellcheck: "bin/shellcheck".into(),
+                self_test,
+            })
+        );
+    }
+    for args in [
+        &["lint-workflows"][..],
+        &["lint-workflows", "actionlint"],
+        &["lint-workflows", "actionlint", ""],
+        &["lint-workflows", "actionlint", "--self-test"],
+    ] {
+        assert_eq!(
+            parse(args.iter().map(OsString::from)),
+            Err(UsageError::MissingWorkflowTool)
+        );
+    }
+    assert_eq!(
+        parse(
+            ["lint-workflows", "actionlint", "shellcheck", "--ignore"]
+                .into_iter()
+                .map(OsString::from)
+        ),
+        Err(UsageError::UnexpectedArgument("--ignore".into()))
+    );
+}
+
+#[test]
 fn parse_routes_workflow_modes_and_rejects_mixed_options() {
     use crate::workflows::Mode;
 

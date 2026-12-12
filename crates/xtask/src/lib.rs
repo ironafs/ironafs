@@ -191,6 +191,11 @@ fn run_task(
     match args::parse(arguments).map_err(Error::Usage)? {
         args::Task::ReuseReport(mode) => reuse_report::run(&mode, output),
         args::Task::Check => check::run(output),
+        args::Task::LintWorkflows {
+            actionlint,
+            shellcheck,
+            self_test,
+        } => workflows::lint::run(&actionlint, &shellcheck, self_test, output),
         args::Task::CheckWorkflows(mode) => workflows::run(&mode, output),
         args::Task::CheckBans { self_test } => bans::run(self_test, output),
         args::Task::CheckDeps { self_test } => deps::run(self_test, output),

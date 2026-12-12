@@ -11,6 +11,22 @@ use super::{check_reuse_result, lists_deny, report_skipped};
 use crate::Error;
 
 #[test]
+fn workflow_lint_reports_every_absent_tool_and_skips_both_checks() {
+    for (present, expected) in [
+        ("actionlint", "skipped shellcheck (not installed)\n"),
+        ("shellcheck", "skipped actionlint (not installed)\n"),
+        (
+            "",
+            "skipped actionlint (not installed)\nskipped shellcheck (not installed)\n",
+        ),
+    ] {
+        let mut output = Vec::new();
+        super::workflow_lint(|name| name == present, &mut output).unwrap();
+        assert_eq!(output, expected.as_bytes());
+    }
+}
+
+#[test]
 fn check_reports_each_missing_optional_tool_by_name() {
     let mut output = Vec::new();
     check_reuse_result(Err(io::ErrorKind::NotFound.into()), || false, &mut output).unwrap();

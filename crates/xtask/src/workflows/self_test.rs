@@ -25,6 +25,66 @@ struct Case {
 
 const CASES: &[Case] = &[
     Case {
+        name: "ci-ok must depend only on ci-pr-ok",
+        before: "needs: ci-pr-ok",
+        after: "needs: [ci-pr-ok, lint]",
+        expected: "(1) compatibility terminal dependency differs",
+    },
+    Case {
+        name: "untested dependency",
+        before: r#" && "$FUZZ_RESULT" == success"#,
+        after: "",
+        expected: "(1) terminal leaves a result untested",
+    },
+    Case {
+        name: "two results from one job",
+        before: "${{ needs.fuzz.result }}",
+        after: "${{ needs.test.result }}",
+        expected: "(1) terminal result binding repeats or names an unexpected job",
+    },
+    Case {
+        name: "repeated comparison",
+        before: r#""$FUZZ_RESULT" == success"#,
+        after: r#""$TEST_RESULT" == success"#,
+        expected: "(1) terminal comparison repeats or lacks a result binding",
+    },
+    Case {
+        name: "failure instead of success",
+        before: r#""$LINT_RESULT" == success"#,
+        after: r#""$LINT_RESULT" == failure"#,
+        expected: "(1) terminal requires a conjunction of success comparisons",
+    },
+    Case {
+        name: "comparison masked by a later command",
+        before: "== success ]]",
+        after: "== success ]]\n          true",
+        expected: "(1) terminal requires one final result check",
+    },
+    Case {
+        name: "another form of result check",
+        before: r#"[[ "$LINT_RESULT" == success &&"#,
+        after: r#"test "$LINT_RESULT" = success && [["#,
+        expected: "(1) terminal requires a conjunction of success comparisons",
+    },
+    Case {
+        name: "early successful exit",
+        before: "          [[ \"$LINT_RESULT\"",
+        after: "          exit 0\n          [[ \"$LINT_RESULT\"",
+        expected: "(1) terminal requires one final result check",
+    },
+    Case {
+        name: "result reassigned before comparison",
+        before: "          [[ \"$LINT_RESULT\"",
+        after: "          LINT_RESULT=success\n          [[ \"$LINT_RESULT\"",
+        expected: "(1) terminal requires one final result check",
+    },
+    Case {
+        name: "changed result printf",
+        before: "printf 'lint: ",
+        after: "exit 0 || printf 'lint: ",
+        expected: "(1) terminal result printf is missing or differs",
+    },
+    Case {
         name: "second event",
         before: "on:\n",
         after: "on:\n  push:\n    branches: [main]\n",
@@ -433,6 +493,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         None,
         Classification::Pr,
     )?;
+    check_terminals(output)?;
     for case in CASES {
         let changed = replace(case.name, PR, case.before, case.after)?;
         check(
@@ -473,6 +534,51 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     check_measurement(output)?;
     writeln!(output, "{CHECK} --self-test: the split workflows and all planted cases matched their expected outcomes")
         .map_err(Error::io("report check-workflows self-test"))
+}
+
+fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
+    let [pr, _] = SPLIT;
+    let missing = "added job missing from needs";
+    let mut changed = replace(
+        missing,
+        MAIN,
+        "  ci-main-ok:\n",
+        "  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          persist-credentials: false\n          ref: ${{ github.sha }}\n  ci-main-ok:\n",
+    )?;
+    check(
+        output,
+        missing,
+        &inspect(&[pr, ("ci-main.yml", &changed)])?,
+        Some("(1) terminal needs must cover every candidate job exactly once"),
+        Classification::Refused,
+    )?;
+    let name = "added job with complete terminal coverage";
+    for (before, after) in [
+        (", fuzz]", ", fuzz, extra]"),
+        (
+            "          LINT_RESULT:",
+            "          ADDED: ${{ needs.extra.result }}\n          LINT_RESULT:",
+        ),
+        ("== success ]]", "== success && \"$ADDED\" == success ]]"),
+    ] {
+        changed = replace(name, &changed, before, after)?;
+    }
+    let root = super::yaml::parse(&changed)
+        .map_err(|error| Error::self_test(CHECK, name, vec![error.to_string()]))?;
+    let jobs = root
+        .get("jobs")
+        .and_then(super::yaml::Node::map)
+        .ok_or_else(|| Error::self_test(CHECK, name, Vec::new()))?;
+    super::policy::check_content(&root, Classification::Main, jobs)
+        .map_err(|reason| Error::self_test(CHECK, name, vec![reason.into()]))?;
+    writeln!(output, "passed: {name}").map_err(Error::io("report check-workflows self-test"))?;
+    check(
+        output,
+        "complete coverage still needs a reviewed pin",
+        &inspect(&[pr, ("ci-main.yml", &changed)])?,
+        Some("unreviewed workflow definition"),
+        Classification::Refused,
+    )
 }
 
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
