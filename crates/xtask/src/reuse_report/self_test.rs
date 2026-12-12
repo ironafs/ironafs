@@ -32,6 +32,7 @@ enum State { Idle, Active }
 type Units = (u16, Millis);
 fn prefix_only() { measure(); }
 fn near() { start(); load(); end(); }
+pub union Bits { a: u8, b: u16 }
 "#;
 
 const NEW: &str = r"fn duplicate() { let sample = begin(); inspect(sample); finish(sample); }
@@ -52,6 +53,7 @@ fn third() { let report = || send(3); }
 fn apart() { start(); reject(); fail(); }
 fn wander() { migrate(); }
 trait Reader { fn read(&self); }
+pub union U { a: u8, b: u16 }
 ";
 
 const SKIP: &[&str] = &[
@@ -88,6 +90,7 @@ const PAIRS: &[(&str, &[&str])] = &[
     ("RATE", &["RATE"]),
     ("Phase", &["State"]),
     ("Duration", &["Units"]),
+    ("U", &["Bits"]),
     ("Twin", &["StandIn"]),
     ("StandIn", &["Twin"]),
     ("first report", &["second report", "third report"]),
@@ -145,6 +148,7 @@ fn expected_sites() -> BTreeMap<&'static str, String> {
         (15, "third"),
         (16, "apart"),
         (17, "wander"),
+        (19, "U"),
     ] {
         expected.insert(name, format!("crates/alpha/src/new.rs:{line} - {name}"));
     }
@@ -220,6 +224,7 @@ fn synthetic(text: &str, failures: &mut Vec<String>) {
         ("RATE", 10),
         ("State", 11),
         ("Units", 12),
+        ("Bits", 15),
     ]);
     for &(name, pairs) in PAIRS {
         let mut wanted = Vec::new();

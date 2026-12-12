@@ -17,6 +17,10 @@
 //! - A manual row gives a path requiring comparison by the reviewer,
 //!   including changed Rust files without a changed supported item.
 //!
+//! Type rows cover structs, unions, enums and type aliases. A trait
+//! defines an interface and serves as an enclosing scope only. Its
+//! methods, associated constants and associated types get their own rows.
+//!
 //! This is a lexical inventory. It does not expand macros, resolve type
 //! aliases or evaluate constant expressions. It reads complete written
 //! `let` statements in macro token trees, skipping closure fragments that

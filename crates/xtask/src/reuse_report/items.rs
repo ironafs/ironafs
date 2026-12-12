@@ -86,6 +86,7 @@ fn macro_names(tokens: Vec<Token>, words: Vec<String>) -> (Vec<Token>, Vec<Strin
                 spellings.last().map(String::as_str),
                 Some(
                     "fn" | "struct"
+                        | "union"
                         | "enum"
                         | "type"
                         | "const"
@@ -183,7 +184,7 @@ impl File<'_> {
                     if scope.statements
                         && !matches!(
                             self.word(at),
-                            Some("fn" | "struct" | "enum" | "type" | "static")
+                            Some("fn" | "struct" | "union" | "enum" | "type" | "static")
                         )
                     {
                         at += 1;
@@ -212,6 +213,7 @@ impl File<'_> {
                     || self.word(at + 2) == Some(":")
             }
             Some("fn") => ident(self.tokens.get(at + 1)).is_some(),
+            Some("union") => grammar::plain_name(self.tokens.get(at + 1)).is_some(),
             Some("unsafe" | "async" | "extern" | "safe") => {
                 matches!(next, Some("fn" | "unsafe" | "extern" | "impl" | "trait"))
                     || next.is_some_and(|s| s.starts_with('"'))
@@ -260,6 +262,7 @@ impl File<'_> {
             Kind::Const => "const",
             Kind::Static => "static",
             Kind::Struct(_) => "struct",
+            Kind::Union => "union",
             Kind::Enum => "enum",
             Kind::Type => "type",
             _ => return Ok(()),
@@ -383,8 +386,8 @@ impl File<'_> {
         colon.map_or(from, |at| at + 1)..to
     }
 
-    /// A named closure is a let binding, optionally mutable and typed,
-    /// whose initializer starts with a closure, including async and move.
+    /// A named closure is a let binding, optionally by reference, mutable
+    /// and typed, whose initializer starts with a closure, including async and move.
     fn closure(
         &self,
         start: usize,
@@ -398,7 +401,12 @@ impl File<'_> {
         {
             return Ok(None);
         }
-        let name_at = binding + 1 + usize::from(self.word(binding + 1) == Some("mut"));
+        let mut name_at = binding + 1;
+        for modifier in ["ref", "mut"] {
+            if self.word(name_at) == Some(modifier) {
+                name_at += 1;
+            }
+        }
         let Some(name) = ident(self.tokens.get(name_at)) else {
             return Ok(None);
         };

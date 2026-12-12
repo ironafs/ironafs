@@ -114,6 +114,22 @@ fn report_includes_both_outer_attributes_in_the_closure_declaration() {
 }
 
 #[test]
+fn report_lists_ref_and_ref_mut_closure_bindings() {
+    let source = "fn run() {
+    let ref rf = |x: u8| x;
+    let ref mut mf = |y: u8| y;
+}";
+    assert_eq!(
+        rows("", source),
+        [
+            "added lib.rs:1 - run fn",
+            "added lib.rs:2 run rf closure",
+            "added lib.rs:3 run mf closure",
+        ]
+    );
+}
+
+#[test]
 fn report_keeps_same_line_closures_distinct_and_sorted_by_name() {
     let source = "fn host(){ let same = || 1; let same = move || 2; let abc: fn() = || {}; }";
     let sources = Sources::from([("a.rs".into(), source.into())]);
@@ -321,11 +337,12 @@ fn report_keeps_short_and_long_items_with_different_bodies_below_the_floor() {
 
 #[test]
 fn report_preserves_macro_parameter_names_for_types_and_functions() {
-    let source = "macro_rules! family { ($name:ident) => { pub(crate) struct $name { value: u8 } fn $name() {} } }";
+    let source = "macro_rules! family { ($name:ident) => { pub(crate) struct $name { value: u8 } union $name { value: u8 } fn $name() {} } }";
     assert_eq!(
         rows("", source),
         [
             "added lib.rs:1 family! $name struct",
+            "added lib.rs:1 family! $name union",
             "added lib.rs:1 family! $name fn"
         ]
     );
@@ -434,6 +451,20 @@ fn report_legend_limits_local_normalization_to_names_after_let_or_let_mut() {
     assert!(super::score::legend().contains(
         "Bodies normalize parameter bindings (including simple destructuring) and names immediately after let or let mut."
     ));
+}
+
+#[test]
+fn report_lists_unions_at_file_and_block_scope() {
+    let source = "pub union U { a: u8, b: u16 }
+fn run() { let union = 1; union Local { value: u8 } }";
+    assert_eq!(
+        rows("", source),
+        [
+            "added lib.rs:1 - U union",
+            "added lib.rs:2 run Local union",
+            "added lib.rs:2 - run fn",
+        ]
+    );
 }
 
 #[test]
