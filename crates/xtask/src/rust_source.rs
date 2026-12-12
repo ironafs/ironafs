@@ -137,6 +137,31 @@ fn read_text(file: &Path) -> Result<Result<String, String>, Error> {
     }
 }
 
+/// Returns each opening comment with its delimiters, stopping at the
+/// first non-whitespace character outside a comment. Even a literal
+/// dropped from the token stream ends the opening comments.
+///
+/// # Errors
+///
+/// Returns the same prefix errors as `tokens` and refuses an unterminated
+/// opening block comment.
+pub(crate) fn opening_comments(source: &str) -> Result<Vec<String>, LexError> {
+    let mut lexer = start(source, Literals::Drop)?;
+    let mut comments = Vec::new();
+    while let Some(next) = lexer.at(0) {
+        if next.is_whitespace() {
+            lexer.advance();
+            continue;
+        }
+        let from = lexer.position;
+        if !lexer.comment()? {
+            break;
+        }
+        comments.push(lexer.spelling(from)?);
+    }
+    Ok(comments)
+}
+
 /// Splits Rust source into tokens.
 ///
 /// # Errors
@@ -186,6 +211,12 @@ enum Literals {
 }
 
 fn lex(source: &str, literals: Literals) -> Result<Lexer, LexError> {
+    let mut lexer = start(source, literals)?;
+    lexer.run()?;
+    Ok(lexer)
+}
+
+fn start(source: &str, literals: Literals) -> Result<Lexer, LexError> {
     let mut lexer = Lexer {
         chars: source.chars().collect(),
         position: 0,
@@ -202,7 +233,6 @@ fn lex(source: &str, literals: Literals) -> Result<Lexer, LexError> {
     }
     lexer.shebang()?;
     lexer.frontmatter()?;
-    lexer.run()?;
     Ok(lexer)
 }
 
@@ -314,18 +344,35 @@ impl Lexer {
         }
     }
 
+    fn spelling(&self, from: usize) -> Result<String, LexError> {
+        let chars = self.chars.get(from..self.position).ok_or(LexError {
+            line: self.line,
+            reason: "invalid token span",
+        })?;
+        Ok(chars.iter().collect())
+    }
+
+    /// Consumes one complete line or nested block comment, if present.
+    fn comment(&mut self) -> Result<bool, LexError> {
+        match (self.at(0), self.at(1)) {
+            (Some('/'), Some('/')) => {
+                while self.at(0).is_some_and(|next| next != '\n') {
+                    self.advance();
+                }
+            }
+            (Some('/'), Some('*')) => self.block_comment()?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     fn run(&mut self) -> Result<(), LexError> {
         while let Some(next) = self.at(0) {
             let line = self.line;
             self.token_start = self.position;
             let before = self.tokens.len();
             match next {
-                '/' if self.at(1) == Some('/') => {
-                    while self.at(0).is_some_and(|next| next != '\n') {
-                        self.advance();
-                    }
-                }
-                '/' if self.at(1) == Some('*') => self.block_comment()?,
+                '/' if self.comment()? => {}
                 '"' => {
                     self.advance();
                     let start = self.position;
@@ -347,14 +394,7 @@ impl Lexer {
                 }
             }
             if self.literals == Literals::Spelled && self.tokens.len() != before {
-                let spelling = self
-                    .chars
-                    .get(self.token_start..self.position)
-                    .ok_or(LexError {
-                        line,
-                        reason: "invalid token span",
-                    })?;
-                self.spellings.push(spelling.iter().collect());
+                self.spellings.push(self.spelling(self.token_start)?);
             }
         }
         Ok(())

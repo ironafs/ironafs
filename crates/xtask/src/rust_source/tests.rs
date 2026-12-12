@@ -928,3 +928,39 @@ fn spelled_tokens_preserve_literals_raw_names_and_lifetimes_without_comments() {
         source.chars().position(|c| c == 'é').unwrap() - 1
     );
 }
+
+#[test]
+fn opening_comments_keep_only_whole_comments_before_the_first_token() {
+    let source = "\u{feff}// α\r\n\n /* a /* b */ c */\n//! docs\nfn f() {} // late";
+    assert_eq!(
+        super::opening_comments(source).unwrap(),
+        ["// α\r", "/* a /* b */ c */", "//! docs"]
+    );
+    let (read, spelling) = super::spelled_tokens(source).unwrap();
+    assert_eq!(spelling, ["fn", "f", "(", ")", "{", "}"]);
+    assert_eq!(read, tokens(source).unwrap());
+    assert_eq!(read[0].line, 5);
+}
+
+#[test]
+fn opening_comments_stop_even_at_a_literal_the_token_reader_drops() {
+    for first in ["\"\"", "b\"\"", "'a'", "r#\"// inside\"#", "#[test]", "/"] {
+        let source = format!("// first\n{first}\n// late");
+        assert_eq!(
+            super::opening_comments(&source).unwrap(),
+            ["// first"],
+            "{first}"
+        );
+    }
+}
+
+#[test]
+fn opening_comments_refuse_an_unterminated_block_at_its_opening_line() {
+    assert_eq!(
+        super::opening_comments("// first\n/* open /* nested */"),
+        Err(LexError {
+            line: 2,
+            reason: "unterminated block comment"
+        })
+    );
+}

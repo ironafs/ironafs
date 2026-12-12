@@ -432,6 +432,17 @@ pub(crate) fn git_ls_files(
     Ok(output.stdout)
 }
 
+/// The path and object id of a regular stage-zero index entry, or the
+/// offending path (the whole record if it lacks the path separator).
+pub(crate) fn staged_file(row: &str) -> Result<(&str, &str), &str> {
+    let (info, path) = row.split_once('\t').ok_or(row)?;
+    let fields: Vec<_> = info.split(' ').collect();
+    match fields.as_slice() {
+        ["100644" | "100755", id, "0"] if is_git_id(id) && !path.is_empty() => Ok((path, id)),
+        _ => Err(path),
+    }
+}
+
 /// One target's seeds from `git ls-files -z --stage` (`tracked`) and
 /// `git ls-files -z --others --modified` (`stray`): each tracked regular
 /// file, sorted, when nothing is stray and every tracked entry is a
@@ -457,14 +468,7 @@ pub(crate) fn seed_list(
     }
     let mut seeds = Vec::new();
     for entry in entries(tracked) {
-        // `<mode> <object> <stage>\t<path>`.
-        let Some((info, path)) = entry.split_once('\t') else {
-            return Err(refused(&entry));
-        };
-        let regular = matches!(info.split(' ').next(), Some("100644" | "100755"));
-        if !regular || !info.ends_with(" 0") {
-            return Err(refused(path));
-        }
+        let (path, _) = staged_file(&entry).map_err(refused)?;
         seeds.push(PathBuf::from(path));
     }
     seeds.sort();

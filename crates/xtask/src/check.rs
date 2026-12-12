@@ -48,6 +48,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         crate::fuzz_deny::run(self_test, output)?;
         crate::fuzz::manifest::run(self_test, output)?;
         crate::grants::run(self_test, output)?;
+        crate::length::run(self_test, output)?;
         crate::pure::run(self_test, output)?;
         crate::seams::run(self_test, output)?;
         crate::os::run(self_test, output)?;

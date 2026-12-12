@@ -73,6 +73,10 @@ jobs:
         run: cargo --locked xtask check-grants
       - name: Prove the confinement catches planted violations
         run: cargo --locked xtask check-grants --self-test
+      - name: Check the length notes on tracked Rust files
+        run: cargo --locked xtask check-length
+      - name: Prove the length check catches missing and stale notes
+        run: cargo --locked xtask check-length --self-test
       - name: Check the fuzz crate's dependency policy against the root's
         run: cargo --locked xtask check-fuzz-deny
       - name: Prove a drifted fuzz dependency policy is caught

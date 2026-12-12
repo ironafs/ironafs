@@ -16,10 +16,10 @@ use super::{
 };
 
 const PR_BLOBS: &[&str] = &[
-    "0a555372a72158d40c981de8a13c7c662d10dfe7",
-    "7a4fcb2c4ce9be8ecf29520b3e46bd3bd8c8ae3f",
+    "a713c7de1efda5f405bc4730a2a3704ee2449f13",
+    "103762a1070c5f092165bda8efa8e8a2ed95e53b",
 ];
-const MAIN_BLOB: &str = "a4a42d57a74ffd4c02d88225180971ac7a3b1ce5";
+const MAIN_BLOB: &str = "2bd99d4631a98cee92e3c68546441e1426b3372d";
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
 const MEASUREMENT_PATH: &str = "cell-isolation-measure.yml";
 const MEASUREMENT_BLOB: &str = "8547296b70526055b422c04ef20d17c5139cc8f9";

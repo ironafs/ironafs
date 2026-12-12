@@ -35,19 +35,17 @@ mod tree;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write;
-use std::path::{Path, PathBuf};
 
 use crate::Error;
-use crate::fixture;
+use crate::repository::{self, Sources, git_text};
 use items::{Entry, Site};
 use score::{CAP, FLOOR, Index};
-use tree::{git_text, report};
+use tree::report;
 
 #[cfg(test)]
 mod tests;
 
 const CHECK: &str = "reuse-report";
-type Sources = BTreeMap<String, String>;
 
 /// A committed range, an author's checkout against a commit, or planted cases.
 #[derive(Debug, PartialEq, Eq)]
@@ -75,18 +73,10 @@ pub(super) fn run(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
             return self_test::run(&workspace.root, &workspace.target_dir, output);
         }
     };
-    let root = PathBuf::from(
-        git_text(Path::new("."), &["rev-parse", "--show-toplevel"])?.trim_end_matches(['\r', '\n']),
-    );
-    let root = root
-        .canonicalize()
-        .map_err(Error::path_io("locate repository", &root))?;
-    let executable = std::env::current_exe().map_err(Error::io("locate xtask"))?;
-    let scratch = fixture::fresh_dir(fixture::build_dir_of(&executable)?, CHECK)?;
-    let result = report(&root, &scratch, base, head);
-    fixture::remove_dir(&scratch)?;
+    let result =
+        repository::with_scratch(CHECK, |root, scratch| report(root, scratch, base, head))?;
     output
-        .write_all(result?.as_bytes())
+        .write_all(result.as_bytes())
         .map_err(Error::io("write reuse report"))
 }
 
