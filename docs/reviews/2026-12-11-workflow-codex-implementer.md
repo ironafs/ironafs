@@ -355,3 +355,5 @@ still covers the substantive diff under
 [ADR 0002](../adr/0002-ai-use-and-attribution.md)'s review-only
 bookkeeping rule. Final `AI-Reviewed-by:` credit requires a verdict
 covering the landed tree.
+
+**Target base moved.** `main` moved from `66d10a13` to `34dfe0e8` (#355: `check-workflows` and the CI split). #355 changed none of this change's files, and no contract this change relies on; the merge is clean, with squash tree `531c4c5dd4de824bfc6f9f7280c9c87fcc6b91e4` before this line. The whole-change read therefore still covers the candidate, and this line is review-only bookkeeping under ADR 0002.
