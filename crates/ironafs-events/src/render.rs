@@ -15,7 +15,7 @@ use crate::sink::{Count, Sink};
 /// How far an encoder cuts the event to fit its cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Limits {
-    /// The most bytes of escapes each server text value renders, or none.
+    /// The most bytes of each server text value's derived value, or none.
     pub(crate) text: Option<usize>,
     /// Whether every optional field is left out.
     pub(crate) drop_optional: bool,
@@ -29,7 +29,8 @@ impl Limits {
 }
 
 /// The fields an encoding writes, in catalogue order, with their values:
-/// set, not dropped by `limits`, and not omitted by redaction.
+/// set, not dropped by `limits`, not omitted by a direct write's fallback,
+/// and not omitted by redaction.
 pub(crate) fn written_fields(
     event: &Event,
     policy: Policy,
@@ -42,6 +43,7 @@ pub(crate) fn written_fields(
         .filter_map(move |(index, spec)| Some((spec, event.value(index)?)))
         .filter(move |(spec, _)| {
             (!limits.drop_optional || spec.required)
+                && !event.omits(spec.class)
                 && disposition(spec.class, def.stream, policy) == Disposition::Write
         })
 }
@@ -56,11 +58,9 @@ pub(crate) fn is_text(spec: &FieldSpec) -> bool {
 pub(crate) fn truncated(event: &Event, policy: Policy, limits: Limits) -> bool {
     let def = event.def();
     let dropped = limits.drop_optional
-        && def
-            .fields
-            .iter()
-            .enumerate()
-            .any(|(index, spec)| !spec.required && event.value(index).is_some());
+        && def.fields.iter().enumerate().any(|(index, spec)| {
+            !spec.required && event.value(index).is_some() && !event.omits(spec.class)
+        });
     let mut count = Count::default();
     let mut cut = write_message(&mut count, event, policy, limits);
     for (_, value) in written_fields(event, policy, limits) {
@@ -88,8 +88,10 @@ pub(crate) fn write_value(out: &mut impl Sink, value: &Value, limit: Option<usiz
 }
 
 /// Writes the template with each `{name}` replaced; returns whether server
-/// text was cut. A placeholder the definition does not have, or an unclosed
-/// brace, renders as the absent marker; the catalogue test refuses both.
+/// text was cut. A field a direct write's fallback omits renders as the
+/// omitted marker, set or not. A placeholder the definition does not have,
+/// or an unclosed brace, renders as the absent marker; the catalogue test
+/// refuses both.
 pub(crate) fn write_message(
     out: &mut impl Sink,
     event: &Event,
@@ -108,16 +110,19 @@ pub(crate) fn write_message(
         rest = tail;
         let field = def
             .field_index(name)
-            .and_then(|index| Some((def.fields.get(index)?, event.value(index)?)));
+            .and_then(|index| Some((def.fields.get(index)?, event.value(index))));
         match field {
-            Some((spec, _)) if limits.drop_optional && !spec.required => {
+            Some((spec, _)) if event.omits(spec.class) => out.put(OMITTED_MARKER.as_bytes()),
+            Some((spec, Some(_))) if limits.drop_optional && !spec.required => {
                 out.put(ABSENT_MARKER.as_bytes());
             }
-            Some((spec, _)) if disposition(spec.class, def.stream, policy) == Disposition::Omit => {
+            Some((spec, Some(_)))
+                if disposition(spec.class, def.stream, policy) == Disposition::Omit =>
+            {
                 out.put(OMITTED_MARKER.as_bytes());
             }
-            Some((_, value)) => truncated |= write_value(out, value, limits.text),
-            None => out.put(ABSENT_MARKER.as_bytes()),
+            Some((_, Some(value))) => truncated |= write_value(out, value, limits.text),
+            Some((_, None)) | None => out.put(ABSENT_MARKER.as_bytes()),
         }
     }
     push_escaped(out, rest);

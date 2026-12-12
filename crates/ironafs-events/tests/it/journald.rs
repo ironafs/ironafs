@@ -5,28 +5,20 @@
 //! `docs/specs/events.md` §5.8, and properties over arbitrary events.
 
 use ironafs_events::journald::JOURNALD_MAX_DATAGRAM;
-use ironafs_events::{EncodeError, Event, Policy, Reference, Role, ServerText, catalogue};
+use ironafs_events::{CapError, Dropped, EncodeError, Event, Policy, Reference, Role, catalogue};
 use ironafs_test_support::{Property, Source};
 
-use crate::support::{arbitrary_event, field, is_journald_name, journald_encoder, parse_journald};
-
-fn volume_offline() -> Event {
-    Event::builder(&catalogue::VOLUME_OFFLINE, Role::Daemon)
-        .unwrap()
-        .with("volume", 536_870_915_u64)
-        .unwrap()
-        .with("message", ServerText::from_wire(b"down\n\xc3\xa9"))
-        .unwrap()
-        .build()
-        .unwrap()
-}
+use crate::support::{
+    arbitrary_event, field, golden_volume_offline, is_journald_name, journald_encoder,
+    parse_journald,
+};
 
 #[test]
 fn volume_offline_under_the_routine_policy_matches_its_vector() {
     let encoded = journald_encoder(Policy::Routine)
-        .encode(&volume_offline())
+        .encode(&golden_volume_offline())
         .unwrap();
-    let expected: &[u8] = b"MESSAGE=volume [omitted] offline: down\\x0a\\xc3\\xa9\n\
+    let expected: &[u8] = b"MESSAGE=volume [omitted] offline: [server text, length 7]\n\
 MESSAGE_ID=771546f4bcf0d0b7054f7530000100c8\n\
 PRIORITY=4\n\
 SYSLOG_IDENTIFIER=ironafsd\n\
@@ -36,7 +28,7 @@ IRONAFS_EVENT_NAME=volume.offline\n\
 IRONAFS_STREAM=diagnostic\n\
 IRONAFS_SUBSYSTEM=volume\n\
 IRONAFS_AUDIENCE=operational\n\
-IRONAFS_F_MESSAGE=down\\x0a\\xc3\\xa9\n";
+IRONAFS_F_MESSAGE=[server text, length 7]\n";
     assert_eq!(
         String::from_utf8_lossy(encoded.bytes()),
         String::from_utf8_lossy(expected)
@@ -47,9 +39,9 @@ IRONAFS_F_MESSAGE=down\\x0a\\xc3\\xa9\n";
 #[test]
 fn volume_offline_revealing_identifiers_matches_its_vector() {
     let encoded = journald_encoder(Policy::RevealIdentifiers)
-        .encode(&volume_offline())
+        .encode(&golden_volume_offline())
         .unwrap();
-    let expected: &[u8] = b"MESSAGE=volume 536870915 offline: down\\x0a\\xc3\\xa9\n\
+    let expected: &[u8] = b"MESSAGE=volume 536870915 offline: [server text, length 7]\n\
 MESSAGE_ID=771546f4bcf0d0b7054f7530000100c8\n\
 PRIORITY=4\n\
 SYSLOG_IDENTIFIER=ironafsd\n\
@@ -60,7 +52,7 @@ IRONAFS_STREAM=diagnostic\n\
 IRONAFS_SUBSYSTEM=volume\n\
 IRONAFS_AUDIENCE=operational\n\
 IRONAFS_F_VOLUME=536870915\n\
-IRONAFS_F_MESSAGE=down\\x0a\\xc3\\xa9\n";
+IRONAFS_F_MESSAGE=[server text, length 7]\n";
     assert_eq!(
         String::from_utf8_lossy(encoded.bytes()),
         String::from_utf8_lossy(expected)
@@ -122,21 +114,44 @@ fn an_audit_gap_carries_the_audit_stream_and_its_own_message_id() {
 }
 
 #[test]
+fn a_possible_loss_gap_writes_no_range() {
+    let event = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
+        .unwrap()
+        .with("kind", "possible-loss")
+        .unwrap()
+        .build()
+        .unwrap();
+    let encoded = journald_encoder(Policy::Routine).encode(&event).unwrap();
+    let fields = parse_journald(encoded.bytes()).unwrap();
+    assert_eq!(
+        field(&fields, "MESSAGE"),
+        Some(&b"audit events - to -: possible-loss"[..])
+    );
+    assert_eq!(field(&fields, "IRONAFS_F_FIRST"), None);
+    assert_eq!(field(&fields, "IRONAFS_F_LAST"), None);
+    assert_eq!(
+        field(&fields, "IRONAFS_F_KIND"),
+        Some(&b"possible-loss"[..])
+    );
+    assert!(!encoded.truncated());
+}
+
+#[test]
 fn every_encoding_parses_names_well_and_stays_within_its_cap() {
     Property::new("journald encodings are well formed and within the cap")
         .cases(4_096)
         .check(
-            |source: &mut Source| (arbitrary_event(source), source.usize_in(0..=1_000)),
-            |(event, permille)| {
-                // The cap is a share of the event's whole encoding, so cuts,
-                // drops and refusals all occur.
-                let whole_len = journald_encoder(Policy::Routine)
-                    .encode(event)
-                    .unwrap()
-                    .bytes()
-                    .len();
-                let cap = &(whole_len * permille / 1_000);
-                let sink = journald_encoder(Policy::Routine).with_cap(*cap);
+            |source: &mut Source| (arbitrary_event(source), source.usize_in(0..=600)),
+            |(event, cap)| {
+                // Caps around the qualifying size, so refused caps, refused
+                // events and whole encodings all occur.
+                let sink = match journald_encoder(Policy::Routine).with_cap(*cap) {
+                    Ok(sink) => sink,
+                    Err(CapError::Unusable { needed }) => {
+                        assert!(*cap < needed && needed <= JOURNALD_MAX_DATAGRAM);
+                        return;
+                    }
+                };
                 match sink.encode(event) {
                     Ok(encoded) => {
                         assert!(encoded.bytes().len() <= *cap);
@@ -162,26 +177,34 @@ fn every_encoding_parses_names_well_and_stays_within_its_cap() {
                             encoded.truncated()
                         );
                         // A field the whole encoding writes and this one
-                        // leaves out was dropped: the message must say so.
+                        // leaves out was dropped: the message must say so,
+                        // and it is never a required one.
                         let whole = journald_encoder(Policy::Routine).encode(event).unwrap();
                         let whole = parse_journald(whole.bytes()).unwrap();
-                        let dropped = whole.iter().any(|(name, _)| {
+                        for (name, _) in whole.iter().filter(|(name, _)| {
                             name.starts_with("IRONAFS_F_") && field(&fields, name).is_none()
-                        });
-                        assert!(
-                            !dropped || encoded.truncated(),
-                            "a field was dropped unmarked"
-                        );
-                        for spec in def.fields().iter().filter(|spec| spec.required()) {
-                            let name = format!("IRONAFS_F_{}", spec.name().to_ascii_uppercase());
-                            let omitted = spec.class() == ironafs_events::DataClass::Identifier
-                                && def.stream() == catalogue::Stream::Diagnostic;
-                            assert_eq!(field(&fields, &name).is_some(), !omitted, "{name}");
+                        }) {
+                            assert!(encoded.truncated(), "{name} was dropped unmarked");
+                            let spec = def
+                                .fields()
+                                .iter()
+                                .find(|spec| {
+                                    format!("IRONAFS_F_{}", spec.name().to_ascii_uppercase())
+                                        == *name
+                                })
+                                .unwrap();
+                            assert!(!spec.required(), "{name} is required");
                         }
                     }
                     Err(EncodeError::OverSizeLimit { stream, id }) => {
                         assert_eq!((stream, id), (event.def().stream(), event.def().id()));
-                        assert!(*cap < JOURNALD_MAX_DATAGRAM);
+                        // The replacement goes through the same encoder.
+                        let dropped = match stream {
+                            catalogue::Stream::Diagnostic => Dropped::Diagnostic { id },
+                            catalogue::Stream::Audit => Dropped::Audit { id, sequence: 1 },
+                        };
+                        let replacement = Event::over_size(dropped, Role::Daemon).unwrap();
+                        assert!(sink.encode(&replacement).is_ok());
                     }
                 }
             },

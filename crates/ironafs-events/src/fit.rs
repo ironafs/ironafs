@@ -3,14 +3,15 @@
 
 //! Fitting an encoding to its sink's cap: cut server text, then drop
 //! optional fields, and refuse an event whose identity and required fields
-//! alone do not fit (`docs/specs/events.md` §5.10; ADR 0005, point 1.7).
+//! alone do not fit; and qualifying a cap against the records every sink
+//! must carry (`docs/specs/events.md` §5.10; ADR 0005, point 1.7).
 
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
 
-use crate::catalogue::Stream;
-use crate::event::Event;
+use crate::catalogue::{self, Role, Stream};
+use crate::event::{Dropped, Event, EventError};
 use crate::field::Value;
 use crate::redaction::Policy;
 use crate::render::{Limits, truncated};
@@ -50,7 +51,8 @@ impl Encoded {
 pub enum EncodeError {
     /// The event's identity and required fields alone, encoded, exceed the
     /// cap. The event is not delivered: the caller sends
-    /// [`Event::over_size`] in its place and counts the loss.
+    /// [`Event::over_size`] in its place, through the same encoder, and
+    /// counts the loss. A qualified cap always carries the replacement.
     OverSizeLimit {
         /// The refused event's stream.
         stream: Stream,
@@ -72,6 +74,89 @@ impl fmt::Display for EncodeError {
 }
 
 impl Error for EncodeError {}
+
+/// Why a cap was refused (`docs/specs/events.md` §7, point 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapError {
+    /// The cap cannot carry the records every sink must: the largest
+    /// `events.over_size` and the largest one-range `audit.gap`, encoded by
+    /// this encoder. A sink with this cap is unusable.
+    Unusable {
+        /// The bytes the largest of those records takes.
+        needed: usize,
+    },
+}
+
+impl fmt::Display for CapError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unusable { needed } => write!(
+                formatter,
+                "the cap cannot carry the loss records, which need {needed} bytes"
+            ),
+        }
+    }
+}
+
+impl Error for CapError {}
+
+/// Writes one event's whole message into a sink, with nothing cut.
+pub(crate) type WholeWriter<'a> = dyn Fn(&mut dyn Sink, &Event) + 'a;
+
+/// Checks that `cap` carries every record of [`mandatory_records`] whole,
+/// as `write` encodes it (`docs/specs/events.md` §5.10, point 6).
+pub(crate) fn qualify(cap: usize, write: &WholeWriter<'_>) -> Result<(), CapError> {
+    let mut needed = 0_usize;
+    for record in mandatory_records() {
+        // Every record is built from the catalogue's own choices, so none
+        // fails; if one did, the cap could not be shown to carry it.
+        let Ok(record) = record else {
+            return Err(CapError::Unusable { needed: usize::MAX });
+        };
+        let mut count = Count::default();
+        write(&mut count, &record);
+        needed = needed.max(count.0);
+    }
+    if needed > cap {
+        Err(CapError::Unusable { needed })
+    } else {
+        Ok(())
+    }
+}
+
+/// The records every sink must carry, at the largest values their fields
+/// take: the replacement of a refused audit event and of a refused direct
+/// diagnostic event, and an `audit.gap` of each kind, with one range where
+/// the kind has one (ADR 0005, point 1.7).
+fn mandatory_records() -> [Result<Event, EventError>; 5] {
+    let gap = |kind: &'static str| {
+        Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)?
+            .with("first", u64::MAX)?
+            .with("last", u64::MAX)?
+            .with("kind", kind)?
+            .build()
+    };
+    [
+        Event::over_size(
+            Dropped::Audit {
+                id: u16::MAX,
+                sequence: u64::MAX,
+            },
+            Role::Daemon,
+        ),
+        Event::builder(&catalogue::EVENTS_OVER_SIZE, Role::Daemon).and_then(|builder| {
+            builder
+                .direct()?
+                .with("stream", Stream::Diagnostic.name())?
+                .with("event", u16::MAX)?
+                .build()
+        }),
+        gap("known-loss"),
+        gap("uncertain"),
+        Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
+            .and_then(|builder| builder.with("kind", "possible-loss")?.build()),
+    ]
+}
 
 /// Writes one message into a sink: the event, the limits it is rendered
 /// under, and whether those limits cut it.
@@ -151,11 +236,11 @@ fn choose<T>(event: &Event, fits: impl Fn(Limits) -> Option<T>) -> Option<T> {
     None
 }
 
-/// The longest escaped rendering of any server text value in `event`.
+/// The longest derived value of any server text in `event`.
 fn longest_text(event: &Event) -> usize {
     (0..event.def().fields.len())
         .filter_map(|index| match event.value(index) {
-            Some(Value::ServerText(text)) => Some(text.escaped_len()),
+            Some(Value::ServerText(text)) => Some(text.rendered_len()),
             _ => None,
         })
         .max()

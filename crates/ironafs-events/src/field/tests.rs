@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests for server text's escaping and limits (`docs/specs/events.md`
-//! §5.3) and for references.
+//! Tests for server text's derived value (`docs/specs/events.md` §5.3),
+//! the escaping of static text, and references.
 
 use alloc::format;
 use alloc::string::String;
 
-use super::{Reference, SERVER_TEXT_MAX, ServerText, TRUNCATION_MARKER};
+use super::{Reference, SERVER_TEXT_MAX, ServerText, TRUNCATION_MARKER, push_escaped};
 
 fn rendered(text: &ServerText, limit: Option<usize>) -> (String, bool) {
     let mut out = String::new();
@@ -15,82 +15,99 @@ fn rendered(text: &ServerText, limit: Option<usize>) -> (String, bool) {
     (out, cut)
 }
 
+fn escaped(text: &str) -> String {
+    let mut out = String::new();
+    push_escaped(&mut out, text);
+    out
+}
+
 #[test]
-fn escape_keeps_printable_ascii() {
-    let text = ServerText::from_wire(b"volume 7 = offline!~");
+fn server_text_renders_only_its_length() {
+    let text = ServerText::from_wire(b"token=abc /vicepa/u\n");
     assert_eq!(
         rendered(&text, None),
-        (String::from("volume 7 = offline!~"), false)
+        (String::from("[server text, length 20]"), false)
     );
 }
 
 #[test]
-fn escape_backslashes_quote_and_backslash() {
-    let text = ServerText::from_wire(br#"a"b\c"#);
-    assert_eq!(rendered(&text, None).0, r#"a\"b\\c"#);
+fn server_text_of_the_same_length_renders_the_same() {
+    assert_eq!(
+        ServerText::from_wire(b"secret"),
+        ServerText::from_wire(b"\0\0\0\0\0\0")
+    );
 }
 
 #[test]
-fn escape_writes_controls_delete_and_non_ascii_as_hex() {
-    let text = ServerText::from_wire(b"\n\r\x00\x1b\x7f\xc3\xa9");
-    assert_eq!(rendered(&text, None).0, r"\x0a\x0d\x00\x1b\x7f\xc3\xa9");
+fn rendered_len_is_the_length_of_the_derived_value() {
+    let text = ServerText::from_wire(b"abc");
+    assert_eq!(text.rendered_len(), "[server text, length 3]".len());
+    assert_eq!(rendered(&text, None).0.len(), text.rendered_len());
 }
 
 #[test]
-fn escaped_len_is_the_length_of_the_whole_rendering() {
-    let text = ServerText::from_wire(b"a\"\n");
-    assert_eq!(text.escaped_len(), 1 + 2 + 4);
-    assert_eq!(rendered(&text, None).0.len(), text.escaped_len());
-}
-
-#[test]
-fn from_wire_keeps_at_most_the_cap_and_marks_it() {
+fn from_wire_counts_at_most_the_cap_and_marks_more() {
     let long = [b'a'; SERVER_TEXT_MAX + 1];
     let text = ServerText::from_wire(&long);
     assert!(text.was_cut());
-    let (out, cut) = rendered(&text, None);
-    assert!(cut);
-    assert_eq!(out.len(), SERVER_TEXT_MAX + TRUNCATION_MARKER.len());
-    assert!(out.ends_with(TRUNCATION_MARKER));
+    assert_eq!(
+        rendered(&text, None),
+        (
+            format!("[server text, length 256]{TRUNCATION_MARKER}"),
+            true
+        )
+    );
 
     let exact = ServerText::from_wire(&long[..SERVER_TEXT_MAX]);
     assert!(!exact.was_cut());
     assert_eq!(
         rendered(&exact, None),
-        (
-            String::from_utf8(long[..SERVER_TEXT_MAX].to_vec()).unwrap(),
-            false
-        )
+        (String::from("[server text, length 256]"), false)
     );
 }
 
 #[test]
-fn render_with_a_limit_never_splits_an_escape() {
-    let text = ServerText::from_wire(b"ab\ncd");
-    // "ab" is 2 bytes; the newline's escape takes 4 more, so limits 2 to 5
-    // all stop before it.
-    for limit in 2..6 {
+fn render_with_a_limit_writes_the_value_whole_or_not_at_all() {
+    let text = ServerText::from_wire(b"ab");
+    let whole = text.rendered_len();
+    for limit in [0, 1, whole - 1] {
         assert_eq!(
             rendered(&text, Some(limit)),
-            (format!("ab{TRUNCATION_MARKER}"), true),
+            (String::from(TRUNCATION_MARKER), true),
             "limit {limit}"
         );
     }
     assert_eq!(
-        rendered(&text, Some(6)),
-        (format!(r"ab\x0a{TRUNCATION_MARKER}"), true)
-    );
-    assert_eq!(rendered(&text, Some(8)), (String::from(r"ab\x0acd"), false));
-    assert_eq!(
-        rendered(&text, Some(0)),
-        (String::from(TRUNCATION_MARKER), true)
+        rendered(&text, Some(whole)),
+        (String::from("[server text, length 2]"), false)
     );
 }
 
 #[test]
-fn debug_shows_only_the_escaped_form() {
+fn debug_shows_only_the_derived_value() {
     let text = ServerText::from_wire(b"x\ny");
-    assert_eq!(format!("{text:?}"), r#"ServerText("x\x0ay")"#);
+    assert_eq!(
+        format!("{text:?}"),
+        r#"ServerText("[server text, length 3]")"#
+    );
+}
+
+#[test]
+fn escape_keeps_printable_ascii() {
+    assert_eq!(escaped("volume 7 = offline!~"), "volume 7 = offline!~");
+}
+
+#[test]
+fn escape_backslashes_quote_and_backslash() {
+    assert_eq!(escaped(r#"a"b\c"#), r#"a\"b\\c"#);
+}
+
+#[test]
+fn escape_writes_controls_delete_and_non_ascii_as_hex() {
+    assert_eq!(
+        escaped("\n\r\0\u{1b}\u{7f}\u{e9}"),
+        r"\x0a\x0d\x00\x1b\x7f\xc3\xa9"
+    );
 }
 
 #[test]

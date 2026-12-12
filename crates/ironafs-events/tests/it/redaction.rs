@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Redaction through the encoders (`docs/specs/events.md` §5.2, point 5,
-//! and §5.4; ADR 0004, O5 and O6, point 1).
+//! §5.4 and §5.5, point 2; ADR 0004, O4, point 4, O5 and O6, point 1).
 
 use core::fmt;
 
 use ironafs_events::{
-    Event, Policy, REDACTION_MARKER, Role, ServerText, catalogue, write_redacted,
+    Event, Policy, REDACTION_MARKER, Reference, Role, ServerText, Unreachable, catalogue,
+    write_redacted,
 };
 
-use crate::support::{field, journald_encoder, parse_journald, syslog_encoder};
+use crate::support::{field, journald_encoder, parse_journald, parse_syslog, syslog_encoder};
 
 /// A stand-in for a secret type: its owner writes both formats with the
 /// marker, as section 5.2, point 5, asks.
@@ -63,14 +64,83 @@ fn routine_logs_omit_identifiers_from_both_encodings() {
 }
 
 #[test]
-fn no_policy_changes_how_server_text_is_written() {
-    let mut values = Vec::new();
+fn both_policies_yield_the_same_derived_value() {
     for policy in [Policy::Routine, Policy::RevealIdentifiers] {
         let encoded = journald_encoder(policy).encode(&volume_offline()).unwrap();
         let fields = parse_journald(encoded.bytes()).unwrap();
-        values.push(field(&fields, "IRONAFS_F_MESSAGE").unwrap().to_vec());
+        assert_eq!(
+            field(&fields, "IRONAFS_F_MESSAGE"),
+            Some(&b"[server text, length 3]"[..]),
+            "{policy:?}"
+        );
+        let encoded = syslog_encoder(policy).encode(&volume_offline()).unwrap();
+        let (_, pairs) = parse_syslog(std::str::from_utf8(encoded.bytes()).unwrap()).unwrap();
+        let message = pairs.iter().find(|(key, _)| key == "f_message").unwrap();
+        assert_eq!(message.1, "[server text, length 3]", "{policy:?}");
     }
-    assert_eq!(values, [b"x\\x0ay".to_vec(), b"x\\x0ay".to_vec()]);
+}
+
+fn fallback_server_reachable(reference: Option<Reference>) -> Event {
+    let builder = Event::builder(&catalogue::SERVER_REACHABLE, Role::Daemon)
+        .unwrap()
+        .direct_fallback(Unreachable::References)
+        .unwrap();
+    match reference {
+        Some(reference) => builder.with("server", reference).unwrap(),
+        None => builder,
+    }
+    .build()
+    .unwrap()
+}
+
+#[test]
+fn a_fallback_direct_write_omits_the_unreachable_reference_from_both_encodings() {
+    for reference in [None, Some(Reference::from_bytes([0x1f; 32]))] {
+        let event = fallback_server_reachable(reference);
+        for policy in [Policy::Routine, Policy::RevealIdentifiers] {
+            let journald = journald_encoder(policy).encode(&event).unwrap();
+            let fields = parse_journald(journald.bytes()).unwrap();
+            assert_eq!(
+                field(&fields, "MESSAGE"),
+                Some(&b"server [omitted] reachable"[..])
+            );
+            assert_eq!(field(&fields, "IRONAFS_DIRECT"), Some(&b"1"[..]));
+            assert_eq!(field(&fields, "IRONAFS_F_SERVER"), None);
+            assert!(!journald.truncated());
+
+            let syslog = syslog_encoder(policy).encode(&event).unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(syslog.bytes()),
+                "<29>1 - client1 ironafsd 4242 ironafs.diag.101 - event=server.reachable v=1 \
+                 subsystem=server audience=admin direct=1 msg=\"server [omitted] reachable\""
+            );
+        }
+    }
+}
+
+#[test]
+fn a_fallback_without_the_policy_omits_identifiers_under_every_policy() {
+    let event = Event::builder(&catalogue::VOLUME_OFFLINE, Role::Daemon)
+        .unwrap()
+        .direct_fallback(Unreachable::Policy)
+        .unwrap()
+        .with("volume", 1_234_u64)
+        .unwrap()
+        .build()
+        .unwrap();
+    let journald = journald_encoder(Policy::RevealIdentifiers)
+        .encode(&event)
+        .unwrap();
+    let fields = parse_journald(journald.bytes()).unwrap();
+    assert_eq!(field(&fields, "IRONAFS_F_VOLUME"), None);
+    assert_eq!(
+        field(&fields, "MESSAGE"),
+        Some(&b"volume [omitted] offline: -"[..])
+    );
+    let syslog = syslog_encoder(Policy::RevealIdentifiers)
+        .encode(&event)
+        .unwrap();
+    assert!(!syslog.bytes().windows(4).any(|window| window == b"1234"));
 }
 
 #[test]

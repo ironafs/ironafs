@@ -8,7 +8,7 @@ crate	ironafs-cache	none	Holds no decoder of input from outside the process: Sto
 crate	ironafs-cli	none	Prints its version and reads no input.
 crate	ironafs-config	decoders
 crate	ironafs-crypto	none	An interface with no decoder yet.
-crate	ironafs-events	none	Encodes events for log sinks and decodes no input: ServerText::from_wire only caps and keeps server bytes, which are escaped on output.
+crate	ironafs-events	none	Encodes events for log sinks and decodes no input: ServerText::from_wire only counts server bytes and keeps none of them.
 crate	ironafs-fuse	decoders
 crate	ironafs-os	sites
 crate	ironafs-rx	none	The Rpc interface only; the packet codec is not written.

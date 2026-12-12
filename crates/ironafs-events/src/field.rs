@@ -2,16 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Field values: the closed list of types that can become a field, the
-//! refusal of every other type, and server-supplied text, which renders
-//! only escaped (`docs/specs/events.md` §5.2 and §5.3; ADR 0004, O5,
-//! points 1 and 3).
+//! refusal of every other type, and server-supplied text, which keeps no
+//! byte of what arrived (`docs/specs/events.md` §5.2 and §5.3; ADR 0004,
+//! O5, points 1 to 3).
 
 use alloc::string::String;
-use alloc::vec::Vec;
 use core::fmt;
 
 use crate::catalogue::FieldKind;
-use crate::sink::Sink;
+use crate::render::push_decimal;
+use crate::sink::{Count, Sink};
 
 #[cfg(test)]
 mod tests;
@@ -20,12 +20,13 @@ mod tests;
 /// 1).
 pub const REDACTION_MARKER: &str = "[redacted]";
 
-/// What follows server text that was cut (`docs/specs/events.md` §5.3,
+/// What follows a server text value that was left out to fit, or of which
+/// more bytes arrived than were counted (`docs/specs/events.md` §5.3,
 /// point 3).
 pub const TRUNCATION_MARKER: &str = "[truncated]";
 
-/// The most bytes of server text an event keeps (`docs/specs/events.md`
-/// §5.3, point 1).
+/// The most bytes of server text counted (`docs/specs/events.md` §5.3,
+/// point 1).
 pub const SERVER_TEXT_MAX: usize = 256;
 
 /// Writes [`REDACTION_MARKER`]: the whole of a secret type's `Debug` and
@@ -169,80 +170,87 @@ impl Value {
     }
 }
 
-/// Text a server sent, kept to [`SERVER_TEXT_MAX`] bytes and rendered only
-/// escaped (`docs/specs/events.md` §5.3; ADR 0004, O5, point 3). Its
-/// `Debug` shows the escaped form too.
+/// Text a server sent, reduced at once to a fixed value: how many bytes
+/// arrived, counted up to [`SERVER_TEXT_MAX`], and whether more did
+/// (`docs/specs/events.md` §5.3; ADR 0004, O5, points 2 and 3). No byte
+/// of the text is kept, so none can reach an encoding or `Debug` in any
+/// form.
 ///
 /// ```
 /// use ironafs_events::ServerText;
 ///
 /// let text = ServerText::from_wire(b"offline\nPRIORITY=0");
-/// assert_eq!(format!("{text:?}"), r#"ServerText("offline\x0aPRIORITY=0")"#);
+/// assert_eq!(format!("{text:?}"), r#"ServerText("[server text, length 18]")"#);
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct ServerText {
-    bytes: Vec<u8>,
+    length: usize,
     cut: bool,
 }
 
+/// What a server text value renders as, before its length.
+const SERVER_TEXT_PREFIX: &str = "[server text, length ";
+
 impl ServerText {
-    /// Keeps at most [`SERVER_TEXT_MAX`] bytes of `bytes`, as they arrived.
+    /// Counts `bytes`, up to [`SERVER_TEXT_MAX`], and keeps none of them.
     #[must_use]
     pub fn from_wire(bytes: &[u8]) -> Self {
-        let kept = bytes.get(..SERVER_TEXT_MAX).unwrap_or(bytes);
         Self {
-            bytes: kept.to_vec(),
-            cut: kept.len() < bytes.len(),
+            length: bytes.len().min(SERVER_TEXT_MAX),
+            cut: bytes.len() > SERVER_TEXT_MAX,
         }
     }
 
-    /// Whether the text was longer than [`SERVER_TEXT_MAX`] and was cut.
+    /// Whether more than [`SERVER_TEXT_MAX`] bytes arrived.
     #[must_use]
     pub fn was_cut(&self) -> bool {
         self.cut
     }
 
-    /// The length of the whole escaped rendering, without a marker.
-    pub(crate) fn escaped_len(&self) -> usize {
-        self.bytes.iter().map(|&byte| escape(byte).len()).sum()
+    /// The length of the derived value, without a marker.
+    pub(crate) fn rendered_len(&self) -> usize {
+        let mut count = Count::default();
+        self.push_derived(&mut count);
+        count.0
     }
 
-    /// Appends the escaped rendering to `out`: at most `limit` bytes of
-    /// escapes, never splitting one, and [`TRUNCATION_MARKER`] if anything
-    /// was left out here or when the text arrived. Returns whether the
-    /// marker was written.
+    /// Appends the derived value to `out`, whole if it fits in `limit`
+    /// bytes and not at all if it does not, then [`TRUNCATION_MARKER`] if
+    /// it was left out here or more bytes arrived than were counted.
+    /// Returns whether the marker was written.
     pub(crate) fn render(&self, out: &mut impl Sink, limit: Option<usize>) -> bool {
-        let mut written = 0_usize;
-        let mut cut = self.cut;
-        for &byte in &self.bytes {
-            let escaped = escape(byte);
-            let next = written.saturating_add(escaped.len());
-            if limit.is_some_and(|limit| next > limit) {
-                cut = true;
-                break;
-            }
-            escaped.push_to(out);
-            written = next;
+        let fits = limit.is_none_or(|limit| self.rendered_len() <= limit);
+        if fits {
+            self.push_derived(out);
         }
+        let cut = self.cut || !fits;
         if cut {
             out.put(TRUNCATION_MARKER.as_bytes());
         }
         cut
     }
+
+    fn push_derived(&self, out: &mut impl Sink) {
+        out.put(SERVER_TEXT_PREFIX.as_bytes());
+        // A `usize` length always fits in 64 bits on the targets IronAFS
+        // builds for, and it is at most `SERVER_TEXT_MAX` here.
+        push_decimal(out, u64::try_from(self.length).unwrap_or(u64::MAX));
+        out.put(b"]");
+    }
 }
 
 impl fmt::Debug for ServerText {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut escaped = String::new();
-        self.render(&mut escaped, None);
+        let mut derived = String::new();
+        self.render(&mut derived, None);
         formatter
             .debug_tuple("ServerText")
-            .field(&format_args!("\"{escaped}\""))
+            .field(&format_args!("\"{derived}\""))
             .finish()
     }
 }
 
-/// One byte's escape (`docs/specs/events.md` §5.3, point 2): itself, a
+/// One byte's escape (`docs/specs/events.md` §5.3, point 5): itself, a
 /// backslash and itself, or `\x` and two lower-case hex digits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Escape {
@@ -252,14 +260,6 @@ pub(crate) enum Escape {
 }
 
 impl Escape {
-    pub(crate) const fn len(self) -> usize {
-        match self {
-            Self::Plain(_) => 1,
-            Self::Backslashed(_) => 2,
-            Self::Hex(_) => 4,
-        }
-    }
-
     fn push_to(self, out: &mut impl Sink) {
         match self {
             Self::Plain(byte) => out.put(&[byte]),
@@ -278,7 +278,8 @@ pub(crate) const fn escape(byte: u8) -> Escape {
 }
 
 /// Appends `text` escaped, with no limit. Static text is IronAFS's own,
-/// but is escaped the same way so no field ever holds a control byte.
+/// but is escaped so no field ever holds a control byte, a bare `"` or a
+/// bare `\` (`docs/specs/events.md` §5.3, point 5).
 pub(crate) fn push_escaped(out: &mut impl Sink, text: &str) {
     for &byte in text.as_bytes() {
         escape(byte).push_to(out);

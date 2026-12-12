@@ -5,9 +5,10 @@
 //! and the policy (`docs/specs/events.md` §5.4; ADR 0004, O5, point 4, and
 //! O6, points 1 and 5).
 //!
-//! Redaction looks only at the class. Server text is escaped wherever it is
-//! written, under every policy, and no class holds a secret, so no policy
-//! can relax either.
+//! Redaction looks only at the class. Server text is written only as its
+//! derived value, under every policy, and no class holds a secret, so no
+//! policy can relax either. A direct write's fallback omits more
+//! ([`Event::omits`](crate::Event)); it never writes more.
 
 use crate::catalogue::{DataClass, Stream};
 

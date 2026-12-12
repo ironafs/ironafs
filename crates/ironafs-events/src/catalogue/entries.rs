@@ -5,7 +5,8 @@
 //! entry is published yet, so none is frozen (ADR 0004, O2, point 2).
 
 use super::{
-    Audience, DataClass, EventDef, FieldKind, FieldSpec, Roles, Severity, Stream, Subsystem,
+    Audience, Condition, DataClass, EventDef, FieldKind, FieldSpec, Roles, Severity, Stream,
+    Subsystem,
 };
 
 const fn field(name: &'static str, kind: FieldKind, class: DataClass, required: bool) -> FieldSpec {
@@ -50,6 +51,10 @@ const STREAM_NAMES: &[&str] = &["diagnostic", "audit"];
 /// The kinds of audit gap (ADR 0004, O9, point 4).
 const GAP_KINDS: &[&str] = &["known-loss", "uncertain", "possible-loss"];
 
+/// The gap kind with no sequence range: events never admitted before a
+/// crash, of unknown count (ADR 0004, O9, point 4, and O10, point 9).
+const UNSEQUENCED_GAP: &str = "possible-loss";
+
 /// Events lost at a bound, with the reason and how many (ADR 0004, O3,
 /// point 3, and O7, point 3).
 pub static EVENTS_LOST: EventDef = EventDef {
@@ -68,6 +73,7 @@ pub static EVENTS_LOST: EventDef = EventDef {
     meaning: "Events were not delivered to the log because a bound was reached.",
     remedy: "If it repeats, look for the cause of the event volume or the stalled log sink.",
     producers: Roles::ALL,
+    condition: None,
 };
 
 /// Events a subsystem's rate limit refused, summarised (ADR 0004, O7,
@@ -88,10 +94,12 @@ pub static EVENTS_SUPPRESSED: EventDef = EventDef {
     meaning: "A subsystem emitted more events than its limit allows; these were counted and not logged.",
     remedy: "Look at the subsystem's first events before the suppression for the cause.",
     producers: Roles::ALL,
+    condition: None,
 };
 
 /// "Event dropped: over the size limit" (ADR 0005, point 1.7). Its fields
-/// name the dropped event.
+/// name the dropped event: its stream, its id and, for an audit event, the
+/// sequence it was assigned, so each lost audit occurrence is named.
 pub static EVENTS_OVER_SIZE: EventDef = EventDef {
     stream: Stream::Diagnostic,
     id: 3,
@@ -103,11 +111,17 @@ pub static EVENTS_OVER_SIZE: EventDef = EventDef {
     fields: &[
         choice("stream", STREAM_NAMES),
         field("event", FieldKind::Unsigned, DataClass::Public, true),
+        field("sequence", FieldKind::Unsigned, DataClass::Public, true),
     ],
-    template: "event dropped: over the size limit ({stream} event {event})",
+    template: "event dropped: over the size limit ({stream} event {event}, sequence {sequence})",
     meaning: "An event's identity and required fields did not fit the log sink's size limit, so it was not delivered.",
-    remedy: "Report it: the event's definition needs a smaller encoding.",
+    remedy: "Report it: the event's definition needs a smaller encoding. For an audit event, treat its sequence as missing from the audit record.",
     producers: Roles::ALL,
+    condition: Some(Condition {
+        selector: "stream",
+        unset_with: "diagnostic",
+        fields: &["sequence"],
+    }),
 };
 
 /// A server stopped answering. Logged once per state change (ADR 0004, O7,
@@ -130,6 +144,7 @@ pub static SERVER_UNREACHABLE: EventDef = EventDef {
     meaning: "A server stopped answering; requests to it fail over or wait.",
     remedy: "Check the server and the network path to it.",
     producers: Roles::DAEMON,
+    condition: None,
 };
 
 /// A server answers again (ADR 0004, O7, point 1).
@@ -151,9 +166,11 @@ pub static SERVER_REACHABLE: EventDef = EventDef {
     meaning: "A server that was unreachable answers again.",
     remedy: "None.",
     producers: Roles::DAEMON,
+    condition: None,
 };
 
-/// A volume is offline, with the server's own message.
+/// A volume is offline. The server's message appears only as its derived
+/// value (`docs/specs/events.md` §5.3).
 pub static VOLUME_OFFLINE: EventDef = EventDef {
     stream: Stream::Diagnostic,
     id: 200,
@@ -173,12 +190,15 @@ pub static VOLUME_OFFLINE: EventDef = EventDef {
     ],
     template: "volume {volume} offline: {message}",
     meaning: "A file server reports a volume offline; reads of it fail until it returns.",
-    remedy: "Ask the cell's administrators; the server's message may say why.",
+    remedy: "Ask the cell's administrators why the volume is offline.",
     producers: Roles::DAEMON,
+    condition: None,
 };
 
 /// Audit events lost or of uncertain outcome, by sequence range (ADR 0004,
-/// O9, point 4). `kind` is `known-loss`, `uncertain` or `possible-loss`.
+/// O9, point 4). `kind` is `known-loss` or `uncertain`, with the range
+/// `first` to `last`, `first <= last`; or `possible-loss`, with no range:
+/// events never admitted, of unknown count (O10, point 9).
 pub static AUDIT_GAP: EventDef = EventDef {
     stream: Stream::Audit,
     id: 1,
@@ -193,9 +213,14 @@ pub static AUDIT_GAP: EventDef = EventDef {
         choice("kind", GAP_KINDS),
     ],
     template: "audit events {first} to {last}: {kind}",
-    meaning: "Audit events in this sequence range were lost, or may have been.",
+    meaning: "Audit events in this sequence range were lost, or may have been; with possible-loss and no range, events never admitted before a crash may have been lost, in unknown number.",
     remedy: "Treat the range as missing from the audit record, and look for the stalled or failed sink.",
     producers: Roles::DAEMON,
+    condition: Some(Condition {
+        selector: "kind",
+        unset_with: UNSEQUENCED_GAP,
+        fields: &["first", "last"],
+    }),
 };
 
 /// Every entry of the catalogue.

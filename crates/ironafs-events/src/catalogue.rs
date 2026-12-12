@@ -249,7 +249,8 @@ pub enum DataClass {
     /// Paths, file names, native file ids and volume numbers: omitted from
     /// routine logs (ADR 0004, O6, point 1).
     Identifier,
-    /// Text a server sent: always escaped (ADR 0004, O5, point 3).
+    /// Text a server sent: written only as its derived value (ADR 0004,
+    /// O5, point 3).
     ServerText,
     /// An opaque reference (ADR 0004, O6, point 2).
     Reference,
@@ -336,6 +337,18 @@ impl FieldSpec {
     }
 }
 
+/// A rule on fields that are set together (`docs/specs/events.md` §5.1,
+/// point 10): when the static field `selector` holds `unset_with`, none of
+/// `fields` is set; with any other choice every one is, and their values
+/// never decrease in the order listed. The fields are required, so fitting
+/// never drops one (§5.10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Condition {
+    pub(crate) selector: &'static str,
+    pub(crate) unset_with: &'static str,
+    pub(crate) fields: &'static [&'static str],
+}
+
 /// One catalogue entry (ADR 0004, O1, point 2).
 ///
 /// Only the catalogue defines events: no other crate can build an
@@ -358,6 +371,7 @@ impl FieldSpec {
 ///     meaning: "",
 ///     remedy: "",
 ///     producers: Roles::ALL,
+///     condition: None,
 /// };
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,6 +388,7 @@ pub struct EventDef {
     pub(crate) meaning: &'static str,
     pub(crate) remedy: &'static str,
     pub(crate) producers: Roles,
+    pub(crate) condition: Option<Condition>,
 }
 
 impl EventDef {

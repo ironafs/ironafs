@@ -1,15 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Server-supplied text reaches an encoding only escaped
-//! (`docs/specs/events.md` §5.3; ADR 0004, O5, point 3).
+//! Server-supplied text reaches no encoding and no `Debug` in any form:
+//! only its derived value does (`docs/specs/events.md` §5.3; ADR 0004, O5,
+//! points 2 and 3, and O6, point 1).
 
 use ironafs_events::{Event, Policy, Role, SERVER_TEXT_MAX, ServerText, catalogue};
 use ironafs_test_support::{Property, Source};
 
 use crate::support::{
-    escape, field, journald_encoder, parse_journald, parse_journald_forms, syslog_encoder,
+    field, journald_encoder, parse_journald, parse_journald_forms, syslog_encoder,
 };
+
+/// The shortest printable run of server text the checks look for. A
+/// shorter run can coincide with IronAFS's own text (the template's words,
+/// the digits of a length), so it says nothing about where it came from;
+/// that every output is the same for any text of one length covers it.
+const RUN_MIN: usize = 8;
 
 fn volume_offline(bytes: &[u8]) -> Event {
     Event::builder(&catalogue::VOLUME_OFFLINE, Role::Daemon)
@@ -22,13 +29,110 @@ fn volume_offline(bytes: &[u8]) -> Event {
         .unwrap()
 }
 
+/// Every text a server text value can reach: both encodings under both
+/// policies, with the journald message and field values separately, and
+/// the `Debug` of the value and of the event. Every one is printable ASCII.
+fn outputs(bytes: &[u8]) -> Vec<String> {
+    let event = volume_offline(bytes);
+    let mut outputs = vec![
+        format!("{:?}", ServerText::from_wire(bytes)),
+        format!("{event:?}"),
+    ];
+    for policy in [Policy::Routine, Policy::RevealIdentifiers] {
+        let journald = journald_encoder(policy).encode(&event).unwrap();
+        for (_, value) in parse_journald(journald.bytes()).unwrap() {
+            outputs.push(String::from_utf8(value).unwrap());
+        }
+        outputs.push(String::from_utf8(journald.into_bytes()).unwrap());
+        let syslog = syslog_encoder(policy).encode(&event).unwrap();
+        outputs.push(String::from_utf8(syslog.into_bytes()).unwrap());
+    }
+    outputs
+}
+
+/// The first printable run of `input`, at least [`RUN_MIN`] bytes long,
+/// that `output` holds.
+fn surviving_run(input: &[u8], output: &[u8]) -> Option<String> {
+    input
+        .split(|byte| !(0x20..=0x7e).contains(byte))
+        .flat_map(|run| run.windows(RUN_MIN))
+        .find(|window| {
+            output
+                .windows(RUN_MIN)
+                .any(|candidate| candidate == *window)
+        })
+        .map(|window| String::from_utf8_lossy(window).into_owned())
+}
+
+#[track_caller]
+fn assert_no_run_survives(input: &[u8]) {
+    for output in outputs(input) {
+        assert_eq!(
+            surviving_run(input, output.as_bytes()),
+            None,
+            "in {output:?}"
+        );
+    }
+}
+
+#[test]
+fn a_planted_pass_through_is_found() {
+    let input = b"token=s3cr3t /vicepa/u";
+    let mut output = b"MESSAGE=volume 1 offline: ".to_vec();
+    output.extend_from_slice(input);
+    assert_eq!(
+        surviving_run(input, &output),
+        Some(String::from("token=s3"))
+    );
+    // An escaped copy keeps its printable runs, so it is found too.
+    assert_eq!(
+        surviving_run(b"a\n/vicepa/u", b"msg=\"a\\x0a/vicepa/u\""),
+        Some(String::from("/vicepa/"))
+    );
+}
+
+#[test]
+fn credential_and_path_text_reaches_no_output() {
+    for input in [
+        &b"token=s3cr3t-value /vicepa/u"[..],
+        b"/afs/example.com/user/alice/private notes.txt",
+        b"krb5 ticket AAAAAAAAAAAAAAAA\nsession 0123456789",
+        b"\"quoted\" \\backslashed\\ text",
+    ] {
+        assert_no_run_survives(input);
+    }
+}
+
+#[test]
+fn no_printable_run_of_server_text_reaches_any_output() {
+    Property::new("no printable run of server text reaches an output").check(
+        |source: &mut Source| {
+            if source.bool() {
+                source.vec_of(0..=SERVER_TEXT_MAX + 20, |source| {
+                    u8::try_from(source.u64_in(0x20..=0x7e)).unwrap()
+                })
+            } else {
+                source.bytes(0..=SERVER_TEXT_MAX + 20)
+            }
+        },
+        |bytes| assert_no_run_survives(bytes),
+    );
+}
+
+#[test]
+fn the_outputs_depend_on_server_text_only_through_its_length() {
+    Property::new("server text of one length gives one output").check(
+        |source: &mut Source| source.bytes(0..=SERVER_TEXT_MAX + 20),
+        |bytes| assert_eq!(outputs(bytes), outputs(&vec![0; bytes.len()])),
+    );
+}
+
 #[test]
 fn a_newline_in_server_text_cannot_add_a_journal_field() {
     let event = volume_offline(b"x\nPRIORITY=0\n_PID=1\nMESSAGE_ID=0");
     let encoded = journald_encoder(Policy::Routine).encode(&event).unwrap();
-    // Escaped text holds no newline, so every field takes the simple form:
-    // the length-prefixed form would frame a raw newline safely and hide a
-    // missing escape.
+    // No value holds a newline, so every field takes the simple form: the
+    // length-prefixed form would frame a raw newline safely and hide it.
     for (name, _, length_prefixed) in parse_journald_forms(encoded.bytes()).unwrap() {
         assert!(!length_prefixed, "{name} took the length-prefixed form");
     }
@@ -41,55 +145,6 @@ fn a_newline_in_server_text_cannot_add_a_journal_field() {
     );
     assert_eq!(
         field(&fields, "IRONAFS_F_MESSAGE"),
-        Some(&b"x\\x0aPRIORITY=0\\x0a_PID=1\\x0aMESSAGE_ID=0"[..])
-    );
-}
-
-#[test]
-fn server_text_never_reaches_the_output_raw() {
-    Property::new("server text is written only escaped").check(
-        |source: &mut Source| source.bytes(0..=SERVER_TEXT_MAX),
-        |bytes| {
-            let event = volume_offline(bytes);
-            let expected = escape(bytes);
-
-            let journald = journald_encoder(Policy::Routine).encode(&event).unwrap();
-            let fields = parse_journald(journald.bytes()).unwrap();
-            assert_eq!(
-                field(&fields, "IRONAFS_F_MESSAGE"),
-                Some(expected.as_bytes())
-            );
-            for (name, value) in &fields {
-                assert!(
-                    value.iter().all(|byte| (0x20..=0x7e).contains(byte)),
-                    "{name}"
-                );
-            }
-
-            // The syslog cap may cut the text: what is written is a prefix
-            // of the escaped form, then the marker.
-            let syslog = syslog_encoder(Policy::Routine).encode(&event).unwrap();
-            assert!(
-                syslog
-                    .bytes()
-                    .iter()
-                    .all(|byte| (0x20..=0x7e).contains(byte))
-            );
-            let text = String::from_utf8(syslog.bytes().to_vec()).unwrap();
-            let after = text.split_once(" f_message=\"").unwrap().1;
-            let written = after.split_once("\" msg=\"").unwrap().0;
-            let kept = written
-                .strip_suffix(ironafs_events::TRUNCATION_MARKER)
-                .unwrap_or(written);
-            assert!(
-                expected.starts_with(kept),
-                "{written:?} is not a prefix of {expected:?}"
-            );
-            let mut whole_escapes = (0..=bytes.len()).map(|count| escape(&bytes[..count]));
-            assert!(
-                whole_escapes.any(|prefix| prefix == kept),
-                "{written:?} splits an escape"
-            );
-        },
+        Some(&b"[server text, length 32]"[..])
     );
 }

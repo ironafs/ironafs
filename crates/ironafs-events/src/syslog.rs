@@ -15,7 +15,7 @@ use core::fmt;
 
 use crate::catalogue::Stream;
 use crate::event::Event;
-use crate::fit::{EncodeError, Encoded, fit};
+use crate::fit::{CapError, EncodeError, Encoded, fit, qualify};
 use crate::redaction::Policy;
 use crate::render::{Limits, is_text, push_decimal, write_message, write_value, written_fields};
 use crate::sink::Sink;
@@ -163,11 +163,21 @@ impl SyslogEncoder {
     }
 
     /// The same encoder with a lower cap. A cap above
-    /// [`SYSLOG_FALLBACK_MAX`] is lowered to it.
-    #[must_use]
-    pub fn with_cap(mut self, cap: usize) -> Self {
+    /// [`SYSLOG_FALLBACK_MAX`] is lowered to it. The cap is qualified first: it
+    /// must carry the largest `events.over_size` and the largest one-range
+    /// `audit.gap` as this encoder writes them, so a refused event's
+    /// replacement and an audit gap always fit (ADR 0005, point 1.7).
+    ///
+    /// # Errors
+    ///
+    /// [`CapError::Unusable`] if the cap cannot carry them: a sink with
+    /// this cap is not to be used.
+    pub fn with_cap(mut self, cap: usize) -> Result<Self, CapError> {
         self.cap = cap.min(SYSLOG_FALLBACK_MAX);
-        self
+        qualify(self.cap, &|sink, event| {
+            self.write(sink, event, Limits::NONE, false);
+        })?;
+        Ok(self)
     }
 
     /// Encodes `event`, fitted to the cap.
@@ -183,9 +193,10 @@ impl SyslogEncoder {
     }
 
     /// Writes the header, then IronAFS's pairs, then the message last, in
-    /// quotes. Every value that can hold server text is escaped and quoted,
-    /// and escaping leaves no bare `"`, so server text cannot end its value
-    /// or imitate a pair (`docs/specs/events.md` §5.9, point 6).
+    /// quotes. Every text value is quoted, server text is only its derived
+    /// value, and escaping leaves no bare `"` in static text, so no value
+    /// can end early or imitate a pair (`docs/specs/events.md` §5.9, point
+    /// 6).
     fn write(&self, out: &mut dyn Sink, event: &Event, limits: Limits, truncated: bool) {
         let mut out = out;
         let def = event.def();

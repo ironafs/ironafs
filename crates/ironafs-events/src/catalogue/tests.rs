@@ -205,3 +205,30 @@ fn the_summary_events_choices_are_the_names_the_code_writes() {
         assert!(streams.contains(&stream.name()), "{stream:?}");
     }
 }
+
+#[test]
+fn every_condition_names_a_choice_and_required_unsigned_fields() {
+    for def in ALL {
+        let Some(condition) = def.condition else {
+            continue;
+        };
+        let selector = &def.fields[def.field_index(condition.selector).unwrap()];
+        assert_eq!(selector.kind, FieldKind::Static, "{}", def.name);
+        assert!(
+            selector.choices.contains(&condition.unset_with),
+            "{}: {} is not a choice",
+            def.name,
+            condition.unset_with
+        );
+        assert!(!condition.fields.is_empty(), "{}", def.name);
+        for name in condition.fields {
+            let index = def
+                .field_index(name)
+                .unwrap_or_else(|| panic!("{}: no field {name}", def.name));
+            let field = &def.fields[index];
+            assert_eq!(field.kind, FieldKind::Unsigned, "{}.{name}", def.name);
+            assert!(field.required, "{}.{name} is optional", def.name);
+            assert_ne!(*name, condition.selector, "{}", def.name);
+        }
+    }
+}

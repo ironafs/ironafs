@@ -6,9 +6,9 @@
 
 use alloc::string::ToString;
 
-use super::{Event, EventError};
-use crate::catalogue::{self, Role, Stream};
-use crate::field::{ServerText, Value};
+use super::{Dropped, Event, EventError, Unreachable};
+use crate::catalogue::{self, DataClass, Role};
+use crate::field::{Reference, ServerText, Value};
 
 #[test]
 fn builder_refuses_a_role_the_definition_does_not_list() {
@@ -134,10 +134,220 @@ fn build_accepts_a_missing_optional_field() {
 
 #[test]
 fn over_size_names_the_dropped_event() {
-    let event = Event::over_size(Stream::Audit, 1, Role::Daemon).unwrap();
+    let event = Event::over_size(Dropped::Diagnostic { id: 200 }, Role::Daemon).unwrap();
     assert_eq!(event.def().name, "events.over_size");
+    assert_eq!(event.value(0), Some(&Value::Static("diagnostic")));
+    assert_eq!(event.value(1), Some(&Value::Unsigned(200)));
+    assert_eq!(event.value(2), None);
+}
+
+#[test]
+fn over_size_names_an_audit_event_with_its_sequence() {
+    let event = Event::over_size(
+        Dropped::Audit {
+            id: 1,
+            sequence: 42,
+        },
+        Role::Daemon,
+    )
+    .unwrap();
     assert_eq!(event.value(0), Some(&Value::Static("audit")));
     assert_eq!(event.value(1), Some(&Value::Unsigned(1)));
+    assert_eq!(event.value(2), Some(&Value::Unsigned(42)));
+}
+
+#[test]
+fn over_size_of_an_audit_event_requires_its_sequence() {
+    let result = Event::builder(&catalogue::EVENTS_OVER_SIZE, Role::Daemon)
+        .unwrap()
+        .with("stream", "audit")
+        .unwrap()
+        .with("event", 1_u16)
+        .unwrap()
+        .build();
+    assert_eq!(
+        result.err(),
+        Some(EventError::MissingField {
+            event: "events.over_size",
+            field: "sequence"
+        })
+    );
+}
+
+#[test]
+fn over_size_of_a_diagnostic_event_refuses_a_sequence() {
+    let result = Event::builder(&catalogue::EVENTS_OVER_SIZE, Role::Daemon)
+        .unwrap()
+        .with("stream", "diagnostic")
+        .unwrap()
+        .with("event", 1_u16)
+        .unwrap()
+        .with("sequence", 5_u64)
+        .unwrap()
+        .build();
+    assert_eq!(
+        result.err(),
+        Some(EventError::FieldNotAllowed {
+            event: "events.over_size",
+            field: "sequence"
+        })
+    );
+}
+
+fn gap(first: Option<u64>, last: Option<u64>, kind: &'static str) -> Result<Event, EventError> {
+    let mut builder = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)?.with("kind", kind)?;
+    if let Some(first) = first {
+        builder = builder.with("first", first)?;
+    }
+    if let Some(last) = last {
+        builder = builder.with("last", last)?;
+    }
+    builder.build()
+}
+
+#[test]
+fn audit_gap_refuses_a_reversed_range() {
+    for kind in ["known-loss", "uncertain"] {
+        assert_eq!(
+            gap(Some(9), Some(5), kind).err(),
+            Some(EventError::ReversedRange { event: "audit.gap" }),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn audit_gap_accepts_a_range_of_one_and_of_many() {
+    assert!(gap(Some(5), Some(5), "known-loss").is_ok());
+    assert!(gap(Some(5), Some(u64::MAX), "uncertain").is_ok());
+}
+
+#[test]
+fn a_sequenced_gap_requires_both_ends() {
+    assert_eq!(
+        gap(Some(5), None, "known-loss").err(),
+        Some(EventError::MissingField {
+            event: "audit.gap",
+            field: "last"
+        })
+    );
+    assert_eq!(
+        gap(None, Some(5), "uncertain").err(),
+        Some(EventError::MissingField {
+            event: "audit.gap",
+            field: "first"
+        })
+    );
+}
+
+#[test]
+fn a_possible_loss_gap_has_no_range() {
+    let event = gap(None, None, "possible-loss").unwrap();
+    assert_eq!(event.value(0), None);
+    assert_eq!(event.value(1), None);
+    assert_eq!(event.value(2), Some(&Value::Static("possible-loss")));
+}
+
+#[test]
+fn a_possible_loss_gap_refuses_a_range() {
+    assert_eq!(
+        gap(Some(1), Some(2), "possible-loss").err(),
+        Some(EventError::FieldNotAllowed {
+            event: "audit.gap",
+            field: "first"
+        })
+    );
+    assert_eq!(
+        gap(None, Some(2), "possible-loss").err(),
+        Some(EventError::FieldNotAllowed {
+            event: "audit.gap",
+            field: "last"
+        })
+    );
+}
+
+#[test]
+fn a_fallback_direct_write_may_leave_an_unreachable_field_unset() {
+    for unreachable in [Unreachable::References, Unreachable::Both] {
+        let event = Event::builder(&catalogue::SERVER_REACHABLE, Role::Daemon)
+            .unwrap()
+            .direct_fallback(unreachable)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(event.is_direct());
+        assert!(event.omits(DataClass::Reference));
+    }
+    let event = Event::builder(&catalogue::VOLUME_OFFLINE, Role::Daemon)
+        .unwrap()
+        .direct_fallback(Unreachable::Policy)
+        .unwrap()
+        .build()
+        .unwrap();
+    assert!(event.omits(DataClass::Identifier));
+}
+
+#[test]
+fn a_fallback_still_requires_the_fields_it_can_reach() {
+    let result = Event::builder(&catalogue::SERVER_REACHABLE, Role::Daemon)
+        .unwrap()
+        .direct_fallback(Unreachable::Policy)
+        .unwrap()
+        .build();
+    assert_eq!(
+        result.err(),
+        Some(EventError::MissingField {
+            event: "server.reachable",
+            field: "server"
+        })
+    );
+}
+
+#[test]
+fn ordinary_and_plain_direct_writes_still_require_every_required_field() {
+    let ordinary = Event::builder(&catalogue::SERVER_REACHABLE, Role::Daemon).unwrap();
+    let direct = ordinary.clone().direct().unwrap();
+    for builder in [ordinary, direct] {
+        assert_eq!(
+            builder.build().err(),
+            Some(EventError::MissingField {
+                event: "server.reachable",
+                field: "server"
+            })
+        );
+    }
+}
+
+#[test]
+fn a_fallback_omits_only_the_class_it_cannot_reach() {
+    let event = |unreachable| {
+        Event::builder(&catalogue::SERVER_REACHABLE, Role::Daemon)
+            .unwrap()
+            .direct_fallback(unreachable)
+            .unwrap()
+            .with("server", Reference::from_bytes([1; 32]))
+            .unwrap()
+            .build()
+            .unwrap()
+    };
+    let policy = event(Unreachable::Policy);
+    assert!(policy.omits(DataClass::Identifier));
+    assert!(!policy.omits(DataClass::Reference));
+    let references = event(Unreachable::References);
+    assert!(!references.omits(DataClass::Identifier));
+    assert!(references.omits(DataClass::Reference));
+    for class in [DataClass::Public, DataClass::ServerText] {
+        assert!(!event(Unreachable::Both).omits(class), "{class:?}");
+    }
+}
+
+#[test]
+fn direct_fallback_of_audit_is_refused() {
+    let builder = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon).unwrap();
+    assert_eq!(
+        builder.direct_fallback(Unreachable::Both).err(),
+        Some(EventError::DirectAudit { event: "audit.gap" })
+    );
 }
 
 #[test]

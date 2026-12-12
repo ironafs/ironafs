@@ -2,10 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Shared helpers: a journald native-protocol reader written from
-//! `docs/specs/events.md` §5.8, point 1, an escape written from §5.3, point
-//! 2, independently of the crate's, and a generator of arbitrary events.
-
-use std::fmt::Write as _;
+//! `docs/specs/events.md` §5.8, point 1, the golden `volume.offline` both
+//! encodings' vectors use, and a generator of arbitrary events.
 
 use ironafs_events::journald::JournaldEncoder;
 use ironafs_events::syslog::{AppName, Origin, SyslogEncoder};
@@ -82,18 +80,17 @@ pub(crate) fn is_journald_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-/// `docs/specs/events.md` §5.3, point 2, written again for the tests.
-pub(crate) fn escape(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    for &byte in bytes {
-        match byte {
-            b'\\' => out.push_str("\\\\"),
-            b'"' => out.push_str("\\\""),
-            0x20..=0x7e => out.push(char::from(byte)),
-            _ => write!(out, "\\x{byte:02x}").unwrap(),
-        }
-    }
-    out
+/// The `volume.offline` of the golden vectors (`docs/specs/events.md`
+/// §10.1): a server message holding a newline and a non-ASCII character.
+pub(crate) fn golden_volume_offline() -> Event {
+    Event::builder(&catalogue::VOLUME_OFFLINE, Role::Daemon)
+        .unwrap()
+        .with("volume", 536_870_915_u64)
+        .unwrap()
+        .with("message", ServerText::from_wire(b"down\n\xc3\xa9"))
+        .unwrap()
+        .build()
+        .unwrap()
 }
 
 pub(crate) fn journald_encoder(policy: Policy) -> JournaldEncoder {
@@ -106,19 +103,46 @@ pub(crate) fn syslog_encoder(policy: Policy) -> SyslogEncoder {
 }
 
 /// An arbitrary event of any definition, with arbitrary values, some
-/// optional fields left out.
+/// optional fields left out. The fields `docs/specs/events.md` §5.1,
+/// point 10, links follow its rule: an `audit.gap` range in order, or none
+/// for `possible-loss`; an `events.over_size` sequence for an audit event
+/// only.
 pub(crate) fn arbitrary_event(source: &mut Source) -> Event {
     let def = *source.pick(catalogue::ALL);
+    let choices: Vec<&'static str> = def
+        .fields()
+        .iter()
+        .map(|spec| match spec.kind() {
+            FieldKind::Static => *source.pick(spec.choices()),
+            _ => "",
+        })
+        .collect();
+    let choice = |name: &str| {
+        def.fields()
+            .iter()
+            .position(|spec| spec.name() == name)
+            .map(|index| choices[index])
+    };
+    let unset: &[&str] = match (def.name(), choice("kind"), choice("stream")) {
+        ("audit.gap", Some("possible-loss"), _) => &["first", "last"],
+        ("events.over_size", _, Some("diagnostic")) => &["sequence"],
+        _ => &[],
+    };
+    let mut range = [source.u64(), source.u64()];
+    range.sort_unstable();
     let mut builder = Event::builder(def, Role::Daemon).unwrap();
-    for spec in def.fields() {
-        if !spec.required() && source.bool() {
+    for (index, spec) in def.fields().iter().enumerate() {
+        if unset.contains(&spec.name()) || (!spec.required() && source.bool()) {
             continue;
         }
         builder = match spec.kind() {
+            FieldKind::Unsigned if def.name() == "audit.gap" => {
+                builder.with(spec.name(), range[usize::from(spec.name() == "last")])
+            }
             FieldKind::Unsigned => builder.with(spec.name(), source.u64()),
             FieldKind::Signed => builder.with(spec.name(), source.i64()),
             FieldKind::Bool => builder.with(spec.name(), source.bool()),
-            FieldKind::Static => builder.with(spec.name(), *source.pick(spec.choices())),
+            FieldKind::Static => builder.with(spec.name(), choices[index]),
             FieldKind::ServerText => {
                 builder.with(spec.name(), ServerText::from_wire(&source.bytes(0..=300)))
             }

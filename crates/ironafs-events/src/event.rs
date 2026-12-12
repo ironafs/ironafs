@@ -1,14 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Building an event: the producer-role check, the direct-write flag, and
-//! field values checked against their definition (`docs/specs/events.md`
-//! §5.5; ADR 0004, O3, point 2, O4, points 2 and 5, and O9, point 2).
+//! Building an event: the producer-role check, the direct-write flag and
+//! its fallback omissions, and field values checked against their
+//! definition (`docs/specs/events.md` §5.5; ADR 0004, O3, point 2, O4,
+//! points 2, 4 and 5, and O9, point 2).
 
 use core::error::Error;
 use core::fmt;
 
-use crate::catalogue::{self, EventDef, MAX_FIELDS, Role, Stream};
+use crate::catalogue::{self, DataClass, EventDef, MAX_FIELDS, Role, Stream};
 use crate::field::{FieldSource, Value};
 
 #[cfg(test)]
@@ -64,6 +65,20 @@ pub enum EventError {
         /// The field's name.
         field: &'static str,
     },
+    /// A field that the choice of another field leaves unset has a value
+    /// (`docs/specs/events.md` §5.1, point 10).
+    FieldNotAllowed {
+        /// The event's name.
+        event: &'static str,
+        /// The field's name.
+        field: &'static str,
+    },
+    /// A range whose values decrease: `audit.gap`'s `first` above its
+    /// `last` (`docs/specs/events.md` §5.1, point 10).
+    ReversedRange {
+        /// The event's name.
+        event: &'static str,
+    },
 }
 
 impl fmt::Display for EventError {
@@ -96,11 +111,51 @@ impl fmt::Display for EventError {
                     "required field {field} of event {event} is missing"
                 )
             }
+            Self::FieldNotAllowed { event, field } => {
+                write!(
+                    formatter,
+                    "field {field} of event {event} is not set with that choice"
+                )
+            }
+            Self::ReversedRange { event } => {
+                write!(formatter, "the range of event {event} is reversed")
+            }
         }
     }
 }
 
 impl Error for EventError {}
+
+/// The event an encoder refused, as its replacement names it (ADR 0005,
+/// point 1.7). An audit event is named with the sequence it was assigned,
+/// so each lost occurrence is told apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dropped {
+    /// A diagnostic event.
+    Diagnostic {
+        /// Its id.
+        id: u16,
+    },
+    /// An audit event.
+    Audit {
+        /// Its id.
+        id: u16,
+        /// The audit sequence it was assigned.
+        sequence: u64,
+    },
+}
+
+/// What a direct writer cannot reach, and so omits (ADR 0004, O4, point
+/// 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreachable {
+    /// The daemon's redaction policy: every identifier is omitted.
+    Policy,
+    /// The daemon's reference service: every reference is omitted.
+    References,
+    /// Both: every identifier and every reference is omitted.
+    Both,
+}
 
 /// An event under construction: a definition, the role emitting it, and
 /// field values checked one by one. Its `Debug` shows no value.
@@ -127,6 +182,7 @@ impl fmt::Debug for EventBuilder {
 pub struct Event {
     def: &'static EventDef,
     direct: bool,
+    fallback: Option<Unreachable>,
     values: [Option<Value>; MAX_FIELDS],
 }
 
@@ -186,6 +242,7 @@ impl Event {
             event: Self {
                 def,
                 direct: false,
+                fallback: None,
                 values: Default::default(),
             },
         })
@@ -194,17 +251,33 @@ impl Event {
     /// The "event dropped: over the size limit" event that replaces an
     /// event an encoder refused with
     /// [`EncodeError::OverSizeLimit`](crate::EncodeError::OverSizeLimit)
-    /// (ADR 0005, point 1.7).
+    /// (ADR 0005, point 1.7). The caller names a refused audit event with
+    /// the sequence it assigned.
+    ///
+    /// ```
+    /// use ironafs_events::{Dropped, Event, Role};
+    ///
+    /// let replacement = Event::over_size(Dropped::Audit { id: 1, sequence: 42 }, Role::Daemon)?;
+    /// assert_eq!(replacement.def().name(), "events.over_size");
+    /// # Ok::<(), ironafs_events::EventError>(())
+    /// ```
     ///
     /// # Errors
     ///
     /// None for any role: every role may emit it. The result type is the
     /// builder's.
-    pub fn over_size(stream: Stream, id: u16, role: Role) -> Result<Self, EventError> {
-        Self::builder(&catalogue::EVENTS_OVER_SIZE, role)?
-            .with("stream", stream.name())?
-            .with("event", id)?
-            .build()
+    pub fn over_size(dropped: Dropped, role: Role) -> Result<Self, EventError> {
+        let builder = Self::builder(&catalogue::EVENTS_OVER_SIZE, role)?;
+        match dropped {
+            Dropped::Diagnostic { id } => builder
+                .with("stream", Stream::Diagnostic.name())?
+                .with("event", id)?,
+            Dropped::Audit { id, sequence } => builder
+                .with("stream", Stream::Audit.name())?
+                .with("event", id)?
+                .with("sequence", sequence)?,
+        }
+        .build()
     }
 
     /// The event's definition.
@@ -223,6 +296,28 @@ impl Event {
     pub(crate) fn value(&self, index: usize) -> Option<&Value> {
         self.values.get(index).and_then(Option::as_ref)
     }
+
+    /// The value of the field called `name`, if set.
+    fn value_of(&self, name: &str) -> Option<&Value> {
+        self.def
+            .field_index(name)
+            .and_then(|index| self.value(index))
+    }
+
+    /// Whether a direct write's fallback omits every field of `class`
+    /// (ADR 0004, O4, point 4), whatever the policy and whether it is set.
+    pub(crate) fn omits(&self, class: DataClass) -> bool {
+        matches!(
+            (self.fallback, class),
+            (
+                Some(Unreachable::Policy | Unreachable::Both),
+                DataClass::Identifier
+            ) | (
+                Some(Unreachable::References | Unreachable::Both),
+                DataClass::Reference
+            )
+        )
+    }
 }
 
 impl EventBuilder {
@@ -240,6 +335,32 @@ impl EventBuilder {
         }
         self.event.direct = true;
         Ok(self)
+    }
+
+    /// Marks the event as a direct write by a writer that cannot reach the
+    /// daemon's redaction policy, its reference service, or both. Every
+    /// field of the class it cannot reach is omitted from both encodings
+    /// under every policy, and a required one may be left unset (ADR 0004,
+    /// O4, point 4).
+    ///
+    /// ```
+    /// use ironafs_events::{Event, Role, Unreachable, catalogue};
+    ///
+    /// let event = Event::builder(&catalogue::SERVER_REACHABLE, Role::Daemon)?
+    ///     .direct_fallback(Unreachable::References)?
+    ///     .build()?;
+    /// assert!(event.is_direct());
+    /// # Ok::<(), ironafs_events::EventError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`EventError::DirectAudit`] for an audit event, as
+    /// [`direct`](Self::direct).
+    pub fn direct_fallback(self, unreachable: Unreachable) -> Result<Self, EventError> {
+        let mut builder = self.direct()?;
+        builder.event.fallback = Some(unreachable);
+        Ok(builder)
     }
 
     /// Sets the field called `name`.
@@ -284,17 +405,46 @@ impl EventBuilder {
     ///
     /// # Errors
     ///
-    /// [`EventError::MissingField`] if a required field has no value.
+    /// [`EventError::MissingField`] if a required field has no value, unless
+    /// a direct write's fallback omits it or the definition's condition
+    /// leaves it unset; [`EventError::FieldNotAllowed`] if that condition
+    /// leaves a set field unset; [`EventError::ReversedRange`] if the
+    /// condition's values decrease (`docs/specs/events.md` §5.1, point 10).
     pub fn build(self) -> Result<Event, EventError> {
-        let def = self.event.def;
+        let event = self.event;
+        let def = event.def;
+        let unset = def.condition.filter(|condition| {
+            event.value_of(condition.selector) == Some(&Value::Static(condition.unset_with))
+        });
         for (index, spec) in def.fields.iter().enumerate() {
-            if spec.required && self.event.value(index).is_none() {
+            let value = event.value(index);
+            if unset.is_some_and(|condition| condition.fields.contains(&spec.name)) {
+                if value.is_some() {
+                    return Err(EventError::FieldNotAllowed {
+                        event: def.name,
+                        field: spec.name,
+                    });
+                }
+            } else if spec.required && value.is_none() && !event.omits(spec.class) {
                 return Err(EventError::MissingField {
                     event: def.name,
                     field: spec.name,
                 });
             }
         }
-        Ok(self.event)
+        if let Some(condition) = def.condition
+            && unset.is_none()
+        {
+            let mut previous = 0_u64;
+            for name in condition.fields {
+                if let Some(Value::Unsigned(number)) = event.value_of(name) {
+                    if *number < previous {
+                        return Err(EventError::ReversedRange { event: def.name });
+                    }
+                    previous = *number;
+                }
+            }
+        }
+        Ok(event)
     }
 }

@@ -10,7 +10,8 @@
 //! producer [`Role`] the definition allows, with typed field values. A
 //! value can come only from the closed list of types that implement
 //! [`FieldSource`], so a token or a key cannot become a field, and text a
-//! server sent arrives only as [`ServerText`], which renders escaped.
+//! server sent arrives only as [`ServerText`], which keeps none of its
+//! bytes: only how many arrived.
 //!
 //! The encoders write a complete message for a sink, the journald native
 //! protocol ([`journald`]) or RFC 5424 syslog ([`syslog`]), redacted under
@@ -18,7 +19,8 @@
 //! then optional fields are dropped, and the result says so. An event whose
 //! identity and required fields alone do not fit is refused with
 //! [`EncodeError::OverSizeLimit`], and the caller sends
-//! [`Event::over_size`] in its place.
+//! [`Event::over_size`] in its place, through the same encoder. A lower cap
+//! is qualified first: it must carry that replacement and an audit gap.
 //!
 //! The crate is pure: no I/O, no clock and no dependencies. The
 //! [`RateLimiter`] takes the instant as an argument, and the transport that
@@ -45,12 +47,12 @@ pub use catalogue::{
     Audience, CATALOGUE_VERSION, DataClass, EventDef, FieldKind, FieldSpec, Role, Roles, Severity,
     Stream, Subsystem,
 };
-pub use event::{Event, EventBuilder, EventError};
+pub use event::{Dropped, Event, EventBuilder, EventError, Unreachable};
 pub use field::{
     FieldSource, REDACTION_MARKER, Reference, SERVER_TEXT_MAX, ServerText, TRUNCATION_MARKER,
     write_redacted,
 };
-pub use fit::{EncodeError, Encoded};
+pub use fit::{CapError, EncodeError, Encoded};
 pub use limit::{Admission, LIMIT_MAX, LimitConfig, LimitError, Loss, LossCounters, RateLimiter};
 pub use metrics::{
     Counter, HISTOGRAM_BUCKETS_MAX, Health, HealthLevel, HealthReason, Histogram, HistogramError,
