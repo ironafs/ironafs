@@ -216,3 +216,14 @@ one was introduced by a fix, and it was a refusal, never a silent miss. The
 second fresh step 8 read found nothing. Fix round 5 changed the substantive
 diff, so step 8's whole-change read is repeated in a fresh session at the
 round 5 head.
+
+## Third fresh step 8 read
+
+GLM `glm-5.3`, high, in a fresh session (uncalibrated on IronAFS). Pins: target
+base `47b6f7f3`, pull request head `b480f841`, candidate squash tree
+`aa4b7835`. It read every changed file under `crates/xtask/src` to its last
+line, plus `cases.tsv`, this record and the index. Verdict: PASS, 1 minor: the
+index row in `docs/reviews/README.md` still said the review ran through
+`84579bf5` (`kind:` other, `origin:` stale since fix round 3). Fixed in the
+next commit, which changes only that row and this section. The substantive
+diff is unchanged, so the read stands for the landed tree.
