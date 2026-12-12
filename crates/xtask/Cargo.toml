@@ -16,5 +16,10 @@ name = "xtask"
 path = "src/bin/xtask/main.rs"
 test = false
 
+# The seeded property harness, for the parsers' property tests (coding
+# standards rule 15). A dev-dependency only: nothing xtask ships links it.
+[dev-dependencies]
+ironafs-test-support.workspace = true
+
 [lints]
 workspace = true

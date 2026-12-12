@@ -6,11 +6,11 @@
 use std::path::PathBuf;
 
 use super::{
-    CRATES, Kind, OWN_LINTS, Rule, THIRD_PARTY, ThirdPartyLists, Violation, edition_violations,
-    graph_violations, inherits_workspace_edition, inherits_workspace_lints, kind_of,
-    lint_violations,
+    CRATES, DependencyScope, Kind, OWN_LINTS, Rule, THIRD_PARTY, ThirdPartyLists, Violation,
+    dependency_table_violations, edition_violations, graph_violations, inherits_workspace_edition,
+    inherits_workspace_lints, kind_of, lint_violations, own_lints_differences,
 };
-use crate::metadata::{Member, Package, Workspace};
+use crate::metadata::{Declaration, Member, Package, Workspace};
 
 /// A workspace of the named members, each under `crates/`; every other
 /// name a member depends on is a third-party package with no dependencies.
@@ -24,9 +24,11 @@ fn workspace(members: &[(&str, &[&str])]) -> Workspace {
             path: Some(PathBuf::from(format!("/w/crates/{name}"))),
             member: true,
             dependencies: dependencies.iter().map(|name| id(name)).collect(),
+            dev_dependencies: Vec::new(),
             target_kinds: vec!["lib".into()],
             links: None,
             features: Vec::new(),
+            declarations: Vec::new(),
         })
         .collect();
     for (_, dependencies) in members {
@@ -38,9 +40,11 @@ fn workspace(members: &[(&str, &[&str])]) -> Workspace {
                     path: None,
                     member: false,
                     dependencies: Vec::new(),
+                    dev_dependencies: Vec::new(),
                     target_kinds: vec!["lib".into()],
                     links: None,
                     features: Vec::new(),
+                    declarations: Vec::new(),
                 });
             }
         }
@@ -55,8 +59,11 @@ fn workspace(members: &[(&str, &[&str])]) -> Workspace {
                 id: id(name),
                 dir: PathBuf::from(format!("/w/crates/{name}")),
                 lib_root: None,
+                targets: Vec::new(),
                 target_kinds: vec!["lib".into()],
                 editions: vec!["2024".into()],
+                build_script: None,
+                renamed: Vec::new(),
             })
             .collect(),
         packages,
@@ -109,17 +116,21 @@ fn crate_table_names_every_crate_of_the_architecture_once() {
         "ironafs-cloudfiles",
         "ironafs-gss",
         "ironafs-os",
+        "ironafs-disk",
         "ironafsd",
         "ironafs-cli",
         "xtask",
         "ironafs-sim",
         "ironafs-test-support",
+        // check-bans' canary, outside the architecture's list.
+        "ironafs-bans-canary",
     ];
     expected.sort_unstable();
     assert_eq!(names, expected);
     assert_eq!(kind_of("ironafs-client"), Some(Kind::Composition));
     assert_eq!(kind_of("ironafs-smb"), Some(Kind::Layer));
     assert_eq!(kind_of("ironafs-os"), Some(Kind::Driver));
+    assert_eq!(kind_of("ironafs-disk"), Some(Kind::Driver));
     assert_eq!(kind_of("ironafs-sim"), Some(Kind::TestOnly));
     assert_eq!(kind_of("xtask"), Some(Kind::Automation));
     assert_eq!(kind_of("ironafs-unknown"), None);
@@ -159,7 +170,7 @@ fn graph_violations_pass_the_allowed_shape() {
             &["ironafs-cache", "ironafs-proto", "ironafs-rx"],
         ),
         ("ironafs-net", &["ironafs-rx", "ironafs-os", "outside"]),
-        ("ironafs-os", &["ironafs-time", "libc"]),
+        ("ironafs-os", &["libc"]),
         (
             "ironafs-fuse",
             &["ironafs-vfs", "ironafs-os", "ironafs-crypto"],
@@ -173,7 +184,7 @@ fn graph_violations_pass_the_allowed_shape() {
     ]);
 
     // The repository's lists are empty; these admit what the shape uses.
-    let lists: ThirdPartyLists = &[("ironafs-os", &["libc"]), ("ironafs-net", &["outside"])];
+    let lists: ThirdPartyLists<'_> = &[("ironafs-os", &["libc"]), ("ironafs-net", &["outside"])];
     assert_eq!(graph_violations(&allowed, lists), []);
 }
 
@@ -362,7 +373,7 @@ fn graph_violations_limit_third_party_crates_of_every_shipped_crate() {
             third_party("ironafs-cli", "bytes"),
         ]
     );
-    let lists: ThirdPartyLists = &[("ironafs-client", &["bytes"])];
+    let lists: ThirdPartyLists<'_> = &[("ironafs-client", &["bytes"])];
     assert_eq!(graph_violations(&graph, lists).len(), 4);
 }
 
@@ -379,7 +390,7 @@ fn graph_violations_keep_cryptography_and_bindings_in_their_homes() {
             found.dependencies = vec!["id libc".into()];
         }
     }
-    let lists: ThirdPartyLists = &[
+    let lists: ThirdPartyLists<'_> = &[
         ("ironafs-crypto", &["ring"]),
         ("ironafs-os", &["libc"]),
         ("ironafs-net", &["wrapper"]),
@@ -420,11 +431,13 @@ fn graph_violations_let_ironafs_gss_reach_only_the_bindings_its_list_names() {
         path: None,
         member: false,
         dependencies: Vec::new(),
+        dev_dependencies: Vec::new(),
         target_kinds: vec!["lib".into()],
         links: None,
         features: Vec::new(),
+        declarations: Vec::new(),
     });
-    let lists: ThirdPartyLists = &[
+    let lists: ThirdPartyLists<'_> = &[
         ("ironafs-gss", &["gss-ffi", "libc"]),
         ("ironafs-net", &["gss-ffi", "libc"]),
     ];
@@ -456,7 +469,7 @@ fn graph_violations_keep_layers_and_drivers_to_their_lists_and_the_core_off_driv
         ),
         ("ironafs-auth", &[]),
         ("ironafs-vfs", &[]),
-        ("ironafs-os", &["ironafs-time", "ironafs-proto"]),
+        ("ironafs-os", &["ironafs-proto"]),
         ("ironafs-time", &[]),
         ("ironafs-proto", &[]),
         (
@@ -523,21 +536,34 @@ fn inherits_workspace_lints_accepts_only_the_inherited_table() {
     }
 }
 
+/// A workspace manifest with lints in both tables, as the root's are.
+const ROOT_MANIFEST: &str = "[workspace]\nmembers = [\"crates/*\"]\n\n\
+                             [workspace.lints.rust]\nunsafe_code = \"forbid\"\n\
+                             unreachable_pub = \"warn\"\n\n\
+                             [workspace.lints.clippy]\n\
+                             pedantic = { level = \"warn\", priority = -1 }\n\
+                             unwrap_used = \"deny\"\n";
+
+/// The own table that `ROOT_MANIFEST` allows: the same, with unsafe code
+/// denied instead of forbidden.
+const OWN_TABLE: &str = "[package]\nname = \"ironafs-os\"\n\n\
+                         [lints.rust]\nunsafe_code = \"deny\" # ADR 0005\n\
+                         unreachable_pub = \"warn\"\n\n\
+                         [lints.clippy]\n\
+                         pedantic = {level=\"warn\",priority=-1}\n\
+                         unwrap_used = \"deny\"\n";
+
 #[test]
 fn lint_violations_skip_only_the_crates_an_adr_lets_keep_their_own_lints() {
-    assert_eq!(OWN_LINTS, [] as [&str; 0]);
-    let root = std::env::temp_dir().join(format!("ironafs-xtask-lints-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(OWN_LINTS, ["ironafs-os"]);
+    let root = crate::fixture::test_dir("deps-lints").unwrap();
     let mut graph = workspace(&[("ironafs-os", &[]), ("ironafs-net", &[])]);
     graph.root.clone_from(&root);
+    std::fs::write(root.join("Cargo.toml"), ROOT_MANIFEST).unwrap();
     for member in &mut graph.members {
         member.dir = root.join("crates").join(&member.name);
         std::fs::create_dir_all(&member.dir).unwrap();
-        std::fs::write(
-            member.dir.join("Cargo.toml"),
-            "[package]\n[lints.rust]\nunsafe_code = \"allow\"\n",
-        )
-        .unwrap();
+        std::fs::write(member.dir.join("Cargo.toml"), OWN_TABLE).unwrap();
     }
 
     assert_eq!(
@@ -549,6 +575,70 @@ fn lint_violations_skip_only_the_crates_an_adr_lets_keep_their_own_lints() {
     );
     assert_eq!(lint_violations(&graph, &[]).unwrap().len(), 2);
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn own_lints_differences_accept_the_workspace_table_with_unsafe_code_denied() {
+    assert_eq!(
+        own_lints_differences(ROOT_MANIFEST, OWN_TABLE),
+        [] as [String; 0]
+    );
+}
+
+#[test]
+fn own_lints_differences_name_each_departure_from_the_workspace_table() {
+    let cases: [(&str, &str, &str); 6] = [
+        (
+            "unsafe code allowed",
+            "unsafe_code = \"deny\"",
+            "unsafe_code = \"allow\"",
+        ),
+        (
+            "unsafe code still forbidden",
+            "unsafe_code = \"deny\"",
+            "unsafe_code = \"forbid\"",
+        ),
+        (
+            "a lint lowered",
+            "unwrap_used = \"deny\"",
+            "unwrap_used = \"warn\"",
+        ),
+        ("a lint dropped", "unwrap_used = \"deny\"\n", ""),
+        (
+            "a lint added",
+            "unwrap_used = \"deny\"",
+            "unwrap_used = \"deny\"\nexpect_used = \"allow\"",
+        ),
+        ("a priority changed", "priority=-1", "priority=0"),
+    ];
+    for (name, from, to) in cases {
+        let manifest = OWN_TABLE.replace(from, to);
+        assert_ne!(manifest, OWN_TABLE, "{name}");
+        assert_eq!(
+            own_lints_differences(ROOT_MANIFEST, &manifest).len(),
+            1,
+            "{name}: {manifest}"
+        );
+    }
+}
+
+#[test]
+fn own_lints_differences_refuse_a_table_they_cannot_read_exactly() {
+    for manifest in [
+        "[package]\n[lints]\nworkspace = true\n",
+        &format!("{OWN_TABLE}[target.'cfg(unix)'.lints.rust]\nunsafe_code = \"allow\"\n"),
+        &format!("{OWN_TABLE}[package.metadata]\nnote = \"\"\"\n[lints.rust]\n\"\"\"\n"),
+        &OWN_TABLE.replace(
+            "[lints.rust]\n",
+            "[lints]\nrust = { unsafe_code = \"deny\" }\n[lints.rust]\n",
+        ),
+        "[package]\nname = \"ironafs-os\"\n",
+    ] {
+        assert!(
+            !own_lints_differences(ROOT_MANIFEST, manifest).is_empty(),
+            "{manifest}"
+        );
+    }
 }
 
 #[test]
@@ -580,8 +670,7 @@ fn inherits_workspace_edition_accepts_only_the_inherited_edition_in_the_package_
 
 #[test]
 fn edition_violations_want_the_inherited_edition_and_the_edition_the_reader_follows() {
-    let root = std::env::temp_dir().join(format!("ironafs-xtask-edition-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::fixture::test_dir("deps-edition").unwrap();
     let mut graph = workspace(&[("ironafs-a", &[]), ("ironafs-b", &[]), ("ironafs-c", &[])]);
     graph.root.clone_from(&root);
     for (member, manifest) in graph.members.iter_mut().zip([
@@ -611,4 +700,133 @@ fn edition_violations_want_the_inherited_edition_and_the_edition_the_reader_foll
         ]
     );
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn dependency_tables_are_cargo_s_declared_dependencies_not_manifest_text() {
+    // Cargo's parse of the manifest is the rule: a declared dependency of any
+    // kind is refused, and text that only mentions the word is not.
+    let root = crate::fixture::test_dir("deps-tables").unwrap();
+    let mut graph = workspace(&[("ironafs-os", &[])]);
+    graph.root.clone_from(&root);
+    for member in &mut graph.members {
+        member.dir = root.join("crates").join(&member.name);
+        std::fs::create_dir_all(&member.dir).unwrap();
+        std::fs::write(
+            member.dir.join("Cargo.toml"),
+            "[package]\nname = \"ironafs-os\"\ndescription = \"no dependencies\"\n",
+        )
+        .unwrap();
+    }
+    assert_eq!(dependency_table_violations(&graph, &["ironafs-os"]), []);
+    if let Some(package) = graph.packages.first_mut() {
+        package.declarations = vec![Declaration {
+            kind: "dev".into(),
+            package: "ironafs-time".into(),
+            name: "ironafs-time".into(),
+            optional: false,
+            features: Vec::new(),
+        }];
+    }
+    assert_eq!(
+        dependency_table_violations(&graph, &["ironafs-os"]),
+        [Violation::DependencyTable {
+            name: "ironafs-os".into(),
+            manifest: PathBuf::from("crates/ironafs-os/Cargo.toml"),
+            line: "declares the dev ironafs-time".into(),
+            scope: DependencyScope::All,
+        }]
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn name_violations_refuse_a_namesake_whatever_its_source_and_a_declaration_with_no_member() {
+    // A git package named ironafs-net beside the member, and a declaration
+    // of ironafs-sim, which is no member here.
+    let mut graph = workspace(&[("ironafs-net", &[]), ("xtask", &[])]);
+    graph.packages.push(Package {
+        id: "git+https://example.invalid/fork#ironafs-net@0.1.0".into(),
+        name: "ironafs-net".into(),
+        path: None,
+        member: false,
+        dependencies: Vec::new(),
+        dev_dependencies: Vec::new(),
+        target_kinds: vec!["lib".into()],
+        links: None,
+        features: Vec::new(),
+        declarations: Vec::new(),
+    });
+    if let Some(xtask) = graph
+        .packages
+        .iter_mut()
+        .find(|found| found.name == "xtask")
+    {
+        xtask.declarations = vec![Declaration {
+            kind: "normal".into(),
+            package: "ironafs-sim".into(),
+            name: "sim".into(),
+            optional: true,
+            features: Vec::new(),
+        }];
+    }
+    assert_eq!(
+        super::name_violations(&graph),
+        [
+            Violation::Namesake {
+                name: "ironafs-net".into(),
+                id: "git+https://example.invalid/fork#ironafs-net@0.1.0".into(),
+            },
+            Violation::NoMemberForName {
+                from: "xtask".into(),
+                name: "ironafs-sim".into(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn graph_violations_end_on_a_cycle_of_declared_edges_and_report_a_diamond_once() {
+    // ironafs-sim depends on relay and fork; relay declares ironafs-sim back
+    // and ironafs-net, fork declares ironafs-net, none of it resolved. The
+    // walk ends, reports no path from ironafs-sim to itself, and reports
+    // ironafs-sim reaching ironafs-net once, by the shorter path.
+    let mut graph = workspace(&[("ironafs-sim", &["relay", "fork"]), ("ironafs-net", &[])]);
+    let declaration = |package: &str| Declaration {
+        kind: "normal".into(),
+        package: package.into(),
+        name: package.into(),
+        optional: true,
+        features: Vec::new(),
+    };
+    for found in &mut graph.packages {
+        match found.name.as_str() {
+            "relay" => {
+                found.declarations = vec![declaration("ironafs-sim"), declaration("ironafs-net")];
+            }
+            "fork" => found.declarations = vec![declaration("ironafs-net")],
+            _ => {}
+        }
+    }
+    let linked: Vec<Violation> = graph_violations_of(&graph)
+        .into_iter()
+        .filter(|found| {
+            matches!(
+                found,
+                Violation::Edge {
+                    rule: Rule::RealAndSimulatedLinked,
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(
+        linked,
+        [edge(
+            "ironafs-sim",
+            &["relay"],
+            "ironafs-net",
+            Rule::RealAndSimulatedLinked
+        )]
+    );
 }

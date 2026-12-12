@@ -3,15 +3,27 @@
 
 version = 1
 
-# Files whose format cannot carry a header (generated, JSON, or front matter
-# that must come first).
+# Files whose format cannot carry a header (generated, JSON, front matter
+# that must come first, fuzz seeds, which are raw input bytes, or the fuzz
+# registry, a tab-separated file).
 [[annotations]]
 path = [
   "Cargo.lock",
+  "fuzz/Cargo.lock",
+  "fuzz/decoders.tsv",
+  "fuzz/seeds/**",
   ".claude/settings.json",
   ".claude/skills/**/SKILL.md",
   ".github/pull_request_template.md",
   "crates/xtask/tests/fixtures/trailers/*.txt",
+  "crates/ironafs-os/sites.json",
+  "docs/reviews/evidence/269/macos-baseline.txt",
+  "docs/reviews/evidence/269/measure-356.txt",
+  "crates/xtask/tests/fixtures/cell/apt-update-*.txt",
+  "crates/xtask/tests/fixtures/cell/dpkg-query-*.txt",
+  "crates/xtask/tests/fixtures/cell/print-uris-*.txt",
+  "crates/xtask/tests/fixtures/cell/packages-*.txt",
+  "crates/xtask/tests/fixtures/cell/release-*.txt",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Adrian Ana <adrian@adrianana.com>"

@@ -1,0 +1,152 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A synthetic `linux-rtnetlink` site written to the row 23 contract with
+//! a settled notify group set, for check-os's tests: never compiled.
+
+mod abi;
+
+use core::ffi::{c_int, c_uint, c_void};
+use std::io;
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+
+use abi::{
+    AF_NETLINK, EFD_CLOEXEC, EFD_NONBLOCK, MSG_DONTWAIT, NETLINK_ROUTE, POLLIN, RTMGRP_IPV4_IFADDR,
+    RTMGRP_LINK, SOCK_CLOEXEC, SOCK_RAW, msghdr, nfds_t, pollfd, sockaddr, sockaddr_nl, socklen_t,
+};
+
+const GROUPS: u32 = RTMGRP_LINK | RTMGRP_IPV4_IFADDR;
+const KIND: c_int = SOCK_RAW | SOCK_CLOEXEC;
+const WAKE_FLAGS: c_int = EFD_CLOEXEC | EFD_NONBLOCK;
+const FAMILY: u16 = 16;
+const NAME_LENGTH: socklen_t = 12;
+const SEND_FLAGS: c_int = MSG_DONTWAIT;
+const RECEIVE_FLAGS: c_int = MSG_DONTWAIT;
+const WAIT_MS: c_int = 1000;
+
+enum Mode {
+    Notify,
+    Request,
+}
+
+fn notify() -> io::Result<OwnedFd> {
+    bound(Mode::Notify)
+}
+
+fn request_socket() -> io::Result<OwnedFd> {
+    bound(Mode::Request)
+}
+
+fn bound(mode: Mode) -> io::Result<OwnedFd> {
+    let socket = open()?;
+    bind_to(socket.as_fd(), mode)?;
+    Ok(socket)
+}
+
+fn open() -> io::Result<OwnedFd> {
+    let domain: c_int = AF_NETLINK;
+    let kind: c_int = KIND;
+    let protocol: c_int = NETLINK_ROUTE;
+    #[expect(unsafe_code, reason = "linux-rtnetlink")]
+    let descriptor = unsafe { abi::socket(domain, kind, protocol) };
+    if descriptor < 0 {
+        return Err(abi::last_error());
+    }
+    Ok(adopt(descriptor))
+}
+
+fn wake_socket() -> io::Result<OwnedFd> {
+    let initial: c_uint = 0;
+    let flags: c_int = WAKE_FLAGS;
+    #[expect(unsafe_code, reason = "linux-rtnetlink")]
+    let descriptor = unsafe { abi::eventfd(initial, flags) };
+    if descriptor < 0 {
+        return Err(abi::last_error());
+    }
+    Ok(adopt(descriptor))
+}
+
+fn adopt(descriptor: c_int) -> OwnedFd {
+    #[expect(unsafe_code, reason = "linux-rtnetlink")]
+    unsafe {
+        OwnedFd::from_raw_fd(descriptor)
+    }
+}
+
+fn bind_to(socket: BorrowedFd<'_>, mode: Mode) -> io::Result<()> {
+    let descriptor: c_int = socket.as_raw_fd();
+    let groups: u32 = match mode {
+        Mode::Notify => GROUPS,
+        Mode::Request => 0,
+    };
+    let local = sockaddr_nl {
+        nl_family: FAMILY,
+        nl_pad: 0,
+        nl_pid: 0,
+        nl_groups: groups,
+    };
+    let address: *const sockaddr = (&raw const local).cast();
+    let length: socklen_t = NAME_LENGTH;
+    #[expect(unsafe_code, reason = "linux-rtnetlink")]
+    let status = unsafe { abi::bind(descriptor, address, length) };
+    if status != 0 {
+        return Err(abi::last_error());
+    }
+    Ok(())
+}
+
+fn send_to(socket: BorrowedFd<'_>, request: &[u8]) -> io::Result<isize> {
+    let descriptor: c_int = socket.as_raw_fd();
+    let buffer: *const c_void = request.as_ptr().cast();
+    let length: usize = request.len();
+    let flags: c_int = SEND_FLAGS;
+    let target = sockaddr_nl {
+        nl_family: FAMILY,
+        nl_pad: 0,
+        nl_pid: 0,
+        nl_groups: 0,
+    };
+    let address: *const sockaddr = (&raw const target).cast();
+    let address_length: socklen_t = NAME_LENGTH;
+    #[expect(unsafe_code, reason = "linux-rtnetlink")]
+    let count = unsafe { abi::sendto(descriptor, buffer, length, flags, address, address_length) };
+    Ok(count)
+}
+
+fn receive(socket: BorrowedFd<'_>) -> io::Result<isize> {
+    let mut message = msghdr {
+        msg_name: core::ptr::null_mut(),
+        msg_flags: 0,
+    };
+    receive_message(socket, &mut message)
+}
+
+fn receive_message(socket: BorrowedFd<'_>, message: &mut msghdr) -> io::Result<isize> {
+    let descriptor: c_int = socket.as_raw_fd();
+    let pointer: *mut msghdr = message;
+    let flags: c_int = RECEIVE_FLAGS;
+    #[expect(unsafe_code, reason = "linux-rtnetlink")]
+    let count = unsafe { abi::recvmsg(descriptor, pointer, flags) };
+    Ok(count)
+}
+
+fn wait(route: c_int, wake: c_int) -> io::Result<c_int> {
+    let mut entries = [
+        pollfd {
+            fd: route,
+            events: POLLIN,
+            revents: 0,
+        },
+        pollfd {
+            fd: wake,
+            events: POLLIN,
+            revents: 0,
+        },
+    ];
+    let pointer: *mut pollfd = (&raw mut entries).cast();
+    let count: nfds_t = 2;
+    let timeout: c_int = WAIT_MS;
+    #[expect(unsafe_code, reason = "linux-rtnetlink")]
+    let ready = unsafe { abi::poll(pointer, count, timeout) };
+    Ok(ready)
+}

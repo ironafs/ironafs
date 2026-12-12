@@ -73,13 +73,26 @@ agents follow.
 - You are the author and answer for all of it. Read and understand
   everything you submit.
 - Never let an agent write your `Signed-off-by:`. Add it yourself.
-- Don't copy (ADR 0001). Everyone is welcome, including people who know
-  OpenAFS, AuriStor or the kernel's AFS and Rx code well. When you write
-  IronAFS code:
+- Don't copy (ADR 0001, ADR 0007). Everyone is welcome, including people who
+  know OpenAFS, AuriStor or the kernel's AFS, Rx or FUSE code well. When you
+  write IronAFS code:
   - write it from your own understanding and the specifications;
   - don't have another implementation's source open;
   - port or translate nothing;
   - never paste that source into a model's prompt.
+
+  The Linux kernel's FUSE implementation and libfuse's implementation files
+  (all of libfuse but its public headers and documentation) go further:
+  don't read them for any IronAFS work, and don't name their files,
+  functions or internal identifiers in an issue, a review, a prompt or any
+  other IronAFS text. FUSE facts come from the
+  kernel's UAPI tree once registered, with allowlisted passages, in
+  `docs/specs/README.md` (its headers, the manifests that say which
+  headers an architecture uses, and the tree's directory layout, as the
+  owner ruled on 2026-11-30; see ADR 0007), its documentation, the man
+  pages, libfuse's public headers and documentation, and what you observe;
+  a question those leave open is measured, or recorded as an open question
+  naming the measurement.
 
   Say so in your pull request, and mention any familiarity that helps
   reviewers. If you are under an NDA or employment duty covering non-public

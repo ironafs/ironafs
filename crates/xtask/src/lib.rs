@@ -3,24 +3,35 @@
 
 //! The `cargo xtask` entry point and its diagnostic and exit-status handling.
 
+mod abi;
 mod args;
 mod bans;
+mod cell;
 mod check;
 mod deps;
+mod files;
 mod fixture;
+mod fuzz;
+mod fuzz_deny;
 mod grants;
 mod hooks;
 mod json;
 mod metadata;
+mod os;
 mod pure;
 mod rust_source;
+mod seams;
 mod trailers;
+mod wipe;
 
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+
+#[cfg(test)]
+mod tests;
 
 /// The subprocess builder for repository automation: xtask runs cargo,
 /// git, rustup and the checks' tools. Coding standards rule 7 bans
@@ -53,6 +64,8 @@ enum Error {
         source: io::Error,
     },
     Trailer(trailers::Violation),
+    /// A test cell command failed.
+    Cell(cell::Failure),
     /// A rule check found violations, each written out.
     Rules {
         check: &'static str,
@@ -77,6 +90,10 @@ impl Error {
             path: path.to_path_buf(),
             source,
         }
+    }
+
+    fn self_test(check: &'static str, case: &'static str, found: Vec<String>) -> Self {
+        Error::SelfTest { check, case, found }
     }
 
     fn check_status(command: &'static str, status: ExitStatus) -> Result<(), Self> {
@@ -130,6 +147,7 @@ impl fmt::Display for Error {
                 write!(formatter, "{operation} at {}: {source}", path.display())
             }
             Self::Trailer(violation) => write!(formatter, "{violation}"),
+            Self::Cell(failure) => write!(formatter, "cell: {failure}"),
             Self::Rules { check, violations } => {
                 write!(formatter, "{check} found {} violations:", violations.len())?;
                 violations
@@ -158,11 +176,23 @@ fn run_task(
         args::Task::Check => check::run(output),
         args::Task::CheckBans { self_test } => bans::run(self_test, output),
         args::Task::CheckDeps { self_test } => deps::run(self_test, output),
+        args::Task::CheckFuzzDeny { self_test } => fuzz_deny::run(self_test, output),
+        args::Task::CheckFuzzManifest { self_test } => fuzz::manifest::run(self_test, output),
+        args::Task::Fuzz { self_test } => fuzz::run(self_test, output),
         args::Task::CheckGrants { self_test } => grants::run(self_test, output),
         args::Task::CheckPure { self_test } => pure::run(self_test, output),
+        args::Task::CheckOs { self_test } => os::run(self_test, output),
+        args::Task::CheckAbi {
+            self_test,
+            target,
+            mode,
+        } => abi::run(self_test, target.as_deref(), mode, output),
+        args::Task::CheckSeams { self_test } => seams::run(self_test, output),
+        args::Task::CheckWipe { self_test } => wipe::run(self_test, output),
         args::Task::InstallHook { force } => hooks::install(force, output),
         args::Task::UninstallHook => hooks::uninstall(),
         args::Task::Trailers(mode) => trailers::run(mode, output),
+        args::Task::Cell(command) => cell::run(command, output),
     }
 }
 
@@ -183,8 +213,12 @@ pub fn run(
     output: &mut impl Write,
     diagnostics: &mut impl Write,
 ) -> i32 {
-    match run_task(arguments, output) {
-        Ok(()) => 0,
+    let result = match std::env::var_os(wipe::capture::SESSION_ENV) {
+        Some(session) => wipe::capture::forward(Path::new(&session), arguments, diagnostics),
+        None => run_task(arguments, output).map(|()| 0),
+    };
+    match result {
+        Ok(status) => status,
         Err(error) => {
             let _ = writeln!(diagnostics, "xtask: {error}");
             error.exit_code()
