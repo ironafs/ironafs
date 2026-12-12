@@ -1611,6 +1611,102 @@ fn list_staged_names_every_entry_hidden_or_not() {
     assert!(list.contains("set -- \"$@\" \"$path\"\n"), "{list}");
 }
 
+/// Run the fetch with its cache under scratch. Leave removal, creation and
+/// directory changes intact. Record where ownership and download would start.
+#[cfg(unix)]
+#[track_caller]
+fn check_fetch_paths(step: &'static str, script: &str, leaf: &str, args: &[&str]) {
+    let (root, real) = scratch_with(leaf, "real");
+    let real = real.canonicalize().unwrap();
+    let cache = real.join("cache");
+    let downloads = cache.join(leaf);
+    let alias = real.with_file_name("alias");
+    let sentinel = downloads.join("sentinel");
+    fs::create_dir_all(&downloads).unwrap();
+    fs::write(&sentinel, b"old").unwrap();
+    let script = format!(
+        "cache=/var/cache
+chown() {{ echo chown; }}
+prlimit() {{ echo fetch; }}
+{}",
+        script.replace("/var/cache/", "\"$cache\"/")
+    );
+    let fetch = |dir: &Path| {
+        let output = run_script(&script, "cache=/var/cache\n", dir, args, &root);
+        Ran {
+            success: output.status.success(),
+            code: output.status.code(),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        }
+    };
+    let refused = |ran: Ran, link: &Path| {
+        assert!(
+            ran.stdout.is_empty(),
+            "{step} reached {:?}",
+            String::from_utf8_lossy(&ran.stdout)
+        );
+        assert_eq!(
+            check_apt(step, &ran),
+            Err(Failure::Step {
+                name: step,
+                code: Some(1),
+                detail: link.display().to_string(),
+            })
+        );
+    };
+
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let ran = fetch(&alias.join("cache"));
+    assert!(sentinel.exists(), "{step} removed the sentinel");
+    assert_eq!(fs::read(&sentinel).unwrap(), b"old");
+    assert_eq!(fs::read_link(&alias).unwrap(), real);
+    refused(ran, &alias);
+
+    let target = real.join("target");
+    fs::rename(&downloads, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &downloads).unwrap();
+    refused(fetch(&cache), &downloads);
+    assert_eq!(fs::read_link(&downloads).unwrap(), target);
+    assert_eq!(fs::read(target.join("sentinel")).unwrap(), b"old");
+    let saved = real.join("saved");
+    fs::rename(&target, &saved).unwrap();
+    refused(fetch(&cache), &downloads);
+    assert_eq!(fs::read_link(&downloads).unwrap(), target);
+    assert!(!target.exists());
+    fs::remove_file(&downloads).unwrap();
+
+    fs::rename(&saved, &downloads).unwrap();
+    let clean = fetch(&cache);
+    assert_eq!(check_apt(step, &clean), Ok(()));
+    assert_eq!(clean.stdout, b"chown\nfetch\n");
+    assert!(downloads.is_dir());
+    assert!(!sentinel.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn fetch_refuses_linked_ancestor_without_touching_target() {
+    check_fetch_paths(
+        "fetch ca package",
+        super::ca::FETCH,
+        "ironafs-cell-ca",
+        &["host.invalid", "url", "digest", "10"],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn download_refuses_linked_ancestor_without_touching_target() {
+    check_fetch_paths(
+        "apt-get download",
+        crate::cell::install::DOWNLOAD,
+        "cell",
+        &["10", "package=1"],
+    );
+}
+
 #[test]
 fn stage_script_refuses_a_linked_or_missing_directory() {
     let stage = super::STAGE;
@@ -1619,7 +1715,7 @@ fn stage_script_refuses_a_linked_or_missing_directory() {
     // checked for a link before anything is removed or created.
     assert!(
         stage.contains(
-            "for dir in \"$from\" \"$(dirname -- \"$to\")\"; do\n    \
+            "for dir in \"$from\" \"$to\"; do\n    \
              while [ \"$dir\" != / ]; do\n        \
              if [ -L \"$dir\" ]; then\n"
         ),
@@ -1695,10 +1791,102 @@ fn stage_refuses_linked_ancestors_without_touching_the_target() {
 
 #[cfg(unix)]
 #[test]
+fn stage_refuses_linked_destination_without_touching_target() {
+    let (root, from) = scratch_with("stage-destination", "downloads");
+    let from = from.canonicalize().unwrap();
+    let to = from.with_file_name("stage");
+    let target = from.with_file_name("target");
+    fs::write(from.join("package"), b"new").unwrap();
+    std::os::unix::fs::symlink(&target, &to).unwrap();
+
+    for live in [false, true] {
+        if live {
+            fs::create_dir(&target).unwrap();
+            fs::write(target.join("sentinel"), b"old").unwrap();
+        }
+        let result = stage_in(&from, &to);
+        assert!(to.is_symlink(), "staging unlinked the destination");
+        assert_eq!(fs::read_link(&to).unwrap(), target);
+        assert_eq!(target.exists(), live);
+        if live {
+            assert_eq!(fs::read(target.join("sentinel")).unwrap(), b"old");
+            assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
+        }
+        assert_eq!(
+            result,
+            Err(Failure::NotRegular(vec![to.display().to_string()]))
+        );
+    }
+    fs::remove_file(&to).unwrap();
+    assert_eq!(stage_in(&from, &to), Ok(()));
+    assert_eq!(fs::read(to.join("package")).unwrap(), b"new");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_refuses_multiply_linked_inputs_before_copy() {
+    let (root, from) = scratch_with("stage-hard-link", "downloads");
+    let from = from.canonicalize().unwrap();
+    let to = from.with_file_name("stage");
+    fs::create_dir(&to).unwrap();
+    fs::write(from.join("package"), b"new").unwrap();
+    let download = from.join(".hidden");
+    fs::write(&download, b"old").unwrap();
+    // Clearing the old stage first would drop the second link.
+    let alias = to.join("alias");
+    fs::hard_link(&download, &alias).unwrap();
+
+    let result = stage_in(&from, &to);
+    assert!(alias.exists(), "staging removed the other hard link");
+    assert_eq!(fs::read(&alias).unwrap(), b"old");
+    assert_eq!(fs::read_dir(&to).unwrap().count(), 1);
+    assert_eq!(
+        result,
+        Err(Failure::NotRegular(vec![download.display().to_string()]))
+    );
+    fs::remove_file(&alias).unwrap();
+    assert_eq!(stage_in(&from, &to), Ok(()));
+    assert_eq!(fs::read(to.join(".hidden")).unwrap(), b"old");
+    assert_eq!(fs::read(to.join("package")).unwrap(), b"new");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_refuses_a_multiply_linked_private_copy() {
+    let (root, from) = scratch_with("stage-copy-link", "downloads");
+    let from = from.canonicalize().unwrap();
+    let to = from.with_file_name("stage");
+    let staged = to.join("package");
+    fs::write(from.join("package"), b"new").unwrap();
+    // A faulty copy leaves a second name outside the private directory.
+    let script = format!(
+        "alias=/alias\ncp() {{ command cp \"$@\"; ln \"$to/package\" \"$alias\"; }}\n{}",
+        super::STAGE
+    );
+    let output = run_script(
+        &script,
+        "alias=/alias\n",
+        &from.with_file_name("alias"),
+        &[from.to_str().unwrap(), to.to_str().unwrap()],
+        &root,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(!output.stdout.is_empty(), "accepted a hard-linked copy");
+    assert_eq!(output.stdout, format!("{}\n", staged.display()).as_bytes());
+    assert_eq!(stage_in(&from, &to), Ok(()));
+    assert_eq!(fs::read(staged).unwrap(), b"new");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn stage_refuses_hidden_links_and_fifos_before_copy() {
     let (root, from) = scratch_with("stage-entries", "downloads");
     let from = from.canonicalize().unwrap();
     let to = from.with_file_name("stage");
+    fs::create_dir(&to).unwrap();
     fs::write(from.join("package"), b"clean").unwrap();
     let entry = from.join(".hidden");
     for fifo in [false, true] {
@@ -1779,12 +1967,12 @@ fn stage_script_copies_into_a_fresh_private_directory_and_checks_the_copies() {
     );
     assert!(stage.contains("cp -P -- \"$path\" \"$to\"/\n"), "{stage}");
     assert!(
-        stage.contains("if [ -L \"$path\" ] || [ ! -f \"$path\" ]; then"),
+        stage.contains("find \"$path\" -prune -type f -links 1 -print"),
         "{stage}"
     );
     // The copies are checked in the private directory, where nothing but
     // root can change them.
-    assert!(stage.contains("for path in \"$to\"/*"), "{stage}");
+    assert!(stage.ends_with("check_entries \"$to\"\n"), "{stage}");
 }
 
 #[test]

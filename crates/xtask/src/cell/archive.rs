@@ -20,13 +20,37 @@ use crate::files::Staging;
 #[cfg(test)]
 pub(super) mod tests;
 
-/// The lines that make a download directory fresh for one download, the
-/// path the macro `$dir!()` writes: anything at the path is removed, and
-/// the directory is made anew, owned by apt's `_apt` user, which
-/// downloads into it. A directory the image left there is never reused.
+/// Check the absolute directory paths and their parents before changing
+/// anything. A fetch fails the step on a link. [`STAGE`] reports the path
+/// on standard output for [`stage`] to refuse.
+macro_rules! guard_dirs {
+    ($paths:expr, $refuse:literal) => {
+        concat!(
+            "for dir in ",
+            $paths,
+            "; do
+    while [ \"$dir\" != / ]; do
+        if [ -L \"$dir\" ]; then
+            ",
+            $refuse,
+            "
+        fi
+        dir=$(dirname -- \"$dir\")
+    done
+done
+"
+        )
+    };
+}
+pub(super) use guard_dirs;
+
+/// Refuse links before recreating the download directory named by
+/// `$dir!()`, owned by apt's `_apt` user. A directory the image left
+/// there is never reused.
 macro_rules! fresh_download_dir {
     ($dir:ident) => {
         concat!(
+            $crate::cell::archive::guard_dirs!($dir!(), "printf '%s\\n' \"$dir\" >&2; exit 1"),
             "rm -rf ",
             $dir!(),
             "\nmkdir ",
@@ -171,59 +195,46 @@ if [ -e ",
 "
 );
 
-/// Copies every entry of the directory `$1` into `$2`, created fresh and
-/// private to root, and prints each entry that is a symbolic link or not a
-/// regular file. First, `$1` must be a directory, and neither it, nor the
-/// directory `$2` is made in, nor any directory above either, may be a
-/// symbolic link: one that is is printed and nothing is copied. Entries
-/// are checked before anything is copied, and the copies again where they
-/// lie, which no one but root can change, so a download directory apt's
-/// `_apt` user can write is never read from after it is checked. Prints
-/// nothing if every entry is a regular file.
+/// Copies the entries of directory `$1` into a fresh root-private `$2`.
+/// Refuses symlinks at either directory or any parent. Each input and
+/// each private copy must be a regular file with just one link. Check all
+/// inputs before removing the old stage, which could hold another link
+/// to a download. Prints the refused paths and nothing on success.
 pub(super) const STAGE: &str = concat!(
     "set -eu
 from=$1
 to=$2
-for dir in \"$from\" \"$(dirname -- \"$to\")\"; do
-    while [ \"$dir\" != / ]; do
-        if [ -L \"$dir\" ]; then
-            printf '%s\\n' \"$dir\"
-            exit 0
-        fi
-        dir=$(dirname -- \"$dir\")
-    done
-done
-if [ ! -d \"$from\" ]; then
+",
+    guard_dirs!("\"$from\" \"$to\"", "printf '%s\\n' \"$dir\"; exit 0"),
+    "if [ ! -d \"$from\" ]; then
     printf '%s\\n' \"$from\"
     exit 0
 fi
+check_entries() {
+    dir=$1
+    refused=0
+    for path in ",
+    every_entry!("dir"),
+    "; do
+        [ -e \"$path\" ] || [ -L \"$path\" ] || continue
+        regular=$(find \"$path\" -prune -type f -links 1 -print)
+        if [ -z \"$regular\" ]; then
+            printf '%s\\n' \"$path\"
+            refused=1
+        fi
+    done
+    [ \"$refused\" -eq 0 ] || exit 0
+}
+check_entries \"$from\"
 rm -rf -- \"$to\"
 mkdir -m 0700 -- \"$to\"
-refused=0
-for path in ",
-    every_entry!("from"),
-    "; do
-    [ -e \"$path\" ] || [ -L \"$path\" ] || continue
-    if [ -L \"$path\" ] || [ ! -f \"$path\" ]; then
-        printf '%s\\n' \"$path\"
-        refused=1
-    fi
-done
-[ \"$refused\" -eq 0 ] || exit 0
 for path in ",
     every_entry!("from"),
     "; do
     [ -e \"$path\" ] || [ -L \"$path\" ] || continue
     cp -P -- \"$path\" \"$to\"/
 done
-for path in ",
-    every_entry!("to"),
-    "; do
-    [ -e \"$path\" ] || [ -L \"$path\" ] || continue
-    if [ -L \"$path\" ] || [ ! -f \"$path\" ]; then
-        printf '%s\\n' \"$path\"
-    fi
-done
+check_entries \"$to\"
 "
 );
 
@@ -233,8 +244,8 @@ done
 /// # Errors
 ///
 /// Returns [`Failure::NotRegular`] naming a linked or missing directory,
-/// or every entry that is a link or not a regular file, and the failed
-/// step otherwise.
+/// or every entry that is not a singly linked regular file, and the
+/// failed step otherwise.
 pub(crate) fn stage(
     run: &mut impl Run,
     step: &'static str,

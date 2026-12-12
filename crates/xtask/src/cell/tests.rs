@@ -100,6 +100,14 @@ host=$1
 url=$2
 sha256=$3
 size=$4
+for dir in /var/cache/ironafs-cell-ca; do
+    while [ "$dir" != / ]; do
+        if [ -L "$dir" ]; then
+            printf '%s\n' "$dir" >&2; exit 1
+        fi
+        dir=$(dirname -- "$dir")
+    done
+done
 rm -rf /var/cache/ironafs-cell-ca
 mkdir /var/cache/ironafs-cell-ca
 chown _apt /var/cache/ironafs-cell-ca
@@ -138,6 +146,14 @@ chmod 0644 /run/ironafs-cell-trust/ca.pem
             r#"set -eu
 limit=$1
 shift
+for dir in /var/cache/cell; do
+    while [ "$dir" != / ]; do
+        if [ -L "$dir" ]; then
+            printf '%s\n' "$dir" >&2; exit 1
+        fi
+        dir=$(dirname -- "$dir")
+    done
+done
 rm -rf /var/cache/cell
 mkdir /var/cache/cell
 chown _apt /var/cache/cell
@@ -208,11 +224,10 @@ if [ -e sources.list.d ] || [ -L sources.list.d ]; then ls -A sources.list.d/; f
             r#"set -eu
 from=$1
 to=$2
-for dir in "$from" "$(dirname -- "$to")"; do
+for dir in "$from" "$to"; do
     while [ "$dir" != / ]; do
         if [ -L "$dir" ]; then
-            printf '%s\n' "$dir"
-            exit 0
+            printf '%s\n' "$dir"; exit 0
         fi
         dir=$(dirname -- "$dir")
     done
@@ -221,27 +236,27 @@ if [ ! -d "$from" ]; then
     printf '%s\n' "$from"
     exit 0
 fi
+check_entries() {
+    dir=$1
+    refused=0
+    for path in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+        [ -e "$path" ] || [ -L "$path" ] || continue
+        regular=$(find "$path" -prune -type f -links 1 -print)
+        if [ -z "$regular" ]; then
+            printf '%s\n' "$path"
+            refused=1
+        fi
+    done
+    [ "$refused" -eq 0 ] || exit 0
+}
+check_entries "$from"
 rm -rf -- "$to"
 mkdir -m 0700 -- "$to"
-refused=0
-for path in "$from"/* "$from"/.[!.]* "$from"/..?*; do
-    [ -e "$path" ] || [ -L "$path" ] || continue
-    if [ -L "$path" ] || [ ! -f "$path" ]; then
-        printf '%s\n' "$path"
-        refused=1
-    fi
-done
-[ "$refused" -eq 0 ] || exit 0
 for path in "$from"/* "$from"/.[!.]* "$from"/..?*; do
     [ -e "$path" ] || [ -L "$path" ] || continue
     cp -P -- "$path" "$to"/
 done
-for path in "$to"/* "$to"/.[!.]* "$to"/..?*; do
-    [ -e "$path" ] || [ -L "$path" ] || continue
-    if [ -L "$path" ] || [ ! -f "$path" ]; then
-        printf '%s\n' "$path"
-    fi
-done
+check_entries "$to"
 "#,
         ),
         (
