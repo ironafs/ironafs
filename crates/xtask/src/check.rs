@@ -4,6 +4,7 @@
 //! Runs local checks in order and reports missing optional tools.
 
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 
 use crate::{Command, Error};
@@ -19,6 +20,7 @@ mod tests;
 pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     crate::workflows::run(&crate::workflows::Mode::Inspect, output)?;
     crate::workflows::run(&crate::workflows::Mode::SelfTest, output)?;
+    workflow_lint(in_path, output)?;
     crate::reuse_report::run(&crate::reuse_report::Mode::Worktree("HEAD".into()), output)?;
     crate::reuse_report::run(&crate::reuse_report::Mode::SelfTest, output)?;
     run_command(
@@ -86,6 +88,27 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     } else {
         report_skipped("cargo-deny", output)
     }
+}
+
+fn workflow_lint(in_path: impl Fn(&str) -> bool, output: &mut impl Write) -> Result<(), Error> {
+    let mut ready = true;
+    for tool in ["actionlint", "shellcheck"] {
+        if !in_path(tool) {
+            report_skipped(tool, output)?;
+            ready = false;
+        }
+    }
+    if ready {
+        for self_test in [false, true] {
+            crate::workflows::lint::run(
+                Path::new("actionlint"),
+                Path::new("shellcheck"),
+                self_test,
+                output,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn run_command(command: &mut Command, name: &'static str) -> Result<(), Error> {
