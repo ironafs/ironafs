@@ -150,19 +150,6 @@ impl File<'_> {
                     at += 1;
                     continue;
                 }
-                if scope.statements
-                    && self.word(at) == Some("let")
-                    && let Some((entry, body, next)) = self.closure(at, end, &scope.owner)?
-                {
-                    at = next;
-                    pending.push(Scope {
-                        range: body,
-                        owner: nested(&scope.owner, &entry.site.name),
-                        statements: true,
-                    });
-                    entries.push(entry);
-                    continue;
-                }
                 let mut start = at;
                 while let Some(attr) = grammar::attribute(&self.tokens, at) {
                     at = attr.close + 1;
@@ -172,6 +159,19 @@ impl File<'_> {
                 }
                 if at >= end && start == at {
                     break;
+                }
+                if scope.statements
+                    && self.word(at) == Some("let")
+                    && let Some((entry, body, next)) = self.closure(start, at, end, &scope.owner)?
+                {
+                    at = next;
+                    pending.push(Scope {
+                        range: body,
+                        owner: nested(&scope.owner, &entry.site.name),
+                        statements: true,
+                    });
+                    entries.push(entry);
+                    continue;
                 }
                 if scope.statements && !self.item_start(at) {
                     at += 1;
@@ -272,14 +272,9 @@ impl File<'_> {
             if let Some((open, close)) = item.body {
                 let (left, right) = item.params.ok_or_else(|| self.error(key))?;
                 let mut locals = BTreeSet::new();
-                for (from, to) in grammar::split(&self.tokens, left + 1, right) {
-                    let ty = if let Some(colon) = first_at_depth(&self.tokens, from, to, &[':']) {
-                        locals.extend(self.text(from..colon)?.iter().map(String::as_str));
-                        colon + 1
-                    } else {
-                        from
-                    };
-                    signals.types.push(self.text(ty..to)?.to_vec());
+                for part in grammar::split(&self.tokens, left + 1, right) {
+                    let ty = self.parameter(part, &mut locals);
+                    signals.types.push(self.text(ty)?.to_vec());
                 }
                 let stop = (right + 1..open)
                     .find(|i| self.word(*i) == Some("where"))
@@ -357,21 +352,53 @@ impl File<'_> {
         })
     }
 
+    /// Collect names in a parameter pattern and return its type range.
+    /// A receiver without a type annotation keeps its whole spelling.
+    fn parameter<'a>(
+        &'a self,
+        (from, to): (usize, usize),
+        locals: &mut BTreeSet<&'a str>,
+    ) -> Range<usize> {
+        let colon = first_at_depth(&self.tokens, from, to, &[':']);
+        let end = colon.unwrap_or(to);
+        let mut at = from;
+        while at < end {
+            if let Some(attr) = grammar::attribute(&self.tokens, at) {
+                at = attr.close + 1;
+                continue;
+            }
+            // Walk through destructuring groups, leaving paths, constructors
+            // and explicit field labels out of the set of bound names.
+            if grammar::plain_name(self.tokens.get(at)).is_some()
+                && let Some(name) = self.word(at)
+                && name != "_"
+                && (at == from || self.word(at - 1) != Some("::"))
+                && (at + 1 == end
+                    || !matches!(self.word(at + 1), Some("::" | "(" | "{" | ":" | "!")))
+            {
+                locals.insert(name);
+            }
+            at += 1;
+        }
+        colon.map_or(from, |at| at + 1)..to
+    }
+
     /// A named closure is a let binding, optionally mutable and typed,
     /// whose initializer starts with a closure, including async and move.
     fn closure(
         &self,
         start: usize,
+        binding: usize,
         end: usize,
         owner: &str,
     ) -> Result<Option<(Entry, Range<usize>, usize)>, Error> {
         // A conditional let has no statement terminator of its own.
-        if (start > 0 && matches!(self.word(start - 1), Some("if" | "while")))
-            || (start >= 2 && punct_pair(&self.tokens, start - 2, '&', '&'))
+        if (binding > 0 && matches!(self.word(binding - 1), Some("if" | "while")))
+            || (binding >= 2 && punct_pair(&self.tokens, binding - 2, '&', '&'))
         {
             return Ok(None);
         }
-        let name_at = start + 1 + usize::from(self.word(start + 1) == Some("mut"));
+        let name_at = binding + 1 + usize::from(self.word(binding + 1) == Some("mut"));
         let Some(name) = ident(self.tokens.get(name_at)) else {
             return Ok(None);
         };
@@ -400,24 +427,24 @@ impl File<'_> {
         let stop = match first_at_depth(&self.tokens, equal + 1, end, &[';', ')', ']', '}']) {
             Some(at) if self.word(at) == Some(";") => at,
             _ if owner.ends_with('!')
-                || crate::seams::inside_macro(&self.tokens, 0, start, grammar::plain_name) =>
+                || crate::seams::inside_macro(&self.tokens, 0, binding, grammar::plain_name) =>
             {
                 return Ok(None);
             }
-            _ => return Err(self.error(start)),
+            _ => return Err(self.error(binding)),
         };
         let right = first_at_depth(&self.tokens, pipe + 1, stop, &['|'])
-            .ok_or_else(|| self.error(start))?;
+            .ok_or_else(|| self.error(binding))?;
         let body = right + 1..stop.min(limit);
         let mut signals = Signals::named(name);
-        let locals = grammar::split(&self.tokens, pipe + 1, right)
-            .into_iter()
-            .filter_map(|(from, _)| self.word(from))
-            .collect();
+        let mut locals = BTreeSet::new();
+        for part in grammar::split(&self.tokens, pipe + 1, right) {
+            self.parameter(part, &mut locals);
+        }
         signals.body = self.normalized(body.clone(), locals)?;
         Ok(Some((
             Entry {
-                site: self.site(start..stop + 1, start, owner, "closure", name)?,
+                site: self.site(start..stop + 1, binding, owner, "closure", name)?,
                 declaration: false,
                 exact: self.text(start..stop + 1)?.to_vec(),
                 signals,

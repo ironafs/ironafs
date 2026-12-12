@@ -74,6 +74,46 @@ fn report_compares_every_declaration_part_and_literal_spelling() {
 }
 
 #[test]
+fn report_lists_an_edit_to_an_attributed_closure_in_its_function() {
+    let source = "fn encode_message() {
+    #[cfg(test)]
+    let observe_wipe = |len_before, bytes: &[u8], capacity| {
+        observe(len_before, bytes, capacity);
+    };
+}";
+    assert_eq!(
+        rows(source, &source.replace("observe(", "record(")),
+        [
+            "changed lib.rs:1 - encode_message fn",
+            "changed lib.rs:3 encode_message observe_wipe closure",
+        ]
+    );
+}
+
+#[test]
+fn report_includes_both_outer_attributes_in_the_closure_declaration() {
+    let source = "fn run() {
+    #[cfg(test)]
+    #[allow(unused)]
+    let measure = |input| size(input);
+}";
+    assert_eq!(
+        rows("", source),
+        [
+            "added lib.rs:1 - run fn",
+            "added lib.rs:4 run measure closure"
+        ]
+    );
+    assert_eq!(
+        rows(source, &source.replace("cfg(test)", "cfg(unix)")),
+        [
+            "changed lib.rs:1 - run fn",
+            "changed lib.rs:4 run measure closure"
+        ]
+    );
+}
+
+#[test]
 fn report_keeps_same_line_closures_distinct_and_sorted_by_name() {
     let source = "fn host(){ let same = || 1; let same = move || 2; let abc: fn() = || {}; }";
     let sources = Sources::from([("a.rs".into(), source.into())]);
@@ -331,21 +371,69 @@ fn report_reads_nested_functions_inside_const_generic_arguments_and_typed_closur
     );
 }
 
-#[test]
-fn report_matches_a_parenthesized_closure_by_body_alone() {
-    let before = Sources::from([("lib.rs".into(), "fn source() { let other = |n| n; }".into())]);
+#[track_caller]
+fn assert_closure_body_match(original: &str, copy: &str, name: &str, expected: &str) {
+    let before = Sources::from([("lib.rs".into(), original.into())]);
     let mut after = before.clone();
-    after.insert("copy.rs".into(), TYPED_CLOSURE.into());
+    after.insert("copy.rs".into(), copy.into());
     let text = compare(&before, &after, &["copy.rs".into()].into()).unwrap();
     let mut lines = text.lines();
-    assert!(lines.any(|line| line.contains(" run map\tclosure\t")));
+    let site = format!(" run {name}\tclosure\t");
+    assert!(lines.any(|line| line.contains(&site)));
     assert_eq!(
         lines
             .next()
             .and_then(|line| line.split_once("\tclosure\t"))
             .map(|(hit, _)| hit),
-        Some("  60\tlib.rs:1 source other")
+        Some(expected)
     );
+}
+
+#[test]
+fn report_matches_a_parenthesized_closure_by_body_alone() {
+    assert_closure_body_match(
+        "fn source() { let other = |n| n; }",
+        TYPED_CLOSURE,
+        "map",
+        "  60\tlib.rs:1 source other",
+    );
+}
+
+#[test]
+fn report_matches_closures_with_renamed_mut_and_ref_parameters() {
+    assert_closure_body_match(
+        "fn source() { let sum = |mut a: u8, ref b| a + *b; }",
+        "fn run() { let compute = |mut n: u8, ref m| n + *m; }",
+        "compute",
+        "  60\tlib.rs:1 source sum",
+    );
+}
+
+#[test]
+fn report_normalizes_only_bound_names_in_destructured_parameters() {
+    let params = "(ref a, [mut b, c]): (u8, [u8; 2]), Point { left: x, right }: Point";
+    let body = "visit(a, b, c, x, right, Point, left, u8)";
+    let source =
+        format!("fn apply({params}) {{ {body} }} fn run() {{ let map = |{params}| {body}; }}");
+    let entries = super::items::read("lib.rs", &source).unwrap();
+    for name in ["map", "apply"] {
+        let entry = entries.iter().find(|e| e.site.name == name).unwrap();
+        assert_eq!(
+            entry.signals.body,
+            [
+                "visit", "(", "_", ",", "_", ",", "_", ",", "_", ",", "_", ",", "Point", ",",
+                "left", ",", "u8", ")"
+            ],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn report_legend_limits_local_normalization_to_names_after_let_or_let_mut() {
+    assert!(super::score::legend().contains(
+        "Bodies normalize parameter bindings (including simple destructuring) and names immediately after let or let mut."
+    ));
 }
 
 #[test]

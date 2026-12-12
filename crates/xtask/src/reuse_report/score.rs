@@ -26,7 +26,7 @@ pub(super) fn legend() -> String {
     # name={NAME}*word Dice (case folded, snake/camel split), types={TYPES} for equal nonempty parameter/return type lists\n\
     # content={CONTENT} for equal initializer tokens (integers by magnitude), type tokens without name, or equal nonempty normalized body\n\
     # otherwise content=max({CONTENT}*shared distinct {WINDOW}-token windows/smaller set, {INLINE} for inline match), minimum {MIN_PARTIAL} tokens each\n\
-    # inline match = shared {RUN}-token run or equal if/while predicate of at least {PREDICATE} tokens. Bodies normalize local and parameter names.\n"
+    # inline match = shared {RUN}-token run or equal if/while predicate of at least {PREDICATE} tokens. Bodies normalize parameter bindings (including simple destructuring) and names immediately after let or let mut.\n"
     )
 }
 
