@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Fixes	Pre-fix revision	Review finding	Candidate (path:line owner name)	Original (path:line owner name)
+b43457a	7145bd7964b3147d8b905f0ed58f410384c6a851	check-bans duplicated the fixture writer	crates/xtask/src/bans.rs:213 - write	crates/xtask/src/fixture.rs:324 - write_file
+16f526e	cd6591bf2137f32ebc63c2bae22790df3be5002e	V6 duplicated use-tree reader	crates/xtask/src/abi.rs:287 - use_tree	crates/xtask/src/rust_source.rs:631 - use_tree
+4d9bfe5	35870871d19320b4b485ffe72495ca565c4123dc	P4 duplicate status parser	crates/ironafs-os/src/unix_nodump/tests/kernel.rs:272 - group_ids	crates/ironafs-os/src/unix_nodump/tests/kernel.rs:260 - user_ids
+0f3623d	226ff516d408854a4cd99697e4f670f9e3f4b6c0	Repeated datagram framing	crates/ironafs-os/src/linux_rtnetlink/tests/kernel.rs:99 - events	crates/ironafs-os/src/linux_rtnetlink/tests/kernel.rs:68 - types
+492f218	41fd06427bc95c8a6dae0f91b009f71cf8dce329	Repeated descriptor count	crates/ironafs-os/src/linux_udp6/tests/kernel.rs:25 - open_descriptors	crates/ironafs-os/src/linux_fdpass/tests/kernel.rs:31 - open_descriptors
+492f218	41fd06427bc95c8a6dae0f91b009f71cf8dce329	Repeated descriptor count	crates/ironafs-os/src/linux_statvfs/tests/kernel.rs:67 - open_descriptors	crates/ironafs-os/src/linux_fdpass/tests/kernel.rs:31 - open_descriptors
+492f218	41fd06427bc95c8a6dae0f91b009f71cf8dce329	Repeated descriptor count	crates/ironafs-os/src/linux_udp6/tests/kernel.rs:25 - open_descriptors	crates/ironafs-os/src/linux_statvfs/tests/kernel.rs:67 - open_descriptors
+4c8a947	a601196c45fa87d5e283c9eb04e087ef35481500	G5 duplicated zero-write predicate	crates/xtask/src/os/inventory.rs:671 - adr_binding_problems	crates/xtask/src/os/inventory.rs:587 - row_problems
+a2b77fb	77e78758e0e8ed05e5c170270c7a38655935dc8c	Repeated report closure	crates/xtask/src/abi/self_test.rs:516 char_sign_and_probe report	crates/xtask/src/abi/self_test.rs:257 run report
+a2b77fb	77e78758e0e8ed05e5c170270c7a38655935dc8c	Repeated report closure	crates/xtask/src/abi/self_test.rs:574 non_integer_aliases report	crates/xtask/src/abi/self_test.rs:257 run report
+a2b77fb	77e78758e0e8ed05e5c170270c7a38655935dc8c	Repeated report closure	crates/xtask/src/abi/self_test.rs:574 non_integer_aliases report	crates/xtask/src/abi/self_test.rs:516 char_sign_and_probe report
+20770d7+6fc4ccf	b99609222b0edf787d97e29eb0fb0d6b7c5d0980	Repeated bidirectional-control list before sharing then relocating the test	crates/ironafs-config/tests/it/invariants.rs:20 - BIDI_CONTROLS	crates/ironafs-config/src/syntax/tests.rs:305 - BIDI_CONTROLS
+7adedc0	3089fa4daba9d6845ff578f497b10496ad5a1d0e	6 repeated binary copy recipe	crates/ironafs-os/src/linux_peercred/tests/kernel.rs:87 - peer_credentials_name_a_peer_under_another_uid	crates/ironafs-os/src/unix_nodump/tests/kernel.rs:134 - nobody_copy
+7adedc0	3089fa4daba9d6845ff578f497b10496ad5a1d0e	6 duplicate test identity	crates/ironafs-os/src/linux_peercred/tests/kernel.rs:30 - NOBODY	crates/ironafs-os/src/unix_nodump/tests/kernel.rs:32 - NOBODY
+7adedc0	3089fa4daba9d6845ff578f497b10496ad5a1d0e	6 duplicate abort signal	crates/ironafs-os/src/linux_dontdump/tests/kernel.rs:20 - SIGABRT	crates/ironafs-os/src/unix_nodump/tests/kernel.rs:26 - SIGABRT
+c95aaeb	80f5c60701564e191b6366ec04ca8f85fe3b7dd4	Copied descriptor test double	fuzz/fuzz_targets/ironafs-os_fdpass.rs:139 - Log	crates/ironafs-os/src/fdpass/tests.rs:30 - Log
+c95aaeb	80f5c60701564e191b6366ec04ca8f85fe3b7dd4	Copied descriptor test double	fuzz/fuzz_targets/ironafs-os_fdpass.rs:145 - Held	crates/ironafs-os/src/fdpass/tests.rs:36 - Held

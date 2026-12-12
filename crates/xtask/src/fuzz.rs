@@ -372,10 +372,12 @@ pub(crate) fn git_digest(fuzz_dir: &Path, seed: &Path) -> Option<String> {
         .ok()?;
     let id = String::from_utf8(output.stdout).ok()?;
     let id = id.trim_end_matches('\n');
-    (output.status.success()
-        && matches!(id.len(), 40 | 64)
-        && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    .then(|| id.to_owned())
+    (output.status.success() && is_git_id(id)).then(|| id.to_owned())
+}
+
+/// A full hexadecimal Git object id in a SHA-1 or SHA-256 repository.
+pub(crate) fn is_git_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// The tracked seeds of one target, sorted, as paths relative to the fuzz
@@ -413,7 +415,11 @@ pub(crate) fn git_in(dir: &Path) -> Command {
 
 /// `git ls-files -z` with `options`, for the paths under `dir`, relative
 /// to `fuzz_dir`, in which it runs.
-fn git_ls_files(fuzz_dir: &Path, options: &[&str], dir: &Path) -> Result<Vec<u8>, Error> {
+pub(crate) fn git_ls_files(
+    fuzz_dir: &Path,
+    options: &[&str],
+    dir: &Path,
+) -> Result<Vec<u8>, Error> {
     const COMMAND: &str = "git ls-files";
     let output = git_in(fuzz_dir)
         .args(["ls-files", "-z"])

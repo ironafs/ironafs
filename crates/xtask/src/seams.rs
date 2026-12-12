@@ -1431,14 +1431,19 @@ fn fresh_bindings<'a>(
     found
 }
 
-/// Whether the token at `at` lies inside a macro call's delimiters within
-/// `body`.
-fn inside_macro(tokens: &[Token], body: (usize, usize), at: usize) -> bool {
-    let mut index = body.0 + 1;
+/// Whether a bang at or after `from` follows a name accepted by the
+/// caller and opens a macro invocation enclosing `at`.
+pub(crate) fn inside_macro(
+    tokens: &[Token],
+    from: usize,
+    at: usize,
+    name: fn(Option<&Token>) -> Option<&str>,
+) -> bool {
+    let mut index = from;
     while index < at {
         let opens_macro = is_punct(tokens, index, '!')
             && index > 0
-            && ident(tokens.get(index - 1)).is_some()
+            && name(tokens.get(index - 1)).is_some()
             && matches!(punct(tokens.get(index + 1)), Some('(' | '[' | '{'));
         if opens_macro && let Some(close) = closing(tokens, index + 1) {
             if at < close {
@@ -1865,7 +1870,7 @@ fn check_sampling_body(
             continue;
         }
         let at_line = line(tokens, index);
-        if inside_macro(tokens, found.body, index) {
+        if inside_macro(tokens, open + 1, index, ident) {
             violations.push(Violation::InMacro {
                 file: shown(),
                 line: at_line,

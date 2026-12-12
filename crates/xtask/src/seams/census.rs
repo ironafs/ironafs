@@ -1099,10 +1099,7 @@ fn cfg_at(inherited: &[String], tokens: &[Token], at: usize) -> Vec<String> {
 }
 
 fn rule(detail: String) -> Error {
-    Error::Rules {
-        check: CHECK,
-        violations: vec![detail],
-    }
+    Error::rule(CHECK, detail)
 }
 
 fn one_line(text: &str) -> String {
@@ -1227,18 +1224,8 @@ fn validate_delimiters(file: &Path, tokens: &[Token]) -> Result<(), Error> {
     Ok(())
 }
 
-fn item_body(tokens: &[Token], mut at: usize) -> Option<usize> {
-    while let Some(token) = tokens.get(at) {
-        match punct(Some(token)) {
-            Some('{') => return Some(at),
-            Some(';' | '}' | ')' | ']') => return None,
-            Some('<') => at = angle_closing(tokens, at)?,
-            Some('(' | '[') => at = closing(tokens, at)?,
-            _ => {}
-        }
-        at += 1;
-    }
-    None
+fn item_body(tokens: &[Token], at: usize) -> Option<usize> {
+    rust_source::type_stop(tokens, at, tokens.len(), &['{'])
 }
 
 fn function_keyword(tokens: &[Token], mut at: usize) -> Option<usize> {

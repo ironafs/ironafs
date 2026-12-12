@@ -3,7 +3,7 @@
 
 //! A token reader for Rust source, enough to find the paths a file names.
 //!
-//! Comments, string and character literals are dropped, so text inside them
+//! By default comments, string and character literals are dropped, so text inside them
 //! never counts as a use. Everything else becomes identifiers, lifetimes,
 //! path separators and single punctuation characters.
 //!
@@ -36,8 +36,8 @@ pub(crate) enum TokenKind {
     PathSep,
     Punct(char),
     /// The text between the quotes of a plain or raw string literal, as
-    /// written (escapes are not decoded). Only `tokens_with_strings` keeps
-    /// strings; `tokens` drops every literal.
+    /// written (escapes are not decoded). With exact spellings this marks
+    /// any quoted literal and its spelling lives in the parallel list.
     Str(String),
     /// The undecoded contents of a non-raw C string literal.
     CStr(String),
@@ -144,7 +144,7 @@ fn read_text(file: &Path) -> Result<Result<String, String>, Error> {
 /// Returns the line of an unterminated comment or literal, a literal with
 /// a suffix, a shebang line, or a frontmatter fence.
 pub(crate) fn tokens(source: &str) -> Result<Vec<Token>, LexError> {
-    lex(source, false, false)
+    Ok(lex(source, Literals::Drop)?.tokens)
 }
 
 /// Splits Rust source into tokens as `tokens` does, but keeps the text of
@@ -156,23 +156,43 @@ pub(crate) fn tokens(source: &str) -> Result<Vec<Token>, LexError> {
 ///
 /// As `tokens`.
 pub(crate) fn tokens_with_strings(source: &str) -> Result<Vec<Token>, LexError> {
-    lex(source, true, false)
+    Ok(lex(source, Literals::Strings)?.tokens)
 }
 
 /// Keeps plain C strings in addition to the literals kept by
 /// `tokens_with_strings`. Used by `CrateFile::read` for all of check-os.
 pub(crate) fn tokens_with_c_strings(source: &str) -> Result<Vec<Token>, LexError> {
-    lex(source, true, true)
+    Ok(lex(source, Literals::StringsAndC)?.tokens)
 }
 
-fn lex(source: &str, strings: bool, c_strings: bool) -> Result<Vec<Token>, LexError> {
+/// All tokens and their exact source spellings, including raw prefixes,
+/// quotes, lifetime names and character escapes. Comments and whitespace
+/// between tokens are still discarded.
+///
+/// # Errors
+///
+/// As for `tokens`.
+pub(crate) fn spelled_tokens(source: &str) -> Result<(Vec<Token>, Vec<String>), LexError> {
+    let lexer = lex(source, Literals::Spelled)?;
+    Ok((lexer.tokens, lexer.spellings))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Literals {
+    Drop,
+    Strings,
+    StringsAndC,
+    Spelled,
+}
+
+fn lex(source: &str, literals: Literals) -> Result<Lexer, LexError> {
     let mut lexer = Lexer {
         chars: source.chars().collect(),
         position: 0,
         line: 1,
         tokens: Vec::new(),
-        strings,
-        c_strings,
+        literals,
+        spellings: Vec::new(),
         token_start: 0,
         after_literal: false,
     };
@@ -183,7 +203,7 @@ fn lex(source: &str, strings: bool, c_strings: bool) -> Result<Vec<Token>, LexEr
     lexer.shebang()?;
     lexer.frontmatter()?;
     lexer.run()?;
-    Ok(lexer.tokens)
+    Ok(lexer)
 }
 
 /// Whether `next` could be part of an identifier: `_`, an ASCII letter or
@@ -201,9 +221,8 @@ struct Lexer {
     /// Set when a literal ends, taken by the next token pushed.
     after_literal: bool,
     tokens: Vec<Token>,
-    /// Whether plain and raw string literals are kept as tokens.
-    strings: bool,
-    c_strings: bool,
+    literals: Literals,
+    spellings: Vec<String>,
 }
 
 impl Lexer {
@@ -280,6 +299,9 @@ impl Lexer {
     /// reader could read it as the prefix of another literal. The next
     /// token is marked as following a literal.
     fn literal_end(&mut self, line: usize) -> Result<(), LexError> {
+        if self.literals == Literals::Spelled {
+            self.push(TokenKind::Str(String::new()), line);
+        }
         self.after_literal = true;
         if self.at(0).is_some_and(identifier_like) {
             Err(LexError {
@@ -296,6 +318,7 @@ impl Lexer {
         while let Some(next) = self.at(0) {
             let line = self.line;
             self.token_start = self.position;
+            let before = self.tokens.len();
             match next {
                 '/' if self.at(1) == Some('/') => {
                     while self.at(0).is_some_and(|next| next != '\n') {
@@ -323,6 +346,16 @@ impl Lexer {
                     }
                 }
             }
+            if self.literals == Literals::Spelled && self.tokens.len() != before {
+                let spelling = self
+                    .chars
+                    .get(self.token_start..self.position)
+                    .ok_or(LexError {
+                        line,
+                        reason: "invalid token span",
+                    })?;
+                self.spellings.push(spelling.iter().collect());
+            }
         }
         Ok(())
     }
@@ -336,7 +369,7 @@ impl Lexer {
         line: usize,
         kind: fn(String) -> TokenKind,
     ) {
-        if self.strings {
+        if matches!(self.literals, Literals::Strings | Literals::StringsAndC) {
             let text: String = self
                 .chars
                 .get(start..end)
@@ -464,7 +497,7 @@ impl Lexer {
                 self.advance();
                 let start = self.position;
                 self.quoted('"', "unterminated string", line)?;
-                let keep = self.c_strings && word == "c";
+                let keep = self.literals == Literals::StringsAndC && word == "c";
                 if keep {
                     self.keep_string(
                         start,
@@ -834,6 +867,28 @@ pub(crate) fn angle_closing(tokens: &[Token], open: usize) -> Option<usize> {
             Some('(' | '[' | '{') => at = closing(tokens, at)?,
             // A closer here closes nothing opened inside the angle.
             Some(')' | ']' | '}') => return None,
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// The first header terminator outside groups and generic arguments.
+/// Braced const arguments cannot start an item's body. A semicolon
+/// stops the walk even when the caller only accepts a block.
+pub(crate) fn type_stop(
+    tokens: &[Token],
+    mut at: usize,
+    to: usize,
+    stop: &[char],
+) -> Option<usize> {
+    while let Some(token) = tokens.get(at).filter(|_| at < to) {
+        match punct(Some(token)) {
+            Some(c) if stop.contains(&c) => return Some(at),
+            Some(';' | '}' | ')' | ']') => return None,
+            Some('<') => at = angle_closing(tokens, at)?,
+            Some('(' | '[' | '{') => at = closing(tokens, at)?,
             _ => {}
         }
         at += 1;

@@ -19,6 +19,8 @@ mod tests;
 pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     crate::workflows::run(&crate::workflows::Mode::Inspect, output)?;
     crate::workflows::run(&crate::workflows::Mode::SelfTest, output)?;
+    crate::reuse_report::run(&crate::reuse_report::Mode::Worktree("HEAD".into()), output)?;
+    crate::reuse_report::run(&crate::reuse_report::Mode::SelfTest, output)?;
     run_command(
         Command::new("cargo").args(["fmt", "--all", "--check"]),
         "cargo fmt --all --check",
