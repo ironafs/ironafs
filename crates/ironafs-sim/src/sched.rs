@@ -928,8 +928,8 @@ impl Run {
         let mut state = self.shared.lock();
         let trace = take_trace(&mut state);
         let failure = match (state.divergence, failure) {
-            (_, Some(host @ Failure::Host("trace-output"))) if was_clean => Some(host),
             (Some(at), _) => Some(Failure::Diverged { decision: at }),
+            (_, Some(host @ Failure::Host("trace-output"))) if was_clean => Some(host),
             (None, None) if unused => Some(Failure::Diverged { decision }),
             (None, other) => other,
         };

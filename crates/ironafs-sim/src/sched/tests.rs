@@ -15,6 +15,7 @@ use ironafs_time::{AwakeDeadline, BootDeadline};
 use super::{
     Config, Failure, Outcome, Run, SchedPlants, Setup, SimDeadline, TaskCx, Wait, Waited, run,
 };
+use crate::replay::Replay;
 use crate::trace::{Entry, How, TaskId, chosen_identities, decisions, terminal};
 
 fn boot_in(cx: &TaskCx, after: Duration) -> SimDeadline {
@@ -109,6 +110,22 @@ fn a_failed_terminal_write_reports_a_host_failure() {
     );
     assert_eq!(exit, crate::child::Exit::SimulatorError);
     assert!(stderr.starts_with(b"host:trace-output\n"));
+}
+
+#[test]
+fn a_terminal_replay_mismatch_takes_precedence_over_a_failed_write() {
+    let config = Config::new("terminal-replay", 1);
+    let scenario = |setup: &mut Setup| setup.task("worker", |_| {});
+    let original = run_with(&config, scenario);
+    let prefix = original.trace.strip_suffix("d1 sched end ok\n").unwrap();
+    let edited = format!("{prefix}d1 sched end failed invariant:planted\n");
+    let outcome = run(
+        &config,
+        Some(Box::new(RefuseTerminal)),
+        Some(Replay::from_trace(&edited)),
+        scenario,
+    );
+    assert_eq!(outcome.failure, Some(Failure::Diverged { decision: 1 }));
 }
 
 #[test]
