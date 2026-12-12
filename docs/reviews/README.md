@@ -130,6 +130,7 @@ the evidence that refutes it.
 | [2026-12-06-180-check-os-closed-grammar](2026-12-06-180-check-os-closed-grammar.md) | Issue #180: check-os compares each implemented row with ADR 0005 both ways under a closed grammar; operand predicates listed as not yet checked until #348 |
 | [2026-12-06-269-cell-trust](2026-12-06-269-cell-trust.md) | Issue #269: test cell builder trust and containment; design revision 7 and its review gate, the measurement harness's evidence framing, and the criterion-3 tests that need no production change |
 | [2026-12-06-workflow-gemini-neon](2026-12-06-workflow-gemini-neon.md) | Gemini seats on Neon, with Carbon at the same effort as a recorded fallback, and which Gemini pins are calibrated |
+| [2026-12-11-269-stdin-once-and-hardening](2026-12-11-269-stdin-once-and-hardening.md) | Issue #269: the stopped verifier's `StdinOnce` probe, exact base identity and native qualification on both Docker 29.4.2 venues, followed by teardown and frame-validation hardening through two fix rounds |
 
 ADRs carry their review records in their own Review sections
 ([docs/adr/](../adr/README.md)).
