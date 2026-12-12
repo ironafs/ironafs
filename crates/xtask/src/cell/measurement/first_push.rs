@@ -429,10 +429,8 @@ fn require_cold(run: &mut Trace<impl Run>, reference: &str) -> Checked<()> {
     }
     // Only the Docker no-image response for this reference is evidence
     // of absence. Other failures must not authorize a pull or removal.
-    if !matches!(ran.stdout.as_slice(), b"" | b"\n")
-        || !state::absence_message(&ran).is_some_and(|message| {
-            state::cold_absences(reference).any(|spelling| spelling == message)
-        })
+    if !state::inspect_absence_message(&ran)
+        .is_some_and(|message| state::cold_absences(reference).any(|spelling| spelling == message))
     {
         return Err(Refusal::Missing("cold image presence"));
     }

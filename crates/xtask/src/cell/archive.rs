@@ -14,7 +14,7 @@ use super::ca;
 use super::definition::{Arch, Definition, DefinitionError, Digest};
 use super::index::{self, Index, IndexError};
 use super::runtime::{Ran, Run, Step, checked_output, require_success, run_bytes, run_step};
-use super::state::{Object, RunDir, State, image_absent};
+use super::state::{Object, RunDir, State, inspect_absence_message, named_image_absence};
 use crate::files::Staging;
 
 #[cfg(test)]
@@ -367,13 +367,12 @@ enum Presence {
 /// taken as absent; any other failure is reported, and the run takes no
 /// ownership of the image.
 ///
-/// The engine facts this rests on are assumed, not yet observed on a
-/// venue for Docker or Podman: that `image inspect` by this reference
-/// finds an image pulled by it; that the `{{.Os}}` and `{{.Architecture}}`
-/// fields hold the platform's two parts; that a held image prints exactly
-/// one `<os>/<arch>` line, and nothing else, and exits zero; and that a
-/// missing one exits with status one and names the inspected reference.
-/// Any other answer stops the run.
+/// This assumes that `image inspect` by this reference finds an image
+/// pulled by it and that the `{{.Os}}` and `{{.Architecture}}` fields hold
+/// the platform's two parts. A held image must print exactly one
+/// `<os>/<arch>` line and exit zero. A missing image must exit with status
+/// one, name the inspected reference on stderr and leave stdout empty or
+/// print a single LF. Any other answer stops the run.
 ///
 /// # Errors
 ///
@@ -393,7 +392,7 @@ fn base_presence(run: &mut impl Run, image: &str, platform: &str) -> Result<Pres
         ],
     );
     let ran = run.run(&step)?;
-    if image_absent(&ran, image) {
+    if inspect_absence_message(&ran).is_some_and(|message| named_image_absence(message, image)) {
         return Ok(Presence::Absent);
     }
     require_success(&step, &ran)?;

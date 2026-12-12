@@ -804,22 +804,26 @@ fn cold_pull_interrupted_after_the_reference_appears_is_removed() {
 fn base_image_probe_accepts_only_named_absence_spellings() {
     let familiar = BASE.strip_prefix("docker.io/library/").unwrap();
     for message in [
+        format!("Error response from daemon: No such image: {familiar}"),
         format!("Error: {BASE}: image not known"),
         format!("Error: No such image: {BASE}"),
         format!("Error: No such image: {familiar}"),
         format!("Error response from daemon: No such image: {BASE}"),
-        format!("Error response from daemon: No such image: {familiar}"),
     ] {
         for ending in ["", "\n"] {
-            let mut run = FakeRun::strict();
-            run.script(
-                "inspect base image",
-                failed(1, format!("{message}{ending}").as_bytes()),
-            );
-            assert_eq!(
-                super::base_presence(&mut run, BASE, "linux/amd64"),
-                Ok(super::Presence::Absent)
-            );
+            for stdout in ["", "\n"] {
+                let mut run = FakeRun::strict();
+                let response = Ran {
+                    stdout: stdout.as_bytes().to_vec(),
+                    ..failed(1, format!("{message}{ending}").as_bytes())
+                };
+                run.script("inspect base image", response);
+                assert_eq!(
+                    super::base_presence(&mut run, BASE, "linux/amd64"),
+                    Ok(super::Presence::Absent),
+                    "stdout {stdout:?}, stderr ending {ending:?}"
+                );
+            }
         }
     }
 }
@@ -835,7 +839,18 @@ fn ambiguous_base_image_probe_never_claims_ownership() {
         ),
         ("other", 1, format!("Error: No such image: {OTHER}"), ""),
         ("unnamed", 1, "Error: No such image".to_owned(), ""),
-        ("stdout", 1, format!("Error: No such image: {BASE}"), "\n"),
+        (
+            "stdout",
+            1,
+            format!("Error: No such image: {BASE}"),
+            "unexpected",
+        ),
+        (
+            "two-lfs",
+            1,
+            format!("Error: No such image: {BASE}"),
+            "\n\n",
+        ),
         ("exit", 2, format!("Error: {BASE}: image not known"), ""),
     ] {
         let (target, dir) = keyed_run_dir(&format!("probe-{label}"));
