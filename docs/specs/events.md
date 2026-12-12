@@ -665,8 +665,9 @@ Section 9 shows where each is kept and which test fails if it is broken.
 2. `EncodeError::OverSizeLimit { stream, id }`.
 3. `OriginError`: an application name that is empty, longer than 48
    bytes, or not printable US-ASCII.
-4. `LimitError`: a rate or burst out of range. `HistogramError`: bounds
-   not strictly increasing.
+4. `LimitError`: a rate or burst out of range. `HistogramError`:
+   `BucketCount` (no bounds, or more than `HISTOGRAM_BUCKETS_MAX`, 32) or
+   `NotIncreasing` (bounds not strictly increasing).
 5. Nothing in this crate panics; every failure is one of these values.
 6. `CapError::Unusable { needed }`: a cap too small for the records of
    5.10, point 6, with the bytes the largest of them takes.
@@ -790,7 +791,7 @@ property tests over arbitrary bytes cover it.
    header (64-byte host name, 48-byte application name, 10-digit process
    id) encode within 480 octets: 378 octets for the replacement as a
    direct write, the largest (a 150-octet header, 136 octets of pairs
-   with ` direct=1`, and the 85-octet message with ` msg="` and its
+   with ` direct=1`, and the 85-octet message plus 7 for ` msg="` and its
    closing quote), and 356 octets for the gap (152, 128 and 69 plus 7),
    counted by hand from 5.9 and asserted exactly. 378 octets is then the
    least qualified cap with that header.
