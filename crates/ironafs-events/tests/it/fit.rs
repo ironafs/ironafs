@@ -9,13 +9,13 @@
 //! so the unit tests of each encoder exercise it.
 
 use ironafs_events::journald::JournaldEncoder;
-use ironafs_events::syslog::{APP_NAME_MAX, AppName, HOSTNAME_MAX, Origin, SyslogEncoder};
+use ironafs_events::syslog::SyslogEncoder;
 use ironafs_events::{
     CapError, Delivery, Dropped, EncodeError, Encoded, Event, Policy, Reference, Role,
     SERVER_TEXT_MAX, ServerText, Stream, TRUNCATION_MARKER, catalogue,
 };
 
-use crate::support::{field, journald_encoder, parse_journald, syslog_encoder};
+use crate::support::{field, journald_encoder, largest_origin, parse_journald, syslog_encoder};
 
 fn volume_offline(message: Option<&[u8]>) -> Event {
     let builder = Event::builder(&catalogue::VOLUME_OFFLINE, Role::Daemon)
@@ -85,15 +85,6 @@ fn loss_records() -> Vec<Event> {
             .unwrap(),
     ]);
     records
-}
-
-/// The origin with the largest header section 5.9 allows.
-fn largest_origin() -> Origin {
-    Origin::new(
-        &"h".repeat(HOSTNAME_MAX),
-        AppName::new(&"a".repeat(APP_NAME_MAX)).unwrap(),
-        Some(u32::MAX),
-    )
 }
 
 /// One sink's encoder at its full cap, as a cap-taking constructor and an

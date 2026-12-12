@@ -195,7 +195,13 @@ impl fmt::Debug for EventBuilder {
     }
 }
 
-/// A complete event: every required field has a value of its field's kind.
+/// A complete event: every field set has a value of its field's kind, and
+/// every required field is set, except two kinds of exemption `build`
+/// allows: a field the definition's condition leaves unset, and a required
+/// field of the class a direct write's fallback omits
+/// ([`EventBuilder::direct_fallback`]). `Event::omits` carries the second
+/// exemption, so an encoder asks it before it treats a required field as
+/// present.
 ///
 /// Its `Debug` shows the event's name, the direct flag and the names of the
 /// fields set, never a value: redaction applies only when an encoder writes

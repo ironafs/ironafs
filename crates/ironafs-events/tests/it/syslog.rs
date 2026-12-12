@@ -5,24 +5,15 @@
 //! `docs/specs/events.md` §5.9, the size bound of §5.9, point 7, and
 //! properties over arbitrary events.
 
-use ironafs_events::syslog::{
-    APP_NAME_MAX, AppName, HOSTNAME_MAX, Origin, SYSLOG_FALLBACK_MAX, SyslogEncoder,
-};
+use ironafs_events::syslog::{AppName, HOSTNAME_MAX, Origin, SYSLOG_FALLBACK_MAX, SyslogEncoder};
 use ironafs_events::{
     CapError, Delivery, Dropped, EncodeError, Event, Policy, Role, ServerText, Stream, catalogue,
 };
 use ironafs_test_support::{Property, Source};
 
-use crate::support::{arbitrary_event, golden_volume_offline, parse_syslog, syslog_encoder};
-
-/// The origin with the largest header section 5.9 allows.
-fn largest_origin() -> Origin {
-    Origin::new(
-        &"h".repeat(HOSTNAME_MAX),
-        AppName::new(&"a".repeat(APP_NAME_MAX)).unwrap(),
-        Some(u32::MAX),
-    )
-}
+use crate::support::{
+    arbitrary_event, golden_volume_offline, largest_origin, parse_syslog, syslog_encoder,
+};
 
 #[test]
 fn volume_offline_under_the_routine_policy_matches_its_vector() {

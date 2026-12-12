@@ -132,7 +132,10 @@ impl RateLimiter {
     /// Decides whether an event of `def` is sent at `now_nanos`: the boot
     /// clock's reading in nanoseconds, from the `Clock` seam. Audit is
     /// always admitted and touches no bucket (ADR 0004, O9, point 4). A
-    /// refusal is counted against the subsystem.
+    /// refusal is counted against the subsystem. The fallback for a
+    /// subsystem index outside the arrays refuses without a count; the test
+    /// `every_variants_index_is_in_range_and_matches_all` keeps it
+    /// unreachable.
     pub fn admit(&mut self, def: &EventDef, now_nanos: u64) -> Admission {
         if def.stream == Stream::Audit {
             return Admission::Admitted;
@@ -247,7 +250,9 @@ impl Loss {
 pub struct LossCounters([Counter; Loss::ALL.len()]);
 
 impl LossCounters {
-    /// Counts one event lost for `loss`.
+    /// Counts one event lost for `loss`. An index outside the array counts
+    /// nothing; the test `every_variants_index_is_in_range_and_matches_all`
+    /// keeps that unreachable, as it does for [`get`](Self::get).
     pub fn record(&mut self, loss: Loss) {
         if let Some(counter) = self.0.get_mut(loss.index()) {
             counter.increment();

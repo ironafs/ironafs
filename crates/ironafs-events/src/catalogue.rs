@@ -324,7 +324,12 @@ impl FieldSpec {
         self.class
     }
 
-    /// Whether every event of this definition carries it.
+    /// Whether an event of this definition must set it. A required field can
+    /// still be absent: when the definition's condition leaves it unset
+    /// (`events.over_size`'s `sequence` for a diagnostic replacement,
+    /// `audit.gap`'s `first` and `last` for `possible-loss`), and when it is
+    /// of a class a direct write's fallback omits. It is not "always
+    /// present"; `Event::build` applies both exemptions.
     #[must_use]
     pub const fn required(&self) -> bool {
         self.required

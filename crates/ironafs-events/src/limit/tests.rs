@@ -157,3 +157,37 @@ fn a_tolerance_sum_that_overflows_is_suppressed_and_counted() {
     assert_eq!(limiter.admit(def, u64::MAX - SECOND), Admission::Suppressed);
     assert_eq!(limiter.suppressed(Subsystem::Server), 1);
 }
+
+/// Keeps the out-of-range fallbacks of [`RateLimiter::admit`],
+/// [`LossCounters::record`] and [`LossCounters::get`] unreachable: each
+/// variant's index is inside its array, and `ALL` lists each variant once,
+/// at its index. The matches name every variant, so a new one stops this
+/// test compiling until it is added here and to `ALL`.
+#[test]
+fn every_variants_index_is_in_range_and_matches_all() {
+    for (position, subsystem) in Subsystem::ALL.into_iter().enumerate() {
+        match subsystem {
+            Subsystem::Events
+            | Subsystem::Daemon
+            | Subsystem::Rx
+            | Subsystem::Server
+            | Subsystem::Volume
+            | Subsystem::Cache
+            | Subsystem::Config
+            | Subsystem::Adapter => {}
+        }
+        assert!(subsystem.index() < Subsystem::COUNT, "{subsystem:?}");
+        assert_eq!(subsystem.index(), position, "{subsystem:?}");
+    }
+    for (position, loss) in Loss::ALL.into_iter().enumerate() {
+        match loss {
+            Loss::OverSizeLimit
+            | Loss::QueueFull
+            | Loss::SinkStalled
+            | Loss::SinkUnavailable
+            | Loss::Truncated => {}
+        }
+        assert!(loss.index() < Loss::ALL.len(), "{loss:?}");
+        assert_eq!(loss.index(), position, "{loss:?}");
+    }
+}

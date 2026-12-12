@@ -3,10 +3,11 @@
 
 //! Shared helpers: a journald native-protocol reader written from
 //! `docs/specs/events.md` §5.8, point 1, the golden `volume.offline` both
-//! encodings' vectors use, and a generator of arbitrary events.
+//! encodings' vectors use, the largest origin, and a generator of arbitrary
+//! events.
 
 use ironafs_events::journald::JournaldEncoder;
-use ironafs_events::syslog::{AppName, Origin, SyslogEncoder};
+use ironafs_events::syslog::{APP_NAME_MAX, AppName, HOSTNAME_MAX, Origin, SyslogEncoder};
 use ironafs_events::{Event, FieldKind, Policy, Reference, Role, ServerText, catalogue};
 use ironafs_test_support::Source;
 
@@ -100,6 +101,15 @@ pub(crate) fn journald_encoder(policy: Policy) -> JournaldEncoder {
 pub(crate) fn syslog_encoder(policy: Policy) -> SyslogEncoder {
     let origin = Origin::new("client1", AppName::new("ironafsd").unwrap(), Some(4242));
     SyslogEncoder::new(origin, policy)
+}
+
+/// The origin with the largest header section 5.9 allows.
+pub(crate) fn largest_origin() -> Origin {
+    Origin::new(
+        &"h".repeat(HOSTNAME_MAX),
+        AppName::new(&"a".repeat(APP_NAME_MAX)).unwrap(),
+        Some(u32::MAX),
+    )
 }
 
 /// An arbitrary event of any definition, with arbitrary values, some

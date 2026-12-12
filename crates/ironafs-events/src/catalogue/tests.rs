@@ -146,21 +146,13 @@ fn only_unsigned_fields_have_a_maximum() {
 #[test]
 fn templates_name_only_their_fields() {
     for def in ALL {
-        let mut rest = def.template;
-        while let Some((before, after)) = rest.split_once('{') {
-            assert!(!before.contains('}'), "{}: a stray closing brace", def.name);
-            let (name, tail) = after
-                .split_once('}')
-                .unwrap_or_else(|| panic!("{}: an unclosed brace", def.name));
-            assert!(!name.contains('{'), "{}: a nested brace", def.name);
+        for name in placeholders(def.template).unwrap_or_else(|why| panic!("{}: {why}", def.name)) {
             assert!(
                 def.field_index(name).is_some(),
                 "{}: no field {name}",
                 def.name
             );
-            rest = tail;
         }
-        assert!(!rest.contains('}'), "{}: a stray closing brace", def.name);
     }
 }
 
@@ -245,22 +237,52 @@ fn static_fields_and_only_they_have_well_formed_choices() {
     }
 }
 
+/// Asserts `choices` and `written` are the same set: the same length, and
+/// each in the other.
+fn assert_same_set(what: &str, choices: &[&str], written: &[&str]) {
+    assert_eq!(choices.len(), written.len(), "{what}: {choices:?}");
+    for name in written {
+        assert!(choices.contains(name), "{what}: {name} is not a choice");
+    }
+    for choice in choices {
+        assert!(
+            written.contains(choice),
+            "{what}: {choice} is never written"
+        );
+    }
+}
+
 #[test]
 fn the_summary_events_choices_are_the_names_the_code_writes() {
     let choices =
         |def: &super::EventDef, name: &str| def.fields[def.field_index(name).unwrap()].choices;
-    let reasons = choices(&super::EVENTS_LOST, "reason");
-    for loss in Loss::ALL {
-        assert!(reasons.contains(&loss.reason()), "{loss:?}");
-    }
-    let subsystems = choices(&super::EVENTS_SUPPRESSED, "subsystem");
-    for subsystem in Subsystem::ALL {
-        assert!(subsystems.contains(&subsystem.name()), "{subsystem:?}");
-    }
-    let streams = choices(&super::EVENTS_OVER_SIZE, "stream");
-    for stream in [Stream::Diagnostic, Stream::Audit] {
-        assert!(streams.contains(&stream.name()), "{stream:?}");
-    }
+    let reasons: Vec<&str> = Loss::ALL.iter().map(|loss| loss.reason()).collect();
+    assert_same_set(
+        "loss reasons",
+        choices(&super::EVENTS_LOST, "reason"),
+        &reasons,
+    );
+    let names: Vec<&str> = Subsystem::ALL
+        .iter()
+        .map(|subsystem| subsystem.name())
+        .collect();
+    assert_same_set(
+        "subsystems",
+        choices(&super::EVENTS_SUPPRESSED, "subsystem"),
+        &names,
+    );
+    let streams = [Stream::Diagnostic.name(), Stream::Audit.name()];
+    assert_same_set(
+        "streams",
+        choices(&super::EVENTS_OVER_SIZE, "stream"),
+        &streams,
+    );
+    // `docs/specs/events.md` §5.1, point 8.
+    assert_same_set(
+        "gap kinds",
+        choices(&super::AUDIT_GAP, "kind"),
+        &["known-loss", "uncertain", "possible-loss"],
+    );
 }
 
 #[test]
