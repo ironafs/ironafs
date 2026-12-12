@@ -216,6 +216,28 @@ const SWEEP_DEFINITIONS: [&EventDef; 3] = [
 
 #[test]
 fn every_short_sequence_follows_the_specified_rule() {
+    // The abstraction is two diagnostic subsystems and audit (5.2.2):
+    // checked here, so the outcome checks below cannot pass on a sweep
+    // that has lost one of them.
+    let diagnostic: Vec<Subsystem> = SWEEP_DEFINITIONS
+        .iter()
+        .filter(|def| def.stream() == Stream::Diagnostic)
+        .map(|def| def.subsystem())
+        .collect();
+    assert_eq!(
+        diagnostic.len(),
+        2,
+        "diagnostic definitions: {diagnostic:?}"
+    );
+    assert_ne!(
+        diagnostic[0], diagnostic[1],
+        "one diagnostic subsystem twice"
+    );
+    let audit = SWEEP_DEFINITIONS
+        .iter()
+        .filter(|def| def.stream() == Stream::Audit)
+        .count();
+    assert_eq!(audit, 1, "audit definitions");
     // Counts per (state, event kind, time step).
     let pairs = std::cell::RefCell::new([[[0_u64; 3]; 2]; 4]);
     // Counts per definition: (refused, admitted).
