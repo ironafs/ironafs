@@ -157,6 +157,24 @@ const CASES: &[Case] = &[
         expected: "(5) missing effective permissions",
     },
     Case {
+        name: "shallow review history",
+        before: "fetch-depth: 0",
+        after: "fetch-depth: 1",
+        expected: "(6) checkout inputs",
+    },
+    Case {
+        name: "full history outside the review job",
+        before: "          persist-credentials: false",
+        after: "          persist-credentials: false\n          fetch-depth: 0",
+        expected: "(6) checkout inputs",
+    },
+    Case {
+        name: "review of the merge commit",
+        before: "github.event.pull_request.head.sha",
+        after: "github.sha",
+        expected: "unreviewed workflow definition",
+    },
+    Case {
         name: "missing persistence setting",
         before: "          persist-credentials: false\n",
         after: "",
@@ -583,8 +601,41 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
+/// The approved PR base retains the review step. Its shell steps match
+/// the mixed workflow fixture, and it has no workflow lint step.
+fn approved_pr_base() -> Result<String, Error> {
+    let name = "approved PR base";
+    let (before, rest) = PR
+        .split_once("      - name: Lint every workflow with actionlint and ShellCheck\n")
+        .ok_or_else(|| Error::self_test(CHECK, "lint step", Vec::new()))?;
+    let (_, after) = rest
+        .split_once("\n      - name: ")
+        .ok_or_else(|| Error::self_test(CHECK, "lint step boundary", Vec::new()))?;
+    let mut base = format!("{before}      - name: {after}");
+    for (start, end) in [
+        (
+            "      - name: Run the dump marker tests,",
+            "\n  os-linux:\n",
+        ),
+        (
+            "      - name: Run the isolated IPv6 and FUSE kernel tests",
+            "\n  os-linux-glibc-2-28:\n",
+        ),
+    ] {
+        let body = |workflow: &'static str| {
+            workflow
+                .split_once(start)
+                .and_then(|(_, rest)| rest.split_once(end))
+                .map(|(steps, _)| steps)
+                .ok_or_else(|| Error::self_test(CHECK, name, vec![start.into()]))
+        };
+        base = replace(name, &base, body(PR)?, body(MIXED)?)?;
+    }
+    Ok(base)
+}
+
 fn check_admission(output: &mut impl Write) -> Result<(), Error> {
-    let [pr, _] = SPLIT;
+    let [pr, main] = SPLIT;
     let dest = Destination {
         reference: "refs/heads/candidate".into(),
         head: STAND_IN.into(),
@@ -614,6 +665,43 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
         Classification::Refused,
     )?;
     check_cross_ref(output, &dest)?;
+    // Vary only ci.yml to exercise the PR snapshot pins.
+    let base = approved_pr_base()?;
+    let mut sources = admission_inventories(&dest, &SPLIT)?;
+    for source in &mut sources {
+        if matches!(source.role, Role::Base | Role::Default) {
+            source.files = inventory(source.role, &[("ci.yml", &base), main])?.files;
+        }
+    }
+    check(
+        output,
+        "workflow lint with an approved PR base",
+        &evaluate(Some(&dest), &sources),
+        None,
+        Classification::Pr,
+    )?;
+    check(
+        output,
+        "approved PR base as a candidate",
+        &inspect(&[("ci.yml", &base), main])?,
+        Some("unreviewed workflow definition"),
+        Classification::Refused,
+    )?;
+    let (before, rest) = PR
+        .split_once("      - name: Require the consistency pass")
+        .ok_or_else(|| Error::self_test(CHECK, "review step", Vec::new()))?;
+    let (_, after) = rest
+        .split_once("\n  fuzz:")
+        .ok_or_else(|| Error::self_test(CHECK, "review step boundary", Vec::new()))?;
+    let without_review =
+        format!("{before}\n  fuzz:{after}").replace("          fetch-depth: 0\n", "");
+    check(
+        output,
+        "candidate without the review job",
+        &inspect(&[("ci.yml", &without_review), main])?,
+        Some("unreviewed workflow definition"),
+        Classification::Refused,
+    )?;
     // Validate the second exact PR pin by removing just the compatibility job.
     let marker = "\n  # Remove this compatibility job";
     let (production, _) = PR
@@ -622,7 +710,7 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
     check(
         output,
         "PR without compatibility job",
-        &inspect(&[("ci.yml", production), SPLIT[1]])?,
+        &inspect(&[("ci.yml", production), main])?,
         None,
         Classification::Pr,
     )?;

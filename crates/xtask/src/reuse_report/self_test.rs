@@ -14,6 +14,8 @@ use crate::fuzz::git_in;
 
 use super::{CHECK, Sources, compare, report};
 
+mod requirement;
+
 #[cfg(test)]
 mod tests;
 
@@ -274,11 +276,18 @@ fn synthetic(text: &str, failures: &mut Vec<String>) {
 /// Makes a commit only in the throwaway repository, with no user identity,
 /// signing setup or branch needed.
 fn commit(root: &Path, parent: Option<&str>) -> Result<String, Error> {
+    commit_with_parents(root, parent)
+}
+
+fn commit_with_parents<'a>(
+    root: &Path,
+    parents: impl IntoIterator<Item = &'a str>,
+) -> Result<String, Error> {
     fixture::git(root, &["add", "-f", "-A"])?;
     let tree = super::git_text(root, &["write-tree"])?;
     let mut cmd = git_in(root);
     cmd.args(["commit-tree", tree.trim(), "-m", "fixture"]);
-    if let Some(parent) = parent {
+    for parent in parents {
         cmd.args(["-p", parent]);
     }
     for who in ["AUTHOR", "COMMITTER"] {
@@ -450,7 +459,8 @@ fn historical(root: &Path, failures: &mut Vec<String>) -> Result<(), Error> {
 pub(super) fn run(root: &Path, target: &Path, output: &mut impl Write) -> Result<(), Error> {
     let dir = fixture::fresh_dir(target, CHECK)?;
     let mut failures = Vec::new();
-    let result = planted(&dir, &mut failures);
+    let result = planted(&dir, &mut failures)
+        .and_then(|()| requirement::run(&dir.join("require"), &mut failures));
     fixture::remove_dir(&dir)?;
     result?;
     historical(root, &mut failures)?;
@@ -463,7 +473,7 @@ pub(super) fn run(root: &Path, target: &Path, output: &mut impl Write) -> Result
     }
     writeln!(
         output,
-        "{CHECK} --self-test: ranges, worktree, refusals, historical pairs and clean fixture passed"
+        "{CHECK} --self-test: ranges, worktree, refusals, historical pairs, clean fixture, report completeness and review verdicts passed"
     )
     .map_err(Error::io("report reuse self-test"))
 }

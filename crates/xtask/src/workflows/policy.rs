@@ -16,8 +16,14 @@ use super::{
 };
 
 const PR_BLOBS: &[&str] = &[
-    "e8a28fadf2d39e7d36e02c8c7339f95c0d89b8ae",
-    "335e516d6b059783a0164f359defe629b0e93ca2",
+    "42cce578ef0ffb5a4907930997ab0735381b5c9a",
+    "d09fe19347e39fc38474f84f5e1e6dc0597f64a8",
+];
+// A manifest can also contain approved snapshots without the lint
+// step. Neither the candidate nor the prospective merge may use one.
+const PR_BASE_BLOBS: &[&str] = &[
+    "731cc03d3be1455e3de34cec6df56de57f36e2ec",
+    "07b3693cbb88c306d03820aab2554cebeae54f50",
 ];
 const MAIN_BLOB: &str = "f7a5ca8ad95a61c864967b46312c95a91351f4b3";
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
@@ -157,21 +163,25 @@ pub(super) fn classify(
         .filter(|jobs| !jobs.is_empty())
         .ok_or("missing workflow jobs")?;
     check_content(definition, class, jobs)?;
-    if !reviewed_blob(class, &file.oid) {
+    if !reviewed_blob(class, inventory.role, &file.oid) {
         let normalized = normalized_trigger(&file.text, class, document.trigger)
             .ok_or("unreviewed workflow trigger syntax")?;
         let oid = blob_id(&normalized)
             .map_err(|error| format!("cannot bind normalized workflow: {error}"))?;
-        if !reviewed_blob(class, &oid) {
+        if !reviewed_blob(class, inventory.role, &oid) {
             return Err("unreviewed workflow definition: shell, action, data flow or syntax differs from the approved blob".into());
         }
     }
     Ok(class)
 }
 
-fn reviewed_blob(class: Classification, oid: &str) -> bool {
+fn reviewed_blob(class: Classification, role: Role, oid: &str) -> bool {
     match class {
-        Classification::Pr => PR_BLOBS.contains(&oid),
+        Classification::Pr => {
+            PR_BLOBS.contains(&oid)
+                || (matches!(role, Role::Base | Role::Default | Role::Prior)
+                    && PR_BASE_BLOBS.contains(&oid))
+        }
         Classification::Main => oid == MAIN_BLOB,
         _ => false,
     }
@@ -561,7 +571,12 @@ pub(super) fn check_content(
         let mut checkouts = 0;
         for step in steps {
             if let Some(action) = scalar(step, "uses") {
-                check_action(action, step, candidate)?;
+                check_action(
+                    action,
+                    step,
+                    candidate,
+                    class == Classification::Pr && name == "trailers",
+                )?;
                 checkouts += 1;
             }
         }
@@ -717,7 +732,12 @@ fn check_compatibility_terminal(job: &Node, class: Classification) -> Result<(),
     Ok(())
 }
 
-fn check_action(action: &str, step: &Node, candidate: bool) -> Result<(), &'static str> {
+fn check_action(
+    action: &str,
+    step: &Node,
+    candidate: bool,
+    review: bool,
+) -> Result<(), &'static str> {
     let action_name = action
         .split('@')
         .next()
@@ -740,7 +760,8 @@ fn check_action(action: &str, step: &Node, candidate: bool) -> Result<(), &'stat
         return Err("(6) unapproved action or checkout boundary");
     }
     if inputs.is_none_or(|inputs| {
-        inputs.len() != 2
+        let history = review && inputs.get("fetch-depth").and_then(Node::scalar) == Some("0");
+        inputs.len() != 2 + usize::from(history)
             || inputs.get("persist-credentials").and_then(Node::scalar) != Some("false")
             || inputs.get("ref").and_then(Node::scalar) != Some(SHA)
     }) {
@@ -806,6 +827,8 @@ const REVIEWED_GITHUB_PROPERTIES: &[&str] = &[
     "github.event.repository.id",
     "github.event.pull_request.head.repo.id",
     "github.event.pull_request.base.repo.id",
+    "github.event.pull_request.base.sha",
+    "github.event.pull_request.head.sha",
     "github.event.pull_request.body",
     "github.event.pull_request.user.login",
 ];
