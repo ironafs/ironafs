@@ -146,7 +146,7 @@ fn hosted_measured_pair_is_published_only_after_all_following_checks() {
 
 fn stdin_once_replay_faults() -> [(&'static str, Fault); 6] {
     [
-        ("stdin-true", false, r#""StdinOnce":true,"#, false),
+        ("stdin-false", false, r#""StdinOnce":false,"#, false),
         ("stdin-absent", false, "", false),
         ("stdin-null", false, r#""StdinOnce":null,"#, false),
         (
@@ -155,8 +155,8 @@ fn stdin_once_replay_faults() -> [(&'static str, Fault); 6] {
             r#""StdinOnce":{"fixture-untrusted":"fixture-untrusted"},"#,
             false,
         ),
-        ("stdin-among-fields", false, r#""StdinOnce":true,"#, true),
-        ("stdin-running", true, r#""StdinOnce":true,"#, false),
+        ("stdin-among-fields", false, r#""StdinOnce":false,"#, true),
+        ("stdin-running", true, r#""StdinOnce":false,"#, false),
     ]
     .map(|(label, running, replacement, other_fields)| {
         (
@@ -176,11 +176,11 @@ fn assert_hosted_pair_frame(label: &str, bytes: &[u8], decision: Decision) {
     let (expected_config, expected_classification) = match label {
         "stopped-config" => (Some("stopped User"), None),
         "running-config" => (Some("running User"), None),
-        "stdin-true" => (Some("stopped StdinOnce"), Some("true")),
+        "stdin-false" => (Some("stopped StdinOnce"), Some("false")),
         "stdin-absent" => (Some("stopped StdinOnce"), Some("absent")),
         "stdin-null" => (Some("stopped StdinOnce"), Some("null")),
         "stdin-other" => (Some("stopped StdinOnce"), Some("other-type")),
-        "stdin-among-fields" => (Some("stopped User,StdinOnce,Tty"), Some("true")),
+        "stdin-among-fields" => (Some("stopped User,StdinOnce,Tty"), Some("false")),
         "stdin-running" => (Some("running StdinOnce"), None),
         _ => (None, None),
     };

@@ -241,12 +241,15 @@ fn record_path_absences(base: &mut base::Base) {
 
 fn verifier_json(image: &str, running: bool) -> String {
     let state = if running { "running" } else { "created" };
+    // The CLI sets all three AttachStd* fields. The predicate deliberately
+    // leaves them unchecked because only an actual attach connects the streams.
     format!(
         concat!(
             r#"{{"Id":"{id}","Image":"{image}","State":{{"Status":"{state}","Running":{running}}},"#,
             r#""Mounts":[],"HostConfig":{{"NetworkMode":"none","Binds":null,"#,
             r#""RestartPolicy":{{"Name":"no","MaximumRetryCount":0}},"AutoRemove":false}},"#,
-            r#""Config":{{"User":"0","WorkingDir":"/","OpenStdin":true,"StdinOnce":false,"Tty":false,"#,
+            r#""Config":{{"User":"0","WorkingDir":"/","OpenStdin":true,"StdinOnce":true,"Tty":false,"#,
+            r#""AttachStdin":true,"AttachStdout":true,"AttachStderr":true,"#,
             r#""Entrypoint":["/usr/bin/dash"],"Cmd":["-c","{idle}"],"#,
             r#""Env":["PATH={path}","LC_ALL=C","DEBIAN_FRONTEND=noninteractive"]}},"#,
             r#""Path":"/usr/bin/dash","Args":["-c","{idle}"]}}"#,
@@ -413,7 +416,7 @@ pub(in crate::cell::measurement::first_push) fn approved_replay(
                 other_fields,
             } => {
                 let mut value =
-                    verifier_json(&id, running).replace(r#""StdinOnce":false,"#, replacement);
+                    verifier_json(&id, running).replace(r#""StdinOnce":true,"#, replacement);
                 if other_fields {
                     value = value
                         .replace(r#""User":"0""#, r#""User":"fixture-untrusted""#)
@@ -1069,11 +1072,29 @@ fn stopped_export_precedes_single_verified_start_and_scrubbed_query() {
             "/usr/bin/dpkg-query",
         ])
     );
+    assert_base_inventory_rows(&frame);
+    assert!(!frame.contains("private-dump-fixture") && !frame.contains("Abc123xyz9"));
+}
+
+#[track_caller]
+fn assert_base_inventory_rows(frame: &str) {
     assert_eq!(frame.matches("\nbase_package=").count(), 78);
     assert_eq!(frame.matches("\nbase_tool=").count(), 17);
     assert_eq!(frame.matches("\nbase_keyring=").count(), 35);
+    assert!(frame.contains(&format!(
+        "base_tool=sh usr/bin/dash {}\n",
+        hash(b"executable fixture sh")
+    )));
+    assert!(frame.contains("base_keyring=etc/apt/trusted.gpg absent\n"));
+    assert!(frame.contains("base_keyring=etc/apt/keyrings directory\n"));
+    assert!(
+        frame.contains("base_keyring=usr/share/keyrings/fixture-0.pgp symlink fixture-1.pgp\n")
+    );
+    assert!(frame.contains(&format!(
+        "base_keyring=usr/share/keyrings/fixture-1.pgp file {}\n",
+        hash(b"synthetic keyring usr/share/keyrings/fixture-1.pgp")
+    )));
     assert!(frame.contains("base_package=sqv amd64 1.3.0-3+b2 install ok installed\n"));
-    assert!(!frame.contains("private-dump-fixture") && !frame.contains("Abc123xyz9"));
 }
 
 #[test]
@@ -1890,7 +1911,7 @@ fn all_failed_verifier_predicates(running: bool) {
             r#""WorkingDir":"fixture-untrusted-workdir""#,
         )
         .replace(r#""OpenStdin":true"#, r#""OpenStdin":false"#)
-        .replace(r#""StdinOnce":false"#, r#""StdinOnce":true"#)
+        .replace(r#""StdinOnce":true"#, r#""StdinOnce":false"#)
         .replace(r#""Tty":false"#, r#""Tty":true"#)
         .replace(&verifier_env_fixture(), r#"["fixture-untrusted-env"]"#);
     assert_verifier_diagnostic(
@@ -1901,15 +1922,14 @@ fn all_failed_verifier_predicates(running: bool) {
         Some(&format!(
             "{stage} Path,Args,Entrypoint,Cmd,User,WorkingDir,OpenStdin,StdinOnce,Tty,Env.count,Env.PATH,Env.LC_ALL,Env.DEBIAN_FRONTEND"
         )),
-        (!running).then_some("true"),
+        (!running).then_some("false"),
     );
 }
 
 #[test]
 fn verifier_diagnostic_classifies_only_stopped_stdin_once() {
-    let valid = verifier_json(&image_id(), false);
     for (name, member, shape) in [
-        ("true", r#""StdinOnce":true,"#, "true"),
+        ("false", r#""StdinOnce":false,"#, "false"),
         ("absent", "", "absent"),
         ("null", r#""StdinOnce":null,"#, "null"),
         (
@@ -1918,6 +1938,7 @@ fn verifier_diagnostic_classifies_only_stopped_stdin_once() {
             "other-type",
         ),
         ("string-false", r#""StdinOnce":"false","#, "other-type"),
+        ("string-true", r#""StdinOnce":"true","#, "other-type"),
         ("number-zero", r#""StdinOnce":0,"#, "other-type"),
         (
             "marked-array",
@@ -1930,16 +1951,22 @@ fn verifier_diagnostic_classifies_only_stopped_stdin_once() {
             "other-type",
         ),
     ] {
-        let inspect = valid.replace(r#""StdinOnce":false,"#, member);
-        assert_ne!(valid, inspect, "{name}");
-        assert_verifier_diagnostic(
-            name,
-            PRE,
-            ok(inspect.as_bytes()),
-            Refusal::Reject("verifier configuration"),
-            Some("stopped StdinOnce"),
-            Some(shape),
-        );
+        for (phase, running, mismatch) in [
+            (PRE, false, "stopped StdinOnce"),
+            (POST, true, "running StdinOnce"),
+        ] {
+            let valid = verifier_json(&image_id(), running);
+            let inspect = valid.replace(r#""StdinOnce":true,"#, member);
+            assert_ne!(valid, inspect, "{name}");
+            assert_verifier_diagnostic(
+                &format!("{name}-{running}"),
+                phase,
+                ok(inspect.as_bytes()),
+                Refusal::Reject("verifier configuration"),
+                Some(mismatch),
+                (!running).then_some(shape),
+            );
+        }
     }
 }
 
@@ -1954,12 +1981,12 @@ fn verifier_diagnostic_distinguishes_config_env_and_membership_failures() {
     for (name, inspect, expected) in [
         (
             "missing-config",
-            valid.replace(&config_member, r#""StdinOnce":true,"#),
+            valid.replace(&config_member, r#""StdinOnce":false,"#),
             "stopped Config",
         ),
         (
             "null-config",
-            valid.replace(&config_member, r#""Config":null,"StdinOnce":true,"#),
+            valid.replace(&config_member, r#""Config":null,"StdinOnce":false,"#),
             "stopped Config",
         ),
         (
@@ -1967,7 +1994,7 @@ fn verifier_diagnostic_distinguishes_config_env_and_membership_failures() {
             valid
                 .replace(
                     &config_member,
-                    r#""Config":["fixture-untrusted"],"StdinOnce":true,"#,
+                    r#""Config":["fixture-untrusted"],"StdinOnce":false,"#,
                 )
                 .replace(r#""Path":"/usr/bin/dash""#, r#""Path":null"#),
             "stopped Path,Config",
@@ -2017,7 +2044,7 @@ fn verifier_diagnostic_is_absent_on_earlier_inspection_refusals() {
     for (phase, running) in [(PRE, false), (POST, true)] {
         let image = image_id();
         let wrong_config = verifier_json(&image, running)
-            .replace(r#""StdinOnce":false"#, r#""StdinOnce":"fixture-untrusted""#);
+            .replace(r#""StdinOnce":true"#, r#""StdinOnce":"fixture-untrusted""#);
         for (name, inspect, refusal) in [
             ("bad-json", ok(b"{"), Refusal::Reject(phase)),
             (
@@ -2103,7 +2130,7 @@ fn verifier_diagnostic_propagates_second_report_failure() {
 #[track_caller]
 fn assert_verifier_report_failure(name: &str, closed: bool) {
     let image = image_id();
-    let value = verifier_json(&image, false).replace(r#""StdinOnce":false"#, r#""StdinOnce":true"#);
+    let value = verifier_json(&image, false).replace(r#""StdinOnce":true"#, r#""StdinOnce":false"#);
     let mut reports = Vec::new();
     let mut run = FakeRun::strict();
     run.script(PRE, ok(value.as_bytes()));
@@ -2143,7 +2170,7 @@ fn assert_verifier_report_failure(name: &str, closed: bool) {
     });
     let mut expected = vec!["base_verifier_config_mismatch=stopped StdinOnce"];
     if !closed {
-        expected.push("base_verifier_stdin_once=true");
+        expected.push("base_verifier_stdin_once=false");
     }
     assert_eq!(reports, expected);
     assert!(frame.starts_with("evidence-begin "));
@@ -2270,8 +2297,8 @@ fn verifier_refuses_modified_pid1_before_and_after_start() {
                 ),
                 (
                     "verifier-stdin-once",
-                    r#""StdinOnce":false"#,
                     r#""StdinOnce":true"#,
+                    r#""StdinOnce":false"#,
                     "verifier configuration",
                 ),
                 (

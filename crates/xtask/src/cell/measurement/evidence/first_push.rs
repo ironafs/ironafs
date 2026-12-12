@@ -3,9 +3,13 @@
 
 //! Verify the exact frame bytes before any of them reach the job log.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::*;
 use crate::cell::definition::Digest;
 use crate::cell::measurement::first_push::{REPOSITORY, inputs};
+use crate::cell::measurement::readback::Rows;
+use inputs::base;
 
 #[cfg(test)]
 mod tests;
@@ -16,11 +20,36 @@ pub(in crate::cell::measurement) use inputs::MEASURED_PERL_PAIR as HARDLINK_VALU
 pub(in crate::cell::measurement) const VERIFIER_CONFIG_MISMATCH_KEY: &str =
     "base_verifier_config_mismatch";
 pub(in crate::cell::measurement) const STDIN_ONCE_KEY: &str = "base_verifier_stdin_once";
-pub(in crate::cell::measurement) const STDIN_ONCE_LABEL: &str = "StdinOnce";
-pub(in crate::cell::measurement) const STDIN_ONCE_TRUE: &str = "true";
+pub(in crate::cell::measurement) const STDIN_ONCE_FALSE: &str = "false";
 pub(in crate::cell::measurement) const STDIN_ONCE_ABSENT: &str = "absent";
 pub(in crate::cell::measurement) const STDIN_ONCE_NULL: &str = "null";
 pub(in crate::cell::measurement) const STDIN_ONCE_OTHER_TYPE: &str = "other-type";
+
+// Emit the inspect labels and the publication allowlist from the same vocabulary.
+macro_rules! verifier_labels {
+    ($($label:ident => $word:literal,)+) => {
+        $(pub(in crate::cell::measurement) const $label: &str = $word;)+
+        const VERIFIER_LABELS: &[&str] = &[$($label,)+];
+    };
+}
+
+verifier_labels! {
+    PATH_LABEL => "Path",
+    ARGS_LABEL => "Args",
+    CONFIG_LABEL => "Config",
+    ENTRYPOINT_LABEL => "Entrypoint",
+    CMD_LABEL => "Cmd",
+    USER_LABEL => "User",
+    WORKING_DIR_LABEL => "WorkingDir",
+    OPEN_STDIN_LABEL => "OpenStdin",
+    STDIN_ONCE_LABEL => "StdinOnce",
+    TTY_LABEL => "Tty",
+    ENV_LABEL => "Env",
+    ENV_COUNT_LABEL => "Env.count",
+    ENV_PATH_LABEL => "Env.PATH",
+    ENV_LC_ALL_LABEL => "Env.LC_ALL",
+    ENV_FRONTEND_LABEL => "Env.DEBIAN_FRONTEND",
+}
 
 pub(in crate::cell::measurement) fn lowercase_revision(value: &str) -> bool {
     value.len() == 40
@@ -111,7 +140,7 @@ pub(in crate::cell::measurement) fn validate(
                 }
                 Ok(Decision::Inconclusive)
             } else {
-                complete_base(&frame)?;
+                complete_base(&frame, &image.base)?;
                 Ok(Decision::Qualify)
             }
         }
@@ -154,28 +183,46 @@ fn verifier_diagnostic(
 ) -> Result<(), &'static str> {
     let mut classifications = records(frame, STDIN_ONCE_KEY);
     let mut mismatches = records(frame, VERIFIER_CONFIG_MISMATCH_KEY);
-    match (classifications.next(), classifications.next()) {
-        (None, None) if !mismatches.any(stopped_stdin_once) => Ok(()),
-        (
-            Some(STDIN_ONCE_TRUE | STDIN_ONCE_ABSENT | STDIN_ONCE_NULL | STDIN_ONCE_OTHER_TYPE),
-            None,
-        ) if input == "verified"
-            && decision == "reject"
-            && refusal == "reject verifier configuration"
-            && records(frame, "base_verifier").next().is_none()
-            && mismatches.next().is_some_and(stopped_stdin_once)
-            && mismatches.next().is_none() =>
-        {
+    let diagnostic_error = "base verifier diagnostic";
+    let configuration_refusal = refusal == "reject verifier configuration";
+    let Some(mismatch) = mismatches.next() else {
+        return if !configuration_refusal && classifications.next().is_none() {
             Ok(())
-        }
-        _ => Err("base verifier diagnostic"),
+        } else {
+            Err(diagnostic_error)
+        };
+    };
+    if !configuration_refusal
+        || input != "verified"
+        || decision != "reject"
+        || records(frame, "base_verifier").next().is_some()
+        || mismatches.next().is_some()
+    {
+        return Err(diagnostic_error);
     }
-}
-
-fn stopped_stdin_once(mismatch: &str) -> bool {
-    mismatch.split_once(' ').is_some_and(|(stage, labels)| {
-        stage == "stopped" && labels.split(',').any(|label| label == STDIN_ONCE_LABEL)
-    })
+    let (stage, labels) = mismatch.split_once(' ').ok_or(diagnostic_error)?;
+    if !matches!(stage, "stopped" | "running") {
+        return Err(diagnostic_error);
+    }
+    let mut fields = BTreeSet::new();
+    for label in labels.split(',') {
+        if !VERIFIER_LABELS.contains(&label) || !fields.insert(label) {
+            return Err(diagnostic_error);
+        }
+    }
+    match (
+        stage == "stopped" && fields.contains(STDIN_ONCE_LABEL),
+        classifications.next(),
+        classifications.next(),
+    ) {
+        (false, None, None)
+        | (
+            true,
+            Some(STDIN_ONCE_FALSE | STDIN_ONCE_ABSENT | STDIN_ONCE_NULL | STDIN_ONCE_OTHER_TYPE),
+            None,
+        ) => Ok(()),
+        _ => Err(diagnostic_error),
+    }
 }
 
 fn complete_identity(
@@ -282,12 +329,11 @@ fn image_id(value: &str) -> Option<Digest> {
     Digest::parse_hex(value.strip_prefix("sha256:")?)
 }
 
-fn complete_base(frame: &[&str]) -> Result<(), &'static str> {
+fn complete_base(frame: &[&str], base: &base::Base) -> Result<(), &'static str> {
     for (key, value) in [
         ("image_launch", "verified_stopped"),
         ("base_export", "verified"),
         ("base_verifier", "checked stopped then running"),
-        ("base_pending", "verified 6 paths"),
         ("base_cp_selection", "verified image PATH cp -P"),
         (
             "base_https_selection",
@@ -298,25 +344,54 @@ fn complete_base(frame: &[&str]) -> Result<(), &'static str> {
             return Err("base evidence");
         }
     }
-    let status = record(frame, "base_status")?;
-    if !status.split_once(" bytes ").is_some_and(|(bytes, digest)| {
-        bytes
-            .parse::<u64>()
-            .is_ok_and(|size| (1..=16 << 20).contains(&size))
-            && Digest::parse_hex(digest).is_some()
-    }) {
+    let digest = base.status.digest.ok_or("base evidence")?;
+    if base.incomplete
+        || record(frame, "base_status")? != format!("{} bytes {digest}", base.status.bytes)
+        || record(frame, "base_pending")? != format!("verified {} paths", base.pending.len())
+    {
         return Err("base evidence");
     }
-    for (prefix, count) in [
-        ("base_tool=", 17),
-        ("base_keyring=", 35),
-        ("base_package=", 78),
-    ] {
-        if frame.iter().filter(|line| line.starts_with(prefix)).count() != count {
+    for (key, mut expected) in base_inventory(&base.tools, &base.keyrings, &base.rows) {
+        let mut observed: Vec<_> = records(frame, key).collect();
+        expected.sort_unstable();
+        observed.sort_unstable();
+        if observed != expected {
             return Err("base evidence");
         }
     }
     Ok(())
+}
+
+/// The published spelling of the base identities, shared by measurement and validation.
+pub(in crate::cell::measurement) fn base_inventory(
+    tools: &BTreeMap<&str, base::Tool>,
+    keyrings: &base::Inventory,
+    rows: &Rows,
+) -> [(&'static str, Vec<String>); 3] {
+    let tools = tools
+        .iter()
+        .map(|(role, tool)| format!("{role} {} {}", tool.path, tool.digest))
+        .collect();
+    let keyrings = keyrings
+        .iter()
+        .map(|(path, entry)| match entry {
+            base::Entry::File(digest) => format!("{path} file {digest}"),
+            base::Entry::Directory => format!("{path} directory"),
+            base::Entry::Absent => format!("{path} absent"),
+            base::Entry::Symlink(target) => format!("{path} symlink {target}"),
+        })
+        .collect();
+    let packages = rows
+        .iter()
+        .map(|((name, architecture), (version, status))| {
+            format!("{name} {architecture} {version} {status}")
+        })
+        .collect();
+    [
+        ("base_tool", tools),
+        ("base_keyring", keyrings),
+        ("base_package", packages),
+    ]
 }
 
 fn record<'a>(frame: &[&'a str], key: &str) -> Result<&'a str, &'static str> {

@@ -10,8 +10,10 @@ use std::collections::BTreeMap;
 
 use super::*;
 use evidence::first_push::{
-    STDIN_ONCE_ABSENT, STDIN_ONCE_KEY, STDIN_ONCE_LABEL, STDIN_ONCE_NULL, STDIN_ONCE_OTHER_TYPE,
-    STDIN_ONCE_TRUE, VERIFIER_CONFIG_MISMATCH_KEY,
+    ARGS_LABEL, CMD_LABEL, CONFIG_LABEL, ENTRYPOINT_LABEL, ENV_COUNT_LABEL, ENV_FRONTEND_LABEL,
+    ENV_LABEL, ENV_LC_ALL_LABEL, ENV_PATH_LABEL, OPEN_STDIN_LABEL, PATH_LABEL, STDIN_ONCE_ABSENT,
+    STDIN_ONCE_FALSE, STDIN_ONCE_KEY, STDIN_ONCE_LABEL, STDIN_ONCE_NULL, STDIN_ONCE_OTHER_TYPE,
+    TTY_LABEL, USER_LABEL, VERIFIER_CONFIG_MISMATCH_KEY, WORKING_DIR_LABEL, base_inventory,
 };
 use inputs::Hardlinks;
 use inputs::base;
@@ -208,28 +210,10 @@ fn qualify(
 
 impl CheckedBase {
     fn record(&self, run: &mut Trace<impl Run>) -> Checked<()> {
-        for (role, tool) in &self.tools {
-            note(
-                run,
-                "base_tool",
-                format_args!("{role} {} {}", tool.path, tool.digest),
-            )?;
-        }
-        for (path, entry) in &self.keyrings {
-            let identity = match entry {
-                base::Entry::File(digest) => format!("file {digest}"),
-                base::Entry::Directory => "directory".to_owned(),
-                base::Entry::Absent => "absent".to_owned(),
-                base::Entry::Symlink(target) => format!("symlink {target}"),
-            };
-            note(run, "base_keyring", format_args!("{path} {identity}"))?;
-        }
-        for ((name, architecture), (version, status)) in &self.rows {
-            note(
-                run,
-                "base_package",
-                format_args!("{name} {architecture} {version} {status}"),
-            )?;
+        for (key, values) in base_inventory(&self.tools, &self.keyrings, &self.rows) {
+            for value in values {
+                note(run, key, value)?;
+            }
         }
         Ok(())
     }
@@ -239,6 +223,8 @@ fn absolute(tool: &base::Tool) -> String {
     format!("/{}", tool.path)
 }
 
+/// Start without attaching to PID 1. Its idle read needs open, unwritten stdin
+/// throughout the run on the dedicated venue. Only the exec process receives query input.
 fn start(
     run: &mut Trace<impl Run>,
     dir: &RunDir,
@@ -335,26 +321,29 @@ fn configuration_mismatches(
             failed.push(label);
         }
     };
-    check("Path", identity::string(value, "Path") == Ok(shell));
-    check("Args", arguments(value, "Args", &["-c", IDLE]));
-    let Ok(config) = identity::member(value, "Config").and_then(identity::object) else {
-        failed.push("Config");
+    check(PATH_LABEL, identity::string(value, PATH_LABEL) == Ok(shell));
+    check(ARGS_LABEL, arguments(value, ARGS_LABEL, &["-c", IDLE]));
+    let Ok(config) = identity::member(value, CONFIG_LABEL).and_then(identity::object) else {
+        failed.push(CONFIG_LABEL);
         return (failed, None);
     };
-    check("Entrypoint", arguments(config, "Entrypoint", &[shell]));
-    check("Cmd", arguments(config, "Cmd", &["-c", IDLE]));
-    check("User", identity::string(config, "User") == Ok("0"));
     check(
-        "WorkingDir",
-        identity::string(config, "WorkingDir") == Ok("/"),
+        ENTRYPOINT_LABEL,
+        arguments(config, ENTRYPOINT_LABEL, &[shell]),
+    );
+    check(CMD_LABEL, arguments(config, CMD_LABEL, &["-c", IDLE]));
+    check(USER_LABEL, identity::string(config, USER_LABEL) == Ok("0"));
+    check(
+        WORKING_DIR_LABEL,
+        identity::string(config, WORKING_DIR_LABEL) == Ok("/"),
     );
     check(
-        "OpenStdin",
-        config.get("OpenStdin") == Some(&Value::Bool(true)),
+        OPEN_STDIN_LABEL,
+        config.get(OPEN_STDIN_LABEL) == Some(&Value::Bool(true)),
     );
     let stdin_once = match config.get(STDIN_ONCE_LABEL) {
-        Some(Value::Bool(false)) => None,
-        Some(Value::Bool(true)) => Some((STDIN_ONCE_LABEL, STDIN_ONCE_TRUE)),
+        Some(Value::Bool(true)) => None,
+        Some(Value::Bool(false)) => Some((STDIN_ONCE_LABEL, STDIN_ONCE_FALSE)),
         None => Some((STDIN_ONCE_LABEL, STDIN_ONCE_ABSENT)),
         Some(Value::Null) => Some((STDIN_ONCE_LABEL, STDIN_ONCE_NULL)),
         Some(_) => Some((STDIN_ONCE_LABEL, STDIN_ONCE_OTHER_TYPE)),
@@ -362,7 +351,10 @@ fn configuration_mismatches(
     if let Some((label, _)) = stdin_once {
         check(label, false);
     }
-    check("Tty", config.get("Tty") == Some(&Value::Bool(false)));
+    check(
+        TTY_LABEL,
+        config.get(TTY_LABEL) == Some(&Value::Bool(false)),
+    );
     environment_mismatches(config, &mut failed);
     (failed, stdin_once.map(|(_, shape)| shape))
 }
@@ -400,15 +392,15 @@ fn arguments(value: &Value, key: &str, expected: &[&str]) -> bool {
 }
 
 fn environment_mismatches(config: &Value, failed: &mut Vec<&'static str>) {
-    let Some(env) = config.get("Env").and_then(Value::as_array) else {
-        failed.push("Env");
+    let Some(env) = config.get(ENV_LABEL).and_then(Value::as_array) else {
+        failed.push(ENV_LABEL);
         return;
     };
     let expected = verifier_env();
     if env.len() != expected.len() {
-        failed.push("Env.count");
+        failed.push(ENV_COUNT_LABEL);
     }
-    for (label, entry) in ["Env.PATH", "Env.LC_ALL", "Env.DEBIAN_FRONTEND"]
+    for (label, entry) in [ENV_PATH_LABEL, ENV_LC_ALL_LABEL, ENV_FRONTEND_LABEL]
         .into_iter()
         .zip(expected)
     {

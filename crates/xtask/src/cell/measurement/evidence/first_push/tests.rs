@@ -90,7 +90,7 @@ fn verifier_diagnostics_cannot_publish_on_base_or_save_only() {
         assert_eq!(check(&body), Ok(expected), "{venue}");
         for row in [
             "base_verifier_config_mismatch=stopped User",
-            "base_verifier_stdin_once=true",
+            "base_verifier_stdin_once=false",
         ] {
             let mut changed = body.clone();
             changed.insert(0, row.to_owned());
@@ -113,7 +113,7 @@ fn verifier_refusal(rows: &[&str]) -> Vec<String> {
 
 #[test]
 fn verifier_classification_requires_the_stopped_refusal_and_exact_label() {
-    const CLASS: &str = "base_verifier_stdin_once=true";
+    const CLASS: &str = "base_verifier_stdin_once=false";
     const MISMATCH: &str = "base_verifier_config_mismatch=stopped StdinOnce";
     const REFUSAL: &str = "identity_refusal=reject verifier configuration";
     let check =
@@ -127,7 +127,7 @@ fn verifier_classification_requires_the_stopped_refusal_and_exact_label() {
         ),
         (
             "unlisted-class",
-            &[REFUSAL, MISMATCH, "base_verifier_stdin_once=false"],
+            &[REFUSAL, MISMATCH, "base_verifier_stdin_once=true"],
         ),
         (
             "inexact-refusal",
@@ -214,7 +214,7 @@ fn verifier_classification_requires_a_verified_manifest() {
     let mut body = verifier_refusal(&[
         "identity_refusal=reject verifier configuration",
         "base_verifier_config_mismatch=stopped StdinOnce",
-        "base_verifier_stdin_once=true",
+        "base_verifier_stdin_once=false",
     ]);
     let check = |body: &[String]| check_base(frame(body, REVISION, BASE_VENUE).as_bytes());
     assert_eq!(check(&body), Ok(Decision::Reject));
@@ -228,14 +228,42 @@ fn verifier_classification_requires_a_verified_manifest() {
 }
 
 #[test]
+fn publication_requires_one_fixed_mismatch_for_a_configuration_refusal() {
+    let check =
+        |rows: &[&str]| check_base(frame(&verifier_refusal(rows), REVISION, BASE_VENUE).as_bytes());
+    let refusal = "identity_refusal=reject verifier configuration";
+    let user = "base_verifier_config_mismatch=stopped User";
+    for rows in [
+        &[
+            refusal,
+            "base_verifier_config_mismatch=stopped NotStdinOnce",
+        ][..],
+        &[refusal, "base_verifier_config_mismatch=unknown User"],
+        &[refusal, "base_verifier_config_mismatch=running User,"],
+        &[refusal, "base_verifier_config_mismatch=stopped User,User"],
+        &[refusal, user, user],
+        &[refusal],
+        &[refusal, user, "base_verifier=checked stopped then running"],
+        &["identity_refusal=reject verifier identity", user],
+        &[
+            refusal,
+            "base_verifier_config_mismatch=stopped StdinOnce,unknown",
+            "base_verifier_stdin_once=false",
+        ],
+    ] {
+        assert_eq!(check(rows), Err("base verifier diagnostic"), "{rows:?}");
+    }
+}
+
+#[test]
 fn verifier_diagnostics_allow_valid_reject_frames() {
     for rows in [
         &[
             "base_verifier_config_mismatch=stopped User,StdinOnce,Tty",
-            "base_verifier_stdin_once=true",
+            "base_verifier_stdin_once=false",
         ][..],
         &["base_verifier_config_mismatch=running StdinOnce"],
-        &["base_verifier_config_mismatch=stopped NotStdinOnce"],
+        &["base_verifier_config_mismatch=stopped User"],
     ] {
         let mut body = verifier_refusal(rows);
         body.insert(
@@ -585,14 +613,17 @@ fn qualifying_base(venue: &str, arch: Arch) -> Vec<String> {
         ]
         .map(str::to_owned),
     );
-    for (key, count) in [
-        ("base_tool", 17),
-        ("base_keyring", 35),
-        ("base_package", 78),
-    ] {
-        body.extend((0..count).map(|n| format!("{key}=fixture{n}")));
+    let packet = load(&global_manifest(), expected()).unwrap();
+    let (_, image) = packet.select(venue, arch).unwrap();
+    let base = &image.base;
+    for (key, values) in base_inventory(&base.tools, &base.keyrings, &base.rows) {
+        body.extend(values.into_iter().map(|value| format!("{key}={value}")));
     }
-    body.push(format!("base_status=69810 bytes {}", expected()));
+    body.push(format!(
+        "base_status={} bytes {}",
+        base.status.bytes,
+        base.status.digest.unwrap()
+    ));
     body.push("decision=qualify".to_owned());
     body
 }
@@ -632,6 +663,70 @@ fn qualification_requires_completed_base_and_cleanup() {
             check_base(frame(&changed, REVISION, BASE_VENUE).as_bytes()),
             Err("base evidence"),
             "{key}"
+        );
+    }
+}
+
+#[test]
+fn qualification_matches_each_base_inventory_as_a_set() {
+    let body = qualifying_base(BASE_VENUE, Arch::Amd64);
+    let check = |body: &[String]| check_base(frame(body, REVISION, BASE_VENUE).as_bytes());
+    for prefix in ["base_tool=", "base_keyring=", "base_package="] {
+        let mut positions = body
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| row.starts_with(prefix).then_some(i));
+        let first = positions.next().unwrap();
+        let second = positions.next().unwrap();
+        let mut changed = body.clone();
+        changed.swap(first, second);
+        assert_eq!(check(&changed), Ok(Decision::Qualify), "{prefix} reordered");
+        changed[first] = changed[second].clone();
+        assert_eq!(
+            check(&changed),
+            Err("base evidence"),
+            "{prefix} duplicate replaces omission"
+        );
+        changed[first] = format!("{}0", body[first]);
+        assert_eq!(
+            check(&changed),
+            Err("base evidence"),
+            "{prefix} changed value"
+        );
+        let mut extra = body.clone();
+        extra.insert(first, body[first].clone());
+        assert_eq!(
+            check(&extra),
+            Err("base evidence"),
+            "{prefix} extra duplicate"
+        );
+    }
+}
+
+#[test]
+fn qualification_requires_the_selected_status_size_and_digest() {
+    let body = qualifying_base(BASE_VENUE, Arch::Amd64);
+    let status = body
+        .iter()
+        .find_map(|line| line.strip_prefix("base_status="))
+        .unwrap();
+    let (size, digest) = status.split_once(" bytes ").unwrap();
+    let mut duplicate = body.clone();
+    duplicate.insert(0, format!("base_status={status}"));
+    assert_eq!(
+        check_base(frame(&duplicate, REVISION, BASE_VENUE).as_bytes()),
+        Err("frame singleton")
+    );
+    for value in [
+        format!("1 bytes {digest}"),
+        format!("{size} bytes {}", hash(b"wrong status")),
+    ] {
+        let mut changed = body.clone();
+        change(&mut changed, "base_status", &value);
+        assert_eq!(
+            check_base(frame(&changed, REVISION, BASE_VENUE).as_bytes()),
+            Err("base evidence"),
+            "{value}"
         );
     }
 }
