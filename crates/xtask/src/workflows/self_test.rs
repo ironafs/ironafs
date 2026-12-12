@@ -25,6 +25,66 @@ struct Case {
 
 const CASES: &[Case] = &[
     Case {
+        name: "ci-ok must depend only on ci-pr-ok",
+        before: "needs: ci-pr-ok",
+        after: "needs: [ci-pr-ok, lint]",
+        expected: "(1) compatibility terminal dependency differs",
+    },
+    Case {
+        name: "untested dependency",
+        before: r#" && "$FUZZ_RESULT" == success"#,
+        after: "",
+        expected: "(1) terminal leaves a result untested",
+    },
+    Case {
+        name: "two results from one job",
+        before: "${{ needs.fuzz.result }}",
+        after: "${{ needs.test.result }}",
+        expected: "(1) terminal result binding repeats or names an unexpected job",
+    },
+    Case {
+        name: "repeated comparison",
+        before: r#""$FUZZ_RESULT" == success"#,
+        after: r#""$TEST_RESULT" == success"#,
+        expected: "(1) terminal comparison repeats or lacks a result binding",
+    },
+    Case {
+        name: "failure instead of success",
+        before: r#""$LINT_RESULT" == success"#,
+        after: r#""$LINT_RESULT" == failure"#,
+        expected: "(1) terminal requires a conjunction of success comparisons",
+    },
+    Case {
+        name: "comparison masked by a later command",
+        before: "== success ]]",
+        after: "== success ]]\n          true",
+        expected: "(1) terminal requires one final result check",
+    },
+    Case {
+        name: "another form of result check",
+        before: r#"[[ "$LINT_RESULT" == success &&"#,
+        after: r#"test "$LINT_RESULT" = success && [["#,
+        expected: "(1) terminal requires a conjunction of success comparisons",
+    },
+    Case {
+        name: "early successful exit",
+        before: "          [[ \"$LINT_RESULT\"",
+        after: "          exit 0\n          [[ \"$LINT_RESULT\"",
+        expected: "(1) terminal requires one final result check",
+    },
+    Case {
+        name: "result reassigned before comparison",
+        before: "          [[ \"$LINT_RESULT\"",
+        after: "          LINT_RESULT=success\n          [[ \"$LINT_RESULT\"",
+        expected: "(1) terminal requires one final result check",
+    },
+    Case {
+        name: "changed result printf",
+        before: "printf 'lint: ",
+        after: "exit 0 || printf 'lint: ",
+        expected: "(1) terminal result printf is missing or differs",
+    },
+    Case {
         name: "second event",
         before: "on:\n",
         after: "on:\n  push:\n    branches: [main]\n",
@@ -451,6 +511,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         None,
         Classification::Pr,
     )?;
+    check_terminals(output)?;
     for case in CASES {
         let changed = replace(case.name, PR, case.before, case.after)?;
         check(
@@ -493,10 +554,88 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         .map_err(Error::io("report check-workflows self-test"))
 }
 
+fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
+    let [pr, _] = SPLIT;
+    let missing = "added job missing from needs";
+    let mut changed = replace(
+        missing,
+        MAIN,
+        "  ci-main-ok:\n",
+        "  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          persist-credentials: false\n          ref: ${{ github.sha }}\n  ci-main-ok:\n",
+    )?;
+    check(
+        output,
+        missing,
+        &inspect(&[pr, ("ci-main.yml", &changed)])?,
+        Some("(1) terminal needs must cover every candidate job exactly once"),
+        Classification::Refused,
+    )?;
+    let name = "added job with complete terminal coverage";
+    for (before, after) in [
+        (", fuzz]", ", fuzz, extra]"),
+        (
+            "          LINT_RESULT:",
+            "          ADDED: ${{ needs.extra.result }}\n          LINT_RESULT:",
+        ),
+        ("== success ]]", "== success && \"$ADDED\" == success ]]"),
+    ] {
+        changed = replace(name, &changed, before, after)?;
+    }
+    let root = super::yaml::parse(&changed)
+        .map_err(|error| Error::self_test(CHECK, name, vec![error.to_string()]))?;
+    let jobs = root
+        .get("jobs")
+        .and_then(super::yaml::Node::map)
+        .ok_or_else(|| Error::self_test(CHECK, name, Vec::new()))?;
+    super::policy::check_content(&root, Classification::Main, jobs)
+        .map_err(|reason| Error::self_test(CHECK, name, vec![reason.into()]))?;
+    writeln!(output, "passed: {name}").map_err(Error::io("report check-workflows self-test"))?;
+    check(
+        output,
+        "complete coverage still needs a reviewed pin",
+        &inspect(&[pr, ("ci-main.yml", &changed)])?,
+        Some("unreviewed workflow definition"),
+        Classification::Refused,
+    )
+}
+
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
+/// The approved PR base retains the review step. Its shell steps match
+/// the mixed workflow fixture, and it has no workflow lint step.
+fn approved_pr_base() -> Result<String, Error> {
+    let name = "approved PR base";
+    let (before, rest) = PR
+        .split_once("      - name: Lint every workflow with actionlint and ShellCheck\n")
+        .ok_or_else(|| Error::self_test(CHECK, "lint step", Vec::new()))?;
+    let (_, after) = rest
+        .split_once("\n      - name: ")
+        .ok_or_else(|| Error::self_test(CHECK, "lint step boundary", Vec::new()))?;
+    let mut base = format!("{before}      - name: {after}");
+    for (start, end) in [
+        (
+            "      - name: Run the dump marker tests,",
+            "\n  os-linux:\n",
+        ),
+        (
+            "      - name: Run the isolated IPv6 and FUSE kernel tests",
+            "\n  os-linux-glibc-2-28:\n",
+        ),
+    ] {
+        let body = |workflow: &'static str| {
+            workflow
+                .split_once(start)
+                .and_then(|(_, rest)| rest.split_once(end))
+                .map(|(steps, _)| steps)
+                .ok_or_else(|| Error::self_test(CHECK, name, vec![start.into()]))
+        };
+        base = replace(name, &base, body(PR)?, body(MIXED)?)?;
+    }
+    Ok(base)
+}
+
 fn check_admission(output: &mut impl Write) -> Result<(), Error> {
-    let [pr, _] = SPLIT;
+    let [pr, main] = SPLIT;
     let dest = Destination {
         reference: "refs/heads/candidate".into(),
         head: STAND_IN.into(),
@@ -526,32 +665,40 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
         Classification::Refused,
     )?;
     check_cross_ref(output, &dest)?;
-    // Admission sees both sides of a workflow edit. An approved base
-    // cannot authorize removing the review step from a candidate.
-    let (before, rest) = PR
-        .split_once("      - name: Require the consistency pass")
-        .ok_or_else(|| Error::self_test(CHECK, "review step", Vec::new()))?;
-    let (_, after) = rest
-        .split_once("\n  fuzz:")
-        .ok_or_else(|| Error::self_test(CHECK, "review step boundary", Vec::new()))?;
-    let base = format!("{before}\n  fuzz:{after}").replace("          fetch-depth: 0\n", "");
+    // Vary only ci.yml to exercise the PR snapshot pins.
+    let base = approved_pr_base()?;
     let mut sources = admission_inventories(&dest, &SPLIT)?;
     for source in &mut sources {
         if matches!(source.role, Role::Base | Role::Default) {
-            source.files = inventory(source.role, &[("ci.yml", &base), SPLIT[1]])?.files;
+            source.files = inventory(source.role, &[("ci.yml", &base), main])?.files;
         }
     }
     check(
         output,
-        "review job with an approved base",
+        "workflow lint with an approved PR base",
         &evaluate(Some(&dest), &sources),
         None,
         Classification::Pr,
     )?;
     check(
         output,
+        "approved PR base as a candidate",
+        &inspect(&[("ci.yml", &base), main])?,
+        Some("unreviewed workflow definition"),
+        Classification::Refused,
+    )?;
+    let (before, rest) = PR
+        .split_once("      - name: Require the consistency pass")
+        .ok_or_else(|| Error::self_test(CHECK, "review step", Vec::new()))?;
+    let (_, after) = rest
+        .split_once("\n  fuzz:")
+        .ok_or_else(|| Error::self_test(CHECK, "review step boundary", Vec::new()))?;
+    let without_review =
+        format!("{before}\n  fuzz:{after}").replace("          fetch-depth: 0\n", "");
+    check(
+        output,
         "candidate without the review job",
-        &inspect(&[("ci.yml", &base), SPLIT[1]])?,
+        &inspect(&[("ci.yml", &without_review), main])?,
         Some("unreviewed workflow definition"),
         Classification::Refused,
     )?;
@@ -563,7 +710,7 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
     check(
         output,
         "PR without compatibility job",
-        &inspect(&[("ci.yml", production), SPLIT[1]])?,
+        &inspect(&[("ci.yml", production), main])?,
         None,
         Classification::Pr,
     )?;

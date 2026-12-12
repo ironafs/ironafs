@@ -58,6 +58,10 @@ To run the checks individually, use the following commands.
   clippy with `--target` for Linux, macOS and Windows too.
 - `cargo nextest run --workspace --retries 0 --no-tests fail` and
   `cargo test --doc --workspace`.
+- `cargo xtask lint-workflows actionlint shellcheck` checks every workflow.
+  Append `--self-test` to exercise the same invocation on planted cases.
+  The local batch skips these two runs if either tool is absent. CI requires
+  both tools and verifies the pinned archives before use.
 - `reuse lint` and `cargo deny check`. The local batch reports missing
   optional tools by name. CI requires both checks.
   A new dependency needs the owner's decision first (ADR 0001).

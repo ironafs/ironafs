@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Inspects the workflow inventory and evaluates the publisher's destination.
+//! Inspects and lints the workflow inventory and evaluates the publisher's destination.
 
+pub(crate) mod lint;
 mod manifest;
 mod matrix;
 mod policy;
@@ -21,6 +22,7 @@ use crate::{Command, Error, cell::read_capped};
 mod tests;
 
 const CHECK: &str = "check-workflows";
+const DIRECTORY: &str = ".github/workflows";
 const MAX_FILES: usize = 32;
 const LOCAL_ACTION_FILES: &[&str] = &["action.yml", "action.yaml", "Dockerfile"];
 
@@ -290,7 +292,7 @@ fn hosted_event(event: &str, reference: &str, base: &str, sha: &str) -> Result<(
 
 fn inspect(root: &Path) -> Result<Inventory, Error> {
     let github = root.join(".github");
-    let directory = github.join("workflows");
+    let directory = root.join(DIRECTORY);
     for path in [&github, &directory] {
         let meta = path
             .symlink_metadata()
