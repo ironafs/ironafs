@@ -41,7 +41,7 @@
 use super::allowlist::allowlist_range;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::grammar::{Facts, Kind, Parsed, facts, items};
+use super::grammar::{Facts, Kind, Parsed, Span, facts, items};
 use crate::rust_source::{
     Token, TokenKind, cfg_test_attribute, core_shadows, ident, matching, punct,
 };
@@ -130,6 +130,15 @@ pub(crate) struct Site {
     pub(crate) line: usize,
     pub(crate) at: usize,
     pub(crate) kind: SiteKind,
+    pub(crate) call: Option<CallSpan>,
+}
+
+/// Token ranges of a site's complete call and its operands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CallSpan {
+    pub(crate) callee: Span,
+    pub(crate) arguments: Vec<Span>,
+    pub(crate) end: usize,
 }
 
 /// A rule broken at a line.
@@ -156,8 +165,8 @@ pub(crate) struct Scan {
     pub(crate) glibc_imports: Vec<GatedImport>,
     /// The file's depth-zero items and imports (`grammar::facts`).
     pub(crate) facts: Facts,
-    /// Every identifier the file holds, raw or not, with its lines.
-    pub(crate) words: BTreeMap<String, Vec<usize>>,
+    /// Every identifier the file holds, raw or not, with its line and token index.
+    pub(crate) words: BTreeMap<String, Vec<(usize, usize)>>,
     /// Every path the file names outside its `use` items, as written, and
     /// whether it is called there (`path_uses`).
     pub(crate) uses: Vec<PathUse>,
@@ -168,8 +177,8 @@ pub(crate) struct Scan {
 pub(crate) struct PathUse {
     pub(crate) path: String,
     pub(crate) called: bool,
-    /// For a call, how many arguments it passes.
-    pub(crate) arguments: Option<usize>,
+    pub(crate) callee: Span,
+    pub(crate) call: Option<CallSpan>,
     pub(crate) line: usize,
 }
 
@@ -206,11 +215,8 @@ fn path_uses(
                         path
                     },
                     called: calls_at(tokens, end),
-                    arguments: if calls_at(tokens, end) {
-                        argument_count(tokens, end)
-                    } else {
-                        None
-                    },
+                    callee: (at, end),
+                    call: direct_call(tokens, (at, end)),
                     line: token.line,
                 });
                 at = end.max(at + 1);
@@ -257,30 +263,36 @@ fn calls_at(tokens: &[Token], end: usize) -> bool {
     punct(tokens.get(end)) == Some('(')
 }
 
-/// How many arguments the call whose `(` is at `open` passes: its
-/// top-level commas, plus one unless it is empty (a trailing comma adds
-/// none).
-fn argument_count(tokens: &[Token], open: usize) -> Option<usize> {
+/// The direct call starting at the callee, split at top-level commas.
+pub(super) fn direct_call(tokens: &[Token], callee: Span) -> Option<CallSpan> {
+    let open = callee.1;
     let close = matching(tokens, open, '(', ')')?;
-    // A character, byte or C string literal leaves no token, only its mark
-    // on the token after it.
+    // A dropped literal leaves its mark on the token after it.
     let literal_last = tokens.get(close).is_some_and(|token| token.after_literal);
-    if close == open + 1 {
-        return Some(usize::from(literal_last));
-    }
-    let mut count = 1;
+    let mut arguments = Vec::new();
+    let mut first = open + 1;
     let mut at = open + 1;
     while at < close {
         match punct(tokens.get(at)) {
             Some('(' | '[' | '{') => at = crate::rust_source::closing(tokens, at)?,
             // An angle may hold commas of its own (`g::<A, B>`): not read.
             Some('<') => return None,
-            Some(',') if at + 1 < close || literal_last => count += 1,
+            Some(',') => {
+                arguments.push((first, at));
+                first = at + 1;
+            }
             _ => {}
         }
         at += 1;
     }
-    Some(count)
+    if first < close || literal_last {
+        arguments.push((first, close));
+    }
+    Some(CallSpan {
+        callee,
+        arguments,
+        end: close + 1,
+    })
 }
 
 /// An import of the crate root behind a glibc-only or glibc-or-test gate.
@@ -549,10 +561,13 @@ pub(crate) fn scan(tokens: &[Token], place: Place) -> Scan {
         .filter(|item| item.kind == Kind::Use)
         .map(|item| (item.keyword, item.end))
         .collect();
-    let mut words: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for token in tokens {
+    let mut words: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
+    for (at, token) in tokens.iter().enumerate() {
         if let Some(word) = ident(Some(token)) {
-            words.entry(word.to_owned()).or_default().push(token.line);
+            words
+                .entry(word.to_owned())
+                .or_default()
+                .push((token.line, at));
         }
     }
     let mut scan = Scan {
@@ -679,12 +694,13 @@ fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize>
         });
     }
     let id = names.into_iter().next();
-    let mut push = |kind| {
+    let mut push = |kind, call| {
         scan.sites.push(Site {
             id: id.clone(),
             line,
             at: index,
             kind,
+            call,
         });
     };
     let next = tokens.get(index + 1);
@@ -703,9 +719,7 @@ fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize>
                 return None;
             }
             let open = index + 3;
-            let close = (abi && punct(tokens.get(open)) == Some('{'))
-                .then(|| matching(tokens, open, '{', '}'))
-                .flatten();
+            let close = abi.then(|| matching(tokens, open, '{', '}')).flatten();
             let Some(close) = close else {
                 scan.problems.push(Problem {
                     line,
@@ -714,11 +728,14 @@ fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize>
                 return None;
             };
             match extern_items(tokens.get(open + 1..close).unwrap_or_default()) {
-                Some(items) => push(SiteKind::Extern {
-                    abi: abi_name.unwrap_or_default(),
-                    link: link_arguments(attributes),
-                    items,
-                }),
+                Some(items) => push(
+                    SiteKind::Extern {
+                        abi: abi_name.unwrap_or_default(),
+                        link: link_arguments(attributes),
+                        items,
+                    },
+                    None,
+                ),
                 None => scan.problems.push(Problem {
                     line,
                     what: EXTERN_ITEM,
@@ -727,27 +744,25 @@ fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize>
             Some(close + 1)
         }
         (_, Some('{')) => {
-            let call = matching(tokens, index + 1, '{', '}')
-                .and_then(|close| tokens.get(index + 2..close))
-                .and_then(one_call);
-            match call {
-                Some((operation, arguments)) => push(SiteKind::Block {
-                    operation,
-                    arguments,
-                }),
-                None => scan.problems.push(Problem {
+            if let Some((kind, call)) = unsafe_call(tokens, index) {
+                push(kind, Some(call));
+            } else {
+                scan.problems.push(Problem {
                     line,
                     what: BLOCK_BODY,
-                }),
+                });
             }
             None
         }
         (Some("impl"), _) => {
             match impl_header(tokens.get(index + 2..).unwrap_or_default()) {
-                Some((trait_path, self_type)) => push(SiteKind::Impl {
-                    trait_path,
-                    self_type,
-                }),
+                Some((trait_path, self_type)) => push(
+                    SiteKind::Impl {
+                        trait_path,
+                        self_type,
+                    },
+                    None,
+                ),
                 None => scan.problems.push(Problem {
                     line,
                     what: IMPL_FORM,
@@ -756,7 +771,7 @@ fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize>
             None
         }
         (Some("fn"), _) if id.as_deref().is_some_and(|id| id.ends_with(STAND_IN)) => {
-            push(SiteKind::StandInFn);
+            push(SiteKind::StandInFn, None);
             None
         }
         _ => {
@@ -910,54 +925,63 @@ pub(crate) fn plain_path(tokens: &[Token], mut at: usize) -> Option<(String, usi
     }
 }
 
+fn unsafe_call(tokens: &[Token], at: usize) -> Option<(SiteKind, CallSpan)> {
+    let close = matching(tokens, at + 1, '{', '}')?;
+    let start = at + 2;
+    let (operation, arguments, call) = call_body(tokens.get(start..close)?, start)?;
+    Some((
+        SiteKind::Block {
+            operation,
+            arguments,
+        },
+        call,
+    ))
+}
+
 /// The path and arguments of a block body that is exactly one call of a
 /// path with plain arguments, and an optional `;`.
-fn one_call(body: &[Token]) -> Option<(String, Vec<String>)> {
-    let mut at = 0;
-    let mut path = String::new();
-    if matches!(
-        body.first().map(|token| &token.kind),
-        Some(TokenKind::PathSep)
-    ) {
-        path.push_str("::");
-        at = 1;
-    }
-    path.push_str(ident(body.get(at))?);
-    at += 1;
-    while matches!(
-        body.get(at).map(|token| &token.kind),
-        Some(TokenKind::PathSep)
-    ) {
-        path.push_str("::");
-        path.push_str(ident(body.get(at + 1))?);
-        at += 2;
-    }
-    if punct(body.get(at)) != Some('(') {
-        return None;
-    }
+fn call_body(body: &[Token], start: usize) -> Option<(String, Vec<String>, CallSpan)> {
+    let (path, at) = plain_path(body, 0)?;
     let close = matching(body, at, '(', ')')?;
     let mut arguments = Vec::new();
     let mut argument: Vec<String> = Vec::new();
-    for token in body.get(at + 1..close)? {
+    let mut spans = Vec::new();
+    let mut first = at + 1;
+    for (index, token) in body.iter().enumerate().take(close).skip(first) {
         let text = match &token.kind {
             TokenKind::Ident(name) => name.clone(),
             TokenKind::PathSep => "::".to_owned(),
             TokenKind::Str(text) => format!("\"{text}\""),
             TokenKind::Punct(',') => {
                 arguments.push(std::mem::take(&mut argument).join(" "));
+                spans.push((start + first, start + index));
+                first = index + 1;
                 continue;
             }
             TokenKind::Punct(next @ ('&' | '-')) => next.to_string(),
-            TokenKind::Punct(_) | TokenKind::Lifetime => return None,
+            TokenKind::Punct(_) | TokenKind::Lifetime | TokenKind::CStr(_) => return None,
         };
         argument.push(text);
     }
     if !argument.is_empty() {
         arguments.push(argument.join(" "));
+        spans.push((start + first, start + close));
+    } else if body.get(close).is_some_and(|token| token.after_literal) {
+        // A dropped literal is still an operand, even before `)`.
+        arguments.push(String::new());
+        spans.push((start + close, start + close));
     }
     let rest = body.get(close + 1..).unwrap_or_default();
     let ends = rest.is_empty() || (rest.len() == 1 && punct(rest.first()) == Some(';'));
-    ends.then_some((path, arguments))
+    ends.then_some((
+        path,
+        arguments,
+        CallSpan {
+            callee: (start, start + at),
+            arguments: spans,
+            end: start + close + 1,
+        },
+    ))
 }
 
 /// Whether the word at `index` is the first inside `#[` or `#![`.

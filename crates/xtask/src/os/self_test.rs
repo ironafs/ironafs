@@ -31,6 +31,9 @@ use crate::rust_source::tokens_with_strings;
 use crate::{Command, Error, fixture};
 
 pub(super) mod clauses;
+
+#[cfg(test)]
+pub(crate) use clauses::empty_code as empty_fixture_code;
 mod forms;
 
 const CHECK: &str = "check-os";
@@ -199,8 +202,10 @@ const CASES: &[Case] = &[
             WIPE_BLOCK,
             "unsafe { core::ptr::write_volatile(byte, 1) }",
         )],
-        // The value itself is an operand predicate (#348).
-        expect: &[|found| mismatch(found, "mem-wipe")],
+        expect: &[
+            |found| mismatch(found, "mem-wipe"),
+            |found| binding(found, "mem-wipe"),
+        ],
     },
     Case {
         name: "a cfg spelled as a raw identifier in a file that holds a site",
@@ -1142,7 +1147,7 @@ fn unscanned_case(
 
         let (scanned, mut found) = crate_files(&workspace.root)?;
         let compiled = BTreeMap::from([(TARGET.to_owned(), read)]);
-        found.extend(compare(inventory, &scanned, &compiled));
+        found.extend(compare(inventory, &scanned, &compiled).violations);
         if found != expected {
             return Err(failure(case, &found));
         }
@@ -1492,7 +1497,7 @@ fn check_edited(
     compiled: &BTreeMap<String, BTreeSet<PathBuf>>,
 ) -> Result<Vec<Violation>, Error> {
     let (files, compiled) = planted_files(originals, edits, compiled)?;
-    Ok(compare(inventory, &files, &compiled))
+    Ok(compare(inventory, &files, &compiled).violations)
 }
 
 /// Applies `edits` to `texts`: each replaces its one `from` in its file, or

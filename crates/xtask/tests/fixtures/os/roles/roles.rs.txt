@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#[expect(unsafe_code, reason = "roles")]
+unsafe extern "C" {
+    fn choose(value: i32) -> i32;
+}
+
+fn first() -> i32 {
+    #[expect(unsafe_code, reason = "roles")]
+    unsafe { choose(1_i32) }
+}
+
+fn second() -> i32 {
+    #[expect(unsafe_code, reason = "roles")]
+    unsafe { choose(3_i32) }
+}

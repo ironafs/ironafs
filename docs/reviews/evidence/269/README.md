@@ -1,7 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com> -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-# #269 isolation measurement: hosted job logs
+# Hosted isolation logs for #269 and macOS evidence for #269 and #356
 
 The complete GitHub Actions job logs of run 47715025740 (workflow `cell-isolation-measure.yml`, harness revision `61a9e735f9eb79e0421c3a536b188233a1793576`, source revision `67a11eb7`), one per venue. Each venue ended `decision=qualify`. Design revision 7 of #269 accepts this run as criterion-2 evidence once these logs are committed with their digests.
 
@@ -78,42 +78,55 @@ SHA-256 of each file:
 
 ## #356 macOS host measurement
 
-The file `measure-356.txt` contains 599 records from the #356 macOS host
-measurement. Probe revision `6a7c1e83` ran on the owner's macOS 27.2.1
-build 26B131 arm64 host on 2026-12-08. The run used the local-directory
-precondition (`--local-directory`).
-
-This is the sanitized public copy. Byte and length counts were removed from
-every record that held a redacted value. The home path is spelled
-`/Users/<RUN-ACCOUNT>`. The placeholders `<ACCOUNT-OR-GROUP>`, `<HOSTNAME>`, and
-`<UUID>` each stand for several values.
+[Public transcript](measure-356.txt) records 599 events from the
+[probe](measure-356.sh) at revision `6a7c1e83`, run on macOS 27.2.1 build
+26B131 arm64 on 2026-12-08 using `--local-directory`. The publication scan
+set byte and length fields to null in records holding redacted values. The
+home spelling is `/Users/<RUN-ACCOUNT>`. `<ACCOUNT-OR-GROUP>`, `<HOSTNAME>`
+and `<UUID>` can each represent several different values. Re-running the
+probe requires a fresh publication review and a privacy scan of its output.
 
 SHA-256 of the original transcript, kept privately.
 
     a9b082f0c89b6548523d6fa6e819f5d962e2e2fdf317e0670605daf43eb76f87  measure-356.txt (original)
 
-SHA-256 of the public file.
+Public SHA-256 digests:
 
     e006d554f1e1218c61c09c5e121dcbcf448ab4bf97f9864707a347af442e0ddd  measure-356.txt
+    6a7c1e83c23ce649f70753a861a4e51470b8e1e7981bdc66a79044eaa116b9a1  measure-356.sh
 
 ## #269 macOS host baseline
 
-The file `macos-baseline.txt` contains 411 `key=value` records from the
-#269 macOS host baseline. The probe `macos-baseline-probe.sh` ran on the
-owner's macOS 27.2.1 build 26B131 arm64 host on 2026-12-07; the output
-file was written at 08:28:50 UTC with empty standard error. Its exit
-status was not recorded.
+[Public baseline transcript](macos-baseline.txt) and
+[baseline probe](macos-baseline-probe.sh) were first archived at
+`718688af` on branch `m2a-269-cell-trust`. The probe wrote 411 `key=value`
+records on macOS 27.2.1 build 26B131 arm64 at `2026-12-07T08:28:50Z` with
+empty standard error. The exact invocation and exit status were not
+recorded. The probe's usage text retains its
+earlier filename. Its output needs a separate privacy review before
+publication, including sanitization of numeric user and ACL identities.
 
-This is the sanitized public copy. Account and group UUIDs other than
-the public everyone group are replaced by `<UUID-n>`, and the run
-account's UID by `<RUN-UID>`. The account name, home and fixture paths
-were already shown as `<user>`, `<home>` and `<fixture>`.
+Account and group UUIDs other than the public everyone group are shown as
+`<UUID-n>` and the run UID as `<RUN-UID>`. The existing `<user>`, `<home>`
+and `<fixture>` placeholders are retained.
 
 SHA-256 of the original transcript, kept privately.
 
     2ee083290187574425527b05be837331065f84d1e39d779b094584cd1ca05d57  macos-baseline.txt (original)
 
-SHA-256 of the public files.
+Public SHA-256 digests:
 
     8d419c58ae3f0e69cc2858df6f1373cc7af551db69e0ef8b261db8fa379f3e36  macos-baseline.txt
     4e0dd6afb190906281afdd196c7d2a4049ec1560e7738f7bba861cc432579db9  macos-baseline-probe.sh
+
+## Source inspected by ADR 0009
+
+These byte-identical snapshots from `e05a7225` on branch
+`m2a-269-cell-trust` preserve the line references used in decision 5.
+They are review evidence stored as text.
+
+| Snapshot | Original source path |
+|---|---|
+| [host.rs](e05a7225/host.rs.txt) | `crates/xtask/src/cell/measurement/host.rs` |
+| [host_tools.rs](e05a7225/host_tools.rs.txt) | `crates/xtask/src/cell/measurement/host_tools.rs` |
+| [runtime.rs](e05a7225/runtime.rs.txt) | `crates/xtask/src/cell/runtime.rs` |

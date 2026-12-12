@@ -557,7 +557,7 @@ fn argument_counts_see_dropped_literals_and_refuse_angles() {
             .iter()
             .position(|token| crate::rust_source::punct(Some(token)) == Some('('))
             .unwrap();
-        super::argument_count(&tokens, open)
+        super::direct_call(&tokens, (0, open)).map(|call| call.arguments.len())
     };
     assert_eq!(count("f('a')"), Some(1));
     assert_eq!(count("f('a', b'b')"), Some(2));

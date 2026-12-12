@@ -73,7 +73,6 @@ fn getrandom(piece: &mut [u8]) -> Piece {
     let number: c_long = SYS_getrandom;
     // `fill_with` passes at most `MAX_PIECE` bytes; refusing anything
     // else here makes the bound hold at the site.
-    // TODO(#348): check-os to check the bound there.
     #[expect(
         clippy::manual_range_contains,
         reason = "two comparisons on the binding passed: the bound form that holds at the site \

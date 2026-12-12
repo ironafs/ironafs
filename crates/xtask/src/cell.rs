@@ -25,6 +25,7 @@ mod install;
 mod measurement;
 mod pin;
 mod runtime;
+pub(crate) use runtime::read_capped;
 mod state;
 
 use std::fmt;

@@ -17,6 +17,8 @@ path = [
   ".github/pull_request_template.md",
   "crates/xtask/tests/fixtures/trailers/*.txt",
   "crates/ironafs-os/sites.json",
+  "docs/reviews/evidence/269/macos-baseline.txt",
+  "docs/reviews/evidence/269/measure-356.txt",
   "crates/xtask/tests/fixtures/cell/apt-update-*.txt",
   "crates/xtask/tests/fixtures/cell/dpkg-query-*.txt",
   "crates/xtask/tests/fixtures/cell/print-uris-*.txt",
@@ -25,8 +27,6 @@ path = [
   "crates/xtask/tests/fixtures/cell/first-push-manifest.json",
   "crates/xtask/cell/measurement-first-push/manifest.json",
   "docs/reviews/evidence/269/*.log",
-  "docs/reviews/evidence/269/measure-356.txt",
-  "docs/reviews/evidence/269/macos-baseline.txt",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Adrian Ana <adrian@adrianana.com>"

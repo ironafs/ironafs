@@ -864,6 +864,7 @@ pub(super) fn positive(output: &mut impl std::io::Write) -> Result<usize, crate:
         let read: BTreeSet<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
         let compiled = BTreeMap::from([("x86_64-unknown-linux-gnu".to_owned(), read)]);
         let found: Vec<String> = compare(&inventory, &files, &compiled)
+            .violations
             .iter()
             .map(ToString::to_string)
             .collect();

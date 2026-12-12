@@ -1281,7 +1281,7 @@ fn split_list(
                 standalone = None;
                 continue;
             }
-            TokenKind::Punct('?') | TokenKind::Str(_) => operand_end = true,
+            TokenKind::Punct('?') | TokenKind::Str(_) | TokenKind::CStr(_) => operand_end = true,
             // A pattern at the argument's own level (`if let`, `while let`,
             // a let chain, a `for` loop) can hold a `|` the tokens cannot
             // tell from a closure's (`2.. | 0`): the argument is refused.

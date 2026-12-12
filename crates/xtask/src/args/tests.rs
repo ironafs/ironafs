@@ -327,3 +327,33 @@ fn usage_names_the_cell_command() {
     assert_eq!(usage.lines().next(), Some("missing cell subcommand"));
     assert!(usage.ends_with(" | cell pin"));
 }
+
+#[test]
+fn parse_routes_workflow_modes_and_rejects_mixed_options() {
+    use crate::workflows::Mode;
+
+    for (arguments, expected) in [
+        (
+            &["check-workflows"][..],
+            Ok(Task::CheckWorkflows(Mode::Inspect)),
+        ),
+        (
+            &["check-workflows", "--self-test"][..],
+            Ok(Task::CheckWorkflows(Mode::SelfTest)),
+        ),
+        (
+            &["check-workflows", "--manifest", "input.json"][..],
+            Ok(Task::CheckWorkflows(Mode::Admit("input.json".into()))),
+        ),
+        (
+            &["check-workflows", "--manifest"][..],
+            Err(UsageError::MissingWorkflowManifest),
+        ),
+        (
+            &["check-workflows", "--self-test", "--manifest"][..],
+            Err(UsageError::UnexpectedArgument("--manifest".into())),
+        ),
+    ] {
+        assert_eq!(parse(arguments.iter().map(OsString::from)), expected);
+    }
+}

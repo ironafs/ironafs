@@ -17,6 +17,8 @@ mod tests;
 ///
 /// Returns the first check failure, including failure to start a required tool.
 pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
+    crate::workflows::run(&crate::workflows::Mode::Inspect, output)?;
+    crate::workflows::run(&crate::workflows::Mode::SelfTest, output)?;
     run_command(
         Command::new("cargo").args(["fmt", "--all", "--check"]),
         "cargo fmt --all --check",

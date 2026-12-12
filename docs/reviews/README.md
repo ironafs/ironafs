@@ -129,11 +129,18 @@ the evidence that refutes it.
 | [2026-12-05-45-fuzz-registry](2026-12-05-45-fuzz-registry.md) | Issue #45: the fuzz registry `fuzz/decoders.tsv`, `check-fuzz-manifest` and registry-driven replay bounds |
 | [2026-12-06-180-check-os-closed-grammar](2026-12-06-180-check-os-closed-grammar.md) | Issue #180: check-os compares each implemented row with ADR 0005 both ways under a closed grammar; operand predicates listed as not yet checked until #348 |
 | [2026-12-06-269-cell-trust](2026-12-06-269-cell-trust.md) | Issue #269: test cell builder trust and containment; design revision 7 and its review gate, the measurement harness's evidence framing, and the criterion-3 tests that need no production change |
+| [2026-12-06-282-glm-patch-protocol-stage-a](2026-12-06-282-glm-patch-protocol-stage-a.md) | Issue #282: Stage A plan and probe review evidence, measurement entries and the inspected hosted CI test contexts under Decision A |
+| [2026-12-06-348-check-os-operand-predicates](2026-12-06-348-check-os-operand-predicates.md) | Issue #348: check-os proves ADR 0005 operand predicates, roles and origins, leaving 11 pinned clauses for #343 (nine evidence clauses and two source rules) and #348's row 14 `role(received_fd)` until #343's evidence is current on both GNU targets |
 | [2026-12-06-workflow-gemini-neon](2026-12-06-workflow-gemini-neon.md) | Gemini seats on Neon, with Carbon at the same effort as a recorded fallback, and which Gemini pins are calibrated |
+| [2026-12-08-55-rx-stage-a](2026-12-08-55-rx-stage-a.md) | Issue #55: stage A observations and review of the capture-backed Rx specification revision |
+| [2026-12-08-356-adr-0009](2026-12-08-356-adr-0009.md) | Issue #356: ADR 0009 design and security reviews, macOS probe and public evidence |
 | [2026-12-11-269-stdin-once-and-hardening](2026-12-11-269-stdin-once-and-hardening.md) | Issue #269: the stopped verifier's `StdinOnce` probe, exact base identity and native qualification on both Docker 29.4.2 venues, followed by teardown and frame-validation hardening through two fix rounds |
+| [2026-12-11-workflow-codex-implementer](2026-12-11-workflow-codex-implementer.md) | PR #363 makes codex the default implementer, updates the GPT and GLM pins, records the Mythos preference and aligns ADR 0002 |
+| [2026-11-21-m2a-33-events](2026-11-21-m2a-33-events.md) | PR #142 (issue #94, part 1) covers `ironafs-events`, its specification, the journald and syslog encoders and the server-text ruling through `c7f246d5` |
 
-ADRs carry their review records in their own Review sections
-([docs/adr/](../adr/README.md)).
+ADRs record their rounds in their own Review sections
+([docs/adr/](../adr/README.md)). Companion reviews of probes or
+evidence can also have a record indexed here.
 
 ## The format
 

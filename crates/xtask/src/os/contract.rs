@@ -1143,7 +1143,7 @@ fn check_foreign(clause: &Clause) -> Check {
         "pointee" => {
             shape(clause, 3)?;
             path(clause, 0)?;
-            number(clause, 1)?;
+            selector(clause)?;
             pointee_predicate(clause.operands.get(2))
         }
         "arity" => {
@@ -1154,15 +1154,7 @@ fn check_foreign(clause: &Clause) -> Check {
         "operand_type" => {
             shape(clause, 3)?;
             path(clause, 0)?;
-            match clause.operands.get(1) {
-                Some(Operand::Number(_)) => {}
-                Some(Operand::Name(name)) if name == "every" => {}
-                Some(Operand::Clause(after)) if after.name == "after" => {
-                    shape(after, 1)?;
-                    number(after, 0)?;
-                }
-                _ => return Err("the selector is an index, `every` or `after(index)`".to_owned()),
-            }
+            selector(clause)?;
             path(clause, 2)
         }
         "abi_names" => {
@@ -1342,6 +1334,19 @@ fn argument_predicate(operand: Option<&Operand>) -> Check {
         "bits" => bits(clause),
         "null" | "non_null" => shape(clause, 0),
         other => Err(format!("`{other}` is no predicate on an argument")),
+    }
+}
+
+/// The indices an operand restriction selects.
+fn selector(clause: &Clause) -> Check {
+    match clause.operands.get(1) {
+        Some(Operand::Number(_)) => Ok(()),
+        Some(Operand::Name(name)) if name == "every" => Ok(()),
+        Some(Operand::Clause(after)) if after.name == "after" => {
+            shape(after, 1)?;
+            number(after, 0)
+        }
+        _ => Err("the selector is an index, `every` or `after(index)`".to_owned()),
     }
 }
 

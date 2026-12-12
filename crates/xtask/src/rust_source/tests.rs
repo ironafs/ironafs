@@ -5,8 +5,58 @@
 
 use super::{
     CfgTest, LexError, Token, TokenKind, angle_closing, cfg_test_attribute, closing, core_shadows,
-    ends_arrow, opening, punct, std_paths, tokens, tokens_with_strings, use_items, use_paths,
+    ends_arrow, integer_literal, opening, punct, std_paths, tokens, tokens_with_strings, use_items,
+    use_paths,
 };
+
+#[test]
+fn integer_literal_reads_rust_digits_and_suffixes() {
+    for (word, value, radix, suffix) in [
+        ("046", 46, 10, None),
+        ("0b_10_11_u8", 11, 2, Some("u8")),
+        ("0o5_6i16", 46, 8, Some("i16")),
+        ("4_6__", 46, 10, None),
+        ("0x_2E_usize", 46, 16, Some("usize")),
+        ("0xff32", 0xff32, 16, None),
+        (
+            "0xFF_FF_FF_FF_FF_FF_FF_FF_FF_FF_FF_FF_FF_FF_FF_FF",
+            u128::MAX,
+            16,
+            None,
+        ),
+    ] {
+        assert_eq!(
+            integer_literal(word),
+            Some((value, radix, suffix)),
+            "{word}"
+        );
+    }
+}
+
+#[test]
+fn integer_literal_refuses_invalid_or_incomplete_spellings() {
+    for word in [
+        "",
+        "_46",
+        "-46",
+        "+46",
+        "0X2e",
+        "0b102",
+        "0o8",
+        "0x_",
+        "0xu8",
+        "0xg",
+        "4.6",
+        "1e2",
+        "46f32",
+        "46u8extra",
+        "46 u8",
+        "46٣",
+        "340282366920938463463374607431768211456",
+    ] {
+        assert_eq!(integer_literal(word), None, "{word}");
+    }
+}
 
 fn idents(source: &str) -> Vec<String> {
     tokens(source)

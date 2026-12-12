@@ -82,28 +82,9 @@ pub fn udp6_socket(address: Ipv6Addr, port: u16) -> Result<UdpSocket, Udp6Error>
     }
     let socket = open().map_err(|error| socket_error(RULES, error))?;
     restrict(socket.as_fd()).map_err(Udp6Error::IpV6Only)?;
-    let socket_name = name(address, port);
-    bind_to(socket.as_fd(), &socket_name).map_err(|error| bind_error(RULES, error))?;
+    let (result, _) = bind_to(socket.as_fd(), address, port);
+    result.map_err(|error| bind_error(RULES, error))?;
     Ok(UdpSocket::from(socket))
-}
-
-/// The `struct sockaddr_in6` of `address` and `port`: the family, the port
-/// in network byte order, the address's bytes in order, and zero flow
-/// information and scope id.
-fn name(address: Ipv6Addr, port: u16) -> sockaddr_in6 {
-    let octets = address.octets();
-    let (quads, _) = octets.as_chunks::<4>();
-    let mut words = [0_u32; 4];
-    for (word, quad) in words.iter_mut().zip(quads) {
-        *word = u32::from_ne_bytes(*quad);
-    }
-    sockaddr_in6 {
-        sin6_family: FAMILY,
-        sin6_port: port.to_be(),
-        sin6_flowinfo: 0,
-        sin6_addr: in6_addr { s6_addr32: words },
-        sin6_scope_id: 0,
-    }
 }
 
 /// A new IPv6 datagram socket, close-on-exec, owned.
@@ -164,27 +145,47 @@ fn restrict(socket: BorrowedFd<'_>) -> io::Result<()> {
     Ok(())
 }
 
-/// Binds `socket` to `socket_name`.
-fn bind_to(socket: BorrowedFd<'_>, socket_name: &sockaddr_in6) -> io::Result<()> {
+/// Binds `socket` to `ip_address` and `port`, returning the result and the
+/// address passed to `bind` even if the call failed.
+fn bind_to(
+    socket: BorrowedFd<'_>,
+    ip_address: Ipv6Addr,
+    port: u16,
+) -> (io::Result<()>, sockaddr_in6) {
     let descriptor: c_int = socket.as_raw_fd();
-    let address: *const sockaddr = (&raw const *socket_name).cast();
+    let octets = ip_address.octets();
+    let (quads, _) = octets.as_chunks::<4>();
+    let mut words = [0_u32; 4];
+    for (word, quad) in words.iter_mut().zip(quads) {
+        *word = u32::from_ne_bytes(*quad);
+    }
+    let socket_name = sockaddr_in6 {
+        sin6_family: FAMILY,
+        sin6_port: port.to_be(),
+        sin6_flowinfo: 0,
+        sin6_addr: in6_addr { s6_addr32: words },
+        sin6_scope_id: 0,
+    };
+    let address: *const sockaddr = (&raw const socket_name).cast();
     let length: socklen_t = NAME_LENGTH;
     #[expect(unsafe_code, reason = "linux-udp6")]
     // SAFETY: `bind(2)` reads `addrlen` bytes at `addr`, here one `struct
     // sockaddr_in6` (`ipv6(7)`), whose family field it reads first, and
-    // writes nothing of ours. `address` points to `socket_name`, borrowed
-    // from the caller's local for the call, and `length` is its size, so
+    // writes nothing of ours. `address` points to the local `socket_name`,
+    // live and unchanged for the call, and `length` is its size, so
     // the call reads only memory it may read, and nothing keeps the pointer
     // afterwards. The cast to `struct sockaddr *` is how `bind`'s callers
     // pass every address (`bind(2)`): the kernel reads the bytes by the
-    // family. `descriptor` is borrowed from the caller's `OwnedFd` for the
-    // call. A failure is -1 and errno, never undefined behaviour. The call
-    // shares no state with other threads. The declaration is in `abi`,
-    // proved by the ABI check.
+    // family. `descriptor` is borrowed, so it stays open for the call.
+    // A failure is -1 and errno, never undefined behaviour. The call shares
+    // no state with other threads. The declaration is in `abi`, proved by
+    // the ABI check.
     let status = unsafe { abi::bind(descriptor, address, length) };
-    if status != 0 {
-        // At once, with no call in between, on the thread that made it.
-        return Err(abi::last_error());
-    }
-    Ok(())
+    // At once, with no call in between, on the thread that made it.
+    let result = if status == 0 {
+        Ok(())
+    } else {
+        Err(abi::last_error())
+    };
+    (result, socket_name)
 }

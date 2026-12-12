@@ -11,7 +11,8 @@
 
 use std::os::unix::net::UnixStream;
 
-use super::super::abi::stand_in::{Plan, plan};
+use super::super::abi::stand_in::{Plan, credential_room, plan};
+use super::super::abi::{socklen_t, ucred};
 use super::super::peer_credentials;
 use crate::peer::PeerError;
 
@@ -28,6 +29,7 @@ fn planned(next: Plan) -> Result<crate::PeerCredentials, PeerError> {
 #[test]
 fn a_short_and_an_over_long_length_from_the_call_are_refused() {
     for length in [8, 16] {
+        let _ = credential_room();
         match planned(Plan::Length(length)) {
             Err(PeerError::Length {
                 returned,
@@ -35,6 +37,10 @@ fn a_short_and_an_over_long_length_from_the_call_are_refused() {
             }) => assert_eq!(returned, usize::try_from(length).unwrap()),
             other => panic!("{length}: {other:?}"),
         }
+        assert_eq!(
+            credential_room(),
+            Some(socklen_t::try_from(size_of::<ucred>()).unwrap())
+        );
     }
 }
 

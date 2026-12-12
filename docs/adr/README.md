@@ -18,6 +18,7 @@ decides anything that is hard to change later.
 | [0006](0006-rx-unprotected-packets.md) | Rx: what an unprotected packet may change | accepted 2026-11-21 (#102) |
 | [0007](0007-fuse-sources-not-read.md) | The don't-copy rule for FUSE: the kernel's implementation is not read | accepted 2026-11-30 (#279) |
 | [0008](0008-os-validator-fuzz-targets.md) | Fuzz targets for the Linux clock, peer credential and filesystem figure validators | accepted 2026-12-05 (#246) |
+| [0009](0009-bind-macos-cell-host-guard-to-directory-descriptors.md) | Bind the macOS cell host guard to directory descriptors | accepted 2026-12-08 by the owner (#356) |
 
 ## How an ADR is made
 
