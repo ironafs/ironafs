@@ -11,8 +11,8 @@ below. Partly superseded by [ADR 0003](0003-branch-work-and-ai-disclosure.md)
 
 - IronAFS is built with AI models in defined roles (`docs/workflow.md` §2):
   Claude Code controls, codex implements, other families review (as at
-  acceptance; from M2a, Claude Code subagents are the default implementer
-  and codex adds capacity, `docs/workflow.md` §2). The owner
+  acceptance). Today codex implements by default and Claude Code subagents
+  implement when needed. The owner
   wants this visible: the repository, ADRs, workflow, change classes and
   model usage are meant to become public.
 - Each change on `main` should credit both sides: the human who answers for
@@ -148,7 +148,7 @@ Signed-off-by: Adrian Ana <adrian@adrianana.com>
 | id | Lane | Family |
 |---|---|---|
 | `claude-code` | Claude Code, controller and Claude subagent seats | Anthropic |
-| `codex` | codex CLI, implementer for extra capacity and GPT read-only seat; also GPT read-only seats run on the OpenAI API route (`docs/workflow.md` §2) | OpenAI |
+| `codex` | codex CLI, default implementer and GPT read-only seat; also GPT read-only seats run on the OpenAI API route (`docs/workflow.md` §2) | OpenAI |
 | `agy` | agy CLI, implementer when codex is out | Google |
 | `gemini` | Gemini review via agy | Google |
 | `glm` | GLM via headless Claude Code on Z.ai | Zhipu |
@@ -530,3 +530,7 @@ Correction, 2026-11-30, with ADR 0007 (#279), changing no decision of this ADR: 
 sentence after the brief rule in "Provenance of AI output" points to
 ADR 0007, which extends that rule to the Linux kernel's FUSE
 implementation and libfuse's implementation files.
+
+Draft correction, 2026-12-11 (pending owner approval). The Context and
+the `codex` agent-id row reflect the return to codex as default implementer
+in `docs/workflow.md` §2. This changes no decision of this ADR.
