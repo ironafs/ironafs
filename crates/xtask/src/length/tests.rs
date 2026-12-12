@@ -66,6 +66,23 @@ fn note_must_start_a_line_comment_and_follow_the_header() {
 }
 
 #[test]
+fn note_must_follow_a_block_spdx_header() {
+    let tag = concat!("SPDX-", "FileCopyrightText: 2026 Example");
+    let note = "// Keep whole: The cases share one table.";
+    for header in [format!("/* {tag} */"), format!("/*\n * {tag}\n */")] {
+        assert_eq!(
+            check_note("p.rs", &format!("{note}\n{header}"), 3001),
+            Err("p.rs: 3001 lines, missing opening // Keep whole: <reason>".into()),
+            "{header}"
+        );
+        assert_eq!(
+            check_note("p.rs", &format!("{header}\n{note}"), 3001),
+            Ok(())
+        );
+    }
+}
+
+#[test]
 fn note_after_a_nested_comment_survives_blank_lines_and_crlf() {
     Property::new("nested comments before the length note").check(Source::u8, |depth| {
         let n = usize::from(*depth) + 1;

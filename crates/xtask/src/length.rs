@@ -103,7 +103,12 @@ fn check_note(path: &str, source: &str, lines: usize) -> Result<(), String> {
         rust_source::opening_comments(source).map_err(|error| format!("{path}: {error}"))?;
     let mut noted = false;
     for comment in comments {
-        if comment.starts_with("// SPDX-") {
+        if comment.starts_with("// SPDX-")
+            || comment.strip_prefix("/*").is_some_and(|body| {
+                body.trim_start_matches(|c: char| c.is_whitespace() || c == '*')
+                    .starts_with("SPDX-")
+            })
+        {
             noted = false;
         }
         if let Some(reason) = comment.strip_prefix(MARKER) {
