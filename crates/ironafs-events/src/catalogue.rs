@@ -452,10 +452,25 @@ impl EventDef {
         self.fields
     }
 
-    /// The message, with `{name}` placeholders for fields.
+    /// The base message template, with `{name}` placeholders for fields.
+    /// An event whose condition leaves its fields unset uses
+    /// [`unset_template`](Self::unset_template) instead; an event's own
+    /// [`Event::template`](crate::Event::template) gives the one its
+    /// message uses (`docs/specs/events.md` §5.1, point 10).
     #[must_use]
     pub const fn template(&self) -> &'static str {
         self.template
+    }
+
+    /// The template of the message when the definition's condition leaves
+    /// its fields unset, if it has a condition (`docs/specs/events.md`
+    /// §5.1, point 10).
+    #[must_use]
+    pub const fn unset_template(&self) -> Option<&'static str> {
+        match self.condition {
+            Some(condition) => Some(condition.unset_template),
+            None => None,
+        }
     }
 
     /// What the event means.

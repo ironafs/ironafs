@@ -300,6 +300,9 @@ Section 9 shows where each is kept and which test fails if it is broken.
     template, which is the message when it leaves its fields unset and
     names none of them, and the roles that may emit the event with its
     fields set; `build` refuses any other role (`RoleNotAllowed`).
+    `EventDef::template` is the base template and
+    `EventDef::unset_template` the condition's; `Event::template` is the
+    one that event's message uses.
     `events.over_size` has the condition `stream`, `diagnostic`,
     (`sequence`), set only by the daemon; `audit.gap` has `kind`,
     `possible-loss`, (`first`, `last`), set only by the daemon.
@@ -807,9 +810,15 @@ property tests over arbitrary bytes cover it.
 - The generator and its `--self-test` (issue #94, part (a)).
 - Read-back through journald and a syslog receiver, and the stalled
   sink: the transport (issue #94, part (d)).
-- Cutting server text and dropping optional fields happen only below a
-  qualified cap for the catalogue's current entries (5.10, point 6), so
-  the encoders' unit tests exercise them at a cap set directly.
+- Fitting has two steps (5.10, points 2 and 3), and they are reached at
+  different caps. Shortening server text, where its field stays and holds
+  only the marker, happens at a qualified cap: at 378 octets with the
+  largest syslog header, the largest direct `volume.offline` goes from
+  394 octets to 344, its `f_message` still present and holding only
+  `[truncated]` (5.10, point 6; `it::fit::a_qualified_cap_promises_only_the_loss_records`).
+  Dropping an optional field happens, for the catalogue's current
+  entries, only below a qualified cap, so the encoders' unit tests
+  exercise it at a cap set directly.
 
 ## 11. Revisit if
 

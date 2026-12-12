@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Fitting to the cap, qualifying a cap, and the replacement of a refused
-//! event (`docs/specs/events.md` §5.10; ADR 0005, point 1.7). Cutting
-//! server text and dropping optional fields happen only below a qualified
-//! cap for the catalogue's current entries, so the unit tests of each
-//! encoder exercise them.
+//! event (`docs/specs/events.md` §5.10; ADR 0005, point 1.7). Shortening
+//! server text, where its field stays and holds only the marker, happens
+//! at a qualified cap, and is checked here. Dropping an optional field
+//! happens only below a qualified cap for the catalogue's current entries,
+//! so the unit tests of each encoder exercise it.
 
 use ironafs_events::journald::JournaldEncoder;
 use ironafs_events::syslog::{APP_NAME_MAX, AppName, HOSTNAME_MAX, Origin, SyslogEncoder};
@@ -221,7 +222,9 @@ fn the_largest_accepted_loss_record_fits_the_least_qualified_cap() {
 /// octets: a direct `server.unreachable` (385) is refused; the ordinary one
 /// (376) fits; and the largest `volume.offline` (a direct write revealing
 /// identifiers, volume 2^64 - 1, more than 256 bytes of server text: 394
-/// whole) is cut to 344, its derived value left out.
+/// whole) is shortened to 344: its `message` field is still written, and
+/// holds only the marker in place of the derived value. No field is
+/// dropped.
 #[test]
 fn a_qualified_cap_promises_only_the_loss_records() {
     let sink = SyslogEncoder::new(largest_origin(), Policy::Routine)
@@ -266,6 +269,7 @@ fn a_qualified_cap_promises_only_the_loss_records() {
         text.contains(&format!(" f_message=\"{TRUNCATION_MARKER}\" ")),
         "{text}"
     );
+    assert!(text.contains(" f_volume=18446744073709551615 "), "{text}");
 }
 
 #[test]

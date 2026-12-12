@@ -82,6 +82,50 @@ impl Model {
         *tat = next;
         true
     }
+
+    /// The state of the bucket an event of `def` meets at `now`, before
+    /// it is decided (section 5.6, point 3).
+    fn state(&self, def: &EventDef, now: u64) -> State {
+        if def.stream() == Stream::Audit {
+            return State::NoBucket;
+        }
+        let tat = self.tat[def.subsystem().index()];
+        let now = u128::from(now);
+        if tat <= now {
+            State::Full
+        } else if tat <= now + self.tolerance {
+            State::Draining
+        } else {
+            State::Exhausted
+        }
+    }
+}
+
+/// The states of the sweep's abstraction: what an event meets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    /// An audit event: it has no bucket (section 5.6, point 4).
+    NoBucket,
+    /// `tat <= now`: the bucket holds its whole burst; admitted.
+    Full,
+    /// `now < tat <= now + tau`: part of the burst is spent, still
+    /// admitted.
+    Draining,
+    /// `tat > now + tau`: the burst is spent; refused and counted.
+    Exhausted,
+}
+
+impl State {
+    const ALL: [Self; 4] = [Self::NoBucket, Self::Full, Self::Draining, Self::Exhausted];
+
+    fn index(self) -> usize {
+        match self {
+            Self::NoBucket => 0,
+            Self::Full => 1,
+            Self::Draining => 2,
+            Self::Exhausted => 3,
+        }
+    }
 }
 
 #[test]
@@ -159,7 +203,10 @@ fn assert_counts(limiter: &RateLimiter, refused: &[u64; Subsystem::COUNT]) {
 /// 1 and 2 per second and bursts 1 to 3; events of two subsystems and of
 /// audit; and steps of time that stay, advance or go back by half a
 /// second, the interval at rate 2 and half the interval at rate 1. Every
-/// sequence of up to 5 steps is run (testing.md 5.2.2, M3).
+/// sequence of up to 5 steps is run (testing.md 5.2.2, M3). A transition
+/// is a (state, event) pair: the state is what the event meets ([`State`]),
+/// the event is its kind (diagnostic or audit) with the time step before
+/// it (stay, advance, back).
 const SWEEP_STEPS: [i64; 3] = [0, 500_000_000, -500_000_000];
 const SWEEP_DEFINITIONS: [&EventDef; 3] = [
     &catalogue::SERVER_UNREACHABLE,
@@ -169,7 +216,8 @@ const SWEEP_DEFINITIONS: [&EventDef; 3] = [
 
 #[test]
 fn every_short_sequence_follows_the_specified_rule() {
-    let pairs = std::cell::RefCell::new([[0_u64; 2]; 3]);
+    // Counts per (state, event kind, time step).
+    let pairs = std::cell::RefCell::new([[[0_u64; 3]; 2]; 4]);
     Exhaustive::new("every sequence of up to 5 limiter steps", 1_000_000).check(
         |source: &mut Source| {
             let config = (source.u64_in(1..=2), source.u64_in(1..=3));
@@ -192,11 +240,15 @@ fn every_short_sequence_follows_the_specified_rule() {
             for (which, step) in steps {
                 now = now.saturating_add_signed(SWEEP_STEPS[*step]);
                 let def = SWEEP_DEFINITIONS[*which];
+                let state = model.state(def, now);
+                let audit = def.stream() == Stream::Audit;
+                pairs.borrow_mut()[state.index()][usize::from(audit)][*step] += 1;
                 let admitted = model.admit(def, now);
+                // The rule of section 5.6, point 3, read off the state.
+                assert_eq!(admitted, state != State::Exhausted, "{state:?}");
                 if !admitted {
                     refused[def.subsystem().index()] += 1;
                 }
-                pairs.borrow_mut()[*which][usize::from(admitted)] += 1;
                 let expected = if admitted {
                     Admission::Admitted
                 } else {
@@ -207,12 +259,23 @@ fn every_short_sequence_follows_the_specified_rule() {
             }
         },
     );
-    // Each (event, outcome) pair the abstraction allows is reached; audit
-    // is never refused.
+    // Every reachable (state, event) pair is reached: an audit event meets
+    // no bucket, and a diagnostic event meets each bucket state, after
+    // each kind of time step. No other pair exists.
     let pairs = pairs.into_inner();
-    eprintln!("(event, refused, admitted) counts: {pairs:?}");
-    for (which, [refused, admitted]) in pairs.iter().enumerate() {
-        assert!(*admitted > 0, "{which}: never admitted");
-        assert_eq!(*refused == 0, which == 2, "{which}: refusals {refused}");
+    let steps = ["stay", "advance", "back"];
+    for state in State::ALL {
+        for (audit, kind) in [(false, "diagnostic"), (true, "audit")] {
+            for (step, name) in steps.iter().enumerate() {
+                let count = pairs[state.index()][usize::from(audit)][step];
+                eprintln!("({state:?}, {kind} after {name}): {count}");
+                let reachable = audit == (state == State::NoBucket);
+                assert_eq!(
+                    count > 0,
+                    reachable,
+                    "({state:?}, {kind} after {name}): {count}"
+                );
+            }
+        }
     }
 }

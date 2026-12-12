@@ -326,10 +326,12 @@ impl Event {
         self.direct
     }
 
-    /// The message template: the definition's, or its condition's when the
-    /// condition leaves its fields unset (`docs/specs/events.md` §5.1,
-    /// point 10).
-    pub(crate) fn template(&self) -> &'static str {
+    /// The template this event's message uses: the definition's
+    /// [`template`](EventDef::template), or its
+    /// [`unset_template`](EventDef::unset_template) when the condition
+    /// leaves its fields unset (`docs/specs/events.md` §5.1, point 10).
+    #[must_use]
+    pub fn template(&self) -> &'static str {
         match self.unset_condition() {
             Some(condition) => condition.unset_template,
             None => self.def.template,

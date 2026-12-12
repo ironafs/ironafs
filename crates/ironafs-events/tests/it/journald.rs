@@ -231,3 +231,34 @@ fn every_event_fits_the_full_journald_cap() {
         assert!(encoded.bytes().len() <= JOURNALD_MAX_DATAGRAM);
     });
 }
+
+#[test]
+fn the_public_template_is_the_one_the_message_uses() {
+    let unsequenced = Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
+        .unwrap()
+        .with("kind", "possible-loss")
+        .unwrap()
+        .build()
+        .unwrap();
+    let def = unsequenced.def();
+    assert_eq!(def.template(), "audit events {first} to {last}: {kind}");
+    assert_eq!(
+        def.unset_template(),
+        Some("unsequenced audit events may be lost, count unknown: {kind}")
+    );
+    assert_eq!(unsequenced.template(), def.unset_template().unwrap());
+    let encoded = journald_encoder(Policy::Routine)
+        .encode(&unsequenced)
+        .unwrap();
+    let fields = parse_journald(encoded.bytes()).unwrap();
+    assert_eq!(
+        field(&fields, "MESSAGE"),
+        Some(
+            unsequenced
+                .template()
+                .replace("{kind}", "possible-loss")
+                .as_bytes()
+        )
+    );
+    assert_eq!(catalogue::VOLUME_OFFLINE.unset_template(), None);
+}
