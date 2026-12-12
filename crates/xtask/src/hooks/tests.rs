@@ -9,16 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Error, HOOK_HEADER, install_in, is_managed_hook, uninstall_in};
 use crate::files;
-
-/// The names in `directory`, sorted.
-fn entries(directory: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(directory)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    names
-}
+use crate::files::tests::entries;
 
 /// The staged name a write for `tag` gets now, as the text before its
 /// number and that number: taken from a staged write in `directory` that

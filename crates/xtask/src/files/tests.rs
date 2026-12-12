@@ -200,7 +200,8 @@ fn fresh(name: &str) -> PathBuf {
     crate::fixture::test_dir(&format!("files-{name}")).unwrap()
 }
 
-fn entries(dir: &Path) -> Vec<String> {
+/// The names in `dir`, sorted.
+pub(crate) fn entries(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
