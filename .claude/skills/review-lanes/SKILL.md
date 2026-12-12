@@ -19,36 +19,44 @@ not copy them here.
 ## Approvals for this repository
 
 All four outside families are approved for IronAFS source (owner,
-2026-11-18). CLIs first. GPT read-only seats may also run through
-`openai_lane.py` on the owner's OpenAI API credit (owner, 2026-11-23): the
-same models, pins and effort by another route, whichever has quota; credited
-as `codex`, with the route named in the record; never for writing code
-(`docs/workflow.md` §2). How to run it is in the global `openai-lane` skill.
+2026-11-18). CLIs first. Use `openai_lane.py` on the owner's OpenAI API
+credit (owner, 2026-11-23) only for GPT read-only seats at pins listed in
+its tables. For `gpt-6.2-sol`, use whichever route has quota at the pinned
+effort. Run `gpt-6.3-astra` only through the codex CLI until a route check
+confirms that `openai_lane.py` serves that pin at `xhigh`. GPT implementation
+always uses the codex CLI. Credit both routes as `codex` and name the route
+in the record (`docs/workflow.md` §2). The global `openai-lane` skill
+explains how to run the API route.
 
 ## Which seat, by class
 
 Use "Seats by class" in `docs/workflow.md` §2; it is authoritative, and
 `AI.md` explains it. Required seats always come from a family that did
 not write the change, as §2 defines it (any of its retained text or code,
-or the design or contract it was built from), counting outside contributors' declared tools. Security reviews go to GPT read-only, a Claude seat, GLM or Gemini
-(at `gemini-4-neon-high`, or `gemini-4-carbon-high` under the fallback), whichever family wrote none of the
-change under the same rule, never to DeepSeek. Embargoed security
-work goes only to the Anthropic and OpenAI lanes until disclosure
-(`docs/workflow.md` §2). A same-family review is an extra
+or the design or contract it was built from), counting outside
+contributors' declared tools. Security reviews go to GPT read-only, a
+Claude seat, GLM or Gemini (at `gemini-4-neon-high`, or
+`gemini-4-carbon-high` under the fallback), whichever family wrote none of
+the change under the same rule, never to DeepSeek. Prefer a Claude seat
+when Anthropic wrote none of the change and the seat is available at
+Claude's pin, Mythos 5.2 (`docs/workflow.md` §2, "Security review").
+Embargoed security work goes only to the Anthropic and OpenAI lanes until
+disclosure (`docs/workflow.md` §2). A same-family review is an extra
 self-check, never a required seat.
 
 ## Model pins and effort
 
 The model and effort for every seat come from the routing table in
-`docs/workflow.md` §2, "Model routing", after the seat's family is chosen
-(the judgement seat checks each candidate's availability at that pin
-first, step 1 below). In short:
+`docs/workflow.md` §2, "Model routing", after the seat's family is chosen.
+Family choice checks availability at each candidate's pin for the
+judgement seat (step 1 below), and at Claude's pin, Mythos 5.2, for the
+security-review preference (above). In short:
 
 | Lane | Light | Standard | Ordinary class S and R reviews | Strongest |
 |---|---|---|---|---|
-| codex (GPT) | `gpt-6.2-sol` medium | `gpt-6.2-sol` high | `gpt-6.2-sol` xhigh | `gpt-6.2-astra` xhigh |
+| codex (GPT) | `gpt-6.2-sol` medium | `gpt-6.2-sol` high | `gpt-6.2-sol` xhigh | `gpt-6.3-astra` xhigh |
 | gemini | `gemini-3.8-flash-medium` (helpers), `gemini-4-argon-medium` (gathering) | `gemini-4-neon-medium` | `gemini-4-neon-high` | `gemini-4-neon-high`, also for security reviews and security disputes |
-| glm | `glm-5.3-flash` (helpers), `glm-5.4` high (gathering) | `glm-5.4` high | `glm-5.4` high | `glm-5.4` max |
+| glm | `glm-5.3-flash` (helpers), `glm-5.3` high (gathering) | `glm-5.3` high | `glm-5.3` high | `glm-5.3` max |
 | deepseek | `deepseek-flash` default | `deepseek-flash` default | `deepseek-flash` default | `deepseek-flash` max |
 | Claude | Haiku (helpers), Sonnet (gathering) | Opus 5.5 | Opus 5.5 | Mythos 5.2 (`fable` alias, serves `claude-mythos-5-2`) |
 
@@ -60,8 +68,11 @@ first, step 1 below). In short:
   inlined, without web access; any other view on the standard tier. Claude Code
   subagents for gathering pass a lighter `model` explicitly instead of
   inheriting the session's.
-- Promotion only for implementation, after two recorded failures on the
-  same defect at the seat's pin.
+- Outside the strongest row, promotion is only for implementation, after
+  two completed attempts on the same defect fail at the seat's pinned
+  tier, each recorded. Codex implementation starts at the strongest GPT
+  pin, `gpt-6.3-astra` at `xhigh` in fast mode (owner's decision,
+  2026-12-11). See "Promotion" in `docs/workflow.md` §2.
 - DeepSeek runs off-peak only. Check `agy models` before pinning a Gemini
   id; ids change.
 - Gemini runs Neon first. Carbon at the same effort only in the two cases
@@ -72,9 +83,17 @@ first, step 1 below). In short:
   verdict carries "uncalibrated on IronAFS" unless a calibration covers its
   pin, effort and kind of seat (today only Carbon Medium, for code reviews
   and security reviews; #48).
-- A resumed codex session does not keep its model: pass `-m` and the effort
-  again on every `codex exec resume`, and read the served model from the
-  lane's log.
+- At high, `glm-5.3` passed the IronAFS code-review suite
+  ([calibration record](../../../docs/reviews/2026-11-21-lane-calibration.md#what-the-pass-covers)).
+  Verdicts from every other `glm-5.3` seat, including max-effort seats and
+  document reviews, carry "uncalibrated on IronAFS" until a calibration on
+  IronAFS material covering the pin, effort and kind of seat passes
+  (`docs/workflow.md` §2, "GLM: 5.3").
+- A resumed codex session does not keep its model and may not keep its
+  service tier. On every `codex exec resume`, pass `-m` and the effort
+  again and check the served model and effort in the lane's log. For
+  implementation, also pass the service tier for fast mode on every
+  resume and recheck all three in the resumed run's rollout.
 
 ## Judgement seat
 
