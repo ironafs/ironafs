@@ -134,6 +134,7 @@ the evidence that refutes it.
 | [2026-12-08-55-rx-stage-a](2026-12-08-55-rx-stage-a.md) | Issue #55: stage A observations and review of the capture-backed Rx specification revision |
 | [2026-12-08-356-adr-0009](2026-12-08-356-adr-0009.md) | Issue #356: ADR 0009 design and security reviews, macOS probe and public evidence |
 | [2026-12-11-workflow-codex-implementer](2026-12-11-workflow-codex-implementer.md) | PR #363 makes codex the default implementer, updates the GPT and GLM pins, records the Mythos preference and aligns ADR 0002 |
+| [2026-11-21-m2a-33-events](2026-11-21-m2a-33-events.md) | PR #142 (issue #94, part 1) covers `ironafs-events`, its specification, the journald and syslog encoders and the server-text ruling through `c7f246d5` |
 
 ADRs record their rounds in their own Review sections
 ([docs/adr/](../adr/README.md)). Companion reviews of probes or
