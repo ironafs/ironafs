@@ -103,7 +103,7 @@ not make a family an author (`docs/workflow.md` §2).
 | **E** | Claude or the owner | none; the owner re-reads it | links resolve |
 | **I** | codex | one other family: the first eligible reviewer under `docs/workflow.md` §2, including its fallback order | tests and lints pass |
 | **P** | codex | as I, and the written contract (what users will see) is reviewed before any code | contract first |
-| **S** | codex, from a design | the design is reviewed before code; the code by the first eligible reviewer for its author under `docs/workflow.md` §2, plus a second family (Gemini, DeepSeek, GPT or Claude, whichever did not write it) when tokens, the wire or cache coherency are involved; a security review by GPT, Claude, GLM or Gemini, whichever family wrote none of the change under `docs/workflow.md` §2 | a test that reproduces the failure |
+| **S** | codex, from a design | the design is reviewed before code; the code by the first eligible reviewer for its author under `docs/workflow.md` §2, plus a second family (Gemini, DeepSeek, GPT or Claude, whichever did not write it) when tokens, the wire or cache coherency are involved; a security review by GPT, Claude, GLM or Gemini, whichever family wrote none of the change. See the [Mythos preference in §2, "Security review"](docs/workflow.md#seats-by-class). | a test that reproduces the failure |
 | **R** | as S | as S | the owner's decision |
 
 If too few independent families are available, a change waits; the bar is
@@ -115,7 +115,7 @@ its exact commit message, and nothing lands without their approval.
 | Model (family) | Controller | Writes code | Design and research | Reviews others' code | Security review |
 |---|---|---|---|---|---|
 | Claude Opus 5.5 (Anthropic) | yes | when needed, as subagents | yes | yes (default Claude seat) | no: Mythos takes Claude's security seats |
-| Claude Mythos 5.2 (Anthropic) | | promoted implementation only | the strongest seats: judgements, class R designs, architecture ADRs, load-bearing research synthesis | judgements | yes, every Claude security review |
+| Claude Mythos 5.2 (Anthropic) | | promoted implementation only | the strongest seats: judgements, class R designs, architecture ADRs, load-bearing research synthesis | judgements | yes, every Claude security review. See the [Mythos preference in §2, "Security review"](docs/workflow.md#seats-by-class). |
 | GPT-6.2 Sol (OpenAI, via codex; read-only seats also via the API) | | default implementer (codex CLI only) | yes, read-only | yes, read-only, never codex's own work | no: Astra takes GPT's security seats |
 | GPT-6.2 Astra (OpenAI, via codex; read-only seats also via the API) | | harder tasks and promoted implementation under `docs/workflow.md` §2 | the strongest seats: judgements, class R designs, architecture ADRs, load-bearing research synthesis | judgements | yes, the default GPT security seat |
 | Gemini 4 Neon (Google, via agy; Carbon at the same effort under the fallback in `docs/workflow.md` §2) | | when codex is out of quota | | yes | yes, at `gemini-4-neon-high`, when its family wrote none of the change under `docs/workflow.md` §2 (Neon High is not yet calibrated for it; Carbon Medium's [security calibration](docs/reviews/2026-11-22-gemini-security-seat.md) does not cover Neon) |

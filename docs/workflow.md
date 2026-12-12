@@ -248,10 +248,11 @@ Disagreements are settled on evidence, never by counting.
 above: who wrote the work, the first-reviewer order, the security-review
 families (GPT read-only, a Claude seat, GLM, Gemini; never DeepSeek),
 embargoed work (Anthropic and OpenAI only) and the judgement seat's order.
-Only then does this table give the model and effort; the one exception
-is the judgement seat, whose filters check each candidate family's
-availability at the pin this table assigns to that seat. It governs over
-every other model pin in this file, `AI.md` and the skills.
+The table gives the model and effort for the chosen family. Family choice
+also checks availability at each candidate family's pin for the judgement
+seat, and at Claude's pin, Mythos 5.2, for the security-review preference.
+The table governs over every other model pin in this file, `AI.md` and the
+skills.
 
 | Seat | GPT | Claude | Gemini | GLM | DeepSeek |
 |---|---|---|---|---|---|
