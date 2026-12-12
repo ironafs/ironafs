@@ -1,0 +1,69 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The synthetic fixture's C facts and declarations: never compiled.
+
+use core::ffi::{c_int, c_short, c_uint, c_void};
+
+pub(super) type socklen_t = u32;
+pub(super) type nfds_t = u64;
+
+#[repr(C)]
+pub(super) struct sockaddr {
+    pub(super) sa_family: u16,
+    pub(super) sa_data: [u8; 14],
+}
+
+#[repr(C)]
+pub(super) struct sockaddr_nl {
+    pub(super) nl_family: u16,
+    pub(super) nl_pad: u16,
+    pub(super) nl_pid: u32,
+    pub(super) nl_groups: u32,
+}
+
+#[repr(C)]
+pub(super) struct msghdr {
+    pub(super) msg_name: *mut c_void,
+    pub(super) msg_flags: c_int,
+}
+
+#[repr(C)]
+pub(super) struct pollfd {
+    pub(super) fd: c_int,
+    pub(super) events: c_short,
+    pub(super) revents: c_short,
+}
+
+pub(super) const AF_NETLINK: c_int = 16;
+pub(super) const SOCK_RAW: c_int = 3;
+pub(super) const SOCK_CLOEXEC: c_int = 524_288;
+pub(super) const NETLINK_ROUTE: c_int = 0;
+pub(super) const MSG_DONTWAIT: c_int = 64;
+pub(super) const MSG_TRUNC: c_int = 32;
+pub(super) const EFD_CLOEXEC: c_int = 524_288;
+pub(super) const EFD_NONBLOCK: c_int = 2048;
+pub(super) const POLLIN: c_short = 1;
+pub(super) const RTMGRP_LINK: u32 = 1;
+pub(super) const RTMGRP_IPV4_IFADDR: u32 = 16;
+
+pub(super) fn last_error() -> std::io::Error {
+    std::io::Error::last_os_error()
+}
+
+#[expect(unsafe_code, reason = "linux-rtnetlink")]
+unsafe extern "C" {
+    pub(super) fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
+    pub(super) fn bind(fd: c_int, addr: *const sockaddr, length: socklen_t) -> c_int;
+    pub(super) fn sendto(
+        fd: c_int,
+        buffer: *const c_void,
+        length: usize,
+        flags: c_int,
+        addr: *const sockaddr,
+        addr_length: socklen_t,
+    ) -> isize;
+    pub(super) fn recvmsg(fd: c_int, message: *mut msghdr, flags: c_int) -> isize;
+    pub(super) fn eventfd(initial: c_uint, flags: c_int) -> c_int;
+    pub(super) fn poll(fds: *mut pollfd, count: nfds_t, timeout: c_int) -> c_int;
+}

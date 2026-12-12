@@ -1,0 +1,641 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Tests for choosing the container engine, isolating it from the host's
+//! registry credentials, and reporting a failed step; and the `FakeRun`
+//! double and the helpers the other cell modules' tests share.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+#[cfg(unix)]
+use super::collect;
+use super::{
+    Engine, EngineRun, OUTPUT_LIMIT, Ran, Run, Step, checked_output, read_capped, require_success,
+    run_bytes, run_step, with_input, within_limit,
+};
+use crate::cell::Failure;
+use crate::cell::definition::{Definition, parse};
+use crate::cell::state::RunDir;
+
+/// A [`Run`] that records every step and replays scripted results by step
+/// name, in order. A step with no scripted result left is answered by its
+/// [responder](FakeRun::respond), if it has one; otherwise it succeeds
+/// with no output, unless the fake is [strict](FakeRun::strict). It can
+/// also read a file when a named step first runs ([`FakeRun::read_at`]).
+#[derive(Debug, Default)]
+pub(in crate::cell) struct FakeRun {
+    pub(in crate::cell) steps: Vec<Step>,
+    scripted: BTreeMap<&'static str, VecDeque<Ran>>,
+    responders: BTreeMap<&'static str, fn(&Step) -> Ran>,
+    strict: bool,
+    reads: BTreeMap<&'static str, PathBuf>,
+    read: BTreeMap<&'static str, Option<Vec<u8>>>,
+}
+
+impl FakeRun {
+    /// A fake in which every step must be scripted: an unscripted step
+    /// fails the test, so no step's default success can hide a missing
+    /// expectation.
+    pub(in crate::cell) fn strict() -> Self {
+        Self {
+            strict: true,
+            ..Self::default()
+        }
+    }
+
+    /// Queues `ran` as the result of the next step called `name`.
+    pub(in crate::cell) fn script(&mut self, name: &'static str, ran: Ran) {
+        self.scripted.entry(name).or_default().push_back(ran);
+    }
+
+    /// Answers every step called `name` that has no scripted result with
+    /// what `respond` makes of the step, such as of its input.
+    pub(in crate::cell) fn respond(&mut self, name: &'static str, respond: fn(&Step) -> Ran) {
+        self.responders.insert(name, respond);
+    }
+
+    /// Queues a successful result with no output for the next step of each
+    /// of `names`.
+    pub(in crate::cell) fn script_ok(&mut self, names: &[&'static str]) {
+        for name in names {
+            self.script(name, ok(b""));
+        }
+    }
+
+    /// The names of the steps run, in order.
+    pub(in crate::cell) fn names(&self) -> Vec<&'static str> {
+        self.steps.iter().map(|step| step.name).collect()
+    }
+
+    /// The first step called `name` that ran.
+    #[track_caller]
+    pub(in crate::cell) fn step(&self, name: &str) -> &Step {
+        self.steps.iter().find(|step| step.name == name).unwrap()
+    }
+
+    /// Reads `path` when the first step called `name` runs, before the
+    /// step's result is answered; [`FakeRun::read`] returns what was read.
+    pub(in crate::cell) fn read_at(&mut self, name: &'static str, path: PathBuf) {
+        self.reads.insert(name, path);
+    }
+
+    /// The bytes read for the step `name` ([`FakeRun::read_at`]), or
+    /// `None` if the file was missing then.
+    ///
+    /// # Panics
+    ///
+    /// If no step called `name` ran.
+    #[track_caller]
+    pub(in crate::cell) fn read(&self, name: &str) -> Option<Vec<u8>> {
+        self.read
+            .get(name)
+            .unwrap_or_else(|| panic!("no step {name} ran"))
+            .clone()
+    }
+
+    /// The arguments of each teardown step that ran, in order: the steps
+    /// [`TEARDOWN_STEPS`] names.
+    pub(in crate::cell) fn removals(&self) -> Vec<Vec<OsString>> {
+        self.steps
+            .iter()
+            .filter(|step| TEARDOWN_STEPS.contains(&step.name))
+            .map(|step| step.args.clone())
+            .collect()
+    }
+
+    /// The names of scripted results no step has taken yet.
+    pub(in crate::cell) fn unused(&self) -> Vec<&'static str> {
+        self.scripted
+            .iter()
+            .flat_map(|(name, queue)| queue.iter().map(|_| *name))
+            .collect()
+    }
+}
+
+impl Run for FakeRun {
+    fn run(&mut self, step: &Step) -> Result<Ran, Failure> {
+        if let Some(path) = self.reads.get(step.name)
+            && !self.read.contains_key(step.name)
+        {
+            self.read.insert(step.name, fs::read(path).ok());
+        }
+        self.steps.push(step.clone());
+        let scripted = self
+            .scripted
+            .get_mut(step.name)
+            .and_then(VecDeque::pop_front);
+        let answered =
+            scripted.or_else(|| self.responders.get(step.name).map(|respond| respond(step)));
+        match answered {
+            Some(ran) => scripted_within_limit(step, ran),
+            None if self.strict => panic!("unscripted step {}: {:?}", step.name, step.args),
+            None => Ok(ok(b"")),
+        }
+    }
+}
+
+/// The names of the steps teardown runs, one per kind of object it
+/// removes.
+const TEARDOWN_STEPS: [&str; 3] = ["remove container", "remove network", "remove image"];
+
+/// `args` as a step's arguments.
+pub(in crate::cell) fn os(args: &[&str]) -> Vec<OsString> {
+    args.iter().map(OsString::from).collect()
+}
+
+/// A [`FakeRun`] a test can still read after handing it to code that
+/// consumes its engine.
+#[derive(Clone, Debug, Default)]
+pub(in crate::cell) struct SharedRun(pub(in crate::cell) Rc<RefCell<FakeRun>>);
+
+impl Run for SharedRun {
+    fn run(&mut self, step: &Step) -> Result<Ran, Failure> {
+        self.0.borrow_mut().run(step)
+    }
+}
+
+/// Refuses a scripted result whose output on either stream is longer than
+/// the step's limit, as the real engine does ([`Run::run`]): each scripted
+/// stream, and nothing else, is read with [`read_capped`] at the step's
+/// limit and judged by [`within_limit`], as the engine runner's are.
+fn scripted_within_limit(step: &Step, ran: Ran) -> Result<Ran, Failure> {
+    for stream in [&ran.stdout, &ran.stderr] {
+        let read = read_capped(Some(stream.as_slice()), step.limit, || {})
+            .expect("reading scripted bytes cannot fail");
+        within_limit(step, read)?;
+    }
+    Ok(ran)
+}
+
+/// A successful result with `stdout`.
+pub(in crate::cell) fn ok(stdout: &[u8]) -> Ran {
+    Ran {
+        success: true,
+        code: Some(0),
+        stdout: stdout.to_vec(),
+        stderr: Vec::new(),
+    }
+}
+
+/// The engine's answer for an image it does not hold.
+pub(in crate::cell) fn no_such_image() -> Ran {
+    failed(1, b"Error response from daemon: No such image\n")
+}
+
+/// A failed result with exit code `code` and `stderr`.
+pub(in crate::cell) fn failed(code: i32, stderr: &[u8]) -> Ran {
+    Ran {
+        success: false,
+        code: Some(code),
+        stdout: Vec::new(),
+        stderr: stderr.to_vec(),
+    }
+}
+
+/// The committed pin file's text, the one compile-time read of it the
+/// cell's tests share.
+pub(in crate::cell) fn committed() -> String {
+    include_str!("../../../cell/pins.txt").to_owned()
+}
+
+/// The committed pin file, parsed.
+pub(in crate::cell) fn committed_definition() -> Definition {
+    parse(&committed()).unwrap()
+}
+
+/// `text` without the lines starting with `prefix`.
+pub(in crate::cell) fn without_lines(text: &str, prefix: &str) -> String {
+    text.lines()
+        .filter(|line| !line.starts_with(prefix))
+        .fold(String::new(), |kept, line| kept + line + "\n")
+}
+
+/// A run directory `r1` under a fresh target directory for one test: the
+/// scratch directory is `cell-<subject>-<name>`, so each test module's runs
+/// keep their own. The target directory is returned first.
+pub(in crate::cell) fn run_dir(subject: &str, name: &str) -> (PathBuf, RunDir) {
+    let target = crate::fixture::test_dir(&format!("cell-{subject}-{name}")).unwrap();
+    let dir = RunDir::create(&target, "r1".to_owned()).unwrap();
+    (target, dir)
+}
+
+#[test]
+fn fake_run_replays_scripted_results_in_order() {
+    let mut run = FakeRun::strict();
+    run.script("pull", ok(b"first"));
+    run.script("pull", failed(1, b"second"));
+
+    assert_eq!(run.unused(), ["pull", "pull"]);
+    assert_eq!(run.run(&Step::new("pull", ["pull"])), Ok(ok(b"first")));
+    assert_eq!(
+        run.run(&Step::new("pull", ["pull"])),
+        Ok(failed(1, b"second"))
+    );
+    assert_eq!(run.unused(), Vec::<&str>::new());
+}
+
+#[test]
+#[should_panic(expected = "unscripted step pull")]
+fn strict_fake_run_refuses_an_unscripted_step() {
+    let mut run = FakeRun::strict();
+    run.script("pull", ok(b""));
+    let _ = run.run(&Step::new("pull", ["pull"]));
+
+    let _ = run.run(&Step::new("pull", ["pull"]));
+}
+
+#[test]
+fn fake_run_responds_once_the_script_is_used() {
+    let mut run = FakeRun::strict();
+    run.script("hash", ok(b"scripted"));
+    run.respond("hash", |step| ok(step.stdin.as_deref().unwrap_or_default()));
+    let step = Step {
+        stdin: Some(b"input".to_vec()),
+        ..Step::new("hash", ["exec"])
+    };
+
+    assert_eq!(run.run(&step), Ok(ok(b"scripted")));
+    assert_eq!(run.run(&step), Ok(ok(b"input")));
+}
+
+#[test]
+fn lenient_fake_run_lets_an_unscripted_step_succeed() {
+    assert_eq!(
+        FakeRun::default().run(&Step::new("pull", ["pull"])),
+        Ok(ok(b""))
+    );
+}
+
+#[test]
+fn engine_absent_reports_not_found() {
+    assert_eq!(
+        Engine::choose(None, |_| false),
+        Err(Failure::EngineNotFound("docker or podman on PATH"))
+    );
+}
+
+#[test]
+fn engine_default_prefers_docker_then_podman() {
+    assert_eq!(Engine::choose(None, |_| true), Ok(Engine::Docker));
+    assert_eq!(
+        Engine::choose(None, |name| name == "podman"),
+        Ok(Engine::Podman)
+    );
+}
+
+#[test]
+fn engine_override_podman_is_chosen_even_if_docker_on_path() {
+    assert_eq!(
+        Engine::choose(Some(OsStr::new("podman")), |_| true),
+        Ok(Engine::Podman)
+    );
+}
+
+#[test]
+fn engine_override_absent_from_path_reports_not_found() {
+    assert_eq!(
+        Engine::choose(Some(OsStr::new("podman")), |name| name == "docker"),
+        Err(Failure::EngineNotFound(
+            "podman on PATH (IRONAFS_CELL_ENGINE)"
+        ))
+    );
+}
+
+#[test]
+fn engine_override_unknown_value_reports_not_found() {
+    assert_eq!(
+        Engine::choose(Some(OsStr::new("nerdctl")), |_| true),
+        Err(Failure::EngineNotFound(
+            "IRONAFS_CELL_ENGINE set to docker or podman"
+        ))
+    );
+}
+
+#[test]
+fn engine_command_sets_empty_docker_config() {
+    let dir = crate::fixture::test_dir("cell-engine").unwrap();
+
+    let engine = EngineRun::new(Engine::Podman, &dir).unwrap();
+    let step = Step::new("version", ["version"]);
+    let command = engine.command(&step);
+
+    let envs: BTreeMap<&OsStr, Option<&OsStr>> = command.get_envs().collect();
+    let config = dir.join("engine").join("docker-config");
+    let auth = dir.join("engine").join("registry-auth.json");
+    assert_eq!(command.get_program(), "podman");
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        [OsStr::new("version")]
+    );
+    assert_eq!(
+        envs.get(OsStr::new("DOCKER_CONFIG")),
+        Some(&Some(config.as_os_str()))
+    );
+    assert_eq!(
+        envs.get(OsStr::new("REGISTRY_AUTH_FILE")),
+        Some(&Some(auth.as_os_str()))
+    );
+    assert_eq!(envs.get(OsStr::new("DOCKER_AUTH_CONFIG")), Some(&None));
+    assert_eq!(fs::read_dir(&config).unwrap().count(), 0);
+    assert_eq!(fs::read(&auth).unwrap(), b"{}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn require_success_passes_a_successful_step() {
+    let step = Step::new("pull", ["pull"]);
+
+    assert_eq!(require_success(&step, &ok(b"")), Ok(()));
+}
+
+#[test]
+fn require_success_secret_step_withholds_output() {
+    let step = Step {
+        secret: true,
+        ..Step::new("ktadd", ["exec"])
+    };
+
+    assert_eq!(
+        require_success(&step, &failed(1, b"KEY=abcd\n")),
+        Err(Failure::Step {
+            name: "ktadd",
+            code: Some(1),
+            detail: "(output withheld: secret step)".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn require_success_public_step_keeps_last_20_lines() {
+    let stderr = (1..=25).fold(String::new(), |text, line| text + &format!("line {line}\n"));
+    let step = Step::new("apt-get update", ["exec"]);
+
+    let expected: Vec<String> = (6..=25).map(|line| format!("line {line}")).collect();
+    assert_eq!(
+        require_success(&step, &failed(100, stderr.as_bytes())),
+        Err(Failure::Step {
+            name: "apt-get update",
+            code: Some(100),
+            detail: expected.join("\n"),
+        })
+    );
+}
+
+#[test]
+fn step_new_takes_its_arguments_in_order() {
+    let step = Step::new("run", ["run", "--rm"]);
+
+    assert_eq!(step.args, [OsString::from("run"), OsString::from("--rm")]);
+    assert_eq!(step.stdin, None);
+    assert!(!step.secret);
+}
+
+#[test]
+fn failed_input_write_keeps_the_childs_status_and_output() {
+    let ran = Ran {
+        stdout: b"partial\n".to_vec(),
+        ..failed(1, b"Error: container c is not running\n")
+    };
+
+    assert_eq!(
+        with_input(ran, Err("Broken pipe".to_owned())),
+        Ran {
+            success: false,
+            code: Some(1),
+            stdout: b"partial\n".to_vec(),
+            stderr: b"Error: container c is not running\n\
+                      write the step's input: Broken pipe\n"
+                .to_vec(),
+        }
+    );
+}
+
+#[test]
+fn failed_input_write_fails_a_step_that_exited_zero() {
+    assert_eq!(
+        with_input(ok(b"done\n"), Err("Broken pipe".to_owned())),
+        Ran {
+            success: false,
+            code: Some(0),
+            stdout: b"done\n".to_vec(),
+            stderr: b"write the step's input: Broken pipe\n".to_vec(),
+        }
+    );
+}
+
+#[test]
+fn written_input_leaves_the_result_unchanged() {
+    assert_eq!(with_input(ok(b"done\n"), Ok(())), ok(b"done\n"));
+}
+
+#[test]
+fn run_bytes_returns_the_output_as_printed() {
+    let mut run = FakeRun::strict();
+    run.script("read", ok(b"\xff\xfe not text\n"));
+
+    assert_eq!(
+        run_bytes(&mut run, &Step::new("read", ["exec"])),
+        Ok(b"\xff\xfe not text\n".to_vec())
+    );
+}
+
+#[test]
+fn run_step_is_run_bytes_read_as_text() {
+    let mut run = FakeRun::strict();
+    run.script("read", ok(b"line\n"));
+    run.script("read", failed(2, b"E: broken\n"));
+    let step = Step::new("read", ["exec"]);
+
+    assert_eq!(run_step(&mut run, &step), Ok("line\n".to_owned()));
+    assert_eq!(
+        run_step(&mut run, &step),
+        Err(Failure::Step {
+            name: "read",
+            code: Some(2),
+            detail: "E: broken".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn checked_output_refuses_error_output_with_a_zero_exit() {
+    let mut run = FakeRun::strict();
+    run.script(
+        "probe",
+        Ran {
+            stderr: b"W: first\nsecond\n".to_vec(),
+            ..ok(b"Dir \"/\";\n")
+        },
+    );
+
+    assert_eq!(
+        checked_output(&mut run, &Step::new("probe", ["exec"])),
+        Err(Failure::Stderr {
+            step: "probe",
+            line: "W: first".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn checked_output_secret_step_withholds_its_error_output() {
+    let mut run = FakeRun::strict();
+    run.script(
+        "ktadd",
+        Ran {
+            stderr: b"KEY=abcd\n".to_vec(),
+            ..ok(b"")
+        },
+    );
+    let step = Step {
+        secret: true,
+        ..Step::new("ktadd", ["exec"])
+    };
+
+    assert_eq!(
+        checked_output(&mut run, &step),
+        Err(Failure::Stderr {
+            step: "ktadd",
+            line: "(output withheld: secret step)".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn output_over_the_step_limit_is_refused() {
+    let step = Step {
+        limit: 4,
+        ..Step::new("read", ["exec"])
+    };
+    for ran in [
+        ok(b"12345"),
+        Ran {
+            stderr: b"12345".to_vec(),
+            ..ok(b"")
+        },
+    ] {
+        let mut run = FakeRun::strict();
+        run.script("read", ran);
+
+        assert_eq!(
+            run.run(&step),
+            Err(Failure::OutputLimit {
+                step: "read",
+                limit: 4
+            })
+        );
+    }
+    let mut run = FakeRun::strict();
+    run.script("read", ok(b"1234"));
+    assert_eq!(run.run(&step), Ok(ok(b"1234")));
+}
+
+/// Runs `script` under the host's `sh` as a started engine would be, and
+/// collects it for a step whose output limit is 16 bytes.
+#[cfg(unix)]
+fn collect_sh(script: &str) -> Result<Ran, Failure> {
+    let child = crate::Command::new("sh")
+        .args(["-c", script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let step = Step {
+        limit: 16,
+        ..Step::new("print", ["exec"])
+    };
+    collect(child, &step, "sh")
+}
+
+#[cfg(unix)]
+#[test]
+fn collect_output_over_the_limit_on_either_stream_is_refused() {
+    for script in ["printf '%040d' 0", "printf '%040d' 0 >&2"] {
+        assert_eq!(
+            collect_sh(script),
+            Err(Failure::OutputLimit {
+                step: "print",
+                limit: 16
+            }),
+            "{script}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn collect_output_up_to_the_limit_on_both_streams_is_kept() {
+    assert_eq!(
+        collect_sh("printf '%016d' 1; printf '%016d' 2 >&2"),
+        Ok(Ran {
+            success: true,
+            code: Some(0),
+            stdout: b"0000000000000001".to_vec(),
+            stderr: b"0000000000000002".to_vec(),
+        })
+    );
+}
+
+#[test]
+fn step_new_has_the_default_output_limit() {
+    assert_eq!(Step::new("run", ["run"]).limit, OUTPUT_LIMIT);
+}
+
+/// A reader that never ends, as a hostile step's output.
+struct Endless;
+
+impl std::io::Read for Endless {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        buf.fill(b'x');
+        Ok(buf.len())
+    }
+}
+
+#[test]
+fn read_capped_stops_an_endless_stream_past_the_limit() {
+    let stopped = std::cell::Cell::new(false);
+
+    let read = read_capped(Some(Endless), 1000, || stopped.set(true)).unwrap();
+
+    assert_eq!(read, None);
+    assert!(stopped.get());
+}
+
+#[test]
+fn read_capped_keeps_output_up_to_the_limit() {
+    let stopped = std::cell::Cell::new(false);
+
+    let read = read_capped(Some(&b"0123456789"[..]), 10, || stopped.set(true)).unwrap();
+
+    assert_eq!(read, Some(b"0123456789".to_vec()));
+    assert!(!stopped.get());
+    assert_eq!(
+        read_capped(None::<&[u8]>, 10, || {}).unwrap(),
+        Some(Vec::new())
+    );
+}
+
+#[test]
+fn fake_run_reads_a_file_when_a_named_step_first_runs() {
+    let (target, dir) = run_dir("runtime", "read-at");
+    let path = dir.root.join("seen.txt");
+    let mut run = FakeRun::default();
+    run.read_at("first", path.clone());
+    run.read_at("missing", dir.root.join("absent.txt"));
+    fs::write(&path, b"before").unwrap();
+
+    run.run(&Step::new("first", ["a"])).unwrap();
+    fs::write(&path, b"after").unwrap();
+    run.run(&Step::new("first", ["b"])).unwrap();
+    run.run(&Step::new("missing", ["c"])).unwrap();
+
+    assert_eq!(run.read("first"), Some(b"before".to_vec()));
+    assert_eq!(run.read("missing"), None);
+    fs::remove_dir_all(&target).unwrap();
+}

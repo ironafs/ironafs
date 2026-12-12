@@ -24,7 +24,7 @@ use crate::Error;
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TokenKind {
     /// An identifier, keyword or number. A raw identifier loses its `r#`:
     /// `r#std` names the same crate as `std`.
@@ -35,15 +35,28 @@ pub(crate) enum TokenKind {
     /// `::`
     PathSep,
     Punct(char),
+    /// The text between the quotes of a plain or raw string literal, as
+    /// written (escapes are not decoded). Only `tokens_with_strings` keeps
+    /// strings; `tokens` drops every literal.
+    Str(String),
+    /// The undecoded contents of a non-raw C string literal.
+    CStr(String),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Token {
     pub(crate) kind: TokenKind,
     pub(crate) line: usize,
+    /// The character offset of the first character in the source.
+    pub(crate) start: usize,
     /// Whether the token is a raw identifier, written with `r#`: then a
     /// keyword's spelling is only a name.
     pub(crate) raw: bool,
+    /// Whether a literal, kept as a `TokenKind::Str` or dropped, stands
+    /// directly before this token (comments between allowed). A literal is
+    /// an operand, so a reader that must tell an operator from the start of
+    /// an operand can still see one where the literal left no token.
+    pub(crate) after_literal: bool,
 }
 
 /// Where and why the source could not be read as tokens.
@@ -59,9 +72,9 @@ impl fmt::Display for LexError {
     }
 }
 
-/// A path that starts at the standard library, as written in the source.
+/// A path named in the source.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct StdPath {
+pub(crate) struct SourcePath {
     pub(crate) path: String,
     pub(crate) line: usize,
 }
@@ -105,8 +118,20 @@ pub(crate) fn files(
 ///
 /// Returns an error if the file cannot be read at all.
 pub(crate) fn read(file: &Path) -> Result<Result<Vec<Token>, String>, Error> {
+    Ok(read_text(file)?.and_then(|source| tokens(&source).map_err(|error| error.to_string())))
+}
+
+/// Reads the text and tokens together for consumers of original spellings.
+pub(crate) fn read_with_source(file: &Path) -> Result<Result<(String, Vec<Token>), String>, Error> {
+    Ok(read_text(file)?.and_then(|source| {
+        let tokens = tokens_with_strings(&source).map_err(|error| error.to_string())?;
+        Ok((source, tokens))
+    }))
+}
+
+fn read_text(file: &Path) -> Result<Result<String, String>, Error> {
     match fs::read_to_string(file) {
-        Ok(source) => Ok(tokens(&source).map_err(|error| error.to_string())),
+        Ok(source) => Ok(Ok(source)),
         Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(Err("not UTF-8".into())),
         Err(error) => Err(Error::path_io("read source file", file)(error)),
     }
@@ -119,11 +144,37 @@ pub(crate) fn read(file: &Path) -> Result<Result<Vec<Token>, String>, Error> {
 /// Returns the line of an unterminated comment or literal, a literal with
 /// a suffix, a shebang line, or a frontmatter fence.
 pub(crate) fn tokens(source: &str) -> Result<Vec<Token>, LexError> {
+    lex(source, false, false)
+}
+
+/// Splits Rust source into tokens as `tokens` does, but keeps the text of
+/// each plain and raw string literal as a `TokenKind::Str`, for checks that
+/// read an attribute's string argument. Byte, C and character literals are
+/// still dropped.
+///
+/// # Errors
+///
+/// As `tokens`.
+pub(crate) fn tokens_with_strings(source: &str) -> Result<Vec<Token>, LexError> {
+    lex(source, true, false)
+}
+
+/// Keeps plain C strings in addition to the literals kept by
+/// `tokens_with_strings`. Used by `CrateFile::read` for all of check-os.
+pub(crate) fn tokens_with_c_strings(source: &str) -> Result<Vec<Token>, LexError> {
+    lex(source, true, true)
+}
+
+fn lex(source: &str, strings: bool, c_strings: bool) -> Result<Vec<Token>, LexError> {
     let mut lexer = Lexer {
         chars: source.chars().collect(),
         position: 0,
         line: 1,
         tokens: Vec::new(),
+        strings,
+        c_strings,
+        token_start: 0,
+        after_literal: false,
     };
     // The compiler drops a byte order mark at the start of a file.
     if lexer.at(0) == Some('\u{feff}') {
@@ -146,7 +197,13 @@ struct Lexer {
     chars: Vec<char>,
     position: usize,
     line: usize,
+    token_start: usize,
+    /// Set when a literal ends, taken by the next token pushed.
+    after_literal: bool,
     tokens: Vec<Token>,
+    /// Whether plain and raw string literals are kept as tokens.
+    strings: bool,
+    c_strings: bool,
 }
 
 impl Lexer {
@@ -168,6 +225,8 @@ impl Lexer {
             kind,
             line,
             raw: false,
+            start: self.token_start,
+            after_literal: std::mem::take(&mut self.after_literal),
         });
     }
 
@@ -218,8 +277,10 @@ impl Lexer {
 
     /// Refuses an identifier character directly after a literal that has
     /// just closed. The compiler reads it as the literal's suffix; this
-    /// reader could read it as the prefix of another literal.
-    fn literal_end(&self, line: usize) -> Result<(), LexError> {
+    /// reader could read it as the prefix of another literal. The next
+    /// token is marked as following a literal.
+    fn literal_end(&mut self, line: usize) -> Result<(), LexError> {
+        self.after_literal = true;
         if self.at(0).is_some_and(identifier_like) {
             Err(LexError {
                 line,
@@ -234,6 +295,7 @@ impl Lexer {
     fn run(&mut self) -> Result<(), LexError> {
         while let Some(next) = self.at(0) {
             let line = self.line;
+            self.token_start = self.position;
             match next {
                 '/' if self.at(1) == Some('/') => {
                     while self.at(0).is_some_and(|next| next != '\n') {
@@ -243,7 +305,9 @@ impl Lexer {
                 '/' if self.at(1) == Some('*') => self.block_comment()?,
                 '"' => {
                     self.advance();
+                    let start = self.position;
                     self.quoted('"', "unterminated string", line)?;
+                    self.keep_string(start, self.position.saturating_sub(1), line, TokenKind::Str);
                     self.literal_end(line)?;
                 }
                 '\'' => self.quote_or_lifetime(line)?,
@@ -261,6 +325,26 @@ impl Lexer {
             }
         }
         Ok(())
+    }
+
+    /// Keeps the characters from `start` to `end` as a string token, if
+    /// this lexer keeps strings.
+    fn keep_string(
+        &mut self,
+        start: usize,
+        end: usize,
+        line: usize,
+        kind: fn(String) -> TokenKind,
+    ) {
+        if self.strings {
+            let text: String = self
+                .chars
+                .get(start..end)
+                .unwrap_or_default()
+                .iter()
+                .collect();
+            self.push(kind(text), line);
+        }
     }
 
     fn block_comment(&mut self) -> Result<(), LexError> {
@@ -346,7 +430,10 @@ impl Lexer {
             .collect();
         match (word.as_str(), self.at(0), self.at(1)) {
             ("r" | "br" | "cr", Some('"' | '#'), _) if self.raw_string_follows() => {
-                self.raw_string(line)?;
+                let (start, end) = self.raw_string(line)?;
+                if word == "r" {
+                    self.keep_string(start, end, line, TokenKind::Str);
+                }
                 self.literal_end(line)
             }
             ("r", Some('#'), Some(next)) if next == '_' || next.is_alphanumeric() => {
@@ -368,13 +455,29 @@ impl Lexer {
                     kind: TokenKind::Ident(name),
                     line,
                     raw: true,
+                    start: self.token_start,
+                    after_literal: std::mem::take(&mut self.after_literal),
                 });
                 Ok(())
             }
             ("b" | "c", Some('"'), _) => {
                 self.advance();
+                let start = self.position;
                 self.quoted('"', "unterminated string", line)?;
-                self.literal_end(line)
+                let keep = self.c_strings && word == "c";
+                if keep {
+                    self.keep_string(
+                        start,
+                        self.position.saturating_sub(1),
+                        line,
+                        TokenKind::CStr,
+                    );
+                }
+                self.literal_end(line)?;
+                // Kept Str still marks the next token. Kept CStr needs no
+                // mark because check-os reads its token as the operand.
+                self.after_literal = !keep;
+                Ok(())
             }
             ("b", Some('\''), _) => {
                 self.advance();
@@ -396,19 +499,23 @@ impl Lexer {
         self.at(offset) == Some('"')
     }
 
-    fn raw_string(&mut self, line: usize) -> Result<(), LexError> {
+    /// Skips a raw string whose prefix is consumed, and returns where its
+    /// text starts and ends.
+    fn raw_string(&mut self, line: usize) -> Result<(usize, usize), LexError> {
         let mut hashes = 0;
         while self.at(0) == Some('#') {
             self.position += 1;
             hashes += 1;
         }
         self.position += 1;
+        let start = self.position;
         loop {
             match self.advance() {
                 Some('"') => {
                     if (0..hashes).all(|offset| self.at(offset) == Some('#')) {
+                        let end = self.position - 1;
                         self.position += hashes;
-                        return Ok(());
+                        return Ok((start, end));
                     }
                 }
                 Some(_) => {}
@@ -427,26 +534,152 @@ impl Lexer {
 /// expanded: `use std::{fs, net::*}` gives `std::fs` and `std::net::*`, and
 /// `self` gives the path it ends. A `std` that no `::` follows is listed as
 /// `std`.
-pub(crate) fn std_paths(tokens: &[Token]) -> Vec<StdPath> {
-    paths(tokens)
+pub(crate) fn std_paths(tokens: &[Token]) -> Vec<SourcePath> {
+    named_paths(tokens, "std")
+}
+
+/// Lists imports and qualified paths starting at `root`. A bare root
+/// is included because a macro can use it to build a path.
+pub(crate) fn named_paths(tokens: &[Token], root: &str) -> Vec<SourcePath> {
+    paths(tokens, Some(root))
         .into_iter()
-        .filter(|(found, _)| found.path == "std" || found.path.starts_with("std::"))
+        .filter(|(found, _)| found.path.split("::").next() == Some(root))
         .map(|(found, _)| found)
         .collect()
 }
 
 /// Lists every path a `use` or `extern crate` item names, whatever crate it
 /// starts at, with use trees expanded as in `std_paths`.
-pub(crate) fn use_paths(tokens: &[Token]) -> Vec<StdPath> {
-    paths(tokens)
+pub(crate) fn use_paths(tokens: &[Token]) -> Vec<SourcePath> {
+    paths(tokens, None)
         .into_iter()
         .filter_map(|(found, imported)| imported.then_some(found))
         .collect()
 }
 
+/// One `use` item, read with its context, for a reader that must refuse
+/// what it cannot resolve: the paths its tree imports (as segments, each
+/// ending in the name it binds), the item's attributes (each the tokens
+/// between `#[` and `]`, written out), how deep in braces it stands (0 at
+/// file scope), and whether its tree holds a glob or a rename or anything
+/// a plain tree of paths, groups and commas does not.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UseItem {
+    pub(crate) line: usize,
+    /// The span of the import tree.
+    pub(crate) tree: (usize, usize),
+    pub(crate) paths: Vec<Vec<String>>,
+    pub(crate) attributes: Vec<String>,
+    pub(crate) depth: usize,
+    pub(crate) glob: bool,
+    pub(crate) renamed: bool,
+    pub(crate) plain: bool,
+}
+
+/// Every `use` item among `tokens` (read with or without their strings),
+/// with its context. The tree is expanded by the same reader as
+/// `use_paths`.
+pub(crate) fn use_items(tokens: &[Token]) -> Vec<UseItem> {
+    let mut items = Vec::new();
+    let mut depth = 0_usize;
+    for (at, token) in tokens.iter().enumerate() {
+        match punct(Some(token)) {
+            Some('{') => depth += 1,
+            Some('}') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        // `use<..>` is a precise-capturing bound, not an import.
+        if ident(Some(token)) != Some("use") || token.raw || punct(tokens.get(at + 1)) == Some('<')
+        {
+            continue;
+        }
+        let end = tokens
+            .get(at..)
+            .unwrap_or_default()
+            .iter()
+            .position(|token| punct(Some(token)) == Some(';'))
+            .map_or(tokens.len(), |offset| at + offset);
+        let tree = tokens.get(at + 1..end).unwrap_or_default();
+        let mut found = Vec::new();
+        let consumed = use_tree(tree, 0, String::new(), &mut found);
+        let plain = consumed == tree.len()
+            && end < tokens.len()
+            && tree.iter().all(|token| match &token.kind {
+                TokenKind::Ident(word) => word != "as" || token.raw,
+                TokenKind::PathSep => true,
+                TokenKind::Punct(next) => matches!(next, '{' | '}' | ','),
+                _ => false,
+            });
+        items.push(UseItem {
+            line: token.line,
+            tree: (at + 1, end),
+            paths: found
+                .iter()
+                .map(|path| path.split("::").map(str::to_owned).collect())
+                .collect(),
+            attributes: attributes_before(tokens, at),
+            depth,
+            glob: tree.iter().any(|token| punct(Some(token)) == Some('*')),
+            renamed: tree
+                .iter()
+                .any(|token| ident(Some(token)) == Some("as") && !token.raw),
+            plain,
+        });
+    }
+    items
+}
+
+/// The attributes of the item whose keyword is at `at`, after any
+/// visibility (`pub`, `pub(...)`), each written out without its `#[` and
+/// `]`, in order.
+pub(crate) fn attributes_before(tokens: &[Token], at: usize) -> Vec<String> {
+    let mut start = at;
+    // A visibility: `pub`, or `pub(...)`, its parenthesis matched with
+    // nesting counted.
+    if start > 0 && punct(tokens.get(start - 1)) == Some(')') {
+        if let Some(open) = opening(tokens, start - 1)
+            && open > 0
+            && ident(tokens.get(open - 1)) == Some("pub")
+        {
+            start = open - 1;
+        }
+    } else if start > 0 && ident(tokens.get(start - 1)) == Some("pub") {
+        start -= 1;
+    }
+    let mut found = Vec::new();
+    while start > 0 && punct(tokens.get(start - 1)) == Some(']') {
+        // The `[` this `]` closes, with nested brackets counted (as in
+        // `#[doc = stringify!([x])]`), never the nearest `[`.
+        let Some(open) = opening(tokens, start - 1) else {
+            break;
+        };
+        if open == 0 || punct(tokens.get(open - 1)) != Some('#') {
+            break;
+        }
+        let text: Vec<String> = tokens
+            .get(open + 1..start - 1)
+            .unwrap_or_default()
+            .iter()
+            .map(|token| match &token.kind {
+                TokenKind::Ident(word) => word.clone(),
+                TokenKind::PathSep => "::".to_owned(),
+                TokenKind::Punct(next) => next.to_string(),
+                TokenKind::Str(text) => format!("{text:?}"),
+                TokenKind::CStr(text) => format!("c{text:?}"),
+                TokenKind::Lifetime => "'_".to_owned(),
+            })
+            .collect();
+        found.push(text.concat());
+        start = open - 1;
+    }
+    found.reverse();
+    found
+}
+
 /// Every path of `use` and `extern crate` items, and every expression path
-/// that starts at `std`, each marked with whether an item imported it.
-fn paths(tokens: &[Token]) -> Vec<(StdPath, bool)> {
+/// that starts at the requested root, each marked with whether an item
+/// imported it.
+fn paths(tokens: &[Token], root: Option<&str>) -> Vec<(SourcePath, bool)> {
     let mut paths = Vec::new();
     let mut index = 0;
     while let Some(token) = tokens.get(index) {
@@ -454,7 +687,7 @@ fn paths(tokens: &[Token]) -> Vec<(StdPath, bool)> {
         let mut found = Vec::new();
         let mut imported = true;
         index = match &token.kind {
-            TokenKind::Ident(word) if word == "use" => {
+            TokenKind::Ident(word) if word == "use" && !token.raw => {
                 let start = index + 1;
                 let start = if is(tokens, start, &TokenKind::PathSep) {
                     start + 1
@@ -465,18 +698,21 @@ fn paths(tokens: &[Token]) -> Vec<(StdPath, bool)> {
             }
             TokenKind::Ident(word)
                 if word == "extern"
+                    && !token.raw
                     && matches!(tokens.get(index + 1), Some(Token { kind: TokenKind::Ident(next), .. }) if next == "crate") =>
             {
                 use_tree(tokens, index + 2, String::new(), &mut found)
             }
-            TokenKind::Ident(word) if word == "std" && starts_a_path(tokens, index) => {
+            TokenKind::Ident(word)
+                if root == Some(word.as_str()) && starts_a_path(tokens, index) =>
+            {
                 imported = false;
                 if is(tokens, index + 1, &TokenKind::PathSep) {
                     expression_path(tokens, index, &mut found)
                 } else {
-                    // A bare `std`, as a macro argument or before a macro
+                    // A bare root, as a macro argument or before a macro
                     // fragment, can build any path out of sight.
-                    found.push("std".to_owned());
+                    found.push(word.clone());
                     index + 1
                 }
             }
@@ -485,7 +721,7 @@ fn paths(tokens: &[Token]) -> Vec<(StdPath, bool)> {
         paths.extend(
             found
                 .into_iter()
-                .map(|path| (StdPath { path, line }, imported)),
+                .map(|path| (SourcePath { path, line }, imported)),
         );
     }
     paths
@@ -499,12 +735,210 @@ pub(crate) fn ident(token: Option<&Token>) -> Option<&str> {
     }
 }
 
+/// Reads a whole unsigned integer spelling as its magnitude, radix and
+/// optional suffix. The caller checks the sign and range in its typed context.
+pub(crate) fn integer_literal(word: &str) -> Option<(u128, u32, Option<&str>)> {
+    if !word.starts_with(|first: char| first.is_ascii_digit()) {
+        return None;
+    }
+    let (body, radix) = if let Some(body) = word.strip_prefix("0b") {
+        (body, 2)
+    } else if let Some(body) = word.strip_prefix("0o") {
+        (body, 8)
+    } else if let Some(body) = word.strip_prefix("0x") {
+        (body, 16)
+    } else {
+        (word, 10)
+    };
+    let suffix = body.trim_start_matches(|digit: char| digit == '_' || digit.is_digit(radix));
+    let digits = body.strip_suffix(suffix)?;
+    let suffix = match suffix {
+        "" => None,
+        "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "isize" | "usize" => {
+            Some(suffix)
+        }
+        _ => return None,
+    };
+    let magnitude = u128::from_str_radix(&digits.replace('_', ""), radix).ok()?;
+    Some((magnitude, radix, suffix))
+}
+
+/// The index of the `right` bracket that closes the `left` bracket at
+/// `open`, as `closing` finds it (every kind's nesting checked); `None` if
+/// it is not closed, `open` holds no `left` bracket, or the two are not a
+/// delimiter pair.
+pub(crate) fn matching(tokens: &[Token], open: usize, left: char, right: char) -> Option<usize> {
+    if punct(tokens.get(open)) != Some(left) || delimiters(left) != Some((left, right)) {
+        return None;
+    }
+    closing(tokens, open)
+}
+
+/// The two characters of the delimiter pair `bracket` belongs to.
+fn delimiters(bracket: char) -> Option<(char, char)> {
+    match bracket {
+        '(' | ')' => Some(('(', ')')),
+        '[' | ']' => Some(('[', ']')),
+        '{' | '}' => Some(('{', '}')),
+        _ => None,
+    }
+}
+
+/// The index of the `)`, `]` or `}` that closes the delimiter at `open`,
+/// with the nesting of every delimiter kind checked on the way; `None` if
+/// `open` holds no `(`, `[` or `{`, it is never closed, or a closer of
+/// another kind than the innermost open one comes first (`( [ ) ]`).
+pub(crate) fn closing(tokens: &[Token], open: usize) -> Option<usize> {
+    let found = punct(tokens.get(open))?;
+    let (left, _) = delimiters(found)?;
+    if found != left {
+        return None;
+    }
+    matching_bracket(tokens.iter().enumerate().skip(open), false)
+}
+
+/// The index of the `(`, `[` or `{` that opens the delimiter at `close`,
+/// walking back with the nesting of every delimiter kind checked, so never
+/// the nearest opener of a nested pair; `None` if `close` holds no `)`,
+/// `]` or `}`, it is never opened, or the nesting crosses.
+pub(crate) fn opening(tokens: &[Token], close: usize) -> Option<usize> {
+    let found = punct(tokens.get(close))?;
+    let (_, right) = delimiters(found)?;
+    if found != right {
+        return None;
+    }
+    matching_bracket(tokens.iter().enumerate().take(close + 1).rev(), true)
+}
+
+/// The index of the `>` that closes the `<` at `open` in a type or a
+/// generic argument list: `<` and `>` counted, a `>` that ends an arrow
+/// not counted, and `(...)`, `[...]` and `{...}` skipped whole. `None` if
+/// `open` holds no `<`, a group inside it is never closed, or the angle is
+/// never closed.
+pub(crate) fn angle_closing(tokens: &[Token], open: usize) -> Option<usize> {
+    if punct(tokens.get(open)) != Some('<') {
+        return None;
+    }
+    let mut depth = 0_usize;
+    let mut at = open;
+    while let Some(token) = tokens.get(at) {
+        step();
+        match punct(Some(token)) {
+            Some('<') => depth += 1,
+            Some('>') if !ends_arrow(tokens, at) => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            Some('(' | '[' | '{') => at = closing(tokens, at)?,
+            // A closer here closes nothing opened inside the angle.
+            Some(')' | ']' | '}') => return None,
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// An attribute that is exactly `#[cfg(test)]` or `#![cfg(test)]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CfgTest {
+    /// Whether it is the inner form, `#![cfg(test)]`.
+    pub(crate) inner: bool,
+    /// The index just past its `]`.
+    pub(crate) end: usize,
+}
+
+/// The attribute starting at `hash`, if it is exactly `#[cfg(test)]` or
+/// `#![cfg(test)]`, each word raw or not (`r#cfg` and `r#test` name the
+/// same as `cfg` and `test`). Anything else, `cfg(any(test))`,
+/// `cfg(not(test))` and `cfg(test, x)` included, is not.
+pub(crate) fn cfg_test_attribute(tokens: &[Token], hash: usize) -> Option<CfgTest> {
+    if punct(tokens.get(hash)) != Some('#') {
+        return None;
+    }
+    let inner = punct(tokens.get(hash + 1)) == Some('!');
+    let open = if inner { hash + 2 } else { hash + 1 };
+    let exact = punct(tokens.get(open)) == Some('[')
+        && ident(tokens.get(open + 1)) == Some("cfg")
+        && punct(tokens.get(open + 2)) == Some('(')
+        && ident(tokens.get(open + 3)) == Some("test")
+        && punct(tokens.get(open + 4)) == Some(')')
+        && punct(tokens.get(open + 5)) == Some(']');
+    exact.then_some(CfgTest {
+        inner,
+        end: open + 6,
+    })
+}
+
+/// Follows the delimiter the iterator starts on to its partner, keeping a
+/// stack of every delimiter kind opened since: a delimiter that does not
+/// close the innermost open one ends the walk with `None`, as does running
+/// out. `backward` walks a reversed iterator, so closers open and openers
+/// close.
+fn matching_bracket<'a>(
+    tokens: impl Iterator<Item = (usize, &'a Token)>,
+    backward: bool,
+) -> Option<usize> {
+    let mut open: Vec<char> = Vec::new();
+    for (index, token) in tokens {
+        step();
+        let Some(found) = punct(Some(token)) else {
+            continue;
+        };
+        let Some((left, right)) = delimiters(found) else {
+            continue;
+        };
+        let (starts, ends) = if backward {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        if found == starts {
+            open.push(ends);
+        } else if open.pop()? != found {
+            return None;
+        } else if open.is_empty() {
+            return Some(index);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tokens the bracket matchers have visited on this thread.
+    static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one token visited by a bracket matcher, for the tests that show
+/// a reader's work stays linear; nothing outside the tests reads it.
+fn step() {
+    #[cfg(test)]
+    STEPS.with(|steps| steps.set(steps.get() + 1));
+}
+
+/// The tokens the bracket matchers have visited on this thread so far.
+#[cfg(test)]
+pub(crate) fn steps() -> usize {
+    STEPS.with(std::cell::Cell::get)
+}
+
 /// The character of a punctuation token.
 pub(crate) fn punct(token: Option<&Token>) -> Option<char> {
     match token.map(|token| &token.kind) {
         Some(TokenKind::Punct(next)) => Some(*next),
         _ => None,
     }
+}
+
+/// Whether the two punctuation characters at `at` touch in the source.
+pub(crate) fn punct_pair(tokens: &[Token], at: usize, first: char, second: char) -> bool {
+    let pair = tokens.get(at).zip(tokens.get(at + 1));
+    pair.is_some_and(|(a, b)| {
+        punct(Some(a)) == Some(first) && punct(Some(b)) == Some(second) && a.start + 1 == b.start
+    })
 }
 
 fn is(tokens: &[Token], index: usize, kind: &TokenKind) -> bool {
@@ -519,11 +953,134 @@ fn starts_a_path(tokens: &[Token], index: usize) -> bool {
     };
     match &before.kind {
         TokenKind::Punct('.') => false,
-        TokenKind::PathSep => !index
-            .checked_sub(2)
-            .and_then(|before| tokens.get(before))
-            .is_some_and(|token| matches!(token.kind, TokenKind::Ident(_) | TokenKind::Punct('>'))),
+        TokenKind::PathSep => {
+            let Some(at) = index.checked_sub(2) else {
+                return true;
+            };
+            let stem = tokens.get(at);
+            match stem.map(|token| &token.kind) {
+                // These keywords can precede an absolute path, as in
+                // `return ::std::...`. A raw keyword can be a path segment.
+                Some(TokenKind::Ident(word)) => {
+                    stem.is_some_and(|token| !token.raw)
+                        && matches!(
+                            word.as_str(),
+                            "as" | "break"
+                                | "const"
+                                | "dyn"
+                                | "for"
+                                | "if"
+                                | "impl"
+                                | "in"
+                                | "let"
+                                | "match"
+                                | "mut"
+                                | "return"
+                                | "where"
+                                | "while"
+                                | "yield"
+                        )
+                }
+                Some(TokenKind::Punct('>')) => !closes_angle_path(tokens, at),
+                _ => true,
+            }
+        }
         _ => true,
+    }
+}
+
+/// Looks for the opening angle of a path ending in `>::`. The search skips
+/// bracketed groups and stops at a statement, logical operator or enclosing
+/// bracket. An arrow or a `for<...>` binder can precede an absolute path.
+/// A comma at the candidate's depth can separate expressions, so only an
+/// explicit turbofish proves that such a comma belongs to the candidate's
+/// arguments. Commas inside a qualified type's nested arguments do not
+/// require a turbofish.
+fn closes_angle_path(tokens: &[Token], close: usize) -> bool {
+    if ends_arrow(tokens, close) {
+        return false;
+    }
+    let mut depth = 1;
+    let mut crossed_comma = false;
+    let mut cursor = close;
+    while let Some(at) = cursor.checked_sub(1) {
+        cursor = at;
+        match punct(tokens.get(at)) {
+            Some('>') if !ends_arrow(tokens, at) => depth += 1,
+            Some('<') => {
+                depth -= 1;
+                if depth == 0 {
+                    let before = at.checked_sub(1).and_then(|before| tokens.get(before));
+                    return match before {
+                        Some(Token {
+                            kind: TokenKind::Ident(word),
+                            raw: false,
+                            ..
+                        }) if word == "for" => false,
+                        Some(Token {
+                            kind: TokenKind::PathSep,
+                            ..
+                        }) => true,
+                        _ => !crossed_comma,
+                    };
+                }
+            }
+            Some(',') if depth == 1 => crossed_comma = true,
+            Some(')' | ']' | '}') => {
+                let Some(open) = opening(tokens, at) else {
+                    return false;
+                };
+                cursor = open;
+            }
+            Some('(' | '[' | '{' | ';') => return false,
+            Some('|' | '&') if ends_logical_operator(tokens, at) => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether the `>` at `at` is the second character of an arrow, `->` or
+/// `=>`, the two characters touching in the source: it closes no angle
+/// bracket. The `>` of `>=`, both of `>>`, and a `>` after a `=` that a
+/// space or a dropped literal separates (`b = "a" > "b"`) are not.
+pub(crate) fn ends_arrow(tokens: &[Token], at: usize) -> bool {
+    let Some(before) = at.checked_sub(1) else {
+        return false;
+    };
+    punct_pair(tokens, before, '-', '>') || punct_pair(tokens, before, '=', '>')
+}
+
+/// Logical operators separate comparisons, as in `a < b && c > ::name`.
+/// Two ampersands can also start a reference type within angle brackets.
+fn ends_logical_operator(tokens: &[Token], at: usize) -> bool {
+    let Some(previous) = at.checked_sub(1) else {
+        return false;
+    };
+    match (punct(tokens.get(previous)), punct(tokens.get(at))) {
+        (Some('|'), Some('|')) => true,
+        (Some('&'), Some('&')) => {
+            let Some(left) = previous.checked_sub(1) else {
+                return false;
+            };
+            match tokens.get(left) {
+                Some(Token {
+                    kind: TokenKind::Ident(word),
+                    raw,
+                    ..
+                }) => *raw || !matches!(word.as_str(), "as" | "const" | "mut"),
+                Some(Token {
+                    kind: TokenKind::Punct('>'),
+                    ..
+                }) => !ends_arrow(tokens, left),
+                Some(Token {
+                    kind: TokenKind::Punct(')' | ']' | '}'),
+                    ..
+                }) => true,
+                _ => false,
+            }
+        }
+        _ => false,
     }
 }
 
@@ -596,6 +1153,11 @@ fn use_tree(
                     }
                 }
             }
+            Some(TokenKind::Punct('$')) if !prefix.is_empty() => {
+                // A macro fragment can select any item under the prefix.
+                found.push(prefix);
+                return index + 1;
+            }
             _ => {
                 if named {
                     found.push(prefix);
@@ -614,4 +1176,87 @@ fn use_tree(
             return index;
         }
     }
+}
+
+/// The lines of every name `core` among `tokens` that can stand for the
+/// first segment of a `core::...` path in its scope (or, through a glob
+/// import, in another file): a module, a type (struct, enum, union, trait
+/// or alias), a crate (`extern crate`), an import, a type parameter in any
+/// position of a generic list, or a macro. Raw identifiers included. Names
+/// of the value namespace (a binding, a parameter, a field, a function, a
+/// constant or a static) cannot, and are not reported. With none reported
+/// in a crate, every `core::...` path in it resolves through the extern
+/// prelude to the core crate.
+pub(crate) fn core_shadows(tokens: &[Token]) -> Vec<usize> {
+    const ITEMS: &[&str] = &["mod", "struct", "enum", "union", "trait", "type"];
+    let generic_lists = generic_lists(tokens);
+    let mut in_import = false;
+    let mut found = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        let word = ident(Some(token));
+        if (word == Some("use") || (word == Some("crate") && previous_is(tokens, at, "extern")))
+            && !token.raw
+        {
+            in_import = true;
+        }
+        if punct(Some(token)) == Some(';') {
+            in_import = false;
+        }
+        if word != Some("core") || is(tokens, at + 1, &TokenKind::PathSep) {
+            continue;
+        }
+        let before = at.checked_sub(1).and_then(|before| tokens.get(before));
+        let item = ident(before).is_some_and(|word| ITEMS.contains(&word));
+        let macro_name = punct(before) == Some('!') && previous_is(tokens, at - 1, "macro_rules");
+        let parameter = generic_lists.iter().any(|(open, close)| {
+            *open < at
+                && at < *close
+                && matches!(punct(before), Some('<' | ','))
+                && matches!(
+                    tokens.get(at + 1).and_then(|next| punct(Some(next))),
+                    Some(':' | ',' | '>' | '=')
+                )
+        });
+        if item || macro_name || parameter || in_import {
+            found.push(token.line);
+        }
+    }
+    found
+}
+
+/// Whether the token before `at` is the identifier `word`.
+fn previous_is(tokens: &[Token], at: usize, word: &str) -> bool {
+    at.checked_sub(1)
+        .and_then(|before| tokens.get(before))
+        .is_some_and(|token| ident(Some(token)) == Some(word))
+}
+
+/// The generic parameter lists among `tokens`, as the indices of their
+/// `<` and `>`: a `<` right after `impl`, or after the name of a function,
+/// struct, enum, union, trait or type alias, closed where `angle_closing`
+/// closes it (an arrow's `>` and a bracketed group, such as a const
+/// default's block, close nothing).
+fn generic_lists(tokens: &[Token]) -> Vec<(usize, usize)> {
+    const NAMED: &[&str] = &["fn", "struct", "enum", "union", "trait", "type"];
+    let mut lists = Vec::new();
+    for (open, token) in tokens.iter().enumerate() {
+        if punct(Some(token)) != Some('<') {
+            continue;
+        }
+        let after_impl = previous_is(tokens, open, "impl");
+        let after_name = open >= 2
+            && ident(open.checked_sub(1).and_then(|before| tokens.get(before))).is_some()
+            && open
+                .checked_sub(2)
+                .and_then(|before| tokens.get(before))
+                .and_then(|token| ident(Some(token)))
+                .is_some_and(|word| NAMED.contains(&word));
+        if !(after_impl || after_name) {
+            continue;
+        }
+        if let Some(close) = angle_closing(tokens, open) {
+            lists.push((open, close));
+        }
+    }
+    lists
 }

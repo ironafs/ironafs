@@ -27,9 +27,7 @@ fn hook_rejects_foreign_scripts_that_reference_xtask() {
 
 #[test]
 fn install_adds_commit_msg_alongside_an_existing_managed_pre_push() {
-    let directory =
-        std::env::temp_dir().join(format!("ironafs-xtask-hook-install-{}", std::process::id()));
-    fs::create_dir(&directory).unwrap();
+    let directory = crate::fixture::test_dir("hook-install").unwrap();
     let pre_push = directory.join("pre-push");
     let commit_msg = directory.join("commit-msg");
     let existing = format!("{HOOK_HEADER}exec cargo xtask check\n");
@@ -58,9 +56,7 @@ fn install_adds_commit_msg_alongside_an_existing_managed_pre_push() {
 
 #[test]
 fn foreign_hook_blocks_install_and_uninstall_without_overwriting_either_hook() {
-    let directory =
-        std::env::temp_dir().join(format!("ironafs-xtask-hook-foreign-{}", std::process::id()));
-    fs::create_dir(&directory).unwrap();
+    let directory = crate::fixture::test_dir("hook-foreign").unwrap();
     let pre_push = directory.join("pre-push");
     let commit_msg = directory.join("commit-msg");
     fs::write(&commit_msg, b"foreign hook").unwrap();
@@ -87,9 +83,7 @@ fn foreign_hook_blocks_install_and_uninstall_without_overwriting_either_hook() {
 
 #[test]
 fn forced_install_moves_both_foreign_hooks_and_refuses_an_existing_backup() {
-    let directory =
-        std::env::temp_dir().join(format!("ironafs-xtask-hook-backup-{}", std::process::id()));
-    fs::create_dir(&directory).unwrap();
+    let directory = crate::fixture::test_dir("hook-backup").unwrap();
     let pre_push = directory.join("pre-push");
     let commit_msg = directory.join("commit-msg");
     let pre_push_backup = directory.join("pre-push.xtask-backup");

@@ -5,12 +5,13 @@
 
 use std::fs;
 
-use super::{Fixture, remove_dir};
+use std::path::Path;
+
+use super::{Fixture, build_dir_of, remove_dir, test_dir};
 
 #[test]
 fn fixture_writes_manifests_dependencies_and_files() {
-    let dir = std::env::temp_dir().join(format!("ironafs-xtask-fixture-{}", std::process::id()));
-    remove_dir(&dir).unwrap();
+    let dir = test_dir("fixture").unwrap();
     let mut fixture = Fixture::default();
     fixture.add_crate("ironafs-time", &[]);
     fixture.add_crate("ironafs-xdr", &["ironafs-time", "helper", "bytes"]);
@@ -90,4 +91,187 @@ fn fixture_writes_manifests_dependencies_and_files() {
     assert_eq!(Fixture::default().config(&dir), [] as [String; 0]);
     remove_dir(&dir).unwrap();
     remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn remove_dependency_line_drops_only_that_line() {
+    let dir = test_dir("fixture-remove").unwrap();
+    let mut fixture = Fixture::default();
+    fixture.add_crate("ironafs-time", &[]);
+    fixture.add_crate("ironafs-xdr", &["ironafs-time"]);
+    fixture.dependency_line("ironafs-xdr", "kept = \"1\"");
+    fixture.dependency_line("ironafs-xdr", "dropped = \"1\"");
+
+    fixture.remove_dependency_line("ironafs-xdr", "dropped = \"1\"");
+
+    fixture.write(&dir).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join("workspace/crates/ironafs-xdr/Cargo.toml")).unwrap(),
+        "[package]\nname = \"ironafs-xdr\"\nversion = \"0.0.0\"\nedition.workspace = true\n\n\
+         [dependencies]\nironafs-time = { path = \"../../../workspace/crates/ironafs-time\" }\n\
+         kept = \"1\"\n\
+         \n[lints]\nworkspace = true\n"
+    );
+    remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn workspace_tail_follows_the_workspace_manifest() {
+    let dir = test_dir("fixture-tail").unwrap();
+    let mut fixture = Fixture::default();
+    fixture.add_crate("ironafs-time", &[]);
+    fixture.workspace_tail("\n[patch.crates-io]\nx = { path = \"crates/x\" }\n");
+
+    let manifest = fixture.write(&dir).unwrap();
+
+    assert!(
+        fs::read_to_string(manifest).unwrap().ends_with(
+            "unsafe_code = \"forbid\"\n\n[patch.crates-io]\nx = { path = \"crates/x\" }\n"
+        )
+    );
+    remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn outside_version_replaces_only_the_outside_crate_s_version() {
+    let dir = test_dir("fixture-version").unwrap();
+    // The outside crate shares a workspace crate's name: only it changes.
+    let mut fixture = Fixture::default();
+    fixture.add_crate("helper", &[]);
+    fixture.add_outside_crate("helper", &[]);
+    fixture.outside_version("helper", "2.0.0");
+
+    fixture.write(&dir).unwrap();
+
+    assert!(
+        fs::read_to_string(dir.join("outside/helper/Cargo.toml"))
+            .unwrap()
+            .starts_with("[package]\nname = \"helper\"\nversion = \"2.0.0\"\n")
+    );
+    assert!(
+        fs::read_to_string(dir.join("workspace/crates/helper/Cargo.toml"))
+            .unwrap()
+            .starts_with("[package]\nname = \"helper\"\nversion = \"0.0.0\"\n")
+    );
+    remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn third_party_tail_changes_only_the_third_party_crate_of_a_shared_name() {
+    let dir = test_dir("fixture-third-party-tail").unwrap();
+    let mut fixture = Fixture::default();
+    fixture.add_crate("ironafs-disk", &[]);
+    fixture.add_third_party("ironafs-disk", &[]);
+    fixture.third_party_tail("ironafs-disk", "[features]\nextra = []\n");
+
+    fixture.write(&dir).unwrap();
+
+    let read = |path: &str| fs::read_to_string(dir.join(path)).unwrap();
+    assert!(read("vendor/ironafs-disk/Cargo.toml").ends_with("[features]\nextra = []\n"));
+    assert!(!read("workspace/crates/ironafs-disk/Cargo.toml").contains("extra"));
+    remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn a_third_party_crate_sharing_a_workspace_crate_s_name_keeps_its_own_dependencies() {
+    let dir = test_dir("fixture-shared-dependencies").unwrap();
+    let mut fixture = Fixture::default();
+    fixture.add_crate("ironafs-disk", &[]);
+    fixture.add_third_party("ironafs-disk", &["libc"]);
+    fixture.add_third_party("libc", &[]);
+
+    fixture.write(&dir).unwrap();
+
+    let read = |path: &str| fs::read_to_string(dir.join(path)).unwrap();
+    assert!(read("vendor/ironafs-disk/Cargo.toml").contains("[dependencies]\nlibc = \"1\"\n"));
+    assert!(!read("workspace/crates/ironafs-disk/Cargo.toml").contains("libc"));
+    remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn test_dir_lies_empty_under_the_directory_cargo_built_the_test_into() {
+    let executable = std::env::current_exe().unwrap();
+    let build = build_dir_of(&executable).unwrap();
+    let dir = test_dir("fixture-test-dir-under-target").unwrap();
+
+    assert!(
+        dir.starts_with(build),
+        "{} under {}",
+        dir.display(),
+        build.display()
+    );
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    // A target directory set for this run is the one in use, unless a
+    // separate build directory holds the executable instead. Only a build
+    // directory set in the environment is seen: one set by `build.build-dir`
+    // in a configuration file or by `--config` is not, and such a run fails
+    // here. Cargo resolves a relative target directory from the directory it
+    // was started in, which this test does not know, so only an absolute one
+    // is compared.
+    if let Some(target) = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|target| target.is_absolute())
+        .filter(|_| std::env::var_os("CARGO_BUILD_BUILD_DIR").is_none())
+    {
+        let target = fs::canonicalize(target).unwrap();
+        assert!(
+            fs::canonicalize(&dir).unwrap().starts_with(&target),
+            "{} under {}",
+            dir.display(),
+            target.display()
+        );
+    }
+    remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn test_dir_gives_two_names_two_directories() {
+    let first = test_dir("fixture-test-dir-first").unwrap();
+    let second = test_dir("fixture-test-dir-second").unwrap();
+
+    assert_ne!(first, second);
+    assert!(first.is_dir() && second.is_dir());
+    remove_dir(&first).unwrap();
+    remove_dir(&second).unwrap();
+}
+
+#[test]
+fn test_dir_removes_a_directory_already_at_its_path_instead_of_reusing_it() {
+    let earlier = test_dir("fixture-test-dir-again").unwrap();
+    fs::create_dir(earlier.join("left")).unwrap();
+    fs::write(earlier.join("left").join("file"), "left behind").unwrap();
+
+    let dir = test_dir("fixture-test-dir-again").unwrap();
+
+    assert_eq!(dir, earlier);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn build_dir_of_is_the_executable_s_own_directory() {
+    let executable = Path::new("/w/target/debug/build/xtask/0123/out/xtask-0123");
+
+    assert_eq!(
+        build_dir_of(executable).unwrap(),
+        Path::new("/w/target/debug/build/xtask/0123/out")
+    );
+}
+
+#[test]
+fn build_dir_of_fails_rather_than_falling_back_when_the_executable_has_no_directory() {
+    for executable in [Path::new("xtask-0123"), Path::new("/")] {
+        match build_dir_of(executable) {
+            Err(crate::Error::PathIo {
+                operation,
+                path,
+                source,
+            }) => {
+                assert_eq!(operation, "find the directory of the test executable");
+                assert_eq!(path, executable);
+                assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+            }
+            other => panic!("expected no directory for {executable:?}, found {other:?}"),
+        }
+    }
 }

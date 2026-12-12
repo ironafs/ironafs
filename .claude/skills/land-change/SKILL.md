@@ -64,6 +64,14 @@ contributor's agent follows its contributor's own approval, as in section 1
   revision being landed.
 - Confirmed correctness and contract findings are resolved, whatever their
   severity.
+- Every fix round past the second has the owner's permission in the review
+  record (`docs/workflow.md` §3, step 7).
+- Every fix verification has concluded with its step 7 evidence. When
+  step 8 requires a whole-change read, check its pinned target base, PR
+  head and squash tree, the files read and the verdict. If the pins differ
+  from the candidate being landed, require the refreshed pins and step 8's
+  recorded basis for carrying the read forward or the repeated read. Apply
+  the exact approval checks to the candidate being landed.
 
 **The root commit, instead** (the maintainer's session only, once; ADR 0002):
 a non-author review of the candidate tree, pinned to its tree id; the owner's acceptance of the ADRs
@@ -79,7 +87,9 @@ not apply to the scaffold.
 - The contributor writes their own `Signed-off-by:` line in the description.
   The agent never writes it; if it is missing, ask them to add it.
 - State that the code was written from the contributor's own understanding
-  and the specs, with nothing ported or translated (ADR 0001).
+  and the specs, with nothing ported or translated (ADR 0001), and that the
+  Linux kernel's FUSE implementation and libfuse's implementation files
+  were not read for it (ADR 0007).
 - For class P, S or R, the design or contract is discussed first, in an issue
   or a spec-only draft PR (`CONTRIBUTING.md`), before code is written.
 - Present the branch, the title and the description to the contributor. Push

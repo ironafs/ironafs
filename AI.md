@@ -44,15 +44,16 @@ required review of its own family's work.
 | Family | Models used here (id as recorded in trailers) | Reached through | Agent ids |
 |---|---|---|---|
 | Anthropic (Claude) | Claude Opus 5.5 (`claude-opus-5-5`), default; Claude Mythos 5.2 (`claude-mythos-5-2`, what Claude Code's `fable` alias serves) for the strongest seats; Claude Haiku 5.5 (`claude-haiku-5-5`) and Sonnet for light work, including Claude Code's own background steps | Claude Code CLI, Claude subscription | `claude-code` |
-| OpenAI (GPT) | GPT-6.2 Sol (`gpt-6.2-sol`), default; GPT-6.2 Astra (`gpt-6.2-astra`) for the strongest seats | codex CLI, ChatGPT subscription | `codex` |
-| Google (Gemini) | Gemini 4 Carbon (`gemini-4-carbon-medium`; `gemini-4-carbon-high` for class S and R and the strongest seats); Gemini Flash and Argon for light work only | Antigravity CLI (`agy`) | `gemini`, `agy` |
-| Zhipu / Z.ai (GLM) | GLM 5.3 (`glm-5.3`); GLM 5.3 Flash (`glm-5.3-flash`) for small helper steps | Claude Code CLI on Z.ai's endpoint, GLM Coding Plan | `glm` |
+| OpenAI (GPT) | GPT-6.2 Sol (`gpt-6.2-sol`), default; GPT-6.2 Astra (`gpt-6.2-astra`) for the strongest seats | codex CLI, ChatGPT subscription; for read-only seats, also the Responses API on the owner's OpenAI API credit, the same models by another route ([docs/workflow.md](docs/workflow.md) §2) | `codex` |
+| Google (Gemini) | Gemini 4 Neon (`gemini-4-neon-medium` for class I and P seats; `gemini-4-neon-high` for class S and R, strongest and security seats), Gemini 4 Carbon at the same effort when a Neon run is void or inconclusive, or the controller records beforehand why a seat needs it; only Carbon Medium is calibrated on IronAFS, for code reviews and security reviews ([docs/workflow.md](docs/workflow.md) §2); Gemini Flash and Argon for light work only | Antigravity CLI (`agy`) | `gemini`, `agy` |
+| Zhipu / Z.ai (GLM) | GLM 5.4 (`glm-5.4`) for high- and max-effort seats; GLM 5.3 Flash (`glm-5.3-flash`) for small helper steps | Claude Code CLI on Z.ai's endpoint, GLM Coding Plan | `glm` |
 | DeepSeek | DeepSeek V4.1 Flash (`deepseek-flash`) | Claude Code CLI on DeepSeek's endpoint, DeepSeek API | `deepseek` |
 
 Which model and effort each seat uses is set by the routing table in
 [docs/workflow.md](docs/workflow.md) §2, "Model routing": light models only
 for helpers and research gathering, standard tiers for required reviews,
-the strongest tiers for the named seats.
+the strongest tiers for the named seats, except where that section's
+"Precedence" rule says otherwise.
 
 Model versions change. A trailer always records the model that actually
 served the request, read from the lane's own log, not the one asked for. When
@@ -66,8 +67,9 @@ the defaults above change, this table changes in the same commit.
 | Implementer | Anthropic | `claude-code` (subagents the controller dispatches) |
 | Implementer for extra capacity | OpenAI | `codex` |
 | Implementer when codex is out of quota | Google | `agy` |
+| Implementer, not yet in use (the patch protocol issue, #282, comes first) | Zhipu | `glm` |
 | Design, research, rulings (read-only) | OpenAI | `codex` |
-| First reviewer of implemented code | Zhipu | `glm` |
+| First reviewer of implemented code it did not write | Zhipu | `glm` |
 | Second review family where the class needs two | OpenAI, Google, DeepSeek or Anthropic, whichever wrote none of the change and is not already the first reviewer | `codex` (read-only), `gemini`, `deepseek`, `claude-code` |
 | Claude review seats (never the only reviewer of Claude's work) | Anthropic | `claude-code` |
 
@@ -91,17 +93,17 @@ more independent reviewers it needs. When in doubt, the higher class wins.
 ### Who writes and who must review
 
 No model family reviews its own family's work. A required review always
-comes from a family that did not write the change: any of its text or code,
-or the design it was built from. Having reviewed an earlier draft, or
+comes from a family that did not write the change: any of its retained text
+or code, or a contract or design it implements. Having reviewed an earlier draft, or
 gathered research it draws on without its text entering the change, does
 not make a family an author (`docs/workflow.md` §2).
 
 | Class | Usually written by | Required reviews before merge | Other checks |
 |---|---|---|---|
 | **E** | Claude or the owner | none; the owner re-reads it | links resolve |
-| **I** | Claude | one other family: GLM or GPT for Claude's or the owner's own work; GLM for codex's or agy's | tests and lints pass |
+| **I** | Claude | one other family: the first eligible reviewer under `docs/workflow.md` §2, including its fallback order | tests and lints pass |
 | **P** | Claude | as I, and the written contract (what users will see) is reviewed before any code | contract first |
-| **S** | Claude, from a design | the design is reviewed before code; the code by the first reviewer for its author (GLM, or GPT for Claude's work), plus a second family (Gemini, DeepSeek, GPT or Claude, whichever did not write it) when tokens, the wire or cache coherency are involved; a security review by GPT, Claude or GLM, whichever wrote neither the design nor the code | a test that reproduces the failure |
+| **S** | Claude, from a design | the design is reviewed before code; the code by the first eligible reviewer for its author under `docs/workflow.md` §2, plus a second family (Gemini, DeepSeek, GPT or Claude, whichever did not write it) when tokens, the wire or cache coherency are involved; a security review by GPT, Claude, GLM or Gemini, whichever family wrote none of the change under `docs/workflow.md` §2 | a test that reproduces the failure |
 | **R** | as S | as S | the owner's decision |
 
 If too few independent families are available, a change waits; the bar is
@@ -114,14 +116,16 @@ its exact commit message, and nothing lands without their approval.
 |---|---|---|---|---|---|
 | Claude Opus 5.5 (Anthropic) | yes | yes (main implementer, as subagents) | yes | yes (default Claude seat) | no: Mythos takes Claude's security seats |
 | Claude Mythos 5.2 (Anthropic) | | promoted implementation only | the strongest seats: judgements, class R designs, architecture ADRs, load-bearing research synthesis | judgements | yes, every Claude security review |
-| GPT-6.2 Sol (OpenAI, via codex) | | yes (extra capacity, separate tasks) | yes, read-only | yes, read-only, never codex's own work | no: Astra takes GPT's security seats |
-| GPT-6.2 Astra (OpenAI, via codex) | | after two recorded failures on the same defect | the strongest seats: judgements, class R designs, architecture ADRs, load-bearing research synthesis | judgements | yes, the default GPT security seat |
-| Gemini 4 Carbon (Google, via agy) | | when codex is out of quota | | yes, second family | no: it declined security-framed briefs in our runs |
-| GLM 5.3 (Zhipu) | | | second view | yes, first reviewer | yes, when it wrote neither the design nor the code |
+| GPT-6.2 Sol (OpenAI, via codex; read-only seats also via the API) | | yes (extra capacity, separate tasks; codex CLI only) | yes, read-only | yes, read-only, never codex's own work | no: Astra takes GPT's security seats |
+| GPT-6.2 Astra (OpenAI, via codex; read-only seats also via the API) | | after two recorded failures on the same defect | the strongest seats: judgements, class R designs, architecture ADRs, load-bearing research synthesis | judgements | yes, the default GPT security seat |
+| Gemini 4 Neon (Google, via agy; Carbon at the same effort under the fallback in `docs/workflow.md` §2) | | when codex is out of quota | | yes | yes, at `gemini-4-neon-high`, when its family wrote none of the change under `docs/workflow.md` §2 (Neon High is not yet calibrated for it; Carbon Medium's [security calibration](docs/reviews/2026-11-22-gemini-security-seat.md) does not cover Neon) |
+| GLM (Zhipu) | | not yet: only after the patch protocol issue (#282) lands its change | second view | yes, first reviewer | yes, when its family wrote none of the change under `docs/workflow.md` §2 |
 | DeepSeek V4.1 Flash (DeepSeek) | | | research | yes, second family, off-peak (paid) | |
 
 When two seats disagree and the evidence does not settle it, a third
-family rules on the evidence, using its strongest model (the judgement seat,
+family rules on the evidence, using the model that §2's "Model routing"
+assigns to the seat, its strongest except where that section's
+"Precedence" rule says otherwise (the judgement seat,
 [docs/workflow.md](docs/workflow.md) §2).
 
 The authoritative rules are in [docs/workflow.md](docs/workflow.md) §1 and
@@ -185,6 +189,9 @@ because they can contain secrets and personal data.
 - The trailers are true: the right models, served ids, no stale reviews.
 - Provenance: nothing from OpenAFS, AuriStor or the kernel's AFS/Rx code
   goes in (the don't-copy rule in [ADR 0001](docs/adr/0001-licence-and-dont-copy.md)),
+  nothing from the kernel's FUSE implementation or libfuse's
+  implementation files goes in, and they were not read for it
+  ([ADR 0007](docs/adr/0007-fuse-sources-not-read.md)),
   and permissive third-party material keeps its notices and is listed in
   [docs/provenance.md](docs/provenance.md), whoever or whatever copied it.
 

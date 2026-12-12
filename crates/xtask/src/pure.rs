@@ -27,12 +27,14 @@
 //! Like `extern`, the names of the macros that read files are refused in
 //! the raw text of every file of the package too, so a token the reader
 //! misreads cannot hide one.
+//! The library source, including unit tests, may use only the exports in
+//! `TEST_SUPPORT_NAMES` from `ironafs-test-support` (testing.md §5.1).
 //!
 //! The build's result is checked by identity too (`matrix`): the triples
 //! of crate, target and profile the compiler's own outputs show it
 //! compiled must be exactly those expected.
 
-mod matrix;
+pub(crate) mod matrix;
 mod self_test;
 
 use std::collections::BTreeSet;
@@ -42,6 +44,7 @@ use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::LazyLock;
 
 use crate::deps::{self, Kind};
 use crate::json;
@@ -74,9 +77,18 @@ const CONFIG_WORDS: &[(&str, &str)] = &[
 /// The only line of a pure crate's source that may say `extern`.
 const EXTERN_ALLOWED: &str = "extern crate alloc;";
 
+/// The exports a pure library may select from `ironafs-test-support`.
+const TEST_SUPPORT_NAMES: &[&str] = &["Property", "Source"];
+
 /// Why a pure library's source may not name what it names.
 const STD: &str = "the standard library is out of a pure crate's reach under every cfg, \
                    including those the build does not compile";
+static TEST_SUPPORT: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "a pure crate's library source may use only {} from ironafs-test-support",
+        TEST_SUPPORT_NAMES.join(" and ")
+    )
+});
 const NO_STD: &str = "a pure crate says no_std once, unconditionally, at the start of its \
                       library root";
 const UNSAFE: &str = "unsafe code, assembly and foreign functions are out of a pure crate's \
@@ -265,11 +277,18 @@ impl fmt::Display for Violation {
                 line,
                 name,
                 reason,
-            } => write!(
-                formatter,
-                "{}:{line}: names {name}: {reason} (ADR 0004, C4, point 1)",
-                file.display()
-            ),
+            } => {
+                let rule = if *reason == TEST_SUPPORT.as_str() {
+                    "testing.md §5.1"
+                } else {
+                    "ADR 0004, C4, point 1"
+                };
+                write!(
+                    formatter,
+                    "{}:{line}: names {name}: {reason} ({rule})",
+                    file.display()
+                )
+            }
             Self::NamedInText { file, line, word } => {
                 write!(
                     formatter,
@@ -527,19 +546,11 @@ fn inner_attributes(tokens: &[Token]) -> Vec<Range<usize>> {
         && punct(tokens.get(index + 2)) == Some('[')
     {
         let start = index + 3;
-        let mut depth = 1_usize;
-        let mut at = start;
-        while depth > 0 {
-            match tokens.get(at).map(|token| &token.kind) {
-                Some(TokenKind::Punct('[')) => depth += 1,
-                Some(TokenKind::Punct(']')) => depth -= 1,
-                Some(_) => {}
-                None => return found,
-            }
-            at += 1;
-        }
-        found.push(start..at - 1);
-        index = at;
+        let Some(close) = rust_source::closing(tokens, index + 2) else {
+            return found;
+        };
+        found.push(start..close);
+        index = close + 1;
     }
     found
 }
@@ -610,9 +621,11 @@ pub(crate) fn root_cfg_lines(tokens: &[Token]) -> Vec<usize> {
 /// assembly and of the macros that read files, anywhere; a macro
 /// called through a fragment; `#[path]` or a fragment in an attribute; a
 /// `#` not directly followed by `[` or `![`; and `extern` other than an
-/// `extern crate alloc;` with no outer attribute. A raw identifier such as
-/// `r#unsafe` is a name, not the keyword, but `r#include` still names the
-/// macro.
+/// `extern crate alloc;` with no outer attribute. Only `TEST_SUPPORT_NAMES`
+/// may be selected from `ironafs_test_support`; a root import, glob or
+/// fragment selecting an unknown export makes more names reachable.
+/// A raw identifier such as `r#unsafe` is a name, not the keyword, but
+/// `r#include` still names the macro.
 pub(crate) fn library_names(
     tokens: &[Token],
     allowed_no_std: Option<usize>,
@@ -697,6 +710,20 @@ pub(crate) fn library_names(
             _ => {}
         }
     }
+    // `check-seams` refuses dependency renames in pure crates through
+    // `seams::renamed_dependencies`, so this uses the package's normalized name.
+    found.extend(
+        rust_source::named_paths(tokens, "ironafs_test_support")
+            .into_iter()
+            .filter(|used| {
+                !used
+                    .path
+                    .split("::")
+                    .nth(1)
+                    .is_some_and(|name| TEST_SUPPORT_NAMES.contains(&name))
+            })
+            .map(|used| (used.line, used.path, TEST_SUPPORT.as_str())),
+    );
     found.sort_by_key(|(line, _, _)| *line);
     found
 }
@@ -927,7 +954,11 @@ fn closure_violations(workspace: &Workspace, member: &Member) -> Vec<Violation> 
         if !package.features.is_empty() {
             violations.push(Violation::Features {
                 name: package.name.clone(),
-                features: package.features.clone(),
+                features: package
+                    .features
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect(),
             });
         }
     }
@@ -939,7 +970,7 @@ fn closure_violations(workspace: &Workspace, member: &Member) -> Vec<Violation> 
 /// # Errors
 ///
 /// Returns an error if `rustc` cannot be run or prints no path.
-fn toolchain_sysroot(root: &Path) -> Result<PathBuf, Error> {
+pub(crate) fn toolchain_sysroot(root: &Path) -> Result<PathBuf, Error> {
     const COMMAND: &str = "rustc --print sysroot";
     let output = Command::new("rustc")
         .args(["--print", "sysroot"])

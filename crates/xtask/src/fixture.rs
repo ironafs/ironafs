@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Throwaway workspaces for the rule checks' self-tests, written under the
-//! target directory and removed afterwards.
+//! Throwaway workspaces for the rule checks' self-tests, and scratch
+//! directories for xtask's unit tests, written under the target directory
+//! and removed afterwards.
 
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::Error;
@@ -21,6 +21,8 @@ struct FixtureCrate {
     name: String,
     place: Place,
     dependencies: Vec<Dependency>,
+    /// The package's version, if not the default for its place.
+    version: Option<String>,
     /// The `[package]` table's edition line.
     edition: String,
     /// Lines added to the `[package]` table.
@@ -57,6 +59,8 @@ pub(crate) struct Fixture {
     crates: Vec<FixtureCrate>,
     /// Files outside every crate, relative to the workspace root.
     root_files: Vec<(String, String)>,
+    /// Tables appended to the workspace manifest.
+    workspace_tail: String,
 }
 
 /// Where the workspace, the local crates outside it and the third-party
@@ -115,15 +119,18 @@ impl Fixture {
             name: name.to_owned(),
             place,
             edition: edition.to_owned(),
-            dependencies: Vec::new(),
+            version: None,
+            // Set here, not through `depend`, which finds a crate by name
+            // and so the first of two that share one.
+            dependencies: dependencies
+                .iter()
+                .map(|to| Dependency::On((*to).to_owned()))
+                .collect(),
             package_lines: String::new(),
             manifest_tail: String::new(),
             lints: INHERITED_LINTS.to_owned(),
             files: vec![("src/lib.rs".to_owned(), String::new())],
         });
-        for dependency in dependencies {
-            self.depend(name, dependency);
-        }
     }
 
     /// Adds a normal dependency on another crate of the fixture.
@@ -140,11 +147,42 @@ impl Fixture {
         }
     }
 
+    /// Appends tables, such as a `[patch]` table, to the workspace
+    /// manifest.
+    pub(crate) fn workspace_tail(&mut self, text: &str) {
+        self.workspace_tail.push_str(text);
+    }
+
+    /// Removes a raw line that `dependency_line` added to a crate.
+    pub(crate) fn remove_dependency_line(&mut self, name: &str, line: &str) {
+        if let Some(found) = self.find(name) {
+            found.dependencies.retain(
+                |dependency| !matches!(dependency, Dependency::Line(existing) if existing == line),
+            );
+        }
+    }
+
     /// Adds a line to a crate's `[package]` table.
     pub(crate) fn package_line(&mut self, name: &str, line: &str) {
         if let Some(found) = self.find(name) {
             found.package_lines.push_str(line);
             found.package_lines.push('\n');
+        }
+    }
+
+    /// Replaces the version of the local crate outside the workspace named
+    /// `name`, even if a workspace crate shares its name.
+    pub(crate) fn outside_version(&mut self, name: &str, version: &str) {
+        if let Some(found) = self.find_at(name, &Place::Outside) {
+            found.version = Some(version.to_owned());
+        }
+    }
+
+    /// Appends tables to the manifest of the third-party crate named
+    /// `name`, even if a workspace crate shares its name.
+    pub(crate) fn third_party_tail(&mut self, name: &str, text: &str) {
+        if let Some(found) = self.find_at(name, &Place::ThirdParty) {
+            found.manifest_tail.push_str(text);
         }
     }
 
@@ -198,6 +236,12 @@ impl Fixture {
         self.crates.iter_mut().find(|found| found.name == name)
     }
 
+    fn find_at(&mut self, name: &str, place: &Place) -> Option<&mut FixtureCrate> {
+        self.crates
+            .iter_mut()
+            .find(|found| found.name == name && found.place == *place)
+    }
+
     /// A crate's directory relative to the fixture's directory.
     fn dir_of(found: &FixtureCrate) -> String {
         match &found.place {
@@ -228,17 +272,23 @@ impl Fixture {
     /// Returns an error if a file cannot be written.
     pub(crate) fn write(&self, dir: &Path) -> Result<PathBuf, Error> {
         let manifest = dir.join(WORKSPACE).join("Cargo.toml");
-        write_file(&manifest, WORKSPACE_MANIFEST)?;
+        write_file(
+            &manifest,
+            &format!("{WORKSPACE_MANIFEST}{}", self.workspace_tail),
+        )?;
         for (path, contents) in &self.root_files {
             write_file(&dir.join(WORKSPACE).join(path), contents)?;
         }
         for found in &self.crates {
             let crate_dir = dir.join(Self::dir_of(found));
-            let version = if found.place == Place::ThirdParty {
-                "1.0.0"
-            } else {
-                "0.0.0"
-            };
+            let version = found
+                .version
+                .as_deref()
+                .unwrap_or(if found.place == Place::ThirdParty {
+                    "1.0.0"
+                } else {
+                    "0.0.0"
+                });
             let mut text = format!(
                 "[package]\nname = \"{}\"\nversion = \"{version}\"\n{}\n{}\n[dependencies]\n",
                 found.name, found.edition, found.package_lines
@@ -309,13 +359,13 @@ impl Fixture {
         read.sort();
         written.sort();
         if read != written {
-            return Err(Error::SelfTest {
+            return Err(Error::self_test(
                 check,
                 case,
-                found: vec![format!(
+                vec![format!(
                     "cargo metadata read crates {read:?}, the fixture has {written:?}"
                 )],
-            });
+            ));
         }
         Ok(workspace)
     }
@@ -348,16 +398,51 @@ pub(crate) fn fresh_dir(target_dir: &Path, check: &str) -> Result<PathBuf, Error
     Ok(dir)
 }
 
+/// A fresh, empty directory for one unit test, named by `test` and private
+/// to this process: where [`fresh_dir`] puts it under the directory Cargo
+/// built the running test executable into.
+///
+/// # Errors
+///
+/// Returns an error if the test executable's directory cannot be found, or
+/// if an earlier directory cannot be removed or the new one created.
+#[cfg(test)]
+pub(crate) fn test_dir(test: &str) -> Result<PathBuf, Error> {
+    let executable = std::env::current_exe().map_err(Error::io("locate the test executable"))?;
+    let dir = fresh_dir(build_dir_of(&executable)?, test)?;
+    if let Some(parent) = dir.parent() {
+        fs::create_dir_all(parent).map_err(Error::path_io("create fixture directory", parent))?;
+    }
+    // A plain create: a directory that reappeared is an error, not reused.
+    fs::create_dir(&dir).map_err(Error::path_io("create fixture directory", &dir))?;
+    Ok(dir)
+}
+
+/// The directory holding `executable`. Cargo writes a test executable
+/// inside the build directory it used, wherever `CARGO_TARGET_DIR`,
+/// `build.target-dir`, `--target-dir` or `--target` put that, so no layout
+/// below it is assumed. There is no fallback.
+///
+/// # Errors
+///
+/// Returns an error naming `executable` if it has no directory.
+#[cfg(test)]
+fn build_dir_of(executable: &Path) -> Result<&Path, Error> {
+    executable
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .ok_or_else(|| Error::PathIo {
+            operation: "find the directory of the test executable",
+            path: executable.to_path_buf(),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "it names no directory"),
+        })
+}
+
 /// Removes a fixture directory; a missing one is already removed.
 ///
 /// # Errors
 ///
 /// Returns an error if the directory exists and cannot be removed.
 pub(crate) fn remove_dir(dir: &Path) -> Result<(), Error> {
-    match fs::remove_dir_all(dir) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            Err(Error::path_io("remove fixture directory", dir)(error))
-        }
-        _ => Ok(()),
-    }
+    crate::files::remove_dir(dir, Error::path_io("remove fixture directory", dir))
 }

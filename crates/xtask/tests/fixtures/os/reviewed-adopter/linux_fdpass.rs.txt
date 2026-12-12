@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use core::ffi::c_int;
+use crate::fdpass::accept;
+use std::os::fd::{FromRawFd, OwnedFd};
+
+const RULES: i32 = 0;
+
+fn receive_fd(message: i32) -> OwnedFd {
+    let received = message;
+    accept(&RULES, received, adopt)
+}
+
+fn adopt(descriptor: c_int) -> OwnedFd {
+    #[expect(unsafe_code, reason = "linux-fdpass")]
+    unsafe { OwnedFd::from_raw_fd(descriptor) }
+}

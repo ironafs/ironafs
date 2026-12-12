@@ -54,19 +54,35 @@ session. A contributor does not dispatch lanes: they open an issue or a PR,
 and the maintainer arranges the reviews the class needs (`CONTRIBUTING.md`).
 
 All lanes were approved for this repository by the owner on 2026-11-18.
-**Only CLIs are used**: Claude Code, the codex CLI and the agy CLI. GLM and
-DeepSeek run through headless Claude Code on their own endpoints. API-platform
-lanes are not used.
+**CLIs first**: Claude Code, the codex CLI and the agy CLI. GLM and
+DeepSeek run through headless Claude Code on their own endpoints. GPT has
+two routes to the same models (owner, 2026-11-23): the codex CLI on the
+ChatGPT subscription, and, for read-only seats, the maintainer's
+`openai_lane.py` on the owner's OpenAI API credit (the Responses API, with
+read-only tools confined to the repository, a cost cap per run and a
+did-it-run gate). A read-only seat takes whichever route has quota; the
+seat, its family, its pin (`gpt-6.2-sol` or `gpt-6.2-astra`) and its effort
+are the same either way, read from the lane's own log, and the review
+record names the route. Trailers credit both routes as `codex`, and
+either counts as the OpenAI lane wherever a rule names it (embargoed work
+included). GPT code is written only through the codex CLI. GLM may also
+implement code (owner, 2026-11-29), but it implements nothing until a
+separate change sets out how its code is received, checked and run. That
+change is tracked in the patch protocol issue (#282). Until it lands, no
+implementation task goes to GLM: its cells in the implementation rows of
+"Model routing" below show "—", and the GLM pin in the strongest row does
+not cover promoted implementation.
 
 | Role | Who | How |
 |---|---|---|
-| **Controller** | the maintainer's Claude Code session (following the maintainer's private instructions) | Plans, briefs, routes, verifies findings, lands changes after the owner's approval. Writes code itself only for work only it can run; other code comes from the implementers it dispatches. |
+| **Controller** | the maintainer's Claude Code session (following the maintainer's private instructions) | Plans, briefs, routes, verifies findings, asks the owner for any fix round past the second (§3, step 7), lands changes after the owner's approval. Writes code itself only for work only it can run; other code comes from the implementers it dispatches. |
 | **Implementer** | Claude Code subagents, Opus 5.5 | Dispatched by the controller, one task at a time, with a written brief, test first. The default from M2a: the designs are Claude-written, so Claude implementing keeps one author family and leaves GLM and GPT free for the required and security seats. |
-| **Implementer for extra capacity** | codex CLI, `gpt-6.2-sol` | `codex exec` with a written brief, on a task separate from Claude's; `medium` effort for mechanical I/P work, `high` for S and R. Its seats exclude OpenAI and the design's family. |
+| **Implementer for extra capacity** | codex CLI, `gpt-6.2-sol` | `codex exec` with a written brief, on a task separate from Claude's; `medium` effort for mechanical I/P work, `high` for S and R. Its seats are chosen under "Seats by class", which excludes OpenAI and every other family that wrote any of the change. |
 | **Implementer when codex is out of quota** | agy CLI (Gemini) | Same brief; a session allowlist that denies git. Brief paths must sit inside `--add-dir`. |
-| **First reviewer of implemented code** | GLM 5.3 (`glm-review`) | Headless Claude Code on Z.ai's endpoint, read-only. |
-| **Second family when the class needs two** | GPT read-only, Gemini Carbon via agy (`gemini-review`), DeepSeek (`deepseek-review`) or a Claude seat, whichever wrote none of the change and is not already the first reviewer | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
-| **Design, rulings, research, refutations on work codex did not write** | GPT read-only: `codex exec -s read-only -m gpt-6.2-sol - < brief.md`; `-m gpt-6.2-astra -c model_reasoning_effort=xhigh` for the strongest row (§2, "Model routing") | GLM second when a second view is needed. |
+| **Implementer (GLM), not yet in use** | GLM | No task goes to GLM until the patch protocol issue (#282) lands its change (above). When one does, its required seats follow "Seats by class", which skips Zhipu, and it goes to GLM only if Zhipu held none of its pre-code contract or design seats. |
+| **First reviewer of implemented code** | GLM (`glm-review`), for code it did not write | Headless Claude Code on Z.ai's endpoint, read-only. The model and effort come from §2, "Model routing". This is the default; the seat for any change follows "First reviewer, by author" under "Seats by class", which skips GLM when Zhipu wrote any of the change. |
+| **Second family when the class needs two** | GPT read-only, Gemini Neon via agy (`gemini-review`), DeepSeek (`deepseek-review`) or a Claude seat, whichever wrote none of the change and is not already the first reviewer | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
+| **Design, rulings, research, refutations on work codex did not write** | GPT read-only: `codex exec -s read-only -m gpt-6.2-sol - < brief.md`; `-m gpt-6.2-astra -c model_reasoning_effort=xhigh` for the strongest row (§2, "Model routing"); either may run through `openai_lane.py` on the API credit (above) | GLM second when a second view is needed and Zhipu wrote none of the work, at the model and effort for that seat in §2, "Model routing". |
 | **Claude seats** (review, reproduction, hard judgement, security) | Claude Code subagents: Opus by default; Mythos 5.2 (`claude-mythos-5-2`, Claude Code's `fable` alias) for the strongest row of §2's "Model routing", including every Claude security review | Never a required seat on Claude-written work. |
 
 **A family never reviews its own work.** Codex is OpenAI-family, so a GPT
@@ -88,19 +104,20 @@ refuted, if at all, by a family that neither wrote the change nor raised it.
 ### Seats by class
 
 **Rule:** every required seat comes from a family that did not write the
-change. A family *wrote* a change if it wrote any of its text or code,
-including fixes it wrote into it; a family that wrote a design is also an
-author of the code built from it. Drafting the commit message, a brief or
-the review record does not count. Nor does having reviewed an earlier
+change. A family *wrote* a change if it wrote any retained text or code,
+including fixes, or wrote a contract or design the change implements,
+even when that contract or design is outside the diff. Drafting a brief,
+commit message or review record alone does not count. Nor does having reviewed an earlier
 draft, gathered or synthesised research the change draws on, or proposed
 fixes that another family wrote in, as long as none of that family's text
 is in the change; such a family may hold a required seat, and the review
 record says what its earlier part was. Outside contributors' declared
 tools count. Most code is written by Claude Code subagents the controller
-dispatches; codex adds capacity on separate tasks.
+dispatches; codex adds capacity on separate tasks, and GLM may once the
+patch protocol issue (#282) lands.
 
-**First reviewer, by author.** The table is an order of preference. Skip any
-family that wrote the design or the code. Each row's own order comes first;
+**First reviewer, by author.** The table is an order of preference. Skip every
+family that wrote any part of the change under the rule above. Each row's own order comes first;
 if every family it names is excluded, the seat goes to the first eligible
 family in this order: GLM, GPT read-only, Gemini, DeepSeek, then a Claude
 seat.
@@ -109,6 +126,7 @@ seat.
 |---|---|
 | codex (OpenAI) | GLM |
 | agy (Google) | GLM |
+| GLM (Zhipu) | GPT read-only, then a Claude seat |
 | Claude | GLM, or GPT read-only |
 | outside contributor | GLM, or GPT read-only if the contributor declared GLM |
 | the owner, with no model writing | GLM, or GPT read-only |
@@ -118,10 +136,16 @@ read-only or a Claude seat whose family did not write the change and is not
 already the first reviewer.
 
 **Security review** (class S and R): GPT read-only, a Claude seat (always
-Mythos 5.2), or GLM,
-whichever family wrote neither the design nor the code. Choose it when the
-design is assigned, so that one stays free. Never Gemini, which declined
-security-framed briefs in our runs.
+Mythos 5.2), GLM, or Gemini at its security pin (Model routing),
+whichever family wrote none of the change under "Seats by class" (no
+retained text or code, and no contract or design it implements). Choose it
+when the contract or design is assigned, so that one stays free, and
+recheck it if the change's authors change. Gemini gets the artefact
+inlined, without tools, like every Gemini seat. It first held this seat at
+`gemini-4-carbon-medium`, on the evidence of its security-framed
+calibration runs ([record](reviews/2026-11-22-gemini-security-seat.md));
+its Neon pin has no such calibration yet (Model routing, "Gemini: Neon
+first").
 
 **Embargoed security fixes.** Until a vulnerability is disclosed, its report,
 design, fix, tests and review records go only to the Anthropic and OpenAI
@@ -172,11 +196,12 @@ Disagreements are settled on evidence, never by counting.
   controller's family is excluded when the controller argued a position.
   Filter every family first, then take the first that remains in this
   order: GLM, GPT read-only, DeepSeek, Gemini, a Claude seat. The filters
-  are independence (above), availability at its strongest tier, and:
+  are independence (above), availability at the pin "Model routing"
+  assigns to this seat, and:
   - **Security disputes** (whether a security finding holds, or anything
     that would overturn part of a security review): only the
-    security-review families (GPT read-only, a Claude seat, GLM), never
-    Gemini or DeepSeek.
+    security-review families (GPT read-only, a Claude seat, GLM, Gemini
+    at its security pin), never DeepSeek.
   - **Embargoed work:** only the Anthropic and OpenAI lanes, and nothing
     about the dispute leaves them (brief, source lookups, record).
 
@@ -212,34 +237,68 @@ Disagreements are settled on evidence, never by counting.
   and records the judgement as moot; every other review and merge gate
   still applies.
 - **The record** (§4, "After the run") gives both positions, the seat, the
-  served model and effort, the deciding facts with their sources, and the
+  served model and effort (and a GPT seat's route), the deciding facts with their sources, and the
   controller's check.
 
 ### Model routing
 
 **Seat first, then model.** The family for a seat comes from the rules
 above: who wrote the work, the first-reviewer order, the security-review
-families (GPT read-only, a Claude seat, GLM; never Gemini or DeepSeek),
+families (GPT read-only, a Claude seat, GLM, Gemini; never DeepSeek),
 embargoed work (Anthropic and OpenAI only) and the judgement seat's order.
-Only then does this table give the model and effort. It governs over every
-other model pin in this file, `AI.md` and the skills.
+Only then does this table give the model and effort; the one exception
+is the judgement seat, whose filters check each candidate family's
+availability at the pin this table assigns to that seat. It governs over
+every other model pin in this file, `AI.md` and the skills.
 
 | Seat | GPT | Claude | Gemini | GLM | DeepSeek |
 |---|---|---|---|---|---|
 | **Light:** optional helpers | `gpt-6.2-sol`, medium | Haiku (`claude-haiku-5-5`) | `gemini-3.8-flash-medium` | `glm-5.3-flash` | `deepseek-flash`, default |
-| **Light:** research gathering | `gpt-6.2-sol`, medium | Sonnet (`claude-sonnet-5-5`) | `gemini-4-argon-medium` | `glm-5.3`, high | `deepseek-flash`, default |
-| Class I and P implementation (`high` where it is not mechanical) | `gpt-6.2-sol`, medium (extra capacity) | Opus (`claude-opus-5-5`), the default implementer | `gemini-4-carbon-medium` (when codex is out of quota) | — | — |
-| Class I and P required reviews, P contracts, refutations and verifications on I and P work, research synthesis that is not load-bearing | `gpt-6.2-sol`, high | Opus (`claude-opus-5-5`) | `gemini-4-carbon-medium` | `glm-5.3`, high | `deepseek-flash`, default |
-| Class S and R implementation | `gpt-6.2-sol`, high (extra capacity) | Opus (`claude-opus-5-5`), the default implementer | `gemini-4-carbon-high` (when codex is out of quota) | — | — |
-| Ordinary class S and R reviews, S design review before code, refutations on S and R work, reproduction, the consistency pass | `gpt-6.2-sol`, xhigh | Opus (`claude-opus-5-5`) | `gemini-4-carbon-high` | `glm-5.3`, high | `deepseek-flash`, default |
-| **Strongest:** the judgement seat, security reviews, class R designs, format freezes, architecture ADRs, promoted implementation, synthesis of a load-bearing research question | `gpt-6.2-astra`, xhigh | Mythos 5.2 (`claude-mythos-5-2`) | `gemini-4-carbon-high`, where eligible | `glm-5.3`, max | `deepseek-flash`, max, where eligible |
+| **Light:** research gathering | `gpt-6.2-sol`, medium | Sonnet (`claude-sonnet-5-5`) | `gemini-4-argon-medium` | `glm-5.4`, high | `deepseek-flash`, default |
+| Class I and P implementation (`high` where it is not mechanical) | `gpt-6.2-sol`, medium (extra capacity) | Opus (`claude-opus-5-5`), the default implementer | `gemini-4-neon-medium` (when codex is out of quota) | — | — |
+| Class I and P required reviews, P contracts, refutations and verifications on I and P work, research synthesis that is not load-bearing | `gpt-6.2-sol`, high | Opus (`claude-opus-5-5`) | `gemini-4-neon-medium` | `glm-5.4`, high | `deepseek-flash`, default |
+| Class S and R implementation | `gpt-6.2-sol`, high (extra capacity) | Opus (`claude-opus-5-5`), the default implementer | `gemini-4-neon-high` (when codex is out of quota) | — | — |
+| Ordinary class S and R reviews, S design review before code, refutations on S and R work, reproduction, the consistency pass | `gpt-6.2-sol`, xhigh | Opus (`claude-opus-5-5`) | `gemini-4-neon-high` | `glm-5.4`, high | `deepseek-flash`, default |
+| **Strongest:** the judgement seat, security reviews, class R designs, format freezes, architecture ADRs, promoted implementation, synthesis of a load-bearing research question | `gpt-6.2-astra`, xhigh | Mythos 5.2 (`claude-mythos-5-2`) | `gemini-4-neon-high`, where eligible, also for security reviews and security disputes | `glm-5.4`, max | `deepseek-flash`, max, where eligible |
 
 - **Precedence.** A seat in the strongest row never runs on a lower tier; if
   no eligible family is available at that tier, the change waits (the stop
   rule). Every required review starts at the standard tier or above. Light
   models only take optional helper seats and research gathering.
+- **Gemini: Neon first** (owner's decision, 2026-12-06). Every Gemini
+  review, verification, refutation and judgement seat, and Gemini
+  implementation, runs on the Neon pin the table gives; the light rows
+  (Flash, Argon) are unchanged.
+  - **Carbon fallback.** The controller dispatches Carbon at the same
+    effort (`gemini-4-carbon-medium` for Neon medium, `gemini-4-carbon-high`
+    for Neon high) in two cases only: (a) a Neon run for the seat was void
+    or INCONCLUSIVE under the `review-lanes` skill's "Did it run?" checks;
+    (b) before the seat's first Gemini run, the controller records why the
+    seat needs Carbon (for example, Neon missed a defect of the same kind
+    on the same artefact). The record links the Neon run, if any, to the
+    Carbon run. A Neon run that reached PASS or FAIL is not followed by
+    a Carbon run for case (a); its findings stand and are dispositioned. If the Carbon run is also void
+    or INCONCLUSIVE, the seat is handled like any failed run. Where Neon is
+    unavailable at its pin, Carbon at the same effort counts as the
+    family's availability, including for the judgement seat and the
+    security-review families. A review conversation started on Carbon
+    before 2026-12-06 may finish on Carbon, its verification rounds
+    included.
+  - **Calibration.** A Gemini verdict carries "uncalibrated on IronAFS"
+    unless a calibration on IronAFS material covers its pin, effort and
+    kind of seat. Today only Carbon Medium is calibrated, and only for
+    code reviews and security reviews; every other Gemini verdict, Neon or
+    Carbon, carries the label until #48 calibrates its pin and seat. This decision is the
+    owner's exception to "Changing a pin" below.
+  - **Live trial.** #180's Class S code review is the first in which Neon
+    High holds a required code-review seat under these pins (it held a
+    required read on #57 with the owner's approval). Its review record
+    gives each seat's findings and misses, as evidence for #48.
 - **Fix verification** runs at the pin of the seat whose finding it
-  verifies, scoped to the fix's diff.
+  verifies, scoped to the fix's diff. A Gemini finding raised on Carbon is
+  verified on Carbon; on Neon it is verified on Neon, and on Carbon only in
+  case (a) or (b) above. This holds wherever this file asks for the
+  finding seat's pin (the tail and split rules of §3).
 - **Research has two steps.** Gathering (web searches, reading sources,
   collecting facts) runs on a light or standard tier and ends in a dossier
   that gives, for each claim, its source, a short excerpt, its uncertainty
@@ -258,7 +317,10 @@ other model pin in this file, `AI.md` and the skills.
 - **Changing a pin** needs a recorded benchmark: known defects and clean
   cases, misses, false findings, refusals and cost, a pass threshold, and a
   comparison with the current pin. Check `agy models` and the other lanes'
-  model lists before pinning; ids change.
+  model lists before pinning; ids change. Only the owner can change a pin
+  without one; that decision is dated in this section, and the pin's
+  verdicts carry "uncalibrated on IronAFS" until a calibration passes (the
+  Gemini pins, 2026-12-06).
 - **Uncalibrated pins.** Until a pin has passed a calibration on IronAFS
   material (known defects planted in IronAFS code or documents, measured as
   "Changing a pin" requires), every verdict from it is recorded with
@@ -289,7 +351,8 @@ authoritative.
    - **Acceptance evidence:** the commands and results that prove it.
 
    Settle open design questions before dispatch, not during it. Every brief
-   carries the reuse rule (§3a), and starts with a **re-check**: the claims
+   opens with the two lines of §4, carries the reuse rule (§3a), and then
+   starts with a **re-check**: the claims
    and ADR decisions the task rests on are re-read at their sources first.
    A contradiction stops the task and is raised as a design issue, which
    leads to an amendment of a working decision or a superseding ADR
@@ -303,10 +366,15 @@ authoritative.
    rounds re-check only the changed text and what depends on it. Step 7's
    closure rules apply, and editorial minors are fixed and recorded. After
    two fix rounds a brief is split, redesigned, or its blocker recorded and
-   the work kept gated; a convergence note does not extend it. The review
+   the work kept gated. Step 7's rule after two fix rounds applies to a
+   brief as to a change: a further fix round needs the owner's permission
+   for that brief alone. A brief's permission never
+   covers the code change implemented from it, nor the reverse. The review
    record in `docs/reviews/` for the batch of briefs filed together holds
-   these reviews and two counts: review runs per brief filed, and
-   acceptance defects found later at pickup or in code review.
+   these reviews, two counts (review runs per brief filed, and acceptance
+   defects found later at pickup or in code review), and, for a brief past
+   two fix rounds, its convergence notes and permissions (step 7). Such a
+   brief is filed only once that record holds them.
 
    **Deferring a design point** is allowed only if the current work is
    correct whichever way the point is decided: its acceptance criteria,
@@ -316,7 +384,8 @@ authoritative.
    unmeasured operating-system behaviour, the measurement is the blocker.
    A specification item (step 7) is such a deferral.
 4. **Author self-check**: the implementer runs the `rust-review` checklist,
-   including the function inventory on its own diff. It reports any deliberate
+   including the inventory on its own diff over every path in the pass's
+   scope (§3a), untracked new files included. It reports any deliberate
    departure from its neighbours, with the reason.
 5. **Consistency pass** (§3a) by the controller, before any review seat
    starts. One non-author review seat repeats it as a named item of its brief,
@@ -325,17 +394,45 @@ authoritative.
      (§2), with its authorship check and fallback.
    - For P, S and R, it is a family other than both the author's and the
      controller's.
-   - A function the seat missed, or a site it did not compare, is asked about
-     again.
+   - The controller reconciles the two inventories by path and changed-site
+     identity. The pass stays open until every expected path and changed
+     site is accounted for and each missing comparison has been supplied or
+     shown not to apply.
 6. **Review seats** for the class (§1, §2), each with a bounded brief: the
    commit range pinned by sha (from the merge base for a first review; the
    fix's own commits for a fix verification), the question, what is
    already known. Neither the reviewed files nor the lane tooling change
-   while a round runs.
+   while a round runs. For the whole-change read of step 8, the brief pins
+   the target base, the pull request head and the candidate squash tree,
+   and asks for the entire substantive diff from that base to that tree, in
+   a fresh session. For a step 7 fix verification, it pins the fix's own
+   commits and includes each fix's acceptance evidence.
 7. **Fix rounds**: fix confirmed correctness and contract findings; review
-   only the fix's changes. Round 1 is the first review; each fix round's
-   verification is the next round, and a fix round counts once that round
-   has concluded.
+   only the fix's changes (step 8 names when a whole-change read is also
+   required; it never replaces a fix round's scoped verification, which
+   keeps its acceptance evidence). Round 1 is the first review. One set of fixes
+   submitted together is one fix round, even when several seats verify it;
+   it counts once all its required verifications are conclusive and hold
+   the acceptance evidence below. In the ordinary sequence, review round 3
+   completes the second fix round. A verification counts even if it covers
+   only minor fixes. A fix handled only by recording the disposition of the
+   seat's own minor finding (ADR 0002) has no verification round to count.
+   The split and redesign rules below govern inherited counts. Step 8's
+   whole-change read is not itself a fix round.
+
+   Before a fix round concludes, its verifying seats are given the
+   acceptance evidence for each fix. Where coding standards rule 15 requires
+   a red and green run, that is the output of the named test failing on the
+   intended assertion against the baseline rule 15 names (the code without
+   the fix; for a new API with no earlier version, a compiling stub or a
+   deliberately wrong implementation) and passing with the fix; a build,
+   setup or selection failure does not supply it. For a compiler-enforced
+   contract, a coverage-only change or a behaviour-preserving refactor, it
+   is the evidence rule 15 names for that case. For a wording or
+   review-record fix with no runtime change, it is the corrected text and
+   the source or disposition that establishes it. The evidence is recorded
+   with the round. The verification finishes before another fix round
+   starts or the change merges.
    - **Fix rounds add no mechanism.** A fix does only what its finding
      names. A mechanism the finding shows is needed becomes a specification
      item (an open item named in the change and tracked in an issue,
@@ -349,25 +446,43 @@ authoritative.
      (pre-existing, or introduced by fix round N) and by kind
      (correctness, contract, consistency between parts, missing
      mechanism, or other).
-   - **A convergence note comes before any round after the second**, and
-     is brought up to date before each further fix round is written. It
-     gives each seat's trend of blocker and major counts, how many of the
-     last round's findings the last fix introduced, and whether the kind of
-     defect found has drifted. It goes in the review record.
-   - **After two fix rounds, stop patching** unless the latest note shows
-     the counts falling, few findings introduced by the fixes, and the kinds
-     narrowing. Otherwise, or whenever the note cannot show it: split the
-     change, move the mechanism into specification items, redesign it, or
-     record the blocker.
+   - **A convergence note is written when round 3 concludes**, and
+     brought up to date after each later verification round; the
+     controller checks it before the next fix round is written. It gives
+     each seat's trend of blocker and major counts and of open confirmed
+     correctness or contract findings of any severity, how many of the
+     last round's findings the last fix introduced, and whether the kind
+     of defect found has drifted. It goes in the review record.
+   - **After two fix rounds, stop patching**: split the change, move the
+     mechanism into specification items, redesign it, or record the
+     blocker. A further fix round needs the owner's permission for that
+     change alone. The controller asks for it with the latest note and a
+     recommendation, and recommends another round only when the note shows
+     the counts falling, few findings introduced by the fixes, and the
+     kinds narrowing. A permission covers the fix rounds the owner names
+     (one, unless they say more) for that change, and never carries to
+     another; before each of them the controller checks the updated note,
+     and asks again if it no longer shows convergence. The
+     request, the recommendation, the owner's answer and its date go in the
+     review record. A convergence note alone never extends the limit.
+   - **What counts.** A scoped fix of an upheld tail, or of a finding still
+     disputed after the fix rounds, counts as a fix round. A part split off
+     unconverged keeps the parent's fix-round count; a redesign starts a
+     new count. Any part split off, converged or not, is a change of its
+     own: the parent's permission does not carry to it.
    - **A single seat's tail**, one or two majors and no blocker from one
-     seat alone, goes to the judgement seat (§2) or, under the rule above,
-     into specification items; never into another full round. The
+     seat alone, goes to the judgement seat (§2) or, through the
+     refutation seat (the specification-item rule above), into
+     specification items; never into another full round. The
      judgement seat rules whether each major holds as a correctness or contract defect in
      what the change decides. One that holds is fixed by a fix scoped to
-     it and verified at its seat's pin, or the change is split, redesigned
-     or its blocker recorded. One that does not hold is closed as ruled,
-     like a refuted finding, and recorded with the ruling; any mechanism
-     it asks for becomes a specification item.
+     it and verified at its seat's pin (a fix round, under the stop rule
+     above), or the change is split, redesigned or its blocker recorded.
+     One that does not hold is closed as ruled, like a refuted finding,
+     and recorded with the ruling; any mechanism it asks for becomes a
+     specification item. Once the tail is closed, complete any
+     whole-change read step 8 still requires; that read is not another
+     full round.
    - **Converged parts are split off.** A part is converged when each
      required seat's last conclusive verdict covered the part's files at a
      pinned sha and no finding in them is open. It is split off from the
@@ -375,18 +490,46 @@ authoritative.
      (a verdict covers a later sha only if every change to the files since
      was a fix verified at its finding seat's pin), as a change of its own,
      with its own class, merge (step 8) and review record, which carries
-     the part's findings and their dispositions; the rest continues.
+     the part's findings and their dispositions; the rest continues with
+     the change's fix-round count.
 8. **Merge** when the class's checks are met, no confirmed correctness or
    contract finding is open (one closed by the refutation seat as a
    specification item, or by a ruling that it does not hold, is closed; a
    specification item stays open in its issue), no judgement is pending or
-   inconclusive (one recorded as moot is closed), and, for class I and
-   above, at least one required seat's final verdict covers the landed tree
-   under ADR 0002's `AI-Reviewed-by:` rule (if none does, a verification
-   round on the final diff comes first): a pull request, squash-merged
-   after the owner's approval, with the trailer block and sign-off of
-   ADR 0002 (the root commit of the public history is the one exception;
-   ADR 0002 gives its checklist). R also needs the owner's decision.
+   inconclusive (one recorded as moot is closed), every fix round past the
+   second has the owner's permission in the review record, and, for class
+   I and above, at least one required seat's final verdict covers the
+   landed tree under ADR 0002's `AI-Reviewed-by:` rule (if none does, a
+   verification round on the final diff comes first).
+
+   **The whole-change read.** For class I and above, a required seat reads
+   the whole change in a fresh session if the branch merged `main` after
+   substantive review began, or if the change has completed two fix rounds
+   under step 7. This is a merge gate even when a seat already qualifies for
+   `AI-Reviewed-by:`. It pins the target base, the pull request head and the
+   candidate squash tree, and reads the full substantive diff from that base
+   to that tree. The record gives the pins, the files read and the verdict.
+   If the PR head or target base moves,
+   refresh the squash candidate and record its new pins. Repeat step 3's
+   contract re-check when the target base moves. Repeat the whole-change
+   read in a fresh session if the substantive diff or a contract it relies
+   on changed. Otherwise, record why the prior read still covers the
+   candidate, including any review-only bookkeeping allowed by ADR 0002.
+   Splitting off a converged part does not clear a read already required
+   for that part. Its findings follow step 7, including its closure and
+   owner-permission rules. Trailer credit stays governed by ADR 0002.
+
+   After any merge of `main` into the branch, step 3's re-check is repeated
+   on the merged tree before the next substantive review or before landing,
+   whichever comes first. Any changed contract the change relies on is
+   recorded and the candidate checked against it. A contradiction stops the
+   change and is resolved under step 3 first; an amendment gets its class's
+   contract or design review.
+
+   The change lands as a pull request, squash-merged after the owner's
+   approval, with the trailer block and sign-off of ADR 0002 (the root
+   commit of the public history is the one exception; ADR 0002 gives its
+   checklist). R also needs the owner's decision.
 
 ## 3a. Reuse and consistency
 
@@ -404,12 +547,31 @@ New code reuses what exists and reads like its neighbours.
   controller carries it into the description.
 - **Someone else checks.** An author's own check misses this, so the check is
   done by someone other than the author: the consistency pass in the
-  `rust-review` skill. Its scope includes:
+  `rust-review` skill. The pass covers changed source, tests, test doubles,
+  simulators, workflows and operational configuration wherever they live,
+  `.claude/settings.json`, `fuzz/fuzz_targets/` and tooling configuration
+  included. Prose, `LICENSE`, `LICENSES/`, generated lockfiles,
+  `fuzz/seeds/` and `fuzz/corpus/` are outside its inventory; when prose
+  changes a contract, design or review rule, the class's review checks it
+  against the decisions, specs, skills, code and tests it governs. The pass
+  includes:
   - tests;
   - test doubles and simulators, since a fake that copies a production
-    sequence drifts the same way.
+    sequence drifts the same way;
+  - entry points implementing the same input contract. They share a reader.
+    If they stay separate, the departure is named with its reason, and a
+    test CI runs feeds each reader the same accepted, refused and
+    missing-input cases the contract requires and asserts the expected
+    outcome for each; the record names that test and shows it ran;
+  - workflow steps doing the same job: they reuse shared logic where it
+    exists. Each affected step is checked against its expected inputs,
+    outputs, and success and failure behaviour, then compared with its
+    siblings; a test-and-log step fails when its command fails and prints
+    its log before exiting. A deliberate difference is named with its
+    reason.
 - **No tool replaces the pass.** No reliable automatic duplicate detection
-  exists for Rust.
+  exists for Rust: a similarity report narrows the search, and the reviewer
+  decides. A partial copy that drops a step of its original scores low.
 
 ## 3b. Checks that earn trust
 
@@ -456,8 +618,11 @@ Rules:
 
 - **Send the least it needs**: a commit range pinned by sha and one bounded
   question. Never memory notes, credentials, keys, keytabs or private lab
-  details. A brief that touches credentials says "run no credential command"
-  in its first lines.
+  details.
+- **Every brief opens with** "Run no credential command. Run no command that
+  lists or prints git remotes or configuration.": review, design, research,
+  refutation and judgement briefs, and implementer briefs, fix rounds
+  included.
 - **Check it ran before believing it.** Read the did-it-run line, the served
   model and effort, and the whole output including `uncertain`. A run with no
   final verdict is void, not a pass; a capped run is resumed with more turns.
