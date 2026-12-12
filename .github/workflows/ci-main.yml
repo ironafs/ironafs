@@ -57,6 +57,27 @@ jobs:
           install -m 0755 "${archive%.tar.gz}/cargo-deny" "$cargo_bin/cargo-deny"
       - name: Check dependencies
         run: cargo deny --locked check
+      - name: Lint every workflow with actionlint and ShellCheck
+        run: |
+          tools=$(mktemp -d)
+          actionlint_archive=actionlint_1.7.12_linux_amd64.tar.gz
+          shellcheck_archive=shellcheck-v0.11.0.linux.x86_64.tar.xz
+          (
+            cd "$tools" || exit
+            curl --fail --silent --show-error --location --output "$actionlint_archive" \
+              "https://github.com/rhysd/actionlint/releases/download/v1.7.12/$actionlint_archive"
+            curl --fail --silent --show-error --location --output "$shellcheck_archive" \
+              "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/$shellcheck_archive"
+            printf '%s  %s\n' \
+              8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 "$actionlint_archive" \
+              8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198 "$shellcheck_archive" > checksums
+            cat checksums
+            sha256sum --check --strict checksums
+            tar -xzf "$actionlint_archive" actionlint
+            tar -xJf "$shellcheck_archive" shellcheck-v0.11.0/shellcheck
+          )
+          cargo --locked xtask lint-workflows "$tools/actionlint" "$tools/shellcheck-v0.11.0/shellcheck"
+          cargo --locked xtask lint-workflows "$tools/actionlint" "$tools/shellcheck-v0.11.0/shellcheck" --self-test
       - name: Check workflow execution routes
         run: cargo --locked xtask check-workflows
       - name: Prove the workflow check catches planted routes and inputs
@@ -198,20 +219,25 @@ jobs:
           dir="$RUNNER_TEMP/ironafs-cores"
           mkdir -m 0700 "$dir"
           collector="$RUNNER_TEMP/ironafs-core-collector"
-          printf '#!/bin/sh\nexec /usr/bin/cat > "$1"\n' > "$collector"
+          cat > "$collector" <<'SH'
+          #!/bin/sh
+          exec /usr/bin/cat > "$1"
+          SH
           chmod 0755 "$collector"
           ulimit -c unlimited
           export IRONAFS_CORE_DIR="$dir"
-          markers="unix_nodump::tests::kernel::disable_dumps_leaves_no_image_where_an_unprotected_child_leaves_its_marker
-          linux_dontdump::tests::kernel::dump_of_an_unprotected_child_holds_its_control_marker_and_not_its_secret_buffer"
-          filter=$(printf 'test(=%s) | ' $markers)
+          markers=(
+            unix_nodump::tests::kernel::disable_dumps_leaves_no_image_where_an_unprotected_child_leaves_its_marker
+            linux_dontdump::tests::kernel::dump_of_an_unprotected_child_holds_its_control_marker_and_not_its_secret_buffer
+          )
+          filter=$(printf 'test(=%s) | ' "${markers[@]}")
           for pattern in "$dir/core.%p" "|$collector $dir/core.%p"; do
             sudo sysctl -w kernel.core_pipe_limit=16 "kernel.core_pattern=$pattern"
             status=0
             cargo nextest run -p ironafs-os --profile ci --retries 0 --no-tests fail --locked --run-ignored only -E "${filter% | }" > markers.log 2>&1 || status=$?
             cat markers.log
             test "$status" -eq 0
-            for test in $markers; do
+            for test in "${markers[@]}"; do
               grep -Eq "^ +PASS .* ironafs-os $test\$" markers.log
             done
           done
@@ -237,15 +263,17 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
         run: |
           sudo sysctl -w fs.suid_dumpable=2
-          privileged="unix_nodump::tests::kernel::an_exec_as_another_user_resets_the_attribute_and_disable_dumps_restores_it
-          unix_nodump::tests::kernel::a_set_id_exec_resets_the_attribute_to_suid_dumpable_and_disable_dumps_restores_it
-          linux_peercred::tests::kernel::peer_credentials_name_a_peer_under_another_uid"
-          filter=$(printf 'test(=%s) | ' $privileged)
+          privileged=(
+            unix_nodump::tests::kernel::an_exec_as_another_user_resets_the_attribute_and_disable_dumps_restores_it
+            unix_nodump::tests::kernel::a_set_id_exec_resets_the_attribute_to_suid_dumpable_and_disable_dumps_restores_it
+            linux_peercred::tests::kernel::peer_credentials_name_a_peer_under_another_uid
+          )
+          filter=$(printf 'test(=%s) | ' "${privileged[@]}")
           status=0
           cargo nextest run -p ironafs-os --profile ci --retries 0 --no-tests fail --locked --run-ignored only -E "${filter% | }" > privileged.log 2>&1 || status=$?
           cat privileged.log
           test "$status" -eq 0
-          for test in $privileged; do
+          for test in "${privileged[@]}"; do
             grep -Eq "^ +PASS .* ironafs-os $test\$" privileged.log
           done
 
@@ -427,9 +455,10 @@ jobs:
                   print(item["executable"])')
           test -x "$binary"
           status=0
-          sudo systemd-run --quiet --wait --pipe --collect -p User="$(id -un)" -p RestrictAddressFamilies='~AF_INET6' \
-            "$binary" --ignored --exact linux_udp6::tests::kernel::a_sandbox_that_denies_the_family_is_unsupported \
-            > sandbox.log 2>&1 || status=$?
+          {
+            sudo systemd-run --quiet --wait --pipe --collect -p User="$(id -un)" -p RestrictAddressFamilies='~AF_INET6' \
+              "$binary" --ignored --exact linux_udp6::tests::kernel::a_sandbox_that_denies_the_family_is_unsupported
+          } > sandbox.log 2>&1 || status=$?
           cat sandbox.log
           test "$status" -eq 0
           grep -q '^test result: ok\. 1 passed;' sandbox.log
@@ -493,12 +522,13 @@ jobs:
         run: |
           for value in 0 1; do
             status=0
-            sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
-              "TARGET=$TARGET" "IRONAFS_OS_TEST_BINDV6ONLY=$value" unshare --net -- sh -c '
-                sysctl -q -w net.ipv6.bindv6only="$IRONAFS_OS_TEST_BINDV6ONLY" && ip link set lo up &&
-                cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 --no-tests fail \
-                  --locked --run-ignored all -E "test(/^linux_udp6::tests::kernel::/) - test(/sandbox/)"' \
-              > "udp6-$value.log" 2>&1 || status=$?
+            {
+              sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+                "TARGET=$TARGET" "IRONAFS_OS_TEST_BINDV6ONLY=$value" unshare --net -- sh -c '
+                  sysctl -q -w net.ipv6.bindv6only="$IRONAFS_OS_TEST_BINDV6ONLY" && ip link set lo up &&
+                  cargo nextest run -p ironafs-os --target "$TARGET" --profile ci --retries 0 --no-tests fail \
+                    --locked --run-ignored all -E "test(/^linux_udp6::tests::kernel::/) - test(/sandbox/)"'
+            } > "udp6-$value.log" 2>&1 || status=$?
             cat "udp6-$value.log"
             test "$status" -eq 0
             for test in \

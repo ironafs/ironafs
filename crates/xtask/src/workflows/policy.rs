@@ -16,10 +16,16 @@ use super::{
 };
 
 const PR_BLOBS: &[&str] = &[
-    "a713c7de1efda5f405bc4730a2a3704ee2449f13",
-    "103762a1070c5f092165bda8efa8e8a2ed95e53b",
+    "827321e54bd80efe1a0135297f20f2827b2f419f",
+    "b72503af2bc7068afda0b6ddd3a05462aaa62a74",
 ];
-const MAIN_BLOB: &str = "2bd99d4631a98cee92e3c68546441e1426b3372d";
+// A manifest can also contain approved snapshots without the length
+// steps. Neither the candidate nor the prospective merge may use one.
+const PR_BASE_BLOBS: &[&str] = &[
+    "42cce578ef0ffb5a4907930997ab0735381b5c9a",
+    "d09fe19347e39fc38474f84f5e1e6dc0597f64a8",
+];
+const MAIN_BLOB: &str = "bf66946affe59048c0c3139b53742848b50a8156";
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
 const MEASUREMENT_PATH: &str = "cell-isolation-measure.yml";
 const MEASUREMENT_BLOB: &str = "8547296b70526055b422c04ef20d17c5139cc8f9";
@@ -101,15 +107,9 @@ const ORIGIN_ENV: [(&str, &str); 3] = [
         "${{ github.event.pull_request.base.repo.id }}",
     ),
 ];
-const NEEDS: &[&str] = &[
-    "lint",
-    "test",
-    "os-linux",
-    "os-linux-glibc-2-28",
-    "miri",
-    "trailers",
-    "fuzz",
-];
+// The only diagnostic command allowed before the result check. Its arguments
+// are for display and never determine which jobs must succeed.
+const RESULT_PRINTF: &str = r#"printf 'lint: %s\ntest: %s\nos-linux: %s\nglibc 2.28: %s\nmiri: %s\ntrailers: %s\nfuzz: %s\n' "$LINT_RESULT" "$TEST_RESULT" "$OS_LINUX_RESULT" "$OLD_GLIBC_RESULT" "$MIRI_RESULT" "$TRAILERS_RESULT" "$FUZZ_RESULT""#;
 const ACTIVITIES: &[&str] = &["opened", "edited", "synchronize", "reopened"];
 const DENIABLE: &[&str] = &[
     "actions",
@@ -163,21 +163,25 @@ pub(super) fn classify(
         .filter(|jobs| !jobs.is_empty())
         .ok_or("missing workflow jobs")?;
     check_content(definition, class, jobs)?;
-    if !reviewed_blob(class, &file.oid) {
+    if !reviewed_blob(class, inventory.role, &file.oid) {
         let normalized = normalized_trigger(&file.text, class, document.trigger)
             .ok_or("unreviewed workflow trigger syntax")?;
         let oid = blob_id(&normalized)
             .map_err(|error| format!("cannot bind normalized workflow: {error}"))?;
-        if !reviewed_blob(class, &oid) {
+        if !reviewed_blob(class, inventory.role, &oid) {
             return Err("unreviewed workflow definition: shell, action, data flow or syntax differs from the approved blob".into());
         }
     }
     Ok(class)
 }
 
-fn reviewed_blob(class: Classification, oid: &str) -> bool {
+fn reviewed_blob(class: Classification, role: Role, oid: &str) -> bool {
     match class {
-        Classification::Pr => PR_BLOBS.contains(&oid),
+        Classification::Pr => {
+            PR_BLOBS.contains(&oid)
+                || (matches!(role, Role::Base | Role::Default | Role::Prior)
+                    && PR_BASE_BLOBS.contains(&oid))
+        }
         Classification::Main => oid == MAIN_BLOB,
         _ => false,
     }
@@ -523,7 +527,7 @@ fn permissions(permissions: &Node) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn check_content(
+pub(super) fn check_content(
     root: &Node,
     class: Classification,
     jobs: &BTreeMap<String, Node>,
@@ -539,7 +543,13 @@ fn check_content(
         "ci-main-ok"
     };
     let terminal_job = jobs.get(terminal).ok_or("(1) missing terminal job")?;
-    check_terminal(terminal_job, class)?;
+    let is_candidate = |name: &str| name != terminal && name != "ci-ok";
+    let expected: Vec<_> = jobs
+        .keys()
+        .map(String::as_str)
+        .filter(|name| is_candidate(name))
+        .collect();
+    check_terminal(terminal_job, class, &expected)?;
     if let Some(compat) = jobs.get("ci-ok") {
         check_compatibility_terminal(compat, class)?;
     }
@@ -554,14 +564,19 @@ fn check_content(
             .and_then(Node::seq)
             .filter(|steps| !steps.is_empty())
             .ok_or("missing job steps")?;
-        let candidate = name != terminal && name != "ci-ok";
+        let candidate = is_candidate(name);
         if candidate && class == Classification::Pr && scalar(job, "if") != Some(GUARD) {
             return Err("(1) candidate origin guard is missing or differs");
         }
         let mut checkouts = 0;
         for step in steps {
             if let Some(action) = scalar(step, "uses") {
-                check_action(action, step, candidate)?;
+                check_action(
+                    action,
+                    step,
+                    candidate,
+                    class == Classification::Pr && name == "trailers",
+                )?;
                 checkouts += 1;
             }
         }
@@ -572,16 +587,21 @@ fn check_content(
     Ok(())
 }
 
-fn check_terminal(job: &Node, class: Classification) -> Result<(), &'static str> {
+fn check_terminal(
+    job: &Node,
+    class: Classification,
+    expected: &[&str],
+) -> Result<(), &'static str> {
     if scalar(job, "if") != Some("always()") {
         return Err("(1) terminal must run with always()");
     }
-    if job
-        .get("needs")
-        .and_then(Node::seq)
-        .is_none_or(|needs| !literal_set(needs, NEEDS))
+    if expected.is_empty()
+        || job
+            .get("needs")
+            .and_then(Node::seq)
+            .is_none_or(|needs| !literal_set(needs, expected))
     {
-        return Err("(1) terminal dependency set differs");
+        return Err("(1) terminal needs must cover every candidate job exactly once");
     }
     let step = job
         .get("steps")
@@ -589,19 +609,92 @@ fn check_terminal(job: &Node, class: Classification) -> Result<(), &'static str>
         .filter(|steps| steps.len() == 1)
         .and_then(|steps| steps.first())
         .ok_or("(1) terminal requires its validation step")?;
-    if class == Classification::Pr {
-        let env = step
-            .get("env")
-            .ok_or("(1) terminal origin validation is missing")?;
-        if ORIGIN_ENV
-            .iter()
-            .any(|(name, value)| scalar(env, name) != Some(*value))
-            || !scalar(step, "run").is_some_and(|run| run.lines().any(|line| line == ORIGIN_CHECK))
-        {
-            return Err("(1) terminal origin validation is missing or differs");
+    if step.map().is_none_or(|fields| {
+        fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "name" | "env" | "run"))
+    }) {
+        return Err("(1) terminal validation step has unexpected fields");
+    }
+    let env = step
+        .get("env")
+        .and_then(Node::map)
+        .ok_or("(1) terminal is missing a result binding")?;
+    let run = scalar(step, "run").ok_or("(1) terminal requires one final result check")?;
+    let mut commands = run.split_terminator('\n');
+    let origin = if class == Classification::Pr {
+        ORIGIN_ENV.as_slice()
+    } else {
+        &[]
+    };
+    if !origin.is_empty()
+        && (commands.next() != Some(ORIGIN_CHECK)
+            || origin
+                .iter()
+                .any(|(name, value)| env.get(*name).and_then(Node::scalar) != Some(*value)))
+    {
+        return Err("(1) terminal origin validation is missing or differs");
+    }
+
+    let mut untested = result_variables(env, origin, expected)?;
+    if commands.next() != Some(RESULT_PRINTF) {
+        return Err("(1) terminal result printf is missing or differs");
+    }
+    let (Some(last), None) = (commands.next(), commands.next()) else {
+        return Err("(1) terminal requires one final result check");
+    };
+    let form = "(1) terminal requires a conjunction of success comparisons";
+    let tests = last
+        .strip_prefix("[[ ")
+        .and_then(|line| line.strip_suffix(" ]]"))
+        .ok_or(form)?;
+    for test in tests.split(" && ") {
+        let name = test
+            .strip_prefix("\"$")
+            .and_then(|test| test.strip_suffix("\" == success"))
+            .filter(|name| shell_variable(name))
+            .ok_or(form)?;
+        if !untested.remove(name) {
+            return Err("(1) terminal comparison repeats or lacks a result binding");
         }
     }
+    if !untested.is_empty() {
+        return Err("(1) terminal leaves a result untested");
+    }
     Ok(())
+}
+
+/// Bind each dependency once, keeping the origin inputs out of the result set.
+fn result_variables<'a>(
+    env: &'a BTreeMap<String, Node>,
+    origin: &[(&str, &str)],
+    expected: &[&str],
+) -> Result<BTreeSet<&'a str>, &'static str> {
+    let mut unbound: BTreeSet<_> = expected.iter().copied().collect();
+    let mut results = BTreeSet::new();
+    for (name, value) in env {
+        if origin.iter().any(|(key, _)| name == key) {
+            continue;
+        }
+        let dependency = value
+            .scalar()
+            .filter(|_| shell_variable(name))
+            .and_then(|value| value.strip_prefix("${{ needs."))
+            .and_then(|value| value.strip_suffix(".result }}"))
+            .ok_or("(1) terminal requires literal needs result bindings")?;
+        if !unbound.remove(dependency) {
+            return Err("(1) terminal result binding repeats or names an unexpected job");
+        }
+        results.insert(name.as_str());
+    }
+    if !unbound.is_empty() {
+        return Err("(1) terminal is missing a result binding");
+    }
+    Ok(results)
+}
+
+fn shell_variable(name: &str) -> bool {
+    !name.contains('-') && matrix::identifier(name).is_ok()
 }
 
 /// The rollout job reports the PR terminal result without running candidate steps.
@@ -639,7 +732,12 @@ fn check_compatibility_terminal(job: &Node, class: Classification) -> Result<(),
     Ok(())
 }
 
-fn check_action(action: &str, step: &Node, candidate: bool) -> Result<(), &'static str> {
+fn check_action(
+    action: &str,
+    step: &Node,
+    candidate: bool,
+    review: bool,
+) -> Result<(), &'static str> {
     let action_name = action
         .split('@')
         .next()
@@ -662,7 +760,8 @@ fn check_action(action: &str, step: &Node, candidate: bool) -> Result<(), &'stat
         return Err("(6) unapproved action or checkout boundary");
     }
     if inputs.is_none_or(|inputs| {
-        inputs.len() != 2
+        let history = review && inputs.get("fetch-depth").and_then(Node::scalar) == Some("0");
+        inputs.len() != 2 + usize::from(history)
             || inputs.get("persist-credentials").and_then(Node::scalar) != Some("false")
             || inputs.get("ref").and_then(Node::scalar) != Some(SHA)
     }) {
@@ -728,6 +827,8 @@ const REVIEWED_GITHUB_PROPERTIES: &[&str] = &[
     "github.event.repository.id",
     "github.event.pull_request.head.repo.id",
     "github.event.pull_request.base.repo.id",
+    "github.event.pull_request.base.sha",
+    "github.event.pull_request.head.sha",
     "github.event.pull_request.body",
     "github.event.pull_request.user.login",
 ];

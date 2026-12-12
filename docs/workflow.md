@@ -401,13 +401,14 @@ authoritative.
    it, linked as a blocker on the first issue that depends on it. For
    unmeasured operating-system behaviour, the measurement is the blocker.
    A specification item (step 7) is such a deferral.
-4. **Author self-check**: the implementer runs the `rust-review` checklist,
-   including the inventory on its own diff over every path in the pass's
-   scope (§3a), untracked new files included. It reports any deliberate
-   departure from its neighbours, with the reason.
+4. **Author self-check**: the implementer runs the `rust-review` checklist
+   and `cargo xtask reuse-report --worktree <base>` on its own diff,
+   including untracked new files. It checks every path in scope (§3a) and
+   names any deliberate departure from its neighbours, with the reason.
 5. **Consistency pass** (§3a) by the controller, before any review seat
-   starts. One non-author review seat repeats it as a named item of its brief,
-   and the controller compares the seat's inventory with its own.
+   starts. The controller runs `cargo xtask reuse-report <base>..<head>`
+   from the merge base to the pull request head. One non-author seat
+   repeats the pass from that report, inlined in its brief.
    - For I, the seat is the first eligible reviewer from the seat table
      (§2), with its authorship check and fallback.
    - For P, S and R, it is a family other than both the author's and the
@@ -416,6 +417,13 @@ authoritative.
      identity. The pass stays open until every expected path and changed
      site is accounted for and each missing comparison has been supplied or
      shown not to apply.
+   - The controller records the seat's verdicts, the candidates it inspected
+     and the manual comparisons under
+     [Consistency pass](reviews/README.md#recording-the-consistency-pass).
+     CI runs `cargo xtask reuse-report --require <base_sha> <head_sha>`
+     with the pull request's base and head. It checks the report against
+     the diff and requires one labelled verdict per added or changed
+     definition at the reviewed commit. The seat judges the reasoning.
 6. **Review seats** for the class (§1, §2), each with a bounded brief: the
    commit range pinned by sha (from the merge base for a first review; the
    fix's own commits for a fix verification), the question, what is

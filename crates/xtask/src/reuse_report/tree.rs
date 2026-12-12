@@ -13,13 +13,13 @@ use crate::fuzz::{git_in, git_ls_files, is_git_id};
 use crate::metadata;
 use crate::repository::{self, Sources, git_text, records};
 
-use super::{CHECK, compare, refusal};
+use super::{CHECK, Inventory, diff, refusal};
 
 pub(super) fn checked(path: &str) -> Result<&str, Error> {
     repository::checked(CHECK, path)
 }
 
-fn resolve(root: &Path, revision: &str) -> Result<String, Error> {
+pub(super) fn resolve(root: &Path, revision: &str) -> Result<String, Error> {
     let output = git_text(
         root,
         &[
@@ -36,7 +36,7 @@ fn resolve(root: &Path, revision: &str) -> Result<String, Error> {
     Ok(id.to_owned())
 }
 
-fn scoped(path: &str) -> bool {
+pub(super) fn scoped(path: &str) -> bool {
     let file = path.rsplit('/').next().unwrap_or(path);
     !matches!(
         file,
@@ -49,7 +49,7 @@ fn scoped(path: &str) -> bool {
             .any(|suffix| path.ends_with(suffix))
 }
 
-fn rust(path: &str) -> bool {
+pub(super) fn rust(path: &str) -> bool {
     Path::new(path).extension().is_some_and(|ext| ext == "rs")
 }
 
@@ -71,6 +71,31 @@ struct Snapshot {
 }
 
 fn committed(root: &Path, dir: &Path, commit: &str) -> Result<Snapshot, Error> {
+    snapshot(root, dir, commit, scoped, source_or_manifest)
+}
+
+/// Read just the requested review files. A missing path or a symlink
+/// cannot stand in for a record at the named commit.
+pub(super) fn reviews(
+    root: &Path,
+    dir: &Path,
+    head: &str,
+    paths: &BTreeSet<String>,
+) -> Result<Sources, Error> {
+    let found = snapshot(root, dir, head, |path| paths.contains(path), |_| true)?;
+    if let Some(path) = paths.difference(&found.paths).next() {
+        return Err(refusal(format!("missing review record {path}")));
+    }
+    Ok(found.files)
+}
+
+fn snapshot(
+    root: &Path,
+    dir: &Path,
+    commit: &str,
+    keep: impl Fn(&str) -> bool,
+    read: impl Fn(&str) -> bool,
+) -> Result<Snapshot, Error> {
     let listing = git_text(root, &["ls-tree", "--full-tree", "-rz", commit])?;
     let mut paths = BTreeSet::new();
     let mut blobs = BTreeMap::new();
@@ -78,14 +103,14 @@ fn committed(root: &Path, dir: &Path, commit: &str) -> Result<Snapshot, Error> {
         let (info, path) = row
             .split_once('\t')
             .ok_or(Error::UnexpectedOutput("git ls-tree"))?;
-        if !scoped(path) {
+        if !keep(path) {
             continue;
         }
         let path = checked(path)?;
         if !paths.insert(path.to_owned()) {
             return Err(Error::UnexpectedOutput("git ls-tree"));
         }
-        if source_or_manifest(path) {
+        if read(path) {
             let fields: Vec<_> = info.split(' ').collect();
             let ["100644" | "100755", "blob", id] = fields.as_slice() else {
                 return Err(refusal(format!("{path}: expected a regular blob")));
@@ -187,15 +212,31 @@ pub(super) fn report(
 ) -> Result<String, Error> {
     let base = resolve(root, base)?;
     let head = head.map(|name| resolve(root, name)).transpose()?;
-    if let Some(end) = &head {
-        let status = git_in(root)
-            .args(["merge-base", "--is-ancestor", &base, end])
-            .status()
-            .map_err(Error::io("git merge-base"))?;
-        if status.code() == Some(1) {
-            return Err(refusal("base is not an ancestor of head"));
-        }
-        Error::check_status("git merge-base", status)?;
+    let inputs = load(root, scratch, &base, head.as_deref())?;
+    inputs.render(&base, head.as_deref().unwrap_or("WORKTREE"))
+}
+
+/// The exit status for a non-ancestor is distinct from a failed lookup.
+pub(super) fn ancestor(root: &Path, base: &str, head: &str) -> Result<(), Error> {
+    let status = git_in(root)
+        .args(["merge-base", "--is-ancestor", base, head])
+        .status()
+        .map_err(Error::io("git merge-base"))?;
+    if status.code() == Some(1) {
+        return Err(refusal(format!("{base} is not an ancestor of head {head}")));
+    }
+    Error::check_status("git merge-base", status)
+}
+
+/// Read both trees at the resolved pins before classifying any changes.
+pub(super) fn load(
+    root: &Path,
+    scratch: &Path,
+    base: &str,
+    head: Option<&str>,
+) -> Result<Inventory, Error> {
+    if let Some(end) = head {
+        ancestor(root, base, end)?;
     }
     fixture::remove_dir(scratch)?;
     let mut args = vec![
@@ -205,18 +246,18 @@ pub(super) fn report(
         "--name-only",
         "--no-renames",
         "-z",
-        &base,
+        base,
     ];
-    args.extend(head.as_deref());
+    args.extend(head);
     args.push("--");
     let mut changed = paths(&git_text(root, &args)?)?;
     let old = scratch.join("base");
     let new = scratch.join("head");
-    let after = match &head {
+    let after = match head {
         Some(id) => committed(root, &new, id)?,
         None => worktree(root, &mut changed)?,
     };
-    let before = committed(root, &old, &base)?;
+    let before = committed(root, &old, base)?;
     for path in before.paths.symmetric_difference(&after.paths) {
         if !changed.contains(path) {
             return Err(refusal(format!("missing changed path {path}")));
@@ -234,7 +275,12 @@ pub(super) fn report(
     }
     let before = before.discover(&old)?;
     let after = after.discover(&new)?;
-    let mut result = format!("# {base}..{}\n", head.as_deref().unwrap_or("WORKTREE"));
-    result.push_str(&compare(&before, &after, &changed)?);
-    Ok(result)
+    let mut inputs = Inventory::read(&before, &after, &changed)?;
+    if let Some(head) = head {
+        for path in changed.iter().filter(|path| rust(path)) {
+            let hunks = diff::hunks(root, base, head, path, before.get(path), after.get(path))?;
+            inputs.hunks.insert(path.clone(), hunks);
+        }
+    }
+    Ok(inputs)
 }

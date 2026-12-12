@@ -55,6 +55,43 @@ contributor's agent follows its contributor's own approval, as in section 1
 
 - The class's checks are met (`docs/workflow.md` §1–§3). Each is labelled
   with its evidence (§3c), such as EXECUTED, with the revision and the result.
+- **GitHub's PR checks.** Before presenting, read the rollup once for the
+  candidate PR head. Repeat the read for the approved head in section 4.
+  Substitute the PR number for `<n>` and the full commit id from the
+  candidate or approval for `<expected head>`. Never take it from the reply.
+
+  The required checks come from `.github/workflows/ci.yml`. Require
+  `ci-pr-ok`, which checks that every job it needs succeeded, and `ci-ok`
+  while that compatibility job exists. Only check runs from the `CI`
+  workflow count towards these names.
+
+  ```sh
+  gh pr view <n> --repo ironafs/ironafs --json headRefOid,statusCheckRollup --jq '
+    def check: type == "object" and .__typename == "CheckRun";
+    def green:
+      if check then .status == "COMPLETED" and .conclusion == "SUCCESS"
+      elif type == "object" and .__typename == "StatusContext" then .state == "SUCCESS"
+      else false end;
+    .statusCheckRollup as $checks |
+    if ($checks | type) != "array" then error("invalid check rollup") else . end |
+    [("ci-pr-ok", "ci-ok") as $job |
+      [$checks[] | select(check and .workflowName == "CI" and .name == $job)] |
+      {name: $job, result: (if length == 0 then "MISSING"
+                           elif all(green) then "SUCCESS" else "NOT GREEN" end)}
+    ] as $aggregate |
+    {headRefOid, expectedHead: "<expected head>", aggregate: $aggregate,
+     notGreen: [$checks[] | select(green | not)]} |
+    if .headRefOid == .expectedHead and all(.aggregate[]; .result == "SUCCESS")
+    then . else error(tojson) end'
+  ```
+
+  Stop if the query or filter fails, the result is absent or unreadable,
+  the head differs, or either aggregate is missing or not green. Show the
+  human any other entries in `notGreen` (section 3).
+
+  The rollup shows GitHub's view of checks on that head at query time.
+  It cannot replace a review seat, the class's other checks or a local
+  `cargo xtask check`. None of them can replace this read.
 - `cargo nextest run --retries 0` and `cargo test --doc` pass wherever the
   tree has tests of that kind (watched: a run that does not finish is a
   failure). nextest exits 4 when it finds no tests; that is recorded as "no
@@ -133,6 +170,10 @@ Show the human, in one message:
   - the target branch;
   - the base commit the checks ran on;
   - the PR head commit;
+  - the EXECUTED result of section 1's rollup read for that head, with
+    GitHub's `headRefOid`, each aggregate's result and every other entry
+    in `notGreen` (name or context and result, each matrix lane separately,
+    including pending, skipped, neutral and unrecognised entries);
   - for an outside contributor, confirmation that their sign-off line in the
     body is unchanged and matches the PR author.
 
@@ -151,7 +192,10 @@ re-check that the tree id (or the base and head) is still the approved one.
 - **A squash merge** (maintainer only; contributors open a PR instead):
   immediately before merging, check again that `main` is at the approved base,
   the PR head is the approved head, and the message file's SHA-256 is the
-  approved one. Then:
+  approved one. Run section 1's rollup query and filter again with the
+  approved head. Never reuse the result from section 3. Stop unless the
+  fresh read succeeds for that exact head with every required aggregate
+  present and green. Then:
   `gh pr merge <n> --squash --match-head-commit <approved head> --subject "<approved subject>" --body-file <approved body file>`,
   adding `--author-email <the owner's public address>` only for the
   maintainer's own pull requests (a contributor's keeps its author).

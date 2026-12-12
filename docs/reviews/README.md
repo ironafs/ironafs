@@ -134,9 +134,12 @@ the evidence that refutes it.
 | [2026-12-08-55-rx-stage-a](2026-12-08-55-rx-stage-a.md) | Issue #55: stage A observations and review of the capture-backed Rx specification revision |
 | [2026-12-08-356-adr-0009](2026-12-08-356-adr-0009.md) | Issue #356: ADR 0009 design and security reviews, macOS probe and public evidence |
 | [2026-12-11-workflow-codex-implementer](2026-12-11-workflow-codex-implementer.md) | PR #363 makes codex the default implementer, updates the GPT and GLM pins, records the Mythos preference and aligns ADR 0002 |
+| [2026-12-12-365-workflow-lint](2026-12-12-365-workflow-lint.md) | Issue #365: actionlint and ShellCheck in both workflows and aggregate checks derived from each workflow's jobs, reviewed by GLM and DeepSeek at `6f0f6d00` |
 | [2026-11-21-m2a-33-events](2026-11-21-m2a-33-events.md) | PR #142 (issue #94, part 1) covers `ironafs-events`, its specification, the journald and syslog encoders and the server-text ruling through `c7f246d5` |
 | [2026-12-12-367-check-length](2026-12-12-367-check-length.md) | Issue #367: `cargo xtask check-length` enforces rule 10's note on Rust files over 3,000 lines, reviewed by GLM and DeepSeek at `67e79ae1` with the block-style SPDX header ordering fixed in `1b4af6db` |
+| [2026-12-12-149-reuse-report-b](2026-12-12-149-reuse-report-b.md) | Issue #149, stage B: `cargo xtask reuse-report --require`, the independent completeness check, the CI step and the review instructions, reviewed by GLM and DeepSeek at `bd123ae1` |
 | [2026-12-12-149-reuse-report-a](2026-12-12-149-reuse-report-a.md) | Issue #149, stage A: `cargo xtask reuse-report`, its self-test and historical fixtures, reviewed by GLM and DeepSeek through fix round 5 (`08f3bba0`), with the whole-change read repeated at the round 5 head |
+| [2026-12-12-366-check-rollup](2026-12-12-366-check-rollup.md) | Issue #366: the `land-change` skill reads GitHub's check rollup for the candidate and approved PR head, reviewed by GLM and DeepSeek at `e5e2f700` |
 
 ADRs record their rounds in their own Review sections
 ([docs/adr/](../adr/README.md)). Companion reviews of probes or
@@ -144,7 +147,7 @@ evidence can also have a record indexed here.
 
 ## The format
 
-One file per reviewed change, `YYYY-MM-DD-<slug>.md`, added in the same squash
+Use `YYYY-MM-DD-<slug>.md` for a review record. It lands in the same squash
 commit as the change ([ADR 0002](../adr/0002-ai-use-and-attribution.md)). Each
 record lists:
 
@@ -171,3 +174,48 @@ record lists:
 Records are written from the lanes' output and redacted: no paths outside the
 repository, hostnames, cell names, keys or other projects. Raw transcripts are
 not published, because they can contain secrets and personal data.
+
+## Recording the consistency pass
+
+Use a level 2 or 3 heading with the exact title `Consistency pass`. The
+section ends at the next heading of the same or a higher level.
+`Consistency pass backfill` is a separate title. Write the lines outside
+code fences, as in this example.
+
+```text
+## Consistency pass
+
+Commit: 0123456789abcdef0123456789abcdef01234567
+
+- [reuses] crates/example/src/lib.rs:7 - read	fn	90..135 | Calls the existing decode helper.
+```
+
+Give exactly one `Commit:` line per section, with the reviewed commit's
+40 lowercase hex digits. Use the pull request head or an ancestor.
+The paths in [scope](../workflow.md#3a-reuse-and-consistency) must agree
+at that commit and the head, and at their respective merge bases with
+the pull request base. Record edits alone leave the pass current.
+
+For each `added` or `changed` row, copy the three fields after the status
+from `cargo xtask reuse-report <merge-base>..<commit>`. Keep both tabs in
+`path:line owner name<TAB>kind<TAB>start..end`. Write one list item on
+one line, with one of these labels and text after ` | `.
+
+- `[reuses]` names the item reused.
+- `[extends]` names the item extended.
+- `[new]` names the sites compared when no equivalent was found.
+- `[departure]` names the difference and gives the reason.
+- `[finding]` names the item to reuse or extend.
+
+Cover functions, constants, statics, types and named closures, even
+when there are no candidates. You may split the pass across records.
+Give each identity exactly one verdict across all sections in records
+the pull request adds or modifies. CI refuses missing, duplicate or
+unrelated verdicts. With no added or changed definitions CI requires
+no record.
+
+State which candidates the seat inspected. Give the report's floor and
+cap and note any cut count by item. Account for the manual comparisons
+in [§3a](../workflow.md#3a-reuse-and-consistency), including the sites
+compared and the result. Use ordinary prose for manual, moved, removed,
+declaration and context rows. Scores and counts guide the search.

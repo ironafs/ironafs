@@ -14,7 +14,7 @@ type Row<'a> = BTreeMap<&'a str, &'a str>;
 const MAX_ROWS: usize = 256;
 const MAX_DIMENSIONS: usize = 16;
 const MAX_KEYS: usize = 32;
-const LABELS: &[&str] = &[
+pub(super) const LABELS: &[&str] = &[
     "ubuntu-24.04",
     "ubuntu-24.04-arm",
     "ubuntu-26.04",
@@ -73,7 +73,7 @@ fn resolve<'a>(value: &'a str, row: &Row<'a>) -> Option<&'a str> {
     }
 }
 
-fn identifier(key: &str) -> Result<&str, &'static str> {
+pub(super) fn identifier(key: &str) -> Result<&str, &'static str> {
     let mut bytes = key.bytes();
     if bytes
         .next()

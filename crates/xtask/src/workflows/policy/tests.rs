@@ -9,6 +9,89 @@ const PR: &str = include_str!("../../../../../.github/workflows/ci.yml");
 const MAIN: &str = include_str!("../../../../../.github/workflows/ci-main.yml");
 
 #[test]
+fn terminal_step_refuses_overrides_that_skip_or_mask_the_check() {
+    let marker = "      - name: Require lint,";
+    for field in ["continue-on-error: true", "if: false", "shell: echo {0}"] {
+        let changed = MAIN.replace(
+            marker,
+            &format!("      - {field}\n        name: Require lint,"),
+        );
+        assert_ne!(changed, MAIN);
+        let root = yaml::parse(&changed).unwrap();
+        assert_eq!(
+            check_content(
+                &root,
+                Classification::Main,
+                root.get("jobs").and_then(Node::map).unwrap()
+            ),
+            Err("(1) terminal validation step has unexpected fields"),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn terminal_refuses_incomplete_or_ambiguous_coverage_before_pin_matching() {
+    for (before, after, reason) in [
+        (
+            "needs: [lint, test,",
+            "needs: [test, test,",
+            "(1) terminal needs must cover every candidate job exactly once",
+        ),
+        (
+            "${{ needs.test.result }}",
+            "${{ needs.test.result }}suffix",
+            "(1) terminal requires literal needs result bindings",
+        ),
+        (
+            "          TEST_RESULT: ${{ needs.test.result }}\n",
+            "",
+            "(1) terminal is missing a result binding",
+        ),
+        (
+            "TEST_RESULT:",
+            "TEST_RESULT:\n          EXTRA:",
+            "(1) terminal requires literal needs result bindings",
+        ),
+        (
+            "== success &&",
+            "== success ||",
+            "(1) terminal requires a conjunction of success comparisons",
+        ),
+        (
+            "== success ]]",
+            "== success ]] || true",
+            "(1) terminal requires a conjunction of success comparisons",
+        ),
+        (
+            "          [[ \"$LINT_RESULT\"",
+            "          true\n          [[ \"$LINT_RESULT\"",
+            "(1) terminal requires one final result check",
+        ),
+        (
+            "printf 'lint:",
+            "printf -v LINT_RESULT 'lint:",
+            "(1) terminal result printf is missing or differs",
+        ),
+        (
+            "TEST_RESULT",
+            "TEST-RESULT",
+            "(1) terminal requires literal needs result bindings",
+        ),
+    ] {
+        let changed = MAIN.replace(before, after);
+        assert_ne!(changed, MAIN);
+        let root = yaml::parse(&changed).unwrap();
+        let found = check_content(
+            &root,
+            Classification::Main,
+            root.get("jobs").and_then(Node::map).unwrap(),
+        );
+        assert_eq!(found, Err(reason), "{after:?}");
+    }
+}
+
+#[test]
 fn review_data_refuses_implicit_and_whole_context_expressions() {
     for (source, reason) in [
         ("if: secrets.STAND_IN != ''\n", "(7) secret reference"),
