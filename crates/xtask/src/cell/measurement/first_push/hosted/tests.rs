@@ -185,13 +185,19 @@ fn assert_hosted_pair_frame(label: &str, bytes: &[u8], decision: Decision) {
         _ => (None, None),
     };
     assert_verifier_rows(label, frame, expected_config, expected_classification);
+    if label == "qualified" || expected_config.is_some() {
+        assert_eq!(
+            frame.contains("command=\"read effective APT selectors\""),
+            label == "qualified",
+            "{label}"
+        );
+    }
     if let Some(mismatch) = expected_config {
         assert_eq!(
             frame.contains("command=\"start base verifier\""),
             mismatch.starts_with("running "),
             "{label}"
         );
-        assert!(!frame.contains("argv=[\"exec\""), "{label}");
         assert!(
             frame.lines().any(|line| line == "identity_cleanup=pass"),
             "{label}"

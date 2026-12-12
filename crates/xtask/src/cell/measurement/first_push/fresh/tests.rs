@@ -2179,7 +2179,10 @@ fn assert_verifier_diagnostic(
         phase == POST,
         "{name}"
     );
-    assert!(!frame.contains("argv=[\"exec\""), "{name}");
+    assert!(
+        !frame.contains("command=\"read effective APT selectors\""),
+        "{name}"
+    );
     assert!(!frame.contains("fixture-untrusted"), "{name}");
 }
 

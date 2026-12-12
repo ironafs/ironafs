@@ -94,7 +94,11 @@ fn verifier_diagnostics_cannot_publish_on_base_or_save_only() {
         ] {
             let mut changed = body.clone();
             changed.insert(0, row.to_owned());
-            assert!(check(&changed).is_err(), "{venue}: {row}");
+            assert_eq!(
+                check(&changed),
+                Err("base verifier diagnostic"),
+                "{venue}: {row}"
+            );
         }
     }
 }
@@ -125,8 +129,6 @@ fn verifier_classification_requires_the_stopped_refusal_and_exact_label() {
             "unlisted-class",
             &[REFUSAL, MISMATCH, "base_verifier_stdin_once=false"],
         ),
-        ("missing-refusal", &[MISMATCH, CLASS]),
-        ("duplicate-refusal", &[REFUSAL, REFUSAL, MISMATCH, CLASS]),
         (
             "inexact-refusal",
             &[
@@ -164,6 +166,13 @@ fn verifier_classification_requires_the_stopped_refusal_and_exact_label() {
         ),
         ("missing-class", &[REFUSAL, MISMATCH]),
         (
+            "missing-class-among-fields",
+            &[
+                REFUSAL,
+                "base_verifier_config_mismatch=stopped User,StdinOnce,Tty",
+            ],
+        ),
+        (
             "missing-class-after-another-mismatch",
             &[
                 REFUSAL,
@@ -172,7 +181,13 @@ fn verifier_classification_requires_the_stopped_refusal_and_exact_label() {
             ],
         ),
     ] {
-        assert!(check(rows).is_err(), "{case}");
+        assert_eq!(check(rows), Err("base verifier diagnostic"), "{case}");
+    }
+    for (case, rows) in [
+        ("missing-refusal", &[MISMATCH, CLASS][..]),
+        ("duplicate-refusal", &[REFUSAL, REFUSAL, MISMATCH, CLASS]),
+    ] {
+        assert_eq!(check(rows), Err("frame singleton"), "{case}");
     }
 
     let mut inconclusive = verifier_refusal(&[MISMATCH, CLASS]);
@@ -181,7 +196,10 @@ fn verifier_classification_requires_the_stopped_refusal_and_exact_label() {
         "identity_refusal=inconclusive verifier configuration".to_owned(),
     );
     change(&mut inconclusive, "decision", "inconclusive");
-    assert!(check_base(frame(&inconclusive, REVISION, BASE_VENUE).as_bytes()).is_err());
+    assert_eq!(
+        check_base(frame(&inconclusive, REVISION, BASE_VENUE).as_bytes()),
+        Err("base verifier diagnostic")
+    );
 
     let mut wrong_result = verifier_refusal(&[REFUSAL, MISMATCH, CLASS]);
     change(&mut wrong_result, "first_push_result", "base");
