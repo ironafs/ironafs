@@ -119,7 +119,7 @@ pub(in crate::cell::measurement) fn validate(
             observation(&frame, false)?;
             let decision = record(&frame, "decision")?;
             let refusal = record(&frame, "identity_refusal")?;
-            verifier_diagnostic(&frame, decision, refusal)?;
+            verifier_diagnostic(&frame, input, decision, refusal)?;
             if let Some(reason) = refusal
                 .strip_prefix(decision)
                 .and_then(|s| s.strip_prefix(' '))
@@ -146,7 +146,12 @@ fn observation(frame: &[&str], measured: bool) -> Result<(), &'static str> {
     }
 }
 
-fn verifier_diagnostic(frame: &[&str], decision: &str, refusal: &str) -> Result<(), &'static str> {
+fn verifier_diagnostic(
+    frame: &[&str],
+    input: &str,
+    decision: &str,
+    refusal: &str,
+) -> Result<(), &'static str> {
     let mut classifications = records(frame, STDIN_ONCE_KEY);
     let mut mismatches = records(frame, VERIFIER_CONFIG_MISMATCH_KEY);
     match (classifications.next(), classifications.next()) {
@@ -154,7 +159,8 @@ fn verifier_diagnostic(frame: &[&str], decision: &str, refusal: &str) -> Result<
         (
             Some(STDIN_ONCE_TRUE | STDIN_ONCE_ABSENT | STDIN_ONCE_NULL | STDIN_ONCE_OTHER_TYPE),
             None,
-        ) if decision == "reject"
+        ) if input == "verified"
+            && decision == "reject"
             && refusal == "reject verifier configuration"
             && records(frame, "base_verifier").next().is_none()
             && mismatches.next().is_some_and(stopped_stdin_once)

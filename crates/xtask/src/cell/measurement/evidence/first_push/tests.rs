@@ -210,6 +210,24 @@ fn verifier_classification_requires_the_stopped_refusal_and_exact_label() {
 }
 
 #[test]
+fn verifier_classification_requires_a_verified_manifest() {
+    let mut body = verifier_refusal(&[
+        "identity_refusal=reject verifier configuration",
+        "base_verifier_config_mismatch=stopped StdinOnce",
+        "base_verifier_stdin_once=true",
+    ]);
+    let check = |body: &[String]| check_base(frame(body, REVISION, BASE_VENUE).as_bytes());
+    assert_eq!(check(&body), Ok(Decision::Reject));
+
+    change(&mut body, "closure_packet_status", "not_checked");
+    change(&mut body, "closure_packet_sha256", "not_checked");
+    for input in ["mismatch", "unavailable", "invalid", "not_checked"] {
+        change(&mut body, "input_manifest_check", input);
+        assert_eq!(check(&body), Err("base verifier diagnostic"), "{input}");
+    }
+}
+
+#[test]
 fn verifier_diagnostics_allow_valid_reject_frames() {
     for rows in [
         &[
