@@ -148,8 +148,8 @@ fn every_encoding_parses_names_well_and_stays_within_its_cap() {
                 (event, set, source.usize_in(0..=600))
             },
             |(event, set, cap)| {
-                // Caps around the qualifying size, so refused caps, refused
-                // events and whole encodings all occur.
+                // Caps around the qualifying size, so refused caps and whole
+                // encodings occur; a refused event is a failure below.
                 let sink = match journald_encoder(Policy::Routine).with_cap(*cap) {
                     Ok(sink) => sink,
                     Err(CapError::Unusable { needed }) => {
@@ -203,8 +203,8 @@ fn every_encoding_parses_names_well_and_stays_within_its_cap() {
                     Err(EncodeError::OverSizeLimit { stream, id }) => {
                         // A qualified cap carries every current catalogue
                         // event, fitted where necessary, so a refusal is a
-                        // defect here (a refusal and its same-sink
-                        // replacement are in `it::fit`).
+                        // defect here (a refusal's same-sink replacement is
+                        // checked in `it::fit` and `it::syslog`).
                         panic!("a qualified cap refused {stream:?} event {id}");
                     }
                 }

@@ -218,6 +218,8 @@ const SWEEP_DEFINITIONS: [&EventDef; 3] = [
 fn every_short_sequence_follows_the_specified_rule() {
     // Counts per (state, event kind, time step).
     let pairs = std::cell::RefCell::new([[[0_u64; 3]; 2]; 4]);
+    // Counts per definition: (refused, admitted).
+    let outcomes = std::cell::RefCell::new([[0_u64; 2]; SWEEP_DEFINITIONS.len()]);
     Exhaustive::new("every sequence of up to 5 limiter steps", 1_000_000).check(
         |source: &mut Source| {
             let config = (source.u64_in(1..=2), source.u64_in(1..=3));
@@ -244,6 +246,7 @@ fn every_short_sequence_follows_the_specified_rule() {
                 let audit = def.stream() == Stream::Audit;
                 pairs.borrow_mut()[state.index()][usize::from(audit)][*step] += 1;
                 let admitted = model.admit(def, now);
+                outcomes.borrow_mut()[*which][usize::from(admitted)] += 1;
                 // The rule of section 5.6, point 3, read off the state.
                 assert_eq!(admitted, state != State::Exhausted, "{state:?}");
                 if !admitted {
@@ -259,6 +262,19 @@ fn every_short_sequence_follows_the_specified_rule() {
             }
         },
     );
+    // Each definition is admitted at least once, and refused at least once
+    // unless it is the audit one, which is never refused.
+    let outcomes = outcomes.into_inner();
+    eprintln!("(definition, refused, admitted) counts: {outcomes:?}");
+    for (which, [refused, admitted]) in outcomes.iter().enumerate() {
+        let name = SWEEP_DEFINITIONS[which].name();
+        assert!(*admitted > 0, "{name}: never admitted");
+        assert_eq!(
+            *refused == 0,
+            SWEEP_DEFINITIONS[which].stream() == Stream::Audit,
+            "{name}: refusals {refused}"
+        );
+    }
     // Every reachable (state, event) pair is reached: an audit event meets
     // no bucket, and a diagnostic event meets each bucket state, after
     // each kind of time step. No other pair exists.

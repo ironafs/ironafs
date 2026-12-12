@@ -5,8 +5,9 @@
 //! §5.6; ADR 0004, O3, point 3, and O7, points 1 to 3).
 //!
 //! Every event the limiter refuses is counted, and every loss a caller
-//! sees is counted here, so no event is lost without a count. The
-//! limiter takes the instant as an argument: this crate reads no clock.
+//! sees is counted here, so no event is lost without a count. The one
+//! exception is a fallback that no variant reaches (see
+//! [`RateLimiter::admit`]). The limiter takes the instant as an argument: this crate reads no clock.
 
 use alloc::vec::Vec;
 use core::error::Error;
@@ -84,7 +85,8 @@ impl Default for LimitConfig {
 pub enum Admission {
     /// Send it.
     Admitted,
-    /// Do not send it; it was counted.
+    /// Do not send it. It was counted, except by the unreachable
+    /// out-of-range fallback of [`RateLimiter::admit`].
     Suppressed,
 }
 

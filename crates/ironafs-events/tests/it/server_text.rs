@@ -69,7 +69,9 @@ fn surviving_run(input: &[u8], output: &[u8], fixed: &str) -> Option<String> {
 fn assert_no_run_survives(input: &[u8]) {
     let fixed = outputs(&vec![0; input.len()]);
     let outputs = outputs(input);
-    assert_eq!(outputs.len(), fixed.len());
+    // The outputs are IronAFS's own text for the length and nothing more:
+    // a copy of any text, even one made of IronAFS's own words, differs.
+    assert_eq!(outputs, fixed);
     for (output, fixed) in outputs.iter().zip(&fixed) {
         assert_eq!(
             surviving_run(input, output.as_bytes(), fixed),

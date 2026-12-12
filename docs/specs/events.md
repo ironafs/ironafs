@@ -733,8 +733,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
 | O7.2: per-subsystem limit | 5.6 | `limit::tests::subsystems_have_separate_buckets`, `it::limit::a_flood_admits_the_burst_and_counts_the_rest` |
 | ADR 0005 1.7: caps, marking, over-size | 5.10 | `it::fit::*`, `journald::tests::optional_fields_are_dropped_when_cutting_text_is_not_enough`, `syslog::tests::server_text_is_left_out_whole_to_fit_and_marked`, `it::syslog::the_largest_over_size_event_fits_the_fallback_cap`, `it::syslog::the_largest_one_range_gap_fits_the_fallback_cap`, the cap properties in `it::journald` and `it::syslog` |
 | ADR 0005 1.7, O9.1: the replacement names each lost audit occurrence, and only the daemon names one | 5.1, points 8 and 10; 5.10, point 5 | `it::fit::each_audit_replacement_names_its_sequence`, `event::tests::only_the_daemon_names_a_lost_audit_sequence`, `event::tests::with_refuses_an_event_id_above_16_bits`, `event::tests::over_size_of_an_audit_event_requires_its_sequence`, `event::tests::over_size_of_a_diagnostic_event_refuses_a_sequence` |
-| ADR 0005 1.7: every replacement and a one-range gap fit each sink used | 5.10, point 6 | `it::fit::a_cap_is_qualified_against_the_largest_loss_records`, `it::fit::the_largest_accepted_loss_record_fits_the_least_qualified_cap`, `it::fit::the_replacement_fits_wherever_the_original_was_refused` (the original and its replacement through one encoder and cap), `it::fit::a_qualified_cap_promises_only_the_loss_records`, the `OverSizeLimit` branches of the cap properties in `it::journald` and `it::syslog` |
-| O4.2: a direct write's replacement carries the direct flag | 5.10, point 5 | `event::tests::over_size_carries_the_delivery_of_the_refused_event`, `it::fit::the_replacement_fits_wherever_the_original_was_refused` (`IRONAFS_DIRECT=1` and `direct=1`), the `OverSizeLimit` branches of the cap properties |
+| ADR 0005 1.7: every replacement and a one-range gap fit each sink used | 5.10, point 6 | `it::fit::a_cap_is_qualified_against_the_largest_loss_records`, `it::fit::the_largest_accepted_loss_record_fits_the_least_qualified_cap`, `it::fit::the_replacement_fits_wherever_the_original_was_refused` (the original and its replacement through one encoder and cap), `it::fit::a_qualified_cap_promises_only_the_loss_records`, the `OverSizeLimit` branch of the cap property in `it::syslog` (the replacement through the same encoder), and the no-refusal assertion of the cap property in `it::journald` |
+| O4.2: a direct write's replacement carries the direct flag | 5.10, point 5 | `event::tests::over_size_carries_the_delivery_of_the_refused_event`, `it::fit::the_replacement_fits_wherever_the_original_was_refused` (`IRONAFS_DIRECT=1` and `direct=1`), the `OverSizeLimit` branch of the cap property in `it::syslog` |
 | O10.9: a possible-loss gap says its count is unknown | 5.1, points 8 and 10 | `event::tests::the_message_template_follows_the_condition`, `catalogue::tests::a_condition_template_names_only_fields_it_leaves_set`, `it::journald::a_possible_loss_gap_writes_no_range`, `it::syslog::a_possible_loss_gap_writes_no_range` |
 
 ## 10. Tests
@@ -769,8 +769,9 @@ encoding parses as 5.8, point 1, describes; every name meets 5.8, point
 truncated output is marked; which fields are written follows from the
 fields the generator set, the data classes and the policy, not from
 another encoding; a cap is refused only when it is below the qualifying
-size; and a refused event's replacement, delivered as the event was, is
-encoded by the same encoder. The generator follows 5.1, points 4 and 10.
+size; a journald encoding of a qualified cap is never refused; and a
+syslog event's refusal has a replacement, delivered as the event was,
+that the same encoder accepts. The generator follows 5.1, points 4 and 10.
 
 ### 10.3 Reject corpus
 

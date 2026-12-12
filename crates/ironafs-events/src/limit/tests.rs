@@ -158,36 +158,45 @@ fn a_tolerance_sum_that_overflows_is_suppressed_and_counted() {
     assert_eq!(limiter.suppressed(Subsystem::Server), 1);
 }
 
+/// One variant list generates both an exhaustive match, so a variant added
+/// to the enum stops this file compiling until it is listed, and the array
+/// of every listed variant, so the test can compare the list with `ALL`.
+macro_rules! every_variant {
+    ($enum:ident: $($variant:ident),+ $(,)?) => {{
+        let every = [$($enum::$variant),+];
+        for value in every {
+            // Compiles only while the list names every variant.
+            match value {
+                $($enum::$variant => {})+
+            }
+        }
+        every
+    }};
+}
+
 /// Keeps the out-of-range fallbacks of [`RateLimiter::admit`],
-/// [`LossCounters::record`] and [`LossCounters::get`] unreachable: each
-/// variant's index is inside its array, and `ALL` lists each variant once,
-/// at its index. The matches name every variant, so a new one stops this
-/// test compiling until it is added here and to `ALL`.
+/// [`LossCounters::record`] and [`LossCounters::get`] unreachable. The
+/// variant lists below stop compiling when a variant is added to either
+/// enum without being listed. The test then checks that `ALL` holds exactly
+/// the listed variants, each once and at its own index, and that every
+/// index is inside its array.
 #[test]
 fn every_variants_index_is_in_range_and_matches_all() {
-    for (position, subsystem) in Subsystem::ALL.into_iter().enumerate() {
-        match subsystem {
-            Subsystem::Events
-            | Subsystem::Daemon
-            | Subsystem::Rx
-            | Subsystem::Server
-            | Subsystem::Volume
-            | Subsystem::Cache
-            | Subsystem::Config
-            | Subsystem::Adapter => {}
-        }
+    let subsystems = every_variant!(Subsystem:
+        Events, Daemon, Rx, Server, Volume, Cache, Config, Adapter);
+    assert_eq!(Subsystem::ALL.len(), subsystems.len());
+    assert_eq!(Subsystem::COUNT, subsystems.len());
+    for (position, subsystem) in subsystems.into_iter().enumerate() {
         assert!(subsystem.index() < Subsystem::COUNT, "{subsystem:?}");
         assert_eq!(subsystem.index(), position, "{subsystem:?}");
+        assert_eq!(Subsystem::ALL.get(position), Some(&subsystem));
     }
-    for (position, loss) in Loss::ALL.into_iter().enumerate() {
-        match loss {
-            Loss::OverSizeLimit
-            | Loss::QueueFull
-            | Loss::SinkStalled
-            | Loss::SinkUnavailable
-            | Loss::Truncated => {}
-        }
+    let losses = every_variant!(Loss:
+        OverSizeLimit, QueueFull, SinkStalled, SinkUnavailable, Truncated);
+    assert_eq!(Loss::ALL.len(), losses.len());
+    for (position, loss) in losses.into_iter().enumerate() {
         assert!(loss.index() < Loss::ALL.len(), "{loss:?}");
         assert_eq!(loss.index(), position, "{loss:?}");
+        assert_eq!(Loss::ALL.get(position), Some(&loss));
     }
 }
