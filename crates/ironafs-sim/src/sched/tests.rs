@@ -6,12 +6,14 @@
 //! baton; time moves by step cost and jumps; fairness, the budget and the
 //! live-task cap hold.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use ironafs_time::{AwakeDeadline, BootDeadline};
 
-use super::{Config, Failure, Outcome, SchedPlants, Setup, SimDeadline, TaskCx, Wait, Waited, run};
+use super::{
+    Config, Failure, Outcome, Run, SchedPlants, Setup, SimDeadline, TaskCx, Wait, Waited, run,
+};
 use crate::trace::{Entry, How, TaskId, chosen_identities, decisions, terminal};
 
 fn boot_in(cx: &TaskCx, after: Duration) -> SimDeadline {
@@ -405,4 +407,54 @@ fn a_real_sleep_past_the_watchdog_is_an_unconfirmed_lost_baton() {
     );
     assert_eq!(terminal(&outcome.trace), Some("end failed lost-baton:t0"));
     assert!(!outcome.trace.contains(" t0 end returned"));
+}
+
+#[test]
+fn teardown_skips_the_lost_baton_after_a_lower_id_task() {
+    let mut config = Config::new("lost-baton", 1);
+    config.watchdog = Duration::from_millis(250);
+    config.fairness = 0; // The first decision parks t0 by the task-id tie-break.
+    let (release, blocked) = mpsc::channel::<()>();
+    let mut run = Run::new(&config, None, None, None);
+    run.start(vec![
+        (
+            "parked",
+            Box::new(|cx| {
+                let _ = cx.wait(Wait {
+                    signal: None,
+                    cancel: None,
+                    deadline: boot_in(cx, Duration::from_secs(3_600)),
+                });
+            }),
+        ),
+        (
+            "blocked",
+            Box::new(move |_| {
+                let _ = blocked.recv();
+            }),
+        ),
+    ]);
+    let shared = Arc::clone(&run.shared);
+    let failure = run.drive(&mut [], &mut []);
+    let outcome = run.finish(failure);
+    let (grants, parked_joined, blocked_thread) = {
+        let mut state = shared.lock();
+        let parked_joined = state.tasks[&TaskId(0)].thread.is_none();
+        let lost = state.tasks.get_mut(&TaskId(1)).unwrap();
+        (lost.grants, parked_joined, lost.thread.take())
+    };
+    // Release the planted block only after observing teardown.
+    let _ = release.send(());
+    if let Some(thread) = blocked_thread {
+        thread.join().unwrap();
+    }
+    assert_eq!(
+        outcome.failure,
+        Some(Failure::LostBaton {
+            task: TaskId(1),
+            decision: 1,
+        })
+    );
+    assert_eq!(grants, 1, "teardown granted the lost task again");
+    assert!(parked_joined, "teardown left the parked task unjoined");
 }

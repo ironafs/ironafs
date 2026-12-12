@@ -878,7 +878,6 @@ impl Run {
             .as_ref()
             .is_some_and(|replay| !replay.is_exhausted());
         state.cut = true;
-        let lost = matches!(failure, Some(Failure::LostBaton { .. }));
         let alive: Vec<TaskId> = state
             .tasks
             .iter()
@@ -886,7 +885,7 @@ impl Run {
             .map(|(id, _)| *id)
             .collect();
         for id in alive {
-            if lost && state.holder == Some(id) {
+            if matches!(failure, Some(Failure::LostBaton { task, .. }) if task == id) {
                 continue;
             }
             let Some(slot) = state.tasks.get_mut(&id) else {

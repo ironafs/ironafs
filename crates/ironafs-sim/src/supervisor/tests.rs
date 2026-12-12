@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The supervisor's own cases, against a program every test machine has:
-//! the test binary itself, asked to list its tests.
+//! the test binary itself.
 
 use std::time::Duration;
 
@@ -11,9 +11,23 @@ use super::{Ended, run};
 #[test]
 fn a_child_past_the_limit_is_killed_and_reported() {
     let program = std::env::current_exe().unwrap();
-    let args = vec!["--list".to_owned()];
-    let supervised = run(&program, &args, b"", Duration::ZERO).unwrap();
+    let args = [
+        "--ignored",
+        "--exact",
+        "supervisor::tests::child_waits_for_supervisor_kill",
+    ]
+    .map(str::to_owned);
+    let supervised = run(&program, &args, b"", Duration::from_millis(50)).unwrap();
     assert_eq!(supervised.ended, Ended::OverLimit);
+}
+
+#[test]
+#[ignore = "subprocess fixture for the supervisor's outer limit"]
+fn child_waits_for_supervisor_kill() {
+    // Keep stdout open until the supervisor kills this process.
+    loop {
+        std::thread::park();
+    }
 }
 
 #[test]
