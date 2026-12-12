@@ -221,7 +221,7 @@ fn keyword(tokens: &[Token], at: usize, word: &str) -> bool {
 }
 
 /// Whether `token` is an identifier that is no keyword (a raw one never is).
-fn plain_name(token: Option<&Token>) -> Option<&str> {
+pub(crate) fn plain_name(token: Option<&Token>) -> Option<&str> {
     let token = token?;
     let word = ident(Some(token))?;
     (token.raw || !KEYWORDS.contains(&word)).then_some(word)

@@ -10,8 +10,7 @@ use std::ops::Range;
 use crate::Error;
 use crate::os::grammar::{self, Item, Kind, first_at_depth};
 use crate::rust_source::{
-    Token, TokenKind, closing, ident, integer_literal, opening, punct, punct_pair, spelled_tokens,
-    type_stop,
+    Token, TokenKind, closing, ident, integer_literal, punct, punct_pair, spelled_tokens, type_stop,
 };
 
 use super::{
@@ -400,10 +399,8 @@ impl File<'_> {
         // next statement's semicolon from outside the enclosing group.
         let stop = match first_at_depth(&self.tokens, equal + 1, end, &[';', ')', ']', '}']) {
             Some(at) if self.word(at) == Some(";") => at,
-            _ if owner.ends_with('!') => return Ok(None),
-            Some(close)
-                if opening(&self.tokens, close)
-                    .is_some_and(|open| open > 0 && self.word(open - 1) == Some("!")) =>
+            _ if owner.ends_with('!')
+                || crate::seams::inside_macro(&self.tokens, 0, start, grammar::plain_name) =>
             {
                 return Ok(None);
             }

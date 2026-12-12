@@ -143,6 +143,8 @@ fn report_rejects_partial_parse_and_delimiter_mismatch() {
         "fn ok() {} fn missing()",
         "fn ok() {} fn broken() { (] }",
         "fn broken() { let f = || 42 }",
+        "fn broken() { discard! {} if c { let f = || 42 } }",
+        "fn broken() { if !({ let f = || 42 }) {} }",
     ] {
         let sources = Sources::from([("broken.rs".into(), bad.into())]);
         let error = compare(
@@ -174,6 +176,28 @@ fn report_skips_a_let_fragment_in_a_macro_invocation() {
 discard! { let f = || 42 }
 fn kept() {}";
     assert_eq!(rows("", source), ["added lib.rs:3 - kept fn"]);
+}
+
+#[test]
+fn report_skips_a_let_fragment_in_a_block_inside_a_braced_macro() {
+    let source = "macro_rules! discard { ($($t:tt)*) => {} }
+fn run() { discard! { if c { let f = || 42 } } }";
+    assert_eq!(rows("", source), ["added lib.rs:2 - run fn"]);
+}
+
+#[test]
+fn report_skips_a_let_fragment_in_a_block_inside_a_parenthesized_macro() {
+    let source = "fn run() { discard!({ let f = || 42 }); }";
+    assert_eq!(rows("", source), ["added lib.rs:1 - run fn"]);
+}
+
+#[test]
+fn report_keeps_the_binding_after_a_deeply_nested_macro_fragment() {
+    let source = "fn run() { discard![{ [({ let f = || 42 })] }]; let g = || 9; }";
+    assert_eq!(
+        rows("", source),
+        ["added lib.rs:1 run g closure", "added lib.rs:1 - run fn"]
+    );
 }
 
 #[test]
