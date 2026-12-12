@@ -9,7 +9,7 @@ use ironafs_events::syslog::{
     APP_NAME_MAX, AppName, HOSTNAME_MAX, Origin, SYSLOG_FALLBACK_MAX, SyslogEncoder,
 };
 use ironafs_events::{
-    CapError, Dropped, EncodeError, Event, Policy, Role, ServerText, Stream, catalogue,
+    CapError, Delivery, Dropped, EncodeError, Event, Policy, Role, ServerText, Stream, catalogue,
 };
 use ironafs_test_support::{Property, Source};
 
@@ -101,12 +101,14 @@ fn an_audit_event_uses_the_log_audit_facility() {
 
 #[test]
 fn the_largest_over_size_event_fits_the_fallback_cap() {
+    // The largest is a direct write naming an audit event.
     let event = Event::over_size(
         Dropped::Audit {
             id: u16::MAX,
             sequence: u64::MAX,
         },
-        Role::LoginService,
+        Role::Daemon,
+        Delivery::Direct,
     )
     .unwrap();
     let encoded = SyslogEncoder::new(largest_origin(), Policy::Routine)
@@ -118,9 +120,10 @@ fn the_largest_over_size_event_fits_the_fallback_cap() {
         "{} octets",
         encoded.bytes().len()
     );
-    // Counted by hand from section 5.9: a 150-octet header, 127 octets of
-    // pairs, and the 85-octet message with ` msg="` and its closing quote.
-    assert_eq!(encoded.bytes().len(), 369);
+    // Counted by hand from section 5.9: a 150-octet header, 136 octets of
+    // pairs (` direct=1` among them), and the 85-octet message with
+    // ` msg="` and its closing quote.
+    assert_eq!(encoded.bytes().len(), 378);
 }
 
 #[test]
@@ -195,7 +198,13 @@ fn every_encoding_is_printable_ascii_within_its_cap() {
                         Stream::Diagnostic => Dropped::Diagnostic { id },
                         Stream::Audit => Dropped::Audit { id, sequence: 1 },
                     };
-                    let replacement = Event::over_size(dropped, Role::Daemon).unwrap();
+                    let delivery = if event.is_direct() {
+                        Delivery::Direct
+                    } else {
+                        Delivery::Ordinary
+                    };
+                    let replacement = Event::over_size(dropped, Role::Daemon, delivery).unwrap();
+                    assert_eq!(replacement.is_direct(), event.is_direct());
                     assert!(sink.encode(&replacement).is_ok());
                 }
             }
@@ -215,7 +224,7 @@ fn a_possible_loss_gap_writes_no_range() {
     assert_eq!(
         String::from_utf8_lossy(encoded.bytes()),
         "<108>1 - client1 ironafsd 4242 ironafs.audit.1 - event=audit.gap v=1 subsystem=daemon \
-         audience=audit f_kind=\"possible-loss\" msg=\"audit events - to -: possible-loss\""
+         audience=audit f_kind=\"possible-loss\" msg=\"unsequenced audit events may be lost, count unknown: possible-loss\""
     );
 }
 

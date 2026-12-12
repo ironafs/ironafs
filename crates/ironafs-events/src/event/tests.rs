@@ -6,7 +6,7 @@
 
 use alloc::string::ToString;
 
-use super::{Dropped, Event, EventError, Unreachable};
+use super::{Delivery, Dropped, Event, EventError, Unreachable};
 use crate::catalogue::{self, DataClass, Role};
 use crate::field::{Reference, ServerText, Value};
 
@@ -134,7 +134,12 @@ fn build_accepts_a_missing_optional_field() {
 
 #[test]
 fn over_size_names_the_dropped_event() {
-    let event = Event::over_size(Dropped::Diagnostic { id: 200 }, Role::Daemon).unwrap();
+    let event = Event::over_size(
+        Dropped::Diagnostic { id: 200 },
+        Role::Daemon,
+        Delivery::Ordinary,
+    )
+    .unwrap();
     assert_eq!(event.def().name, "events.over_size");
     assert_eq!(event.value(0), Some(&Value::Static("diagnostic")));
     assert_eq!(event.value(1), Some(&Value::Unsigned(200)));
@@ -149,6 +154,7 @@ fn over_size_names_an_audit_event_with_its_sequence() {
             sequence: 42,
         },
         Role::Daemon,
+        Delivery::Ordinary,
     )
     .unwrap();
     assert_eq!(event.value(0), Some(&Value::Static("audit")));
@@ -388,4 +394,105 @@ fn debug_shows_no_field_value() {
     assert!(!shown.contains("123456"), "{shown}");
     assert!(!shown.contains("sensitive"), "{shown}");
     assert!(shown.contains("volume.offline"), "{shown}");
+}
+
+#[test]
+fn over_size_carries_the_delivery_of_the_refused_event() {
+    for (delivery, direct) in [(Delivery::Ordinary, false), (Delivery::Direct, true)] {
+        let event =
+            Event::over_size(Dropped::Diagnostic { id: 100 }, Role::Adapter, delivery).unwrap();
+        assert_eq!(event.is_direct(), direct, "{delivery:?}");
+    }
+}
+
+#[test]
+fn only_the_daemon_names_a_lost_audit_sequence() {
+    let audit = Dropped::Audit { id: 1, sequence: 5 };
+    for role in [
+        Role::Adapter,
+        Role::SmbFrontEnd,
+        Role::WindowsHelper,
+        Role::Cli,
+        Role::LoginService,
+    ] {
+        assert_eq!(
+            Event::over_size(audit, role, Delivery::Ordinary).err(),
+            Some(EventError::RoleNotAllowed {
+                event: "events.over_size",
+                role
+            })
+        );
+        let built = Event::builder(&catalogue::EVENTS_OVER_SIZE, role)
+            .unwrap()
+            .with("stream", "audit")
+            .unwrap()
+            .with("event", 1_u16)
+            .unwrap()
+            .with("sequence", 5_u64)
+            .unwrap()
+            .build();
+        assert_eq!(
+            built.err(),
+            Some(EventError::RoleNotAllowed {
+                event: "events.over_size",
+                role
+            })
+        );
+        assert!(Event::over_size(Dropped::Diagnostic { id: 1 }, role, Delivery::Direct).is_ok());
+    }
+    assert!(Event::over_size(audit, Role::Daemon, Delivery::Direct).is_ok());
+}
+
+#[test]
+fn with_refuses_an_event_id_above_16_bits() {
+    let builder = Event::builder(&catalogue::EVENTS_OVER_SIZE, Role::Daemon).unwrap();
+    assert_eq!(
+        builder.clone().with("event", u64::from(u16::MAX) + 1).err(),
+        Some(EventError::ValueNotAllowed {
+            event: "events.over_size",
+            field: "event"
+        })
+    );
+    assert!(builder.with("event", u64::from(u16::MAX)).is_ok());
+}
+
+#[test]
+fn a_second_fallback_declaration_adds_to_the_first() {
+    for (first, second) in [
+        (Unreachable::Policy, Unreachable::References),
+        (Unreachable::References, Unreachable::Policy),
+        (Unreachable::Both, Unreachable::Policy),
+        (Unreachable::References, Unreachable::Both),
+    ] {
+        let event = Event::builder(&catalogue::VOLUME_OFFLINE, Role::Daemon)
+            .unwrap()
+            .direct_fallback(first)
+            .unwrap()
+            .direct_fallback(second)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(event.omits(DataClass::Identifier), "{first:?} {second:?}");
+        assert!(event.omits(DataClass::Reference), "{first:?} {second:?}");
+    }
+    let event = Event::builder(&catalogue::VOLUME_OFFLINE, Role::Daemon)
+        .unwrap()
+        .direct_fallback(Unreachable::Policy)
+        .unwrap()
+        .direct_fallback(Unreachable::Policy)
+        .unwrap()
+        .build()
+        .unwrap();
+    assert!(!event.omits(DataClass::Reference));
+}
+
+#[test]
+fn the_message_template_follows_the_condition() {
+    let unsequenced = gap(None, None, "possible-loss").unwrap();
+    assert_eq!(
+        unsequenced.template(),
+        "unsequenced audit events may be lost, count unknown: {kind}"
+    );
+    let ranged = gap(Some(1), Some(2), "known-loss").unwrap();
+    assert_eq!(ranged.template(), "audit events {first} to {last}: {kind}");
 }

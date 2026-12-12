@@ -16,6 +16,20 @@ const fn field(name: &'static str, kind: FieldKind, class: DataClass, required: 
         class,
         required,
         choices: &[],
+        max: u64::MAX,
+    }
+}
+
+/// A required unsigned field of public class that takes values up to
+/// `max`.
+const fn bounded(name: &'static str, max: u64) -> FieldSpec {
+    FieldSpec {
+        name,
+        kind: FieldKind::Unsigned,
+        class: DataClass::Public,
+        required: true,
+        choices: &[],
+        max,
     }
 }
 
@@ -27,6 +41,7 @@ const fn choice(name: &'static str, choices: &'static [&'static str]) -> FieldSp
         class: DataClass::Public,
         required: true,
         choices,
+        max: u64::MAX,
     }
 }
 
@@ -110,7 +125,8 @@ pub static EVENTS_OVER_SIZE: EventDef = EventDef {
     subsystem: Subsystem::Events,
     fields: &[
         choice("stream", STREAM_NAMES),
-        field("event", FieldKind::Unsigned, DataClass::Public, true),
+        // An event id is 16 bits (ADR 0004, O2, point 6).
+        bounded("event", u16::MAX as u64),
         field("sequence", FieldKind::Unsigned, DataClass::Public, true),
     ],
     template: "event dropped: over the size limit ({stream} event {event}, sequence {sequence})",
@@ -121,6 +137,9 @@ pub static EVENTS_OVER_SIZE: EventDef = EventDef {
         selector: "stream",
         unset_with: "diagnostic",
         fields: &["sequence"],
+        unset_template: "event dropped: over the size limit ({stream} event {event})",
+        // Only the daemon assigns audit sequences (ADR 0004, O9, point 1).
+        set_by: Roles::DAEMON,
     }),
 };
 
@@ -220,6 +239,8 @@ pub static AUDIT_GAP: EventDef = EventDef {
         selector: "kind",
         unset_with: UNSEQUENCED_GAP,
         fields: &["first", "last"],
+        unset_template: "unsequenced audit events may be lost, count unknown: {kind}",
+        set_by: Roles::DAEMON,
     }),
 };
 

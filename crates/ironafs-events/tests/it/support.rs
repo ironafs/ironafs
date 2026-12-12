@@ -108,7 +108,14 @@ pub(crate) fn syslog_encoder(policy: Policy) -> SyslogEncoder {
 /// for `possible-loss`; an `events.over_size` sequence for an audit event
 /// only.
 pub(crate) fn arbitrary_event(source: &mut Source) -> Event {
+    arbitrary_event_and_fields(source).0
+}
+
+/// [`arbitrary_event`], with the names of the fields it set, so a test can
+/// say from its inputs which fields an encoding must write.
+pub(crate) fn arbitrary_event_and_fields(source: &mut Source) -> (Event, Vec<&'static str>) {
     let def = *source.pick(catalogue::ALL);
+    let mut set = Vec::new();
     let choices: Vec<&'static str> = def
         .fields()
         .iter()
@@ -135,11 +142,12 @@ pub(crate) fn arbitrary_event(source: &mut Source) -> Event {
         if unset.contains(&spec.name()) || (!spec.required() && source.bool()) {
             continue;
         }
+        set.push(spec.name());
         builder = match spec.kind() {
             FieldKind::Unsigned if def.name() == "audit.gap" => {
                 builder.with(spec.name(), range[usize::from(spec.name() == "last")])
             }
-            FieldKind::Unsigned => builder.with(spec.name(), source.u64()),
+            FieldKind::Unsigned => builder.with(spec.name(), source.u64_in(0..=spec.max())),
             FieldKind::Signed => builder.with(spec.name(), source.i64()),
             FieldKind::Bool => builder.with(spec.name(), source.bool()),
             FieldKind::Static => builder.with(spec.name(), choices[index]),
@@ -156,7 +164,7 @@ pub(crate) fn arbitrary_event(source: &mut Source) -> Event {
     if def.stream() == catalogue::Stream::Diagnostic && source.bool() {
         builder = builder.direct().unwrap();
     }
-    builder.build().unwrap()
+    (builder.build().unwrap(), set)
 }
 
 /// The `key=value` pairs of an RFC 5424 `MSG`, values unescaped.

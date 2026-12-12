@@ -86,6 +86,63 @@ fn field_names_are_well_formed_and_unique_within_their_event() {
     }
 }
 
+/// The field names a template's placeholders give, or the reason it is
+/// malformed.
+fn placeholders(template: &str) -> Result<Vec<&str>, &'static str> {
+    let mut names = Vec::new();
+    let mut rest = template;
+    while let Some((before, after)) = rest.split_once('{') {
+        if before.contains('}') {
+            return Err("a stray closing brace");
+        }
+        let (name, tail) = after.split_once('}').ok_or("an unclosed brace")?;
+        if name.contains('{') {
+            return Err("a nested brace");
+        }
+        names.push(name);
+        rest = tail;
+    }
+    if rest.contains('}') {
+        return Err("a stray closing brace");
+    }
+    Ok(names)
+}
+
+#[test]
+fn a_condition_template_names_only_fields_it_leaves_set() {
+    for def in ALL {
+        let Some(condition) = def.condition else {
+            continue;
+        };
+        for name in placeholders(condition.unset_template).unwrap() {
+            assert!(
+                def.field_index(name).is_some(),
+                "{}: no field {name}",
+                def.name
+            );
+            assert!(
+                !condition.fields.contains(&name),
+                "{}: {name} is unset there",
+                def.name
+            );
+        }
+    }
+}
+
+#[test]
+fn only_unsigned_fields_have_a_maximum() {
+    for def in ALL {
+        for field in def.fields {
+            if field.kind != FieldKind::Unsigned {
+                assert_eq!(field.max, u64::MAX, "{}.{}", def.name, field.name);
+            }
+        }
+    }
+    let over_size = &super::EVENTS_OVER_SIZE;
+    let event = &over_size.fields[over_size.field_index("event").unwrap()];
+    assert_eq!(event.max, u64::from(u16::MAX));
+}
+
 #[test]
 fn templates_name_only_their_fields() {
     for def in ALL {

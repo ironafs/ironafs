@@ -5,12 +5,14 @@
 //! `docs/specs/events.md` §5.8, and properties over arbitrary events.
 
 use ironafs_events::journald::JOURNALD_MAX_DATAGRAM;
-use ironafs_events::{CapError, Dropped, EncodeError, Event, Policy, Reference, Role, catalogue};
+use ironafs_events::{
+    CapError, DataClass, Delivery, Dropped, EncodeError, Event, Policy, Reference, Role, catalogue,
+};
 use ironafs_test_support::{Property, Source};
 
 use crate::support::{
-    arbitrary_event, field, golden_volume_offline, is_journald_name, journald_encoder,
-    parse_journald,
+    arbitrary_event, arbitrary_event_and_fields, field, golden_volume_offline, is_journald_name,
+    journald_encoder, parse_journald,
 };
 
 #[test]
@@ -125,7 +127,7 @@ fn a_possible_loss_gap_writes_no_range() {
     let fields = parse_journald(encoded.bytes()).unwrap();
     assert_eq!(
         field(&fields, "MESSAGE"),
-        Some(&b"audit events - to -: possible-loss"[..])
+        Some(&b"unsequenced audit events may be lost, count unknown: possible-loss"[..])
     );
     assert_eq!(field(&fields, "IRONAFS_F_FIRST"), None);
     assert_eq!(field(&fields, "IRONAFS_F_LAST"), None);
@@ -141,8 +143,11 @@ fn every_encoding_parses_names_well_and_stays_within_its_cap() {
     Property::new("journald encodings are well formed and within the cap")
         .cases(4_096)
         .check(
-            |source: &mut Source| (arbitrary_event(source), source.usize_in(0..=600)),
-            |(event, cap)| {
+            |source: &mut Source| {
+                let (event, set) = arbitrary_event_and_fields(source);
+                (event, set, source.usize_in(0..=600))
+            },
+            |(event, set, cap)| {
                 // Caps around the qualifying size, so refused caps, refused
                 // events and whole encodings all occur.
                 let sink = match journald_encoder(Policy::Routine).with_cap(*cap) {
@@ -176,24 +181,23 @@ fn every_encoding_parses_names_well_and_stays_within_its_cap() {
                             field(&fields, "IRONAFS_TRUNCATED").is_some(),
                             encoded.truncated()
                         );
-                        // A field the whole encoding writes and this one
-                        // leaves out was dropped: the message must say so,
-                        // and it is never a required one.
-                        let whole = journald_encoder(Policy::Routine).encode(event).unwrap();
-                        let whole = parse_journald(whole.bytes()).unwrap();
-                        for (name, _) in whole.iter().filter(|(name, _)| {
-                            name.starts_with("IRONAFS_F_") && field(&fields, name).is_none()
-                        }) {
-                            assert!(encoded.truncated(), "{name} was dropped unmarked");
-                            let spec = def
-                                .fields()
-                                .iter()
-                                .find(|spec| {
-                                    format!("IRONAFS_F_{}", spec.name().to_ascii_uppercase())
-                                        == *name
-                                })
-                                .unwrap();
-                            assert!(!spec.required(), "{name} is required");
+                        // Which fields are written follows from the inputs:
+                        // a field set and not an identifier of a routine
+                        // diagnostic event is written; a required one
+                        // always, an optional one unless the event was cut.
+                        for spec in def.fields() {
+                            let name = format!("IRONAFS_F_{}", spec.name().to_ascii_uppercase());
+                            let present = field(&fields, &name).is_some();
+                            let expected = set.contains(&spec.name())
+                                && !(spec.class() == DataClass::Identifier
+                                    && def.stream() == catalogue::Stream::Diagnostic);
+                            if !expected {
+                                assert!(!present, "{name} was written");
+                            } else if spec.required() {
+                                assert!(present, "{name} is required");
+                            } else {
+                                assert!(present || encoded.truncated(), "{name} dropped unmarked");
+                            }
                         }
                     }
                     Err(EncodeError::OverSizeLimit { stream, id }) => {
@@ -203,7 +207,14 @@ fn every_encoding_parses_names_well_and_stays_within_its_cap() {
                             catalogue::Stream::Diagnostic => Dropped::Diagnostic { id },
                             catalogue::Stream::Audit => Dropped::Audit { id, sequence: 1 },
                         };
-                        let replacement = Event::over_size(dropped, Role::Daemon).unwrap();
+                        let delivery = if event.is_direct() {
+                            Delivery::Direct
+                        } else {
+                            Delivery::Ordinary
+                        };
+                        let replacement =
+                            Event::over_size(dropped, Role::Daemon, delivery).unwrap();
+                        assert_eq!(replacement.is_direct(), event.is_direct());
                         assert!(sink.encode(&replacement).is_ok());
                     }
                 }

@@ -301,6 +301,7 @@ pub struct FieldSpec {
     pub(crate) class: DataClass,
     pub(crate) required: bool,
     pub(crate) choices: &'static [&'static str],
+    pub(crate) max: u64,
 }
 
 impl FieldSpec {
@@ -335,18 +336,28 @@ impl FieldSpec {
     pub const fn choices(&self) -> &'static [&'static str] {
         self.choices
     }
+
+    /// For an unsigned field, the largest value it takes; `u64::MAX` for
+    /// every other kind (`docs/specs/events.md` §5.1, point 4).
+    #[must_use]
+    pub const fn max(&self) -> u64 {
+        self.max
+    }
 }
 
 /// A rule on fields that are set together (`docs/specs/events.md` §5.1,
 /// point 10): when the static field `selector` holds `unset_with`, none of
-/// `fields` is set; with any other choice every one is, and their values
-/// never decrease in the order listed. The fields are required, so fitting
-/// never drops one (§5.10).
+/// `fields` is set and the message is `unset_template`; with any other
+/// choice every one is, their values never decrease in the order listed,
+/// and only a role in `set_by` may emit the event. The fields are
+/// required, so fitting never drops one (§5.10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Condition {
     pub(crate) selector: &'static str,
     pub(crate) unset_with: &'static str,
     pub(crate) fields: &'static [&'static str],
+    pub(crate) unset_template: &'static str,
+    pub(crate) set_by: Roles,
 }
 
 /// One catalogue entry (ADR 0004, O1, point 2).

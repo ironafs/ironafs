@@ -100,7 +100,7 @@ pub(crate) fn write_message(
 ) -> bool {
     let def = event.def();
     let mut truncated = false;
-    let mut rest = def.template;
+    let mut rest = event.template();
     while let Some((before, after)) = rest.split_once('{') {
         push_escaped(out, before);
         let Some((name, tail)) = after.split_once('}') else {

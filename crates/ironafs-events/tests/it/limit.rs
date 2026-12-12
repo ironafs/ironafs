@@ -9,7 +9,7 @@ use core::time::Duration;
 use ironafs_events::{
     Admission, EventDef, LIMIT_MAX, LimitConfig, RateLimiter, Role, Stream, Subsystem, catalogue,
 };
-use ironafs_test_support::{Property, SeededClock, Source};
+use ironafs_test_support::{Exhaustive, Property, SeededClock, Source};
 use ironafs_time::Clock;
 
 #[test]
@@ -136,14 +136,83 @@ fn admissions_follow_the_specified_rule_and_every_refusal_is_counted() {
                     Admission::Suppressed
                 };
                 assert_eq!(limiter.admit(def, now), expected, "{} at {now}", def.name());
-            }
-            for subsystem in Subsystem::ALL {
-                assert_eq!(
-                    limiter.suppressed(subsystem),
-                    refused[subsystem.index()],
-                    "{subsystem:?}"
-                );
+                assert_counts(&limiter, &refused);
             }
         },
     );
+}
+
+/// Every subsystem's suppressed count equals the refusals the model saw
+/// (testing.md 5.2.2, M1 and M4: compared after every operation).
+#[track_caller]
+fn assert_counts(limiter: &RateLimiter, refused: &[u64; Subsystem::COUNT]) {
+    for subsystem in Subsystem::ALL {
+        assert_eq!(
+            limiter.suppressed(subsystem),
+            refused[subsystem.index()],
+            "{subsystem:?}"
+        );
+    }
+}
+
+/// The finite abstraction of section 5.6 that the sweep enumerates: rates
+/// 1 and 2 per second and bursts 1 to 3; events of two subsystems and of
+/// audit; and steps of time that stay, advance or go back by half a
+/// second, the interval at rate 2 and half the interval at rate 1. Every
+/// sequence of up to 5 steps is run (testing.md 5.2.2, M3).
+const SWEEP_STEPS: [i64; 3] = [0, 500_000_000, -500_000_000];
+const SWEEP_DEFINITIONS: [&EventDef; 3] = [
+    &catalogue::SERVER_UNREACHABLE,
+    &catalogue::VOLUME_OFFLINE,
+    &catalogue::AUDIT_GAP,
+];
+
+#[test]
+fn every_short_sequence_follows_the_specified_rule() {
+    let pairs = std::cell::RefCell::new([[0_u64; 2]; 3]);
+    Exhaustive::new("every sequence of up to 5 limiter steps", 1_000_000).check(
+        |source: &mut Source| {
+            let config = (source.u64_in(1..=2), source.u64_in(1..=3));
+            let steps = source.vec_of(0..=5, |source| {
+                (source.usize_in(0..=2), source.usize_in(0..=2))
+            });
+            (config, steps)
+        },
+        |((rate, burst), steps)| {
+            let config = LimitConfig::new(
+                u32::try_from(*rate).unwrap(),
+                u32::try_from(*burst).unwrap(),
+            )
+            .unwrap();
+            let mut limiter = RateLimiter::new(config);
+            let mut model = Model::new(*rate, *burst);
+            // Start one second in, so a step back stays on the clock.
+            let mut now = 1_000_000_000_u64;
+            let mut refused = [0_u64; Subsystem::COUNT];
+            for (which, step) in steps {
+                now = now.saturating_add_signed(SWEEP_STEPS[*step]);
+                let def = SWEEP_DEFINITIONS[*which];
+                let admitted = model.admit(def, now);
+                if !admitted {
+                    refused[def.subsystem().index()] += 1;
+                }
+                pairs.borrow_mut()[*which][usize::from(admitted)] += 1;
+                let expected = if admitted {
+                    Admission::Admitted
+                } else {
+                    Admission::Suppressed
+                };
+                assert_eq!(limiter.admit(def, now), expected, "{} at {now}", def.name());
+                assert_counts(&limiter, &refused);
+            }
+        },
+    );
+    // Each (event, outcome) pair the abstraction allows is reached; audit
+    // is never refused.
+    let pairs = pairs.into_inner();
+    eprintln!("(event, refused, admitted) counts: {pairs:?}");
+    for (which, [refused, admitted]) in pairs.iter().enumerate() {
+        assert!(*admitted > 0, "{which}: never admitted");
+        assert_eq!(*refused == 0, which == 2, "{which}: refusals {refused}");
+    }
 }

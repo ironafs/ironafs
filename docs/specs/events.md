@@ -188,9 +188,9 @@ Section 9 shows where each is kept and which test fails if it is broken.
    and then dropping optional fields, marking the truncation. If the event's identity and required
    fields alone do not fit, it returns `OverSizeLimit`, and the caller
    sends the catalogue's "over the size limit" event instead, through the
-   same encoder, naming a refused audit event by its sequence. A cap lower
-   than the sink's own is refused unless that event and an audit gap fit
-   it.
+   same encoder and delivered as the refused event was, naming a refused
+   audit event by its sequence. A cap lower than the sink's own is
+   refused unless every such replacement and an audit gap fit it.
 
 ## 4. Terms
 
@@ -228,7 +228,11 @@ Section 9 shows where each is kept and which test fails if it is broken.
    24 bytes, unique within its event), a kind (5.2), a data class (5.4),
    and whether it is required. A static text field also has its list of
    choices: 1 to 32 bytes of printable ASCII each; no other kind has
-   choices. An event has at most one server text field. `[OWN]`: the name
+   choices. An unsigned field has a maximum, `u64::MAX` unless the
+   catalogue sets a lower one; a larger value is refused
+   (`ValueNotAllowed`). `events.over_size`'s `event` takes at most
+   65,535, since an event id is 16 bits (O2, point 6). An event has at
+   most one server text field. `[OWN]`: the name
    limit keeps the journald field name of 5.8, point 4, within 5.8, point
    3; the choices bound every static value; one server text field keeps
    the size of a cut message growing with its length (5.10, point 2).
@@ -246,7 +250,7 @@ Section 9 shows where each is kept and which test fails if it is broken.
    |---|---|---|---|---|---|---|---|
    | diagnostic | 1 | `events.lost` | warning | operational | events | `reason` (static, public, yes), `count` (unsigned, public, yes) | all |
    | diagnostic | 2 | `events.suppressed` | notice | operational | events | `subsystem` (static, public, yes), `count` (unsigned, public, yes) | all |
-   | diagnostic | 3 | `events.over_size` | warning | operational | events | `stream` (static, public, yes), `event` (unsigned, public, yes), `sequence` (unsigned, public, yes; set only with `stream` `audit`, point 10) | all |
+   | diagnostic | 3 | `events.over_size` | warning | operational | events | `stream` (static, public, yes), `event` (unsigned at most 65,535, public, yes), `sequence` (unsigned, public, yes; set only with `stream` `audit`, and then only by the daemon, point 10) | all |
    | diagnostic | 100 | `server.unreachable` | error | admin | server | `server` (reference, reference, yes) | daemon |
    | diagnostic | 101 | `server.reachable` | notice | admin | server | `server` (reference, reference, yes) | daemon |
    | diagnostic | 200 | `volume.offline` | warning | operational | volume | `volume` (unsigned, identifier, yes), `message` (server text, server text, no) | daemon |
@@ -262,8 +266,12 @@ Section 9 shows where each is kept and which test fails if it is broken.
    dropped event, and for an audit event `sequence` names the audit
    sequence it was assigned, so two lost occurrences of one audit id are
    told apart. Its template is `event dropped: over the size limit
-   ({stream} event {event}, sequence {sequence})`; for a diagnostic event
-   the sequence shows `-` (5.4, point 6). `audit.gap`'s `kind` is one of
+   ({stream} event {event}, sequence {sequence})`, and for a diagnostic
+   event `event dropped: over the size limit ({stream} event {event})`
+   (point 10). Only the daemon assigns audit sequences (O9, point 1), so
+   only the daemon may name one: another role naming an audit event is
+   refused (`RoleNotAllowed`), and cannot raise a false audit-loss
+   notice. `audit.gap`'s `kind` is one of
    `known-loss`, `uncertain` and `possible-loss` (ADR 0004, O9, point 4).
    `known-loss` and `uncertain` carry the range `first` to `last`, with
    `first <= last`. `possible-loss` carries no range: it reports events
@@ -271,7 +279,9 @@ Section 9 shows where each is kept and which test fails if it is broken.
    whose number is unknown (O10, point 9). An absent range is the
    smallest representation O9, point 4, and O10, point 9, allow: no
    sentinel value that a reader could take for a sequence, and no second
-   event id. The message shows `-` for each end (5.4, point 6). The gap's
+   event id. Its message then says the count is unknown, as O10, point 9,
+   requires: `unsequenced audit events may be lost, count unknown:
+   {kind}` (point 10). The gap's
    other audit fields (O9, point 3) are the audit specification's. No
    entry is published yet, so none is frozen (O2, point 2). `[OWN]`
 
@@ -286,9 +296,14 @@ Section 9 shows where each is kept and which test fails if it is broken.
     choice every one is, and their values never decrease in the order
     listed. The listed fields are required, so fitting never drops one
     (5.10, point 3); `build` exempts them from the required check only
-    when the condition leaves them unset. `events.over_size` has the
-    condition `stream`, `diagnostic`, (`sequence`); `audit.gap` has
-    `kind`, `possible-loss`, (`first`, `last`). `[ADR 0004 O9.4: Firm]`,
+    when the condition leaves them unset. A condition also has a
+    template, which is the message when it leaves its fields unset and
+    names none of them, and the roles that may emit the event with its
+    fields set; `build` refuses any other role (`RoleNotAllowed`).
+    `events.over_size` has the condition `stream`, `diagnostic`,
+    (`sequence`), set only by the daemon; `audit.gap` has `kind`,
+    `possible-loss`, (`first`, `last`), set only by the daemon.
+    `[ADR 0004 O9.1, O9.4, O10.9: Firm, Working]`,
     `[ADR 0005 1.7: Working]`, `[OWN]` for the mechanism.
 
 ### 5.2 Field values and secret types
@@ -387,7 +402,8 @@ Section 9 shows where each is kept and which test fails if it is broken.
    `[ADR 0004 O5.4: Firm]`
 6. A field with no value (an optional one, or one a condition leaves
    unset, 5.1, point 10) is written nowhere, and the message shows `-` in
-   its place. `[OWN]`
+   its place where the template names it. A condition's own template
+   names none of the fields it leaves unset. `[OWN]`
 7. A direct write's fallback (5.5, point 2) omits every field of the
    class it cannot reach, under every policy and whether it is set: an
    identifier when the redaction policy is unreachable, a reference when
@@ -407,14 +423,19 @@ Section 9 shows where each is kept and which test fails if it is broken.
    (`Unreachable::References`), or both (`Unreachable::Both`). It is
    refused for an audit definition as `direct()` is. The fields of the
    class it cannot reach are omitted (5.4, point 7), and a required one
-   may be left unset. `[ADR 0004 O4.4: Working]`
+   may be left unset. A second declaration adds to the first and never
+   clears it: `Policy` then `References`, in either order, omits both.
+   `[ADR 0004 O4.4: Working]`
 3. `EventBuilder::with(name, value)` sets one field (5.2, point 4).
    `EventBuilder::build()` refuses a missing required field
    (`MissingField`), except one a direct write's fallback omits or one
    the definition's condition leaves unset; a set field the condition
-   leaves unset (`FieldNotAllowed`); and condition fields whose values
+   leaves unset (`FieldNotAllowed`); condition fields whose values
    decrease (`ReversedRange`), as an `audit.gap` with `first` above
-   `last` (5.1, point 10). An ordinary write, and a direct write with no
+   `last`; and condition fields set by a role the condition does not
+   allow (`RoleNotAllowed`) (5.1, point 10). `with` refuses an unsigned
+   value above its field's maximum (`ValueNotAllowed`, 5.1, point 4).
+   An ordinary write, and a direct write with no
    fallback, keeps every required-field check.
    `[ADR 0004 O4.4, O9.4: Working, Firm]`
 4. An event holds at most 8 values; the builder never allocates more.
@@ -578,27 +599,42 @@ Section 9 shows where each is kept and which test fails if it is broken.
    always holds them. `[ADR 0005 1.7: Working]`
 5. The result says whether it was truncated; the caller records it in
    `LossCounters` (5.6, point 6). For `OverSizeLimit`, the caller builds
-   `events.over_size` with `Event::over_size(dropped, role)`, where
-   `dropped` is `Dropped::Diagnostic { id }`, or `Dropped::Audit { id,
-   sequence }` with the audit sequence the caller assigned (the error
-   carries no sequence: the encoder never sees one). It sends that
-   through the same encoder, with the same cap, and records the loss.
-   `[ADR 0005 1.7: Working]`
+   `events.over_size` with `Event::over_size(dropped, role, delivery)`,
+   where `dropped` is `Dropped::Diagnostic { id }`, or `Dropped::Audit {
+   id, sequence }` with the audit sequence the caller assigned (the error
+   carries no sequence: the encoder never sees one; only the daemon may
+   name one, 5.1, point 8), and `delivery` is how the refused event was
+   being delivered, `Delivery::Ordinary` or `Delivery::Direct`, so a
+   direct write's replacement carries the direct flag (O4, point 2). It
+   sends that through the same encoder, with the same cap, and records
+   the loss. `[ADR 0005 1.7: Working]`, `[ADR 0004 O4.2: Working]`
 6. `with_cap` qualifies a cap before the encoder uses it: the encoder
    writes, whole, the largest records every sink must carry, at the
-   largest values their fields take: `events.over_size` naming an audit
-   event (id 65,535, sequence 2^64 - 1), `events.over_size` naming a
-   diagnostic event as a direct write, and `audit.gap` of each kind, with
-   the range `first` = `last` = 2^64 - 1 where the kind has one. If the
-   largest exceeds the cap, `with_cap` returns
-   `CapError::Unusable { needed }` and the sink is not to be used. So a
-   qualified encoder carries every replacement it can be asked for and a
-   one-range gap. Each encoder's own cap qualifies (5.8, point 6; 5.9,
-   point 7). With the catalogue's current entries, a qualified cap never
-   cuts server text or drops a field: the largest `volume.offline` is
-   smaller than the records above. Only a direct `server.unreachable` or
-   `server.reachable`, which write a reference twice, can exceed a
-   qualified cap. `[ADR 0005 1.7: Working]`, `[OWN]` for the mechanism.
+   largest values the builder accepts: `events.over_size` naming an
+   audit event (id 65,535, sequence 2^64 - 1) and naming a diagnostic
+   event (id 65,535), each delivered both ordinarily and directly, and
+   `audit.gap` of each kind, with the range `first` = `last` = 2^64 - 1
+   where the kind has one. If the largest exceeds the cap, `with_cap`
+   returns `CapError::Unusable { needed }` and the sink is not to be
+   used. So a qualified encoder carries every replacement the builder
+   can make and a one-range gap. Each encoder's own cap qualifies (5.8,
+   point 6; 5.9, point 7). The largest record is the direct one naming an
+   audit event; the least qualified caps are 434 bytes for journald with
+   the application name `ironafsd`, 275 octets for syslog with the host
+   `client1`, `ironafsd` and a 4-digit process id, and 378 octets with
+   the largest syslog header (10.5). A qualified cap promises only these
+   records. Any other event may be cut or refused at a cap near the
+   least qualified one: at 378 octets with the largest syslog header, a
+   direct `server.unreachable` (385 octets) and a direct
+   `server.reachable` (381) are refused, while the ordinary ones (376 and
+   372) fit; the largest `volume.offline` (a direct write revealing
+   identifiers, volume 2^64 - 1, more than 256 bytes of server text: 394
+   octets whole) is cut to 344, its derived value left out. At 275
+   octets with the usual syslog header, the direct `server.unreachable`
+   (282) and `server.reachable` (278) are refused. At journald's least
+   qualified cap no catalogue event is refused, but that `volume.offline`
+   (450 bytes whole) is cut. `[ADR 0005 1.7: Working]`, `[OWN]` for the
+   mechanism.
 
 ## 6. Arithmetic
 
@@ -615,10 +651,13 @@ Section 9 shows where each is kept and which test fails if it is broken.
 
 ## 7. Errors and failure
 
-1. `EventError`: `RoleNotAllowed`, `DirectAudit`, `UnknownField`,
-   `KindMismatch`, `DuplicateField`, `ValueNotAllowed`, `MissingField`,
-   `FieldNotAllowed`, `ReversedRange`, each naming the event
-   and, where it applies, the field. No error carries a field's value.
+1. `EventError`: `RoleNotAllowed` (from `Event::builder`, or from
+   `build` for a condition's fields, 5.1, point 10), `DirectAudit`,
+   `UnknownField`, `KindMismatch`, `DuplicateField`, `ValueNotAllowed`
+   (a static value outside its choices, or an unsigned value above its
+   field's maximum), `MissingField`, `FieldNotAllowed`, `ReversedRange`,
+   each naming the event and, where it applies, the field. No error
+   carries a field's value.
 2. `EncodeError::OverSizeLimit { stream, id }`.
 3. `OriginError`: an application name that is empty, longer than 48
    bytes, or not printable US-ASCII.
@@ -657,6 +696,17 @@ Section 9 shows where each is kept and which test fails if it is broken.
    gap with a false range: an audit replacement names its sequence (5.1,
    point 8), and a reversed or misplaced range is refused (5.1, point
    10).
+10. **A component other than the daemon reports an audit sequence as
+    lost**, so an operator treats a real audit record as missing: only
+    the daemon may name an audit event in `events.over_size` (5.1, point
+    8).
+11. **A direct writer declares one unreachable service, then the
+    other**, and the second declaration clears the first, so an
+    identifier is written under a revealing policy it cannot reach:
+    declarations add (5.5, point 2).
+12. **A direct write's replacement loses the direct flag**, so the
+    record of where it came from is wrong: the replacement takes the
+    refused event's delivery (5.10, point 5).
 
 ## 9. How the invariants are kept
 
@@ -665,20 +715,22 @@ Section 9 shows where each is kept and which test fails if it is broken.
 | O1.2: every field has a data class | `FieldSpec::class` is not optional; 5.4, point 2 | `catalogue::tests::every_field_has_an_allowed_class` |
 | O2.6: ids 16-bit, versions 8-bit, catalogue version | `EventDef` field types; 5.1 | `catalogue::tests::ids_are_unique_per_stream` |
 | O3.2, O9.2: role check, audit only from the daemon | 5.5, point 1; 5.1, point 6 | `event::tests::builder_refuses_a_role_the_definition_does_not_list`, `catalogue::tests::audit_events_come_only_from_the_daemon` |
-| O3.3, O7.3: refused records counted, in the part this crate holds: every limiter refusal is counted, and `LossCounters` counts what callers record. Builder refusals are errors returned to the caller, not events lost; recording encoder outcomes and delivering the drained summaries are the callers' (O3, O7; issue #94, part (d)) | 5.6, points 3, 5 and 6 | `limit::tests::suppressed_events_are_counted`, `limit::tests::loss_counters_record_and_take`, `it::limit::admissions_follow_the_specified_rule_and_every_refusal_is_counted` (its oracle is 5.6, point 3, written again in the test) |
+| O3.3, O7.3: refused records counted, in the part this crate holds: every limiter refusal is counted, and `LossCounters` counts what callers record. Builder refusals are errors returned to the caller, not events lost; recording encoder outcomes and delivering the drained summaries are the callers' (O3, O7; issue #94, part (d)) | 5.6, points 3, 5 and 6 | `limit::tests::suppressed_events_are_counted`, `limit::tests::loss_counters_record_and_take`, `it::limit::admissions_follow_the_specified_rule_and_every_refusal_is_counted` and `it::limit::every_short_sequence_follows_the_specified_rule` (their oracle is 5.6, point 3, written again in the test; decisions and counts compared after every operation; the second an exhaustive sweep, 10.5, point 3) |
 | O1.3: events only from the catalogue | 5.1, point 9; 5.2, point 3 | the `compile_fail` doc-test on `EventDef`; `event::tests::with_refuses_a_static_value_outside_the_fields_choices` |
 | O5.2: no value in `Debug` | 5.5, point 5 | `event::tests::debug_shows_no_field_value` |
 | O5.3 in syslog: server text cannot imitate IronAFS's pairs | 5.9, point 6 | `it::syslog::server_text_cannot_imitate_the_key_value_suffix`, `it::syslog::every_encoding_is_printable_ascii_within_its_cap` |
 | O4.5: a direct write is never audit | 5.5, point 2 | `event::tests::direct_audit_is_refused`, `event::tests::direct_fallback_of_audit_is_refused` |
-| O4.4: a direct writer that cannot reach the policy or the reference service omits the affected fields; ordinary writes keep every required-field check | 5.4, point 7; 5.5, points 2 and 3 | `event::tests::a_fallback_direct_write_may_leave_an_unreachable_field_unset`, `event::tests::ordinary_and_plain_direct_writes_still_require_every_required_field`, `event::tests::a_fallback_omits_only_the_class_it_cannot_reach`, `it::redaction::a_fallback_direct_write_omits_the_unreachable_reference_from_both_encodings`, `it::redaction::a_fallback_without_the_policy_omits_identifiers_under_every_policy` |
+| O4.4: a direct writer that cannot reach the policy or the reference service omits the affected fields; ordinary writes keep every required-field check | 5.4, point 7; 5.5, points 2 and 3 | `event::tests::a_fallback_direct_write_may_leave_an_unreachable_field_unset`, `event::tests::ordinary_and_plain_direct_writes_still_require_every_required_field`, `event::tests::a_fallback_omits_only_the_class_it_cannot_reach`, `event::tests::a_second_fallback_declaration_adds_to_the_first`, `it::redaction::a_second_fallback_declaration_keeps_identifiers_out_of_both_encodings`, `it::redaction::a_fallback_direct_write_omits_the_unreachable_reference_from_both_encodings`, `it::redaction::a_fallback_without_the_policy_omits_identifiers_under_every_policy` |
 | O9.4: a gap's range is in order where sequences were assigned, and absent for unsequenced possible loss | 5.1, points 8 and 10; 5.5, point 3 | `event::tests::audit_gap_refuses_a_reversed_range`, `event::tests::a_possible_loss_gap_refuses_a_range`, `event::tests::a_sequenced_gap_requires_both_ends`, `catalogue::tests::every_condition_names_a_choice_and_required_unsigned_fields`, `it::journald::a_possible_loss_gap_writes_no_range`, `it::syslog::a_possible_loss_gap_writes_no_range` |
 | O5.1: no secret type as a field; marker | 5.2 | the two `compile_fail` doc-tests on `FieldSource`; `it::redaction::formatting_a_secret_prints_the_marker` |
-| O5.2, O5.3, O6.1: no byte of server text reaches a payload, a message or `Debug`, in any form, under either policy, in either stream | 5.3 | `field::tests::server_text_renders_only_its_length`, `it::server_text::no_printable_run_of_server_text_reaches_any_output`, `it::server_text::the_outputs_depend_on_server_text_only_through_its_length`, `it::server_text::credential_and_path_text_reaches_no_output` and `it::server_text::a_newline_in_server_text_cannot_add_a_journal_field` (each shown failing on a planted pass-through that escapes the arrived bytes); `it::server_text::a_planted_pass_through_is_found` |
+| O5.2, O5.3, O6.1: no byte of server text reaches a payload, a message or `Debug`, in any form, under either policy, in either stream | 5.3 | `field::tests::server_text_renders_only_its_length`, `it::server_text::no_printable_run_of_server_text_reaches_any_output`, `it::server_text::the_outputs_depend_on_server_text_only_through_its_length`, `it::server_text::credential_and_path_text_reaches_no_output` and `it::server_text::a_newline_in_server_text_cannot_add_a_journal_field` (each shown failing on a planted pass-through that escapes the arrived bytes); `it::server_text::a_planted_pass_through_is_found`; `it::server_text::text_holding_ironafs_own_words_is_not_taken_for_a_leak` (a run that IronAFS's own output for text of the same length holds is not evidence) |
 | O5.4, O6.1: no policy changes server text's derived value; identifiers omitted | 5.4 | `redaction::tests::*`, `it::redaction::routine_logs_omit_identifiers_from_both_encodings`, `it::redaction::both_policies_yield_the_same_derived_value` |
 | O7.2: per-subsystem limit | 5.6 | `limit::tests::subsystems_have_separate_buckets`, `it::limit::a_flood_admits_the_burst_and_counts_the_rest` |
 | ADR 0005 1.7: caps, marking, over-size | 5.10 | `it::fit::*`, `journald::tests::optional_fields_are_dropped_when_cutting_text_is_not_enough`, `syslog::tests::server_text_is_left_out_whole_to_fit_and_marked`, `it::syslog::the_largest_over_size_event_fits_the_fallback_cap`, `it::syslog::the_largest_one_range_gap_fits_the_fallback_cap`, the cap properties in `it::journald` and `it::syslog` |
-| ADR 0005 1.7: the replacement names each lost audit occurrence | 5.1, points 8 and 10; 5.10, point 5 | `it::fit::each_audit_replacement_names_its_sequence`, `event::tests::over_size_of_an_audit_event_requires_its_sequence`, `event::tests::over_size_of_a_diagnostic_event_refuses_a_sequence` |
-| ADR 0005 1.7: the replacement and a one-range gap fit each sink used | 5.10, point 6 | `it::fit::a_cap_is_qualified_against_the_largest_loss_records`, `it::fit::the_replacement_fits_wherever_the_original_was_refused` (the original and its replacement through one encoder and cap), the `OverSizeLimit` branches of the cap properties in `it::journald` and `it::syslog` |
+| ADR 0005 1.7, O9.1: the replacement names each lost audit occurrence, and only the daemon names one | 5.1, points 8 and 10; 5.10, point 5 | `it::fit::each_audit_replacement_names_its_sequence`, `event::tests::only_the_daemon_names_a_lost_audit_sequence`, `event::tests::with_refuses_an_event_id_above_16_bits`, `event::tests::over_size_of_an_audit_event_requires_its_sequence`, `event::tests::over_size_of_a_diagnostic_event_refuses_a_sequence` |
+| ADR 0005 1.7: every replacement and a one-range gap fit each sink used | 5.10, point 6 | `it::fit::a_cap_is_qualified_against_the_largest_loss_records`, `it::fit::the_largest_accepted_loss_record_fits_the_least_qualified_cap`, `it::fit::the_replacement_fits_wherever_the_original_was_refused` (the original and its replacement through one encoder and cap), `it::fit::a_qualified_cap_promises_only_the_loss_records`, the `OverSizeLimit` branches of the cap properties in `it::journald` and `it::syslog` |
+| O4.2: a direct write's replacement carries the direct flag | 5.10, point 5 | `event::tests::over_size_carries_the_delivery_of_the_refused_event`, `it::fit::the_replacement_fits_wherever_the_original_was_refused` (`IRONAFS_DIRECT=1` and `direct=1`), the `OverSizeLimit` branches of the cap properties |
+| O10.9: a possible-loss gap says its count is unknown | 5.1, points 8 and 10 | `event::tests::the_message_template_follows_the_condition`, `catalogue::tests::a_condition_template_names_only_fields_it_leaves_set`, `it::journald::a_possible_loss_gap_writes_no_range`, `it::syslog::a_possible_loss_gap_writes_no_range` |
 
 ## 10. Tests
 
@@ -709,9 +761,11 @@ There is no decoder in the product. The tests carry a small journald
 reader (`tests/it/support.rs`) and check, over generated events: the
 encoding parses as 5.8, point 1, describes; every name meets 5.8, point
 3; every value is printable ASCII; the output is within the cap; a
-truncated output is marked; a cap is refused only when it is below the
-qualifying size; and a refused event's replacement is encoded by the
-same encoder. The generator follows 5.1, point 10.
+truncated output is marked; which fields are written follows from the
+fields the generator set, the data classes and the policy, not from
+another encoding; a cap is refused only when it is below the qualifying
+size; and a refused event's replacement, delivered as the event was, is
+encoded by the same encoder. The generator follows 5.1, points 4 and 10.
 
 ### 10.3 Reject corpus
 
@@ -730,12 +784,23 @@ property tests over arbitrary bytes cover it.
    sequence 2^64 - 1) and the largest one-range `audit.gap` (kind
    `known-loss`, the longest kind with a range) with the largest syslog
    header (64-byte host name, 48-byte application name, 10-digit process
-   id) encode within 480 octets: 369 octets (a 150-octet header, 127
-   octets of pairs, and the 85-octet message with ` msg="` and its
-   closing quote) and 356 octets (152, 128 and 69 plus 7), counted by
-   hand from 5.9 and asserted exactly.
+   id) encode within 480 octets: 378 octets for the replacement as a
+   direct write, the largest (a 150-octet header, 136 octets of pairs
+   with ` direct=1`, and the 85-octet message with ` msg="` and its
+   closing quote), and 356 octets for the gap (152, 128 and 69 plus 7),
+   counted by hand from 5.9 and asserted exactly. 378 octets is then the
+   least qualified cap with that header.
 2. A flood of 10,000 events from one subsystem at one instant admits the
    burst, and the suppressed count equals the rest exactly.
+3. The rate limiter against a model of 5.6, points 3 and 4, written in
+   the test (testing.md 5.2.2, M1, M3 and M4): every decision and every
+   subsystem's suppressed count is compared after every operation, over
+   random sequences, and over every sequence of up to 5 steps of a finite
+   abstraction (rates 1 and 2, bursts 1 to 3, two subsystems and audit,
+   time steps of 0 and of plus or minus half a second): 398,580
+   sequences, within the sweep's bound of 1,000,000. The sweep prints
+   the count of each (event, outcome) pair and fails if one the
+   abstraction allows is never reached.
 
 ### 10.6 Gaps
 

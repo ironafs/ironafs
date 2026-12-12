@@ -165,3 +165,42 @@ fn audit_fields_are_written_under_the_routine_policy() {
     assert_eq!(field(&fields, "IRONAFS_F_FIRST"), Some(&b"5"[..]));
     assert_eq!(field(&fields, "IRONAFS_F_LAST"), Some(&b"9"[..]));
 }
+
+#[test]
+fn a_second_fallback_declaration_keeps_identifiers_out_of_both_encodings() {
+    for (first, second) in [
+        (Unreachable::Policy, Unreachable::References),
+        (Unreachable::References, Unreachable::Policy),
+    ] {
+        let event = Event::builder(&catalogue::VOLUME_OFFLINE, Role::Daemon)
+            .unwrap()
+            .direct_fallback(first)
+            .unwrap()
+            .direct_fallback(second)
+            .unwrap()
+            .with("volume", 1_234_u64)
+            .unwrap()
+            .build()
+            .unwrap();
+        let journald = journald_encoder(Policy::RevealIdentifiers)
+            .encode(&event)
+            .unwrap();
+        let fields = parse_journald(journald.bytes()).unwrap();
+        assert_eq!(
+            field(&fields, "IRONAFS_F_VOLUME"),
+            None,
+            "{first:?} {second:?}"
+        );
+        assert_eq!(
+            field(&fields, "MESSAGE"),
+            Some(&b"volume [omitted] offline: -"[..])
+        );
+        let syslog = syslog_encoder(Policy::RevealIdentifiers)
+            .encode(&event)
+            .unwrap();
+        assert!(
+            !syslog.bytes().windows(4).any(|window| window == b"1234"),
+            "{first:?} {second:?}"
+        );
+    }
+}

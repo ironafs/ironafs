@@ -11,7 +11,7 @@ use core::error::Error;
 use core::fmt;
 
 use crate::catalogue::{self, Role, Stream};
-use crate::event::{Dropped, Event, EventError};
+use crate::event::{Delivery, Dropped, Event, EventError};
 use crate::field::Value;
 use crate::redaction::Policy;
 use crate::render::{Limits, truncated};
@@ -125,10 +125,10 @@ pub(crate) fn qualify(cap: usize, write: &WholeWriter<'_>) -> Result<(), CapErro
 }
 
 /// The records every sink must carry, at the largest values their fields
-/// take: the replacement of a refused audit event and of a refused direct
-/// diagnostic event, and an `audit.gap` of each kind, with one range where
-/// the kind has one (ADR 0005, point 1.7).
-fn mandatory_records() -> [Result<Event, EventError>; 5] {
+/// take: the replacement of a refused event for each stream, each
+/// delivered through the daemon and directly, and an `audit.gap` of each
+/// kind, with one range where the kind has one (ADR 0005, point 1.7).
+fn mandatory_records() -> [Result<Event, EventError>; 7] {
     let gap = |kind: &'static str| {
         Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)?
             .with("first", u64::MAX)?
@@ -136,21 +136,16 @@ fn mandatory_records() -> [Result<Event, EventError>; 5] {
             .with("kind", kind)?
             .build()
     };
+    let audit = Dropped::Audit {
+        id: u16::MAX,
+        sequence: u64::MAX,
+    };
+    let diagnostic = Dropped::Diagnostic { id: u16::MAX };
     [
-        Event::over_size(
-            Dropped::Audit {
-                id: u16::MAX,
-                sequence: u64::MAX,
-            },
-            Role::Daemon,
-        ),
-        Event::builder(&catalogue::EVENTS_OVER_SIZE, Role::Daemon).and_then(|builder| {
-            builder
-                .direct()?
-                .with("stream", Stream::Diagnostic.name())?
-                .with("event", u16::MAX)?
-                .build()
-        }),
+        Event::over_size(audit, Role::Daemon, Delivery::Ordinary),
+        Event::over_size(audit, Role::Daemon, Delivery::Direct),
+        Event::over_size(diagnostic, Role::Daemon, Delivery::Ordinary),
+        Event::over_size(diagnostic, Role::Daemon, Delivery::Direct),
         gap("known-loss"),
         gap("uncertain"),
         Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)

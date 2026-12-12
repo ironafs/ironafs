@@ -9,7 +9,7 @@
 use core::error::Error;
 use core::fmt;
 
-use crate::catalogue::{self, DataClass, EventDef, MAX_FIELDS, Role, Stream};
+use crate::catalogue::{self, Condition, DataClass, EventDef, MAX_FIELDS, Role, Stream};
 use crate::field::{FieldSource, Value};
 
 #[cfg(test)]
@@ -51,7 +51,7 @@ pub enum EventError {
         field: &'static str,
     },
     /// A static text value that is not one of the field's catalogue
-    /// choices.
+    /// choices, or an unsigned value above its field's maximum.
     ValueNotAllowed {
         /// The event's name.
         event: &'static str,
@@ -102,7 +102,7 @@ impl fmt::Display for EventError {
             Self::ValueNotAllowed { event, field } => {
                 write!(
                     formatter,
-                    "field {field} of event {event} has no such choice"
+                    "field {field} of event {event} does not take that value"
                 )
             }
             Self::MissingField { event, field } => {
@@ -145,6 +145,16 @@ pub enum Dropped {
     },
 }
 
+/// How a replacement is delivered: as the refused event was, so a direct
+/// write's replacement carries the direct flag too (ADR 0004, O4, point 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// Through the daemon.
+    Ordinary,
+    /// Written to the operating system's log by the component itself.
+    Direct,
+}
+
 /// What a direct writer cannot reach, and so omits (ADR 0004, O4, point
 /// 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +165,18 @@ pub enum Unreachable {
     References,
     /// Both: every identifier and every reference is omitted.
     Both,
+}
+
+impl Unreachable {
+    /// What is unreachable after both declarations: a later declaration
+    /// adds to an earlier one and never clears it.
+    const fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Policy, Self::Policy) => Self::Policy,
+            (Self::References, Self::References) => Self::References,
+            _ => Self::Both,
+        }
+    }
 }
 
 /// An event under construction: a definition, the role emitting it, and
@@ -181,6 +203,7 @@ impl fmt::Debug for EventBuilder {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Event {
     def: &'static EventDef,
+    role: Role,
     direct: bool,
     fallback: Option<Unreachable>,
     values: [Option<Value>; MAX_FIELDS],
@@ -241,6 +264,7 @@ impl Event {
         Ok(EventBuilder {
             event: Self {
                 def,
+                role,
                 direct: false,
                 fallback: None,
                 values: Default::default(),
@@ -252,22 +276,32 @@ impl Event {
     /// event an encoder refused with
     /// [`EncodeError::OverSizeLimit`](crate::EncodeError::OverSizeLimit)
     /// (ADR 0005, point 1.7). The caller names a refused audit event with
-    /// the sequence it assigned.
+    /// the sequence it assigned, and delivers the replacement as it was
+    /// delivering the refused event.
     ///
     /// ```
-    /// use ironafs_events::{Dropped, Event, Role};
+    /// use ironafs_events::{Delivery, Dropped, Event, Role};
     ///
-    /// let replacement = Event::over_size(Dropped::Audit { id: 1, sequence: 42 }, Role::Daemon)?;
+    /// let replacement = Event::over_size(
+    ///     Dropped::Audit { id: 1, sequence: 42 },
+    ///     Role::Daemon,
+    ///     Delivery::Ordinary,
+    /// )?;
     /// assert_eq!(replacement.def().name(), "events.over_size");
+    /// assert!(!replacement.is_direct());
     /// # Ok::<(), ironafs_events::EventError>(())
     /// ```
     ///
     /// # Errors
     ///
-    /// None for any role: every role may emit it. The result type is the
-    /// builder's.
-    pub fn over_size(dropped: Dropped, role: Role) -> Result<Self, EventError> {
-        let builder = Self::builder(&catalogue::EVENTS_OVER_SIZE, role)?;
+    /// [`EventError::RoleNotAllowed`] for an audit event named by any role
+    /// but the daemon, which alone assigns audit sequences. Every role may
+    /// name a diagnostic event.
+    pub fn over_size(dropped: Dropped, role: Role, delivery: Delivery) -> Result<Self, EventError> {
+        let mut builder = Self::builder(&catalogue::EVENTS_OVER_SIZE, role)?;
+        if delivery == Delivery::Direct {
+            builder = builder.direct()?;
+        }
         match dropped {
             Dropped::Diagnostic { id } => builder
                 .with("stream", Stream::Diagnostic.name())?
@@ -290,6 +324,24 @@ impl Event {
     #[must_use]
     pub fn is_direct(&self) -> bool {
         self.direct
+    }
+
+    /// The message template: the definition's, or its condition's when the
+    /// condition leaves its fields unset (`docs/specs/events.md` §5.1,
+    /// point 10).
+    pub(crate) fn template(&self) -> &'static str {
+        match self.unset_condition() {
+            Some(condition) => condition.unset_template,
+            None => self.def.template,
+        }
+    }
+
+    /// The definition's condition, if the selector's value leaves its
+    /// fields unset.
+    fn unset_condition(&self) -> Option<Condition> {
+        self.def.condition.filter(|condition| {
+            self.value_of(condition.selector) == Some(&Value::Static(condition.unset_with))
+        })
     }
 
     /// The value of the field at `index` in the definition, if set.
@@ -357,9 +409,15 @@ impl EventBuilder {
     ///
     /// [`EventError::DirectAudit`] for an audit event, as
     /// [`direct`](Self::direct).
+    ///
+    /// A second declaration adds to the first: `Policy` then `References`
+    /// omits both classes.
     pub fn direct_fallback(self, unreachable: Unreachable) -> Result<Self, EventError> {
         let mut builder = self.direct()?;
-        builder.event.fallback = Some(unreachable);
+        builder.event.fallback = Some(match builder.event.fallback {
+            Some(earlier) => earlier.and(unreachable),
+            None => unreachable,
+        });
         Ok(builder)
     }
 
@@ -368,7 +426,9 @@ impl EventBuilder {
     /// # Errors
     ///
     /// [`EventError::UnknownField`], [`EventError::KindMismatch`],
-    /// [`EventError::ValueNotAllowed`] or [`EventError::DuplicateField`].
+    /// [`EventError::ValueNotAllowed`] (a static value outside the
+    /// field's choices, or an unsigned one above its maximum) or
+    /// [`EventError::DuplicateField`].
     pub fn with(mut self, name: &str, value: impl FieldSource) -> Result<Self, EventError> {
         let def = self.event.def;
         let (spec, slot) = def
@@ -378,6 +438,14 @@ impl EventBuilder {
         let mut value = value.into_value();
         if value.kind() != spec.kind {
             return Err(EventError::KindMismatch {
+                event: def.name,
+                field: spec.name,
+            });
+        }
+        if let Value::Unsigned(number) = value
+            && number > spec.max
+        {
+            return Err(EventError::ValueNotAllowed {
                 event: def.name,
                 field: spec.name,
             });
@@ -409,13 +477,13 @@ impl EventBuilder {
     /// a direct write's fallback omits it or the definition's condition
     /// leaves it unset; [`EventError::FieldNotAllowed`] if that condition
     /// leaves a set field unset; [`EventError::ReversedRange`] if the
-    /// condition's values decrease (`docs/specs/events.md` §5.1, point 10).
+    /// condition's values decrease; [`EventError::RoleNotAllowed`] if the
+    /// condition's fields are set and the condition does not let this role
+    /// set them (`docs/specs/events.md` §5.1, point 10).
     pub fn build(self) -> Result<Event, EventError> {
         let event = self.event;
         let def = event.def;
-        let unset = def.condition.filter(|condition| {
-            event.value_of(condition.selector) == Some(&Value::Static(condition.unset_with))
-        });
+        let unset = event.unset_condition();
         for (index, spec) in def.fields.iter().enumerate() {
             let value = event.value(index);
             if unset.is_some_and(|condition| condition.fields.contains(&spec.name)) {
@@ -435,6 +503,12 @@ impl EventBuilder {
         if let Some(condition) = def.condition
             && unset.is_none()
         {
+            if !condition.set_by.contains(event.role) {
+                return Err(EventError::RoleNotAllowed {
+                    event: def.name,
+                    role: event.role,
+                });
+            }
             let mut previous = 0_u64;
             for name in condition.fields {
                 if let Some(Value::Unsigned(number)) = event.value_of(name) {

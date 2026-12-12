@@ -47,7 +47,7 @@ pub use catalogue::{
     Audience, CATALOGUE_VERSION, DataClass, EventDef, FieldKind, FieldSpec, Role, Roles, Severity,
     Stream, Subsystem,
 };
-pub use event::{Dropped, Event, EventBuilder, EventError, Unreachable};
+pub use event::{Delivery, Dropped, Event, EventBuilder, EventError, Unreachable};
 pub use field::{
     FieldSource, REDACTION_MARKER, Reference, SERVER_TEXT_MAX, ServerText, TRUNCATION_MARKER,
     write_redacted,

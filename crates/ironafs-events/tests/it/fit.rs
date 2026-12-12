@@ -10,8 +10,8 @@
 use ironafs_events::journald::JournaldEncoder;
 use ironafs_events::syslog::{APP_NAME_MAX, AppName, HOSTNAME_MAX, Origin, SyslogEncoder};
 use ironafs_events::{
-    CapError, Dropped, EncodeError, Encoded, Event, Policy, Reference, Role, SERVER_TEXT_MAX,
-    ServerText, Stream, TRUNCATION_MARKER, catalogue,
+    CapError, Delivery, Dropped, EncodeError, Encoded, Event, Policy, Reference, Role,
+    SERVER_TEXT_MAX, ServerText, Stream, TRUNCATION_MARKER, catalogue,
 };
 
 use crate::support::{field, journald_encoder, parse_journald, syslog_encoder};
@@ -45,7 +45,9 @@ fn direct_server_unreachable() -> Event {
 }
 
 /// The records section 5.10, point 6, names, built here from the
-/// specification and not from the crate's own list.
+/// specification and not from the crate's own list: a replacement for
+/// each stream, delivered both ways, at the largest id and sequence the
+/// builder accepts, and a gap of each kind.
 fn loss_records() -> Vec<Event> {
     let gap = |kind| {
         Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
@@ -59,25 +61,19 @@ fn loss_records() -> Vec<Event> {
             .build()
             .unwrap()
     };
-    vec![
-        Event::over_size(
+    let mut records = Vec::new();
+    for delivery in [Delivery::Ordinary, Delivery::Direct] {
+        for dropped in [
             Dropped::Audit {
                 id: u16::MAX,
                 sequence: u64::MAX,
             },
-            Role::Daemon,
-        )
-        .unwrap(),
-        Event::builder(&catalogue::EVENTS_OVER_SIZE, Role::Cli)
-            .unwrap()
-            .direct()
-            .unwrap()
-            .with("stream", "diagnostic")
-            .unwrap()
-            .with("event", u16::MAX)
-            .unwrap()
-            .build()
-            .unwrap(),
+            Dropped::Diagnostic { id: u16::MAX },
+        ] {
+            records.push(Event::over_size(dropped, Role::Daemon, delivery).unwrap());
+        }
+    }
+    records.extend([
         gap("known-loss"),
         gap("uncertain"),
         Event::builder(&catalogue::AUDIT_GAP, Role::Daemon)
@@ -86,7 +82,17 @@ fn loss_records() -> Vec<Event> {
             .unwrap()
             .build()
             .unwrap(),
-    ]
+    ]);
+    records
+}
+
+/// The origin with the largest header section 5.9 allows.
+fn largest_origin() -> Origin {
+    Origin::new(
+        &"h".repeat(HOSTNAME_MAX),
+        AppName::new(&"a".repeat(APP_NAME_MAX)).unwrap(),
+        Some(u32::MAX),
+    )
 }
 
 /// One sink's encoder at its full cap, as a cap-taking constructor and an
@@ -98,15 +104,10 @@ enum Sink {
 
 impl Sink {
     fn all() -> [Self; 3] {
-        let largest = Origin::new(
-            &"h".repeat(HOSTNAME_MAX),
-            AppName::new(&"a".repeat(APP_NAME_MAX)).unwrap(),
-            Some(u32::MAX),
-        );
         [
             Self::Journald(journald_encoder(Policy::Routine)),
             Self::Syslog(syslog_encoder(Policy::Routine)),
-            Self::Syslog(SyslogEncoder::new(largest, Policy::Routine)),
+            Self::Syslog(SyslogEncoder::new(largest_origin(), Policy::Routine)),
         ]
     }
 
@@ -153,33 +154,129 @@ fn the_replacement_fits_wherever_the_original_was_refused() {
             panic!("a zero cap was qualified");
         };
         // The original and its replacement go through the same encoder,
-        // with the same cap.
+        // with the same cap, and the replacement is delivered as the
+        // original was: directly. At its least qualified cap journald
+        // carries every catalogue event, so only the syslog sinks refuse
+        // the original; the direct replacement is checked on every sink.
         let sink = sink.with_cap(needed).unwrap();
-        let refused = sink.encode(&direct_server_unreachable()).unwrap_err();
-        assert_eq!(
-            refused,
-            EncodeError::OverSizeLimit {
-                stream: Stream::Diagnostic,
-                id: 100
-            }
-        );
-        let EncodeError::OverSizeLimit { id, .. } = refused;
-        let replacement = Event::over_size(Dropped::Diagnostic { id }, Role::Daemon).unwrap();
+        let original = sink.encode(&direct_server_unreachable());
+        match sink {
+            Sink::Journald(_) => assert!(original.is_ok(), "{original:?}"),
+            Sink::Syslog(_) => assert_eq!(
+                original,
+                Err(EncodeError::OverSizeLimit {
+                    stream: Stream::Diagnostic,
+                    id: 100
+                })
+            ),
+        }
+        let replacement = Event::over_size(
+            Dropped::Diagnostic { id: 100 },
+            Role::Daemon,
+            Delivery::Direct,
+        )
+        .unwrap();
         let encoded = sink.encode(&replacement).unwrap();
         let text = String::from_utf8(encoded.bytes().to_vec()).unwrap();
         assert!(
-            text.contains("event dropped: over the size limit (diagnostic event 100, sequence -)"),
+            text.contains("event dropped: over the size limit (diagnostic event 100)"),
             "{text}"
         );
+        match sink {
+            Sink::Journald(_) => assert!(text.contains("\nIRONAFS_DIRECT=1\n"), "{text}"),
+            Sink::Syslog(_) => assert!(text.contains(" audience=operational direct=1 "), "{text}"),
+        }
         assert!(!encoded.truncated());
     }
 }
 
 #[test]
+fn the_largest_accepted_loss_record_fits_the_least_qualified_cap() {
+    let largest = Event::over_size(
+        Dropped::Audit {
+            id: u16::MAX,
+            sequence: u64::MAX,
+        },
+        Role::Daemon,
+        Delivery::Direct,
+    )
+    .unwrap();
+    for sink in Sink::all() {
+        let Err(CapError::Unusable { needed }) = sink.with_cap(0) else {
+            panic!("a zero cap was qualified");
+        };
+        let encoded = sink.with_cap(needed).unwrap().encode(&largest).unwrap();
+        assert_eq!(encoded.bytes().len(), needed);
+    }
+    // The largest syslog origin: 150 header octets, 136 of pairs and 92 of
+    // message (section 10.5).
+    let Err(CapError::Unusable { needed }) = Sink::all()[2].with_cap(0) else {
+        panic!("a zero cap was qualified");
+    };
+    assert_eq!(needed, 378);
+}
+
+/// What a qualified cap promises is only the loss records (section 5.10,
+/// point 6). At the least qualified cap of the largest syslog origin, 378
+/// octets: a direct `server.unreachable` (385) is refused; the ordinary one
+/// (376) fits; and the largest `volume.offline` (a direct write revealing
+/// identifiers, volume 2^64 - 1, more than 256 bytes of server text: 394
+/// whole) is cut to 344, its derived value left out.
+#[test]
+fn a_qualified_cap_promises_only_the_loss_records() {
+    let sink = SyslogEncoder::new(largest_origin(), Policy::Routine)
+        .with_cap(378)
+        .unwrap();
+    assert_eq!(
+        sink.encode(&direct_server_unreachable()),
+        Err(EncodeError::OverSizeLimit {
+            stream: Stream::Diagnostic,
+            id: 100
+        })
+    );
+    let ordinary = Event::builder(&catalogue::SERVER_UNREACHABLE, Role::Daemon)
+        .unwrap()
+        .with("server", Reference::from_bytes([0xee; 32]))
+        .unwrap()
+        .build()
+        .unwrap();
+    assert_eq!(sink.encode(&ordinary).unwrap().bytes().len(), 376);
+    let volume = Event::builder(&catalogue::VOLUME_OFFLINE, Role::Daemon)
+        .unwrap()
+        .direct()
+        .unwrap()
+        .with("volume", u64::MAX)
+        .unwrap()
+        .with(
+            "message",
+            ServerText::from_wire(&[b'x'; SERVER_TEXT_MAX + 1]),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    let revealing = SyslogEncoder::new(largest_origin(), Policy::RevealIdentifiers);
+    let whole = revealing.encode(&volume).unwrap();
+    assert_eq!(whole.bytes().len(), 394);
+    let cut = revealing.with_cap(378).unwrap().encode(&volume).unwrap();
+    assert_eq!(cut.bytes().len(), 344);
+    assert!(cut.truncated());
+    let text = String::from_utf8(cut.into_bytes()).unwrap();
+    assert!(!text.contains("[server text"), "{text}");
+    assert!(
+        text.contains(&format!(" f_message=\"{TRUNCATION_MARKER}\" ")),
+        "{text}"
+    );
+}
+
+#[test]
 fn each_audit_replacement_names_its_sequence() {
     for sequence in [41_u64, 42] {
-        let replacement =
-            Event::over_size(Dropped::Audit { id: 7, sequence }, Role::Daemon).unwrap();
+        let replacement = Event::over_size(
+            Dropped::Audit { id: 7, sequence },
+            Role::Daemon,
+            Delivery::Ordinary,
+        )
+        .unwrap();
         let message =
             format!("event dropped: over the size limit (audit event 7, sequence {sequence})");
 
