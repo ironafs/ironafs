@@ -1021,3 +1021,241 @@ verification of the split workflows, and the criterion 5 exercise remain
 open. Design r3a §§6–8 specify the latter three gates.
 
 Written by codex:gpt-6.2-sol for the maintainer.
+
+### Later changes and re-pin reviews
+
+**INSPECTED.** Two corrections followed the review record at `e4ad5ee7`.
+The tags and dispositions below are based on the branch commits and
+their diffs.
+
+| Revision and writer | Origin and kind | Disposition and deciding evidence |
+|---|---|---|
+| `031b579b`, Claude (`claude-code:claude-opus-5-5`) | Pre-existing · other | `check-seams` bans the identifier `include`. Renamed just the matrix loop variable and its uses to `rule`. |
+| `da53cf30`, GPT (`codex:gpt-6.2-sol`) | Pre-existing · correctness | The YAML reader gave excess bytes and unsupported characters the same reason. Split the diagnostics. The boundary test accepts 131,072 bytes and checks the size refusal at 131,073. The character tests check the other reason. |
+
+GPT (`codex:gpt-6.2-sol`) made the three #269 re-pins. Each changed the
+policy, the exact measurement fixture and the archived destination in
+`self_test.rs`. The fixture and policy blob match the workflow at the
+named commit, and each tree matches that commit.
+The mixed `ci.yml` stayed at `ad76a3f6` throughout.
+
+| #355 revision | #269 commit | #269 tree | Workflow blob | Change |
+|---|---|---|---|---|
+| `9d6b29f6` | `9fb27885` | `0cccd699` | `ee411d76` | First-push measurement and validation. The policy comment distinguishes outputs within the job from cross-workflow output reads. |
+| `ea76ce2e` | `2c721177` | `93a075b5` | `f004bbd7` | The workflow removes four GitHub command-file variables from both Cargo invocations, clears any prior verified frame, requires one passing validator test and refuses a symlinked measurement directory on cleanup. The approved #269 head `41c90e82` carried the same blob. |
+| `64c54791` | `572907fe` | `fa0ab284` | `8547296b` | Cell activation. The only workflow edit changes the publication manifest SHA-256 from `98b410a4…` to `482bcc58…`. |
+
+**INSPECTED.** The initial re-pin was `da53cf30..9d6b29f6`. Gemini
+security raised S2 against its blob `ee411d76`. The second change,
+`9d6b29f6..ea76ce2e`, picked up the four script changes above.
+Gemini verified the final re-pin delta in separate code and security
+runs. The DeepSeek bridge covered both commits, `da53cf30..ea76ce2e`,
+including the policy, self-test, unit tests and exact fixture.
+
+| Seat and scope | Family | Served model | Effort | Verdict |
+|---|---|---|---|---|
+| Gemini security, initial re-pin review | Google | `gemini-4-neon-high` | High | Raised S1–S4 including major S2. Initial verdict **UNVERIFIED** (uncalibrated on IronAFS). |
+| Gemini code, re-pin delta | Google | `gemini-4-neon-high` | High | PASS (uncalibrated on IronAFS), zero findings |
+| Gemini security, round 2, S1, S3 and S4 | Google | `gemini-4-neon-high` | High | PASS (uncalibrated on IronAFS), zero findings |
+| DeepSeek bridge, supplemental | DeepSeek | `deepseek-flash` | Low on retry | First attempt reached the output limit. Retry PASS with high confidence, including the S1/S2 scope ruling. |
+| DeepSeek code, off-peak verification | DeepSeek | `deepseek-flash` | Default | PASS. The S1/S2 scope assessment was supplemental. |
+| Gemini security, resumed on S2 | Google | `gemini-4-neon-high` | High | PASS (uncalibrated on IronAFS), subject to acceptance of the amendment, three wording minors |
+
+**Scope.** The controller checked the bridge's two endpoints, the
+fixture blob, the mutation target and the archived destination against
+Git. The low-effort retry was supplemental. The separate default-effort
+DeepSeek PASS supplied the ordinary code verification.
+
+**UNVERIFIED.** The evidence does not identify separate review returns
+for `031b579b` or `da53cf30`, give the full initial re-pin verdicts and
+finding counts, or say which DeepSeek run first raised the archive minor.
+
+The dispositions below use “pre-existing” relative to the re-pin fixes
+or, for the wording minors, the first proposed amendment.
+
+| Seat and finding | Origin and kind | Disposition and deciding evidence |
+|---|---|---|
+| Gemini security `S1` | Pre-existing · contract | A Rust validator replaced the agreed in-job coreutils frame check before publication. The hardened workflow clears the old frame, requires exactly one passing validation test and checks for a fresh nonempty frame. Gemini verified the fix in round 2. The amended agreement names the Rust validator. |
+| Gemini security `S2`, major | Pre-existing · contract | The new workflow dropped `IRONAFS_CELL_ENGINE: docker`, changed the agreed `measure_isolation` test to `measure_first_push`, introduced an unexplained publication digest and redirected provisioning and both test runs to private logs deleted on exit. Closed by direct verification and owner acceptance of the amended agreement below. |
+| Gemini security `S3` | Pre-existing · kind **UNVERIFIED** | Gemini verified the fix in round 2. |
+| Gemini security `S4` | Pre-existing · kind **UNVERIFIED** | Gemini verified the fix in round 2. |
+| DeepSeek code, archive minor | Pre-existing · consistency between parts | **PARTLY.** The fixture copies destination head and tree into the candidate inventory before calling the evaluator. It tests the pinned workflow and route. The live reader in `manifest.rs` separately binds candidate ref, commit and tree to the attested destination. The controller checked the literal commit, tree and workflow against Git and confirmed that the mixed-CI outcome requires `measurement_baseline` in `workflows.rs`. No defect in the re-pin required another archive provenance test. |
+| Gemini security, S2 wording minor, provisioning | Pre-existing · contract | Fixed in the revised agreement. If `getfacl` is absent, run `sudo apt-get update` and install `acl` with `sudo apt-get install --no-install-recommends -y acl`. |
+| Gemini security, S2 wording minor, validator | Pre-existing · contract | Fixed in the revised agreement. Name the exact ignored test `cell::measurement::first_push::hosted::validate_first_push_frame`. |
+| Gemini security, S2 wording minor, cleanup | Pre-existing · contract | Fixed in the revised agreement. Identify the exit trap in the always-run step, the owned files it removes and the stage directory it preserves for a non-symlink failed-teardown ledger. |
+
+**UNVERIFIED.** The S2 return identifies S1's subject but omits the
+severities of S1, S3 and S4. The original descriptions, kinds and fix
+assignments for S3 and S4 are missing. The script diff alone cannot
+assign the command-file and symlink changes to individual finding IDs.
+
+**Reported by the controller.** The archived offline aggregate, 1,036
+xtask tests and planted workflow self-tests passed. The outgoing privacy,
+diff and secret checks passed. Draft PR CI passed 18 of 18 checks at
+`ea76ce2e`. Those results are separate from the security disposition.
+
+### S2 and the #269 constraint amendment
+
+**CONFIRMED.** The 2026-12-10 audit found S2 still open.
+Gemini's round 2 brief gave the controller's S2 disposition as context
+and asked for verification of S1, S3 and S4 only. DeepSeek returned
+“STANDS” on the S1/S2 scope ruling. Its ordinary code verification
+counted, but [workflow §2](../workflow.md#judgement-seat) excludes
+DeepSeek from security judgements. GPT and Claude were authors, criterion
+4 excluded Zhipu, and Gemini had raised S2. No independent family could
+overturn the finding.
+
+The controller addressed the objection directly. The original security
+seat compared the proposed agreement with the exact workflow in a
+tool-free review. Its PASS was conditional on acceptance. It left the
+three wording minors above and did not reopen S1. The controller applied
+the edits and separately checked the Git objects, manifest SHA-256 and
+the Rust paths for local Docker selection and manifest enforcement.
+The agreement keeps #269 responsible for the measurement and its workflow.
+The #282 checker admits the exact blob only on a clean, non-GLM push to
+`m2a-269-cell-trust` with no PR.
+
+The agreement retains the four Ubuntu labels, 35-minute deadline,
+read-only contents and pinned checkout without credential persistence.
+It allows no secrets, environment or artifact upload. After provisioning
+and installing the pinned toolchain, the job runs the exact ignored
+`cell::measurement::first_push::hosted::measure_first_push` test. Its
+harness selects Docker directly and checks that the connection is local.
+Provisioning, measurement and validation use private logs. The always-run
+step requires one passing validator test against the pinned comparison
+manifest. It publishes only a fresh, nonempty verified frame and requires
+a qualifying decision. An exit trap removes logs, the frame and any owned
+capture. Cleanup preserves the failed ledger as described above and fails
+on errors or a symlinked measurement directory.
+
+**Owner ruling (2026-12-10 Pacific).** The owner accepted the revised
+agreement in these words.
+
+> approve the #355 S2 constraint amendment at 3adcbd567279
+
+**CONFIRMED.** This closed S2 for `ea76ce2e`, blob `f004bbd7`. The
+owner approved the next pin separately.
+
+### Activation pin and peer agreement
+
+**INSPECTED.** The entire #355 delta after `ea76ce2e` is `64c54791`
+(tree `c61d72cb`). The checker changed the measurement blob, the fixture
+changed the publication digest and the self-test changed the archived
+head and tree. The fixture matches #269's workflow at `572907fe` byte
+for byte. The workflow and the agreed terms each differ from the S2
+version only in the comparison manifest SHA-256. The new digest
+`482bcc58dc80` identifies the manifest selecting `measured-perl-pair`.
+The branch, provenance, validation and cleanup requirements remain in
+force.
+
+| Seat and scope | Family | Served model | Effort | Verdict |
+|---|---|---|---|---|
+| Gemini ordinary code, #355 `ea76ce2e..64c54791` | Google | `gemini-4-neon-high` | High | PASS (uncalibrated on IronAFS), zero findings |
+| Gemini security, separate session on the #355 pin and #269 activation | Google | `gemini-4-neon-high` | High | PASS (uncalibrated on IronAFS), zero findings |
+| GLM ordinary code, #269 activation `fc3b4242..572907fe` | Zhipu | `glm-5.4` | High | PASS, zero findings |
+
+**Reported by the controller.** With the old checker pin, the archived
+measurement case refused the new fixture as a changed blob. With the new
+pin and destination, all `check-workflows --self-test` outcomes matched.
+The controller checked the commit and tree bindings, workflow and fixture
+bytes and both digests separately from the inlined reviews. The standard
+`cargo xtask check` passed on both candidates, including 1,796 workspace
+tests on #355. Both outgoing ranges passed the secret scan.
+
+**Owner ruling (2026-12-10 Pacific).** The owner approved the updated
+#355 peer agreement for blob `8547296b` and the push of `64c54791` to
+the draft branch. The agreed text has SHA-256
+`58739ed470d72e2efa12aa6b11281670bff6a01ea9f0ba14ac119ca7af2ce294`.
+
+**CONFIRMED.** The controller fast-forwarded the draft branch to
+`64c54791` and confirmed the head and draft state.
+[#355 PR CI run 48735069969](https://github.com/ironafs/ironafs/actions/runs/48735069969)
+passed all 18 jobs on that head. After checking the live policy and
+fixture, the controller pushed the separately approved #269 activation.
+The agreement and push approvals leave the squash decision to the owner.
+
+**Separate #269 outcome.** [Measurement run 48735886919](https://github.com/ironafs/ironafs/actions/runs/48735886919)
+failed. All four frames matched the approved manifest and passed their
+checksums. Both native jobs rejected the verifier configuration, leaving
+qualification open under #269.
+
+### Step 8, fresh whole-change read
+
+**INSPECTED (2026-12-12 UTC).** The [step 8](../workflow.md#3-how-a-change-runs)
+read pinned target base `66d10a13`, PR head `64c54791` and candidate
+squash tree `7ffc574b`. The review commit `02a6d5bc` has that tree and
+the target base as its sole parent. The 23 changed paths, modes and
+objects in the base-to-candidate diff match the branch changes from
+`3f20627f` to `64c54791`. The 16 paths changed on `main` by `e5d70430`
+and `66d10a13` are disjoint and retained in the candidate.
+
+| Seat | Family | Served model | Effort | Verdict | Blockers | Majors | Minors |
+|---|---|---|---|---|---:|---:|---:|
+| DeepSeek code, fresh whole-change read | DeepSeek | `deepseek-flash` | Max | PASS | 0 | 0 | 0 |
+
+**Scope reported by the reader.** The read covered the substantive
+diff. The table groups the changed paths and the reader's stated limits.
+Rust paths are relative to `crates/xtask/src/` and fixtures to
+`crates/xtask/tests/fixtures/workflows/`.
+
+| Files | Coverage and limits |
+|---|---|
+| `workflows.rs`, `workflows/{manifest,matrix,policy,yaml}.rs`, each module's `tests.rs`, `workflows/self_test.rs`, `workflows/tests.rs` | New checker, readers, policy, self-test and unit tests. |
+| `check.rs` | Integration of both checks in the aggregate. |
+| `args.rs`, `args/tests.rs`, `lib.rs`, `cell.rs` | Partial reads. Only the parsing and usage hunks, the appended argument test and the library and cell diffs. |
+| `cell-isolation-measure.yml`, `stage-a.yml`, `stage-a-miri.yml` | New measurement and parked fixtures. |
+| `mixed-ci.yml` | Compared by blob and file diff. Identical to `ci.yml` at the base, `572907fe` and both parked commits (`ad76a3f6`). No line-by-line reread. |
+| `.github/workflows/ci.yml`, `.github/workflows/ci-main.yml` | Complete diff, changed hunks and surrounding sections. Compared all of `ci-main.yml` against the base `ci.yml`. Unchanged bodies were not reread line by line. |
+| This review record at `64c54791` | Lines 1–232 and 731–1023, including all 291 added lines. Skipped the pre-existing lines 233–730. |
+| Supporting code outside the diff | Only `read_capped` in `cell/runtime.rs` and a search for Git command and environment requirements in `trailers.rs`. |
+
+The reader checked the two base commits' change lists and reported
+skipping `docs/adr/0009-*`, `docs/reviews/2026-12-08-356-adr-0009.md`,
+`docs/reviews/2026-12-08-55-rx-stage-a.md`, `docs/specs/rx.md`,
+`docs/reviews/evidence/269/*` and `REUSE.toml` outside the PR diff.
+
+**Reader disclosure.** The reader reported running a branch-listing
+command contrary to the brief. It printed branch names including
+remote-tracking refs. It printed no remote URLs, Git configuration or
+credentials. The reader reported running no remote, configuration or
+credential command.
+
+**Observations, zero findings.** The reader considered whether the
+terminal's final results check could succeed after the origin check
+failed. The pinned job guards skip work on an origin mismatch and the
+terminal rejects a skipped result. The reader also checked the two CI
+filenames exempted from the condition (4) diagnostic in `policy.rs`.
+`check_data` still refuses the same output patterns in both files.
+
+### Credit for #355
+
+**CONFIRMED.** Under [ADR 0002](../adr/0002-ai-use-and-attribution.md#the-commit-message),
+Gemini and DeepSeek both qualify for `AI-Reviewed-by:` on the substantive
+tree at `7ffc574b`.
+
+- **Gemini code and security.** Both seats verified the re-pin at
+  `ea76ce2e`. The original security seat also verified the direct
+  resolution of S2. The sole subsequent change, `ea76ce2e..64c54791`,
+  received separate passing Gemini code and security reviews on the
+  exact activation delta. Both verdicts therefore cover the final pin.
+  Both seats use the same trailer identity, `gemini:gemini-4-neon-high`,
+  recorded once.
+- **DeepSeek code.** The fresh step 8 PASS covers the whole substantive
+  diff from `66d10a13` through the final pin. It supplies the
+  `deepseek:deepseek-flash` credit. The earlier scoped checks and the
+  supplemental bridge review do not supply additional credits.
+- **Other scopes.** GLM reviewed the #269 side of the activation.
+  Criterion 3's GLM and DeepSeek seats reviewed the design. Those
+  verdicts do not cover the #355 implementation.
+
+This extension changes only the review record, which ADR 0002 exempts
+from a new review. Step 8 requires refreshed pins if the head or base
+moves. The read still applies if the substantive diff and the contracts
+it relies on stay the same.
+
+The branch retains GPT's checker, tests, workflows and review text
+(`codex:gpt-6.2-sol`) and Claude's record corrections and matrix rename
+(`claude-code:claude-opus-5-5`). This extension and the proposed message
+add `codex:gpt-6.3-astra`. All three count for `Assisted-by:`.
+
+Written by codex:gpt-6.3-astra for the maintainer.
