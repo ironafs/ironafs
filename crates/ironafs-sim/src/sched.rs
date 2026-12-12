@@ -866,7 +866,7 @@ impl Run {
             slot.teardown = true;
             match self.grant(state, id) {
                 Ok(next) => state = next,
-                Err(_) => return Self::outcome_without_join(&self.shared, failure),
+                Err(_) => return self.outcome(failure, was_clean, unused),
             }
         }
         let threads: Vec<JoinHandle<()>> = state
@@ -881,7 +881,12 @@ impl Run {
             // carry one.
             let _ = thread.join();
         }
+        self.outcome(failure, was_clean, unused)
+    }
+
+    fn outcome(&self, failure: Option<Failure>, was_clean: bool, unused: bool) -> Outcome {
         let mut state = self.shared.lock();
+        let decision = state.decision;
         let trace = take_trace(&mut state);
         let failure = match (state.divergence, failure) {
             (Some(at), _) => Some(Failure::Diverged { decision: at }),
@@ -890,14 +895,6 @@ impl Run {
             (None, other) => other,
         };
         Outcome { trace, failure }
-    }
-
-    fn outcome_without_join(shared: &Shared, failure: Option<Failure>) -> Outcome {
-        let mut state = shared.lock();
-        Outcome {
-            trace: take_trace(&mut state),
-            failure,
-        }
     }
 }
 

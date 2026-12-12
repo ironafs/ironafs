@@ -118,6 +118,33 @@ fn a_terminal_replay_mismatch_takes_precedence_over_a_failed_write() {
 }
 
 #[test]
+fn a_failed_teardown_grant_preserves_replay_divergence() {
+    #[track_caller]
+    fn finish(failure: Option<Failure>, replay: &str) -> Option<Failure> {
+        let mut config = Config::new("teardown", 1);
+        config.plants.grant_before_spawn = true;
+        config.watchdog = Duration::ZERO;
+        let mut run = Run::new(&config, None, None, None);
+        run.start(vec![("worker", Box::new(|_| {}))]);
+        let shared = Arc::clone(&run.shared);
+        {
+            let mut state = shared.lock();
+            // Leave a live slot with no thread to return the teardown grant.
+            state.tasks.get_mut(&TaskId(0)).unwrap().unspawned = None;
+            state.replay = Some(Replay::from_trace(replay));
+        }
+        let outcome = run.finish(failure);
+        assert_eq!(shared.lock().holder, Some(TaskId(0)));
+        outcome.failure
+    }
+
+    let mismatch = finish(Some(Failure::Budget), "d0 sched end ok\n");
+    let unused = finish(None, "d0 sched end ok\nd1 sched end ok\n");
+    let diverged = Some(Failure::Diverged { decision: 0 });
+    assert_eq!([mismatch, unused], [diverged.clone(), diverged]);
+}
+
+#[test]
 fn same_seed_gives_the_same_trace_and_seeds_explore_schedules() {
     let first = run_with(&Config::new("three", 1), segregation);
     let second = run_with(&Config::new("three", 1), segregation);
