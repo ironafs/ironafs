@@ -711,6 +711,11 @@ fn unavailable_or_wrong_native_platform_stops_before_the_engine() {
 }
 
 #[test]
+fn replay_missing_frame_cannot_satisfy_an_error_expectation() {
+    assert_eq!(replay_frame(None, "error:frame file"), Err("frame file"));
+}
+
+#[test]
 fn publication_gate_copies_only_the_validated_exact_frame() {
     let root = crate::fixture::test_dir("first-push-publish").unwrap();
     let job = job(&root, hash(b"frame input"));

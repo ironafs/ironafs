@@ -105,9 +105,16 @@ fn validate_first_push_frame() {
 
 #[test]
 #[ignore = "offline replay of an archived first-push frame"]
-fn replay_first_push_frame() {
+fn replay_first_push_frame() -> Result<(), &'static str> {
+    let file = std::env::var_os("IRONAFS_FIRST_PUSH_FRAME");
+    let expectation = std::env::var("IRONAFS_FIRST_PUSH_FRAME_EXPECT")
+        .map_err(|_| "missing IRONAFS_FIRST_PUSH_FRAME_EXPECT")?;
+    replay_frame(file.as_deref().map(Path::new), &expectation)
+}
+
+fn replay_frame(file: Option<&Path>, expectation: &str) -> Result<(), &'static str> {
     let replay = || {
-        let file = std::env::var_os("IRONAFS_FIRST_PUSH_FRAME").ok_or("frame file")?;
+        let file = file.ok_or("frame file")?;
         let revision =
             std::env::var("IRONAFS_FIRST_PUSH_FRAME_REVISION").map_err(|_| "frame revision")?;
         let venue = std::env::var("IRONAFS_CELL_MEASUREMENT_VENUE").map_err(|_| "frame venue")?;
@@ -135,17 +142,10 @@ fn replay_first_push_frame() {
             }
             _ => return Err("frame sanitizer"),
         };
-        validate_file(
-            Path::new(&file),
-            &revision,
-            &venue,
-            expected,
-            &paths,
-            checkout_root()?,
-        )
+        validate_file(file, &revision, &venue, expected, &paths, checkout_root()?)
     };
-    let outcome = match replay() {
-        Ok((_, decision)) => {
+    let outcome = match replay()?.decision {
+        Ok(decision) => {
             println!("{decision:?}");
             format!("{decision:?}")
         }
@@ -154,17 +154,17 @@ fn replay_first_push_frame() {
             format!("error:{error}")
         }
     };
-    assert!(
-        std::env::var("IRONAFS_FIRST_PUSH_FRAME_EXPECT").as_deref() == Ok(outcome.as_str()),
-        "missing or mismatched IRONAFS_FIRST_PUSH_FRAME_EXPECT"
-    );
+    if expectation != outcome {
+        return Err("mismatched IRONAFS_FIRST_PUSH_FRAME_EXPECT");
+    }
+    Ok(())
 }
 
 fn publish(job: &Job<'_>, comparison_pin: &str) -> Result<(), &'static str> {
     if Digest::parse_hex(comparison_pin) != Some(job.expected) {
         return Err("publication manifest pin");
     }
-    let (bytes, _) = validate_file(
+    let frame = validate_file(
         &job.root.join(CAPTURE),
         &job.revision,
         &job.venue,
@@ -172,9 +172,16 @@ fn publish(job: &Job<'_>, comparison_pin: &str) -> Result<(), &'static str> {
         &job.paths(),
         job.root,
     )?;
+    frame.decision?;
     private_file(&job.stage.join(VERIFIED))
-        .and_then(|mut file| file.write_all(&bytes))
+        .and_then(|mut file| file.write_all(&frame.bytes))
         .map_err(|_| "verified frame file")
+}
+
+/// Only a decision or a validation error can satisfy a replay expectation.
+struct Frame {
+    bytes: Vec<u8>,
+    decision: Result<Decision, &'static str>,
 }
 
 /// Replay uses the archived job layout for redaction and the local checkout
@@ -186,15 +193,20 @@ fn validate_file(
     expected: Digest,
     paths: &Sanitizer,
     root: &Path,
-) -> Result<(Vec<u8>, Decision), &'static str> {
+) -> Result<Frame, &'static str> {
     let bytes = bounded_file(file, evidence::first_push::LIMIT).map_err(|_| "frame file")?;
-    let decision =
-        evidence::first_push::validate(&bytes, revision, venue, expected, paths, || {
-            let (manifest, pins) = read_inputs(root).map_err(|_| "publication input files")?;
-            let hasher = host_tools::HostHash::resolve().ok_or("publication host hash")?;
-            inputs::load(&manifest, expected, &pins, |bytes| hasher.hash(bytes))
-        })?;
-    Ok((bytes, decision))
+    let load = || {
+        let (manifest, pins) = read_inputs(root).map_err(|_| "publication input files")?;
+        let hasher = host_tools::HostHash::resolve().ok_or("publication host hash")?;
+        inputs::load(&manifest, expected, &pins, |bytes| hasher.hash(bytes))
+    };
+    // Only some frames need the pinned inputs. If requested, they must load.
+    let mut setup = Ok(());
+    let decision = evidence::first_push::validate(&bytes, revision, venue, expected, paths, || {
+        load().inspect_err(|&error| setup = Err(error))
+    });
+    setup?;
+    Ok(Frame { bytes, decision })
 }
 
 fn private_file(path: &Path) -> io::Result<File> {
