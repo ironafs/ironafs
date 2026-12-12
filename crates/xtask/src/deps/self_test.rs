@@ -17,12 +17,13 @@ use crate::metadata::Workspace;
 
 const CHECK: &str = "check-deps";
 
-/// The two third-party lists the fixtures replace. The repository's lists
-/// are all empty, so these admit what the clean fixture uses, to prove that
-/// an entry admits what it names and nothing else.
+/// The third-party lists the fixtures replace. These admit the bindings
+/// the clean fixture uses and the relay with an inactive dependency used
+/// by the graph-walk fixtures.
 const FIXTURE_THIRD_PARTY: ThirdPartyLists<'static> = &[
     ("ironafs-os", &["libc"]),
     ("ironafs-gss", &["gss-ffi", "libc"]),
+    ("ironafs-sim", &["relay"]),
 ];
 
 /// A workspace the rules allow, with one crate of each kind, a development
@@ -242,7 +243,7 @@ fn is_forwarded(violation: &Violation, from: &str, feature: &str, enabled: &str)
 }
 
 /// The third-party lists the fixtures are checked with: the repository's,
-/// with only the two of `FIXTURE_THIRD_PARTY` replaced, so a case on any
+/// with only the entries in `FIXTURE_THIRD_PARTY` replaced, so a case on any
 /// other crate is checked under the list production uses.
 fn fixture_third_party() -> Vec<(&'static str, &'static [&'static str])> {
     THIRD_PARTY
@@ -496,6 +497,18 @@ const CASES: &[Case] = &[
         },
         expect: &[
             |found| matches!(found, Violation::ThirdParty { from, to } if from == "ironafs-config" && to == "bytes"),
+        ],
+    },
+    Case {
+        name: "the simulator and its test support on an async runtime",
+        plant: |fixture| {
+            fixture.add_third_party("tokio", &[]);
+            fixture.depend("ironafs-sim", "tokio");
+            fixture.depend("ironafs-test-support", "tokio");
+        },
+        expect: &[
+            |found| is_third_party(found, "ironafs-sim", "tokio"),
+            |found| is_third_party(found, "ironafs-test-support", "tokio"),
         ],
     },
     Case {
@@ -1742,6 +1755,7 @@ const NAMED: &[Named] = &[
             },
             expect: &[
                 |found| is_namesake(found, "ironafs-disk"),
+                |found| is_third_party(found, "ironafs-test-support", "ironafs-disk"),
                 |found| {
                     is_edge(
                         found,

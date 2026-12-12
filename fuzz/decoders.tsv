@@ -12,6 +12,7 @@ crate	ironafs-events	none	Encodes events for log sinks and decodes no input: Ser
 crate	ironafs-fuse	decoders
 crate	ironafs-os	sites
 crate	ironafs-rx	none	The Rpc interface only; the packet codec is not written.
+crate	ironafs-sim	tooling	The deterministic simulator and its replay; test-only, never built into a shipped binary.
 crate	ironafs-test-support	tooling	Test generators and helpers; never built into a shipped binary.
 crate	ironafs-time	none	Clock and randomness interfaces and time types; no decoder.
 crate	ironafs-vfs	decoders
