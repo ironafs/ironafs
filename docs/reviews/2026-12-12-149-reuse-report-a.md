@@ -142,4 +142,40 @@ Convergence: the first review raised 1 blocker and 1 major, both refuted, and
 real major and 1 minor, both pre-existing; no fix introduced them. The defects
 narrowed to Rust forms the reader did not yet handle.
 
-Verification of fix round 3 and the next step 8 read follow.
+Verification: DeepSeek `deepseek-flash`, max, on `04c30210..d1f90e43`: PASS,
+no findings. S1 and S2 are fixed, and the narrowed legend states what the code
+normalises (uncalibrated on IronAFS).
+
+## Fresh step 8 read
+
+DeepSeek `deepseek-flash`, max, in a fresh session (uncalibrated on IronAFS). Pins:
+target base `47b6f7f3`, pull request head `b80ce029`, candidate squash tree
+`2a8fa32a`. It read every changed file under `crates/xtask/src` to its last
+line or through the changed hunks, plus `cases.tsv`, this record and the index.
+Verdict: FAIL, 1 blocker, 2 majors, 2 minors.
+
+| Finding | Severity | `kind:`, `origin:` | Disposition |
+|---|---|---|---|
+| T1: `closure()` takes a parenthesized group followed by `\|` as a parameter list. It says `let mask = (bit) \| other;` refuses the file, citing `crates/ironafs-os/src/dump/harness.rs:90`, and that `let mask = (a) \| b \| c;` is recorded as a closure | blocker | correctness, pre-existing | Refuted. EXECUTED at `b80ce029`: in a scratch worktree, with `harness.rs:90` changed and a module holding `let mask = (a) \| b \| c;`, `reuse-report --worktree HEAD` exited 0 and printed no `mask` closure row. GLM, as refutation seat, traced `closure()` at `b80ce029` and agreed for all three inputs. This is the claim refuted in the first review. |
+| T2: `(\|x\| x)` yields no closure, so two named tests fail | major | correctness, pre-existing | Refuted. EXECUTED: both tests passed. GLM agreed. |
+| T3: the record's executed evidence cannot be true | major | other, pre-existing | Refuted: it rests only on T1 and T2. GLM agreed. |
+| T4: `let ref f = \|x\| x;` and `let ref mut f = …` are not listed | minor | correctness, pre-existing | Confirmed by execution. Fixed in fix round 4. |
+| T5: `union` items are not collected | minor | contract, pre-existing | Confirmed by execution. Fixed in fix round 4. A trait declaration stays an enclosing scope; its methods, associated constants and associated types keep their own rows, as the module doc states. |
+
+## Fix round 4
+
+The controller asked the owner, recommending one minors-only round; the owner
+answered on 2026-12-12: "permit fix round 4 for PR #368". Red then green: a
+`ref`/`ref mut` closure test, union unit tests, and a planted union pair in
+the self-test (`U` against `Bits`). EXECUTED by the controller: in a scratch
+worktree, `let ref rf = \|x: u8\| x;` and `pub union U { … }` produce a
+closure row and a union row.
+
+Convergence: since fix round 3, the real findings have been minors only, each a
+Rust form the reader did not yet cover; no fix introduced any of them. Every
+blocker and major raised after round 1 that was run either reproduced and was
+fixed (S1) or was refuted by execution and by another family (T1 to T3).
+Under the stop rule, only minors remained, so no further fix round follows the
+round 4 verification. Fix round 4 changed the substantive diff, so step 8's
+whole-change read is repeated in a fresh session at the round 4 head
+(workflow §3, step 8).
