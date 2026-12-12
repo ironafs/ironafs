@@ -31,9 +31,9 @@ pub enum Exit {
     Failed = 1,
     /// A replay diverged from its original.
     Diverged = 2,
-    /// A simulator error: a host failure, a misuse, an unconfirmed lost
-    /// baton or an error outside the vocabulary. Never a pass, and never a
-    /// breach of a client invariant.
+    /// A simulator error: a host failure, a misuse, too many live tasks,
+    /// an unconfirmed lost baton or an error outside the vocabulary.
+    /// Never a pass, and never a breach of a client invariant.
     SimulatorError = 3,
     /// The command line was wrong.
     Usage = 64,
@@ -110,13 +110,18 @@ pub fn main(
         command.push_str(plant.name());
     }
     let _ = writeln!(stderr, "{failure}\nreplay: {command} < trace");
+    exit_for(&failure)
+}
+
+fn exit_for(failure: &Failure) -> Exit {
     match failure {
         Failure::Diverged { .. } => Exit::Diverged,
-        Failure::Host(_) | Failure::Misuse(_) | Failure::LostBaton { .. } => Exit::SimulatorError,
-        Failure::Invariant(_)
-        | Failure::Stuck
-        | Failure::Budget
+        Failure::Host(_)
+        | Failure::Misuse(_)
         | Failure::TooManyTasks
-        | Failure::TaskPanicked { .. } => Exit::Failed,
+        | Failure::LostBaton { .. } => Exit::SimulatorError,
+        Failure::Invariant(_) | Failure::Stuck | Failure::Budget | Failure::TaskPanicked { .. } => {
+            Exit::Failed
+        }
     }
 }

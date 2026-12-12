@@ -39,7 +39,7 @@ impl std::fmt::Debug for TaskCx {
 }
 
 /// A task thread's whole life: the gate, the body inside an unwind
-/// catcher, and the end, which always hands the baton back.
+/// catcher, and the end, which hands back any baton it still holds.
 pub(super) fn main(shared: Arc<Shared>, id: TaskId, condvar: Arc<Condvar>, body: Body) {
     let cx = TaskCx {
         shared,
@@ -76,11 +76,18 @@ pub(super) fn main(shared: Arc<Shared>, id: TaskId, condvar: Arc<Condvar>, body:
         slot.run = RunState::Ended;
         slot.wake = None;
     }
-    state.holder = None;
-    cx.shared.scheduler.notify_all();
+    cx.hand_back(&mut state);
 }
 
 impl TaskCx {
+    // After a lost baton, teardown may already have granted another task.
+    fn hand_back(&self, state: &mut State) {
+        if state.holder == Some(self.id) {
+            state.holder = None;
+            self.shared.scheduler.notify_all();
+        }
+    }
+
     /// This task's id.
     #[must_use]
     pub const fn id(&self) -> TaskId {
@@ -149,8 +156,7 @@ impl TaskCx {
             slot.wake = Some(wait);
             slot.run = RunState::Parked;
         }
-        state.holder = None;
-        self.shared.scheduler.notify_all();
+        self.hand_back(&mut state);
         let (state, teardown) = self.await_grant(state);
         if teardown {
             drop(state);

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use ironafs_time::{Clock, ClockError, ClockKind, Deadline, Stamp, Waited};
 
-use super::{Config, Failure, Outcome, Run, SchedPlants, Setup, TaskCx, Wait, run};
+use super::{Body, Config, Failure, Outcome, Run, SchedPlants, Setup, TaskCx, Wait, run, task};
 use crate::replay::Replay;
 use crate::scenario::{boot_deadline, pause, segregation};
 use crate::trace::{Entry, How, TaskId, chosen_identities, decisions, terminal};
@@ -117,31 +117,92 @@ fn a_terminal_replay_mismatch_takes_precedence_over_a_failed_write() {
     assert_eq!(outcome.failure, Some(Failure::Diverged { decision: 1 }));
 }
 
+/// Leave live slots with no threads to return their grants.
+fn run_without_threads(names: &[&'static str]) -> Run {
+    let mut config = Config::new("teardown", 1);
+    config.plants.grant_before_spawn = true;
+    config.watchdog = Duration::ZERO;
+    let mut run = Run::new(&config, None, None, None);
+    let worker = |name| -> (&'static str, Body) { (name, Box::new(|_| {})) };
+    run.start(names.iter().copied().map(worker).collect());
+    for slot in run.shared.lock().tasks.values_mut() {
+        slot.unspawned = None;
+    }
+    run
+}
+
+#[track_caller]
+fn failed_teardown(failure: Option<Failure>, replay: Option<&str>) -> Outcome {
+    let run = run_without_threads(&["worker"]);
+    let shared = Arc::clone(&run.shared);
+    shared.lock().replay = replay.map(Replay::from_trace);
+    let outcome = run.finish(failure);
+    assert_eq!(shared.lock().holder, Some(TaskId(0)));
+    outcome
+}
+
 #[test]
 fn a_failed_teardown_grant_preserves_replay_divergence() {
-    #[track_caller]
-    fn finish(failure: Option<Failure>, replay: &str) -> Option<Failure> {
-        let mut config = Config::new("teardown", 1);
-        config.plants.grant_before_spawn = true;
-        config.watchdog = Duration::ZERO;
-        let mut run = Run::new(&config, None, None, None);
-        run.start(vec![("worker", Box::new(|_| {}))]);
-        let shared = Arc::clone(&run.shared);
-        {
-            let mut state = shared.lock();
-            // Leave a live slot with no thread to return the teardown grant.
-            state.tasks.get_mut(&TaskId(0)).unwrap().unspawned = None;
-            state.replay = Some(Replay::from_trace(replay));
-        }
-        let outcome = run.finish(failure);
-        assert_eq!(shared.lock().holder, Some(TaskId(0)));
-        outcome.failure
-    }
-
-    let mismatch = finish(Some(Failure::Budget), "d0 sched end ok\n");
-    let unused = finish(None, "d0 sched end ok\nd1 sched end ok\n");
+    let mismatch = failed_teardown(Some(Failure::Budget), Some("d0 sched end ok\n"));
+    let unused = failed_teardown(None, Some("d0 sched end ok\nd1 sched end ok\n"));
     let diverged = Some(Failure::Diverged { decision: 0 });
-    assert_eq!([mismatch, unused], [diverged.clone(), diverged]);
+    assert_eq!(
+        [mismatch.failure, unused.failure],
+        [diverged.clone(), diverged]
+    );
+}
+
+#[test]
+fn a_failed_teardown_grant_fails_an_otherwise_clean_run() {
+    let exhausted = failed_teardown(None, Some("d0 sched end ok\n"));
+    let plain = failed_teardown(None, None);
+    let lost = Some(Failure::LostBaton {
+        task: TaskId(0),
+        decision: 0,
+    });
+    assert_eq!([exhausted.failure, plain.failure], [lost.clone(), lost]);
+    for trace in [exhausted.trace, plain.trace] {
+        assert_eq!(terminal(&trace), Some("end failed lost-baton:t0"));
+        assert_eq!(trace.matches(" sched end ").count(), 1);
+    }
+}
+
+#[test]
+fn a_late_task_end_leaves_the_teardown_baton_with_its_holder() {
+    let run = run_without_threads(&["late", "worker"]);
+    let shared = Arc::clone(&run.shared);
+    let late = TaskId(0);
+    let worker = TaskId(1);
+    let gate = Arc::clone(&shared.lock().tasks[&late].condvar);
+    let failure = run.grant(shared.lock(), late).err();
+    let outcome = run.finish(failure);
+    assert_eq!(
+        outcome.failure,
+        Some(Failure::LostBaton {
+            task: late,
+            decision: 0,
+        })
+    );
+    assert_eq!(shared.lock().holder, Some(worker));
+    // The late task sees its posted grant only after teardown grants the worker.
+    task::main(Arc::clone(&shared), late, gate, Box::new(|_| {}));
+    assert_eq!(shared.lock().holder, Some(worker));
+}
+
+#[test]
+fn a_failed_grant_preserves_an_earlier_trace_write_failure() {
+    let mut run = run_without_threads(&["worker"]);
+    let shared = Arc::clone(&run.shared);
+    // The decision write runs out of space before the grant times out.
+    shared.lock().sink = Some(Box::new(&mut [] as &mut [u8]));
+    let failure = run.drive(&mut [], &mut []);
+    let outcome = run.finish(failure);
+    assert_eq!(outcome.failure, Some(Failure::Host("trace-output")));
+    assert_eq!(
+        terminal(&outcome.trace),
+        Some("end failed host:trace-output")
+    );
+    assert_eq!(shared.lock().tasks[&TaskId(0)].grants, 1);
 }
 
 #[test]

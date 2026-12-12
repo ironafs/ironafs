@@ -221,8 +221,9 @@ impl fmt::Display for Failure {
 /// The result of a run.
 #[derive(Debug)]
 pub struct Outcome {
-    /// The trace through the terminal line, recorded before teardown
-    /// even if a task cannot be joined.
+    /// The trace through the terminal line, recorded before teardown.
+    /// If the terminal write or a teardown grant fails, the scheduler
+    /// corrects the terminal line in memory.
     pub trace: String,
     /// `None` if the run passed.
     pub failure: Option<Failure>,
@@ -404,6 +405,14 @@ impl State {
             self.fail(Failure::Diverged { decision });
         }
         self.lines.push(line);
+    }
+
+    /// The sink may already have the terminal line or part of it. Correct
+    /// the in-memory line without writing a second one.
+    fn correct_terminal(&mut self, failure: &Failure) {
+        if let Some(line) = self.lines.last_mut() {
+            *line = format!("d{} sched end failed {}", self.decision, failure.code());
+        }
     }
 
     /// Records the run's first failure; later ones are consequences.
@@ -622,7 +631,11 @@ impl Run {
                     self.last = Some(id);
                     match self.grant(state, id) {
                         Ok(state) => state,
-                        Err(failure) => return Some(failure),
+                        Err(failure) => {
+                            let mut state = shared.lock();
+                            state.fail(failure);
+                            return state.failure.clone();
+                        }
                     }
                 }
                 Entry::Event { kind, creation } => {
@@ -833,19 +846,21 @@ impl Run {
         state.emit(format!("d{decision} sched {end}"));
         let was_clean = failure.is_none();
         let failure = failure.or_else(|| state.failure.clone());
-        if was_clean
-            && let (Some(host @ Failure::Host("trace-output")), Some(line)) =
-                (&failure, state.lines.last_mut())
-        {
-            // The sink may already have a partial line. Correct the
-            // in-memory terminal without writing to the failed sink again.
-            *line = format!("d{decision} sched end failed {}", host.code());
+        if was_clean && let Some(host @ Failure::Host("trace-output")) = &failure {
+            state.correct_terminal(host);
         }
         let unused = state
             .replay
             .as_ref()
             .is_some_and(|replay| !replay.is_exhausted());
         state.cut = true;
+        // An earlier failure can mask the lost baton. Remember its holder
+        // before teardown grants the baton to another task.
+        let lost = match failure {
+            Some(Failure::LostBaton { task, .. }) => Some(task),
+            Some(_) => state.holder,
+            None => None,
+        };
         let alive: Vec<TaskId> = state
             .tasks
             .iter()
@@ -853,7 +868,7 @@ impl Run {
             .map(|(id, _)| *id)
             .collect();
         for id in alive {
-            if matches!(failure, Some(Failure::LostBaton { task, .. }) if task == id) {
+            if lost == Some(id) {
                 continue;
             }
             let Some(slot) = state.tasks.get_mut(&id) else {
@@ -866,7 +881,7 @@ impl Run {
             slot.teardown = true;
             match self.grant(state, id) {
                 Ok(next) => state = next,
-                Err(_) => return self.outcome(failure, was_clean, unused),
+                Err(error) => return self.outcome(failure, unused, Some(error)),
             }
         }
         let threads: Vec<JoinHandle<()>> = state
@@ -881,19 +896,26 @@ impl Run {
             // carry one.
             let _ = thread.join();
         }
-        self.outcome(failure, was_clean, unused)
+        self.outcome(failure, unused, None)
     }
 
-    fn outcome(&self, failure: Option<Failure>, was_clean: bool, unused: bool) -> Outcome {
+    fn outcome(
+        &self,
+        failure: Option<Failure>,
+        unused: bool,
+        teardown: Option<Failure>,
+    ) -> Outcome {
         let mut state = self.shared.lock();
         let decision = state.decision;
-        let trace = take_trace(&mut state);
-        let failure = match (state.divergence, failure) {
+        let mut failure = match (state.divergence, failure) {
             (Some(at), _) => Some(Failure::Diverged { decision: at }),
-            (_, Some(host @ Failure::Host("trace-output"))) if was_clean => Some(host),
             (None, None) if unused => Some(Failure::Diverged { decision }),
             (None, other) => other,
         };
+        if let Some(error) = teardown {
+            state.correct_terminal(failure.get_or_insert(error));
+        }
+        let trace = take_trace(&mut state);
         Outcome { trace, failure }
     }
 }

@@ -6,7 +6,8 @@
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
-use super::{Exit, main};
+use super::{Exit, exit_for, main};
+use crate::sched::Failure;
 use crate::trace::{FIXTURE_CAP, VERSION_LINE};
 
 /// A sink the test can read after the child is done with it.
@@ -113,6 +114,11 @@ fn bad_command_lines_are_usage_errors() {
     ] {
         assert_eq!(child(args, "").0, Exit::Usage, "{args:?}");
     }
+}
+
+#[test]
+fn exceeding_the_live_task_cap_is_a_simulator_error() {
+    assert_eq!(exit_for(&Failure::TooManyTasks), Exit::SimulatorError);
 }
 
 #[test]
