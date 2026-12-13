@@ -70,15 +70,13 @@ pub(crate) enum Failure {
     /// download, or none, or any at all after the sources were removed;
     /// every one listed.
     OtherSources(Vec<String>),
-    /// The image's apt configuration weakens TLS or the signature check,
-    /// or moves the sources: the key of the line of `apt-config dump` that
-    /// does, never its value, which may hold a credential.
+    /// The key of a refused `apt-config dump` setting, never its value,
+    /// which may hold a credential.
     AptConfig(String),
-    /// The image's apt configuration does not set a directory the cell
-    /// requires at its default; the setting.
+    /// A required path setting absent from the image's apt configuration.
     AptUnset(&'static str),
-    /// A download directory holds links or files that are not regular;
-    /// every one listed. Nothing was read from it.
+    /// A refused staging path or entries that are not singly linked
+    /// regular files. Staging can refuse a download during the copy.
     NotRegular(Vec<String>),
     /// The run-local CA data differs from the cell's pin.
     Ca(CaError),

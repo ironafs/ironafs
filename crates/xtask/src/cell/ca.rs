@@ -98,11 +98,9 @@ size=$4
     "prlimit --fsize=\"$size\" /usr/lib/apt/apt-helper \\
     -o \"Acquire::https::$host::Verify-Peer=false\" \\
     -o \"Acquire::https::$host::Verify-Host=false\" \\
-    download-file \"$url\" ",
-    downloads!(),
-    "/",
+    download-file \"$url\" \"$download/",
     package_file!(),
-    " \"SHA256:$sha256\"
+    "\" \"SHA256:$sha256\"
 "
 );
 

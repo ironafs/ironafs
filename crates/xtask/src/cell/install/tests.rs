@@ -496,11 +496,11 @@ fn install_failed_measurements_stop_before_extraction_update_or_dpkg() {
     assert_clean_install("failed-measurement", &definition);
 }
 
-#[test]
-fn install_refuses_tool_scoped_cache_escape_before_fetch_or_commit() {
+#[track_caller]
+fn assert_cache_escape_refused(key: &str) {
     let definition = fixture_definition();
-    let key = "Binary::apt-get::Dir::Cache::pkgcache";
-    let dump = format!("{DUMP}{key} \"/outside/packages.bin\";\n");
+    let defaults = DUMP.replace(&format!("{key} \"\";\n"), "");
+    let dump = format!("{defaults}{key} \"/outside/packages.bin\";\n");
     for (step, installed) in [
         ("apt-config dump", false),
         ("apt-config dump after install", true),
@@ -517,6 +517,18 @@ fn install_refuses_tool_scoped_cache_escape_before_fetch_or_commit() {
         assert!(!run.names().contains(&"commit image"));
     }
     assert_clean_install("cache-escape", &definition);
+}
+
+#[test]
+fn install_refuses_pkgcache_escape_before_fetch_or_commit() {
+    assert_cache_escape_refused("Binary::apt-get::Dir::Cache::pkgcache");
+    assert_cache_escape_refused("Dir::Cache::pkgcache");
+}
+
+#[test]
+fn install_refuses_srcpkgcache_escape_before_fetch_or_commit() {
+    assert_cache_escape_refused("Binary::apt-get::Dir::Cache::srcpkgcache");
+    assert_cache_escape_refused("Dir::Cache::srcpkgcache");
 }
 
 #[test]
@@ -1089,7 +1101,7 @@ fn install_download_is_capped_at_the_largest_signed_size() {
     );
     // A fresh directory each time, never one the image left behind.
     assert!(
-        DOWNLOAD.contains("rm -rf /var/cache/cell\nmkdir /var/cache/cell\n"),
+        DOWNLOAD.contains("rm -rf --one-file-system -- \"$download\"\nmkdir -- \"$download\"\n"),
         "{DOWNLOAD}"
     );
     assert!(!DOWNLOAD.contains("mkdir -p"), "{DOWNLOAD}");

@@ -25,6 +25,8 @@ const APT: &str = concat!(
     "Dir::State::lists \"lists/\";\n",
     "Dir::Cache \"var/cache/apt\";\n",
     "Dir::Cache::archives \"archives/\";\n",
+    "Dir::Cache::pkgcache \"\";\n",
+    "Dir::Cache::srcpkgcache \"\";\n",
     "Dir::Etc \"etc/apt\";\n",
     "Dir::Etc::sourcelist \"sources.list\";\n",
     "Dir::Etc::sourceparts \"sources.list.d\";\n",
@@ -2467,6 +2469,10 @@ fn changed_effective_apt_selectors_stop_before_query_staging() {
         (
             "method-dir-scope",
             format!("{APT}RootDir \"/elsewhere\";\n"),
+        ),
+        (
+            "source-package-cache",
+            APT.replace("srcpkgcache \"\"", "srcpkgcache \"/outside/cache.bin\""),
         ),
         (
             "method-bad-main",

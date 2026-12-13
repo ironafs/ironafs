@@ -100,21 +100,41 @@ host=$1
 url=$2
 sha256=$3
 size=$4
-for dir in /var/cache/ironafs-cell-ca; do
-    while [ "$dir" != / ]; do
-        if [ -L "$dir" ]; then
-            printf '%s\n' "$dir" >&2; exit 1
-        fi
-        dir=$(dirname -- "$dir")
+download='/var/cache/ironafs-cell-ca'
+refuse_dir() { printf '%s\n' "$dir" >&2; exit 1; }
+for dir in "$download"; do
+    case "$dir/" in
+        *//*|*/./*|*/../*) refuse_dir ;;
+        /?*) ;;
+        *) refuse_dir ;;
+    esac
+    if [ -e "$dir" ] && [ ! -d "$dir" ]; then refuse_dir; fi
+    if ! awk '
+        BEGIN { path = ARGV[1]; delete ARGV[1] }
+        {
+            gsub(/\\040/, " ", $5)
+            gsub(/\\011/, "\t", $5)
+            gsub(/\\012/, "\n", $5)
+            gsub(/\\134/, "\\", $5)
+            if ($5 == path || index($5, path "/") == 1) exit 1
+        }
+        END { if (!NR) exit 1 }
+    ' "$dir" /proc/self/mountinfo
+    then
+        refuse_dir
+    fi
+    while [ -n "$dir" ]; do
+        if [ -L "$dir" ]; then refuse_dir; fi
+        dir=${dir%/*}
     done
 done
-rm -rf /var/cache/ironafs-cell-ca
-mkdir /var/cache/ironafs-cell-ca
-chown _apt /var/cache/ironafs-cell-ca
+rm -rf --one-file-system -- "$download"
+mkdir -- "$download"
+chown -- _apt "$download"
 prlimit --fsize="$size" /usr/lib/apt/apt-helper \
     -o "Acquire::https::$host::Verify-Peer=false" \
     -o "Acquire::https::$host::Verify-Host=false" \
-    download-file "$url" /var/cache/ironafs-cell-ca/ca.deb "SHA256:$sha256"
+    download-file "$url" "$download/ca.deb" "SHA256:$sha256"
 "#,
         ),
         (
@@ -146,18 +166,38 @@ chmod 0644 /run/ironafs-cell-trust/ca.pem
             r#"set -eu
 limit=$1
 shift
-for dir in /var/cache/cell; do
-    while [ "$dir" != / ]; do
-        if [ -L "$dir" ]; then
-            printf '%s\n' "$dir" >&2; exit 1
-        fi
-        dir=$(dirname -- "$dir")
+download='/var/cache/cell'
+refuse_dir() { printf '%s\n' "$dir" >&2; exit 1; }
+for dir in "$download"; do
+    case "$dir/" in
+        *//*|*/./*|*/../*) refuse_dir ;;
+        /?*) ;;
+        *) refuse_dir ;;
+    esac
+    if [ -e "$dir" ] && [ ! -d "$dir" ]; then refuse_dir; fi
+    if ! awk '
+        BEGIN { path = ARGV[1]; delete ARGV[1] }
+        {
+            gsub(/\\040/, " ", $5)
+            gsub(/\\011/, "\t", $5)
+            gsub(/\\012/, "\n", $5)
+            gsub(/\\134/, "\\", $5)
+            if ($5 == path || index($5, path "/") == 1) exit 1
+        }
+        END { if (!NR) exit 1 }
+    ' "$dir" /proc/self/mountinfo
+    then
+        refuse_dir
+    fi
+    while [ -n "$dir" ]; do
+        if [ -L "$dir" ]; then refuse_dir; fi
+        dir=${dir%/*}
     done
 done
-rm -rf /var/cache/cell
-mkdir /var/cache/cell
-chown _apt /var/cache/cell
-cd /var/cache/cell
+rm -rf --one-file-system -- "$download"
+mkdir -- "$download"
+chown -- _apt "$download"
+cd -- "$download"
 prlimit --fsize="$limit" apt-get download "$@"
 "#,
         ),
@@ -224,12 +264,31 @@ if [ -e sources.list.d ] || [ -L sources.list.d ]; then ls -A sources.list.d/; f
             r#"set -eu
 from=$1
 to=$2
+refuse_dir() { printf '%s\n' "$dir"; exit 0; }
 for dir in "$from" "$to"; do
-    while [ "$dir" != / ]; do
-        if [ -L "$dir" ]; then
-            printf '%s\n' "$dir"; exit 0
-        fi
-        dir=$(dirname -- "$dir")
+    case "$dir/" in
+        *//*|*/./*|*/../*) refuse_dir ;;
+        /?*) ;;
+        *) refuse_dir ;;
+    esac
+    if [ -e "$dir" ] && [ ! -d "$dir" ]; then refuse_dir; fi
+    if ! awk '
+        BEGIN { path = ARGV[1]; delete ARGV[1] }
+        {
+            gsub(/\\040/, " ", $5)
+            gsub(/\\011/, "\t", $5)
+            gsub(/\\012/, "\n", $5)
+            gsub(/\\134/, "\\", $5)
+            if ($5 == path || index($5, path "/") == 1) exit 1
+        }
+        END { if (!NR) exit 1 }
+    ' "$dir" /proc/self/mountinfo
+    then
+        refuse_dir
+    fi
+    while [ -n "$dir" ]; do
+        if [ -L "$dir" ]; then refuse_dir; fi
+        dir=${dir%/*}
     done
 done
 if [ ! -d "$from" ]; then
@@ -250,11 +309,27 @@ check_entries() {
     [ "$refused" -eq 0 ] || exit 0
 }
 check_entries "$from"
-rm -rf -- "$to"
+rm -rf --one-file-system -- "$to"
 mkdir -m 0700 -- "$to"
 for path in "$from"/* "$from"/.[!.]* "$from"/..?*; do
     [ -e "$path" ] || [ -L "$path" ] || continue
-    cp -P -- "$path" "$to"/
+    perl -Mstrict -MFcntl=:DEFAULT,:mode -e '
+        my ($source, $target) = @ARGV;
+        sysopen(my $in, $source, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or die $!;
+        my @info = stat($in) or die $!;
+        unless (S_ISREG($info[2]) && $info[3] == 1) {
+            print "$source\n" or die $!;
+            exit;
+        }
+        sysopen(my $out, $target, O_WRONLY | O_CREAT | O_EXCL, 0600) or die $!;
+        my $left = $info[7];
+        while ($left) {
+            my $n = sysread($in, my $bytes, $left < 65536 ? $left : 65536) or die "short read\n";
+            print $out $bytes or die $!;
+            $left -= $n;
+        }
+        close($out) or die $!;
+    ' "$path" "$to/${path##*/}"
 done
 check_entries "$to"
 "#,

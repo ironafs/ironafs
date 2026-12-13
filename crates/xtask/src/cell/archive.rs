@@ -20,44 +20,67 @@ use crate::files::Staging;
 #[cfg(test)]
 pub(super) mod tests;
 
-/// Check the absolute directory paths and their parents before changing
-/// anything. A fetch fails the step on a link. [`STAGE`] reports the path
-/// on standard output for [`stage`] to refuse.
+/// Check each leaf and its parents before any change. Require the
+/// absolute spelling used by Linux mountinfo so a bind mount at or below
+/// a leaf cannot hide behind a path alias. The mount check also covers
+/// same-device binds, which GNU rm's `--one-file-system` can cross.
+/// A fetch fails the step. [`STAGE`] prints the refused path for [`stage`].
 macro_rules! guard_dirs {
     ($paths:expr, $refuse:literal) => {
         concat!(
-            "for dir in ",
-            $paths,
-            "; do
-    while [ \"$dir\" != / ]; do
-        if [ -L \"$dir\" ]; then
-            ",
+            "refuse_dir() { ",
             $refuse,
-            "
-        fi
-        dir=$(dirname -- \"$dir\")
+            "; }\nfor dir in ",
+            $paths,
+            r#"; do
+    case "$dir/" in
+        *//*|*/./*|*/../*) refuse_dir ;;
+        /?*) ;;
+        *) refuse_dir ;;
+    esac
+    if [ -e "$dir" ] && [ ! -d "$dir" ]; then refuse_dir; fi
+    if ! awk '
+        BEGIN { path = ARGV[1]; delete ARGV[1] }
+        {
+            gsub(/\\040/, " ", $5)
+            gsub(/\\011/, "\t", $5)
+            gsub(/\\012/, "\n", $5)
+            gsub(/\\134/, "\\", $5)
+            if ($5 == path || index($5, path "/") == 1) exit 1
+        }
+        END { if (!NR) exit 1 }
+    ' "$dir" /proc/self/mountinfo
+    then
+        refuse_dir
+    fi
+    while [ -n "$dir" ]; do
+        if [ -L "$dir" ]; then refuse_dir; fi
+        dir=${dir%/*}
     done
 done
-"
+"#
         )
     };
 }
 pub(super) use guard_dirs;
 
-/// Refuse links before recreating the download directory named by
+/// Check the path before recreating the download directory named by
 /// `$dir!()`, owned by apt's `_apt` user. A directory the image left
 /// there is never reused.
 macro_rules! fresh_download_dir {
     ($dir:ident) => {
         concat!(
-            $crate::cell::archive::guard_dirs!($dir!(), "printf '%s\\n' \"$dir\" >&2; exit 1"),
-            "rm -rf ",
+            "download='",
             $dir!(),
-            "\nmkdir ",
-            $dir!(),
-            "\nchown _apt ",
-            $dir!(),
-            "\n"
+            "'\n",
+            $crate::cell::archive::guard_dirs!(
+                "\"$download\"",
+                "printf '%s\\n' \"$dir\" >&2; exit 1"
+            ),
+            r#"rm -rf --one-file-system -- "$download"
+mkdir -- "$download"
+chown -- _apt "$download"
+"#
         )
     };
 }
@@ -200,6 +223,11 @@ if [ -e ",
 /// each private copy must be a regular file with just one link. Check all
 /// inputs before removing the old stage, which could hold another link
 /// to a download. Prints the refused paths and nothing on success.
+///
+/// `_apt` can replace a name after that check. Open without following
+/// links or waiting on a FIFO, check the open file, then read at most
+/// its observed size from the same handle. The private copy still needs
+/// its size and digest checked. A builder root writer can change it later.
 pub(super) const STAGE: &str = concat!(
     "set -eu
 from=$1
@@ -226,16 +254,32 @@ check_entries() {
     [ \"$refused\" -eq 0 ] || exit 0
 }
 check_entries \"$from\"
-rm -rf -- \"$to\"
+rm -rf --one-file-system -- \"$to\"
 mkdir -m 0700 -- \"$to\"
 for path in ",
     every_entry!("from"),
-    "; do
-    [ -e \"$path\" ] || [ -L \"$path\" ] || continue
-    cp -P -- \"$path\" \"$to\"/
+    r#"; do
+    [ -e "$path" ] || [ -L "$path" ] || continue
+    perl -Mstrict -MFcntl=:DEFAULT,:mode -e '
+        my ($source, $target) = @ARGV;
+        sysopen(my $in, $source, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or die $!;
+        my @info = stat($in) or die $!;
+        unless (S_ISREG($info[2]) && $info[3] == 1) {
+            print "$source\n" or die $!;
+            exit;
+        }
+        sysopen(my $out, $target, O_WRONLY | O_CREAT | O_EXCL, 0600) or die $!;
+        my $left = $info[7];
+        while ($left) {
+            my $n = sysread($in, my $bytes, $left < 65536 ? $left : 65536) or die "short read\n";
+            print $out $bytes or die $!;
+            $left -= $n;
+        }
+        close($out) or die $!;
+    ' "$path" "$to/${path##*/}"
 done
-check_entries \"$to\"
-"
+check_entries "$to"
+"#
 );
 
 /// Copies the download directory `from` into the fresh private directory
@@ -243,9 +287,8 @@ check_entries \"$to\"
 ///
 /// # Errors
 ///
-/// Returns [`Failure::NotRegular`] naming a linked or missing directory,
-/// or every entry that is not a singly linked regular file, and the
-/// failed step otherwise.
+/// Returns [`Failure::NotRegular`] naming a refused directory or entries
+/// that are not singly linked regular files, and the failed step otherwise.
 pub(crate) fn stage(
     run: &mut impl Run,
     step: &'static str,
@@ -549,16 +592,18 @@ const MUST_BE_FALSE: &[&str] = &[
     "allowunauthenticated",
 ];
 
-/// apt directory settings that must be set and keep their defaults, so the
+/// apt paths that must match the pinned image's settings, so the
 /// sources [`LIST_SOURCES`] lists are the ones apt reads and the lists and
-/// downloads are where the install removes them from. apt matches its keys
-/// without regard to case; the values are paths, matched exactly.
+/// downloads are where the install removes them from. Both package cache
+/// paths must be explicitly empty. Keys ignore case and values match exactly.
 const DIRECTORIES: &[(&str, &str)] = &[
     ("Dir", "/"),
     ("Dir::State", "var/lib/apt"),
     ("Dir::State::lists", "lists/"),
     ("Dir::Cache", "var/cache/apt"),
     ("Dir::Cache::archives", "archives/"),
+    ("Dir::Cache::pkgcache", ""),
+    ("Dir::Cache::srcpkgcache", ""),
     ("Dir::Etc", "etc/apt"),
     ("Dir::Etc::sourcelist", "sources.list"),
     ("Dir::Etc::sourceparts", "sources.list.d"),
@@ -596,16 +641,15 @@ fn is_hook(key: &str) -> bool {
 /// Refuses an image apt configuration, `apt-config dump` output printed by
 /// the step `step`, that sets a proxy or TLS material, turns peer or host
 /// verification off, accepts an unsigned or weakly signed archive, moves
-/// the sources, the lists or the downloads, sets a root or one tool's own
-/// directories, or runs, under a key [`is_hook`] recognizes as a hook, a
-/// command the pinned image does not. It reads only these settings, not
-/// what apt accepts: a hook under a key [`is_hook`] does not recognize,
-/// or a setting not named here, passes.
+/// the sources, the lists or the downloads, enables either package cache,
+/// sets a root or tool-specific directories, or sets a command outside
+/// [`IMAGE_HOOKS`] under a key [`is_hook`] recognizes. A hook under an
+/// unrecognized key or a setting outside these checks passes.
 ///
 /// # Errors
 ///
 /// Returns [`Failure::AptConfig`] naming the key of the first such line,
-/// never its value, [`Failure::AptUnset`] for a directory setting the dump
+/// never its value, [`Failure::AptUnset`] for a required path the dump
 /// does not hold, and
 /// [`Failure::UnexpectedOutput`] naming `step` for a line that is not
 /// `<key> "<value>";`.

@@ -60,6 +60,7 @@ Dir::State::lists \"lists/\";
 Dir::Cache \"var/cache/apt\";
 Dir::Cache::archives \"archives/\";
 Dir::Cache::pkgcache \"\";
+Dir::Cache::srcpkgcache \"\";
 Dir::Etc \"etc/apt\";
 Dir::Etc::sourcelist \"sources.list\";
 Dir::Etc::sourceparts \"sources.list.d\";
@@ -1442,6 +1443,25 @@ fn check_apt_config_refuses_a_dump_without_a_directory_setting() {
 }
 
 #[test]
+fn check_apt_config_requires_both_package_caches_disabled() {
+    for key in ["Dir::Cache::pkgcache", "Dir::Cache::srcpkgcache"] {
+        let disabled = format!("{key} \"\";\n");
+        let missing = DUMP.replace(&disabled, "");
+        assert_eq!(
+            check_apt_config("apt-config dump", &missing),
+            Err(Failure::AptUnset(key))
+        );
+        let upper = key.to_ascii_uppercase();
+        let enabled = DUMP.replace(&disabled, &format!("{upper} \"cache.bin\";\n"));
+        assert_eq!(
+            check_apt_config("apt-config dump", &enabled),
+            Err(Failure::AptConfig(upper))
+        );
+    }
+    assert_eq!(check_apt_config("apt-config dump", DUMP), Ok(()));
+}
+
+#[test]
 fn check_apt_config_unset_directory_is_reported_as_unset() {
     assert_eq!(
         check_apt_config("apt-config dump", "")
@@ -1611,6 +1631,25 @@ fn list_staged_names_every_entry_hidden_or_not() {
     assert!(list.contains("set -- \"$@\" \"$path\"\n"), "{list}");
 }
 
+#[cfg(unix)]
+fn root_mount_only(script: &str) -> String {
+    script.replace(
+        "/proc/self/mountinfo\n",
+        "<<'MOUNTS'\n1 0 0:1 / / rw - tmpfs tmpfs rw\nMOUNTS\n",
+    )
+}
+
+/// Outside Linux use a synthetic root mount and the host's recursive rm.
+/// The script text tests check the GNU option on every host.
+#[cfg(unix)]
+fn host_script(script: &str) -> String {
+    if cfg!(target_os = "linux") {
+        script.to_owned()
+    } else {
+        root_mount_only(script).replace(" --one-file-system", "")
+    }
+}
+
 /// Run the fetch with its cache under scratch. Leave removal, creation and
 /// directory changes intact. Record where ownership and download would start.
 #[cfg(unix)]
@@ -1626,11 +1665,14 @@ fn check_fetch_paths(step: &'static str, script: &str, leaf: &str, args: &[&str]
     fs::write(&sentinel, b"old").unwrap();
     let script = format!(
         "cache=/var/cache
-chown() {{ echo chown; }}
+chown() {{ echo chown \"$@\"; }}
 prlimit() {{ echo fetch; }}
 {}",
-        script.replace("/var/cache/", "\"$cache\"/")
+        host_script(script)
+            .replace("'/var/cache/", "\"$cache\"/'")
+            .replace("/var/cache/", "\"$cache\"/")
     );
+    assert!(!script.contains("/var/cache/"));
     let fetch = |dir: &Path| {
         let output = run_script(&script, "cache=/var/cache\n", dir, args, &root);
         Ran {
@@ -1679,7 +1721,10 @@ prlimit() {{ echo fetch; }}
     fs::rename(&saved, &downloads).unwrap();
     let clean = fetch(&cache);
     assert_eq!(check_apt(step, &clean), Ok(()));
-    assert_eq!(clean.stdout, b"chown\nfetch\n");
+    assert_eq!(
+        String::from_utf8(clean.stdout).unwrap(),
+        format!("chown -- _apt {}\nfetch\n", downloads.display())
+    );
     assert!(downloads.is_dir());
     assert!(!sentinel.exists());
     fs::remove_dir_all(root).unwrap();
@@ -1707,6 +1752,176 @@ fn download_refuses_linked_ancestor_without_touching_target() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn fresh_download_dir_keeps_one_literal_operand_per_command() {
+    macro_rules! downloads {
+        () => {
+            "/cache with space/[abc]*"
+        };
+    }
+    let script = concat!(
+        "set -eu\n",
+        "rm() { printf 'rm <%s>\\n' \"$@\"; }\n",
+        "mkdir() { printf 'mkdir <%s>\\n' \"$@\"; }\n",
+        "chown() { printf 'chown <%s>\\n' \"$@\"; }\n",
+        // Bound even a relative walk so we can observe each command.
+        "dirname() { echo /; }\n",
+        super::fresh_download_dir!(downloads)
+    );
+    let script = root_mount_only(script);
+    let output = crate::Command::new("sh")
+        .args(["-c", &script])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let dir = downloads!();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!(
+            "rm <-rf>\nrm <--one-file-system>\nrm <-->\nrm <{dir}>\n\
+             mkdir <-->\nmkdir <{dir}>\nchown <-->\nchown <_apt>\nchown <{dir}>\n"
+        )
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fresh_download_dir_refuses_nested_mounts_before_removal_or_fetch() {
+    let (root, cache) = scratch_with("download-mount", "cache");
+    let mounts = cache.join("mountinfo");
+    for (script, leaf) in [
+        (super::ca::FETCH, "ironafs-cell-ca"),
+        (crate::cell::install::DOWNLOAD, "cell"),
+    ] {
+        // The host's /var may itself be a symlink.
+        let dir = format!("/cache/{leaf}");
+        fs::write(
+            &mounts,
+            format!("2 1 0:1 /bind {dir}/nested rw - tmpfs tmpfs rw\n"),
+        )
+        .unwrap();
+        let script = format!(
+            "mounts=/mounts\nrm() {{ echo removal; exit 91; }}\nprlimit() {{ exit 92; }}\n{}",
+            script
+                .replace("/var/cache/", "/cache/")
+                .replace("/proc/self/mountinfo", "\"$mounts\"")
+        );
+        let output = run_script(
+            &script,
+            "mounts=/mounts\n",
+            &mounts,
+            &["host.invalid", "url", "digest", "10"],
+            &root,
+        );
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(output.stderr, format!("{dir}\n").as_bytes());
+        assert_eq!(output.stdout, b"");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn guard_dirs_refuses_invalid_paths_without_walking_them() {
+    // Fail promptly if the walker reaches a fixed point other than root.
+    let script = host_script(concat!(
+        "set -eu\n",
+        "dirname() { case $2 in ''|.|//) exit 91;; *) command dirname \"$@\";; esac; }\n",
+        super::guard_dirs!("\"$1\"", "printf '%s\\n' \"$dir\"; exit 0")
+    ));
+    for path in [
+        "",
+        "relative",
+        "//",
+        "/run/stage/",
+        "/run//stage",
+        "/run/./stage",
+        "/run/../stage",
+    ] {
+        let output = crate::Command::new("sh")
+            .args(["-c", &script, "sh", path])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{path:?}: {output:?}");
+        assert_eq!(output.stdout, format!("{path}\n").as_bytes(), "{path:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_refuses_trailing_slash_at_a_linked_leaf() {
+    let (root, from) = scratch_with("stage-slash", "downloads");
+    let from = from.canonicalize().unwrap();
+    let alias = from.with_file_name("alias");
+    let to = from.with_file_name("stage");
+    std::os::unix::fs::symlink(&from, &alias).unwrap();
+    fs::create_dir(&to).unwrap();
+    fs::write(to.join("sentinel"), b"old").unwrap();
+    let linked = alias.join("");
+    assert_eq!(
+        stage_in(&linked, &to),
+        Err(Failure::NotRegular(vec![linked.display().to_string()]))
+    );
+    assert_eq!(fs::read(to.join("sentinel")).unwrap(), b"old");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_refuses_a_non_directory_destination_without_unlinking_it() {
+    let (root, from) = scratch_with("stage-file", "downloads");
+    let from = from.canonicalize().unwrap();
+    let to = from.with_file_name("stage");
+    fs::write(&to, b"old").unwrap();
+    fs::hard_link(&to, from.with_file_name("alias")).unwrap();
+    assert_eq!(
+        stage_in(&from, &to),
+        Err(Failure::NotRegular(vec![to.display().to_string()]))
+    );
+    assert_eq!(fs::read(&to).unwrap(), b"old");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_refuses_mounts_at_or_below_either_directory_before_removal() {
+    let (root, from) = scratch_with("stage-mounts", "downloads");
+    let from = from.canonicalize().unwrap();
+    let to = from.with_file_name("stage");
+    let mounts = root.join("mountinfo");
+    fs::create_dir(&to).unwrap();
+    fs::write(to.join("sentinel"), b"old").unwrap();
+    fs::write(from.join("package"), b"new").unwrap();
+    let script = host_script(&super::STAGE.replace("/proc/self/mountinfo", "\"$mounts\""));
+    let stage = |mount: &Path| {
+        let point = mount.to_str().unwrap().replace(' ', "\\040");
+        fs::write(
+            &mounts,
+            format!("2 1 0:1 /bind {point} rw - tmpfs tmpfs rw\n"),
+        )
+        .unwrap();
+        let output = run_script(
+            &format!("mounts=/mounts\n{script}"),
+            "mounts=/mounts\n",
+            &mounts,
+            &[from.to_str().unwrap(), to.to_str().unwrap()],
+            &root,
+        );
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+    for dir in [&to, &from] {
+        for mount in [dir.clone(), dir.join("nested")] {
+            assert_eq!(stage(&mount), format!("{}\n", dir.display()).as_bytes());
+            assert_eq!(fs::read(to.join("sentinel")).unwrap(), b"old");
+        }
+    }
+    assert_eq!(stage(&to.with_file_name("stage-other")), b"");
+    assert_eq!(fs::read(to.join("package")).unwrap(), b"new");
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn stage_script_refuses_a_linked_or_missing_directory() {
     let stage = super::STAGE;
@@ -1714,11 +1929,7 @@ fn stage_script_refuses_a_linked_or_missing_directory() {
     // Every directory on the way to the download and to the copy is
     // checked for a link before anything is removed or created.
     assert!(
-        stage.contains(
-            "for dir in \"$from\" \"$to\"; do\n    \
-             while [ \"$dir\" != / ]; do\n        \
-             if [ -L \"$dir\" ]; then\n"
-        ),
+        stage.contains("for dir in \"$from\" \"$to\"; do\n"),
         "{stage}"
     );
     assert!(
@@ -1727,8 +1938,12 @@ fn stage_script_refuses_a_linked_or_missing_directory() {
         ),
         "{stage}"
     );
-    let checks = stage.find("while [ \"$dir\" != / ]").unwrap();
-    assert!(checks < stage.find("rm -rf -- \"$to\"").unwrap(), "{stage}");
+    assert!(
+        stage
+            .split_once("rm -rf --one-file-system -- \"$to\"")
+            .is_some_and(|(before, _)| before.contains("if [ -L \"$dir\" ]; then refuse_dir; fi")),
+        "{stage}"
+    );
 }
 
 /// Run the actual staging script and pass its output through the same
@@ -1739,7 +1954,9 @@ fn stage_in(from: &Path, to: &Path) -> Result<(), Failure> {
     let mut run = FakeRun::strict();
     run.respond("stage packages", |step| {
         let output = crate::Command::new("sh")
-            .args(&step.args[3..])
+            .arg(&step.args[3])
+            .arg(host_script(step.args[4].to_str().unwrap()))
+            .args(&step.args[5..])
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -1852,18 +2069,90 @@ fn stage_refuses_multiply_linked_inputs_before_copy() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Substitute one scratch entry after the input check, when staging
+/// creates the private directory. Catch a blocking copy before it opens
+/// the FIFO, which deliberately has no writer.
+#[cfg(unix)]
+#[track_caller]
+fn check_stage_substitution(test: &str, substitute: impl FnOnce(&Path, &Path)) {
+    let (root, from) = scratch_with(test, "downloads");
+    let from = from.canonicalize().unwrap();
+    let to = from.with_file_name("stage");
+    let package = from.join("package");
+    let replacement = from.with_file_name("replacement");
+    fs::write(&package, b"clean").unwrap();
+    substitute(&replacement, &root);
+    let script = format!(
+        "replacement=/replacement\n\
+        mkdir() {{ command mkdir \"$@\"; mv -- \"$replacement\" \"$from/package\"; }}\n\
+        cp() {{ if [ -p \"$from/package\" ]; then echo 'blocking copy'; exit 91; fi; command cp \"$@\"; }}\n{}",
+        host_script(super::STAGE)
+    );
+    let output = run_script(
+        &script,
+        "replacement=/replacement\n",
+        &replacement,
+        &[from.to_str().unwrap(), to.to_str().unwrap()],
+        &root,
+    );
+    assert!(!replacement.exists());
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("{}\n", package.display())
+    );
+    assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+
+    fs::remove_file(&package).unwrap();
+    fs::write(&package, b"clean").unwrap();
+    assert_eq!(stage_in(&from, &to), Ok(()));
+    assert_eq!(fs::read(to.join("package")).unwrap(), b"clean");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_refuses_fifo_substituted_after_input_check_without_blocking() {
+    check_stage_substitution("stage-fifo-swap", |replacement, _| {
+        assert!(
+            crate::Command::new("mkfifo")
+                .arg(replacement)
+                .status()
+                .unwrap()
+                .success()
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_refuses_hard_link_substituted_after_input_check() {
+    check_stage_substitution("stage-link-swap", |replacement, root| {
+        let other = root.join("other");
+        fs::write(&other, b"other").unwrap();
+        fs::hard_link(&other, replacement).unwrap();
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn stage_refuses_a_multiply_linked_private_copy() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
     let (root, from) = scratch_with("stage-copy-link", "downloads");
     let from = from.canonicalize().unwrap();
     let to = from.with_file_name("stage");
     let staged = to.join("package");
-    fs::write(from.join("package"), b"new").unwrap();
-    // A faulty copy leaves a second name outside the private directory.
+    let package = from.join("package");
+    fs::write(&package, b"new").unwrap();
+    fs::set_permissions(&package, fs::Permissions::from_mode(0o644)).unwrap();
+    // A second name outside the private directory must give other users
+    // no access to the copy, even before the final check refuses it.
+    let check = "check_entries \"$to\"";
     let script = format!(
-        "alias=/alias\ncp() {{ command cp \"$@\"; ln \"$to/package\" \"$alias\"; }}\n{}",
-        super::STAGE
+        "alias=/alias\numask 022\n{}",
+        host_script(super::STAGE)
+            .replace(check, &format!("ln \"$to/package\" \"$alias\"\n{check}"))
     );
     let output = run_script(
         &script,
@@ -1875,6 +2164,9 @@ fn stage_refuses_a_multiply_linked_private_copy() {
     assert!(output.status.success(), "{output:?}");
     assert!(!output.stdout.is_empty(), "accepted a hard-linked copy");
     assert_eq!(output.stdout, format!("{}\n", staged.display()).as_bytes());
+    let metadata = fs::metadata(&staged).unwrap();
+    assert_eq!(metadata.nlink(), 2);
+    assert_eq!(metadata.mode() & 0o077, 0);
     assert_eq!(stage_in(&from, &to), Ok(()));
     assert_eq!(fs::read(staged).unwrap(), b"new");
     fs::remove_dir_all(root).unwrap();
@@ -1962,10 +2254,13 @@ fn stage_script_copies_into_a_fresh_private_directory_and_checks_the_copies() {
     let stage = super::STAGE;
 
     assert!(
-        stage.contains("rm -rf -- \"$to\"\nmkdir -m 0700 -- \"$to\"\n"),
+        stage.contains("rm -rf --one-file-system -- \"$to\"\nmkdir -m 0700 -- \"$to\"\n"),
         "{stage}"
     );
-    assert!(stage.contains("cp -P -- \"$path\" \"$to\"/\n"), "{stage}");
+    assert!(
+        stage.contains("O_RDONLY | O_NOFOLLOW | O_NONBLOCK"),
+        "{stage}"
+    );
     assert!(
         stage.contains("find \"$path\" -prune -type f -links 1 -print"),
         "{stage}"
@@ -2576,12 +2871,14 @@ fn shuffled(source: &mut Source, mut lines: Vec<String>) -> Vec<String> {
 
 /// The directory settings apt must keep, with their defaults, as the
 /// pinned image's dump holds them.
-const DEFAULT_DIRECTORIES: [(&str, &str); 8] = [
+const DEFAULT_DIRECTORIES: [(&str, &str); 10] = [
     ("Dir", "/"),
     ("Dir::State", "var/lib/apt"),
     ("Dir::State::lists", "lists/"),
     ("Dir::Cache", "var/cache/apt"),
     ("Dir::Cache::archives", "archives/"),
+    ("Dir::Cache::pkgcache", ""),
+    ("Dir::Cache::srcpkgcache", ""),
     ("Dir::Etc", "etc/apt"),
     ("Dir::Etc::sourcelist", "sources.list"),
     ("Dir::Etc::sourceparts", "sources.list.d"),
@@ -2646,7 +2943,6 @@ fn accepted_dump(source: &mut Source) -> Vec<String> {
             "Acquire::Retries",
             "Binary::apt::APT::Color",
             "Binary::apt::DPkg::Lock::Timeout",
-            "Dir::Cache::pkgcache",
         ]);
         source.mark_label("a setting the check does not read");
         lines.push(format!("{key} \"{}\";", word(source, 8)));

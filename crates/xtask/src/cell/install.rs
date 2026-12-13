@@ -196,9 +196,7 @@ limit=$1
 shift
 ",
     fresh_download_dir!(downloads),
-    "cd ",
-    downloads!(),
-    "
+    "cd -- \"$download\"
 prlimit --fsize=\"$limit\" apt-get download \"$@\"
 "
 );
@@ -501,11 +499,11 @@ fn left_behind(
 /// gone, apt's configuration still passes the check [`prepare`] makes, and
 /// no apt source is listed there. That configuration check reads only the
 /// settings `archive::check_apt_config` names: the source, list and
-/// download directories at their defaults, no root or one tool's own
-/// directories, peer and host verification not turned off, none of the
-/// options that let apt accept an unsigned, insecure or weakly signed
-/// archive turned on, no proxy or TLS material, and, under the keys it
-/// recognizes as hooks, no hook command beyond the image's own. It reads
+/// download directories at their defaults, both package caches disabled,
+/// no root or tool-specific directories, peer and host verification
+/// not turned off, none of the options that let apt accept an unsigned,
+/// insecure or weakly signed archive turned on, no proxy or TLS material,
+/// and no command beyond the image's own under recognized hook keys. It reads
 /// settings, not what apt accepts. It does not read where apt finds its
 /// signature verifier, its methods or `dpkg` (the top-level `Dir::Bin`
 /// settings), so it does not establish that signature verification is
@@ -520,7 +518,7 @@ fn left_behind(
 /// or version violation, [`Failure::OtherSources`] for an apt source
 /// present after the removal or before the commit, [`Failure::AptConfig`]
 /// for a configuration that weakens a check and [`Failure::AptUnset`] for
-/// one that leaves a required directory unset, before or after the
+/// one that leaves a required path unset, before or after the
 /// install,
 /// [`Failure::AptReported`] for a download that warns,
 /// [`Failure::NotRegular`] for a download that is a link or not a regular

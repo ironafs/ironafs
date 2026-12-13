@@ -188,7 +188,7 @@ fn fetch_is_capped_at_the_pinned_size_and_read_only_from_its_staged_copy() {
     }
     // A fresh download directory, never one the image left behind.
     assert!(
-        FETCH.contains("rm -rf /var/cache/ironafs-cell-ca\nmkdir /var/cache/ironafs-cell-ca\n"),
+        FETCH.contains("rm -rf --one-file-system -- \"$download\"\nmkdir -- \"$download\"\n"),
         "{FETCH}"
     );
     assert!(!FETCH.contains("mkdir -p"), "{FETCH}");
