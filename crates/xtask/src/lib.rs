@@ -90,11 +90,23 @@ fn output_text(command: &mut Command, name: &'static str) -> Result<String, Erro
     String::from_utf8(output.stdout).map_err(|_| Error::UnexpectedOutput(name))
 }
 
+/// Keep one entry per finding, including duplicates and embedded newlines.
+fn finding_lines<T: fmt::Display>(findings: &[T]) -> Vec<String> {
+    findings.iter().map(ToString::to_string).collect()
+}
+
 impl Error {
     fn rule(check: &'static str, detail: impl Into<String>) -> Self {
         Self::Rules {
             check,
             violations: vec![detail.into()],
+        }
+    }
+
+    fn rules<T: fmt::Display>(check: &'static str, violations: &[T]) -> Self {
+        Self::Rules {
+            check,
+            violations: finding_lines(violations),
         }
     }
 
@@ -112,6 +124,14 @@ impl Error {
 
     fn self_test(check: &'static str, case: &'static str, found: Vec<String>) -> Self {
         Error::SelfTest { check, case, found }
+    }
+
+    fn self_test_findings<T: fmt::Display>(
+        check: &'static str,
+        case: &'static str,
+        found: &[T],
+    ) -> Self {
+        Self::self_test(check, case, finding_lines(found))
     }
 
     fn check_status(command: &'static str, status: ExitStatus) -> Result<(), Self> {

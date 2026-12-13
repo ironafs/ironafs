@@ -1397,10 +1397,7 @@ pub(crate) fn lint_workspace() -> Result<(), Error> {
     if found.is_empty() {
         Ok(())
     } else {
-        Err(Error::Rules {
-            check: CHECK,
-            violations: found.iter().map(ToString::to_string).collect(),
-        })
+        Err(Error::rules(CHECK, &found))
     }
 }
 
@@ -1463,14 +1460,10 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
             output,
         );
     }
-    let refuse = |found: &[Found]| Error::Rules {
-        check: CHECK,
-        violations: found.iter().map(ToString::to_string).collect(),
-    };
     // Refused before anything is built.
     let conf_dir = std::env::var_os(CONF_DIR);
     if let Some(refusal) = overridden(conf_dir.as_deref()) {
-        return Err(refuse(&[refusal]));
+        return Err(Error::rules(CHECK, &[refusal]));
     }
     let member_dirs = member_dirs(&workspace);
     let dir = crate::fixture::fresh_dir(&workspace.target_dir, CHECK)?;
@@ -1481,7 +1474,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     );
     // The snapshot below covers the same directories.
     if !cargo.is_empty() {
-        return Err(refuse(&cargo));
+        return Err(Error::rules(CHECK, &cargo));
     }
     // The workspace's lint runs first, so the configurations proved are
     // the ones left after its build scripts, and one they changed is
@@ -1502,7 +1495,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     let mut violations = linted;
     violations.extend(result?);
     if !violations.is_empty() {
-        return Err(refuse(&violations));
+        return Err(Error::rules(CHECK, &violations));
     }
     let files: Vec<String> = config_files(&workspace.root, &member_dirs, Path::is_file)
         .iter()

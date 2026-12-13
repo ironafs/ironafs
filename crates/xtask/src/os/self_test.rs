@@ -541,11 +541,12 @@ pub(super) fn run(
     let adr_path = root.join(super::inventory::ADR);
     let adr = fs::read_to_string(&adr_path).map_err(Error::path_io("read ADR", &adr_path))?;
 
+    let case = "the crate's own files";
     let clean = check_edited(&originals, &[], inventory, compiled)?;
     if !clean.is_empty() {
-        return Err(failure("the crate's own files", &clean));
+        return Err(Error::self_test_findings(CHECK, case, &clean));
     }
-    report(output, "passed: the crate's own files".to_owned())?;
+    report(output, format!("passed: {case}"))?;
 
     for case in CASES.iter().chain(forms::FORMS) {
         let found = check_edited(&originals, case.edits, inventory, compiled)?;
@@ -573,6 +574,7 @@ pub(super) fn run(
 
     let clauses = clauses::run(root, &originals, &adr, inventory, compiled, output)?;
 
+    let case = "a build that read only the crate root";
     let mut emptied = compiled.clone();
     for files in emptied.values_mut() {
         files.retain(|file| file == Path::new("src/lib.rs"));
@@ -588,12 +590,9 @@ pub(super) fn run(
             .iter()
             .all(|found| mismatch(found) || not_compiled(found) || unbound(found));
     if !as_planted {
-        return Err(failure("a build that read only the crate root", &found));
+        return Err(Error::self_test_findings(CHECK, case, &found));
     }
-    report(
-        output,
-        "caught: a build that read only the crate root".to_owned(),
-    )?;
+    report(output, format!("caught: {case}"))?;
 
     musl_key_case(context, &originals, output)?;
     let musl = musl_cases(&originals, inventory, compiled, output)?;
@@ -617,7 +616,11 @@ pub(super) fn run(
         .map_err(|error| Error::self_test(CHECK, "the crate root's guard", vec![error]))?;
     let (guard_clean, unlisted) = guard_violations(&guard, cfgs, ALLOWLIST);
     if !guard_clean.is_empty() {
-        return Err(failure("the crate root's guard, unplanted", &guard_clean));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "the crate root's guard, unplanted",
+            &guard_clean,
+        ));
     }
     target_cases(context, &originals, inventory, &unlisted, output)?;
 
@@ -641,7 +644,7 @@ fn caught_as_planted(case: &Case, found: &[Violation]) -> Result<String, Error> 
             .all(|violation| case.expect.iter().any(|expect| expect(violation)));
     match found.first() {
         Some(first) if caught => Ok(format!("caught: {}: {first}", case.name)),
-        _ => Err(failure(case.name, found)),
+        _ => Err(Error::self_test_findings(CHECK, case.name, found)),
     }
 }
 
@@ -680,7 +683,7 @@ fn musl_cases(
                     if found == target && id == "mem-wipe")
             });
         if !caught {
-            return Err(failure(CASE, &found));
+            return Err(Error::self_test_findings(CHECK, CASE, &found));
         }
         writeln!(output, "caught: {CASE}: {target}")
             .map_err(Error::io("report check-os self-test"))?;
@@ -705,13 +708,18 @@ fn musl_key_case(
     if found.len() != 1
         || !matches!(found.first(), Some(Violation::Rule { what, .. }) if *what == super::MUSL_KEY)
     {
-        return Err(failure(
+        return Err(Error::self_test_findings(
+            CHECK,
             "a module gated on crt-static, which only musl targets set",
             &found,
         ));
     }
     if !super::musl_key_uses(Path::new("src/lib.rs"), &lib, &keys).is_empty() {
-        return Err(failure("the crate root, unplanted, naming a musl key", &[]));
+        return Err(Error::self_test(
+            CHECK,
+            "the crate root, unplanted, naming a musl key",
+            Vec::new(),
+        ));
     }
     writeln!(
         output,
@@ -756,7 +764,7 @@ fn paired_write_case(
     if caught {
         Ok(())
     } else {
-        Err(failure(CASE, &found))
+        Err(Error::self_test_findings(CHECK, CASE, &found))
     }
 }
 
@@ -835,7 +843,7 @@ fn paired_case(
     if bound_only(&found, "linux-clock", "clock_settime", "clock_gettime") {
         Ok(())
     } else {
-        Err(failure(CASE, &found))
+        Err(Error::self_test_findings(CHECK, CASE, &found))
     }
 }
 
@@ -871,7 +879,7 @@ fn allowlist_case(lib: &str, cfgs: &BTreeMap<String, Cfg>) -> Result<(), Error> 
     if caught {
         Ok(())
     } else {
-        Err(failure(CASE, &found))
+        Err(Error::self_test_findings(CHECK, CASE, &found))
     }
 }
 
@@ -1149,7 +1157,7 @@ fn unscanned_case(
         let compiled = BTreeMap::from([(TARGET.to_owned(), read)]);
         found.extend(compare(inventory, &scanned, &compiled).violations);
         if found != expected {
-            return Err(failure(case, &found));
+            return Err(Error::self_test_findings(CHECK, case, &found));
         }
         if has_plant {
             let violations: Vec<_> = found.iter().map(ToString::to_string).collect();
@@ -1197,7 +1205,11 @@ fn planted_cases(
 ) -> Result<(), Error> {
     let clean = planting.gate_found("the build script", &planting.script)?;
     if !clean.is_empty() {
-        return Err(failure("the build script, unplanted", &clean));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "the build script, unplanted",
+            &clean,
+        ));
     }
     extra_cases(planting, unlisted, output)?;
     for case in GATE_CASES {
@@ -1207,7 +1219,7 @@ fn planted_cases(
         }
         let found = planting.gate_found(case.name, &planted)?;
         if !as_planted(case, &found) {
-            return Err(failure(case.name, &found));
+            return Err(Error::self_test_findings(CHECK, case.name, &found));
         }
         report_caught(output, case.name, &first(&found))?;
     }
@@ -1252,7 +1264,7 @@ fn extra_cases(
             .iter()
             .all(|violation| about(violation, Kind::Verdict, extra))
     {
-        return Err(failure(ACCEPTED, &found));
+        return Err(Error::self_test_findings(CHECK, ACCEPTED, &found));
     }
     let package = planting.scratch.join("package");
     let planted = write_package(
@@ -1310,7 +1322,7 @@ fn extra_cases(
             .iter()
             .all(|violation| about(violation, Kind::List, extra))
     {
-        return Err(failure(LISTED, &found));
+        return Err(Error::self_test_findings(CHECK, LISTED, &found));
     }
     report_caught(output, LISTED, &first(&found))
 }
@@ -1331,7 +1343,7 @@ fn widened_case(planting: &Planting<'_>, output: &mut impl Write) -> Result<(), 
     check_guard_span(&planted, span.start..span.end + 11, CASE)?;
     let found = guard_found(&planted, planting.context.cfgs, CASE)?;
     if !matches!(found.as_slice(), [violation] if names(violation, "x86_64-unknown-freebsd")) {
-        return Err(failure(CASE, &found));
+        return Err(Error::self_test_findings(CHECK, CASE, &found));
     }
     report_caught(output, CASE, &first(&found))
 }
@@ -1575,7 +1587,11 @@ fn outside_in(dir: &Path) -> Result<usize, Error> {
     )?;
     let clean = outside_violations(dir, &os_dir)?;
     if !clean.is_empty() {
-        return Err(failure("confinement: the clean tree", &clean));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "confinement: the clean tree",
+            &clean,
+        ));
     }
     let planted = [
         (
@@ -1605,12 +1621,8 @@ fn outside_in(dir: &Path) -> Result<usize, Error> {
                     if file == Path::new("crates/other/tests/planted.rs"))
             });
         if !all_planted {
-            return Err(failure(name, &found));
+            return Err(Error::self_test_findings(CHECK, name, &found));
         }
     }
     Ok(planted.len() + 1)
-}
-
-fn failure(case: &'static str, found: &[Violation]) -> Error {
-    Error::self_test(CHECK, case, found.iter().map(ToString::to_string).collect())
 }

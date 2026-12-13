@@ -598,7 +598,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     let manifest_path = fuzz_dir.join(MANIFEST);
     let manifest = fs::read_to_string(&manifest_path)
         .map_err(Error::path_io("read fuzz manifest", &manifest_path))?;
-    let targets = plan(&manifest).map_err(|violation| rules(&[violation]))?;
+    let targets = plan(&manifest).map_err(|violation| Error::rules(CHECK, &[violation]))?;
     let registry = read_registry(&workspace.root)?;
     // The lock file is used as committed: a stale one fails here, before
     // cargo-fuzz, which has no --locked, could rewrite it.
@@ -630,10 +630,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
 pub(crate) fn read_registry(root: &Path) -> Result<Registry, Error> {
     let path = root.join(registry::FILE);
     let text = fs::read_to_string(&path).map_err(Error::path_io("read fuzz registry", &path))?;
-    registry::parse(&text).map_err(|refused| Error::Rules {
-        check: CHECK,
-        violations: refused.iter().map(ToString::to_string).collect(),
-    })
+    registry::parse(&text).map_err(|refused| Error::rules(CHECK, &refused))
 }
 
 /// Replays every seed of each of `targets`, with the engine limit of the
@@ -679,7 +676,7 @@ fn replay_all(
         }
     }
     if !violations.is_empty() {
-        return Err(rules(&violations));
+        return Err(Error::rules(CHECK, &violations));
     }
     writeln!(
         output,
@@ -687,11 +684,4 @@ fn replay_all(
         targets.len()
     )
     .map_err(Error::io("report fuzz"))
-}
-
-fn rules(violations: &[Violation]) -> Error {
-    Error::Rules {
-        check: CHECK,
-        violations: violations.iter().map(ToString::to_string).collect(),
-    }
 }

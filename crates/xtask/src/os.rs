@@ -1643,18 +1643,24 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     // Nothing below compiles or runs the script before it is known to be
     // the crate's own `build.rs`, and the compiler before it is the pin.
     if let Some(problem) = build_script_problem(registered, crate_dir) {
-        return Err(rules(&[Violation::Target {
-            target: "the build script's gate".to_owned(),
-            what: problem,
-        }]));
+        return Err(Error::rules(
+            CHECK,
+            &[Violation::Target {
+                target: "the build script's gate".to_owned(),
+                what: problem,
+            }],
+        ));
     }
     let pinned = match pin::resolve(&workspace.root)? {
         Ok(pinned) => pinned,
         Err(problem) => {
-            return Err(rules(&[Violation::Target {
-                target: "every target".to_owned(),
-                what: problem,
-            }]));
+            return Err(Error::rules(
+                CHECK,
+                &[Violation::Target {
+                    target: "every target".to_owned(),
+                    what: problem,
+                }],
+            ));
         }
     };
     let build_dir = workspace.target_dir.join(PINNED_BUILD_DIR);
@@ -1666,12 +1672,12 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         Ok(inventory) => inventory,
         Err(problems) => {
             violations.extend(problems);
-            return Err(rules(&violations));
+            return Err(Error::rules(CHECK, &violations));
         }
     };
     if self_test {
         if !violations.is_empty() {
-            return Err(rules(&violations));
+            return Err(Error::rules(CHECK, &violations));
         }
         return self_test::run(
             &self_test::Context {
@@ -1702,7 +1708,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
             .map(Violation::Gap),
     );
     if !violations.is_empty() {
-        return Err(rules(&violations));
+        return Err(Error::rules(CHECK, &violations));
     }
     let sites: usize = files.iter().map(|file| file.scan.sites.len()).sum();
     let implemented: Vec<&str> = inventory
@@ -1759,11 +1765,4 @@ fn report_gaps(gaps: &gaps::Found, output: &mut impl Write) -> Result<(), Error>
         .map_err(Error::io("report check-os"))?;
     }
     Ok(())
-}
-
-fn rules(violations: &[Violation]) -> Error {
-    Error::Rules {
-        check: CHECK,
-        violations: violations.iter().map(ToString::to_string).collect(),
-    }
 }

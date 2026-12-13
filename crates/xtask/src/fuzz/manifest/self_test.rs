@@ -827,11 +827,7 @@ fn run_cases(root: &Path, output: &mut impl Write) -> Result<(), Error> {
     match judge(&dir, When::Before, |_| Ok(()), MEMBERS)? {
         Ok(_) => report(format!("passed: {clean}"))?,
         Err(found) => {
-            return Err(Error::self_test(
-                CHECK,
-                clean,
-                found.iter().map(ToString::to_string).collect(),
-            ));
+            return Err(Error::self_test_findings(CHECK, clean, &found));
         }
     }
     for case in CASES {
@@ -839,11 +835,7 @@ fn run_cases(root: &Path, output: &mut impl Write) -> Result<(), Error> {
             Err(found) => match found.iter().find(|violation| (case.expect)(violation)) {
                 Some(violation) => report(format!("caught: {}: {violation}", case.name))?,
                 None => {
-                    return Err(Error::self_test(
-                        CHECK,
-                        case.name,
-                        found.iter().map(ToString::to_string).collect(),
-                    ));
+                    return Err(Error::self_test_findings(CHECK, case.name, &found));
                 }
             },
             Ok(_) => return Err(Error::self_test(CHECK, case.name, Vec::new())),

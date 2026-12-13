@@ -378,10 +378,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     }
     let (violations, scanned) = check(&workspace, &CONFINEMENT)?;
     if !violations.is_empty() {
-        return Err(Error::Rules {
-            check: "check-grants",
-            violations: violations.iter().map(ToString::to_string).collect(),
-        });
+        return Err(Error::rules("check-grants", &violations));
     }
     let home_present = workspace
         .members
