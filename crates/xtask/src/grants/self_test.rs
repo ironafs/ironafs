@@ -304,7 +304,11 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         writeln!(output, "{line}").map_err(Error::io("report check-grants self-test"))
     };
     if CONFINEMENT.guarded.is_empty() {
-        return Err(failure("the configured confinement names something", &[]));
+        return Err(Error::self_test(
+            CHECK,
+            "the configured confinement names something",
+            Vec::new(),
+        ));
     }
 
     for (name, clean, files) in [
@@ -325,7 +329,7 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     ] {
         let (found, scanned) = check_fixture(&clean, &dir.join(name.replace(' ', "-")), name)?;
         if !found.is_empty() || scanned != files {
-            return Err(failure(name, &found));
+            return Err(Error::self_test_findings(CHECK, name, &found));
         }
         report(format!("passed: {name} ({scanned} Rust files read)"))?;
     }
@@ -340,7 +344,7 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
             Some(first) if found.iter().all(case.expect) => {
                 report(format!("caught: {}: {first}", case.name))?;
             }
-            _ => return Err(failure(case.name, &found)),
+            _ => return Err(Error::self_test_findings(CHECK, case.name, &found)),
         }
     }
 
@@ -352,17 +356,17 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     };
     let (found, _) = check(&empty, &CONFINEMENT)?;
     if found != [Violation::NothingScanned] {
-        return Err(failure("an empty workspace", &found));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "an empty workspace",
+            &found,
+        ));
     }
     report("caught: an empty workspace".to_owned())?;
     report(format!(
         "check-grants --self-test: the clean fixtures passed and {} planted cases failed as planted",
         CASES.len() + 1
     ))
-}
-
-fn failure(case: &'static str, found: &[Violation]) -> Error {
-    Error::self_test(CHECK, case, found.iter().map(ToString::to_string).collect())
 }
 
 /// Writes a fixture, reads it back through `cargo metadata`, confirms every

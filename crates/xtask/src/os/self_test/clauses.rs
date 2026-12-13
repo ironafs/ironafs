@@ -344,11 +344,7 @@ fn unestablished(
     }
     let violations = compare(&changed, &files, &compiled).violations;
     if !violations.is_empty() {
-        return Err(Error::self_test(
-            CHECK,
-            NAME,
-            violations.iter().map(ToString::to_string).collect(),
-        ));
+        return Err(Error::self_test_findings(CHECK, NAME, &violations));
     }
     let built: BTreeSet<&str> = compiled.keys().map(String::as_str).collect();
     let found = crate::os::unchecked(&changed, &compiled);
@@ -1266,7 +1262,11 @@ fn role_cases(
 ) -> Result<usize, Error> {
     let clean = role_fixture(root, &[], "one_of(2, 3)")?;
     if !clean.violations.is_empty() {
-        return Err(super::failure("roles, unplanted", &clean.violations));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "roles, unplanted",
+            &clean.violations,
+        ));
     }
     writeln!(output, "passed: distinct roles, unplanted")
         .map_err(Error::io("report check-os role cases"))?;
@@ -1594,7 +1594,8 @@ fn role_keys(root: &Path, output: &mut impl Write) -> Result<(), Error> {
         format!("{}|role(right)|call(choose, right, 1)", prefix("second")),
     ]);
     if !same.violations.is_empty() {
-        return Err(super::failure(
+        return Err(Error::self_test_findings(
+            CHECK,
             "identical_predicates_share_count",
             &same.violations,
         ));
@@ -1620,7 +1621,7 @@ fn role_keys(root: &Path, output: &mut impl Write) -> Result<(), Error> {
             ));
         }
         if !compared.violations.is_empty() {
-            return Err(super::failure(case, &compared.violations));
+            return Err(Error::self_test_findings(CHECK, case, &compared.violations));
         }
         let mut wanted = BTreeSet::from([format!("{adopted}|-|-")]);
         if current && !both_targets {
@@ -1644,7 +1645,8 @@ fn operand_cases(
     let (files, compiled) = planted_files(originals, &[], compiled)?;
     let clean = compare(inventory, &files, &compiled);
     if !clean.violations.is_empty() {
-        return Err(super::failure(
+        return Err(Error::self_test_findings(
+            CHECK,
             "operand cases, unplanted",
             &clean.violations,
         ));
@@ -1887,7 +1889,8 @@ fn boundary_cases(
     }
     let clean = safe_fixture(root, &[])?;
     if !clean.violations.is_empty() {
-        return Err(super::failure(
+        return Err(Error::self_test_findings(
+            CHECK,
             "safe call fixture, unplanted",
             &clean.violations,
         ));
@@ -1942,7 +1945,7 @@ fn boundary_keys(root: &Path, output: &mut impl Write) -> Result<(), Error> {
     ] {
         let compared = safe_fixture(root, &edits)?;
         if !compared.violations.is_empty() {
-            return Err(super::failure(name, &compared.violations));
+            return Err(Error::self_test_findings(CHECK, name, &compared.violations));
         }
         let mut wanted = BTreeSet::new();
         for (function, calls) in [("fence::first", 1), ("other::second", other_calls)] {
@@ -2089,7 +2092,7 @@ fn operand_positives(root: &Path, output: &mut impl Write) -> Result<(), Error> 
     const CASE: &str = "operand fixture proof records";
     let compared = scalar_fixture(root, &[])?;
     if !compared.violations.is_empty() {
-        return Err(super::failure(CASE, &compared.violations));
+        return Err(Error::self_test_findings(CHECK, CASE, &compared.violations));
     }
     let expected = [
         (
@@ -2229,7 +2232,7 @@ fn settled_operand_keys(root: &Path) -> Result<(), Error> {
         wanted.insert(format!("{adopt}|{subject}|{term}"));
     }
     if !compared.violations.is_empty() {
-        return Err(super::failure(CASE, &compared.violations));
+        return Err(Error::self_test_findings(CHECK, CASE, &compared.violations));
     }
     expect_proof_keys(CASE, &compared.records, &wanted)?;
     distinct_guarded_roles(root, wanted, term)
@@ -2288,7 +2291,7 @@ fn distinct_guarded_roles(
         &files,
     );
     if !compared.violations.is_empty() {
-        return Err(super::failure(CASE, &compared.violations));
+        return Err(Error::self_test_findings(CHECK, CASE, &compared.violations));
     }
     expect_proof_keys(CASE, &compared.records, &wanted)
 }

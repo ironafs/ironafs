@@ -1034,6 +1034,8 @@ const CASES: &[Case] = &[
     },
 ];
 
+const RENAMED: &str = "a pure crate renames a dependency";
+
 /// A pure crate that names a dependency otherwise, as cargo's resolved
 /// graph reports it, beside a non-pure crate that may.
 fn renamed_members() -> Vec<Member> {
@@ -1160,7 +1162,7 @@ fn read(name: &'static str, fixture: Fixture) -> Result<Vec<SourceFile>, Error> 
     if unreadable.is_empty() {
         Ok(files)
     } else {
-        Err(failure(name, &unreadable))
+        Err(Error::self_test_findings(CHECK, name, &unreadable))
     }
 }
 
@@ -1185,11 +1187,11 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
     ] {
         let files = read(name, files)?;
         if files.is_empty() {
-            return Err(failure(name, &[]));
+            return Err(Error::self_test(CHECK, name, Vec::new()));
         }
         let found = check(&files, SAMPLING);
         if !found.is_empty() {
-            return Err(failure(name, &found));
+            return Err(Error::self_test_findings(CHECK, name, &found));
         }
         report(format!("passed: {name}"))?;
     }
@@ -1198,7 +1200,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         let files = read(name, core(&list_form(*form, false)))?;
         let found = check(&files, SAMPLING);
         if files.is_empty() || !found.is_empty() {
-            return Err(failure(name, &found));
+            return Err(Error::self_test_findings(CHECK, name, &found));
         }
         // With `from` moved, its own position must hold the planted local.
         let files = read(name, core(&list_form(*form, true)))?;
@@ -1213,7 +1215,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
             })
         });
         if !caught || found.len() != 1 {
-            return Err(failure(name, &found));
+            return Err(Error::self_test_findings(CHECK, name, &found));
         }
         report(format!(
             "passed, and caught with `from` moved: a list form, {name}"
@@ -1227,7 +1229,7 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
             Some(caught) if !files.is_empty() => {
                 report(format!("caught: {}: {caught}", case.name))?;
             }
-            _ => return Err(failure(case.name, &found)),
+            _ => return Err(Error::self_test_findings(CHECK, case.name, &found)),
         }
     }
 
@@ -1238,22 +1240,22 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
             name: "DeadlineError".into(),
         }]
     {
-        return Err(failure("a pure crate renames a dependency", &found));
+        return Err(Error::self_test_findings(CHECK, RENAMED, &found));
     }
-    report("caught: a pure crate renames a dependency, and only the pure one".to_owned())?;
+    report(format!("caught: {RENAMED}, and only the pure one"))?;
 
     for (name, source) in LIMITS {
         let files = read(name, core(&source()))?;
         let found = check(&files, SAMPLING);
         if files.is_empty() || !found.is_empty() {
-            return Err(failure(name, &found));
+            return Err(Error::self_test_findings(CHECK, name, &found));
         }
         report(format!("passed, as recorded: {name}"))?;
     }
 
     let found = check(&[], SAMPLING);
     if found != [Violation::NothingScanned] {
-        return Err(failure("nothing read", &found));
+        return Err(Error::self_test_findings(CHECK, "nothing read", &found));
     }
     report("caught: nothing read".to_owned())?;
 
@@ -1269,8 +1271,8 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         Err(found @ Violation::Unreadable { .. }) => {
             report(format!("caught: {unreadable}: {found}"))?;
         }
-        Err(found) => return Err(failure(unreadable, &[found])),
-        Ok(_) => return Err(failure(unreadable, &[])),
+        Err(found) => return Err(Error::self_test_findings(CHECK, unreadable, &[found])),
+        Ok(_) => return Err(Error::self_test(CHECK, unreadable, Vec::new())),
     }
     report(format!(
         "check-seams --self-test: the controls passed, {} planted cases failed as planted, each \
@@ -1280,8 +1282,4 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
         LIST_FORMS.len(),
         LIMITS.len()
     ))
-}
-
-fn failure(case: &'static str, found: &[Violation]) -> Error {
-    Error::self_test(CHECK, case, found.iter().map(ToString::to_string).collect())
 }

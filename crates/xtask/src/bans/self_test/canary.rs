@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use super::super::{Found, Violation, canary, clippy_driver, line_keys, lint, workspace_clippy};
-use super::failure;
+use super::CHECK;
 use crate::fixture::write_file;
 use crate::{Command, Error, metadata};
 
@@ -387,7 +387,7 @@ pub(super) fn run(
     let clean = "a workspace whose lint draws every canary warning";
     let found = lint_planted(&dir.join("clean"), texts, time_crate, &[], &[], false)?;
     if !found.is_empty() {
-        return Err(failure(clean, &found));
+        return Err(Error::self_test_findings(CHECK, clean, &found));
     }
     report(format!("passed: {clean}"))?;
     let cases = CASES.iter().map(|case| (case, false));
@@ -406,7 +406,7 @@ pub(super) fn run(
             prime,
         )?;
         if !found.iter().any(|found| (case.needs)(&found.violation)) {
-            return Err(failure(case.name, &found));
+            return Err(Error::self_test_findings(CHECK, case.name, &found));
         }
         for violation in found.iter().filter(|found| (case.needs)(&found.violation)) {
             report(format!("caught: {}: {violation}", case.name))?;
@@ -428,7 +428,7 @@ pub(super) fn run(
         .flat_map(|line| [line, "\n"])
         .collect();
     if altered == canary::manifest() {
-        return Err(failure(name, &[]));
+        return Err(Error::self_test(CHECK, name, Vec::new()));
     }
     let found = lint_planted(
         &dir.join("no-time"),
@@ -439,7 +439,7 @@ pub(super) fn run(
         false,
     )?;
     if !found.iter().any(|found| tampered(&found.violation)) {
-        return Err(failure(name, &found));
+        return Err(Error::self_test_findings(CHECK, name, &found));
     }
     for violation in found.iter().filter(|found| tampered(&found.violation)) {
         report(format!("caught: {name}: {violation}"))?;

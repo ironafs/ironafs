@@ -146,6 +146,7 @@ the evidence that refutes it.
 | [2026-12-12-373-trailing-zeros](2026-12-12-373-trailing-zeros.md) | Issue #373. The shrinker and exhaustive sweep share one helper for trimming replay choices, reviewed by GLM at `077a60eb`. |
 | [2026-12-12-374-role-prior](2026-12-12-374-role-prior.md) | Issue #374: tests for the prior workflow role, reviewed by GLM at `0a852fdf` and extended to a non-main branch in `ffc60ff7` |
 | [2026-12-13-379-382-os-test-sharing](2026-12-13-379-382-os-test-sharing.md) | Issues #379 and #382: seven Linux Miri stand-ins share errno per thread and four OS validators share a determinism check, reviewed by GLM at `d3bcc26c` |
+| [2026-12-13-383-384-finding-lines](2026-12-13-383-384-finding-lines.md) | Issues #383 and #384: `xtask` shares the conversion of self-test findings and rule violations to diagnostic lines, reviewed by GLM at `6e00cb86` with an extra read by Gemini |
 
 ADRs record their rounds in their own Review sections
 ([docs/adr/](../adr/README.md)). Companion reviews of probes or
