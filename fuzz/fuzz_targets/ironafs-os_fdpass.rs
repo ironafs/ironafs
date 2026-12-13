@@ -32,6 +32,9 @@ use libfuzzer_sys::fuzz_target;
 )]
 mod fdpass;
 
+#[path = "../../crates/ironafs-os/src/tests/determinism.rs"]
+mod determinism;
+
 /// The tests' stand-in descriptor and adopter, from their own file.
 #[path = "../../crates/ironafs-os/src/fdpass/tests/held.rs"]
 mod held;

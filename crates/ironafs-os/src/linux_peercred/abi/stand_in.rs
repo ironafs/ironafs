@@ -25,6 +25,8 @@ use std::io;
 use std::os::unix::net::UnixStream;
 
 use super::{SO_PEERCRED, SO_TYPE, SOCK_STREAM, SOL_SOCKET, socklen_t, ucred};
+pub(in crate::linux_peercred) use crate::stand_in_errno::last_error;
+use crate::stand_in_errno::{failed, refused};
 
 /// The next call's answer.
 #[derive(Clone, Copy, Debug)]
@@ -49,7 +51,6 @@ pub(in crate::linux_peercred) enum Plan {
 
 thread_local! {
     static PLAN: Cell<Plan> = const { Cell::new(Plan::Credentials) };
-    static ERRNO: Cell<c_int> = const { Cell::new(0) };
     static CREDENTIAL_ROOM: Cell<Option<socklen_t>> = const { Cell::new(None) };
 }
 
@@ -87,11 +88,6 @@ pub(in crate::linux_peercred) fn connected(_stream: &UnixStream) -> io::Result<(
         return Err(io::Error::from_raw_os_error(ENOTCONN));
     }
     Ok(())
-}
-
-/// The errno the last planned failure set.
-pub(in crate::linux_peercred) fn last_error() -> io::Error {
-    io::Error::from_raw_os_error(ERRNO.with(Cell::get))
 }
 
 /// `struct ucred`'s size, as the call reports it.
@@ -176,21 +172,4 @@ pub(in crate::linux_peercred) unsafe fn getsockopt(
     // SAFETY: as the read above, for one write.
     let () = unsafe { core::ptr::write(optlen, length) };
     0
-}
-
-/// A planned failure: -1, with `errno`.
-fn failed(errno: c_int) -> c_int {
-    ERRNO.with(|cell| cell.set(errno));
-    -1
-}
-
-/// `EINVAL`.
-const EINVAL: c_int = 22;
-
-/// A call of a shape the stand-in does not model: -1, with `EINVAL` as
-/// its errno, so no earlier errno (such as a planned `EINTR`) is reported
-/// for it.
-fn refused() -> c_int {
-    ERRNO.with(|cell| cell.set(EINVAL));
-    -1
 }

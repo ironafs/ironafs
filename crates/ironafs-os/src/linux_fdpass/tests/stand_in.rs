@@ -16,6 +16,7 @@ use super::super::abi::stand_in::{Plan, calls, plan};
 use super::super::abi::{SCM_RIGHTS, SOL_SOCKET, cmsghdr, iovec, msghdr};
 use super::super::{Control, SPACE, receive_fd, receive_message, send_fd, send_message};
 use crate::fdpass::FdPassError;
+use crate::stand_in_errno;
 
 /// `EPIPE` and `ECONNRESET`.
 const EPIPE: i32 = 32;
@@ -72,11 +73,16 @@ fn a_malformed_message_after_an_interruption_fails_with_einval_not_eintr() {
         iov_len: 1,
     };
     let message = msghdr::new(&raw mut buffer, core::ptr::null_mut(), 0).unwrap();
+    stand_in_errno::set_errno(9);
+    assert_eq!(stand_in_errno::last_error().raw_os_error(), Some(9));
     plan(Plan::Interrupt(1));
     let first = send_message(sender.as_fd(), &message).unwrap_err();
     assert_eq!(first.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(first.raw_os_error(), Some(4));
+    assert_eq!(stand_in_errno::last_error().raw_os_error(), Some(4));
     let second = send_message(sender.as_fd(), &message).unwrap_err();
     assert_eq!(second.raw_os_error(), Some(EINVAL));
+    assert_eq!(stand_in_errno::last_error().raw_os_error(), Some(22));
 }
 
 #[test]
