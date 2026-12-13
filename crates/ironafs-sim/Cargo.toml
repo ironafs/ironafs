@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Test-only, never shipped (ADR 0004, C4, point 7): no shipped crate may
-# depend on this one, and it depends on no third-party crate, so no async
-# runtime enters it (`cargo xtask check-deps`).
+# Test-only, never shipped (ADR 0004, C4, point 7). `cargo xtask check-deps`
+# bars shipped crates from depending on this one and bars direct third-party
+# dependencies of the simulator and its test support.
 [package]
 name = "ironafs-sim"
 description = "IronAFS's deterministic simulator: the baton scheduler, its trace and replay"

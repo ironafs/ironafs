@@ -21,7 +21,7 @@ use std::path::PathBuf;
 
 use ironafs_sim::child::Exit;
 use ironafs_sim::scenario::SCENARIOS;
-use ironafs_sim::trace::{FIXTURE_CAP, VERSION_LINE, terminal};
+use ironafs_sim::trace;
 
 use crate::support::trace;
 
@@ -67,18 +67,9 @@ fn golden_traces_match_the_committed_fixtures() {
     for scenario in SCENARIOS {
         for seed in scenario.golden_seeds {
             let path = dir.join(format!("{}-{seed}.trace", scenario.name));
-            let fixture = fs::read_to_string(&path).unwrap();
-            assert!(
-                fixture.len() <= FIXTURE_CAP,
-                "{} is over the cap",
-                path.display()
-            );
-            assert!(fixture.starts_with(VERSION_LINE), "{}", path.display());
-            assert!(
-                terminal(&fixture).is_some(),
-                "{} is partial",
-                path.display()
-            );
+            let fixture = fs::File::open(&path)
+                .and_then(trace::read)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             let run = trace(scenario.name, *seed, &[], Exit::Passed);
             assert!(run == fixture, "{} differs from its run", path.display());
         }

@@ -21,7 +21,7 @@
 
 use std::ops::Range;
 
-use crate::source::Recording;
+use crate::source::{Recording, without_trailing_zeros};
 
 #[cfg(test)]
 mod tests;
@@ -299,14 +299,6 @@ impl<P, T: FnMut() -> bool, F: FnMut(&[u64]) -> Option<(Recording, P)>> Shrinker
         }
         self.try_candidate(candidate)
     }
-}
-
-/// Removes the zeros at the end, which a replay reads anyway.
-fn without_trailing_zeros(mut choices: Vec<u64>) -> Vec<u64> {
-    while choices.last() == Some(&0) {
-        choices.pop();
-    }
-    choices
 }
 
 /// Whether `left` comes strictly before `right` in shortlex order.

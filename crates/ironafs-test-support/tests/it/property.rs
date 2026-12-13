@@ -114,6 +114,30 @@ fn check_report(check: impl FnOnce()) -> String {
 }
 
 #[test]
+fn check_label_below_minimum_panics_with_report() {
+    let property = Property::new("unreached generator label")
+        .cases(1)
+        .seed(0x42)
+        .shrink_budget(0)
+        .require_label("never", 1);
+    // Read the effective seed even when IRONAFS_TEST_SEED overrides the builder.
+    let seed = property
+        .run(Source::u8, |_| Err("read the effective seed"))
+        .unwrap_err()
+        .seed();
+
+    let report = check_report(|| property.check(Source::u8, |_| ()));
+    assert_eq!(
+        report,
+        format!(
+            "property `unreached generator label` failed generator label minimums (seed 0x{seed:016x})\n\
+             replay with IRONAFS_TEST_SEED=0x{seed:016x}\n\
+             generator labels:\n  \"never\": 0 (minimum 1, below minimum)"
+        )
+    );
+}
+
+#[test]
 fn check_failure_message_carries_the_seed() {
     let line = line!() + 4;
     let report = check_report(|| {

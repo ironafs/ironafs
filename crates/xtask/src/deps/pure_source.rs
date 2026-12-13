@@ -288,51 +288,43 @@ fn shown(workspace: &Workspace, path: &Path) -> PathBuf {
 
 /// Whether `path` is the file or directory of a module `tests` whose parent
 /// declares every `mod tests` it has under `#[cfg(test)]`.
-fn is_gated_test_module(path: &Path, lib_dir: &Path, lib_root: &Path) -> bool {
+pub(crate) fn is_gated_test_module(path: &Path, lib_dir: &Path, lib_root: &Path) -> bool {
+    let Some(parent) = test_module_parent(path, lib_dir, lib_root) else {
+        return false;
+    };
+    matches!(rust_source::read(&parent), Ok(Ok(tokens)) if gates_every_test_module(&tokens))
+}
+
+/// The parent source whose declaration determines whether `path` is
+/// a conventional external `tests` module.
+pub(crate) fn test_module_parent(path: &Path, lib_dir: &Path, lib_root: &Path) -> Option<PathBuf> {
     let named_tests = path
         .file_name()
         .is_some_and(|name| name == "tests" || name == "tests.rs");
-    let Some(dir) = path.parent().filter(|_| named_tests) else {
-        return false;
-    };
-    let parent = if dir == lib_dir {
-        lib_root.to_path_buf()
+    let dir = path.parent().filter(|_| named_tests)?;
+    if dir == lib_dir {
+        Some(lib_root.to_path_buf())
     } else if dir.with_extension("rs").is_file() {
-        dir.with_extension("rs")
+        Some(dir.with_extension("rs"))
     } else {
-        dir.join("mod.rs")
-    };
-    match rust_source::read(&parent) {
-        Ok(Ok(tokens)) => gates_every_test_module(&tokens),
-        _ => false,
+        Some(dir.join("mod.rs"))
     }
 }
 
 /// Whether the tokens declare `mod tests` at least once, and only directly
 /// under `#[cfg(test)]`.
-pub(super) fn gates_every_test_module(tokens: &[Token]) -> bool {
-    let gate = [
-        TokenKind::Punct('#'),
-        TokenKind::Punct('['),
-        TokenKind::Ident("cfg".into()),
-        TokenKind::Punct('('),
-        TokenKind::Ident("test".into()),
-        TokenKind::Punct(')'),
-        TokenKind::Punct(']'),
-    ];
+pub(crate) fn gates_every_test_module(tokens: &[Token]) -> bool {
     let mut declared = false;
     for (index, pair) in tokens.windows(2).enumerate() {
         if ident(pair.first()) == Some("mod") && ident(pair.get(1)) == Some("tests") {
             declared = true;
+            // The outer attribute that ends directly before `mod`.
             let gated = index
-                .checked_sub(gate.len())
-                .and_then(|start| tokens.get(start..index))
-                .is_some_and(|before| {
-                    before
-                        .iter()
-                        .zip(&gate)
-                        .all(|(token, expected)| &token.kind == expected)
-                });
+                .checked_sub(1)
+                .and_then(|close| rust_source::opening(tokens, close))
+                .and_then(|open| open.checked_sub(1))
+                .and_then(|hash| rust_source::cfg_test_attribute(tokens, hash))
+                .is_some_and(|gate| !gate.inner && gate.end == index);
             if !gated {
                 return false;
             }

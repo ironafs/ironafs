@@ -17,7 +17,7 @@
 
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -51,6 +51,9 @@ pub enum Ended {
     Unknown(Option<i32>),
     /// It passed the outer limit and was killed.
     OverLimit,
+    /// Reading its trace failed. The child was stopped and the prefix is
+    /// reported as a simulator error.
+    TraceReadError(io::ErrorKind),
 }
 
 /// What a supervised child left.
@@ -83,6 +86,16 @@ pub fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    let out = child.stdout.take();
+    supervise(child, out, stdin, limit)
+}
+
+fn supervise(
+    mut child: Child,
+    out: Option<impl Read + Send + 'static>,
+    stdin: &[u8],
+    limit: Duration,
+) -> io::Result<Supervised> {
     let input = child.stdin.take();
     let bytes = stdin.to_vec();
     let writer = thread::spawn(move || {
@@ -94,21 +107,24 @@ pub fn run(
     });
     let trace = Arc::new(Mutex::new(Vec::new()));
     let (done, finished) = mpsc::channel();
-    let out = child.stdout.take();
     let sink = Arc::clone(&trace);
     let reader = thread::spawn(move || {
-        if let Some(mut out) = out {
-            let mut chunk = [0_u8; 8192];
-            while let Ok(read) = out.read(&mut chunk) {
-                let Some(bytes) = chunk.get(..read).filter(|bytes| !bytes.is_empty()) else {
-                    break;
-                };
-                sink.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .extend_from_slice(bytes);
+        let read_trace = || -> io::Result<()> {
+            if let Some(mut out) = out {
+                let mut chunk = [0_u8; 8192];
+                loop {
+                    let read = out.read(&mut chunk)?;
+                    let Some(bytes) = chunk.get(..read).filter(|bytes| !bytes.is_empty()) else {
+                        break;
+                    };
+                    sink.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .extend_from_slice(bytes);
+                }
             }
-        }
-        let _ = done.send(());
+            Ok(())
+        };
+        let _ = done.send(read_trace());
     });
     let err = child.stderr.take();
     let reporter = thread::spawn(move || {
@@ -119,10 +135,10 @@ pub fn run(
         report
     });
     // The outer limit: a real-time wait, a named departure (see above).
-    let over = finished.recv_timeout(limit).is_err();
-    // A child that exits between the timeout and the kill makes the kill
-    // fail; it is still over the limit, and its status is read below.
-    if over
+    let finished = finished.recv_timeout(limit);
+    // The child may exit before the kill. Still report the read error or
+    // timeout, and reap the child below.
+    if !matches!(finished, Ok(Ok(())))
         && let Err(error) = child.kill()
         && child.try_wait()?.is_none()
     {
@@ -133,13 +149,13 @@ pub fn run(
     let _ = writer.join();
     let report = reporter.join().unwrap_or_default();
     let trace = std::mem::take(&mut *trace.lock().unwrap_or_else(PoisonError::into_inner));
-    let ended = if over {
-        Ended::OverLimit
-    } else {
-        status
+    let ended = match finished {
+        Err(_) => Ended::OverLimit,
+        Ok(Err(error)) => Ended::TraceReadError(error.kind()),
+        Ok(Ok(())) => status
             .code()
             .and_then(Exit::from_code)
-            .map_or(Ended::Unknown(status.code()), Ended::Exited)
+            .map_or(Ended::Unknown(status.code()), Ended::Exited),
     };
     Ok(Supervised {
         ended,

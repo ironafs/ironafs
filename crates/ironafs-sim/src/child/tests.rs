@@ -6,7 +6,9 @@
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
-use super::{Exit, main};
+use super::{Exit, exit_for, main};
+use crate::sched::Failure;
+use crate::trace::{FIXTURE_CAP, VERSION_LINE};
 
 /// A sink the test can read after the child is done with it.
 #[derive(Clone, Default)]
@@ -58,6 +60,25 @@ fn replay_of_its_own_trace_passes_and_of_another_diverges() {
 }
 
 #[test]
+fn replay_refuses_missing_wrong_version_partial_and_oversized_traces() {
+    let oversized = format!(
+        "{VERSION_LINE}\n{}\nd0 sched end ok\n",
+        "x".repeat(FIXTURE_CAP)
+    );
+    for input in [
+        "",
+        "ironafs-sim trace 1\nd0 sched end ok\n",
+        &format!("{VERSION_LINE}0\nd0 sched end ok\n"),
+        &format!("{VERSION_LINE}\nd0 sched spawn t0 worker\n"),
+        &oversized,
+    ] {
+        let (exit, out, _) = child(&["replay", "sample", "1"], input);
+        assert_eq!(exit, Exit::Usage);
+        assert_eq!(out, "");
+    }
+}
+
+#[test]
 fn a_failing_run_prints_its_replay_command() {
     let failing = (0..64)
         .find(|seed| {
@@ -94,6 +115,11 @@ fn bad_command_lines_are_usage_errors() {
     ] {
         assert_eq!(child(args, "").0, Exit::Usage, "{args:?}");
     }
+}
+
+#[test]
+fn exceeding_the_live_task_cap_is_a_simulator_error() {
+    assert_eq!(exit_for(&Failure::TooManyTasks), Exit::SimulatorError);
 }
 
 #[test]

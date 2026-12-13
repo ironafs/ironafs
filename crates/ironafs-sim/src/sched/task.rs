@@ -7,13 +7,12 @@
 use std::panic;
 use std::sync::{Arc, Condvar, MutexGuard};
 
-use ironafs_time::{Clock, Rng};
+use ironafs_time::{Clock, Deadline, Rng, Waited};
 
 use super::{
-    Body, Delivery, Failure, Pending, RunState, Shared, SignalId, SimDeadline, State, Wait, Waited,
-    catch, hex,
+    Body, Delivery, Failure, Pending, RunState, Shared, SignalId, State, Wait, catch, hex,
 };
-use crate::trace::{ErrorCode, EventKind, TaskId, is_word};
+use crate::trace::{ErrorCode, EventKind, TaskId, is_word, waited_name};
 
 /// The unwind payload that tears a task down at the end of a run, or at a
 /// crash's cut: never a failure of the task.
@@ -40,7 +39,7 @@ impl std::fmt::Debug for TaskCx {
 }
 
 /// A task thread's whole life: the gate, the body inside an unwind
-/// catcher, and the end, which always hands the baton back.
+/// catcher, and the end, which hands back any baton it still holds.
 pub(super) fn main(shared: Arc<Shared>, id: TaskId, condvar: Arc<Condvar>, body: Body) {
     let cx = TaskCx {
         shared,
@@ -77,11 +76,18 @@ pub(super) fn main(shared: Arc<Shared>, id: TaskId, condvar: Arc<Condvar>, body:
         slot.run = RunState::Ended;
         slot.wake = None;
     }
-    state.holder = None;
-    cx.shared.scheduler.notify_all();
+    cx.hand_back(&mut state);
 }
 
 impl TaskCx {
+    // After a lost baton, teardown may already have granted another task.
+    fn hand_back(&self, state: &mut State) {
+        if state.holder == Some(self.id) {
+            state.holder = None;
+            self.shared.scheduler.notify_all();
+        }
+    }
+
     /// This task's id.
     #[must_use]
     pub const fn id(&self) -> TaskId {
@@ -150,8 +156,7 @@ impl TaskCx {
             slot.wake = Some(wait);
             slot.run = RunState::Parked;
         }
-        state.holder = None;
-        self.shared.scheduler.notify_all();
+        self.hand_back(&mut state);
         let (state, teardown) = self.await_grant(state);
         if teardown {
             drop(state);
@@ -160,8 +165,12 @@ impl TaskCx {
         let outcome = state.outcome(&wait, &self.shared.clock);
         let mut state = state;
         let decision = state.decision;
-        if let Some(outcome) = outcome {
-            state.emit(format!("d{decision} {} waited {}", self.id, outcome.name()));
+        if let Some(outcome) = outcome.break_value() {
+            state.emit(format!(
+                "d{decision} {} waited {}",
+                self.id,
+                waited_name(outcome)
+            ));
             return outcome;
         }
         // Granted with no wake condition holding: the scheduler broke its
@@ -176,7 +185,7 @@ impl TaskCx {
     /// # Errors
     ///
     /// Returns how the wait ended if no reply arrived before it did.
-    pub fn call(&self, request: &[u8], deadline: SimDeadline) -> Result<Vec<u8>, Waited> {
+    pub fn call(&self, request: &[u8], deadline: Deadline) -> Result<Vec<u8>, Waited> {
         let (call, signal) = {
             let mut state = self.shared.lock();
             let call = state.next_call;
@@ -223,8 +232,8 @@ impl TaskCx {
     }
 }
 
-/// Queues the server model's reply to `call` as a world event, after a
-/// latency drawn from the network stream.
+/// Queues `call` for the server model to answer or drop after a latency
+/// drawn from the network stream.
 fn schedule_delivery(
     state: &mut State,
     shared: &Shared,

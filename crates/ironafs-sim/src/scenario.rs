@@ -16,10 +16,10 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ironafs_time::{BootDeadline, ClockKind};
+use ironafs_time::{Clock, ClockError, ClockKind, Deadline, DeadlineError, Stamp, Waited};
 
 use crate::replay::Replay;
-use crate::sched::{Config, Outcome, SchedPlants, Setup, SimDeadline, TaskCx, Wait, Waited, run};
+use crate::sched::{Config, Outcome, SchedPlants, Setup, TaskCx, Wait, run};
 use crate::trace::ErrorCode;
 
 #[cfg(test)]
@@ -111,9 +111,14 @@ pub const SCENARIOS: &[Scenario] = &[
         build: race,
     },
     Scenario {
+        name: "delivery-race",
+        golden_seeds: &[],
+        build: delivery_race,
+    },
+    Scenario {
         name: "segregation",
         golden_seeds: &[],
-        build: segregation,
+        build: |setup, _| segregation(setup),
     },
 ];
 
@@ -161,17 +166,51 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A deadline `after` from now on the boot clock, or the error code of
-/// why none could be built.
-fn boot_deadline(cx: &TaskCx, after: Duration) -> Result<SimDeadline, ErrorCode> {
-    let now = cx.clock().boot().map_err(|error| match error.clock() {
+fn clock_code(error: ClockError) -> ErrorCode {
+    match error.clock() {
         ClockKind::Boot => ErrorCode::ClockBoot,
         ClockKind::Awake => ErrorCode::ClockAwake,
         ClockKind::Wall => ErrorCode::ClockWall,
-    })?;
-    BootDeadline::after(now, after)
-        .map(SimDeadline::Boot)
-        .ok_or(ErrorCode::DeadlineOverflow)
+    }
+}
+
+/// A scripted call or pause arrives when the task requests its timer.
+/// Its budget starts there, even if the call takes several steps.
+struct TimerRequest {
+    arrival: Stamp,
+    timeout: Duration,
+}
+
+/// Records the request's arrival and sets its boot-clock deadline.
+///
+/// # Errors
+///
+/// Returns the clock or overflow error if the deadline cannot be set.
+pub fn boot_deadline(cx: &TaskCx, timeout: Duration) -> Result<Deadline, ErrorCode> {
+    let clock = cx.clock();
+    let request = TimerRequest {
+        arrival: clock.sample().map_err(clock_code)?,
+        timeout,
+    };
+    scripted_deadline(clock, &request.arrival, request.timeout).map_err(|error| match error {
+        DeadlineError::Clock(error) => clock_code(error),
+        DeadlineError::FromAfterNow => ErrorCode::ClockBoot,
+        DeadlineError::Overflow => ErrorCode::DeadlineOverflow,
+    })
+}
+
+/// The simulator's sampling function (5.3, point 2).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the simulator builds deadlines here from a fresh sample and the scripted request's arrival"
+)]
+fn scripted_deadline(
+    clock: &dyn Clock,
+    from: &Stamp,
+    timeout: Duration,
+) -> Result<Deadline, DeadlineError> {
+    let now = clock.sample().map_err(DeadlineError::Clock)?;
+    Deadline::boot_after(&now, from, timeout)
 }
 
 fn waited_code(waited: Waited) -> ErrorCode {
@@ -183,7 +222,11 @@ fn waited_code(waited: Waited) -> ErrorCode {
 }
 
 /// Yields to a deadline `after` from now.
-fn pause(cx: &TaskCx, after: Duration) -> Result<(), ErrorCode> {
+///
+/// # Errors
+///
+/// Returns the error from [`boot_deadline`] or a wait that ended early.
+pub fn pause(cx: &TaskCx, after: Duration) -> Result<(), ErrorCode> {
     let deadline = boot_deadline(cx, after)?;
     match cx.wait(Wait {
         signal: None,
@@ -387,10 +430,32 @@ fn race(setup: &mut Setup, plants: &[Plant]) {
     });
 }
 
+/// A delivery can arrive before or after the only task's step, depending
+/// on whether the sampled latency beats the call's deadline.
+fn delivery_race(setup: &mut Setup, _plants: &[Plant]) {
+    setup.task("caller", |cx: &TaskCx| {
+        let steps = || -> Result<(), ErrorCode> {
+            cx.op("open", "c1", None);
+            // A reply for the earlier call is inside the window too.
+            cx.call(&[], boot_deadline(cx, Duration::from_millis(10))?)
+                .map_err(waited_code)?;
+            let _ = cx.call(&[], boot_deadline(cx, Duration::from_millis(2))?);
+            cx.op("a", "c1", None);
+            // Keep the window open through the maximum delivery latency.
+            pause(cx, Duration::from_millis(5))?;
+            cx.op("close", "c1", None);
+            Ok(())
+        };
+        if let Err(code) = steps() {
+            cx.error(code);
+        }
+    });
+}
+
 /// Three tasks of three steps each, every step an operation event naming
 /// its task: the fixture whose share of fully segregated schedules is
 /// measured.
-fn segregation(setup: &mut Setup, _plants: &[Plant]) {
+pub(crate) fn segregation(setup: &mut Setup) {
     for name in ["a", "b", "c"] {
         setup.task("worker", move |cx: &TaskCx| {
             for round in 0..3_u64 {

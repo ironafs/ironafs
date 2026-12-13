@@ -18,6 +18,15 @@ IronAFS is free software under the
 - **Separate programs** merely shipped alongside IronAFS (an aggregate) are
   not covered by its licence (GPLv3 §5).
 
+## The name and logo
+
+GPL-3.0-or-later covers the code and documentation in this repository, and
+grants no trademark rights in the name or the logo. The logo's image files
+are not in this repository and are not covered by its licence. IronAFS™
+and the IronAFS logo are trademarks of Adrian Ana;
+[TRADEMARKS.md](TRADEMARKS.md) explains how to refer to the project and to
+modified versions, without limiting any right the licence gives.
+
 ## File headers
 
 Every file declares its copyright and licence in the form of the
@@ -53,10 +62,11 @@ the file, one tag per line, in the file's own comment syntax:
 
 ## Where the code comes from
 
-IronAFS contains no code from OpenAFS, AuriStor or the Linux kernel's AFS and
-Rx implementations. It is written from published specifications and observed
-wire behaviour, under the don't-copy rule in
-[ADR 0001](docs/adr/0001-licence-and-dont-copy.md).
+IronAFS contains no code from OpenAFS, AuriStor, the Linux kernel's AFS, Rx
+and FUSE implementations, or libfuse. It is written from published
+specifications and observed wire behaviour, under the don't-copy rule in
+[ADR 0001](docs/adr/0001-licence-and-dont-copy.md) and
+[ADR 0007](docs/adr/0007-fuse-sources-not-read.md).
 
 Third-party material copied into the repository, if any, keeps its own
 licence and notices and is listed in [docs/provenance.md](docs/provenance.md).

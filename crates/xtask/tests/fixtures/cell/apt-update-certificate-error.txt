@@ -1,0 +1,2 @@
+W: Failed to fetch https://snapshot.debian.org/archive/debian/20261120T023438Z/dists/trixie/InRelease  SSL connection failed: error:0A000086:SSL routines::certificate verify failed / Success [IP: 192.0.2.1 443]
+W: Some index files failed to download. They have been ignored, or old ones used instead.

@@ -1,0 +1,1058 @@
+{
+  "about": "The machine-readable copy of ADR 0005's closed list (Decision, point 2), read by `cargo xtask check-os`: each row's text columns as the ADR writes them, its status per target (approved, or implemented with the code it holds), and for implemented rows the extern blocks (with their ABI), unsafe blocks and unsafe impls (with their trait and type) the code must hold exactly (point 6.7).",
+  "rows": [
+    {
+      "row": 1,
+      "id": "linux-clock",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(clock_gettime, \"int(clockid_t, struct timespec *)\")`, `arg(clock_gettime, 0, one_of(CLOCK_BOOTTIME, CLOCK_MONOTONIC))`, `source_proof(clock_private_site)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(clock_gettime, 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "implemented",
+        "aarch64-unknown-linux-gnu": "implemented",
+        "x86_64-unknown-linux-musl": "implemented",
+        "aarch64-unknown-linux-musl": "implemented"
+      },
+      "code": {
+        "module": "linux_clock",
+        "headers": [
+          "time.h"
+        ],
+        "extern_blocks": [
+          {
+            "abi": "C",
+            "link": null,
+            "items": [
+              {
+                "name": "clock_gettime",
+                "safe": false
+              }
+            ]
+          }
+        ],
+        "blocks": [
+          {
+            "kind": "call",
+            "operation": "abi::clock_gettime",
+            "arguments": [
+              "id",
+              "out"
+            ]
+          }
+        ],
+        "impls": [],
+        "c_facts": {
+          "structs": [
+            "timespec"
+          ],
+          "constants": [
+            "CLOCK_MONOTONIC",
+            "CLOCK_BOOTTIME"
+          ],
+          "aliases": []
+        },
+        "stand_in": {
+          "functions": 1,
+          "blocks": [
+            {
+              "operation": "core::ptr::write",
+              "arguments": [
+                "tp",
+                "reading"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "row": 2,
+      "id": "darwin-clock",
+      "targets": "`targets(macos)`",
+      "foreign_item": "`decl(clock_gettime_nsec_np, \"uint64_t(clockid_t)\")`, `safe_call(clock_gettime_nsec_np)`, `arg(clock_gettime_nsec_np, 0, one_of(CLOCK_MONOTONIC_RAW, CLOCK_UPTIME_RAW))`",
+      "linked_from": "`items(libSystem)`",
+      "declared": "`items(C, safe)`",
+      "blocks": "`none()`",
+      "status": {
+        "aarch64-apple-darwin": "approved"
+      }
+    },
+    {
+      "row": 3,
+      "id": "windows-tick",
+      "targets": "`targets(windows)`",
+      "foreign_item": "`decl(GetTickCount64, \"ULONGLONG(void)\")`, `safe_call(GetTickCount64)`",
+      "linked_from": "`items(raw_dylib(\"Kernel32.dll\"))`",
+      "declared": "`items(system, safe)`",
+      "blocks": "`none()`",
+      "status": {
+        "x86_64-pc-windows-msvc": "approved",
+        "aarch64-pc-windows-msvc": "approved"
+      }
+    },
+    {
+      "row": 4,
+      "id": "windows-awake",
+      "targets": "`targets(windows)`",
+      "foreign_item": "`decl(QueryUnbiasedInterruptTimePrecise, \"VOID(PULONGLONG)\")`",
+      "linked_from": "`pending(windows_link_5_4)`",
+      "declared": "`items(system, unsafe)`",
+      "blocks": "`call(QueryUnbiasedInterruptTimePrecise, 1)`",
+      "status": {
+        "x86_64-pc-windows-msvc": "approved",
+        "aarch64-pc-windows-msvc": "approved"
+      }
+    },
+    {
+      "row": 5,
+      "id": "darwin-oslog",
+      "targets": "`targets(macos)`",
+      "foreign_item": "`decl(ironafs_os_log_init)`, `decl(ironafs_os_log_emit)`, `proof(log_handles_once)`, `proof(log_entry_fields)`",
+      "linked_from": "`items(static_shim(\"ironafs_oslog\", libSystem))`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(ironafs_os_log_init, 1)`, `call(ironafs_os_log_emit, 1)`",
+      "status": {
+        "aarch64-apple-darwin": "approved"
+      }
+    },
+    {
+      "row": 6,
+      "id": "windows-dns",
+      "targets": "`targets(windows)`",
+      "foreign_item": "`decl(DnsQueryEx, \"DNS_STATUS(PDNS_QUERY_REQUEST, PDNS_QUERY_RESULT, PDNS_QUERY_CANCEL)\")`, `decl(DnsCancelQuery, \"DNS_STATUS(PDNS_QUERY_CANCEL)\")`, `decl(DnsFree, \"VOID(PVOID, DNS_FREE_TYPE)\")`, `callback(crate::windows_dns::complete, system)`, `arg(DnsFree, 1, eq(DnsFreeRecordList))`, `proof(windows_dns_async_args)`, `proof(windows_dns_read_lifetimes)`",
+      "linked_from": "`items(raw_dylib(\"Dnsapi.dll\"))`",
+      "declared": "`items(system, unsafe)`",
+      "blocks": "`call(DnsQueryEx, 1)`, `call(DnsCancelQuery, 1)`, `call(DnsFree, 1)`, `adopt(std::sync::Arc::from_raw, dns_context, Arc<crate::windows_dns::QueryBlock>, all_origins(callback_param(crate::windows_dns::complete, 0), from_return(std::sync::Arc::into_raw)), 1)`, `read(core::ptr::read_unaligned, result, abi_type(DNS_QUERY_RESULT), reviewed(windows_dns_read_lifetimes), 1)`, `read(core::ptr::read_unaligned, record_header, abi_type(DNS_RECORDW_header), reviewed(windows_dns_read_lifetimes), 1)`, `read(core::ptr::read_unaligned, srv_data, abi_type(DNS_SRV_DATAW), reviewed(windows_dns_read_lifetimes), 1)`, `read(core::ptr::read_unaligned, mx_data, abi_type(DNS_MX_DATAW), reviewed(windows_dns_read_lifetimes), 1)`, `read(core::ptr::read_unaligned, wide_string, u16, reviewed(windows_dns_read_lifetimes), 1)`, `impl(core::marker::Send, crate::windows_dns::QueryBlock, 1)`, `impl(core::marker::Sync, crate::windows_dns::QueryBlock, 1)`",
+      "status": {
+        "x86_64-pc-windows-msvc": "approved",
+        "aarch64-pc-windows-msvc": "approved"
+      }
+    },
+    {
+      "row": 7,
+      "id": "darwin-dns",
+      "targets": "`targets(macos)`",
+      "foreign_item": "`decl(DNSServiceQueryRecord)`, `decl(DNSServiceRefSockFD)`, `decl(DNSServiceProcessResult)`, `decl(DNSServiceRefDeallocate)`, `decl(poll, \"int(struct pollfd *, nfds_t, int)\")`, `callback(crate::darwin_dns::reply, C)`, `arg(poll, 1, eq(1))`, `pointee(poll, 0, length(1))`, `proof(darwin_dns_poll_fd)`, `proof(darwin_dns_callback)`",
+      "linked_from": "`items(libSystem)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(DNSServiceQueryRecord, 1)`, `call(DNSServiceRefSockFD, 1)`, `call(DNSServiceProcessResult, 1)`, `call(DNSServiceRefDeallocate, 1)`, `call(poll, 1)`, `read(shared_collector_ref, callback_context, crate::darwin_dns::Collector, callback_param(crate::darwin_dns::reply, 10), 1)`, `read(core::ptr::read_unaligned, callback_rdata, u8, callback_param(crate::darwin_dns::reply, 8), 1)`",
+      "status": {
+        "aarch64-apple-darwin": "approved"
+      }
+    },
+    {
+      "row": 8,
+      "id": "linux-random",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(syscall, \"long(long, ...)\")`, `arg(syscall, 0, eq(SYS_getrandom))`, `arg(syscall, 2, at_least(0))`, `arg(syscall, 2, at_most(256))`, `arg(syscall, 3, eq(0))`, `arity(syscall, 7)`, `operand_type(syscall, every, core::ffi::c_long)`, `proof(getrandom_buffer)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(syscall, 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "implemented",
+        "aarch64-unknown-linux-gnu": "implemented",
+        "x86_64-unknown-linux-musl": "implemented",
+        "aarch64-unknown-linux-musl": "implemented"
+      },
+      "code": {
+        "module": "linux_random",
+        "headers": [
+          "errno.h",
+          "unistd.h",
+          "sys/syscall.h"
+        ],
+        "extern_blocks": [
+          {
+            "abi": "C",
+            "link": null,
+            "items": [
+              {
+                "name": "syscall",
+                "safe": false
+              }
+            ]
+          }
+        ],
+        "blocks": [
+          {
+            "kind": "call",
+            "operation": "abi::syscall",
+            "arguments": [
+              "number",
+              "address",
+              "length",
+              "flags",
+              "unused3",
+              "unused4",
+              "unused5"
+            ]
+          }
+        ],
+        "impls": [],
+        "c_facts": {
+          "structs": [],
+          "constants": [
+            "EINTR",
+            "EPERM",
+            "ENOSYS",
+            "SYS_getrandom"
+          ],
+          "aliases": []
+        },
+        "stand_in": {
+          "functions": 1,
+          "blocks": [
+            {
+              "operation": "core::ptr::write_bytes",
+              "arguments": [
+                "pointer",
+                "value",
+                "count"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "row": 9,
+      "id": "darwin-random",
+      "targets": "`targets(macos)`",
+      "foreign_item": "`decl(SecRandomCopyBytes, \"int(SecRandomRef, size_t, void *)\")`, `arg(SecRandomCopyBytes, 0, null())`",
+      "linked_from": "`items(framework(\"Security\"))`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(SecRandomCopyBytes, 1)`",
+      "status": {
+        "aarch64-apple-darwin": "approved"
+      }
+    },
+    {
+      "row": 10,
+      "id": "windows-random",
+      "targets": "`targets(windows)`",
+      "foreign_item": "`decl(BCryptGenRandom, \"NTSTATUS(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, ULONG)\")`, `arg(BCryptGenRandom, 0, null())`, `arg(BCryptGenRandom, 3, eq(BCRYPT_USE_SYSTEM_PREFERRED_RNG))`",
+      "linked_from": "`items(raw_dylib(\"Bcrypt.dll\"))`",
+      "declared": "`items(system, unsafe)`",
+      "blocks": "`call(BCryptGenRandom, 1)`",
+      "status": {
+        "x86_64-pc-windows-msvc": "approved",
+        "aarch64-pc-windows-msvc": "approved"
+      }
+    },
+    {
+      "row": 11,
+      "id": "unix-nodump",
+      "targets": "`targets(linux, macos)`",
+      "foreign_item": "`decl(setrlimit, \"int(int, const struct rlimit *)\")`, `arg(setrlimit, 0, eq(RLIMIT_CORE))`, `pointee(setrlimit, 1, fields(rlim_cur, 0, rlim_max, 0))`, `on(linux, decl(prctl, \"int(int, ...)\"))`, `on(linux, arg(set_dumpable, 0, eq(PR_SET_DUMPABLE)))`, `on(linux, arg(set_dumpable, 1, eq(0)))`, `on(linux, arg(get_dumpable, 0, eq(PR_GET_DUMPABLE)))`, `on(linux, arity(set_dumpable, 5))`, `on(linux, arity(get_dumpable, 5))`, `on(linux, operand_type(set_dumpable, after(0), core::ffi::c_ulong))`, `on(linux, operand_type(get_dumpable, after(0), core::ffi::c_ulong))`, `on(linux, proof(dumpable_readback))`",
+      "linked_from": "`on(linux, items(c_library))`, `on(macos, items(libSystem))`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(setrlimit, 1)`, `on(linux, call(prctl, set_dumpable, 1))`, `on(linux, call(prctl, get_dumpable, 1))`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "implemented",
+        "aarch64-unknown-linux-gnu": "implemented",
+        "x86_64-unknown-linux-musl": "implemented",
+        "aarch64-unknown-linux-musl": "implemented",
+        "aarch64-apple-darwin": "approved"
+      },
+      "code": {
+        "module": "unix_nodump",
+        "headers": [
+          "sys/resource.h",
+          "sys/prctl.h"
+        ],
+        "extern_blocks": [
+          {
+            "abi": "C",
+            "link": null,
+            "items": [
+              {
+                "name": "setrlimit",
+                "safe": false
+              },
+              {
+                "name": "prctl",
+                "safe": false
+              }
+            ]
+          }
+        ],
+        "blocks": [
+          {
+            "kind": "call",
+            "operation": "abi::setrlimit",
+            "arguments": [
+              "resource",
+              "pointer"
+            ]
+          },
+          {
+            "kind": "call",
+            "operation": "abi::prctl",
+            "arguments": [
+              "option",
+              "NOT_DUMPABLE",
+              "UNUSED",
+              "UNUSED",
+              "UNUSED"
+            ]
+          },
+          {
+            "kind": "call",
+            "operation": "abi::prctl",
+            "arguments": [
+              "option",
+              "UNUSED",
+              "UNUSED",
+              "UNUSED",
+              "UNUSED"
+            ]
+          }
+        ],
+        "impls": [],
+        "c_facts": {
+          "structs": [
+            "rlimit"
+          ],
+          "constants": [
+            "RLIMIT_CORE",
+            "PR_GET_DUMPABLE",
+            "PR_SET_DUMPABLE"
+          ],
+          "aliases": [
+            "rlim_t"
+          ]
+        },
+        "stand_in": {
+          "functions": 2,
+          "blocks": [
+            {
+              "operation": "core::ptr::read",
+              "arguments": [
+                "rlim"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "row": 12,
+      "id": "linux-dontdump",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(madvise, \"int(void *, size_t, int)\")`, `arg(madvise, 1, eq(65536))`, `arg(madvise, 2, eq(MADV_DONTDUMP))`, `proof(dontdump_owned_aligned_buffer)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(madvise, 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "implemented",
+        "aarch64-unknown-linux-gnu": "implemented",
+        "x86_64-unknown-linux-musl": "implemented",
+        "aarch64-unknown-linux-musl": "implemented"
+      },
+      "code": {
+        "module": "linux_dontdump",
+        "headers": [
+          "sys/mman.h"
+        ],
+        "extern_blocks": [
+          {
+            "abi": "C",
+            "link": null,
+            "items": [
+              {
+                "name": "madvise",
+                "safe": false
+              }
+            ]
+          }
+        ],
+        "blocks": [
+          {
+            "kind": "call",
+            "operation": "abi::madvise",
+            "arguments": [
+              "address",
+              "length",
+              "advice"
+            ]
+          }
+        ],
+        "impls": [],
+        "c_facts": {
+          "structs": [],
+          "constants": [
+            "MADV_DONTDUMP"
+          ],
+          "aliases": []
+        },
+        "stand_in": {
+          "functions": 1,
+          "blocks": [
+            {
+              "operation": "core::slice::from_raw_parts",
+              "arguments": [
+                "bytes",
+                "length"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "row": 13,
+      "id": "linux-peercred",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(getsockopt, \"int(int, int, int, void *, socklen_t *)\")`, `arg(stream_type, 1, eq(SOL_SOCKET))`, `arg(stream_type, 2, eq(SO_TYPE))`, `arg(peer_credentials, 1, eq(SOL_SOCKET))`, `arg(peer_credentials, 2, eq(SO_PEERCRED))`, `pointee(stream_type, 3, type(core::ffi::c_int))`, `pointee(stream_type, 4, eq(size_of(core::ffi::c_int)))`, `pointee(peer_credentials, 3, type(ucred))`, `pointee(peer_credentials, 4, eq(size_of(ucred)))`, `abi_names(SOCK_STREAM)`, `proof(linux_peercred_borrow_and_outputs)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(getsockopt, stream_type, 1)`, `call(getsockopt, peer_credentials, 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "implemented",
+        "aarch64-unknown-linux-gnu": "implemented",
+        "x86_64-unknown-linux-musl": "implemented",
+        "aarch64-unknown-linux-musl": "implemented"
+      },
+      "code": {
+        "module": "linux_peercred",
+        "headers": [
+          "sys/socket.h"
+        ],
+        "defines": [
+          "_GNU_SOURCE"
+        ],
+        "extern_blocks": [
+          {
+            "abi": "C",
+            "link": null,
+            "items": [
+              {
+                "name": "getsockopt",
+                "safe": false
+              }
+            ]
+          }
+        ],
+        "blocks": [
+          {
+            "kind": "call",
+            "operation": "abi::getsockopt",
+            "arguments": [
+              "descriptor",
+              "level",
+              "option",
+              "value",
+              "size"
+            ]
+          },
+          {
+            "kind": "call",
+            "operation": "abi::getsockopt",
+            "arguments": [
+              "descriptor",
+              "level",
+              "option",
+              "value",
+              "size"
+            ]
+          }
+        ],
+        "impls": [],
+        "c_facts": {
+          "structs": [
+            "ucred"
+          ],
+          "constants": [
+            "SOL_SOCKET",
+            "SO_PEERCRED",
+            "SO_TYPE",
+            "SOCK_STREAM"
+          ],
+          "aliases": [
+            "pid_t",
+            "uid_t",
+            "gid_t",
+            "socklen_t"
+          ]
+        },
+        "stand_in": {
+          "functions": 1,
+          "blocks": [
+            {
+              "operation": "core::ptr::read",
+              "arguments": [
+                "optlen"
+              ]
+            },
+            {
+              "operation": "core::ptr::write",
+              "arguments": [
+                "value",
+                "credentials"
+              ]
+            },
+            {
+              "operation": "core::ptr::write",
+              "arguments": [
+                "optlen",
+                "length"
+              ]
+            },
+            {
+              "operation": "core::ptr::write",
+              "arguments": [
+                "value",
+                "kind"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "row": 14,
+      "id": "linux-fdpass",
+      "targets": "`targets(linux_gnu)`, `withheld(linux_musl, sheet14)`",
+      "foreign_item": "`decl(sendmsg, \"ssize_t(int, const struct msghdr *, int)\")`, `decl(recvmsg, \"ssize_t(int, struct msghdr *, int)\")`, `arg(sendmsg, 2, eq(MSG_NOSIGNAL))`, `arg(recvmsg, 2, eq(MSG_CMSG_CLOEXEC))`, `abi_names(SOL_SOCKET, SCM_RIGHTS, MSG_CTRUNC)`, `qualified_abi_name(SCM_PIDFD, sheet14)`, `pointee(sendmsg, 1, type(msghdr))`, `pointee(recvmsg, 1, type(msghdr))`, `proof(fdpass_message_and_adoption)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(sendmsg, 1)`, `call(recvmsg, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, received_fd, std::os::fd::OwnedFd, reviewed(fdpass_message_and_adoption), 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "implemented",
+        "aarch64-unknown-linux-gnu": "implemented",
+        "x86_64-unknown-linux-musl": "approved",
+        "aarch64-unknown-linux-musl": "approved"
+      },
+      "code": {
+        "module": "linux_fdpass",
+        "headers": [
+          "sys/socket.h",
+          "sys/uio.h"
+        ],
+        "defines": [
+          "_GNU_SOURCE"
+        ],
+        "expressions": {
+          "CMSG_LEN_ONE": "CMSG_LEN(sizeof(int))",
+          "CMSG_LEN_TWO": "CMSG_LEN(2 * sizeof(int))",
+          "CMSG_SPACE_ONE": "CMSG_SPACE(sizeof(int))"
+        },
+        "qualified": [
+          "SCM_PIDFD"
+        ],
+        "extern_blocks": [
+          {
+            "abi": "C",
+            "link": null,
+            "items": [
+              {
+                "name": "sendmsg",
+                "safe": false
+              },
+              {
+                "name": "recvmsg",
+                "safe": false
+              }
+            ]
+          }
+        ],
+        "blocks": [
+          {
+            "kind": "call",
+            "operation": "abi::sendmsg",
+            "arguments": [
+              "descriptor",
+              "pointer",
+              "flags"
+            ]
+          },
+          {
+            "kind": "call",
+            "operation": "abi::recvmsg",
+            "arguments": [
+              "descriptor",
+              "pointer",
+              "flags"
+            ]
+          },
+          {
+            "kind": "adopt",
+            "operation": "OwnedFd::from_raw_fd",
+            "arguments": [
+              "descriptor"
+            ]
+          }
+        ],
+        "impls": [],
+        "c_facts": {
+          "structs": [
+            "iovec",
+            "msghdr",
+            "cmsghdr"
+          ],
+          "constants": [
+            "SOL_SOCKET",
+            "SCM_RIGHTS",
+            "SCM_PIDFD",
+            "MSG_NOSIGNAL",
+            "MSG_CMSG_CLOEXEC",
+            "MSG_CTRUNC",
+            "CMSG_LEN_ONE",
+            "CMSG_LEN_TWO",
+            "CMSG_SPACE_ONE"
+          ],
+          "aliases": [
+            "socklen_t"
+          ]
+        },
+        "stand_in": {
+          "functions": 2,
+          "blocks": [
+            {
+              "operation": "core::ptr::read",
+              "arguments": [
+                "msg"
+              ]
+            },
+            {
+              "operation": "core::ptr::read",
+              "arguments": [
+                "buffers"
+              ]
+            },
+            {
+              "operation": "core::ptr::read",
+              "arguments": [
+                "data"
+              ]
+            },
+            {
+              "operation": "core::ptr::read",
+              "arguments": [
+                "control"
+              ]
+            },
+            {
+              "operation": "BorrowedFd::borrow_raw",
+              "arguments": [
+                "descriptor"
+              ]
+            },
+            {
+              "operation": "core::ptr::read",
+              "arguments": [
+                "msg"
+              ]
+            },
+            {
+              "operation": "core::ptr::read",
+              "arguments": [
+                "buffers"
+              ]
+            },
+            {
+              "operation": "core::ptr::write",
+              "arguments": [
+                "data",
+                "byte"
+              ]
+            },
+            {
+              "operation": "core::ptr::write",
+              "arguments": [
+                "control",
+                "written"
+              ]
+            },
+            {
+              "operation": "core::ptr::write",
+              "arguments": [
+                "msg",
+                "message"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "row": 15,
+      "id": "linux-mount",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(mount, \"int(const char *, const char *, const char *, unsigned long, const void *)\")`, `pointee(mount, 2, c_string(\"fuse\"))`, `arg(mount, 3, bits(MS_NOSUID, MS_NODEV))`, `proof(fuse_mount_options)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(mount, 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "implemented",
+        "aarch64-unknown-linux-gnu": "implemented",
+        "x86_64-unknown-linux-musl": "implemented",
+        "aarch64-unknown-linux-musl": "implemented"
+      },
+      "code": {
+        "module": "linux_mount",
+        "headers": [
+          "sys/mount.h"
+        ],
+        "extern_blocks": [
+          {
+            "abi": "C",
+            "link": null,
+            "items": [
+              {
+                "name": "mount",
+                "safe": false
+              }
+            ]
+          }
+        ],
+        "blocks": [
+          {
+            "kind": "call",
+            "operation": "abi::mount",
+            "arguments": [
+              "source",
+              "target",
+              "filesystem_type",
+              "flags",
+              "data"
+            ]
+          }
+        ],
+        "impls": [],
+        "c_facts": {
+          "structs": [],
+          "constants": [
+            "MS_NOSUID",
+            "MS_NODEV"
+          ],
+          "aliases": []
+        },
+        "stand_in": {
+          "functions": 1,
+          "blocks": [
+            {
+              "operation": "core::ptr::read",
+              "arguments": [
+                "byte"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "row": 16,
+      "id": "darwin-peercred",
+      "targets": "`targets(macos)`",
+      "foreign_item": "`decl(getsockopt, \"int(int, int, int, void *, socklen_t *)\")`, `arg(getsockopt, 1, eq(SOL_LOCAL))`, `arg(getsockopt, 2, eq(LOCAL_PEERCRED))`, `pointee(getsockopt, 3, type(xucred))`, `pointee(getsockopt, 4, eq(size_of(xucred)))`, `proof(darwin_peercred_borrow_and_output)`",
+      "linked_from": "`items(libSystem)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(getsockopt, 1)`",
+      "status": {
+        "aarch64-apple-darwin": "approved"
+      }
+    },
+    {
+      "row": 17,
+      "id": "windows-pipe-create",
+      "targets": "`targets(windows)`",
+      "foreign_item": "`decl(CreateNamedPipeW)`, `proof(control_pipe_name)`, `proof(control_pipe_security_attributes)`",
+      "linked_from": "`pending(windows_link_5_4)`",
+      "declared": "`items(system, unsafe)`",
+      "blocks": "`call(CreateNamedPipeW, 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, new_pipe, std::os::windows::io::OwnedHandle, guarded_return(CreateNamedPipeW, ne(INVALID_HANDLE_VALUE)), 1)`",
+      "status": {
+        "x86_64-pc-windows-msvc": "approved",
+        "aarch64-pc-windows-msvc": "approved"
+      }
+    },
+    {
+      "row": 18,
+      "id": "windows-pipe-io",
+      "targets": "`targets(windows)`",
+      "foreign_item": "`decl(ConnectNamedPipe)`, `decl(ReadFile)`, `decl(WriteFile)`, `decl(CancelIoEx)`, `decl(DisconnectNamedPipe)`, `proof(overlapped_owned_instance)`",
+      "linked_from": "`pending(windows_link_5_4)`",
+      "declared": "`items(system, unsafe)`",
+      "blocks": "`pending(pipe_completion_owner)`",
+      "status": {
+        "x86_64-pc-windows-msvc": "approved",
+        "aarch64-pc-windows-msvc": "approved"
+      }
+    },
+    {
+      "row": 19,
+      "id": "windows-pipe-caller",
+      "targets": "`targets(windows)`",
+      "foreign_item": "`decl(ImpersonateNamedPipeClient)`, `decl(OpenThreadToken)`, `decl(RevertToSelf)`, `decl(GetTokenInformation)`, `decl(CheckTokenMembership)`, `decl(GetCurrentThread)`, `safe_call(GetCurrentThread)`, `arg(OpenThreadToken, 1, eq(TOKEN_QUERY))`, `arg(OpenThreadToken, 2, eq(TRUE))`, `operand_type(OpenThreadToken, 2, core::ffi::c_int)`, `arg(caller_length, 1, one_of(TokenUser, TokenStatistics, TokenImpersonationLevel, TokenElevationType, TokenLinkedToken))`, `arg(caller_length, 2, null())`, `arg(caller_length, 3, eq(0))`, `arg(caller_data, 2, non_null())`, `arg(caller_data, 3, at_least(1))`, `arg(caller_data, 3, at_most(1024))`, `arg(CheckTokenMembership, 0, non_null())`, `arg(caller_data, 1, one_of(TokenUser, TokenStatistics, TokenImpersonationLevel, TokenElevationType, TokenLinkedToken))`, `proof(caller_token_pair)`, `proof(caller_admin_membership)`, `proof(caller_token_reads)`",
+      "linked_from": "`pending(windows_link_5_4)`",
+      "declared": "`unsafe_items(system)`, `safe(GetCurrentThread, system)`",
+      "blocks": "`call(ImpersonateNamedPipeClient, 1)`, `call(OpenThreadToken, 1)`, `call(RevertToSelf, 1)`, `call(GetTokenInformation, caller_length, 1)`, `call(GetTokenInformation, caller_data, 1)`, `call(CheckTokenMembership, 1)`, `read(core::ptr::read_unaligned, token_user_sid_pointer, abi_type(PSID), reviewed(caller_token_reads, at(crate::windows_pipe_caller::read_token_user_sid_pointer)), 1)`, `read(core::ptr::read_unaligned, sid_byte, u8, reviewed(caller_token_reads), 1)`, `read(core::ptr::read_unaligned, authentication_id, abi_type(LUID), reviewed(caller_token_reads), 1)`, `read(core::ptr::read_unaligned, impersonation_level, abi_integer(SECURITY_IMPERSONATION_LEVEL), reviewed(caller_token_reads, at(crate::windows_pipe_caller::read_impersonation_level)), 1)`, `read(core::ptr::read_unaligned, elevation_type, abi_integer(TOKEN_ELEVATION_TYPE), reviewed(caller_token_reads, at(crate::windows_pipe_caller::read_elevation_type)), 1)`, `read(core::ptr::read_unaligned, linked_token_handle, abi_type(HANDLE), reviewed(caller_token_reads, at(crate::windows_pipe_caller::read_linked_token_handle)), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, caller_token, std::os::windows::io::OwnedHandle, successful_out(OpenThreadToken, 3), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, linked_token, std::os::windows::io::OwnedHandle, from_read(linked_token_handle), 1)`",
+      "status": {
+        "x86_64-pc-windows-msvc": "approved",
+        "aarch64-pc-windows-msvc": "approved"
+      }
+    },
+    {
+      "row": 20,
+      "id": "windows-pipe-server",
+      "targets": "`targets(windows)`, `consumer_scope(server_check_in_token_senders)`",
+      "foreign_item": "`decl(GetNamedPipeServerProcessId)`, `decl(OpenProcess)`, `decl(OpenProcessToken)`, `decl(GetTokenInformation)`, `arg(OpenProcess, 0, eq(PROCESS_QUERY_LIMITED_INFORMATION))`, `arg(OpenProcessToken, 1, eq(TOKEN_QUERY))`, `arg(server_length, 1, eq(TokenUser))`, `arg(server_length, 2, null())`, `arg(server_length, 3, eq(0))`, `arg(server_data, 2, non_null())`, `arg(server_data, 3, at_least(1))`, `arg(server_data, 3, at_most(1024))`, `arg(server_data, 1, eq(TokenUser))`, `proof(server_token_pair)`, `proof(server_token_reads)`, `proof(server_pid_twice)`, `proof(server_check_in_token_senders)`",
+      "linked_from": "`pending(windows_link_5_4)`",
+      "declared": "`items(system, unsafe)`",
+      "blocks": "`call(GetNamedPipeServerProcessId, 1)`, `call(OpenProcess, 1)`, `call(OpenProcessToken, 1)`, `call(GetTokenInformation, server_length, 1)`, `call(GetTokenInformation, server_data, 1)`, `read(core::ptr::read_unaligned, token_user_sid_pointer, abi_type(PSID), reviewed(server_token_reads), 1)`, `read(core::ptr::read_unaligned, sid_byte, u8, reviewed(server_token_reads), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, server_process, std::os::windows::io::OwnedHandle, guarded_return(OpenProcess, non_null()), 1)`, `adopt(std::os::windows::io::OwnedHandle::from_raw_handle, server_token, std::os::windows::io::OwnedHandle, successful_out(OpenProcessToken, 2), 1)`",
+      "status": {
+        "x86_64-pc-windows-msvc": "approved",
+        "aarch64-pc-windows-msvc": "approved"
+      }
+    },
+    {
+      "row": 21,
+      "id": "linux-udp6",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(socket, \"int(int, int, int)\")`, `decl(setsockopt, \"int(int, int, int, const void *, socklen_t)\")`, `decl(bind, \"int(int, const struct sockaddr *, socklen_t)\")`, `arg(socket, 0, eq(AF_INET6))`, `arg(socket, 1, bits(SOCK_DGRAM, SOCK_CLOEXEC))`, `arg(socket, 2, eq(0))`, `arg(setsockopt, 1, eq(IPPROTO_IPV6))`, `arg(setsockopt, 2, eq(IPV6_V6ONLY))`, `pointee(setsockopt, 3, eq(1))`, `pointee(setsockopt, 3, type(core::ffi::c_int))`, `arg(setsockopt, 4, eq(size_of(core::ffi::c_int)))`, `pointee(bind, 1, type(sockaddr_in6))`, `pointee(bind, 1, fields(sin6_family, AF_INET6, sin6_scope_id, 0))`, `arg(bind, 2, eq(size_of(sockaddr_in6)))`, `proof(udp6_bound_and_owned)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(socket, 1)`, `call(setsockopt, 1)`, `call(bind, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, udp_socket, std::os::fd::OwnedFd, guarded_return(socket, at_least(0)), 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "implemented",
+        "aarch64-unknown-linux-gnu": "implemented",
+        "x86_64-unknown-linux-musl": "implemented",
+        "aarch64-unknown-linux-musl": "implemented"
+      },
+      "code": {
+        "module": "linux_udp6",
+        "headers": [
+          "errno.h",
+          "sys/socket.h",
+          "netinet/in.h"
+        ],
+        "expressions": {
+          "OPTION_LENGTH": "sizeof(int)",
+          "SOCKADDR_IN6_SIZE": "sizeof(struct sockaddr_in6)"
+        },
+        "extern_blocks": [
+          {
+            "abi": "C",
+            "link": null,
+            "items": [
+              {
+                "name": "socket",
+                "safe": false
+              },
+              {
+                "name": "setsockopt",
+                "safe": false
+              },
+              {
+                "name": "bind",
+                "safe": false
+              }
+            ]
+          }
+        ],
+        "blocks": [
+          {
+            "kind": "call",
+            "operation": "abi::socket",
+            "arguments": [
+              "domain",
+              "kind",
+              "protocol"
+            ]
+          },
+          {
+            "kind": "adopt",
+            "operation": "OwnedFd::from_raw_fd",
+            "arguments": [
+              "descriptor"
+            ]
+          },
+          {
+            "kind": "call",
+            "operation": "abi::setsockopt",
+            "arguments": [
+              "descriptor",
+              "level",
+              "option",
+              "value",
+              "length"
+            ]
+          },
+          {
+            "kind": "call",
+            "operation": "abi::bind",
+            "arguments": [
+              "descriptor",
+              "address",
+              "length"
+            ]
+          }
+        ],
+        "impls": [],
+        "c_facts": {
+          "structs": [
+            "sockaddr",
+            "in6_addr",
+            "sockaddr_in6"
+          ],
+          "constants": [
+            "AF_INET6",
+            "SOCK_DGRAM",
+            "SOCK_CLOEXEC",
+            "IPPROTO_IPV6",
+            "IPV6_V6ONLY",
+            "OPTION_LENGTH",
+            "SOCKADDR_IN6_SIZE",
+            "EAFNOSUPPORT",
+            "EADDRINUSE"
+          ],
+          "aliases": [
+            "socklen_t",
+            "sa_family_t",
+            "in_port_t"
+          ]
+        },
+        "stand_in": {
+          "functions": 3,
+          "blocks": [
+            {
+              "operation": "core::ptr::read",
+              "arguments": [
+                "pointer"
+              ]
+            },
+            {
+              "operation": "core::ptr::read",
+              "arguments": [
+                "pointer"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "row": 22,
+      "id": "linux-statvfs",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(fstatvfs, \"int(int, struct statvfs *)\")`, `pointee(fstatvfs, 1, type(statvfs))`, `proof(statvfs_chunk_store_descriptor)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(fstatvfs, 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "implemented",
+        "aarch64-unknown-linux-gnu": "implemented",
+        "x86_64-unknown-linux-musl": "implemented",
+        "aarch64-unknown-linux-musl": "implemented"
+      },
+      "code": {
+        "module": "linux_statvfs",
+        "headers": [
+          "sys/statvfs.h"
+        ],
+        "extern_blocks": [
+          {
+            "abi": "C",
+            "link": null,
+            "items": [
+              {
+                "name": "fstatvfs",
+                "safe": false
+              }
+            ]
+          }
+        ],
+        "blocks": [
+          {
+            "kind": "call",
+            "operation": "abi::fstatvfs",
+            "arguments": [
+              "fd",
+              "buffer"
+            ]
+          }
+        ],
+        "impls": [],
+        "c_facts": {
+          "structs": [
+            "statvfs"
+          ],
+          "constants": [],
+          "aliases": [
+            "fsblkcnt_t",
+            "fsfilcnt_t"
+          ]
+        },
+        "stand_in": {
+          "functions": 1,
+          "blocks": [
+            {
+              "operation": "core::ptr::write",
+              "arguments": [
+                "buf",
+                "figures"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "row": 23,
+      "id": "linux-rtnetlink",
+      "targets": "`targets(linux)`, `pending(netlink_group_set)`",
+      "foreign_item": "`decl(socket)`, `decl(bind)`, `decl(sendto, \"ssize_t(int, const void *, size_t, int, const struct sockaddr *, socklen_t)\")`, `decl(recvmsg, \"ssize_t(int, struct msghdr *, int)\")`, `decl(eventfd, \"int(unsigned int, int)\")`, `decl(poll, \"int(struct pollfd *, nfds_t, int)\")`, `arg(socket, 0, eq(AF_NETLINK))`, `arg(socket, 1, bits(SOCK_RAW, SOCK_CLOEXEC))`, `arg(socket, 2, eq(NETLINK_ROUTE))`, `arg(sendto, 3, eq(MSG_DONTWAIT))`, `pointee(sendto, 4, type(sockaddr_nl))`, `pointee(sendto, 4, fields(nl_family, AF_NETLINK, nl_pid, 0, nl_groups, 0))`, `arg(sendto, 5, eq(size_of(sockaddr_nl)))`, `arg(recvmsg, 2, eq(MSG_DONTWAIT))`, `arg(eventfd, 0, eq(0))`, `arg(eventfd, 1, bits(EFD_CLOEXEC, EFD_NONBLOCK))`, `arg(poll, 1, eq(2))`, `arg(poll, 2, at_least(0))`, `pointee(poll, 0, length(2))`, `pointee(poll, 0, every_field(events, eq(POLLIN)))`, `pointee(bind, 1, type(sockaddr_nl))`, `pointee(bind, 1, fields(nl_family, AF_NETLINK))`, `arg(bind, 2, eq(size_of(sockaddr_nl)))`, `pointee(recvmsg, 1, type(msghdr))`, `proof(netlink_bind_groups)`, `abi_names(MSG_TRUNC)`, `proof(netlink_receive_and_truncation)`, `proof(netlink_poll_roles)`, `proof(netlink_descriptor_adoption)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(socket, 1)`, `call(bind, 1)`, `call(sendto, 1)`, `call(recvmsg, 1)`, `call(eventfd, 1)`, `call(poll, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, route_or_wake_fd, std::os::fd::OwnedFd, all_origins(guarded_return(socket, at_least(0)), guarded_return(eventfd, at_least(0))), 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "approved",
+        "aarch64-unknown-linux-gnu": "approved",
+        "x86_64-unknown-linux-musl": "approved",
+        "aarch64-unknown-linux-musl": "approved"
+      }
+    },
+    {
+      "row": 24,
+      "id": "mem-wipe",
+      "targets": "`targets(all)`",
+      "foreign_item": "`arg(core::ptr::write_volatile, 1, eq(0))`, `operand_type(core::ptr::write_volatile, 1, u8)`, `safe_call(core::sync::atomic::compiler_fence)`, `arg(core::sync::atomic::compiler_fence, 0, eq(core::sync::atomic::Ordering::SeqCst))`, `source_proof(wipe_exclusive_slice_and_order)`",
+      "linked_from": "`none()`",
+      "declared": "`none()`",
+      "blocks": "`write(core::ptr::write_volatile, 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "implemented",
+        "aarch64-unknown-linux-gnu": "implemented",
+        "x86_64-unknown-linux-musl": "implemented",
+        "aarch64-unknown-linux-musl": "implemented",
+        "aarch64-apple-darwin": "implemented",
+        "x86_64-pc-windows-msvc": "implemented",
+        "aarch64-pc-windows-msvc": "implemented"
+      },
+      "code": {
+        "module": "mem_wipe",
+        "headers": [],
+        "extern_blocks": [],
+        "blocks": [
+          {
+            "kind": "write",
+            "operation": "core::ptr::write_volatile",
+            "arguments": [
+              "byte",
+              "0"
+            ]
+          }
+        ],
+        "impls": [],
+        "c_facts": {
+          "structs": [],
+          "constants": [],
+          "aliases": []
+        },
+        "stand_in": null
+      }
+    }
+  ]
+}
