@@ -22,6 +22,7 @@ use std::panic::{self, AssertUnwindSafe};
 
 use crate::Source;
 use crate::property::{Verdict, regression_snippet, rerun_loudly, test_failure};
+use crate::source::without_trailing_zeros;
 
 #[cfg(test)]
 mod tests;
@@ -205,14 +206,6 @@ fn next_choices(choices: &[u64], limits: &[u64]) -> Option<Vec<u64>> {
     let mut next: Vec<u64> = choices.iter().take(position).copied().collect();
     next.push(choices.get(position)?.saturating_add(1));
     Some(next)
-}
-
-/// `choices` without the zeros at its end, which a replay reads anyway.
-fn without_trailing_zeros(mut choices: Vec<u64>) -> Vec<u64> {
-    while choices.last() == Some(&0) {
-        choices.pop();
-    }
-    choices
 }
 
 /// Why an exhaustive sweep failed.

@@ -686,6 +686,14 @@ fn scalar_at(index: u64) -> char {
     char::from_u32(code).unwrap_or('\0')
 }
 
+/// Removes the zeros at the end, which a replay reads anyway.
+pub(crate) fn without_trailing_zeros(mut choices: Vec<u64>) -> Vec<u64> {
+    while choices.last() == Some(&0) {
+        choices.pop();
+    }
+    choices
+}
+
 /// The next of the given `choices`, or zero past their end, reduced into
 /// `0..=max`: a shrunk sequence can put a choice where a smaller bound is
 /// drawn, and it is reduced rather than the sequence rejected.
