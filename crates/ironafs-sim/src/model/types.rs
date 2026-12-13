@@ -453,12 +453,11 @@ pub struct Busy {
 impl Busy {
     /// The code to answer with now, if the spell lasts, counting the call.
     pub fn take(spell: &mut Option<Self>) -> Option<i32> {
-        let busy = spell.as_mut()?;
-        let code = busy.code;
-        busy.calls = busy.calls.saturating_sub(1);
-        if busy.calls == 0 {
-            *spell = None;
+        let mut busy = spell.take()?;
+        busy.calls = busy.calls.checked_sub(1)?;
+        if busy.calls > 0 {
+            *spell = Some(busy);
         }
-        Some(code)
+        Some(busy.code)
     }
 }

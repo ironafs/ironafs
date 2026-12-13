@@ -65,13 +65,19 @@ impl Cell {
     }
 
     /// Moves volume `volume`, named `name` in the VL database, from the
-    /// fileserver holding it to the one at `to`: the old server answers
-    /// "moved" for it, and the VL entry's sites name the new server.
-    /// `false` if the volume, the entry or the target is unknown.
+    /// fileserver holding it to the one at `to`. The old server answers
+    /// "moved" for it, and sites naming its address now name `to`.
+    /// Returns `false` without moving if the volume, entry or target is
+    /// unknown or any site for `volume` names its server by UUID.
     pub fn move_volume(&mut self, name: &[u8], volume: VolumeId, to: Addr) -> bool {
         let Some(entry) = self.vldb.entry(name) else {
             return false;
         };
+        if entry.sites.iter().any(|site| {
+            entry.ids.of(site.holds) == Some(volume) && matches!(site.server, SiteServer::Uuid(_))
+        }) {
+            return false;
+        }
         if !self.file_servers.contains_key(&to) {
             return false;
         }

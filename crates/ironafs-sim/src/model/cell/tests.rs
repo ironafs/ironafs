@@ -9,8 +9,8 @@ use crate::model::codes::{MARSHALLING, UNKNOWN_PROCEDURE, VOLUME_MOVED};
 use crate::model::envelope::{decode_answer, encode_request};
 use crate::model::fs::{FileServer, FileSpec};
 use crate::model::types::{
-    Addr, Answer, ClientId, ContextId, Fid, Procedure, Release, Request, Results, Service, Site,
-    SiteServer, VlEntry, VolumeId, VolumeIds, VolumeKind,
+    Addr, Answer, ClientId, ContextId, Fid, Procedure, Release, Request, Results, ServerUuid,
+    Service, Site, SiteServer, VlEntry, VolumeId, VolumeIds, VolumeKind,
 };
 
 const VL: Addr = Addr([10, 0, 0, 1]);
@@ -125,6 +125,21 @@ fn a_moved_volume_is_served_by_its_new_server_and_refused_as_moved_by_the_old() 
     assert_eq!(entry.sites[0].server, SiteServer::Addr(FS2));
     assert!(!cell.move_volume(b"user.a", VolumeId(100), Addr([1, 1, 1, 1])));
     assert!(!cell.move_volume(b"user.b", VolumeId(100), FS1));
+}
+
+#[test]
+fn a_move_with_a_uuid_site_leaves_the_volume_and_sites_in_place() {
+    let mut cell = cell();
+    let uuid = ServerUuid([5; 16]);
+    cell.vldb().add_server(uuid, vec![FS1]);
+    let mut site = cell.vldb().entry(b"user.a").unwrap().sites[0];
+    site.server = SiteServer::Uuid(uuid);
+    assert!(cell.vldb().set_sites(b"user.a", vec![site]));
+
+    assert!(!cell.move_volume(b"user.a", VolumeId(100), FS2));
+    assert!(cell.file_server(FS1).unwrap().holds(VolumeId(100)));
+    assert!(!cell.file_server(FS2).unwrap().holds(VolumeId(100)));
+    assert_eq!(cell.vldb().entry(b"user.a").unwrap().sites, [site]);
 }
 
 #[test]
