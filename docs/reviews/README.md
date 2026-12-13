@@ -145,6 +145,7 @@ the evidence that refutes it.
 | [2026-12-12-149c-issue-briefs](2026-12-12-149c-issue-briefs.md) | Issue briefs for #373 (replay choices), #374 (`Role::Prior`) and #375 (backfill checker), and the #149 body edit |
 | [2026-12-12-373-trailing-zeros](2026-12-12-373-trailing-zeros.md) | Issue #373. The shrinker and exhaustive sweep share one helper for trimming replay choices, reviewed by GLM at `077a60eb`. |
 | [2026-12-12-374-role-prior](2026-12-12-374-role-prior.md) | Issue #374: tests for the prior workflow role, reviewed by GLM at `0a852fdf` and extended to a non-main branch in `ffc60ff7` |
+| [2026-12-13-383-384-finding-lines](2026-12-13-383-384-finding-lines.md) | Issues #383 and #384: `xtask` shares the conversion of self-test findings and rule violations to diagnostic lines, reviewed by GLM at `6e00cb86` with an extra read by Gemini |
 
 ADRs record their rounds in their own Review sections
 ([docs/adr/](../adr/README.md)). Companion reviews of probes or
