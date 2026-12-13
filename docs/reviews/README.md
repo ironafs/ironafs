@@ -142,6 +142,8 @@ the evidence that refutes it.
 | [2026-12-12-149-reuse-report-a](2026-12-12-149-reuse-report-a.md) | Issue #149, stage A: `cargo xtask reuse-report`, its self-test and historical fixtures, reviewed by GLM and DeepSeek through fix round 5 (`08f3bba0`), with the whole-change read repeated at the round 5 head |
 | [2026-12-12-366-check-rollup](2026-12-12-366-check-rollup.md) | Issue #366: the `land-change` skill reads GitHub's check rollup for the candidate and approved PR head, reviewed by GLM and DeepSeek at `e5e2f700` |
 | [2026-12-12-335-forced-hook-install-cleanup](2026-12-12-335-forced-hook-install-cleanup.md) | PR #361 closes #335. A forced hook install leaves the staged name alone after a successful rename, even when reporting the backup fails. |
+| [2026-12-12-149c-issue-briefs](2026-12-12-149c-issue-briefs.md) | Issue briefs for #373 (replay choices), #374 (`Role::Prior`) and #375 (backfill checker), and the #149 body edit |
+| [2026-12-12-373-trailing-zeros](2026-12-12-373-trailing-zeros.md) | Issue #373. The shrinker and exhaustive sweep share one helper for trimming replay choices, reviewed by GLM at `077a60eb`. |
 | [2026-12-12-374-role-prior](2026-12-12-374-role-prior.md) | Issue #374: tests for the prior workflow role, reviewed by GLM at `0a852fdf` and extended to a non-main branch in `ffc60ff7` |
 
 ADRs record their rounds in their own Review sections
