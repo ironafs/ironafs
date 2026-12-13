@@ -6,7 +6,9 @@
 
 use std::path::Path;
 
-use super::{BlockKind, Status, adr_rows, parse, problems, split_cells};
+use super::{AdrRow, BlockKind, Inventory, Status, adr_rows, parse, problems, split_cells};
+use crate::os::{self, Violation};
+use crate::{Error, fixture};
 
 fn repository_file(path: &str) -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -30,14 +32,681 @@ fn the_repository_copy_matches_the_adr_table_and_its_own_rules() {
     assert_eq!(problems_of(&inventory_text()), [] as [String; 0]);
 }
 
+type Identity<'a> = (&'a str, &'a str);
+
+/// Independent of both readers. An approved amendment changes these pairs
+/// alongside the table and its copy.
+const EXPECTED: &[Identity<'_>] = &[
+    ("1", "linux-clock"),
+    ("2", "darwin-clock"),
+    ("3", "windows-tick"),
+    ("4", "windows-awake"),
+    ("5", "darwin-oslog"),
+    ("6", "windows-dns"),
+    ("7", "darwin-dns"),
+    ("8", "linux-random"),
+    ("9", "darwin-random"),
+    ("10", "windows-random"),
+    ("11", "unix-nodump"),
+    ("12", "linux-dontdump"),
+    ("13", "linux-peercred"),
+    ("14", "linux-fdpass"),
+    ("15", "linux-mount"),
+    ("16", "darwin-peercred"),
+    ("17", "windows-pipe-create"),
+    ("18", "windows-pipe-io"),
+    ("19", "windows-pipe-caller"),
+    ("20", "windows-pipe-server"),
+    ("21", "linux-udp6"),
+    ("22", "linux-statvfs"),
+    ("23", "linux-rtnetlink"),
+    ("24", "mem-wipe"),
+];
+
+fn wipe_number() -> &'static str {
+    EXPECTED.iter().find(|(_, id)| *id == "mem-wipe").unwrap().0
+}
+
+/// The same two inputs exercise the inventory and clause readers.
+pub(in crate::os) struct Table {
+    pub(in crate::os) adr: String,
+    pub(in crate::os) inventory: Inventory,
+    pub(in crate::os) expected: Vec<Identity<'static>>,
+}
+
+impl Table {
+    pub(in crate::os) fn current() -> Self {
+        Self {
+            adr: adr_text(),
+            inventory: parse(&inventory_text()).unwrap(),
+            expected: EXPECTED.to_vec(),
+        }
+    }
+
+    #[track_caller]
+    pub(in crate::os) fn extended() -> Self {
+        let (adr, _) = append_row(&adr_text(), EXTRA);
+        let text = inventory_text();
+        let (rows, end) = text.rsplit_once(']').unwrap();
+        let extra = r#"{
+            "row": 9001,
+            "id": "fixture-call",
+            "targets": "`targets(macos)`",
+            "foreign_item": "`decl(fixture_call)`",
+            "linked_from": "`items(libSystem)`",
+            "declared": "`items(C, unsafe)`",
+            "blocks": "`call(fixture_call, 1)`",
+            "status": {"aarch64-apple-darwin": "approved"}
+        }"#;
+        let inventory = parse(&format!("{rows},{extra}]{end}")).unwrap();
+        let last = inventory.rows.last().unwrap();
+        assert_eq!(
+            (last.number.as_str(), last.id.as_str()),
+            ("9001", "fixture-call")
+        );
+        assert_eq!(last.status.len(), 1);
+        assert_eq!(
+            last.status.get("aarch64-apple-darwin"),
+            Some(&Status::Approved)
+        );
+        assert!(last.code.is_none());
+        let mut expected = EXPECTED.to_vec();
+        expected.push(("9001", "fixture-call"));
+        Self {
+            adr,
+            inventory,
+            expected,
+        }
+    }
+}
+
+/// Check both ends of both comparisons, including any unmatched tail.
+pub(in crate::os) fn complete_rows(
+    adr: &str,
+    inventory: &Inventory,
+    expected: &[Identity<'_>],
+) -> Result<Vec<AdrRow>, Vec<String>> {
+    let rows = adr_rows(adr)?;
+    if rows.is_empty() {
+        return Err(vec!["empty ADR table".to_owned()]);
+    }
+    let identities: Vec<_> = rows
+        .iter()
+        .map(|row| (row.number.as_str(), row.id.as_str()))
+        .collect();
+    let copy: Vec<_> = inventory
+        .rows
+        .iter()
+        .map(|row| (row.number.as_str(), row.id.as_str()))
+        .collect();
+    let mut found = Vec::new();
+    for (source, other) in [("expected", expected), ("sites.json", copy.as_slice())] {
+        for index in 0..identities.len().max(other.len()) {
+            let actual = identities.get(index);
+            let wanted = other.get(index);
+            if actual != wanted {
+                found.push(format!(
+                    "position {}: ADR {actual:?}, {source} {wanted:?}",
+                    index + 1
+                ));
+            }
+        }
+    }
+    if found.is_empty() {
+        Ok(rows)
+    } else {
+        Err(found)
+    }
+}
+
 #[test]
-fn adr_rows_read_all_twenty_four_rows() {
-    let rows = adr_rows(&adr_text());
-    assert_eq!(rows.len(), 24);
-    assert_eq!(rows.first().map(|row| row.id.as_str()), Some("linux-clock"));
-    assert_eq!(rows.last().map(|row| row.id.as_str()), Some("mem-wipe"));
-    let udp6 = rows.iter().find(|row| row.id == "linux-udp6").unwrap();
-    assert!(udp6.columns[1].contains("`arg(socket, 1, bits(SOCK_DGRAM, SOCK_CLOEXEC))`"));
+fn adr_rows_match_expected_identities_and_copy() {
+    for table in [Table::current(), Table::extended()] {
+        let rows = complete_rows(&table.adr, &table.inventory, &table.expected).unwrap();
+        assert_eq!(problems(&table.inventory, &table.adr), [] as [String; 0]);
+        assert_eq!(rows.first().map(|row| row.id.as_str()), Some("linux-clock"));
+        assert!(
+            rows.iter()
+                .any(|row| row.id == "mem-wipe" && row.number == wipe_number())
+        );
+        let udp6 = rows.iter().find(|row| row.id == "linux-udp6").unwrap();
+        assert!(udp6.columns[1].contains("`arg(socket, 1, bits(SOCK_DGRAM, SOCK_CLOEXEC))`"));
+    }
+}
+
+#[test]
+fn complete_rows_rejects_empty_tables() {
+    let Table {
+        adr, mut inventory, ..
+    } = Table::current();
+    let empty = replace_once(&adr, table_body(&adr), "");
+    assert!(!inventory.rows.is_empty());
+    inventory.rows.clear();
+    assert_eq!(
+        complete_rows(&empty, &inventory, EXPECTED).unwrap_err(),
+        ["empty ADR table"]
+    );
+    assert_eq!(
+        problems(&inventory, &empty),
+        [format!(
+            "{} has no table under \"{}\"",
+            super::ADR,
+            super::TABLE_SECTION
+        )]
+    );
+}
+
+#[test]
+fn complete_rows_rejects_mirrored_addition() {
+    let table = Table::extended();
+    assert_eq!(
+        complete_rows(&table.adr, &table.inventory, EXPECTED).unwrap_err(),
+        [format!(
+            "position {}: ADR Some((\"9001\", \"fixture-call\")), expected None",
+            EXPECTED.len() + 1
+        )]
+    );
+}
+
+#[test]
+fn complete_rows_rejects_mirrored_removal() {
+    let Table {
+        adr, mut inventory, ..
+    } = Table::current();
+    let body = table_body(&adr);
+    let (kept, last) = body.rsplit_once('\n').unwrap();
+    let pair = EXPECTED.last().unwrap();
+    assert!(last.starts_with(&format!("| {} | `{}` |", pair.0, pair.1)));
+    let changed = replace_once(&adr, body, kept);
+    let removed = inventory.rows.pop().unwrap();
+    assert_eq!((removed.number.as_str(), removed.id.as_str()), *pair);
+    assert_eq!(
+        complete_rows(&changed, &inventory, EXPECTED).unwrap_err(),
+        [format!(
+            "position {}: ADR None, expected Some({pair:?})",
+            EXPECTED.len()
+        )]
+    );
+}
+
+#[test]
+fn complete_rows_rejects_missing_adr_tail() {
+    let table = Table::extended();
+    let changed = replace_once(&table.adr, &format!("\n{EXTRA}"), "");
+    assert_eq!(changed, adr_text());
+    let position = table.expected.len();
+    assert_eq!(
+        complete_rows(&changed, &table.inventory, &table.expected).unwrap_err(),
+        [
+            format!("position {position}: ADR None, expected Some((\"9001\", \"fixture-call\"))"),
+            format!("position {position}: ADR None, sites.json Some((\"9001\", \"fixture-call\"))"),
+        ]
+    );
+}
+
+#[test]
+fn complete_rows_rejects_missing_copy_tail() {
+    let mut table = Table::extended();
+    let removed = table.inventory.rows.pop().unwrap();
+    assert_eq!(removed.id, "fixture-call");
+    assert_eq!(
+        complete_rows(&table.adr, &table.inventory, &table.expected).unwrap_err(),
+        [format!(
+            "position {}: ADR Some((\"9001\", \"fixture-call\")), sites.json None",
+            table.expected.len()
+        )]
+    );
+}
+
+#[test]
+fn complete_rows_rejects_mirrored_reorder_and_duplicate() {
+    for duplicate in [false, true] {
+        let Table {
+            adr, mut inventory, ..
+        } = Table::current();
+        let mut lines = table_body(&adr).lines();
+        let first = lines.next().unwrap();
+        let second = lines.next().unwrap();
+        assert!(first.starts_with("| 1 | `linux-clock` |"));
+        assert!(second.starts_with("| 2 | `darwin-clock` |"));
+        assert_eq!(inventory.rows[0].id, "linux-clock");
+        assert_eq!(inventory.rows[1].id, "darwin-clock");
+        let mut errors = vec![
+            "position 1: ADR Some((\"2\", \"darwin-clock\")), expected Some((\"1\", \"linux-clock\"))",
+        ];
+        let changed = if duplicate {
+            inventory.rows[0] = inventory.rows[1].clone();
+            replace_once(&adr, first, second)
+        } else {
+            inventory.rows.swap(0, 1);
+            errors.push("position 2: ADR Some((\"1\", \"linux-clock\")), expected Some((\"2\", \"darwin-clock\"))");
+            replace_once(
+                &adr,
+                &format!("{first}\n{second}"),
+                &format!("{second}\n{first}"),
+            )
+        };
+        assert_eq!(inventory.rows[0].id, "darwin-clock");
+        assert_eq!(inventory.rows.len(), EXPECTED.len());
+        assert_eq!(
+            complete_rows(&changed, &inventory, EXPECTED).unwrap_err(),
+            errors
+        );
+    }
+}
+
+#[test]
+fn complete_rows_rejects_mirrored_id_and_number_substitutions() {
+    for (number, id) in [("1", "other-clock"), ("91", "linux-clock")] {
+        let Table {
+            adr, mut inventory, ..
+        } = Table::current();
+        let row = inventory.rows.first_mut().unwrap();
+        assert_eq!((row.number.as_str(), row.id.as_str()), ("1", "linux-clock"));
+        let changed = replace_once(
+            &adr,
+            "| 1 | `linux-clock` |",
+            &format!("| {number} | `{id}` |"),
+        );
+        number.clone_into(&mut row.number);
+        id.clone_into(&mut row.id);
+        assert_eq!((row.number.as_str(), row.id.as_str()), (number, id));
+        assert_eq!(inventory.rows.len(), EXPECTED.len());
+        assert_eq!(
+            complete_rows(&changed, &inventory, EXPECTED).unwrap_err(),
+            [format!(
+                "position 1: ADR Some(({number:?}, {id:?})), expected Some((\"1\", \"linux-clock\"))"
+            )]
+        );
+    }
+}
+
+const HEADING: &str = "| # | Site id | Targets | Foreign items, calls and restrictions | Link | \
+                       Declarations | Site counts | Linux ABI headers |";
+const SEPARATOR: &str = "|---|---|---|---|---|---|---|---|";
+const EXTRA: &str = "| 9001 | `fixture-call` | `targets(macos)` | `decl(fixture_call)` | \
+                     `items(libSystem)` | `items(C, unsafe)` | `call(fixture_call, 1)` | `none` |";
+
+/// Locate the data independently of the reader and of the last row's identity.
+#[track_caller]
+fn table_body(adr: &str) -> &str {
+    let header = format!("{HEADING}\n{SEPARATOR}\n");
+    assert_eq!(adr.matches(&header).count(), 1);
+    let (_, table) = adr.split_once(&header).unwrap();
+    let (body, _) = table.split_once("\n\n").unwrap();
+    assert_ne!(body, "");
+    body
+}
+
+#[track_caller]
+pub(in crate::os) fn replace_once(text: &str, from: &str, to: &str) -> String {
+    let (before, after) = text.split_once(from).unwrap();
+    assert!(!after.contains(from), "ambiguous plant: {from}");
+    let changed = format!("{before}{to}{after}");
+    assert_ne!(changed, text, "the plant changed nothing: {from}");
+    changed
+}
+
+#[track_caller]
+fn append_row(adr: &str, line: &str) -> (String, usize) {
+    let body = table_body(adr);
+    let (before, _) = adr.split_once(body).unwrap();
+    let number = before.lines().count() + body.lines().count() + 1;
+    let changed = replace_once(adr, body, &format!("{body}\n{line}"));
+    assert_eq!(changed.lines().nth(number - 1), line.lines().next());
+    (changed, number)
+}
+
+const DIGITS: &str = "row number must contain only ASCII digits";
+
+/// An incomplete table must never produce a successful lookup, even for
+/// an earlier row, or a comparison of just the rows that happened to read.
+#[track_caller]
+fn assert_malformed(adr: &str, first: usize, reasons: &[&str]) {
+    let expected: Vec<_> = (first..)
+        .zip(reasons)
+        .map(|(line, reason)| {
+            format!("docs/adr/0005-ironafs-os.md:{line}: malformed table row: {reason}")
+        })
+        .collect();
+    let text = inventory_text();
+    let inventory = parse(&text).unwrap();
+    assert_eq!(problems(&inventory, adr), expected);
+    assert_eq!(adr_rows(adr).unwrap_err(), expected);
+    assert_eq!(
+        complete_rows(adr, &inventory, EXPECTED).unwrap_err(),
+        expected
+    );
+
+    let name = format!("inventory-{}", std::panic::Location::caller().line());
+    let root = fixture::test_dir(&name).unwrap();
+    let crate_dir = root.join("crates/ironafs-os");
+    fixture::write_file(&root.join(super::ADR), adr).unwrap();
+    fixture::write_file(&crate_dir.join(os::SITES), &text).unwrap();
+    let present = super::adr_row_cells(&root, "linux-udp6");
+    let absent = super::adr_row_cells(&root, "absent");
+    let read = os::read_inventory(&root, &crate_dir);
+    fixture::remove_dir(&root).unwrap();
+    for result in [present, absent] {
+        let Error::Rules { check, violations } = result.unwrap_err() else {
+            panic!("expected a rule failure");
+        };
+        assert_eq!(check, os::CHECK);
+        assert_eq!(violations, expected);
+    }
+    assert_eq!(
+        read.unwrap().unwrap_err(),
+        expected
+            .into_iter()
+            .map(Violation::Inventory)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[track_caller]
+fn assert_extra(line: &str, reason: &str) {
+    assert_ne!(line, EXTRA);
+    let (adr, number) = append_row(&adr_text(), line);
+    assert_malformed(&adr, number, &[reason]);
+}
+
+#[test]
+fn malformed_missing_closing_pipe() {
+    assert_extra(EXTRA.strip_suffix('|').unwrap(), "missing closing pipe");
+}
+
+#[test]
+fn malformed_lone_pipe() {
+    assert_extra("|", "missing closing pipe");
+}
+
+#[test]
+fn malformed_missing_opening_pipe() {
+    assert_extra(EXTRA.strip_prefix('|').unwrap(), "missing opening pipe");
+}
+
+#[test]
+fn malformed_missing_both_pipes() {
+    assert_extra(EXTRA.trim_matches('|'), "missing opening and closing pipes");
+}
+
+#[track_caller]
+fn assert_short_row(count: usize) {
+    let end = EXTRA.match_indices('|').nth(count).unwrap().0;
+    assert_extra(
+        EXTRA.get(..=end).unwrap(),
+        &format!("expected 8 cells, found {count}"),
+    );
+}
+
+#[test]
+fn malformed_one_cell() {
+    assert_short_row(1);
+}
+
+#[test]
+fn malformed_two_cells() {
+    assert_short_row(2);
+}
+
+#[test]
+fn malformed_three_cells() {
+    assert_short_row(3);
+}
+
+#[test]
+fn malformed_four_cells() {
+    assert_short_row(4);
+}
+
+#[test]
+fn malformed_five_cells() {
+    assert_short_row(5);
+}
+
+#[test]
+fn malformed_six_cells() {
+    assert_short_row(6);
+}
+
+#[test]
+fn malformed_seven_cells() {
+    assert_short_row(7);
+}
+
+#[test]
+fn malformed_nine_cells() {
+    assert_extra(&format!("{EXTRA} extra |"), "expected 8 cells, found 9");
+}
+
+#[test]
+fn malformed_empty_number() {
+    assert_extra(&replace_once(EXTRA, "9001", ""), "empty row number");
+}
+
+#[test]
+fn malformed_mixed_number() {
+    assert_extra(&replace_once(EXTRA, "9001", "90a1"), DIGITS);
+}
+
+#[test]
+fn malformed_non_ascii_digit() {
+    assert_extra(&replace_once(EXTRA, "9001", "９"), DIGITS);
+}
+
+#[track_caller]
+fn assert_bad_id(cell: &str, reason: &str) {
+    assert_extra(&replace_once(EXTRA, "`fixture-call`", cell), reason);
+}
+
+#[test]
+fn malformed_empty_id() {
+    assert_bad_id("", "empty site id cell");
+}
+
+#[test]
+fn malformed_bare_id() {
+    assert_bad_id("fixture-call", "site id missing both backticks");
+}
+
+#[test]
+fn malformed_closing_tick_only() {
+    assert_bad_id("fixture-call`", "site id missing opening backtick");
+}
+
+#[test]
+fn malformed_opening_tick_only() {
+    assert_bad_id("`fixture-call", "site id missing closing backtick");
+}
+
+#[test]
+fn malformed_empty_ticks() {
+    assert_bad_id("``", "empty site id between backticks");
+}
+
+#[test]
+fn malformed_blank_ticks() {
+    assert_bad_id("` \t `", "empty site id between backticks");
+}
+
+#[test]
+fn malformed_expected_row() {
+    let adr = adr_text();
+    let number = adr
+        .lines()
+        .position(|line| line.contains("| `mem-wipe` |"))
+        .unwrap()
+        + 1;
+    let changed = replace_once(&adr, "| `mem-wipe` |", "| `mem-wipe |");
+    assert_malformed(&changed, number, &["site id missing closing backtick"]);
+}
+
+#[test]
+fn malformed_heading_in_data() {
+    assert_extra(HEADING, DIGITS);
+}
+
+#[test]
+fn malformed_separator_in_data() {
+    assert_extra(SEPARATOR, DIGITS);
+}
+
+#[test]
+fn malformed_header_pair_in_data() {
+    let (adr, number) = append_row(&adr_text(), &format!("{HEADING}\n{SEPARATOR}"));
+    assert_malformed(&adr, number, &[DIGITS, DIGITS]);
+}
+
+#[test]
+fn malformed_pipe_after_body() {
+    let (adr, number) = append_row(&adr_text(), "\n|");
+    assert_malformed(&adr, number + 1, &["missing closing pipe"]);
+}
+
+#[test]
+fn malformed_unframed_first_row() {
+    let adr = adr_text();
+    let first = table_body(&adr).lines().next().unwrap();
+    assert!(first.starts_with("| 1 | `linux-clock` |") && first.ends_with('|'));
+    let number = adr.lines().position(|line| line == first).unwrap() + 1;
+    let changed = replace_once(&adr, first, first.trim_matches('|'));
+    assert_malformed(&changed, number, &["missing opening and closing pipes"]);
+}
+
+#[test]
+fn unmatched_heading_is_data_even_at_end_of_section() {
+    let header = format!("preamble\n{}\n{HEADING}", super::TABLE_SECTION);
+    for suffix in [
+        "",
+        "\n\nprose",
+        "\nprose\nmore prose",
+        "\n# End\n|",
+        "\n## End\n|",
+        "\n### End\n|",
+    ] {
+        let adr = format!("{header}{suffix}");
+        assert_eq!(
+            problems(&parse(&inventory_text()).unwrap(), &adr),
+            [format!(
+                "docs/adr/0005-ironafs-os.md:3: malformed table row: {DIGITS}"
+            )]
+        );
+    }
+}
+
+#[test]
+fn malformed_header_candidates_do_not_hide_the_body() {
+    let adr = adr_text();
+    let first = adr.lines().position(|line| line == HEADING).unwrap() + 1;
+    for (from, to) in [
+        ("Site counts", "Count"),
+        (SEPARATOR, "|---|---|---|---|---|---|---|--|"),
+    ] {
+        let header = format!("{HEADING}\n{SEPARATOR}");
+        let changed = replace_once(&header, from, to);
+        let planted = replace_once(&adr, &header, &format!("{changed}\n|\nno outer pipes"));
+        assert_malformed(
+            &planted,
+            first,
+            &[
+                DIGITS,
+                DIGITS,
+                "missing closing pipe",
+                "missing opening and closing pipes",
+            ],
+        );
+    }
+}
+
+#[test]
+fn body_ends_at_whitespace_or_section_boundary() {
+    let adr = adr_text();
+    let inventory = parse(&inventory_text()).unwrap();
+    for suffix in [
+        " \t \nprose | with a bar\n- list\n#### Sheet".to_owned(),
+        format!("# End\n{EXTRA}\n|"),
+        format!("## End\n{EXTRA}\n|"),
+        format!("### End\n{EXTRA}\n|"),
+    ] {
+        let (changed, _) = append_row(&adr, &suffix);
+        assert_eq!(
+            problems(&inventory, &changed),
+            [] as [String; 0],
+            "{suffix:?}"
+        );
+    }
+}
+
+#[test]
+fn header_recognition_does_not_restart_after_a_blank() {
+    let (adr, number) = append_row(&adr_text(), &format!("\n{HEADING}\n{SEPARATOR}"));
+    assert_malformed(&adr, number + 1, &[DIGITS, DIGITS]);
+}
+
+#[test]
+fn adr_rows_keep_number_and_id_text_and_escaped_bars() {
+    let line = "| 001 | ` keep spaces ` | a \\| b | c | d | e | f | `none` |";
+    let adr = format!("{}\n{HEADING}\n{SEPARATOR}\n{line}", super::TABLE_SECTION);
+    let rows = adr_rows(&adr).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].number, "001");
+    assert_eq!(rows[0].id, " keep spaces ");
+    assert_eq!(rows[0].columns, ["a \\| b", "c", "d", "e", "f"]);
+}
+
+#[test]
+fn implemented_row_requires_code() {
+    let mut table = Table::current();
+    let clock = table
+        .inventory
+        .rows
+        .iter_mut()
+        .find(|row| row.id == "linux-clock")
+        .unwrap();
+    assert_eq!(clock.code.take().unwrap().module, "linux_clock");
+    assert!(
+        clock
+            .status
+            .values()
+            .any(|status| *status == Status::Implemented)
+    );
+    assert_eq!(
+        problems(&table.inventory, &table.adr),
+        [
+            "sites.json row 1 (linux-clock) code.headers differs from the ADR's Linux ABI headers: \
+             expected [\"time.h\"], found []",
+            "linux-clock: implemented, but its code is not recorded",
+        ]
+    );
+}
+
+#[test]
+fn approved_extension_refuses_code() {
+    let mut table = Table::extended();
+    let row = table.inventory.rows.last_mut().unwrap();
+    row.code = Some(os::self_test::empty_fixture_code("fixture_call"));
+    assert_eq!(row.code.as_ref().unwrap().module, "fixture_call");
+    assert_eq!(
+        problems(&table.inventory, &table.adr),
+        ["fixture-call: code is recorded, but it is implemented nowhere"]
+    );
+}
+
+#[test]
+fn malformed_table_still_checks_copy_rules() {
+    let mut table = Table::current();
+    let (adr, number) = append_row(&table.adr, "|");
+    let clock = table.inventory.rows.first_mut().unwrap();
+    assert_eq!(clock.code.take().unwrap().module, "linux_clock");
+    assert_eq!(
+        problems(&table.inventory, &adr),
+        [
+            format!(
+                "docs/adr/0005-ironafs-os.md:{number}: malformed table row: missing closing pipe"
+            ),
+            "linux-clock: implemented, but its code is not recorded".to_owned(),
+        ]
+    );
 }
 
 #[test]
@@ -205,12 +874,12 @@ fn problems_name_each_planted_departure() {
     let cases: [(&str, String, &str); 9] = [
         (
             "a text column changed",
-            text.replacen(
+            replace_once(
+                &text,
                 "one_of(CLOCK_BOOTTIME, CLOCK_MONOTONIC)",
                 "one_of(CLOCK_REALTIME, CLOCK_MONOTONIC)",
-                1,
             ),
-            "differs from the ADR's row",
+            "sites.json row 1 (linux-clock) differs from the ADR's row 1 (linux-clock)",
         ),
         (
             "musl differing from glibc",
@@ -334,13 +1003,14 @@ fn linux_abi_headers_match_the_adr_in_order_and_case() {
     }
 }
 
+#[track_caller]
 fn with_adr_headers(adr: &str, site: &str, cell: &str) -> String {
     let row = adr
         .lines()
         .find(|line| line.starts_with("| ") && line.contains(&format!(" | `{site}` | ")))
         .unwrap();
     let (rest, _) = row.strip_suffix(" |").unwrap().rsplit_once(" | ").unwrap();
-    adr.replacen(row, &format!("{rest} | {cell} |"), 1)
+    replace_once(adr, row, &format!("{rest} | {cell} |"))
 }
 
 #[test]
@@ -437,6 +1107,7 @@ fn none_means_an_empty_mirror_even_for_a_row_without_code() {
     assert_eq!(problems(&inventory, &adr), [] as [String; 0]);
 
     let changed_adr = with_adr_headers(&adr, "linux-rtnetlink", "`linux/rtnetlink.h`");
+    assert!(changed_adr.contains("| `linux/rtnetlink.h` |"));
     let found = problems(&inventory, &changed_adr);
     assert_eq!(found.len(), 1);
     assert!(found[0].contains("row 23 (linux-rtnetlink)"));
@@ -454,13 +1125,16 @@ fn none_means_an_empty_mirror_even_for_a_row_without_code() {
         .push("string.h".to_owned());
     let found = problems(&inventory, &adr);
     assert_eq!(found.len(), 1);
-    assert!(found[0].contains("row 24 (mem-wipe)"));
+    assert!(found[0].contains(&format!("row {} (mem-wipe)", wipe_number())));
     assert!(found[0].contains("expected [], found [\"string.h\"]"));
 
     let changed_adr = with_adr_headers(&adr, "mem-wipe", "`string.h`");
     let found = problems(&inventory, &changed_adr);
     assert_eq!(found.len(), 1);
-    assert!(found[0].contains("row 24 (mem-wipe) Linux ABI headers: expected `none`"));
+    assert!(found[0].contains(&format!(
+        "row {} (mem-wipe) Linux ABI headers: expected `none`",
+        wipe_number()
+    )));
 }
 
 #[test]
@@ -511,7 +1185,10 @@ fn linux_header_eligibility_reads_the_parsed_targets_and_declarations() {
     assert!(
         problems(&inventory, &changed_adr)
             .iter()
-            .any(|problem| problem.contains("row 24 (mem-wipe) Linux ABI headers: expected `none`"))
+            .any(|problem| problem.contains(&format!(
+                "row {} (mem-wipe) Linux ABI headers: expected `none`",
+                wipe_number()
+            )))
     );
 }
 
@@ -521,10 +1198,9 @@ fn statuses_cover_exactly_the_row_s_targets() {
     let cases: [(&str, String, &str); 3] = [
         (
             "a status missing for a covered target",
-            text.replacen(
+            replace_once(&text,
                 ",\n        \"aarch64-apple-darwin\": \"approved\"\n      },\n      \"code\": {\n        \"module\": \"unix_nodump\"",
                 "\n      },\n      \"code\": {\n        \"module\": \"unix_nodump\"",
-                1,
             ),
             "unix-nodump: no status for aarch64-apple-darwin, which the ADR's row covers",
         ),

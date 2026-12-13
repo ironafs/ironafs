@@ -20,14 +20,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::contract::Contract;
+use super::contract::{COLUMNS, Column, Contract};
 use super::scan::ExternItem;
 use super::{ALLOWLIST, MUSL_GNU};
 use crate::Error;
 use crate::json::{self, Value};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The ADR whose table the copy holds.
 pub(crate) const ADR: &str = "docs/adr/0005-ironafs-os.md";
@@ -549,61 +549,139 @@ fn parse_stand_in(code: &Value) -> Result<Option<StandIn>, String> {
     Ok(Some(StandIn { functions, blocks }))
 }
 
-/// The rows of the ADR's table: the lines starting `| <number> |` in the
-/// section that holds it, split at each `|` not escaped as `\|`, with the
-/// escapes kept as written.
 /// The five clause cells of row `id` of the ADR in the repository at
 /// `root`, or `None` if the ADR has no such row.
 ///
 /// # Errors
 ///
-/// Returns an error if the ADR cannot be read.
+/// Returns an error if the ADR cannot be read or any table row is malformed.
 pub(crate) fn adr_row_cells(root: &Path, id: &str) -> Result<Option<[String; 5]>, Error> {
     let path = root.join(ADR);
     let adr = std::fs::read_to_string(&path).map_err(Error::path_io("read ADR", &path))?;
-    Ok(adr_rows(&adr)
+    let rows = adr_rows(&adr).map_err(|found| Error::rules(super::CHECK, &found))?;
+    Ok(rows
         .into_iter()
         .find(|row| row.id == id)
         .map(|row| row.columns))
 }
 
-pub(crate) fn adr_rows(text: &str) -> Vec<AdrRow> {
+/// Read the closed list in order, keeping escaped bars as written.
+///
+/// # Errors
+///
+/// Returns one finding per malformed line, in source order. No caller
+/// can mistake a partial table for the closed list.
+pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
     let mut rows = Vec::new();
+    let mut found = Vec::new();
     let mut inside = false;
-    for line in text.lines() {
-        if line.starts_with("### ") {
+    let mut first_pipe = true;
+    let mut body = false;
+    let mut lines = (1_usize..).zip(text.lines()).peekable();
+    while let Some((number, line)) = lines.next() {
+        if line.starts_with("# ") || line.starts_with("## ") || line.starts_with("### ") {
             inside = line == TABLE_SECTION;
+            body = false;
             continue;
         }
         if !inside {
             continue;
         }
-        let cells = split_cells(line);
-        let [number, id, rest @ ..] = cells.as_slice() else {
+        if line.trim().is_empty() {
+            body = false;
             continue;
-        };
-        let (true, Some(id)) = (
-            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()),
-            id.strip_prefix('`').and_then(|id| id.strip_suffix('`')),
-        ) else {
+        }
+        if !body && !line.starts_with('|') {
             continue;
-        };
-        if let [targets, foreign, linked, declared, blocks, headers] = rest {
-            rows.push(AdrRow {
-                number: number.clone(),
-                id: id.to_owned(),
-                columns: [
-                    targets.clone(),
-                    foreign.clone(),
-                    linked.clone(),
-                    declared.clone(),
-                    blocks.clone(),
-                ],
-                headers: parse_headers_cell(headers),
-            });
+        }
+        // Only the first pair can be a header. Two pipe-started candidates
+        // delimit the body even if one is damaged. Leave an unmatched next
+        // line for the loop so its own position and section rules apply.
+        if first_pipe {
+            first_pipe = false;
+            if let Some((_, next)) = lines.peek()
+                && next.starts_with('|')
+            {
+                body = true;
+                if table_heading(line) && split_cells(next) == ["---"; 8] {
+                    lines.next();
+                    continue;
+                }
+            }
+        }
+        match adr_row(line) {
+            Ok(row) => rows.push(row),
+            Err(reason) => found.push(format!("{ADR}:{number}: malformed table row: {reason}")),
         }
     }
-    rows
+    if found.is_empty() {
+        Ok(rows)
+    } else {
+        Err(found)
+    }
+}
+
+fn table_heading(line: &str) -> bool {
+    let headings = ["#", "Site id"]
+        .into_iter()
+        .chain(COLUMNS.map(Column::heading))
+        .chain(["Linux ABI headers"]);
+    split_cells(line).iter().map(String::as_str).eq(headings)
+}
+
+fn adr_row(line: &str) -> Result<AdrRow, String> {
+    let Some(rest) = line.strip_prefix('|') else {
+        return Err(if line.ends_with('|') {
+            "missing opening pipe"
+        } else {
+            "missing opening and closing pipes"
+        }
+        .to_owned());
+    };
+    if !rest.ends_with('|') {
+        return Err("missing closing pipe".to_owned());
+    }
+    let [
+        number,
+        id,
+        targets,
+        foreign,
+        linked,
+        declared,
+        blocks,
+        headers,
+    ]: [String; 8] = split_cells(line)
+        .try_into()
+        .map_err(|cells: Vec<String>| format!("expected 8 cells, found {}", cells.len()))?;
+    if number.is_empty() {
+        return Err("empty row number".to_owned());
+    }
+    if !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("row number must contain only ASCII digits".to_owned());
+    }
+    if id.is_empty() {
+        return Err("empty site id cell".to_owned());
+    }
+    let Some(rest) = id.strip_prefix('`') else {
+        return Err(if id.ends_with('`') {
+            "site id missing opening backtick"
+        } else {
+            "site id missing both backticks"
+        }
+        .to_owned());
+    };
+    let id = rest
+        .strip_suffix('`')
+        .ok_or("site id missing closing backtick")?;
+    if id.trim().is_empty() {
+        return Err("empty site id between backticks".to_owned());
+    }
+    Ok(AdrRow {
+        number,
+        id: id.to_owned(),
+        columns: [targets, foreign, linked, declared, blocks],
+        headers: parse_headers_cell(&headers),
+    })
 }
 
 fn parse_headers_cell(cell: &str) -> Result<Vec<String>, String> {
@@ -674,8 +752,18 @@ pub(crate) fn split_cells(line: &str) -> Vec<String> {
 
 /// The copy's departures from the ADR's table and from its own rules.
 pub(crate) fn problems(inventory: &Inventory, adr: &str) -> Vec<String> {
+    let mut found = match adr_rows(adr) {
+        Ok(table) => table_problems(inventory, &table),
+        Err(problems) => problems,
+    };
+    for row in &inventory.rows {
+        found.extend(row_problems(row));
+    }
+    found
+}
+
+fn table_problems(inventory: &Inventory, table: &[AdrRow]) -> Vec<String> {
     let mut found = Vec::new();
-    let table = adr_rows(adr);
     if table.is_empty() {
         found.push(format!("{ADR} has no table under \"{TABLE_SECTION}\""));
     }
@@ -686,7 +774,7 @@ pub(crate) fn problems(inventory: &Inventory, adr: &str) -> Vec<String> {
             table.len()
         ));
     }
-    for (row, adr_row) in inventory.rows.iter().zip(&table) {
+    for (row, adr_row) in inventory.rows.iter().zip(table) {
         let same_row = row.number == adr_row.number && row.id == adr_row.id;
         if !same_row || row.columns != adr_row.columns {
             found.push(format!(
@@ -716,9 +804,6 @@ pub(crate) fn problems(inventory: &Inventory, adr: &str) -> Vec<String> {
         if let Some(contract) = &contract {
             found.extend(contract_problems(row, contract));
         }
-    }
-    for row in &inventory.rows {
-        found.extend(row_problems(row));
     }
     found
 }
