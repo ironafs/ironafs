@@ -1,12 +1,31 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Direct checks of workflow policy before final blob matching.
+//! Direct checks of workflow policy and reviewed blob matching.
 
-use super::{Classification, Node, check_content, check_data, yaml};
+use super::{
+    Classification, Node, PR_BASE_BLOBS, PR_BLOBS, Role, check_content, check_data, reviewed_blob,
+    yaml,
+};
 
 const PR: &str = include_str!("../../../../../.github/workflows/ci.yml");
 const MAIN: &str = include_str!("../../../../../.github/workflows/ci-main.yml");
+
+#[test]
+fn reviewed_blob_accepts_a_base_only_pr_blob_as_prior_and_refuses_it_as_candidate() {
+    let oid = PR_BASE_BLOBS[0];
+    assert!(!PR_BLOBS.contains(&oid));
+    assert!(reviewed_blob(Classification::Pr, Role::Prior, oid));
+    assert!(!reviewed_blob(Classification::Pr, Role::Candidate, oid));
+}
+
+#[test]
+fn reviewed_blob_refuses_an_unapproved_pr_blob_as_prior() {
+    let oid = "ffffffffffffffffffffffffffffffffffffffff";
+    assert!(!PR_BLOBS.contains(&oid));
+    assert!(!PR_BASE_BLOBS.contains(&oid));
+    assert!(!reviewed_blob(Classification::Pr, Role::Prior, oid));
+}
 
 #[test]
 fn terminal_step_refuses_overrides_that_skip_or_mask_the_check() {
@@ -175,7 +194,7 @@ fn review_compatibility_job_refuses_a_checkout_and_changes_to_validation() {
 
 #[test]
 fn minor_local_action_without_inventory_metadata_is_refused_as_absent() {
-    use crate::workflows::{Inventory, Role, Workflow};
+    use crate::workflows::{Inventory, Workflow};
 
     let changed = PR.replacen(super::CHECKOUT, "./.github/actions/example", 1);
     assert_ne!(changed, PR);
