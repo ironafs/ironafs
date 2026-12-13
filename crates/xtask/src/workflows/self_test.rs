@@ -994,6 +994,7 @@ fn check_measurement(output: &mut impl Write) -> Result<(), Error> {
             .any(|line| line.ends_with("ci.yml: mixed CI, no route from this destination"))
             && outcome(&report, measurement.0, Classification::Measurement),
     )?;
+    check_measurement_prior(output, &dest, &archive)?;
     let measure = [pr, main, measurement];
     let report = inspect(&measure)?;
     check(
@@ -1041,6 +1042,76 @@ fn check_measurement(output: &mut impl Write) -> Result<(), Error> {
     )?;
     check_measurement_destinations(output, &dest, &measure)?;
     check_measurement_archive_negatives(output, &dest, &archive)?;
+    Ok(())
+}
+
+fn check_measurement_prior(
+    output: &mut impl Write,
+    dest: &Destination,
+    archive: &[(&str, &str); 2],
+) -> Result<(), Error> {
+    let mut sources = admission_inventories(dest, archive)?;
+    let mut prior = inventory(Role::Prior, archive)?;
+    prior.reference.clone_from(&dest.reference);
+    prior.commit = STAND_IN.into();
+    prior.tree.clone_from(&dest.tree);
+    sources.push(prior.clone());
+
+    let accepted = |report: &Report, role: &str| {
+        let location = format!("{role} {}", super::policy::MEASUREMENT_REF);
+        report.outcomes.contains(&format!(
+            "{location}:ci.yml: mixed CI, no route from this destination"
+        )) && report.outcomes.contains(&format!(
+            "{location}:cell-isolation-measure.yml: {}",
+            Classification::Measurement.name()
+        ))
+    };
+    let name = "archived branch measurement at the prior tip";
+    let report = evaluate(Some(dest), &sources);
+    check(output, name, &report, None, Classification::Measurement)?;
+    expect(
+        name,
+        &report,
+        accepted(&report, "prior") && accepted(&report, "candidate"),
+    )?;
+
+    for (name, changed, location) in [
+        (
+            "prior measurement on another ref",
+            Inventory {
+                reference: "refs/heads/other".into(),
+                ..prior.clone()
+            },
+            "prior refs/heads/other".to_owned(),
+        ),
+        (
+            "measurement under the other role",
+            Inventory {
+                role: Role::Other,
+                ..prior
+            },
+            format!("other {}", super::policy::MEASUREMENT_REF),
+        ),
+    ] {
+        sources.pop();
+        sources.push(changed);
+        let report = evaluate(Some(dest), &sources);
+        let mixed = format!("{location}:ci.yml: (1) sole pull_request trigger required");
+        let measurement = format!(
+            "{location}:cell-isolation-measure.yml: branch measurement destination mismatch"
+        );
+        check(output, name, &report, Some(&mixed), Classification::Refused)?;
+        expect(
+            name,
+            &report,
+            report.violations == [mixed, measurement]
+                && !report
+                    .outcomes
+                    .iter()
+                    .any(|line| line.starts_with("prior ") || line.starts_with("other "))
+                && accepted(&report, "candidate"),
+        )?;
+    }
     Ok(())
 }
 
