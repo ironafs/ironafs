@@ -5,18 +5,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{BufRead, Cursor, Read};
-use std::path::{Component, Path};
+use std::path::Path;
 
 use crate::Error;
 use crate::fixture::{self, write_file};
 use crate::fuzz::{git_in, git_ls_files, is_git_id};
 use crate::metadata;
+use crate::repository::{self, Sources, git_text, records};
 
-use super::{Inventory, Sources, diff, refusal};
+use super::{CHECK, Inventory, diff, refusal};
 
-pub(super) fn git_text(dir: &Path, args: &[&str]) -> Result<String, Error> {
-    crate::output_text(git_in(dir).args(args), "git")
+pub(super) fn checked(path: &str) -> Result<&str, Error> {
+    repository::checked(CHECK, path)
 }
 
 pub(super) fn resolve(root: &Path, revision: &str) -> Result<String, Error> {
@@ -55,30 +55,6 @@ pub(super) fn rust(path: &str) -> bool {
 
 fn source_or_manifest(path: &str) -> bool {
     rust(path) || path == "Cargo.toml" || path.ends_with("/Cargo.toml")
-}
-
-/// Git paths are slash separated, including on Windows. Never let a tree
-/// entry redirect a scratch write or introduce another report row.
-pub(super) fn checked(path: &str) -> Result<&str, Error> {
-    if path.is_empty()
-        || path.contains(['\\', '\n', '\r', '\t', ':'])
-        || path
-            .split('/')
-            .any(|part| part.is_empty() || matches!(part, "." | ".."))
-        || Path::new(path)
-            .components()
-            .any(|part| !matches!(part, Component::Normal(_)))
-    {
-        return Err(refusal(format!("unsupported repository path {path:?}")));
-    }
-    Ok(path)
-}
-
-pub(super) fn records(text: &str) -> Result<impl Iterator<Item = &str>, Error> {
-    if !text.is_empty() && !text.ends_with('\0') {
-        return Err(Error::UnexpectedOutput("git path list"));
-    }
-    Ok(text.split_terminator('\0'))
 }
 
 fn paths(text: &str) -> Result<BTreeSet<String>, Error> {
@@ -145,56 +121,10 @@ fn snapshot(
             blobs.insert(path, *id);
         }
     }
-    let files = read_blobs(root, dir, &blobs)?;
+    let files = repository::read_blobs(root, dir, &blobs, |path| {
+        refusal(format!("{path}: cannot read committed blob"))
+    })?;
     Ok(Snapshot { paths, files })
-}
-
-/// One batch per tree. Check each response against the requested object id
-/// before attaching it to a path. A file for stdin avoids a full-pipe wait.
-fn read_blobs(root: &Path, dir: &Path, blobs: &BTreeMap<&str, &str>) -> Result<Sources, Error> {
-    const GIT: &str = "git cat-file --batch";
-    let request = dir.join("objects");
-    let mut ids = String::new();
-    for id in blobs.values() {
-        ids.push_str(id);
-        ids.push('\n');
-    }
-    write_file(&request, &ids)?;
-    let input = fs::File::open(&request).map_err(Error::path_io("read object list", &request))?;
-    let output = git_in(root)
-        .args(["cat-file", "--batch"])
-        .stdin(input)
-        .output()
-        .map_err(Error::io(GIT))?;
-    Error::check_status(GIT, output.status)?;
-    let mut reply = Cursor::new(output.stdout);
-    let mut files = Sources::new();
-    let unexpected = || Error::UnexpectedOutput(GIT);
-    for (&path, &id) in blobs {
-        let mut header = String::new();
-        reply.read_line(&mut header).map_err(Error::io(GIT))?;
-        let size = header
-            .strip_prefix(&format!("{id} blob "))
-            .and_then(|s| s.strip_suffix('\n'))
-            .and_then(|s| s.parse::<u64>().ok())
-            .ok_or_else(unexpected)?;
-        let mut text = String::new();
-        let read = reply
-            .by_ref()
-            .take(size)
-            .read_to_string(&mut text)
-            .map_err(Error::path_io("read source blob", Path::new(path)))?;
-        let mut delimiter = [0];
-        reply.read_exact(&mut delimiter).map_err(Error::io(GIT))?;
-        if delimiter != *b"\n" || u64::try_from(read) != Ok(size) {
-            return Err(unexpected());
-        }
-        files.insert(path.to_owned(), text);
-    }
-    if !reply.fill_buf().map_err(Error::io(GIT))?.is_empty() {
-        return Err(unexpected());
-    }
-    Ok(files)
 }
 
 fn worktree(root: &Path, changed: &mut BTreeSet<String>) -> Result<Snapshot, Error> {
@@ -211,20 +141,7 @@ fn worktree(root: &Path, changed: &mut BTreeSet<String>) -> Result<Snapshot, Err
     paths.extend(new);
     let mut files = Sources::new();
     for path in paths.iter().filter(|path| source_or_manifest(path)) {
-        let file = root.join(path);
-        let info = file
-            .symlink_metadata()
-            .map_err(Error::path_io("inspect source", &file))?;
-        if !info.is_file()
-            || !file
-                .canonicalize()
-                .map_err(Error::path_io("resolve source", &file))?
-                .starts_with(root)
-        {
-            return Err(refusal(format!(
-                "{path}: expected a regular repository file"
-            )));
-        }
+        let file = repository::working_file(CHECK, root, path)?;
         files.insert(
             path.clone(),
             fs::read_to_string(&file).map_err(Error::path_io("read source", &file))?,

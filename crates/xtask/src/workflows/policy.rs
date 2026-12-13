@@ -16,16 +16,16 @@ use super::{
 };
 
 const PR_BLOBS: &[&str] = &[
+    "827321e54bd80efe1a0135297f20f2827b2f419f",
+    "b72503af2bc7068afda0b6ddd3a05462aaa62a74",
+];
+// A manifest can also contain approved snapshots without the length
+// steps. Neither the candidate nor the prospective merge may use one.
+const PR_BASE_BLOBS: &[&str] = &[
     "42cce578ef0ffb5a4907930997ab0735381b5c9a",
     "d09fe19347e39fc38474f84f5e1e6dc0597f64a8",
 ];
-// A manifest can also contain approved snapshots without the lint
-// step. Neither the candidate nor the prospective merge may use one.
-const PR_BASE_BLOBS: &[&str] = &[
-    "731cc03d3be1455e3de34cec6df56de57f36e2ec",
-    "07b3693cbb88c306d03820aab2554cebeae54f50",
-];
-const MAIN_BLOB: &str = "f7a5ca8ad95a61c864967b46312c95a91351f4b3";
+const MAIN_BLOB: &str = "bf66946affe59048c0c3139b53742848b50a8156";
 pub(super) const MEASUREMENT_REF: &str = "refs/heads/m2a-269-cell-trust";
 const MEASUREMENT_PATH: &str = "cell-isolation-measure.yml";
 const MEASUREMENT_BLOB: &str = "8547296b70526055b422c04ef20d17c5139cc8f9";

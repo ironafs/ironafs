@@ -84,10 +84,14 @@ number and is marked retired; new rules are appended.
       invariant it enforces.
     - A file is split where two subjects meet at a one-way seam, never at a
       line count.
-    - A file over 3,000 lines carries a written note in its first lines
-      saying why it stays whole. An xtask check (planned, with the first
-      crate) will enforce the note, not a split; until then the consistency
-      pass checks it.
+    - A file over 3,000 lines carries a written note saying why it stays
+      whole. Write `// Keep whole: <reason>` after the SPDX header in the
+      opening comments. Start the reason on that line. Remove the note
+      when the file has 3,000 lines or fewer. The consistency pass judges
+      the reason.
+    - `cargo xtask check-length` counts newline bytes in every staged
+      Rust file, including tests and the fuzz crate. It checks the note
+      and refuses working copies that differ from the staged bytes.
     - A crate is extracted only at a real boundary: a different dependency
       set, platform, or set of consumers.
 

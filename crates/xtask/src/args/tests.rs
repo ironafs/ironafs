@@ -125,6 +125,14 @@ fn parse_routes_rule_checks_with_and_without_self_test() {
             &["check-grants", "--self-test"][..],
             Task::CheckGrants { self_test: true },
         ),
+        (
+            &["check-length"][..],
+            Task::CheckLength { self_test: false },
+        ),
+        (
+            &["check-length", "--self-test"][..],
+            Task::CheckLength { self_test: true },
+        ),
         (&["check-bans"][..], Task::CheckBans { self_test: false }),
         (
             &["check-bans", "--self-test"][..],
@@ -150,6 +158,10 @@ fn parse_routes_rule_checks_with_and_without_self_test() {
     ] {
         assert_eq!(parse(args.iter().map(OsString::from)), Ok(task));
     }
+}
+
+#[test]
+fn parse_rejects_extra_rule_check_arguments() {
     for (args, error) in [
         (
             &["check-deps", "--force"][..],
@@ -166,6 +178,14 @@ fn parse_routes_rule_checks_with_and_without_self_test() {
         (
             &["check-fuzz-manifest", "--all"][..],
             UsageError::UnexpectedArgument("--all".into()),
+        ),
+        (
+            &["check-length", "--all"][..],
+            UsageError::UnexpectedArgument("--all".into()),
+        ),
+        (
+            &["check-length", "--self-test", "extra"][..],
+            UsageError::UnexpectedArgument("extra".into()),
         ),
         (
             &["check-bans", "--all"][..],

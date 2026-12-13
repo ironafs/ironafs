@@ -601,37 +601,15 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
-/// The approved PR base retains the review step. Its shell steps match
-/// the mixed workflow fixture, and it has no workflow lint step.
+/// The approved PR base omits only the two length checks.
 fn approved_pr_base() -> Result<String, Error> {
-    let name = "approved PR base";
     let (before, rest) = PR
-        .split_once("      - name: Lint every workflow with actionlint and ShellCheck\n")
-        .ok_or_else(|| Error::self_test(CHECK, "lint step", Vec::new()))?;
+        .split_once("      - name: Check the length notes on tracked Rust files\n")
+        .ok_or_else(|| Error::self_test(CHECK, "length step", Vec::new()))?;
     let (_, after) = rest
-        .split_once("\n      - name: ")
-        .ok_or_else(|| Error::self_test(CHECK, "lint step boundary", Vec::new()))?;
-    let mut base = format!("{before}      - name: {after}");
-    for (start, end) in [
-        (
-            "      - name: Run the dump marker tests,",
-            "\n  os-linux:\n",
-        ),
-        (
-            "      - name: Run the isolated IPv6 and FUSE kernel tests",
-            "\n  os-linux-glibc-2-28:\n",
-        ),
-    ] {
-        let body = |workflow: &'static str| {
-            workflow
-                .split_once(start)
-                .and_then(|(_, rest)| rest.split_once(end))
-                .map(|(steps, _)| steps)
-                .ok_or_else(|| Error::self_test(CHECK, name, vec![start.into()]))
-        };
-        base = replace(name, &base, body(PR)?, body(MIXED)?)?;
-    }
-    Ok(base)
+        .split_once("        run: cargo --locked xtask check-length --self-test\n")
+        .ok_or_else(|| Error::self_test(CHECK, "length self-test step", Vec::new()))?;
+    Ok(format!("{before}{after}"))
 }
 
 fn check_admission(output: &mut impl Write) -> Result<(), Error> {
@@ -675,7 +653,7 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
     }
     check(
         output,
-        "workflow lint with an approved PR base",
+        "length checks with an approved PR base",
         &evaluate(Some(&dest), &sources),
         None,
         Classification::Pr,

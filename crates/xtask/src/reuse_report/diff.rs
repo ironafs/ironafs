@@ -34,7 +34,7 @@ pub(super) fn paths(root: &Path, base: &str, head: &str) -> Result<Paths, Error>
             "--",
         ],
     )?;
-    let mut fields = tree::records(&text)?;
+    let mut fields = crate::repository::records(&text)?;
     let mut paths = Paths::default();
     let invalid = Error::UnexpectedOutput("git diff --name-status");
     while let Some(status) = fields.next() {

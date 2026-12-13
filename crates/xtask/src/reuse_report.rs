@@ -52,19 +52,17 @@ mod tree;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write;
-use std::path::{Path, PathBuf};
 
 use crate::Error;
-use crate::fixture;
+use crate::repository::{self, Sources, git_text};
 use items::{Entry, Site};
 use score::{CAP, FLOOR, Index};
-use tree::{git_text, report};
+use tree::report;
 
 #[cfg(test)]
 mod tests;
 
 const CHECK: &str = "reuse-report";
-type Sources = BTreeMap<String, String>;
 
 /// A committed range, a pull request, an author's checkout or planted cases.
 #[derive(Debug, PartialEq, Eq)]
@@ -86,10 +84,14 @@ fn refusal(detail: impl Into<String>) -> Error {
 /// Returns an error on any missing input, unreadable item or failed tool.
 pub(super) fn run(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
     let text = match mode {
-        Mode::Range(base, head) => in_repository(|root, dir| report(root, dir, base, Some(head))),
-        Mode::Worktree(base) => in_repository(|root, dir| report(root, dir, base, None)),
+        Mode::Range(base, head) => {
+            repository::with_scratch(CHECK, |root, dir| report(root, dir, base, Some(head)))
+        }
+        Mode::Worktree(base) => {
+            repository::with_scratch(CHECK, |root, dir| report(root, dir, base, None))
+        }
         Mode::Require(base, head) => {
-            in_repository(|root, dir| require::check(root, dir, base, head))
+            repository::with_scratch(CHECK, |root, dir| require::check(root, dir, base, head))
         }
         Mode::SelfTest => {
             let workspace = crate::metadata::load(None, &[])?;
@@ -99,23 +101,6 @@ pub(super) fn run(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
     output
         .write_all(text.as_bytes())
         .map_err(Error::io("write reuse report"))
-}
-
-/// Give each comparison its own directory and clean it up even on refusal.
-fn in_repository(
-    compare: impl FnOnce(&Path, &Path) -> Result<String, Error>,
-) -> Result<String, Error> {
-    let root = PathBuf::from(
-        git_text(Path::new("."), &["rev-parse", "--show-toplevel"])?.trim_end_matches(['\r', '\n']),
-    );
-    let root = root
-        .canonicalize()
-        .map_err(Error::path_io("locate repository", &root))?;
-    let executable = std::env::current_exe().map_err(Error::io("locate xtask"))?;
-    let scratch = fixture::fresh_dir(fixture::build_dir_of(&executable)?, CHECK)?;
-    let result = compare(&root, &scratch);
-    fixture::remove_dir(&scratch)?;
-    result
 }
 
 impl Site {
