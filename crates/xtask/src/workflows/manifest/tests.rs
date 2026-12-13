@@ -3,7 +3,8 @@
 
 //! Manifest validation before workflow evaluation.
 
-use super::{Role, ZERO, parse};
+use super::{MAIN, Role, ZERO, parse};
+use crate::workflows::policy::MEASUREMENT_REF;
 
 const MINIMAL: &str = r#"{
  "version":1,"repo":"ironafs/ironafs","ref":"refs/heads/main",
@@ -26,7 +27,10 @@ const PRIOR_WORKFLOWS: &str = r#"{
 }"#;
 
 fn prior_manifest(prior: &str, workflows: &str) -> String {
-    MINIMAL.replace(ZERO, prior).replace(
+    // In MINIMAL the destination and candidate precede the base and default, which stay on main.
+    let manifest = MINIMAL.replacen(MAIN, MEASUREMENT_REF, 2);
+    let workflows = workflows.replace(MAIN, MEASUREMENT_REF);
+    manifest.replace(ZERO, prior).replace(
         r#""prior_workflows":null"#,
         &format!(r#""prior_workflows":{workflows}"#),
     )
@@ -56,14 +60,16 @@ fn manifest_binds_prior_workflows_to_the_branch_and_prior_commit() {
         .iter()
         .find(|source| source.role == Role::Prior)
         .unwrap();
-    assert_eq!(prior.reference, "refs/heads/main");
+    assert_eq!(destination.reference, MEASUREMENT_REF);
+    assert_ne!(destination.reference, MAIN);
+    assert_eq!(prior.reference, destination.reference);
     assert_eq!(prior.commit, PRIOR);
     assert_ne!(prior.commit, destination.head);
     assert_eq!(prior.files[0].name, "ci.yml");
 
     let mismatch = "workflow inventory does not match its destination identity";
     let wrong_commit = PRIOR_WORKFLOWS.replace(PRIOR, "5555555555555555555555555555555555555555");
-    let wrong_ref = PRIOR_WORKFLOWS.replace("refs/heads/main", "refs/heads/other");
+    let wrong_ref = PRIOR_WORKFLOWS.replace(MAIN, "refs/heads/other");
     assert_refused(&prior_manifest(PRIOR, &wrong_commit), mismatch);
     assert_refused(&prior_manifest(PRIOR, &wrong_ref), mismatch);
 }
