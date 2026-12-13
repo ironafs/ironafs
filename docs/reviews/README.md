@@ -137,6 +137,7 @@ the evidence that refutes it.
 | [2026-12-11-269-stdin-once-and-hardening](2026-12-11-269-stdin-once-and-hardening.md) | Issue #269: the stopped verifier's `StdinOnce` probe, exact base identity and native qualification on both Docker 29.4.2 venues, followed by teardown and frame-validation hardening through two fix rounds |
 | [2026-12-11-workflow-codex-implementer](2026-12-11-workflow-codex-implementer.md) | PR #363 makes codex the default implementer, updates the GPT and GLM pins, records the Mythos preference and aligns ADR 0002 |
 | [2026-11-21-m2a-33-events](2026-11-21-m2a-33-events.md) | PR #142 (issue #94, part 1) covers `ironafs-events`, its specification, the journald and syslog encoders and the server-text ruling through `c7f246d5` |
+| [2026-12-13-269-staging-hardening](2026-12-13-269-staging-hardening.md) | Issue #269 covers test cell staging and fetch paths, the `_apt` copy race, mount checks and both APT package caches through fix round 1 at `918a225e` |
 
 ADRs record their rounds in their own Review sections
 ([docs/adr/](../adr/README.md)). Companion reviews of probes or
