@@ -377,12 +377,16 @@ fn assert_malformed(adr: &str, first: usize, reasons: &[&str]) {
         complete_rows(adr, &inventory, EXPECTED).unwrap_err(),
         expected
     );
+    assert_file_problems(adr, &text, expected);
+}
 
+#[track_caller]
+fn assert_file_problems(adr: &str, text: &str, expected: Vec<String>) {
     let name = format!("inventory-{}", std::panic::Location::caller().line());
     let root = fixture::test_dir(&name).unwrap();
     let crate_dir = root.join("crates/ironafs-os");
     fixture::write_file(&root.join(super::ADR), adr).unwrap();
-    fixture::write_file(&crate_dir.join(os::SITES), &text).unwrap();
+    fixture::write_file(&crate_dir.join(os::SITES), text).unwrap();
     let present = super::adr_row_cells(&root, "linux-udp6");
     let absent = super::adr_row_cells(&root, "absent");
     let read = os::read_inventory(&root, &crate_dir);
@@ -561,6 +565,111 @@ fn malformed_header_pair_in_data() {
 fn malformed_pipe_after_body() {
     let (adr, number) = append_row(&adr_text(), "\n|");
     assert_malformed(&adr, number + 1, &["missing closing pipe"]);
+}
+
+#[test]
+fn unicode_space_does_not_end_the_table() {
+    let line = EXTRA.strip_prefix('|').unwrap();
+    for space in ['\u{a0}', '\u{2003}', '\u{3000}'] {
+        let (adr, number) = append_row(&adr_text(), &format!("{space}\n{line}"));
+        assert_malformed(
+            &adr,
+            number,
+            &["missing opening and closing pipes", "missing opening pipe"],
+        );
+    }
+}
+
+#[test]
+fn indented_pipe_after_the_table_is_checked() {
+    for indent in [" ", "  ", "   ", "\t"] {
+        let (adr, number) = append_row(&adr_text(), &format!("\n{indent}{EXTRA}"));
+        assert_malformed(&adr, number + 1, &["missing opening pipe"]);
+    }
+}
+
+#[test]
+fn unframed_delimiter_cannot_start_another_table() {
+    for heading in ["Number | Site id", "# | Site id"] {
+        let block = format!("\n{heading}\n:--- | ----:\n9001 | `fixture-call`");
+        let (adr, number) = append_row(&adr_text(), &block);
+        assert_malformed(&adr, number + 2, &["missing opening and closing pipes"; 2]);
+    }
+}
+
+#[test]
+fn fenced_headings_cannot_hide_a_following_row() {
+    for marker in ["```", "   ~~~~"] {
+        for heading in ["# comment", "## comment", "### comment"] {
+            let block = format!("\n{marker}sh\n{heading}\n{marker}\n\n|");
+            let (adr, number) = append_row(&adr_text(), &block);
+            assert_malformed(&adr, number + 5, &["missing closing pipe"]);
+        }
+    }
+}
+
+#[test]
+fn detached_row_and_its_unframed_neighbor_are_refused() {
+    let adr = adr_text();
+    let last = table_body(&adr).lines().last().unwrap();
+    let position = adr.lines().position(|line| line == last).unwrap();
+    let detached = format!("\n{last}\n{}", EXTRA.strip_prefix('|').unwrap());
+    let changed = replace_once(&adr, last, &detached);
+    assert_malformed(
+        &changed,
+        position + 2,
+        &["row after the end of the table", "missing opening pipe"],
+    );
+}
+
+#[test]
+fn bare_carriage_return_starts_a_new_line() {
+    let (adr, number) = append_row(&adr_text(), "\nprose\r|");
+    assert_malformed(&adr, number + 2, &["missing closing pipe"]);
+    assert_malformed(
+        &adr.replace('\n', "\r\n"),
+        number + 2,
+        &["missing closing pipe"],
+    );
+}
+
+#[test]
+fn escaped_last_pipe_does_not_close_a_row() {
+    let adr = adr_text();
+    let last = table_body(&adr).lines().last().unwrap();
+    let position = adr.lines().position(|line| line == last).unwrap();
+    let prefix = last.strip_suffix('|').unwrap();
+    for slashes in [r"\", r"\\\"] {
+        let changed = replace_once(&adr, last, &format!("{prefix}{slashes}|"));
+        assert_malformed(&changed, position + 1, &["missing closing pipe"]);
+    }
+}
+
+#[test]
+fn split_cells_requires_an_unescaped_closing_pipe() {
+    assert_eq!(split_cells(r"| a \|"), Vec::<String>::new());
+    assert_eq!(split_cells(r"| a \\\|"), Vec::<String>::new());
+    assert_eq!(split_cells(r"| a \\|"), [r"a \\"]);
+}
+
+#[test]
+fn lookup_refuses_a_missing_or_empty_table() {
+    let adr = adr_text();
+    let missing = replace_once(&adr, super::TABLE_SECTION, "### Renamed");
+    let empty = replace_once(&adr, table_body(&adr), "");
+    for changed in [missing, empty] {
+        assert_file_problems(
+            &changed,
+            r#"{"rows":[]}"#,
+            vec![format!(
+                "{} has no table under \"{}\"",
+                super::ADR,
+                super::TABLE_SECTION
+            )],
+        );
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert_eq!(super::adr_row_cells(&root, "absent").unwrap(), None);
 }
 
 #[test]

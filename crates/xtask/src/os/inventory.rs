@@ -25,6 +25,7 @@ use super::scan::ExternItem;
 use super::{ALLOWLIST, MUSL_GNU};
 use crate::Error;
 use crate::json::{self, Value};
+use crate::trailers::in_fenced_code;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -554,15 +555,23 @@ fn parse_stand_in(code: &Value) -> Result<Option<StandIn>, String> {
 ///
 /// # Errors
 ///
-/// Returns an error if the ADR cannot be read or any table row is malformed.
+/// Returns an error if the ADR cannot be read, its table is missing or
+/// empty, or any table row is malformed.
 pub(crate) fn adr_row_cells(root: &Path, id: &str) -> Result<Option<[String; 5]>, Error> {
     let path = root.join(ADR);
     let adr = std::fs::read_to_string(&path).map_err(Error::path_io("read ADR", &path))?;
     let rows = adr_rows(&adr).map_err(|found| Error::rules(super::CHECK, &found))?;
+    if rows.is_empty() {
+        return Err(Error::rule(super::CHECK, no_table()));
+    }
     Ok(rows
         .into_iter()
         .find(|row| row.id == id)
         .map(|row| row.columns))
+}
+
+fn no_table() -> String {
+    format!("{ADR} has no table under \"{TABLE_SECTION}\"")
 }
 
 /// Read the closed list in order, keeping escaped bars as written.
@@ -577,9 +586,23 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
     let mut inside = false;
     let mut first_pipe = true;
     let mut body = false;
-    let mut lines = (1_usize..).zip(text.lines()).peekable();
+    let mut table_ended = false;
+    let mut fence = None;
+    // `lines` already handles LF and CRLF. A remaining CR also ends a line.
+    let physical = text.lines().flat_map(|line| line.split('\r'));
+    let mut lines = (1_usize..).zip(physical).peekable();
     while let Some((number, line)) = lines.next() {
-        if line.starts_with("# ") || line.starts_with("## ") || line.starts_with("### ") {
+        let fenced = !body && in_fenced_code(&mut fence, line);
+        if !fenced
+            && (line.starts_with("# ") || line.starts_with("## ") || line.starts_with("### "))
+        {
+            // Keep the delimiter after an unframed `# | Site id` in scope.
+            if inside
+                && line.contains('|')
+                && lines.peek().is_some_and(|(_, next)| table_delimiter(next))
+            {
+                continue;
+            }
             inside = line == TABLE_SECTION;
             body = false;
             continue;
@@ -587,17 +610,19 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
         if !inside {
             continue;
         }
-        if line.trim().is_empty() {
+        let start = line.trim_start_matches([' ', '\t']);
+        if start.is_empty() {
+            table_ended |= body;
             body = false;
             continue;
         }
-        if !body && !line.starts_with('|') {
+        if !body && !start.starts_with('|') && !table_delimiter(line) {
             continue;
         }
         // Only the first pair can be a header. Two pipe-started candidates
         // delimit the body even if one is damaged. Leave an unmatched next
         // line for the loop so its own position and section rules apply.
-        if first_pipe {
+        if first_pipe && line.starts_with('|') {
             first_pipe = false;
             if let Some((_, next)) = lines.peek()
                 && next.starts_with('|')
@@ -609,16 +634,38 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
                 }
             }
         }
-        match adr_row(line) {
-            Ok(row) => rows.push(row),
-            Err(reason) => found.push(format!("{ADR}:{number}: malformed table row: {reason}")),
-        }
+        // A detached row cannot extend the list. Check its contiguous
+        // neighbors too, even when they lack their outer pipes.
+        body |= table_ended;
+        let reason = match adr_row(line) {
+            Ok(_) if table_ended => "row after the end of the table".to_owned(),
+            Ok(row) => {
+                rows.push(row);
+                continue;
+            }
+            Err(reason) => reason,
+        };
+        found.push(format!("{ADR}:{number}: malformed table row: {reason}"));
     }
     if found.is_empty() {
         Ok(rows)
     } else {
         Err(found)
     }
+}
+
+/// A second table can omit either outer pipe and specify column alignment.
+fn table_delimiter(line: &str) -> bool {
+    let line = line.trim();
+    let inner = line.strip_prefix('|').unwrap_or(line);
+    let inner = inner.strip_suffix('|').unwrap_or(inner);
+    line.contains('|')
+        && inner.split('|').all(|cell| {
+            let cell = cell.trim();
+            let cell = cell.strip_prefix(':').unwrap_or(cell);
+            let dashes = cell.strip_suffix(':').unwrap_or(cell);
+            dashes.len() >= 3 && dashes.bytes().all(|byte| byte == b'-')
+        })
 }
 
 fn table_heading(line: &str) -> bool {
@@ -631,14 +678,14 @@ fn table_heading(line: &str) -> bool {
 
 fn adr_row(line: &str) -> Result<AdrRow, String> {
     let Some(rest) = line.strip_prefix('|') else {
-        return Err(if line.ends_with('|') {
+        return Err(if strip_closing_pipe(line).is_some() {
             "missing opening pipe"
         } else {
             "missing opening and closing pipes"
         }
         .to_owned());
     };
-    if !rest.ends_with('|') {
+    if strip_closing_pipe(rest).is_none() {
         return Err("missing closing pipe".to_owned());
     }
     let [
@@ -726,12 +773,20 @@ fn validate_headers(headers: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// An odd run of backslashes escapes the final pipe into the last cell.
+fn strip_closing_pipe(text: &str) -> Option<&str> {
+    let inner = text.strip_suffix('|')?;
+    let slashes = inner
+        .bytes()
+        .rev()
+        .take_while(|&byte| byte == b'\\')
+        .count();
+    slashes.is_multiple_of(2).then_some(inner)
+}
+
 /// The trimmed cells of a Markdown table line, or nothing if it is not one.
 pub(crate) fn split_cells(line: &str) -> Vec<String> {
-    let Some(inner) = line
-        .strip_prefix('|')
-        .and_then(|rest| rest.strip_suffix('|'))
-    else {
+    let Some(inner) = line.strip_prefix('|').and_then(strip_closing_pipe) else {
         return Vec::new();
     };
     let mut cells = Vec::new();
@@ -765,7 +820,7 @@ pub(crate) fn problems(inventory: &Inventory, adr: &str) -> Vec<String> {
 fn table_problems(inventory: &Inventory, table: &[AdrRow]) -> Vec<String> {
     let mut found = Vec::new();
     if table.is_empty() {
-        found.push(format!("{ADR} has no table under \"{TABLE_SECTION}\""));
+        found.push(no_table());
     }
     if table.len() != inventory.rows.len() {
         found.push(format!(
