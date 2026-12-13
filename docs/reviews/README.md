@@ -145,6 +145,7 @@ the evidence that refutes it.
 | [2026-12-12-149c-issue-briefs](2026-12-12-149c-issue-briefs.md) | Issue briefs for #373 (replay choices), #374 (`Role::Prior`) and #375 (backfill checker), and the #149 body edit |
 | [2026-12-12-373-trailing-zeros](2026-12-12-373-trailing-zeros.md) | Issue #373. The shrinker and exhaustive sweep share one helper for trimming replay choices, reviewed by GLM at `077a60eb`. |
 | [2026-12-12-374-role-prior](2026-12-12-374-role-prior.md) | Issue #374: tests for the prior workflow role, reviewed by GLM at `0a852fdf` and extended to a non-main branch in `ffc60ff7` |
+| [2026-12-13-379-382-os-test-sharing](2026-12-13-379-382-os-test-sharing.md) | Issues #379 and #382: seven Linux Miri stand-ins share errno per thread and four OS validators share a determinism check, reviewed by GLM at `d3bcc26c` |
 
 ADRs record their rounds in their own Review sections
 ([docs/adr/](../adr/README.md)). Companion reviews of probes or
