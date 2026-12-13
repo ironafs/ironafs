@@ -1807,10 +1807,7 @@ pub(crate) fn rows_to_prove(workspace: &Workspace, target: &str) -> Result<Vec<S
     let inventory = match os::read_inventory(&workspace.root, &crate_dir)? {
         Ok(inventory) => inventory,
         Err(problems) => {
-            return Err(Error::Rules {
-                check: CHECK,
-                violations: problems.iter().map(ToString::to_string).collect(),
-            });
+            return Err(Error::rules(CHECK, &problems));
         }
     };
     Ok(inventory
@@ -1898,7 +1895,7 @@ fn check_target(
     }
     let inventory = match os::read_inventory(&workspace.root, &crate_dir)? {
         Ok(inventory) => inventory,
-        Err(problems) => return Err(fail(problems.iter().map(ToString::to_string).collect())),
+        Err(problems) => return Err(Error::rules(CHECK, &problems)),
     };
     let build_dir = workspace.target_dir.join(BUILD_DIR);
     let read = match os::files_for(None, workspace, &crate_dir, &build_dir, target)? {

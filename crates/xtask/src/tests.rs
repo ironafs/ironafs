@@ -3,7 +3,7 @@
 
 //! Tests for xtask diagnostics.
 
-use super::Error::{self, SelfTest};
+use super::Error::{self, Rules, SelfTest};
 
 #[test]
 fn self_test_failure_keeps_fields_and_renders_found_lines() {
@@ -22,4 +22,62 @@ fn self_test_failure_keeps_fields_and_renders_found_lines() {
         error.to_string(),
         "check-example --self-test: case \"a planted case\" did not end as planted; found 2:\n  first finding\n  second finding"
     );
+}
+
+#[test]
+fn self_test_findings_preserve_display_order() {
+    let empty: &[&str] = &[];
+    let cases: [(Error, &[&str], &str); 2] = [
+        (
+            Error::self_test_findings("check-example", "a planted case", empty),
+            &[],
+            "check-example --self-test: case \"a planted case\" did not end as planted; found 0:",
+        ),
+        (
+            Error::self_test_findings("check-example", "a planted case", &["z", "z", "a\nb"]),
+            &["z", "z", "a\nb"],
+            "check-example --self-test: case \"a planted case\" did not end as planted; found 3:\n  z\n  z\n  a\nb",
+        ),
+    ];
+    for (error, expected, rendered) in cases {
+        let SelfTest { check, case, found } = &error else {
+            panic!("expected a self-test failure, got {error:?}");
+        };
+        assert_eq!(*check, "check-example");
+        assert_eq!(*case, "a planted case");
+        assert_eq!(found, expected);
+        assert_eq!(error.to_string(), rendered);
+        assert_eq!(error.exit_code(), 1);
+    }
+}
+
+#[test]
+fn rules_preserve_display_order() {
+    let empty: &[u32] = &[];
+    let cases: [(Error, &[&str], &str); 3] = [
+        (
+            Error::rules("check-example", empty),
+            &[],
+            "check-example found 0 violations:",
+        ),
+        (
+            Error::rules("check-example", &[42_u32]),
+            &["42"],
+            "check-example found 1 violations:\n  42",
+        ),
+        (
+            Error::rules("check-example", &["z", "z", "a\nb", "m"]),
+            &["z", "z", "a\nb", "m"],
+            "check-example found 4 violations:\n  z\n  z\n  a\nb\n  m",
+        ),
+    ];
+    for (error, expected, rendered) in cases {
+        let Rules { check, violations } = &error else {
+            panic!("expected a rule failure, got {error:?}");
+        };
+        assert_eq!(*check, "check-example");
+        assert_eq!(violations, expected);
+        assert_eq!(error.to_string(), rendered);
+        assert_eq!(error.exit_code(), 1);
+    }
 }

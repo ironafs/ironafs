@@ -1276,10 +1276,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         compiled = built.compiled;
     }
     if !violations.is_empty() {
-        return Err(Error::Rules {
-            check: "check-pure",
-            violations: violations.iter().map(ToString::to_string).collect(),
-        });
+        return Err(Error::rules("check-pure", &violations));
     }
     report(&workspace, configs, targets.len(), &compiled, output)
 }

@@ -839,12 +839,13 @@ pub(super) fn positive(output: &mut impl std::io::Write) -> Result<usize, crate:
     use crate::os::inventory::{Inventory, Row};
     use crate::os::{CrateFile, compare};
     for (name, sources) in POSITIVE {
-        let fail = |found: Vec<String>| crate::Error::self_test(super::CHECK, name, found);
         let files: Vec<CrateFile> = sources
             .iter()
             .map(|(path, source)| CrateFile::read(PathBuf::from(path), source))
             .collect::<Result<_, _>>()
-            .map_err(|error| fail(vec![error.to_string()]))?;
+            .map_err(|error| {
+                crate::Error::self_test(super::CHECK, name, vec![error.to_string()])
+            })?;
         let modules: BTreeSet<String> = files
             .iter()
             .filter_map(|file| crate::os::top_module(&file.path))
@@ -863,13 +864,9 @@ pub(super) fn positive(output: &mut impl std::io::Write) -> Result<usize, crate:
         };
         let read: BTreeSet<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
         let compiled = BTreeMap::from([("x86_64-unknown-linux-gnu".to_owned(), read)]);
-        let found: Vec<String> = compare(&inventory, &files, &compiled)
-            .violations
-            .iter()
-            .map(ToString::to_string)
-            .collect();
+        let found = compare(&inventory, &files, &compiled).violations;
         if !found.is_empty() {
-            return Err(fail(found));
+            return Err(crate::Error::self_test_findings(super::CHECK, name, &found));
         }
         writeln!(output, "passed: {name}")
             .map_err(crate::Error::io("report check-os self-test"))?;

@@ -1981,17 +1981,15 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         writeln!(output, "{line}").map_err(Error::io("report check-deps self-test"))
     };
 
-    let (found, mut scanned) = check_fixture(&clean(), &dir.join("clean"), "the clean fixture")?;
+    let case = "the clean fixture";
+    let (found, mut scanned) = check_fixture(&clean(), &dir.join("clean"), case)?;
     scanned.sort();
     if !found.is_empty() || scanned != clean_scanned_files() {
-        return Err(failure("the clean fixture", &found));
+        return Err(Error::self_test_findings(CHECK, case, &found));
     }
     report(
         output,
-        format!(
-            "passed: the clean fixture ({} source files read)",
-            scanned.len()
-        ),
+        format!("passed: {case} ({} source files read)", scanned.len()),
     )?;
 
     for (index, case) in CASES.iter().enumerate() {
@@ -2002,7 +2000,7 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
             Some(first) if as_planted(case, &found) => {
                 report(output, format!("caught: {}: {first}", case.name))?;
             }
-            _ => return Err(failure(case.name, &found)),
+            _ => return Err(Error::self_test_findings(CHECK, case.name, &found)),
         }
     }
 
@@ -2015,7 +2013,7 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
             control.name,
         )?;
         if !found.is_empty() {
-            return Err(failure(control.name, &found));
+            return Err(Error::self_test_findings(CHECK, control.name, &found));
         }
         report(output, format!("passed: {}", control.name))?;
     }
@@ -2032,24 +2030,15 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         "helper",
         "ironafs-net = { version = \"1\", optional = true }",
     );
-    let workspace = no_member.load(
-        &dir.join("no-member"),
-        CHECK,
-        "a declaration of ironafs-net with no such member",
-    )?;
+    let case = "a declaration of ironafs-net with no such member";
+    let workspace = no_member.load(&dir.join("no-member"), CHECK, case)?;
     let (found, _) = check(&workspace, &fixture_third_party(), &[])?;
     let as_planted = matches!(found.as_slice(), [Violation::NoMemberForName { from, name }]
         if from == "helper" && name == "ironafs-net");
     if !as_planted {
-        return Err(failure(
-            "a declaration of ironafs-net with no such member",
-            &found,
-        ));
+        return Err(Error::self_test_findings(CHECK, case, &found));
     }
-    report(
-        output,
-        "caught: a declaration of ironafs-net with no such member".to_owned(),
-    )?;
+    report(output, format!("caught: {case}"))?;
 
     // None of the three crates, and no declaration of any: nothing to refuse.
     let mut absent = Fixture::default();
@@ -2058,7 +2047,11 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     let workspace = absent.load(&dir.join("absent"), CHECK, "the three crates absent")?;
     let (found, _) = check(&workspace, &fixture_third_party(), &[])?;
     if !found.is_empty() {
-        return Err(failure("the three crates absent", &found));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "the three crates absent",
+            &found,
+        ));
     }
     report(output, "passed: the three crates absent".to_owned())?;
 
@@ -2070,7 +2063,11 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     };
     let (found, _) = check_production(&empty)?;
     if found != [Violation::EmptyWorkspace] {
-        return Err(failure("an empty workspace", &found));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "an empty workspace",
+            &found,
+        ));
     }
     report(output, "caught: an empty workspace".to_owned())?;
     report(
@@ -2126,7 +2123,7 @@ fn run_named(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
                 writeln!(output, "caught: {name}: {first}")
                     .map_err(Error::io("report check-deps self-test"))?;
             }
-            _ => return Err(failure(name, &found)),
+            _ => return Err(Error::self_test_findings(CHECK, name, &found)),
         }
     }
     Ok(())
@@ -2177,7 +2174,7 @@ fn run_inactive(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
             Some(first) if as_planted(&inactive.case, &found) => {
                 report(output, format!("caught: {name}: {first}"))?;
             }
-            _ => return Err(failure(name, &found)),
+            _ => return Err(Error::self_test_findings(CHECK, name, &found)),
         }
     }
     Ok(())
@@ -2210,6 +2207,7 @@ fn run_own_fixtures(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     );
     let workspace = tables.load(&dir.join("tables"), CHECK, "dependency tables")?;
     let (found, _) = check_production(&workspace)?;
+    let case = "ironafs-os with a dependency table";
     let [
         violation @ Violation::DependencyTable {
             scope: DependencyScope::All,
@@ -2217,7 +2215,7 @@ fn run_own_fixtures(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         },
     ] = found.as_slice()
     else {
-        return Err(failure("ironafs-os with a dependency table", &found));
+        return Err(Error::self_test_findings(CHECK, case, &found));
     };
     let manifest = Path::new("crates").join("ironafs-os").join("Cargo.toml");
     let expected = format!(
@@ -2227,12 +2225,9 @@ fn run_own_fixtures(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         manifest.display()
     );
     if violation.to_string() != expected {
-        return Err(failure("ironafs-os with a dependency table", &found));
+        return Err(Error::self_test_findings(CHECK, case, &found));
     }
-    report(
-        output,
-        "caught: ironafs-os with a dependency table".to_owned(),
-    )?;
+    report(output, format!("caught: {case}"))?;
 
     // A development dependency under an escaped quoted key, which no text
     // search for "dependencies" finds, and which the resolved graph drops.
@@ -2249,7 +2244,8 @@ fn run_own_fixtures(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     let as_planted = matches!(found.as_slice(), [Violation::DependencyTable { name, line, .. }]
         if name == "ironafs-os" && line == "declares the dev ironafs-time");
     if !as_planted {
-        return Err(failure(
+        return Err(Error::self_test_findings(
+            CHECK,
             "ironafs-os with a dev-dependency under an escaped key",
             &found,
         ));
@@ -2288,7 +2284,11 @@ fn run_own_fixtures(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     ] if name == "ironafs-disk" && namesake == "ironafs-disk" && from == "xtask"
         && declared == "ironafs-disk");
     if !as_planted {
-        return Err(failure("ironafs-disk outside the workspace", &found));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "ironafs-disk outside the workspace",
+            &found,
+        ));
     }
     report(
         output,
@@ -2320,7 +2320,7 @@ fn run_xdr_fixtures(dir: &Path, output: &mut dyn Write) -> Result<usize, Error> 
     let workspace = clean.load(&dir.join("xdr-clean"), CHECK, case)?;
     let (found, _) = check_production(&workspace)?;
     if !found.is_empty() {
-        return Err(failure(case, &found));
+        return Err(Error::self_test_findings(CHECK, case, &found));
     }
     writeln!(output, "passed: {case}").map_err(Error::io("report check-deps self-test"))?;
 
@@ -2369,7 +2369,7 @@ fn run_xdr_fixtures(dir: &Path, output: &mut dyn Write) -> Result<usize, Error> 
             },
         ] = found.as_slice()
         else {
-            return Err(failure(case, &found));
+            return Err(Error::self_test_findings(CHECK, case, &found));
         };
         let message = violation.to_string();
         if name != XDR
@@ -2378,7 +2378,7 @@ fn run_xdr_fixtures(dir: &Path, output: &mut dyn Write) -> Result<usize, Error> 
             || !message.contains("has no production dependencies")
             || message.contains("ADR 0005")
         {
-            return Err(failure(case, &found));
+            return Err(Error::self_test_findings(CHECK, case, &found));
         }
         writeln!(output, "caught: {case}: {message}")
             .map_err(Error::io("report check-deps self-test"))?;
@@ -2394,10 +2394,6 @@ fn clean_scanned_files() -> Vec<PathBuf> {
         PathBuf::from("crates/ironafs-client/src/codec.rs"),
         PathBuf::from("crates/ironafs-client/src/lib.rs"),
     ]
-}
-
-fn failure(case: &'static str, found: &[Violation]) -> Error {
-    Error::self_test(CHECK, case, found.iter().map(ToString::to_string).collect())
 }
 
 /// Writes a fixture, reads it back through `cargo metadata`, confirms every

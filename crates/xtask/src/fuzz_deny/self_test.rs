@@ -131,7 +131,11 @@ fn run_in(root: &Path, dir: &Path, output: &mut impl Write) -> Result<(), Error>
     let root_text = read(ROOT_FILE)?;
     let fuzz_text = read(FUZZ_FILE)?;
     if NAMED.is_empty() {
-        return Err(failure("the configured entries name something", &[]));
+        return Err(Error::self_test(
+            CHECK,
+            "the configured entries name something",
+            Vec::new(),
+        ));
     }
 
     let clean = Planted {
@@ -140,7 +144,11 @@ fn run_in(root: &Path, dir: &Path, output: &mut impl Write) -> Result<(), Error>
     };
     let found = check_planted(&clean, &dir.join("clean"))?;
     if !found.is_empty() {
-        return Err(failure("the repository's own files", &found));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "the repository's own files",
+            &found,
+        ));
     }
     report("passed: the repository's own files".to_owned())?;
 
@@ -151,7 +159,7 @@ fn run_in(root: &Path, dir: &Path, output: &mut impl Write) -> Result<(), Error>
             Some(first) if found.iter().all(case.expect) => {
                 report(format!("caught: {}: {first}", case.name))?;
             }
-            _ => return Err(failure(case.name, &found)),
+            _ => return Err(Error::self_test_findings(CHECK, case.name, &found)),
         }
     }
     report(format!(
@@ -167,8 +175,4 @@ fn check_planted(planted: &Planted, dir: &Path) -> Result<Vec<Violation>, Error>
         write_file(&dir.join(FUZZ_FILE), fuzz)?;
     }
     Ok(check(dir, NAMED))
-}
-
-fn failure(case: &'static str, found: &[Violation]) -> Error {
-    Error::self_test(CHECK, case, found.iter().map(ToString::to_string).collect())
 }

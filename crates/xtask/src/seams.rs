@@ -2142,10 +2142,7 @@ fn run_workspace(workspace: &Workspace, output: &mut impl Write) -> Result<(), E
     violations.extend(renamed_dependencies(&workspace.members));
     violations.extend(check(&files, SAMPLING));
     if !violations.is_empty() {
-        return Err(Error::Rules {
-            check: CHECK,
-            violations: violations.iter().map(ToString::to_string).collect(),
-        });
+        return Err(Error::rules(CHECK, &violations));
     }
     census::report(workspace, &canonical_root, &sources, output)?;
     let pure = files.iter().filter(|file| file.pure).count();

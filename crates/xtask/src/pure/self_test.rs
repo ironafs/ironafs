@@ -878,7 +878,11 @@ fn run_in(
         || clean_run.compiled.len() != 2 * targets.len() * 2
         || !clean_run.names().into_iter().eq(crates())
     {
-        return Err(failure("the clean fixture", &clean_run.found));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "the clean fixture",
+            &clean_run.found,
+        ));
     }
     say(output, "passed: the clean fixture")?;
     let mut lines = Vec::new();
@@ -889,7 +893,7 @@ fn run_in(
         &clean_run.compiled,
         &mut lines,
     )
-    .map_err(|_| failure("the clean fixture's report", &[]))?;
+    .map_err(|_| Error::self_test(CHECK, "the clean fixture's report", Vec::new()))?;
     say(output, String::from_utf8_lossy(&lines).trim_end())?;
 
     for (index, case) in CASES.iter().enumerate() {
@@ -905,7 +909,7 @@ fn run_in(
             Some(first) if as_planted(case, &run.found) => {
                 say(output, &format!("caught: {}: {first}", case.name))?;
             }
-            _ => return Err(failure(case.name, &run.found)),
+            _ => return Err(Error::self_test_findings(CHECK, case.name, &run.found)),
         }
     }
 
@@ -917,7 +921,11 @@ fn run_in(
     none.add_crate("ironafs-cli", &["ironafs-client"]);
     let run = build.check(&none, &dir.join("none"), "no pure crates", None)?;
     if !run.found.is_empty() || run.pure != 0 || !run.compiled.is_empty() {
-        return Err(failure("no pure crates", &run.found));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "no pure crates",
+            &run.found,
+        ));
     }
     say(output, "passed: no pure crates yet")?;
     say(
@@ -961,7 +969,7 @@ fn run_controls(build: &Build<'_>, dir: &Path, output: &mut impl Write) -> Resul
             {
                 say(output, &format!("caught: {}: {first}", control.name))?;
             }
-            _ => return Err(failure(control.name, &run.found)),
+            _ => return Err(Error::self_test_findings(CHECK, control.name, &run.found)),
         }
     }
     Ok(())
@@ -990,7 +998,11 @@ fn run_later(build: &Build<'_>, dir: &Path, output: &mut impl Write) -> Result<(
         .filter(|triple| triple.name == "ironafs-rxkad")
         .count();
     if !run.found.is_empty() || run.pure != 3 || rxkad != build.targets.len() * 2 {
-        return Err(failure("a fixture that adds ironafs-rxkad", &run.found));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "a fixture that adds ironafs-rxkad",
+            &run.found,
+        ));
     }
     say(
         output,
@@ -1013,7 +1025,11 @@ fn run_later(build: &Build<'_>, dir: &Path, output: &mut impl Write) -> Result<(
         .iter()
         .any(|found| matches!(found, Violation::Build { name, .. } if name == "ironafs-rxkad"));
     if !caught {
-        return Err(failure("ironafs-rxkad with std", &run.found));
+        return Err(Error::self_test_findings(
+            CHECK,
+            "ironafs-rxkad with std",
+            &run.found,
+        ));
     }
     say(output, "caught: ironafs-rxkad with extern crate std")?;
     Ok(())
@@ -1021,10 +1037,6 @@ fn run_later(build: &Build<'_>, dir: &Path, output: &mut impl Write) -> Result<(
 
 fn say(output: &mut impl Write, line: &str) -> Result<(), Error> {
     writeln!(output, "{line}").map_err(Error::io("report check-pure self-test"))
-}
-
-fn failure(case: &'static str, found: &[Violation]) -> Error {
-    Error::self_test(CHECK, case, found.iter().map(ToString::to_string).collect())
 }
 
 /// The sysroot and targets every fixture is built with.

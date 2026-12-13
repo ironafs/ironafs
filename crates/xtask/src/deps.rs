@@ -1337,10 +1337,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     }
     let (violations, scanned) = check_production(&workspace)?;
     if !violations.is_empty() {
-        return Err(Error::Rules {
-            check: "check-deps",
-            violations: violations.iter().map(ToString::to_string).collect(),
-        });
+        return Err(Error::rules("check-deps", &violations));
     }
     let names: Vec<&str> = workspace
         .members

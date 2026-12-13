@@ -836,9 +836,6 @@ pub(crate) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
         Ok(census) => census
             .write(output)
             .map_err(Error::io("report check-fuzz-manifest")),
-        Err(violations) => Err(Error::Rules {
-            check: CHECK,
-            violations: violations.iter().map(ToString::to_string).collect(),
-        }),
+        Err(violations) => Err(Error::rules(CHECK, &violations)),
     }
 }

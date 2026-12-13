@@ -229,10 +229,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     }
     let violations = check(&workspace.root, NAMED);
     if !violations.is_empty() {
-        return Err(Error::Rules {
-            check: CHECK,
-            violations: violations.iter().map(ToString::to_string).collect(),
-        });
+        return Err(Error::rules(CHECK, &violations));
     }
     writeln!(
         output,
