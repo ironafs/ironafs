@@ -41,6 +41,9 @@ use libfuzzer_sys::fuzz_target;
 )]
 mod peer;
 
+#[path = "../../crates/ironafs-os/src/tests/determinism.rs"]
+mod determinism;
+
 /// The tests' per-input checks, from their own file.
 #[path = "../../crates/ironafs-os/src/peer/tests/invariants.rs"]
 mod invariants;

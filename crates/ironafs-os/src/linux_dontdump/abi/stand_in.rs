@@ -15,9 +15,10 @@
 
 use core::ffi::{c_int, c_void};
 use std::cell::Cell;
-use std::io;
 
 use super::MADV_DONTDUMP;
+pub(in crate::linux_dontdump) use crate::stand_in_errno::last_error;
+use crate::stand_in_errno::{refused, set_errno};
 
 /// The next call's answer.
 #[derive(Clone, Copy, Debug)]
@@ -30,18 +31,12 @@ pub(in crate::linux_dontdump) enum Plan {
 
 thread_local! {
     static PLAN: Cell<Plan> = const { Cell::new(Plan::Advise) };
-    static ERRNO: Cell<c_int> = const { Cell::new(0) };
     static RELEASE: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 /// Plans the next call's answer on this thread; it is used once.
 pub(in crate::linux_dontdump) fn plan(next: Plan) {
     PLAN.with(|plan| plan.set(next));
-}
-
-/// The errno the last planned failure set.
-pub(in crate::linux_dontdump) fn last_error() -> io::Error {
-    io::Error::from_raw_os_error(ERRNO.with(Cell::get))
 }
 
 /// Records whether the memory released is all zero.
@@ -75,7 +70,7 @@ pub(in crate::linux_dontdump) unsafe fn madvise(
         return refused();
     }
     if let Plan::Fail(errno) = PLAN.with(|plan| plan.replace(Plan::Advise)) {
-        ERRNO.with(|cell| cell.set(errno));
+        set_errno(errno);
         return -1;
     }
     let bytes: *const u8 = addr.cast_const().cast();
@@ -85,15 +80,4 @@ pub(in crate::linux_dontdump) unsafe fn madvise(
     let range = unsafe { core::slice::from_raw_parts(bytes, length) };
     let _ = (range.first(), range.last());
     0
-}
-
-/// `EINVAL`.
-const EINVAL: c_int = 22;
-
-/// A call of a shape the stand-in does not model: -1, with `EINVAL` as
-/// its errno, so no earlier errno (such as a planned `EINTR`) is reported
-/// for it.
-fn refused() -> c_int {
-    ERRNO.with(|cell| cell.set(EINVAL));
-    -1
 }

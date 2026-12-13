@@ -58,8 +58,5 @@ fn check(input: &[u8]) -> Outcome {
 /// reports other figures, or the two runs differ.
 #[track_caller]
 pub(super) fn check_input(input: &[u8]) -> Outcome {
-    let first = check(input);
-    let second = check(input);
-    assert!(first == second, "the same input gave another result");
-    first
+    crate::determinism::check_twice(input, check)
 }

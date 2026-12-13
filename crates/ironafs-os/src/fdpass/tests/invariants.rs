@@ -191,7 +191,5 @@ pub(super) fn check(input: &[u8]) -> Outcome {
 /// Panics if a receive violates an invariant or the two runs differ.
 #[track_caller]
 pub(super) fn check_input(input: &[u8]) {
-    let first = check(input);
-    let second = check(input);
-    assert!(first == second, "the same input gave another result");
+    let _ = crate::determinism::check_twice(input, check);
 }
