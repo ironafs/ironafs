@@ -6,7 +6,8 @@
 use std::panic;
 
 use super::Source;
-use crate::SplitMix64;
+use crate::shrink::shrink;
+use crate::{Exhaustive, SplitMix64, SweepFailure};
 
 fn draw_mixture(source: &mut Source) -> (u64, bool, u8, i64, Vec<u8>, Vec<u16>) {
     (
@@ -68,6 +69,48 @@ fn replay_past_end_draws_zero_choices() {
     assert_eq!(source.i64(), 0);
     assert_eq!(source.bytes(2..=5), vec![0, 0]);
     assert_eq!(source.into_record(), vec![3, 0, 0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn replay_choices_omit_only_trailing_zeros() {
+    let cases: &[(&[u64], &[u64])] = &[
+        (&[], &[]),
+        (&[0], &[]),
+        (&[0, 0], &[]),
+        (&[1, 0, 2], &[1, 0, 2]),
+        (&[1, 0, 2, 0, 0], &[1, 0, 2]),
+        (&[0, 3], &[0, 3]),
+    ];
+    for &(choices, expected) in cases {
+        assert_eq!(
+            super::without_trailing_zeros(choices.to_vec()),
+            expected,
+            "{choices:?}"
+        );
+    }
+}
+
+#[test]
+fn sweep_and_zero_budget_shrink_omit_the_same_trailing_zeros() {
+    let failing = [1, 0, 1, 0, 0];
+    let generate =
+        |source: &mut Source| -> [u64; 5] { std::array::from_fn(|_| source.u64_in(0..=1)) };
+    let result = Exhaustive::new("five binary draws", 32).run(generate, |value| {
+        assert_ne!(*value, failing);
+    });
+    let Err(SweepFailure::Failed(failed)) = result else {
+        panic!("expected a failed input, got {result:?}");
+    };
+    assert_eq!(*failed.value(), failing);
+    assert_eq!(failed.choices(), &[1, 0, 1]);
+
+    let mut source = Source::from_choices(failing.to_vec());
+    let value = generate(&mut source);
+    let recording = source.into_recording();
+    assert_eq!(recording.choices, failing);
+    let shrunk = shrink(recording, value, 0, || false, |_| None);
+    assert_eq!(shrunk.runs, 0);
+    assert_eq!(shrunk.choices, [1, 0, 1]);
 }
 
 #[test]
