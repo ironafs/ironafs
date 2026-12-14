@@ -1569,10 +1569,7 @@ fn planted_files(
 /// the other crate and nothing in the crate allowed to hold them, nor in a
 /// string or a comment. Returns the number of cases.
 fn outside_cases(target_dir: &Path) -> Result<usize, Error> {
-    let dir = fixture::fresh_dir(target_dir, CHECK)?;
-    let result = outside_in(&dir);
-    fixture::remove_dir(&dir)?;
-    result
+    fixture::with_fresh_dir(target_dir, CHECK, outside_in)
 }
 
 fn outside_in(dir: &Path) -> Result<usize, Error> {
