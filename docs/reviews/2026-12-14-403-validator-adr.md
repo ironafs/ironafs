@@ -74,7 +74,7 @@ supersession sweep's source citations use the repository base.
 | GLM 2, minor. ADR 0010:406–411 omitted run evidence fields and a rerun when the base moves. | `origin: pre-existing`, `kind: contract` | Fixed with DeepSeek 5. Acceptance evidence repeats design v2 migration item 2's platform, date, actual output, exit 0, unchanged census and base-movement reruns for both xtask commands. |
 | DeepSeek 1, major. The tree lacked the indexed review record and the ADR's Review and acceptance requirements omitted it. | `origin: pre-existing`, `kind: contract` | Fixed with GLM 1. The new file, its index entry, ADR link and acceptance wording follow #403's file list, design v2 migration item 2 and ADR 0002's Review records section. |
 | DeepSeek 2, major. ADR 0010:380–383 omitted the live sheet 23 reference and ADR 0008's Context and Alternatives references. | `origin: pre-existing`, `kind: contract` | Fixed after rerunning the sweep. The ADR accounts for ADR 0005:1417–1418 and the end of the related Test citation at 1576, and ADR 0008:13–18,106–110. Their owned-input, testing and classification rules retain their scope. |
-| DeepSeek 3, minor. ADR 0010:330 omitted the DeepSeek design verdict's calibration label. | `origin: pre-existing`, `kind: contract` | Fixed in the ADR and this record. `docs/workflow.md:340–343` requires the label, and `docs/reviews/2026-12-01-48-deepseek-calibration.md:7` records the inconclusive calibration. |
+| DeepSeek 3, minor. ADR 0010:330 omitted the DeepSeek design verdict's calibration label. | `origin: pre-existing`, `kind: contract` | Fixed in the ADR and this record. `docs/workflow.md:340–343` requires the label, and `docs/reviews/2026-12-01-48-deepseek-calibration.md:6` records the inconclusive calibration. |
 | DeepSeek 4, minor. ADR 0010:340–345 omitted finding tags. | `origin: pre-existing`, `kind: contract` | Fixed in both records using the origin and kind fields required by `docs/workflow.md:481–484`. |
 | DeepSeek 5, minor. ADR 0010:406–414 omitted the run evidence fields and base-movement reruns. | `origin: pre-existing`, `kind: contract` | Fixed with GLM 2. The ADR now records the requirements for both commands in Acceptance evidence. |
 | DeepSeek 6, minor. ADR 0010:21 and :150 linked to the socket read struct and fixture setup. | `origin: pre-existing`, `kind: consistency between parts` | Fixed the links to `stream_checked` at `crates/ironafs-os/src/peer.rs:205` and `u32_at` at `crates/ironafs-os/src/peer/tests/invariants.rs:102`. At the reviewed line 58 the fixture destructures the byte array after the fill loop at lines 54–57. |
@@ -89,7 +89,17 @@ described in the ADR.
 
 Round 1 had no blockers. DeepSeek's two majors and the minor findings
 from both change seats have dispositions in fix round 1. The three
-verdicts cover `f3b00536`. Scoped verification of the fix, final-tree
-review and the owner's acceptance remain pending.
+verdicts cover `f3b00536`. Final-tree review and the owner's acceptance
+remain pending.
+
+## Fix round 1 verification
+
+DeepSeek Flash (`deepseek:deepseek-flash`) verified fix commit `9bf2c9df`
+off-peak at max effort. The verdict was PASS (uncalibrated on IronAFS).
+All six prior findings were fixed. Verification found one new minor.
+
+| Finding | Tags | Disposition and evidence |
+|---|---|---|
+| Minor. The calibration citation in the DeepSeek 3 disposition pointed to blank line 7. | `origin: fix round 1`, `kind: other` | Fixed in this commit by citing line 6, which records the inconclusive calibration. |
 
 Written by codex:gpt-6.2-sol for the maintainer.
