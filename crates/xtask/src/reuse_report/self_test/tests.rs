@@ -49,3 +49,66 @@ fn synthetic_rejects_a_name_only_score_for_the_equal_static() {
         "name-only RATE match was accepted"
     );
 }
+
+#[test]
+fn reuse_report_plants_enforce_verdicts() {
+    let dir = fixture::test_dir("reuse-verdicts").unwrap();
+    let mut failures = Vec::new();
+    let result = super::requirement::run(&dir, &mut failures);
+    fixture::remove_dir(&dir).unwrap();
+    let checked = result.unwrap();
+    let expected = [
+        "no record",
+        "only removals",
+        "no scoped path",
+        "only excluded paths",
+        "only manual",
+        "missing manual path",
+        "fuzz constant",
+        "substituted origin",
+        "edit beside unchanged item",
+        "detached top",
+        "dropped top",
+        "swapped tops",
+        "malformed score",
+        "lowered score",
+        "omitted site",
+        "same-count substitution",
+        "wrong range",
+        "malformed row",
+        "excluded path",
+        "no section",
+        "abbreviated commit",
+        "raw report rows",
+        "whole pasted report",
+        "same name and line",
+        "unknown site",
+        "duplicate verdict",
+        "duplicate commit",
+        "unknown label",
+        "empty explanation",
+        "fenced example",
+        "section boundary",
+        "unrelated commit",
+        "complete section from head",
+        "advanced base",
+        "changed merge base",
+        "ancestor then record edits",
+        "ignore backfill",
+        "stale code",
+        "stale configuration",
+        "two records",
+        "second record stale",
+        "below threshold",
+        "at threshold",
+        "above threshold",
+        "test constant",
+        "sibling methods",
+        "reuses",
+        "extends",
+        "departure",
+        "finding",
+    ];
+    assert_eq!(checked, expected.into_iter().map(str::to_owned).collect());
+    assert_eq!(failures, Vec::<String>::new());
+}

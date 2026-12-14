@@ -28,7 +28,7 @@ fn sections_preserve_identity_and_stop_at_a_peer_or_parent() {
                 assert_eq!(found.len(), 2);
                 for item in found {
                     assert_eq!(item.commit, commit);
-                    assert_eq!(item.verdicts, [id.as_str()]);
+                    assert_eq!(item.verdicts, [(label, id.clone())]);
                 }
             }
         },

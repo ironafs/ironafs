@@ -213,7 +213,9 @@ pub(super) fn report(
     let base = resolve(root, base)?;
     let head = head.map(|name| resolve(root, name)).transpose()?;
     let inputs = load(root, scratch, &base, head.as_deref())?;
-    inputs.render(&base, head.as_deref().unwrap_or("WORKTREE"))
+    Ok(inputs
+        .render(&base, head.as_deref().unwrap_or("WORKTREE"))?
+        .text)
 }
 
 /// The exit status for a non-ancestor is distinct from a failed lookup.

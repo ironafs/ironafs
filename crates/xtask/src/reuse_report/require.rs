@@ -9,7 +9,7 @@ mod rows;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::{Error, Inventory, diff, git_text, refusal, tree};
+use super::{Error, Inventory, Rankings, Report, STRONG, diff, git_text, refusal, tree};
 pub(crate) use record::heading;
 
 fn merge_base(root: &Path, base: &str, head: &str) -> Result<String, Error> {
@@ -58,9 +58,9 @@ pub(super) fn complete(
     paths: &diff::Paths,
     base: &str,
     head: &str,
-    text: &str,
-) -> Result<BTreeSet<String>, Error> {
-    let mut rows = rows::read(text, base, head)?;
+    report: &Report,
+) -> Result<Rankings, Error> {
+    let mut rows = rows::read(&report.text, base, head)?;
     for path in &paths.scoped {
         if !rows.paths.contains(path) {
             return Err(refusal(format!("missing report path {path}")));
@@ -103,6 +103,11 @@ pub(super) fn complete(
         }
     }
     rows.check_candidates(inputs)?;
+    for id in report.ranked.keys().chain(rows.ranked.keys()) {
+        if rows.ranked.get(id) != report.ranked.get(id) {
+            return Err(refusal(format!("top candidate mismatch for {id}")));
+        }
+    }
     Ok(rows.ranked)
 }
 
@@ -112,8 +117,8 @@ pub(super) fn check(root: &Path, scratch: &Path, base: &str, head: &str) -> Resu
     let start = merge_base(root, &base, &head)?;
     let paths = diff::paths(root, &start, &head)?;
     let inputs = tree::load(root, scratch, &start, Some(&head))?;
-    let text = inputs.render(&start, &head)?;
-    let wanted = complete(&inputs, &paths, &start, &head, &text)?;
+    let report = inputs.render(&start, &head)?;
+    let wanted = complete(&inputs, &paths, &start, &head, &report)?;
     let prefix = format!("reuse-report --require: {start}..{head}");
     if wanted.is_empty() {
         return Ok(format!("{prefix}: no verdicts required\n"));
@@ -129,12 +134,21 @@ pub(super) fn check(root: &Path, scratch: &Path, base: &str, head: &str) -> Resu
             if commits.insert(section.commit) {
                 current(root, &base, &start, &head, section.commit)?;
             }
-            for id in section.verdicts {
-                if !wanted.contains(&id) {
+            for (label, id) in section.verdicts {
+                let Some(top) = wanted.get(&id) else {
                     return Err(refusal(format!("{path}: unexpected verdict for {id}")));
-                }
+                };
                 if !seen.insert(id.clone()) {
                     return Err(refusal(format!("{path}: duplicate verdict for {id}")));
+                }
+                if label == "new"
+                    && let Some((score, candidate)) = top
+                    && *score >= STRONG
+                {
+                    return Err(refusal(format!(
+                        "{path}: [new] for {id}: top candidate {candidate} scores {score} \
+                         (threshold {STRONG}); use [reuses], [extends], [departure] or [finding]"
+                    )));
                 }
             }
         }
@@ -144,7 +158,7 @@ pub(super) fn check(root: &Path, scratch: &Path, base: &str, head: &str) -> Resu
             "missing Consistency pass section in changed review records",
         ));
     }
-    if let Some(id) = wanted.difference(&seen).next() {
+    if let Some(id) = wanted.keys().find(|id| !seen.contains(*id)) {
         return Err(refusal(format!("missing verdict for {id}")));
     }
     let count = seen.len();

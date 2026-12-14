@@ -24,11 +24,13 @@
 //! pull request head. In added or modified `docs/reviews/*.md` files,
 //! use `## Consistency pass` or `### Consistency pass`, then exactly one
 //! `Commit: <40 lowercase hex digits>` line. For every added or changed
-//! row, write `- [new] <identity> | Compared the other entry points.`
+//! row, write `- [reuses] <identity> | Calls the existing reader.`
 //! Replace `<identity>` with the three fields after the status, keeping
 //! both tabs in `path:line owner name<TAB>kind<TAB>start..end`.
 //! Use one label (`reuses`, `extends`, `new`, `departure` or `finding`)
-//! and nonempty text. The check covers identities across all sections.
+//! and a reason. A top score of 100 or more rules out `new`, even in
+//! tests and sibling trait implementations. The check covers identities
+//! across all sections. Reviewers check actual reuse and the reasons.
 //! A reviewed ancestor must agree with the head on all paths in scope,
 //! as must their merge bases with the pull request base.
 //!
@@ -57,7 +59,7 @@ use crate::Error;
 use crate::repository::{self, Sources, git_text};
 use items::{Entry, Site};
 pub(crate) use require::heading as atx_heading;
-use score::{CAP, FLOOR, Index};
+use score::{CAP, FLOOR, Index, STRONG};
 use tree::report;
 
 #[cfg(test)]
@@ -261,7 +263,16 @@ fn changes<'a>(
 }
 
 fn compare(base: &Sources, head: &Sources, paths: &BTreeSet<String>) -> Result<String, Error> {
-    Inventory::read(base, head, paths)?.rows()
+    Ok(Inventory::read(base, head, paths)?.rows()?.text)
+}
+
+/// The renderer and reader each associate the full head identity with
+/// its best displayed candidate, including the absence of a match.
+type Rankings = BTreeMap<String, Option<(usize, String)>>;
+
+struct Report {
+    text: String,
+    ranked: Rankings,
 }
 
 /// Source locations and diff spans, before any pairing or ranking.
@@ -297,13 +308,13 @@ impl Inventory {
         })
     }
 
-    fn render(&self, base: &str, head: &str) -> Result<String, Error> {
-        let mut result = format!("# {base}..{head}\n");
-        result.push_str(&self.rows()?);
-        Ok(result)
+    fn render(&self, base: &str, head: &str) -> Result<Report, Error> {
+        let mut report = self.rows()?;
+        report.text.insert_str(0, &format!("# {base}..{head}\n"));
+        Ok(report)
     }
 
-    fn rows(&self) -> Result<String, Error> {
+    fn rows(&self) -> Result<Report, Error> {
         let paths = &self.paths;
         let changes = changes(&self.before, &self.after, paths, &self.hunks);
         let index = changes
@@ -311,21 +322,30 @@ impl Inventory {
             .any(|row| matches!(row.status, "added" | "changed"))
             .then(|| Index::new(&self.after));
         let mut result = score::legend();
+        let mut ranked = Rankings::new();
         let mut rows = changes.into_iter().peekable();
         for path in paths {
             if rows.peek().is_none_or(|row| row.entry.site.path != *path) {
                 let _ = writeln!(result, "manual\t{path}");
             }
             while let Some(change) = rows.next_if(|row| row.entry.site.path == *path) {
-                let (hits, cut) = index
-                    .as_ref()
-                    .filter(|_| matches!(change.status, "added" | "changed"))
-                    .map_or_else(Default::default, |index| index.rank(change.entry));
+                let id = change.entry.site.identity();
+                let (hits, cut) = if let Some(index) = &index
+                    && matches!(change.status, "added" | "changed")
+                {
+                    let (hits, cut) = index.rank(change.entry);
+                    let top = hits
+                        .first()
+                        .map(|(score, other)| (*score, other.site.identity()));
+                    ranked.insert(id.clone(), top);
+                    (hits, cut)
+                } else {
+                    (Vec::new(), 0)
+                };
                 let _ = write!(
                     result,
-                    "{}\t{}\tfloor={FLOOR} cap={CAP} cut={cut}",
-                    change.status,
-                    change.entry.site.identity()
+                    "{}\t{id}\tfloor={FLOOR} cap={CAP} cut={cut}",
+                    change.status
                 );
                 if let Some(old) = change.from {
                     let _ = write!(result, "\tfrom={}", old.identity());
@@ -342,6 +362,9 @@ impl Inventory {
                 missing.entry.site.identity()
             )));
         }
-        Ok(result)
+        Ok(Report {
+            text: result,
+            ranked,
+        })
     }
 }

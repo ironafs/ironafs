@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use super::{Error, refusal};
-use crate::reuse_report::{CAP, FLOOR, score, tree};
+use crate::reuse_report::{CAP, FLOOR, Rankings, score, tree};
 
 #[cfg(test)]
 mod tests;
@@ -17,7 +17,7 @@ pub(super) struct Rows {
     pub(super) manual: BTreeSet<String>,
     pub(super) before: BTreeSet<String>,
     pub(super) after: BTreeSet<String>,
-    pub(super) ranked: BTreeSet<String>,
+    pub(super) ranked: Rankings,
     candidates: BTreeSet<String>,
 }
 
@@ -39,19 +39,20 @@ pub(super) fn identity<'a>(location: &'a str, kind: &str, span: &str) -> Option<
 }
 
 impl Rows {
-    fn row(&mut self, line: &str, ranking: &mut bool) -> Option<()> {
+    fn row(&mut self, line: &str, ranking: &mut Option<String>) -> Option<()> {
         let fields: Vec<_> = line.split('\t').collect();
         if let [score, location, kind, span] = fields.as_slice() {
-            if !*ranking {
-                return None;
-            }
-            score.strip_prefix("  ")?.parse::<usize>().ok()?;
+            let top = self.ranked.get_mut(ranking.as_ref()?)?;
+            let score = score.strip_prefix("  ")?.parse::<usize>().ok()?;
             let (_, id) = identity(location, kind, span)?;
+            if top.as_ref().is_none_or(|(best, _)| score > *best) {
+                *top = Some((score, id.clone()));
+            }
             self.candidates.insert(id);
             return Some(());
         }
 
-        *ranking = false;
+        *ranking = None;
         if let ["manual", path] = fields.as_slice() {
             let path = tree::checked(path).ok()?;
             if !self.paths.insert(path.to_owned()) {
@@ -83,9 +84,9 @@ impl Rows {
             }
             _ => return None,
         }
-        *ranking = matches!(*status, "added" | "changed");
-        if *ranking {
-            self.ranked.insert(id.clone());
+        if matches!(*status, "added" | "changed") {
+            self.ranked.insert(id.clone(), None);
+            *ranking = Some(id.clone());
         }
         let side = if *status == "removed" {
             &mut self.before
@@ -120,7 +121,7 @@ pub(super) fn read(text: &str, base: &str, head: &str) -> Result<Rows, Error> {
         return Err(refusal("truncated report row"));
     }
     let mut rows = Rows::default();
-    let mut ranking = false;
+    let mut ranking = None;
     for (index, line) in body.lines().enumerate() {
         rows.row(line, &mut ranking)
             .ok_or_else(|| refusal(format!("invalid report row {} after legend", index + 1)))?;

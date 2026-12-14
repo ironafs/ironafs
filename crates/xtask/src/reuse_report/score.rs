@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Advisory similarity. Index token windows once, so uncommon fragments
+//! Definition similarity. Index token windows once, so uncommon fragments
 //! need no pairwise scan through unrelated function bodies.
 
 use std::cmp::Reverse;
@@ -11,6 +11,7 @@ use super::items::Entry;
 
 pub(super) const FLOOR: usize = 40;
 pub(super) const CAP: usize = 5;
+pub(super) const STRONG: usize = 100;
 const NAME: usize = 40;
 const TYPES: usize = 40;
 const CONTENT: usize = 60;
@@ -23,6 +24,7 @@ const INLINE: usize = 40;
 pub(super) fn legend() -> String {
     format!(
         "# floor={FLOOR} cap={CAP} score=name+types+content (integer parts)\n\
+    # --require refuses [new] for every ranked definition with a top score >= {STRONG}\n\
     # name={NAME}*word Dice (case folded, snake/camel split), types={TYPES} for equal nonempty parameter/return type lists\n\
     # content={CONTENT} for equal initializer tokens (integers by magnitude), type tokens without name, or equal nonempty normalized body\n\
     # otherwise content=max({CONTENT}*shared distinct {WINDOW}-token windows/smaller set, {INLINE} for inline match), minimum {MIN_PARTIAL} tokens each\n\
