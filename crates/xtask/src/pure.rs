@@ -54,7 +54,7 @@ use crate::{Command, Error};
 use matrix::{Built, Gap, Triple};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Words that may not appear in a cargo configuration file, each with what
 /// it would do. Matching is on raw text, so a comment that names one fails
@@ -128,9 +128,10 @@ const FORBIDDEN_MACROS: &[(&str, &str)] = &[
 /// holds whatever a token reader gets wrong.
 pub(crate) const FILE_MACROS: &[&str] = &["include", "include_str", "include_bytes"];
 
-/// Target kinds a crate in a pure crate's closure may have: its library and
-/// targets that are never shipped.
-const TARGET_KINDS: &[&str] = &["lib", "rlib", "test", "bench", "example"];
+/// Each crate in a pure closure and `ironafs-client` ship only their
+/// library. Both checks exclude build scripts because they can perform
+/// I/O at build time.
+pub(crate) const TARGET_KINDS: &[&str] = &["lib", "rlib", "test", "bench", "example"];
 
 /// The libraries of the toolchain's sysroot the check copies for each
 /// target: `core`, `alloc` and what they need. The names are the

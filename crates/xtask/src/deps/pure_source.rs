@@ -28,7 +28,7 @@ use super::Kind;
 use super::Violation;
 use crate::Error;
 use crate::metadata::{Member, Workspace};
-use crate::pure::{FILE_MACROS, file_macro_words, package_files};
+use crate::pure::{FILE_MACROS, TARGET_KINDS, file_macro_words, package_files};
 use crate::rust_source::{self, Token, TokenKind, ident, punct};
 
 #[cfg(test)]
@@ -171,10 +171,6 @@ const ASSEMBLY: &[&str] = &["asm", "global_asm", "naked_asm"];
 /// that read files, `FILE_MACROS`, are refused anywhere too.
 const ASSEMBLY_ANYWHERE: &[&str] = &["global_asm"];
 
-/// Target kinds a scanned crate may have: its library and targets that are
-/// never shipped. A build script would run I/O at build time.
-const SCANNED_TARGETS: &[&str] = &["lib", "rlib", "test", "bench", "example"];
-
 /// Why `ironafs-client` may not name the standard-library `path`, if it
 /// may not.
 pub(super) fn forbidden(path: &str) -> Option<&'static str> {
@@ -214,7 +210,7 @@ pub(super) fn scan(workspace: &Workspace) -> Result<(Vec<Violation>, Vec<PathBuf
             continue;
         }
         for target in &member.target_kinds {
-            if !SCANNED_TARGETS.contains(&target.as_str()) {
+            if !TARGET_KINDS.contains(&target.as_str()) {
                 violations.push(Violation::ShippedTarget {
                     name: member.name.clone(),
                     target: target.clone(),

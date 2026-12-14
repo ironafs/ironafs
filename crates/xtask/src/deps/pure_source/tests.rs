@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use super::{forbidden, gates_every_test_module, hidden_names, scan};
 use crate::deps::Violation;
 use crate::metadata::{Member, Workspace};
+use crate::pure::tests::{ALLOWED_TARGETS, REFUSED_TARGETS};
 use crate::rust_source::tokens;
 
 #[test]
@@ -315,6 +316,32 @@ fn scan_reads_only_ironafs_client_and_skips_only_gated_test_modules() {
         ]
     );
     fs::remove_dir_all(&workspace.root).unwrap();
+}
+
+#[test]
+fn scan_checks_target_kinds() {
+    let mut graph = workspace("client-targets", |root| {
+        vec![member(root, "ironafs-client", &[("src/lib.rs", "\n")])]
+    });
+    graph.members[0].target_kinds = ALLOWED_TARGETS.map(String::from).into();
+    let (violations, scanned) = scan(&graph).unwrap();
+    assert_eq!(violations, []);
+    let expected = [PathBuf::from("ironafs-client/src/lib.rs")];
+    assert_eq!(scanned, expected);
+
+    graph.members[0]
+        .target_kinds
+        .extend(REFUSED_TARGETS.map(String::from));
+    let (violations, scanned) = scan(&graph).unwrap();
+    assert_eq!(
+        violations,
+        REFUSED_TARGETS.map(|target| Violation::ShippedTarget {
+            name: "ironafs-client".into(),
+            target: target.into(),
+        })
+    );
+    assert_eq!(scanned, expected);
+    fs::remove_dir_all(&graph.root).unwrap();
 }
 
 #[test]
