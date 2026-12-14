@@ -129,6 +129,7 @@ the third fix.
 | Fix 5 re-read | `glm`, code | PASS, zero findings | not reported |
 | Consistency at `4df2b7c1` | `glm`, regenerated pass | 139 verdicts (uncalibrated on IronAFS) | not reported |
 | Fix 5 verification | `deepseek`, consistency | All six fixed, one new minor label corrected below (uncalibrated on IronAFS) | not reported |
+| Step 8, `dfb62f42..e26ac7f4` | `glm`, fresh whole-change read | PASS, zero findings | not reported |
 
 ### Initial reproduction and acceptance
 
@@ -376,9 +377,12 @@ also `os/binding/tests.rs` and `os/tests.rs` for the shared helper.
 The later verdicts cover those edits. The evidence establishes a fresh
 whole-change read only at `31046da9`.
 
-**MISSING** under step 8 is confirmation of a fresh read of the full
-substantive range after fixes 4 and 5. Adding this record and its index
-row changes no substantive file or contract.
+**INSPECTED** A second fresh session then read the full substantive
+range after fixes 4 and 5: target base `dfb62f42`, PR head `e26ac7f4`,
+candidate squash tree the head's tree. GLM (`glm-5.3`, high) read all
+nine changed source files, this record and its index row, and passed
+with zero findings and five uncertain items (none led to a change).
+Later commits change only this record.
 
 ## Command evidence
 
