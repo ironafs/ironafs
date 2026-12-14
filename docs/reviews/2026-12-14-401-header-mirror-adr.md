@@ -16,28 +16,31 @@ none of the design or ADR.
 
 ## Design review and fix round 1
 
-| Seat and run | Agent and served model | Effort | Routing row or pin | Verdict |
+| Seat and run | Agent and served model | Effort or tier | Routing row or pin | Verdict |
 |---|---|---|---|---|
 | Design, v1 (`glm-design`) | `glm:glm-5.3` | high | Ordinary S design review before code | PASS, two ungraded observations (uncalibrated on IronAFS) |
 | Security, v1 (`gemini-security`) | `gemini:gemini-4-neon-high` | high | Strongest, security reviews | FAIL, one major and two minors (uncalibrated on IronAFS) |
-| Second design family, v1 (`deepseek-design`) | `deepseek:deepseek-flash` | max | Strongest pin where eligible | FAIL, two majors and one minor (uncalibrated on IronAFS) |
+| Second design family, v1 (`deepseek-design`) | `deepseek:deepseek-flash` | default tier | Ordinary S design review before code | FAIL, two majors and one minor (uncalibrated on IronAFS) |
 | Security verification, v2 (`gemini-security-v2`) | `gemini:gemini-4-neon-high` | high | Finding seat's Strongest security pin | PASS, one remaining minor (uncalibrated on IronAFS) |
-| Design verification, v2 (`deepseek-verify`) | `deepseek:deepseek-flash` | max | Finding seat's Strongest pin | PASS, zero findings (uncalibrated on IronAFS) |
+| Design verification, v2 (`deepseek-verify`) | `deepseek:deepseek-flash` | default tier | Ordinary S design verification | PASS, zero findings (uncalibrated on IronAFS) |
 
-The routing rows considered were “Ordinary class S and R reviews,
-S design review before code, refutations on S and R work, reproduction,
-the consistency pass” and “Strongest,” which includes architecture ADRs
-and security reviews. The first GLM seat ran at the former row's high
-pin. Whether ADR 0011's pre-code design required the Strongest row
-(GLM max) remains open. The design listed GLM max as its first
-preference on that row. Availability at GLM max was not reported.
-Gemini ran the separate security review at the Strongest Gemini pin.
-The preferred Claude Mythos 5.2 seat was unavailable under the owner's
-standing spending instruction for this period, “No Claude subagents.”
-No Claude seat ran. Quota headroom was not reported for any dispatch
-in this record. The final whole-change read is planned at `glm-5.4` on
-the final tree.
-[Workflow](../workflow.md#model-routing)
+At main `b0ef67c1`, the ordinary Class S review and design-before-code
+row pins GLM at `glm-5.3` high and DeepSeek Flash at default. The
+Strongest row, which includes architecture ADRs and security reviews,
+pins GLM at `glm-5.3` max and DeepSeek Flash at max where eligible.
+The workflow reserves `glm-5.4` for seats the owner chooses it for.
+[Workflow, lines 267–268 and 310](../workflow.md#model-routing)
+
+The architecture-ADR classification was left undecided. The controller
+applies the Strongest row to ADR 0011 as a precaution. The earlier
+GLM high seats and DeepSeek default-tier seats count as ordinary-tier
+reviews. Strongest-row coverage of the decision and change requires
+the two pending whole-change reads below. The Gemini security seats
+ran at the Strongest Gemini pin, `gemini-4-neon-high`. The owner's
+standing instruction for this period, “No Claude subagents,” made
+the preferred Claude Mythos 5.2 seat unavailable. No Claude seat
+ran. Quota headroom was not reported for the completed dispatches
+in this record.
 
 | Finding | Origin and kind | Disposition |
 |---|---|---|
@@ -63,9 +66,10 @@ the review pin. The #402 tests and target ABI proof are future evidence.
 
 ## Fix round 2 and refutation ruling
 
-The independent refutation seat (`glm:glm-5.3`, high, the ordinary
-Class S refutation pin) gave v2 a PASS with one minor (uncalibrated
-on IronAFS).
+| Seat | Agent ID | Served model | Effort and routing | Verdict |
+|---|---|---|---|---|
+| Independent deferral refutation, design v2 | `glm` | `glm-5.3` | high, ordinary Class S refutation pin | PASS with one minor (uncalibrated on IronAFS) |
+
 The seat verified that each mechanism can be decided separately
 without changing the scoped design or its acceptance checks. It
 found the deferrals incomplete under workflow step 3 because the
@@ -73,7 +77,7 @@ supplying issues and first-dependent blocker links were missing.
 
 | Finding | Origin and kind | Disposition and acceptance evidence |
 |---|---|---|
-| GLM refutation minor. The three deferrals lacked tracked suppliers and blocker links. | origin: introduced by design fix round 1<br>kind: contract | Fixed in v3. The GLM 5.3 high refutation re-check returned `deferrals_ok` (PASS with minors) for the v2-to-v3 changes. V3 lines 104, 120 and 130 give each named draft, the decision, repository evidence and first-dependent blocker placement, reciprocated by each draft. V3a changes the three targets to the revised brief digest `fd06ecfef72444d3`, preserving each anchor. The follow-up briefs were filed as #405, #406 and #407. |
+| GLM refutation minor. The three deferrals lacked tracked suppliers and blocker links. | origin: introduced by design fix round 1<br>kind: contract | Fixed in v3. The GLM 5.3 high refutation re-check returned `deferrals_ok` (PASS with minors) for the v2-to-v3 changes. V3 lines 104, 120 and 130 give each named draft, the decision, repository evidence and first-dependent blocker placement, reciprocated by each draft. V3a links to brief v2 (`fd06ecfef72444d3`), preserving each anchor. #405, #406 and #407 were filed from brief v3 (`185d364077c5fe4d`). |
 | Gemini verification minor. The v2 placement check used an open-ended set of keys. | origin: introduced by design fix round 1<br>kind: contract | Fixed at v3 line 102 and retained in v3a and ADR 0011 point 2. The three mirror and record paths are `rows[*].approved_headers`, `rows[*].code.headers` and `rows[*].code`. The direct children confined to `rows[*].code` are `module`, `defines`, `qualified`, `expressions`, `extern_blocks`, `impls`, `c_facts` and `stand_in`. Inspection against `inventory.rs:262,303,534` confirms the three `blocks` paths at `rows[*].blocks`, `rows[*].code.blocks` and `rows[*].code.stand_in.blocks`. Traversal under unread or repeated members and substitution controls remain explicit. #405 carries the broader policy. Gemini's PASS on the draft ADR security review covers that decision text at `8ca77362`. |
 
 | Filed issue | Ruling on independence | First dependent work |
@@ -116,6 +120,13 @@ Codex CLI, `codex:gpt-6.2-sol`.
 | GLM re-check 1, minor. Design v3 linked the first follow-up draft. | origin: introduced by brief fix round 1<br>kind: consistency between parts | Three design v3a links now resolve to brief v2 (`fd06ecfef72444d3`) at the same anchors. The ADR links the filed issues by number. The inspected v3-to-v3a link diff supplies the evidence for this minor disposition. |
 | GLM re-check 2, minor. Criterion 2 required partial supersession unconditionally. | origin: introduced by brief fix round 1<br>kind: contract | Each criterion 2 in brief v3 (`185d364077c5fe4d`) requires partial supersession and its sweep for a Firm change or extension, or evidence under ADR 0005 §7 that the Working-amendment route suffices. Both routes require Class S review. Inspection of the three revised criteria supplies the evidence for this minor disposition. |
 
+The author addressed GLM's two v2 minors in design v3a and brief v3.
+V3a's three links retain the reviewed brief v2 as their target. The
+three filed issue bodies use brief v3. These are recorded fixes of
+the seat's own minor findings under
+[ADR 0002](../adr/0002-ai-use-and-attribution.md#decision).
+No further seat reviewed the minor fixes.
+
 ### Convergence after design fix round 2
 
 Gemini's blocker/major counts went from 0/1 at v1 to 0/0 at v2.
@@ -133,29 +144,49 @@ Brief GLM stayed at 0/0. Its open contract findings went from one
 minor disposition. Across the design and the briefs, the defects
 narrowed to exact wording, tracking and cross-references. Zero confirmed
 in-scope correctness or contract findings remain open in the pre-code
-design. The routing question and live blocker metadata remain open as
-described above. The pre-code design stopped after two fix rounds.
+design. Live blocker metadata remains unverified. The pre-code design
+stopped after two fix rounds.
 
 ## ADR change review and fix round 1
 
 The first change review used `b0ef67c1..8ca77362`.
 
-| Seat and run | Agent and served model | Effort | Routing row or pin | Verdict |
+| Seat and run | Agent and served model | Effort or tier | Routing row or pin | Verdict |
 |---|---|---|---|---|
 | Change review (`glm-change`) | `glm:glm-5.3` | high | Ordinary S review pin | PASS with two minors (uncalibrated on IronAFS) |
-| Second-family change review (`deepseek-change`) | `deepseek:deepseek-flash` | high | Recorded dispatch effort, Strongest DeepSeek pin is max where eligible | FAIL, three majors and three minors (uncalibrated on IronAFS) |
+| Second-family change review (`deepseek-change`) | `deepseek:deepseek-flash` | default tier | Ordinary S review pin | FAIL, three majors and three minors (uncalibrated on IronAFS) |
 | Security (`gemini-security-change`) | `gemini:gemini-4-neon-high` | high | Strongest, security reviews | PASS, zero findings (uncalibrated on IronAFS) |
 
 | Finding | Origin and kind | Disposition and acceptance evidence |
 |---|---|---|
-| D1, major. Strongest-row eligibility and preferred security-seat availability were missing. | origin: pre-existing<br>kind: other (review routing) | Recorded the actual rows and pins, including Gemini at the Strongest security pin and the owner's instruction that made Claude unavailable. The workflow Model routing table establishes both pins and the open question about the architecture-ADR row. Eligibility for the design seat to count on the Strongest row remains open, with the final whole-change read planned at `glm-5.4`. |
+| D1, major. Strongest-row eligibility and preferred security-seat availability were missing. | origin: pre-existing<br>kind: other (review routing) | Still open after fix round 1. The controller applies the Strongest row and requires the two final reads below. The routing evidence above records the ordinary-tier seats, Gemini's Strongest security pin and the owner's instruction on Claude. |
 | D2, major. V3/v3a verification and convergence were missing. | origin: pre-existing<br>kind: other (review evidence) | Recorded the GLM `deferrals_ok` re-check, exact path evidence, Gemini and GLM PASS on revised briefs, and both minor dispositions from the revised links and criterion 2. The pinned revisions, findings and count trends are above. |
 | D3, major. The supersession sweep omitted evidence of full reads and bounded dispositions. | origin: pre-existing<br>kind: other (sweep evidence) | The [supersession sweep](../adr/0011-linux-abi-headers-before-implementation.md#supersession-sweep) records the full-file reads and their dispositions. `header_problems` and the named inventory tests still enforce the old baseline. #402 changes the checker, tests and stale text together. |
-| D4, minor. Seats, finding tags and routing evidence were incomplete. | origin: pre-existing<br>kind: other (review-record format) | Applied the [review-record format](README.md#the-format) to the seat and finding tables, using the lane outputs for served model, effort, verdict and calibration. Quota headroom was not reported. |
+| D4, minor. Seats, finding tags and routing evidence were incomplete. | origin: pre-existing<br>kind: other (review-record format) | Fix round 1 added the finding tags and seat metadata. Fix round 2 identifies agent `glm` and served model `glm-5.3` for the independent v2 refutation seat. Quota headroom was not reported. |
 | D5, minor. The ADR did not list each round's findings and dispositions. | origin: pre-existing<br>kind: other (ADR review format) | The [ADR Review](../adr/0011-linux-abi-headers-before-implementation.md#review) lists each round and finding, as required by the [ADR format](../adr/README.md#what-every-adr-contains). |
 | D6, minor. The ADR omitted the no-migration, live-row, #402 scope and prior approval constraints. | origin: pre-existing<br>kind: consistency between parts | Point 3 and Consequences carry the v3a “Prior acceptance” and “Migration and #402 controls” constraints. This fix changes only the ADR and review record, with the live inventory identical to `8ca77362`. |
 | G1, minor. Full-file reads for the sweep were not evidenced. | origin: pre-existing<br>kind: other (sweep evidence) | Same sweep and read evidence as D3. |
 | G2, minor. The preferred-seat availability and quota evidence were incomplete. | origin: pre-existing<br>kind: other (review routing) | Same routing and availability evidence as D1. GLM's high effort matches the ordinary pre-code pin, Gemini Neon high matches the security pin and quota headroom was not reported. |
+
+## ADR change verification and fix round 2
+
+DeepSeek's scoped verification of `3a1bdadd` (`deepseek-change-verify`,
+`deepseek:deepseek-flash`, ordinary tier) returned FAIL (uncalibrated
+on IronAFS). D1 and D4 carried over, with three new findings.
+
+| Finding | Origin and kind | Disposition and acceptance evidence |
+|---|---|---|
+| V1, major. The GLM and DeepSeek change seats fell short of the Strongest row. | origin: introduced by ADR change fix round 1<br>kind: other (review routing) | The earlier GLM and DeepSeek change seats count on the ordinary row. The required final whole-change reads below cover both the decision and the change. |
+| V2, minor. The plan lacked the owner's choice of `glm-5.4`. | origin: introduced by ADR change fix round 1<br>kind: other (review routing) | For final seats in the 2026-12-14 review period, the owner chose `glm-5.4`. GLM's pending read uses that model at max under the workflow's owner-choice provision. |
+| V3, minor. The design links, filed brief revision and review basis were unclear. | origin: introduced by ADR change fix round 1<br>kind: consistency between parts | Checked the v2 and v3 brief SHA-256 prefixes, all three v3a link targets and the archived issue bodies. The v3a links use brief v2. The filed bodies use brief v3, with both minor dispositions recorded under ADR 0002 above. |
+
+| Required Strongest-tier whole-change seat | Planned model and effort | Scope | Status |
+|---|---|---|---|
+| GLM | `glm-5.4` max, owner's choice for final seats | Final tree, including the decision and change | Pending |
+| DeepSeek | `deepseek-flash` max | Final tree, including the decision and change | Pending |
+
+Record the actual base, head, candidate squash tree, files read and
+verdicts when the seats run.
 
 ## Reproduction and ADR handoff
 
@@ -183,9 +214,9 @@ checks here establish the proposal's compatibility with the current
 checker. The proposal has no target ABI execution evidence.
 
 The design and first ADR change review verdicts cover their stated
-revisions. Scoped verification of the ADR change fixes, the final
-pinned whole-change read, owner decision, merge and checker enforcement
-remain pending. See the
+revisions. Verification of fix round 1 returned FAIL as recorded
+above. The Strongest-tier whole-change reads, owner decision, merge
+and checker enforcement remain pending. See the
 [ADR Review](../adr/0011-linux-abi-headers-before-implementation.md#review)
 for the supersession sweep and landing evidence.
 

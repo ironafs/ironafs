@@ -297,13 +297,23 @@ implementation and executed site proof.
 The review pin was `eabcb08b`. The
 [indexed review record](../reviews/2026-12-14-401-header-mirror-adr.md)
 gives the pins, calibration, acceptance evidence and convergence note.
-GLM 5.3 high ran on the ordinary Class S design-before-code row and
-passed with two observations. Whether the Strongest architecture-ADR
-row applies to that seat remains open. Gemini ran the security review
-at `gemini-4-neon-high`, the Strongest security pin. The owner's “No
-Claude subagents” spending instruction made the preferred Mythos 5.2
-seat unavailable. DeepSeek's second design review ran at the
-Strongest Flash max pin. Quota headroom was not reported.
+At `b0ef67c1`, ordinary Class S reviews and design review before
+code pin `glm-5.3` high and DeepSeek Flash at default. The Strongest
+row includes architecture ADRs and security reviews and pins
+`glm-5.3` max and DeepSeek Flash max where eligible. The workflow
+reserves `glm-5.4` for seats the owner chooses it for.
+[Workflow, lines 267–268 and 310](../workflow.md#model-routing)
+
+Whether ADR 0011 is an architecture ADR was left undecided. The
+controller applies the Strongest row as a precaution. GLM 5.3 high
+passed the ordinary design seat with two observations. The earlier
+GLM high and DeepSeek default-tier design and change seats are
+ordinary-tier reviews, so Strongest-tier coverage requires the two
+pending whole-change reads below. The Gemini security seats ran at
+`gemini-4-neon-high`, the Strongest Gemini pin. The owner's “No
+Claude subagents” instruction for this period made the preferred
+Claude Mythos 5.2 seat unavailable. No Claude seat ran. Quota
+headroom was not reported.
 
 | Design round and finding | Origin and kind | Disposition |
 |---|---|---|
@@ -316,10 +326,10 @@ Strongest Flash max pin. Quota headroom was not reported.
 | v1 GLM L1, observation. Empty shells can fail at different stages. | origin: pre-existing<br>kind: other | V2 distinguishes malformed input from the later zero-site status refusal. |
 | v1 GLM L2, observation. The negative-control citation was incomplete. | origin: pre-existing<br>kind: other | V2 extends the citation through the raw-read variant. |
 | v2 Gemini verification, minor. The set of guarded keys was open-ended. | origin: introduced by design fix round 1<br>kind: contract | V3 names the exact decoded keys and permitted paths. Point 2 uses them, including all three `blocks` paths. |
-| v2 GLM refutation, minor. The independent deferrals lacked named issues and blocker links. | origin: introduced by design fix round 1<br>kind: contract | V3 names the decisions, evidence and first dependent work. The GLM 5.3 high re-check returned `deferrals_ok`. The briefs were filed as #405, #406 and #407. Live blocker metadata was outside the offline check. |
+| v2 GLM refutation, minor. The independent deferrals lacked named issues and blocker links. | origin: introduced by design fix round 1<br>kind: contract | V3 names the decisions, evidence and first dependent work. The GLM 5.3 high re-check returned `deferrals_ok`. Brief v3 was filed as #405, #406 and #407. Live blocker metadata was outside the offline check. |
 
 In the first review Gemini and DeepSeek failed. Both passed their v2
-fix-round-1 verification at their original pins. In design fix round 2,
+fix-round-1 verification. In design fix round 2,
 the v3 refutation re-check passed with minors from the associated
 brief review. V3a fixed the brief links. The closed paths are carried
 into the decision text covered by the draft ADR security PASS.
@@ -336,34 +346,51 @@ into the decision text covered by the draft ADR security PASS.
 | Initial Gemini 5, major. Empty selection could skip proof and the venues were unclear. | origin: pre-existing<br>kind: contract | V2 covers empty selection, GNU and musl execution and evidence for either #407 decision. |
 | Initial Gemini 6, minor. The source citation skipped the row parser and its status refusal. | origin: pre-existing<br>kind: other | V2 extends the spans to the parser, decoded-key lookup and expression assertion loop. |
 | Initial Gemini 7, minor. The live inventory cannot exercise concurrent row 11. | origin: pre-existing<br>kind: consistency between parts | V2 uses synthetic concurrent fixtures and a live staging control. |
-| GLM verification 1, minor. Design v3 linked the first brief draft. | origin: introduced by brief fix round 1<br>kind: consistency between parts | V3a updates all three links to the reviewed v2 drafts, preserving their anchors. |
-| GLM verification 2, minor. Criterion 2 required partial supersession in all cases. | origin: introduced by brief fix round 1<br>kind: contract | Brief v3 assigns partial supersession to Firm changes and records the case for a Working amendment where it suffices. Both paths require Class S review. |
+| GLM verification 1, minor. Design v3 linked the first brief draft. | origin: introduced by brief fix round 1<br>kind: consistency between parts | V3a updates all three links to brief v2 (`fd06ecfef72444d3`), preserving their anchors. |
+| GLM verification 2, minor. Criterion 2 required partial supersession in all cases. | origin: introduced by brief fix round 1<br>kind: contract | Brief v3 (`185d364077c5fe4d`) assigns partial supersession to Firm changes and records the case for a Working amendment where it suffices. Both paths require Class S review. |
 
 GLM 5.3 high passed the initial briefs with three minors. Gemini 4
 Neon high failed with five majors and two minors. One brief fix round
 produced v2, which Gemini passed with zero findings and GLM passed
-with the two minors above. The two minor dispositions were checked
-against the revised text. The design and brief findings narrowed to
+with the two minors above. Design v3a and brief v3 address those
+minors. The filed issues use brief v3. The author recorded the minor
+fixes under [ADR 0002](0002-ai-use-and-attribution.md#decision) without
+a further seat review. The design and brief findings narrowed to
 wording and links, with zero confirmed in-scope correctness or
 contract findings open after disposition.
 
 ### ADR change review and fix round 1
 
-On `b0ef67c1..8ca77362`, DeepSeek Flash high failed with three majors
-and three minors, GLM 5.3 high passed with two minors, and the separate
-Gemini Neon high security seat passed with zero findings. Scoped
-verification of the change fixes is pending.
+On `b0ef67c1..8ca77362`, the ordinary-tier DeepSeek Flash seat
+failed with three majors and three minors and the ordinary GLM 5.3
+high seat passed with two minors. The separate Gemini Neon high
+security seat passed with zero findings.
 
 | Finding | Origin and kind | Disposition |
 |---|---|---|
-| DeepSeek D1, major. Strongest-row eligibility and the security preference lacked evidence. | origin: pre-existing<br>kind: other | Recorded the actual routing and Claude availability above. Strongest-row eligibility for the pre-code design remains open. The final whole-change read is planned at `glm-5.4` on the final tree. |
+| DeepSeek D1, major. Strongest-row eligibility and the security preference lacked evidence. | origin: pre-existing<br>kind: other | Still open after fix round 1. The controller applies the Strongest row, with the required whole-change reads below. The routing and Claude availability are recorded above. |
 | DeepSeek D2, major. Fix-round-2 verification and convergence were missing. | origin: pre-existing<br>kind: other | Recorded the v3 refutation check, exact paths, brief PASS verdicts and minor dispositions above. The indexed review record gives their acceptance evidence and the convergence counts. |
 | DeepSeek D3, major. Full-file sweep reads and hit dispositions lacked evidence. | origin: pre-existing<br>kind: other | Recorded the full reads and dispositions below, including the explicit #402 handoff for live reader and test text. |
-| DeepSeek D4, minor. Finding tags and seat identities were incomplete. | origin: pre-existing<br>kind: other | The indexed review record supplies the tags, agents, efforts, verdicts and quota reporting status. |
+| DeepSeek D4, minor. Finding tags and seat identities were incomplete. | origin: pre-existing<br>kind: other | The indexed review record supplies the tags, agents, efforts, verdicts and quota reporting status. Fix round 2 identifies the independent v2 refutation seat as `glm:glm-5.3`. |
 | DeepSeek D5, minor. The ADR omitted per-round findings. | origin: pre-existing<br>kind: other | The per-round tables give each finding and disposition. |
 | DeepSeek D6, minor. Prior approval and the #402 scope limits were implicit. | origin: pre-existing<br>kind: consistency between parts | Point 3 bars self-approval by implementation PRs. Consequences record the migration, live-row, file-scope and synthetic-extension limits. |
 | GLM G1, minor. The sweep lacked the required full-file reads. | origin: pre-existing<br>kind: other | Disposition and evidence as for D3. |
 | GLM G2, minor. Preferred-seat availability and quota routing were missing. | origin: pre-existing<br>kind: other | Disposition and evidence as for D1. Quota headroom was not reported. |
+
+### ADR change verification and fix round 2
+
+DeepSeek's scoped verification of `3a1bdadd` failed. D1 and D4
+carried over, with three new findings.
+
+| Finding | Origin and kind | Disposition |
+|---|---|---|
+| V1, major. The two change seats fell short of the Strongest row. | origin: introduced by ADR change fix round 1<br>kind: other | The earlier GLM and DeepSeek change seats are recorded as ordinary-tier. Both required Strongest-tier whole-change reads are pending. |
+| V2, minor. The plan lacked the owner's model choice. | origin: introduced by ADR change fix round 1<br>kind: other | The owner chose `glm-5.4` for final seats in the 2026-12-14 review period. The pending GLM seat uses max effort. |
+| V3, minor. The design links and filed brief basis were unclear. | origin: introduced by ADR change fix round 1<br>kind: consistency between parts | Design v3a links to brief v2. #405–#407 use brief v3, with the two fixes of GLM's own minor findings recorded above. |
+
+The required GLM `glm-5.4` max and DeepSeek Flash max whole-change
+reads are pending on the final tree. Both cover the decision and the
+change. The indexed review record will carry the pins and verdicts.
 
 ### Supersession sweep
 
