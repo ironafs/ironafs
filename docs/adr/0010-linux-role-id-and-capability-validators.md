@@ -18,7 +18,7 @@ Firm validator list as extended by [ADR 0008](0008-os-validator-fuzz-targets.md)
   owned socket-type check have landed. No intervening supersession changes
   either decision. [D9](../specs/testing.md#521-decoders-and-encoders-every-wire-ipc-configuration-and-on-disk-codec),
   [socket-type wrapper](../../crates/ironafs-os/src/linux_peercred.rs#L109),
-  [safe check](../../crates/ironafs-os/src/peer.rs#L174).
+  [safe check](../../crates/ironafs-os/src/peer.rs#L205).
 - **INSPECTED.** [#282](https://github.com/ironafs/ironafs/issues/282),
   criterion 4 piece 7, requires distinct fixed nonroot profiles for the
   aggregate, candidate and licence roles. Even the aggregate has empty
@@ -146,8 +146,8 @@ status, errno, group storage or count.
 | `linux-capabilities`, `ironafs-os_capabilities` | 0 version `u32`, 4 pid `i32`, 8/12/16 low effective/permitted/inheritable `u32`, 20/24/28 high effective/permitted/inheritable `u32`. | 4 + 4 + 2 × (3 × 4) = 32, `fixed_width 32` |
 
 Use one exact-width reader across both harnesses, stable tests and
-Miri. Reuse the little-endian word reader in
-[`peer/tests/invariants.rs`](../../crates/ironafs-os/src/peer/tests/invariants.rs#L58)
+Miri. Reuse the little-endian `u32_at` word reader in
+[`peer/tests/invariants.rs`](../../crates/ironafs-os/src/peer/tests/invariants.rs#L102)
 behind the size check. Check mapping with eight distinct literal words,
 asymmetric bytes and a negative pid. For each full input use an
 independent byte-level oracle. For roles, check the expected ID ranges
@@ -308,6 +308,9 @@ syscall returns. No failed payload reaches validation.
 
 ## Review
 
+See the [#403 review record](../reviews/2026-12-14-403-validator-adr.md)
+for seat verdicts and dispositions from the design and ADR change reviews.
+
 ### Pre-code design, 2026-12-14
 
 **INSPECTED.** Repository sources were pinned at
@@ -327,7 +330,7 @@ Later online comments were outside the source pin.
 |---|---|---|---|
 | GLM design | `glm:glm-5.3`, high, uncalibrated on IronAFS for this seat | Round 1 design | PASS, no findings |
 | Gemini security | `gemini:gemini-4-neon-high`, high, uncalibrated on IronAFS | Round 1 design | PASS, one minor finding |
-| DeepSeek design | `deepseek:deepseek-flash`, max | Round 1 design | PASS, three minor findings |
+| DeepSeek design | `deepseek:deepseek-flash`, max | Round 1 design | PASS, three minor findings (uncalibrated on IronAFS) |
 | GLM refutation | `glm:glm-5.3`, high, uncalibrated on IronAFS for this seat | v2 deferral and its disposition, pinned source | PASS on the #403 deferral |
 
 The design was written by the GPT family. Zhipu, Google and DeepSeek
@@ -337,12 +340,12 @@ requires the applicable strongest-row class S design, change and
 security review evidence. None of these pre-code verdicts covers
 this ADR's final tree.
 
-| Finding | Disposition |
-|---|---|
-| Gemini, minor, appendix parser | Confirmed at `crates/xtask/src/fuzz/manifest.rs:245–301` and `crates/xtask/src/os/inventory.rs:757–780,854–886`. An empty cell list passes the separator test, malformed headers can be skipped, duplicate headings can re-enter the section, subheadings can let later rows through, and the target branch drops the reason. Deferred to the named #282 specification item with the controls above. |
-| DeepSeek, minor, source pin | Fixed in v2. Use the immutable object ID. The comparison with `27b23d19` found no changes in the cited ADRs, testing spec, inventory, registry or manifest reader. The ten implemented rows were 1, 8, 11, 12, 13, 14, 15, 21, 22 and 24. |
-| DeepSeek, minor, consistency evidence | Fixed in v2. Record both author reuse reports and caller checks, the controller report, the non-author verdict writer and a distinct non-author verifier, their coverage, and the CI gate. |
-| DeepSeek, minor, sheet 11 text | Fixed in v2 by naming both text dispositions above for #394. The alleged omission in #394 itself was refuted by its design v3 line 154 and issue lines 65–67. ADR 0004 O26.2 requires the reset checks, and `crates/ironafs-os/src/dump.rs:87–110` establishes the existing three-step behaviour. |
+| Finding | Tags | Disposition |
+|---|---|---|
+| Gemini, minor, appendix parser | `origin: pre-existing`, `kind: missing mechanism` | Confirmed at `crates/xtask/src/fuzz/manifest.rs:245–301` and `crates/xtask/src/os/inventory.rs:757–780,854–886`. An empty cell list passes the separator test, malformed headers can be skipped, duplicate headings can re-enter the section, subheadings can let later rows through, and the target branch drops the reason. Deferred to the named #282 specification item with the controls above. |
+| DeepSeek, minor, source pin | `origin: pre-existing`, `kind: contract` | Fixed in v2. Use the immutable object ID. The comparison with `27b23d19` found no changes in the cited ADRs, testing spec, inventory, registry or manifest reader. The ten implemented rows were 1, 8, 11, 12, 13, 14, 15, 21, 22 and 24. |
+| DeepSeek, minor, consistency evidence | `origin: pre-existing`, `kind: contract` | Fixed in v2. Record both author reuse reports and caller checks, the controller report, the non-author verdict writer and a distinct non-author verifier, their coverage, and the CI gate. |
+| DeepSeek, minor, sheet 11 text | `origin: pre-existing`, `kind: consistency between parts` | Fixed in v2 by naming both text dispositions above for #394. The alleged omission in #394 itself was refuted by its design v3 line 154 and issue lines 65–67. ADR 0004 O26.2 requires the reset checks, and `crates/ironafs-os/src/dump.rs:87–110` establishes the existing three-step behaviour. |
 
 The source checks resolved the seats' uncertainties about the
 archived inputs, the old inventory tests and published Linux
@@ -378,8 +381,8 @@ the full files that state the old rule, including ADRs 0005 and
 | Hits | Disposition |
 |---|---|
 | ADR 0005 status, §6.5 (2477–2499), Working Test paragraphs (652, 733, 781, 804, 841, 936, 983, 1302, 1318, 1630) and Review (3182, 3394–3397) | Status links to the proposed partial supersession. The old list, general rule, existing classifications, amendments including #180, and historical Review keep their scope. |
-| ADR 0005 (902–904, 1573–1575, 1656, 1986) and `sites.json` | Existing descriptor, route and DNS checks and inventory still apply. The two candidates are absent. |
-| ADR 0008 status, Decision (33–42), Review (167–200) and appendix (202–215), and the ADR index | ADR 0008 points forward to the prospective supplement and stays accepted. Its historical scope and ten appendix rows stand. The index records the proposal on 0005 and lists 0010. |
+| ADR 0005 (902–904, 1417–1418, 1573–1576, 1656, 1986) and `sites.json` | Retain the descriptor, route and DNS checks and existing inventory. Sheet 23 still validates owned `revents` and the count under §6.5, with its existing fuzz and stand-in coverage. The two candidates are absent. |
+| ADR 0008 status, Context (13–18), Decision (33–42), Alternatives (106–110), Review (167–200) and appendix (202–215), and the ADR index | ADR 0008 points forward to the prospective supplement and stays accepted. Retain its owned-input fuzzing rule, Firm list and Working classification distinction, historical scope and ten appendix rows. The index records the proposal on 0005 and lists 0010. |
 | `fuzz/decoders.tsv:1–5,26–44`, `docs/specs/testing.md:325–338,1132,1245` and `crates/xtask/src/fuzz/manifest.rs:41–46,245–301,558–648`, its tests and self-test | D9, replay, the active census and the current single-appendix description still apply. #282 supplies the coordinated reference, parser, fixtures and checker changes before the first activation. |
 | `crates/ironafs-os/src/fdpass.rs:37–39` and the OS fixture, harness and replay references in `fuzz/fuzz_targets/` and `crates/ironafs-os/src/{clock,fdpass,peer,space}/` | The existing targets and bounds still apply. The role and capability readers use the success boundary and exact-width differences described above. |
 | `.github/workflows/ci.yml:702`, `.github/workflows/ci-main.yml:681`, the mixed-CI fixture, the binding and stand-in modules in `ironafs-os`, and the OS check and fixtures in `xtask` | These §6.5 references describe Miri substitution and the existing bounded read and census rules. Those rules still apply. |
@@ -404,11 +407,14 @@ the full files that state the old rule, including ADRs 0005 and
 ### Acceptance evidence
 
 **MISSING.** Final-tree review and owner acceptance. Before merge,
-record the pinned base, head and candidate squash tree, the sweep,
-`cargo --locked xtask check-os` and
-`cargo --locked xtask check-fuzz-manifest` with unchanged census, the
-strongest-row class S non-author design, change and security verdicts,
-and any fixes and fresh reads. Record the owner decision, date, merge
+record the pinned base, head and candidate squash tree and the sweep.
+Run `cargo --locked xtask check-os` and
+`cargo --locked xtask check-fuzz-manifest` with unchanged census. Record
+the platform, date, actual output and exit 0 for each run, and rerun
+both checks if the base moves. Record the strongest-row class S
+non-author design, change and security verdicts, fixes and fresh reads
+in this Review section and in the linked `docs/reviews/` record.
+Record the owner decision, date, merge
 commit and reviewed tree equality. At acceptance, change this status
 and the index to accepted with the date and record the dated partial
 supersession of the §6.5 list in ADR 0005 and its index entry.
