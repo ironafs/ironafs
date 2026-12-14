@@ -45,6 +45,13 @@ contributor's agent follows its contributor's own approval, as in section 1
 **Every commit, branch commits included:**
 
 - The staged change is in the scope of the task, and nothing else is staged.
+- Every implementer, human or model, isolates the intended contents and
+  runs `cargo xtask reuse-report --worktree HEAD` before each commit,
+  fixes included. Rerun after edits and retain the merge-base check.
+  Inspect matches and neighbours, trace all callers including unchanged
+  ones, and reuse equivalents or explain departures. The controller checks
+  the command, base, comparisons and expected versus observed behaviour
+  at each caller against the commit (`docs/workflow.md` §3a).
 - Nothing private is in the diff or the message: no paths outside the
   repository, hostnames, cell names, keys, other projects, or anything from
   `CLAUDE.local.md`.
@@ -99,6 +106,13 @@ contributor's agent follows its contributor's own approval, as in section 1
 - Every review seat has its record (in `docs/reviews/` or the ADR's Review
   section). Every credited seat's verdict covers the substantive files at the
   revision being landed.
+- Check the consistency record against the final scoped change. Verify
+  both seats and §2 consistency pass pins, the single verdict list and the
+  second non-author family's check of every label and reason against the
+  pinned code, diff and full report, including rows without hits. Require
+  refreshed coverage after scoped changes and verification of corrected
+  reasons. Missing coverage, an unavailable seat or open findings block
+  finalisation. Follow §2 for embargoed work and the check after disclosure.
 - Confirmed correctness and contract findings are resolved, whatever their
   severity.
 - Every fix round past the second has the owner's permission in the review

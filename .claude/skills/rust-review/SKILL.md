@@ -60,13 +60,15 @@ Cite a rule number in any `#[expect(..., reason)]`.
 
 ## Consistency pass
 
-Run by someone other than the author, on the implementer's diff, before the
-review seats start.
+The controller starts the pass before review. The verdict writer and a
+verifier from a distinct non-author family follow `docs/workflow.md` §2,
+§3 step 5 and §3a. Both use the consistency pass routing row in every
+class. Apply the embargo rule and obtain the extra check after disclosure.
 
 - **Inventory by path.** Read the full diff with
   `cargo xtask reuse-report <base>..<head>` from the merge base to the
-  pull request head. For the author's self-check use
-  `cargo xtask reuse-report --worktree <base>`, including untracked files.
+  pull request head. For the author's whole-change check use
+  `cargo xtask reuse-report --worktree <merge-base>`, including untracked files.
   Reconcile the report with every path in scope (`docs/workflow.md` §3a).
   Include removed, moved and re-declared items. Compare inline logic,
   workflow steps, configuration entries and every manual row by hand.
@@ -95,6 +97,13 @@ review seats start.
   type and named closure in the form in `docs/reviews/README.md`. Name the
   candidates inspected and account for the manual comparisons. Look beyond
   the list where needed, even when no candidate reached the floor.
+  CI refuses `[new]` for a top score of 100 or more without exemptions.
+- **Verify** each label and reason against the pinned diff, code and full
+  report, even with no hits. Check actual use, the extension, sites
+  compared, necessity of a departure or the reuse target and disposition
+  of a finding, as applicable. A copy labelled `[reuses]` fails. Record
+  both seats' coverage against one list. Regenerate after scoped changes
+  and check the final set including revised reasons before finalisation.
 
 ## Async code additionally
 
@@ -113,6 +122,15 @@ review seats start.
     invariant it upholds.
 
 ## Before commit
+
+Before each commit, fixes included, isolate the intended contents. Run
+`cargo xtask reuse-report --worktree HEAD` and rerun after edits. Inspect
+strong matches and neighbours. Low or absent scores can hide partial
+copies. Trace each caller, including unchanged callers and calls through
+aliases or indirection. Report the command, base, comparisons and expected
+and observed behaviour at each caller for the controller to check against
+the commit. Reuse equivalents or explain departures in the handoff and PR.
+Retain the whole-change check above.
 
 20. `cargo fmt`, `cargo clippy --all-targets` (with `--target` for every OS
     when code behind an OS `cfg` is touched; `docs/workflow.md` §3b) with no warnings, `cargo doc` without warnings,

@@ -159,14 +159,25 @@ and for implementer and fix-round briefs. A seat's brief then gives:
 2. **Context:** the one-line repository description, decisions that are fixed
    and must not be argued, and what is already known.
 3. **The consistency pass** (`docs/workflow.md` §3a), named in the step 5
-   seat's brief whenever any file is in scope. Inline the full output of
-   `cargo xtask reuse-report <merge-base>..<head>`. Ask the seat to check
+   briefs whenever any file is in scope. Apply §2's embargo rule and step
+   5's exclusions. Use §2's consistency pass row for both seats in every
+   class. Inline the full output of
+   `cargo xtask reuse-report <merge-base>..<head>` in both briefs.
+   Ask the verdict writer to check
    the inventory against the diff and make the comparisons in `rust-review`.
    Ask for a `## Consistency pass` section with `Commit: <full head SHA>`
    and one `- [label] <identity> | <text>` line for each added or changed
    definition. Copy the three tab-separated identity fields. Use `reuses`,
    `extends`, `new`, `departure` or `finding` as in `docs/reviews/README.md`.
-   Ask which candidates the seat inspected and what it compared by hand.
+   CI refuses `[new]` for every top score of 100 or more. Ask which
+   candidates the writer inspected and what it compared by hand.
+   Give a second non-author family, distinct from the writer, the list,
+   pinned diff, code and candidates. Ask it to check every label and
+   reason, including rows without hits. Require actual reuse for
+   `[reuses]`, the item extended for `[extends]`, compared sites for
+   `[new]`, necessity and difference for `[departure]`, and a reuse
+   target and disposition for `[finding]`. A relabelled copy fails.
+   Obtain this check before finalisation, after disclosure under embargo.
    For prose that changes a contract, design or review rule, the brief
    names what it governs
    (decisions, specs, skills, code and tests) and asks for the check
@@ -199,7 +210,12 @@ and for implementer and fix-round briefs. A seat's brief then gives:
 lines, names the findings to fix, quoted as the seat wrote them, and says:
 "Fix only what each finding names. Add no new mechanism; a needed
 mechanism becomes a specification item or a change of its own, and is
-reported, not written."
+reported, not written." Require the implementer to isolate each fix commit,
+run `cargo xtask reuse-report --worktree HEAD` before committing and rerun
+after edits. Retain the whole-change check against the merge base. Inspect
+matches and neighbours and reuse equivalents or justify departures. Ask
+for the command, base, comparisons and expected versus observed behaviour
+at each caller, including unchanged callers. Check these against the commit.
 
 **An issue brief before it is filed or dispatched** gets one non-author
 review and one focused pass by a second non-author family on the same
@@ -276,6 +292,12 @@ a pass:
   `docs/reviews/YYYY-MM-DD-<slug>.md`. Give the seat, served model, effort,
   verdict (and a GPT seat's route: codex CLI or API), and each finding with its disposition. Redact paths outside the
   repository, hostnames, cell names and keys. Also:
+  - record both consistency seats and their pins, identities covered by
+    reference to the single verdict list, inspected candidates, floor,
+    cap, cut counts, manual results, findings and corrections. Regenerate
+    after scoped changes and verify the final set including revised
+    reasons. Missing coverage, an unavailable seat or any open finding
+    blocks finalisation.
   - tag each finding `origin:` (pre-existing, or introduced by fix round
     N) and `kind:` (correctness, contract, consistency between parts,
     missing mechanism, or other);

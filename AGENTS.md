@@ -81,9 +81,20 @@ Spec first: a new phase starts with an ADR or spec, not code.
   fileservers. Tests may use them (`clippy.toml`).
 - **`unsafe`** is forbidden workspace-wide. A crate that needs it (FSKit, SSPI or
   other OS bindings) gets an ADR first, then named `// SAFETY:` sites.
-- **Reuse and neighbours.** New code reuses what exists and reads like the code
-  around it (`docs/workflow.md` §3a). Name any deliberate departure, with its
-  reason.
+- **Reuse and neighbours.** Reuse what exists and match the code around
+  it. Before each commit, fixes included, every implementer (human or
+  model) isolates the change and runs
+  `cargo xtask reuse-report --worktree HEAD`. Rerun after edits and check
+  the whole change against the merge base too. Inspect matches and
+  neighbours even with low or absent scores. Reuse equivalents or explain
+  departures in the handoff and PR. Report the command, base, comparisons
+  and expected and observed behaviour at every caller, including unchanged
+  callers. The controller checks this against each commit. CI refuses
+  `[new]` at a top score of 100 or more. Before finalising the record, the
+  controller has a second non-author family check every label and reason
+  against the pinned diff, code and full candidate report, including rows
+  without hits. Follow `docs/workflow.md` §2, §3 step 5 and §3a for both
+  seats, manual comparisons and the embargo rule.
 - **Dependencies.** Our own code first (coding standards rule 21). A crate
   only for mainstream cryptography or the operating system's own interfaces,
   plus one planned test-only exception (the fuzzing engine's binding), and

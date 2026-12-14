@@ -37,6 +37,21 @@ Security problems go to [SECURITY.md](SECURITY.md), not to public issues.
   certifies the [Developer Certificate of Origin 1.1](https://developercertificate.org/)
   for your change. The owner's sign-off is added after yours at merge.
 
+## Before each commit
+
+Isolate the intended change and run `cargo xtask reuse-report --worktree HEAD`,
+including for fixes. Rerun after edits. Check the full change against the
+merge base too. Inspect matches and neighbours, trace callers even in
+unchanged files, and give the command, base, comparisons and expected and
+observed behaviour at each caller. Reuse equivalents or explain departures
+in your handoff and pull request. A low score can miss a partial copy.
+
+The controller checks this evidence against each commit. CI refuses
+`[new]` at a top score of 100 or more. A second non-author family checks
+every label and reason against the pinned code, diff and full report before
+the record is final. See [the workflow](docs/workflow.md#3a-reuse-and-consistency)
+for the two seats and the embargo rule.
+
 ## Before you open a pull request
 
 `rustup` installs the pinned toolchain and targets from

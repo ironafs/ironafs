@@ -211,11 +211,11 @@ from `cargo xtask reuse-report <merge-base>..<commit>`. Keep both tabs in
 `path:line owner name<TAB>kind<TAB>start..end`. Write one list item on
 one line, with one of these labels and text after ` | `.
 
-- `[reuses]` names the item reused.
+- `[reuses]` names the item reused and where it is used.
 - `[extends]` names the item extended.
 - `[new]` names the sites compared when no equivalent was found.
 - `[departure]` names the difference and gives the reason.
-- `[finding]` names the item to reuse or extend.
+- `[finding]` names the item to reuse or extend and gives the disposition.
 
 Cover functions, constants, statics, types and named closures, even
 when there are no candidates. You may split the pass across records.
@@ -224,7 +224,24 @@ the pull request adds or modifies. CI refuses missing, duplicate or
 unrelated verdicts. With no added or changed definitions CI requires
 no record.
 
-State which candidates the seat inspected. Give the report's floor and
+CI refuses `[new]` when that identity's highest score is **100 or more**.
+Name and types alone reach 80. An equal name and initializer reach 100.
+The threshold includes tests, doubles, simulators, fuzz targets and
+sibling trait methods. Use `[departure]` to explain why separate
+implementations are necessary. Below 100 or without hits, `[new]` still
+needs a comparison. A low score can hide a partial copy.
+
+Name the verdict writer and the verifier from a second non-author family.
+Give both consistency pass pins from workflow §2. Refer to the single
+list above for the identities each covered. The verifier checks each
+label and reason against the pinned diff, code and full candidate report,
+including rows without hits. A relabelled copy fails the actual-use check.
+Record findings and corrections. Regenerate after scoped changes and
+verify the final set including revised reasons. Missing coverage, an
+unavailable seat or an open finding blocks finalisation. Apply §3 step 5's
+exclusions and §2's embargo rule.
+
+State which candidates each seat inspected. Give the report's floor and
 cap and note any cut count by item. Account for the manual comparisons
 in [§3a](../workflow.md#3a-reuse-and-consistency), including the sites
 compared and the result. Use ordinary prose for manual, moved, removed,
