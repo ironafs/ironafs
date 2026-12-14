@@ -398,6 +398,20 @@ pub(crate) fn fresh_dir(target_dir: &Path, check: &str) -> Result<PathBuf, Error
     Ok(dir)
 }
 
+/// Runs a check with a fresh fixture path and removes it after the check returns.
+/// # Errors
+/// Returns a preparation or cleanup error in preference to the check's result.
+pub(crate) fn with_fresh_dir<T>(
+    target_dir: &Path,
+    check: &str,
+    run: impl FnOnce(&Path) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let dir = fresh_dir(target_dir, check)?;
+    let result = run(&dir);
+    remove_dir(&dir)?;
+    result
+}
+
 /// A fresh, empty directory for one unit test, named by `test` and private
 /// to this process: where [`fresh_dir`] puts it under the directory Cargo
 /// built the running test executable into.

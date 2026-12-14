@@ -7,7 +7,125 @@ use std::fs;
 
 use std::path::Path;
 
-use super::{Fixture, build_dir_of, remove_dir, test_dir};
+use super::{Fixture, build_dir_of, remove_dir, test_dir, with_fresh_dir, write_file};
+use crate::Error;
+
+const FIXTURE_CHECK: &str = "check-fixture";
+
+#[test]
+fn fresh_fixture_cleans_up_before_and_after_the_callback() {
+    const CASE: &str = "a planted case";
+    let root = test_dir("fresh-fixture-results").unwrap();
+    let expected = root
+        .join("xtask-self-test")
+        .join(format!("{FIXTURE_CHECK}-{}", std::process::id()));
+
+    for fails in [false, true] {
+        write_file(&expected.join("stale/marker"), "old content").unwrap();
+        let mut calls = 0;
+        let result = with_fresh_dir(&root, FIXTURE_CHECK, |dir| -> Result<usize, Error> {
+            calls += 1;
+            assert_eq!(dir, expected);
+            assert!(!dir.try_exists().unwrap());
+            let marker = dir.join("current/marker");
+            write_file(&marker, "new content").unwrap();
+            assert_eq!(fs::read_to_string(marker).unwrap(), "new content");
+            if fails {
+                Err(Error::self_test(
+                    FIXTURE_CHECK,
+                    CASE,
+                    vec!["distinct finding".to_owned()],
+                ))
+            } else {
+                Ok(7)
+            }
+        });
+        assert_eq!(calls, 1);
+        assert!(
+            !expected.try_exists().unwrap(),
+            "fixture left behind after callback"
+        );
+        if fails {
+            let Error::SelfTest { check, case, found } = result.unwrap_err() else {
+                panic!("expected a self-test error");
+            };
+            assert_eq!(check, FIXTURE_CHECK);
+            assert_eq!(case, CASE);
+            assert_eq!(found, ["distinct finding"]);
+        } else {
+            assert_eq!(result.unwrap(), 7);
+        }
+    }
+
+    let empty = with_fresh_dir(&root, FIXTURE_CHECK, |dir| -> Result<usize, Error> {
+        assert_eq!(dir, expected);
+        assert!(!dir.try_exists().unwrap());
+        Ok(7)
+    });
+    assert_eq!(empty.unwrap(), 7);
+    assert!(!expected.try_exists().unwrap());
+    remove_dir(&root).unwrap();
+}
+
+#[test]
+fn fresh_fixture_removal_errors_take_precedence() {
+    let root = test_dir("fresh-fixture-removal").unwrap();
+    let control = root.join("control");
+    write_file(&control, "control file").unwrap();
+    let kind = fs::remove_dir_all(&control).unwrap_err().kind();
+    assert_ne!(kind, std::io::ErrorKind::NotFound);
+
+    let expected = root
+        .join("xtask-self-test")
+        .join(format!("{FIXTURE_CHECK}-{}", std::process::id()));
+    let assert_removal_error = |result: Result<usize, Error>| {
+        let Error::PathIo {
+            operation,
+            path,
+            source,
+        } = result.unwrap_err()
+        else {
+            panic!("expected a removal error");
+        };
+        assert_eq!(operation, "remove fixture directory");
+        assert_eq!(path, expected);
+        assert_eq!(source.kind(), kind);
+        assert!(path.try_exists().unwrap());
+    };
+
+    write_file(&expected, "blocks preparation").unwrap();
+    let mut calls = 0;
+    let result = with_fresh_dir(&root, FIXTURE_CHECK, |_| -> Result<usize, Error> {
+        calls += 1;
+        Ok(7)
+    });
+    assert_eq!(calls, 0);
+    assert_removal_error(result);
+    fs::remove_file(&expected).unwrap();
+
+    for fails in [false, true] {
+        let mut calls = 0;
+        let result = with_fresh_dir(&root, FIXTURE_CHECK, |dir| -> Result<usize, Error> {
+            calls += 1;
+            assert_eq!(dir, expected);
+            assert!(!dir.try_exists().unwrap());
+            write_file(dir, "blocks cleanup").unwrap();
+            if fails {
+                Err(Error::self_test(
+                    FIXTURE_CHECK,
+                    "a planted case",
+                    vec!["distinct finding".to_owned()],
+                ))
+            } else {
+                Ok(7)
+            }
+        });
+        assert_eq!(calls, 1);
+        assert_removal_error(result);
+        fs::remove_file(&expected).unwrap();
+    }
+    remove_dir(&root).unwrap();
+}
 
 #[test]
 fn fixture_writes_manifests_dependencies_and_files() {

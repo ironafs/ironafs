@@ -1973,10 +1973,7 @@ fn as_planted(case: &Case, found: &[Violation]) -> bool {
 ///
 /// Returns the first case that did not end as planted.
 pub(super) fn run(target_dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    let dir = fixture::fresh_dir(target_dir, CHECK)?;
-    let result = run_in(&dir, output);
-    fixture::remove_dir(&dir)?;
-    result
+    fixture::with_fresh_dir(target_dir, CHECK, |dir| run_in(dir, output))
 }
 
 /// Writes one line of the self-test's report.

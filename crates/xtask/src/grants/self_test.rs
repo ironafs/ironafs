@@ -293,10 +293,7 @@ fn allowed_file() -> String {
 ///
 /// Returns the first case that did not end as planted.
 pub(super) fn run(target_dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    let dir = fixture::fresh_dir(target_dir, CHECK)?;
-    let result = run_in(&dir, output);
-    fixture::remove_dir(&dir)?;
-    result
+    fixture::with_fresh_dir(target_dir, CHECK, |dir| run_in(dir, output))
 }
 
 fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {

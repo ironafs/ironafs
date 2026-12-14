@@ -42,7 +42,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::scan::Problem;
 use crate::rust_source::{
-    Token, TokenKind, angle_closing, closing, ends_arrow, ident, opening, punct,
+    Token, TokenKind, angle_closing, closing, ends_arrow, ident, line, opening, punct,
 };
 
 #[cfg(test)]
@@ -470,10 +470,6 @@ pub(crate) fn items(tokens: &[Token], from: usize, to: usize) -> Parsed {
         }
     }
     parsed
-}
-
-fn line(tokens: &[Token], at: usize) -> usize {
-    tokens.get(at).map_or(0, |token| token.line)
 }
 
 /// Past what could not be read: its next `;` or `{..}` group at depth zero.

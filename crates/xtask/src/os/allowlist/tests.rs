@@ -69,6 +69,23 @@ fn guard_refuses_a_root_with_no_allowlist_or_an_unknown_predicate() {
 }
 
 #[test]
+fn guard_reports_the_nested_predicate_line() {
+    for (source, error) in [
+        (
+            "#[cfg(not(all(\n\n    one_of(unix)\n)))]\ncompile_error!(\"no\");\n",
+            "line 3: `one_of(...)` is not all, any or not",
+        ),
+        (
+            "#[cfg(not(all(\n    unix,\n\n    target_os =\n)))]\ncompile_error!(\"no\");\n",
+            "line 4: `target_os =` without a string",
+        ),
+    ] {
+        let tokens = tokens_with_strings(source).unwrap();
+        assert_eq!(guard(&tokens).unwrap_err(), error);
+    }
+}
+
+#[test]
 fn parse_cfg_reads_names_and_key_value_pairs() {
     let found = cfg("unix\ntarget_os=\"linux\"\ntarget_feature=\"sse\"\ntarget_feature=\"sse2\"\n");
     assert!(found.contains(&("unix".to_owned(), None)));
