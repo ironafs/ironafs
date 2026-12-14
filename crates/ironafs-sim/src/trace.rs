@@ -28,7 +28,7 @@ mod tests;
 /// The first line of every trace: the trace format's version. A change to
 /// what a trace says, or how, moves it, and the golden fixtures are
 /// regenerated in the same commit.
-pub const VERSION_LINE: &str = "ironafs-sim trace 2";
+pub const VERSION_LINE: &str = "ironafs-sim trace 3";
 
 /// The byte limit for golden fixtures and replay input (specification,
 /// 5.6, point 11, and section 13, Q15).
@@ -80,18 +80,27 @@ impl fmt::Display for TaskId {
 /// The kinds of world event, in the enabled list's order (5.6, point 5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EventKind {
-    /// A server model answers or drops a call.
+    /// A server model answers, drops or holds a call.
     Delivery,
+    /// An attempt of a world call reaching its endpoint, or lost.
+    Arrive,
+    /// An acceptor's answer reaching the world.
+    Answer,
+    /// A world call's timeout.
+    Expire,
 }
 
 impl EventKind {
-    const ALL: [Self; 1] = [Self::Delivery];
+    const ALL: [Self; 4] = [Self::Delivery, Self::Arrive, Self::Answer, Self::Expire];
 
     /// The kind's name in a trace.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Delivery => "delivery",
+            Self::Arrive => "arrive",
+            Self::Answer => "answer",
+            Self::Expire => "expire",
         }
     }
 

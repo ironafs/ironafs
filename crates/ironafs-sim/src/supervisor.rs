@@ -19,11 +19,12 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use crate::child::Exit;
+use crate::scenario::lock;
 
 #[cfg(test)]
 mod tests;
@@ -117,9 +118,7 @@ fn supervise(
                     let Some(bytes) = chunk.get(..read).filter(|bytes| !bytes.is_empty()) else {
                         break;
                     };
-                    sink.lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .extend_from_slice(bytes);
+                    lock(&sink).extend_from_slice(bytes);
                 }
             }
             Ok(())
@@ -148,7 +147,7 @@ fn supervise(
     let _ = reader.join();
     let _ = writer.join();
     let report = reporter.join().unwrap_or_default();
-    let trace = std::mem::take(&mut *trace.lock().unwrap_or_else(PoisonError::into_inner));
+    let trace = std::mem::take(&mut *lock(&trace));
     let ended = match finished {
         Err(_) => Ended::OverLimit,
         Ok(Err(error)) => Ended::TraceReadError(error.kind()),

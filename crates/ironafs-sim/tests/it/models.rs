@@ -13,36 +13,22 @@ use ironafs_sim::model::cell::{Cell, serve_in};
 use ironafs_sim::model::codes::{
     SERVER_RESTARTING, UNKNOWN_PROCEDURE, VL_NO_ENTRY, VOLUME_BUSY, VOLUME_MOVED,
 };
-use ironafs_sim::model::envelope::{decode_answer, encode_request};
-use ironafs_sim::model::fs::{BulkFault, FileServer, FileSpec};
+use ironafs_sim::model::fs::{BulkFault, FileServer};
 use ironafs_sim::model::types::{
-    Addr, Answer, Busy, ClientId, ContextId, Fid, FileKind, ProcName, Procedure, Release, Request,
-    Results, Service, Site, SiteServer, Status, VlEntry, VolumeId, VolumeIds, VolumeKind,
+    Addr, Answer, Busy, ClientId, Fid, FileKind, ProcName, Procedure, Release, Results, Service,
+    Site, SiteServer, Status, VlEntry, VolumeId, VolumeIds, VolumeKind,
 };
-use ironafs_sim::scenario::{boot_deadline, pause};
-use ironafs_sim::sched::{Config, TaskCx, run};
-use ironafs_sim::trace::terminal;
+use ironafs_sim::scenario::pause;
+use ironafs_sim::sched::{Config, Outcome, TaskCx, run};
 use ironafs_time::Waited;
 
-const VL: Addr = Addr([10, 0, 0, 1]);
-const FS1: Addr = Addr([10, 0, 0, 2]);
-const FS2: Addr = Addr([10, 0, 0, 3]);
-const GIB2: u64 = 1 << 31;
-const GIB4: u64 = 1 << 32;
-const ME: ClientId = ClientId(0);
-const PEER: ClientId = ClientId(1);
+use crate::support::{
+    self, FS1, FS2, GIB2, GIB4, ME, PEER, Shared, VL, big, file_server, lookup, model_call, small,
+    status_call,
+};
 
-type Shared = Arc<Mutex<Cell>>;
 type Log = Arc<Mutex<Vec<Result<Answer, Waited>>>>;
 type Script = fn(&TaskCx, &Shared, &Log);
-
-fn small() -> Fid {
-    Fid::new(100, 2, 1)
-}
-
-fn big() -> Fid {
-    Fid::new(100, 4, 1)
-}
 
 /// One VL server; volume `user.a` (100) on FS1 with a 10-byte file and
 /// one of 4 GiB + 100 bytes; FS2 with no volume.
@@ -63,11 +49,7 @@ fn cell() -> Cell {
             release: Release::Released,
         }],
     });
-    let mut one = FileServer::new(FS1);
-    one.add_volume(VolumeId(100), b"user.a");
-    assert!(one.add_file(small(), FileSpec::file(10)));
-    assert!(one.add_file(big(), FileSpec::file(GIB4 + 100)));
-    cell.add_file_server(one);
+    cell.add_file_server(file_server(GIB4 + 100));
     cell.add_file_server(FileServer::new(FS2));
     cell
 }
@@ -82,18 +64,7 @@ fn ask(
     client: ClientId,
     procedure: Procedure,
 ) -> Result<Answer, Waited> {
-    cx.op("ask", procedure.name().name(), None);
-    let request = encode_request(&Request {
-        to,
-        service,
-        client,
-        context: ContextId(1),
-        procedure,
-    });
-    let deadline = boot_deadline(cx, Duration::from_secs(1)).unwrap();
-    let answer = cx
-        .call(&request, deadline)
-        .map(|reply| decode_answer(&reply).unwrap());
+    let answer = model_call(cx, to, service, client, procedure, Duration::from_secs(1));
     log.lock().unwrap().push(answer.clone());
     answer
 }
@@ -106,12 +77,6 @@ fn vl(cx: &TaskCx, log: &Log, procedure: Procedure) -> Result<Answer, Waited> {
     ask(cx, log, VL, Service::Vl, ME, procedure)
 }
 
-fn lookup() -> Procedure {
-    Procedure::VlGetEntryByName {
-        name: b"user.a".to_vec(),
-    }
-}
-
 fn fetch64(fid: Fid, offset: u64, length: u64) -> Procedure {
     Procedure::FsFetchData64 {
         fid,
@@ -120,10 +85,8 @@ fn fetch64(fid: Fid, offset: u64, length: u64) -> Procedure {
     }
 }
 
-/// Runs `tasks` against a fresh `cell()` at `seed`; returns the trace,
-/// each task's log, and the cell as the run left it.
-#[track_caller]
-fn simulate(name: &'static str, seed: u64, tasks: &[Script]) -> (String, Vec<Log>, Cell) {
+/// Runs `tasks` against a fresh cell and keeps the final cell and each task's log.
+fn simulate(name: &'static str, seed: u64, tasks: &[Script]) -> (Outcome, (Vec<Log>, Cell)) {
     let shared: Shared = Arc::new(Mutex::new(cell()));
     let logs: Vec<Log> = tasks.iter().map(|_| Log::default()).collect();
     let outcome = run(&Config::new(name, seed), None, None, |setup| {
@@ -133,28 +96,19 @@ fn simulate(name: &'static str, seed: u64, tasks: &[Script]) -> (String, Vec<Log
             setup.task("client", move |cx: &TaskCx| script(cx, &cell, &log));
         }
     });
-    assert_eq!(outcome.failure, None, "{}", outcome.trace);
-    assert_eq!(terminal(&outcome.trace), Some("end ok"));
     let cell = shared.lock().unwrap().clone();
-    (outcome.trace, logs, cell)
+    (outcome, (logs, cell))
 }
 
-/// Runs the scenario twice per seed and checks the traces are
-/// byte-identical; returns the first run's logs and cell for seed 1.
+/// Checks that each seed produced a reply and returns the first run's logs and cell.
 #[track_caller]
 fn deterministic(name: &'static str, tasks: &[Script]) -> (Vec<Vec<Result<Answer, Waited>>>, Cell) {
-    let mut first = None;
-    for seed in 1..=3 {
-        let (trace, logs, cell) = simulate(name, seed, tasks);
-        let (again, _, _) = simulate(name, seed, tasks);
-        assert_eq!(trace, again, "seed {seed}");
-        assert!(trace.contains(" world reply c0 "), "seed {seed}");
-        if first.is_none() {
-            let logs = logs.iter().map(|log| log.lock().unwrap().clone()).collect();
-            first = Some((logs, cell));
-        }
-    }
-    first.unwrap()
+    let (_, (logs, cell)) = support::deterministic(
+        |seed| simulate(name, seed, tasks),
+        |seed, trace| assert!(trace.contains(" world reply c0 "), "seed {seed}"),
+    );
+    let logs = logs.iter().map(|log| log.lock().unwrap().clone()).collect();
+    (logs, cell)
 }
 
 #[track_caller]
@@ -206,19 +160,19 @@ fn vl_lookups_follow_a_move_and_an_offline_server_drops_its_calls() {
                     kind: VolumeKind::ReadWrite,
                 },
             );
-            fs(cx, log, FS1, Procedure::FsFetchStatus { fid: small() }).unwrap();
+            fs(cx, log, FS1, status_call()).unwrap();
             cx.op("move", "user.a", None);
             assert!(
                 cell.lock()
                     .unwrap()
                     .move_volume(b"user.a", VolumeId(100), FS2)
             );
-            let _ = fs(cx, log, FS1, Procedure::FsFetchStatus { fid: small() });
+            let _ = fs(cx, log, FS1, status_call());
             let _ = vl(cx, log, lookup());
-            let _ = fs(cx, log, FS2, Procedure::FsFetchStatus { fid: small() });
+            let _ = fs(cx, log, FS2, status_call());
             cx.op("down", "fs2", None);
             cell.lock().unwrap().set_down(FS2, true);
-            let _ = fs(cx, log, FS2, Procedure::FsFetchStatus { fid: small() });
+            let _ = fs(cx, log, FS2, status_call());
             cell.lock().unwrap().set_down(VL, true);
             let _ = vl(cx, log, lookup());
             cell.lock().unwrap().set_down(VL, false);
@@ -248,7 +202,7 @@ fn fs_serves_status_data_and_a_refused_inline_bulk_leaves_bulk_status() {
     let (logs, _) = deterministic(
         "models-fs",
         &[|cx, cell, log| {
-            fs(cx, log, FS1, Procedure::FsFetchStatus { fid: small() }).unwrap();
+            fs(cx, log, FS1, status_call()).unwrap();
             fs(cx, log, FS1, fetch64(small(), 0, 64)).unwrap();
             let fids = vec![small(), big()];
             fs(
@@ -376,7 +330,7 @@ fn a_busy_server_answers_busy_then_serves() {
                 });
             }
             for _ in 0..2 {
-                fs(cx, log, FS1, Procedure::FsFetchStatus { fid: small() }).unwrap();
+                fs(cx, log, FS1, status_call()).unwrap();
                 vl(cx, log, lookup()).unwrap();
             }
         }],

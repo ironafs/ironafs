@@ -6,6 +6,7 @@
 
 use super::VlDb;
 use crate::model::codes::{SERVER_RESTARTING, UNKNOWN_PROCEDURE, VL_NO_ENTRY};
+use crate::model::fixtures::lookup;
 use crate::model::types::{
     Addr, Answer, Busy, Fid, ProcName, Procedure, Release, Results, ServerUuid, Site, SiteServer,
     VlEntry, VolumeId, VolumeIds, VolumeKind,
@@ -44,9 +45,7 @@ fn db() -> VlDb {
 
 #[test]
 fn lookup_by_name_returns_the_entry() {
-    let answer = db().serve(&Procedure::VlGetEntryByName {
-        name: b"user.a".to_vec(),
-    });
+    let answer = db().serve(&lookup());
     assert_eq!(answer, Answer::Result(Results::VlEntry(entry())));
 }
 
@@ -104,9 +103,7 @@ fn a_move_is_seen_by_the_next_lookup() {
     let mut db = db();
     assert!(db.set_sites(b"user.a", vec![site(7, VolumeKind::ReadWrite)]));
     assert!(!db.set_sites(b"user.b", Vec::new()));
-    let Answer::Result(Results::VlEntry(moved)) = db.serve(&Procedure::VlGetEntryByName {
-        name: b"user.a".to_vec(),
-    }) else {
+    let Answer::Result(Results::VlEntry(moved)) = db.serve(&lookup()) else {
         panic!("no entry");
     };
     assert_eq!(moved.sites, vec![site(7, VolumeKind::ReadWrite)]);
@@ -116,12 +113,7 @@ fn a_move_is_seen_by_the_next_lookup() {
 fn refused_and_file_service_procedures_are_unknown() {
     let mut db = db();
     db.refuse(ProcName::VlGetEntryByName);
-    assert_eq!(
-        db.serve(&Procedure::VlGetEntryByName {
-            name: b"user.a".to_vec(),
-        }),
-        Answer::Abort(UNKNOWN_PROCEDURE)
-    );
+    assert_eq!(db.serve(&lookup()), Answer::Abort(UNKNOWN_PROCEDURE));
     // The refusal is of that procedure only.
     assert_eq!(
         db.serve(&Procedure::VlGetEntryById {
@@ -145,9 +137,7 @@ fn a_zero_call_busy_spell_leaves_the_first_lookup_unaffected() {
         code: SERVER_RESTARTING,
         calls: 0,
     });
-    let lookup = Procedure::VlGetEntryByName {
-        name: b"user.a".to_vec(),
-    };
+    let lookup = lookup();
     assert_eq!(db.serve(&lookup), Answer::Result(Results::VlEntry(entry())));
     assert_eq!(db.busy, None);
 }
@@ -159,9 +149,7 @@ fn a_busy_spell_answers_its_calls_then_ends() {
         code: SERVER_RESTARTING,
         calls: 2,
     });
-    let lookup = Procedure::VlGetEntryByName {
-        name: b"user.a".to_vec(),
-    };
+    let lookup = lookup();
     assert_eq!(db.serve(&lookup), Answer::Abort(SERVER_RESTARTING));
     assert_eq!(db.serve(&lookup), Answer::Abort(SERVER_RESTARTING));
     assert_eq!(db.serve(&lookup), Answer::Result(Results::VlEntry(entry())));

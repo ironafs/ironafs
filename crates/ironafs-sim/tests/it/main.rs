@@ -6,6 +6,7 @@
 //! Integration tests for `ironafs-sim`. The model scripts run in process.
 //! Golden traces, replay and witnesses use supervised children.
 
+mod callbacks;
 mod golden;
 mod models;
 mod replay;

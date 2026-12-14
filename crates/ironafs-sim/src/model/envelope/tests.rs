@@ -5,6 +5,8 @@
 //! truncation and any trailing byte.
 
 use super::{EnvelopeError, decode_answer, decode_request, encode_answer, encode_request};
+use crate::model::callback::{CbProc, Reset};
+use crate::model::fixtures::{ABSENT, FS1, ME, PEER, VL};
 use crate::model::types::{
     Addr, Answer, ClientId, ContextId, Fid, FileKind, Procedure, Promise, Release, Request,
     Results, ServerUuid, Service, Site, SiteServer, Status, VlEntry, VolSync, VolumeId, VolumeIds,
@@ -47,6 +49,23 @@ fn requests() -> Vec<Request> {
             offset: 3,
             bytes: vec![1, 2, 3],
         },
+        Procedure::SimDeliverBreaks,
+        Procedure::SimReset {
+            client: ClientId(4),
+        },
+        Procedure::SimProbe {
+            client: ClientId(5),
+        },
+        Procedure::SimForge {
+            from: ABSENT,
+            to: ME,
+            procedure: CbProc::CallBack { fids: vec![fid] },
+        },
+        Procedure::SimForge {
+            from: FS1,
+            to: ME,
+            procedure: CbProc::InitState(Reset::Three),
+        },
     ];
     procedures
         .into_iter()
@@ -54,7 +73,7 @@ fn requests() -> Vec<Request> {
         .map(|(index, procedure)| Request {
             to: Addr([10, 0, 0, u8::try_from(index).unwrap()]),
             service: if index < 3 { Service::Vl } else { Service::Fs },
-            client: ClientId(1),
+            client: PEER,
             context: ContextId(u32::MAX),
             procedure,
         })
@@ -95,7 +114,7 @@ fn answers() -> Vec<Answer> {
             },
             sites: vec![
                 Site {
-                    server: SiteServer::Addr(Addr([10, 0, 0, 1])),
+                    server: SiteServer::Addr(VL),
                     partition: 0,
                     holds: VolumeKind::ReadWrite,
                     release: Release::Released,
@@ -140,6 +159,7 @@ fn answers() -> Vec<Answer> {
             motd: b"hi".to_vec(),
         })),
         Answer::Result(Results::Wrote { data_version: 2 }),
+        Answer::Result(Results::Started { pushes: 3 }),
     ]
 }
 
