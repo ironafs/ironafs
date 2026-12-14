@@ -269,13 +269,25 @@ The verdict was PASS with no new findings (uncalibrated on IronAFS).
 
 ### Fix round 5
 
-On 2026-12-14 the owner approved one record-only round for #403 to
-address F1 and F2. Scoped verification of fix round 5 is pending.
+The controller checked the updated note before fix round 5. Blockers
+and majors had stayed at zero since round 3. Fix round 4 introduced F1
+and F2, both record-only. The controller requested one record-only
+round for F1 and F2 and recommended it over landing with the wrong
+credit or editing without verification. The owner approved that round
+for #403 on 2026-12-14 at 12:03 PST.
+
+On 2026-12-14 `glm:glm-5.4` at max returned PASS (uncalibrated on
+IronAFS) in scoped verification of fix round 5. The seat confirmed F1
+and F2 were fixed and reported one new minor, F3.
 
 | Finding | Tags | Disposition and evidence |
 |---|---|---|
 | F1, minor. The fix round 4 disclosure gave the wrong served model ID. | `origin: introduced by fix round 4`, `kind: other` | Corrected the disclosure to `codex:gpt-6.2-sol`, which the session header and all 24 rollout model entries identify as the served model. |
 | F2, minor. The fix round 4 verification status still said pending. | `origin: introduced by fix round 4`, `kind: consistency between parts` | Recorded the scoped PASS on N1 and N2 with no new findings in the fix round 4 note above. |
+| F3, minor, `glm:glm-5.4` at max. “The round 5 permission note records only the owner's answer ... It omits the controller's request, its recommendation, and the controller's check of the updated note before that round, which docs/reviews/README.md:176-179 and docs/workflow.md:501-503 require”. | `origin: introduced by fix round 5`, `kind: consistency between parts` | Fixed in this record-only edit under the stop rule. The updated note above records the controller's check, request and recommendation and the owner's dated approval. |
+
+Under the stop rule, the count stopped after fix round 5 with only
+minor findings, and this record-only edit fixes F3.
 
 ## Consistency pass
 
