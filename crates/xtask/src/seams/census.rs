@@ -14,10 +14,10 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::{CHECK, SEAMS, attribute_end, is_punct, item_end, keyword, line};
+use super::{CHECK, SEAMS, attribute_end, is_punct, item_end, keyword};
 use crate::Error;
 use crate::metadata::{self, Member, Target, Workspace};
-use crate::rust_source::{self, Token, TokenKind, angle_closing, closing, ident, punct};
+use crate::rust_source::{self, Token, TokenKind, angle_closing, closing, ident, line, punct};
 
 #[derive(Clone, Copy)]
 struct Root<'a> {

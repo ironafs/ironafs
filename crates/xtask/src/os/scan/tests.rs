@@ -190,7 +190,18 @@ fn scan_records_a_site_with_no_name_and_refuses_two_names() {
         "    #[expect(unsafe_code, reason = \"linux-clock\")]\n    // SAFETY",
         "    #[expect(unsafe_code, reason = \"linux-clock\")]\n    #[expect(unsafe_code, reason = \"linux-random\")]\n    // SAFETY",
     );
-    assert_eq!(problems(&twice), [TWO_NAMES]);
+    let twice = read(&twice, false);
+    assert_eq!(
+        twice.sites.iter().map(|site| site.line).collect::<Vec<_>>(),
+        [7, 17]
+    );
+    assert_eq!(
+        twice.problems,
+        [super::Problem {
+            line: 17,
+            what: TWO_NAMES,
+        }]
+    );
 }
 
 #[test]

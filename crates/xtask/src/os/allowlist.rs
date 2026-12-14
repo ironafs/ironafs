@@ -18,7 +18,7 @@ use std::ops::Range;
 
 use super::MUSL_GNU;
 use super::pin::Pinned;
-use crate::rust_source::{Token, TokenKind, ident, matching, opening, punct};
+use crate::rust_source::{Token, TokenKind, ident, line, matching, opening, punct};
 
 #[cfg(test)]
 mod tests;
@@ -242,7 +242,7 @@ fn print(
 /// contents. Returns it and the index after it.
 fn read(tokens: &[Token], at: usize) -> Result<(Expression, usize), String> {
     let name = ident(tokens.get(at)).ok_or("a cfg predicate that is not a name")?;
-    let line = tokens.get(at).map_or(0, |token| token.line);
+    let line = line(tokens, at);
     if punct(tokens.get(at + 1)) == Some('=') {
         return match tokens.get(at + 2).map(|token| &token.kind) {
             Some(TokenKind::Str(value)) => {

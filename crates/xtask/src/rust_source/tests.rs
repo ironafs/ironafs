@@ -5,9 +5,26 @@
 
 use super::{
     CfgTest, LexError, Token, TokenKind, angle_closing, cfg_test_attribute, closing, core_shadows,
-    ends_arrow, integer_literal, opening, punct, std_paths, tokens, tokens_with_strings, use_items,
-    use_paths,
+    ends_arrow, integer_literal, line, opening, punct, std_paths, tokens, tokens_with_strings,
+    use_items, use_paths,
 };
+
+const SEPARATED_TOKENS: &str = "a\n\n/* one\ntwo */ b\n\n\nc";
+
+#[test]
+fn line_keeps_source_locations_after_slicing() {
+    let lexed = tokens(SEPARATED_TOKENS).unwrap();
+    assert_eq!(line(&lexed[1..], 0), 4);
+    assert_eq!([0, 1, 2].map(|at| line(&lexed, at)), [1, 4, 7]);
+}
+
+#[test]
+fn line_returns_zero_for_absent_tokens() {
+    let lexed = tokens(SEPARATED_TOKENS).unwrap();
+    assert_eq!(line(&[], 0), 0);
+    assert_eq!(line(&lexed, lexed.len()), 0);
+    assert_eq!(line(&lexed, usize::MAX), 0);
+}
 
 #[test]
 fn integer_literal_reads_rust_digits_and_suffixes() {
