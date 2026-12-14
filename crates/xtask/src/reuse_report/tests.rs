@@ -432,7 +432,7 @@ fn report_normalizes_only_bound_names_in_destructured_parameters() {
     let body = "visit(a, b, c, x, right, Point, left, u8)";
     let source =
         format!("fn apply({params}) {{ {body} }} fn run() {{ let map = |{params}| {body}; }}");
-    let entries = super::items::read("lib.rs", &source).unwrap();
+    let entries = super::items::read("lib.rs", &source, None).unwrap();
     for name in ["map", "apply"] {
         let entry = entries.iter().find(|e| e.site.name == name).unwrap();
         assert_eq!(
@@ -564,5 +564,49 @@ fn report_matches_an_equal_value_across_const_and_static() {
             .map(|line| line.split('\t').nth(1).unwrap())
             .collect::<Vec<_>>(),
         ["lib.rs:1 - HEADING"]
+    );
+}
+
+#[test]
+fn worktree_tracks_edited_methods_and_closures_without_self_calls_or_bindings() {
+    let before = "impl A { fn apply(&self) { self.apply(); old(); } }
+fn outer() { let mut visit = || old(); visit(); }
+fn unused() { old(); }
+";
+    let after = before.replace("old", "new");
+    let other = "fn invoke(a: A) { a.apply(); }
+fn quiet(apply: u8) { let unused = 1; }
+impl B { fn apply(&self) { self.apply(); new(); } }
+";
+    let sources = |text: &str| {
+        Sources::from([
+            ("a.rs".into(), text.to_owned()),
+            ("b.rs".into(), other.to_owned()),
+        ])
+    };
+    let report = super::Inventory::read(
+        &sources(before),
+        &sources(&after),
+        &["a.rs".into()].into(),
+        true,
+    )
+    .unwrap()
+    .rows()
+    .unwrap();
+    let warnings: Vec<_> = report
+        .text
+        .lines()
+        .filter(|line| line.starts_with("# caller ") || line.starts_with("# strong "))
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            "# caller a.rs:1 impl(A) apply fn 9..49 <- b.rs:1 in - invoke fn 0..30",
+            "# caller a.rs:1 impl(A) apply fn 9..49 <- b.rs:3 in impl(B) apply fn 80..120",
+            "# caller a.rs:2 - outer fn 52..101 <- no written references found",
+            "# caller a.rs:2 outer visit closure 65..90 <- a.rs:2 in - outer fn 52..101",
+            "# caller a.rs:3 - unused fn 102..124 <- no written references found",
+            "# strong a.rs:1 impl(A) apply fn 9..49 -> 140 b.rs:3 impl(B) apply fn 80..120",
+        ]
     );
 }

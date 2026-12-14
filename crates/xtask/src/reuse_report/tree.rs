@@ -277,7 +277,7 @@ pub(super) fn load(
     }
     let before = before.discover(&old)?;
     let after = after.discover(&new)?;
-    let mut inputs = Inventory::read(&before, &after, &changed)?;
+    let mut inputs = Inventory::read(&before, &after, &changed, head.is_none())?;
     if let Some(head) = head {
         for path in changed.iter().filter(|path| rust(path)) {
             let hunks = diff::hunks(root, base, head, path, before.get(path), after.get(path))?;

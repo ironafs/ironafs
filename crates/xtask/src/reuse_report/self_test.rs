@@ -42,7 +42,7 @@ fn renamed() { let other = begin(); inspect(other); finish(other); }
 fn shortened() { let sample = begin(); finish(sample); }
 fn build(p: Packet) -> Result<Header, Fault> { Err(Fault::Empty) }
 extern fn exposed() { accept(); }
-#[inline] fn decorated() { wrap(); }
+#[inline] fn decorated() { wrap(edit); }
 fn prefix_unrelated() { expire(); }
 fn dispatch() { prepare(); while state.ready() && !state.closed() && state.count() > LIMIT { consume(); } drain(); }
 const VALUES: &[u8] = &[1, 4, 7];
@@ -299,10 +299,70 @@ fn commit_with_parents<'a>(
         .to_owned())
 }
 
+fn warnings(text: &str, failures: &mut Vec<String>) {
+    let lines: Vec<_> = text
+        .lines()
+        .filter(|line| line.starts_with("# caller ") || line.starts_with("# strong "))
+        .collect();
+    if !lines.is_sorted() || lines.iter().any(|line| line.contains('\t')) {
+        failures.push("unsorted or tabbed worktree warnings".into());
+    }
+    let mut callers = Vec::new();
+    let mut strong = Vec::new();
+    for line in lines {
+        if line.starts_with("# strong crates/alpha/src/new.rs:10 - RATE static ")
+            && line.contains(" -> 100 crates/alpha/src/lib.rs:10 - RATE static ")
+        {
+            strong.push(line);
+        } else if line.starts_with("# caller crates/alpha/src/lib.rs:4 - edit fn ")
+            && let Some((_, hit)) = line.split_once(" <- crates/alpha/src/")
+            && let Some((site, _)) = hit
+                .split_once(" fn ")
+                .or_else(|| hit.split_once(" closure "))
+        {
+            callers.push(site);
+        } else {
+            failures.push(format!("unexpected warning {line}"));
+        }
+    }
+    let expected = [
+        "callers.rs:4 in - direct",
+        "callers.rs:5 in - path",
+        "callers.rs:6 in - generic",
+        "callers.rs:7 in - method",
+        "callers.rs:8 in - value",
+        "callers.rs:9 in inactive inner",
+        "new.rs:6 in - decorated",
+    ];
+    if callers != expected || strong.len() != 1 {
+        failures.push(format!(
+            "expected edit callers and RATE match, got {callers:?} and {strong:?}"
+        ));
+    }
+}
+
 fn planted(dir: &Path, failures: &mut Vec<String>) -> Result<(), Error> {
     let mut fixture = Fixture::default();
     fixture.add_crate("alpha", &[]);
     fixture.file("alpha", "src/lib.rs", Some(BASE));
+    fixture.file(
+        "alpha",
+        "src/callers.rs",
+        Some(
+            r#"pub use crate::{edit as renamed_edit, edit as _, self as support};
+pub use renamed_edit as indirect;
+use indirect as edit;
+fn direct() { edit(); }
+fn path() { crate::edit(); }
+fn generic() { edit::<u8>(); }
+fn method() { x.edit(); }
+fn value() { take(edit); }
+#[cfg(any())] fn inactive() { let inner = || indirect(); }
+fn quiet() { let _ = "edit"; /* edit */ support(); }
+trait Only { fn edit(); }
+"#,
+        ),
+    );
     let mut six = String::new();
     for i in 1..=6 {
         let _ = writeln!(six, "fn copy{i}() {{ reserve(); transmit(); close(); }}");
@@ -352,11 +412,18 @@ fn planted(dir: &Path, failures: &mut Vec<String>) -> Result<(), Error> {
     write_file(&root.join("ignored.rs"), "/*")?;
     let worktree = report(root, &scratch, &base, None)?;
     synthetic(&worktree, failures);
+    warnings(&worktree, failures);
     std::fs::remove_file(root.join("ignored.rs")).map_err(Error::io("remove ignored source"))?;
     let head = commit(root, Some(&base))?;
     write_file(&root.join(LIB), "/*")?;
     let first = report(root, &scratch, &base, Some(&head))?;
     synthetic(&first, failures);
+    if first
+        .lines()
+        .any(|line| line.starts_with("# caller ") || line.starts_with("# strong "))
+    {
+        failures.push("worktree warnings in a committed range".into());
+    }
     if !first.contains(&base)
         || !first.contains(&head)
         || first != report(root, &scratch, &base, Some(&head))?

@@ -112,3 +112,13 @@ fn reuse_report_plants_enforce_verdicts() {
     assert_eq!(checked, expected.into_iter().map(str::to_owned).collect());
     assert_eq!(failures, Vec::<String>::new());
 }
+
+#[test]
+fn worktree_reports_strong_matches_and_unchanged_callers() {
+    let dir = fixture::test_dir("reuse-worktree").unwrap();
+    let mut failures = Vec::new();
+    let result = super::planted(&dir, &mut failures);
+    fixture::remove_dir(&dir).unwrap();
+    result.unwrap();
+    assert_eq!(failures, Vec::<String>::new());
+}

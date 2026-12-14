@@ -20,7 +20,7 @@ fn rows_keep_each_ranked_kind_and_ignore_bodyless_declarations() {
                 " ".repeat(offset)
             );
             let head = Sources::from([(path.clone(), source)]);
-            let inventory = Inventory::read(&Sources::new(), &head, &[path].into()).unwrap();
+            let inventory = Inventory::read(&Sources::new(), &head, &[path].into(), false).unwrap();
             let report = inventory.render("base", "head").unwrap();
             let found = read(&report.text, "base", "head").unwrap();
             let expected = inventory

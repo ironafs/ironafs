@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The reuse and consistency inventory. Lines starting with # give the
-//! resolved base..head (or WORKTREE) and ranking policy. Other rows use tabs.
+//! resolved base..head (or WORKTREE) and ranking policy. Worktree reports
+//! append sorted, tab-free # strong lines for displayed matches at or
+//! above the threshold and # caller lines for edited helpers. These
+//! possible references include unchanged files, aliases and function
+//! values. Trace ambiguous names, indirection, renames and generated
+//! calls by hand. Warnings are advisory. Other rows use tabs.
 //!
 //! - An item row holds status, "path:line owner name", kind, start..end,
 //!   "floor=N cap=N cut=N" and, for a paired item, "from=" followed by
@@ -44,6 +49,7 @@
 //! end at a delimiter without a semicolon. Conditional `let` operands
 //! also fall outside the inventory of named closure statements.
 
+mod callers;
 mod diff;
 mod items;
 mod require;
@@ -57,6 +63,7 @@ use std::io::Write;
 
 use crate::Error;
 use crate::repository::{self, Sources, git_text};
+use callers::Callers;
 use items::{Entry, Site};
 pub(crate) use require::heading as atx_heading;
 use score::{CAP, FLOOR, Index, STRONG};
@@ -107,7 +114,7 @@ pub(super) fn run(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
 }
 
 impl Site {
-    fn identity(&self) -> String {
+    fn binding(&self) -> String {
         let mut owner = String::new();
         for ch in self.owner.chars() {
             if ch == '%' || ch.is_ascii_whitespace() {
@@ -117,10 +124,15 @@ impl Site {
             }
         }
         format!(
-            "{}:{} {} {}\t{}\t{}..{}",
-            self.path, self.line, owner, self.name, self.kind, self.start, self.end
+            "{owner} {}\t{}\t{}..{}",
+            self.name, self.kind, self.start, self.end
         )
     }
+
+    fn identity(&self) -> String {
+        format!("{}:{} {}", self.path, self.line, self.binding())
+    }
+
     fn same_binding(&self, other: &Self) -> bool {
         self.path == other.path
             && self.owner == other.owner
@@ -263,7 +275,7 @@ fn changes<'a>(
 }
 
 fn compare(base: &Sources, head: &Sources, paths: &BTreeSet<String>) -> Result<String, Error> {
-    Ok(Inventory::read(base, head, paths)?.rows()?.text)
+    Ok(Inventory::read(base, head, paths, false)?.rows()?.text)
 }
 
 /// The renderer and reader each associate the full head identity with
@@ -280,16 +292,23 @@ struct Inventory {
     paths: BTreeSet<String>,
     before: Vec<Entry>,
     after: Vec<Entry>,
+    callers: Option<Callers>,
     hunks: BTreeMap<String, diff::Hunks>,
 }
 
 impl Inventory {
-    fn read(base: &Sources, head: &Sources, paths: &BTreeSet<String>) -> Result<Self, Error> {
+    fn read(
+        base: &Sources,
+        head: &Sources,
+        paths: &BTreeSet<String>,
+        worktree: bool,
+    ) -> Result<Self, Error> {
+        let mut callers = worktree.then(Callers::default);
         let mut before = Vec::new();
         let mut after = Vec::new();
         for (path, source) in base {
             if paths.contains(path) {
-                before.extend(items::read(path, source)?);
+                before.extend(items::read(path, source, None)?);
             } else if head.get(path) != Some(source) {
                 return Err(refusal(format!("missing base path {path}")));
             }
@@ -298,11 +317,12 @@ impl Inventory {
             if !paths.contains(path) && !base.contains_key(path) {
                 return Err(refusal(format!("missing head path {path}")));
             }
-            after.extend(items::read(path, source)?);
+            after.extend(items::read(path, source, callers.as_mut())?);
         }
         Ok(Self {
             before,
             after,
+            callers,
             paths: paths.clone(),
             hunks: BTreeMap::new(),
         })
@@ -323,13 +343,21 @@ impl Inventory {
             .then(|| Index::new(&self.after));
         let mut result = score::legend();
         let mut ranked = Rankings::new();
+        let mut warnings = BTreeSet::new();
         let mut rows = changes.into_iter().peekable();
         for path in paths {
             if rows.peek().is_none_or(|row| row.entry.site.path != *path) {
                 let _ = writeln!(result, "manual\t{path}");
             }
             while let Some(change) = rows.next_if(|row| row.entry.site.path == *path) {
-                let id = change.entry.site.identity();
+                let site = &change.entry.site;
+                let id = site.identity();
+                if let Some(callers) = &self.callers
+                    && change.status == "changed"
+                    && matches!(site.kind, "fn" | "closure")
+                {
+                    callers.warn(site, &self.after, &mut warnings);
+                }
                 let (hits, cut) = if let Some(index) = &index
                     && matches!(change.status, "added" | "changed")
                 {
@@ -352,7 +380,11 @@ impl Inventory {
                 }
                 result.push('\n');
                 for (score, other) in hits {
-                    let _ = writeln!(result, "  {score}\t{}", other.site.identity());
+                    let candidate = other.site.identity();
+                    let _ = writeln!(result, "  {score}\t{candidate}");
+                    if self.callers.is_some() && score >= STRONG {
+                        warnings.insert(format!("# strong {id} -> {score} {candidate}"));
+                    }
                 }
             }
         }
@@ -361,6 +393,9 @@ impl Inventory {
                 "unreported item {}",
                 missing.entry.site.identity()
             )));
+        }
+        for warning in warnings {
+            let _ = writeln!(result, "{}", warning.replace('\t', " "));
         }
         Ok(Report {
             text: result,
