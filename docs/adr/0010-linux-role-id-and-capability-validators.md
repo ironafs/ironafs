@@ -159,10 +159,12 @@ For capabilities, compare the literal header bytes and require a zero tail.
 The targets in `fuzz/fuzz_targets/` drive the same safe production
 modules by path, following
 [`ironafs-os_statvfs`](../../fuzz/fuzz_targets/ironafs-os_statvfs.rs).
-Share `check_input` and `check_twice`. Assert no panic and equal
-outcomes on repetition, comparing the full verified snapshot, unit
-success or exact refusal, including input-length refusals. There is
-no encoder, error offset or message budget in either predicate.
+Each harness keeps its own `check_input` and calls the shared
+[`check_twice`](../../crates/ironafs-os/src/tests/determinism.rs#L12).
+Assert no panic and equal outcomes on repetition, comparing the full
+verified snapshot, unit success or exact refusal, including
+input-length refusals. There is no encoder, error offset or message
+budget in either predicate.
 
 For each target, track only 32-byte seeds under `fuzz/seeds/<target>/`
 with REUSE coverage, including at least one width seed. Set
@@ -325,10 +327,10 @@ The classification of ADR 0010 as an architecture ADR is undecided.
 The controller applies the Strongest row conservatively.
 The DeepSeek change review ran at max and the Gemini security seats ran
 at `gemini-4-neon-high`, both Strongest pins. The `glm-5.3` high design
-and change seats count as ordinary-tier reviews. The required Strongest
-GLM seat is a whole-change read at `glm-5.4` max on the final tree and
-is pending. No Claude seat ran under the owner's "No Claude subagents"
-instruction for this period.
+and change seats count as ordinary-tier reviews. The Strongest GLM
+whole-change seat served `glm-5.4` at max and passed at the pins below.
+No Claude seat ran under the owner's "No Claude subagents" instruction
+for this period.
 
 ### Pre-code design, 2026-12-14
 
@@ -432,7 +434,20 @@ lists the files read and the evidence and tags for each disposition.
 | W4, missing ADR 0008 Review note and index reference | `origin: pre-existing`, `kind: consistency between parts` | Added the dated note and prospective supplement link to the index. |
 | W5, inconsistent finding count | `origin: fix round 1`, `kind: consistency between parts` | Recorded six distinct findings across eight rows, with two duplicate pairs. |
 | W6, missing per-fix verification evidence | `origin: fix round 1`, `kind: contract` | Linked the evidence for each of the six fixes in the companion record. |
-| W7, incomplete acceptance evidence | `origin: pre-existing`, `kind: contract` | Recorded the high-effort read here and the targeted runs below. The Strongest GLM read, owner decision, merge commit and reviewed-tree equality remain pending. |
+| W7, incomplete acceptance evidence | `origin: pre-existing`, `kind: contract` | Recorded the high-effort read here and the targeted runs below. The Strongest GLM read is recorded below. Owner acceptance, the squash merge and reviewed-tree equality remain pending. |
+
+### Strongest GLM whole-change read
+
+GLM served `glm-5.4` at max on 2026-12-14 and reported PASS with four
+minors after reading 29 files (uncalibrated on IronAFS). The read pinned
+target base `b0ef67c152772909fd8e67bee471d72080aed43c`, PR head
+`31c0913c212d92d608667f9b26d26104dd87dd5e` and candidate squash tree
+`ffcdc05585d0ffeb8ab5f4935dbe802a5d92081c`. The seat checked the
+checkout against the supplied diff. The
+[review record](../reviews/2026-12-14-403-validator-adr.md#strongest-glm-whole-change-read)
+gives the files read, the
+[convergence note and owner permission](../reviews/2026-12-14-403-validator-adr.md#convergence-and-permission-for-fix-round-3)
+and the four minor dispositions.
 
 ### Supersession sweep
 
@@ -473,17 +488,18 @@ the full files that state the old rule, including ADRs 0005 and
 
 ### Acceptance evidence
 
-The high-effort GLM read and the supersession sweep are recorded above.
-The Strongest GLM final-tree read is pending. Record its base, head,
-candidate squash tree and verdict here and in the linked review record.
+The GLM whole-change reads and supersession sweep are recorded above.
+The Strongest GLM seat's base, head, candidate squash tree and verdict
+are in [Review](#strongest-glm-whole-change-read) and the linked record.
 Record the applicable Strongest design, change and security verdicts,
 fixes and fresh reads in both locations.
 
 Both targeted commands exited 0 on 2026-12-14 on macOS arm64
-(`aarch64-apple-darwin`) with the fix round 2 edits applied to `b984b780`.
-The census matched the earlier runs. `check-os` also reported the 12
-existing clauses on the pinned #343/#348 gaps list. Rerun both checks
-if the base moves and record the platform, date, output and exit status.
+(`aarch64-apple-darwin`), first with fix round 2 and again in fix round 3
+after merging target base `10f3901a`. The summaries below agree across
+the runs. `check-os` also reported the 12 existing clauses on the pinned
+#343/#348 gaps list. Rerun both checks if the base moves and record the
+platform, date, output and exit status.
 
 Output summary from `cargo --locked xtask check-os`
 
