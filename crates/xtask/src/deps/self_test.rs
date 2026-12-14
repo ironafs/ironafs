@@ -15,6 +15,9 @@ use crate::Error;
 use crate::fixture::{self, Fixture};
 use crate::metadata::Workspace;
 
+#[cfg(test)]
+mod tests;
+
 const CHECK: &str = "check-deps";
 
 /// The third-party lists the fixtures replace. These admit the bindings
@@ -1976,11 +1979,12 @@ pub(super) fn run(target_dir: &Path, output: &mut impl Write) -> Result<(), Erro
     result
 }
 
-fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    let report = |output: &mut dyn Write, line: String| {
-        writeln!(output, "{line}").map_err(Error::io("report check-deps self-test"))
-    };
+/// Writes one line of the self-test's report.
+fn report(output: &mut dyn Write, line: impl std::fmt::Display) -> Result<(), Error> {
+    writeln!(output, "{line}").map_err(Error::io("report check-deps self-test"))
+}
 
+fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     let case = "the clean fixture";
     let (found, mut scanned) = check_fixture(&clean(), &dir.join("clean"), case)?;
     scanned.sort();
@@ -2120,8 +2124,7 @@ fn run_named(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         );
         match found.first() {
             Some(first) if exact && as_planted(&named.case, &found) => {
-                writeln!(output, "caught: {name}: {first}")
-                    .map_err(Error::io("report check-deps self-test"))?;
+                report(output, format_args!("caught: {name}: {first}"))?;
             }
             _ => return Err(Error::self_test_findings(CHECK, name, &found)),
         }
@@ -2136,9 +2139,6 @@ fn run_named(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
 ///
 /// Returns the first case that did not end as planted.
 fn run_inactive(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    let report = |output: &mut dyn Write, line: String| {
-        writeln!(output, "{line}").map_err(Error::io("report check-deps self-test"))
-    };
     for (index, inactive) in INACTIVE.iter().enumerate() {
         let name = inactive.case.name;
         let mut planted = clean();
@@ -2186,9 +2186,6 @@ fn run_inactive(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
 ///
 /// Returns the first case that did not end as planted.
 fn run_own_fixtures(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    let report = |output: &mut dyn Write, line: String| {
-        writeln!(output, "{line}").map_err(Error::io("report check-deps self-test"))
-    };
     run_named(dir, output)?;
     run_inactive(dir, output)?;
 
@@ -2322,7 +2319,7 @@ fn run_xdr_fixtures(dir: &Path, output: &mut dyn Write) -> Result<usize, Error> 
     if !found.is_empty() {
         return Err(Error::self_test_findings(CHECK, case, &found));
     }
-    writeln!(output, "passed: {case}").map_err(Error::io("report check-deps self-test"))?;
+    report(output, format_args!("passed: {case}"))?;
 
     let cases = [
         ("XDR normal dependency", "normal", None, TIME),
@@ -2380,8 +2377,7 @@ fn run_xdr_fixtures(dir: &Path, output: &mut dyn Write) -> Result<usize, Error> 
         {
             return Err(Error::self_test_findings(CHECK, case, &found));
         }
-        writeln!(output, "caught: {case}: {message}")
-            .map_err(Error::io("report check-deps self-test"))?;
+        report(output, format_args!("caught: {case}: {message}"))?;
     }
     Ok(cases.len())
 }
