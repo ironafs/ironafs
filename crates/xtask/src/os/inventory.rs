@@ -20,14 +20,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::contract::Contract;
+use super::contract::{COLUMNS, Column, Contract};
 use super::scan::ExternItem;
 use super::{ALLOWLIST, MUSL_GNU};
 use crate::Error;
 use crate::json::{self, Value};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The ADR whose table the copy holds.
 pub(crate) const ADR: &str = "docs/adr/0005-ironafs-os.md";
@@ -549,61 +549,264 @@ fn parse_stand_in(code: &Value) -> Result<Option<StandIn>, String> {
     Ok(Some(StandIn { functions, blocks }))
 }
 
-/// The rows of the ADR's table: the lines starting `| <number> |` in the
-/// section that holds it, split at each `|` not escaped as `\|`, with the
-/// escapes kept as written.
 /// The five clause cells of row `id` of the ADR in the repository at
 /// `root`, or `None` if the ADR has no such row.
 ///
 /// # Errors
 ///
-/// Returns an error if the ADR cannot be read.
+/// Returns an error if the ADR cannot be read, its table is missing or
+/// empty, or any table row is malformed.
 pub(crate) fn adr_row_cells(root: &Path, id: &str) -> Result<Option<[String; 5]>, Error> {
     let path = root.join(ADR);
     let adr = std::fs::read_to_string(&path).map_err(Error::path_io("read ADR", &path))?;
-    Ok(adr_rows(&adr)
+    let rows = adr_rows(&adr).map_err(|found| Error::rules(super::CHECK, &found))?;
+    if rows.is_empty() {
+        return Err(Error::rule(super::CHECK, no_table()));
+    }
+    Ok(rows
         .into_iter()
         .find(|row| row.id == id)
         .map(|row| row.columns))
 }
 
-pub(crate) fn adr_rows(text: &str) -> Vec<AdrRow> {
+fn no_table() -> String {
+    format!("{ADR} has no table under \"{TABLE_SECTION}\"")
+}
+
+/// Read the closed list in order, keeping escaped bars as written.
+///
+/// # Errors
+///
+/// Requires exactly one canonical section heading. Returns one finding
+/// per malformed line, in source order, or a missing table error if the
+/// heading is absent. No caller can mistake a partial table for the list.
+pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
+    const OUTSIDE: &str = "pipe outside the closed-list table";
     let mut rows = Vec::new();
+    let mut found = Vec::new();
+    let mut saw_section = false;
     let mut inside = false;
-    for line in text.lines() {
-        if line.starts_with("### ") {
-            inside = line == TABLE_SECTION;
+    let mut saw_pipe = false;
+    let mut body = false;
+    // `lines` already handles LF and CRLF. A remaining CR also ends a line.
+    let physical = text.lines().flat_map(|line| line.split('\r'));
+    let mut lines = (1_usize..).zip(physical).peekable();
+    while let Some((number, line)) = lines.next() {
+        let problem = |reason: &str| format!("{ADR}:{number}: malformed table row: {reason}");
+        if line == TABLE_SECTION {
+            if saw_section {
+                found.push(problem("duplicate closed-list heading"));
+            }
+            saw_section = true;
+            inside = true;
+            body = false;
+            continue;
+        }
+        if crate::reuse_report::atx_heading(line)
+            .is_some_and(|(_, title)| TABLE_SECTION.strip_prefix("### ") == Some(title))
+        {
+            found.push(problem("non-canonical closed-list heading"));
+            continue;
+        }
+        // A block opened before the heading could hide the entire list.
+        if (!saw_section || inside)
+            && let Some(reason) = block_refusal(line, inside)
+        {
+            found.push(problem(reason));
             continue;
         }
         if !inside {
             continue;
         }
-        let cells = split_cells(line);
-        let [number, id, rest @ ..] = cells.as_slice() else {
+        if line.trim_start_matches([' ', '\t']).is_empty() {
+            body = false;
             continue;
-        };
-        let (true, Some(id)) = (
-            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()),
-            id.strip_prefix('`').and_then(|id| id.strip_suffix('`')),
-        ) else {
+        }
+        // Check the boundary line itself too: `# | Site id` cannot hide
+        // an exposed pipe by looking like a heading.
+        if line.starts_with("# ") || line.starts_with("## ") || line.starts_with("### ") {
+            inside = false;
+            body = false;
+        } else if line.starts_with("#### ")
+            || line.starts_with("##### ")
+            || line.starts_with("###### ")
+        {
+            body = false;
+        }
+        if html_table_tag(line) {
+            found.push(problem("HTML table tag in the closed-list section"));
             continue;
-        };
-        if let [targets, foreign, linked, declared, blocks, headers] = rest {
-            rows.push(AdrRow {
-                number: number.clone(),
-                id: id.to_owned(),
-                columns: [
-                    targets.clone(),
-                    foreign.clone(),
-                    linked.clone(),
-                    declared.clone(),
-                    blocks.clone(),
-                ],
-                headers: parse_headers_cell(headers),
-            });
+        }
+        let candidate = !body;
+        if candidate {
+            if !pipe_outside_span(line) {
+                continue;
+            }
+            // There is only one candidate, even across repeated section
+            // headings. A blank or heading can end the body but never
+            // restore the opportunity to open it.
+            let first = !saw_pipe;
+            saw_pipe = true;
+            if !first || !line.starts_with('|') {
+                found.push(problem(OUTSIDE));
+                continue;
+            }
+            if let Some((_, next)) = lines.peek()
+                && next.starts_with('|')
+            {
+                body = true;
+                if table_heading(line) && split_cells(next) == ["---"; 8] {
+                    lines.next();
+                    continue;
+                }
+            }
+        }
+        match adr_row(line) {
+            // Preserve a damaged header's specific row error, but a
+            // well-formed data row cannot substitute for a header.
+            Ok(_) if candidate => {
+                body = false;
+                found.push(problem(OUTSIDE));
+            }
+            Ok(row) => rows.push(row),
+            Err(reason) => found.push(problem(&reason)),
         }
     }
-    rows
+    if !saw_section && found.is_empty() {
+        return Err(vec![no_table()]);
+    }
+    if found.is_empty() {
+        Ok(rows)
+    } else {
+        Err(found)
+    }
+}
+
+fn block_refusal(line: &str, inside: bool) -> Option<&'static str> {
+    // Refuse each opener independently, even after an earlier refusal.
+    if crate::trailers::in_fenced_code(&mut None, line) {
+        return Some(if inside {
+            "fenced block in the closed-list section"
+        } else {
+            "fenced block before the closed-list section"
+        });
+    }
+    let start = line.trim_start_matches(' ');
+    if line.len().abs_diff(start.len()) <= 3
+        && start.starts_with('<')
+        && !start
+            .strip_prefix("<!--")
+            .and_then(|comment| comment.split_once("-->"))
+            .is_some_and(|(_, rest)| rest.trim_start_matches(' ').is_empty())
+    {
+        return Some("HTML block in ADR 0005 before the end of the closed list");
+    }
+    None
+}
+
+/// Check the raw line. HTML and autolinks can consume backticks that
+/// would otherwise appear to enclose the tag in a code span.
+fn html_table_tag(line: &str) -> bool {
+    let boundary = |c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>');
+    // Keep a following '<' so it cannot look like the end of the line.
+    line.split_inclusive('<').skip(1).any(|rest| {
+        let name = rest.split_once(boundary).map_or(rest, |(name, _)| name);
+        ["table", "tr", "td", "th", "thead", "tbody"]
+            .iter()
+            .any(|tag| name.eq_ignore_ascii_case(tag))
+    })
+}
+
+/// Only a complete code span on this line can protect a pipe. Work from
+/// the right so an unmatched opener never needs a rescan of the suffix.
+fn pipe_outside_span(mut line: &str) -> bool {
+    if !line.contains('|') {
+        return false;
+    }
+    // For each run length, remember whether a pipe is exposed *after*
+    // the nearest possible closer. A match skips everything up to it.
+    let mut after = BTreeMap::new();
+    let mut exposed = false;
+    while let Some((head, tail)) = line.rsplit_once('`') {
+        let plain = exposed || tail.contains('|');
+        line = head.trim_end_matches('`');
+        // The split consumed one tick. A backslash can escape the first
+        // tick of an opener, but is literal inside a span.
+        let extra = head.len().abs_diff(line.len());
+        let opener = if ends_with_escape(line) {
+            extra.checked_sub(1)
+        } else {
+            Some(extra)
+        };
+        exposed = opener
+            .and_then(|key| after.get(&key).copied())
+            .unwrap_or(plain);
+        after.insert(extra, plain);
+    }
+    exposed || line.contains('|')
+}
+
+fn table_heading(line: &str) -> bool {
+    let headings = ["#", "Site id"]
+        .into_iter()
+        .chain(COLUMNS.map(Column::heading))
+        .chain(["Linux ABI headers"]);
+    split_cells(line).iter().map(String::as_str).eq(headings)
+}
+
+fn adr_row(line: &str) -> Result<AdrRow, String> {
+    let Some(rest) = line.strip_prefix('|') else {
+        return Err(if strip_closing_pipe(line).is_some() {
+            "missing opening pipe"
+        } else {
+            "missing opening and closing pipes"
+        }
+        .to_owned());
+    };
+    if strip_closing_pipe(rest).is_none() {
+        return Err("missing closing pipe".to_owned());
+    }
+    let [
+        number,
+        id,
+        targets,
+        foreign,
+        linked,
+        declared,
+        blocks,
+        headers,
+    ]: [String; 8] = split_cells(line)
+        .try_into()
+        .map_err(|cells: Vec<String>| format!("expected 8 cells, found {}", cells.len()))?;
+    if number.is_empty() {
+        return Err("empty row number".to_owned());
+    }
+    if !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("row number must contain only ASCII digits".to_owned());
+    }
+    if id.is_empty() {
+        return Err("empty site id cell".to_owned());
+    }
+    let Some(rest) = id.strip_prefix('`') else {
+        return Err(if id.ends_with('`') {
+            "site id missing opening backtick"
+        } else {
+            "site id missing both backticks"
+        }
+        .to_owned());
+    };
+    let id = rest
+        .strip_suffix('`')
+        .ok_or("site id missing closing backtick")?;
+    if id.trim().is_empty() {
+        return Err("empty site id between backticks".to_owned());
+    }
+    Ok(AdrRow {
+        number,
+        id: id.to_owned(),
+        columns: [targets, foreign, linked, declared, blocks],
+        headers: parse_headers_cell(&headers),
+    })
 }
 
 fn parse_headers_cell(cell: &str) -> Result<Vec<String>, String> {
@@ -648,6 +851,17 @@ fn validate_headers(headers: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// An odd run of backslashes escapes the final pipe into the last cell.
+fn strip_closing_pipe(text: &str) -> Option<&str> {
+    let inner = text.strip_suffix('|')?;
+    (!ends_with_escape(inner)).then_some(inner)
+}
+
+fn ends_with_escape(text: &str) -> bool {
+    let slashes = text.bytes().rev().take_while(|&byte| byte == b'\\').count();
+    !slashes.is_multiple_of(2)
+}
+
 /// The trimmed cells of a Markdown table line, or nothing if it is not one.
 pub(crate) fn split_cells(line: &str) -> Vec<String> {
     let Some(inner) = line
@@ -674,10 +888,20 @@ pub(crate) fn split_cells(line: &str) -> Vec<String> {
 
 /// The copy's departures from the ADR's table and from its own rules.
 pub(crate) fn problems(inventory: &Inventory, adr: &str) -> Vec<String> {
+    let mut found = match adr_rows(adr) {
+        Ok(table) => table_problems(inventory, &table),
+        Err(problems) => problems,
+    };
+    for row in &inventory.rows {
+        found.extend(row_problems(row));
+    }
+    found
+}
+
+fn table_problems(inventory: &Inventory, table: &[AdrRow]) -> Vec<String> {
     let mut found = Vec::new();
-    let table = adr_rows(adr);
     if table.is_empty() {
-        found.push(format!("{ADR} has no table under \"{TABLE_SECTION}\""));
+        found.push(no_table());
     }
     if table.len() != inventory.rows.len() {
         found.push(format!(
@@ -686,7 +910,7 @@ pub(crate) fn problems(inventory: &Inventory, adr: &str) -> Vec<String> {
             table.len()
         ));
     }
-    for (row, adr_row) in inventory.rows.iter().zip(&table) {
+    for (row, adr_row) in inventory.rows.iter().zip(table) {
         let same_row = row.number == adr_row.number && row.id == adr_row.id;
         if !same_row || row.columns != adr_row.columns {
             found.push(format!(
@@ -716,9 +940,6 @@ pub(crate) fn problems(inventory: &Inventory, adr: &str) -> Vec<String> {
         if let Some(contract) = &contract {
             found.extend(contract_problems(row, contract));
         }
-    }
-    for row in &inventory.rows {
-        found.extend(row_problems(row));
     }
     found
 }

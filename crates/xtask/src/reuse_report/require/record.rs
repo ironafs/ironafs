@@ -16,7 +16,7 @@ pub(super) struct Section<'a> {
 
 /// ATX headings permit up to three spaces of indentation and an optional
 /// closing run of hashes separated from the title by whitespace.
-fn heading(line: &str) -> Option<(usize, &str)> {
+pub(crate) fn heading(line: &str) -> Option<(usize, &str)> {
     let start = line.trim_start_matches(' ');
     let rest = start.trim_start_matches('#');
     let level = start.len() - rest.len();

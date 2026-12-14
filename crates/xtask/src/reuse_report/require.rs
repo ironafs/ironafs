@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::{Error, Inventory, diff, git_text, refusal, tree};
+pub(crate) use record::heading;
 
 fn merge_base(root: &Path, base: &str, head: &str) -> Result<String, Error> {
     let answer = git_text(root, &["merge-base", "--all", base, head])?;

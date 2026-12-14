@@ -15,6 +15,14 @@ mod rtnetlink;
 const LINUX: &str = "x86_64-unknown-linux-gnu";
 const WINDOWS: &str = "x86_64-pc-windows-msvc";
 
+/// Change the first occurrence of `from` and require the plant to take effect.
+#[track_caller]
+pub(super) fn planted(source: &str, from: &str, to: &str) -> String {
+    let changed = source.replacen(from, to, 1);
+    assert_ne!(changed, source, "the plant changed nothing: {from}");
+    changed
+}
+
 fn row(id: &str, implemented: bool, code: Option<Code>) -> Row {
     let status = if implemented {
         Status::Implemented

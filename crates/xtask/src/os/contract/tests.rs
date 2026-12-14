@@ -6,35 +6,62 @@
 
 use std::path::Path;
 
-use super::super::inventory::adr_rows;
+use super::super::inventory::tests::{Table, complete_rows, replace_once};
+use super::super::inventory::{AdrRow, adr_row_cells, problems};
 use super::{Column, Contract};
 
-fn adr_text() -> String {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    std::fs::read_to_string(root.join("docs/adr/0005-ironafs-os.md")).unwrap()
-}
-
 fn row_cells(id: &str) -> [String; 5] {
-    adr_rows(&adr_text())
-        .into_iter()
-        .find(|row| row.id == id)
-        .unwrap()
-        .columns
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    adr_row_cells(&root, id).unwrap().unwrap()
 }
 
 fn contract(id: &str) -> Contract {
     Contract::read(&row_cells(id)).unwrap()
 }
 
+fn read_clauses(rows: &[AdrRow]) -> Result<Vec<(&str, &str)>, Vec<String>> {
+    let mut read = Vec::new();
+    for row in rows {
+        if let Err(found) = Contract::read(&row.columns) {
+            return Err(found
+                .into_iter()
+                .map(|problem| format!("ADR row {} ({}) {problem}", row.number, row.id))
+                .collect());
+        }
+        read.push((row.number.as_str(), row.id.as_str()));
+    }
+    Ok(read)
+}
+
 #[test]
 fn every_row_of_the_adr_reads() {
-    let rows = adr_rows(&adr_text());
-    assert_eq!(rows.len(), 24);
-    for row in rows {
-        if let Err(problems) = Contract::read(&row.columns) {
-            panic!("row {} ({}): {problems:?}", row.number, row.id);
-        }
+    for table in [Table::current(), Table::extended()] {
+        let rows = complete_rows(&table.adr, &table.inventory, &table.expected).unwrap();
+        assert_eq!(read_clauses(&rows).unwrap(), table.expected);
     }
+}
+
+#[test]
+fn mirrored_bad_final_clause_fails_both_readers() {
+    let Table {
+        mut adr,
+        mut inventory,
+        expected,
+    } = Table::extended();
+    let cell = &mut inventory.rows.last_mut().unwrap().columns[4];
+    assert_eq!(cell, "`call(fixture_call, 1)`");
+    let bad = "`calls(fixture_call, 1)`";
+    adr = replace_once(&adr, cell, bad);
+    bad.clone_into(cell);
+    let rows = complete_rows(&adr, &inventory, &expected).unwrap();
+    assert_eq!(rows.last().unwrap().columns[4], bad);
+    assert_eq!(inventory.rows.last().unwrap().columns[4], bad);
+    let refusal = [
+        "ADR row 9001 (fixture-call) Site counts: `calls(fixture_call, 1)`: \
+         `calls` is no clause of the Site counts column",
+    ];
+    assert_eq!(read_clauses(&rows).unwrap_err(), refusal);
+    assert_eq!(problems(&inventory, &adr), refusal);
 }
 
 #[test]

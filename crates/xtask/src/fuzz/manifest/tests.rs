@@ -43,11 +43,19 @@ fn appendix_reads_each_row_of_its_own_section() {
 }
 
 #[test]
+fn appendix_reads_a_row_ending_in_an_escaped_bar() {
+    let adr = ADR.replace("`cap 63` | |", r"`cap 63` | \|");
+    assert_ne!(adr, ADR);
+    assert_eq!(appendix(&adr), appendix(ADR));
+}
+
+#[test]
 fn appendix_refuses_a_table_it_cannot_read() {
     let with =
         |row: &str| ADR.replace("| `linux-fdpass` | `ironafs-os_fdpass` | `cap 63` | |", row);
     for row in [
         "| `linux-fdpass` | `ironafs-os_fdpass` | `cap 63` |",
+        r"| `linux-fdpass` | `ironafs-os_fdpass` | `cap 63` \|",
         "| `linux-fdpass` | `ironafs-os_fdpass` | `cap 63` | | extra |",
         "| linux-fdpass | `ironafs-os_fdpass` | `cap 63` | |",
         "| `linux-clock` | `ironafs-os_fdpass` | `cap 63` | |",
