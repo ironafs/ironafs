@@ -41,7 +41,7 @@ fn child(args: &[&str], stdin: &str) -> (Exit, String, String) {
 fn run_streams_the_trace_and_passes() {
     let (exit, out, err) = child(&["run", "sample", "1"], "");
     assert_eq!(exit, Exit::Passed, "{err}");
-    assert!(out.starts_with("ironafs-sim trace 1\n"));
+    assert!(out.starts_with("ironafs-sim trace 2\n"));
     assert!(out.ends_with(" sched end ok\n"));
 }
 
@@ -67,8 +67,9 @@ fn replay_refuses_missing_wrong_version_partial_and_oversized_traces() {
     );
     for input in [
         "",
-        "ironafs-sim trace 10\nd0 sched end ok\n",
-        "ironafs-sim trace 1\nd0 sched spawn t0 worker\n",
+        "ironafs-sim trace 1\nd0 sched end ok\n",
+        &format!("{VERSION_LINE}0\nd0 sched end ok\n"),
+        &format!("{VERSION_LINE}\nd0 sched spawn t0 worker\n"),
         &oversized,
     ] {
         let (exit, out, _) = child(&["replay", "sample", "1"], input);

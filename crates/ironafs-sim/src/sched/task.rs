@@ -232,8 +232,8 @@ impl TaskCx {
     }
 }
 
-/// Queues the server model's reply to `call` as a world event, after a
-/// latency drawn from the network stream.
+/// Queues `call` for the server model to answer or drop after a latency
+/// drawn from the network stream.
 fn schedule_delivery(
     state: &mut State,
     shared: &Shared,
