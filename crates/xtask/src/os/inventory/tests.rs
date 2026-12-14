@@ -1489,6 +1489,7 @@ fn both_header_lists_are_validated_independently() {
     }
 }
 
+// ADR 0011 partly supersedes this empty-mirror rule. #402 updates the checker.
 #[test]
 fn none_means_an_empty_mirror_even_for_a_row_without_code() {
     let mut inventory = parse(&inventory_text()).unwrap();

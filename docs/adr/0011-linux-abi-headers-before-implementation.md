@@ -309,7 +309,7 @@ controller applies the Strongest row as a precaution. GLM 5.3 high
 passed the ordinary design seat with two observations. The earlier
 GLM high and DeepSeek default-tier design and change seats are
 ordinary-tier reviews, so Strongest-tier coverage requires the two
-pending whole-change reads below. The Gemini security seats ran at
+whole-change reads recorded below. The Gemini security seats ran at
 `gemini-4-neon-high`, the Strongest Gemini pin. The owner's “No
 Claude subagents” instruction for this period made the preferred
 Claude Mythos 5.2 seat unavailable. No Claude seat ran. Quota
@@ -384,13 +384,29 @@ carried over, with three new findings.
 
 | Finding | Origin and kind | Disposition |
 |---|---|---|
-| V1, major. The two change seats fell short of the Strongest row. | origin: introduced by ADR change fix round 1<br>kind: other | The earlier GLM and DeepSeek change seats are recorded as ordinary-tier. Both required Strongest-tier whole-change reads are pending. |
-| V2, minor. The plan lacked the owner's model choice. | origin: introduced by ADR change fix round 1<br>kind: other | The owner chose `glm-5.4` for final seats in the 2026-12-14 review period. The pending GLM seat uses max effort. |
+| V1, major. The two change seats fell short of the Strongest row. | origin: introduced by ADR change fix round 1<br>kind: other | The earlier GLM and DeepSeek change seats are recorded as ordinary-tier. Both Strongest-tier whole-change reads are recorded below. |
+| V2, minor. The plan lacked the owner's model choice. | origin: introduced by ADR change fix round 1<br>kind: other | The owner chose `glm-5.4` for final seats in the 2026-12-14 review period. GLM's whole-change read used max effort. |
 | V3, minor. The design links and filed brief basis were unclear. | origin: introduced by ADR change fix round 1<br>kind: consistency between parts | Design v3a links to brief v2. #405–#407 use brief v3, with the two fixes of GLM's own minor findings recorded above. |
 
-The required GLM `glm-5.4` max and DeepSeek Flash max whole-change
-reads are pending on the final tree. Both cover the decision and the
-change. The indexed review record will carry the pins and verdicts.
+### Whole-change reads, security verification and fix round 3
+
+The Strongest-tier whole-change reads covered the decision and change at
+base `b0ef67c152772909fd8e67bee471d72080aed43c`, head
+`ec19c42915102e3ed35d8f62ad27b318c41ef237` and candidate squash tree
+`2300c085a723e1185d6171b3937806269d6d5e21`.
+
+| Seat | Verdict | Files read |
+|---|---|---|
+| GLM 5.4 (`glm:glm-5.4`, max) | PASS, two minors | [16 reported entries](../reviews/2026-12-14-401-header-mirror-adr.md#glm-files-read), including the ADRs, workflow, review record, inventory and OS and ABI checker sources |
+| DeepSeek Flash (`deepseek:deepseek-flash`, max) | PASS, two minors. Resumed once after hitting the turn cap. | [23 reported entries](../reviews/2026-12-14-401-header-mirror-adr.md#deepseek-files-read), including the ADRs, workflow, review record, inventory and OS and ABI checker sources |
+| Gemini 4 Neon (`gemini:gemini-4-neon-high`, high), security delta `8ca77362..ec19c429` | PASS, zero findings | [ADR and review record delta](../reviews/2026-12-14-401-header-mirror-adr.md#gemini-delta-files), including “An implementation PR cannot approve its own header list.” |
+
+| Finding | Origin and kind | Disposition |
+|---|---|---|
+| GL1, minor. The whole-change verdicts and coverage were missing. | origin: introduced by ADR change fix round 2<br>kind: other | Both Strongest-tier reads are recorded above. |
+| GL2, minor. Recorded security coverage predated the self-approval sentence. | origin: introduced by ADR change fix round 1<br>kind: other | Gemini passed the delta containing the sentence. |
+| DS1, minor. Scoped verification of fix round 2 was missing from the record. | origin: introduced by ADR change fix round 2<br>kind: other | The [pending scoped verifications](../reviews/2026-12-14-401-header-mirror-adr.md#pending-scoped-verification) give the finding seats' pins for `ec19c429` and fix round 3. |
+| DS2, minor. The old-rule source wording lacked in-file annotations. | origin: pre-existing<br>kind: consistency between parts | The inventory reader and corresponding test now point to ADR 0011 and #402, as recorded in the sweep below. |
 
 ### Supersession sweep
 
@@ -406,8 +422,8 @@ full. The four superseded sentences are quoted in point 1.
 | Old-rule file read in full | Hit and disposition |
 |---|---|
 | [ADR 0005](0005-ironafs-os.md) | Points 2 and 6.7 specify the sole code mirror and empty fallback. Both have reciprocal annotations and the status and index cross-reference this proposal. The #187 and #180 Review entries retain their historical pins. |
-| `crates/xtask/src/os/inventory.rs` | The module description, `Code.headers` comment, `parse_row`, `header_problems` and `row_problems` describe or enforce the current reader. Left for #402, which changes the checker, including copy checks on table failure, and the stale text together. Until #402 the comments and diagnostics describe the checker that runs. |
-| `crates/xtask/src/os/inventory/tests.rs` | `none_means_an_empty_mirror_even_for_a_row_without_code` exercises the old fallback on row 23 and the explicit empty array on row 24. `approved_extension_refuses_code` covers code at zero implementations. Left for #402 to update the old fallback assumptions with the two staged forms and keep the code refusal. |
+| `crates/xtask/src/os/inventory.rs` | The module description, `Code.headers` and `header_problems` carry pointers to ADR 0011's partial supersession and #402. The current reader also enforces the old rule through `parse_row` and `row_problems`. #402 updates the checker, including copy checks on table failure, and the stale text. |
+| `crates/xtask/src/os/inventory/tests.rs` | `none_means_an_empty_mirror_even_for_a_row_without_code` exercises the old fallback on row 23 and the explicit empty array on row 24. Its comment points to ADR 0011 and #402. `approved_extension_refuses_code` covers code at zero implementations. #402 updates the fallback cases with the two staged forms and keeps the code refusal. |
 | [#159 ABI headers record](../reviews/2026-11-25-159-abi-headers.md) | The first design round explicitly records the empty mirror when code is absent. Its design and execution evidence stay pinned to that change. |
 | [#393 reader record](../reviews/2026-12-13-393-inventory-reader.md) | The row 23 mismatch plant and the named empty-mirror test record the old comparison. Retained as evidence at the #393 pins. |
 

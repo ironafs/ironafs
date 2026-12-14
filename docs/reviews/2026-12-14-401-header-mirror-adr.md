@@ -35,7 +35,7 @@ The architecture-ADR classification was left undecided. The controller
 applies the Strongest row to ADR 0011 as a precaution. The earlier
 GLM high seats and DeepSeek default-tier seats count as ordinary-tier
 reviews. Strongest-row coverage of the decision and change requires
-the two pending whole-change reads below. The Gemini security seats
+the two whole-change reads recorded below. The Gemini security seats
 ran at the Strongest Gemini pin, `gemini-4-neon-high`. The owner's
 standing instruction for this period, “No Claude subagents,” made
 the preferred Claude Mythos 5.2 seat unavailable. No Claude seat
@@ -177,16 +177,82 @@ on IronAFS). D1 and D4 carried over, with three new findings.
 | Finding | Origin and kind | Disposition and acceptance evidence |
 |---|---|---|
 | V1, major. The GLM and DeepSeek change seats fell short of the Strongest row. | origin: introduced by ADR change fix round 1<br>kind: other (review routing) | The earlier GLM and DeepSeek change seats count on the ordinary row. The required final whole-change reads below cover both the decision and the change. |
-| V2, minor. The plan lacked the owner's choice of `glm-5.4`. | origin: introduced by ADR change fix round 1<br>kind: other (review routing) | For final seats in the 2026-12-14 review period, the owner chose `glm-5.4`. GLM's pending read uses that model at max under the workflow's owner-choice provision. |
+| V2, minor. The plan lacked the owner's choice of `glm-5.4`. | origin: introduced by ADR change fix round 1<br>kind: other (review routing) | For final seats in the 2026-12-14 review period, the owner chose `glm-5.4`. GLM's whole-change read used that model at max under the workflow's owner-choice provision. |
 | V3, minor. The design links, filed brief revision and review basis were unclear. | origin: introduced by ADR change fix round 1<br>kind: consistency between parts | Checked the v2 and v3 brief SHA-256 prefixes, all three v3a link targets and the archived issue bodies. The v3a links use brief v2. The filed bodies use brief v3, with both minor dispositions recorded under ADR 0002 above. |
 
-| Required Strongest-tier whole-change seat | Planned model and effort | Scope | Status |
-|---|---|---|---|
-| GLM | `glm-5.4` max, owner's choice for final seats | Final tree, including the decision and change | Pending |
-| DeepSeek | `deepseek-flash` max | Final tree, including the decision and change | Pending |
+## Whole-change reads and security verification
 
-Record the actual base, head, candidate squash tree, files read and
-verdicts when the seats run.
+Both Strongest-tier whole-change reads covered the decision and change at
+base `b0ef67c152772909fd8e67bee471d72080aed43c`, head
+`ec19c42915102e3ed35d8f62ad27b318c41ef237` and candidate squash tree
+`2300c085a723e1185d6171b3937806269d6d5e21`. These are the original read
+pins. The branch subsequently merged main at `10f3901a`.
+
+| Seat and run | Agent and served model | Effort | Verdict |
+|---|---|---|---|
+| Whole-change (`glm54-strong`) | `glm:glm-5.4` | max, owner's choice for final seats | PASS, two minors, 16 reported read entries |
+| Whole-change (`ds-strong`) | `deepseek:deepseek-flash` | max | PASS, two minors, 23 reported read entries. Resumed once after hitting the turn cap. |
+| Security delta (`gemini-security-delta`) | `gemini:gemini-4-neon-high` | high | PASS, zero findings, at `8ca77362..ec19c429` |
+
+### GLM files read
+
+- `docs/adr/README.md` (1–109), `docs/adr/0005-ironafs-os.md` (1–60, 430–600, 588–613, 2495–2570), `docs/adr/0011-linux-abi-headers-before-implementation.md` (1–461).
+- `docs/reviews/2026-12-14-401-header-mirror-adr.md` (1–223), `docs/reviews/README.md` (153), `docs/workflow.md` (240–360, 355–585).
+- `crates/xtask/src/os/inventory.rs` (150–180, 245–330, 520–550, 935–1080), `crates/xtask/src/os/inventory/tests.rs` (1485–1545, 1640–1685), `crates/xtask/src/json.rs` (1–200), `crates/xtask/src/os/self_test.rs` (260–349), `crates/xtask/src/abi.rs` (870–905, 1235–1255), `crates/ironafs-os/sites.json` (all 24 rows).
+- The read list also includes ADR 0005 at `b0ef67c1` (550–585, 2505–2525), the ADR and review record diffs from `8ca77362` and `3a1bdadd` to `ec19c429`, the head commit object and the diff stat from base to candidate tree.
+
+### DeepSeek files read
+
+- `docs/adr/README.md`, `docs/adr/0005-ironafs-os.md` (base and head, status, points 2, 5.6–5.7, 6, 7 and Review endings), `docs/adr/0011-linux-abi-headers-before-implementation.md`, `docs/adr/template.md`.
+- `docs/adr/0008-os-validator-fuzz-targets.md` (status, Review and sweep), `docs/adr/0009-bind-macos-cell-host-guard-to-directory-descriptors.md` (status), `docs/adr/0002-ai-use-and-attribution.md` (headings).
+- `docs/reviews/2026-12-14-401-header-mirror-adr.md`, `docs/reviews/README.md` (end of index), `docs/workflow.md` (routing, steps 3–8 and §3a), `AGENTS.md`.
+- `crates/xtask/src/os/inventory.rs`, `crates/xtask/src/os/inventory/tests.rs` (selected tests and `EXPECTED`), `crates/xtask/src/json.rs`, `crates/xtask/src/os.rs` (allowlist, `expected_for` and binding selection), `crates/xtask/src/os/binding.rs` (`current_for`).
+- `crates/xtask/src/os/contract.rs` (domain, withheld targets and Linux declarations), `crates/xtask/src/os/contract/tests.rs` (table and `EXPECTED`), `crates/xtask/src/os/self_test.rs` (255–354), `crates/xtask/src/abi.rs` (proof selection, `prove_declarations`, `prove_withheld` and compilation), `crates/xtask/src/abi/qualified.rs`, `crates/ironafs-os/sites.json`.
+- The read list also includes local history for `27b23d19`, `eabcb08b`, `b0ef67c1`, `8ca77362`, `3a1bdadd`, `ec19c429`, candidate tree `2300c085a723` and proposed ADR 0010.
+
+### Gemini delta files
+
+The submitted diff covered `docs/adr/0011-linux-abi-headers-before-implementation.md`
+and `docs/reviews/2026-12-14-401-header-mirror-adr.md`. It included the
+sentence “An implementation PR cannot approve its own header list.”
+
+## ADR change fix round 3
+
+| Finding | Origin and kind | Disposition and acceptance evidence |
+|---|---|---|
+| GL1, minor. The whole-change verdicts and coverage were missing. | origin: introduced by ADR change fix round 2<br>kind: other (review evidence) | Recorded both completed Strongest-tier reads, their base, head, candidate tree, files read and verdicts above and in the ADR Review. |
+| GL2, minor. Recorded security coverage predated the self-approval sentence. | origin: introduced by ADR change fix round 1<br>kind: other (review evidence) | The Gemini delta PASS above covers the sentence added in ADR point 3. |
+| DS1, minor. Scoped verification of fix round 2 was missing from the record. | origin: introduced by ADR change fix round 2<br>kind: other (review evidence) | Recorded the pending scoped verifications below at the finding seats' pins. |
+| DS2, minor. The old-rule source wording lacked in-file annotations. | origin: pre-existing<br>kind: consistency between parts | The module, `Code.headers`, `header_problems` and the empty-mirror test have pointers to ADR 0011's partial supersession and #402. The [sweep](../adr/0011-linux-abi-headers-before-implementation.md#supersession-sweep) records their locations. The Rust diff consists of four comment lines. |
+
+### Convergence and owner permission
+
+Across the ADR change reviews, GLM's blocker/major counts were 0/0
+at the ordinary and Strongest reads. DeepSeek went from 0/3 at the
+ordinary read to 0/2 (D1 and V1) verifying fix round 1, then 0/0 at the
+Strongest read. Gemini was 0/0 at the initial security read and delta
+verification. Each of these seats reported zero open confirmed
+correctness or contract findings at those pins. Two of the four
+latest findings date to fix round 2, one to fix round 1 and one
+predates the fixes. Findings narrowed from routing and missing review
+and sweep evidence to recording completed reviews, tracking scoped
+verification and adding source pointers.
+
+Under [workflow §3 step 7](../workflow.md#3-how-a-change-runs), the
+request and recommendation were for one record-only round on #401
+to address those four minors. The owner approved one record-only fix
+round 3 for #401 on 2026-12-14, covering the review record and sweep
+annotations.
+
+### Pending scoped verification
+
+| Fix scope | Finding seat's pin | Status |
+|---|---|---|
+| Round 2, `3a1bdadd..ec19c429` (D1, D4 and V1–V3) | `deepseek:deepseek-flash`, ordinary default tier | Pending controller dispatch |
+| Round 3 fix commit (GL1–GL2) | `glm:glm-5.4`, max | Pending controller dispatch |
+| Round 3 fix commit (DS1–DS2) | `deepseek:deepseek-flash`, max | Pending controller dispatch |
+
+The controller runs these scoped verifications after fix round 3.
 
 ## Reproduction and ADR handoff
 
@@ -213,9 +279,9 @@ self-test caught all 204 plants with three accepted forms. Local
 checks here establish the proposal's compatibility with the current
 checker. The proposal has no target ABI execution evidence.
 
-The design and first ADR change review verdicts cover their stated
+The design and ADR change review verdicts cover their stated
 revisions. Verification of fix round 1 returned FAIL as recorded
-above. The Strongest-tier whole-change reads, owner decision, merge
+above. Scoped verification, owner acceptance of the ADR, landing
 and checker enforcement remain pending. See the
 [ADR Review](../adr/0011-linux-abi-headers-before-implementation.md#review)
 for the supersession sweep and landing evidence.
