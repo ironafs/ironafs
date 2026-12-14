@@ -1087,13 +1087,9 @@ fn dependency_table_violations(workspace: &Workspace, all_kinds: &[&str]) -> Vec
             continue;
         };
         let manifest = member.dir.join("Cargo.toml");
-        let manifest = manifest
-            .strip_prefix(&workspace.root)
-            .unwrap_or(&manifest)
-            .to_path_buf();
         violations.push(Violation::DependencyTable {
             name: member.name.clone(),
-            manifest,
+            manifest: workspace.shown(&manifest),
             line: format!("declares the {dependency}"),
             scope,
         });
@@ -1111,11 +1107,7 @@ fn read_manifest(workspace: &Workspace, member: &Member) -> Result<(String, Path
     let manifest = member.dir.join("Cargo.toml");
     let text =
         fs::read_to_string(&manifest).map_err(Error::path_io("read crate manifest", &manifest))?;
-    let shown = manifest
-        .strip_prefix(&workspace.root)
-        .unwrap_or(&manifest)
-        .to_path_buf();
-    Ok((text, shown))
+    Ok((text, workspace.shown(&manifest)))
 }
 
 /// Every workspace member inherits the workspace edition, and every target
