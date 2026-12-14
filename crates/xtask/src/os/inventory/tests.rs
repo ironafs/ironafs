@@ -358,13 +358,21 @@ fn append_row(adr: &str, line: &str) -> (String, usize) {
 }
 
 const DIGITS: &str = "row number must contain only ASCII digits";
+const OUTSIDE: &str = "pipe outside the closed-list table";
+const FENCE: &str = "fenced block in the closed-list section";
+const HTML_TABLE: &str = "HTML table tag in the closed-list section";
+
+#[track_caller]
+fn assert_malformed(adr: &str, first: usize, reasons: &[&str]) {
+    assert_malformed_lines(adr, (first..).zip(reasons.iter().copied()));
+}
 
 /// An incomplete table must never produce a successful lookup, even for
 /// an earlier row, or a comparison of just the rows that happened to read.
 #[track_caller]
-fn assert_malformed(adr: &str, first: usize, reasons: &[&str]) {
-    let expected: Vec<_> = (first..)
-        .zip(reasons)
+fn assert_malformed_lines<'a>(adr: &str, lines: impl IntoIterator<Item = (usize, &'a str)>) {
+    let expected: Vec<_> = lines
+        .into_iter()
         .map(|(line, reason)| {
             format!("docs/adr/0005-ironafs-os.md:{line}: malformed table row: {reason}")
         })
@@ -564,7 +572,7 @@ fn malformed_header_pair_in_data() {
 #[test]
 fn malformed_pipe_after_body() {
     let (adr, number) = append_row(&adr_text(), "\n|");
-    assert_malformed(&adr, number + 1, &["missing closing pipe"]);
+    assert_malformed(&adr, number + 1, &[OUTSIDE]);
 }
 
 #[test]
@@ -584,16 +592,56 @@ fn unicode_space_does_not_end_the_table() {
 fn indented_pipe_after_the_table_is_checked() {
     for indent in [" ", "  ", "   ", "\t"] {
         let (adr, number) = append_row(&adr_text(), &format!("\n{indent}{EXTRA}"));
-        assert_malformed(&adr, number + 1, &["missing opening pipe"]);
+        assert_malformed(&adr, number + 1, &[OUTSIDE]);
     }
 }
 
 #[test]
 fn unframed_delimiter_cannot_start_another_table() {
-    for heading in ["Number | Site id", "# | Site id"] {
+    for (heading, count) in [("Number | Site id", 3), ("# | Site id", 1)] {
         let block = format!("\n{heading}\n:--- | ----:\n9001 | `fixture-call`");
         let (adr, number) = append_row(&adr_text(), &block);
-        assert_malformed(&adr, number + 2, &["missing opening and closing pipes"; 2]);
+        assert_malformed(&adr, number + 1, &vec![OUTSIDE; count]);
+    }
+}
+
+#[test]
+fn short_delimiters_cannot_start_another_table() {
+    for delimiter in ["- | -", "-- | --", ":- | -:", "--- | -", "- |"] {
+        let block = format!("\nRow | Site id\n{delimiter}\n9001 | `fixture-call`");
+        let (adr, number) = append_row(&adr_text(), &block);
+        assert_malformed(&adr, number + 1, &[OUTSIDE; 3]);
+    }
+}
+
+#[test]
+fn blockquotes_cannot_hide_another_table() {
+    for block in [
+        "\n> | Row | Site id |\n> |---|---|\n> | 9001 | `fixture-call` |",
+        "\n  > > Row | Site id\n  > > --- | ---\n  > > 9001 | `fixture-call`",
+    ] {
+        let (adr, number) = append_row(&adr_text(), block);
+        assert_malformed(&adr, number + 1, &[OUTSIDE; 3]);
+    }
+}
+
+#[test]
+fn html_table_tags_are_refused_anywhere_in_the_section() {
+    let block = "\ntext <TaBlE class='sites'>\n<THEAD>\n<Tr>\n<tH>Row</th>\n<Tbody>\n<Td>9001</td></tr></tbody></table>";
+    let (adr, number) = append_row(&adr_text(), block);
+    assert_malformed(&adr, number + 1, &[HTML_TABLE; 6]);
+    assert_extra(&replace_once(EXTRA, "fixture-call", "<TABLE>"), HTML_TABLE);
+}
+
+#[test]
+fn a_fence_cannot_turn_the_table_into_code() {
+    let adr = adr_text();
+    let position = adr.lines().position(|line| line == HEADING).unwrap();
+    for marker in ["```", " ````", "  ~~~", "   ~~~~"] {
+        let changed = replace_once(&adr, HEADING, &format!("{marker}text\n{HEADING}"));
+        let (closed, number) = append_row(&changed, &format!("\n{marker}"));
+        assert_malformed_lines(&closed, [(position + 1, FENCE), (number + 1, FENCE)]);
+        assert_malformed(&changed, position + 1, &[FENCE]);
     }
 }
 
@@ -603,34 +651,77 @@ fn fenced_headings_cannot_hide_a_following_row() {
         for heading in ["# comment", "## comment", "### comment"] {
             let block = format!("\n{marker}sh\n{heading}\n{marker}\n\n|");
             let (adr, number) = append_row(&adr_text(), &block);
-            assert_malformed(&adr, number + 5, &["missing closing pipe"]);
+            assert_malformed(&adr, number + 1, &[FENCE]);
         }
     }
 }
 
-#[test]
-fn detached_row_and_its_unframed_neighbor_are_refused() {
+#[track_caller]
+fn assert_detached_row(interruption: &str) {
     let adr = adr_text();
     let last = table_body(&adr).lines().last().unwrap();
     let position = adr.lines().position(|line| line == last).unwrap();
-    let detached = format!("\n{last}\n{}", EXTRA.strip_prefix('|').unwrap());
-    let changed = replace_once(&adr, last, &detached);
-    assert_malformed(
-        &changed,
-        position + 2,
-        &["row after the end of the table", "missing opening pipe"],
+    let detached = format!(
+        "{interruption}\n{last}\n{}",
+        EXTRA.strip_prefix('|').unwrap()
     );
+    let changed = replace_once(&adr, last, &detached);
+    let number = position + 2 + interruption.matches('\n').count();
+    assert_malformed(&changed, number, &[OUTSIDE; 2]);
+}
+
+#[test]
+fn detached_row_and_its_unframed_neighbor_are_refused() {
+    assert_detached_row("");
+}
+
+#[test]
+fn a_heading_cannot_restart_the_table() {
+    assert_detached_row(super::TABLE_SECTION);
+    assert_detached_row(&format!("### End\n{}", super::TABLE_SECTION));
+    assert_detached_row("#### Sheet");
+}
+
+#[test]
+fn only_closed_same_line_spans_protect_pipes() {
+    let block = "\nprose | text\nopen `a | b\nc | d`\nshort ``a | b`\nlong `a | b``\n`a | b` then |\n\\`a | b`";
+    let (adr, number) = append_row(&adr_text(), block);
+    assert_malformed(&adr, number + 1, &[OUTSIDE; 7]);
+}
+
+#[test]
+fn matching_backtick_runs_protect_pipes_before_and_after_the_table() {
+    let prose = "`a | b` and ``a ` | b`` and ```a `` | b```\nunmatched `` then `a | b`\n`a | b\\`";
+    let adr = replace_once(&adr_text(), HEADING, &format!("{prose}\n\n{HEADING}"));
+    let (changed, _) = append_row(&adr, &format!("\n{prose}"));
+    assert_eq!(
+        problems(&parse(&inventory_text()).unwrap(), &changed),
+        [] as [String; 0]
+    );
+}
+
+#[test]
+fn first_exposed_pipe_fixes_the_only_table_position() {
+    let adr = format!(
+        "{}\nprose | text\n\n{HEADING}\n{SEPARATOR}\n{EXTRA}",
+        super::TABLE_SECTION
+    );
+    assert_malformed_lines(&adr, [2, 4, 5, 6].map(|line| (line, OUTSIDE)));
+}
+
+#[test]
+fn data_rows_cannot_stand_in_for_the_header_pair() {
+    let adr = adr_text();
+    let position = adr.lines().position(|line| line == HEADING).unwrap();
+    let changed = replace_once(&adr, &format!("{HEADING}\n{SEPARATOR}\n"), "");
+    assert_malformed(&changed, position + 1, &vec![OUTSIDE; EXPECTED.len()]);
 }
 
 #[test]
 fn bare_carriage_return_starts_a_new_line() {
     let (adr, number) = append_row(&adr_text(), "\nprose\r|");
-    assert_malformed(&adr, number + 2, &["missing closing pipe"]);
-    assert_malformed(
-        &adr.replace('\n', "\r\n"),
-        number + 2,
-        &["missing closing pipe"],
-    );
+    assert_malformed(&adr, number + 2, &[OUTSIDE]);
+    assert_malformed(&adr.replace('\n', "\r\n"), number + 2, &[OUTSIDE]);
 }
 
 #[test]
@@ -646,10 +737,10 @@ fn escaped_last_pipe_does_not_close_a_row() {
 }
 
 #[test]
-fn split_cells_requires_an_unescaped_closing_pipe() {
-    assert_eq!(split_cells(r"| a \|"), Vec::<String>::new());
-    assert_eq!(split_cells(r"| a \\\|"), Vec::<String>::new());
-    assert_eq!(split_cells(r"| a \\|"), [r"a \\"]);
+fn inventory_requires_an_unescaped_closing_pipe() {
+    assert_eq!(super::strip_closing_pipe(r"a \|"), None);
+    assert_eq!(super::strip_closing_pipe(r"a \\\|"), None);
+    assert_eq!(super::strip_closing_pipe(r"a \\|"), Some(r"a \\"));
 }
 
 #[test]
@@ -732,7 +823,7 @@ fn body_ends_at_whitespace_or_section_boundary() {
     let adr = adr_text();
     let inventory = parse(&inventory_text()).unwrap();
     for suffix in [
-        " \t \nprose | with a bar\n- list\n#### Sheet".to_owned(),
+        " \t \nprose `with | a bar`\n- list\n#### Sheet".to_owned(),
         format!("# End\n{EXTRA}\n|"),
         format!("## End\n{EXTRA}\n|"),
         format!("### End\n{EXTRA}\n|"),
@@ -749,7 +840,7 @@ fn body_ends_at_whitespace_or_section_boundary() {
 #[test]
 fn header_recognition_does_not_restart_after_a_blank() {
     let (adr, number) = append_row(&adr_text(), &format!("\n{HEADING}\n{SEPARATOR}"));
-    assert_malformed(&adr, number + 1, &[DIGITS, DIGITS]);
+    assert_malformed(&adr, number + 1, &[OUTSIDE; 2]);
 }
 
 #[test]

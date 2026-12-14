@@ -25,7 +25,6 @@ use super::scan::ExternItem;
 use super::{ALLOWLIST, MUSL_GNU};
 use crate::Error;
 use crate::json::{self, Value};
-use crate::trailers::in_fenced_code;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -581,49 +580,54 @@ fn no_table() -> String {
 /// Returns one finding per malformed line, in source order. No caller
 /// can mistake a partial table for the closed list.
 pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
+    const OUTSIDE: &str = "pipe outside the closed-list table";
     let mut rows = Vec::new();
     let mut found = Vec::new();
     let mut inside = false;
-    let mut first_pipe = true;
+    let mut saw_pipe = false;
     let mut body = false;
-    let mut table_ended = false;
-    let mut fence = None;
     // `lines` already handles LF and CRLF. A remaining CR also ends a line.
     let physical = text.lines().flat_map(|line| line.split('\r'));
     let mut lines = (1_usize..).zip(physical).peekable();
     while let Some((number, line)) = lines.next() {
-        let fenced = !body && in_fenced_code(&mut fence, line);
-        if !fenced
-            && (line.starts_with("# ") || line.starts_with("## ") || line.starts_with("### "))
-        {
-            // Keep the delimiter after an unframed `# | Site id` in scope.
-            if inside
-                && line.contains('|')
-                && lines.peek().is_some_and(|(_, next)| table_delimiter(next))
-            {
-                continue;
-            }
+        if !inside {
+            inside = line == TABLE_SECTION;
+            continue;
+        }
+        if line.trim_start_matches([' ', '\t']).is_empty() {
+            body = false;
+            continue;
+        }
+        // Check the boundary line itself too: `# | Site id` cannot hide
+        // an exposed pipe by looking like a heading.
+        if line.starts_with("# ") || line.starts_with("## ") || line.starts_with("### ") {
             inside = line == TABLE_SECTION;
             body = false;
-            continue;
-        }
-        if !inside {
-            continue;
-        }
-        let start = line.trim_start_matches([' ', '\t']);
-        if start.is_empty() {
-            table_ended |= body;
+        } else if line.starts_with("#### ")
+            || line.starts_with("##### ")
+            || line.starts_with("###### ")
+        {
             body = false;
+        }
+        let problem = |reason: &str| format!("{ADR}:{number}: malformed table row: {reason}");
+        if let Some(reason) = section_refusal(line) {
+            found.push(problem(reason));
             continue;
         }
-        if !body && !start.starts_with('|') && !table_delimiter(line) {
-            continue;
-        }
-        // Only the first pair can be a header. Two pipe-started candidates
-        // delimit the body even if one is damaged. Leave an unmatched next
-        // line for the loop so its own position and section rules apply.
-        if first_pipe && line.starts_with('|') {
-            first_pipe = false;
+        let candidate = !body;
+        if candidate {
+            if !pipe_outside_span(line) {
+                continue;
+            }
+            // There is only one candidate, even across repeated section
+            // headings. A blank or heading can end the body but never
+            // restore the opportunity to open it.
+            let first = !saw_pipe;
+            saw_pipe = true;
+            if !first || !line.starts_with('|') {
+                found.push(problem(OUTSIDE));
+                continue;
+            }
             if let Some((_, next)) = lines.peek()
                 && next.starts_with('|')
             {
@@ -634,18 +638,16 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
                 }
             }
         }
-        // A detached row cannot extend the list. Check its contiguous
-        // neighbors too, even when they lack their outer pipes.
-        body |= table_ended;
-        let reason = match adr_row(line) {
-            Ok(_) if table_ended => "row after the end of the table".to_owned(),
-            Ok(row) => {
-                rows.push(row);
-                continue;
+        match adr_row(line) {
+            // Preserve a damaged header's specific row error, but a
+            // well-formed data row cannot substitute for a header.
+            Ok(_) if candidate => {
+                body = false;
+                found.push(problem(OUTSIDE));
             }
-            Err(reason) => reason,
-        };
-        found.push(format!("{ADR}:{number}: malformed table row: {reason}"));
+            Ok(row) => rows.push(row),
+            Err(reason) => found.push(problem(&reason)),
+        }
     }
     if found.is_empty() {
         Ok(rows)
@@ -654,18 +656,52 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
     }
 }
 
-/// A second table can omit either outer pipe and specify column alignment.
-fn table_delimiter(line: &str) -> bool {
-    let line = line.trim();
-    let inner = line.strip_prefix('|').unwrap_or(line);
-    let inner = inner.strip_suffix('|').unwrap_or(inner);
-    line.contains('|')
-        && inner.split('|').all(|cell| {
-            let cell = cell.trim();
-            let cell = cell.strip_prefix(':').unwrap_or(cell);
-            let dashes = cell.strip_suffix(':').unwrap_or(cell);
-            dashes.len() >= 3 && dashes.bytes().all(|byte| byte == b'-')
-        })
+fn section_refusal(line: &str) -> Option<&'static str> {
+    let start = line.trim_start_matches(' ');
+    if line.len().abs_diff(start.len()) <= 3
+        && (start.starts_with("```") || start.starts_with("~~~"))
+    {
+        return Some("fenced block in the closed-list section");
+    }
+    if line.contains('<') {
+        let lower = line.to_ascii_lowercase();
+        if ["<table", "<tr", "<td", "<th", "<thead", "<tbody"]
+            .iter()
+            .any(|tag| lower.contains(tag))
+        {
+            return Some("HTML table tag in the closed-list section");
+        }
+    }
+    None
+}
+
+/// Only a complete code span on this line can protect a pipe. Work from
+/// the right so an unmatched opener never needs a rescan of the suffix.
+fn pipe_outside_span(mut line: &str) -> bool {
+    if !line.contains('|') {
+        return false;
+    }
+    // For each run length, remember whether a pipe is exposed *after*
+    // the nearest possible closer. A match skips everything up to it.
+    let mut after = BTreeMap::new();
+    let mut exposed = false;
+    while let Some((head, tail)) = line.rsplit_once('`') {
+        let plain = exposed || tail.contains('|');
+        line = head.trim_end_matches('`');
+        // The split consumed one tick. A backslash can escape the first
+        // tick of an opener, but is literal inside a span.
+        let extra = head.len().abs_diff(line.len());
+        let opener = if ends_with_escape(line) {
+            extra.checked_sub(1)
+        } else {
+            Some(extra)
+        };
+        exposed = opener
+            .and_then(|key| after.get(&key).copied())
+            .unwrap_or(plain);
+        after.insert(extra, plain);
+    }
+    exposed || line.contains('|')
 }
 
 fn table_heading(line: &str) -> bool {
@@ -776,17 +812,20 @@ fn validate_headers(headers: &[String]) -> Result<(), String> {
 /// An odd run of backslashes escapes the final pipe into the last cell.
 fn strip_closing_pipe(text: &str) -> Option<&str> {
     let inner = text.strip_suffix('|')?;
-    let slashes = inner
-        .bytes()
-        .rev()
-        .take_while(|&byte| byte == b'\\')
-        .count();
-    slashes.is_multiple_of(2).then_some(inner)
+    (!ends_with_escape(inner)).then_some(inner)
+}
+
+fn ends_with_escape(text: &str) -> bool {
+    let slashes = text.bytes().rev().take_while(|&byte| byte == b'\\').count();
+    !slashes.is_multiple_of(2)
 }
 
 /// The trimmed cells of a Markdown table line, or nothing if it is not one.
 pub(crate) fn split_cells(line: &str) -> Vec<String> {
-    let Some(inner) = line.strip_prefix('|').and_then(strip_closing_pipe) else {
+    let Some(inner) = line
+        .strip_prefix('|')
+        .and_then(|rest| rest.strip_suffix('|'))
+    else {
         return Vec::new();
     };
     let mut cells = Vec::new();
