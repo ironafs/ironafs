@@ -265,3 +265,41 @@ fn metadata_command_turns_every_feature_on_with_no_platform_filter() {
         );
     }
 }
+
+#[test]
+fn shown_keeps_nested_paths_and_leaves_outside_paths_intact() {
+    let workspace = parse_workspace(METADATA).unwrap();
+    for (path, expected) in [
+        ("/w/crates/a/src/lib.rs", "crates/a/src/lib.rs"),
+        ("/w/crates/b/src/lib.rs", "crates/b/src/lib.rs"),
+        ("/w", ""),
+        ("/w-other/src/lib.rs", "/w-other/src/lib.rs"),
+        ("/outside/lib.rs", "/outside/lib.rs"),
+    ] {
+        assert_eq!(
+            workspace.shown(Path::new(path)).as_os_str(),
+            Path::new(expected).as_os_str(),
+            "{path}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn shown_preserves_non_utf8_components_inside_and_outside_the_workspace() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let workspace = parse_workspace(METADATA).unwrap();
+    for (path, expected) in [
+        (&b"/w/src/\xff/lib.rs"[..], &b"src/\xff/lib.rs"[..]),
+        (b"/outside/\xff/lib.rs", b"/outside/\xff/lib.rs"),
+    ] {
+        assert_eq!(
+            workspace
+                .shown(Path::new(OsStr::from_bytes(path)))
+                .as_os_str(),
+            OsStr::from_bytes(expected)
+        );
+    }
+}

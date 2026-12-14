@@ -231,7 +231,7 @@ pub(super) fn scan(workspace: &Workspace) -> Result<(Vec<Violation>, Vec<PathBuf
             violations.push(Violation::NoSource(member.name.clone()));
         }
         for file in files {
-            let shown = shown(workspace, &file);
+            let shown = workspace.shown(&file);
             check_file(&file, &shown, &mut violations)?;
             scanned.push(shown);
         }
@@ -257,7 +257,7 @@ fn text_violations(workspace: &Workspace, member: &Member) -> Result<Vec<Violati
             files.push(link);
         } else {
             violations.push(Violation::Unreadable {
-                file: shown(workspace, &link),
+                file: workspace.shown(&link),
                 error: "a symbolic link to no file, which this check does not follow".into(),
             });
         }
@@ -267,19 +267,13 @@ fn text_violations(workspace: &Workspace, member: &Member) -> Result<Vec<Violati
         let text = fs::read(&file).map_err(Error::path_io("read file", &file))?;
         for (line, word) in file_macro_words(&text) {
             violations.push(Violation::NamedInText {
-                file: shown(workspace, &file),
+                file: workspace.shown(&file),
                 line,
                 word,
             });
         }
     }
     Ok(violations)
-}
-
-fn shown(workspace: &Workspace, path: &Path) -> PathBuf {
-    path.strip_prefix(&workspace.root)
-        .unwrap_or(path)
-        .to_path_buf()
 }
 
 /// Whether `path` is the file or directory of a module `tests` whose parent

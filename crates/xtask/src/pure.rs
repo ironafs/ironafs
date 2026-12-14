@@ -729,12 +729,6 @@ pub(crate) fn library_names(
     found
 }
 
-fn shown(workspace: &Workspace, path: &Path) -> PathBuf {
-    path.strip_prefix(&workspace.root)
-        .unwrap_or(path)
-        .to_path_buf()
-}
-
 fn read(path: &Path) -> Result<Vec<u8>, Error> {
     fs::read(path).map_err(Error::path_io("read file", path))
 }
@@ -798,7 +792,7 @@ pub(crate) fn static_violations(workspace: &Workspace) -> Result<(Vec<Violation>
     for file in &configs {
         for (line, word, reason) in config_words(&read(file)?) {
             violations.push(Violation::CargoConfig {
-                file: shown(workspace, file),
+                file: workspace.shown(file),
                 line,
                 word,
                 reason,
@@ -830,27 +824,27 @@ fn source_violations(workspace: &Workspace, member: &Member) -> Result<Vec<Viola
     if !lib_dir.starts_with(&member.dir) {
         violations.push(Violation::LibraryOutside {
             name: member.name.clone(),
-            lib_root: shown(workspace, lib_root),
+            lib_root: workspace.shown(lib_root),
         });
     }
     let (files, links) = package_files(&member.dir, &workspace.target_dir)?;
     violations.extend(
         links
             .iter()
-            .map(|link| Violation::Symlink(shown(workspace, link))),
+            .map(|link| Violation::Symlink(workspace.shown(link))),
     );
     let mut root_found = false;
     for file in files {
         let text = read(&file)?;
         for line in extern_lines(&text) {
             violations.push(Violation::Extern {
-                file: shown(workspace, &file),
+                file: workspace.shown(&file),
                 line,
             });
         }
         for (line, word) in file_macro_words(&text) {
             violations.push(Violation::NamedInText {
-                file: shown(workspace, &file),
+                file: workspace.shown(&file),
                 line,
                 word,
             });
@@ -869,14 +863,14 @@ fn source_violations(workspace: &Workspace, member: &Member) -> Result<Vec<Viola
                     root_found = true;
                     let allowed = root_no_std(&tokens);
                     if allowed.is_none() {
-                        violations.push(Violation::NotNoStd(shown(workspace, lib_root)));
+                        violations.push(Violation::NotNoStd(workspace.shown(lib_root)));
                     }
                     if !root_alloc(&tokens) {
-                        violations.push(Violation::NoAlloc(shown(workspace, lib_root)));
+                        violations.push(Violation::NoAlloc(workspace.shown(lib_root)));
                     }
                     for line in root_cfg_lines(&tokens) {
                         violations.push(Violation::RootCfg {
-                            file: shown(workspace, lib_root),
+                            file: workspace.shown(lib_root),
                             line,
                         });
                     }
@@ -886,7 +880,7 @@ fn source_violations(workspace: &Workspace, member: &Member) -> Result<Vec<Viola
                 };
                 for (line, name, reason) in library_names(&tokens, allowed) {
                     violations.push(Violation::Source {
-                        file: shown(workspace, &file),
+                        file: workspace.shown(&file),
                         line,
                         name,
                         reason,
@@ -894,7 +888,7 @@ fn source_violations(workspace: &Workspace, member: &Member) -> Result<Vec<Viola
                 }
             }
             Err(error) => violations.push(Violation::Unreadable {
-                file: shown(workspace, &file),
+                file: workspace.shown(&file),
                 error,
             }),
         }
@@ -904,7 +898,7 @@ fn source_violations(workspace: &Workspace, member: &Member) -> Result<Vec<Viola
             .iter()
             .any(|found| matches!(found, Violation::LibraryOutside { .. }))
     {
-        violations.push(Violation::NotNoStd(shown(workspace, lib_root)));
+        violations.push(Violation::NotNoStd(workspace.shown(lib_root)));
     }
     Ok(violations)
 }

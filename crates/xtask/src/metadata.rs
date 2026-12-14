@@ -22,6 +22,14 @@ pub(crate) struct Workspace {
     pub(crate) packages: Vec<Package>,
 }
 
+impl Workspace {
+    /// The path to report, relative to the workspace root when possible
+    /// and unchanged outside it.
+    pub(crate) fn shown(&self, path: &Path) -> PathBuf {
+        path.strip_prefix(&self.root).unwrap_or(path).to_path_buf()
+    }
+}
+
 /// One workspace member.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Member {
