@@ -56,6 +56,7 @@ use std::io::Write;
 use crate::Error;
 use crate::repository::{self, Sources, git_text};
 use items::{Entry, Site};
+pub(crate) use require::heading as atx_heading;
 use score::{CAP, FLOOR, Index};
 use tree::report;
 

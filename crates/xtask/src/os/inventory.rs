@@ -577,12 +577,14 @@ fn no_table() -> String {
 ///
 /// # Errors
 ///
-/// Returns one finding per malformed line, in source order. No caller
-/// can mistake a partial table for the closed list.
+/// Requires exactly one canonical section heading. Returns one finding
+/// per malformed line, in source order, or a missing table error if the
+/// heading is absent. No caller can mistake a partial table for the list.
 pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
     const OUTSIDE: &str = "pipe outside the closed-list table";
     let mut rows = Vec::new();
     let mut found = Vec::new();
+    let mut saw_section = false;
     let mut inside = false;
     let mut saw_pipe = false;
     let mut body = false;
@@ -590,8 +592,30 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
     let physical = text.lines().flat_map(|line| line.split('\r'));
     let mut lines = (1_usize..).zip(physical).peekable();
     while let Some((number, line)) = lines.next() {
+        let problem = |reason: &str| format!("{ADR}:{number}: malformed table row: {reason}");
+        if line == TABLE_SECTION {
+            if saw_section {
+                found.push(problem("duplicate closed-list heading"));
+            }
+            saw_section = true;
+            inside = true;
+            body = false;
+            continue;
+        }
+        if crate::reuse_report::atx_heading(line)
+            .is_some_and(|(_, title)| TABLE_SECTION.strip_prefix("### ") == Some(title))
+        {
+            found.push(problem("non-canonical closed-list heading"));
+            continue;
+        }
+        // A block opened before the heading could hide the entire list.
+        if (!saw_section || inside)
+            && let Some(reason) = block_refusal(line, inside)
+        {
+            found.push(problem(reason));
+            continue;
+        }
         if !inside {
-            inside = line == TABLE_SECTION;
             continue;
         }
         if line.trim_start_matches([' ', '\t']).is_empty() {
@@ -601,7 +625,7 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
         // Check the boundary line itself too: `# | Site id` cannot hide
         // an exposed pipe by looking like a heading.
         if line.starts_with("# ") || line.starts_with("## ") || line.starts_with("### ") {
-            inside = line == TABLE_SECTION;
+            inside = false;
             body = false;
         } else if line.starts_with("#### ")
             || line.starts_with("##### ")
@@ -609,14 +633,13 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
         {
             body = false;
         }
-        let problem = |reason: &str| format!("{ADR}:{number}: malformed table row: {reason}");
-        if let Some(reason) = section_refusal(line) {
-            found.push(problem(reason));
+        if line.contains('<') && outside_span(line, html_table_tag) {
+            found.push(problem("HTML table tag in the closed-list section"));
             continue;
         }
         let candidate = !body;
         if candidate {
-            if !pipe_outside_span(line) {
+            if !line.contains('|') || !outside_span(line, |text, _| text.contains('|')) {
                 continue;
             }
             // There is only one candidate, even across repeated section
@@ -649,6 +672,9 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
             Err(reason) => found.push(problem(&reason)),
         }
     }
+    if !saw_section && found.is_empty() {
+        return Err(vec![no_table()]);
+    }
     if found.is_empty() {
         Ok(rows)
     } else {
@@ -656,37 +682,56 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
     }
 }
 
-fn section_refusal(line: &str) -> Option<&'static str> {
+fn block_refusal(line: &str, inside: bool) -> Option<&'static str> {
     let start = line.trim_start_matches(' ');
-    if line.len().abs_diff(start.len()) <= 3
-        && (start.starts_with("```") || start.starts_with("~~~"))
-    {
-        return Some("fenced block in the closed-list section");
+    if line.len().abs_diff(start.len()) > 3 {
+        return None;
     }
-    if line.contains('<') {
-        let lower = line.to_ascii_lowercase();
-        if ["<table", "<tr", "<td", "<th", "<thead", "<tbody"]
-            .iter()
-            .any(|tag| lower.contains(tag))
-        {
-            return Some("HTML table tag in the closed-list section");
-        }
+    if start.starts_with("```") || start.starts_with("~~~") {
+        return Some(if inside {
+            "fenced block in the closed-list section"
+        } else {
+            "fenced block before the closed-list section"
+        });
+    }
+    if start.starts_with('<')
+        && !start
+            .strip_prefix("<!--")
+            .and_then(|comment| comment.split_once("-->"))
+            .is_some_and(|(_, rest)| rest.trim_start_matches(' ').is_empty())
+    {
+        return Some("HTML block in ADR 0005 before the end of the closed list");
     }
     None
 }
 
-/// Only a complete code span on this line can protect a pipe. Work from
-/// the right so an unmatched opener never needs a rescan of the suffix.
-fn pipe_outside_span(mut line: &str) -> bool {
-    if !line.contains('|') {
-        return false;
-    }
-    // For each run length, remember whether a pipe is exposed *after*
+fn html_table_tag(text: &str, at_end: bool) -> bool {
+    let boundary = |c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>');
+    // Keep a following '<' so it cannot look like the end of the line.
+    text.split_inclusive('<').skip(1).any(|rest| {
+        let name = match rest.split_once(boundary) {
+            Some((name, _)) => name,
+            None if at_end => rest,
+            None => return false,
+        };
+        ["table", "tr", "td", "th", "thead", "tbody"]
+            .iter()
+            .any(|tag| name.eq_ignore_ascii_case(tag))
+    })
+}
+
+/// Only a complete code span on this line can protect a match. The
+/// predicate needs to distinguish the line end from a backtick boundary.
+/// Work from the right so an unmatched opener never needs a suffix rescan.
+fn outside_span(mut line: &str, matches: impl Fn(&str, bool) -> bool) -> bool {
+    // For each run length, remember whether a match is exposed *after*
     // the nearest possible closer. A match skips everything up to it.
     let mut after = BTreeMap::new();
     let mut exposed = false;
+    let mut at_end = true;
     while let Some((head, tail)) = line.rsplit_once('`') {
-        let plain = exposed || tail.contains('|');
+        let plain = exposed || matches(tail, at_end);
+        at_end = false;
         line = head.trim_end_matches('`');
         // The split consumed one tick. A backslash can escape the first
         // tick of an opener, but is literal inside a span.
@@ -701,7 +746,7 @@ fn pipe_outside_span(mut line: &str) -> bool {
             .unwrap_or(plain);
         after.insert(extra, plain);
     }
-    exposed || line.contains('|')
+    exposed || matches(line, at_end)
 }
 
 fn table_heading(line: &str) -> bool {
