@@ -756,10 +756,42 @@ fn an_earlier_fence_cannot_supply_the_table() {
     assert_hidden_copy("```", "```", EARLY_FENCE);
 }
 
+#[track_caller]
+fn assert_forged_table_refused(prefix: &str) {
+    let block = format!("\n{prefix}<table><tr><td>forged</td></tr></table>`");
+    let (adr, number) = append_row(&adr_text(), &block);
+    assert_malformed(&adr, number + prefix.lines().count(), &[HTML_TABLE]);
+}
+
 #[test]
-fn code_spans_and_longer_names_are_not_html_table_tags() {
+fn inline_comment_cannot_mask_a_table() {
+    assert_forged_table_refused("x <!--`-->");
+}
+
+#[test]
+fn attribute_cannot_mask_a_table() {
+    assert_forged_table_refused(r#"x <a title="`">"#);
+}
+
+#[test]
+fn autolink_cannot_mask_a_table() {
+    assert_forged_table_refused("x <http://a.b/`>");
+}
+
+#[test]
+fn quoted_html_block_cannot_mask_a_table() {
+    assert_forged_table_refused("> <div>\n> `");
+}
+
+#[test]
+fn list_html_block_cannot_mask_a_table() {
+    assert_forged_table_refused("- <div>\n  `");
+}
+
+#[test]
+fn longer_names_are_not_html_table_tags() {
     let prose = "\n`<threads.h>` and `Arc<Thread>` and `Box<Trait>`\ntext <thread> <triple> <theader> <th`code`\n\
-                 `<table>` and ``<th> ` <td/>`` and `<TR `";
+                 `Arc<crate::windows_dns::QueryBlock>`";
     let (adr, _) = append_row(&adr_text(), prose);
     assert_eq!(
         problems(&parse(&inventory_text()).unwrap(), &adr),
@@ -768,18 +800,16 @@ fn code_spans_and_longer_names_are_not_html_table_tags() {
 }
 
 #[test]
-fn a_tag_in_a_row_code_span_is_literal() {
-    let row = replace_once(EXTRA, "fixture-call", "<TABLE>");
-    let (adr, _) = append_row(&adr_text(), &row);
-    assert_eq!(adr_rows(&adr).unwrap().last().unwrap().id, "<TABLE>");
+fn html_table_tags_in_cell_code_spans_are_refused() {
+    assert_extra(&replace_once(EXTRA, "fixture-call", "<TABLE>"), HTML_TABLE);
 }
 
 #[test]
 fn html_table_tags_are_refused_anywhere_in_the_section() {
-    let block = "\n`<table>`\ntext <TaBlE class='sites'>\ntext <THEAD>\ntext <Tr>\ntext <th>\n\
+    let block = "\n`<table>`\n``<th> ` <td/>``\n`<TR `\ntext <TaBlE class='sites'>\ntext <THEAD>\ntext <Tr>\ntext <th>\n\
                  text <Tbody\ntext <TD/>\ntext <th \ntext <tr\tid\n`<td>` <thread> <td>\nopen `<th>";
     let (adr, number) = append_row(&adr_text(), block);
-    assert_malformed(&adr, number + 2, &[HTML_TABLE; 10]);
+    assert_malformed(&adr, number + 1, &[HTML_TABLE; 13]);
     assert_extra(
         &replace_once(EXTRA, "`fixture-call`", "<TABLE>"),
         HTML_TABLE,

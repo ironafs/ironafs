@@ -633,13 +633,13 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
         {
             body = false;
         }
-        if line.contains('<') && outside_span(line, html_table_tag) {
+        if html_table_tag(line) {
             found.push(problem("HTML table tag in the closed-list section"));
             continue;
         }
         let candidate = !body;
         if candidate {
-            if !line.contains('|') || !outside_span(line, |text, _| text.contains('|')) {
+            if !pipe_outside_span(line) {
                 continue;
             }
             // There is only one candidate, even across repeated section
@@ -705,33 +705,31 @@ fn block_refusal(line: &str, inside: bool) -> Option<&'static str> {
     None
 }
 
-fn html_table_tag(text: &str, at_end: bool) -> bool {
+/// Check the raw line. HTML and autolinks can consume backticks that
+/// would otherwise appear to enclose the tag in a code span.
+fn html_table_tag(line: &str) -> bool {
     let boundary = |c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>');
     // Keep a following '<' so it cannot look like the end of the line.
-    text.split_inclusive('<').skip(1).any(|rest| {
-        let name = match rest.split_once(boundary) {
-            Some((name, _)) => name,
-            None if at_end => rest,
-            None => return false,
-        };
+    line.split_inclusive('<').skip(1).any(|rest| {
+        let name = rest.split_once(boundary).map_or(rest, |(name, _)| name);
         ["table", "tr", "td", "th", "thead", "tbody"]
             .iter()
             .any(|tag| name.eq_ignore_ascii_case(tag))
     })
 }
 
-/// Only a complete code span on this line can protect a match. The
-/// predicate needs to distinguish the line end from a backtick boundary.
-/// Work from the right so an unmatched opener never needs a suffix rescan.
-fn outside_span(mut line: &str, matches: impl Fn(&str, bool) -> bool) -> bool {
-    // For each run length, remember whether a match is exposed *after*
+/// Only a complete code span on this line can protect a pipe. Work from
+/// the right so an unmatched opener never needs a rescan of the suffix.
+fn pipe_outside_span(mut line: &str) -> bool {
+    if !line.contains('|') {
+        return false;
+    }
+    // For each run length, remember whether a pipe is exposed *after*
     // the nearest possible closer. A match skips everything up to it.
     let mut after = BTreeMap::new();
     let mut exposed = false;
-    let mut at_end = true;
     while let Some((head, tail)) = line.rsplit_once('`') {
-        let plain = exposed || matches(tail, at_end);
-        at_end = false;
+        let plain = exposed || tail.contains('|');
         line = head.trim_end_matches('`');
         // The split consumed one tick. A backslash can escape the first
         // tick of an opener, but is literal inside a span.
@@ -746,7 +744,7 @@ fn outside_span(mut line: &str, matches: impl Fn(&str, bool) -> bool) -> bool {
             .unwrap_or(plain);
         after.insert(extra, plain);
     }
-    exposed || matches(line, at_end)
+    exposed || line.contains('|')
 }
 
 fn table_heading(line: &str) -> bool {
