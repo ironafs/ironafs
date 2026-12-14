@@ -132,6 +132,7 @@ All decisions below are **proposed** for the owner.
    accept matching edits to both lists. Addition, removal, substitution,
    case change or reordering of a header requires its own owner-merged
    point 7 Working amendment before code. Re-pin after that amendment.
+   An implementation PR cannot approve its own header list.
 
    The following synthetic row has the same sites on Linux and macOS,
    no pending clauses or mandatory absence probe, and approved list H =
@@ -208,6 +209,10 @@ code. Only row 24 stores an explicit empty array. Mixed rows 11 and 14
 already use the implemented form. The proposal adds one optional field
 and a move when the implemented set crosses zero. The live inventory
 requires zero migration.
+
+**PROPOSED.** #401 and #402 require zero schema migration and zero
+changes to live rows. #402 changes only the checker, tests, consequential
+fixtures, stale text and review records. Use synthetic extensions.
 
 **PROPOSED.** #402 pins this ADR's accepted merge, re-checks its base,
 and supplies executable enforcement before the new form is used. #394
@@ -291,24 +296,74 @@ implementation and executed site proof.
 
 The review pin was `eabcb08b`. The
 [indexed review record](../reviews/2026-12-14-401-header-mirror-adr.md)
-gives each seat, revision, verdict, finding, evidence and disposition.
+gives the pins, calibration, acceptance evidence and convergence note.
+GLM 5.3 high ran on the ordinary Class S design-before-code row and
+passed with two observations. Whether the Strongest architecture-ADR
+row applies to that seat remains open. Gemini ran the security review
+at `gemini-4-neon-high`, the Strongest security pin. The owner's “No
+Claude subagents” spending instruction made the preferred Mythos 5.2
+seat unavailable. DeepSeek's second design review ran at the
+Strongest Flash max pin. Quota headroom was not reported.
 
-- **Design v1.** GLM 5.3 high passed with two citation observations.
-  Gemini 4 Neon high failed on member ambiguity, null and mixed-status
-  diagnostics. DeepSeek Flash max failed on required absence proof,
-  differing target sites and the shared-fixture citation.
-- **Fix round 1, v2.** Added scoped decoded-member and field checks,
-  independent and paired diagnostics, the retained row 14 probe and
-  the row 11 single-side contrast. Clarified the cited tests and held
-  three mechanisms open. Gemini and DeepSeek passed their v2
-  verification. Gemini raised a remaining placement minor.
-- **Fix round 2, v3 and v3a.** Made the exact key paths explicit. The
-  independent GLM refutation seat agreed that the three mechanisms can
-  be deferred and ruled that the v2 deferral record lacked named issues
-  and blocker links. The design named each decision, evidence and first
-  dependent change. The filed decisions are now #405, #406 and #407.
-  The review record gives the subsequent review of their issue briefs.
-  The v2 verdicts cover v2.
+| Design round and finding | Origin and kind | Disposition |
+|---|---|---|
+| v1 Gemini G1, major. Duplicate and misplaced member ambiguity. | origin: pre-existing<br>kind: contract and missing mechanism | V2 adds scoped decoded-key and placement checks. The existing status and expression validation narrowed the finding. #405 holds broader policy. |
+| v1 Gemini G2, minor. A null staged field could count as absent. | origin: pre-existing<br>kind: contract | V2 requires a string array wherever the key is present and specifies wrong-type controls. |
+| v1 Gemini G3, minor. A staged field could mask missing implemented code. | origin: pre-existing<br>kind: correctness | V2 selects by implementation status and keeps paired diagnostics and independent validation. |
+| v1 DeepSeek D1, major. Last-implementation removal could strand required absence proof. | origin: pre-existing<br>kind: contract and missing mechanism | V2 preserves row 14's GNU code inputs for the musl probe and specifies the synthetic contrast. #407 holds the all-approved case that still requires the probe. |
+| v1 DeepSeek D2, major. Mixed example omitted differing site sets. | origin: pre-existing<br>kind: contract and missing mechanism | V2 states the same-site assumption and adds a synthetic full-record switch between Linux and macOS. #406 holds concurrent differing sites. |
+| v1 DeepSeek D3, minor. Independent expected identities lacked a clear source. | origin: pre-existing<br>kind: other | V2 names the inventory suite's ordered `EXPECTED` for both suites. |
+| v1 GLM L1, observation. Empty shells can fail at different stages. | origin: pre-existing<br>kind: other | V2 distinguishes malformed input from the later zero-site status refusal. |
+| v1 GLM L2, observation. The negative-control citation was incomplete. | origin: pre-existing<br>kind: other | V2 extends the citation through the raw-read variant. |
+| v2 Gemini verification, minor. The set of guarded keys was open-ended. | origin: introduced by design fix round 1<br>kind: contract | V3 names the exact decoded keys and permitted paths. Point 2 uses them, including all three `blocks` paths. |
+| v2 GLM refutation, minor. The independent deferrals lacked named issues and blocker links. | origin: introduced by design fix round 1<br>kind: contract | V3 names the decisions, evidence and first dependent work. The GLM 5.3 high re-check returned `deferrals_ok`. The briefs were filed as #405, #406 and #407. Live blocker metadata was outside the offline check. |
+
+In the first review Gemini and DeepSeek failed. Both passed their v2
+fix-round-1 verification at their original pins. In design fix round 2,
+the v3 refutation re-check passed with minors from the associated
+brief review. V3a fixed the brief links. The closed paths are carried
+into the decision text covered by the draft ADR security PASS.
+
+| Follow-up brief round and finding | Origin and kind | Disposition |
+|---|---|---|
+| Initial GLM 1, minor. Model ID missing from the footers. | origin: pre-existing<br>kind: other | V2 footers give the served model. The review record gives the route. |
+| Initial GLM 2, minor. Checker evidence lacked a supplier. | origin: pre-existing<br>kind: contract | V2 assigns decision evidence to each specification issue and execution to its checker handoff. |
+| Initial GLM 3, minor. Expression citation conflated validation and lookup. | origin: pre-existing<br>kind: other | V2 cites the validation and first-match loop separately. |
+| Initial Gemini 1, major. Firm partial supersession and sweep were missing. | origin: pre-existing<br>kind: contract | V2 requires the text, status, index, sweep and Strongest review for a Firm change. |
+| Initial Gemini 2, major. Closure, baseline and handoffs were underspecified. | origin: pre-existing<br>kind: contract | V2 names accepted decisions, merge pins, the fallback base and evidence suppliers by outcome. |
+| Initial Gemini 3, major. Concurrent agreement omitted C facts, operands and stand-ins. | origin: pre-existing<br>kind: contract | V2 adds those controls and the ABI self-test. #406 retains the open mechanism. |
+| Initial Gemini 4, major. Malformed JSON never reached the reader paths in the proposed proof. | origin: pre-existing<br>kind: contract | V2 requires exercises of both checker inventory paths before row use or C generation. |
+| Initial Gemini 5, major. Empty selection could skip proof and the venues were unclear. | origin: pre-existing<br>kind: contract | V2 covers empty selection, GNU and musl execution and evidence for either #407 decision. |
+| Initial Gemini 6, minor. The source citation skipped the row parser and its status refusal. | origin: pre-existing<br>kind: other | V2 extends the spans to the parser, decoded-key lookup and expression assertion loop. |
+| Initial Gemini 7, minor. The live inventory cannot exercise concurrent row 11. | origin: pre-existing<br>kind: consistency between parts | V2 uses synthetic concurrent fixtures and a live staging control. |
+| GLM verification 1, minor. Design v3 linked the first brief draft. | origin: introduced by brief fix round 1<br>kind: consistency between parts | V3a updates all three links to the reviewed v2 drafts, preserving their anchors. |
+| GLM verification 2, minor. Criterion 2 required partial supersession in all cases. | origin: introduced by brief fix round 1<br>kind: contract | Brief v3 assigns partial supersession to Firm changes and records the case for a Working amendment where it suffices. Both paths require Class S review. |
+
+GLM 5.3 high passed the initial briefs with three minors. Gemini 4
+Neon high failed with five majors and two minors. One brief fix round
+produced v2, which Gemini passed with zero findings and GLM passed
+with the two minors above. The two minor dispositions were checked
+against the revised text. The design and brief findings narrowed to
+wording and links, with zero confirmed in-scope correctness or
+contract findings open after disposition.
+
+### ADR change review and fix round 1
+
+On `b0ef67c1..8ca77362`, DeepSeek Flash high failed with three majors
+and three minors, GLM 5.3 high passed with two minors, and the separate
+Gemini Neon high security seat passed with zero findings. Scoped
+verification of the change fixes is pending.
+
+| Finding | Origin and kind | Disposition |
+|---|---|---|
+| DeepSeek D1, major. Strongest-row eligibility and the security preference lacked evidence. | origin: pre-existing<br>kind: other | Recorded the actual routing and Claude availability above. Strongest-row eligibility for the pre-code design remains open. The final whole-change read is planned at `glm-5.4` on the final tree. |
+| DeepSeek D2, major. Fix-round-2 verification and convergence were missing. | origin: pre-existing<br>kind: other | Recorded the v3 refutation check, exact paths, brief PASS verdicts and minor dispositions above. The indexed review record gives their acceptance evidence and the convergence counts. |
+| DeepSeek D3, major. Full-file sweep reads and hit dispositions lacked evidence. | origin: pre-existing<br>kind: other | Recorded the full reads and dispositions below, including the explicit #402 handoff for live reader and test text. |
+| DeepSeek D4, minor. Finding tags and seat identities were incomplete. | origin: pre-existing<br>kind: other | The indexed review record supplies the tags, agents, efforts, verdicts and quota reporting status. |
+| DeepSeek D5, minor. The ADR omitted per-round findings. | origin: pre-existing<br>kind: other | The per-round tables give each finding and disposition. |
+| DeepSeek D6, minor. Prior approval and the #402 scope limits were implicit. | origin: pre-existing<br>kind: consistency between parts | Point 3 bars self-approval by implementation PRs. Consequences record the migration, live-row, file-scope and synthetic-extension limits. |
+| GLM G1, minor. The sweep lacked the required full-file reads. | origin: pre-existing<br>kind: other | Disposition and evidence as for D3. |
+| GLM G2, minor. Preferred-seat availability and quota routing were missing. | origin: pre-existing<br>kind: other | Disposition and evidence as for D1. Quota headroom was not reported. |
 
 ### Supersession sweep
 
@@ -318,17 +373,34 @@ wording, `code.headers`, `headers_for`, `approved_headers`, Linux ABI
 headers, sole and empty mirror, and absent-code and approved-only
 claims. The sweep included split-line matching and paragraph searches
 for paraphrases that put header or mirror wording near approved-only
-or absent implementation. Read the governing passages in context and
-the surrounding decision, enforcement and review records.
+or absent implementation. Each file in the first table was read in
+full. The four superseded sentences are quoted in point 1.
 
-| Hits at the base pin | Disposition |
+| Old-rule file read in full | Hit and disposition |
 |---|---|
-| ADR 0005 points 2 and 6.7, lines 556–562 and 2511–2512, and the ADR index | Added reciprocal status and cross-references to this decision at both locations. The original sentences remain the trace of the accepted rule. The four precise changes are in point 1 above. |
-| `crates/xtask/src/os/inventory.rs`, especially its module description, `Code`, `parse_row`, `header_problems` and `row_problems`, and `os/inventory/tests.rs` | These are the current checker and its baseline diagnostics and controls. #402 supplies the parser, the status-selected comparison, independent copy checks on failure, and the corresponding comments, fixtures and tests. It retains code refusal at zero implementations and replaces the old blanket empty-mirror case with the two approved forms. |
-| `crates/ironafs-os/sites.json`, `crates/xtask/src/os/contract.rs`, `os/contract/tests.rs`, `os.rs`, `os/self_test.rs`, `abi.rs`, `abi/qualified.rs`, `abi/self_test/qualified.rs` and `abi/tests.rs` | The inventory already fits both states. The clause and site checks and target-aware ABI list from a complete code record retain their scope. #402 checks the shared reader and the ABI gates before generation and preserves the sheet 14 probe. |
-| `crates/xtask/tests/fixtures/reuse-report/`, including `a601196c` (inventory) and `cd6591bf` (ABI) | The pinned fixtures describe earlier source for reuse tests. Their old reader and uses of `code.headers` are historical inputs. |
-| ADR 0005's #187 and #180 Review entries, the [#159 ABI headers record](../reviews/2026-11-25-159-abi-headers.md), the [#118 OS review](../reviews/2026-11-21-m2a-57-os-part-a.md), the [#146 platform proof review](../reviews/2026-11-24-146-os-guards.md), the [DF8a-1 brief review](../reviews/2026-12-03-276-df8a-1-issue-brief.md), the [#180 grammar review](../reviews/2026-12-06-180-check-os-closed-grammar.md) and the [#393 reader record](../reviews/2026-12-13-393-inventory-reader.md) | Historical evidence. The empty-list baseline and the earlier findings about omitted or mismatched proof inputs retain their original pins. DF8a-1's approval and implementation ordering remains applicable. |
-| CI workflows, other ADRs including ADR 0008, repository guidance, specs, research, crate and checker references, and other historical records | The hits concern target and binding policy, existing checks, site evidence, or unrelated uses of the ADR number. The staging rule adds no fuzz registry or site requirement, and does not move a CI gate. |
+| [ADR 0005](0005-ironafs-os.md) | Points 2 and 6.7 specify the sole code mirror and empty fallback. Both have reciprocal annotations and the status and index cross-reference this proposal. The #187 and #180 Review entries retain their historical pins. |
+| `crates/xtask/src/os/inventory.rs` | The module description, `Code.headers` comment, `parse_row`, `header_problems` and `row_problems` describe or enforce the current reader. Left for #402, which changes the checker, including copy checks on table failure, and the stale text together. Until #402 the comments and diagnostics describe the checker that runs. |
+| `crates/xtask/src/os/inventory/tests.rs` | `none_means_an_empty_mirror_even_for_a_row_without_code` exercises the old fallback on row 23 and the explicit empty array on row 24. `approved_extension_refuses_code` covers code at zero implementations. Left for #402 to update the old fallback assumptions with the two staged forms and keep the code refusal. |
+| [#159 ABI headers record](../reviews/2026-11-25-159-abi-headers.md) | The first design round explicitly records the empty mirror when code is absent. Its design and execution evidence stay pinned to that change. |
+| [#393 reader record](../reviews/2026-12-13-393-inventory-reader.md) | The row 23 mismatch plant and the named empty-mirror test record the old comparison. Retained as evidence at the #393 pins. |
+
+| Related hits | Disposition |
+|---|---|
+| [ADR index](README.md) | The 0005 and 0011 entries cross-reference the proposed scope. |
+| [#118 OS review](../reviews/2026-11-21-m2a-57-os-part-a.md) | The omitted-header proof finding predates the mirror rule. Retained at its pin. |
+| [#146 platform proof review](../reviews/2026-11-24-146-os-guards.md) | Sheet 14's separate native and qualified absence evidence remains applicable at its recorded pins. |
+| [DF8a-1 brief review](../reviews/2026-12-03-276-df8a-1-issue-brief.md) | Approval includes the header mirror before later implementation and proof. Retained at its filing pin. |
+| [#180 grammar review](../reviews/2026-12-06-180-check-os-closed-grammar.md) | Pinned clause-grammar and site controls remain applicable. |
+| `crates/ironafs-os/sites.json` | The live 24 rows fit the existing and proposed rules. Each coded row still supplies `code.headers`. |
+| `crates/xtask/src/os/contract.rs` and `os/contract/tests.rs` | Target eligibility, row clauses and independent identity expectations remain applicable. |
+| `crates/xtask/src/os.rs` and `os/self_test.rs` | Existing callers and plants check the shared inventory and exact implemented and approved target coverage. #402 supplies the staging controls. |
+| `crates/xtask/src/abi.rs`, `abi/qualified.rs`, `abi/self_test/qualified.rs` and `abi/tests.rs` | The scan, assertions and sheet 14 qualified probe still use target-specific checked inputs from a complete code record. |
+| `crates/xtask/tests/fixtures/reuse-report/` at `a601196c` (inventory) and `cd6591bf` (ABI) | The earlier reader and direct uses of `code.headers` are pinned inputs for reuse-report tests. |
+| `.github/workflows/ci.yml`, `.github/workflows/ci-main.yml` and `crates/xtask/tests/fixtures/workflows/mixed-ci.yml` | The references govern the existing check gates, target and library lanes, and proof jobs. The fixture stays pinned. |
+| ADRs 0004, 0007, 0008 and 0009 | These references concern OS boundaries, allowed sources, fuzz sites and the guard. Their applicable decisions retain their scope. |
+| Repository README, coding standards, specs and per-account research | The references concern unsafe scope, binding policy and site evidence. |
+| Other OS source, checker and fixture references | These point to operating-system bindings, operands, clause checks, allowances, or platform proof. The status-selected mirror changes none of those contracts. |
+| Other review records and numeric-only matches | Prior reviews retain their revision pins. Numeric-only matches outside the ADR references are unrelated to the mirror. |
 
 | Actor | Mirror and absent-code rule | Implementation and proof rule |
 |---|---|---|
