@@ -23,11 +23,10 @@ use ironafs_sim::sched::{Config, Outcome, TaskCx, run};
 use ironafs_time::Waited;
 
 use crate::support::{
-    self, FS1, FS2, GIB2, GIB4, ME, PEER, VL, big, file_server, lookup, model_call, small,
+    self, FS1, FS2, GIB2, GIB4, ME, PEER, Shared, VL, big, file_server, lookup, model_call, small,
     status_call,
 };
 
-type Shared = Arc<Mutex<Cell>>;
 type Log = Arc<Mutex<Vec<Result<Answer, Waited>>>>;
 type Script = fn(&TaskCx, &Shared, &Log);
 

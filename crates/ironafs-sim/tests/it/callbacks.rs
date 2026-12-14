@@ -26,9 +26,10 @@ use ironafs_sim::sched::{Config, Failure, Outcome, Setup, TaskCx, run};
 use ironafs_sim::trace::ops;
 use ironafs_time::Waited;
 
-use crate::support::{self, FS1, ME, PEER, big, file_server, model_call, small, status_call};
+use crate::support::{
+    self, FS1, ME, PEER, Shared, big, file_server, model_call, small, status_call,
+};
 
-type Shared = Arc<Mutex<Cell>>;
 type Seen = Arc<Mutex<Vec<CbRequest>>>;
 
 /// FS1 holding volume 100 with two small files.

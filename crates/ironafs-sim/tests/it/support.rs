@@ -4,9 +4,11 @@
 //! Shared model requests and supervised runs of the simulator.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ironafs_sim::child::Exit;
+use ironafs_sim::model::cell::Cell;
 use ironafs_sim::model::envelope::{decode_answer, encode_request};
 use ironafs_sim::model::fs::{FileServer, FileSpec};
 use ironafs_sim::model::types::{
@@ -17,6 +19,9 @@ use ironafs_sim::sched::{Outcome, TaskCx};
 use ironafs_sim::supervisor::{self, Ended, Supervised};
 use ironafs_sim::trace::terminal;
 use ironafs_time::Waited;
+
+/// The model cell shared by the tasks in a scenario.
+pub(crate) type Shared = Arc<Mutex<Cell>>;
 
 /// The outer limit for one child: the margin plus ten seconds of run.
 const LIMIT: Duration = Duration::from_secs(10).saturating_add(supervisor::LIMIT_MARGIN);
