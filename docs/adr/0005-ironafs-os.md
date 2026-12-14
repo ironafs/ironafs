@@ -19,6 +19,8 @@ classification. Partly superseded by
 point 6.5's list of validators that require fuzz targets).
 Amended 2026-12-05 (#180): point 2, the row clauses, point 6.7's
 description of the inventory, the Context pipe row, and sheets 19 and 20.
+Proposed partial supersession by [ADR 0010](0010-linux-role-id-and-capability-validators.md)
+(2026-12-14, only point 6.5's validator list as extended by ADR 0008).
 
 ## Context
 

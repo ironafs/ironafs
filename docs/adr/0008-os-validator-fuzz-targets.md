@@ -6,6 +6,8 @@
 Status: accepted 2026-12-05 by the owner (#246). Class S.
 Partly supersedes [ADR 0005](0005-ironafs-os.md), point 6.5's list of
 validators that require a fuzz target, as stated in the decision below.
+[ADR 0010](0010-linux-role-id-and-capability-validators.md) proposes two
+further additions to ADR 0005's list and a prospective appendix supplement.
 
 ## Context
 
