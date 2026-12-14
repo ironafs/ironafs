@@ -812,10 +812,7 @@ fn judge(
 ///
 /// Returns the first case that did not end as planted.
 pub(super) fn run(target_dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    let root = fixture::fresh_dir(target_dir, CHECK)?;
-    let result = run_cases(&root, output);
-    fixture::remove_dir(&root)?;
-    result
+    fixture::with_fresh_dir(target_dir, CHECK, |root| run_cases(root, output))
 }
 
 fn run_cases(root: &Path, output: &mut impl Write) -> Result<(), Error> {

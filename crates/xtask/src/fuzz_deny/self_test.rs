@@ -114,10 +114,7 @@ const CASES: &[Case] = &[
 /// Returns the first case that did not end as planted, or why the
 /// fixtures could not be written.
 pub(super) fn run(root: &Path, target_dir: &Path, output: &mut impl Write) -> Result<(), Error> {
-    let dir = fixture::fresh_dir(target_dir, CHECK)?;
-    let result = run_in(root, &dir, output);
-    fixture::remove_dir(&dir)?;
-    result
+    fixture::with_fresh_dir(target_dir, CHECK, |dir| run_in(root, dir, output))
 }
 
 fn run_in(root: &Path, dir: &Path, output: &mut impl Write) -> Result<(), Error> {

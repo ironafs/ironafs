@@ -775,10 +775,9 @@ pub(super) fn run(
     targets: &[String],
     output: &mut impl Write,
 ) -> Result<(), Error> {
-    let dir = fixture::fresh_dir(target_dir, CHECK)?;
-    let result = run_in(&dir, toolchain, targets, output);
-    fixture::remove_dir(&dir)?;
-    result
+    fixture::with_fresh_dir(target_dir, CHECK, |dir| {
+        run_in(dir, toolchain, targets, output)
+    })
 }
 
 /// A negative control of the matrix: the clean fixture built with a
