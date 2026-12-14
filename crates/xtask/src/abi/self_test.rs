@@ -49,7 +49,7 @@ use std::io::Write;
 use std::path::Path;
 
 use super::{
-    CType, DataModel, Declarations, Recorded, Struct, applies_here, c_source, compile,
+    CHECK, CType, DataModel, Declarations, Recorded, Struct, applies_here, c_source, compile,
     declarations, fact_differences, header_macros, layout, preamble, read_row_declarations,
     required_constants, struct_layout,
 };
@@ -59,8 +59,6 @@ use crate::fixture;
 use crate::rust_source::tokens_with_strings;
 
 mod qualified;
-
-const CHECK: &str = "check-abi";
 
 const HEADERS: &[&str] = &[
     "errno.h",
