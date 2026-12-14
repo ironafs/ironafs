@@ -16,7 +16,7 @@
 //! its extern blocks with their functions and `#[link]`, its `unsafe`
 //! blocks, each with its kind and one operation, and its count of `unsafe
 //! impl`s. `check-os` holds the code to exactly that.
-//! ADR 0011 partly supersedes the header mirror rule. #402 updates the checker.
+//! TODO(#402): Update the header mirror check for proposed ADR 0011.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -126,7 +126,7 @@ pub(crate) struct Code {
     /// `<module>.rs` and the files under `<module>/`.
     pub(crate) module: String,
     /// The mirror of the row's ordered Linux ABI headers cell.
-    /// ADR 0011 partly supersedes this rule. #402 updates the checker.
+    /// TODO(#402): Update this mirror rule for proposed ADR 0011.
     pub(crate) headers: Vec<String>,
     /// The feature macros the ABI check defines before the headers.
     pub(crate) defines: Vec<String>,
@@ -946,7 +946,7 @@ fn table_problems(inventory: &Inventory, table: &[AdrRow]) -> Vec<String> {
     found
 }
 
-// ADR 0011 partly supersedes the header mirror rule below. #402 updates the checker.
+// TODO(#402): Update the header mirror check below for proposed ADR 0011.
 fn header_problems(row: &Row, adr_row: &AdrRow, contract: Option<&Contract>) -> Vec<String> {
     let mut found = Vec::new();
     let site = format!("row {} ({})", adr_row.number, adr_row.id);
