@@ -228,13 +228,13 @@ to three review-record points and one harness wording clarification.
 The dispositions below resolve the three open contract minors on
 the author's check.
 
-The controller's request and recommendation for #403 was one
-record-only fix round for M1–M4. The owner approved that one round on
-2026-12-14. Before editing, the controller checked the note against the
-pinned verdicts. Majors had fallen to zero, the last fix introduced one
-citation issue and one newly due record, and the remaining findings
-could be addressed without changing a decision. The permission covers
-only this round for #403.
+The controller requested and recommended one fix round for M1–M4. The
+owner approved it for #403 on 2026-12-14, including the M3 clarification
+of the `check_input` sentence in ADR 0010. The remaining fixes were
+record-only. Before editing, the controller checked the note against the
+pinned verdicts. Majors had fallen to zero, and the last fix introduced
+one citation issue and one newly due record. The remaining findings
+could be addressed within the existing decisions.
 
 ### Fix round 3 dispositions
 
@@ -245,11 +245,43 @@ only this round for #403.
 | M3, minor. The harness sentence implied a shared `check_input`. | `origin: pre-existing`, `kind: contract` | The ADR gives each harness its own `check_input` calling `check_twice`. The existing definitions follow that pattern at `crates/ironafs-os/src/fdpass/tests/invariants.rs:193–194`, `peer/tests/invariants.rs:201–202`, `space/tests/invariants.rs:60–61` and `clock/tests/invariants.rs:95–96` within the same source directory. The shared helper is at `crates/ironafs-os/src/tests/determinism.rs:12`. |
 | M4, minor. The required manual comparison was absent. | `origin: pre-existing`, `kind: contract` | The [consistency pass](#consistency-pass) records the source, governing text and registry comparisons and their result. |
 
+### Convergence and permission for fix round 4
+
+On 2026-12-14 `glm:glm-5.4` at max verified fix round 3 over
+`1f35904e230d9983e5b26bf68c516a58aff34828..6f3e7de3ec4d95385b04393783f39d43f0f8953c`
+and returned PASS (uncalibrated on IronAFS). Blockers and majors stayed
+at zero for that seat. The three previous contract minors were fixed.
+Fix round 3 introduced both new minors, one about agreement between
+the approval note and the ADR wording (N1) and one open contract
+finding about consistency-pass evidence (N2). Both concern the review
+record.
+
+The controller checked the updated note and recommended one record-only
+round for N1 and N2. The owner approved that round for #403 on
+2026-12-14. On 2026-12-14, `glm:glm-5.4` at max verified the N1 and N2
+dispositions on the fix round 4 patch (SHA-256 prefix `3566b9c19cdb5a70`).
+The verdict was PASS with no new findings (uncalibrated on IronAFS).
+
+| Finding | Tags | Disposition and evidence |
+|---|---|---|
+| N1, minor. The permission note described fix round 3 as record-only. | `origin: fix round 3`, `kind: consistency between parts` | The round 3 note records the owner's approval of the M3 exception. ADR 0010's harness sentence and the M3 disposition show the scope of that exception. |
+| N2, minor. The consistency pass omitted coverage and CI status. | `origin: fix round 3`, `kind: contract` | The [consistency pass](#consistency-pass) records the pinned empty verdict list, both verdict roles' coverage and the PR CI check. |
+
+### Fix round 5
+
+On 2026-12-14 the owner approved one record-only round for #403 to
+address F1 and F2. Scoped verification of fix round 5 is pending.
+
+| Finding | Tags | Disposition and evidence |
+|---|---|---|
+| F1, minor. The fix round 4 disclosure gave the wrong served model ID. | `origin: introduced by fix round 4`, `kind: other` | Corrected the disclosure to `codex:gpt-6.2-sol`, which the session header and all 24 rollout model entries identify as the served model. |
+| F2, minor. The fix round 4 verification status still said pending. | `origin: introduced by fix round 4`, `kind: consistency between parts` | Recorded the scoped PASS on N1 and N2 with no new findings in the fix round 4 note above. |
+
 ## Consistency pass
 
-Commit: 1f35904e230d9983e5b26bf68c516a58aff34828
+Commit: 6f3e7de3ec4d95385b04393783f39d43f0f8953c
 
-The controller compared the merged candidate with target base
+The controller compared merged candidate `1f35904e` with target base
 `10f3901a`. The non-author GLM max seat's comparison at `31c0913c`
 covered the same OS boundaries, governing rules and active registry.
 The base movement left those inputs byte-identical to the previous
@@ -261,11 +293,22 @@ candidate. The archived seat compared the pinned diff and its checkout.
 | Governing text and fixtures | The controller and GLM compared ADR 0005 §6.5, ADR 0008 and testing spec D9 with ADR 0010. The proposal extends the enumerated validators and retains the owned-input, top-level fuzz and Miri rules. Each proposed fixture has eight 32-bit fields, so both prospective rows specify D9 `fixed_width 32`. The accepted ADR 0008 appendix still governs the active entries. |
 | Inventory and registry | The controller and GLM compared the 24 inventory rows, ten implemented IDs, four active OS targets and six `none` classifications with ADR 0005 and the ADR 0008 appendix. Target bounds and `none` reasons agree with `fuzz/decoders.tsv`. Both proposed IDs are absent from the active inventory and registry. `check-fuzz-manifest` still reads the ADR 0008 appendix. |
 
-The merge-base reuse report has zero added or changed definitions.
-It uses score floor 40 and a cap of five candidates per definition.
-There are zero candidate rows or cuts, so the definition verdict and
-second-family label checks have an empty inventory. The manual
-comparison found agreement and no new production or registry boundary
-for this round.
+The merge-base reuse report at base
+`10f3901a3bd75917f1398adda48fe06bdf53f5ad` and head
+`6f3e7de3ec4d95385b04393783f39d43f0f8953c` has zero added or changed
+definitions. It uses score floor 40 and a cap of five candidates per
+definition, with zero candidate rows or cuts. At these pins the non-author
+verdict writer has zero identities to label, and the second non-author
+verifier has zero labels or reasons to check. Both verdict roles are
+unassigned for the empty list and have no served model pins. The manual
+comparison by the controller and the `glm:glm-5.4` max seat found
+agreement across the production boundaries, governing text and registry.
+
+A local `cargo --locked xtask reuse-report --require 10f3901a 6f3e7de3` exited 0
+with `no verdicts required`. PR #404 CI is pending for this round. It
+runs `cargo --locked xtask reuse-report --require <base_sha> <head_sha>`
+with the PR base and head.
 
 Written by codex:gpt-6.2-sol for the maintainer.
+Fix round 4 corrections written by codex:gpt-6.2-sol for the maintainer.
+Fix round 5 corrections written by codex:gpt-6.2-sol for the maintainer.
