@@ -109,9 +109,10 @@ the required dump reset following a setter attempt.
   non-null pointers for the duration of each call. Copy the resulting
   values into safe
   `role_ids::checked(expected: RoleIds, actual: RoleSnapshot) -> Result<RoleSnapshot, RoleError>`.
-  Reapply the shared range check. Require all three GIDs to equal the
-  expected GID and all three UIDs to equal the expected UID. Return the
-  verified snapshot.
+  Reapply the shared range check only to the expected UID and GID.
+  Compare the actual IDs for equality with their corresponding expected
+  ID. With valid expected IDs, an actual zero or `0xffffffff` yields
+  `Mismatch`. Return the verified snapshot when all six IDs match.
 - **Capabilities.** `clear_capabilities()` calls `SYS_capset` then
   `SYS_capget` through `syscall`, with seven `c_long` values each.
   Pass the syscall number, the live non-null header and array addresses
@@ -146,13 +147,14 @@ status, errno, group storage or count.
 | `linux-capabilities`, `ironafs-os_capabilities` | 0 version `u32`, 4 pid `i32`, 8/12/16 low effective/permitted/inheritable `u32`, 20/24/28 high effective/permitted/inheritable `u32`. | 4 + 4 + 2 × (3 × 4) = 32, `fixed_width 32` |
 
 Use one exact-width reader across both harnesses, stable tests and
-Miri. Reuse the little-endian `u32_at` word reader in
+Miri. In the implementation, move the little-endian `u32_at` reader from
 [`peer/tests/invariants.rs`](../../crates/ironafs-os/src/peer/tests/invariants.rs#L102)
-behind the size check. Check mapping with eight distinct literal words,
-asymmetric bytes and a negative pid. For each full input use an
-independent byte-level oracle. For roles, check the expected ID ranges
-and compare the repeated four-byte slices. For capabilities, compare
-the literal header bytes and require a zero tail.
+to shared test support used by the peer fixture and both new harnesses.
+The new harnesses call it after the exact-width check. Check mapping
+with eight distinct literal words, asymmetric bytes and a negative pid.
+For each full input use an independent byte-level oracle. For roles,
+check the expected ID ranges and compare the repeated four-byte slices.
+For capabilities, compare the literal header bytes and require a zero tail.
 
 The targets in `fuzz/fuzz_targets/` drive the same safe production
 modules by path, following
@@ -309,7 +311,24 @@ syscall returns. No failed payload reaches validation.
 ## Review
 
 See the [#403 review record](../reviews/2026-12-14-403-validator-adr.md)
-for seat verdicts and dispositions from the design and ADR change reviews.
+for the full seat verdicts, dispositions and acceptance evidence.
+
+### Review routing
+
+[Workflow §2](../workflow.md#model-routing) at `main` `b0ef67c1`, lines
+267–268, pins ordinary class S reviews at `glm-5.3` high and DeepSeek
+default. The Strongest row for architecture ADRs and security reviews
+pins `glm-5.3` max and DeepSeek max. Line 310 reserves `glm-5.4` for
+owner-selected seats. The owner chose it for final seats in this period.
+
+The classification of ADR 0010 as an architecture ADR is undecided.
+The controller applies the Strongest row conservatively.
+The DeepSeek change review ran at max and the Gemini security seats ran
+at `gemini-4-neon-high`, both Strongest pins. The `glm-5.3` high design
+and change seats count as ordinary-tier reviews. The required Strongest
+GLM seat is a whole-change read at `glm-5.4` max on the final tree and
+is pending. No Claude seat ran under the owner's "No Claude subagents"
+instruction for this period.
 
 ### Pre-code design, 2026-12-14
 
@@ -334,11 +353,9 @@ Later online comments were outside the source pin.
 | GLM refutation | `glm:glm-5.3`, high, uncalibrated on IronAFS for this seat | v2 deferral and its disposition, pinned source | PASS on the #403 deferral |
 
 The design was written by the GPT family. Zhipu, Google and DeepSeek
-took the listed non-author seats. The review used the served efforts
-shown above. The GLM design seat ran at high. The final text still
-requires the applicable strongest-row class S design, change and
-security review evidence. None of these pre-code verdicts covers
-this ADR's final tree.
+took the listed non-author seats. Their verdicts cover the design
+inputs in the table. The final-tree gate is recorded under Review
+routing above.
 
 | Finding | Tags | Disposition |
 |---|---|---|
@@ -367,6 +384,56 @@ source evidence carried in the disposition. Existing controls at
 `manifest/self_test.rs:425–431,485–498` and `manifest/tests.rs:53–70`
 give the starting comparison for that work.
 
+### Change review round 1
+
+On `eabcb08b..f3b00536`, GLM (`glm-5.3` high) passed with two minors,
+DeepSeek (`deepseek-flash` max) requested changes with two majors and
+four minors, and Gemini security (`gemini-4-neon-high` high) passed
+with no findings. The seats were uncalibrated on IronAFS. The
+[change review table](../reviews/2026-12-14-403-validator-adr.md#change-review-round-1)
+records all eight rows and their tags. Fix round 1 addressed six
+distinct findings, including two duplicate pairs.
+
+| Finding | Disposition |
+|---|---|
+| DeepSeek 1 (major) and GLM 1 (minor), review-record location | Added the indexed companion record and required both recording locations. |
+| DeepSeek 2 (major), supersession sweep | Added the sheet 23 and ADR 0008 citations and their dispositions below. |
+| DeepSeek 3 (minor), calibration label | Added the label to the DeepSeek design verdict. |
+| DeepSeek 4 (minor), finding tags | Added origin and kind to the finding tables. |
+| DeepSeek 5 and GLM 2 (minors), check evidence | Specified platform, date, actual output, exit 0, unchanged census and reruns on base movement for both targeted checks. |
+| DeepSeek 6 (minor), source links | Corrected the links to `stream_checked` and `u32_at`. |
+
+### Fix round 1 verification
+
+DeepSeek (`deepseek-flash` max, uncalibrated on IronAFS) passed
+`9bf2c9df` and verified all six distinct fixes. The
+[verification evidence](../reviews/2026-12-14-403-validator-adr.md#fix-round-1-verification)
+lists the source at that pin for each fix. One new minor, a calibration
+citation pointing to blank line 7, was fixed in `b984b780` by citing
+[line 6](../reviews/2026-12-01-48-deepseek-calibration.md#L6).
+
+### Whole-change read and fix round 2
+
+GLM served `glm-5.4` at high and reported PASS with seven minors after
+reading 27 files. The read pinned target base
+`b0ef67c152772909fd8e67bee471d72080aed43c`, PR head
+`b984b780eca52e1ef98456f561fe1f11be5cef42` and candidate squash tree
+`30dd66a9ffec6c31f78f06d09657915b90e774d6`. The seat compared the
+reviewed blobs with the supplied diff and reported that it could not
+verify the candidate tree object locally. The
+[whole-change record](../reviews/2026-12-14-403-validator-adr.md#whole-change-read-and-fix-round-2)
+lists the files read and the evidence and tags for each disposition.
+
+| Finding | Tags | Disposition |
+|---|---|---|
+| W1, missing change and verification rounds in the ADR | `origin: fix round 1`, `kind: contract` | Added the first change round and fix verification above. |
+| W2, private `u32_at` reader | `origin: pre-existing`, `kind: contract` | Specified the shared test-support route in Owned fixtures and D9 bounds. |
+| W3, ambiguous ID range check | `origin: pre-existing`, `kind: contract` | Limited the range check to the expected UID and GID and specified `Mismatch` for actual sentinels with valid expected IDs. |
+| W4, missing ADR 0008 Review note and index reference | `origin: pre-existing`, `kind: consistency between parts` | Added the dated note and prospective supplement link to the index. |
+| W5, inconsistent finding count | `origin: fix round 1`, `kind: consistency between parts` | Recorded six distinct findings across eight rows, with two duplicate pairs. |
+| W6, missing per-fix verification evidence | `origin: fix round 1`, `kind: contract` | Linked the evidence for each of the six fixes in the companion record. |
+| W7, incomplete acceptance evidence | `origin: pre-existing`, `kind: contract` | Recorded the high-effort read here and the targeted runs below. The Strongest GLM read, owner decision, merge commit and reviewed-tree equality remain pending. |
+
 ### Supersession sweep
 
 **INSPECTED** at the repository pin. The sweep searched tracked text
@@ -382,7 +449,7 @@ the full files that state the old rule, including ADRs 0005 and
 |---|---|
 | ADR 0005 status, §6.5 (2477–2499), Working Test paragraphs (652, 733, 781, 804, 841, 936, 983, 1302, 1318, 1630) and Review (3182, 3394–3397) | Status links to the proposed partial supersession. The old list, general rule, existing classifications, amendments including #180, and historical Review keep their scope. |
 | ADR 0005 (902–904, 1417–1418, 1573–1576, 1656, 1986) and `sites.json` | Retain the descriptor, route and DNS checks and existing inventory. Sheet 23 still validates owned `revents` and the count under §6.5, with its existing fuzz and stand-in coverage. The two candidates are absent. |
-| ADR 0008 status, Context (13–18), Decision (33–42), Alternatives (106–110), Review (167–200) and appendix (202–215), and the ADR index | ADR 0008 points forward to the prospective supplement and stays accepted. Retain its owned-input fuzzing rule, Firm list and Working classification distinction, historical scope and ten appendix rows. The index records the proposal on 0005 and lists 0010. |
+| ADR 0008 status, Context (13–18), Decision (33–42), Alternatives (106–110), Review (167–200) and appendix (202–215), and the ADR index | ADR 0008 points forward to the prospective supplement in its status and dated Review note. Retain its accepted scope, including the owned-input fuzzing rule, Firm list and Working classification distinction, and ten appendix rows. The index records the proposal on 0005, the prospective supplement on 0008 and the proposed status of 0010. |
 | `fuzz/decoders.tsv:1–5,26–44`, `docs/specs/testing.md:325–338,1132,1245` and `crates/xtask/src/fuzz/manifest.rs:41–46,245–301,558–648`, its tests and self-test | D9, replay, the active census and the current single-appendix description still apply. #282 supplies the coordinated reference, parser, fixtures and checker changes before the first activation. |
 | `crates/ironafs-os/src/fdpass.rs:37–39` and the OS fixture, harness and replay references in `fuzz/fuzz_targets/` and `crates/ironafs-os/src/{clock,fdpass,peer,space}/` | The existing targets and bounds still apply. The role and capability readers use the success boundary and exact-width differences described above. |
 | `.github/workflows/ci.yml:702`, `.github/workflows/ci-main.yml:681`, the mixed-CI fixture, the binding and stand-in modules in `ironafs-os`, and the OS check and fixtures in `xtask` | These §6.5 references describe Miri substitution and the existing bounded read and census rules. Those rules still apply. |
@@ -406,18 +473,34 @@ the full files that state the old rule, including ADRs 0005 and
 
 ### Acceptance evidence
 
-**MISSING.** Final-tree review and owner acceptance. Before merge,
-record the pinned base, head and candidate squash tree and the sweep.
-Run `cargo --locked xtask check-os` and
-`cargo --locked xtask check-fuzz-manifest` with unchanged census. Record
-the platform, date, actual output and exit 0 for each run, and rerun
-both checks if the base moves. Record the strongest-row class S
-non-author design, change and security verdicts, fixes and fresh reads
-in this Review section and in the linked `docs/reviews/` record.
-Record the owner decision, date, merge
-commit and reviewed tree equality. At acceptance, change this status
-and the index to accepted with the date and record the dated partial
-supersession of the §6.5 list in ADR 0005 and its index entry.
+The high-effort GLM read and the supersession sweep are recorded above.
+The Strongest GLM final-tree read is pending. Record its base, head,
+candidate squash tree and verdict here and in the linked review record.
+Record the applicable Strongest design, change and security verdicts,
+fixes and fresh reads in both locations.
+
+Both targeted commands exited 0 on 2026-12-14 on macOS arm64
+(`aarch64-apple-darwin`) with the fix round 2 edits applied to `b984b780`.
+The census matched the earlier runs. `check-os` also reported the 12
+existing clauses on the pinned #343/#348 gaps list. Rerun both checks
+if the base moves and record the platform, date, output and exit status.
+
+Output summary from `cargo --locked xtask check-os`
+
+```text
+check-os: no unsafe outside ironafs-os; 24 rows in sites.json match ADR 0005's table; 62 sites in 100 files match the implemented rows (linux-clock, linux-random, unix-nodump, linux-dontdump, linux-peercred, linux-fdpass, linux-mount, linux-udp6, linux-statvfs, mem-wipe) on aarch64-apple-darwin, aarch64-pc-windows-msvc, aarch64-unknown-linux-gnu, aarch64-unknown-linux-musl, x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl; the build script's gate lists, accepts and refuses as ADR 0005 point 5.3 says; the crate root's guard gives the list's verdict on every built-in target; Cargo refuses in the build script each target whose cfg set equals a listed one's: aarch64-oe-linux-gnu, arm64e-apple-darwin, x86_64-oe-linux-gnu, x86_64-unknown-linux-gnuasan, x86_64-unknown-linux-gnumsan, x86_64-unknown-linux-gnutsan
+```
+
+Output summary from `cargo --locked xtask check-fuzz-manifest`
+
+```text
+check-fuzz-manifest: 15 crates, 5 decoders, 10 sites, 9 targets with 65 tracked seeds reconcile with fuzz/decoders.tsv
+```
+
+The owner decision and date, merge commit and reviewed-tree equality
+are pending. At acceptance, change this status and the index to accepted
+with the date and record the dated partial supersession of the §6.5
+list in ADR 0005 and its index entry.
 
 Follow [workflow §3 steps 4–8](../workflow.md#3-how-a-change-runs).
 For each commit and fix retain both `cargo xtask reuse-report --worktree HEAD`

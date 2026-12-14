@@ -4,9 +4,27 @@
 # Review record for #403, ADR 0010
 
 Class S. [ADR 0010](../adr/0010-linux-role-id-and-capability-validators.md)
-proposes two additions to the Firm validator list. The design and ADR
-reviews took place on 2026-12-14 against repository base
-`eabcb08b55899977ed9f8f7860b29a0d1672dbc5`.
+proposes two additions to the Firm validator list. The reviews took
+place on 2026-12-14. The design and first change review used base
+`eabcb08b55899977ed9f8f7860b29a0d1672dbc5`. The whole-change read used
+the target base recorded with its pins below.
+
+## Review routing
+
+At `main` `b0ef67c1`, `docs/workflow.md:267–268` pins ordinary class S
+reviews at `glm-5.3` high and DeepSeek default. The Strongest row for
+architecture ADRs and security reviews pins `glm-5.3` max and DeepSeek
+max. Line 310 allows `glm-5.4` only by owner's choice for the seat.
+The owner chose `glm-5.4` for final seats in this period.
+
+The classification of ADR 0010 as an architecture ADR is undecided.
+The controller applies the Strongest row conservatively.
+The DeepSeek change review ran at max and the Gemini security seats ran
+at `gemini-4-neon-high`, both Strongest pins. The `glm-5.3` high design
+and change seats are ordinary-tier. The required Strongest GLM seat is
+a whole-change read at `glm-5.4` max on the final tree and is pending.
+No Claude seat ran under the owner's "No Claude subagents" instruction
+for this period.
 
 ## Pre-code design review
 
@@ -89,17 +107,76 @@ described in the ADR.
 
 Round 1 had no blockers. DeepSeek's two majors and the minor findings
 from both change seats have dispositions in fix round 1. The three
-verdicts cover `f3b00536`. Final-tree review and the owner's acceptance
-remain pending.
+verdicts cover `f3b00536`. See the later rounds for verification and
+the [ADR's acceptance evidence](../adr/0010-linux-role-id-and-capability-validators.md#acceptance-evidence)
+for the remaining gates.
 
 ## Fix round 1 verification
 
 DeepSeek Flash (`deepseek:deepseek-flash`) verified fix commit `9bf2c9df`
 off-peak at max effort. The verdict was PASS (uncalibrated on IronAFS).
-All six prior findings were fixed. Verification found one new minor.
+The seat verified six distinct findings across eight rows. The two
+duplicate pairs were GLM 1 / DeepSeek 1 and GLM 2 / DeepSeek 5.
+Verification found one new minor. Evidence below uses the fix pin
+`9bf2c9df` unless another revision is named.
+
+| Verified fix | Acceptance evidence |
+|---|---|
+| DeepSeek 1 and GLM 1 | `docs/reviews/2026-12-14-403-validator-adr.md:1–95` is the new record. `docs/reviews/README.md:153` indexes it. ADR 0010:311–312 links it and :409–416 requires both recording locations. ADR 0002:204–212 sets the review-record rule. |
+| DeepSeek 2 | The sweep at ADR 0010:384–385 now covers ADR 0005:1417–1418,1573–1576 (sheet 23 safe validator and fuzz and stand-in obligations), and ADR 0008:13–18,106–110 (Context and Alternatives), checked at `eabcb08b`. |
+| DeepSeek 3 | ADR 0010:333 and this record at :22 carry the DeepSeek design verdict's calibration label. The inconclusive calibration is at `docs/reviews/2026-12-01-48-deepseek-calibration.md:6`, supporting the label required by `docs/workflow.md:340–343`. |
+| DeepSeek 4 | ADR 0010:343–348 tags each design finding. This record at :29–34 and :71–80 tags the design and change findings with the fields required by `docs/workflow.md:481–484`. |
+| DeepSeek 5 and GLM 2 | ADR 0010:409–416 requires the platform, date, actual output, exit 0 and unchanged census for both targeted checks, plus a rerun if the base moves. |
+| DeepSeek 6 | ADR 0010:21 and :149–151 point to the definitions at `crates/ironafs-os/src/peer.rs:205` and `crates/ironafs-os/src/peer/tests/invariants.rs:102`. The earlier targets pointed to the read struct and fixture setup. |
 
 | Finding | Tags | Disposition and evidence |
 |---|---|---|
-| Minor. The calibration citation in the DeepSeek 3 disposition pointed to blank line 7. | `origin: fix round 1`, `kind: other` | Fixed in this commit by citing line 6, which records the inconclusive calibration. |
+| Minor. The calibration citation in the DeepSeek 3 disposition pointed to blank line 7. | `origin: fix round 1`, `kind: other` | Fixed in `b984b780` by citing line 6, which records the inconclusive calibration. |
+
+## Whole-change read and fix round 2
+
+On 2026-12-14 `glm:glm-5.4` served at high and returned PASS with
+seven minor findings (uncalibrated on IronAFS). The lane reported 27
+files read and gave no quota headroom. The read pinned the target base
+`b0ef67c152772909fd8e67bee471d72080aed43c`, PR head
+`b984b780eca52e1ef98456f561fe1f11be5cef42` and candidate squash tree
+`30dd66a9ffec6c31f78f06d09657915b90e774d6`. The seat checked the changed
+blobs against the inlined diff. It reported that the target base and
+candidate squash tree were unavailable in its checkout and it could
+not run the targeted checks there. The fix round reproduced this pinned
+candidate tree locally with `git merge-tree --write-tree b0ef67c1 b984b780`.
+The Strongest GLM read of the final tree remains pending.
+
+### Files read
+
+The lane's files-read list groups the CI and coding standards references
+and includes the Git pin check.
+
+- ADRs 0005, 0008 and 0010 and `docs/adr/README.md`.
+- This record, the reviews index, the ADR 0005 review and the DeepSeek
+  calibration record.
+- `docs/specs/testing.md`, `docs/workflow.md`, coding standards rules
+  15 and 20, and the relevant lines in `.github/workflows/ci.yml` and
+  `.github/workflows/ci-main.yml`.
+- `crates/xtask/src/fuzz/manifest.rs`, its tests and self-test,
+  `crates/xtask/src/fuzz/registry.rs` and `crates/xtask/src/os/inventory.rs`.
+- `crates/ironafs-os/sites.json`, `fuzz/decoders.tsv`, and the `statvfs`
+  and `clock` fuzz targets.
+- `crates/ironafs-os/src/peer/tests/invariants.rs`, `linux_peercred.rs`,
+  `peer.rs`, `unix_nodump.rs`, `dump.rs` and `fdpass.rs` in that crate.
+
+The seat also read Git history to confirm the head and its source pin.
+
+### Dispositions and acceptance evidence
+
+| Finding | Tags | Disposition and evidence |
+|---|---|---|
+| W1, minor. The ADR itself omitted the first change review and its fix verification. | `origin: fix round 1`, `kind: contract` | Fixed. The ADR's [change review](../adr/0010-linux-role-id-and-capability-validators.md#change-review-round-1) gives the seats, findings and dispositions, and its [fix verification](../adr/0010-linux-role-id-and-capability-validators.md#fix-round-1-verification) gives the verdict and new minor's disposition. These sections satisfy the rounds rule in [the ADR index](../adr/README.md#what-every-adr-contains). |
+| W2, minor. The new harnesses could not directly reuse the private `u32_at`. | `origin: pre-existing`, `kind: contract` | Fixed in [Owned fixtures and D9 bounds](../adr/0010-linux-role-id-and-capability-validators.md#owned-fixtures-and-d9-bounds). The controller confirmed the private definition at `crates/ironafs-os/src/peer/tests/invariants.rs:102`. The implementation moves that reader to shared test support used by the peer fixture and both new harnesses. The new harnesses check exact width before using it. |
+| W3, minor. The range check left its operands ambiguous. | `origin: pre-existing`, `kind: contract` | Fixed in [Wrapper and validator boundaries](../adr/0010-linux-role-id-and-capability-validators.md#wrapper-and-validator-boundaries), consistent with [Expected outcomes](../adr/0010-linux-role-id-and-capability-validators.md#expected-outcomes). The controller confirmed the ambiguity at `b984b780`. Only expected UID and GID are range-checked. The actual IDs are compared for equality, and an actual zero or `0xffffffff` yields `Mismatch` with valid expected IDs. |
+| W4, minor. ADR 0008's status cross-reference lacked a Review note and index entry for the supplement. | `origin: pre-existing`, `kind: consistency between parts` | Fixed. ADR 0008's [dated Review note](../adr/0008-os-validator-fuzz-targets.md#status-cross-reference-2026-12-14) and its [index row](../adr/README.md) record the prospective supplement and its accepted base. The ADR 0008 appendix is byte-identical to the one at `b984b780`. |
+| W5, minor. Eight finding rows appeared to conflict with six verified fixes. | `origin: fix round 1`, `kind: consistency between parts` | Fixed in [Fix round 1 verification](#fix-round-1-verification). It identifies six distinct findings across eight rows and names both duplicate pairs. |
+| W6, minor. Fix round 1 lacked per-fix acceptance evidence. | `origin: fix round 1`, `kind: contract` | Fixed in [Fix round 1 verification](#fix-round-1-verification). The six evidence rows cite the verified text at `9bf2c9df` and the source that establishes each fix, following [workflow §3 step 7](../workflow.md#3-how-a-change-runs). |
+| W7, minor. Final review, check results, owner acceptance and merge evidence were outstanding. | `origin: pre-existing`, `kind: contract` | Recorded this read at its pins and the check results in [Acceptance evidence](../adr/0010-linux-role-id-and-capability-validators.md#acceptance-evidence). The `glm-5.4` max whole-change read, owner decision, merge commit and reviewed-tree equality remain pending. |
 
 Written by codex:gpt-6.2-sol for the maintainer.

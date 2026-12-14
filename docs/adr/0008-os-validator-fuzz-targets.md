@@ -201,6 +201,11 @@ the census. CI still checks the point 6.7 inventory and runs Miri
 under the existing rules. The registry and replay checks take their
 inputs from #45 and #245 and the fixture suppliers.
 
+### Status cross-reference, 2026-12-14
+
+The status and index point to [ADR 0010's prospective supplement](0010-linux-role-id-and-capability-validators.md#appendix-site-rows-for-45).
+ADR 0008's accepted decision and appendix retain their scope.
+
 ## Appendix: site rows for #45
 
 | Site ID | Classification | Fixture bound | Reason for `none` and pinned code |

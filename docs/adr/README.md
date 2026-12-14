@@ -17,7 +17,7 @@ decides anything that is hard to change later.
 | [0005](0005-ironafs-os.md) | `ironafs-os`, the crate for the operating-system calls that need `unsafe` | accepted 2026-11-21 (#101); amended 2026-11-22 (#152; #153); amended 2026-11-24 (#146) and 2026-11-25 (#187); amended 2026-12-05 (#246); partly superseded by 0008 (2026-12-05); proposed partial supersession by [0010](0010-linux-role-id-and-capability-validators.md) (2026-12-14, point 6.5's validator list only) |
 | [0006](0006-rx-unprotected-packets.md) | Rx: what an unprotected packet may change | accepted 2026-11-21 (#102) |
 | [0007](0007-fuse-sources-not-read.md) | The don't-copy rule for FUSE: the kernel's implementation is not read | accepted 2026-11-30 (#279) |
-| [0008](0008-os-validator-fuzz-targets.md) | Fuzz targets for the Linux clock, peer credential and filesystem figure validators | accepted 2026-12-05 (#246) |
+| [0008](0008-os-validator-fuzz-targets.md) | Fuzz targets for the Linux clock, peer credential and filesystem figure validators | accepted 2026-12-05 (#246), with a prospective appendix supplement proposed in [0010](0010-linux-role-id-and-capability-validators.md) (2026-12-14) |
 | [0009](0009-bind-macos-cell-host-guard-to-directory-descriptors.md) | Bind the macOS cell host guard to directory descriptors | accepted 2026-12-08 by the owner (#356) |
 | [0010](0010-linux-role-id-and-capability-validators.md) | Fuzz the Linux role ID and capability read-back validators | proposed 2026-12-14 (#403) |
 
