@@ -340,11 +340,12 @@ fn table_body(adr: &str) -> &str {
 
 #[track_caller]
 pub(in crate::os) fn replace_once(text: &str, from: &str, to: &str) -> String {
-    let (before, after) = text.split_once(from).unwrap();
-    assert!(!after.contains(from), "ambiguous plant: {from}");
-    let changed = format!("{before}{to}{after}");
-    assert_ne!(changed, text, "the plant changed nothing: {from}");
-    changed
+    assert_eq!(
+        text.matches(from).count(),
+        1,
+        "expected one match for {from:?}"
+    );
+    os::tests::planted(text, from, to)
 }
 
 #[track_caller]
@@ -672,8 +673,19 @@ fn only_a_complete_comment_can_start_with_a_less_than_sign() {
 
 #[test]
 fn fences_before_the_closed_list_are_refused() {
-    let adr = format!("```text\n ````\n  ~~~\n   ~~~~\n{}", adr_text());
+    let adr = format!("```text\n ````\n  ~~~text`\n   ~~~~\n{}", adr_text());
     assert_malformed(&adr, 1, &[EARLY_FENCE; 4]);
+}
+
+#[test]
+fn a_backtick_in_the_info_string_prevents_a_backtick_fence() {
+    let prose = "```inline```\n   ````text `note";
+    let (adr, _) = append_row(&adr_text(), &format!("\n{prose}"));
+    let changed = format!("{prose}\n{adr}");
+    assert_eq!(
+        problems(&parse(&inventory_text()).unwrap(), &changed),
+        [] as [String; 0]
+    );
 }
 
 #[test]

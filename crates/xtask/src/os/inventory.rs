@@ -683,18 +683,17 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
 }
 
 fn block_refusal(line: &str, inside: bool) -> Option<&'static str> {
-    let start = line.trim_start_matches(' ');
-    if line.len().abs_diff(start.len()) > 3 {
-        return None;
-    }
-    if start.starts_with("```") || start.starts_with("~~~") {
+    // Refuse each opener independently, even after an earlier refusal.
+    if crate::trailers::in_fenced_code(&mut None, line) {
         return Some(if inside {
             "fenced block in the closed-list section"
         } else {
             "fenced block before the closed-list section"
         });
     }
-    if start.starts_with('<')
+    let start = line.trim_start_matches(' ');
+    if line.len().abs_diff(start.len()) <= 3
+        && start.starts_with('<')
         && !start
             .strip_prefix("<!--")
             .and_then(|comment| comment.split_once("-->"))

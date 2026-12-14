@@ -12,6 +12,7 @@ use super::super::contract::Contract;
 use super::super::inventory::adr_row_cells;
 use super::super::resolve::{Class, Modules};
 use super::super::scan::{Place, Scan, scan};
+use super::super::tests::planted;
 use super::{Compiled, Observed, problems};
 use crate::rust_source::tokens_with_strings;
 
@@ -73,13 +74,6 @@ fn udp6(source: &str) -> Vec<String> {
         source,
         "linux-udp6",
     )
-}
-
-#[track_caller]
-fn planted(source: &str, from: &str, to: &str) -> String {
-    let changed = source.replacen(from, to, 1);
-    assert_ne!(changed, source, "the plant changed nothing: {from}");
-    changed
 }
 
 #[test]
