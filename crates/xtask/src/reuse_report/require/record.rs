@@ -11,7 +11,7 @@ mod tests;
 
 pub(super) struct Section<'a> {
     pub(super) commit: &'a str,
-    pub(super) verdicts: Vec<String>,
+    pub(super) verdicts: Vec<(&'a str, String)>,
 }
 
 /// ATX headings permit up to three spaces of indentation and an optional
@@ -36,7 +36,7 @@ pub(crate) fn heading(line: &str) -> Option<(usize, &str)> {
     Some((level, title.trim_matches([' ', '\t'])))
 }
 
-fn verdict(line: &str) -> Result<String, &'static str> {
+fn verdict(line: &str) -> Result<(&str, String), &'static str> {
     let (label, fields) = line.split_once("] ").ok_or("invalid verdict label")?;
     if !matches!(
         label,
@@ -52,7 +52,7 @@ fn verdict(line: &str) -> Result<String, &'static str> {
         .filter(|(_, text)| !text.trim().is_empty())
         .ok_or("missing verdict text")?;
     super::rows::identity(location, kind, span)
-        .map(|(_, id)| id)
+        .map(|(_, id)| (label, id))
         .ok_or("invalid verdict identity")
 }
 

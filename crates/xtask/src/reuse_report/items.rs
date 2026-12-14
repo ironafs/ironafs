@@ -14,6 +14,7 @@ use crate::rust_source::{
 };
 
 use super::{
+    callers::Callers,
     refusal,
     score::{PREDICATE, Signals},
 };
@@ -60,7 +61,11 @@ fn nested(owner: &str, name: &str) -> String {
 
 /// Reads all occurrences without relying on compiler configuration or
 /// expanding macros. A malformed group or an unreadable item stops the file.
-pub(super) fn read(path: &str, source: &str) -> Result<Vec<Entry>, Error> {
+pub(super) fn read(
+    path: &str,
+    source: &str,
+    callers: Option<&mut Callers>,
+) -> Result<Vec<Entry>, Error> {
     let (tokens, words) = spelled_tokens(source).map_err(|e| refusal(format!("{path}: {e}")))?;
     let (tokens, words) = macro_names(tokens, words);
     let file = File {
@@ -68,7 +73,12 @@ pub(super) fn read(path: &str, source: &str) -> Result<Vec<Entry>, Error> {
         tokens,
         words,
     };
-    file.read()
+    let mut declared = BTreeSet::new();
+    let entries = file.read(&mut declared)?;
+    if let Some(callers) = callers {
+        callers.index(path, &file.tokens, declared);
+    }
+    Ok(entries)
 }
 
 /// Within a template, `struct $name` and `fn $name` have one declared
@@ -125,7 +135,7 @@ impl File<'_> {
         self.words.get(at).map(String::as_str)
     }
 
-    fn read(&self) -> Result<Vec<Entry>, Error> {
+    fn read(&self, declared: &mut BTreeSet<usize>) -> Result<Vec<Entry>, Error> {
         let mut at = 0;
         while let Some(token) = self.tokens.get(at) {
             match punct(Some(token)) {
@@ -161,18 +171,23 @@ impl File<'_> {
                 if at >= end && start == at {
                     break;
                 }
-                if scope.statements
-                    && self.word(at) == Some("let")
-                    && let Some((entry, body, next)) = self.closure(start, at, end, &scope.owner)?
-                {
-                    at = next;
-                    pending.push(Scope {
-                        range: body,
-                        owner: nested(&scope.owner, &entry.site.name),
-                        statements: true,
-                    });
-                    entries.push(entry);
-                    continue;
+                if scope.statements && self.word(at) == Some("let") {
+                    let name_at = self.binding(at);
+                    if matches!(self.word(name_at + 1), Some("=" | ":" | ";")) {
+                        declared.insert(name_at);
+                    }
+                    if let Some((entry, body, next)) =
+                        self.closure(start, at, end, &scope.owner, declared)?
+                    {
+                        at = next;
+                        pending.push(Scope {
+                            range: body,
+                            owner: nested(&scope.owner, &entry.site.name),
+                            statements: true,
+                        });
+                        entries.push(entry);
+                        continue;
+                    }
                 }
                 if scope.statements && !self.item_start(at) {
                     at += 1;
@@ -192,7 +207,8 @@ impl File<'_> {
                     }
                     return Err(self.error(at));
                 };
-                self.collect(&item, &scope.owner, &mut pending, &mut entries)?;
+                declared.extend(crate::os::scan::item_name(&self.tokens, &item));
+                self.collect(&item, &scope.owner, &mut pending, &mut entries, declared)?;
                 at = item.end;
             }
         }
@@ -232,6 +248,7 @@ impl File<'_> {
         owner: &str,
         pending: &mut Vec<Scope>,
         entries: &mut Vec<Entry>,
+        declared: &mut BTreeSet<usize>,
     ) -> Result<(), Error> {
         let key = item.keyword;
         let name = item.name.as_deref();
@@ -272,13 +289,15 @@ impl File<'_> {
         let mut signals = Signals::named(name);
         let mut declaration = false;
         if kind == "fn" {
-            if let Some((open, close)) = item.body {
-                let (left, right) = item.params.ok_or_else(|| self.error(key))?;
-                let mut locals = BTreeSet::new();
-                for part in grammar::split(&self.tokens, left + 1, right) {
-                    let ty = self.parameter(part, &mut locals);
+            let (left, right) = item.params.ok_or_else(|| self.error(key))?;
+            let mut locals = BTreeSet::new();
+            for part in grammar::split(&self.tokens, left + 1, right) {
+                let ty = self.parameter(part, &mut locals, declared);
+                if item.body.is_some() {
                     signals.types.push(self.text(ty)?.to_vec());
                 }
+            }
+            if let Some((open, close)) = item.body {
                 let stop = (right + 1..open)
                     .find(|i| self.word(*i) == Some("where"))
                     .unwrap_or(open);
@@ -361,6 +380,7 @@ impl File<'_> {
         &'a self,
         (from, to): (usize, usize),
         locals: &mut BTreeSet<&'a str>,
+        declared: &mut BTreeSet<usize>,
     ) -> Range<usize> {
         let colon = first_at_depth(&self.tokens, from, to, &[':']);
         let end = colon.unwrap_or(to);
@@ -379,11 +399,22 @@ impl File<'_> {
                 && (at + 1 == end
                     || !matches!(self.word(at + 1), Some("::" | "(" | "{" | ":" | "!")))
             {
+                declared.insert(at);
                 locals.insert(name);
             }
             at += 1;
         }
         colon.map_or(from, |at| at + 1)..to
+    }
+
+    fn binding(&self, binding: usize) -> usize {
+        let mut at = binding + 1;
+        for modifier in ["ref", "mut"] {
+            if self.word(at) == Some(modifier) {
+                at += 1;
+            }
+        }
+        at
     }
 
     /// A named closure is a let binding, optionally by reference, mutable
@@ -394,6 +425,7 @@ impl File<'_> {
         binding: usize,
         end: usize,
         owner: &str,
+        declared: &mut BTreeSet<usize>,
     ) -> Result<Option<(Entry, Range<usize>, usize)>, Error> {
         // A conditional let has no statement terminator of its own.
         if (binding > 0 && matches!(self.word(binding - 1), Some("if" | "while")))
@@ -401,12 +433,7 @@ impl File<'_> {
         {
             return Ok(None);
         }
-        let mut name_at = binding + 1;
-        for modifier in ["ref", "mut"] {
-            if self.word(name_at) == Some(modifier) {
-                name_at += 1;
-            }
-        }
+        let name_at = self.binding(binding);
         let Some(name) = ident(self.tokens.get(name_at)) else {
             return Ok(None);
         };
@@ -447,7 +474,7 @@ impl File<'_> {
         let mut signals = Signals::named(name);
         let mut locals = BTreeSet::new();
         for part in grammar::split(&self.tokens, pipe + 1, right) {
-            self.parameter(part, &mut locals);
+            self.parameter(part, &mut locals, declared);
         }
         signals.body = self.normalized(body.clone(), locals)?;
         Ok(Some((

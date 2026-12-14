@@ -245,16 +245,18 @@ fn declared_names(tokens: &[Token], parsed: &Parsed) -> BTreeSet<usize> {
 
 /// The index of the name each item of `parsed` declares.
 fn item_names(tokens: &[Token], parsed: &Parsed) -> BTreeSet<usize> {
-    let mut found = BTreeSet::new();
-    for item in &parsed.items {
-        if let Some(name) = &item.name
-            && let Some(at) = (item.keyword + 1..item.end.min(item.keyword + 4))
-                .find(|at| ident(tokens.get(*at)) == Some(name.as_str()))
-        {
-            found.insert(at);
-        }
-    }
-    found
+    parsed
+        .items
+        .iter()
+        .filter_map(|item| item_name(tokens, item))
+        .collect()
+}
+
+/// The token declaring this item's name, allowing for modifiers.
+pub(crate) fn item_name(tokens: &[Token], item: &super::grammar::Item) -> Option<usize> {
+    let name = item.name.as_deref()?;
+    (item.keyword + 1..item.end.min(item.keyword + 4))
+        .find(|at| ident(tokens.get(*at)) == Some(name))
 }
 
 /// Whether a direct call opens at `end`, right after a path: `(`, with

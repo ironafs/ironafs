@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The reuse and consistency inventory. Lines starting with # give the
-//! resolved base..head (or WORKTREE) and ranking policy. Other rows use tabs.
+//! resolved base..head (or WORKTREE) and ranking policy. Worktree reports
+//! append sorted, tab-free # strong lines for displayed matches at or
+//! above the threshold and # caller lines for edited helpers. These
+//! possible references include unchanged files, aliases and function
+//! values. Trace ambiguous names, indirection, renames and generated
+//! calls by hand. Warnings are advisory. Other rows use tabs.
 //!
 //! - An item row holds status, "path:line owner name", kind, start..end,
 //!   "floor=N cap=N cut=N" and, for a paired item, "from=" followed by
@@ -24,11 +29,13 @@
 //! pull request head. In added or modified `docs/reviews/*.md` files,
 //! use `## Consistency pass` or `### Consistency pass`, then exactly one
 //! `Commit: <40 lowercase hex digits>` line. For every added or changed
-//! row, write `- [new] <identity> | Compared the other entry points.`
+//! row, write `- [reuses] <identity> | Calls the existing reader.`
 //! Replace `<identity>` with the three fields after the status, keeping
 //! both tabs in `path:line owner name<TAB>kind<TAB>start..end`.
 //! Use one label (`reuses`, `extends`, `new`, `departure` or `finding`)
-//! and nonempty text. The check covers identities across all sections.
+//! and a reason. A top score of 100 or more rules out `new`, even in
+//! tests and sibling trait implementations. The check covers identities
+//! across all sections. Reviewers check actual reuse and the reasons.
 //! A reviewed ancestor must agree with the head on all paths in scope,
 //! as must their merge bases with the pull request base.
 //!
@@ -42,6 +49,7 @@
 //! end at a delimiter without a semicolon. Conditional `let` operands
 //! also fall outside the inventory of named closure statements.
 
+mod callers;
 mod diff;
 mod items;
 mod require;
@@ -55,9 +63,10 @@ use std::io::Write;
 
 use crate::Error;
 use crate::repository::{self, Sources, git_text};
+use callers::Callers;
 use items::{Entry, Site};
 pub(crate) use require::heading as atx_heading;
-use score::{CAP, FLOOR, Index};
+use score::{CAP, FLOOR, Index, STRONG};
 use tree::report;
 
 #[cfg(test)]
@@ -105,7 +114,7 @@ pub(super) fn run(mode: &Mode, output: &mut impl Write) -> Result<(), Error> {
 }
 
 impl Site {
-    fn identity(&self) -> String {
+    fn binding(&self) -> String {
         let mut owner = String::new();
         for ch in self.owner.chars() {
             if ch == '%' || ch.is_ascii_whitespace() {
@@ -115,10 +124,15 @@ impl Site {
             }
         }
         format!(
-            "{}:{} {} {}\t{}\t{}..{}",
-            self.path, self.line, owner, self.name, self.kind, self.start, self.end
+            "{owner} {}\t{}\t{}..{}",
+            self.name, self.kind, self.start, self.end
         )
     }
+
+    fn identity(&self) -> String {
+        format!("{}:{} {}", self.path, self.line, self.binding())
+    }
+
     fn same_binding(&self, other: &Self) -> bool {
         self.path == other.path
             && self.owner == other.owner
@@ -261,7 +275,16 @@ fn changes<'a>(
 }
 
 fn compare(base: &Sources, head: &Sources, paths: &BTreeSet<String>) -> Result<String, Error> {
-    Inventory::read(base, head, paths)?.rows()
+    Ok(Inventory::read(base, head, paths, false)?.rows()?.text)
+}
+
+/// The renderer and reader each associate the full head identity with
+/// its best displayed candidate, including the absence of a match.
+type Rankings = BTreeMap<String, Option<(usize, String)>>;
+
+struct Report {
+    text: String,
+    ranked: Rankings,
 }
 
 /// Source locations and diff spans, before any pairing or ranking.
@@ -269,16 +292,23 @@ struct Inventory {
     paths: BTreeSet<String>,
     before: Vec<Entry>,
     after: Vec<Entry>,
+    callers: Option<Callers>,
     hunks: BTreeMap<String, diff::Hunks>,
 }
 
 impl Inventory {
-    fn read(base: &Sources, head: &Sources, paths: &BTreeSet<String>) -> Result<Self, Error> {
+    fn read(
+        base: &Sources,
+        head: &Sources,
+        paths: &BTreeSet<String>,
+        worktree: bool,
+    ) -> Result<Self, Error> {
+        let mut callers = worktree.then(Callers::default);
         let mut before = Vec::new();
         let mut after = Vec::new();
         for (path, source) in base {
             if paths.contains(path) {
-                before.extend(items::read(path, source)?);
+                before.extend(items::read(path, source, None)?);
             } else if head.get(path) != Some(source) {
                 return Err(refusal(format!("missing base path {path}")));
             }
@@ -287,23 +317,24 @@ impl Inventory {
             if !paths.contains(path) && !base.contains_key(path) {
                 return Err(refusal(format!("missing head path {path}")));
             }
-            after.extend(items::read(path, source)?);
+            after.extend(items::read(path, source, callers.as_mut())?);
         }
         Ok(Self {
             before,
             after,
+            callers,
             paths: paths.clone(),
             hunks: BTreeMap::new(),
         })
     }
 
-    fn render(&self, base: &str, head: &str) -> Result<String, Error> {
-        let mut result = format!("# {base}..{head}\n");
-        result.push_str(&self.rows()?);
-        Ok(result)
+    fn render(&self, base: &str, head: &str) -> Result<Report, Error> {
+        let mut report = self.rows()?;
+        report.text.insert_str(0, &format!("# {base}..{head}\n"));
+        Ok(report)
     }
 
-    fn rows(&self) -> Result<String, Error> {
+    fn rows(&self) -> Result<Report, Error> {
         let paths = &self.paths;
         let changes = changes(&self.before, &self.after, paths, &self.hunks);
         let index = changes
@@ -311,28 +342,49 @@ impl Inventory {
             .any(|row| matches!(row.status, "added" | "changed"))
             .then(|| Index::new(&self.after));
         let mut result = score::legend();
+        let mut ranked = Rankings::new();
+        let mut warnings = BTreeSet::new();
         let mut rows = changes.into_iter().peekable();
         for path in paths {
             if rows.peek().is_none_or(|row| row.entry.site.path != *path) {
                 let _ = writeln!(result, "manual\t{path}");
             }
             while let Some(change) = rows.next_if(|row| row.entry.site.path == *path) {
-                let (hits, cut) = index
-                    .as_ref()
-                    .filter(|_| matches!(change.status, "added" | "changed"))
-                    .map_or_else(Default::default, |index| index.rank(change.entry));
+                let site = &change.entry.site;
+                let id = site.identity();
+                if let Some(callers) = &self.callers
+                    && change.status == "changed"
+                    && matches!(site.kind, "fn" | "closure")
+                {
+                    callers.warn(site, &self.after, &mut warnings);
+                }
+                let (hits, cut) = if let Some(index) = &index
+                    && matches!(change.status, "added" | "changed")
+                {
+                    let (hits, cut) = index.rank(change.entry);
+                    let top = hits
+                        .first()
+                        .map(|(score, other)| (*score, other.site.identity()));
+                    ranked.insert(id.clone(), top);
+                    (hits, cut)
+                } else {
+                    (Vec::new(), 0)
+                };
                 let _ = write!(
                     result,
-                    "{}\t{}\tfloor={FLOOR} cap={CAP} cut={cut}",
-                    change.status,
-                    change.entry.site.identity()
+                    "{}\t{id}\tfloor={FLOOR} cap={CAP} cut={cut}",
+                    change.status
                 );
                 if let Some(old) = change.from {
                     let _ = write!(result, "\tfrom={}", old.identity());
                 }
                 result.push('\n');
                 for (score, other) in hits {
-                    let _ = writeln!(result, "  {score}\t{}", other.site.identity());
+                    let candidate = other.site.identity();
+                    let _ = writeln!(result, "  {score}\t{candidate}");
+                    if self.callers.is_some() && score >= STRONG {
+                        warnings.insert(format!("# strong {id} -> {score} {candidate}"));
+                    }
                 }
             }
         }
@@ -342,6 +394,12 @@ impl Inventory {
                 missing.entry.site.identity()
             )));
         }
-        Ok(result)
+        for warning in warnings {
+            let _ = writeln!(result, "{}", warning.replace('\t', " "));
+        }
+        Ok(Report {
+            text: result,
+            ranked,
+        })
     }
 }

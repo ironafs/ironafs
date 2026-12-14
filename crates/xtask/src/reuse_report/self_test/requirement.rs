@@ -3,6 +3,7 @@
 
 //! Pull requests with known verdicts and reports with one fault each.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::{Error, Fixture, LIB, SKIP, commit, commit_with_parents, fixture, report, write_file};
@@ -15,10 +16,29 @@ const SECOND: &str = "crates/alpha/src/lib.rs:1 - same\tfn\t13..25";
 const STRANGER: &str = "crates/alpha/src/lib.rs:1 - other\tfn\t13..25";
 const PAIR: &str = "fn same() {} fn same() {}\n";
 
+const TESTS: &str = "crates/alpha/tests/scores.rs";
+const ORIGINALS: &str = "fn below() -> i32 { 1+2+3+4+5+6-7-8-9-10-11-12- -13 }
+fn equal() -> i32 { 1+2+3+4+5+6-7-8-9-10-11-12- -13 }
+fn above() -> i32 { 1+2+3+4+5+6-7-8-9-10-11-12- -13 }
+const GIB2: u64 = 1 << 31;
+impl Read for A { fn get(&self) -> u8 { 1 } }
+impl Read for B { fn get(&self) -> u8 { 1 } }
+";
+/// The first eleven tokens give seven shared windows. The shorter bodies
+/// have 21, 22 and 20 distinct windows respectively, with no inline match.
+const SCORES: &str = "fn equal() -> i32 { 1+2+3+4+5+6+17+18+19+20+21+22+23 }
+fn below() -> i32 { 1+2+3+4+5+6+27+28+29+30+31+32+ -33 }
+struct Fresh;
+fn above() -> i32 { 1+2+3+4+5+6+37+38+39+40+41+ -42 }
+#[cfg(test)] const GIB2: u64 = 1 << 31; #[cfg(not(test))] const GIB2: u64 = 0;
+impl Read for C { fn get(&self) -> u8 { 1 } }
+";
+
 struct Cases<'a> {
     root: &'a Path,
     scratch: &'a Path,
     failures: &'a mut Vec<String>,
+    checked: BTreeSet<String>,
 }
 
 impl Cases<'_> {
@@ -28,11 +48,12 @@ impl Cases<'_> {
     }
 
     fn check(&mut self, case: &str, base: &str, head: &str, expected: Result<&str, &str>) {
+        self.checked.insert(case.to_owned());
         let actual = require::check(self.root, self.scratch, base, head);
         match (&actual, expected) {
             (Ok(message), Ok(want)) if message.ends_with(&format!("{want}\n")) => {}
             (Err(error), Err(want))
-                if error.exit_code() != 0 && error.to_string().contains(want) => {}
+                if error.exit_code() == 1 && error.to_string().contains(want) => {}
             _ => self
                 .failures
                 .push(format!("{case}: expected {expected:?}, got {actual:?}")),
@@ -47,9 +68,12 @@ impl Cases<'_> {
     ) -> Result<(), Error> {
         let inputs = tree::load(self.root, self.scratch, base, Some(head))?;
         let paths = diff::paths(self.root, base, head)?;
+        let mut report = inputs.render(base, head)?;
         for &(name, input, diagnostic) in reports {
-            match require::complete(&inputs, &paths, base, head, input) {
-                Err(e) if e.exit_code() != 0 && e.to_string().contains(diagnostic) => {}
+            self.checked.insert(name.to_owned());
+            input.clone_into(&mut report.text);
+            match require::complete(&inputs, &paths, base, head, &report) {
+                Err(e) if e.exit_code() == 1 && e.to_string().contains(diagnostic) => {}
                 Err(e) => self
                     .failures
                     .push(format!("{name}: expected {diagnostic}, got {e}")),
@@ -68,6 +92,16 @@ impl Cases<'_> {
         if !kept.contains(&format!("added\t{FIRST}\t")) {
             return Err(Error::UnexpectedOutput("first planted function"));
         }
+        let top = format!("  40\t{SECOND}\n");
+        let other = format!("  40\t{FIRST}\n");
+        let detached = text
+            .replacen(&top, "", 1)
+            .replacen("added\t", &format!("{top}added\t"), 1);
+        let swapped = text
+            .replace(&top, "@")
+            .replace(&other, &top)
+            .replace('@', &other);
+        let mismatch = format!("top candidate mismatch for {FIRST}");
         let missing = format!("missing head site {SECOND}");
         let substituted = text.replace(&format!("added\t{SECOND}"), &format!("added\t{STRANGER}"));
         let wrong = report(self.root, self.scratch, base, Some(base))?;
@@ -75,6 +109,18 @@ impl Cases<'_> {
             base,
             head,
             &[
+                (
+                    "detached top",
+                    &detached,
+                    "invalid report row 1 after legend",
+                ),
+                ("dropped top", &text.replace(&top, ""), &mismatch),
+                ("swapped tops", &swapped, &mismatch),
+                (
+                    "malformed score",
+                    &text.replace("  40\t", "  bad\t"),
+                    "invalid report row 2",
+                ),
                 ("omitted site", kept, missing.as_str()),
                 ("same-count substitution", &substituted, &missing),
                 ("wrong range", &wrong, "expected report range"),
@@ -90,6 +136,149 @@ impl Cases<'_> {
                 ),
             ],
         )
+    }
+
+    fn scores(&mut self, parent: &str) -> Result<(), Error> {
+        write_file(&self.root.join(LIB), ORIGINALS)?;
+        let base = self.change(parent, TESTS, "fn equal() -> i32 { 0 }\n")?;
+        let code = self.change(&base, TESTS, SCORES)?;
+        let text = report(self.root, self.scratch, &base, Some(&code))?;
+        let heading = format!("## Consistency pass\nCommit: {code}\n");
+        // Reverse the order across records. Only the span distinguishes the
+        // two constants, and only the first has an equal initializer.
+        let early = format!(
+            "{heading}\
+             - [departure] {TESTS}:6 impl(Read,for,C) get\tfn\t277..302 | separate receiver\n\
+             - [new] {TESTS}:5 - GIB2\tconst\t220..258 | compared the nonzero limit\n\
+             - [departure] {TESTS}:5 - GIB2\tconst\t180..219 | separate test binary\n\
+             - [extends] {TESTS}:4 - above\tfn\t126..179 | extends the original above\n\
+             - [new] {TESTS}:3 - Fresh\tstruct\t112..125 | compared the library types\n"
+        );
+        let late = format!(
+            "{heading}\
+             - [new] {TESTS}:2 - below\tfn\t55..111 | compared the original below\n\
+             - [extends] {TESTS}:1 - equal\tfn\t0..54 | extends the original equal\n"
+        );
+        self.tops(&text);
+        let lowered = text.replace("  100\t", "  99\t");
+        self.check_reports(
+            &base,
+            &code,
+            &[(
+                "lowered score",
+                &lowered,
+                &format!("top candidate mismatch for {TESTS}:1 - equal\tfn\t0..54"),
+            )],
+        )?;
+        write_file(&self.root.join(OTHER), &early)?;
+        let pass = self.change(&code, RECORD, &late)?;
+        self.check("below threshold", &base, &pass, Ok("7 verdicts"));
+        for (case, site, score, candidate) in [
+            (
+                "at threshold",
+                "1 - equal\tfn\t0..54",
+                100,
+                "2 - equal\tfn\t54..107",
+            ),
+            (
+                "above threshold",
+                "4 - above\tfn\t126..179",
+                101,
+                "3 - above\tfn\t108..161",
+            ),
+            (
+                "test constant",
+                "5 - GIB2\tconst\t180..219",
+                100,
+                "4 - GIB2\tconst\t162..188",
+            ),
+            (
+                "sibling methods",
+                "6 impl(Read,for,C) get\tfn\t277..302",
+                140,
+                "5 impl(Read,for,A) get\tfn\t207..232",
+            ),
+        ] {
+            let id = format!("{TESTS}:{site}");
+            let (path, contents) = if late.contains(&id) {
+                (RECORD, &late)
+            } else {
+                (OTHER, &early)
+            };
+            let original = contents
+                .lines()
+                .find(|line| line.contains(&id))
+                .ok_or(Error::UnexpectedOutput("planted verdict"))?;
+            let refused =
+                contents.replace(original, &format!("- [new] {id} | compared the library"));
+            let head = self.change(&code, path, &refused)?;
+            let diagnostic = format!(
+                "{path}: [new] for {id}: top candidate {LIB}:{candidate} scores {score} (threshold 100); use [reuses], [extends], [departure] or [finding]"
+            );
+            self.check(case, &base, &head, Err(&diagnostic));
+            write_file(&self.root.join(path), contents)?;
+        }
+        for (label, reason) in [
+            ("reuses", "calls the original equal"),
+            ("extends", "extends the original equal"),
+            ("departure", "separate test binary"),
+            ("finding", "reuse the original equal"),
+        ] {
+            let contents = late
+                .replace("[extends]", &format!("[{label}]"))
+                .replace("extends the original equal", reason);
+            let head = self.change(&code, RECORD, &contents)?;
+            self.check(label, &base, &head, Ok("7 verdicts"));
+        }
+        Ok(())
+    }
+
+    fn tops(&mut self, text: &str) {
+        for (status, site, top) in [
+            (
+                "changed",
+                "1 - equal\tfn\t0..54",
+                "  100\tcrates/alpha/src/lib.rs:2 - equal\tfn\t54..107",
+            ),
+            (
+                "added",
+                "2 - below\tfn\t55..111",
+                "  99\tcrates/alpha/src/lib.rs:1 - below\tfn\t0..53",
+            ),
+            ("added", "3 - Fresh\tstruct\t112..125", ""),
+            (
+                "added",
+                "4 - above\tfn\t126..179",
+                "  101\tcrates/alpha/src/lib.rs:3 - above\tfn\t108..161",
+            ),
+            (
+                "added",
+                "5 - GIB2\tconst\t180..219",
+                "  100\tcrates/alpha/src/lib.rs:4 - GIB2\tconst\t162..188",
+            ),
+            (
+                "added",
+                "5 - GIB2\tconst\t220..258",
+                "  40\tcrates/alpha/src/lib.rs:4 - GIB2\tconst\t162..188",
+            ),
+            (
+                "added",
+                "6 impl(Read,for,C) get\tfn\t277..302",
+                "  140\tcrates/alpha/src/lib.rs:5 impl(Read,for,A) get\tfn\t207..232",
+            ),
+        ] {
+            let prefix = format!("{status}\t{TESTS}:{site}\t");
+            let mut lines = text.lines();
+            let found = lines.any(|line| line.starts_with(&prefix));
+            let actual = lines
+                .next()
+                .filter(|line| line.starts_with("  "))
+                .unwrap_or_default();
+            if !found || actual != top {
+                self.failures
+                    .push(format!("{prefix}: expected top {top:?}, got {actual:?}"));
+            }
+        }
     }
 
     fn refusals(
@@ -230,7 +419,7 @@ impl Cases<'_> {
     }
 }
 
-pub(super) fn run(dir: &Path, failures: &mut Vec<String>) -> Result<(), Error> {
+pub(super) fn run(dir: &Path, failures: &mut Vec<String>) -> Result<BTreeSet<String>, Error> {
     let mut fixture = Fixture::default();
     fixture.add_crate("alpha", &[]);
     let manifest = fixture.write(dir)?;
@@ -242,6 +431,7 @@ pub(super) fn run(dir: &Path, failures: &mut Vec<String>) -> Result<(), Error> {
         root,
         scratch: &dir.join("snapshots"),
         failures,
+        checked: BTreeSet::new(),
     };
     let base = commit(root, None)?;
     let main = cases.change(&base, LIB, "fn upstream() {}\n")?;
@@ -338,5 +528,7 @@ pub(super) fn run(dir: &Path, failures: &mut Vec<String>) -> Result<(), Error> {
         Ok("1 verdict"),
     );
     write_file(&root.join(LIB), PAIR)?;
-    cases.records(&base, &code, &main)
+    cases.records(&base, &code, &main)?;
+    cases.scores(&base)?;
+    Ok(cases.checked)
 }

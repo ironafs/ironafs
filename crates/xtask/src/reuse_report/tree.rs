@@ -213,7 +213,9 @@ pub(super) fn report(
     let base = resolve(root, base)?;
     let head = head.map(|name| resolve(root, name)).transpose()?;
     let inputs = load(root, scratch, &base, head.as_deref())?;
-    inputs.render(&base, head.as_deref().unwrap_or("WORKTREE"))
+    Ok(inputs
+        .render(&base, head.as_deref().unwrap_or("WORKTREE"))?
+        .text)
 }
 
 /// The exit status for a non-ancestor is distinct from a failed lookup.
@@ -275,7 +277,7 @@ pub(super) fn load(
     }
     let before = before.discover(&old)?;
     let after = after.discover(&new)?;
-    let mut inputs = Inventory::read(&before, &after, &changed)?;
+    let mut inputs = Inventory::read(&before, &after, &changed, head.is_none())?;
     if let Some(head) = head {
         for path in changed.iter().filter(|path| rust(path)) {
             let hunks = diff::hunks(root, base, head, path, before.get(path), after.get(path))?;

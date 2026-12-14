@@ -157,9 +157,10 @@ lanes (`SECURITY.md`):
 
 - One of the two families writes the design and the fix; the other wrote
   neither and reviews both, including the security review and the
-  consistency pass (§3a). That review replaces,
-  for the embargo only, the rule that the pass comes from a family other than
-  both the author's and the controller's.
+  consistency pass (§3a). During the embargo this reviewer may belong to
+  the controller's family. Keep the pass private. After disclosure the
+  controller obtains the second non-author family's check of every verdict
+  under §3 step 5 before finalising the record.
 - Seats that need another family (GLM, Gemini, DeepSeek) run after
   disclosure, before the fix is recorded as done. If a fix cannot ship safely
   without them, it waits.
@@ -263,7 +264,7 @@ skills.
 | Class I and P implementation | `gpt-6.3-astra`, xhigh in fast mode by default | Opus (`claude-opus-5-5`), when needed | `gemini-4-neon-medium` (when codex is out of quota) | — | — |
 | Class I and P required reviews, P contracts, refutations and verifications on I and P work, research synthesis that is not load-bearing | `gpt-6.2-sol`, high | Opus (`claude-opus-5-5`) | `gemini-4-neon-medium` | `glm-5.3`, high | `deepseek-flash`, default |
 | Class S and R implementation | `gpt-6.3-astra`, xhigh in fast mode by default | Opus (`claude-opus-5-5`), when needed | `gemini-4-neon-high` (when codex is out of quota) | — | — |
-| Ordinary class S and R reviews, S design review before code, refutations on S and R work, reproduction, the consistency pass | `gpt-6.2-sol`, xhigh | Opus (`claude-opus-5-5`) | `gemini-4-neon-high` | `glm-5.3`, high | `deepseek-flash`, default |
+| Ordinary class S and R reviews, S design review before code, refutations on S and R work, reproduction, the consistency pass (both seats in every class) | `gpt-6.2-sol`, xhigh | Opus (`claude-opus-5-5`) | `gemini-4-neon-high` | `glm-5.3`, high | `deepseek-flash`, default |
 | **Strongest:** the judgement seat, security reviews, class R designs, format freezes, architecture ADRs, promoted implementation, synthesis of a load-bearing research question | `gpt-6.3-astra`, xhigh | Mythos 5.2 (`claude-mythos-5-2`) | `gemini-4-neon-high`, where eligible, also for security reviews and security disputes | `glm-5.3`, max | `deepseek-flash`, max, where eligible |
 
 - **Precedence.** A seat in the strongest row never runs on a lower tier; if
@@ -401,29 +402,35 @@ authoritative.
    it, linked as a blocker on the first issue that depends on it. For
    unmeasured operating-system behaviour, the measurement is the blocker.
    A specification item (step 7) is such a deferral.
-4. **Author self-check**: the implementer runs the `rust-review` checklist
-   and `cargo xtask reuse-report --worktree <base>` on its own diff,
-   including untracked new files. It checks every path in scope (§3a) and
-   names any deliberate departure from its neighbours, with the reason.
+4. **Author self-check.** Every implementer follows §3a before each commit,
+   fixes included. Run the `rust-review` checklist and also check every
+   path in the whole change with
+   `cargo xtask reuse-report --worktree <merge-base>`. The controller
+   verifies the implementer's evidence against each commit.
 5. **Consistency pass** (§3a) by the controller, before any review seat
-   starts. The controller runs `cargo xtask reuse-report <base>..<head>`
-   from the merge base to the pull request head. One non-author seat
-   repeats the pass from that report, inlined in its brief.
-   - For I, the seat is the first eligible reviewer from the seat table
+   starts. The controller runs `cargo xtask reuse-report <merge-base>..<head>`
+   to the pull request head. A non-author seat repeats the pass and writes
+   the verdicts. A second non-author family verifies them before the record
+   is final. Inline the full report in both briefs.
+   - For I, the writer is the first eligible reviewer from the seat table
      (§2), with its authorship check and fallback.
-   - For P, S and R, it is a family other than both the author's and the
-     controller's.
+   - For P, S and R, exclude the controller's family from both seats.
+     Apply §2's authorship exclusions and embargo rule. In every class,
+     use the §2 model routing row for the consistency pass for both seats,
+     including verification.
    - The controller reconciles the two inventories by path and changed-site
      identity. The pass stays open until every expected path and changed
      site is accounted for and each missing comparison has been supplied or
      shown not to apply.
-   - The controller records the seat's verdicts, the candidates it inspected
-     and the manual comparisons under
+   - The controller records the single verdict list and both seats'
+     coverage under
      [Consistency pass](reviews/README.md#recording-the-consistency-pass).
+     Apply §3a to every label and reason, including later corrections.
      CI runs `cargo xtask reuse-report --require <base_sha> <head_sha>`
      with the pull request's base and head. It checks the report against
      the diff and requires one labelled verdict per added or changed
-     definition at the reviewed commit. The seat judges the reasoning.
+     definition at the reviewed commit. It refuses `[new]` at a top score
+     of 100 or more. Both seats judge the reasoning.
 6. **Review seats** for the class (§1, §2), each with a bounded brief: the
    commit range pinned by sha (from the merge base for a first review; the
    fix's own commits for a fix verification), the question, what is
@@ -447,7 +454,10 @@ authoritative.
    whole-change read is not itself a fix round.
 
    Before a fix round concludes, its verifying seats are given the
-   acceptance evidence for each fix. Where coding standards rule 15 requires
+   acceptance evidence for each fix. Include step 4's report and caller
+   checks for each fix commit. Refresh step 5 for scoped changes and have
+   the second family check the final list, including revised reasons.
+   Where coding standards rule 15 requires
    a red and green run, that is the output of the named test failing on the
    intended assertion against the baseline rule 15 names (the code without
    the fix; for a new API with no earlier version, a compiling stub or a
@@ -561,6 +571,17 @@ authoritative.
 
 New code reuses what exists and reads like its neighbours.
 
+- **Before each commit**, every implementer, human or model, isolates the
+  intended contents and runs `cargo xtask reuse-report --worktree HEAD`,
+  including on fix rounds. This includes non-ignored untracked files.
+  Rerun after edits and retain step 4's whole-change check. Inspect
+  matches and neighbours. The advisory `# strong` lines show displayed
+  matches scoring at least 100. The uncapped `# caller` lines flag possible
+  references to edited functions, methods and named closures even in
+  unchanged or inactive code. Check behaviour at every caller. Trace
+  ambiguous bindings, indirection, renames and generated calls by hand.
+  Report the command, base, comparisons and expected versus observed
+  behaviour at each caller. The controller verifies this against the commit.
 - **Reuse.** Before writing a helper, find the item that already does the job
   and call it. A second copy of a step drifts from the first, and the copy is
   where a later fix gets missed. If the existing item is private, widen it
@@ -595,9 +616,29 @@ New code reuses what exists and reads like its neighbours.
     siblings; a test-and-log step fails when its command fails and prints
     its log before exiting. A deliberate difference is named with its
     reason.
-- **No tool replaces the pass.** No reliable automatic duplicate detection
-  exists for Rust: a similarity report narrows the search, and the reviewer
-  decides. A partial copy that drops a step of its original scores low.
+- **Verify the verdicts.** Before finalising, the controller gives a
+  second non-author family, distinct from the verdict writer, the pinned
+  diff, code, full `cargo xtask reuse-report <merge-base>..<head>` output
+  and the verdict list. Apply §2 and step 5's exclusions and consistency
+  pass pins to both seats. Under embargo only Anthropic and OpenAI see
+  the work. Obtain the extra check after disclosure before finalisation.
+  The verifier checks every label and reason against the code and
+  candidates, even when there are no hits. Check actual use for
+  `[reuses]`, the item extended for `[extends]`, the sites compared for
+  `[new]`, the difference and necessity for `[departure]`, and the reuse
+  target and disposition for `[finding]`. A copy labelled `[reuses]`
+  fails review even if CI accepts the label.
+- **Record coverage.** Record both seats and their pins, the identities
+  each covered by reference to one verdict list, candidates inspected,
+  floor, cap, cuts, manual comparisons and results, findings and
+  corrections. Regenerate after scoped changes. Verify the final set,
+  including revised reasons. Missing coverage, an unavailable seat or
+  an open finding blocks finalisation.
+- **No tool replaces the pass.** CI refuses `[new]` for every added or
+  changed definition whose highest score is at least 100, including tests
+  and sibling trait methods. Reuse equivalents or explain necessary
+  departures in the handoff and PR. Low scores and absent matches cannot
+  clear a partial copy that drops a step of its original.
 
 ## 3b. Checks that earn trust
 
