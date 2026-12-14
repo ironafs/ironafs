@@ -5,8 +5,7 @@
 //! specification, 5.6, point 6; 10.5, point 6).
 
 use ironafs_sim::child::Exit;
-use ironafs_sim::scenario::find;
-use ironafs_sim::trace::{Entry, chosen_identities, ops};
+use ironafs_sim::trace::{Entry, TaskId, chosen_identities, ops};
 use ironafs_sim::witness::{Order, Race, Report};
 
 use crate::support::trace;
@@ -43,6 +42,34 @@ fn race_both_orders_witnessed_over_the_seed_range() {
 }
 
 #[test]
+fn a_delivery_races_the_only_task_in_both_orders() {
+    let race = Race {
+        second: "reply",
+        ..RACE
+    };
+    let traces: Vec<String> = SEEDS
+        .map(|seed| {
+            let trace = trace("delivery-race", seed, &[], Exit::Passed);
+            assert!(
+                chosen_identities(&trace)
+                    .iter()
+                    .all(|entry| matches!(entry, Entry::Task(TaskId(0)) | Entry::Event { .. })),
+                "seed {seed}"
+            );
+            trace
+        })
+        .collect();
+    let report = race.sweep(traces.iter().map(String::as_str));
+    assert_eq!(
+        report.check(&race, &[Order::FirstThenSecond, Order::SecondThenFirst]),
+        Ok(()),
+        "{report}"
+    );
+    assert_eq!(report.not_exercised, 0);
+    assert_eq!(report.task_hand_offs, 0);
+}
+
+#[test]
 fn race_without_interleaving_witness_fails() {
     // The scheduler planted to grant each task its whole critical window.
     let report = sweep(&["segregate"]);
@@ -57,12 +84,12 @@ fn race_without_interleaving_witness_fails() {
 fn meeting_events_on_different_objects_are_reported_not_exercised() {
     let report = sweep(&["other-object"]);
     assert_eq!(
-        report,
-        Report {
-            first_then_second: 0,
-            second_then_first: 0,
-            not_exercised: 256,
-        }
+        (
+            report.first_then_second,
+            report.second_then_first,
+            report.not_exercised
+        ),
+        (0, 0, 256)
     );
 }
 
@@ -88,22 +115,19 @@ fn segregated(trace: &str) -> bool {
 #[test]
 fn segregated_share_is_measured() {
     // Three tasks of three steps, a uniform draw among enabled entries.
-    // An independent estimate: after the first pick, staying on one task
-    // twice is 1/3 * 1/3, then on the next twice 1/2 * 1/2, so about 1/36
-    // (2.8%) of schedules are fully segregated, when every task is enabled
-    // at every decision. Measured: 54 of 2048 (2.6%), pinned, so a change
-    // moves it deliberately. (An earlier simulator reported about 7%.)
-    let scenario = find("segregation").unwrap();
+    // After the first pick, staying on that task twice has probability
+    // 1/3 * 1/3, then on the next twice 1/2 * 1/2. That gives 1/36 (2.8%)
+    // fully segregated schedules while every unfinished task is enabled.
     let mut count = 0;
     for seed in 0..2048 {
-        let outcome = scenario.run(seed, &[], None, None);
-        assert_eq!(outcome.failure, None, "seed {seed}");
+        let trace = trace("segregation", seed, &[], Exit::Passed);
         assert!(
-            chosen_identities(&outcome.trace)
+            chosen_identities(&trace)
                 .iter()
-                .all(|entry| matches!(entry, Entry::Task(_)))
+                .all(|entry| matches!(entry, Entry::Task(_))),
+            "seed {seed}"
         );
-        if segregated(&outcome.trace) {
+        if segregated(&trace) {
             count += 1;
         }
     }

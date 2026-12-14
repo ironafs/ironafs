@@ -139,6 +139,20 @@ fn refused_and_file_service_procedures_are_unknown() {
 }
 
 #[test]
+fn a_zero_call_busy_spell_leaves_the_first_lookup_unaffected() {
+    let mut db = db();
+    db.busy(Busy {
+        code: SERVER_RESTARTING,
+        calls: 0,
+    });
+    let lookup = Procedure::VlGetEntryByName {
+        name: b"user.a".to_vec(),
+    };
+    assert_eq!(db.serve(&lookup), Answer::Result(Results::VlEntry(entry())));
+    assert_eq!(db.busy, None);
+}
+
+#[test]
 fn a_busy_spell_answers_its_calls_then_ends() {
     let mut db = db();
     db.busy(Busy {

@@ -18,24 +18,25 @@
 //!
 //! The one real-time read is the watchdog on the baton (5.6, point 9): a
 //! named departure from coding standards rule 7, in the grant. It
-//! never feeds a decision, so it cannot change a trace.
+//! never feeds a decision. Expiry ends the run with a lost baton.
 
 mod task;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::io::Write;
+use std::ops::ControlFlow;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use ironafs_test_support::{SeededClock, SeededRng};
-use ironafs_time::{AwakeDeadline, BootDeadline, BootInstant, Clock};
+use ironafs_time::{BootInstant, Clock, Deadline, Waited};
 
 use crate::replay::Replay;
 use crate::stream::{Stream, stream_seed};
-use crate::trace::{Decision, Entry, EventKind, How, TaskId, VERSION_LINE};
+use crate::trace::{Decision, Entry, EventKind, How, TaskId, VERSION_LINE, is_word};
 
 pub use task::TaskCx;
 
@@ -50,8 +51,7 @@ pub type Body = Box<dyn FnOnce(&TaskCx) + Send>;
 /// names the invariant that broke.
 pub type Check = Box<dyn FnMut() -> Result<(), &'static str> + Send>;
 
-/// A server model: the reply to one request's bytes, or `None` for a
-/// request it drops, as a server that is down or unreachable would.
+/// A server model returns the reply bytes or `None` to drop the request.
 pub type Server = Box<dyn FnMut(&[u8]) -> Option<Vec<u8>> + Send>;
 
 /// What a world does with a task's call.
@@ -139,43 +139,6 @@ impl World for Closure {
     }
 }
 
-/// A deadline on one of the two monotonic clocks. No wait counts on wall
-/// time (ADR 0004, C37, point 1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SimDeadline {
-    /// On the boot clock, which counts suspend.
-    Boot(BootDeadline),
-    /// On the awake clock, which does not.
-    Awake(AwakeDeadline),
-}
-
-/// How a wait ended, in the order of precedence of the specification's
-/// 5.3, point 4.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Waited {
-    /// The cancel token fired.
-    Cancelled,
-    /// The deadline's clock could not be read.
-    ClockFailed,
-    /// The deadline's clock reads at or past it.
-    DeadlinePassed,
-    /// The signal is raised.
-    Signalled,
-}
-
-impl Waited {
-    /// The outcome's name in a trace.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Cancelled => "cancelled",
-            Self::ClockFailed => "clock-failed",
-            Self::DeadlinePassed => "deadline-passed",
-            Self::Signalled => "signalled",
-        }
-    }
-}
-
 /// A flag a task waits on: a signal a producer raises, or a cancel token
 /// an owner fires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -183,14 +146,36 @@ pub struct SignalId(u64);
 
 /// What a waiting task waits for (5.6, point 5): its wake condition holds
 /// when any of these is true.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wait {
     /// The signal that ends the wait when raised.
     pub signal: Option<SignalId>,
     /// The cancel token that ends the wait when fired.
     pub cancel: Option<SignalId>,
     /// The deadline: every wait has one.
-    pub deadline: SimDeadline,
+    pub deadline: Deadline,
+}
+
+impl fmt::Display for Wait {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("wait for ")?;
+        if let Some(SignalId(id)) = self.signal {
+            write!(formatter, "signal {id} or ")?;
+        }
+        if let Some(SignalId(id)) = self.cancel {
+            write!(formatter, "cancel {id} or ")?;
+        }
+        if let Some(at) = self.deadline.boot_at() {
+            write!(formatter, "boot deadline at {} ns", at.instant().as_nanos())?;
+        } else if let Some(at) = self.deadline.awake_at() {
+            write!(
+                formatter,
+                "awake deadline at {} ns",
+                at.instant().as_nanos()
+            )?;
+        }
+        Ok(())
+    }
 }
 
 /// Test plants in the scheduler itself (specification, 10.5, point 6).
@@ -289,6 +274,8 @@ pub enum Failure {
     LostBaton {
         /// The task.
         task: TaskId,
+        /// The wait this grant resumed, or `None` on the first grant.
+        last_yield: Option<Wait>,
         /// The decision whose step it was running.
         decision: u64,
     },
@@ -330,11 +317,21 @@ impl fmt::Display for Failure {
             Self::TaskPanicked { task, message } => {
                 write!(formatter, "task {task} panicked: {message}")
             }
-            Self::LostBaton { task, decision } => write!(
-                formatter,
-                "unconfirmed lost baton: task {task} ran past the watchdog in the step of \
-                 decision {decision}"
-            ),
+            Self::LostBaton {
+                task,
+                last_yield,
+                decision,
+            } => {
+                write!(
+                    formatter,
+                    "unconfirmed lost baton: task {task} ran past the watchdog in the step of \
+                     decision {decision}, last yield: "
+                )?;
+                match last_yield {
+                    Some(wait) => wait.fmt(formatter),
+                    None => formatter.write_str("none"),
+                }
+            }
             other => formatter.write_str(&other.code()),
         }
     }
@@ -343,7 +340,9 @@ impl fmt::Display for Failure {
 /// The result of a run.
 #[derive(Debug)]
 pub struct Outcome {
-    /// The whole trace, through its terminal line.
+    /// The trace through the terminal line, recorded before teardown.
+    /// If the terminal write or a teardown grant fails, the scheduler
+    /// corrects the terminal line in memory.
     pub trace: String,
     /// `None` if the run passed.
     pub failure: Option<Failure>,
@@ -368,21 +367,19 @@ impl fmt::Debug for Setup {
 }
 
 impl Setup {
-    /// Adds a task, named for the trace. Task ids follow the order of
-    /// these calls.
+    /// Adds a task, named for the trace. A name outside the trace's
+    /// alphabet fails the run as a misuse. Task ids follow call order.
     pub fn task(&mut self, name: &'static str, body: impl FnOnce(&TaskCx) + Send + 'static) {
         self.tasks.push((name, Box::new(body)));
     }
 
     /// Sets the server model that answers every [`TaskCx::call`].
     pub fn server(&mut self, mut server: impl FnMut(&[u8]) -> Vec<u8> + Send + 'static) {
-        self.world(Closure(Box::new(move |request: &[u8]| {
-            Some(server(request))
-        })));
+        self.server_may_drop(move |request| Some(server(request)));
     }
 
-    /// Sets a server model that answers a call, or drops it: a dropped
-    /// call gets no reply, and its caller's wait ends at its deadline.
+    /// Sets a server model that may drop a call by returning `None`.
+    /// With no reply, the caller waits until its deadline.
     pub fn server_may_drop(
         &mut self,
         server: impl FnMut(&[u8]) -> Option<Vec<u8>> + Send + 'static,
@@ -390,8 +387,8 @@ impl Setup {
         self.world(Closure(Box::new(server)));
     }
 
-    /// Sets the world that answers every [`TaskCx::call`] and may start
-    /// calls of its own toward tasks' [`TaskCx::accept`].
+    /// Sets the world that answers, drops or holds each [`TaskCx::call`]
+    /// and may start calls of its own toward tasks' [`TaskCx::accept`].
     pub fn world(&mut self, world: impl World + 'static) {
         self.server = Some(Box::new(world));
     }
@@ -496,8 +493,7 @@ enum Action {
     Expire { push: u64 },
 }
 
-/// A delivery: the server model's reply to a call, put in its slot, or
-/// the call dropped.
+/// A call for the server model to answer, drop or hold.
 struct Delivery {
     call: u64,
     signal: SignalId,
@@ -575,6 +571,14 @@ impl State {
         self.lines.push(line);
     }
 
+    /// The sink may already have the terminal line or part of it. Correct
+    /// the in-memory line without writing a second one.
+    fn correct_terminal(&mut self, failure: &Failure) {
+        if let Some(line) = self.lines.last_mut() {
+            *line = format!("d{} sched end failed {}", self.decision, failure.code());
+        }
+    }
+
     /// Records the run's first failure; later ones are consequences.
     fn fail(&mut self, failure: Failure) {
         if self.failure.is_none() {
@@ -636,21 +640,13 @@ impl State {
         Some((push, request))
     }
 
-    /// How a wait on `wait` ends now, if it does, by the precedence of
-    /// 5.3, point 4.
-    fn outcome(&self, wait: &Wait, clock: &SeededClock) -> Option<Waited> {
-        if self.is_set(wait.cancel) {
-            return Some(Waited::Cancelled);
-        }
-        let passed = match wait.deadline {
-            SimDeadline::Boot(deadline) => clock.boot().map(|now| deadline.has_passed(now)),
-            SimDeadline::Awake(deadline) => clock.awake().map(|now| deadline.has_passed(now)),
-        };
-        match passed {
-            Err(_) => Some(Waited::ClockFailed),
-            Ok(true) => Some(Waited::DeadlinePassed),
-            Ok(false) => self.is_set(wait.signal).then_some(Waited::Signalled),
-        }
+    /// The wait's outcome now, or the time left until its deadline.
+    fn outcome(&self, wait: &Wait, clock: &SeededClock) -> ControlFlow<Waited, Duration> {
+        clock.evaluate_wait(
+            self.is_set(wait.cancel),
+            || self.is_set(wait.signal),
+            &wait.deadline,
+        )
     }
 }
 
@@ -728,6 +724,10 @@ impl Run {
         ));
         if tasks.len() > self.config.live_cap {
             state.fail(Failure::TooManyTasks);
+        }
+        if tasks.iter().any(|(name, _)| !is_word(name)) {
+            state.fail(Failure::Misuse("task-name"));
+            return;
         }
         for (index, (name, body)) in tasks.into_iter().enumerate() {
             let id = TaskId(u64::try_from(index).unwrap_or(u64::MAX));
@@ -821,14 +821,18 @@ impl Run {
                     decision: state.decision,
                 });
             };
-            let at = self.shared.clock.boot().map_or(0, BootInstant::as_nanos);
+            let now = self
+                .shared
+                .clock
+                .boot()
+                .unwrap_or(BootInstant::from_nanos(0));
             let line = Decision {
                 number: state.decision,
                 enabled,
                 pick,
                 how,
                 draws: self.schedule.draws(),
-                at,
+                at: now.as_nanos(),
             }
             .render();
             state.emit(line);
@@ -842,16 +846,15 @@ impl Run {
                     self.last = Some(id);
                     match self.grant(state, id) {
                         Ok(state) => state,
-                        Err(failure) => return Some(failure),
+                        Err(failure) => {
+                            let mut state = shared.lock();
+                            state.fail(failure);
+                            return state.failure.clone();
+                        }
                     }
                 }
                 Entry::Event { kind, creation } => {
                     self.last = None;
-                    let now = self
-                        .shared
-                        .clock
-                        .boot()
-                        .unwrap_or(BootInstant::from_nanos(0));
                     Self::run_event(&mut state, now, kind, creation);
                     state
                 }
@@ -862,7 +865,9 @@ impl Run {
                 return Some(Failure::Host("virtual-time-overflow"));
             }
             if let Some(name) = each_step.iter_mut().find_map(|check| check().err()) {
-                return Some(Failure::Invariant(name));
+                let mut state = self.shared.lock();
+                state.fail(Failure::Invariant(name));
+                return state.failure.clone();
             }
             self.shared.lock().decision = decision.saturating_add(1);
         }
@@ -882,7 +887,7 @@ impl Run {
                     RunState::Starting => true,
                     RunState::Parked => slot
                         .wake
-                        .is_some_and(|wait| state.outcome(&wait, &self.shared.clock).is_some()),
+                        .is_some_and(|wait| state.outcome(&wait, &self.shared.clock).is_break()),
                     RunState::Running | RunState::Ended => false,
                 };
                 (*id, ready)
@@ -960,16 +965,10 @@ impl Run {
             earliest = Some(earliest.map_or(left, |known| known.min(left)));
         };
         for slot in state.tasks.values() {
-            if let (RunState::Parked, Some(wait)) = (slot.run, slot.wake) {
-                let left = match wait.deadline {
-                    SimDeadline::Boot(deadline) => clock.boot().map(|now| deadline.remaining(now)),
-                    SimDeadline::Awake(deadline) => {
-                        clock.awake().map(|now| deadline.remaining(now))
-                    }
-                };
-                if let Ok(left) = left {
-                    consider(left);
-                }
+            if let (RunState::Parked, Some(wait)) = (slot.run, slot.wake)
+                && let ControlFlow::Continue(left) = state.outcome(&wait, clock)
+            {
+                consider(left);
             }
         }
         if let Ok(now) = clock.boot() {
@@ -1006,6 +1005,8 @@ impl Run {
         let Some(slot) = state.tasks.get_mut(&id) else {
             return Err(Failure::Misuse("grant-unknown-task"));
         };
+        // Taking the grant clears the wait. Keep it for the watchdog.
+        let last_yield = slot.wake;
         slot.grants = slot.grants.saturating_add(1);
         slot.since = None;
         slot.run = RunState::Running;
@@ -1023,6 +1024,7 @@ impl Run {
         if waited.timed_out() && state.holder.is_some() {
             return Err(Failure::LostBaton {
                 task: id,
+                last_yield,
                 decision: state.decision,
             });
         }
@@ -1185,8 +1187,9 @@ impl Run {
         }
     }
 
-    /// Ends the run: tears down every task still alive, joins every
-    /// thread, and writes the terminal line.
+    /// Writes the terminal line before teardown. A lost baton holder is
+    /// skipped. Only ended tasks are joined, and a failed teardown grant
+    /// returns the trace without waiting for any joins.
     fn finish(self, failure: Option<Failure>) -> Outcome {
         let mut state = self.shared.lock();
         let decision = state.decision;
@@ -1195,12 +1198,23 @@ impl Run {
             |failure| format!("end failed {}", failure.code()),
         );
         state.emit(format!("d{decision} sched {end}"));
+        let was_clean = failure.is_none();
+        let failure = failure.or_else(|| state.failure.clone());
+        if was_clean && let Some(host @ Failure::Host("trace-output")) = &failure {
+            state.correct_terminal(host);
+        }
         let unused = state
             .replay
             .as_ref()
             .is_some_and(|replay| !replay.is_exhausted());
         state.cut = true;
-        let lost = matches!(failure, Some(Failure::LostBaton { .. }));
+        // An earlier failure can mask the lost baton. Remember its holder
+        // before teardown grants the baton to another task.
+        let lost = match failure {
+            Some(Failure::LostBaton { task, .. }) => Some(task),
+            Some(_) => state.holder,
+            None => None,
+        };
         let alive: Vec<TaskId> = state
             .tasks
             .iter()
@@ -1208,7 +1222,7 @@ impl Run {
             .map(|(id, _)| *id)
             .collect();
         for id in alive {
-            if lost && state.holder == Some(id) {
+            if lost == Some(id) {
                 continue;
             }
             let Some(slot) = state.tasks.get_mut(&id) else {
@@ -1221,7 +1235,7 @@ impl Run {
             slot.teardown = true;
             match self.grant(state, id) {
                 Ok(next) => state = next,
-                Err(_) => return Self::outcome_without_join(&self.shared, failure),
+                Err(error) => return self.outcome(failure, unused, Some(error)),
             }
         }
         let threads: Vec<JoinHandle<()>> = state
@@ -1236,22 +1250,27 @@ impl Run {
             // carry one.
             let _ = thread.join();
         }
+        self.outcome(failure, unused, None)
+    }
+
+    fn outcome(
+        &self,
+        failure: Option<Failure>,
+        unused: bool,
+        teardown: Option<Failure>,
+    ) -> Outcome {
         let mut state = self.shared.lock();
-        let trace = take_trace(&mut state);
-        let failure = match (state.divergence, failure) {
+        let decision = state.decision;
+        let mut failure = match (state.divergence, failure) {
             (Some(at), _) => Some(Failure::Diverged { decision: at }),
             (None, None) if unused => Some(Failure::Diverged { decision }),
             (None, other) => other,
         };
-        Outcome { trace, failure }
-    }
-
-    fn outcome_without_join(shared: &Shared, failure: Option<Failure>) -> Outcome {
-        let mut state = shared.lock();
-        Outcome {
-            trace: take_trace(&mut state),
-            failure,
+        if let Some(error) = teardown {
+            state.correct_terminal(failure.get_or_insert(error));
         }
+        let trace = take_trace(&mut state);
+        Outcome { trace, failure }
     }
 }
 

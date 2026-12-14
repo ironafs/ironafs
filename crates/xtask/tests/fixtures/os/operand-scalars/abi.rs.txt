@@ -1,0 +1,21 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use core::ffi::{c_int, c_long, c_void};
+
+pub(super) type number_t = c_long;
+pub(super) const TARGET_VALUE: c_long = 46;
+
+#[repr(C)]
+pub(super) struct object {
+    pub(super) first: c_int,
+    pub(super) second: c_int,
+}
+
+#[expect(unsafe_code, reason = "operand-fixture")]
+unsafe extern "C" {
+    pub(super) fn aliased(number: c_long) -> c_int;
+    pub(super) fn bounded(amount: c_int, other: c_int) -> c_int;
+    pub(super) fn inspect(kind: c_int, value: *mut c_void, size: *mut u32) -> c_int;
+    pub(super) fn choices(number: c_int) -> c_int;
+}

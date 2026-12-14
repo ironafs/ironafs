@@ -3,8 +3,8 @@
 
 //! The VL and fileserver models driven through the simulator, one
 //! scenario per behaviour they serve (`docs/specs/vl-fs-read.md`), with
-//! requests scripted in each test. Every
-//! scenario runs twice from one seed and must give byte-identical traces.
+//! requests scripted in each test. Each scenario runs twice per seed and
+//! must give byte-identical traces.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,38 +13,30 @@ use ironafs_sim::model::cell::{Cell, serve_in};
 use ironafs_sim::model::codes::{
     SERVER_RESTARTING, UNKNOWN_PROCEDURE, VL_NO_ENTRY, VOLUME_BUSY, VOLUME_MOVED,
 };
-use ironafs_sim::model::envelope::{decode_answer, encode_request};
-use ironafs_sim::model::fs::{BulkFault, FileServer, FileSpec};
+use ironafs_sim::model::fs::{BulkFault, FileServer};
 use ironafs_sim::model::types::{
-    Addr, Answer, Busy, ClientId, ContextId, Fid, FileKind, ProcName, Procedure, Release, Request,
-    Results, Service, Site, SiteServer, Status, VlEntry, VolumeId, VolumeIds, VolumeKind,
+    Addr, Answer, Busy, ClientId, Fid, FileKind, ProcName, Procedure, Release, Results, Service,
+    Site, SiteServer, Status, VlEntry, VolumeId, VolumeIds, VolumeKind,
 };
-use ironafs_sim::sched::{Config, SimDeadline, TaskCx, Wait, Waited, run};
+use ironafs_sim::scenario::pause;
+use ironafs_sim::sched::{Config, TaskCx, run};
 use ironafs_sim::trace::terminal;
-use ironafs_time::BootDeadline;
+use ironafs_time::Waited;
+
+use crate::support::{FS1, ME, PEER, big, file_server, model_call, small};
 
 const VL: Addr = Addr([10, 0, 0, 1]);
-const FS1: Addr = Addr([10, 0, 0, 2]);
 const FS2: Addr = Addr([10, 0, 0, 3]);
 const GIB2: u64 = 1 << 31;
 const GIB4: u64 = 1 << 32;
-const ME: ClientId = ClientId(0);
-const PEER: ClientId = ClientId(1);
 
 type Shared = Arc<Mutex<Cell>>;
 type Log = Arc<Mutex<Vec<Result<Answer, Waited>>>>;
 type Script = fn(&TaskCx, &Shared, &Log);
 
-fn small() -> Fid {
-    Fid::new(100, 2, 1)
-}
-
-fn big() -> Fid {
-    Fid::new(100, 4, 1)
-}
-
 /// One VL server; volume `user.a` (100) on FS1 with a 10-byte file and
 /// one of 4 GiB + 100 bytes; FS2 with no volume.
+#[track_caller]
 fn cell() -> Cell {
     let mut cell = Cell::new();
     cell.add_vl_server(VL);
@@ -61,11 +53,7 @@ fn cell() -> Cell {
             release: Release::Released,
         }],
     });
-    let mut one = FileServer::new(FS1);
-    one.add_volume(VolumeId(100), b"user.a");
-    assert!(one.add_file(small(), FileSpec::file(10)));
-    assert!(one.add_file(big(), FileSpec::file(GIB4 + 100)));
-    cell.add_file_server(one);
+    cell.add_file_server(file_server(GIB4 + 100));
     cell.add_file_server(FileServer::new(FS2));
     cell
 }
@@ -80,19 +68,7 @@ fn ask(
     client: ClientId,
     procedure: Procedure,
 ) -> Result<Answer, Waited> {
-    cx.op("ask", procedure.name().name(), None);
-    let request = encode_request(&Request {
-        to,
-        service,
-        client,
-        context: ContextId(1),
-        procedure,
-    });
-    let now = cx.clock().boot().unwrap();
-    let deadline = SimDeadline::Boot(BootDeadline::after(now, Duration::from_secs(1)).unwrap());
-    let answer = cx
-        .call(&request, deadline)
-        .map(|reply| decode_answer(&reply).unwrap());
+    let answer = model_call(cx, to, service, client, procedure, Duration::from_secs(1));
     log.lock().unwrap().push(answer.clone());
     answer
 }
@@ -119,19 +95,9 @@ fn fetch64(fid: Fid, offset: u64, length: u64) -> Procedure {
     }
 }
 
-/// Yields once.
-fn pause(cx: &TaskCx) {
-    let now = cx.clock().boot().unwrap();
-    let waited = cx.wait(Wait {
-        signal: None,
-        cancel: None,
-        deadline: SimDeadline::Boot(BootDeadline::after(now, Duration::ZERO).unwrap()),
-    });
-    assert_eq!(waited, Waited::DeadlinePassed);
-}
-
 /// Runs `tasks` against a fresh `cell()` at `seed`; returns the trace,
 /// each task's log, and the cell as the run left it.
+#[track_caller]
 fn simulate(name: &'static str, seed: u64, tasks: &[Script]) -> (String, Vec<Log>, Cell) {
     let shared: Shared = Arc::new(Mutex::new(cell()));
     let logs: Vec<Log> = tasks.iter().map(|_| Log::default()).collect();
@@ -150,6 +116,7 @@ fn simulate(name: &'static str, seed: u64, tasks: &[Script]) -> (String, Vec<Log
 
 /// Runs the scenario twice per seed and checks the traces are
 /// byte-identical; returns the first run's logs and cell for seed 1.
+#[track_caller]
 fn deterministic(name: &'static str, tasks: &[Script]) -> (Vec<Vec<Result<Answer, Waited>>>, Cell) {
     let mut first = None;
     for seed in 1..=3 {
@@ -165,6 +132,7 @@ fn deterministic(name: &'static str, tasks: &[Script]) -> (Vec<Vec<Result<Answer
     first.unwrap()
 }
 
+#[track_caller]
 fn status(answer: &Result<Answer, Waited>) -> Status {
     match answer {
         Ok(Answer::Result(Results::Status { status, .. } | Results::Data { status, .. })) => {
@@ -174,6 +142,7 @@ fn status(answer: &Result<Answer, Waited>) -> Status {
     }
 }
 
+#[track_caller]
 fn data(answer: &Result<Answer, Waited>) -> Vec<u8> {
     match answer {
         Ok(Answer::Result(Results::Data { data, .. })) => data.clone(),
@@ -181,6 +150,7 @@ fn data(answer: &Result<Answer, Waited>) -> Vec<u8> {
     }
 }
 
+#[track_caller]
 fn sites(answer: &Result<Answer, Waited>) -> Vec<SiteServer> {
     match answer {
         Ok(Answer::Result(Results::VlEntry(entry))) => {
@@ -396,12 +366,13 @@ fn a_busy_server_answers_busy_then_serves() {
 /// Yields until `ready` holds of the cell: the reader and the writer
 /// hand over through the server's own state, so one seed gives one
 /// outcome whatever the schedule between the handovers.
+#[track_caller]
 fn await_cell(cx: &TaskCx, cell: &Shared, ready: fn(&mut FileServer) -> bool) {
     for _ in 0..10_000 {
         if ready(cell.lock().unwrap().file_server(FS1).unwrap()) {
             return;
         }
-        pause(cx);
+        pause(cx, Duration::ZERO).unwrap();
     }
     panic!("the cell never became ready");
 }

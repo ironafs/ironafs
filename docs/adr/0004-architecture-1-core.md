@@ -3,7 +3,7 @@
 
 # 0004, part 1: Core
 
-Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20.
+Status: accepted (2026-11-20). Part of ADR 0004 ([overview](0004-architecture.md)); raised in issue #20. Partly superseded by ADR 0006 (C30, C31, C32), 2026-11-21.
 
 ## Context
 
@@ -152,6 +152,13 @@ every filesystem operation into a hand-written continuation.
 forbids, the first implementation of a crate shows it has no content of
 its own, or no log sink outside Linux still needs a site in `ironafs-os`
 (then the safe log transport could live in a crate without `unsafe`).
+For `ironafs-disk` (point 3), also revisit if: a second production
+driver needs fault or crash-point entry points (then a fault-provider
+crate shared by the drivers is reconsidered), the `Disk` driver needs an
+edge point 3 does not list, or #99 closes with the crate still in its
+gate-only phase. The gate-only phase does not fire the "no content of its
+own" trigger: it is the first phase of a crate whose content the seams
+specification fixes (5.2, point 4).
 
 1. **Pure crates** have no I/O and no `unsafe`, and are fuzzed where they
    decode:
@@ -171,6 +178,26 @@ its own, or no log sink outside Linux still needs a site in `ironafs-os`
    | `ironafs-crypto` | the cryptography interface (C5) |
    | `ironafs-time` | the `Clock` and `Rng` interfaces of C3, the boot, monotonic and wall instant and deadline types (C37), and the 64-bit time types (C38); it has no dependencies |
 
+   Every pure crate is `#![no_std]` with `extern crate alloc`,
+   unconditionally: it has no `std` feature, no Cargo features, no build
+   script, and its normal dependencies are pure crates only, or crates
+   an ADR names on the pure allowlist (empty today), each itself
+   unconditionally `no_std` with no build script, procedural macro,
+   `links` key or features. The allowlist is a decision, not yet a
+   mechanism: `cargo xtask check-pure` and `check-deps` accept only
+   pure workspace crates today, and the ADR that names the first
+   allowlisted crate extends both checks to accept it. An
+   implementation behind `ironafs-crypto`
+   that does not meet this is supplied when the client is composed
+   (C5, point 1), outside the pure closure. `cargo xtask check`
+   compiles each pure library for every supported target against a
+   sysroot that holds only `core` and `alloc`, with `unsafe_code`
+   forbidden on the command line, so the compiler, not a source scan,
+   keeps files, sockets, threads, clocks and system randomness out of
+   them. Tests that need the standard library live in `tests/it/`.
+   Revisit if: a pure crate shows a measured need for a
+   standard-library type that the seams cannot supply.
+
 2. **One composition crate,** `ironafs-client`, is the core: operation
    code over the cache types, the RPC clients, the store queue and
    journal, the callback service, location and failover, the lock service
@@ -186,7 +213,126 @@ its own, or no log sink outside Linux still needs a site in `ironafs-os`
    | `ironafs-cloudfiles` | the Windows replica, later and optional (L27) |
    | `ironafs-gss` | Kerberos and GSS through each system's own library |
    | `ironafs-os` | small operating-system bindings (C5), and the safe transport that carries encoded events to the operating system's log sinks (O8) |
+   | `ironafs-disk` | the `Disk` driver over `std::fs` ([seams specification](../specs/seams-and-scheduling.md), 5.2, point 4), built in two phases (below) |
    | `ironafsd`, `ironafs-cli` (the `afs` binary), `xtask` | the binaries and the repository's automation, including the generators for `ironafs-proto`, `ironafs-ipc` and `ironafs-events` |
+
+   The transport that carries encoded events to the operating system's
+   log sinks (O8) is one small safe module in `ironafs-os`, shared by
+   `ironafsd` and `afs` (O4, point 1); neither binary has a second
+   transport. Encoding and redaction stay in `ironafs-events` (O1, O5).
+
+   `ironafs-disk` is the one home of the Cargo feature `fault`. The
+   feature is defined in this package, and every fault and crash-point
+   entry point of the `Disk` driver is written here, behind it. No other
+   package defines a fault feature for the driver or forwards one to it
+   from its own features. Review of each pull request to the package, or
+   to a crate that depends on it, keeps this, and `check-deps` refuses
+   every forwarding and every request this point does not allow
+   (below). What the feature compiles, and its one gate, are the
+   [test strategy](../specs/testing.md)'s (S4, #156). Renaming the
+   feature changes this point.
+   - **The gate-only phase** lasts from the package's creation until the
+     first pull request that adds a driver operation (#99). The package
+     holds the feature `fault` and its one gate, and nothing else:
+     - it declares no dependency of any kind (normal, build, development
+       or target-specific; workspace or third-party). `check-deps`
+       refuses one through the declared-dependency rule it applies to
+       `ironafs-os` (ADR 0005, point 1.4), which then has this point as
+       its second source;
+     - it has no `unsafe`. The workspace lints forbid it in what is
+       compiled, and `check-deps` proves the crate inherits them. The
+       fault-feature pull request, which creates the package (#156),
+       covers in its merge evidence the source its recorded builds do
+       not compile, by review or by an enforcement it names;
+     - it has no build script, which its Cargo targets as
+       `cargo metadata` reports them show in the same merge evidence,
+       and no disk I/O and no driver operation, which that pull
+       request's source review checks. Coding standards rules 20 and 21
+       allow a build script or a dependency with a written reason or an
+       owner decision; this phase allows neither.
+   - **The driver phase** starts with the first pull request that adds
+     a driver operation. The package gains the driver operations, which
+     work with `fault` off, and the crash sites. Only the fault and
+     crash-point entry points need `fault`: they are compiled only with
+     it and reached through the same gate. It may depend on these
+     workspace crates, each with the kind given, and on no other:
+     `ironafs-cache`, normal, for the `Disk` trait (seams specification,
+     5.2, point 1); `ironafs-os`, normal, for its sites (5.2, point 4);
+     and `ironafs-test-support`, development only, so that the `Disk`
+     conformance body runs against this driver (5.9, point 1).
+     `ironafs-disk` depends on `ironafs-test-support`, never the
+     reverse: `check-deps` refuses a dependency of any kind of
+     `ironafs-test-support` on `ironafs-disk`, with or without a feature
+     request. It has no third-party dependency. `check-deps` switches
+     from the gate-only rules to this list in that pull request, which
+     shows the list passing these edges and refusing a crate outside it
+     and an edge of another kind, and shows, in its own fixture, a
+     development dependency of `ironafs-test-support` on `ironafs-disk`
+     that requests no feature refused with the reverse-edge diagnostic.
+     Any other edge needs an amendment of this point. The driver calls
+     a new or changed `ironafs-os` site only once that site's ADR 0005
+     amendment is accepted (ADR 0005, Decision 7).
+   - **Who may turn `fault` on.** Each rule has its owner, its positive
+     control and its negative. Each covers `fault` and any feature of
+     `ironafs-disk` that enables it:
+     - the feature is declared: `check-deps` passes an `ironafs-disk`
+       that declares `fault` and refuses one that does not;
+     - it is off by default: `check-deps` passes `fault` when the
+       default features do not reach it, and refuses it when they do,
+       directly or through another feature;
+     - only `xtask` may request `fault`, and only in the feature list
+       of its dependency on `ironafs-disk`. A crate's own feature that
+       enables `fault` (`ironafs-disk/fault`, or a feature of
+       `ironafs-disk` that enables it), under whatever name the
+       dependency is given, is forwarding, which every crate is refused,
+       `xtask` included. So is an optional dependency that carries
+       `fault` in its feature list and is turned on by one of the
+       crate's own features, since that feature then enables `fault`.
+       No shipped crate may request it, in any
+       dependency table, development included. `check-deps` passes
+       `xtask`'s request in its dependency's feature list and refuses
+       the same request made from `xtask`'s own features, and refuses
+       either route from any other crate, a test-only crate the graph
+       rules allow included. The excluded `fuzz` crate, which
+       `check-deps` does not read, requests or forwards it neither;
+       review of its manifest, which is checked by hand (coding
+       standards rule 20), keeps this.
+       `ironafs-sim` may not depend on the driver (point 4), and
+       `ironafs-test-support` is its development dependency, so neither
+       is listed. The feature being on without a crate's own
+       request, under `check-bans`' all-features lint or by Cargo's
+       feature unification, is not a request by that crate, and that
+       lint stays as it is;
+     - no shipped build compiles `fault`, however it would be selected.
+       The fault-feature pull request's checks (S4) show both an
+       allowed build that reaches an entry point through the gate and
+       the rejection of a shipping candidate that compiles `fault`, even
+       one that no forbidden request selected; how is S4's. The check
+       over the release build of every shipped binary (test strategy,
+       section 8, point 2) stays the independent release evidence; this
+       point neither replaces nor narrows it.
+
+     A route that selects the feature other than by another crate's
+     request is part of the gate's design, which S4 settles.
+
+   `ironafs-disk`, `ironafs-net` and `ironafs-sim` are known by their
+   names, in this point and in point 4 alike. `check-deps` reads
+   `cargo metadata` for the root workspace with every feature on and no
+   platform filter. No package it reports that is not a workspace
+   member may bear one of these names: `check-deps` refuses one,
+   whatever its source. Each declaration of one of these crates, in any
+   package it reports, is read as a declaration of the workspace crate
+   of that name, whether or not Cargo resolved it to an edge, so an
+   optional dependency no feature turned on is still a declaration: its
+   request and its forwarding are checked, and a normal or build one
+   counts in point 4 as an edge of that kind. A declaration of one of
+   these names needs a workspace member of that name, and `check-deps`
+   refuses it otherwise; the name's absence, with no declaration of it,
+   is not refused. A manifest alias changes no package's name. Where
+   another package shares one of these names, the remedy is a rename of
+   that package or an amendment of C4, which renaming one of the three
+   workspace crates also needs. The excluded `fuzz` crate's graph is
+   outside this paragraph, as it is outside `check-deps` (above).
 
 4. **Rules the dependency graph keeps:**
    - no pure crate depends on a driver or on `ironafs-client`;
@@ -194,7 +340,29 @@ its own, or no log sink outside Linux still needs a site in `ironafs-os`
      layer may depend on `ironafs-vfs`, `ironafs-events`, `ironafs-ipc`,
      and its own operating-system bindings under their ADR, and uses
      cryptography only through `ironafs-crypto`;
-   - `ironafs-rx` knows nothing of AFS.
+   - `ironafs-rx` knows nothing of AFS;
+   - no pure crate, no layer crate and not `ironafs-client` reaches
+     `ironafs-disk` through normal or build dependencies;
+   - no shipped crate reaches `ironafs-sim` or `ironafs-test-support`
+     through normal or build dependencies, directly or through other
+     crates. This rule does not follow development-only edges; the
+     rules that forbid a declaration of any kind still apply (the
+     gate-only phase, point 3; the next rule; ADR 0005, point 1.4);
+   - `ironafs-net`, `ironafs-disk` and `ironafs-sim` do not depend on one
+     another, in any of the six directions: none declares a dependency of
+     any kind on another, development included, and none reaches another
+     through normal or build dependencies. They are the two drivers of
+     real I/O and the simulator that replaces both, so a link between two
+     of them would let a simulated run reach real I/O, or a driver's
+     tests reach the simulator other than through a seam. Nothing needs
+     one: the conformance bodies reach both sides through
+     `ironafs-test-support` (seams specification, 5.9, point 1).
+
+   `check-deps` refuses each declaration and graph path these rules
+   forbid; for the rules on `ironafs-disk` and `ironafs-sim`, from the
+   checker change that comes with them (#213). What a crate's own source
+   holds, such as `ironafs-rx` knowing nothing of AFS beyond its
+   dependencies, is kept by review.
 5. The macOS extension is written in Swift, uses codecs generated from the
    IPC definition (C44) and contains no Rust.
 6. Where the first-party DNS client of C33 lives is settled with its
@@ -217,8 +385,9 @@ Cargo and rustc `[LAY-045]`.
 
 **Working.** Revisit if: a mainstream crate offers rxkad's cipher, a FIPS
 mode is scheduled (O31), an operating system ships a safe interface
-that removes a site from the `ironafs-os` list, or the `ironafs-os`
-ADR's closed list adds a kind of call this point does not name.
+that removes a site from the `ironafs-os` list, the `ironafs-os`
+ADR's closed list adds a kind of call this point does not name, or the
+provider adoption ends point 1's exception.
 
 1. `ironafs-crypto` is an interface in the pure layer. Protocol crates
    call only it. Implementations are supplied when the client is composed:
@@ -227,6 +396,61 @@ ADR's closed list adds a kind of call this point does not name.
    validated module. The cryptographic random source comes through the
    same interface. The production `Rng` (C3, point 3) is this source; the
    simulator seeds its own.
+
+   Exception (owner, 2026-11-20; dated): until a provider is adopted
+   under the dependency rule to back SHA-256 and HMAC-SHA-256, at the
+   provider adoption planned for M5 or M6 (or at M2b's crypto decision,
+   if the provider chosen there backs them), the implementation behind
+   `ironafs-crypto` for SHA-256 and HMAC-SHA-256 is IronAFS's own, in
+   safe Rust, for two callers only:
+   - the control IPC schema digest: SHA-256 over the canonical bytes of
+     the control endpoint's message definitions (C44, point 1),
+     computed by the generator when the codecs are generated and kept
+     as a constant, so that a definition version has one identifier.
+     Its input is public, and it is computed by `xtask`, not on a
+     user's host. Where the digest is shown or compared is the IPC
+     specification's, within C44;
+   - the installation key's opaque references (O6, point 2).
+
+   Before either function ships, it passes published vectors: the NIST
+   CAVP SHA-256 files and RFC 4231's HMAC-SHA-256 test cases, each named
+   in its test, in a conformance layer that enters the tree under the
+   specifications README's rule for published corpora, with its licence
+   entry and provenance row (#64); no vector made by this code or by a
+   crate in the cargo graph is its own oracle (#77). It offers no comparison or verification, and no session, token or
+   packet key passes through it. Its key material is zeroed through the
+   volatile wipe of point 5, which the composition supplies, since a
+   pure crate cannot depend on `ironafs-os` (O28, point 2). It is never
+   treated as approved cryptography: under `fips = "require"` (O31,
+   point 4) the daemon computes no opaque reference with it, and an
+   event that would carry one carries none, with the reason ("FIPS
+   policy: no approved HMAC"), never the raw identifier; that setting
+   refuses every cell anyway. Under `auto` on a host whose FIPS switch
+   is on, it still runs, because O31, point 4, refuses rxkad and NTLM
+   there and these two callers protect no AFS traffic; that residual is
+   the owner's. At the provider's adoption the provider takes its
+   place and it leaves the shipped build; it may stay in the tests as
+   a cross-check. A source adopted earlier for other operations does
+   not end this exception by itself.
+
+   This is the one departure from coding standards rule 21, which says
+   that mainstream cryptography, SHA-2 and HMAC among it, is never
+   hand-rolled. The conflict is settled by the owner's decision of
+   2026-11-20 (#77): for these two functions this point takes precedence
+   over rule 21, for these two callers until the sunset and, after it,
+   only for the test-only cross-check above. Rule
+   21's text does not exempt test code (it lists test helpers among what
+   IronAFS writes, and its test and fuzz manifests follow the same
+   rule), so the cross-check needs this precedence too. Everywhere else
+   rule 21 holds as written. On 2026-11-21 the owner chose to add a
+   dated pointer from rule 21 to this exception, with the wording of
+   rule 21 otherwise unchanged. The exception adds no dependency, so the
+   dependency rule (overview, constraint 3; rule 21's list) is unchanged.
+   Nothing else
+   is written in house under this exception: hashes other than SHA-256,
+   MACs other than HMAC-SHA-256, key-derivation functions, ciphers and
+   AEADs are never hand-rolled. rxkad's cipher remains point 2's own
+   case. A new caller or algorithm needs the owner's decision.
 2. rxkad's cipher (fcrypt) is written by IronAFS from the specification
    that C6 requires. It is never treated as approved cryptography.
 3. The Kerberos encryption-type operations rxgk needs run in the client,
@@ -261,8 +485,12 @@ ADR's closed list adds a kind of call this point does not name.
 
 Why: the constraint on dependencies allows crates for mainstream
 cryptography only, and rxkad's cipher is not mainstream. An interface
-keeps the choice of implementation out of the protocol code. `unsafe` is
-forbidden workspace-wide until an ADR names the sites (`AGENTS.md`).
+keeps the choice of implementation out of the protocol code. Point 1's
+dated exception trades a third-party dependency in a root daemon, before
+its provider is chosen, for two small functions that must pass published
+vectors before they ship (#64, #77), for two callers that protect no AFS
+traffic (owner, 2026-11-20, #77). `unsafe` is forbidden workspace-wide
+until an ADR names the sites (`AGENTS.md`).
 
 ### C6. The protocol code is written from specifications
 
@@ -532,12 +760,10 @@ on. Point 3 is our own addition.
 1. A handle is bound to its credential context (C40) and that context's
    credential generation, the node, the open mode, the binding, the rights
    at open, and the volume's incarnation (C25).
-2. Where the front end can identify the open, every handle operation
-   (C7, point 3: read, write, read directory, commit, lock, get and set
-   information, disposition and rename) checks that the handle is live and
-   takes the intersection of the rights at open with the current effective
-   rights. A right that was lost is refused; rights that remain keep
-   working.
+2. Where the front end can identify the open, every handle operation of
+   C7, point 3, checks that the handle is live and takes the intersection
+   of the rights at open with the current effective rights. A right that
+   was lost is refused; rights that remain keep working.
 3. Where the front end cannot tell opens apart (FSKit), each operation
    checks only liveness, and any reduction of rights revokes the handle.
    It must be reopened.
@@ -1327,6 +1553,10 @@ not reach the server.
 callback port differently from the calling port, or one `rx` thread limits
 measured throughput.
 
+(Partly superseded by ADR 0006: its decision 2, points 1 and 2, add how
+each initiated connection's wire identity is drawn and what ICMP and
+socket errors do. Points 1 to 4 below stand.)
+
 1. The client uses one UDP socket per address family, on port 7001 by
    convention `[DES-011]`, for outgoing calls and for the callback service.
 2. One `rx` thread owns the sockets. It never takes a cache lock.
@@ -1351,6 +1581,10 @@ is ever shared across contexts (C18).
 **Working.** Revisit if: a fileserver offers rxgk-protected callbacks to
 clients (then a protected break is authoritative evidence under C24), or
 the test cell shows a callback procedure this table lacks.
+
+(Partly superseded by ADR 0006: its decision 2, point 3, adds what an
+ABORT or BUSY on an incoming call does. The table and points 1 to 4
+below stand.)
 
 Before rxgk, nothing the callback service receives is authenticated. One
 table governs all of it:
@@ -1383,6 +1617,13 @@ data stale is bounded by C32.
 **Working.** Revisit if: M2 measurements against the test cell and through
 NAT show the intervals below serve stale data or cost too many
 revalidations.
+
+(Partly superseded by ADR 0006: its decision 2, point 4, draws the
+keepalive's epoch and connection id as its point 1 says, and point 5
+changes point 3 below: an unprotected ABORT is "an error" only as ADR
+0006, decision 1, point 6, allows; a server is held in bounded
+revalidation while a connection to it fails that decision's point 9; and
+after that hold its promises stay suspended until revalidated.)
 
 1. Callback trust is kept per server, address family and local endpoint
    generation. It is earned only by a reply from that server to the
@@ -1493,13 +1734,20 @@ resolution concepts do not map to it `[DES-002]`.
 
 ### C34. Addresses and IPv6
 
-**Working.** Revisit if: assumption A11 fails, or a negotiated extension
-(N22) supplies fileserver addresses other than IPv4.
+**Working.** Revisit if: assumption A11 fails, a negotiated extension
+(N22) supplies fileserver addresses other than IPv4, or support cases
+show that hosts with one family disabled need a start that point 2
+does not allow.
 
 1. Every address inside the core is an address of either family, never an
    IPv4-only type. That covers configuration, the location cache, server
    identity, callback trust, logs and IPC.
-2. The callback service listens on both families.
+2. The callback service listens on both families. Single-family
+   operation, with one family's socket only, is entered only by the
+   administrator's choice in configuration, never automatically, and
+   startup diagnostics and `afs status` show it. In dual-family mode, a
+   failure to create or bind either family's socket refuses to start,
+   with the reason.
 3. Database servers found through configuration or DNS are tried over
    IPv6 when they answer there, with a clean fallback to IPv4 and a record
    per server of what works.

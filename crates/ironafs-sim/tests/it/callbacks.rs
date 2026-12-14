@@ -8,8 +8,7 @@
 //! a break dropped, and the model front end applying epoch advances on
 //! its own steps (ADR 0004, O45, point 3; C16, points 3 and 6).
 //!
-//! The client side here is a toy scripted in each test: the client's
-//! own callback service and cache are M2a-27's and M2a-39's (planned).
+//! The tests script the client's callback service and cache.
 //! Every scenario runs twice per seed and must give identical traces.
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -20,40 +19,23 @@ use ironafs_sim::model::callback::{
 };
 use ironafs_sim::model::cell::{Cell, NETWORK, PUSH_ATTEMPTS, serve_in};
 use ironafs_sim::model::check::{BREAK_ORDER, Binding, BreakOrder, CONTINUITY, Continuity};
-use ironafs_sim::model::envelope::{decode_answer, encode_request};
 use ironafs_sim::model::front::{self, FrontEnd, Item};
-use ironafs_sim::model::fs::{FileServer, FileSpec};
-use ironafs_sim::model::types::{
-    Addr, Answer, ClientId, ContextId, Fid, Procedure, Request, Results, Service, VolumeId,
-};
-use ironafs_sim::sched::{Config, Failure, Outcome, Setup, SimDeadline, TaskCx, Wait, Waited, run};
+use ironafs_sim::model::types::{Addr, Answer, ClientId, Procedure, Results, Service};
+use ironafs_sim::scenario::{boot_deadline, pause};
+use ironafs_sim::sched::{Config, Failure, Outcome, Setup, TaskCx, run};
 use ironafs_sim::trace::{ops, terminal};
-use ironafs_time::BootDeadline;
+use ironafs_time::Waited;
 
-const FS1: Addr = Addr([10, 0, 0, 2]);
-
-const ME: ClientId = ClientId(0);
-const PEER: ClientId = ClientId(1);
+use crate::support::{FS1, ME, PEER, big, file_server, model_call, small};
 
 type Shared = Arc<Mutex<Cell>>;
 type Seen = Arc<Mutex<Vec<CbRequest>>>;
 
-fn small() -> Fid {
-    Fid::new(100, 2, 1)
-}
-
-fn big() -> Fid {
-    Fid::new(100, 4, 1)
-}
-
 /// FS1 holding volume 100 with two small files.
+#[track_caller]
 fn cell() -> Cell {
     let mut cell = Cell::new();
-    let mut one = FileServer::new(FS1);
-    one.add_volume(VolumeId(100), b"user.a");
-    assert!(one.add_file(small(), FileSpec::file(10)));
-    assert!(one.add_file(big(), FileSpec::file(20)));
-    cell.add_file_server(one);
+    cell.add_file_server(file_server(20));
     cell
 }
 
@@ -61,35 +43,19 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn after(cx: &TaskCx, wait: Duration) -> SimDeadline {
-    let now = cx.clock().boot().unwrap();
-    SimDeadline::Boot(BootDeadline::after(now, wait).unwrap())
-}
-
-/// Waits `wait` of virtual time.
-fn sleep(cx: &TaskCx, wait: Duration) {
-    let waited = cx.wait(Wait {
-        signal: None,
-        cancel: None,
-        deadline: after(cx, wait),
-    });
-    assert_eq!(waited, Waited::DeadlinePassed);
-}
-
 /// Sends `procedure` to `to`'s file service as `client`.
 fn ask(cx: &TaskCx, to: Addr, client: ClientId, procedure: Procedure) -> Result<Answer, Waited> {
-    cx.op("ask", procedure.name().name(), None);
-    let request = encode_request(&Request {
+    model_call(
+        cx,
         to,
-        service: Service::Fs,
+        Service::Fs,
         client,
-        context: ContextId(1),
         procedure,
-    });
-    cx.call(&request, after(cx, Duration::from_secs(10)))
-        .map(|reply| decode_answer(&reply).unwrap())
+        Duration::from_secs(10),
+    )
 }
 
+#[track_caller]
 fn version_of(answer: &Answer) -> u64 {
     match answer {
         Answer::Result(Results::Status { status, .. }) => status.data_version,
@@ -106,7 +72,7 @@ fn owe_a_break(cx: &TaskCx, cell: &Shared) {
         .promise_holders(small())
         .is_empty()
     {
-        sleep(cx, Duration::from_millis(1));
+        pause(cx, Duration::from_millis(1)).unwrap();
     }
     let write = Procedure::PeerWrite {
         fid: small(),
@@ -120,7 +86,7 @@ fn owe_a_break(cx: &TaskCx, cell: &Shared) {
 /// `idle` passes with none, records it, lets `apply` act on it, and
 /// answers each with an empty result.
 fn service(cx: &TaskCx, seen: &Seen, idle: Duration, apply: &dyn Fn(&CbRequest)) {
-    while let Ok(incoming) = cx.accept(ME.0, after(cx, idle)) {
+    while let Ok(incoming) = cx.accept(ME.0, boot_deadline(cx, idle).unwrap()) {
         let request = decode_cb_request(&incoming.request).unwrap();
         cx.op("service", request.procedure.name(), None);
         apply(&request);
@@ -144,6 +110,7 @@ fn runs(
 /// Runs `scenario` from a fresh cell, made by `prepare`, twice per seed
 /// for seeds 1 to 3; asserts each passes with identical traces, and
 /// returns the cell and the trace of seed 1.
+#[track_caller]
 fn deterministic(
     name: &'static str,
     prepare: fn(&mut Cell),
@@ -345,7 +312,7 @@ fn a14_run(name: &'static str, seed: u64, a14: bool) -> (Outcome, Cell, Vec<CbRe
                     lock(&client_toy).trusted = true;
                 }
                 if round < 6 {
-                    sleep(cx, Duration::from_secs(2));
+                    pause(cx, Duration::from_secs(2)).unwrap();
                 }
             }
         });
@@ -458,6 +425,7 @@ fn without_a14_a_stale_read_after_the_next_call_fails_the_continuity_check() {
 /// version 1 produced before the break, still at epoch 0; then, after a
 /// peer's write, reads version 2 and sends it at epoch 1. `late_in_process`
 /// plants an in-process submission of version 1 after its break.
+#[track_caller]
 fn daemon(
     cx: &TaskCx,
     link: &Mutex<Option<Arc<front::Shared>>>,
@@ -468,7 +436,7 @@ fn daemon(
         if let Some(shared) = lock(link).clone() {
             break shared;
         }
-        sleep(cx, Duration::from_millis(1));
+        pause(cx, Duration::from_millis(1)).unwrap();
     };
     let read = |cx: &TaskCx| {
         version_of(&ask(cx, FS1, ME, Procedure::FsFetchStatus { fid: small() }).unwrap())
@@ -493,7 +461,7 @@ fn daemon(
             version: first
         }
     ));
-    sleep(cx, Duration::from_millis(1));
+    pause(cx, Duration::from_millis(1)).unwrap();
     if late_in_process {
         lock(order).submitted(Binding::InProcess, small(), first);
     }

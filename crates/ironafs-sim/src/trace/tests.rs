@@ -4,10 +4,26 @@
 //! The trace encoding: decision and operation lines read back as written,
 //! the vocabulary refuses free text, and identities ignore metadata.
 
+use std::io::ErrorKind;
+
 use super::{
-    Decision, Entry, ErrorCode, EventKind, How, Op, TaskId, check_vocabulary, chosen_identities,
-    decisions, is_word, ops, terminal,
+    Decision, Entry, ErrorCode, EventKind, FIXTURE_CAP, How, Op, TaskId, VERSION_LINE,
+    check_vocabulary, chosen_identities, decisions, is_word, ops, read, terminal,
 };
+
+#[test]
+fn read_accepts_the_cap_and_stops_one_byte_past_it() {
+    let end = "\nd1 sched end ok\n";
+    let mut trace = format!("{VERSION_LINE}\nd0 t0 op work ");
+    trace.push_str(&"x".repeat(FIXTURE_CAP - trace.len() - end.len()));
+    trace.push_str(end);
+    assert_eq!(read(trace.as_bytes()).unwrap(), trace);
+
+    trace.push_str("xy");
+    let mut input = trace.as_bytes();
+    assert_eq!(read(&mut input).unwrap_err().kind(), ErrorKind::InvalidData);
+    assert_eq!(input, b"y");
+}
 
 fn decision() -> Decision {
     Decision {
@@ -108,6 +124,14 @@ fn vocabulary_accepts_every_code_and_refuses_free_text() {
 }
 
 #[test]
+fn vocabulary_accepts_error_as_an_operation_label_or_object() {
+    for line in ["d0 t0 op error x\n", "d0 t0 op state error 5\n"] {
+        assert!(Op::parse(line.trim_end()).is_some(), "{line}");
+        assert_eq!(check_vocabulary(line), Ok(()), "{line}");
+    }
+}
+
+#[test]
 fn identities_ignore_metadata() {
     let first = "ironafs-sim trace 3\nd0 sched run sample seed=1\n\
                  d0 sched decide [t0,t1] pick=1 drawn draws=1 at=5\n";
@@ -124,6 +148,9 @@ fn terminal_reads_only_a_last_end_line() {
     assert_eq!(terminal("x\nd4 sched end ok\n"), Some("end ok"));
     assert_eq!(terminal("d4 sched end ok\nd5 t0 op a b\n"), None);
     assert_eq!(terminal(""), None);
+    assert_eq!(terminal("d1 sched end failed \n"), None);
+    assert_eq!(terminal("d1 sched end o\n"), None);
+    assert_eq!(terminal("x sched end ok\n"), None);
     assert_eq!(
         terminal("d4 sched decide [t0] pick=0 drawn draws=1 at=0\n"),
         None

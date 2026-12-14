@@ -10,11 +10,15 @@ decides anything that is hard to change later.
 
 | ADR | Title | Status |
 |---|---|---|
-| [0001](0001-licence-and-dont-copy.md) | Licence and the don't-copy rule: GPL-3.0-or-later, no code from other AFS implementations | accepted |
+| [0001](0001-licence-and-dont-copy.md) | Licence and the don't-copy rule: GPL-3.0-or-later, no code from other AFS implementations | accepted; partly superseded by 0007 (2026-11-30) |
 | [0002](0002-ai-use-and-attribution.md) | AI use, commit attribution and working in the open | accepted; partly superseded by 0003 |
 | [0003](0003-branch-work-and-ai-disclosure.md) | Branch work and AI disclosure | accepted 2026-11-19 (#10) |
-| [0004](0004-architecture.md) | The architecture: core, OS layers, operations, negotiation and formats | accepted 2026-11-20; amended 2026-11-20 (#32) and 2026-11-21 (#101) |
-| [0005](0005-ironafs-os.md) | `ironafs-os`, the crate for the operating-system calls that need `unsafe` | accepted 2026-11-21 (#101) |
+| [0004](0004-architecture.md) | The architecture: core, OS layers, operations, negotiation and formats | accepted 2026-11-20; amended 2026-11-20 (#32), 2026-11-21 (#101, #53) and 2026-11-27 (#213); partly superseded by 0006 (2026-11-21) and by 0007 (N31, point 2) (2026-11-30) |
+| [0005](0005-ironafs-os.md) | `ironafs-os`, the crate for the operating-system calls that need `unsafe` | accepted 2026-11-21 (#101); amended 2026-11-22 (#152; #153); amended 2026-11-24 (#146) and 2026-11-25 (#187); amended 2026-12-05 (#246); partly superseded by 0008 (2026-12-05) |
+| [0006](0006-rx-unprotected-packets.md) | Rx: what an unprotected packet may change | accepted 2026-11-21 (#102) |
+| [0007](0007-fuse-sources-not-read.md) | The don't-copy rule for FUSE: the kernel's implementation is not read | accepted 2026-11-30 (#279) |
+| [0008](0008-os-validator-fuzz-targets.md) | Fuzz targets for the Linux clock, peer credential and filesystem figure validators | accepted 2026-12-05 (#246) |
+| [0009](0009-bind-macos-cell-host-guard-to-directory-descriptors.md) | Bind the macOS cell host guard to directory descriptors | accepted 2026-12-08 by the owner (#356) |
 
 ## How an ADR is made
 
@@ -46,8 +50,8 @@ decisions are expected to move. From ADR 0004 on, each numbered decision is
 marked one of two ways:
 
 - **Firm:** a wire or on-disk format, a security invariant, or the
-  don't-copy rule (ADR 0001). A firm decision changes only by a superseding
-  ADR.
+  don't-copy rule (ADRs 0001 and 0007). A firm decision changes only by a
+  superseding ADR.
 - **Working:** everything else. A working decision names a **"Revisit if"**
   trigger: the evidence that would reopen it, such as a version floor that
   moves, an interface that ships, or a named assumption that fails. It can

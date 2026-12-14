@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A simulated cell: its VL servers, which share one database, and its
-//! fileservers, each reached by address and service. A server that is
-//! down, or an address no server holds, drops every request, so its
-//! caller's wait ends at its deadline.
+//! fileservers, each reached by address and service. The network has a
+//! separate address for forged callback calls. Requests to an absent
+//! or down server are dropped, so the caller waits until its deadline.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -86,13 +86,19 @@ impl Cell {
     }
 
     /// Moves volume `volume`, named `name` in the VL database, from the
-    /// fileserver holding it to the one at `to`: the old server answers
-    /// "moved" for it, and the VL entry's sites name the new server.
-    /// `false` if the volume, the entry or the target is unknown.
+    /// fileserver holding it to the one at `to`. The old server answers
+    /// "moved" for it, and sites naming its address now name `to`.
+    /// Returns `false` without moving if the volume, entry or target is
+    /// unknown or any site for `volume` names its server by UUID.
     pub fn move_volume(&mut self, name: &[u8], volume: VolumeId, to: Addr) -> bool {
         let Some(entry) = self.vldb.entry(name) else {
             return false;
         };
+        if entry.sites.iter().any(|site| {
+            entry.ids.of(site.holds) == Some(volume) && matches!(site.server, SiteServer::Uuid(_))
+        }) {
+            return false;
+        }
         if !self.file_servers.contains_key(&to) {
             return false;
         }
@@ -139,7 +145,7 @@ impl Cell {
         &self.forged_answers
     }
 
-    /// Whether a server is up at `addr`.
+    /// Whether `addr` reaches the network itself or a server that is up.
     fn reaches(&self, addr: Addr) -> bool {
         addr == NETWORK
             || !self.down.contains(&addr)

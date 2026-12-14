@@ -18,6 +18,9 @@
 
 use std::fmt;
 use std::fmt::Write as _;
+use std::io::{self, Read};
+
+use ironafs_time::Waited;
 
 #[cfg(test)]
 mod tests;
@@ -27,9 +30,41 @@ mod tests;
 /// regenerated in the same commit.
 pub const VERSION_LINE: &str = "ironafs-sim trace 3";
 
-/// The most bytes a golden fixture may hold (specification, 5.6, point
-/// 11; section 13, Q15).
+/// The byte limit for golden fixtures and replay input (specification,
+/// 5.6, point 11, and section 13, Q15).
 pub const FIXTURE_CAP: usize = 256 * 1024;
+
+/// Reads a golden fixture or replay log, through its terminal line.
+///
+/// # Errors
+///
+/// Returns the read error or [`io::ErrorKind::InvalidData`] for a trace
+/// over [`FIXTURE_CAP`], a different encoding or version, or a partial trace.
+pub fn read(input: impl Read) -> io::Result<String> {
+    let mut trace = String::new();
+    input
+        .take((FIXTURE_CAP + 1) as u64)
+        .read_to_string(&mut trace)?;
+    if trace.len() > FIXTURE_CAP {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "trace exceeds the byte limit",
+        ));
+    }
+    if !trace.is_ascii() || trace.contains('\r') || trace.lines().next() != Some(VERSION_LINE) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid trace encoding or version",
+        ));
+    }
+    if !trace.ends_with('\n') || terminal(&trace).is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "incomplete trace",
+        ));
+    }
+    Ok(trace)
+}
 
 /// A task's identity, assigned by the scheduler from a counter when it
 /// decides to create the task (5.6, point 4).
@@ -45,7 +80,7 @@ impl fmt::Display for TaskId {
 /// The kinds of world event, in the enabled list's order (5.6, point 5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EventKind {
-    /// A server model's reply delivered to a waiting call.
+    /// A server model answers, drops or holds a call.
     Delivery,
     /// An attempt of a world call reaching its endpoint, or lost.
     Arrive,
@@ -100,8 +135,8 @@ impl fmt::Display for Entry {
 
 impl Entry {
     fn parse(text: &str) -> Option<Self> {
-        if let Some(number) = text.strip_prefix('t') {
-            return parse_u64(number).map(|id| Self::Task(TaskId(id)));
+        if let Some(task) = parse_task(text) {
+            return Some(Self::Task(task));
         }
         let (kind, creation) = text.split_once('#')?;
         Some(Self::Event {
@@ -231,13 +266,9 @@ impl Op {
     /// Parses an operation line; `None` if `line` is not one.
     #[must_use]
     pub fn parse(line: &str) -> Option<Self> {
-        let rest = line.strip_prefix('d')?;
-        let mut words = rest.split(' ');
-        let decision = words.next().and_then(parse_u64)?;
-        let task = words.next()?.strip_prefix('t').and_then(parse_u64)?;
-        if words.next()? != "op" {
-            return None;
-        }
+        let (decision, actor, fields) = record(line)?;
+        let task = parse_task(actor)?;
+        let mut words = fields.strip_prefix("op ")?.split(' ');
         let label = words.next()?.to_owned();
         let object = words.next()?.to_owned();
         let value = match words.next() {
@@ -249,7 +280,7 @@ impl Op {
         }
         Some(Self {
             decision,
-            task: TaskId(task),
+            task,
             label,
             object,
             value,
@@ -257,7 +288,7 @@ impl Op {
     }
 }
 
-/// Whether `word` may appear as a label or object name in a trace: one or
+/// Whether `word` may appear as a label, task or object name in a trace: one or
 /// more of `a-z`, `0-9`, `-`, `_`, `:` and `.`, so a word never holds a
 /// space, a newline or text from outside the code under test's own names.
 #[must_use]
@@ -266,6 +297,16 @@ pub fn is_word(word: &str) -> bool {
         && word
             .bytes()
             .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b':' | b'.'))
+}
+
+/// The name of a wait outcome in the trace.
+pub(crate) const fn waited_name(outcome: Waited) -> &'static str {
+    match outcome {
+        Waited::Cancelled => ErrorCode::Cancelled.name(),
+        Waited::ClockFailed => "clock-failed",
+        Waited::DeadlinePassed => ErrorCode::DeadlinePassed.name(),
+        Waited::Signalled => "signalled",
+    }
 }
 
 /// The closed vocabulary of errors a trace may name (5.6, point 11, (c)):
@@ -348,16 +389,33 @@ impl std::error::Error for OutsideVocabulary {}
 /// Returns the first line that names anything else.
 pub fn check_vocabulary(trace: &str) -> Result<(), OutsideVocabulary> {
     for (index, line) in trace.lines().enumerate() {
-        let Some((_, error)) = line.split_once(" error ") else {
+        let Some((_, actor, fields)) = record(line) else {
             continue;
         };
-        if ErrorCode::parse(error).is_none() {
+        let (kind, code) = fields.split_once(' ').unwrap_or((fields, ""));
+        if kind == "error" && parse_task(actor).is_some() && ErrorCode::parse(code).is_none() {
             return Err(OutsideVocabulary {
                 line: index.saturating_add(1),
             });
         }
     }
     Ok(())
+}
+
+/// A world delivery's decision and call, in trace order with task events.
+pub(crate) fn world_reply(line: &str) -> Option<(u64, &str)> {
+    let (decision, actor, fields) = record(line)?;
+    if actor != "world" {
+        return None;
+    }
+    let (call, reply) = fields.strip_prefix("reply ")?.split_once(' ')?;
+    parse_u64(call.strip_prefix('c')?)?;
+    let is_hex = !reply.is_empty()
+        && reply.len().is_multiple_of(2)
+        && reply
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    (reply == "-" || is_hex).then_some((decision, call))
 }
 
 /// Every decision line of `trace`, in order.
@@ -387,12 +445,20 @@ pub fn chosen_identities(trace: &str) -> Vec<Entry> {
 /// with a failure.
 #[must_use]
 pub fn terminal(trace: &str) -> Option<&str> {
-    trace
-        .lines()
-        .last()
-        .and_then(|line| line.split_once(" sched "))
-        .map(|(_, end)| end)
-        .filter(|end| end.starts_with("end "))
+    let (_, "sched", end) = record(trace.lines().next_back()?)? else {
+        return None;
+    };
+    (end == "end ok" || end.strip_prefix("end failed ").is_some_and(is_word)).then_some(end)
+}
+
+fn record(line: &str) -> Option<(u64, &str, &str)> {
+    let (decision, rest) = line.strip_prefix('d')?.split_once(' ')?;
+    let (actor, fields) = rest.split_once(' ')?;
+    Some((parse_u64(decision)?, actor, fields))
+}
+
+fn parse_task(text: &str) -> Option<TaskId> {
+    parse_u64(text.strip_prefix('t')?).map(TaskId)
 }
 
 fn parse_u64(text: &str) -> Option<u64> {

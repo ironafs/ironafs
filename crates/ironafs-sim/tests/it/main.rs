@@ -3,8 +3,8 @@
 
 #![cfg(test)]
 
-//! Integration tests for `ironafs-sim`: every evidence run is a child
-//! process under the supervisor.
+//! Integration tests for `ironafs-sim`. The model scripts run in process.
+//! Golden traces, replay and witnesses use supervised children.
 
 mod callbacks;
 mod golden;

@@ -19,11 +19,12 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ironafs_time::BootDeadline;
+use ironafs_time::Waited;
 
 use super::check::{Binding, BreakOrder};
 use super::types::Fid;
-use crate::sched::{SignalId, SimDeadline, TaskCx, Wait, Waited};
+use crate::scenario::boot_deadline;
+use crate::sched::{SignalId, TaskCx, Wait};
 
 #[cfg(test)]
 mod tests;
@@ -222,16 +223,13 @@ pub fn run_front_end(
     idle: Duration,
 ) {
     loop {
-        let Ok(now) = cx.clock().boot() else {
-            return;
-        };
-        let Some(deadline) = BootDeadline::after(now, idle) else {
+        let Ok(deadline) = boot_deadline(cx, idle) else {
             return;
         };
         let waited = cx.wait(Wait {
             signal: Some(shared.signal),
             cancel: None,
-            deadline: SimDeadline::Boot(deadline),
+            deadline,
         });
         if waited != Waited::Signalled {
             return;
