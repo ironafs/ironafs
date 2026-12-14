@@ -364,7 +364,7 @@ and one new minor. It accepted D4 and V2–V3.
 
 | Finding | Origin and kind | Disposition |
 |---|---|---|
-| Change D1, DeepSeek major. Strongest coverage and preferred security-seat availability lacked evidence. | origin: pre-existing<br>kind: other | Round 1 explained Gemini and Claude routing. The rewrite gives the actual design efforts and the later whole-change pins. D1 was open on the high rerun. Verification of the rewrite is pending. |
+| Change D1, DeepSeek major. Strongest coverage and preferred security-seat availability lacked evidence. | origin: pre-existing<br>kind: other | Round 1 explained Gemini and Claude routing. The rewrite gives the actual design efforts and the later whole-change pins. D1 was open on the high rerun. Both fresh whole-change reads and both scoped verifications below passed. |
 | Change D2, DeepSeek major. Design v3 verification and convergence were missing. | origin: pre-existing<br>kind: other | Round 1 recorded the refutation re-check, exact paths, brief verdicts and minor dispositions. DeepSeek verified them. |
 | Change D3, DeepSeek major. The sweep lacked full-file reads and dispositions. | origin: pre-existing<br>kind: other | Round 1 supplied the full reads and #402 handoff in the sweep. DeepSeek accepted that evidence. The later annotations are recorded below. |
 | Change D4, DeepSeek minor. Finding tags and seat identities were incomplete. | origin: pre-existing<br>kind: other | The seat tables and finding tags were added, including agent `glm` for the v2 refutation seat. The high rerun verified D4. |
@@ -375,7 +375,7 @@ and one new minor. It accepted D4 and V2–V3.
 | V1, DeepSeek major. Both initial change seats were ordinary-tier. | origin: introduced by ADR fix round 1<br>kind: other | V1 was open on the high rerun. The rewrite gives the served efforts, and the fresh Strongest reads below give the refreshed pins. |
 | V2, DeepSeek minor. The GLM 5.4 choice lacked owner evidence. | origin: introduced by ADR fix round 1<br>kind: other | Round 2 dated the owner's choice for final seats to the 2026-12-14 review period. The high rerun accepted it. |
 | V3, DeepSeek minor. Design links and the filed brief basis were unclear. | origin: introduced by ADR fix round 1<br>kind: consistency between parts | The record identifies the reviewed v2 link targets, filed v3 bodies and minor-fix basis. The high rerun accepted it. |
-| High rerun major, DeepSeek. The round-2 record misstated served efforts. | origin: introduced by ADR fix round 2<br>kind: other | The rewrite records max for the DeepSeek design runs and high for the initial change runs. Verification of the rewrite is pending. |
+| High rerun major, DeepSeek. The round-2 record misstated served efforts. | origin: introduced by ADR fix round 2<br>kind: other | The rewrite records max for the DeepSeek design runs and high for the initial change runs. Both fresh whole-change reads of the rewrite passed. |
 | High rerun minor, DeepSeek. A run label substituted for the agent ID and tier for effort. | origin: introduced by ADR fix round 2<br>kind: other | The rewrite records agent `deepseek`, model `deepseek-flash` and high effort separately from the run label. |
 
 ### Whole-change reads, security delta and fix round 3
@@ -459,10 +459,17 @@ lists the files.
 | G3, GLM minor. The merged-tree re-check omitted a refreshed supersession sweep. | origin: introduced by the record rewrite<br>kind: other | The [merged-tree re-check](../reviews/2026-12-14-401-header-mirror-adr.md#whole-change-reads-and-carry-forward) records the repeated search and its results. |
 | D1, DeepSeek minor. The round 3 DS2 origin combined a merge and a fix round. | origin: introduced by the record rewrite<br>kind: contract | Both records use `origin: introduced by fix round 3` and mention the main merge in the finding. |
 | D2, DeepSeek minor. The reference to #282 for implementation and executed site proof pointed to the patch-protocol issue. | origin: pre-existing<br>kind: consistency between parts | Refuted. ADR 0010 at `6f3e7de3` assigns #282 checker integration with the first implementation and executable evidence after site acceptance. Main commit `34dfe0e8` carries #282 stage B, criterion 4 piece 1. |
-| D3, DeepSeek and controller minor. The review footer used the wrong served model ID. | origin: introduced by the record rewrite<br>kind: other | The review footer names `codex:gpt-6.2-sol`. |
+| D3, DeepSeek and controller minor. The review footer used the wrong served model ID. | origin: introduced by the record rewrite<br>kind: other | The review footer names `codex:gpt-6.2-sol`. It was the only “Written by” line the rewrite added across the two files. |
 | D4, DeepSeek minor. The review index omitted the later rounds and reads. | origin: pre-existing<br>kind: consistency between parts | The index now includes ADR change rounds 1–4, whole-change reads, the security delta and the record redesign. |
+| G4, `glm:glm-5.4` max, minor. The consistency-pass pin preceded four Rust comment changes, so the paths in scope differed from the candidate. | origin: introduced by record fix round 1<br>kind: consistency between parts | The [consistency pass](../reviews/2026-12-14-401-header-mirror-adr.md#consistency-pass) pins commit `9843ab77`, whose verified tree includes the four comment wordings. The following commit edits only the record. |
 
-Scoped verification of this round is pending.
+Both seats completed scoped verification of record fix round 1 at
+tree `5f3c4a88281be3228a540e6825ba6d9f04857cd7` in commit `9843ab77`.
+
+| Seat | Date | Verdict |
+|---|---|---|
+| `glm:glm-5.4`, max | 2026-12-14 | PASS, G1–G3 fixed, one new minor (G4)<br>uncalibrated on IronAFS |
+| `deepseek:deepseek-flash`, max | 2026-12-14 | PASS, D1, D3 and D4 fixed, D2 refutation sound, no new findings |
 
 ### Supersession sweep
 
@@ -510,15 +517,15 @@ self-test plants with three accepted forms. The two planted row 23
 runs returned the diagnostics in Context. #402 supplies checker
 enforcement and target execution evidence for the staged form.
 
-At the final candidate, the head that carries this entry and its tree,
+At commit `9843ab77`'s verified tree,
 `cargo --locked xtask check-os` and `cargo --locked xtask check-os --self-test`
 both exited 0 on macOS arm64. The first matched 24 rows and 62 sites in
 100 files and reported the 12 pinned clause gaps. The self-test passed
 the crate's own files and three accepted forms and caught 204 plants.
 
-Before landing, record the final required-seat verdicts and the fresh
-whole-change read under workflow §3 step 8, and account for the
-consistency-pass evidence under §3a. Owner acceptance applies to the
+The fresh whole-change reads and scoped verification above record the
+required-seat verdicts under workflow §3 step 8. The review record gives
+the consistency-pass evidence under §3a. Owner acceptance applies to the
 exact reviewed candidate. At acceptance, date this ADR and ADR 0005's
 partial-supersession entry alongside ADR 0008, update both index
 entries, check the ADR number, record the merge commit and verify
