@@ -70,7 +70,7 @@ use std::path::{Path, PathBuf};
 use crate::Error;
 use crate::deps::{self, Kind};
 use crate::metadata::{self, Member, Workspace};
-use crate::rust_source::{self, Token, TokenKind, closing, ident, punct};
+use crate::rust_source::{self, Token, TokenKind, closing, ident, line, punct};
 
 #[cfg(test)]
 mod tests;
@@ -546,10 +546,6 @@ pub(crate) fn check(files: &[SourceFile], sampling: &[Sampling]) -> Vec<Violatio
 
 fn kind(tokens: &[Token], index: usize) -> Option<&TokenKind> {
     tokens.get(index).map(|token| &token.kind)
-}
-
-fn line(tokens: &[Token], index: usize) -> usize {
-    tokens.get(index).map_or(0, |token| token.line)
 }
 
 fn is_ident(tokens: &[Token], index: usize, word: &str) -> bool {

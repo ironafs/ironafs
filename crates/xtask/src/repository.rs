@@ -32,10 +32,9 @@ pub(crate) fn with_scratch<T>(
         .canonicalize()
         .map_err(Error::path_io("locate repository", &root))?;
     let executable = std::env::current_exe().map_err(Error::io("locate xtask"))?;
-    let scratch = fixture::fresh_dir(fixture::build_dir_of(&executable)?, check)?;
-    let result = run(&root, &scratch);
-    fixture::remove_dir(&scratch)?;
-    result
+    fixture::with_fresh_dir(fixture::build_dir_of(&executable)?, check, |scratch| {
+        run(&root, scratch)
+    })
 }
 
 /// Git paths are slash separated, including on Windows. Never let a tree

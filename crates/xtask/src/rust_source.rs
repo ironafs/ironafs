@@ -808,6 +808,11 @@ pub(crate) fn ident(token: Option<&Token>) -> Option<&str> {
     }
 }
 
+/// The recorded source line at `at`, or zero if the token is absent.
+pub(crate) fn line(tokens: &[Token], at: usize) -> usize {
+    tokens.get(at).map_or(0, |token| token.line)
+}
+
 /// Reads a whole unsigned integer spelling as its magnitude, radix and
 /// optional suffix. The caller checks the sign and range in its typed context.
 pub(crate) fn integer_literal(word: &str) -> Option<(u128, u32, Option<&str>)> {

@@ -505,6 +505,33 @@ fn workspace(packages: Vec<Package>) -> Workspace {
     }
 }
 
+/// The kinds both checks must accept, independent of the production list.
+pub(crate) const ALLOWED_TARGETS: [&str; 5] = ["lib", "rlib", "test", "bench", "example"];
+
+/// The kinds both checks must report in input order.
+pub(crate) const REFUSED_TARGETS: [&str; 4] = ["bin", "custom-build", "proc-macro", "future-kind"];
+
+#[test]
+fn closure_checks_target_kinds() {
+    let mut graph = workspace(vec![
+        package("ironafs-rx", true, &["ironafs-xdr"]),
+        package("ironafs-xdr", true, &[]),
+    ]);
+    graph.packages[1].target_kinds = ALLOWED_TARGETS.map(String::from).into();
+    assert_eq!(closure_violations(&graph, &graph.members[0]), []);
+
+    graph.packages[1]
+        .target_kinds
+        .extend(REFUSED_TARGETS.map(String::from));
+    assert_eq!(
+        closure_violations(&graph, &graph.members[0]),
+        REFUSED_TARGETS.map(|target| Violation::Target {
+            name: "ironafs-xdr".into(),
+            target: target.into(),
+        })
+    );
+}
+
 #[test]
 fn closure_violations_keep_a_pure_crate_to_pure_crates_without_build_time_code() {
     let graph = workspace(vec![

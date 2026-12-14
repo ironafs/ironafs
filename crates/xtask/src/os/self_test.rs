@@ -21,7 +21,7 @@ use super::inventory::Inventory;
 use super::pin::{self, Pinned};
 use super::scan::{self, BLOCK_BODY, CFG, CORE, TARGET_ENV};
 use super::{
-    ALLOWLIST, Built, CrateFile, GLIBC_IMPORT, GLIBC_ONLY, GLIBC_OR_TEST_MODULE, Violation,
+    ALLOWLIST, Built, CHECK, CrateFile, GLIBC_IMPORT, GLIBC_ONLY, GLIBC_OR_TEST_MODULE, Violation,
     compare, crate_files, files_for, gate_violations, guard_violations, outside_violations,
     rust_files,
 };
@@ -35,8 +35,6 @@ pub(super) mod clauses;
 #[cfg(test)]
 pub(crate) use clauses::empty_code as empty_fixture_code;
 mod forms;
-
-const CHECK: &str = "check-os";
 
 /// One edit of the crate's files: replace `from` by `to` in `file`, or,
 /// with `from` empty, add `file` holding `to`, compiled for `compiled_on`.
@@ -1569,10 +1567,7 @@ fn planted_files(
 /// the other crate and nothing in the crate allowed to hold them, nor in a
 /// string or a comment. Returns the number of cases.
 fn outside_cases(target_dir: &Path) -> Result<usize, Error> {
-    let dir = fixture::fresh_dir(target_dir, CHECK)?;
-    let result = outside_in(&dir);
-    fixture::remove_dir(&dir)?;
-    result
+    fixture::with_fresh_dir(target_dir, CHECK, outside_in)
 }
 
 fn outside_in(dir: &Path) -> Result<usize, Error> {

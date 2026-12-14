@@ -531,6 +531,61 @@ fn an_extern_item_s_diagnostic_carries_its_line() {
 }
 
 #[test]
+fn items_report_the_line_where_reading_stops() {
+    for (source, expected) in [("#[inline]\n", 1), ("#[inline]\n\nfn", 3)] {
+        let tokens = tokens_with_strings(source).unwrap();
+        assert_eq!(
+            super::items(&tokens, 0, tokens.len()),
+            super::Parsed {
+                unreadable: vec![expected],
+                ..super::Parsed::default()
+            },
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn items_record_the_keyword_line_after_visibility() {
+    let tokens = tokens_with_strings("pub\n\nfn f() {}").unwrap();
+    assert_eq!(
+        super::items(&tokens, 0, tokens.len()),
+        super::Parsed {
+            items: vec![super::Item {
+                attrs: Vec::new(),
+                vis: super::Vis::Pub,
+                kind: super::Kind::Fn,
+                name: Some("f".into()),
+                start: 0,
+                keyword: 1,
+                end: 7,
+                body: Some((5, 6)),
+                generics: None,
+                params: Some((3, 4)),
+                initializer: None,
+                line: 3,
+            }],
+            ..super::Parsed::default()
+        }
+    );
+}
+
+#[test]
+fn walk_records_lines_for_shadowing_and_imported_patterns() {
+    let source =
+        "use abi::EINTR;\nmod abi;\nfn g() {}\nfn f() {\n    let g = 1;\n    let EINTR = 4;\n}\n";
+    assert_eq!(lined(source), [(5, BINDING_SHADOWS)]);
+    assert_eq!(
+        refs(source),
+        [NameRef {
+            path: "EINTR".into(),
+            line: 6,
+            want: Want::Imported,
+        }]
+    );
+}
+
+#[test]
 fn lint_only_reads_exactly_the_lint_attribute() {
     let read = |source: &str| {
         let tokens = tokens_with_strings(source).unwrap();

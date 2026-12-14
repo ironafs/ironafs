@@ -487,6 +487,47 @@ fn seams_check_refuses_an_include_macro() {
 }
 
 #[test]
+fn seams_check_keeps_the_include_line_after_a_test_item() {
+    let source = "#[cfg(test)]\nfn excluded() { include!(\"excluded.rs\"); }\n\ninclude!(\"retained.rs\");\n";
+    let found = check(&[core_file(source)], &[]);
+    assert_eq!(
+        found,
+        [Violation::IncludeMacro {
+            file: PathBuf::from("src/time.rs"),
+            line: 4,
+        }]
+    );
+    assert_eq!(
+        found[0].to_string(),
+        "src/time.rs:4: `include` is named: `include!` brings in source from a file the walk does not read as what it is, and a `use` can rename it"
+    );
+}
+
+#[test]
+fn deadline_check_locates_a_closure_and_nested_function() {
+    let source = CONTROL.replace(
+        "    Deadline::boot_after",
+        "    let identity = |value| value;\n    fn nested() {}\n    Deadline::boot_after",
+    );
+    let file = PathBuf::from("src/time.rs");
+    assert_eq!(
+        check(&[core_file(&source)], SAMPLING),
+        [
+            Violation::Hides {
+                file: file.clone(),
+                line: 5,
+                what: "a closure (or a `|`)",
+            },
+            Violation::Hides {
+                file,
+                line: 6,
+                what: "a nested function",
+            },
+        ]
+    );
+}
+
+#[test]
 fn deadline_check_refuses_a_sample_from_a_parameter_that_is_not_the_clock() {
     let source = CONTROL
         .replace(

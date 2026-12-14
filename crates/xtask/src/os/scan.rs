@@ -43,7 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::grammar::{Facts, Kind, Parsed, Span, facts, items};
 use crate::rust_source::{
-    Token, TokenKind, cfg_test_attribute, core_shadows, ident, matching, punct,
+    Token, TokenKind, cfg_test_attribute, core_shadows, ident, line, matching, punct,
 };
 
 #[cfg(test)]
@@ -685,7 +685,7 @@ pub(crate) fn outside_crate(tokens: &[Token]) -> Vec<Problem> {
 /// end of an extern block's body, inside which the reader skips the
 /// declarations' own `unsafe`.
 fn read_unsafe(tokens: &[Token], index: usize, scan: &mut Scan) -> Option<usize> {
-    let line = tokens.get(index).map_or(0, |token| token.line);
+    let line = line(tokens, index);
     let start = statement_start(tokens, index);
     let attributes = tokens.get(start..index).unwrap_or_default();
     let names = expectation_names(attributes);
