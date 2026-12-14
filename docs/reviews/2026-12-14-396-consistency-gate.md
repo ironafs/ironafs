@@ -53,14 +53,16 @@ the design or implementation. No dispatch reported quota headroom.
 | First code review and consistency verdicts, `27b23d19..c1a38a93` | `gemini`, `gemini-4-neon-high`, high | PASS, no findings, 54 verdicts (uncalibrated on IronAFS) |
 | Second-family check at the same pins, initial dispatch | `deepseek`, `deepseek-flash`, max | Turn cap reached without a verdict |
 | Same session resumed, same scope | `deepseek`, `deepseek-flash`, max | PASS, 54 agreements and one minor about two reasons (uncalibrated on IronAFS) |
+| Second-family recheck of both revised reasons at `a9d07738` | `deepseek`, `deepseek-flash`, default | PASS, no findings (uncalibrated on IronAFS) |
 
 [Workflow §2](../workflow.md#seats-by-class) lists GLM first for
 Codex-written code. Gemini took the first review here. Both Gemini
 runs used high, the consistency pass pin, above the usual medium for
 class P contracts and code. The code reviewer worked in a tracked-only
-checkout. DeepSeek used max where the consistency row lists default.
-The owner's rule allowed the peak-hours run, a departure from §2's
-off-peak restriction. Only the resumed result supplies a verdict.
+checkout. DeepSeek used max for the 54 verdicts, above the default in
+the consistency row. Only the resumed session returned those verdicts.
+The owner's rule allowed both the check and the recheck during peak
+hours, a departure from §2's off-peak restriction.
 
 ## Pre-code design review
 
@@ -259,17 +261,24 @@ It did not independently recompute spans, rescore candidates or run tests.
 **Minor, fixed in this record** (`origin: pre-existing`,
 `kind: consistency between parts`). DeepSeek found that the two
 `[new]` reasons for `Rankings` and `Callers::warn` omitted concrete
-comparisons. The entries below give the sites it requested, checked
-against the source. Both labels stand.
+comparisons. At `a9d07738`, DeepSeek Flash checked both revised reasons
+against the source. It confirmed every named comparison site and found
+`[new]` correct for both. No findings.
+
+**Process note.** The first recheck used line numbers from the diff
+instead of the record. DeepSeek checked `Reference` and `File::binding`
+and agreed with both labels. Its one low note concerned the wording
+for `PathUse`. The run was discarded and repeated with the correct
+lines. A source check confirmed that `PathUse::call` is optional.
+The `Reference` reason below now says so.
 
 **Coverage limit.** DeepSeek received the verdicts and the implementer's
 table of top matches and cut counts. Its brief omitted the full range
 output required by [§3 step 5](../workflow.md#3-how-a-change-runs).
 The evidence does not establish a read of every displayed candidate
-by either seat or a second-family recheck of the two revised reasons.
-The local reconciliation confirms the identities, order, top matches
-and counts. The full-report and revised-reason checks remain to be
-confirmed before finalisation under §3a.
+by either seat. The local reconciliation confirms the identities, order,
+top matches and counts. The full-report check still needs confirmation
+before finalisation under §3a.
 
 ### Manual comparisons and callers
 
@@ -330,7 +339,7 @@ definition had zero cut.
 - [extends] crates/xtask/src/reuse_report.rs:300 impl(Inventory) read	fn	10693..11702 | Extends Inventory::read with worktree mode to index working head callers through items::read. Top candidate bans.rs:552 read parses clippy.toml ban arrays.
 - [extends] crates/xtask/src/reuse_report.rs:331 impl(Inventory) render	fn	11708..11906 | Extends Inventory::render to return Report preserving rankings from self.rows(). Top candidate ironafs-config/tests/it/syntax.rs:240 render generates synthetic config text.
 - [extends] crates/xtask/src/reuse_report.rs:337 impl(Inventory) rows	fn	11912..14702 | Extends Inventory::rows to record top candidates in Rankings and append sorted tab-free # strong and # caller lines in worktree mode. Top candidate os/contract.rs:508 Contract::check_roles checks OS clauses.
-- [new] crates/xtask/src/reuse_report/callers.rs:15 - Reference	struct	430..504 | Stores path, line and character offset of a lexical identifier hit. Compared ironafs-events/src/field.rs:301 Reference (32-byte opaque hash) and os::scan::PathUse (call path and operands).
+- [new] crates/xtask/src/reuse_report/callers.rs:15 - Reference	struct	430..504 | Stores path, line and character offset of a lexical identifier hit. Compared ironafs-events/src/field.rs:301 Reference (32-byte opaque hash) and os::scan::PathUse (path text, line, callee token span and optional call span with argument spans).
 - [new] crates/xtask/src/reuse_report/callers.rs:22 - Callers	struct	506..653 | Holds workspace-wide re-export aliases and identifier references across working Rust files. os::scan::Scan covers one file and score::Index stores ranking inputs.
 - [departure] crates/xtask/src/reuse_report/callers.rs:28 impl(Callers) index	fn	674..2148 | Reuses rust_source::use_items, ident and os::grammar::plain_name while deliberately departing from os::scan::path_uses/calls_at because worktree caller warnings must include dot methods, generic calls and function values. Top candidate ironafs-events/src/catalogue.rs:153 Subsystem::index maps enum variants to indices.
 - [new] crates/xtask/src/reuse_report/callers.rs:66 impl(Callers) warn	fn	2154..3371 | Follows transitive aliases with a visited set and emits uncapped # caller lines across files. os::scan::path_uses and Scan::words cover one file. In os/operand.rs:504 Reader::helper_uses rejects unexpected uses in the selected program. In seams/census.rs:654 Census::imports records scoped bindings.
