@@ -5,14 +5,7 @@
 //! 0004, O45, point 3, forbids.
 
 use super::{BREAK_ORDER, Binding, BreakOrder, CONTINUITY, Continuity};
-use crate::model::types::{Addr, Fid};
-
-const FS1: Addr = Addr([10, 0, 0, 2]);
-const FS2: Addr = Addr([10, 0, 0, 3]);
-
-fn fid() -> Fid {
-    Fid::new(100, 2, 1)
-}
+use crate::model::fixtures::{FS1, FS2, big, small};
 
 #[test]
 fn a_stale_read_under_trust_passes_until_the_next_completed_call() {
@@ -52,11 +45,11 @@ fn a_completed_call_before_any_failure_allows_nothing_new() {
 fn a_reply_submitted_after_its_break_is_effective_breaks_the_order() {
     for binding in [Binding::InProcess, Binding::FrontEnd] {
         let mut order = BreakOrder::default();
-        order.submitted(binding, fid(), 1);
-        order.effective(binding, fid(), 1);
-        order.submitted(binding, fid(), 2);
+        order.submitted(binding, small(), 1);
+        order.effective(binding, small(), 1);
+        order.submitted(binding, small(), 2);
         assert_eq!(order.check(), Ok(()), "{binding:?}");
-        order.submitted(binding, fid(), 1);
+        order.submitted(binding, small(), 1);
         assert_eq!(order.check(), Err(BREAK_ORDER), "{binding:?}");
     }
 }
@@ -64,8 +57,8 @@ fn a_reply_submitted_after_its_break_is_effective_breaks_the_order() {
 #[test]
 fn a_break_effective_at_one_binding_does_not_bind_the_other() {
     let mut order = BreakOrder::default();
-    order.effective(Binding::InProcess, fid(), 1);
-    order.submitted(Binding::FrontEnd, fid(), 1);
-    order.submitted(Binding::InProcess, Fid::new(100, 4, 1), 1);
+    order.effective(Binding::InProcess, small(), 1);
+    order.submitted(Binding::FrontEnd, small(), 1);
+    order.submitted(Binding::InProcess, big(), 1);
     assert_eq!(order.check(), Ok(()));
 }

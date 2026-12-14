@@ -11,7 +11,7 @@
 //! The tests script the client's callback service and cache.
 //! Every scenario runs twice per seed and must give identical traces.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ironafs_sim::model::callback::{
@@ -21,12 +21,12 @@ use ironafs_sim::model::cell::{Cell, NETWORK, PUSH_ATTEMPTS, serve_in};
 use ironafs_sim::model::check::{BREAK_ORDER, Binding, BreakOrder, CONTINUITY, Continuity};
 use ironafs_sim::model::front::{self, FrontEnd, Item};
 use ironafs_sim::model::types::{Addr, Answer, ClientId, Procedure, Results, Service};
-use ironafs_sim::scenario::{boot_deadline, pause};
+use ironafs_sim::scenario::{boot_deadline, lock, pause};
 use ironafs_sim::sched::{Config, Failure, Outcome, Setup, TaskCx, run};
-use ironafs_sim::trace::{ops, terminal};
+use ironafs_sim::trace::ops;
 use ironafs_time::Waited;
 
-use crate::support::{FS1, ME, PEER, big, file_server, model_call, small};
+use crate::support::{self, FS1, ME, PEER, big, file_server, model_call, small, status_call};
 
 type Shared = Arc<Mutex<Cell>>;
 type Seen = Arc<Mutex<Vec<CbRequest>>>;
@@ -37,10 +37,6 @@ fn cell() -> Cell {
     let mut cell = Cell::new();
     cell.add_file_server(file_server(20));
     cell
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Sends `procedure` to `to`'s file service as `client`.
@@ -107,40 +103,33 @@ fn runs(
     })
 }
 
-/// Runs `scenario` from a fresh cell, made by `prepare`, twice per seed
-/// for seeds 1 to 3; asserts each passes with identical traces, and
-/// returns the cell and the trace of seed 1.
+/// Runs `scenario` with a fresh prepared cell and returns the first run's
+/// cell, trace and callback calls.
 #[track_caller]
 fn deterministic(
     name: &'static str,
     prepare: fn(&mut Cell),
     scenario: fn(&mut Setup, &Shared, &Seen),
 ) -> (Cell, String, Vec<CbRequest>) {
-    let mut first = None;
-    for seed in 1..=3 {
-        let mut traces = Vec::new();
-        for _ in 0..2 {
+    let (trace, (shared, seen)) = support::deterministic(
+        |seed| {
             let mut fresh = cell();
             prepare(&mut fresh);
-            let shared: Shared = Arc::new(Mutex::new(fresh));
+            let shared = Arc::new(Mutex::new(fresh));
             let seen = Seen::default();
             let outcome = runs(name, seed, &shared, |setup| scenario(setup, &shared, &seen));
-            assert_eq!(outcome.failure, None, "seed {seed}: {}", outcome.trace);
-            assert_eq!(terminal(&outcome.trace), Some("end ok"));
-            if first.is_none() {
-                let seen = lock(&seen).clone();
-                first = Some((lock(&shared).clone(), outcome.trace.clone(), seen));
-            }
-            traces.push(outcome.trace);
-        }
-        assert_eq!(traces.first(), traces.last(), "seed {seed}");
-    }
-    first.unwrap()
+            (outcome, (shared, seen))
+        },
+        |_, _| {},
+    );
+    let seen = lock(&seen).clone();
+    let cell = lock(&shared).clone();
+    (cell, trace, seen)
 }
 
 fn on_demand(setup: &mut Setup, cell: &Shared, seen: &Seen) {
     setup.task("client", |cx: &TaskCx| {
-        ask(cx, FS1, ME, Procedure::FsFetchStatus { fid: small() }).unwrap();
+        ask(cx, FS1, ME, status_call()).unwrap();
     });
     let operator = Arc::clone(cell);
     setup.task("operator", move |cx: &TaskCx| {
@@ -231,7 +220,7 @@ fn a_dropped_break_is_retransmitted_and_arrives_once() {
         |cell| cell.drop_callbacks(ME, CbKind::Break, 1),
         |setup, cell, seen| {
             setup.task("client", |cx: &TaskCx| {
-                ask(cx, FS1, ME, Procedure::FsFetchStatus { fid: small() }).unwrap();
+                ask(cx, FS1, ME, status_call()).unwrap();
             });
             let operator = Arc::clone(cell);
             setup.task("operator", move |cx: &TaskCx| {
@@ -293,7 +282,7 @@ fn a14_run(name: &'static str, seed: u64, a14: bool) -> (Outcome, Cell, Vec<CbRe
                 let served = if valid && trusted {
                     cached
                 } else {
-                    let answer = ask(cx, FS1, ME, Procedure::FsFetchStatus { fid: small() });
+                    let answer = ask(cx, FS1, ME, status_call());
                     let version = version_of(&answer.unwrap());
                     let mut toy = lock(&client_toy);
                     toy.version = version;
@@ -438,9 +427,7 @@ fn daemon(
         }
         pause(cx, Duration::from_millis(1)).unwrap();
     };
-    let read = |cx: &TaskCx| {
-        version_of(&ask(cx, FS1, ME, Procedure::FsFetchStatus { fid: small() }).unwrap())
-    };
+    let read = |cx: &TaskCx| version_of(&ask(cx, FS1, ME, status_call()).unwrap());
     let first = read(cx);
     lock(order).submitted(Binding::InProcess, small(), first);
     assert!(shared.send(

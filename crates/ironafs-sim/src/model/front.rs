@@ -16,14 +16,14 @@
 //! in process.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ironafs_time::Waited;
 
 use super::check::{Binding, BreakOrder};
 use super::types::Fid;
-use crate::scenario::boot_deadline;
+use crate::scenario::{boot_deadline, lock};
 use crate::sched::{SignalId, TaskCx, Wait};
 
 #[cfg(test)]
@@ -192,7 +192,7 @@ impl Shared {
     }
 
     fn stream(&self) -> std::sync::MutexGuard<'_, FrontStream> {
-        self.stream.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.stream)
     }
 
     /// The daemon side sends `item`; `false` if the stream is full.
@@ -250,10 +250,7 @@ pub fn run_front_end(
         let Some(item) = item else {
             continue;
         };
-        let step = front.step(
-            &item,
-            &mut order.lock().unwrap_or_else(PoisonError::into_inner),
-        );
+        let step = front.step(&item, &mut lock(order));
         let (epoch, fid, version) = match item {
             Item::Advance {
                 epoch,

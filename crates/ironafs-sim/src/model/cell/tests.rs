@@ -12,20 +12,13 @@ use crate::model::callback::{
 };
 use crate::model::codes::{MARSHALLING, UNKNOWN_PROCEDURE, VOLUME_MOVED};
 use crate::model::envelope::{decode_answer, encode_request};
+use crate::model::fixtures::{ABSENT, FS1, FS2, ME, PEER, VL, lookup, small, status_call};
 use crate::model::fs::{FileServer, FileSpec};
 use crate::model::types::{
-    Addr, Answer, ClientId, ContextId, Fid, Procedure, Release, Request, Results, ServerUuid,
-    Service, Site, SiteServer, VlEntry, VolumeId, VolumeIds, VolumeKind,
+    Addr, Answer, ClientId, ContextId, Procedure, Release, Request, Results, ServerUuid, Service,
+    Site, SiteServer, VlEntry, VolumeId, VolumeIds, VolumeKind,
 };
 use crate::sched::{Served, World};
-
-const VL: Addr = Addr([10, 0, 0, 1]);
-const FS1: Addr = Addr([10, 0, 0, 2]);
-const FS2: Addr = Addr([10, 0, 0, 3]);
-
-fn fid() -> Fid {
-    Fid::new(100, 2, 1)
-}
 
 fn cell() -> Cell {
     let mut cell = Cell::new();
@@ -45,7 +38,7 @@ fn cell() -> Cell {
     });
     let mut one = FileServer::new(FS1);
     one.add_volume(VolumeId(100), b"user.a");
-    one.add_file(fid(), FileSpec::file(10));
+    one.add_file(small(), FileSpec::file(10));
     cell.add_file_server(one);
     cell.add_file_server(FileServer::new(FS2));
     cell
@@ -55,20 +48,10 @@ fn request(to: Addr, service: Service, procedure: Procedure) -> Request {
     Request {
         to,
         service,
-        client: ClientId(0),
+        client: ME,
         context: ContextId(1),
         procedure,
     }
-}
-
-fn lookup() -> Procedure {
-    Procedure::VlGetEntryByName {
-        name: b"user.a".to_vec(),
-    }
-}
-
-fn status() -> Procedure {
-    Procedure::FsFetchStatus { fid: fid() }
 }
 
 #[test]
@@ -79,12 +62,12 @@ fn requests_reach_the_server_and_service_they_name() {
         Some(Answer::Result(Results::VlEntry(_)))
     ));
     assert!(matches!(
-        cell.serve(&request(FS1, Service::Fs, status())),
+        cell.serve(&request(FS1, Service::Fs, status_call())),
         Some(Answer::Result(Results::Status { .. }))
     ));
     // The file service of a VL server, and the VL service of a
     // fileserver, hold no such service: dropped.
-    assert_eq!(cell.serve(&request(VL, Service::Fs, status())), None);
+    assert_eq!(cell.serve(&request(VL, Service::Fs, status_call())), None);
     assert_eq!(cell.serve(&request(FS1, Service::Vl, lookup())), None);
     // A VL procedure sent to the file service is unknown there.
     assert_eq!(
@@ -92,7 +75,7 @@ fn requests_reach_the_server_and_service_they_name() {
         Some(Answer::Abort(UNKNOWN_PROCEDURE))
     );
     assert_eq!(
-        cell.serve(&request(Addr([10, 9, 9, 9]), Service::Fs, status())),
+        cell.serve(&request(Addr([10, 9, 9, 9]), Service::Fs, status_call())),
         None
     );
 }
@@ -101,11 +84,14 @@ fn requests_reach_the_server_and_service_they_name() {
 fn a_down_server_drops_every_request_until_it_is_back() {
     let mut cell = cell();
     cell.set_down(FS1, true);
-    assert_eq!(cell.serve(&request(FS1, Service::Fs, status())), None);
+    assert_eq!(cell.serve(&request(FS1, Service::Fs, status_call())), None);
     cell.set_down(VL, true);
     assert_eq!(cell.serve(&request(VL, Service::Vl, lookup())), None);
     cell.set_down(FS1, false);
-    assert!(cell.serve(&request(FS1, Service::Fs, status())).is_some());
+    assert!(
+        cell.serve(&request(FS1, Service::Fs, status_call()))
+            .is_some()
+    );
 }
 
 #[test]
@@ -113,11 +99,11 @@ fn a_moved_volume_is_served_by_its_new_server_and_refused_as_moved_by_the_old() 
     let mut cell = cell();
     assert!(cell.move_volume(b"user.a", VolumeId(100), FS2));
     assert_eq!(
-        cell.serve(&request(FS1, Service::Fs, status())),
+        cell.serve(&request(FS1, Service::Fs, status_call())),
         Some(Answer::Abort(VOLUME_MOVED))
     );
     let Some(Answer::Result(Results::Status { status, .. })) =
-        cell.serve(&request(FS2, Service::Fs, status()))
+        cell.serve(&request(FS2, Service::Fs, status_call()))
     else {
         panic!("the new server does not serve the volume");
     };
@@ -151,7 +137,7 @@ fn a_move_with_a_uuid_site_leaves_the_volume_and_sites_in_place() {
 #[test]
 fn envelope_bytes_are_answered_or_dropped() {
     let mut cell = cell();
-    let bytes = encode_request(&request(FS1, Service::Fs, status()));
+    let bytes = encode_request(&request(FS1, Service::Fs, status_call()));
     let answer = cell.serve_bytes(&bytes).map(|reply| decode_answer(&reply));
     assert!(matches!(
         answer,
@@ -185,10 +171,6 @@ fn malformed_bytes_get_a_marshalling_abort_only_from_a_server_that_is_up() {
     assert_eq!(cell.serve_bytes(&[1, 2]), None);
 }
 
-const ME: ClientId = ClientId(0);
-const PEER: ClientId = ClientId(1);
-const ABSENT: Addr = Addr([192, 0, 2, 9]);
-
 fn shared() -> Arc<Mutex<Cell>> {
     Arc::new(Mutex::new(cell()))
 }
@@ -219,9 +201,9 @@ fn started(count: u32) -> Answer {
 fn the_world_holds_a_lost_clients_call_until_its_reset_is_answered() {
     let cell = shared();
     let mut world = CellWorld::new(&cell);
-    reply(world.serve(0, &bytes_from(ME, FS1, status())));
+    reply(world.serve(0, &bytes_from(ME, FS1, status_call())));
     let write = Procedure::PeerWrite {
-        fid: fid(),
+        fid: small(),
         offset: 0,
         bytes: b"x".to_vec(),
     };
@@ -240,13 +222,18 @@ fn the_world_holds_a_lost_clients_call_until_its_reset_is_answered() {
         CbRequest {
             from: FS1,
             to: ME,
-            procedure: CbProc::CallBack { fids: vec![fid()] },
+            procedure: CbProc::CallBack {
+                fids: vec![small()]
+            },
         }
     );
     assert!(world.admit(push.token, 1));
     world.settled(push.token, None);
 
-    assert_eq!(world.serve(3, &bytes_from(ME, FS1, status())), Served::Hold);
+    assert_eq!(
+        world.serve(3, &bytes_from(ME, FS1, status_call())),
+        Served::Hold
+    );
     let polled = world.poll();
     let reset = polled.pushes.first().unwrap();
     assert_eq!(
@@ -271,7 +258,9 @@ fn a_forged_call_is_pushed_by_the_network_and_no_server_hears_its_answer() {
     let forge = Procedure::SimForge {
         from: FS1,
         to: ME,
-        procedure: CbProc::CallBack { fids: vec![fid()] },
+        procedure: CbProc::CallBack {
+            fids: vec![small()],
+        },
     };
     assert_eq!(
         reply(world.serve(0, &bytes_from(PEER, NETWORK, forge))),
@@ -294,9 +283,19 @@ fn callback_faults_lose_the_attempts_they_name_for_their_kind_and_client() {
     cell.lock().unwrap().drop_callbacks(ME, CbKind::Break, 2);
     let mut world = CellWorld::new(&cell);
     for (client, procedure) in [
-        (ME, CbProc::CallBack { fids: vec![fid()] }),
+        (
+            ME,
+            CbProc::CallBack {
+                fids: vec![small()],
+            },
+        ),
         (ME, CbProc::Probe),
-        (PEER, CbProc::CallBack { fids: vec![fid()] }),
+        (
+            PEER,
+            CbProc::CallBack {
+                fids: vec![small()],
+            },
+        ),
     ] {
         let forge = Procedure::SimForge {
             from: FS1,
@@ -319,7 +318,10 @@ fn the_world_drops_calls_to_a_down_server_and_answers_garbage_with_a_marshalling
     let cell = shared();
     cell.lock().unwrap().set_down(FS1, true);
     let mut world = CellWorld::new(&cell);
-    assert_eq!(world.serve(0, &bytes_from(ME, FS1, status())), Served::Drop);
+    assert_eq!(
+        world.serve(0, &bytes_from(ME, FS1, status_call())),
+        Served::Drop
+    );
     let mut junk = FS2.0.to_vec();
     junk.extend_from_slice(b"junk");
     assert_eq!(reply(world.serve(1, &junk)), Answer::Abort(MARSHALLING));
@@ -356,7 +358,7 @@ fn only_the_network_address_forges_and_it_serves_nothing_else() {
         Answer::Abort(UNKNOWN_PROCEDURE)
     );
     assert_eq!(
-        reply(world.serve(2, &bytes_from(PEER, NETWORK, status()))),
+        reply(world.serve(2, &bytes_from(PEER, NETWORK, status_call()))),
         Answer::Abort(UNKNOWN_PROCEDURE)
     );
     assert_eq!(world.poll().pushes, []);
@@ -375,10 +377,10 @@ fn the_world_and_the_bytes_path_serve_alike() {
     let mut cases: Vec<Vec<u8>> = vec![
         Vec::new(),
         vec![10, 0],
-        bytes_from(ME, FS1, status()),
-        bytes_from(ME, FS2, status()),
-        bytes_from(ME, ABSENT, status()),
-        bytes_from(ME, NETWORK, status()),
+        bytes_from(ME, FS1, status_call()),
+        bytes_from(ME, FS2, status_call()),
+        bytes_from(ME, ABSENT, status_call()),
+        bytes_from(ME, NETWORK, status_call()),
         bytes_from(
             ME,
             FS1,
@@ -390,7 +392,7 @@ fn the_world_and_the_bytes_path_serve_alike() {
         ),
         encode_request(&request(VL, Service::Vl, lookup())),
         encode_request(&request(FS1, Service::Vl, lookup())),
-        encode_request(&request(VL, Service::Fs, status())),
+        encode_request(&request(VL, Service::Fs, status_call())),
     ];
     for to in [FS1, FS2, VL, NETWORK, ABSENT] {
         let mut junk = to.0.to_vec();

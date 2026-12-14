@@ -6,16 +6,12 @@
 
 use super::{FRONT_CAP, FrontEnd, FrontStream, Item, Step};
 use crate::model::check::{BREAK_ORDER, BreakOrder};
-use crate::model::types::Fid;
-
-fn fid() -> Fid {
-    Fid::new(100, 2, 1)
-}
+use crate::model::fixtures::small;
 
 fn reply(epoch: u64, version: u64) -> Item {
     Item::Reply {
         epoch,
-        fid: fid(),
+        fid: small(),
         version,
     }
 }
@@ -23,7 +19,7 @@ fn reply(epoch: u64, version: u64) -> Item {
 fn advance(epoch: u64, version: u64) -> Item {
     Item::Advance {
         epoch,
-        fid: fid(),
+        fid: small(),
         version,
     }
 }

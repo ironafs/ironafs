@@ -17,6 +17,8 @@ pub mod cell;
 pub mod check;
 pub mod codes;
 pub mod envelope;
+#[cfg(test)]
+pub(crate) mod fixtures;
 pub mod front;
 pub mod fs;
 pub mod types;

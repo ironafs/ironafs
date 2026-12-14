@@ -7,7 +7,7 @@
 //! or down server are dropped, so the caller waits until its deadline.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use super::callback::{CbAnswer, CbKind, CbRequest, decode_cb_answer, encode_cb_request};
@@ -18,6 +18,7 @@ use super::types::{
     Addr, Answer, ClientId, Procedure, Request, Results, Service, Site, SiteServer, VolumeId,
 };
 use super::vl::VlDb;
+use crate::scenario::lock;
 use crate::sched::{Polled, Push, Served, Setup, World};
 
 #[cfg(test)]
@@ -252,7 +253,7 @@ impl CellWorld {
     }
 
     fn cell(&self) -> MutexGuard<'_, Cell> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.0)
     }
 }
 

@@ -9,12 +9,13 @@ use super::{
     encode_cb_request,
 };
 use crate::model::envelope::EnvelopeError;
-use crate::model::types::{Addr, ClientId, Fid};
+use crate::model::fixtures::{FS1, small};
+use crate::model::types::{ClientId, Fid};
 
 fn requests() -> Vec<CbRequest> {
     [
         CbProc::CallBack {
-            fids: vec![Fid::new(100, 2, 1), Fid::new(u32::MAX, 0, 7)],
+            fids: vec![small(), Fid::new(u32::MAX, 0, 7)],
         },
         CbProc::CallBack { fids: Vec::new() },
         CbProc::InitState(Reset::One),
@@ -24,7 +25,7 @@ fn requests() -> Vec<CbRequest> {
     ]
     .into_iter()
     .map(|procedure| CbRequest {
-        from: Addr([10, 0, 0, 2]),
+        from: FS1,
         to: ClientId(3),
         procedure,
     })

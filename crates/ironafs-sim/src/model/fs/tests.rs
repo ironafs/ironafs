@@ -10,27 +10,15 @@ use crate::model::callback::{CbAnswer, CbProc, CbRequest, Reset};
 use crate::model::codes::{
     NO_VNODE, NOT_ON_SERVER, UNKNOWN_PROCEDURE, VOLUME_BUSY, VOLUME_MOVED, VOLUME_OFFLINE,
 };
+use crate::model::fixtures::{GIB2, GIB4, ME, PEER, VL, big, small, status_call};
 use crate::model::types::{
-    Addr, Answer, Busy, ClientId, ContextId, Fid, FileKind, ProcName, Procedure, Promise, Results,
-    Status, VolumeId,
+    Answer, Busy, ContextId, Fid, FileKind, ProcName, Procedure, Promise, Results, Status, VolumeId,
 };
 
-const GIB2: u64 = 1 << 31;
-const GIB4: u64 = 1 << 32;
-const ME: ClientId = ClientId(0);
-const PEER: ClientId = ClientId(1);
 const CTX: ContextId = ContextId(10);
 
-fn small() -> Fid {
-    Fid::new(100, 2, 1)
-}
-
-fn big() -> Fid {
-    Fid::new(100, 4, 1)
-}
-
 fn server() -> FileServer {
-    let mut server = FileServer::new(Addr([10, 0, 0, 1]));
+    let mut server = FileServer::new(VL);
     server.add_volume(VolumeId(100), b"user.a");
     assert!(server.add_file(small(), FileSpec::file(10)));
     assert!(server.add_file(big(), FileSpec::file(GIB4 + 100)));
@@ -67,7 +55,7 @@ fn fetch64(server: &mut FileServer, fid: Fid, offset: u64, length: u64) -> Answe
 fn fetch_status_returns_the_record_a_promise_and_records_the_holder() {
     let mut server = server();
     server.set_access(small(), CTX, 0x7f);
-    let answer = server.serve(ME, CTX, &Procedure::FsFetchStatus { fid: small() });
+    let answer = server.serve(ME, CTX, &status_call());
     let Answer::Result(Results::Status {
         status, promise, ..
     }) = answer
@@ -86,11 +74,7 @@ fn fetch_status_returns_the_record_a_promise_and_records_the_holder() {
     );
     assert_eq!(server.promise_holders(small()), vec![ME]);
     // Another context sees the file's default mask, not this one's.
-    let other = server.serve(
-        ME,
-        ContextId(11),
-        &Procedure::FsFetchStatus { fid: small() },
-    );
+    let other = server.serve(ME, ContextId(11), &status_call());
     assert_eq!(status_of(&other).caller_access, 0);
 }
 
@@ -296,7 +280,7 @@ fn a_busy_spell_answers_its_calls_then_ends() {
         code: VOLUME_BUSY,
         calls: 1,
     });
-    let status = Procedure::FsFetchStatus { fid: small() };
+    let status = status_call();
     assert_eq!(server.serve(ME, CTX, &status), Answer::Abort(VOLUME_BUSY));
     assert!(matches!(server.serve(ME, CTX, &status), Answer::Result(_)));
 }
@@ -304,8 +288,8 @@ fn a_busy_spell_answers_its_calls_then_ends() {
 #[test]
 fn a_peer_write_bumps_the_data_version_changes_the_bytes_and_owes_breaks() {
     let mut server = server();
-    server.serve(ME, CTX, &Procedure::FsFetchStatus { fid: small() });
-    server.serve(PEER, CTX, &Procedure::FsFetchStatus { fid: small() });
+    server.serve(ME, CTX, &status_call());
+    server.serve(PEER, CTX, &status_call());
     let before = server.content(small(), 0, 10).unwrap();
     let wrote = server.serve(
         PEER,
@@ -320,7 +304,7 @@ fn a_peer_write_bumps_the_data_version_changes_the_bytes_and_owes_breaks() {
     let after = server.content(small(), 0, 12).unwrap();
     assert_eq!(after[..8], before[..8]);
     assert_eq!(after[8..], [0xaa; 4]);
-    let status = status_of(&server.serve(ME, CTX, &Procedure::FsFetchStatus { fid: small() }));
+    let status = status_of(&server.serve(ME, CTX, &status_call()));
     assert_eq!((status.data_version, status.length), (2, 12));
     assert!(status.server_mtime > 0);
     // The writer keeps its promise; the other holder is owed a break.
@@ -341,7 +325,7 @@ fn a_write_past_the_end_of_u64_is_refused_and_changes_nothing() {
         },
     );
     assert!(matches!(answer, Answer::Abort(_)));
-    let status = status_of(&server.serve(ME, CTX, &Procedure::FsFetchStatus { fid: small() }));
+    let status = status_of(&server.serve(ME, CTX, &status_call()));
     assert_eq!((status.data_version, status.length), (1, 10));
 }
 
@@ -386,10 +370,6 @@ fn peer_write(server: &mut FileServer, fid: Fid) {
             bytes: b"new".to_vec(),
         },
     );
-}
-
-fn status_call() -> Procedure {
-    Procedure::FsFetchStatus { fid: small() }
 }
 
 #[test]

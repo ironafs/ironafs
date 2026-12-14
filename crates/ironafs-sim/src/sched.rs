@@ -35,6 +35,7 @@ use ironafs_test_support::{SeededClock, SeededRng};
 use ironafs_time::{BootInstant, Clock, Deadline, Waited};
 
 use crate::replay::Replay;
+use crate::scenario::lock;
 use crate::stream::{Stream, stream_seed};
 use crate::trace::{Decision, Entry, EventKind, How, TaskId, VERSION_LINE, is_word};
 
@@ -447,7 +448,7 @@ struct Shared {
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 }
 
