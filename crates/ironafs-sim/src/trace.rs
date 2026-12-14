@@ -28,7 +28,7 @@ mod tests;
 /// The first line of every trace: the trace format's version. A change to
 /// what a trace says, or how, moves it, and the golden fixtures are
 /// regenerated in the same commit.
-pub const VERSION_LINE: &str = "ironafs-sim trace 1";
+pub const VERSION_LINE: &str = "ironafs-sim trace 2";
 
 /// The byte limit for golden fixtures and replay input (specification,
 /// 5.6, point 11, and section 13, Q15).
@@ -80,7 +80,7 @@ impl fmt::Display for TaskId {
 /// The kinds of world event, in the enabled list's order (5.6, point 5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EventKind {
-    /// A server model's reply delivered to a waiting call.
+    /// A server model answers or drops a call.
     Delivery,
 }
 

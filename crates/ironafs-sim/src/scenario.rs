@@ -182,7 +182,11 @@ struct TimerRequest {
 }
 
 /// Records the request's arrival and sets its boot-clock deadline.
-pub(crate) fn boot_deadline(cx: &TaskCx, timeout: Duration) -> Result<Deadline, ErrorCode> {
+///
+/// # Errors
+///
+/// Returns the clock or overflow error if the deadline cannot be set.
+pub fn boot_deadline(cx: &TaskCx, timeout: Duration) -> Result<Deadline, ErrorCode> {
     let clock = cx.clock();
     let request = TimerRequest {
         arrival: clock.sample().map_err(clock_code)?,
@@ -218,7 +222,11 @@ fn waited_code(waited: Waited) -> ErrorCode {
 }
 
 /// Yields to a deadline `after` from now.
-pub(crate) fn pause(cx: &TaskCx, after: Duration) -> Result<(), ErrorCode> {
+///
+/// # Errors
+///
+/// Returns the error from [`boot_deadline`] or a wait that ended early.
+pub fn pause(cx: &TaskCx, after: Duration) -> Result<(), ErrorCode> {
     let deadline = boot_deadline(cx, after)?;
     match cx.wait(Wait {
         signal: None,
