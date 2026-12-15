@@ -184,6 +184,25 @@ controller's later aggregate run passed, including Cargo Deny.
 This pull request's CI supplies the hosted evidence for workspace tests,
 doc-tests, Clippy, OS gates and the native ABI lanes.
 
+## Whole-change read
+
+The branch merged `main` after review (`1580614e`), so step 8's read
+applies. The step 3 re-check on the merged tree found no changed
+contract: `main` had added only #381's event-encoder tests and record,
+and ADR 0005 and `sites.json` are unchanged from the base.
+
+| Item | Value |
+|---|---|
+| Seat | `glm`, `glm-5.3`, high, fresh session |
+| Target base | `d33665df22c2b2b66f1555e7fd4cb1b290e18833` |
+| PR head | `c9557ce77619f9afc592735d161f02bff274dd99` |
+| Candidate squash tree | `3ee485cd40a423e638df806cdab35806fc534d98` |
+| Files read | the full diff from the base, this record, the review index, ADR 0005, `sites.json`, and the reader, fixtures, tests and their callers |
+| Verdict | PASS, no correctness or contract defect; the merge brought no code change, and the record's pins, counts, dispositions, addendum and consistency pass agree with the code |
+
+Every later change is to this record, so the read carries forward to the
+landing candidate.
+
 ## Consistency pass
 
 The verdicts were written for `697fbc12..afe26dd2`. After the merge of
