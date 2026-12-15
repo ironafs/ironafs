@@ -191,13 +191,41 @@ criterion 2.
 ### Criterion 3, review and landing
 
 The pre-code, code, security and consistency reviews are recorded here.
-MISSING. The fresh whole-change read at the target base, PR head and
-candidate squash tree, the owner's decision, the merged pin
-recomputation and the landed CI evidence remain to be recorded.
+
+The branch merged `main` after review (`5b033506`, keeping both review
+index rows). The step 3 re-check on the merged tree found no changed
+contract: `main` had added only #381's event-encoder tests and review
+record, and the live workflow blobs still hash to the pinned values.
+
+| Whole-change read | Value |
+|---|---|
+| Seat | `deepseek`, `deepseek-flash`, max, fresh session |
+| Target base | `d33665df22c2b2b66f1555e7fd4cb1b290e18833` |
+| PR head | `5b033506196d34e06d5e3523c453222a681b92d8` |
+| Candidate squash tree | `1f29177d473de8fbd7460f13f948aeb064414257` |
+| Files read | the full diff from the base; this record; the review index; `docs/workflow.md`; ADR 0002, 0004 and 0005 passages; the #394 and #365 records; both live workflows; the workflow policy, its tests and self-test; `workflows.rs`; the `reuse_report` require, diff and tree modules; the workflow fixtures' blob ids |
+| Verdict | FAIL, one finding, fixed below |
+
+**F2, contract.** `origin:` the merge of `main`. `kind:` consistency
+between parts. The consistency pass named commit `230db750`. After the
+merge, the scoped diff from that commit to the head includes the #381
+test files, so `cargo xtask reuse-report --require` refused it as a
+stale commit. EXECUTED by the controller:
+`cargo xtask reuse-report --require d33665df 5b033506` exited 1 with
+`stale commit 230db750…: crates/ironafs-events/src/journald/tests.rs
+differs`. **Fixed** in this record: the report for `d33665df..5b033506`
+has the same seven rows, two manual paths and one removed row as
+`697fbc12..230db750`, byte for byte in status, identity and kind, so the
+verdicts carry over and the pass now names `5b033506`. The fix changes
+only this record; the substantive diff the read covered is unchanged.
+
+MISSING. The owner's decision, the merged pin recomputation and the
+landed CI evidence remain to be recorded.
 
 ## Consistency review
 
-The report for `697fbc12..230db750` has seven verdicts, two manual
+The report for `697fbc12..230db750`, and after the merge of `main` the
+report for `d33665df..5b033506`, has seven verdicts, two manual
 workflow paths and one removed row. It uses floor 40 and cap 5. The
 cap cut 57 matches for `self_test::run` and three for
 `check_admission`. The latter has the sole top score of 100, for
@@ -213,7 +241,7 @@ reports against HEAD and the merge base agreed.
 
 ## Consistency pass
 
-Commit: 230db7508b2aa604417b4b9b94f7988378e9339f
+Commit: 5b033506196d34e06d5e3523c453222a681b92d8
 
 - [extends] crates/xtask/src/workflows/policy.rs:18 - PR_BLOBS	const	647..774 | Extends the approved candidate pin list by the established roll-forward to the fresh ci.yml blobs (03a1757f, the head ci.yml blob verified with rev-parse, and 6afcdbf5), necessary because the sheet-11 dump-test comment refresh changed the bytes the policy pins exactly.
 - [extends] crates/xtask/src/workflows/policy.rs:24 - PR_BASE_BLOBS	const	890..1022 | Extends the base-snapshot pin list with the previous PR_BLOBS pair (827321e5, the base ci.yml blob verified with rev-parse, and b72503af) as approved Base/Default/Prior snapshots with the prior dump-test comment, while the diff leaves reviewed_blob's role gating untouched.
