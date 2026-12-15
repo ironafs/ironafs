@@ -141,6 +141,8 @@ item said the read had been made by another family. That is refuted: the
 lane's run log and every message of its transcript name the served model
 `glm-5.3`.
 
+The branch merged `main` again after #389 landed (`0830eeaf`), keeping both review index rows. `main` had added only #389's state-test change and record, which touch no contract this change relies on. The reuse rows for `d554e5c5..0830eeaf` are identical in status, identity and kind to those the read covered, the substantive diff is unchanged, and the read carries forward on that basis.
+
 ## Consistency pass
 
 EXECUTED `cargo xtask reuse-report d33665df..1fbebf6b`, from the merge
