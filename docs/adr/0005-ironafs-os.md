@@ -1786,8 +1786,11 @@ and its status checks.
     [V3 UAPI](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/capability.h#L31-L44).
     *Test:* Native clearance and denied or filtered calls. Miri forces
     both failures, unexpected returns, modified headers and wrong pid,
-    missing writes and residual single bits in either word, with no
-    get after a failed or drifting set. Fuzz classification is
+    and missing writes. There is no get after a failed or drifting set.
+    With V3/self, set one bit at a time in each low and high effective,
+    permitted and inheritable `u32` word. Require `Residual` for every bit
+    0–31 of every word. With V3/self and six zero words, require `Ok(())`
+    even with stale errno. Fuzz classification is
     `ironafs-os_capabilities`, `fixed_width 32`. Use the owned fixture
     and replay cases of [ADR 0010](0010-linux-role-id-and-capability-validators.md)
     with the same production predicate.
@@ -1795,8 +1798,9 @@ and its status checks.
     operand changes, or a clearance control fails.
 
 The user-namespace probe is a separate site. Candidate privilege and
-mount operations require the floor evidence in the review record before
-their own rows or sheets can be included.
+mount operations require the floor evidence in the
+[#394 amendment record](../reviews/2026-12-14-394-a6-amendment.md#holds-and-earliest-dependent-work)
+before their own rows or sheets can be included.
 
 29. **`linux-userns-probe`.**
     *Interface:* `pub fn probe_user_namespace() -> Result<UserNamespace, ProbeError>`
@@ -3147,19 +3151,24 @@ no macOS or Windows component's status: that is the owner's (below).
   These are Working changes. Point 7.3's Firm rules apply, including
   the limited supersessions already accepted for points 2, 6.5 and 6.7.
   Amendment review rounds and acceptance are MISSING.
-  - **Sweep.** Searched for `0005`, `sheet 11`, `no site on this list
-    changes an id`, `no site changes an id`, `direct id-change reset`,
-    and the former sole `code.headers` mirror wording. The mirror
-    sentences and #49's quoted C5 wording are historical. ADR 0011
-    supplies the present placement rule. Updated sheet 11 and the
-    `unix_nodump` module and kernel test comments. The no-site wording
-    in `.github/workflows/ci.yml`, `.github/workflows/ci-main.yml` and
-    the `mixed-ci.yml` fixture predates the proposed row. Those comments
-    describe the exec-only tests and the workflow checker pins all
-    three files byte-for-byte. Nextest refused edits to the comments.
-    The archived #57 review and pinned reuse fixtures `3089fa4d`
-    and `35870871` describe the earlier state and supply no setter
-    test. Direct setter-reset evidence is due at implementation.
+  - **Sweep.** At `571d16a1` and `3f21e721`, searched the entire
+    tracked repository for ADR 0005 by number and path, §1.3's old
+    mechanism list and “a caller needs policy inside a site to stay
+    sound”, §2 sheet 11's “no site on this list changes an id” and
+    split-line variants, and §5.2's “IronAFS owns the ABI correctness”
+    and “the system-call number of getrandom on each Linux”. The
+    [sweep record](../reviews/2026-12-14-394-a6-amendment.md#supersession-sweep)
+    gives the full search terms, every old-rule file read in full and
+    each disposition. It includes the historical #57 review and the
+    two frozen reuse fixtures. ADR 0011 governs the earlier mirror
+    rule. The dated #49 C5.5 quote is in [Consequences](#consequences).
+    In `.github/workflows/ci.yml:257`, `.github/workflows/ci-main.yml:248`
+    and `crates/xtask/tests/fixtures/workflows/mixed-ci.yml:214`,
+    “no site changes an id” describes an exec-only test and predates
+    proposed row 25. The workflow checker pins the exact blobs.
+    **Refresh the pinned dump-test workflow comments after #394**
+    (follow-up to be filed) covers these references. Direct setter-reset
+    evidence remains due at implementation.
   - **Actors.** The maintainer verifies acceptance and inventory before
     #282 picks up the bindings. Contributors and their agents follow
     the per-setter dump order and put no code on an approved-only

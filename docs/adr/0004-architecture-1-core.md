@@ -481,7 +481,7 @@ interface can replace one.
    permitted and inheritable capability clearance and read-back,
    and the restricted user-namespace creation probe of the
    [bindings ADR](0005-ironafs-os.md#2-the-closed-list), for the
-   private A6 launcher; the volatile wipe that zeroes key
+   private A6 supervisor and launcher; the volatile wipe that zeroes key
    material and token buffers (O28, point 2); and, on Windows,
    the query of the operating system's FIPS algorithm mode (O31,
    point 4). It needs `unsafe`, so it gets its own ADR with a closed

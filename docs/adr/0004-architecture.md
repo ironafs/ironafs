@@ -622,16 +622,22 @@ invariant.
   authority where the architecture puts them. C5 stays Working. The
   Firm dependency check and supplier evidence are in the
   [#394 amendment record](../reviews/2026-12-14-394-a6-amendment.md).
-  - **Sweep.** Searched for `C5, point 5`, `C5.5`, the old call-list
-    wording, `small operating-system bindings`, `closed list`,
-    `ironafs-os` and `0004`. Updated part 1, this status and Review,
-    and the ADR index. ADR 0005's Review preserves the dated #49
-    quote. The IPC specifications cite only their applicable excerpt.
-    The crate docs and the dependency check use the safety boundary
-    without enumerating calls. ADR 0005's Review annotates the no-ID
-    wording in the two pinned CI definitions and their mixed fixture.
-    The per-account experiment retains its own C5 dependency under
-    #305.
+  - **Sweep.** At `571d16a1` and `3f21e721`, searched the entire
+    tracked repository for ADR 0004 by number and path, `C5, point 5`,
+    `C5.5`, “holds the few calls that have no safe route”, “small
+    operating-system bindings”, and the old call list and revisit
+    wording. The
+    [sweep record](../reviews/2026-12-14-394-a6-amendment.md#supersession-sweep)
+    lists the full search terms, every file stating the old rule read
+    in full, and each hit's update or annotation. The dated #49 C5.5
+    quote is in [ADR 0005's Consequences](0005-ironafs-os.md#consequences).
+    The IPC specifications cite their applicable excerpt and the
+    per-account experiment has its own dependency under #305.
+    The linked [ADR 0005 Review](0005-ironafs-os.md#review) annotates
+    the two pinned CI definitions and their mixed fixture. Their
+    no-ID wording describes the earlier exec-only protection tests.
+    **Refresh the pinned dump-test workflow comments after #394**
+    is the follow-up to be filed.
   - **Actors.** The maintainer checks the accepted call kinds and
     dependent Firm decisions before merge. Contributors and their
     agents use the closed sites and keep the private consumer safe.
