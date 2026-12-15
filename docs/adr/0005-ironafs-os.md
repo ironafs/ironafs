@@ -3150,7 +3150,7 @@ no macOS or Windows component's status: that is the owner's (below).
   records the base, comparison, holds and per-site evidence plan.
   These are Working changes. Point 7.3's Firm rules apply, including
   the limited supersessions already accepted for points 2, 6.5 and 6.7.
-  Amendment review rounds and acceptance are MISSING.
+  The [round table](../reviews/2026-12-14-394-a6-amendment.md#amendment-review-rounds) records round 1, the fix verifications, the consistency pass, the scoped security re-check and the whole-change read. Owner acceptance and the final whole-change read are pending.
   - **Sweep.** At `571d16a1` and `3f21e721`, searched the entire
     tracked repository for ADR 0005 by number and path, §1.3's old
     mechanism list and “a caller needs policy inside a site to stay

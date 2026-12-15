@@ -644,7 +644,7 @@ invariant.
     Bots enforce the existing crate boundary and complete inventory
     without inferring permission from C5. The evidence plan and
     class S review requirements are in the amendment record.
-    Amendment review rounds and acceptance are MISSING.
+    The [round table](../reviews/2026-12-14-394-a6-amendment.md#amendment-review-rounds) records round 1, the fix verifications, the consistency pass, the scoped security re-check and the whole-change read. Owner acceptance and the final whole-change read are pending.
 
 The full record, with every finding and its disposition, is
 [docs/reviews/2026-11-20-adr-0004-review.md](../reviews/2026-11-20-adr-0004-review.md).
