@@ -6,6 +6,8 @@
 Status: accepted 2026-12-05 by the owner (#246). Class S.
 Partly supersedes [ADR 0005](0005-ironafs-os.md), point 6.5's list of
 validators that require a fuzz target, as stated in the decision below.
+[ADR 0010](0010-linux-role-id-and-capability-validators.md) proposes two
+further additions to ADR 0005's list and a prospective appendix supplement.
 
 ## Context
 
@@ -198,6 +200,11 @@ list when reviewing a site and use the Working classifications for
 the census. CI still checks the point 6.7 inventory and runs Miri
 under the existing rules. The registry and replay checks take their
 inputs from #45 and #245 and the fixture suppliers.
+
+### Status cross-reference, 2026-12-14
+
+The status and index point to [ADR 0010's prospective supplement](0010-linux-role-id-and-capability-validators.md#appendix-site-rows-for-45).
+ADR 0008's accepted decision and appendix retain their scope.
 
 ## Appendix: site rows for #45
 
