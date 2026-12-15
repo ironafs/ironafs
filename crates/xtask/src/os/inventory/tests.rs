@@ -463,6 +463,7 @@ const FENCE: &str = "fenced block in the closed-list section";
 const EARLY_FENCE: &str = "fenced block before the closed-list section";
 const LATE_FENCE: &str = "fenced block after the closed-list section";
 const RAW_ANGLE: &str = "raw HTML or unproved code span in ADR 0005";
+const LINK_REFERENCE: &str = "link reference definition syntax in ADR 0005";
 const ATX: &str = "unsupported ATX heading syntax in ADR 0005";
 const SETEXT: &str = "Setext heading syntax in ADR 0005";
 const CELL: &str = "cell syntax can change when rendered";
@@ -901,7 +902,7 @@ fn an_earlier_fence_cannot_supply_the_table() {
 
 #[track_caller]
 fn assert_forged_table_refused(prefix: &str) {
-    let block = format!("\n{prefix}<table><tr><td>forged</td></tr></table>`");
+    let block = format!("\n{prefix}{FORGED_HTML}`");
     let (adr, number) = append_row(&adr_text(), &block);
     let reasons: &[_] = if prefix.contains('\n') {
         &[RAW_ANGLE, HTML_TABLE]
@@ -955,6 +956,94 @@ fn before(adr: &str, anchor: &str, plant: &str) -> String {
 
 fn close_template(adr: &str) -> String {
     before(adr, POINT_THREE, "x </template>")
+}
+
+#[test]
+fn reference_title_cannot_hide_the_end_of_the_section() {
+    let (adr, number) = append_row(&adr_text(), super::fixtures::REFERENCE_SECTION_END);
+    assert_malformed(&adr, number + 1, &[LINK_REFERENCE]);
+}
+
+#[test]
+fn reference_title_cannot_hide_the_closed_list_heading() {
+    let adr = replace_once(
+        &adr_text(),
+        super::TABLE_SECTION,
+        super::fixtures::REFERENCE_HEADING_TITLE,
+    );
+    assert_malformed(&adr, 452, &[LINK_REFERENCE]);
+}
+
+#[test]
+fn reference_label_cannot_hide_the_closed_list_heading() {
+    let adr = replace_once(
+        &adr_text(),
+        super::TABLE_SECTION,
+        super::fixtures::REFERENCE_HEADING_LABEL,
+    );
+    assert_malformed(&adr, 454, &[LINK_REFERENCE]);
+}
+
+#[test]
+fn reference_marker_needs_a_proved_code_span() {
+    let adr = adr_text();
+    let heading = super::TABLE_SECTION;
+    let proved = before(&adr, heading, "literal `]:` and ``x ` ]: y``");
+    assert_eq!(
+        problems(&parse(&inventory_text()).unwrap(), &proved),
+        [] as [String; 0]
+    );
+    for (plant, line) in [
+        ("`]:", 452),
+        (r"\`]:`", 452),
+        ("unmatched ``\n`]:`", 453),
+        ("`a | ]:`", 452),
+    ] {
+        assert_malformed(&before(&adr, heading, plant), line, &[LINK_REFERENCE]);
+    }
+}
+
+#[test]
+fn long_quote_prefix_with_trailing_spaces_is_accepted() {
+    let line = format!("{}{}", ">".repeat(20_000), " ".repeat(20_000));
+    let adr = before(&adr_text(), super::TABLE_SECTION, &line);
+    assert_eq!(
+        problems(&parse(&inventory_text()).unwrap(), &adr),
+        [] as [String; 0]
+    );
+}
+
+#[test]
+fn long_list_prefix_without_a_separator_is_accepted() {
+    let line = format!("\n{}x", "- ".repeat(20_000));
+    let (adr, _) = append_row(&adr_text(), &line);
+    assert_eq!(
+        problems(&parse(&inventory_text()).unwrap(), &adr),
+        [] as [String; 0]
+    );
+}
+
+#[test]
+fn malformed_spdx_prologue_is_refused() {
+    let adr = adr_text();
+    let (first, rest) = adr.split_once('\n').unwrap();
+    let (second, rest) = rest.split_once('\n').unwrap();
+    let (copyright_prefix, _) = first.split_once(": ").unwrap();
+    let (license_prefix, _) = second.split_once(": ").unwrap();
+    for (copyright, license) in [
+        ("x --><template> -->", "GPL--3.0-or-later -->"),
+        (" -->", " -->"),
+        ("éditor -->", "GPL\t3.0 -->"),
+        ("x --> ", "GPL-3.0-or-later-->"),
+    ] {
+        let changed =
+            format!("{copyright_prefix}: {copyright}\n{license_prefix}: {license}\n{rest}");
+        assert_malformed_lines(&changed, [(1, RAW_ANGLE), (2, RAW_ANGLE)]);
+    }
+    assert_malformed_lines(
+        &format!("{second}\n{first}\n{rest}"),
+        [(1, RAW_ANGLE), (2, RAW_ANGLE)],
+    );
 }
 
 #[test]
@@ -1035,6 +1124,10 @@ fn unproved_spans_cannot_mask_raw_html() {
         (r"\`<template>`", 452),
         ("a | b `<template>`", 452),
         ("`a | <template>`\n---|---", 452),
+        ("WWW.example.org `<template>`", 452),
+        ("https://example.org `<template>`", 452),
+        ("user@example.org `<template>`", 452),
+        ("plain <`<template>`", 452),
     ] {
         assert_malformed(
             &before(&adr, super::TABLE_SECTION, plant),
@@ -1104,6 +1197,7 @@ fn closed_list_table_rejects_unproved_layout() {
         ("`decl(fixture_call)`", "`decl( fixture_call,  1)`", CELL),
         ("`decl(fixture_call)`", "``", CELL),
         ("`decl(fixture_call)`", "`decl(fixture_call)``other`", CELL),
+        ("`decl(fixture_call)`", "*`decl(fixture_call)`*", CELL),
         (
             "`decl(fixture_call)`",
             "`decl(fixture_call)`,  `other`",
@@ -1816,7 +1910,7 @@ fn adr_header_cells_require_the_exact_code_span_list_syntax() {
             "{cell:?}"
         );
     }
-    for cell in ["`tíme.h`", "``", "`time.h`,  `sys/types.h`"] {
+    for cell in ["`tíme.h`", "``", "`time.h`,  `sys/types.h`", "`time.h` &"] {
         let changed = with_adr_headers(&adr, "linux-clock", cell);
         assert_malformed(&changed, 601, &[CELL]);
     }

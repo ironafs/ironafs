@@ -772,6 +772,53 @@ fn rendering_cases(staged: &Pair) -> Result<Vec<Case>, Error> {
             )],
         ));
     }
+    cases.extend(reference_heading_cases(staged, heading)?);
+    Ok(cases)
+}
+
+pub(super) const REFERENCE_SECTION_END: &str =
+    "\n[x]: /u \"\n### 3. End\n\"\n\n| # | Site id |\n|---|---|\n| 9001 | `fixture-call` |";
+pub(super) const REFERENCE_HEADING_TITLE: &str = "[x]: /u \"\n### 2. The closed list\n\"";
+pub(super) const REFERENCE_HEADING_LABEL: &str = "[\n### 2. The closed list\n]: /u";
+
+fn reference_heading_cases(staged: &Pair, heading: &str) -> Result<Vec<Case>, Error> {
+    let mut cases = Vec::new();
+    let reason = "link reference definition syntax in ADR 0005";
+    let pair = Pair {
+        adr: format!("{}{REFERENCE_SECTION_END}\n", staged.adr),
+        copy: staged.copy.clone(),
+    };
+    cases.push(Case::new(
+        "reference title hiding the end of the section",
+        pair,
+        [format!(
+            "docs/adr/0005-ironafs-os.md:10: malformed table row: {reason}"
+        )],
+    ));
+    for (name, block, line) in [
+        (
+            "reference title hiding the closed-list heading",
+            REFERENCE_HEADING_TITLE,
+            4,
+        ),
+        (
+            "reference label hiding the closed-list heading",
+            REFERENCE_HEADING_LABEL,
+            6,
+        ),
+    ] {
+        let pair = Pair {
+            adr: plant(&staged.adr, heading, block, name)?,
+            copy: staged.copy.clone(),
+        };
+        cases.push(Case::new(
+            name,
+            pair,
+            [format!(
+                "docs/adr/0005-ironafs-os.md:{line}: malformed table row: {reason}"
+            )],
+        ));
+    }
     Ok(cases)
 }
 

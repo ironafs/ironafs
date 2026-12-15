@@ -678,7 +678,7 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
                 continue;
             }
         };
-        if let Some(reason) = angle_refusal(line, number, section, body, &mut prose_prefix) {
+        if let Some(reason) = inline_refusal(line, number, section, body, &mut prose_prefix) {
             found.push(problem(reason));
             continue;
         }
@@ -704,7 +704,7 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
         let candidate = !body;
         if candidate {
             if !pipe_outside_span(line) {
-                if structural_starts(line).any(table_separator) {
+                if table_separator(line) {
                     found.push(problem("table separator outside the closed-list table"));
                 }
                 continue;
@@ -823,7 +823,7 @@ fn structural_starts(line: &str) -> impl Iterator<Item = &str> {
 /// Check possible block forms before deciding whether an ATX starts a section.
 fn adr_heading(line: &str, section: Section) -> Result<Option<usize>, &'static str> {
     let reserved = TABLE_SECTION.trim_start_matches('#').trim_start();
-    for start in structural_starts(line) {
+    for start in structural_starts(line.trim_end_matches([' ', '\t'])) {
         if crate::trailers::in_fenced_code(&mut None, start) {
             return Err(match section {
                 Section::Before => "fenced block before the closed-list section",
@@ -831,10 +831,9 @@ fn adr_heading(line: &str, section: Section) -> Result<Option<usize>, &'static s
                 Section::After => "fenced block after the closed-list section",
             });
         }
-        let underline = start.trim_end_matches([' ', '\t']);
-        if matches!(underline.as_bytes().first(), Some(b'=' | b'-'))
-            && (underline.trim_start_matches('=').is_empty()
-                || underline.trim_start_matches('-').is_empty())
+        if matches!(start.as_bytes().first(), Some(b'=' | b'-'))
+            && (start.trim_start_matches('=').is_empty()
+                || start.trim_start_matches('-').is_empty())
         {
             return Err("Setext heading syntax in ADR 0005");
         }
@@ -887,13 +886,21 @@ fn heading_title(title: &str) -> Option<String> {
 
 /// A potential GFM delimiter even when it has no exposed pipe.
 fn table_separator(line: &str) -> bool {
-    line.contains('-')
-        && line
-            .bytes()
-            .all(|byte| matches!(byte, b'-' | b':' | b' ' | b'\t' | b'|'))
+    let delimiter = line
+        .rsplit(|ch: char| !matches!(ch, '-' | ':' | ' ' | '\t' | '|'))
+        .next()
+        .unwrap_or_default();
+    let Some(last_hyphen) = delimiter.rfind('-') else {
+        return false;
+    };
+    // A structural start must be in the delimiter suffix and keep a hyphen.
+    let widths = (delimiter.len() - last_hyphen)..=delimiter.len();
+    structural_starts(line).any(|start| widths.contains(&start.len()))
 }
 
-fn angle_refusal(
+const LINK_REFERENCE_SYNTAX: &str = "link reference definition syntax in ADR 0005";
+
+fn inline_refusal(
     line: &str,
     number: usize,
     section: Section,
@@ -910,15 +917,17 @@ fn angle_refusal(
     }
     if spdx_prologue(line, number) {
         *prose_prefix = false;
-        return None;
+        return line.contains("]:").then_some(LINK_REFERENCE_SYNTAX);
     }
-    let safe = if body && line.starts_with('|') {
+    if body && line.starts_with('|') {
         *prose_prefix = false;
-        literal_angles(line) || line.split('|').all(|cell| proved_angles(cell, &mut true))
+        literal_inline_refusal(line).and_then(|_| {
+            line.split('|')
+                .find_map(|cell| inline_span_refusal(cell, &mut true))
+        })
     } else {
-        proved_angles(line, prose_prefix)
-    };
-    (!safe).then_some("raw HTML or unproved code span in ADR 0005")
+        inline_span_refusal(line, prose_prefix)
+    }
 }
 
 /// Only the two positional SPDX comments can contain raw HTML.
@@ -966,11 +975,11 @@ fn bare_autolink(text: &str) -> bool {
             .any(|bytes| bytes.eq_ignore_ascii_case(b"www."))
 }
 
-/// Check angles left to right, carrying the validity of the prose prefix
-/// from the last blank. An invalid prefix leaves only literal forms.
-fn proved_angles(line: &str, prefix: &mut bool) -> bool {
+/// Check text left to right and carry the validity of the prose prefix
+/// from the last blank. Only proved code spans can protect HTML or `]:`.
+fn inline_span_refusal(line: &str, prefix: &mut bool) -> Option<&'static str> {
     if !*prefix {
-        return literal_angles(line);
+        return literal_inline_refusal(line);
     }
     // Cache each run's nearest equal-length closer in one right-to-left pass.
     let mut runs = Vec::new();
@@ -987,7 +996,7 @@ fn proved_angles(line: &str, prefix: &mut bool) -> bool {
     let mut cursor = 0;
     while let Some((open, end, close)) = runs.pop() {
         let Some(plain) = line.get(cursor..open) else {
-            return false;
+            return literal_inline_refusal(line);
         };
         let paired =
             close.and_then(|(closing, stop)| line.get(end..closing).map(|span| (span, stop)));
@@ -1002,14 +1011,20 @@ fn proved_angles(line: &str, prefix: &mut bool) -> bool {
             }
         } else {
             *prefix = false;
-            return line.get(cursor..).is_some_and(literal_angles);
+            return literal_inline_refusal(line.get(cursor..).unwrap_or(line));
         }
     }
-    let Some(tail) = line.get(cursor..) else {
-        return false;
-    };
+    let tail = line.get(cursor..).unwrap_or(line);
     *prefix = certified_plain(tail);
-    literal_angles(tail)
+    literal_inline_refusal(tail)
+}
+
+fn literal_inline_refusal(text: &str) -> Option<&'static str> {
+    if text.contains("]:") {
+        Some(LINK_REFERENCE_SYNTAX)
+    } else {
+        (!literal_angles(text)).then_some("raw HTML or unproved code span in ADR 0005")
+    }
 }
 
 fn certified_plain(text: &str) -> bool {
