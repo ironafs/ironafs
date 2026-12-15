@@ -500,7 +500,7 @@ pub(super) fn run(dir: &Path, failures: &mut Vec<String>) -> Result<BTreeSet<Str
         &new,
         &[(
             "substituted origin",
-            &mixed.replace("0..15", "0..14"),
+            &mixed.replace("\tfn\t0..15\n", "\tfn\t0..14\n"),
             "missing base site crates/alpha/src/lib.rs:1 - same\tfn\t0..15",
         )],
     )?;
