@@ -253,8 +253,10 @@ jobs:
       - name: Run the tests that need root, each named
         # The dumpable attribute after an exec under another uid (an
         # ordinary exec: 1) and after a set-id exec, and a peer under
-        # another uid, through nextest's target runner. The direct id-change
-        # reset is not observed: no site changes an id. The set-id case's
+        # another uid, through nextest's target runner. The dump tests cover
+        # exec resets. ADR 0005, sheet 11, requires the dump controls after
+        # each attempted ID setter. Direct evidence for setter resets is
+        # due separately. The set-id case's
         # helper is started under the test id (the id change happens
         # there), takes the controls and checks 0, then execs a set-user-id
         # copy with no id change of its own. fs.suid_dumpable is set to 2 on
