@@ -645,90 +645,87 @@ fn no_table() -> String {
     format!("{ADR} has no table under \"{TABLE_SECTION}\"")
 }
 
-/// Read the closed list in order, keeping escaped bars as written.
+/// Read the closed list in order, requiring its source and display to agree.
 ///
 /// # Errors
 ///
-/// Requires exactly one canonical section heading. Returns one finding
-/// per malformed line, in source order, or a missing table error if the
-/// heading is absent. No caller can mistake a partial table for the list.
+/// Requires exactly one canonical section heading. Returns findings in
+/// source order, or a missing table error if the heading is absent. No
+/// caller can mistake a partial table for the list.
 pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
     const OUTSIDE: &str = "pipe outside the closed-list table";
-    let mut rows = Vec::new();
-    let mut identities = Identities::default();
-    let mut found = Vec::new();
-    let mut saw_section = false;
-    let mut inside = false;
-    let mut saw_pipe = false;
-    let mut body = false;
     // `lines` already handles LF and CRLF. A remaining CR also ends a line.
     let physical = text.lines().flat_map(|line| line.split('\r'));
     let mut lines = (1_usize..).zip(physical).peekable();
+    reject_controls(lines.clone())?;
+    let mut rows = Vec::new();
+    let mut identities = Identities::default();
+    let mut found = Vec::new();
+    let mut section = Section::Before;
+    let mut saw_pipe = false;
+    let mut body = false;
+    let mut blank = false;
+    let mut prose_prefix = true;
     while let Some((number, line)) = lines.next() {
-        let problem = |reason: &str| format!("{ADR}:{number}: malformed table row: {reason}");
-        if line == TABLE_SECTION {
-            if saw_section {
-                found.push(problem("duplicate closed-list heading"));
+        let problem = |reason: &str| malformed_row(number, reason);
+        let after_blank = blank;
+        blank = line.trim_matches([' ', '\t']).is_empty();
+        let heading = match adr_heading(line, section) {
+            Ok(heading) => heading,
+            Err(reason) => {
+                found.push(problem(reason));
+                prose_prefix = false;
+                continue;
             }
-            saw_section = true;
-            inside = true;
-            body = false;
-            continue;
-        }
-        if crate::reuse_report::atx_heading(line)
-            .is_some_and(|(_, title)| TABLE_SECTION.strip_prefix("### ") == Some(title))
-        {
-            found.push(problem("non-canonical closed-list heading"));
-            continue;
-        }
-        // A block opened before the heading could hide the entire list.
-        if (!saw_section || inside)
-            && let Some(reason) = block_refusal(line, inside)
-        {
+        };
+        if let Some(reason) = angle_refusal(line, number, section, body, &mut prose_prefix) {
             found.push(problem(reason));
             continue;
         }
-        if !inside {
-            continue;
-        }
-        if line.trim_start_matches([' ', '\t']).is_empty() {
+        if line == TABLE_SECTION {
+            if section == Section::Before {
+                section = Section::Inside;
+            } else {
+                found.push(problem("duplicate closed-list heading"));
+            }
             body = false;
             continue;
         }
-        // Check the boundary line itself too: `# | Site id` cannot hide
-        // an exposed pipe by looking like a heading.
-        if line.starts_with("# ") || line.starts_with("## ") || line.starts_with("### ") {
-            inside = false;
-            body = false;
-        } else if line.starts_with("#### ")
-            || line.starts_with("##### ")
-            || line.starts_with("###### ")
-        {
-            body = false;
+        if section != Section::Inside {
+            continue;
         }
-        if html_table_tag(line) {
-            found.push(problem("HTML table tag in the closed-list section"));
+        if blank || heading.is_some() {
+            body = false;
+            if heading.is_some_and(|level| level <= 3) {
+                section = Section::After;
+            }
             continue;
         }
         let candidate = !body;
         if candidate {
             if !pipe_outside_span(line) {
+                if structural_starts(line).any(table_separator) {
+                    found.push(problem("table separator outside the closed-list table"));
+                }
                 continue;
             }
-            // There is only one candidate, even across repeated section
-            // headings. A blank or heading can end the body but never
-            // restore the opportunity to open it.
+            // Only the first exposed pipe has a chance to open the table.
             let first = !saw_pipe;
             saw_pipe = true;
             if !first || !line.starts_with('|') {
                 found.push(problem(OUTSIDE));
                 continue;
             }
-            if let Some((_, next)) = lines.peek()
+            if let Some(&(next_number, next)) = lines.peek()
                 && next.starts_with('|')
             {
                 body = true;
                 if table_heading(line) && split_cells(next) == ["---"; 8] {
+                    found.extend(table_start_findings(
+                        (number, line),
+                        (next_number, next),
+                        after_blank,
+                    ));
                     lines.next();
                     continue;
                 }
@@ -752,7 +749,7 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
             Err(reason) => found.push(problem(&reason)),
         }
     }
-    if !saw_section && found.is_empty() {
+    if section == Section::Before && found.is_empty() {
         return Err(vec![no_table()]);
     }
     if found.is_empty() {
@@ -762,26 +759,261 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
     }
 }
 
-fn block_refusal(line: &str, inside: bool) -> Option<&'static str> {
-    // Refuse each opener independently, even after an earlier refusal.
-    if crate::trailers::in_fenced_code(&mut None, line) {
-        return Some(if inside {
-            "fenced block in the closed-list section"
+/// Find control-byte refusals before interpreting any document structure.
+fn reject_controls<'a>(lines: impl Iterator<Item = (usize, &'a str)>) -> Result<(), Vec<String>> {
+    let found: Vec<_> = lines
+        .filter(|&(number, line)| {
+            line.contains('\0') || (number == 1 && line.starts_with('\u{feff}'))
+        })
+        .map(|(number, _)| malformed_row(number, "unsupported control in ADR 0005"))
+        .collect();
+    if found.is_empty() { Ok(()) } else { Err(found) }
+}
+
+/// An otherwise canonical pair still needs a blank and ASCII-space padding.
+fn table_start_findings(
+    (number, header): (usize, &str),
+    (next_number, separator): (usize, &str),
+    after_blank: bool,
+) -> impl Iterator<Item = String> {
+    let header_reason = if cell_whitespace(header) {
+        Some(CELL_WHITESPACE)
+    } else {
+        (!after_blank).then_some("closed-list table header must follow a blank line")
+    };
+    [
+        header_reason.map(|reason| malformed_row(number, reason)),
+        cell_whitespace(separator).then(|| malformed_row(next_number, CELL_WHITESPACE)),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+fn malformed_row(number: usize, reason: &str) -> String {
+    format!("{ADR}:{number}: malformed table row: {reason}")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Before,
+    Inside,
+    After,
+}
+
+/// Possible Markdown block starts at the margin and inside containers.
+fn structural_starts(line: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(line), |start| {
+        let unindented = start.trim_start_matches([' ', '\t']);
+        if unindented.len() < start.len() {
+            return Some(unindented);
+        }
+        if let Some(rest) = start.strip_prefix('>') {
+            return Some(rest);
+        }
+        let digits_removed = start.trim_start_matches(|ch: char| ch.is_ascii_digit());
+        let rest = if digits_removed.len() < start.len() {
+            digits_removed.strip_prefix(['.', ')'])?
         } else {
-            "fenced block before the closed-list section"
-        });
+            start.strip_prefix(['-', '+', '*'])?
+        };
+        (rest.is_empty() || rest.starts_with([' ', '\t'])).then_some(rest)
+    })
+}
+
+/// Check possible block forms before deciding whether an ATX starts a section.
+fn adr_heading(line: &str, section: Section) -> Result<Option<usize>, &'static str> {
+    let reserved = TABLE_SECTION.trim_start_matches('#').trim_start();
+    for start in structural_starts(line) {
+        if crate::trailers::in_fenced_code(&mut None, start) {
+            return Err(match section {
+                Section::Before => "fenced block before the closed-list section",
+                Section::Inside => "fenced block in the closed-list section",
+                Section::After => "fenced block after the closed-list section",
+            });
+        }
+        let underline = start.trim_end_matches([' ', '\t']);
+        if matches!(underline.as_bytes().first(), Some(b'=' | b'-'))
+            && (underline.trim_start_matches('=').is_empty()
+                || underline.trim_start_matches('-').is_empty())
+        {
+            return Err("Setext heading syntax in ADR 0005");
+        }
+        if let Some((level, title)) = crate::reuse_report::atx_heading(start) {
+            let visible = heading_title(title);
+            let has_reserved_title = title == reserved
+                || visible.as_ref().is_some_and(|text| {
+                    text.split_ascii_whitespace()
+                        .eq(reserved.split_ascii_whitespace())
+                });
+            if has_reserved_title && line != TABLE_SECTION {
+                return Err("non-canonical closed-list heading");
+            }
+            let source_title = line.trim_start_matches('#').strip_prefix(' ');
+            if !line.starts_with('#') || source_title != Some(title) || visible.is_none() {
+                return Err("unsupported ATX heading syntax in ADR 0005");
+            }
+            return Ok(Some(level));
+        }
     }
-    let start = line.trim_start_matches(' ');
-    if line.len().abs_diff(start.len()) <= 3
-        && start.starts_with('<')
-        && !start
-            .strip_prefix("<!--")
-            .and_then(|comment| comment.split_once("-->"))
-            .is_some_and(|(_, rest)| rest.trim_start_matches(' ').is_empty())
-    {
-        return Some("HTML block in ADR 0005 before the end of the closed list");
+    Ok(None)
+}
+
+/// Decode the restricted ATX title grammar for the reserved-title check.
+fn heading_title(title: &str) -> Option<String> {
+    if title.is_empty() || title.contains("``") {
+        return None;
     }
-    None
+    let mut visible = String::new();
+    let mut code = false;
+    for part in title.split('`') {
+        let valid = if code {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        } else {
+            part.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b',' | b':' | b'.' | b'-')
+            })
+        };
+        if !valid {
+            return None;
+        }
+        visible.push_str(part);
+        code = !code;
+    }
+    code.then_some(visible)
+}
+
+/// A potential GFM delimiter even when it has no exposed pipe.
+fn table_separator(line: &str) -> bool {
+    line.contains('-')
+        && line
+            .bytes()
+            .all(|byte| matches!(byte, b'-' | b':' | b' ' | b'\t' | b'|'))
+}
+
+fn angle_refusal(
+    line: &str,
+    number: usize,
+    section: Section,
+    body: bool,
+    prose_prefix: &mut bool,
+) -> Option<&'static str> {
+    if line.trim_matches([' ', '\t']).is_empty() {
+        *prose_prefix = true;
+        return None;
+    }
+    if section == Section::Inside && html_table_tag(line) {
+        *prose_prefix = false;
+        return Some("HTML table tag in the closed-list section");
+    }
+    if spdx_prologue(line, number) {
+        *prose_prefix = false;
+        return None;
+    }
+    let safe = if body && line.starts_with('|') {
+        *prose_prefix = false;
+        literal_angles(line) || line.split('|').all(|cell| proved_angles(cell, &mut true))
+    } else {
+        proved_angles(line, prose_prefix)
+    };
+    (!safe).then_some("raw HTML or unproved code span in ADR 0005")
+}
+
+/// Only the two positional SPDX comments can contain raw HTML.
+fn spdx_prologue(line: &str, number: usize) -> bool {
+    let marker = match number {
+        1 => "FileCopyrightText: ",
+        2 => "License-Identifier: ",
+        _ => return false,
+    };
+    line.strip_prefix("<!-- SPDX-")
+        .and_then(|rest| rest.strip_prefix(marker))
+        .and_then(|rest| rest.strip_suffix(" -->"))
+        .is_some_and(|payload| {
+            !payload.is_empty() && printable_ascii(payload) && !payload.contains("--")
+        })
+}
+
+fn printable_ascii(text: &str) -> bool {
+    text.bytes().all(|byte| matches!(byte, b' '..=b'~'))
+}
+
+/// Recognise comparisons and complete literal header names without inline context.
+fn literal_angles(mut text: &str) -> bool {
+    while let Some((_, tail)) = text.split_once('<') {
+        if !tail.is_empty() && !tail.starts_with([' ', '\t', '=']) {
+            let header = tail
+                .find(['<', '>'])
+                .and_then(|end| tail.split_at_checked(end))
+                .is_some_and(|(name, end)| end.starts_with('>') && valid_header_name(name));
+            if !header {
+                return false;
+            }
+        }
+        text = tail;
+    }
+    true
+}
+
+fn bare_autolink(text: &str) -> bool {
+    text.contains('@')
+        || text.contains("://")
+        || text
+            .as_bytes()
+            .windows(4)
+            .any(|bytes| bytes.eq_ignore_ascii_case(b"www."))
+}
+
+/// Check angles left to right, carrying the validity of the prose prefix
+/// from the last blank. An invalid prefix leaves only literal forms.
+fn proved_angles(line: &str, prefix: &mut bool) -> bool {
+    if !*prefix {
+        return literal_angles(line);
+    }
+    // Cache each run's nearest equal-length closer in one right-to-left pass.
+    let mut runs = Vec::new();
+    let mut next = BTreeMap::new();
+    let mut head = line;
+    while let Some((before, _)) = head.rsplit_once('`') {
+        head = before.trim_end_matches('`');
+        let open = head.len();
+        let end = before.len() + 1;
+        let close = next.insert(end - open, (open, end));
+        runs.push((open, end, close));
+    }
+
+    let mut cursor = 0;
+    while let Some((open, end, close)) = runs.pop() {
+        let Some(plain) = line.get(cursor..open) else {
+            return false;
+        };
+        let paired =
+            close.and_then(|(closing, stop)| line.get(end..closing).map(|span| (span, stop)));
+        if let Some((span, stop)) = paired
+            && certified_plain(plain)
+            && !plain.ends_with('<')
+            && !span.contains('|')
+        {
+            cursor = stop;
+            while runs.last().is_some_and(|&(start, _, _)| start < stop) {
+                runs.pop();
+            }
+        } else {
+            *prefix = false;
+            return line.get(cursor..).is_some_and(literal_angles);
+        }
+    }
+    let Some(tail) = line.get(cursor..) else {
+        return false;
+    };
+    *prefix = certified_plain(tail);
+    literal_angles(tail)
+}
+
+fn certified_plain(text: &str) -> bool {
+    !text.contains(['[', ']', '\\', '|']) && !bare_autolink(text) && literal_angles(text)
 }
 
 /// Check the raw line. HTML and autolinks can consume backticks that
@@ -846,6 +1078,7 @@ fn adr_row(line: &str) -> Result<AdrRow, String> {
     if strip_closing_pipe(rest).is_none() {
         return Err("missing closing pipe".to_owned());
     }
+    let unsupported_whitespace = cell_whitespace(line);
     let [
         number,
         id,
@@ -881,12 +1114,72 @@ fn adr_row(line: &str) -> Result<AdrRow, String> {
     if id.trim().is_empty() {
         return Err("empty site id between backticks".to_owned());
     }
+    if line
+        .match_indices('|')
+        .any(|(at, _)| line.get(..at).is_some_and(ends_with_escape))
+    {
+        return Err("escaped pipe in the closed-list table".to_owned());
+    }
+    if unsupported_whitespace {
+        return Err(CELL_WHITESPACE.to_owned());
+    }
+    let columns = [targets, foreign, linked, declared, blocks];
+    if !id
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        || !columns
+            .iter()
+            .chain([&headers])
+            .all(|cell| stable_cell(cell))
+    {
+        return Err("cell syntax can change when rendered".to_owned());
+    }
     Ok(AdrRow {
         number,
         id: id.to_owned(),
-        columns: [targets, foreign, linked, declared, blocks],
+        columns,
         headers: parse_headers_cell(&headers),
     })
+}
+
+const CELL_WHITESPACE: &str = "unsupported cell whitespace in the closed-list table";
+
+/// Check the source bytes, since the splitter trims each field.
+fn cell_whitespace(line: &str) -> bool {
+    line.chars()
+        .any(|ch| ch.is_control() || (ch.is_whitespace() && ch != ' '))
+}
+
+/// Single-backtick spans and their separators must retain their text in HTML.
+fn stable_cell(cell: &str) -> bool {
+    let stable_plain = |plain: &str| {
+        plain.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b' ' | b',' | b'.' | b'/' | b':' | b'(' | b')' | b'-')
+        }) && !plain.contains("  ")
+            && !bare_autolink(plain)
+    };
+    let mut parts = cell.split('`').peekable();
+    if !parts.next().is_some_and(stable_plain) {
+        return false;
+    }
+    while let Some(code) = parts.next() {
+        if code.is_empty()
+            || !printable_ascii(code)
+            || code.starts_with(' ')
+            || code.ends_with(' ')
+            || code.contains("  ")
+        {
+            return false;
+        }
+        let Some(plain) = parts.next() else {
+            return false;
+        };
+        if !stable_plain(plain) || (plain.is_empty() && parts.peek().is_some()) {
+            return false;
+        }
+    }
+    true
 }
 
 fn parse_headers_cell(cell: &str) -> Result<Vec<String>, String> {
@@ -909,19 +1202,7 @@ fn parse_headers_cell(cell: &str) -> Result<Vec<String>, String> {
 fn validate_headers(headers: &[String]) -> Result<(), String> {
     let mut seen = BTreeSet::new();
     for header in headers {
-        let valid = std::path::Path::new(header)
-            .extension()
-            .is_some_and(|ext| ext == "h")
-            && header.split('/').all(|component| {
-                let mut bytes = component.bytes();
-                bytes
-                    .next()
-                    .is_some_and(|first| first.is_ascii_alphanumeric() || first == b'_')
-                    && bytes.all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-')
-                    })
-            });
-        if !valid {
+        if !valid_header_name(header) {
             return Err(format!("invalid header name {header:?}"));
         }
         if !seen.insert(header) {
@@ -929,6 +1210,20 @@ fn validate_headers(headers: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn valid_header_name(header: &str) -> bool {
+    std::path::Path::new(header)
+        .extension()
+        .is_some_and(|ext| ext == "h")
+        && header.split('/').all(|component| {
+            let mut bytes = component.bytes();
+            bytes
+                .next()
+                .is_some_and(|first| first.is_ascii_alphanumeric() || first == b'_')
+                && bytes
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+        })
 }
 
 /// An odd run of backslashes escapes the final pipe into the last cell.
