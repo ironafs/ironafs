@@ -1035,6 +1035,7 @@ fn malformed_spdx_prologue_is_refused() {
         (" -->", " -->"),
         ("éditor -->", "GPL\t3.0 -->"),
         ("x --> ", "GPL-3.0-or-later-->"),
+        ("x", "GPL-3.0-or-later ->"),
     ] {
         let changed =
             format!("{copyright_prefix}: {copyright}\n{license_prefix}: {license}\n{rest}");
