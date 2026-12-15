@@ -26,6 +26,8 @@ Partly superseded by
 [ADR 0011](0011-linux-abi-headers-before-implementation.md) (accepted 2026-12-14,
 #401), limited to the Linux ABI header mirror in points 2 and 6.7.
 Amended 2026-12-15 (#394): points 1.3, 2 and 5.2.
+Proposed amendment (#343) for point 2, sheets 1 and 24, pending Class S
+review and owner acceptance.
 
 ## Context
 
@@ -667,6 +669,29 @@ header here. The cell does not replace any platform proof.
    nanosecond field outside 0 to 999 999 999 is an error. Conversion uses
    checked arithmetic (rule 2; C38, point 1). What a failed read means is
    C37, point 5's.
+
+   *Source predicate — `clock_private_site`.* The sole matched `clock_gettime`
+   call is in a private function reached in production only through the safe
+   `read_clock` wrapper. Its clock id is selected from the wrapper's
+   `OsClock` input, with `Boot` selecting `CLOCK_BOOTTIME` and `Awake`
+   selecting `CLOCK_MONOTONIC`. Its output operand is an exclusive raw borrow
+   of a distinct local `timespec` with both fields initialized to zero,
+   without any other use, write, alias or escape through the call. The first
+   statement after the call tests that call's status for inequality with zero.
+   On that branch it immediately returns the error from
+   `std::io::Error::last_os_error` on the same thread, before reading either
+   field and without any intervening operation. The successful result carries
+   the fields in `(tv_sec, tv_nsec)` order. `read_clock` passes the same clock
+   and the result of that read to the shared `crate::clock::nanos`, dropping
+   only the returned clock id on success and forwarding a read error unchanged.
+   The conversion refuses negative seconds, nanoseconds outside
+   `0..1_000_000_000` and overflow, and computes the result by checked
+   multiplication of seconds by `1_000_000_000` followed by checked addition
+   of nanoseconds. The wrapper returns that conversion's result unchanged.
+
+   *Revisit if:* the clock wrapper changes its source shape or output
+   representation.
+
    *Test:* both clocks advance and never go back across reads; the stand-in
    returns each invalid `timespec` and a failure.
    Fuzz classification is `ironafs-os_clock`.
@@ -1635,6 +1660,20 @@ header here. The cell does not replace any platform proof.
     slice's own iterator bounds the loop, so no pointer arithmetic is
     written; a `u8` has no invalid value and no drop. No foreign code is
     involved, so there is no stand-in: Miri checks the site itself.
+
+    *Source predicate — `wipe_exclusive_slice_and_order`.* The safe `wipe`
+    function takes one `&mut [u8]` and iterates that entire slice once with
+    its mutable iterator. The sole loop action passes each yielded
+    `&mut u8` straight to the private one-byte helper. Its only production
+    use in the target's compiled crate is that direct call. The helper forms
+    the write pointer from that same reference and performs the matched volatile
+    write of `0_u8` once, with no intervening use, alias, pointer arithmetic
+    or escape. The loop has no early exit. The sole compiler fence is
+    `compiler_fence(SeqCst)` after the loop on the path to return, including
+    for an empty slice. The volatile write provides the overwrite guarantee.
+
+    *Revisit if:* the slice traversal, helper or fence placement changes.
+
     *Limits* (rule 8, written at the site): it wipes the addressed buffer
     only. Copies made by moves, spills to the stack and values in
     registers are not covered; the callers keep key material in one
@@ -3138,6 +3177,40 @@ no macOS or Windows component's status: that is the owner's (below).
 
 
 ## Review
+
+- **Proposed amendment (#343), point 2, sheets 1 and 24.** Under point
+  7.2, the sheets specify the source predicates already named in rows 1
+  and 24. The evidence is the existing operation and operand clauses and
+  the source in `crates/ironafs-os/src/linux_clock.rs`, `clock.rs` and
+  `mem_wipe.rs` at `ddb4a964`. The clock source forwards the selected
+  clock's checked read through `nanos`; the wipe source writes each byte
+  through the private helper and fences after the loop. Class S review
+  rounds and owner acceptance are pending.
+  - **Sweep.** At `ddb4a964`, searched the tracked tree for ADR 0005 by
+    number and path, both `source_proof` names, the two site names, and
+    the clock's `clock_gettime`, `timespec`, status and conversion terms
+    and the wipe's volatile write, slice traversal and fence terms.
+    Point 2's table and `crates/ironafs-os/sites.json` name both clauses.
+    The checker grammar, binding, gap list and fixtures under
+    `crates/xtask/src/os/` recognise the names and retain the pinned
+    gaps. ADR 0004 covers clock semantics and wipe callers. ADR 0008
+    covers validator tests, ADR 0011 preserves release evidence, and
+    `docs/specs/local-ipc-windows.md` names the wipe after I/O completes.
+    The #180 and #348 review records describe the grammar and the
+    remaining proof gaps. The sheets supply the predicate definitions.
+    No conflicting rule or duplicate predicate definition needs an update.
+  - **Sheet 1.** The maintainer's session includes the clock predicate
+    in the strongest-row Class S review before recording the owner's
+    decision. Contributors and their agents use it for the Linux clock
+    checker. Bots compare the row on Linux and retain its source-rule
+    gap until the checker proves it. The native tests and ABI checks
+    still apply.
+  - **Sheet 24.** The maintainer's session includes the wipe predicate
+    in the same Class S review before recording the owner's decision.
+    Contributors and their agents use it for the wipe checker on all
+    listed targets. Bots retain the row's source-rule gap until the
+    checker proves it. Miri and the release-assembly shipping gate
+    still apply.
 
 - **Proposed amendment, 2026-12-14 (#394): 1.3, 2 and 5.2.** Adds the
   Linux role ID transition, capability clearance and user-namespace
