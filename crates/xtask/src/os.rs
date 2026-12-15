@@ -1360,18 +1360,16 @@ pub(crate) fn read_inventory(
         fs::read_to_string(&sites_path).map_err(Error::path_io("read site list", &sites_path))?;
     let adr_path = root.join(inventory::ADR);
     let adr = fs::read_to_string(&adr_path).map_err(Error::path_io("read ADR", &adr_path))?;
+    let violations = |problems: Vec<_>| problems.into_iter().map(Violation::Inventory).collect();
     let inventory = match inventory::parse(&sites) {
         Ok(inventory) => inventory,
-        Err(problem) => return Ok(Err(vec![Violation::Inventory(problem)])),
+        Err(problems) => return Ok(Err(violations(problems))),
     };
     let problems = inventory::problems(&inventory, &adr);
     if problems.is_empty() {
         Ok(Ok(inventory))
     } else {
-        Ok(Err(problems
-            .into_iter()
-            .map(Violation::Inventory)
-            .collect()))
+        Ok(Err(violations(problems)))
     }
 }
 

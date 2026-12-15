@@ -86,7 +86,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use crate::metadata::{self, Workspace};
-use crate::os::inventory::{Code, Row, withheld_on_musl};
+use crate::os::inventory::{Code, Inventory, Row, withheld_on_musl};
 use crate::os::scan::CORE;
 use crate::os::{self, Built};
 use crate::rust_source::{self, Token, TokenKind, ident, matching, punct};
@@ -1799,40 +1799,37 @@ fn row_identifiers(
 /// to prove; `cargo xtask check` then skips it, and a CI lane that runs it
 /// fails.
 ///
-/// # Errors
-///
-/// Returns an error if the copy cannot be read, or its problems.
-pub(crate) fn rows_to_prove(workspace: &Workspace, target: &str) -> Result<Vec<String>, Error> {
-    let crate_dir = os::crate_dir(workspace)?;
-    let inventory = match os::read_inventory(&workspace.root, &crate_dir)? {
-        Ok(inventory) => inventory,
-        Err(problems) => {
-            return Err(Error::rules(CHECK, &problems));
-        }
-    };
-    Ok(inventory
+fn rows_to_prove<'a>(inventory: &'a Inventory, target: &str) -> Vec<&'a str> {
+    inventory
         .rows
         .iter()
         .filter(|row| {
             row.implemented_on(target)
-                && row
-                    .code
-                    .as_ref()
-                    .is_some_and(|code| !code.extern_blocks.is_empty())
+                && row.code.as_ref().is_some_and(|code| {
+                    code.extern_blocks
+                        .iter()
+                        .any(|block| !block.items.is_empty())
+                })
         })
-        .map(|row| row.id.clone())
-        .collect())
+        .map(|row| row.id.as_str())
+        .collect()
+}
+
+fn read_inventory(workspace: &Workspace, crate_dir: &Path) -> Result<Inventory, Error> {
+    os::read_inventory(&workspace.root, crate_dir)?
+        .map_err(|problems| Error::rules(CHECK, &problems))
 }
 
 /// Whether this host has anything for `check-abi` to prove.
 ///
 /// # Errors
 ///
-/// As `rows_to_prove`, and if the host's triple cannot be read.
+/// Returns an error if the inventory is invalid or the host's triple cannot be read.
 pub(crate) fn applies_here() -> Result<(bool, String), Error> {
     let workspace = metadata::load(None, &[])?;
     let host = host_target()?;
-    let rows = rows_to_prove(&workspace, &host)?;
+    let inventory = read_inventory(&workspace, &os::crate_dir(&workspace)?)?;
+    let rows = rows_to_prove(&inventory, &host);
     Ok((!rows.is_empty(), host))
 }
 
@@ -1887,16 +1884,13 @@ fn check_target(
             "{target} is not a target of ADR 0005, point 5.3: run this check on one that is"
         )]));
     }
-    let to_prove = rows_to_prove(workspace, target)?;
+    let inventory = read_inventory(workspace, &crate_dir)?;
+    let to_prove = rows_to_prove(&inventory, target);
     if to_prove.is_empty() {
         return Err(fail(vec![format!(
             "no row with a foreign item is implemented on {target}, so this run proves nothing"
         )]));
     }
-    let inventory = match os::read_inventory(&workspace.root, &crate_dir)? {
-        Ok(inventory) => inventory,
-        Err(problems) => return Err(Error::rules(CHECK, &problems)),
-    };
     let build_dir = workspace.target_dir.join(BUILD_DIR);
     let read = match os::files_for(None, workspace, &crate_dir, &build_dir, target)? {
         Built::Files(files) => files,
@@ -1918,7 +1912,7 @@ fn check_target(
     for row in &inventory.rows {
         let proof = if musl && withheld_on_musl(row) {
             prove_withheld(row, target, dir)?
-        } else if to_prove.contains(&row.id) {
+        } else if to_prove.contains(&row.id.as_str()) {
             prove_row(row, &crate_dir, &read, target, mode, dir)?
         } else {
             continue;

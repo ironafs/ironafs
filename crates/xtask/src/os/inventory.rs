@@ -11,12 +11,12 @@
 //! exactly the row's targets, and withheld and pending rows stay
 //! approved-only. `check-os` binds the compiled code to the clauses
 //! (`binding`). Each row has a status per
-//! target, *approved* or *implemented*; an implemented row also records the
-//! code it holds: its module, the Linux ABI headers checked against its ADR row,
+//! target, *approved* or *implemented*. ADR 0011 places the Linux ABI header
+//! mirror in `approved_headers` before implementation and in `code.headers`
+//! once any target is implemented. An implemented row records its module,
 //! its extern blocks with their functions and `#[link]`, its `unsafe`
 //! blocks, each with its kind and one operation, and its count of `unsafe
 //! impl`s. `check-os` holds the code to exactly that.
-//! TODO(#402): Update the header mirror check for ADR 0011.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -26,6 +26,9 @@ use super::scan::ExternItem;
 use super::{ALLOWLIST, MUSL_GNU};
 use crate::Error;
 use crate::json::{self, Value};
+
+pub(crate) mod fixtures;
+mod members;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -125,8 +128,7 @@ pub(crate) struct Code {
     /// The module under `src/` that holds every site of the row: the file
     /// `<module>.rs` and the files under `<module>/`.
     pub(crate) module: String,
-    /// The mirror of the row's ordered Linux ABI headers cell.
-    /// TODO(#402): Update this mirror rule for ADR 0011.
+    /// The row's ordered Linux ABI headers once any target is implemented.
     pub(crate) headers: Vec<String>,
     /// The feature macros the ABI check defines before the headers.
     pub(crate) defines: Vec<String>,
@@ -184,10 +186,19 @@ pub(crate) struct Row {
     /// table's clauses, as written there (`contract`).
     pub(crate) columns: [String; 5],
     pub(crate) status: BTreeMap<String, Status>,
+    /// The staged Linux ABI headers for a wholly approved row with a nonempty list.
+    pub(crate) approved_headers: Option<Vec<String>>,
     pub(crate) code: Option<Code>,
 }
 
 impl Row {
+    /// Whether any target is implemented.
+    pub(crate) fn implemented(&self) -> bool {
+        self.status
+            .values()
+            .any(|status| *status == Status::Implemented)
+    }
+
     /// Whether the row is implemented on `target`.
     pub(crate) fn implemented_on(&self, target: &str) -> bool {
         self.status.get(target) == Some(&Status::Implemented)
@@ -214,20 +225,50 @@ pub(crate) struct AdrRow {
 /// # Errors
 ///
 /// Returns what is missing or malformed, naming the row.
-pub(crate) fn parse(text: &str) -> Result<Inventory, String> {
-    let document = json::parse(text).map_err(|error| format!("sites.json is not JSON: {error}"))?;
+pub(crate) fn parse(text: &str) -> Result<Inventory, Vec<String>> {
+    let document =
+        json::parse(text).map_err(|error| vec![format!("sites.json is not JSON: {error}")])?;
+    let found = members::problems(&document);
+    if !found.is_empty() {
+        return Err(found);
+    }
     let rows = document
         .get("rows")
         .and_then(Value::as_array)
-        .ok_or("sites.json has no `rows` array")?;
+        .ok_or_else(|| vec!["sites.json has no `rows` array".to_owned()])?;
     let rows = rows
         .iter()
         .enumerate()
-        .map(|(index, row)| {
-            parse_row(row).map_err(|error| format!("sites.json row {}: {error}", index + 1))
-        })
+        .map(|(index, row)| parse_row(row, index + 1).map_err(|problem| vec![problem]))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut identities = Identities::default();
+    let mut found = Vec::new();
+    for row in &rows {
+        found.extend(
+            identities
+                .problems(&row.number, &row.id)
+                .map(|problem| format!("sites.json row {} ({}): {problem}", row.number, row.id)),
+        );
+    }
+    if !found.is_empty() {
+        return Err(found);
+    }
     Ok(Inventory { rows })
+}
+
+#[derive(Default)]
+struct Identities {
+    numbers: BTreeSet<String>,
+    ids: BTreeSet<String>,
+}
+
+impl Identities {
+    fn problems(&mut self, number: &str, id: &str) -> impl Iterator<Item = String> + use<> {
+        let number = (!self.numbers.insert(number.to_owned()))
+            .then(|| format!("duplicate row number {number}"));
+        let id = (!self.ids.insert(id.to_owned())).then(|| format!("duplicate site id {id:?}"));
+        number.into_iter().chain(id)
+    }
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -251,11 +292,33 @@ fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], String> {
         .ok_or_else(|| format!("`{key}` is missing or not an array"))
 }
 
-fn parse_row(row: &Value) -> Result<Row, String> {
-    let number = match row.get("row") {
-        Some(Value::Number(number)) => number.clone(),
-        _ => return Err("`row` is missing or not a number".to_owned()),
+fn parse_row(row: &Value, position: usize) -> Result<Row, String> {
+    let (Some(Value::Number(number)), Some(id)) =
+        (row.get("row"), row.get("id").and_then(Value::as_str))
+    else {
+        let reason = if matches!(row.get("row"), Some(Value::Number(_))) {
+            "`id` is missing or not a string"
+        } else {
+            "`row` is missing or not a number"
+        };
+        return Err(format!("sites.json row {position}: {reason}"));
     };
+    let site = format!("sites.json row {number} ({id})");
+    let mut parsed =
+        parse_row_fields(row, number, id).map_err(|reason| format!("{site}: {reason}"))?;
+    if let Some(code) = row.get("code") {
+        parsed.code = Some(match parse_code(code) {
+            Ok(code) => code,
+            Err(_) if !parsed.implemented() => {
+                return Err(format!("{site} code: forbidden on a wholly approved row"));
+            }
+            Err(reason) => return Err(format!("{site}: {reason}")),
+        });
+    }
+    Ok(parsed)
+}
+
+fn parse_row_fields(row: &Value, number: &str, id: &str) -> Result<Row, String> {
     let columns = [
         text(row, "targets")?.to_owned(),
         text(row, "foreign_item")?.to_owned(),
@@ -272,35 +335,39 @@ fn parse_row(row: &Value) -> Result<Row, String> {
                     Some("implemented") => Status::Implemented,
                     _ => return Err(format!("status of {target} is not approved or implemented")),
                 };
-                if status.insert(target.clone(), found).is_some() {
-                    return Err(format!("status of {target} is given twice"));
-                }
+                status.insert(target.clone(), found);
             }
         }
         _ => return Err("`status` is missing or not an object".to_owned()),
     }
-    let code = row.get("code").map(parse_code).transpose()?;
+    let approved_headers = row
+        .get("approved_headers")
+        .map(|value| header_array(value, "approved_headers"))
+        .transpose()?;
     Ok(Row {
-        number,
-        id: text(row, "id")?.to_owned(),
+        number: number.to_owned(),
+        id: id.to_owned(),
         columns,
         status,
-        code,
+        approved_headers,
+        code: None,
     })
 }
 
+fn header_array(value: &Value, field: &str) -> Result<Vec<String>, String> {
+    value
+        .as_array()
+        .ok_or_else(|| format!("`{field}` is not an array"))?
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("`{field}` holds a non-string"))
+        })
+        .collect()
+}
+
 fn parse_code(code: &Value) -> Result<Code, String> {
-    let strings = |key: &str| -> Result<Vec<String>, String> {
-        array(code, key)?
-            .iter()
-            .map(|value| {
-                value
-                    .as_str()
-                    .map(str::to_owned)
-                    .ok_or(format!("`{key}` holds a non-string"))
-            })
-            .collect()
-    };
     let extern_blocks = parse_extern_blocks(code)?;
     let blocks = array(code, "blocks")?
         .iter()
@@ -350,7 +417,10 @@ fn parse_code(code: &Value) -> Result<Code, String> {
     let expressions = expressions(code)?;
     Ok(Code {
         module: text(code, "module")?.to_owned(),
-        headers: strings("headers")?,
+        headers: header_array(
+            code.get("headers").ok_or("`code.headers` is missing")?,
+            "code.headers",
+        )?,
         defines: defines(code)?,
         qualified: qualified(code, &constants, &expressions)?,
         expressions,
@@ -585,6 +655,7 @@ fn no_table() -> String {
 pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
     const OUTSIDE: &str = "pipe outside the closed-list table";
     let mut rows = Vec::new();
+    let mut identities = Identities::default();
     let mut found = Vec::new();
     let mut saw_section = false;
     let mut inside = false;
@@ -670,7 +741,14 @@ pub(crate) fn adr_rows(text: &str) -> Result<Vec<AdrRow>, Vec<String>> {
                 body = false;
                 found.push(problem(OUTSIDE));
             }
-            Ok(row) => rows.push(row),
+            Ok(row) => {
+                found.extend(
+                    identities
+                        .problems(&row.number, &row.id)
+                        .map(|reason| problem(&reason)),
+                );
+                rows.push(row);
+            }
             Err(reason) => found.push(problem(&reason)),
         }
     }
@@ -912,17 +990,17 @@ fn table_problems(inventory: &Inventory, table: &[AdrRow]) -> Vec<String> {
             table.len()
         ));
     }
-    for (row, adr_row) in inventory.rows.iter().zip(table) {
-        let same_row = row.number == adr_row.number && row.id == adr_row.id;
-        if !same_row || row.columns != adr_row.columns {
+    for (index, adr_row) in table.iter().enumerate() {
+        let row = inventory.rows.get(index);
+        let same_row = row.filter(|row| row.number == adr_row.number && row.id == adr_row.id);
+        if let Some(row) = row
+            && (same_row.is_none() || row.columns != adr_row.columns)
+        {
             found.push(format!(
                 "sites.json row {} ({}) differs from the ADR's row {} ({}): the copy keeps the \
                  table's text as written",
                 row.number, row.id, adr_row.number, adr_row.id
             ));
-        }
-        if !same_row {
-            continue;
         }
         let site = format!("row {} ({})", adr_row.number, adr_row.id);
         // The table governs: its own cells are read, and the copy's are
@@ -938,26 +1016,21 @@ fn table_problems(inventory: &Inventory, table: &[AdrRow]) -> Vec<String> {
                 None
             }
         };
-        found.extend(header_problems(row, adr_row, contract.as_ref()));
-        if let Some(contract) = &contract {
+        found.extend(header_problems(same_row, adr_row, contract.as_ref()));
+        if let (Some(row), Some(contract)) = (same_row, &contract) {
             found.extend(contract_problems(row, contract));
         }
     }
     found
 }
 
-// TODO(#402): Update the header mirror check below for ADR 0011.
-fn header_problems(row: &Row, adr_row: &AdrRow, contract: Option<&Contract>) -> Vec<String> {
+fn header_problems(
+    row: Option<&Row>,
+    adr_row: &AdrRow,
+    contract: Option<&Contract>,
+) -> Vec<String> {
     let mut found = Vec::new();
     let site = format!("row {} ({})", adr_row.number, adr_row.id);
-    let mirror = row
-        .code
-        .as_ref()
-        .map_or(&[][..], |code| code.headers.as_slice());
-    let mirror_problem = validate_headers(mirror);
-    if let Err(problem) = &mirror_problem {
-        found.push(format!("sites.json {site} code.headers: {problem}"));
-    }
     let approved = match &adr_row.headers {
         Ok(approved) => approved,
         Err(problem) => {
@@ -971,9 +1044,24 @@ fn header_problems(row: &Row, adr_row: &AdrRow, contract: Option<&Contract>) -> 
             "ADR {site} Linux ABI headers: expected `none` for a row without a Linux foreign item"
         ));
     }
-    if mirror_problem.is_ok() && approved != mirror {
+    let Some(row) = row else { return found };
+    let (field, mirror) = if row.implemented() {
+        (
+            "code.headers",
+            row.code.as_ref().map(|code| code.headers.as_slice()),
+        )
+    } else {
+        ("approved_headers", row.approved_headers.as_deref())
+    };
+    if !row.implemented() && approved.is_empty() && mirror.is_some() {
         found.push(format!(
-            "sites.json {site} code.headers differs from the ADR's Linux ABI headers: \
+            "sites.json {site} approved_headers: forbidden when the ADR's Linux ABI headers say `none`"
+        ));
+    }
+    let mirror = mirror.unwrap_or_default();
+    if validate_headers(mirror).is_ok() && approved != mirror {
+        found.push(format!(
+            "sites.json {site} {field} differs from the ADR's Linux ABI headers: \
              expected {approved:?}, found {mirror:?}"
         ));
     }
@@ -1065,10 +1153,7 @@ fn row_problems(row: &Row) -> Vec<String> {
             ));
         }
     }
-    let implemented = row
-        .status
-        .values()
-        .any(|status| *status == Status::Implemented);
+    let implemented = row.implemented();
     match (&row.code, implemented) {
         (None, true) => found.push(format!("{id}: implemented, but its code is not recorded")),
         (Some(_), false) => found.push(format!(
@@ -1076,7 +1161,26 @@ fn row_problems(row: &Row) -> Vec<String> {
         )),
         _ => {}
     }
+    let site = format!("sites.json row {} ({id})", row.number);
+    if let Some(headers) = &row.approved_headers {
+        if implemented {
+            found.push(format!(
+                "{site} approved_headers: forbidden when any target is implemented"
+            ));
+        }
+        if headers.is_empty() {
+            found.push(format!(
+                "{site} approved_headers: expected a nonempty array"
+            ));
+        }
+        if let Err(reason) = validate_headers(headers) {
+            found.push(format!("{site} approved_headers: {reason}"));
+        }
+    }
     if let Some(code) = &row.code {
+        if let Err(reason) = validate_headers(&code.headers) {
+            found.push(format!("{site} code.headers: {reason}"));
+        }
         let declared = |name: &str| {
             code.extern_blocks
                 .iter()

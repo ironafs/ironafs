@@ -1,0 +1,15 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The shared declaration and one call, for the synthetic inventory row.
+
+#[expect(unsafe_code, reason = "fixture-shared")]
+unsafe extern "C" {
+    fn fixture_call();
+}
+
+fn call() {
+    #[expect(unsafe_code, reason = "fixture-shared")]
+    // SAFETY: The fixture declares a function that takes no arguments.
+    unsafe { fixture_call() };
+}

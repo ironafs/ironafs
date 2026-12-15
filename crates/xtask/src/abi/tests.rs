@@ -10,6 +10,7 @@ use super::{
 };
 use crate::rust_source::tokens_with_strings;
 use std::fmt::Write;
+use std::path::Path;
 
 fn layout_of(source: &str, name: &str) -> Result<(usize, usize), String> {
     let mut found = Declarations::default();
@@ -1098,7 +1099,6 @@ fn the_macro_scan_reads_every_definition_the_assertions_read_and_gnu_s() {
 
 /// A crate directory holding `src/<module>.rs` with `text`, the files the
 /// compiler read for the row, and the directory for the generated C.
-#[cfg(target_os = "linux")]
 fn row_files(
     name: &str,
     module: &str,
@@ -1393,6 +1393,216 @@ fn checked_inventory() -> crate::os::inventory::Inventory {
         .unwrap()
 }
 
+#[test]
+fn invalid_inventory_writes_no_abi_or_build_input() {
+    let root = crate::fixture::test_dir("abi-invalid-inventory").unwrap();
+    let mut fixture = crate::fixture::Fixture::default();
+    fixture.add_crate("ironafs-os", &[]);
+    let manifest = fixture.write(&root).unwrap();
+    let workspace_root = manifest.parent().unwrap();
+    let target = "aarch64-unknown-linux-gnu";
+    let mut tested = 0;
+    let live = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (index, case) in crate::os::inventory::fixtures::cases(&live)
+        .unwrap()
+        .into_iter()
+        .enumerate()
+    {
+        if case.expected.is_empty() {
+            continue;
+        }
+        tested += 1;
+        case.pair.write(workspace_root).unwrap();
+        let workspace = crate::metadata::load(Some(&manifest), &[]).unwrap();
+        let proof = root.join(format!("proof-{index}"));
+        std::fs::create_dir(&proof).unwrap();
+        let mut output = Vec::new();
+        let result = super::check_target(
+            &workspace,
+            target,
+            super::Mode::Complete,
+            &proof,
+            &mut output,
+        );
+        let crate::Error::Rules { check, violations } = result.unwrap_err() else {
+            panic!("{}: expected a rule refusal", case.name);
+        };
+        assert_eq!(check, super::CHECK, "{}", case.name);
+        assert_eq!(violations, case.expected, "{}", case.name);
+        assert!(output.is_empty(), "{}", case.name);
+        assert_eq!(
+            std::fs::read_dir(&proof).unwrap().count(),
+            0,
+            "{}",
+            case.name
+        );
+        assert!(
+            !workspace.target_dir.join(super::BUILD_DIR).exists(),
+            "{}",
+            case.name
+        );
+    }
+    assert!(tested > 0);
+    crate::fixture::remove_dir(&root).unwrap();
+}
+
+#[test]
+fn wholly_approved_fdpass_supplies_no_selection_or_qualified_probe() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::fixture::test_dir("abi-staged-fdpass").unwrap();
+    let mut fixture = crate::fixture::Fixture::default();
+    fixture.add_crate("ironafs-os", &[]);
+    let manifest = fixture.write(&root).unwrap();
+    let workspace = crate::metadata::load(Some(&manifest), &[]).unwrap();
+    let pair = crate::os::inventory::fixtures::staged_fdpass(&source).unwrap();
+    pair.write(&workspace.root).unwrap();
+    let inventory =
+        super::read_inventory(&workspace, &workspace.root.join("crates/ironafs-os")).unwrap();
+    let row = inventory.rows.first().unwrap();
+    assert_eq!(row.id, "linux-fdpass");
+    assert_eq!(
+        row.approved_headers.as_deref().unwrap(),
+        ["sys/socket.h", "sys/uio.h"]
+    );
+    assert!(row.columns[0].contains("`withheld(linux_musl, sheet14)`"));
+    assert!(row.columns[1].contains("`qualified_abi_name(SCM_PIDFD, sheet14)`"));
+    assert!(row.code.is_none());
+    assert!(!super::withheld_on_musl(row));
+    for target in crate::os::ALLOWLIST {
+        assert_eq!(super::rows_to_prove(&inventory, target), [] as [&str; 0]);
+    }
+    let target = "aarch64-unknown-linux-musl";
+    let proof = root.join("proof");
+    std::fs::create_dir(&proof).unwrap();
+    let mut output = Vec::new();
+    let error = super::check_target(
+        &workspace,
+        target,
+        super::Mode::Complete,
+        &proof,
+        &mut output,
+    )
+    .unwrap_err();
+    let crate::Error::Rules { check, violations } = error else {
+        panic!("expected an empty selection refusal");
+    };
+    assert_eq!(check, super::CHECK);
+    assert_eq!(
+        violations,
+        [format!(
+            "no row with a foreign item is implemented on {target}, so this run proves nothing"
+        )]
+    );
+    assert_eq!(
+        super::prove_withheld(row, target, &proof).unwrap(),
+        super::Proof::Failed("linux-fdpass: no C headers recorded for the withheld row".to_owned(),)
+    );
+    assert_eq!(output, [] as [u8; 0]);
+    assert_eq!(std::fs::read_dir(&proof).unwrap().count(), 0);
+    assert!(!workspace.target_dir.join(super::BUILD_DIR).exists());
+    crate::fixture::remove_dir(&root).unwrap();
+}
+
+#[test]
+fn linux_random_and_fdpass_preambles_keep_their_checked_c_inputs() {
+    let inventory = checked_inventory();
+    let fdpass = inventory
+        .rows
+        .iter()
+        .find(|row| row.id == "linux-fdpass")
+        .unwrap();
+    let code = fdpass.code.as_ref().unwrap();
+    assert_eq!(code.qualified, ["SCM_PIDFD"]);
+    assert!(super::withheld_on_musl(fdpass));
+    let baseline = super::qualified::baseline(
+        fdpass,
+        code,
+        "aarch64-unknown-linux-musl",
+        super::Mode::Complete,
+    )
+    .unwrap();
+    assert!(baseline.starts_with(concat!(
+        "/* Generated by `cargo xtask check-abi` for ironafs-os site linux-fdpass; never linked. */\n",
+        "#define _GNU_SOURCE 1\n#define _DEFAULT_SOURCE 1\n#define _DARWIN_C_SOURCE 1\n",
+        "#include <stddef.h>\n#include <stdint.h>\n#include <sys/types.h>\n",
+        "#include <sys/socket.h>\n#include <sys/uio.h>\n",
+    )));
+    let random = inventory
+        .rows
+        .iter()
+        .find(|row| row.id == "linux-random")
+        .unwrap();
+    let code = random.code.as_ref().unwrap();
+    let target = "aarch64-unknown-linux-gnu";
+    let model = DataModel::of(target);
+    let assertions = super::preamble(&random.id, &code.defines, code.headers_for(target), model);
+    let macros = super::preamble(
+        &random.id,
+        &super::scan_defines(&code.defines),
+        code.headers_for(target),
+        model,
+    );
+    assert_eq!(c_directives(&assertions), RANDOM_DIRECTIVES);
+    assert_eq!(
+        c_directives(&macros),
+        [&["#define _GNU_SOURCE 1"][..], RANDOM_DIRECTIVES].concat()
+    );
+}
+
+const RANDOM_DIRECTIVES: &[&str] = &[
+    "#define _DEFAULT_SOURCE 1",
+    "#define _DARWIN_C_SOURCE 1",
+    "#include <stddef.h>",
+    "#include <stdint.h>",
+    "#include <sys/types.h>",
+    "#include <errno.h>",
+    "#include <unistd.h>",
+    "#include <sys/syscall.h>",
+];
+
+fn c_directives(source: &str) -> Vec<&str> {
+    source
+        .lines()
+        .filter(|line| line.starts_with("#define ") || line.starts_with("#include "))
+        .collect()
+}
+
+#[test]
+fn darwin_nodump_reports_stale_linux_facts_and_accepts_its_platform_record() {
+    use crate::os::inventory::fixtures::{DARWIN_NODUMP, DARWIN_NODUMP_ABI, darwin_nodump};
+    let live = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (root, mut files) = row_files("darwin-nodump", "unix_nodump", DARWIN_NODUMP);
+    let abi = std::path::PathBuf::from("src/unix_nodump/abi.rs");
+    crate::fixture::write_file(&root.join(&abi), DARWIN_NODUMP_ABI).unwrap();
+    files.insert(abi);
+    darwin_nodump(&live).unwrap().write(&root).unwrap();
+    let inventory = crate::os::read_inventory(&root, &root.join("crates/ironafs-os"))
+        .unwrap()
+        .unwrap();
+    let row = inventory.rows.first().unwrap();
+    let target = "aarch64-apple-darwin";
+    let code = row.code.as_ref().unwrap();
+    let found = super::read_row_declarations(&root, &code.module, &files, target)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        super::fact_differences(super::Recorded::from(code), &found),
+        (Vec::new(), Vec::new())
+    );
+    let mut stale = code.clone();
+    stale
+        .constants
+        .extend(["PR_GET_DUMPABLE".to_owned(), "PR_SET_DUMPABLE".to_owned()]);
+    assert_eq!(
+        super::fact_differences(super::Recorded::from(&stale), &found),
+        (
+            vec!["PR_GET_DUMPABLE".to_owned(), "PR_SET_DUMPABLE".to_owned()],
+            Vec::new(),
+        )
+    );
+    crate::fixture::remove_dir(&root).unwrap();
+}
+
 fn include_names(source: &str) -> Vec<&str> {
     source
         .lines()
@@ -1440,6 +1650,17 @@ fn a_shared_rows_linux_headers_stay_out_of_a_darwin_input() {
     assert_eq!(
         include_names(&source),
         ["stddef.h", "stdint.h", "sys/types.h", "sys/resource.h"]
+    );
+    let windows = "x86_64-pc-windows-msvc";
+    let source = super::preamble(
+        &row.id,
+        &code.defines,
+        &["windows.h".to_owned()],
+        DataModel::of(windows),
+    );
+    assert_eq!(
+        include_names(&source),
+        ["stddef.h", "stdint.h", "windows.h"]
     );
 }
 
@@ -1505,8 +1726,11 @@ fn checked_row_headers_reach_the_macro_scan_and_c_assertions_in_order() {
     let asserted = std::fs::read_to_string(root.join("linux-random.c")).unwrap();
     assert_eq!(include_names(&scanned), expected);
     assert_eq!(include_names(&asserted), expected);
-    assert!(scanned.contains("#define _GNU_SOURCE 1\n"));
-    assert!(!asserted.contains("#define _GNU_SOURCE 1\n"));
+    assert_eq!(
+        c_directives(&scanned),
+        [&["#define _GNU_SOURCE 1"][..], RANDOM_DIRECTIVES].concat()
+    );
+    assert_eq!(c_directives(&asserted), RANDOM_DIRECTIVES);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -1537,7 +1761,19 @@ fn checked_row_headers_reach_the_native_musl_absence_probe_in_order() {
     ] {
         let source = std::fs::read_to_string(root.join(name)).unwrap();
         assert_eq!(include_names(&source), expected);
-        assert!(source.contains("#define _GNU_SOURCE 1\n"));
+        assert_eq!(
+            c_directives(&source),
+            [
+                "#define _GNU_SOURCE 1",
+                "#define _DEFAULT_SOURCE 1",
+                "#define _DARWIN_C_SOURCE 1",
+                "#include <stddef.h>",
+                "#include <stdint.h>",
+                "#include <sys/types.h>",
+                "#include <sys/socket.h>",
+                "#include <sys/uio.h>",
+            ]
+        );
     }
     std::fs::remove_dir_all(root).unwrap();
 }

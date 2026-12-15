@@ -38,6 +38,7 @@ fn row(id: &str, implemented: bool, code: Option<Code>) -> Row {
             Default::default()
         },
         status: BTreeMap::from([(LINUX.to_owned(), status)]),
+        approved_headers: None,
         code,
     }
 }

@@ -600,6 +600,7 @@ fn compare_row23(cells: [String; 5], files: &[CrateFile]) -> Comparison {
             id: "linux-rtnetlink".to_owned(),
             columns: cells,
             status: BTreeMap::from([(LINUX_GNU.to_owned(), Status::Implemented)]),
+            approved_headers: None,
             code: Some(record_of("linux-rtnetlink", &empty, files)),
         }],
     };
@@ -1238,6 +1239,7 @@ fn role_fixture(root: &Path, edits: &[Edit], second: &str) -> Result<Comparison,
                 "`call(choose, left, 1)`, `call(choose, right, 1)`".to_owned(),
             ],
             status: BTreeMap::from([(LINUX_GNU.to_owned(), Status::Implemented)]),
+            approved_headers: None,
             code: Some(record_of("roles", &empty_code("roles"), &files)),
         }],
     };
@@ -1550,6 +1552,7 @@ fn reviewed_fixture(
                 format!("`{term}`"),
             ],
             status,
+            approved_headers: None,
             code: Some(record_of(
                 "linux-fdpass",
                 &empty_code("linux_fdpass"),
@@ -1845,6 +1848,7 @@ fn safe_fixture(root: &Path, edits: &[Edit]) -> Result<Comparison, Error> {
             "`none()`".to_owned(),
         ],
         status: BTreeMap::from([(LINUX_GNU.to_owned(), Status::Implemented)]),
+        approved_headers: None,
         code: Some(record_of(module, &empty_code(module), &files)),
     };
     let inventory = Inventory {
@@ -2074,6 +2078,7 @@ fn scalar_fixture(root: &Path, edits: &[Edit]) -> Result<crate::os::Comparison, 
             ]
             .map(str::to_owned),
             status: BTreeMap::from([(LINUX_GNU.to_owned(), Status::Implemented)]),
+            approved_headers: None,
             code: Some(record_of("operand-fixture", &code, &files)),
         }],
     };

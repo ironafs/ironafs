@@ -151,6 +151,7 @@ the evidence that refutes it.
 | [2026-12-13-383-384-finding-lines](2026-12-13-383-384-finding-lines.md) | Issues #383 and #384: `xtask` shares the conversion of self-test findings and rule violations to diagnostic lines, reviewed by GLM at `6e00cb86` with an extra read by Gemini |
 | [2026-12-13-393-inventory-reader](2026-12-13-393-inventory-reader.md) | Issue #393. The ADR 0005 reader reports malformed rows and the tests check the full ordered inventory. Class S review through `4df2b7c1`. |
 | [2026-12-14-401-header-mirror-adr](2026-12-14-401-header-mirror-adr.md) | Issue #401, ADR 0011. Class S pre-code review of the Linux ABI header mirror, two design fix rounds and three deferral rulings, plus ADR change review and fix rounds 1–4, whole-change reads, the security delta and the record redesign. |
+| [2026-12-14-402-header-mirror-check](2026-12-14-402-header-mirror-check.md) | Issue #402. Class S review of Linux ABI header mirror enforcement, one design fix round, code and security reviews, and the consistency pass through `fc4df348`. |
 | [2026-12-14-403-validator-adr](2026-12-14-403-validator-adr.md) | Issue #403. Pre-code design, parser deferral and first change review of ADR 0010's Linux role ID and capability validators. |
 | [2026-12-14-group3-shared-helpers](2026-12-14-group3-shared-helpers.md) | Issues #380, #387 and #388. Class I review at `b19fb485` for fixture cleanup, token source lines and ABI and OS self-test command names. |
 
