@@ -30,7 +30,7 @@ use super::registry::{self, Bound, Classification, Refused, Registry, SiteTarget
 use super::{
     FUZZ_DIR, MANIFEST, SEEDS, bin_paths, git_ls_files, plan, seed_list, seed_size, seeds,
 };
-use crate::os::inventory::{self, split_cells};
+use crate::os::{self, inventory::split_cells};
 use crate::{Error, metadata};
 
 #[cfg(test)]
@@ -396,11 +396,6 @@ fn read(root: &Path, path: &str, violations: &mut Vec<Violation>) -> Option<Stri
     }
 }
 
-/// The OS site list, relative to the workspace root.
-fn site_list() -> String {
-    format!("crates/{SITES_CRATE}/{}", crate::os::SITES)
-}
-
 /// Whether `path`, relative to `dir`, is one regular file git's index holds
 /// as the working tree has it.
 fn tracked_regular(dir: &Path, path: &Path) -> Result<bool, Error> {
@@ -438,7 +433,7 @@ pub(crate) fn check(
     };
     check_crates(&registry, members, &mut violations);
     check_decoders(root, &registry, &mut violations)?;
-    check_sites(root, &registry, &mut violations);
+    check_sites(root, &registry, &mut violations)?;
     check_pairs(&registry, &mut violations);
     let fuzz_dir = root.join(FUZZ_DIR);
     check_bins(root, &fuzz_dir, &registry, &mut violations)?;
@@ -555,48 +550,59 @@ fn check_decoders(
 
 /// Items 4 and 4a: the site rows against the implemented sites and
 /// against ADR 0008's appendix.
-fn check_sites(root: &Path, registry: &Registry, violations: &mut Vec<Violation>) {
-    let list = site_list();
-    if let Some(text) = read(root, &list, violations) {
-        match inventory::parse(&text) {
-            Ok(sites) => {
-                let implemented: Vec<&str> = sites
-                    .rows
-                    .iter()
-                    .filter(|row| {
-                        row.status
-                            .values()
-                            .any(|status| *status == inventory::Status::Implemented)
-                    })
-                    .map(|row| row.id.as_str())
-                    .collect();
-                for id in &implemented {
-                    if !registry.sites.iter().any(|row| row.id == *id) {
-                        violations.push(Violation::SiteWithoutRow {
-                            id: (*id).to_owned(),
-                        });
-                    }
-                }
-                for row in &registry.sites {
-                    if !implemented.contains(&row.id.as_str()) {
-                        violations.push(Violation::SiteNotImplemented {
-                            line: row.line,
-                            id: row.id.clone(),
-                        });
-                    }
+fn check_sites(
+    root: &Path,
+    registry: &Registry,
+    violations: &mut Vec<Violation>,
+) -> Result<(), Error> {
+    let crate_dir = root.join("crates").join(SITES_CRATE);
+    match os::read_inventory(root, &crate_dir) {
+        Ok(Ok(sites)) => {
+            let implemented: Vec<&str> = sites
+                .rows
+                .iter()
+                .filter(|row| row.implemented())
+                .map(|row| row.id.as_str())
+                .collect();
+            for id in &implemented {
+                if !registry.sites.iter().any(|row| row.id == *id) {
+                    violations.push(Violation::SiteWithoutRow {
+                        id: (*id).to_owned(),
+                    });
                 }
             }
-            Err(problem) => violations.push(Violation::SiteList(format!("{list}: {problem}"))),
+            for row in &registry.sites {
+                if !implemented.contains(&row.id.as_str()) {
+                    violations.push(Violation::SiteNotImplemented {
+                        line: row.line,
+                        id: row.id.clone(),
+                    });
+                }
+            }
         }
+        Ok(Err(found)) => violations.extend(
+            found
+                .into_iter()
+                .map(|problem| Violation::SiteList(problem.to_string())),
+        ),
+        Err(Error::PathIo { path, source, .. }) => violations.push(Violation::Unreadable {
+            file: path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .display()
+                .to_string(),
+            error: source.to_string(),
+        }),
+        Err(error) => return Err(error),
     }
     let Some(adr) = read(root, APPENDIX_ADR, violations) else {
-        return;
+        return Ok(());
     };
     let rows = match appendix(&adr) {
         Ok(rows) => rows,
         Err(problem) => {
             violations.push(Violation::Appendix(problem));
-            return;
+            return Ok(());
         }
     };
     let mismatch = |id: &str, what: String| Violation::AppendixMismatch {
@@ -645,6 +651,7 @@ fn check_sites(root: &Path, registry: &Registry, violations: &mut Vec<Violation>
             )),
         }
     }
+    Ok(())
 }
 
 fn classification(target: &SiteTarget) -> &str {

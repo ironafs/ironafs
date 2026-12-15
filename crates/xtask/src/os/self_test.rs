@@ -35,6 +35,7 @@ pub(super) mod clauses;
 #[cfg(test)]
 pub(crate) use clauses::empty_code as empty_fixture_code;
 mod forms;
+mod mirrors;
 
 /// One edit of the crate's files: replace `from` by `to` in `file`, or,
 /// with `from` empty, add `file` holding `to`, compiled for `compiled_on`.
@@ -546,13 +547,15 @@ pub(super) fn run(
     }
     report(output, format!("passed: {case}"))?;
 
+    let (approved, refused) = inventory_cases(context, &originals, compiled, output)?;
+
     for case in CASES.iter().chain(forms::FORMS) {
         let found = check_edited(&originals, case.edits, inventory, compiled)?;
         let line = caught_as_planted(case, &found)?;
         report(output, line)?;
     }
 
-    let positive = forms::positive(output)?;
+    let positive = forms::positive(output)? + approved;
 
     paired_case(&originals, &adr, inventory, compiled)?;
     report(
@@ -628,9 +631,46 @@ pub(super) fn run(
         format!(
             "check-os --self-test: the crate's own files and {positive} accepted forms passed, \
              and {} planted cases failed as planted",
-            CASES.len() + forms::FORMS.len() + 5 + TARGET_CASES + musl + cases + clauses
+            CASES.len() + forms::FORMS.len() + 5 + TARGET_CASES + musl + cases + clauses + refused
         ),
     )
+}
+
+/// Report the exact findings from the inventory and transition fixtures.
+fn inventory_cases(
+    context: &Context<'_>,
+    originals: &BTreeMap<PathBuf, String>,
+    compiled: &BTreeMap<String, BTreeSet<PathBuf>>,
+    output: &mut impl Write,
+) -> Result<(usize, usize), Error> {
+    fixture::with_fresh_dir(context.target_dir, "check-os-inventory", |root| {
+        let mut approved = 0;
+        let mut refused = 0;
+        for case in super::inventory::fixtures::cases(context.root)? {
+            case.check(root)?;
+            if case.expected.is_empty() {
+                approved += 1;
+                writeln!(output, "passed: {}", case.name)
+                    .map_err(Error::io("report check-os self-test"))?;
+            } else {
+                refused += 1;
+                report_caught(output, case.name, &case.expected.join("\n  "))?;
+            }
+        }
+        let snapshots = super::inventory::fixtures::snapshot::cases(root)?;
+        let transitions = mirrors::cases(context.root, root, originals, compiled)?;
+        for (name, found) in snapshots.into_iter().chain(transitions) {
+            if found.is_empty() {
+                approved += 1;
+                writeln!(output, "passed: {name}")
+                    .map_err(Error::io("report check-os self-test"))?;
+            } else {
+                refused += 1;
+                report_caught(output, name, &found.join("\n  "))?;
+            }
+        }
+        Ok((approved, refused))
+    })
 }
 
 /// The report line of a planted `case` that `found` exactly what it
@@ -1445,7 +1485,7 @@ fn compile_probe(
 }
 
 /// `text` with its one `from` replaced by `to`.
-fn plant(text: &str, from: &str, to: &str, case: &'static str) -> Result<String, Error> {
+pub(super) fn plant(text: &str, from: &str, to: &str, case: &'static str) -> Result<String, Error> {
     if text.matches(from).count() == 1 {
         Ok(text.replacen(from, to, 1))
     } else {

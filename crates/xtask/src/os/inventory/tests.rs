@@ -32,6 +32,84 @@ fn the_repository_copy_matches_the_adr_table_and_its_own_rules() {
     assert_eq!(problems_of(&inventory_text()), [] as [String; 0]);
 }
 
+#[test]
+fn approved_linux_row_accepts_its_staged_headers() {
+    let fixture = include_str!("../../../tests/fixtures/os-inventory/rtnetlink-staged.json.in");
+    let (_, member) = fixture.split_once("\n\n").unwrap();
+    let id = "      \"id\": \"linux-rtnetlink\",\n";
+    let copy = replace_once(&inventory_text(), id, &format!("{id}{member}"));
+    let adr = with_adr_headers(&adr_text(), "linux-rtnetlink", "`linux/rtnetlink.h`");
+    let inventory = parse(&copy).unwrap();
+    let rows = complete_rows(&adr, &inventory, EXPECTED).unwrap();
+    let position = EXPECTED
+        .iter()
+        .position(|identity| *identity == ("23", "linux-rtnetlink"))
+        .unwrap();
+    assert_eq!(rows[position].number, "23");
+    assert_eq!(rows[position].id, "linux-rtnetlink");
+    let row = &inventory.rows[position];
+    assert_eq!(row.status.len(), 4);
+    for target in [
+        "aarch64-unknown-linux-gnu",
+        "aarch64-unknown-linux-musl",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+    ] {
+        assert_eq!(row.status.get(target), Some(&Status::Approved));
+    }
+    assert!(row.code.is_none());
+    let raw = crate::json::parse(&copy).unwrap();
+    let raw_row = &raw.get("rows").unwrap().as_array().unwrap()[position];
+    assert!(raw_row.get("code").is_none());
+    assert_eq!(
+        raw_row.get("approved_headers").unwrap().as_array().unwrap(),
+        [crate::json::Value::String("linux/rtnetlink.h".to_owned())]
+    );
+    assert_eq!(problems(&inventory, &adr), [] as [String; 0]);
+}
+
+#[test]
+fn checked_inventory_accepts_and_refuses_each_header_mirror_case() {
+    let root = fixture::test_dir("header-mirror-cases").unwrap();
+    let live = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for case in super::fixtures::cases(&live).unwrap() {
+        case.check(&root).unwrap_or_else(|error| panic!("{error}"));
+    }
+    fixture::remove_dir(&root).unwrap();
+}
+
+#[test]
+fn accepted_snapshot_rejects_coordinated_header_and_identity_drift() {
+    let root = fixture::test_dir("header-mirror-snapshots").unwrap();
+    let cases = super::fixtures::snapshot::cases(&root).unwrap();
+    assert_eq!(cases.len(), 9);
+    fixture::remove_dir(&root).unwrap();
+}
+
+#[test]
+fn both_readers_refuse_mirrored_duplicate_identities() {
+    let base = super::fixtures::shared(&[], true).unwrap();
+    let pair = super::fixtures::duplicate_identity(&base, "mirrored duplicate identities").unwrap();
+    assert_eq!(
+        adr_rows(&pair.adr).unwrap_err(),
+        [
+            "docs/adr/0005-ironafs-os.md:9: malformed table row: duplicate row number 9002",
+            "docs/adr/0005-ironafs-os.md:9: malformed table row: duplicate site id \"fixture-shared\"",
+        ]
+    );
+    let root = fixture::test_dir("duplicate-adr-identity").unwrap();
+    pair.write(&root).unwrap();
+    for id in ["fixture-shared", "absent"] {
+        let Error::Rules { check, violations } = super::adr_row_cells(&root, id).unwrap_err()
+        else {
+            panic!("expected no lookup result");
+        };
+        assert_eq!(check, os::CHECK);
+        assert_eq!(violations, adr_rows(&pair.adr).unwrap_err());
+    }
+    fixture::remove_dir(&root).unwrap();
+}
+
 type Identity<'a> = (&'a str, &'a str);
 
 /// Independent of both readers. An approved amendment changes these pairs
@@ -85,8 +163,26 @@ impl Table {
 
     #[track_caller]
     pub(in crate::os) fn extended() -> Self {
-        let (adr, _) = append_row(&adr_text(), EXTRA);
-        let text = inventory_text();
+        Self::extended_copy(false)
+    }
+
+    #[track_caller]
+    pub(in crate::os) fn extended_with_staged_headers() -> Self {
+        Self::extended_copy(true)
+    }
+
+    #[track_caller]
+    fn extended_copy(stage_headers: bool) -> Self {
+        let (mut adr, _) = append_row(&adr_text(), EXTRA);
+        let mut text = inventory_text();
+        if stage_headers {
+            adr = with_adr_headers(&adr, "linux-rtnetlink", "`linux/rtnetlink.h`");
+            let fixture =
+                include_str!("../../../tests/fixtures/os-inventory/rtnetlink-staged.json.in");
+            let (_, member) = fixture.split_once("\n\n").unwrap();
+            let id = "      \"id\": \"linux-rtnetlink\",\n";
+            text = replace_once(&text, id, &format!("{id}{member}"));
+        }
         let (rows, end) = text.rsplit_once(']').unwrap();
         let extra = r#"{
             "row": 9001,
@@ -161,7 +257,11 @@ pub(in crate::os) fn complete_rows(
 
 #[test]
 fn adr_rows_match_expected_identities_and_copy() {
-    for table in [Table::current(), Table::extended()] {
+    for table in [
+        Table::current(),
+        Table::extended(),
+        Table::extended_with_staged_headers(),
+    ] {
         let rows = complete_rows(&table.adr, &table.inventory, &table.expected).unwrap();
         assert_eq!(problems(&table.inventory, &table.adr), [] as [String; 0]);
         assert_eq!(rows.first().map(|row| row.id.as_str()), Some("linux-clock"));
@@ -259,40 +359,32 @@ fn complete_rows_rejects_missing_copy_tail() {
 }
 
 #[test]
-fn complete_rows_rejects_mirrored_reorder_and_duplicate() {
-    for duplicate in [false, true] {
-        let Table {
-            adr, mut inventory, ..
-        } = Table::current();
-        let mut lines = table_body(&adr).lines();
-        let first = lines.next().unwrap();
-        let second = lines.next().unwrap();
-        assert!(first.starts_with("| 1 | `linux-clock` |"));
-        assert!(second.starts_with("| 2 | `darwin-clock` |"));
-        assert_eq!(inventory.rows[0].id, "linux-clock");
-        assert_eq!(inventory.rows[1].id, "darwin-clock");
-        let mut errors = vec![
+fn complete_rows_rejects_mirrored_reorder() {
+    let Table {
+        adr, mut inventory, ..
+    } = Table::current();
+    let mut lines = table_body(&adr).lines();
+    let first = lines.next().unwrap();
+    let second = lines.next().unwrap();
+    assert!(first.starts_with("| 1 | `linux-clock` |"));
+    assert!(second.starts_with("| 2 | `darwin-clock` |"));
+    assert_eq!(inventory.rows[0].id, "linux-clock");
+    assert_eq!(inventory.rows[1].id, "darwin-clock");
+    inventory.rows.swap(0, 1);
+    let changed = replace_once(
+        &adr,
+        &format!("{first}\n{second}"),
+        &format!("{second}\n{first}"),
+    );
+    assert_eq!(inventory.rows[0].id, "darwin-clock");
+    assert_eq!(inventory.rows.len(), EXPECTED.len());
+    assert_eq!(
+        complete_rows(&changed, &inventory, EXPECTED).unwrap_err(),
+        [
             "position 1: ADR Some((\"2\", \"darwin-clock\")), expected Some((\"1\", \"linux-clock\"))",
-        ];
-        let changed = if duplicate {
-            inventory.rows[0] = inventory.rows[1].clone();
-            replace_once(&adr, first, second)
-        } else {
-            inventory.rows.swap(0, 1);
-            errors.push("position 2: ADR Some((\"1\", \"linux-clock\")), expected Some((\"2\", \"darwin-clock\"))");
-            replace_once(
-                &adr,
-                &format!("{first}\n{second}"),
-                &format!("{second}\n{first}"),
-            )
-        };
-        assert_eq!(inventory.rows[0].id, "darwin-clock");
-        assert_eq!(inventory.rows.len(), EXPECTED.len());
-        assert_eq!(
-            complete_rows(&changed, &inventory, EXPECTED).unwrap_err(),
-            errors
-        );
-    }
+            "position 2: ADR Some((\"1\", \"linux-clock\")), expected Some((\"2\", \"darwin-clock\"))",
+        ]
+    );
 }
 
 #[test]
@@ -1193,7 +1285,7 @@ fn parse_reads_a_row_s_c_expressions_and_refuses_any_outside_their_alphabet() {
         "{\"X\": \"4\"}",
         "{\"X\": \"(2 * 2) + 0x0\"}",
     ] {
-        let error = parse(&with(refused)).unwrap_err();
+        let error = parse(&with(refused)).unwrap_err().join("\n");
         assert!(error.contains("expressions"), "{refused}: {error}");
     }
 }
@@ -1221,7 +1313,9 @@ fn parse_reads_a_row_s_feature_macros_and_refuses_any_but_gnu_source() {
         clock(&parse(&with("[\"_GNU_SOURCE\"]")).unwrap()).defines,
         ["_GNU_SOURCE"]
     );
-    let refused = parse(&with("[\"_POSIX_C_SOURCE 1\\n#include <x.h>\"]")).unwrap_err();
+    let refused = parse(&with("[\"_POSIX_C_SOURCE 1\\n#include <x.h>\"]"))
+        .unwrap_err()
+        .join("\n");
     assert!(refused.contains("is not a feature macro"), "{refused}");
 }
 
@@ -1258,12 +1352,12 @@ fn parse_reads_a_row_s_qualified_constants_and_refuses_any_it_does_not_record() 
         "\"module\": \"linux_clock\",\n      \"expressions\": {\"CLOCK_BOOTTIME\": \"CLOCK_MONOTONIC + 6\"},",
         1,
     );
-    let refused = parse(&both).unwrap_err();
+    let refused = parse(&both).unwrap_err().join("\n");
     assert!(
         refused.contains("compared with its own C name"),
         "{refused}"
     );
-    let refused = parse(&with("[\"SCM_PIDFD\"]")).unwrap_err();
+    let refused = parse(&with("[\"SCM_PIDFD\"]")).unwrap_err().join("\n");
     assert!(
         refused.contains("not one of the row's constants"),
         "{refused}"
@@ -1359,7 +1453,7 @@ fn assert_caught(text: &str, cases: &[(&str, String, &str)]) {
         assert_ne!(planted.as_str(), text, "{name}: the plant changed nothing");
         let found = match parse(planted) {
             Ok(inventory) => problems(&inventory, &adr_text()),
-            Err(error) => vec![error],
+            Err(found) => found,
         };
         assert!(
             found.iter().any(|problem| problem.contains(*expected)),
@@ -1482,16 +1576,15 @@ fn both_header_lists_are_validated_independently() {
         assert!(only_mirror[0].starts_with("sites.json row 1 (linux-clock) code.headers:"));
         assert!(only_adr[0].contains(diagnostic));
         assert!(only_mirror[0].contains(diagnostic));
-        assert_eq!(both, [only_mirror[0].clone(), only_adr[0].clone()]);
+        assert_eq!(both, [only_adr[0].clone(), only_mirror[0].clone()]);
 
         inventory.rows[0].columns[2] = "a different library".to_owned();
         assert!(problems(&inventory, &adr)[0].contains("the copy keeps the table's text"));
     }
 }
 
-// TODO(#402): Update this empty-mirror test for ADR 0011.
 #[test]
-fn none_means_an_empty_mirror_even_for_a_row_without_code() {
+fn none_omits_the_staged_mirror_and_keeps_an_implemented_empty_array() {
     let mut inventory = parse(&inventory_text()).unwrap();
     let adr = adr_text();
     let route = inventory
@@ -1500,6 +1593,7 @@ fn none_means_an_empty_mirror_even_for_a_row_without_code() {
         .find(|row| row.id == "linux-rtnetlink")
         .unwrap();
     assert!(route.code.is_none());
+    assert!(route.approved_headers.is_none());
     let wipe = inventory
         .rows
         .iter_mut()
@@ -1513,7 +1607,7 @@ fn none_means_an_empty_mirror_even_for_a_row_without_code() {
     assert!(changed_adr.contains("| `linux/rtnetlink.h` |"));
     let found = problems(&inventory, &changed_adr);
     assert_eq!(found.len(), 1);
-    assert!(found[0].contains("row 23 (linux-rtnetlink)"));
+    assert!(found[0].contains("row 23 (linux-rtnetlink) approved_headers"));
     assert!(found[0].contains("expected [\"linux/rtnetlink.h\"], found []"));
 
     let wipe = inventory

@@ -858,6 +858,7 @@ pub(super) fn positive(output: &mut impl std::io::Write) -> Result<usize, crate:
                     id: module.replace('_', "-"),
                     columns: Default::default(),
                     status: BTreeMap::new(),
+                    approved_headers: None,
                     code: Some(super::clauses::empty_code(module)),
                 })
                 .collect(),

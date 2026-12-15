@@ -36,6 +36,7 @@ pub(super) fn run(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         id: "linux-fdpass".to_owned(),
         columns: Default::default(),
         status: BTreeMap::new(),
+        approved_headers: None,
         code: None,
     };
     let code = Code {

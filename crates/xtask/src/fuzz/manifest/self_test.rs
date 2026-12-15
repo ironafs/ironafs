@@ -24,6 +24,7 @@ const MANIFEST: &str = "fuzz/Cargo.toml";
 const SOURCE: &str = "crates/alpha/src/lib.rs";
 const SITES: &str = "crates/ironafs-os/sites.json";
 const ADR: &str = "docs/adr/0008-os-validator-fuzz-targets.md";
+const OS_ADR: &str = crate::os::inventory::ADR;
 
 const PLANTED_REGISTRY: &str = "# A planted registry.\n\
 crate\talpha\tdecoders\n\
@@ -41,11 +42,37 @@ const PLANTED_MANIFEST: &str = "[package]\nname = \"planted-fuzz\"\nautobins = f
 [[bin]]\nname = \"ironafs-os_clock\"\npath = \"fuzz_targets/ironafs-os_clock.rs\"\n";
 
 const PLANTED_SITES: &str = r#"{"rows": [
-{"row": 1, "id": "linux-clock", "targets": "", "foreign_item": "", "linked_from": "", "declared": "", "blocks": "", "status": {"x86_64-unknown-linux-gnu": "implemented"}},
-{"row": 2, "id": "darwin-clock", "targets": "", "foreign_item": "", "linked_from": "", "declared": "", "blocks": "", "status": {"aarch64-apple-darwin": "approved"}},
-{"row": 3, "id": "mem-wipe", "targets": "", "foreign_item": "", "linked_from": "", "declared": "", "blocks": "", "status": {"x86_64-unknown-linux-gnu": "implemented", "aarch64-apple-darwin": "approved"}}
+{"row": 1, "id": "linux-clock", "targets": "`targets(linux)`", "foreign_item": "`decl(clock_gettime)`",
+ "linked_from": "`items(c_library)`", "declared": "`items(C, unsafe)`", "blocks": "`call(clock_gettime, 1)`",
+ "status": {"x86_64-unknown-linux-gnu": "implemented", "x86_64-unknown-linux-musl": "implemented",
+            "aarch64-unknown-linux-gnu": "implemented", "aarch64-unknown-linux-musl": "implemented"},
+ "code": {"module": "linux_clock", "headers": ["time.h"],
+          "extern_blocks": [{"abi": "C", "link": null, "items": [{"name": "clock_gettime", "safe": false}]}],
+          "blocks": [{"kind": "call", "operation": "clock_gettime", "arguments": ["id", "out"]}],
+          "impls": [], "c_facts": {"structs": [], "constants": [], "aliases": []}}},
+{"row": 2, "id": "darwin-clock", "targets": "`targets(macos)`", "foreign_item": "`decl(fixture_clock)`",
+ "linked_from": "`items(libSystem)`", "declared": "`items(C, unsafe)`", "blocks": "`call(fixture_clock, 1)`",
+ "status": {"aarch64-apple-darwin": "approved"}},
+{"row": 3, "id": "mem-wipe", "targets": "`targets(macos)`", "foreign_item": "`arg(core::ptr::write_volatile, 1, eq(0))`",
+ "linked_from": "`none()`", "declared": "`none()`", "blocks": "`write(core::ptr::write_volatile, 1)`",
+ "status": {"aarch64-apple-darwin": "implemented"},
+ "code": {"module": "mem_wipe", "headers": [], "extern_blocks": [],
+          "blocks": [{"kind": "write", "operation": "core::ptr::write_volatile", "arguments": ["byte", "0"]}],
+          "impls": [], "c_facts": {"structs": [], "constants": [], "aliases": []}}},
+{"row": 4, "id": "fixture-staged", "targets": "`targets(linux)`", "foreign_item": "`decl(fixture_call)`",
+ "linked_from": "`items(c_library)`", "declared": "`items(C, unsafe)`", "blocks": "`call(fixture_call, 1)`",
+ "status": {"x86_64-unknown-linux-gnu": "approved", "x86_64-unknown-linux-musl": "approved",
+            "aarch64-unknown-linux-gnu": "approved", "aarch64-unknown-linux-musl": "approved"}}
 ]}
 "#;
+
+const PLANTED_OS_ADR: &str = "### 2. The closed list\n\n\
+| # | Site id | Targets | Foreign items, calls and restrictions | Link | Declarations | Site counts | Linux ABI headers |\n\
+|---|---|---|---|---|---|---|---|\n\
+| 1 | `linux-clock` | `targets(linux)` | `decl(clock_gettime)` | `items(c_library)` | `items(C, unsafe)` | `call(clock_gettime, 1)` | `time.h` |\n\
+| 2 | `darwin-clock` | `targets(macos)` | `decl(fixture_clock)` | `items(libSystem)` | `items(C, unsafe)` | `call(fixture_clock, 1)` | `none` |\n\
+| 3 | `mem-wipe` | `targets(macos)` | `arg(core::ptr::write_volatile, 1, eq(0))` | `none()` | `none()` | `write(core::ptr::write_volatile, 1)` | `none` |\n\
+| 4 | `fixture-staged` | `targets(linux)` | `decl(fixture_call)` | `items(c_library)` | `items(C, unsafe)` | `call(fixture_call, 1)` | `none` |\n";
 
 const PLANTED_ADR: &str = "# 0008: planted\n\n## Appendix: site rows for #45\n\n\
 | Site ID | Classification | Fixture bound | Reason for `none` and pinned code |\n\
@@ -59,6 +86,7 @@ fn plant(dir: &Path) -> Result<(), Error> {
     write_file(&dir.join(MANIFEST), PLANTED_MANIFEST)?;
     write_file(&dir.join(SOURCE), "pub fn decode(bytes: &[u8]) {}\n")?;
     write_file(&dir.join(SITES), PLANTED_SITES)?;
+    write_file(&dir.join(OS_ADR), PLANTED_OS_ADR)?;
     write_file(&dir.join(ADR), PLANTED_ADR)?;
     write_file(&dir.join("fuzz/fuzz_targets/alpha_decode.rs"), "// alpha\n")?;
     write_file(
@@ -821,11 +849,54 @@ fn run_cases(root: &Path, output: &mut impl Write) -> Result<(), Error> {
     };
     let dir = root.join("planted");
     let clean = "a registry that reconciles with its planted repository";
-    match judge(&dir, When::Before, |_| Ok(()), MEMBERS)? {
-        Ok(_) => report(format!("passed: {clean}"))?,
+    let baseline = match judge(&dir, When::Before, |_| Ok(()), MEMBERS)? {
+        Ok(census) => {
+            report(format!("passed: {clean}"))?;
+            census
+        }
         Err(found) => {
             return Err(Error::self_test_findings(CHECK, clean, &found));
         }
+    };
+    let staged = "staged Linux headers leave the site rows and targets unchanged";
+    match judge(&dir, When::Before, stage_headers, MEMBERS)? {
+        Ok(census) => {
+            let mut before = Vec::new();
+            let mut after = Vec::new();
+            baseline
+                .write(&mut before)
+                .map_err(Error::io("write baseline census"))?;
+            census
+                .write(&mut after)
+                .map_err(Error::io("write staged census"))?;
+            if before != after {
+                return Err(Error::self_test(
+                    CHECK,
+                    staged,
+                    vec![String::from_utf8_lossy(&after).into_owned()],
+                ));
+            }
+            report(format!("passed: {staged}"))?;
+        }
+        Err(found) => return Err(Error::self_test_findings(CHECK, staged, &found)),
+    }
+    let invalid = "staged Linux headers disagree while the registry reconciles";
+    let expected = "sites.json row 4 (fixture-staged) approved_headers differs from the ADR's Linux ABI headers: expected [\"fixture.h\"], found [\"stale.h\"]";
+    match judge(
+        &dir,
+        When::Before,
+        |dir| {
+            stage_headers(dir)?;
+            edit(dir, SITES, "fixture.h", "stale.h")
+        },
+        MEMBERS,
+    )? {
+        Err(found) if matches!(found.as_slice(), [Violation::SiteList(problem)] if problem == expected) =>
+        {
+            report(format!("caught: {invalid}: {expected}"))?;
+        }
+        Err(found) => return Err(Error::self_test_findings(CHECK, invalid, &found)),
+        Ok(_) => return Err(Error::self_test(CHECK, invalid, Vec::new())),
     }
     for case in CASES {
         match judge(&dir, case.when, case.change, case.members)? {
@@ -839,7 +910,22 @@ fn run_cases(root: &Path, output: &mut impl Write) -> Result<(), Error> {
         }
     }
     report(format!(
-        "{CHECK} --self-test: the clean case passed and all {} planted cases failed as planted",
-        CASES.len()
+        "{CHECK} --self-test: both clean cases passed and all {} planted cases failed as planted",
+        CASES.len() + 1
     ))
+}
+
+fn stage_headers(dir: &Path) -> Result<(), Error> {
+    edit(
+        dir,
+        OS_ADR,
+        "`call(fixture_call, 1)` | `none`",
+        "`call(fixture_call, 1)` | `fixture.h`",
+    )?;
+    edit(
+        dir,
+        SITES,
+        "\"id\": \"fixture-staged\",",
+        "\"id\": \"fixture-staged\", \"approved_headers\": [\"fixture.h\"],",
+    )
 }

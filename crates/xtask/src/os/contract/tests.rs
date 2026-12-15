@@ -35,9 +35,14 @@ fn read_clauses(rows: &[AdrRow]) -> Result<Vec<(&str, &str)>, Vec<String>> {
 
 #[test]
 fn every_row_of_the_adr_reads() {
-    for table in [Table::current(), Table::extended()] {
+    for table in [
+        Table::current(),
+        Table::extended(),
+        Table::extended_with_staged_headers(),
+    ] {
         let rows = complete_rows(&table.adr, &table.inventory, &table.expected).unwrap();
         assert_eq!(read_clauses(&rows).unwrap(), table.expected);
+        assert_eq!(problems(&table.inventory, &table.adr), [] as [String; 0]);
     }
 }
 
