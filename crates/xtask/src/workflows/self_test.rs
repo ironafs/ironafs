@@ -522,6 +522,27 @@ pub(super) fn run(output: &mut impl Write) -> Result<(), Error> {
             Classification::Refused,
         )?;
     }
+    for (name, (file, definition), sibling) in [
+        ("unreviewed PR dump-test comment", pr, main),
+        ("unreviewed main-push dump-test comment", main, pr),
+    ] {
+        let changed = replace(
+            name,
+            definition,
+            "# The dumpable attribute after an exec under another uid (an",
+            "# The observed dumpable attribute after an exec under another uid (an",
+        )?;
+        let reason = format!(
+            "{file}: unreviewed workflow definition: shell, action, data flow or syntax differs from the approved blob"
+        );
+        check(
+            output,
+            name,
+            &inspect(&[(file, &changed), sibling])?,
+            Some(&reason),
+            Classification::Refused,
+        )?;
+    }
     for (name, route, expected) in ROUTES {
         check(
             output,
@@ -601,15 +622,23 @@ fn check_terminals(output: &mut impl Write) -> Result<(), Error> {
 
 const STAND_IN: &str = "1111111111111111111111111111111111111111";
 
-/// The approved PR base omits only the two length checks.
+/// The approved PR base retains both length checks and uses the prior
+/// dump-test comment.
 fn approved_pr_base() -> Result<String, Error> {
-    let (before, rest) = PR
-        .split_once("      - name: Check the length notes on tracked Rust files\n")
-        .ok_or_else(|| Error::self_test(CHECK, "length step", Vec::new()))?;
-    let (_, after) = rest
-        .split_once("        run: cargo --locked xtask check-length --self-test\n")
-        .ok_or_else(|| Error::self_test(CHECK, "length self-test step", Vec::new()))?;
-    Ok(format!("{before}{after}"))
+    replace(
+        "approved PR base with the prior dump-test comment",
+        PR,
+        concat!(
+            "        # another uid, through nextest's target runner. The dump tests cover\n",
+            "        # exec resets. ADR 0005, sheet 11, requires the dump controls after\n",
+            "        # each attempted ID setter. Direct evidence for setter resets is\n",
+            "        # due separately. The set-id case's\n",
+        ),
+        concat!(
+            "        # another uid, through nextest's target runner. The direct id-change\n",
+            "        # reset is not observed: no site changes an id. The set-id case's\n",
+        ),
+    )
 }
 
 fn check_admission(output: &mut impl Write) -> Result<(), Error> {
@@ -644,27 +673,44 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
     )?;
     check_cross_ref(output, &dest)?;
     // Vary only ci.yml to exercise the PR snapshot pins.
+    let marker = "\n  # Remove this compatibility job";
     let base = approved_pr_base()?;
-    let mut sources = admission_inventories(&dest, &SPLIT)?;
-    for source in &mut sources {
-        if matches!(source.role, Role::Base | Role::Default) {
-            source.files = inventory(source.role, &[("ci.yml", &base), main])?.files;
+    let (base_without_ci_ok, _) = base
+        .split_once(marker)
+        .ok_or_else(|| Error::self_test(CHECK, "approved PR base without ci-ok", Vec::new()))?;
+    for (contents, positive, refusal) in [
+        (
+            base.as_str(),
+            "approved PR base with the prior dump-test comment",
+            "approved PR base as a candidate",
+        ),
+        (
+            base_without_ci_ok,
+            "approved PR base with the prior dump-test comment and without ci-ok",
+            "approved PR base without ci-ok as a candidate",
+        ),
+    ] {
+        let mut sources = admission_inventories(&dest, &SPLIT)?;
+        for source in &mut sources {
+            if matches!(source.role, Role::Base | Role::Default) {
+                source.files = inventory(source.role, &[("ci.yml", contents), main])?.files;
+            }
         }
+        check(
+            output,
+            positive,
+            &evaluate(Some(&dest), &sources),
+            None,
+            Classification::Pr,
+        )?;
+        check(
+            output,
+            refusal,
+            &inspect(&[("ci.yml", contents), main])?,
+            Some("ci.yml: unreviewed workflow definition"),
+            Classification::Refused,
+        )?;
     }
-    check(
-        output,
-        "length checks with an approved PR base",
-        &evaluate(Some(&dest), &sources),
-        None,
-        Classification::Pr,
-    )?;
-    check(
-        output,
-        "approved PR base as a candidate",
-        &inspect(&[("ci.yml", &base), main])?,
-        Some("unreviewed workflow definition"),
-        Classification::Refused,
-    )?;
     let (before, rest) = PR
         .split_once("      - name: Require the consistency pass")
         .ok_or_else(|| Error::self_test(CHECK, "review step", Vec::new()))?;
@@ -681,7 +727,6 @@ fn check_admission(output: &mut impl Write) -> Result<(), Error> {
         Classification::Refused,
     )?;
     // Validate the second exact PR pin by removing just the compatibility job.
-    let marker = "\n  # Remove this compatibility job";
     let (production, _) = PR
         .split_once(marker)
         .ok_or_else(|| Error::self_test(CHECK, "PR without compatibility job", Vec::new()))?;
