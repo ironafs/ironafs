@@ -8,7 +8,8 @@ recorded below. Raised in issue #20. Amended 2026-11-20 (#32),
 2026-11-21 (#101, #53) and 2026-11-27 (#213). Partly superseded by [ADR 0006](0006-rx-unprotected-packets.md)
 (C30, C31, C32 and O23, as its "What it supersedes" states), 2026-11-21,
 and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
-"What it supersedes" states), 2026-11-30.
+"What it supersedes" states), 2026-11-30. Proposed amendment
+2026-12-14 (#394): C5, point 5, pending owner acceptance.
 
 ## Context
 
@@ -608,6 +609,36 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Proposed amendment, 2026-12-14 (#394): C5, point 5.** Adds the
+  Linux role ID and group transition, capability clearance and
+  user-namespace probe in ADR 0005. The clock, random, peer and dump
+  provisions already cover their corresponding uses. A6 private
+  mounts and the proposed bounding, ambient and no-new-privileges
+  controls remain held on floor evidence. The L7 mount scope remains
+  specific to FUSE. Process-reference, termination, descriptor,
+  locking and device bindings have no approval here. The private
+  programs leave C5.1's digest exception, C4 composition and product
+  authority where the architecture puts them. C5 stays Working. The
+  Firm dependency check and supplier evidence are in the
+  [#394 amendment record](../reviews/2026-12-14-394-a6-amendment.md).
+  - **Sweep.** Searched for `C5, point 5`, `C5.5`, the old call-list
+    wording, `small operating-system bindings`, `closed list`,
+    `ironafs-os` and `0004`. Updated part 1, this status and Review,
+    and the ADR index. ADR 0005's Review preserves the dated #49
+    quote. The IPC specifications cite only their applicable excerpt.
+    The crate docs and the dependency check use the safety boundary
+    without enumerating calls. ADR 0005's Review annotates the no-ID
+    wording in the two pinned CI definitions and their mixed fixture.
+    The per-account experiment retains its own C5 dependency under
+    #305.
+  - **Actors.** The maintainer checks the accepted call kinds and
+    dependent Firm decisions before merge. Contributors and their
+    agents use the closed sites and keep the private consumer safe.
+    Bots enforce the existing crate boundary and complete inventory
+    without inferring permission from C5. The evidence plan and
+    class S review requirements are in the amendment record.
+    Amendment review rounds and acceptance are MISSING.
 
 The full record, with every finding and its disposition, is
 [docs/reviews/2026-11-20-adr-0004-review.md](../reviews/2026-11-20-adr-0004-review.md).

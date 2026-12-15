@@ -139,6 +139,9 @@ const EXPECTED: &[Identity<'_>] = &[
     ("22", "linux-statvfs"),
     ("23", "linux-rtnetlink"),
     ("24", "mem-wipe"),
+    ("25", "linux-role-ids"),
+    ("26", "linux-capabilities"),
+    ("29", "linux-userns-probe"),
 ];
 
 fn wipe_number() -> &'static str {

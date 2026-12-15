@@ -14,8 +14,8 @@
 //! program or of one whose file capabilities raise its permitted set
 //! (`PR_SET_DUMPABLE(2const)`); a plain exec makes it 1 again. So every
 //! process O25, point 2, names calls [`disable_dumps`] first in `main`,
-//! and again after any such transition it makes; no site on ADR 0005's list
-//! changes an id.
+//! and again after any such transition it makes. ADR 0005 sheet 11
+//! requires the same operation after each attempted role ID setter.
 //!
 //! A non-dumpable process also cannot be attached with `PTRACE_ATTACH`,
 //! and its `/proc/<pid>` files belong to root (`PR_SET_DUMPABLE(2const)`).

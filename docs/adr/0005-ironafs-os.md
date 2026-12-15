@@ -25,6 +25,8 @@ only point 6.5's validator list as extended by ADR 0008).
 Partly superseded by
 [ADR 0011](0011-linux-abi-headers-before-implementation.md) (accepted 2026-12-14,
 #401), limited to the Linux ABI header mirror in points 2 and 6.7.
+Proposed amendment 2026-12-14 (#394): points 1.3, 2 and 5.2, pending
+owner acceptance.
 
 ## Context
 
@@ -302,7 +304,8 @@ must prove.
 **Firm** (points 1, 2 and 5, security invariants: where `unsafe` may be,
 and that nothing unsafe leaves the crate). **Working** (points 3, 4, 6
 and 7).
-Revisit point 3 if: a caller needs policy inside a site to stay sound.
+Revisit point 3 if: a new mechanism needs a site or a site needs to
+know the caller’s policy to stay sound.
 Revisit point 7 if: a sink needs a site (a large-entry route), or a
 receiver qualifies a larger message limit than point 7's fallback.
 Revisit point 4 if: the upkeep of point 5.2 proves larger than expected
@@ -332,7 +335,13 @@ Revisit point 6 if: C33 is revisited.
    one IPv6-only UDP socket, reads one filesystem's free space, opens,
    writes to and reads from one route-notification socket, waits for it
    or a wake with a finite timeout, and overwrites
-   one byte buffer with zeros in a way the compiler keeps.
+   one byte buffer with zeros in a way the compiler keeps. On Linux,
+   it also applies and verifies an ID and supplementary-group transition,
+   clears and checks the calling thread’s effective, permitted and
+   inheritable capabilities, and probes user-namespace creation for
+   the calling process. The private A6 supervisor chooses the role
+   profiles, sequence, refusal policy and evidence. The launcher
+   applies the fixed profile.
    Which caller is an administrator, and which server is the daemon, is
    decided by its callers. What a clock jump means (C37, points 4 and 5),
    how DNS answers are ranked and cached (C33, points 1 and 6) and what is
@@ -614,6 +623,9 @@ header here. The cell does not replace any platform proof.
 | 22 | `linux-statvfs` | `targets(linux)` | `decl(fstatvfs, "int(int, struct statvfs *)")`, `pointee(fstatvfs, 1, type(statvfs))`, `proof(statvfs_chunk_store_descriptor)` | `items(c_library)` | `items(C, unsafe)` | `call(fstatvfs, 1)` | `sys/statvfs.h` |
 | 23 | `linux-rtnetlink` | `targets(linux)`, `pending(netlink_group_set)` | `decl(socket)`, `decl(bind)`, `decl(sendto, "ssize_t(int, const void *, size_t, int, const struct sockaddr *, socklen_t)")`, `decl(recvmsg, "ssize_t(int, struct msghdr *, int)")`, `decl(eventfd, "int(unsigned int, int)")`, `decl(poll, "int(struct pollfd *, nfds_t, int)")`, `arg(socket, 0, eq(AF_NETLINK))`, `arg(socket, 1, bits(SOCK_RAW, SOCK_CLOEXEC))`, `arg(socket, 2, eq(NETLINK_ROUTE))`, `arg(sendto, 3, eq(MSG_DONTWAIT))`, `pointee(sendto, 4, type(sockaddr_nl))`, `pointee(sendto, 4, fields(nl_family, AF_NETLINK, nl_pid, 0, nl_groups, 0))`, `arg(sendto, 5, eq(size_of(sockaddr_nl)))`, `arg(recvmsg, 2, eq(MSG_DONTWAIT))`, `arg(eventfd, 0, eq(0))`, `arg(eventfd, 1, bits(EFD_CLOEXEC, EFD_NONBLOCK))`, `arg(poll, 1, eq(2))`, `arg(poll, 2, at_least(0))`, `pointee(poll, 0, length(2))`, `pointee(poll, 0, every_field(events, eq(POLLIN)))`, `pointee(bind, 1, type(sockaddr_nl))`, `pointee(bind, 1, fields(nl_family, AF_NETLINK))`, `arg(bind, 2, eq(size_of(sockaddr_nl)))`, `pointee(recvmsg, 1, type(msghdr))`, `proof(netlink_bind_groups)`, `abi_names(MSG_TRUNC)`, `proof(netlink_receive_and_truncation)`, `proof(netlink_poll_roles)`, `proof(netlink_descriptor_adoption)` | `items(c_library)` | `items(C, unsafe)` | `call(socket, 1)`, `call(bind, 1)`, `call(sendto, 1)`, `call(recvmsg, 1)`, `call(eventfd, 1)`, `call(poll, 1)`, `adopt(std::os::fd::OwnedFd::from_raw_fd, route_or_wake_fd, std::os::fd::OwnedFd, all_origins(guarded_return(socket, at_least(0)), guarded_return(eventfd, at_least(0))), 1)` | `none` |
 | 24 | `mem-wipe` | `targets(all)` | `arg(core::ptr::write_volatile, 1, eq(0))`, `operand_type(core::ptr::write_volatile, 1, u8)`, `safe_call(core::sync::atomic::compiler_fence)`, `arg(core::sync::atomic::compiler_fence, 0, eq(core::sync::atomic::Ordering::SeqCst))`, `source_proof(wipe_exclusive_slice_and_order)` | `none()` | `none()` | `write(core::ptr::write_volatile, 1)` | `none` |
+| 25 | `linux-role-ids` | `targets(linux)` | `decl(setgroups, "int(size_t, const gid_t *)")`, `decl(setresgid, "int(gid_t, gid_t, gid_t)")`, `decl(setresuid, "int(uid_t, uid_t, uid_t)")`, `decl(getgroups, "int(int, gid_t *)")`, `decl(getresgid, "int(gid_t *, gid_t *, gid_t *)")`, `decl(getresuid, "int(uid_t *, uid_t *, uid_t *)")`, `arity(clear_groups, 2)`, `arg(clear_groups, 0, eq(0))`, `pointee(clear_groups, 1, type(gid_t))`, `arity(set_gids, 3)`, `arg(set_gids, 0, at_least(1))`, `arg(set_gids, 0, at_most(4294967294))`, `arg(set_gids, 1, at_least(1))`, `arg(set_gids, 1, at_most(4294967294))`, `arg(set_gids, 2, at_least(1))`, `arg(set_gids, 2, at_most(4294967294))`, `arity(set_uids, 3)`, `arg(set_uids, 0, at_least(1))`, `arg(set_uids, 0, at_most(4294967294))`, `arg(set_uids, 1, at_least(1))`, `arg(set_uids, 1, at_most(4294967294))`, `arg(set_uids, 2, at_least(1))`, `arg(set_uids, 2, at_most(4294967294))`, `arity(count_groups, 2)`, `arg(count_groups, 0, eq(0))`, `pointee(count_groups, 1, type(gid_t))`, `arity(read_gids, 3)`, `pointee(read_gids, 0, type(gid_t))`, `pointee(read_gids, 1, type(gid_t))`, `pointee(read_gids, 2, type(gid_t))`, `arity(read_uids, 3)`, `pointee(read_uids, 0, type(uid_t))`, `pointee(read_uids, 1, type(uid_t))`, `pointee(read_uids, 2, type(uid_t))`, `proof(role_id_transition)`, `proof(role_id_outputs)` | `items(c_library)` | `items(C, unsafe)` | `call(setgroups, clear_groups, 1)`, `call(setresgid, set_gids, 1)`, `call(setresuid, set_uids, 1)`, `call(getgroups, count_groups, 1)`, `call(getresgid, read_gids, 1)`, `call(getresuid, read_uids, 1)` | `grp.h`, `unistd.h` |
+| 26 | `linux-capabilities` | `targets(linux)` | `decl(syscall, "long(long, ...)")`, `arity(cap_set, 7)`, `arg(cap_set, 0, eq(SYS_capset))`, `arg(cap_set, 3, eq(0))`, `arg(cap_set, 4, eq(0))`, `arg(cap_set, 5, eq(0))`, `arg(cap_set, 6, eq(0))`, `operand_type(cap_set, every, core::ffi::c_long)`, `arity(cap_get, 7)`, `arg(cap_get, 0, eq(SYS_capget))`, `arg(cap_get, 3, eq(0))`, `arg(cap_get, 4, eq(0))`, `arg(cap_get, 5, eq(0))`, `arg(cap_get, 6, eq(0))`, `operand_type(cap_get, every, core::ffi::c_long)`, `abi_names(_LINUX_CAPABILITY_VERSION_3, _LINUX_CAPABILITY_U32S_3)`, `proof(capability_buffers)` | `items(c_library)` | `items(C, unsafe)` | `call(syscall, cap_set, 1)`, `call(syscall, cap_get, 1)` | `unistd.h`, `sys/syscall.h`, `linux/capability.h` |
+| 29 | `linux-userns-probe` | `targets(linux)` | `decl(unshare, "int(int)")`, `arity(probe_userns, 1)`, `arg(probe_userns, 0, eq(CLONE_NEWUSER))`, `abi_names(EPERM)`, `proof(userns_result)` | `items(c_library)` | `items(C, unsafe)` | `call(unshare, probe_userns, 1)` | `sched.h`, `errno.h` |
 
 - **The boot clock** is `CLOCK_BOOTTIME`, `CLOCK_MONOTONIC_RAW` and
   `GetTickCount64`. **The awake clock** is `CLOCK_MONOTONIC`,
@@ -777,9 +789,25 @@ header here. The cell does not replace any platform proof.
     resets the attribute when the effective or filesystem user or group id
     changes `[DES-038]`
     ([PR_SET_DUMPABLE(2const)](https://man7.org/linux/man-pages/man2/PR_SET_DUMPABLE.2const.html)).
-    No site on this list changes an id, and safe Rust cannot; an amendment
-    that adds one must call this function again after it and check the
-    read-back.
+    Sheet 25 calls the existing in-crate operation immediately after each
+    attempted setter, including a failed or unexpected return, after
+    capturing errno where required. It preserves both transition and dump
+    errors and stops on either. In the supervisor, launcher and each
+    covered image the controls are applied first, before sensitive work.
+    Repeat after every possible reset, before exec and on a failed exec.
+    Any failure stops launch. For Linux require both core limits zero,
+    successful dump disable and a read-back of exactly zero. An ordinary
+    [exec](https://man7.org/linux/man-pages/man2/execve.2.html) can set
+    dumpability to 1 before the new image runs. #282 must verify
+    continuous protection across startup, setter and exec gaps under
+    O25 and O26, including the effective zero reset policy for ID resets,
+    inherited zero limits and exclusion of piped collection. Hold a
+    covered image when startup, read-back or gap protection cannot be
+    proved. Classify by whether it can hold credentials or data beyond
+    the invoking user’s own. An exclusion requires proof that the tool
+    is single-user and credential-free.
+    *Revisit if:* a new reset path appears or a startup, reset or
+    marker control fails.
     *Test:* the read-back; a child that sets the controls and is then
     killed with a dumping signal leaves no core file, with and without a
     piped dump handler (Linux). The piped case has a positive control: a
@@ -788,6 +816,9 @@ header here. The cell does not replace any platform proof.
     receives no image at all from a child run with them. An absent core
     file alone is not the pass condition.
     Fuzz classification is `none`. The read-back is the process's own dump setting.
+    #282 adds direct setter-reset and exec-gap controls with the same
+    positive collector control. The existing tests cover exec paths.
+    Direct setter-reset evidence is due with the implementation.
 12. **`linux-dontdump`.**
     *Interface:* a secret-buffer type that owns its memory, gives safe
     `&mut [u8]` access, and zeroes itself on drop with `wipe` (sheet 24),
@@ -1660,6 +1691,134 @@ header here. The cell does not replace any platform proof.
     target, and it counts as not run. As with point 5.6, a target on which the check has
     not run is MISSING evidence (`docs/workflow.md` §3c), and the site
     does not ship there.
+
+The following sheets apply to the proposed A6 sites. Each result is
+must-use. Each declaration belongs to one unsafe C declaration block
+for its site, with one item per listed symbol. Each counted role has
+one private function with one unsafe call block. The counts are source
+counts. Variadic widths follow the row. Capture errno on −1
+immediately, on the calling thread, before any further call. Except
+for the outcomes specified in the sheets, require exactly zero and
+reject unexpected returns before using output. Keep conversions and
+validation in safe Rust. Each pointer addresses live initialized storage
+for the call alone, with exclusive access to each distinct writable
+output.
+
+Security effects require a fresh, single-threaded process through
+handoff or exit. There is no overlapping call or thread creation.
+The launcher checks `Threads: 1` in bounded
+[procfs status](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html)
+before namespace work, immediately before and after the drop, and
+at the probe. Ambiguity ends the launch. This caller obligation is
+independent of the safe API's soundness from any thread (point 1.2).
+Run native cases, including denials, in disposable children and
+verify one thread inside each child. Reuse the dump-test child harness
+and its status checks.
+
+25. **`linux-role-ids`.**
+    *Interface:* `pub fn transition_role(ids: RoleIds) -> Result<RoleSnapshot, RoleError>`.
+    `RoleIds` holds `uid: u32` and `gid: u32`. `RoleSnapshot` holds
+    `gids: [u32; 3]` and `uids: [u32; 3]` in real, effective, saved
+    order, with zero supplementary groups guaranteed on success.
+    `RoleError` has `InvalidIds`, `Call(IdOp, IdFailure)`,
+    `Dumps(IdOp, DumpError)`, `Both(IdOp, IdFailure, DumpError)`,
+    `Groups(i32)` and `Mismatch`. `IdFailure` is `Os(io::Error)`
+    or `Unexpected(i32)`. `IdOp` has `ClearGroups`, `SetGids`,
+    `SetUids`, `CountGroups`, `ReadGids` and `ReadUids`.
+    *Obligations, `role_id_transition`:* The caller selects the
+    profile. Check both expected IDs are in `1..=4294967294` before
+    mutation. Use libc's credential synchronization for the setters.
+    The only order is `setgroups(0, dummy)`, sheet 11, `setresgid`,
+    sheet 11, `setresuid`, sheet 11, `getgroups(0, dummy)`,
+    `getresgid`, `getresuid`. Each setter for an ID triple receives
+    three copies of the one validated ID. Immediately after every
+    attempted setter, including failure or unexpected return, capture
+    errno first when required and call the existing
+    `unix_nodump::disable_dumps()` with no intervening work.
+    A failed setter or dump check ends the sequence there, preserving
+    both errors if both fail. A partial transition is fatal. There
+    is no retry or handoff after a refusal.
+    *Obligations, `role_id_outputs`:* Use eight non-null pointers.
+    The two zero-size group calls use separate initialized `gid_t`
+    dummies. A positive group count returns `Groups` before any triple
+    read, and a count below −1 returns `Unexpected`. Pass six distinct,
+    initially zero writable locals of the correct types for the triples.
+    On success copy them into the owned snapshot and call
+    `role_ids::checked(expected: RoleIds, actual: RoleSnapshot) -> Result<RoleSnapshot, RoleError>`.
+    Recheck the expected ID ranges and require equality at each of the
+    six positions. [Group calls](https://man7.org/linux/man-pages/man2/getgroups.2.html) ·
+    [ID setters](https://man7.org/linux/man-pages/man2/setresuid.2.html) ·
+    [ID read-back](https://man7.org/linux/man-pages/man2/getresuid.2.html).
+    *Test:* Native success and denial, actual zero group count and both
+    saved IDs. Miri stand-ins force each failure, short transition,
+    unexpected result, errno change during dump reset, dump-only and
+    paired failures, residual groups and each mismatched ID. Assert
+    exactly where the sequence stops. Fuzz classification is
+    `ironafs-os_role_ids`, `fixed_width 32`. Use the owned fixture and
+    replay cases of [ADR 0010](0010-linux-role-id-and-capability-validators.md)
+    with the same production predicate.
+    *Revisit if:* a safe full transition ships, the ABI or profile
+    changes, or a transition, reset or verification control fails.
+
+26. **`linux-capabilities`.**
+    *Interface:* `pub fn clear_capabilities() -> Result<(), CapabilityError>`
+    clears and checks the calling thread. `CapabilityError` has
+    `Os(CapOp, io::Error)`, `Unexpected(CapOp, i64)`, `Header` and
+    `Residual`. `CapOp` is `CapSet` or `CapGet`.
+    *Obligations, `capability_buffers`:* Call `SYS_capset` then
+    `SYS_capget`, only for self. Slots 1 and 2 pass the non-null exposed
+    addresses of the live header and two-record array through
+    register-width `c_long`, preserving all address bits. Slots 3
+    through 6 are typed zeros. Use separate storage with initialized
+    V3/self headers, six zero set words and six all-ones get words.
+    The V3 header is 8 bytes, alignment 4, with `u32 version` at
+    offset 0 (`0x20080522`) and `int pid` at 4 (0). Each record is
+    12 bytes, alignment 4, with `u32` effective, permitted and
+    inheritable at 0, 4 and 8. Require `_LINUX_CAPABILITY_U32S_3` to
+    be 2, low word followed by high word. Discard failed output.
+    After successful set, check the observed header by value using
+    the same V3/self predicate as get. Refuse drift before get. After
+    successful get use
+    `capabilities::checked(header: CapHeader, words: [CapWord; 2]) -> Result<(), CapabilityError>`.
+    Require V3/self first and then all six words zero, including
+    unsupported bits. There is no version negotiation.
+    [Capability calls](https://man7.org/linux/man-pages/man2/capget.2.html) ·
+    [V3 UAPI](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/capability.h#L31-L44).
+    *Test:* Native clearance and denied or filtered calls. Miri forces
+    both failures, unexpected returns, modified headers and wrong pid,
+    missing writes and residual single bits in either word, with no
+    get after a failed or drifting set. Fuzz classification is
+    `ironafs-os_capabilities`, `fixed_width 32`. Use the owned fixture
+    and replay cases of [ADR 0010](0010-linux-role-id-and-capability-validators.md)
+    with the same production predicate.
+    *Revisit if:* a safe replacement ships, a capability layout or
+    operand changes, or a clearance control fails.
+
+The user-namespace probe is a separate site. Candidate privilege and
+mount operations require the floor evidence in the review record before
+their own rows or sheets can be included.
+
+29. **`linux-userns-probe`.**
+    *Interface:* `pub fn probe_user_namespace() -> Result<UserNamespace, ProbeError>`
+    with `UserNamespace::{Created, Denied}` and
+    `ProbeError::{Os(io::Error), Unexpected(i32)}`.
+    *Obligations, `userns_result`:* The caller invokes the probe once
+    in a disposable nonroot, single-threaded process and terminates it
+    in every case. Call only `unshare(CLONE_NEWUSER)`. Zero means
+    `Created` and changes the calling process's user namespace.
+    −1 with `EPERM` means `Denied`. Other failures, including
+    `EINVAL`, and unexpected returns are errors. The launcher
+    separately establishes that denial is attributable to the intended
+    restriction.
+    [Namespace call](https://man7.org/linux/man-pages/man2/unshare.2.html).
+    *Test:* Native positive creation on a permitting basis and denial
+    under the effective restriction. Use Miri and caller controls for
+    unexpected returns, other errno, wrong cause, unexpected success
+    and inconclusive results. Fuzz classification is `none` for call
+    status only.
+    *Revisit if:* a safe equivalent ships, the operation or denial
+    semantics change, or a probe control fails.
+
 - **Two callbacks, both for DNS.** No other site passes a function
   pointer to foreign code, and no other foreign code calls into Rust. The
   macOS reply callback (point 3.3) is called only from within
@@ -2253,6 +2412,8 @@ Revisit point 2's per-C-library declaration of `struct pollfd` and
 `nfds_t` if point 5.6's check shows the glibc and musl declarations
 equal on every Linux target, or a declaration wrong on one (amended
 2026-11-22).
+Revisit point 2 if: a role-ID type, capability layout, syscall number
+or namespace constant differs on a supported target.
 Revisit point 3 if: a row of L37 to L39 is added, removed or qualified,
 or a compiler update changes which targets share a listed target's cfg
 set.
@@ -2284,8 +2445,12 @@ decision and a change to this point (point 7).
    the token classes' structures (`TOKEN_USER`, `TOKEN_STATISTICS`,
    `TOKEN_LINKED_TOKEN`, the elevation and impersonation-level
    enumerations) and the `SID` layout, and the value of
-   every constant, the system-call number of `getrandom` on each Linux
-   target included (318 on x86_64, 278 on aarch64; Context). `struct
+   every constant and Linux system-call number. The declarations and
+   proof also cover `uid_t`, `gid_t`, `size_t`, the V3 capability
+   header and data structures and their two-record count, and the
+   numbers of `capget` and `capset` (125 and 126 on x86_64, 90 and 91
+   on aarch64). The number of `getrandom` is 318 on x86_64 and 278 on
+   aarch64 (Context). `struct
    msghdr` and `struct cmsghdr` are declared per C library: glibc and musl
    give the same sizes and offsets on these targets but different field
    types and musl's padding fields (Context), which the wrapper zeroes.
@@ -2772,8 +2937,8 @@ no macOS or Windows component's status: that is the owner's (below).
 
 | Component | Linked how | (a): candidate Major Component | (b): serves-only route | (b): Standard Interface route | Status |
 |---|---|---|---|---|---|
-| Linux kernel (`syscall` for `getrandom`; the socket, `mount`, `madvise` and `prctl` calls through the C library) | not linked: system calls | The kernel is itself a Major Component; IronAFS talks to it and links none of it (ADR 0001, "Out of scope"). | not needed | not needed | CONFIRMED (GPLv3 §1 names the kernel; ADR 0001) |
-| glibc (rows 1, 8, 11 to 15, 21 to 23) | dynamically | OPEN: the kernel, as each distribution packages it, or another component; packaging and boundary not verified | OPEN: not relied on | Reads on its ISO C and POSIX functions (official standards; glibc's own source is public); OPEN per Linux-specific function | System Library reading UNVERIFIED. Its licence is LGPL-2.1-or-later, which is GPLv3-compatible, so the outcome does not depend on the reading: compatibility CONFIRMED (licence) |
+| Linux kernel (`syscall` for `getrandom`, `capset` and `capget`, with the other Linux calls in the closed list through the C library) | not linked: system calls | The kernel is itself a Major Component; IronAFS talks to it and links none of it (ADR 0001, "Out of scope"). | not needed | not needed | CONFIRMED (GPLv3 §1 names the kernel; ADR 0001) |
+| glibc (rows 1, 8, 11 to 15, 21 to 23, 25, 26 and 29) | dynamically | OPEN: the kernel, as each distribution packages it, or another component; packaging and boundary not verified | OPEN: not relied on | Reads on its ISO C and POSIX functions (official standards; glibc's own source is public); OPEN per Linux-specific function | System Library reading UNVERIFIED. Its licence is LGPL-2.1-or-later, which is GPLv3-compatible, so the outcome does not depend on the reading: compatibility CONFIRMED (licence) |
 | musl (static Linux build) | statically, into the binary | not assessed | not assessed | not assessed | The static build is assessed under musl's own licence (MIT, GPLv3-compatible) and its notices, which travel with the binary (ADR 0001, "Releases"), without relying on the System Libraries exception. CONFIRMED (licence); notices are the Linux packaging decision's |
 | macOS libSystem (clocks, dump limit, peer credentials, `poll`, `dns_sd`, unified logging) | dynamically | OPEN: ships with macOS; whether it is packaged with a Major Component (the kernel or the operating system's core) and not part of it is not verified. Apple's statement that it does not support statically linked binaries is UNVERIFIED (to be inspected at source). | OPEN: libSystem offers much more than enabling use with the kernel | OPEN: some calls are POSIX (`poll`, `setrlimit`, `getsockopt`; rows 7, 11, 16), others Apple's own (`clock_gettime_nsec_np`, `dns_sd`, unified logging; rows 2, 7, 5); per interface, not verified | owner's decision; UNVERIFIED |
 | macOS Security.framework (`SecRandomCopyBytes`, row 9) | dynamically | OPEN, as for libSystem | OPEN: a framework with broad functions | OPEN: not verified for this interface | owner's decision; UNVERIFIED |
@@ -2970,6 +3135,37 @@ no macOS or Windows component's status: that is the owner's (below).
 
 
 ## Review
+
+- **Proposed amendment, 2026-12-14 (#394): 1.3, 2 and 5.2.** Adds the
+  Linux role ID transition, capability clearance and user-namespace
+  probe, and revises sheet 11 for startup, setters and exec. The three
+  staged rows have approved statuses on all four Linux triples. The
+  header mirror follows #401 and #402, the two owned validators follow
+  #403, and the ordered identity fixture follows #393. The
+  [amendment record](../reviews/2026-12-14-394-a6-amendment.md)
+  records the base, comparison, holds and per-site evidence plan.
+  These are Working changes. Point 7.3's Firm rules apply, including
+  the limited supersessions already accepted for points 2, 6.5 and 6.7.
+  Amendment review rounds and acceptance are MISSING.
+  - **Sweep.** Searched for `0005`, `sheet 11`, `no site on this list
+    changes an id`, `no site changes an id`, `direct id-change reset`,
+    and the former sole `code.headers` mirror wording. The mirror
+    sentences and #49's quoted C5 wording are historical. ADR 0011
+    supplies the present placement rule. Updated sheet 11 and the
+    `unix_nodump` module and kernel test comments. The no-site wording
+    in `.github/workflows/ci.yml`, `.github/workflows/ci-main.yml` and
+    the `mixed-ci.yml` fixture predates the proposed row. Those comments
+    describe the exec-only tests and the workflow checker pins all
+    three files byte-for-byte. Nextest refused edits to the comments.
+    The archived #57 review and pinned reuse fixtures `3089fa4d`
+    and `35870871` describe the earlier state and supply no setter
+    test. Direct setter-reset evidence is due at implementation.
+  - **Actors.** The maintainer verifies acceptance and inventory before
+    #282 picks up the bindings. Contributors and their agents follow
+    the per-setter dump order and put no code on an approved-only
+    target. Bots validate all row identities and mirrors. The current
+    CI dump tests still exercise exec. The direct setter and
+    continuous-protection controls must run under #282 before use.
 
 The full record, with every round and the findings of the final rounds,
 is [docs/reviews/2026-11-21-adr-0005-review.md](../reviews/2026-11-21-adr-0005-review.md).

@@ -392,9 +392,8 @@ fn an_exec_resets_the_attribute_to_dumpable_and_disable_dumps_restores_it() {
 /// copy of the test binary that user may run and read, and the
 /// exec that follows, with real and effective ids equal, makes the
 /// attribute 1. What the id change alone does, before any exec, is not
-/// observed here: safe Rust has no in-process id change, and no site of
-/// ADR 0005 makes one (sheet 11), so that is MISSING evidence until a
-/// change adds one.
+/// observed here. The direct setter-reset evidence requires the
+/// role ID implementation and its tests (ADR 0005, sheets 11 and 25).
 #[test]
 #[ignore = "needs root, to change to another user: run as root on a Linux guest"]
 fn an_exec_as_another_user_resets_the_attribute_and_disable_dumps_restores_it() {

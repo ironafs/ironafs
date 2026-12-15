@@ -1053,6 +1053,64 @@
         },
         "stand_in": null
       }
+    },
+    {
+      "row": 25,
+      "id": "linux-role-ids",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(setgroups, \"int(size_t, const gid_t *)\")`, `decl(setresgid, \"int(gid_t, gid_t, gid_t)\")`, `decl(setresuid, \"int(uid_t, uid_t, uid_t)\")`, `decl(getgroups, \"int(int, gid_t *)\")`, `decl(getresgid, \"int(gid_t *, gid_t *, gid_t *)\")`, `decl(getresuid, \"int(uid_t *, uid_t *, uid_t *)\")`, `arity(clear_groups, 2)`, `arg(clear_groups, 0, eq(0))`, `pointee(clear_groups, 1, type(gid_t))`, `arity(set_gids, 3)`, `arg(set_gids, 0, at_least(1))`, `arg(set_gids, 0, at_most(4294967294))`, `arg(set_gids, 1, at_least(1))`, `arg(set_gids, 1, at_most(4294967294))`, `arg(set_gids, 2, at_least(1))`, `arg(set_gids, 2, at_most(4294967294))`, `arity(set_uids, 3)`, `arg(set_uids, 0, at_least(1))`, `arg(set_uids, 0, at_most(4294967294))`, `arg(set_uids, 1, at_least(1))`, `arg(set_uids, 1, at_most(4294967294))`, `arg(set_uids, 2, at_least(1))`, `arg(set_uids, 2, at_most(4294967294))`, `arity(count_groups, 2)`, `arg(count_groups, 0, eq(0))`, `pointee(count_groups, 1, type(gid_t))`, `arity(read_gids, 3)`, `pointee(read_gids, 0, type(gid_t))`, `pointee(read_gids, 1, type(gid_t))`, `pointee(read_gids, 2, type(gid_t))`, `arity(read_uids, 3)`, `pointee(read_uids, 0, type(uid_t))`, `pointee(read_uids, 1, type(uid_t))`, `pointee(read_uids, 2, type(uid_t))`, `proof(role_id_transition)`, `proof(role_id_outputs)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(setgroups, clear_groups, 1)`, `call(setresgid, set_gids, 1)`, `call(setresuid, set_uids, 1)`, `call(getgroups, count_groups, 1)`, `call(getresgid, read_gids, 1)`, `call(getresuid, read_uids, 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "approved",
+        "aarch64-unknown-linux-gnu": "approved",
+        "x86_64-unknown-linux-musl": "approved",
+        "aarch64-unknown-linux-musl": "approved"
+      },
+      "approved_headers": [
+        "grp.h",
+        "unistd.h"
+      ]
+    },
+    {
+      "row": 26,
+      "id": "linux-capabilities",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(syscall, \"long(long, ...)\")`, `arity(cap_set, 7)`, `arg(cap_set, 0, eq(SYS_capset))`, `arg(cap_set, 3, eq(0))`, `arg(cap_set, 4, eq(0))`, `arg(cap_set, 5, eq(0))`, `arg(cap_set, 6, eq(0))`, `operand_type(cap_set, every, core::ffi::c_long)`, `arity(cap_get, 7)`, `arg(cap_get, 0, eq(SYS_capget))`, `arg(cap_get, 3, eq(0))`, `arg(cap_get, 4, eq(0))`, `arg(cap_get, 5, eq(0))`, `arg(cap_get, 6, eq(0))`, `operand_type(cap_get, every, core::ffi::c_long)`, `abi_names(_LINUX_CAPABILITY_VERSION_3, _LINUX_CAPABILITY_U32S_3)`, `proof(capability_buffers)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(syscall, cap_set, 1)`, `call(syscall, cap_get, 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "approved",
+        "aarch64-unknown-linux-gnu": "approved",
+        "x86_64-unknown-linux-musl": "approved",
+        "aarch64-unknown-linux-musl": "approved"
+      },
+      "approved_headers": [
+        "unistd.h",
+        "sys/syscall.h",
+        "linux/capability.h"
+      ]
+    },
+    {
+      "row": 29,
+      "id": "linux-userns-probe",
+      "targets": "`targets(linux)`",
+      "foreign_item": "`decl(unshare, \"int(int)\")`, `arity(probe_userns, 1)`, `arg(probe_userns, 0, eq(CLONE_NEWUSER))`, `abi_names(EPERM)`, `proof(userns_result)`",
+      "linked_from": "`items(c_library)`",
+      "declared": "`items(C, unsafe)`",
+      "blocks": "`call(unshare, probe_userns, 1)`",
+      "status": {
+        "x86_64-unknown-linux-gnu": "approved",
+        "aarch64-unknown-linux-gnu": "approved",
+        "x86_64-unknown-linux-musl": "approved",
+        "aarch64-unknown-linux-musl": "approved"
+      },
+      "approved_headers": [
+        "sched.h",
+        "errno.h"
+      ]
     }
   ]
 }

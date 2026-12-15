@@ -387,7 +387,9 @@ Cargo and rustc `[LAY-045]`.
 mode is scheduled (O31), an operating system ships a safe interface
 that removes a site from the `ironafs-os` list, the `ironafs-os`
 ADR's closed list adds a kind of call this point does not name, or the
-provider adoption ends point 1's exception.
+provider adoption ends point 1's exception. Revisit point 5 if a new
+A6 role transition or namespace operation needs a site, or a safe
+interface can replace one.
 
 1. `ironafs-crypto` is an interface in the pure layer. Protocol crates
    call only it. Implementations are supplied when the client is composed:
@@ -474,7 +476,12 @@ provider adoption ends point 1's exception.
    C27, point 3, and network-change notification (C23, point 2); the
    service controls; the log calls of O8, with a safe module that
    carries encoded messages to the operating system's log sinks; the
-   dump controls of O25 and O26; the volatile wipe that zeroes key
+   dump controls of O25 and O26; on Linux, the role ID and
+   supplementary-group transition and read-back, the effective,
+   permitted and inheritable capability clearance and read-back,
+   and the restricted user-namespace creation probe of the
+   [bindings ADR](0005-ironafs-os.md#2-the-closed-list), for the
+   private A6 launcher; the volatile wipe that zeroes key
    material and token buffers (O28, point 2); and, on Windows,
    the query of the operating system's FIPS algorithm mode (O31,
    point 4). It needs `unsafe`, so it gets its own ADR with a closed
