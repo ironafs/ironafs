@@ -3,8 +3,11 @@
 
 # 0011: Mirror approved Linux ABI headers before implementation
 
-Status: proposed (2026-12-14), awaiting the owner's acceptance at merge.
-Raised in #401. Class S. Proposes to partly supersede
+Status: accepted 2026-12-14 by the owner (#401). Class S.
+PR #410 was squash-merged as `841f7fb5e75bfd563e143604b08dbcb4aa5677b8`.
+Its tree `58a2c1ee8b70d39865f4ef95be40cc2b475253c1` matches the tree of
+the reviewed PR head `1932ffef`.
+Partly supersedes
 [ADR 0005](0005-ironafs-os.md), points 2 and 6.7, within the scope below.
 
 ## Context

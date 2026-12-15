@@ -1489,7 +1489,7 @@ fn both_header_lists_are_validated_independently() {
     }
 }
 
-// TODO(#402): Update this empty-mirror test for proposed ADR 0011.
+// TODO(#402): Update this empty-mirror test for ADR 0011.
 #[test]
 fn none_means_an_empty_mirror_even_for_a_row_without_code() {
     let mut inventory = parse(&inventory_text()).unwrap();

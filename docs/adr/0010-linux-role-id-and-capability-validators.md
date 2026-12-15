@@ -3,9 +3,11 @@
 
 # 0010: Fuzz the Linux role ID and capability read-back validators
 
-Status: proposed (2026-12-14), awaiting the owner's decision at merge.
-Class S. Raised in [issue #403](https://github.com/ironafs/ironafs/issues/403).
-Proposes to partly supersede [ADR 0005](0005-ironafs-os.md) §6.5's
+Status: accepted 2026-12-14 by the owner ([#403](https://github.com/ironafs/ironafs/issues/403)). Class S.
+PR #404 was squash-merged as `d0779fdf567bfd03cd42bc8f588a70aaddd4cb17`.
+Its tree `3a4278b4d90ee00279c5b2841c66e533846e06cf` matches the tree of
+the reviewed PR head `ed01233a`.
+Partly supersedes [ADR 0005](0005-ironafs-os.md) §6.5's
 Firm validator list as extended by [ADR 0008](0008-os-validator-fuzz-targets.md).
 
 ## Context
