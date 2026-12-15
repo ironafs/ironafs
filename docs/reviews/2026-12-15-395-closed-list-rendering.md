@@ -203,6 +203,8 @@ and ADR 0005 and `sites.json` are unchanged from the base.
 Every later change is to this record, so the read carries forward to the
 landing candidate.
 
+The branch merged `main` again after #389 landed (`cd0e3455`), keeping both review index rows. `main` had added only #389's state-test change and record, which touch no contract this change relies on. The reuse rows for `d554e5c5..cd0e3455` are identical in status, identity and kind to those the read covered, the substantive diff is unchanged, and the read carries forward on that basis.
+
 ## Consistency pass
 
 The verdicts were written for `697fbc12..afe26dd2`. After the merge of
@@ -211,7 +213,7 @@ record), the report for `d33665df..1580614e` has the same added, changed,
 removed and manual rows, byte for byte in status, identity and kind, so
 the verdicts carry over to the merged head.
 
-Commit: 1580614e68298389e6404a1284d2036afdf7ee15
+Commit: cd0e3455048fce73357a0d9b252f77fc324da70d
 
 - [extends] crates/xtask/src/os/inventory.rs:655 - adr_rows	fn	23755..27503 | Extends the previous reader (from=) with Section tracking, the reject_controls prepass and one linear pass per line (inline_refusal, plain table_separator) while keeping the Identities duplicate check shared with the sites.json parse; complete_rows is its test caller and sizes, the fuzz and sites parses and split_list are scanners it does not call.
 - [extends] crates/xtask/src/os/inventory.rs:670 adr_rows problem	closure	24457..24516 | Delegates to the new malformed_row where the old closure formatted the prefix inline, so reject_controls shares the wording; the adoption and scan problem closures build unrelated failure values.
