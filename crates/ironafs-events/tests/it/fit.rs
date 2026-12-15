@@ -16,21 +16,7 @@ use ironafs_events::{
 };
 
 use crate::support::{field, journald_encoder, largest_origin, parse_journald, syslog_encoder};
-
-fn volume_offline(message: Option<&[u8]>) -> Event {
-    let builder = Event::builder(&catalogue::VOLUME_OFFLINE, Role::Daemon)
-        .unwrap()
-        .with("volume", 7_u64)
-        .unwrap();
-    match message {
-        Some(bytes) => builder
-            .with("message", ServerText::from_wire(bytes))
-            .unwrap(),
-        None => builder,
-    }
-    .build()
-    .unwrap()
-}
+use crate::volume::volume_offline;
 
 /// The catalogue's largest event: a direct `server.unreachable`, whose
 /// reference is written twice.
