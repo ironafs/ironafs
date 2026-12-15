@@ -12,10 +12,9 @@
 //! attribute is reset to `/proc/sys/fs/suid_dumpable` when the effective
 //! or filesystem user or group id changes, and on an exec of a set-id
 //! program or of one whose file capabilities raise its permitted set
-//! (`PR_SET_DUMPABLE(2const)`); a plain exec makes it 1 again. So every
-//! process O25, point 2, names calls [`disable_dumps`] first in `main`,
-//! and again after any such transition it makes. ADR 0005 sheet 11
-//! requires the same operation after each attempted role ID setter.
+//! (`PR_SET_DUMPABLE(2const)`). A plain exec makes it 1 again. Every
+//! process O25, point 2, names calls [`disable_dumps`] first in `main`.
+//! ADR 0005 sheet 11 specifies every later point where the call repeats.
 //!
 //! A non-dumpable process also cannot be attached with `PTRACE_ATTACH`,
 //! and its `/proc/<pid>` files belong to root (`PR_SET_DUMPABLE(2const)`).
