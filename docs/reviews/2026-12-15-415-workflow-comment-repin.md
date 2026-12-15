@@ -244,9 +244,20 @@ reports against HEAD and the merge base agreed.
 
 The branch merged `main` again after #389 landed (`4f8658a6`), keeping both review index rows. `main` had added only #389's state-test change and record, which touch no contract this change relies on. The reuse rows for `d554e5c5..4f8658a6` are identical in status, identity and kind to those the read covered, the substantive diff is unchanged, and the read carries forward on that basis.
 
+The branch merged `main` a third time after #397 landed (`395ae64d`), keeping
+both review index rows. #397 changed `docs/workflow.md` and the
+`review-lanes` skill: Gemini review seats read a tracked-only snapshot,
+with their reads checked against the brief. This change's Gemini seats
+already ran that way as recorded departures; the code security seat's
+recorded reads were repository files and the CLI's own output from
+earlier steps of the same run, which the new rule counts as in scope. No
+contract this change relies on changed. The reuse rows for
+`0652209b..395ae64d` are identical in status, identity and kind, the
+substantive diff is unchanged, and the read carries forward.
+
 ## Consistency pass
 
-Commit: 4f8658a6dcc27c774c246bd54a58764491b52f2b
+Commit: 395ae64d90a8c9c4d8b35d0541103fa739381103
 
 - [extends] crates/xtask/src/workflows/policy.rs:18 - PR_BLOBS	const	647..774 | Extends the approved candidate pin list by the established roll-forward to the fresh ci.yml blobs (03a1757f, the head ci.yml blob verified with rev-parse, and 6afcdbf5), necessary because the sheet-11 dump-test comment refresh changed the bytes the policy pins exactly.
 - [extends] crates/xtask/src/workflows/policy.rs:24 - PR_BASE_BLOBS	const	890..1022 | Extends the base-snapshot pin list with the previous PR_BLOBS pair (827321e5, the base ci.yml blob verified with rev-parse, and b72503af) as approved Base/Default/Prior snapshots with the prior dump-test comment, while the diff leaves reviewed_blob's role gating untouched.
