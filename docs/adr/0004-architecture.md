@@ -637,7 +637,7 @@ invariant.
     the two pinned CI definitions and their mixed fixture. Their
     no-ID wording describes the earlier exec-only protection tests.
     **Refresh the pinned dump-test workflow comments after #394**
-    is the follow-up to be filed.
+    ([#415](https://github.com/ironafs/ironafs/issues/415)) is the follow-up.
   - **Actors.** The maintainer checks the accepted call kinds and
     dependent Firm decisions before merge. Contributors and their
     agents use the closed sites and keep the private consumer safe.

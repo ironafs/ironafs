@@ -3167,7 +3167,7 @@ no macOS or Windows component's status: that is the owner's (below).
     “no site changes an id” describes an exec-only test and predates
     proposed row 25. The workflow checker pins the exact blobs.
     **Refresh the pinned dump-test workflow comments after #394**
-    (follow-up to be filed) covers these references. Direct setter-reset
+    ([#415](https://github.com/ironafs/ironafs/issues/415)) covers these references. Direct setter-reset
     evidence remains due at implementation.
   - **Actors.** The maintainer verifies acceptance and inventory before
     #282 picks up the bindings. Contributors and their agents follow
