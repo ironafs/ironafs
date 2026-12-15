@@ -9,11 +9,10 @@
 use alloc::vec::Vec;
 
 use super::{JOURNALD_MAX_DATAGRAM, JournaldEncoder, message_id, push_field};
-use crate::catalogue::{self, Role, Stream};
-use crate::event::Event;
-use crate::field::ServerText;
+use crate::catalogue::Stream;
 use crate::redaction::Policy;
 use crate::syslog::AppName;
+use crate::tests::volume::volume_offline;
 
 #[test]
 fn message_id_is_the_prefix_then_the_stream_and_the_id() {
@@ -56,21 +55,6 @@ fn unqualified(cap: usize) -> JournaldEncoder {
     let mut encoder = JournaldEncoder::new(AppName::new("ironafsd").unwrap(), Policy::Routine);
     encoder.cap = cap;
     encoder
-}
-
-fn volume_offline(message: Option<&[u8]>) -> Event {
-    let builder = Event::builder(&catalogue::VOLUME_OFFLINE, Role::Daemon)
-        .unwrap()
-        .with("volume", 7_u64)
-        .unwrap();
-    match message {
-        Some(bytes) => builder
-            .with("message", ServerText::from_wire(bytes))
-            .unwrap(),
-        None => builder,
-    }
-    .build()
-    .unwrap()
 }
 
 #[test]
