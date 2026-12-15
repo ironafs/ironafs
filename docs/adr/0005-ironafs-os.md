@@ -19,10 +19,11 @@ classification. Partly superseded by
 point 6.5's list of validators that require fuzz targets).
 Amended 2026-12-05 (#180): point 2, the row clauses, point 6.7's
 description of the inventory, the Context pipe row, and sheets 19 and 20.
-Proposed partial supersession by [ADR 0010](0010-linux-role-id-and-capability-validators.md)
-(2026-12-14, only point 6.5's validator list as extended by ADR 0008).
-Proposed partial supersession by
-[ADR 0011](0011-linux-abi-headers-before-implementation.md) (2026-12-14,
+Partly superseded by
+[ADR 0010](0010-linux-role-id-and-capability-validators.md) (accepted 2026-12-14,
+only point 6.5's validator list as extended by ADR 0008).
+Partly superseded by
+[ADR 0011](0011-linux-abi-headers-before-implementation.md) (accepted 2026-12-14,
 #401), limited to the Linux ABI header mirror in points 2 and 6.7.
 
 ## Context
@@ -558,7 +559,7 @@ space. A name is one or more `/`-separated path components and ends in
 followed by zero or more ASCII letters, digits, underscores, periods or
 hyphens. Empty spans, trailing delimiters and duplicate names fail.
 
-See [proposed ADR 0011](0011-linux-abi-headers-before-implementation.md)
+See [ADR 0011](0011-linux-abi-headers-before-implementation.md)
 for the mirror placement rule and its transition through #402.
 
 The inventory compares the parsed list byte for byte, in order and
@@ -2524,7 +2525,7 @@ decision and a change to this point (point 7).
    `extern` block's item names, link names and library, per target,
    must match the copy's implemented rows exactly (below), and any
    difference fails.
-   See [proposed ADR 0011](0011-linux-abi-headers-before-implementation.md)
+   See [ADR 0011](0011-linux-abi-headers-before-implementation.md)
    for the scoped change to the mirror and code record in staged rows.
    - **Approved and implemented rows.** Sites land in stages (rows used
      from M2b, macOS joining in M4, row 18's count fixed by a change
