@@ -42,6 +42,8 @@ mod redaction;
 mod render;
 mod sink;
 pub mod syslog;
+#[cfg(test)]
+mod tests;
 
 pub use catalogue::{
     Audience, CATALOGUE_VERSION, DataClass, EventDef, FieldKind, FieldSpec, Role, Roles, Severity,
