@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use super::{HEADER_CELL, HEADERS, ID, MAC, Pair, ROW, shared};
+use crate::os::contract::{COLUMNS, Column};
 use crate::os::inventory::{ADR, AdrRow, adr_rows};
 use crate::os::{CHECK, SITES};
 use crate::{Error, finding_lines, repository};
@@ -45,16 +46,11 @@ fn accepted_row(pair: &Pair, root: &Path) -> Result<Result<AdrRow, Vec<String>>,
 
 fn compare(accepted: &AdrRow, candidate: &AdrRow) -> Vec<String> {
     let mut found = Vec::new();
-    for ((field, expected), actual) in [
-        "Targets",
-        "Foreign items, calls and restrictions",
-        "Link",
-        "Declarations",
-        "Site counts",
-    ]
-    .into_iter()
-    .zip(&accepted.columns)
-    .zip(&candidate.columns)
+    for ((field, expected), actual) in COLUMNS
+        .map(Column::heading)
+        .into_iter()
+        .zip(&accepted.columns)
+        .zip(&candidate.columns)
     {
         if expected != actual {
             found.push(format!(
