@@ -133,6 +133,14 @@ The record findings, each fixed in this revision of the record:
 Every change after `91ea1f86` is to this record and the review index, so
 the read carries forward to the landing candidate.
 
+The corrections are review-only bookkeeping under ADR 0002: they change
+only this record and the review index, not the change itself, so the
+controller did not count them as a third fix round. GLM verified them in
+the read's session: W1 to W7 fixed, and W8 fixed in form. Its one new
+item said the read had been made by another family. That is refuted: the
+lane's run log and every message of its transcript name the served model
+`glm-5.3`.
+
 ## Consistency pass
 
 EXECUTED `cargo xtask reuse-report d33665df..1fbebf6b`, from the merge
