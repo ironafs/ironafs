@@ -188,8 +188,9 @@ and for implementer and fix-round briefs. A seat's brief then gives:
 5. **Exclusions and scope**, before the artefact: "Do not read
    `CLAUDE.local.md`, `ironafs.code-workspace` or `.claude/skills/local-*/`;
    read only the files in scope." For a seat reading the repository, the
-   scope manifest names the files to read. For a seat without tools, list
-   the inlined parts in the manifest.
+   scope manifest gives the expected files and any wider read rule, such
+   as any tracked file in the snapshot. For a seat without tools, list the
+   inlined parts in the manifest.
 6. **Verified facts**, when a round follows earlier ones: the things already
    executed (commands, results, revisions), given as evidence, never as a
    list of what not to raise.
@@ -262,9 +263,13 @@ a pass:
   runs have shown about a quarter of a real review's count.
 - **Real files:** every finding cites a file that exists in the reviewed
   range or tree. A report citing missing files is refused.
-- **Full scope seen:** compare the scope manifest with what the lane was
-  given or opened (the transcript's tool reads, or the inlined parts). An
-  unexplained gap is INCONCLUSIVE. A read outside the manifest voids the run.
+- **Full scope seen:** check repository reads in the transcript against
+  the scope manifest's named files and any wider read rule. A repository
+  read outside the brief's scope voids the run. The CLI's own output from
+  a step in the same run is in scope. Any other read outside the snapshot
+  voids the run, including reads of CLI sign-in material or files in
+  another project. For an inline run, compare the inlined parts with the
+  manifest. An unexplained gap is INCONCLUSIVE.
 - **Input size and turns:** for a seat reading the repository, check the
   input size against the scope manifest and the turn count against the
   budget (`docs/workflow.md` §4).

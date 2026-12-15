@@ -303,12 +303,14 @@ skills.
   review lane read the repository like codex, GLM and DeepSeek seats. The
   controller runs the CLI from a tracked-only snapshot of the repository
   with its normal sign-in. The run uses no dedicated OS user or extra
-  sandbox. The brief's scope manifest names the files the seat may read.
-  After the run, the controller checks the files read and the input size
-  against the manifest and the turn count against the budget (§4). The
-  controller may instead inline the artefact with tools disabled. This
-  decision replaces the plan for a dedicated operating-system account in
-  the [2026-12-06 Neon record](reviews/2026-12-06-workflow-gemini-neon.md).
+  sandbox. The brief's scope manifest gives the expected files and any
+  wider read rule for the snapshot. After the run, the controller checks
+  reads against the manifest and the snapshot under the `review-lanes`
+  skill's "Did it run?" rules. The controller checks the input size against
+  the manifest and the turn count against the budget (§4). The controller
+  may instead inline the artefact with tools disabled. This decision
+  replaces the plan for a dedicated operating-system account in the
+  [2026-12-06 Neon record](reviews/2026-12-06-workflow-gemini-neon.md).
 - **GLM: 5.3** (owner's decision, 2026-12-11). Use `glm-5.3` for GLM seats
   at the table's high and max efforts to allow more parallel lanes.
   At high, `glm-5.3` passed the IronAFS code-review suite
