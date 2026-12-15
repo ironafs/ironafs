@@ -4,11 +4,12 @@
 //! The closed source predicates of ADR 0005, sheets 1 and 24.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use super::CrateFile;
 use super::binding::Observed;
 use super::contract::{Clause, Column, Contract};
-use super::grammar::{self, Item, Kind, Span, Vis};
+use super::grammar::{self, Attr, Item, Kind, Span, Vis};
 use super::operand::{self, Call, Local, Reader, Record, Type};
 use super::resolve::{COMPILER_FENCE, Resolved};
 use super::scan::{SiteKind, plain_path};
@@ -24,9 +25,11 @@ const CLOCK_ID: &str = "read must select the ABI clock id from OsClock";
 const CLOCK_STATUS: &str =
     "clock status must be checked immediately and capture errno on every nonzero result";
 const CLOCK_FIELDS: &str = "clock output must be forwarded as seconds then nanoseconds";
+const CLOCK_EXPORT: &str = "read_clock must be the exported linux_clock::read_clock";
 const CLOCK_WRAPPER: &str = "read_clock must forward the read result to nanos";
 const NANOS: &str = "nanos must reject invalid fields and check arithmetic";
 const HELPER_USE: &str = "private helper has an additional or unresolved production use";
+const WIPE_EXPORT: &str = "wipe must be the exported mem_wipe::wipe";
 const WIPE_FENCE: &str = "the sole SeqCst compiler fence must follow the slice loop";
 const WIPE_HELPER: &str =
     "the wipe helper must write zero directly through its exclusive byte reference";
@@ -107,6 +110,34 @@ fn definition<'a>(
     Some((resolved, file, item))
 }
 
+/// Bind the site's file to the wrapper named by the crate's public export.
+fn exported_wrapper<'a>(
+    reader: &'a Reader<'_, '_>,
+    file: &CrateFile,
+    module: &str,
+    name: &str,
+    gate: &str,
+) -> Option<&'a Item> {
+    if file.path != Path::new(&format!("src/{module}.rs")) {
+        return None;
+    }
+    let canonical = format!("crate::{module}::{name}");
+    let (resolved, defining, wrapper) = definition(reader, file, &canonical)?;
+    let root = reader.source(Path::new("src/lib.rs"))?;
+    let items = &root.scan.facts.parsed.items;
+    let declared = format!("{gate} mod {module};");
+    let exported = format!("{gate} pub use {module}::{name};");
+    (resolved.path == canonical
+        && defining.path == file.path
+        && items
+            .iter()
+            .any(|item| matches(root, (item.start, item.end), &declared))
+        && items
+            .iter()
+            .any(|item| matches(root, (item.start, item.end), &exported)))
+    .then_some(wrapper)
+}
+
 fn site<'a>(
     reader: &'a Reader<'_, '_>,
     sites: &[Observed<'a>],
@@ -166,6 +197,14 @@ fn clock(reader: &Reader<'_, '_>, sites: &[Observed<'_>]) -> Result<(), &'static
     )
     .ok_or(OUTPUT)?;
     let file = call.file;
+    let wrapper = exported_wrapper(
+        reader,
+        file,
+        "linux_clock",
+        "read_clock",
+        r#"#[cfg(target_os = "linux")]"#,
+    )
+    .ok_or(CLOCK_EXPORT)?;
     let (start, close) = body(
         file,
         call.function,
@@ -241,7 +280,7 @@ fn clock(reader: &Reader<'_, '_>, sites: &[Observed<'_>]) -> Result<(), &'static
     ) {
         return Err(CLOCK_FIELDS);
     }
-    clock_wrapper(reader, file)
+    clock_wrapper(reader, file, wrapper)
 }
 
 fn clock_output(reader: &Reader<'_, '_>, call: &Call<'_>, object: Span, pointer: Span) -> bool {
@@ -271,29 +310,30 @@ fn clock_output(reader: &Reader<'_, '_>, call: &Call<'_>, object: Span, pointer:
         && matches(file, *out, "out")
 }
 
-fn clock_wrapper(reader: &Reader<'_, '_>, file: &CrateFile) -> Result<(), &'static str> {
+fn clock_wrapper(
+    reader: &Reader<'_, '_>,
+    file: &CrateFile,
+    wrapper: &Item,
+) -> Result<(), &'static str> {
     let (helper, _, _) = definition(reader, file, "read").ok_or(CLOCK_WRAPPER)?;
-    let (_, wrapper_file, wrapper) = definition(reader, file, "read_clock").ok_or(CLOCK_WRAPPER)?;
     let (start, end) = body(
-        wrapper_file,
+        file,
         wrapper,
         &Vis::Pub,
         "fn read_clock(clock: OsClock) -> Result<u64, ClockError>",
     )
     .ok_or(CLOCK_WRAPPER)?;
-    if wrapper_file.path != file.path
-        || !matches(
-            file,
-            (start, end),
-            "
+    if !matches(
+        file,
+        (start, end),
+        "
             let time = read(clock).map(|reading| {
                 let (_, time) = reading;
                 time
             });
             nanos(clock, time)
         ",
-        )
-    {
+    ) {
         return Err(CLOCK_WRAPPER);
     }
     check_use(reader, file, start + 3, &helper)?;
@@ -327,9 +367,7 @@ fn nanos_conversion(reader: &Reader<'_, '_>, file: &CrateFile, function: &Item) 
         .and_then(|token| integer_literal(ident(Some(token))?));
     // Shared files do not have the row import or attribute grammar. Close
     // the conversion's environment here, alongside its complete body.
-    shared_clock_scope(file)
-        && conversion_attributes(file, function)
-        && conversion_attributes(file, scale)
+    shared_clock_scope(reader, file)
         && scale.kind == Kind::Const
         && matches(
             file,
@@ -358,23 +396,75 @@ fn nanos_conversion(reader: &Reader<'_, '_>, file: &CrateFile, function: &Item) 
         )
 }
 
-fn shared_clock_scope(file: &CrateFile) -> bool {
+fn shared_clock_scope(reader: &Reader<'_, '_>, file: &CrateFile) -> bool {
+    let Some(root) = reader.source(Path::new("src/lib.rs")) else {
+        return false;
+    };
+    let root_items = &root.scan.facts.parsed;
     let facts = &file.scan.facts;
-    facts.parsed.unreadable.is_empty()
+    // The crate and the clock module keep the ordinary prelude. In
+    // particular, a cfg attribute on the module can suppress it.
+    file.path == Path::new("src/clock.rs")
+        && root_items
+            .inner
+            .iter()
+            .all(|attr| doc_attribute(root, *attr))
+        && root_items
+            .items
+            .iter()
+            .any(|item| matches(root, (item.start, item.end), "mod clock;"))
+        && facts.parsed.unreadable.is_empty()
         && facts.parsed.inner.is_empty()
-        && ["io", "std", "u64", "i64", "Ok", "Err", "Result"]
-            .iter()
-            .all(|name| !facts.defined.contains_key(*name))
-        && use_items(&file.tokens)
-            .iter()
-            .filter(|usage| usage.depth == 0)
-            .all(|usage| {
-                usage.attributes.is_empty()
-                    && ["std::io", "std::fmt", "std::error::Error"]
-                        .iter()
-                        .any(|path| matches(file, usage.tree, path))
-            })
+        && facts.parsed.items.iter().all(|item| clock_item(file, item))
+        && use_items(&file.tokens).iter().all(|usage| {
+            usage.depth == 0
+                && ["std::io", "std::fmt", "std::error::Error"]
+                    .iter()
+                    .any(|path| matches(file, usage.tree, path))
+        })
         && facts.imports.iter().any(|import| import.name == "io")
+}
+
+/// Admit only the clock module's own definitions and attributes. A macro
+/// can introduce a binding that the scan's definition list cannot see.
+fn clock_item(file: &CrateFile, item: &Item) -> bool {
+    match (&item.kind, item.name.as_deref()) {
+        (Kind::Use, _) => item.vis == Vis::Private && item.attrs.is_empty(),
+        (Kind::Mod, Some("tests")) => {
+            matches(file, (item.start, item.end), "#[cfg(test)] mod tests;")
+        }
+        (Kind::Const, Some("NANOS_PER_SECOND")) | (Kind::Fn, Some("nanos")) => {
+            conversion_attributes(file, item)
+        }
+        (Kind::Enum, Some(name @ ("OsClock" | "ClockError"))) => {
+            let derive = if name == "OsClock" {
+                "derive(Clone, Copy, Debug, PartialEq, Eq)"
+            } else {
+                "derive(Debug)"
+            };
+            item.attrs.iter().all(|attr| {
+                doc_attribute(file, *attr) || matches(file, (attr.open + 1, attr.close), derive)
+            })
+        }
+        (Kind::Impl(_), _) => {
+            item.attrs.iter().all(|attr| doc_attribute(file, *attr))
+                && item.body.is_some_and(|(open, _)| {
+                    [
+                        "impl OsClock",
+                        "impl PartialEq for ClockError",
+                        "impl fmt::Display for ClockError",
+                        "impl Error for ClockError",
+                    ]
+                    .iter()
+                    .any(|header| matches(file, (item.keyword, open), header))
+                })
+        }
+        _ => false,
+    }
+}
+
+fn doc_attribute(file: &CrateFile, attr: Attr) -> bool {
+    matches(file, (attr.open + 1, attr.open + 2), "doc")
 }
 
 fn conversion_attributes(file: &CrateFile, item: &Item) -> bool {
@@ -383,7 +473,7 @@ fn conversion_attributes(file: &CrateFile, item: &Item) -> bool {
         let Some(reason) = attr.close.checked_sub(3) else {
             return false;
         };
-        matches(file, (start, start + 1), "doc")
+        doc_attribute(file, *attr)
             || matches(
                 file,
                 (start, reason),
@@ -415,6 +505,7 @@ fn wipe(
 ) -> Result<(), &'static str> {
     let call = site(reader, sites, "core::ptr::write_volatile").ok_or(WIPE_HELPER)?;
     let file = call.file;
+    let wrapper = exported_wrapper(reader, file, "mem_wipe", "wipe", "").ok_or(WIPE_EXPORT)?;
     let (start, close) =
         body(file, call.function, &Vis::Private, "fn zero(byte: &mut u8)").ok_or(WIPE_HELPER)?;
     let [pointer] = call.before.as_slice() else {
@@ -445,14 +536,8 @@ fn wipe(
         return Err(WIPE_HELPER);
     }
     let (helper, _, _) = definition(reader, file, "zero").ok_or(WIPE_HELPER)?;
-    let (_, wrapper_file, wrapper) = definition(reader, file, "wipe").ok_or(WIPE_FENCE)?;
-    let (start, end) = body(
-        wrapper_file,
-        wrapper,
-        &Vis::Pub,
-        "fn wipe(buffer: &mut [u8])",
-    )
-    .ok_or(WIPE_FENCE)?;
+    let (start, end) =
+        body(file, wrapper, &Vis::Pub, "fn wipe(buffer: &mut [u8])").ok_or(WIPE_FENCE)?;
     let fences = records
         .iter()
         .filter(|record| {
@@ -460,8 +545,7 @@ fn wipe(
                 && record.operation.strip_prefix("safe_call ") == Some(COMPILER_FENCE)
         })
         .count();
-    if wrapper_file.path != file.path
-        || fences != 1
+    if fences != 1
         || !matches(
             file,
             (start, end),

@@ -192,6 +192,72 @@ const SOURCE_PLANTS: &[Plant] = &[
         ],
         expected: "failed: private helper has an additional or unresolved production use",
     },
+    Plant {
+        name: "clock_macro_import",
+        row: "linux-clock",
+        edits: &[replace(
+            "src/clock.rs",
+            "use std::io;",
+            "use std::io;\nstd::cfg_select! { true => { use std::result::Result::Err; } }",
+        )],
+        expected: "failed: nanos must reject invalid fields and check arithmetic",
+    },
+    Plant {
+        name: "clock_local_try_from_trait",
+        row: "linux-clock",
+        edits: &[replace(
+            "src/clock.rs",
+            "use std::io;",
+            "use std::io;\ntrait TryFrom<T> {}",
+        )],
+        expected: "failed: nanos must reject invalid fields and check arithmetic",
+    },
+    Plant {
+        name: "clock_site_moved_to_child",
+        row: "linux-clock",
+        edits: &[
+            super::add(
+                CLOCK_SOURCE,
+                "mod abi;\nmod inner;\nuse crate::clock::{ClockError, OsClock, nanos};\n\
+                 pub fn read_clock(clock: OsClock) -> Result<u64, ClockError> { inner::read_clock(clock) }",
+                &[],
+            ),
+            super::add(
+                "src/linux_clock/inner.rs",
+                include_str!("../../../../ironafs-os/src/linux_clock.rs"),
+                &[],
+            ),
+            replace(
+                "src/linux_clock/inner.rs",
+                "use crate::clock::{ClockError, OsClock, nanos};",
+                "use super::{ClockError, OsClock, nanos};",
+            ),
+            replace("src/linux_clock/inner.rs", "mod abi;", "use super::abi;"),
+            replace(
+                "src/linux_clock/inner.rs",
+                "use abi::{CLOCK_BOOTTIME, CLOCK_MONOTONIC, timespec};",
+                "use super::abi::{CLOCK_BOOTTIME, CLOCK_MONOTONIC, timespec};",
+            ),
+        ],
+        expected: "failed: read_clock must be the exported linux_clock::read_clock",
+    },
+    Plant {
+        name: "wipe_site_moved_to_child",
+        row: "mem-wipe",
+        edits: &[
+            super::add(
+                WIPE_SOURCE,
+                "mod inner;\npub fn wipe(buffer: &mut [u8]) { inner::wipe(buffer); }",
+                &[],
+            ),
+            super::add(
+                "src/mem_wipe/inner.rs",
+                include_str!("../../../../ironafs-os/src/mem_wipe.rs"),
+                &[],
+            ),
+        ],
+        expected: "failed: wipe must be the exported mem_wipe::wipe",
+    },
 ];
 
 /// Runs every clause plant; returns how many it ran.
@@ -415,6 +481,20 @@ fn source_cases(
     compiled: &Compiled,
     output: &mut impl Write,
 ) -> Result<usize, Error> {
+    let (clean_files, clean_built) = planted_files(originals, &[], compiled)?;
+    let clean = compare(inventory, &clean_files, &clean_built).violations;
+    if !clean.is_empty() {
+        return Err(Error::self_test_findings(
+            CHECK,
+            "source predicates, unplanted",
+            &clean,
+        ));
+    }
+    writeln!(
+        output,
+        "passed: source predicates, unplanted, without review"
+    )
+    .map_err(Error::io("report check-os source cases"))?;
     let mut failures = Vec::new();
     for plant in SOURCE_PLANTS {
         let row = inventory
@@ -435,7 +515,9 @@ fn source_cases(
                     plant
                         .edits
                         .iter()
-                        .filter(|edit| edit.from.is_empty())
+                        .filter(|edit| {
+                            edit.from.is_empty() && !originals.contains_key(Path::new(edit.file))
+                        })
                         .map(|edit| PathBuf::from(edit.file)),
                 );
             }
@@ -484,7 +566,7 @@ fn source_cases(
             )?;
         }
     }
-    unestablished(originals, inventory, compiled, output, &mut failures)?;
+    unestablished(&clean_files, inventory, &clean_built, output, &mut failures)?;
     if !failures.is_empty() {
         return Err(Error::self_test(CHECK, "source predicate cases", failures));
     }
@@ -493,7 +575,7 @@ fn source_cases(
 
 /// An unsupported operand on a source-proved row must be refused by binding.
 fn unestablished(
-    originals: &BTreeMap<PathBuf, String>,
+    files: &[CrateFile],
     inventory: &Inventory,
     compiled: &Compiled,
     output: &mut impl Write,
@@ -501,20 +583,28 @@ fn unestablished(
 ) -> Result<(), Error> {
     const NAME: &str = "clock_no_output_operand_checker";
     const REASON: &str = "has no operand checker for `arg(clock_gettime, 1, non_null())`";
-    let (files, compiled) = planted_files(originals, &[], compiled)?;
     let mut changed = inventory.clone();
-    for row in changed
+    let row = changed
         .rows
         .iter_mut()
-        .filter(|row| row.id == "linux-clock")
-    {
-        row.columns[1].push_str(", `arg(clock_gettime, 1, non_null())`");
-    }
-    let found = compare(&changed, &files, &compiled).violations;
-    let matching = found.iter().find(|problem| {
-        matches!(problem, Violation::Binding { target, id, what }
-            if target == LINUX_GNU && id == "linux-clock" && what == REASON)
-    });
+        .find(|row| row.id == "linux-clock")
+        .ok_or_else(|| Error::self_test(CHECK, NAME, vec!["missing row linux-clock".to_owned()]))?;
+    row.columns[1].push_str(", `arg(clock_gettime, 1, non_null())`");
+    let expected: Vec<_> = compiled
+        .keys()
+        .filter(|target| row.implemented_on(target))
+        .map(|target| Violation::Binding {
+            target: target.clone(),
+            id: row.id.clone(),
+            what: REASON.to_owned(),
+        })
+        .collect();
+    let found = compare(&changed, files, compiled).violations;
+    let matching = if found == expected {
+        found.first()
+    } else {
+        None
+    };
     report_plant(NAME, REASON, matching, &found, output, failures)
 }
 
