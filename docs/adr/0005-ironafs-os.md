@@ -26,8 +26,8 @@ Partly superseded by
 [ADR 0011](0011-linux-abi-headers-before-implementation.md) (accepted 2026-12-14,
 #401), limited to the Linux ABI header mirror in points 2 and 6.7.
 Amended 2026-12-15 (#394): points 1.3, 2 and 5.2.
-Proposed amendment (#343) for point 2, sheets 1 and 24, pending Class S
-review and owner acceptance.
+Proposed amendment 2026-12-15 (#343): point 2, sheets 1 and 24, pending
+Class S review and owner acceptance.
 
 ## Context
 
@@ -671,23 +671,37 @@ header here. The cell does not replace any platform proof.
    C37, point 5's.
 
    *Source predicate — `clock_private_site`.* The sole matched `clock_gettime`
-   call is in a private function reached in production only through the safe
-   `read_clock` wrapper. Its clock id is selected from the wrapper's
-   `OsClock` input, with `Boot` selecting `CLOCK_BOOTTIME` and `Awake`
-   selecting `CLOCK_MONOTONIC`. Its output operand is an exclusive raw borrow
-   of a distinct local `timespec` with both fields initialized to zero,
-   without any other use, write, alias or escape through the call. The first
-   statement after the call tests that call's status for inequality with zero.
-   On that branch it immediately returns the error from
-   `std::io::Error::last_os_error` on the same thread, before reading either
-   field and without any intervening operation. The successful result carries
-   the fields in `(tv_sec, tv_nsec)` order. `read_clock` passes the same clock
-   and the result of that read to the shared `crate::clock::nanos`, dropping
-   only the returned clock id on success and forwarding a read error unchanged.
-   The conversion refuses negative seconds, nanoseconds outside
-   `0..1_000_000_000` and overflow, and computes the result by checked
-   multiplication of seconds by `1_000_000_000` followed by checked addition
-   of nanoseconds. The wrapper returns that conversion's result unchanged.
+   call is in the private `read` helper. Its clock id is selected from the
+   wrapper's `OsClock` input, with `Boot` selecting `CLOCK_BOOTTIME` and
+   `Awake` selecting `CLOCK_MONOTONIC`. The helper's only production use
+   in the target's compiled crate, including child modules and shared
+   files, is the single direct call in the safe `read_clock` wrapper.
+   Any other call, import, indirect use or unresolved use is refused.
+   Before the matched call, `read` only selects the clock id, initializes
+   a distinct local of the row's ABI-checked `abi::timespec` type with
+   `tv_sec` and `tv_nsec` both zero, and forms the exclusive output pointer,
+   in that order and with no early exit.
+   It binds a `*mut abi::timespec` to the direct `&raw mut` borrow of that
+   local, with no cast or pointer arithmetic. The local and pointer have
+   no other use, write, alias or escape through the call. The pointer is
+   unused after the call. The first statement after the call is an `if` with
+   the sole condition `status != 0`, using the status bound by that call.
+   The branch consists only of returning `Err` with the result of
+   `std::io::Error::last_os_error()` on the same thread, before either field
+   is read. The `if` has no `else` branch. The next and final expression
+   returns `Ok` with the selected id and the unmodified fields of the same
+   local in `(tv_sec, tv_nsec)` order.
+   `read_clock` passes the same clock and the result of that read to the
+   shared `crate::clock::nanos`, dropping only the returned clock id on
+   success and forwarding a read error unchanged. Before validating fields,
+   `nanos` propagates a failed read as
+   `Err(ClockError::Failed { clock, error })`, preserving the selected clock
+   and the operating system error. It uses `u64::try_from` on both fields
+   and returns `Err` for negative seconds or nanoseconds outside
+   `0..1_000_000_000`. It computes the result by checked multiplication
+   of seconds by `1_000_000_000` followed by checked addition of
+   nanoseconds, returning `Err` on overflow in either operation.
+   The wrapper returns that conversion's result unchanged.
 
    *Revisit if:* the clock wrapper changes its source shape or output
    representation.
@@ -1662,15 +1676,22 @@ header here. The cell does not replace any platform proof.
     involved, so there is no stand-in: Miri checks the site itself.
 
     *Source predicate — `wipe_exclusive_slice_and_order`.* The safe `wipe`
-    function takes one `&mut [u8]` and iterates that entire slice once with
-    its mutable iterator. The sole loop action passes each yielded
-    `&mut u8` straight to the private one-byte helper. Its only production
-    use in the target's compiled crate is that direct call. The helper forms
-    the write pointer from that same reference and performs the matched volatile
-    write of `0_u8` once, with no intervening use, alias, pointer arithmetic
-    or escape. The loop has no early exit. The sole compiler fence is
-    `compiler_fence(SeqCst)` after the loop on the path to return, including
-    for an empty slice. The volatile write provides the overwrite guarantee.
+    function takes one `&mut [u8]`. Its entire body is an unconditional loop
+    directly over that parameter's `iter_mut()`, with no adapters or
+    re-slicing, followed immediately by `compiler_fence(SeqCst)` as the
+    final statement. The loop visits the entire slice once and has no
+    early exit. Its sole action passes each yielded `&mut u8` straight to
+    the private one-byte helper. The fence runs on every path to return,
+    including for an empty slice, and is the sole call to
+    `core::sync::atomic::compiler_fence` in the target's compiled crate.
+    The helper's only production use in that crate is the direct call in
+    the loop. The helper's sole parameter is an `&mut u8`. Its entire body
+    binds a `*mut u8` directly from that reference and performs the matched
+    `core::ptr::write_volatile` of `0_u8` once as its final action. It has
+    no branch, early exit or other statement. There is no other use,
+    alias, cast, pointer arithmetic or escape of the reference or pointer
+    before, between or after those two statements. The volatile write
+    provides the overwrite guarantee.
 
     *Revisit if:* the slice traversal, helper or fence placement changes.
 
@@ -3178,10 +3199,10 @@ no macOS or Windows component's status: that is the owner's (below).
 
 ## Review
 
-- **Proposed amendment (#343), point 2, sheets 1 and 24.** Under point
-  7.2, the sheets specify the source predicates already named in rows 1
-  and 24. The evidence is the existing operation and operand clauses and
-  the source in `crates/ironafs-os/src/linux_clock.rs`, `clock.rs` and
+- **Proposed amendment, 2026-12-15 (#343): point 2, sheets 1 and 24.**
+  Under point 7.2, the sheets specify the source predicates already named
+  in rows 1 and 24. The evidence is the existing operation and operand clauses
+  and the source in `crates/ironafs-os/src/linux_clock.rs`, `clock.rs` and
   `mem_wipe.rs` at `ddb4a964`. The clock source forwards the selected
   clock's checked read through `nanos`; the wipe source writes each byte
   through the private helper and fences after the loop. Class S review
