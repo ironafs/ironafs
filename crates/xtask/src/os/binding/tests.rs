@@ -769,7 +769,7 @@ fn a_callback_fails_until_the_reader_can_find_one() {
 
 #[test]
 fn unchecked_lists_each_clause_not_yet_established_with_its_reason() {
-    use super::{EVIDENCE, OPERAND, SOURCE_RULE, unchecked};
+    use super::{EVIDENCE, OPERAND, unchecked};
     let gaps = unchecked(&adr_contract("linux-udp6"), LINUX, None);
     assert_eq!(gaps, [("proof(udp6_bound_and_owned)".to_owned(), EVIDENCE)]);
     let fdpass = unchecked(&adr_contract("linux-fdpass"), LINUX, None);
@@ -787,11 +787,12 @@ fn unchecked_lists_each_clause_not_yet_established_with_its_reason() {
             EVIDENCE
         )]
     );
-    let clock = unchecked(&adr_contract("linux-clock"), LINUX, None);
-    assert_eq!(
-        clock,
-        [("source_proof(clock_private_site)".to_owned(), SOURCE_RULE),]
-    );
+    for row in ["linux-clock", "mem-wipe"] {
+        assert_eq!(
+            unchecked(&adr_contract(row), LINUX, None),
+            [] as [(String, &str); 0]
+        );
+    }
     // Other origins are refused, never listed.
     let caller = unchecked(&adr_contract("windows-pipe-caller"), WINDOWS, None);
     assert!(

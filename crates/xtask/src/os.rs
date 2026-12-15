@@ -55,6 +55,7 @@ pub(crate) mod pin;
 mod resolve;
 pub(crate) mod scan;
 mod self_test;
+mod source_proof;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -792,6 +793,7 @@ fn clause_problems(
         .as_ref()
         .filter(|_| admitted)
         .map(|code| operand::Reader::new(&row.id, target, code, &files, modules));
+    let record_start = records.len();
     let mut what = binding::checked(
         contract,
         target,
@@ -816,13 +818,26 @@ fn clause_problems(
         &compiled,
         modules,
         sites,
-        reader.as_ref().map(|reader| (reader, records)),
+        reader.as_ref().map(|reader| (reader, &mut *records)),
     ));
     let Some(code) = &row.code else {
         what.push("is implemented here, but its code is not recorded".to_owned());
         return what;
     };
     what.extend(binding::fact_problems(contract, target, code, modules));
+    if what.is_empty()
+        && let Some(reader) = reader.as_ref()
+        && files.len() == read.len()
+        && files.iter().all(|file| !test_or_stand_in(&file.path))
+    {
+        what.extend(source_proof::problems(
+            contract,
+            target,
+            reader,
+            sites,
+            records.get(record_start..).unwrap_or_default(),
+        ));
+    }
     what
 }
 
