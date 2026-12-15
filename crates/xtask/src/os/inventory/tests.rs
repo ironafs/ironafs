@@ -426,12 +426,21 @@ const SEPARATOR: &str = "|---|---|---|---|---|---|---|---|";
 const EXTRA: &str = "| 9001 | `fixture-call` | `targets(macos)` | `decl(fixture_call)` | \
                      `items(libSystem)` | `items(C, unsafe)` | `call(fixture_call, 1)` | `none` |";
 
+#[track_caller]
+fn split_unique<'a>(text: &'a str, marker: &str) -> (&'a str, &'a str) {
+    assert_eq!(
+        text.matches(marker).count(),
+        1,
+        "expected one match for {marker:?}"
+    );
+    text.split_once(marker).unwrap()
+}
+
 /// Locate the data independently of the reader and of the last row's identity.
 #[track_caller]
 fn table_body(adr: &str) -> &str {
     let header = format!("{HEADING}\n{SEPARATOR}\n");
-    assert_eq!(adr.matches(&header).count(), 1);
-    let (_, table) = adr.split_once(&header).unwrap();
+    let (_, table) = split_unique(adr, &header);
     let (body, _) = table.split_once("\n\n").unwrap();
     assert_ne!(body, "");
     body
@@ -439,23 +448,14 @@ fn table_body(adr: &str) -> &str {
 
 #[track_caller]
 pub(in crate::os) fn replace_once(text: &str, from: &str, to: &str) -> String {
-    assert_eq!(
-        text.matches(from).count(),
-        1,
-        "expected one match for {from:?}"
-    );
+    let _ = split_unique(text, from);
     os::tests::planted(text, from, to)
 }
 
 /// The one-based line where a unique marker starts, even if it spans lines.
 #[track_caller]
 fn line_at(text: &str, marker: &str) -> usize {
-    assert_eq!(
-        text.matches(marker).count(),
-        1,
-        "expected one match for {marker:?}"
-    );
-    let (prefix, _) = text.split_once(marker).unwrap();
+    let (prefix, _) = split_unique(text, marker);
     prefix.split('\n').count()
 }
 
@@ -777,10 +777,10 @@ fn html_cannot_hide_a_second_table_behind_a_heading() {
 #[track_caller]
 fn assert_commented_table(ending: &str) {
     let adr = adr_text();
-    let position = adr.lines().position(|line| line == HEADING).unwrap();
+    let line = line_at(&adr, HEADING);
     let hidden = replace_once(&adr, HEADING, &format!("<!--\n\n{HEADING}"));
     let (changed, _) = append_row(&hidden, ending);
-    assert_malformed(&changed, position + 1, &[RAW_ANGLE]);
+    assert_malformed(&changed, line, &[RAW_ANGLE]);
 }
 
 #[test]
@@ -1323,12 +1323,12 @@ fn html_table_tags_are_refused_anywhere_in_the_section() {
 #[test]
 fn a_fence_cannot_turn_the_table_into_code() {
     let adr = adr_text();
-    let position = adr.lines().position(|line| line == HEADING).unwrap();
+    let line = line_at(&adr, HEADING);
     for marker in ["```", " ````", "  ~~~", "   ~~~~"] {
         let changed = replace_once(&adr, HEADING, &format!("{marker}text\n\n{HEADING}"));
         let (closed, number) = append_row(&changed, &format!("\n{marker}"));
-        assert_malformed_lines(&closed, [(position + 1, FENCE), (number + 1, FENCE)]);
-        assert_malformed(&changed, position + 1, &[FENCE]);
+        assert_malformed_lines(&closed, [(line, FENCE), (number + 1, FENCE)]);
+        assert_malformed(&changed, line, &[FENCE]);
     }
 }
 
@@ -1405,11 +1405,11 @@ fn first_exposed_pipe_fixes_the_only_table_position() {
 #[test]
 fn data_rows_cannot_stand_in_for_the_header_pair() {
     let adr = adr_text();
-    let position = adr.lines().position(|line| line == HEADING).unwrap();
+    let line = line_at(&adr, HEADING);
     let changed = replace_once(&adr, &format!("{HEADING}\n{SEPARATOR}\n"), "");
     let mut reasons = vec![OUTSIDE; EXPECTED.len()];
     reasons[5] = RAW_ANGLE;
-    assert_malformed(&changed, position + 1, &reasons);
+    assert_malformed(&changed, line, &reasons);
 }
 
 #[test]
@@ -1493,7 +1493,7 @@ fn unmatched_heading_is_data_even_at_end_of_section() {
 #[test]
 fn malformed_header_candidates_do_not_hide_the_body() {
     let adr = adr_text();
-    let first = adr.lines().position(|line| line == HEADING).unwrap() + 1;
+    let first = line_at(&adr, HEADING);
     for (from, to) in [
         ("Site counts", "Count"),
         (SEPARATOR, "|---|---|---|---|---|---|---|--|"),
