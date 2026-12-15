@@ -206,8 +206,8 @@ record, and the live workflow blobs still hash to the pinned values.
 | Files read | the full diff from the base; this record; the review index; `docs/workflow.md`; ADR 0002, 0004 and 0005 passages; the #394 and #365 records; both live workflows; the workflow policy, its tests and self-test; `workflows.rs`; the `reuse_report` require, diff and tree modules; the workflow fixtures' blob ids |
 | Verdict | FAIL, one finding, fixed below |
 
-**F2, contract.** `origin:` the merge of `main`. `kind:` consistency
-between parts. The consistency pass named commit `230db750`. After the
+**F3, consistency between parts.** `origin:` introduced by the merge
+`5b033506`. `kind:` consistency between parts. The consistency pass named commit `230db750`. After the
 merge, the scoped diff from that commit to the head includes the #381
 test files, so `cargo xtask reuse-report --require` refused it as a
 stale commit. EXECUTED by the controller:
@@ -218,6 +218,9 @@ has the same seven rows, two manual paths and one removed row as
 `697fbc12..230db750`, byte for byte in status, identity and kind, so the
 verdicts carry over and the pass now names `5b033506`. The fix changes
 only this record; the substantive diff the read covered is unchanged.
+DeepSeek verified the fix in the same session, with zero findings. The
+landing candidate after this bookkeeping is the PR head that adds it;
+the read carries forward because every later change is to this record.
 
 MISSING. The owner's decision, the merged pin recomputation and the
 landed CI evidence remain to be recorded.
