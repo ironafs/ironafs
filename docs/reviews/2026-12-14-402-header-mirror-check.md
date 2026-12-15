@@ -136,6 +136,7 @@ seven `snapshot.rs` rows moved.
 |---|---|---|---|---|
 | `glm`, verdict writer | `glm-5.3` | high | `bfacd557..e4d8c6b0`, 135 verdicts, zero findings | not reported |
 | `deepseek`, second-family verifier | `deepseek-flash` | max | `bfacd557..e4d8c6b0`, checked 135 rows, PASS with 11 minors | not reported |
+| `deepseek`, fix verification | `deepseek-flash` | max | `e4d8c6b0..fc4df348` and the 17 changed verdict lines at `d970ff07`, PASS, the finding fixed and every changed line correct; the run reached its turn cap and finished on a resume of the same session | not reported |
 
 | Finding | Origin and kind | Disposition |
 |---|---|---|
