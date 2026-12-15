@@ -692,6 +692,136 @@ fn table_cases(staged: &Pair) -> Result<Vec<Case>, Error> {
     Ok(cases)
 }
 
+fn rendering_cases(staged: &Pair) -> Result<Vec<Case>, Error> {
+    let mut cases = Vec::new();
+    let heading = "### 2. The closed list";
+    let header = "| # | Site id |";
+    let raw = "raw HTML or unproved code span in ADR 0005";
+    let atx = "unsupported ATX heading syntax in ADR 0005";
+    for (name, end) in [
+        ("empty early comment end", "<!-->"),
+        ("dash early comment end", "<!--->"),
+        ("bang early comment end", "<!-- x --!>"),
+    ] {
+        let mut pair = staged.clone();
+        let opener = format!("{end}`<table><tr><td>forged</td></tr></table>`<template><!-- -->");
+        pair.adr = plant(&pair.adr, heading, &format!("{opener}\n\n{heading}"), name)?;
+        cases.push(Case::new(
+            name,
+            pair,
+            [format!(
+                "docs/adr/0005-ironafs-os.md:4: malformed table row: {raw}"
+            )],
+        ));
+    }
+    for (name, opener, expected) in [
+        (
+            "inline HTML before the inventory",
+            "text <template>",
+            Some(raw),
+        ),
+        (
+            "quoted HTML before the inventory",
+            "> <template>",
+            Some(raw),
+        ),
+        ("list HTML before the inventory", "- <template>", Some(raw)),
+        (
+            "proved inline code and bare header",
+            "`<code>` and ``a ` <tag>`` and <sys/random.h>",
+            None,
+        ),
+    ] {
+        let mut pair = staged.clone();
+        pair.adr = plant(&pair.adr, header, &format!("{opener}\n\n{header}"), name)?;
+        cases.push(Case::new(
+            name,
+            pair,
+            expected.map(|reason| {
+                format!("docs/adr/0005-ironafs-os.md:6: malformed table row: {reason}")
+            }),
+        ));
+    }
+    for (name, heading, number, reason) in [
+        (
+            "escaped alternate closed-list heading",
+            r"### 2\. The closed list",
+            10,
+            atx,
+        ),
+        (
+            "entity alternate closed-list heading",
+            "### 2&#46; The closed list",
+            10,
+            atx,
+        ),
+        (
+            "Setext alternate closed-list heading",
+            "2\\. The closed list\n------------------",
+            11,
+            "Setext heading syntax in ADR 0005",
+        ),
+    ] {
+        let mut pair = staged.clone();
+        pair.adr = format!("{}\n{heading}\n", pair.adr);
+        cases.push(Case::new(
+            name,
+            pair,
+            [format!(
+                "docs/adr/0005-ironafs-os.md:{number}: malformed table row: {reason}"
+            )],
+        ));
+    }
+    cases.extend(reference_heading_cases(staged, heading)?);
+    Ok(cases)
+}
+
+pub(super) const REFERENCE_SECTION_END: &str =
+    "\n[x]: /u \"\n### 3. End\n\"\n\n| # | Site id |\n|---|---|\n| 9001 | `fixture-call` |";
+pub(super) const REFERENCE_HEADING_TITLE: &str = "[x]: /u \"\n### 2. The closed list\n\"";
+pub(super) const REFERENCE_HEADING_LABEL: &str = "[\n### 2. The closed list\n]: /u";
+
+fn reference_heading_cases(staged: &Pair, heading: &str) -> Result<Vec<Case>, Error> {
+    let mut cases = Vec::new();
+    let reason = "link reference definition syntax in ADR 0005";
+    let pair = Pair {
+        adr: format!("{}{REFERENCE_SECTION_END}\n", staged.adr),
+        copy: staged.copy.clone(),
+    };
+    cases.push(Case::new(
+        "reference title hiding the end of the section",
+        pair,
+        [format!(
+            "docs/adr/0005-ironafs-os.md:10: malformed table row: {reason}"
+        )],
+    ));
+    for (name, block, line) in [
+        (
+            "reference title hiding the closed-list heading",
+            REFERENCE_HEADING_TITLE,
+            4,
+        ),
+        (
+            "reference label hiding the closed-list heading",
+            REFERENCE_HEADING_LABEL,
+            6,
+        ),
+    ] {
+        let pair = Pair {
+            adr: plant(&staged.adr, heading, block, name)?,
+            copy: staged.copy.clone(),
+        };
+        cases.push(Case::new(
+            name,
+            pair,
+            [format!(
+                "docs/adr/0005-ironafs-os.md:{line}: malformed table row: {reason}"
+            )],
+        ));
+    }
+    Ok(cases)
+}
+
 fn status_cases(staged: &Pair, implemented: &Pair) -> Result<Vec<Case>, Error> {
     let mut cases = Vec::new();
     let name = "omitted macOS status";
@@ -831,6 +961,7 @@ pub(crate) fn cases(live: &Path) -> Result<Vec<Case>, Error> {
     cases.extend(placement_cases(&staged)?);
     cases.extend(malformed_adr_cases(&staged, &mac)?);
     cases.extend(table_cases(&staged)?);
+    cases.extend(rendering_cases(&staged)?);
     cases.extend(status_cases(&staged, &all)?);
     cases.extend(eligibility_cases(&staged)?);
     cases.extend(live_cases(live)?);

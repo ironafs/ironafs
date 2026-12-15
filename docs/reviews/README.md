@@ -160,6 +160,7 @@ the evidence that refutes it.
 | [2026-12-15-389-state-os-helper](2026-12-15-389-state-os-helper.md) | Issue #389. Class I review at `c0fec5af` for sharing the cell runtime argument helper in state tests. |
 | [2026-12-15-397-gemini-repo-access](2026-12-15-397-gemini-repo-access.md) | Issue #397. Class P review of Gemini seats reading the repository, two fix rounds, the whole-change read, and the first recorded run's read, input and turn checks. |
 | [2026-12-15-415-workflow-comment-repin](2026-12-15-415-workflow-comment-repin.md) | Issue #415. Class S review of the live dump-test comment refresh and workflow blob repin, including one design fix round, code and security reviews, and the consistency pass at `230db750`. |
+| [2026-12-15-395-closed-list-rendering](2026-12-15-395-closed-list-rendering.md) | Issue #395. Class S review of ADR 0005 closed-list rendering agreement, the link-reference design addendum and the consistency pass through `afe26dd2`. |
 
 ADRs record their rounds in their own Review sections
 ([docs/adr/](../adr/README.md)). Companion reviews of probes or
