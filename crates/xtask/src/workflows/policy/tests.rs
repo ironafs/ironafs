@@ -12,11 +12,13 @@ const PR: &str = include_str!("../../../../../.github/workflows/ci.yml");
 const MAIN: &str = include_str!("../../../../../.github/workflows/ci-main.yml");
 
 #[test]
-fn reviewed_blob_accepts_a_base_only_pr_blob_as_prior_and_refuses_it_as_candidate() {
-    let oid = PR_BASE_BLOBS[0];
-    assert!(!PR_BLOBS.contains(&oid));
-    assert!(reviewed_blob(Classification::Pr, Role::Prior, oid));
-    assert!(!reviewed_blob(Classification::Pr, Role::Candidate, oid));
+fn reviewed_blob_refuses_base_only_pr_blobs_for_candidate_and_merge() {
+    for &oid in PR_BASE_BLOBS {
+        assert!(!PR_BLOBS.contains(&oid));
+        assert!(reviewed_blob(Classification::Pr, Role::Prior, oid));
+        assert!(!reviewed_blob(Classification::Pr, Role::Candidate, oid));
+        assert!(!reviewed_blob(Classification::Pr, Role::Merge, oid));
+    }
 }
 
 #[test]
