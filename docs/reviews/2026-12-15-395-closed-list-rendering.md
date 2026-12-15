@@ -186,7 +186,13 @@ doc-tests, Clippy, OS gates and the native ABI lanes.
 
 ## Consistency pass
 
-Commit: afe26dd2203af0351c265c4daf62cd5531dc9d88
+The verdicts were written for `697fbc12..afe26dd2`. After the merge of
+`main` (`1580614e`, which brought only #381's event-encoder tests and
+record), the report for `d33665df..1580614e` has the same added, changed,
+removed and manual rows, byte for byte in status, identity and kind, so
+the verdicts carry over to the merged head.
+
+Commit: 1580614e68298389e6404a1284d2036afdf7ee15
 
 - [extends] crates/xtask/src/os/inventory.rs:655 - adr_rows	fn	23755..27503 | Extends the previous reader (from=) with Section tracking, the reject_controls prepass and one linear pass per line (inline_refusal, plain table_separator) while keeping the Identities duplicate check shared with the sites.json parse; complete_rows is its test caller and sizes, the fuzz and sites parses and split_list are scanners it does not call.
 - [extends] crates/xtask/src/os/inventory.rs:670 adr_rows problem	closure	24457..24516 | Delegates to the new malformed_row where the old closure formatted the prefix inline, so reject_controls shares the wording; the adoption and scan problem closures build unrelated failure values.
