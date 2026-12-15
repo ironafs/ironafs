@@ -8,7 +8,8 @@ recorded below. Raised in issue #20. Amended 2026-11-20 (#32),
 2026-11-21 (#101, #53) and 2026-11-27 (#213). Partly superseded by [ADR 0006](0006-rx-unprotected-packets.md)
 (C30, C31, C32 and O23, as its "What it supersedes" states), 2026-11-21,
 and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
-"What it supersedes" states), 2026-11-30.
+"What it supersedes" states), 2026-11-30. Proposed amendment
+2026-12-14 (#394): C5, point 5, pending owner acceptance.
 
 ## Context
 
@@ -608,6 +609,42 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Proposed amendment, 2026-12-14 (#394): C5, point 5.** Adds the
+  Linux role ID and group transition, capability clearance and
+  user-namespace probe in ADR 0005. The clock, random, peer and dump
+  provisions already cover their corresponding uses. A6 private
+  mounts and the proposed bounding, ambient and no-new-privileges
+  controls remain held on floor evidence. The L7 mount scope remains
+  specific to FUSE. Process-reference, termination, descriptor,
+  locking and device bindings have no approval here. The private
+  programs leave C5.1's digest exception, C4 composition and product
+  authority where the architecture puts them. C5 stays Working. The
+  Firm dependency check and supplier evidence are in the
+  [#394 amendment record](../reviews/2026-12-14-394-a6-amendment.md).
+  - **Sweep.** At `571d16a1` and `3f21e721`, searched the entire
+    tracked repository for ADR 0004 by number and path, `C5, point 5`,
+    `C5.5`, “holds the few calls that have no safe route”, “small
+    operating-system bindings”, and the old call list and revisit
+    wording. The
+    [sweep record](../reviews/2026-12-14-394-a6-amendment.md#supersession-sweep)
+    lists the full search terms, every file stating the old rule read
+    in full, and each hit's update or annotation. The dated #49 C5.5
+    quote is in [ADR 0005's Consequences](0005-ironafs-os.md#consequences).
+    The IPC specifications cite their applicable excerpt and the
+    per-account experiment has its own dependency under #305.
+    The linked [ADR 0005 Review](0005-ironafs-os.md#review) annotates
+    the two pinned CI definitions and their mixed fixture. Their
+    no-ID wording describes the earlier exec-only protection tests.
+    **Refresh the pinned dump-test workflow comments after #394**
+    ([#415](https://github.com/ironafs/ironafs/issues/415)) is the follow-up.
+  - **Actors.** The maintainer checks the accepted call kinds and
+    dependent Firm decisions before merge. Contributors and their
+    agents use the closed sites and keep the private consumer safe.
+    Bots enforce the existing crate boundary and complete inventory
+    without inferring permission from C5. The evidence plan and
+    class S review requirements are in the amendment record.
+    The [round table](../reviews/2026-12-14-394-a6-amendment.md#amendment-review-rounds) records round 1, the fix verifications, the consistency pass, the scoped security re-check and the whole-change read. Owner acceptance and the final whole-change read are pending.
 
 The full record, with every finding and its disposition, is
 [docs/reviews/2026-11-20-adr-0004-review.md](../reviews/2026-11-20-adr-0004-review.md).
