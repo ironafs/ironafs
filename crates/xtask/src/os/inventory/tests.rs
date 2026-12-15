@@ -447,6 +447,18 @@ pub(in crate::os) fn replace_once(text: &str, from: &str, to: &str) -> String {
     os::tests::planted(text, from, to)
 }
 
+/// The one-based line where a unique marker starts, even if it spans lines.
+#[track_caller]
+fn line_at(text: &str, marker: &str) -> usize {
+    assert_eq!(
+        text.matches(marker).count(),
+        1,
+        "expected one match for {marker:?}"
+    );
+    let (prefix, _) = text.split_once(marker).unwrap();
+    prefix.split('\n').count()
+}
+
 #[track_caller]
 fn append_row(adr: &str, line: &str) -> (String, usize) {
     let body = table_body(adr);
@@ -787,13 +799,14 @@ fn a_comment_cannot_replace_the_table() {
 fn only_a_complete_comment_can_start_with_a_less_than_sign() {
     let prefix = "<!--\n <style>\n  <?xml?>\n   <![CDATA[\n<!-- a --> text\n<!-- a --> <!-- b -->\n<!-- a -->\t";
     let adr = after_prologue(&adr_text(), prefix);
-    assert_malformed(&adr, 4, &[RAW_ANGLE; 7]);
+    assert_malformed(&adr, line_at(&adr, prefix), &[RAW_ANGLE; 7]);
 }
 
 #[test]
 fn fences_before_the_closed_list_are_refused() {
-    let adr = after_prologue(&adr_text(), "```text\n ````\n  ~~~text`\n   ~~~~");
-    assert_malformed(&adr, 4, &[EARLY_FENCE; 4]);
+    let prefix = "```text\n ````\n  ~~~text`\n   ~~~~";
+    let adr = after_prologue(&adr_text(), prefix);
+    assert_malformed(&adr, line_at(&adr, prefix), &[EARLY_FENCE; 4]);
 }
 
 #[test]
@@ -810,17 +823,20 @@ fn a_backtick_in_the_info_string_prevents_a_backtick_fence() {
 #[test]
 fn block_checks_cover_the_whole_document() {
     let prefix = "   <!-- comment -->   \n    <div>\n    ~~~";
-    let (adr, _) = append_row(&adr_text(), "\n  <!-- ok -->  \n### End\n<pre>\n```");
+    let suffix = "  <!-- ok -->  \n### End\n<pre>\n```";
+    let (adr, _) = append_row(&adr_text(), &format!("\n{suffix}"));
     let changed = after_prologue(&adr, prefix);
+    let early = line_at(&changed, prefix);
+    let late = line_at(&changed, suffix);
     assert_malformed_lines(
         &changed,
         [
-            (4, RAW_ANGLE),
-            (5, RAW_ANGLE),
-            (6, EARLY_FENCE),
-            (632, RAW_ANGLE),
-            (634, RAW_ANGLE),
-            (635, LATE_FENCE),
+            (early, RAW_ANGLE),
+            (early + 1, RAW_ANGLE),
+            (early + 2, EARLY_FENCE),
+            (late, RAW_ANGLE),
+            (late + 2, RAW_ANGLE),
+            (late + 3, LATE_FENCE),
         ],
     );
     let (suffix_table, _) = append_row(
@@ -855,7 +871,7 @@ fn closed_list_heading_variants_are_refused_anywhere() {
     let prefix = adr.trim_end_matches('\n');
     let after = format!("{prefix}\n{block}");
     let reasons = vec![NON_CANONICAL; variants.len()];
-    assert_malformed(&before, 4, &reasons);
+    assert_malformed(&before, line_at(&before, &block), &reasons);
     assert_malformed(&after, prefix.lines().count() + 1, &reasons);
 }
 
@@ -864,7 +880,8 @@ fn only_the_closed_list_title_is_reserved() {
     let prefix = "    ### 2. The closed list\n###2. The closed list\n### 2. The closed list#\n\
                   ####### 2. The closed list\n### 2. The closed list continued";
     let adr = after_prologue(&adr_text(), prefix);
-    assert_malformed_lines(&adr, [(4, NON_CANONICAL), (6, ATX)]);
+    let first = line_at(&adr, prefix);
+    assert_malformed_lines(&adr, [(first, NON_CANONICAL), (first + 2, ATX)]);
 }
 
 #[test]
@@ -876,28 +893,28 @@ fn duplicate_closed_list_heading_after_the_section_is_refused() {
 }
 
 #[track_caller]
-fn assert_hidden_copy(open: &str, close: &str, findings: &[(usize, &str)]) {
+fn assert_hidden_copy(open: &str, close: &str, open_reason: &str, close_reason: Option<&str>) {
     let section = super::TABLE_SECTION;
     let adr = adr_text();
     let body = table_body(&adr);
     let hidden =
         format!("{open}\n{section}\n\n{HEADING}\n{SEPARATOR}\n{body}\n\n### end\n{close}\n");
     let changed = format!("{hidden}\n{section} \n\n{HEADING}\n{SEPARATOR}\n{EXTRA}");
-    assert_malformed_lines(&changed, findings.iter().copied());
+    let last_hidden_line = hidden.lines().count();
+    let mut findings = vec![(1, open_reason)];
+    findings.extend(close_reason.map(|reason| (last_hidden_line, reason)));
+    findings.push((last_hidden_line + 2, NON_CANONICAL));
+    assert_malformed_lines(&changed, findings);
 }
 
 #[test]
 fn an_earlier_comment_cannot_supply_the_table() {
-    assert_hidden_copy("<!--", "-->", &[(1, RAW_ANGLE), (37, NON_CANONICAL)]);
+    assert_hidden_copy("<!--", "-->", RAW_ANGLE, None);
 }
 
 #[test]
 fn an_earlier_fence_cannot_supply_the_table() {
-    assert_hidden_copy(
-        "```",
-        "```",
-        &[(1, EARLY_FENCE), (35, LATE_FENCE), (37, NON_CANONICAL)],
-    );
+    assert_hidden_copy("```", "```", EARLY_FENCE, Some(LATE_FENCE));
 }
 
 #[track_caller]
@@ -943,6 +960,7 @@ fn after_prologue(adr: &str, plant: &str) -> String {
 }
 
 const POINT_THREE: &str = "### 3. DNS on macOS and Windows";
+const TEMPLATE_CLOSE: &str = "x </template>";
 const FORGED_HTML: &str = "<table><tr><td>forged</td></tr></table>";
 const ALTERNATE_HEADINGS: [(&str, &str); 3] = [
     (r"### 2\. The closed list", ATX),
@@ -955,7 +973,7 @@ fn before(adr: &str, anchor: &str, plant: &str) -> String {
 }
 
 fn close_template(adr: &str) -> String {
-    before(adr, POINT_THREE, "x </template>")
+    before(adr, POINT_THREE, TEMPLATE_CLOSE)
 }
 
 #[test]
@@ -966,22 +984,17 @@ fn reference_title_cannot_hide_the_end_of_the_section() {
 
 #[test]
 fn reference_title_cannot_hide_the_closed_list_heading() {
-    let adr = replace_once(
-        &adr_text(),
-        super::TABLE_SECTION,
-        super::fixtures::REFERENCE_HEADING_TITLE,
-    );
-    assert_malformed(&adr, 452, &[LINK_REFERENCE]);
+    let plant = super::fixtures::REFERENCE_HEADING_TITLE;
+    let adr = replace_once(&adr_text(), super::TABLE_SECTION, plant);
+    assert_malformed(&adr, line_at(&adr, plant), &[LINK_REFERENCE]);
 }
 
 #[test]
 fn reference_label_cannot_hide_the_closed_list_heading() {
-    let adr = replace_once(
-        &adr_text(),
-        super::TABLE_SECTION,
-        super::fixtures::REFERENCE_HEADING_LABEL,
-    );
-    assert_malformed(&adr, 454, &[LINK_REFERENCE]);
+    let plant = super::fixtures::REFERENCE_HEADING_LABEL;
+    let adr = replace_once(&adr_text(), super::TABLE_SECTION, plant);
+    let last_line = line_at(&adr, plant) + plant.lines().count() - 1;
+    assert_malformed(&adr, last_line, &[LINK_REFERENCE]);
 }
 
 #[test]
@@ -993,13 +1006,10 @@ fn reference_marker_needs_a_proved_code_span() {
         problems(&parse(&inventory_text()).unwrap(), &proved),
         [] as [String; 0]
     );
-    for (plant, line) in [
-        ("`]:", 452),
-        (r"\`]:`", 452),
-        ("unmatched ``\n`]:`", 453),
-        ("`a | ]:`", 452),
-    ] {
-        assert_malformed(&before(&adr, heading, plant), line, &[LINK_REFERENCE]);
+    let first_line = line_at(&adr, heading);
+    for plant in ["`]:", r"\`]:`", "unmatched ``\n`]:`", "`a | ]:`"] {
+        let last_line = first_line + plant.lines().count() - 1;
+        assert_malformed(&before(&adr, heading, plant), last_line, &[LINK_REFERENCE]);
     }
 }
 
@@ -1052,7 +1062,13 @@ fn early_comment_ends_cannot_hide_the_inventory() {
     for end in ["<!-->", "<!--->", "<!-- x --!>"] {
         let plant = format!("{end}`{FORGED_HTML}`<template><!-- -->");
         let adr = close_template(&before(&adr_text(), super::TABLE_SECTION, &plant));
-        assert_malformed_lines(&adr, [(452, RAW_ANGLE), (1838, RAW_ANGLE)]);
+        assert_malformed_lines(
+            &adr,
+            [
+                (line_at(&adr, &plant), RAW_ANGLE),
+                (line_at(&adr, TEMPLATE_CLOSE), RAW_ANGLE),
+            ],
+        );
     }
 }
 
@@ -1061,23 +1077,31 @@ fn inline_and_container_html_cannot_hide_the_inventory() {
     let adr = adr_text();
     for opening in ["text <template>", "> <template>", "- <template>"] {
         let changed = close_template(&before(&adr, HEADING, opening));
-        assert_malformed_lines(&changed, [(599, RAW_ANGLE), (1838, RAW_ANGLE)]);
+        assert_malformed_lines(
+            &changed,
+            [
+                (line_at(&changed, opening), RAW_ANGLE),
+                (line_at(&changed, TEMPLATE_CLOSE), RAW_ANGLE),
+            ],
+        );
     }
-    for (plant, line) in [
-        (r#"text <a title="`">"#, 452),
-        ("</template>", 452),
-        ("<?note?>", 452),
-        ("<!DECLARATION>", 452),
-        ("<![CDATA[example]]>", 452),
-        ("<https://example.org>", 452),
-        ("prose\n    <template>", 453),
-        ("- item\n\n    <template>", 454),
-        ("> paragraph\n>     <template>", 453),
-        ("    <template>", 452),
+    let first_line = line_at(&adr, super::TABLE_SECTION);
+    for plant in [
+        r#"text <a title="`">"#,
+        "</template>",
+        "<?note?>",
+        "<!DECLARATION>",
+        "<![CDATA[example]]>",
+        "<https://example.org>",
+        "prose\n    <template>",
+        "- item\n\n    <template>",
+        "> paragraph\n>     <template>",
+        "    <template>",
     ] {
+        let last_line = first_line + plant.lines().count() - 1;
         assert_malformed(
             &before(&adr, super::TABLE_SECTION, plant),
-            line,
+            last_line,
             &[RAW_ANGLE],
         );
     }
@@ -1093,46 +1117,54 @@ fn alternate_headings_cannot_select_a_different_inventory() {
     let adr = adr_text();
     for (heading, reason) in ALTERNATE_HEADINGS {
         let changed = format!("{adr}\n{heading}\n");
-        let offset = heading.lines().count() - 1;
-        assert_malformed(&changed, 3631 + offset, &[reason]);
-        let hidden = close_template(&before(&adr, super::TABLE_SECTION, "text <template>"));
+        let heading_lines = heading.lines().count();
+        let last_line = adr.split('\n').count() + heading_lines;
+        assert_malformed(&changed, last_line, &[reason]);
+        let opening = "text <template>";
+        let hidden = close_template(&before(&adr, super::TABLE_SECTION, opening));
         let mixed = format!(
             "{hidden}\n{heading}\n\n| # | Site id |\n|---|---|\n| 9001 | `fixture-call` |\n"
         );
         assert_malformed_lines(
             &mixed,
-            [(452, RAW_ANGLE), (1838, RAW_ANGLE), (3635 + offset, reason)],
+            [
+                (line_at(&mixed, opening), RAW_ANGLE),
+                (line_at(&mixed, TEMPLATE_CLOSE), RAW_ANGLE),
+                (hidden.split('\n').count() + heading_lines, reason),
+            ],
         );
     }
-    for (heading, line, reason) in [
-        ("### 2. The `closed` list", 3631, NON_CANONICAL),
-        ("#### 2. The closed list", 3631, NON_CANONICAL),
-        ("> - ### 2. The closed list", 3631, NON_CANONICAL),
-        ("1. ### A nested heading", 3631, ATX),
-        ("> 2\\. The closed list\n> ---", 3632, SETEXT),
-        ("### Another *heading*", 3631, ATX),
+    for (heading, reason) in [
+        ("### 2. The `closed` list", NON_CANONICAL),
+        ("#### 2. The closed list", NON_CANONICAL),
+        ("> - ### 2. The closed list", NON_CANONICAL),
+        ("1. ### A nested heading", ATX),
+        ("> 2\\. The closed list\n> ---", SETEXT),
+        ("### Another *heading*", ATX),
     ] {
-        assert_malformed(&format!("{adr}\n{heading}\n"), line, &[reason]);
+        let last_line = adr.split('\n').count() + heading.lines().count();
+        assert_malformed(&format!("{adr}\n{heading}\n"), last_line, &[reason]);
     }
 }
 
 #[test]
 fn unproved_spans_cannot_mask_raw_html() {
     let adr = adr_text();
-    for (plant, line) in [
-        ("`` earlier\n`<template>`", 453),
-        ("[link](url `<template>`)", 452),
-        (r"\`<template>`", 452),
-        ("a | b `<template>`", 452),
-        ("`a | <template>`\n---|---", 452),
-        ("WWW.example.org `<template>`", 452),
-        ("https://example.org `<template>`", 452),
-        ("user@example.org `<template>`", 452),
-        ("plain <`<template>`", 452),
+    let first_line = line_at(&adr, super::TABLE_SECTION);
+    for (plant, offset) in [
+        ("`` earlier\n`<template>`", 1),
+        ("[link](url `<template>`)", 0),
+        (r"\`<template>`", 0),
+        ("a | b `<template>`", 0),
+        ("`a | <template>`\n---|---", 0),
+        ("WWW.example.org `<template>`", 0),
+        ("https://example.org `<template>`", 0),
+        ("user@example.org `<template>`", 0),
+        ("plain <`<template>`", 0),
     ] {
         assert_malformed(
             &before(&adr, super::TABLE_SECTION, plant),
-            line,
+            first_line + offset,
             &[RAW_ANGLE],
         );
     }
@@ -1168,17 +1200,15 @@ fn unproved_spans_cannot_mask_raw_html() {
 #[test]
 fn closed_list_table_rejects_unproved_layout() {
     let adr = adr_text();
-    assert_malformed(&format!("\u{feff}{adr}"), 1, &[CONTROL]);
-    assert_malformed(&adr.replacen("\n\n", "\n\0\n", 1), 3, &[CONTROL]);
+    let bom = format!("\u{feff}{adr}");
+    assert_malformed(&bom, line_at(&bom, "\u{feff}"), &[CONTROL]);
+    let nul = adr.replacen("\n\n", "\n\0\n", 1);
+    assert_malformed(&nul, line_at(&nul, "\0"), &[CONTROL]);
 
     let header_blank = format!("\n\n{HEADING}");
     for prefix in ["\n", "\nprose\n"] {
         let changed = replace_once(&adr, &header_blank, &format!("{prefix}{HEADING}"));
-        assert_malformed(
-            &changed,
-            if prefix == "\n" { 598 } else { 599 },
-            &[TABLE_PLACEMENT],
-        );
+        assert_malformed(&changed, line_at(&changed, HEADING), &[TABLE_PLACEMENT]);
     }
     for delimiter in [":---", "> - :---", "1. :---"] {
         let (changed, number) = append_row(&adr, &format!("\n{delimiter}"));
@@ -1207,11 +1237,12 @@ fn closed_list_table_rejects_unproved_layout() {
     ] {
         assert_extra(&replace_once(EXTRA, from, to), reason);
     }
-    for (from, to, number) in [
-        (HEADING, &replace_once(HEADING, "| # |", "|\u{a0}# |"), 599),
-        (SEPARATOR, &SEPARATOR.replacen("---", "\u{a0}---", 1), 600),
+    for (from, to) in [
+        (HEADING, replace_once(HEADING, "| # |", "|\u{a0}# |")),
+        (SEPARATOR, SEPARATOR.replacen("---", "\u{a0}---", 1)),
     ] {
-        assert_malformed(&replace_once(&adr, from, to), number, &[CELL_WHITESPACE]);
+        let changed = replace_once(&adr, from, &to);
+        assert_malformed(&changed, line_at(&changed, &to), &[CELL_WHITESPACE]);
     }
 }
 
@@ -1871,11 +1902,15 @@ fn linux_abi_headers_match_the_adr_in_order_and_case() {
 }
 
 #[track_caller]
-fn with_adr_headers(adr: &str, site: &str, cell: &str) -> String {
-    let row = adr
-        .lines()
+fn adr_site_row<'a>(adr: &'a str, site: &str) -> &'a str {
+    adr.lines()
         .find(|line| line.starts_with("| ") && line.contains(&format!(" | `{site}` | ")))
-        .unwrap();
+        .unwrap()
+}
+
+#[track_caller]
+fn with_adr_headers(adr: &str, site: &str, cell: &str) -> String {
+    let row = adr_site_row(adr, site);
     let (rest, _) = row.strip_suffix(" |").unwrap().rsplit_once(" | ").unwrap();
     replace_once(adr, row, &format!("{rest} | {cell} |"))
 }
@@ -1913,7 +1948,8 @@ fn adr_header_cells_require_the_exact_code_span_list_syntax() {
     }
     for cell in ["`tíme.h`", "``", "`time.h`,  `sys/types.h`", "`time.h` &"] {
         let changed = with_adr_headers(&adr, "linux-clock", cell);
-        assert_malformed(&changed, 601, &[CELL]);
+        let row = adr_site_row(&changed, "linux-clock");
+        assert_malformed(&changed, line_at(&changed, row), &[CELL]);
     }
     let valid = ["_linux-v2.1/abi-types.h".to_owned()];
     assert_eq!(
