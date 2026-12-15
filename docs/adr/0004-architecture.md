@@ -8,8 +8,8 @@ recorded below. Raised in issue #20. Amended 2026-11-20 (#32),
 2026-11-21 (#101, #53) and 2026-11-27 (#213). Partly superseded by [ADR 0006](0006-rx-unprotected-packets.md)
 (C30, C31, C32 and O23, as its "What it supersedes" states), 2026-11-21,
 and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
-"What it supersedes" states), 2026-11-30. Proposed amendment
-2026-12-14 (#394): C5, point 5, pending owner acceptance.
+"What it supersedes" states), 2026-11-30.
+Amended 2026-12-15 (#394): C5, point 5.
 
 ## Context
 
@@ -644,7 +644,11 @@ invariant.
     Bots enforce the existing crate boundary and complete inventory
     without inferring permission from C5. The evidence plan and
     class S review requirements are in the amendment record.
-    The [round table](../reviews/2026-12-14-394-a6-amendment.md#amendment-review-rounds) records round 1, the fix verifications, the consistency pass, the scoped security re-check and the whole-change read. Owner acceptance and the final whole-change read are pending.
+    The [round table](../reviews/2026-12-14-394-a6-amendment.md#amendment-review-rounds) records round 1, the fix verifications, the consistency pass, the scoped security re-check and the whole-change read.
+    The owner accepted the amendment on 2026-12-15 under #394 criterion 6.
+    PR #416 was squash-merged as `f26e7485e108e2d23e370ee2f3d861c13ce1c2fe`.
+    Its tree `5fc3191589801708f0c5ffaf0ebff83925f3f2e2` matches the tree of
+    the reviewed PR head `3c6c7cf7`.
 
 The full record, with every finding and its disposition, is
 [docs/reviews/2026-11-20-adr-0004-review.md](../reviews/2026-11-20-adr-0004-review.md).

@@ -25,8 +25,7 @@ only point 6.5's validator list as extended by ADR 0008).
 Partly superseded by
 [ADR 0011](0011-linux-abi-headers-before-implementation.md) (accepted 2026-12-14,
 #401), limited to the Linux ABI header mirror in points 2 and 6.7.
-Proposed amendment 2026-12-14 (#394): points 1.3, 2 and 5.2, pending
-owner acceptance.
+Amended 2026-12-15 (#394): points 1.3, 2 and 5.2.
 
 ## Context
 
@@ -3150,7 +3149,11 @@ no macOS or Windows component's status: that is the owner's (below).
   records the base, comparison, holds and per-site evidence plan.
   These are Working changes. Point 7.3's Firm rules apply, including
   the limited supersessions already accepted for points 2, 6.5 and 6.7.
-  The [round table](../reviews/2026-12-14-394-a6-amendment.md#amendment-review-rounds) records round 1, the fix verifications, the consistency pass, the scoped security re-check and the whole-change read. Owner acceptance and the final whole-change read are pending.
+  The [round table](../reviews/2026-12-14-394-a6-amendment.md#amendment-review-rounds) records round 1, the fix verifications, the consistency pass, the scoped security re-check and the whole-change read.
+  The owner accepted the amendment on 2026-12-15 under #394 criterion 6.
+  PR #416 was squash-merged as `f26e7485e108e2d23e370ee2f3d861c13ce1c2fe`.
+  Its tree `5fc3191589801708f0c5ffaf0ebff83925f3f2e2` matches the tree of
+  the reviewed PR head `3c6c7cf7`.
   - **Sweep.** At `571d16a1` and `3f21e721`, searched the entire
     tracked repository for ADR 0005 by number and path, §1.3's old
     mechanism list and “a caller needs policy inside a site to stay
