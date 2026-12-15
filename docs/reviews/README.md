@@ -13,8 +13,12 @@ the evidence that refutes it.
 ## Finding a record
 
 Records are named `YYYY-MM-DD-<slug>.md`, so the directory listing is in
-date order. Each record names the issue it reviews in its opening
-paragraph; `git grep -l '#123' docs/reviews/` lists an issue's records.
+date order. A record that reviews an issue names it (`#123`) in its
+opening paragraph; `git grep -lw '#123' docs/reviews/` lists that issue's
+records, with any record that only mentions it. Two early records name no
+issue: `2026-11-19-research-refute-check.md` reviews #16 and
+`2026-11-20-adr-0004-claims.md` reviews #20. Records of owner decisions,
+errata, ADRs and probes may review no issue.
 
 ADRs record their rounds in their own Review sections
 ([docs/adr/](../adr/README.md)). Companion reviews of probes or
@@ -23,8 +27,9 @@ evidence can also have a record here.
 ## The format
 
 Use `YYYY-MM-DD-<slug>.md` for a review record. It lands in the same squash
-commit as the change ([ADR 0002](../adr/0002-ai-use-and-attribution.md)). Name
-the issue the record reviews in its opening paragraph. Each record lists:
+commit as the change ([ADR 0002](../adr/0002-ai-use-and-attribution.md)). A
+record that reviews an issue names it (`#123`) in its opening paragraph.
+Each record lists:
 
 - **every seat:** agent id, served model, effort and verdict, and for a
   GPT seat its route (the codex CLI or the API, `docs/workflow.md` §2);
