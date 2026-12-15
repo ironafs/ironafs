@@ -40,8 +40,8 @@ const NOT_DUMPABLE: c_ulong = 0;
 /// the process made non-dumpable, and that read back.
 ///
 /// Every step is taken even after one fails; the first failure is
-/// returned. Call it first in `main`, before any credential is read, and
-/// again after any change of user or group id.
+/// returned. Call it first in `main`, before any credential is read.
+/// ADR 0005 sheet 11 specifies every later point where the call repeats.
 ///
 /// # Errors
 ///
