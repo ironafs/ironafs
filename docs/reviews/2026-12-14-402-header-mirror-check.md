@@ -117,9 +117,24 @@ implementer workspace nextest run timed out in the existing reuse-report
 verdict test under parallel load. The isolated rerun and the controller's
 workspace run passed.
 
-MISSING. Native Linux GNU and musl xtask nextest with the matching C
-compilers for the header-propagation tests, CI `check-abi --target` for
-each triple, and `check-abi --legacy-glibc-2-28`.
+EXECUTED in CI run 49464589935 at `3c20e311`; all 18 checks passed.
+The `test` job (ubuntu-24.04, x86_64 GNU) ran 2,336 tests, including
+`checked_row_headers_reach_the_macro_scan_and_c_assertions_in_order`
+(PASS). `check-abi --target` accepted every selected row on the GNU
+lanes and reported `withheld linux-fdpass: MISSING SCM_PIDFD` on the
+musl lanes. Both glibc 2.28 lanes reported exactly
+`partial linux-fdpass: MISSING SCM_PIDFD`.
+
+EXECUTED natively on aarch64-unknown-linux-musl (Alpine 3.25, GCC
+15.2.0, Rust 1.100.0) at `3c20e311`, because no CI lane builds xtask
+for musl: `cargo nextest run -p xtask --retries 0 --no-tests fail`
+passed all 1,225 tests, including
+`checked_row_headers_reach_the_native_musl_absence_probe_in_order` and
+`checked_row_headers_reach_the_macro_scan_and_c_assertions_in_order`.
+A first run with the build directory on a host-shared mount failed one
+unrelated test, `files::tests::replace_staged_does_not_reopen_the_staged_name`,
+because that mount refuses `mkfifo`. The rerun with the build directory
+inside the container passed.
 
 ## Consistency findings and fix
 
