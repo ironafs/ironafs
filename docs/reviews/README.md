@@ -157,6 +157,7 @@ the evidence that refutes it.
 | [2026-12-14-403-validator-adr](2026-12-14-403-validator-adr.md) | Issue #403. Pre-code design, parser deferral and first change review of ADR 0010's Linux role ID and capability validators. |
 | [2026-12-14-group3-shared-helpers](2026-12-14-group3-shared-helpers.md) | Issues #380, #387 and #388. Class I review at `b19fb485` for fixture cleanup, token source lines and ABI and OS self-test command names. |
 | [2026-12-15-381-volume-fixture](2026-12-15-381-volume-fixture.md) | Issue #381. Class I review at `5f337f76` for the shared volume-offline fixture in the encoder tests. |
+| [2026-12-15-389-state-os-helper](2026-12-15-389-state-os-helper.md) | Issue #389. Class I review at `c0fec5af` for sharing the cell runtime argument helper in state tests. |
 | [2026-12-15-395-closed-list-rendering](2026-12-15-395-closed-list-rendering.md) | Issue #395. Class S review of ADR 0005 closed-list rendering agreement, the link-reference design addendum and the consistency pass through `afe26dd2`. |
 
 ADRs record their rounds in their own Review sections
