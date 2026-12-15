@@ -8,10 +8,10 @@
 use alloc::string::String;
 
 use super::{AppName, HOSTNAME_MAX, Origin, OriginError, SYSLOG_FALLBACK_MAX, SyslogEncoder};
-use crate::catalogue::{self, Role};
-use crate::event::Event;
-use crate::field::{ServerText, TRUNCATION_MARKER};
+use crate::catalogue;
+use crate::field::TRUNCATION_MARKER;
 use crate::redaction::Policy;
+use crate::tests::volume::volume_offline;
 
 #[test]
 fn app_name_refuses_empty_long_and_unprintable_names() {
@@ -71,20 +71,9 @@ fn unqualified(cap: usize) -> SyslogEncoder {
     encoder
 }
 
-fn volume_offline() -> Event {
-    Event::builder(&catalogue::VOLUME_OFFLINE, Role::Daemon)
-        .unwrap()
-        .with("volume", 7_u64)
-        .unwrap()
-        .with("message", ServerText::from_wire(b"server message"))
-        .unwrap()
-        .build()
-        .unwrap()
-}
-
 #[test]
 fn server_text_is_left_out_whole_to_fit_and_marked() {
-    let event = volume_offline();
+    let event = volume_offline(Some(b"server message"));
     let whole = unqualified(SYSLOG_FALLBACK_MAX).encode(&event).unwrap();
     let encoded = unqualified(whole.bytes().len() - 1).encode(&event).unwrap();
     assert!(encoded.truncated());
@@ -101,7 +90,7 @@ fn server_text_is_left_out_whole_to_fit_and_marked() {
 #[test]
 fn an_event_whose_required_fields_do_not_fit_is_refused_below_qualification() {
     assert_eq!(
-        unqualified(50).encode(&volume_offline()),
+        unqualified(50).encode(&volume_offline(Some(b"server message"))),
         Err(crate::fit::EncodeError::OverSizeLimit {
             stream: catalogue::Stream::Diagnostic,
             id: 200
