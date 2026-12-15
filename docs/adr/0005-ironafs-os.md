@@ -26,8 +26,7 @@ Partly superseded by
 [ADR 0011](0011-linux-abi-headers-before-implementation.md) (accepted 2026-12-14,
 #401), limited to the Linux ABI header mirror in points 2 and 6.7.
 Amended 2026-12-15 (#394): points 1.3, 2 and 5.2.
-Proposed amendment 2026-12-15 (#343): point 2, sheets 1 and 24, pending
-Class S review and owner acceptance.
+Amended 2026-12-15 (#343): point 2, sheets 1 and 24.
 
 ## Context
 
@@ -3199,14 +3198,19 @@ no macOS or Windows component's status: that is the owner's (below).
 
 ## Review
 
-- **Proposed amendment, 2026-12-15 (#343): point 2, sheets 1 and 24.**
+- **Amended 2026-12-15 (#343): point 2, sheets 1 and 24.**
   Under point 7.2, the sheets specify the source predicates already named
   in rows 1 and 24. The evidence is the existing operation and operand clauses
   and the source in `crates/ironafs-os/src/linux_clock.rs`, `clock.rs` and
   `mem_wipe.rs` at `ddb4a964`. The clock source forwards the selected
   clock's checked read through `nanos`; the wipe source writes each byte
-  through the private helper and fences after the loop. Class S review
-  rounds and owner acceptance are pending.
+  through the private helper and fences after the loop. The required
+  Class S review (GLM) passed the text, and the security review (Gemini)
+  passed it after one fix round that tightened both predicates to their
+  closed shapes; the rounds are recorded with #343's change in
+  `docs/reviews/`. The owner accepted the amendment on 2026-12-15 as it
+  stands at `3c7f6507` (`docs/adr/0005-ironafs-os.md` SHA-256 prefix
+  `b3e57cc347168765`).
   - **Sweep.** At `ddb4a964`, searched the tracked tree for ADR 0005 by
     number and path, both `source_proof` names, the two site names, and
     the clock's `clock_gettime`, `timespec`, status and conversion terms
