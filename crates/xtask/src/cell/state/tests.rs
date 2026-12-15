@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Kind, Object, RunDir, State, Unknown, down, teardown};
 use crate::cell::Failure;
-use crate::cell::runtime::tests::{FakeRun, failed, ok};
+use crate::cell::runtime::tests::{FakeRun, failed, ok, os};
 use crate::files::Disk;
 use crate::files::tests::{Call, Fault, Faults};
 
@@ -33,10 +33,6 @@ fn recorded(target: &Path, objects: Vec<Object>) -> (RunDir, State) {
 
 fn args(run: &FakeRun) -> Vec<Vec<OsString>> {
     run.steps.iter().map(|step| step.args.clone()).collect()
-}
-
-fn os(args: &[&str]) -> Vec<OsString> {
-    args.iter().map(OsString::from).collect()
 }
 
 fn four_objects() -> Vec<Object> {
