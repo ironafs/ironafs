@@ -121,13 +121,14 @@ it concerns, both quoted from their sources, never written by you.
    either position (family, model or lane names used that way, trailers,
    transcripts, review records of the dispute); send none. Keep a technical
    name only when it does not reveal who took a side; otherwise use a
-   neutral label and a source excerpt. If the evidence cannot be shared
+   neutral label and a source excerpt. Apply the same anonymity check to
+   every file in the scope manifest. If the evidence cannot be shared
    anonymously, the judgement stays pending.
 3. **Give it the evidence path.** Ask for each disputed fact checked at a
    primary source and labelled CONFIRMED with its link or UNVERIFIED. Give
-   web access where the lane has it. For Gemini, inline the primary-source
-   passages with their citations; if they cannot be inlined, use another
-   family.
+   web access where the lane has it. For a seat without tools, inline the
+   primary-source passages with their citations. If they cannot be inlined,
+   use another family.
 4. **Ask for a verdict:** A, B, a named alternative, or INCONCLUSIVE, with
    the exact rules or fix that follow.
 5. **Check it.** Run the did-it-run checks below. Confirm every factual
@@ -186,8 +187,9 @@ and for implementer and fix-round briefs. A seat's brief then gives:
    style nits; unverifiable claims go in `uncertain`.
 5. **Exclusions and scope**, before the artefact: "Do not read
    `CLAUDE.local.md`, `ironafs.code-workspace` or `.claude/skills/local-*/`;
-   read only the files in scope." The scope is a manifest of the expected
-   paths, or of the inlined parts.
+   read only the files in scope." For a seat reading the repository, the
+   scope manifest names the files to read. For a seat without tools, list
+   the inlined parts in the manifest.
 6. **Verified facts**, when a round follows earlier ones: the things already
    executed (commands, results, revisions), given as evidence, never as a
    list of what not to raise.
@@ -230,10 +232,12 @@ Check it against the stop rule below before the next fix round is
 written; no fix round past the second is written or dispatched before the
 owner's answer.
 
-For Gemini, inline the artefact and forbid tools. Split inlined material at
-file boundaries, keeping each part under a measured size (about 100 KB). A
-single file over the cap stops the run; it is never sent truncated. Send
-nothing private, and no memory notes.
+For a seat reading the repository, use the snapshot and CLI setup in
+`docs/workflow.md` §2, "Repository access". The controller can also inline
+the artefact with tools disabled. Split inlined material at file boundaries,
+keeping each part under a measured size (about 100 KB). A single file over
+the cap stops the run. Never send a truncated file. Send nothing private,
+and no memory notes.
 
 Every run has an explicit timeout, and its transcript is kept as the record
 of which files the lane opened.
@@ -260,7 +264,10 @@ a pass:
   range or tree. A report citing missing files is refused.
 - **Full scope seen:** compare the scope manifest with what the lane was
   given or opened (the transcript's tool reads, or the inlined parts). An
-  unexplained gap is INCONCLUSIVE.
+  unexplained gap is INCONCLUSIVE. A read outside the manifest voids the run.
+- **Input size and turns:** for a seat reading the repository, check the
+  input size against the scope manifest and the turn count against the
+  budget (`docs/workflow.md` §4).
 - **Unchanged input:** for a working-tree review, the reviewed tree id or file
   hash still matches.
 - **Implementer reports:** read which tests actually ran. A sandbox without

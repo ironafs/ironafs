@@ -144,8 +144,7 @@ retained text or code, and no contract or design it implements). Choose it
 when the contract or design is assigned, so that one stays free, and
 recheck it if the change's authors change. Prefer a Claude seat when
 Anthropic wrote none of the change and the seat is available at Claude's
-pin, Mythos 5.2 (owner's decision, 2026-12-11). Gemini gets the artefact
-inlined, without tools, like every Gemini seat. It first held this seat at
+pin, Mythos 5.2 (owner's decision, 2026-12-11). Gemini first held this seat at
 `gemini-4-carbon-medium`, on the evidence of its security-framed
 calibration runs ([record](reviews/2026-11-22-gemini-security-seat.md));
 its Neon pin has no such calibration yet (Model routing, "Gemini: Neon
@@ -225,9 +224,9 @@ Disagreements are settled on evidence, never by counting.
   it. If the evidence cannot be shared anonymously, the judgement stays
   pending. The seat checks each
   disputed fact at a primary source and labels it CONFIRMED, with the link,
-  or UNVERIFIED. A seat without tools (Gemini) gets the primary-source
-  passages inlined with their citations; when they cannot be inlined, another
-  family takes the seat. The verdict is A, B, a named alternative, or
+  or UNVERIFIED. A seat without tools gets the primary-source passages
+  inlined with their citations. If they cannot be inlined, another family
+  takes the seat. The verdict is A, B, a named alternative, or
   INCONCLUSIVE.
 - **After it rules.** The controller confirms every factual premise the
   ruling rests on at its source before acting on it. A premise that fails
@@ -300,6 +299,14 @@ skills.
     High holds a required code-review seat under these pins (it held a
     required read on #57 with the owner's approval). Its review record
     gives each seat's findings and misses, as evidence for #48.
+  - **Repository access.** Gemini seats in the review lane read the repository
+    like codex, GLM and DeepSeek seats. The controller runs the CLI from a
+    tracked-only snapshot of the repository with its normal sign-in. The
+    run uses no dedicated OS user or extra sandbox. The brief's scope
+    manifest names the files the seat may read. After the run, the controller
+    checks the files read and the input size against the manifest and the
+    turn count against the budget (§4). The controller may instead inline
+    the artefact with tools disabled.
 - **GLM: 5.3** (owner's decision, 2026-12-11). Use `glm-5.3` for GLM seats
   at the table's high and max efforts to allow more parallel lanes.
   At high, `glm-5.3` passed the IronAFS code-review suite
@@ -321,8 +328,8 @@ skills.
   on) runs on the strongest tier, reading the dossier inlined, without web
   access; any other view-forming runs on the standard tier. Refute and
   source-verification seats keep web access, since checking sources is
-  their job; a seat without tools (Gemini) gets the primary excerpts
-  inlined; embargoed work keeps its limits on the brief, the dossier, the
+  their job. A seat without tools gets the primary excerpts inlined.
+  Embargoed work keeps its limits on the brief, the dossier, the
   lookups and the record. The controller checks the deciding facts at their
   sources before a design relies on them.
 - **Promotion.** Outside the strongest row, promotion is only for
