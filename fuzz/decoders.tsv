@@ -44,4 +44,4 @@ target	ironafs-os_fdpass	cap	63
 target	ironafs-os_peercred	fixed_width	41
 target	ironafs-os_statvfs	fixed_width	16
 target	ironafs-vfs_name_linux	cap	255
-target	ironafs-xdr_decode	cap	256
+target	ironafs-xdr_decode	cap	256	malloc_limit_mb	4	Evidence plant for #435: one allocation above 4 MiB must fail replay.
