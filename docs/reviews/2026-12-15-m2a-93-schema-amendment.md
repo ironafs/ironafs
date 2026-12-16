@@ -383,7 +383,7 @@ The controller accepted both fix rounds. All three seats passed v3. The
 v4 dispositions give the corrected text for the six remaining minors.
 The author regenerated the amendment and ran
 `git apply --check --whitespace=error -` at the same base. Exit 0. Applying
-that patch to the pinned base in memory produces exactly the current
+that patch to the pinned base in memory produces exactly PR #431's landed
 `docs/specs/config-schema.md` bytes (blob
 `51d05f28d90cba255e7e5cd8b0eea0126d6a387e`).
 
@@ -437,16 +437,34 @@ and confirmed the unknown-policy-key report entry was absent.
   value with the first required element could be read to include a
   required path in the diagnostic. (`origin: pre-existing` in the landed
   text, `kind: contract`)
-  **Fixed in this change, pending verification.** The instruction now
-  specifies the positions of the directive value and of the first
-  required element.
+  **Fixed.** The instruction specifies the positions of the directive
+  value and of the first required element.
 - **WCR 2, minor.** §5.9, point 3 repeated the numeric cap without
   naming `config.unknown_reported_max`, so the caps could diverge if the
   bound changed. (`origin: pre-existing` in the landed text,
   `kind: consistency between parts`)
-  **Fixed in this change, pending verification.** §5.9, point 3 names
-  the bound for both the source and delivery caps, and §6 names it for
-  the delivery cap.
+  **Fixed.** §5.9, point 3 names the bound for both the source and
+  delivery caps, and §6 names it for the delivery cap.
+
+The whole-change read seat (`glm`, `glm-5.3`, high, same session) passed
+the fixes for both minors at `c7b87ded` (uncalibrated on IronAFS). The
+security seat (`gemini`, `gemini-4-neon-high`, high) also passed
+`c7b87ded` with three minors (uncalibrated on IronAFS).
+
+- **G1, minor.** §8, point 6 omitted diagnostics and the broader
+  redaction rule in §5.9, point 1. (`origin: pre-existing`,
+  `kind: consistency between parts`)
+  **Fixed here.** §8, point 6 covers diagnostics and reports and cites
+  §5.9, points 1 and 4.
+- **G2, minor.** The §9 invariant and §10, point 13 still hardcoded the
+  report cap. (`origin: pre-existing` in the §9 and §10 text,
+  `kind: consistency between parts`)
+  **Fixed here.** Both name `config.unknown_reported_max`, and the test
+  names `config.unknown_reported_max + 1` for the above-cap case.
+- **G3, minor.** This record described PR #431's landed schema bytes as
+  current. (`origin: pre-existing` in the record text, `kind: other`)
+  **Fixed here.** The wording identifies the bytes as PR #431's landed
+  version.
 
 The contract review changes no Rust definitions, so there are no
 definition verdicts for the consistency pass.
