@@ -100,6 +100,7 @@ const PLANTS: &[Plant] = &[
 
 const CLOCK_SOURCE: &str = "src/linux_clock.rs";
 const WIPE_SOURCE: &str = "src/mem_wipe.rs";
+const WIPE_LOCAL_BYTE: &str = "wipe_writes_to_local_byte";
 
 const SOURCE_PLANTS: &[Plant] = &[
     Plant {
@@ -135,13 +136,20 @@ const SOURCE_PLANTS: &[Plant] = &[
         expected: "failed: the sole SeqCst compiler fence must follow the slice loop",
     },
     Plant {
-        name: "wipe_writes_to_local_byte",
+        name: WIPE_LOCAL_BYTE,
         row: "mem-wipe",
-        edits: &[replace(
-            WIPE_SOURCE,
-            "fn zero(byte: &mut u8) {\n    let byte: *mut u8 = byte;",
-            "fn zero(input: &mut u8) {\n    let mut local = *input;\n    let byte: *mut u8 = &raw mut local;",
-        )],
+        edits: &[
+            replace(
+                WIPE_SOURCE,
+                "let byte: *mut u8 = byte;",
+                "let mut local = *byte;\n    let out: *mut u8 = &raw mut local;",
+            ),
+            replace(
+                WIPE_SOURCE,
+                "write_volatile(byte, 0)",
+                "write_volatile(out, 0)",
+            ),
+        ],
         expected: "failed: the wipe helper must write zero directly through its exclusive byte reference",
     },
     Plant {
@@ -529,6 +537,10 @@ fn source_cases(
                 )
             })?;
         let (files, mut built) = planted_files(originals, plant.edits, compiled)?;
+        // The row copy records the spelling of the write operands.
+        let fixture_inventory =
+            (plant.name == WIPE_LOCAL_BYTE).then(|| recorded(inventory, plant.row, &files));
+        let inventory = fixture_inventory.as_ref().unwrap_or(inventory);
         for (target, paths) in &mut built {
             if row.implemented_on(target) {
                 paths.extend(
