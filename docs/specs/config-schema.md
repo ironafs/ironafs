@@ -1009,10 +1009,11 @@ decision. Parts (d) to (f) define their own mechanisms.
    `a list checked against the namespace per-name rules` and the hint
    `omit this setting while the namespace per-name rules are pending`.
    For 5.2.8, point 3's conflict identify both sites by source and
-   position. Pair the directive value with the first required element
-   for a nonempty list, otherwise with the first conflicting key or
-   configuring header (5.10, point 4, check 6). The later site is
-   primary. Preserve the selected reason's source even on a degraded
+   position. For a nonempty list give the positions of the directive
+   value and of the first required element. Otherwise give the positions
+   of the directive value and of the first conflicting key or configuring
+   header (5.10, point 4, check 6). The later site is primary.
+   Preserve the selected reason's source even on a degraded
    result. No diagnostic stores, exposes or formats any part of a
    policy value, including a required path or offending character,
    through any accessor, nested cause or formatter (8, point 6).
@@ -1047,9 +1048,10 @@ decision. Parts (d) to (f) define their own mechanisms.
    bytes contribute nothing.
    Use 5.1, point 2's file order, then each file's definition order.
    For an implicit unknown table use the position of the first header
-   creating that prefix. For each source keep at most its first 64
-   records and count its excess. Name the first 64 across the delivery
-   once, with source identity and position. Count all remaining
+   creating that prefix. For each source keep at most its first
+   `config.unknown_reported_max` records and count its excess.
+   Name the first `config.unknown_reported_max` across the delivery once,
+   with source identity and position. Count all remaining
    occurrences, including named records displaced by the global cap,
    exactly once. Never include an ignored value. Render each path
    segment by segment. Write a bare key as is and any
@@ -1223,7 +1225,7 @@ decision. Parts (d) to (f) define their own mechanisms.
 | version parts | 0 to 2^32 − 1 each | parsed into `u32` with checked arithmetic; compared as a triple |
 | suggestion distance | 2 | one row of at most `MAX_KEY_BYTES` + 1 counters; no sum exceeds 2 × `MAX_KEY_BYTES` |
 | list counts | 5.2's ranges | compared before the list is stored |
-| report occurrences | at most 64 files times 4,096 definitions = 262,144 | check file count first, use checked addition for totals and checked subtraction of the named count, retain at most 64 names in the delivery report |
+| report occurrences | at most 64 files times 4,096 definitions = 262,144 | check file count first, use checked addition for totals and checked subtraction of the named count, retain at most `config.unknown_reported_max` names in the delivery report |
 
 ## 7. Errors and failure
 

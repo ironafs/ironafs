@@ -410,14 +410,45 @@ v4 each seat has zero open confirmed correctness or contract findings.
 
 ## Whole-change read
 
-Target base `2bae52a94a9ce6036bfc2c8917f81239e138d4a2`. PR head and
-candidate squash tree are pending because the amendment is uncommitted.
-The final scoped PASS verdicts cover the v3 fix diffs. The v4 changes
-address the recorded minors only. The fresh whole-change read required
-by workflow §3, step 8 after two fix rounds is pending. Its scope is the
-full substantive diff of `docs/specs/config-schema.md` at the candidate
-pins. No candidate files, verdict or basis for carrying a whole-change
-verdict forward have been recorded. The contract review changes no Rust
-definitions, so there are no definition verdicts for the consistency pass.
+Workflow §3, step 8 required a fresh whole-change read after two fix
+rounds. PR #431 merged without the required read. This was a process miss.
+The read ran after the merge on the landed tree.
+
+| Item | Value |
+|---|---|
+| Seat | `glm`, `glm-5.3`, high, fresh session |
+| Target base | `2bae52a94a9ce6036bfc2c8917f81239e138d4a2` |
+| PR head | `7f8be3bad466472f518fb59078ef47ff09f249c0` |
+| Squash tree | `5353a6174a897fbf388985bbd9941a365765b112`, landed as `a172d84640bc29ec69cf1a90d81beb2c1f9e4f61` |
+| Verdict | PASS, two minors (uncalibrated on IronAFS) |
+
+The seat read the full substantive diff, all of
+`docs/specs/config-schema.md` and this record, and the following passages.
+
+- `docs/adr/0004-architecture-3-operations.md`, lines 598–703 (O17–O19).
+- `docs/adr/0004-architecture-4-negotiation.md`, lines 445–465 (N8).
+- `docs/specs/config-syntax.md`, lines 179–207 and 343–353 (caps and errors).
+- `docs/workflow.md`, lines 552–566 (step 8).
+
+The seat also searched `crates/ironafs-events/src/catalogue/entries.rs`
+and confirmed the unknown-policy-key report entry was absent.
+
+- **WCR 1, minor.** §5.9, point 1's instruction to pair the directive
+  value with the first required element could be read to include a
+  required path in the diagnostic. (`origin: pre-existing` in the landed
+  text, `kind: contract`)
+  **Fixed in this change, pending verification.** The instruction now
+  specifies the positions of the directive value and of the first
+  required element.
+- **WCR 2, minor.** §5.9, point 3 repeated the numeric cap without
+  naming `config.unknown_reported_max`, so the caps could diverge if the
+  bound changed. (`origin: pre-existing` in the landed text,
+  `kind: consistency between parts`)
+  **Fixed in this change, pending verification.** §5.9, point 3 names
+  the bound for both the source and delivery caps, and §6 names it for
+  the delivery cap.
+
+The contract review changes no Rust definitions, so there are no
+definition verdicts for the consistency pass.
 
 Written by codex:gpt-6.2-sol for the maintainer.
