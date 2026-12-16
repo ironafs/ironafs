@@ -336,6 +336,26 @@ item that does not apply says why in one line. Ids are stable.
     for fdpass (#250).
   - `fixed_width N`: for a fixed-width owned fixture, track a seed of
     N bytes and set `-max_len=N`.
+
+  The `target` row takes at most one `malloc_limit_mb` suffix. The two
+  forms use literal tabs between fields.
+
+  ```text
+  target	<name>	<bound-kind>	<N>
+  target	<name>	<bound-kind>	<N>	malloc_limit_mb	<M>	<reason>
+  ```
+
+  `M` is the allocation threshold in MiB, written in ASCII decimal digits
+  only. It ranges from 1 to 2,147,483,647 inclusive because the registered
+  page leaves the option's type unspecified and this range keeps `M` within
+  a signed 32-bit integer `[OWN]`. Omitting the suffix uses the engine
+  default. Zero is invalid because it tells libFuzzer to use the RSS limit
+  as its allocation threshold `[E44: CONFIRMED]`. The reason occupies one
+  nonempty field with no leading or trailing whitespace. Review checks that
+  it explains the value from the target's expected largest allocation or
+  memory budget. The threshold applies to a single allocation
+  `[E44: CONFIRMED]`. The input-length bound and the decoder's
+  memory-accounting assertion keep their own rules.
 - **D10 Stack:** the largest valid input decodes on a thread with the
   small stack its specification names.
 
@@ -941,7 +961,45 @@ by nature.
    replacing any run already waiting; without a group, runs overlap
    `[E46: CONFIRMED]`. A replaced run never ran, so it is not a complete
    run for the freshness check (point 3).
-5. **Fuzzing.** In addition to stable replay (5.3, point 6), every pull request runs the tracked seeds once through each sanitizer-enabled fuzz binary. Replay checks each seed's original length against the target's declared engine limit and requires evidence that every seed ran. Time-boxed mutation runs only in scheduled jobs, using the engine's total-time option per target `[E44: CONFIRMED]`. Each scheduled target runs as its own invocation, so one target's crash never skips the rest; each invocation is recorded as ran, crashed or not run. `check-fuzz-manifest` reconciles `fuzz/decoders.tsv` — its declared decoders, crate and OS-site classifications, and per-target input-length bounds — with registered targets, fuzz binaries and tracked seed directories: every declared decoder pairs with a target, every registered target pairs with one binary and one nonempty seed directory and exactly one bound, and every `none` or `tooling` classification carries its reason; review accounts for added, changed and removed decoders against `fuzz/decoders.tsv` before merge. The scheduled-run check (10.6) matches scheduled run lines to `fuzz/decoders.tsv` targets one to one per tier or rotation cycle, checks that each line has a time and input-length bound, and checks that every scheduled job's actual fuzzing slice plus a build reserve fits its timeout. When a tier cannot run every target, targets rotate, each with a maximum age; one past its age fails the freshness check.
+5. **Fuzzing.** In addition to stable replay (5.3, point 6), every pull
+   request runs the tracked seeds once through each sanitizer-enabled fuzz
+   binary. Before invoking the engine, replay refuses a seed whose original
+   length exceeds the engine limit derived from the target's input-length
+   bound (D9). For a target with a `malloc_limit_mb` suffix, replay adds
+   exactly one `-malloc_limit_mb=M` using the registered value. For a target
+   without the suffix, replay omits the option. A pass requires a successful
+   exit and evidence that every seed ran. If a successful exit lacks that
+   evidence, replay reports the target and a seed the engine did not report
+   running. On an engine failure, replay reports the target and the failing
+   seed's digest when it can identify the seed. It withholds the engine
+   output (O30).
+
+   `check-fuzz-manifest` reconciles the decoders, crate and OS-site
+   classifications, and per-target input-length bounds in
+   `fuzz/decoders.tsv` with registered targets, fuzz binaries and tracked
+   seed directories. Every declared decoder pairs with a target. Every
+   registered target pairs with one binary and one nonempty seed directory
+   and has one `target` row with exactly one input-length bound. The checker
+   validates the complete optional suffix through the shared registry
+   parser. The parser uses the same duplicate-key check for both forms of
+   the row and refuses an unknown suffix key with its own line-specific
+   diagnostic. Every `none` or `tooling` classification carries its reason.
+   Review accounts for added, changed and removed decoders against
+   `fuzz/decoders.tsv` before merge.
+
+   Time-boxed mutation runs only in scheduled jobs, using the engine's
+   total-time option per target `[E44: CONFIRMED]`. Each scheduled target
+   runs as its own invocation, so one target's crash never skips the rest.
+   Each invocation is recorded as ran, crashed or not run. The scheduled
+   runner (#75) reads the same optional allocation limit from the registry
+   and applies it as in replay.
+   The scheduled-run check (10.6) matches run lines to `fuzz/decoders.tsv`
+   targets one to one per tier or rotation cycle. It checks that each line
+   has a time and input-length bound and fails on a missing, different or
+   unexpected allocation limit. It also checks that every scheduled job's
+   actual fuzzing slice plus a build reserve fits its timeout. When a tier
+   cannot run every target, targets rotate, each with a maximum age. One
+   past its age fails the freshness check.
 6. **The fuzz corpus.** Until the private CI repository exists, every
    scheduled fuzz run, nightly and weekly, starts from the target's
    tracked seeds, and the working corpus it builds ends with its runner:
@@ -1242,7 +1300,7 @@ The status of each part is listed below.
 | Coverage | — | Coverage checks and reports (#74). |
 | Scheduled testing | — | Scheduled workflows (including scheduled fuzzing), freshness check, runner and reporter (#75). #75 also adds the scheduled-run manifest check and its missing-run-line and timeout-budget tests. |
 | Flaky-test rule and retries check | [Coding standards rule 15](../coding-standards.md) forbids retries and the [Nextest profiles](../../.config/nextest.toml) set retries to zero. | Flaky-test rule amendment and automated retries check (#76). |
-| Fuzz crate and registry | The [fuzz crate](../../fuzz/Cargo.toml) landed as part of #45. Stable nextest replay and sanitizer replay with [`xtask fuzz`](../../crates/xtask/src/fuzz.rs) are in place. The [registry](../../fuzz/decoders.tsv) declares each crate's classification, each decoder and OS site with its target, and each target's one bound; [`check-fuzz-manifest`](../../crates/xtask/src/fuzz/manifest.rs) reconciles it with the workspace, the targets, the seeds, the site list and ADR 0008's appendix, and prints the census. Sanitizer replay checks the original seed lengths and sets `-max_len` from each target's registered bound; a target without one is not replayed and fails. These checks run independently of scheduled run lines (#45). | Scheduled run lines, their manifest check and timeout budgets (#75). |
+| Fuzz crate and registry | The [fuzz crate](../../fuzz/Cargo.toml) landed as part of #45. Stable nextest replay and sanitizer replay with [`xtask fuzz`](../../crates/xtask/src/fuzz.rs) are in place. The [registry](../../fuzz/decoders.tsv) declares each crate's classification, each decoder and OS site with its target, and each target's one input-length bound. [`check-fuzz-manifest`](../../crates/xtask/src/fuzz/manifest.rs) reconciles it with the workspace, the targets, the seeds, the site list and ADR 0008's appendix, and prints the census. Sanitizer replay checks the original seed lengths and sets `-max_len` from each target's registered bound. A target without a bound fails before replay. These checks run independently of scheduled run lines (#45). | D9 and 5.5, point 5 specify the optional allocation limit, its validation and its use in replay. #435 will validate the suffix, forward the flag and measure enforcement in explicit-file replay on the pinned Linux x64 and Arm64 sanitizer builds. #75 adds scheduled run lines, their manifest check and timeout budgets, reads the same registered limit for scheduled runs and checks for a missing, different or unexpected limit. |
 | Simulator | — | Simulator (#79, #96). |
 | Timed-benchmark harness | The [injected-clock timing module](../../crates/ironafs-test-support/src/timing.rs) landed in #155. | Harness, including warm-up, iterations, statistics and JSON Lines records (#38). |
 | Pure-crate test-support source check | The [source check](../../crates/xtask/src/pure.rs) and its [self-test](../../crates/xtask/src/pure/self_test.rs) landed in #155, an addition to #46. | — |

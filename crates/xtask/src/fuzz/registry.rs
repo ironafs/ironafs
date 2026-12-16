@@ -3,7 +3,8 @@
 
 //! `fuzz/decoders.tsv`, the fuzz registry (testing.md D9 and 5.5, point
 //! 5): each workspace crate's classification, each declared decoder and
-//! OS site with its fuzz target, and each target's one input-length bound.
+//! OS site with its fuzz target, and each target's input-length bound and
+//! optional per-allocation limit.
 //!
 //! Tab-separated, one row per line; an empty line or one starting with
 //! `#` is a comment. Every other line is a row whose first field names its
@@ -22,6 +23,9 @@ pub(crate) const FILE: &str = "fuzz/decoders.tsv";
 
 /// The largest bound a target may declare (D9: 1 to 2^32).
 const MAX_BOUND: u64 = 1 << 32;
+
+/// The largest per-allocation limit in MiB a target may declare (D9).
+const MAX_MALLOC_LIMIT_MB: u64 = 2_147_483_647;
 
 /// What a crate holds for the fuzz census.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +120,8 @@ pub(crate) struct TargetRow {
     pub(crate) line: usize,
     pub(crate) name: String,
     pub(crate) bound: Bound,
+    /// Omission lets the engine use its default allocation limit.
+    pub(crate) malloc_limit_mb: Option<u64>,
 }
 
 /// The whole registry, its rows in file order.
@@ -128,12 +134,14 @@ pub(crate) struct Registry {
 }
 
 impl Registry {
+    /// The row that declares `target`'s limits, if it exists.
+    pub(crate) fn target(&self, target: &str) -> Option<&TargetRow> {
+        self.targets.iter().find(|row| row.name == target)
+    }
+
     /// The bound `target` declares, if it has a row.
     pub(crate) fn bound(&self, target: &str) -> Option<Bound> {
-        self.targets
-            .iter()
-            .find(|row| row.name == target)
-            .map(|row| row.bound)
+        self.target(target).map(|row| row.bound)
     }
 }
 
@@ -150,7 +158,7 @@ pub(crate) enum Refusal {
     Space,
     /// A crate classification other than the four.
     Classification,
-    /// A `none` or `tooling` row without its reason.
+    /// A `none` or `tooling` classification or allocation limit without its reason.
     MissingReason,
     /// A reason on a row whose classification takes none.
     UnexpectedReason,
@@ -158,6 +166,10 @@ pub(crate) enum Refusal {
     BoundKind,
     /// A bound that is not a decimal from 1 to 2^32.
     BoundValue,
+    /// An optional target suffix key other than `malloc_limit_mb`.
+    TargetSuffixKey,
+    /// An allocation limit outside the range in D9 or containing a nondigit.
+    MallocLimitValue,
     /// A key another row already has, first at that line.
     Duplicate { first: usize },
 }
@@ -193,6 +205,9 @@ impl fmt::Display for Refused {
                 formatter,
                 "a crate classification other than decoders, sites, none or tooling"
             ),
+            Refusal::MissingReason if self.kind == Some("target") => {
+                write!(formatter, "a malloc_limit_mb suffix without its reason")
+            }
             Refusal::MissingReason => write!(
                 formatter,
                 "a none or tooling classification without its reason"
@@ -205,6 +220,14 @@ impl fmt::Display for Refused {
             Refusal::BoundValue => write!(
                 formatter,
                 "a bound that is not a decimal number from 1 to {MAX_BOUND}"
+            ),
+            Refusal::TargetSuffixKey => write!(
+                formatter,
+                "a target row with a suffix key other than malloc_limit_mb"
+            ),
+            Refusal::MallocLimitValue => write!(
+                formatter,
+                "a malloc_limit_mb limit that is not a decimal number from 1 to {MAX_MALLOC_LIMIT_MB}"
             ),
             Refusal::Duplicate { first } => {
                 write!(formatter, "a {row} row repeating the key of line {first}")
@@ -283,18 +306,21 @@ fn row<'t>(
         _ => return Err(refuse(None, Refusal::UnknownKind)),
     };
     let refuse = |refusal| refuse(Some(kind), refusal);
-    let (required, reason) = match (kind, rest) {
-        ("crate" | "site", [first, second]) => ([*first, *second].to_vec(), None),
-        ("crate" | "site", [first, second, reason]) => ([*first, *second].to_vec(), Some(*reason)),
-        ("decoder", [_, _, _, _]) | ("target", [_, _, _]) => (rest.to_vec(), None),
+    let required_count = match (kind, rest) {
+        ("crate" | "site", [_, _] | [_, _, _]) => 2,
+        ("decoder", [_, _, _, _]) => 4,
+        ("target", _) => 3,
         _ => return Err(refuse(Refusal::FieldCount)),
     };
+    let (required, trailing) = rest
+        .split_at_checked(required_count)
+        .ok_or_else(|| refuse(Refusal::FieldCount))?;
     if required.iter().any(|field| field.is_empty()) {
         return Err(refuse(Refusal::EmptyField));
     }
-    match (kind, required.as_slice()) {
+    match (kind, required) {
         ("crate", [name, class]) => {
-            let class = classify(class, reason).map_err(refuse)?;
+            let class = classify(class, trailing.first().copied()).map_err(refuse)?;
             registry.crates.push(CrateRow {
                 line,
                 name: (*name).to_owned(),
@@ -313,8 +339,9 @@ fn row<'t>(
             Ok((kind, vec![*krate, *path, *item]))
         }
         ("site", [id, target]) => {
+            let reason = trailing.first().copied();
             let target = if *target == "none" {
-                SiteTarget::None(reason_of(reason).map_err(refuse)?)
+                SiteTarget::None(reason_of(reason).map_err(refuse)?.to_owned())
             } else if reason.is_some() {
                 return Err(refuse(Refusal::UnexpectedReason));
             } else {
@@ -329,10 +356,12 @@ fn row<'t>(
         }
         ("target", [name, bound, value]) => {
             let bound = parse_bound(bound, value).map_err(refuse)?;
+            let malloc_limit_mb = parse_malloc_limit(trailing).map_err(refuse)?;
             registry.targets.push(TargetRow {
                 line,
                 name: (*name).to_owned(),
                 bound,
+                malloc_limit_mb,
             });
             Ok((kind, vec![*name]))
         }
@@ -346,18 +375,18 @@ fn classify(class: &str, reason: Option<&str>) -> Result<Classification, Refusal
         "decoders" | "sites" if reason.is_some() => Err(Refusal::UnexpectedReason),
         "decoders" => Ok(Classification::Decoders),
         "sites" => Ok(Classification::Sites),
-        "none" => Ok(Classification::None(reason_of(reason)?)),
-        "tooling" => Ok(Classification::Tooling(reason_of(reason)?)),
+        "none" => Ok(Classification::None(reason_of(reason)?.to_owned())),
+        "tooling" => Ok(Classification::Tooling(reason_of(reason)?.to_owned())),
         _ => Err(Refusal::Classification),
     }
 }
 
 /// A required reason: present and not empty.
-fn reason_of(reason: Option<&str>) -> Result<String, Refusal> {
+fn reason_of(reason: Option<&str>) -> Result<&str, Refusal> {
     match reason {
         None => Err(Refusal::MissingReason),
         Some("") => Err(Refusal::EmptyField),
-        Some(reason) => Ok(reason.to_owned()),
+        Some(reason) => Ok(reason),
     }
 }
 
@@ -367,7 +396,7 @@ fn reason_of(reason: Option<&str>) -> Result<String, Refusal> {
 ///
 /// Returns why the kind or the value is refused.
 pub(crate) fn parse_bound(kind: &str, value: &str) -> Result<Bound, Refusal> {
-    let n = bound_value(value).ok_or(Refusal::BoundValue);
+    let n = decimal_in_range(value, MAX_BOUND).ok_or(Refusal::BoundValue);
     match kind {
         "cap" => Ok(Bound::Cap(n?)),
         "fixed_width" => Ok(Bound::FixedWidth(n?)),
@@ -375,13 +404,27 @@ pub(crate) fn parse_bound(kind: &str, value: &str) -> Result<Bound, Refusal> {
     }
 }
 
-/// A decimal bound from 1 to 2^32, digits only.
-fn bound_value(value: &str) -> Option<u64> {
+/// An optional per-allocation limit, with its required reason checked.
+fn parse_malloc_limit(suffix: &[&str]) -> Result<Option<u64>, Refusal> {
+    let (value, reason) = match suffix {
+        [] => return Ok(None),
+        [key, ..] if *key != "malloc_limit_mb" => return Err(Refusal::TargetSuffixKey),
+        [_, value] => (*value, None),
+        [_, value, reason] => (*value, Some(*reason)),
+        _ => return Err(Refusal::FieldCount),
+    };
+    let limit = decimal_in_range(value, MAX_MALLOC_LIMIT_MB).ok_or(Refusal::MallocLimitValue)?;
+    reason_of(reason)?;
+    Ok(Some(limit))
+}
+
+/// An ASCII decimal number from 1 to `maximum`.
+fn decimal_in_range(value: &str, maximum: u64) -> Option<u64> {
     if !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     value
         .parse::<u64>()
         .ok()
-        .filter(|n| (1..=MAX_BOUND).contains(n))
+        .filter(|n| (1..=maximum).contains(n))
 }

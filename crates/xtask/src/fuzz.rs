@@ -3,9 +3,9 @@
 
 //! The fuzz step: replays every tracked seed of every fuzz target once,
 //! through cargo-fuzz on the fuzz crate's pinned nightly (coding standards
-//! rule 20; ADR 0004, O47), with the engine limit of the target's one bound
-//! in the fuzz registry (testing.md D9). A target with no bound is a
-//! violation and is not replayed.
+//! rule 20; ADR 0004, O47). The fuzz registry supplies the input-length
+//! bound and, when declared, the engine's per-allocation limit (testing.md
+//! D9). A target with no bound is a violation and is not replayed.
 //!
 //! A reproducer is never printed: the engine's output is captured and
 //! never written out, and a failure is reported by its target and the
@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use crate::fixture;
 use crate::metadata;
 use crate::{Command, Error};
-use registry::Registry;
+use registry::{Registry, TargetRow};
 
 #[cfg(test)]
 mod tests;
@@ -484,14 +484,13 @@ pub(crate) fn in_fuzz_crate(fuzz_dir: &Path) -> Command {
     command
 }
 
-/// Assembles a replay invocation with the tracked seed paths and engine
-/// options, `limit` the target's engine limit from its registered bound.
+/// Assembles a replay invocation with the tracked seed paths and the
+/// registered target's engine options.
 fn replay_command(
     fuzz_dir: &Path,
-    target: &str,
+    target: &TargetRow,
     seeds: &[PathBuf],
     artefacts: &Path,
-    limit: u64,
 ) -> Command {
     let mut prefix = artefacts.as_os_str().to_owned();
     prefix.push("/");
@@ -499,23 +498,26 @@ fn replay_command(
     artefact_prefix.push(&prefix);
     let mut command = in_fuzz_crate(fuzz_dir);
     command
-        .args(["fuzz", "run", target])
+        .args(["fuzz", "run", target.name.as_str()])
         .args(seeds)
         .arg("--")
         .arg(artefact_prefix)
-        .arg(format!("-max_len={limit}"));
+        .arg(format!("-max_len={}", target.bound.engine_limit()));
+    if let Some(limit) = target.malloc_limit_mb {
+        command.arg(format!("-malloc_limit_mb={limit}"));
+    }
     command
 }
 
-/// The engine limit of `target`'s registered bound (testing.md D9): N+1
-/// for `cap N`, N for `fixed_width N`.
-pub(crate) fn engine_limit(registry: &Registry, target: &str) -> Result<u64, Violation> {
-    registry
-        .bound(target)
-        .map(registry::Bound::engine_limit)
-        .ok_or_else(|| Violation::NoBound {
-            target: target.to_owned(),
-        })
+/// Looks up the registry row that supplies a replay target's limits.
+///
+/// # Errors
+///
+/// Returns `NoBound` if the target lacks a registry row.
+fn registered_target<'r>(registry: &'r Registry, target: &str) -> Result<&'r TargetRow, Violation> {
+    registry.target(target).ok_or_else(|| Violation::NoBound {
+        target: target.to_owned(),
+    })
 }
 
 /// Whether every seed fits `limit` at its original length. The engine
@@ -554,27 +556,31 @@ pub(crate) fn seed_size(fuzz_dir: &Path, seed: &Path) -> Result<u64, Error> {
         .len())
 }
 
-/// Replays one target's seeds with the engine limit `limit`, the engine's
-/// output captured, never shown.
+/// Replays one target's seeds with its registered limits. Captured engine
+/// output supplies the verdict and stays out of the report.
+///
+/// # Errors
+///
+/// Returns an error if preflight or engine invocation cannot run.
 fn replay(
     fuzz_dir: &Path,
-    target: &str,
+    target: &TargetRow,
     seeds: &[PathBuf],
     artefacts: &Path,
-    limit: u64,
 ) -> Result<Result<(), Violation>, Error> {
-    if let Err(violation) = within_limit(fuzz_dir, target, seeds, limit)? {
+    let limit = target.bound.engine_limit();
+    if let Err(violation) = within_limit(fuzz_dir, &target.name, seeds, limit)? {
         return Ok(Err(violation));
     }
     fs::create_dir_all(artefacts)
         .map_err(Error::path_io("create artefact directory", artefacts))?;
-    let output = replay_command(fuzz_dir, target, seeds, artefacts, limit)
+    let output = replay_command(fuzz_dir, target, seeds, artefacts)
         .output()
         .map_err(Error::io("run cargo fuzz run"))?;
     let mut log = String::from_utf8_lossy(&output.stdout).into_owned();
     log.push_str(&String::from_utf8_lossy(&output.stderr));
     Ok(verdict(
-        target,
+        &target.name,
         seeds,
         output.status.success(),
         &log,
@@ -633,9 +639,13 @@ pub(crate) fn read_registry(root: &Path) -> Result<Registry, Error> {
     registry::parse(&text).map_err(|refused| Error::rules(CHECK, &refused))
 }
 
-/// Replays every seed of each of `targets`, with the engine limit of the
-/// bound `registry` declares for it, each target's artefacts under
-/// `artefacts`, and reports. A target with no bound is not replayed.
+/// Replays every seed of each target with its registered limits, putting
+/// the artefacts for each target under `artefacts`. A missing target row
+/// is a violation, so that target is skipped.
+///
+/// # Errors
+///
+/// Returns replay violations or an error that prevented running or reporting.
 fn replay_all(
     fuzz_dir: &Path,
     targets: &[String],
@@ -646,8 +656,8 @@ fn replay_all(
     let mut violations = Vec::new();
     let mut replayed = 0_usize;
     for target in targets {
-        let limit = match engine_limit(registry, target) {
-            Ok(limit) => limit,
+        let row = match registered_target(registry, target) {
+            Ok(row) => row,
             Err(violation) => {
                 violations.push(violation);
                 continue;
@@ -666,7 +676,7 @@ fn replay_all(
             });
             continue;
         }
-        match replay(fuzz_dir, target, &seeds, &artefacts.join(target), limit)? {
+        match replay(fuzz_dir, row, &seeds, &artefacts.join(target))? {
             Ok(()) => {
                 replayed += seeds.len();
                 writeln!(output, "{CHECK}: {target}: {} seeds ran clean", seeds.len())

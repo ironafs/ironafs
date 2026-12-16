@@ -210,18 +210,11 @@ fn fuzz_crate_commands_run_on_the_crate_s_own_toolchain() {
     );
 }
 
-fn assert_replay_args(target: &str, limit: Option<&str>) {
+fn assert_replay_args(registry: &super::Registry, target: &str, options: &[&str]) {
     use std::ffi::OsStr;
 
-    let registry = registry();
-    let engine_limit = super::engine_limit(&registry, target).unwrap();
-    let command = super::replay_command(
-        Path::new("fuzz"),
-        target,
-        &seeds(),
-        Path::new("artefacts"),
-        engine_limit,
-    );
+    let row = super::registered_target(registry, target).unwrap();
+    let command = super::replay_command(Path::new("fuzz"), row, &seeds(), Path::new("artefacts"));
     let mut expected = vec![
         "fuzz",
         "run",
@@ -231,7 +224,7 @@ fn assert_replay_args(target: &str, limit: Option<&str>) {
         "--",
         "-artifact_prefix=artefacts/",
     ];
-    expected.extend(limit);
+    expected.extend_from_slice(options);
     assert_eq!(
         command.get_args().collect::<Vec<_>>(),
         expected.into_iter().map(OsStr::new).collect::<Vec<_>>(),
@@ -241,23 +234,46 @@ fn assert_replay_args(target: &str, limit: Option<&str>) {
 
 #[test]
 fn replay_passes_the_xdr_message_cap_plus_one() {
-    assert_replay_args("ironafs-xdr_decode", Some("-max_len=257"));
+    assert_replay_args(&registry(), "ironafs-xdr_decode", &["-max_len=257"]);
 }
 
 #[test]
 fn replay_passes_the_configuration_file_cap_plus_one() {
-    assert_replay_args("ironafs-config_syntax", Some("-max_len=262145"));
+    assert_replay_args(&registry(), "ironafs-config_syntax", &["-max_len=262145"]);
 }
 
 #[test]
 fn replay_passes_a_fixed_width_bound_as_is() {
-    assert_replay_args("ironafs-os_clock", Some("-max_len=18"));
+    assert_replay_args(&registry(), "ironafs-os_clock", &["-max_len=18"]);
+}
+
+#[test]
+fn replay_passes_only_the_targets_malloc_limit() {
+    let registry = super::registry::parse(
+        "target\tcapped_limited\tcap\t4\tmalloc_limit_mb\t7\tWork budget.\n\
+         target\tcapped_plain\tcap\t4\n\
+         target\tfixed_limited\tfixed_width\t3\tmalloc_limit_mb\t17\tWork budget.\n\
+         target\tfixed_plain\tfixed_width\t3\n",
+    )
+    .unwrap();
+    assert_replay_args(
+        &registry,
+        "capped_limited",
+        &["-max_len=5", "-malloc_limit_mb=7"],
+    );
+    assert_replay_args(&registry, "capped_plain", &["-max_len=5"]);
+    assert_replay_args(
+        &registry,
+        "fixed_limited",
+        &["-max_len=3", "-malloc_limit_mb=17"],
+    );
+    assert_replay_args(&registry, "fixed_plain", &["-max_len=3"]);
 }
 
 #[test]
 fn a_target_without_a_registered_bound_has_no_engine_limit() {
     assert_eq!(
-        super::engine_limit(&registry(), "other-target"),
+        super::registered_target(&registry(), "other-target"),
         Err(Violation::NoBound {
             target: "other-target".to_owned()
         })
@@ -316,16 +332,18 @@ fn replay_refuses_a_seed_that_the_engine_would_truncate() {
     // An artefact directory under a file cannot be created. A seed that fits
     // reaches that step, and neither fixture can start the engine.
     let artefacts = seed_path.join("artefacts");
+    let registry = registry();
     let mut results = Vec::new();
     for (target, limit) in [
         ("ironafs-xdr_decode", 257),
         ("ironafs-config_syntax", 262_145),
         ("ironafs-os_clock", 18),
     ] {
+        let row = super::registered_target(&registry, target).unwrap();
         file.set_len(limit).unwrap();
-        let at = super::replay(&dir, target, std::slice::from_ref(&seed), &artefacts, limit);
+        let at = super::replay(&dir, row, std::slice::from_ref(&seed), &artefacts);
         file.set_len(limit + 1).unwrap();
-        let above = super::replay(&dir, target, std::slice::from_ref(&seed), &artefacts, limit);
+        let above = super::replay(&dir, row, std::slice::from_ref(&seed), &artefacts);
         results.push((target, limit, at, above));
     }
     drop(file);

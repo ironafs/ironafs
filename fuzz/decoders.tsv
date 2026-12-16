@@ -1,8 +1,11 @@
 # The fuzz registry (docs/specs/testing.md D9 and 5.5, point 5): each
 # workspace crate's classification, each declared decoder and OS site with
-# its fuzz target, and each target's one input-length bound. Tab-separated;
-# cargo xtask check-fuzz-manifest reads it, and cargo xtask fuzz takes each
-# target's engine limit from it. The site rows are ADR 0008's appendix.
+# its fuzz target, and each target's one input-length bound. A target row
+# may end with the fields malloc_limit_mb, a positive MiB limit written in
+# ASCII decimal digits, and the reason for that limit (D9). Omission uses
+# the engine's default allocation limit. Fields are tab-separated.
+# cargo xtask check-fuzz-manifest reads the registry, and cargo xtask fuzz
+# takes each target's limits from it. The site rows are ADR 0008's appendix.
 crate	ironafs-bans-canary	tooling	Planted calls linted by check-bans; never built into a shipped binary.
 crate	ironafs-cache	none	Holds no decoder of input from outside the process: StorePath validates names IronAFS writes in its own state directory.
 crate	ironafs-cli	none	Prints its version and reads no input.
