@@ -39,8 +39,8 @@ site	linux-udp6	none	Opens and configures a socket (`linux_udp6::open`, `restric
 site	linux-statvfs	ironafs-os_statvfs
 site	mem-wipe	none	Writes zeros locally (`mem_wipe::wipe`, `zero`).
 target	ironafs-config_cell_name	cap	254
-target	ironafs-config_local	cap	262144
-target	ironafs-config_policy_source	cap	262144
+target	ironafs-config_local	cap	262144	malloc_limit_mb	4	4 MiB is the next power of two above (MAX_DEPTH + 2) x MAX_FILE_BYTES = 10 x 262,144 bytes, the conservative allowance for decoded header paths of the single varying source (docs/specs/config-syntax.md 5.2).
+target	ironafs-config_policy_source	cap	262144	malloc_limit_mb	4	4 MiB is the next power of two above (MAX_DEPTH + 2) x MAX_FILE_BYTES = 10 x 262,144 bytes, the conservative allowance for decoded header paths of the single varying source (docs/specs/config-syntax.md 5.2).
 target	ironafs-config_syntax	cap	262144
 target	ironafs-fuse_codec	cap	4096
 target	ironafs-os_clock	fixed_width	18
