@@ -1263,7 +1263,7 @@ shows it (5.8, point 4) `[OWN]`.
    network never set a key (5.2.2, point 4; 5.6, point 7).
 5. **One cell, one name** (5.5, point 3).
 6. **Diagnostics and reports carry no policy values** (5.4, point 2;
-   5.9, points 1 and 4).
+   5.9, points 1, 3 and 4).
 
 ## 9. How the invariants are kept
 
@@ -1409,9 +1409,10 @@ in `crates/ironafs-config/tests/it/`.
     and fleet acknowledgement.
 13. **Diagnostics.** Check one report, even empty, in every state.
     With absence assert zero names and zero omitted. Contrast listing
-    overflow with no reads and a supplied 65-file list. In the latter
-    report ignored keys through file 64 and exclude file 65 even from
-    the omitted count. Both results are incompatible.
+    overflow with no reads and a supplied list of `config.sources_max + 1`
+    files. In the latter report ignored keys through file
+    `config.sources_max` and exclude file `config.sources_max + 1` even
+    from the omitted count. Both results are incompatible.
     Split `config.unknown_reported_max` and then
     `config.unknown_reported_max + 1` or more occurrences across files. Include a
     retired path, repeated subtree, non-ASCII and quoted segments,

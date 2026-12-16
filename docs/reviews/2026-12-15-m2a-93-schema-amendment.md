@@ -455,7 +455,7 @@ security seat (`gemini`, `gemini-4-neon-high`, high) also passed
   redaction rule in §5.9, point 1. (`origin: pre-existing`,
   `kind: consistency between parts`)
   **Fixed here.** §8, point 6 covers diagnostics and reports and cites
-  §5.9, points 1 and 4.
+  §5.9, points 1, 3 and 4.
 - **G2, minor.** The §9 invariant and §10, point 13 still hardcoded the
   report cap. (`origin: pre-existing` in the §9 and §10 text,
   `kind: consistency between parts`)
@@ -465,6 +465,20 @@ security seat (`gemini`, `gemini-4-neon-high`, high) also passed
   current. (`origin: pre-existing` in the record text, `kind: other`)
   **Fixed here.** The wording identifies the bytes as PR #431's landed
   version.
+
+The second-family seat (`deepseek`, `deepseek-flash`, default) reviewed
+PR #433 at `11104ab7`. Verdict PASS, two minors.
+
+- **DS1, minor.** §8, point 6 omitted the direct report rule in §5.9,
+  point 3. (`origin: introduced by this follow-up's G1 fix`,
+  `kind: consistency between parts`)
+  **Fixed here.** The citation in the spec and the record now names
+  §5.9, points 1, 3 and 4.
+- **DS2, minor.** §10, point 13 hardcoded the source cap and the first
+  file beyond it. (`origin: pre-existing`,
+  `kind: consistency between parts`)
+  **Fixed here.** The test uses `config.sources_max` and
+  `config.sources_max + 1`.
 
 The contract review changes no Rust definitions, so there are no
 definition verdicts for the consistency pass.
