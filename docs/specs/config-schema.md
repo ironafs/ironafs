@@ -1009,10 +1009,11 @@ decision. Parts (d) to (f) define their own mechanisms.
    `a list checked against the namespace per-name rules` and the hint
    `omit this setting while the namespace per-name rules are pending`.
    For 5.2.8, point 3's conflict identify both sites by source and
-   position. Pair the directive value with the first required element
-   for a nonempty list, otherwise with the first conflicting key or
-   configuring header (5.10, point 4, check 6). The later site is
-   primary. Preserve the selected reason's source even on a degraded
+   position. For a nonempty list give the positions of the directive
+   value and of the first required element. Otherwise give the positions
+   of the directive value and of the first conflicting key or configuring
+   header (5.10, point 4, check 6). The later site is primary.
+   Preserve the selected reason's source even on a degraded
    result. No diagnostic stores, exposes or formats any part of a
    policy value, including a required path or offending character,
    through any accessor, nested cause or formatter (8, point 6).
@@ -1047,9 +1048,10 @@ decision. Parts (d) to (f) define their own mechanisms.
    bytes contribute nothing.
    Use 5.1, point 2's file order, then each file's definition order.
    For an implicit unknown table use the position of the first header
-   creating that prefix. For each source keep at most its first 64
-   records and count its excess. Name the first 64 across the delivery
-   once, with source identity and position. Count all remaining
+   creating that prefix. For each source keep at most its first
+   `config.unknown_reported_max` records and count its excess.
+   Name the first `config.unknown_reported_max` across the delivery once,
+   with source identity and position. Count all remaining
    occurrences, including named records displaced by the global cap,
    exactly once. Never include an ignored value. Render each path
    segment by segment. Write a bare key as is and any
@@ -1223,7 +1225,7 @@ decision. Parts (d) to (f) define their own mechanisms.
 | version parts | 0 to 2^32 − 1 each | parsed into `u32` with checked arithmetic; compared as a triple |
 | suggestion distance | 2 | one row of at most `MAX_KEY_BYTES` + 1 counters; no sum exceeds 2 × `MAX_KEY_BYTES` |
 | list counts | 5.2's ranges | compared before the list is stored |
-| report occurrences | at most 64 files times 4,096 definitions = 262,144 | check file count first, use checked addition for totals and checked subtraction of the named count, retain at most 64 names in the delivery report |
+| report occurrences | at most 64 files times 4,096 definitions = 262,144 | check file count first, use checked addition for totals and checked subtraction of the named count, retain at most `config.unknown_reported_max` names in the delivery report |
 
 ## 7. Errors and failure
 
@@ -1260,7 +1262,8 @@ shows it (5.8, point 4) `[OWN]`.
    silently replaces another (5.6, point 3); the classic files and the
    network never set a key (5.2.2, point 4; 5.6, point 7).
 5. **One cell, one name** (5.5, point 3).
-6. **Reports carry no policy values** (5.4, point 2; 5.9, point 4).
+6. **Diagnostics and reports carry no policy values** (5.4, point 2;
+   5.9, points 1, 3 and 4).
 
 ## 9. How the invariants are kept
 
@@ -1279,7 +1282,7 @@ shows it (5.8, point 4) `[OWN]`.
 | one cell name | 5.3.1; 5.5, point 3 | two spellings of one cell refused |
 | O19.1, .3 and .7, one complete envelope and policy | 5.2.8, 5.6, point 5, and 5.10, points 2 to 5 | split fields and witnesses, then repeat a key or add a newer minimum with an unreadable sibling (10, points 10 and 11) |
 | O19.4, .5, .9 and .10, only an affirmative return clears history | 5.1, point 7, 5.8, points 2 and 4, and 5.10, points 1, 5 and 6 | disappear before and after the directive, with and without an eligible copy (10, point 12) |
-| O19.2, one bounded report independent of the result | 5.9, points 1 and 3 | a failed delivery with more than 64 ignored paths and a positionless refusal (10, point 13) |
+| O19.2, one bounded report independent of the result | 5.9, points 1 and 3 | a failed delivery with more than `config.unknown_reported_max` ignored paths and a positionless refusal (10, point 13) |
 
 ## 10. Tests
 
@@ -1406,10 +1409,12 @@ in `crates/ironafs-config/tests/it/`.
     and fleet acknowledgement.
 13. **Diagnostics.** Check one report, even empty, in every state.
     With absence assert zero names and zero omitted. Contrast listing
-    overflow with no reads and a supplied 65-file list. In the latter
-    report ignored keys through file 64 and exclude file 65 even from
-    the omitted count. Both results are incompatible.
-    Split 64 and then 65 or more occurrences across files. Include a
+    overflow with no reads and a supplied list of `config.sources_max + 1`
+    files. In the latter report ignored keys through file
+    `config.sources_max` and exclude file `config.sources_max + 1` even
+    from the omitted count. Both results are incompatible.
+    Split `config.unknown_reported_max` and then
+    `config.unknown_reported_max + 1` or more occurrences across files. Include a
     retired path, repeated subtree, non-ASCII and quoted segments,
     unknowns on both sides of a schema failure and in a later file.
     A failed parse contributes none. Check exact order, total omitted,
