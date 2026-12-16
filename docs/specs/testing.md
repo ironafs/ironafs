@@ -346,15 +346,16 @@ item that does not apply says why in one line. Ids are stable.
   ```
 
   `M` is the allocation threshold in MiB, written in ASCII decimal digits
-  only. It ranges from 1 to 2,147,483,647 inclusive, the positive signed
-  32-bit range of the engine option. Omitting the suffix uses the engine
+  only. It ranges from 1 to 2,147,483,647 inclusive because the registered
+  page leaves the option's type unspecified and this range keeps `M` within
+  a signed 32-bit integer `[OWN]`. Omitting the suffix uses the engine
   default. Zero is invalid because it tells libFuzzer to use the RSS limit
   as its allocation threshold `[E44: CONFIRMED]`. The reason occupies one
   nonempty field with no leading or trailing whitespace. Review checks that
   it explains the value from the target's expected largest allocation or
-  memory budget. The threshold applies to a single allocation. The
-  input-length bound and the decoder's memory-accounting assertion keep
-  their own rules.
+  memory budget. The threshold applies to a single allocation
+  `[E44: CONFIRMED]`. The input-length bound and the decoder's
+  memory-accounting assertion keep their own rules.
 - **D10 Stack:** the largest valid input decodes on a thread with the
   small stack its specification names.
 
@@ -963,11 +964,11 @@ by nature.
 5. **Fuzzing.** In addition to stable replay (5.3, point 6), every pull
    request runs the tracked seeds once through each sanitizer-enabled fuzz
    binary. Before invoking the engine, replay refuses a seed whose original
-   length exceeds the target's declared input-length limit. For a target
-   with a `malloc_limit_mb` suffix, replay adds exactly one
-   `-malloc_limit_mb=M` using the registered value. For a target without
-   the suffix, replay omits the option. A pass requires a successful exit
-   and evidence that every seed ran. If a successful exit lacks that
+   length exceeds the engine limit derived from the target's input-length
+   bound (D9). For a target with a `malloc_limit_mb` suffix, replay adds
+   exactly one `-malloc_limit_mb=M` using the registered value. For a target
+   without the suffix, replay omits the option. A pass requires a successful
+   exit and evidence that every seed ran. If a successful exit lacks that
    evidence, replay reports the target and a seed the engine did not report
    running. On an engine failure, replay reports the target and the failing
    seed's digest when it can identify the seed. It withholds the engine
