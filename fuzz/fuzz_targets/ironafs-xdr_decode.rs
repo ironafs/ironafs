@@ -33,14 +33,6 @@ mod types;
 #[path = "../../crates/ironafs-xdr/tests/it/decode_invariants.rs"]
 mod decode_invariants;
 
-/// Temporary evidence plant for #435 criterion 4: an input with this
-/// prefix makes one allocation of 4 MiB plus one byte.
-const PLANT_435: &[u8] = b"IRONAFS-435-MALLOC-PLANT";
-
 fuzz_target!(|input: &[u8]| {
-    if input.starts_with(PLANT_435) {
-        let planted = std::hint::black_box(vec![1_u8; 4 * 1024 * 1024 + 1]);
-        std::hint::black_box(&planted);
-    }
     decode_invariants::check_input(input);
 });
