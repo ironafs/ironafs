@@ -47,9 +47,25 @@ that does not apply stays, with one line saying why.
   >    the mode directive of point 5.
   > 2. The daemon ignores and reports unknown policy keys, so a newer
   >    policy works with an older client.
-  > 3. The exceptions are a key named in `required` that the client does
-  >    not know, and a `min_client_version` newer than the client. Either
-  >    makes the policy **incompatible** ...
+  > 3. The exceptions are a key named in `required` that the client does not
+  >    know, and a `min_client_version` newer than the client. Either makes the
+  >    policy **incompatible**: health is "failed" with the reason, new
+  >    admissions are blocked and existing grants are fenced, at start and on
+  >    reload. It is never silently ignored.
+  > 4. The four policy states:
+  >    - **Unmanaged:** no policy is configured. The client runs on defaults
+  >      and local files and reports "unmanaged".
+  >    - **Valid.**
+  >    - **Unreadable:** a policy exists but cannot be read. The client uses
+  >      the last good policy it verified, kept in its state directory, and
+  >      reports "degraded". With no last good policy it does not mount, and
+  >      reports "failed".
+  >    - **Incompatible:** as in points 3 and 7.
+  > 5. Returning to unmanaged needs either the envelope directive
+  >    `mode = "unmanaged"`, delivered by the managed source before the host
+  >    is unassigned, or the audited administrator command
+  >    `afs config unmanage`, which succeeds only when no policy source is
+  >    present. A policy that merely disappears is treated as unreadable.
   >
   > 6. ... An unknown value of a known security key (N8, point 2) refuses
   >    the cells it applies to, and only those. It is the one value
@@ -59,6 +75,14 @@ that does not apply stays, with one line saying why.
   >    validation other than point 6's, or has no value for a key named in
   >    `required`, is **incompatible**, as in point 3. It never falls back
   >    to an older copy.
+  >
+  > 9. On a reload into **unreadable** with no last good policy, a daemon
+  >    that is already serving blocks new admissions and fences existing
+  >    grants, as for incompatible, and reports "failed".
+  > 10. If both the policy and the state directory are lost, the host starts
+  >     as unmanaged. Sites rely on their management tool to deliver policy
+  >     again; this is documented. Nothing local can recover the managed
+  >     state, and IronAFS does not promise it.
 - **ADR 0004, N8, point 2** (Firm): "An unknown **value** of a known
   security key refuses that cell. It is never ignored."
 - **ADR 0004, N3** (Firm: the key names, their values, and points 1 to
@@ -112,17 +136,16 @@ amends it (5.2.3).
    value it does not know, does in each layer (5.4); how one file is
    validated and what refuses it (5.5); how the layers combine into the
    effective configuration, with origins (5.6); how the schema grows
-   (5.7); the diagnostics (5.9); and the named interfaces through which
-   parts (c) to (f) attach (5.8).
+   (5.7), the diagnostics (5.9), how part (c) validates a policy delivery
+   and decides its state (5.2.8, 5.6, point 5, and 5.10), and the
+   interfaces through which parts (c) to (f) attach (5.8).
 2. **Not covered, and where it is:**
    - the bytes of a file and the cell-name rule:
      [config-syntax.md](config-syntax.md), including its
      [`ironafs-config_cell_name` fuzz contract](config-syntax.md#104-fuzz-target);
-   - the policy envelope's validation, the four policy states and how
-     several policy files form one policy: part (c). This page names the
-     envelope keys and their types (5.2.8), the interface (5.8), and the
-     refusals part (c) applies (section 7: an untrusted policy source and
-     a policy file the syntax refuses are incompatible, Q2 and Q12);
+   - acting on the policy decision, including the daemon's audit and
+     service actions, and committing the history action (5.10). These are
+     the caller's, with parts (e) and (f).
    - the classic `CellServDB` and `ThisCell` grammar: part (d). This page
      fixes only where their contribution sits in the order (5.6, point 7);
    - which reload outcome applies to which failure, and what the daemon
@@ -285,11 +308,12 @@ amends it (5.2.3).
    none through the control endpoint or a run-time override (issue #93;
    O17, point 1).
 6. **Defaults never widen.** A missing or empty source contributes
-   nothing, and an untrusted one is refused (point 4), never replaced by
-   defaults. The defaults of the flat-list confirmation, the explicit
-   servers and the scope add no destination: no confirmation, no servers,
-   and scope `host`, which keeps the cell on the host's own resolver path
-   (#60, 5.6.3) `[OWN]`. Discovery is on by
+   no settings. A successful read of an empty file still counts as a
+   present source (point 7). An untrusted source is refused (point 4),
+   never replaced by defaults. The defaults of the flat-list
+   confirmation, the explicit servers and the scope add no destination:
+   no confirmation, no servers, and scope `host`, which keeps the cell
+   on the host's own resolver path (#60, 5.6.3) `[OWN]`. Discovery is on by
    default `[OWN]`: C33, point 1, puts DNS after configuration in the
    lookup order and point 8 lets an administrator turn it off; DNS then
    goes only where 5.6.3 of the DNS client specification lets it. A
@@ -299,8 +323,12 @@ amends it (5.2.3).
    walk ends in `ENOENT` at `ironafs.toml`, or at the drop-in or policy
    directory or any directory above it, every directory opened before it
    having passed point 3's checks: there is no such source. A drop-in or
-   policy directory that holds no source (point 1) is absent too. At a
-   file, `ENOENT` from `fstatat` on `ironafs.toml` is absent; a file that
+   policy directory that holds no source (point 1) is absent too. A
+   complete, trusted delivery consisting only of empty policy files is
+   `Valid` with an empty layer, even after a nonempty policy. It keeps
+   the host managed because files are present and no key is mandatory
+   (5.2). Disappearance after that is unreadable `[OWN]`.
+   At a file, `ENOENT` from `fstatat` on `ironafs.toml` is absent; a file that
    the directory listing named, or that `fstatat` showed, but that is gone
    at its `fstatat` or its `openat` is unreadable, never absent.
    "Unreadable" means any other failure to walk, list, `fstatat`, open,
@@ -312,7 +340,7 @@ amends it (5.2.3).
    | Layer | Absent | Unreadable | Untrusted | Malformed | Valid |
    |---|---|---|---|---|---|
    | F (`ironafs.toml`, the drop-in directory or a directory above it, each drop-in) | contributes nothing (`ironafs.toml` or the drop-in directory) | local refusal | local refusal | local refusal | used |
-   | P (the policy directory, each policy file) | the whole policy is absent (the policy directory): unmanaged if `managed_before` is false, unreadable if it is true (O19, point 5) | the policy is unreadable | the policy is incompatible | the policy is incompatible (Q12) | used, if every policy file is valid |
+   | P (the policy directory, each policy file) | the whole policy is absent (the policy directory). Only `History::Unmanaged` gives unmanaged. Managed or inconsistent history gives unreadable (5.8, point 2 and O19, point 5) | the policy is unreadable | the policy is incompatible | the policy is incompatible (Q12) | used, if every policy file is valid |
 
    Across the policy files, and the policy directory or a directory
    above it when the walk or listing fails there or the directory holds
@@ -322,14 +350,21 @@ amends it (5.2.3).
    A local refusal keeps the last good local configuration, or stops the
    start if there is none (section 7). An unreadable policy uses the last
    good policy (degraded) or, with none, fails (O19, points 4 and 9).
-   **`managed_before`** is an explicit input to part (c): a durable flag
-   in the state directory, set when a policy is first applied as valid and
-   cleared only by the `mode = "unmanaged"` directive or the audited
-   `afs config unmanage` command (O19, point 5). It is separate from
-   whether a last good copy exists: a lost or corrupt last good copy with
-   the flag set is "unreadable with no last good policy", which fails.
-   Only the loss of the whole state directory loses the flag, and then the
-   host starts unmanaged (O19, point 10). Its storage is part (f)'s.
+   **`managed_before`** is a durable flag in the state directory,
+   carried in the history input of 5.8, point 2. On first application
+   commit it durably before serving or acknowledging the valid policy
+   (5.10, point 6). Clear it only by the `mode = "unmanaged"` directive
+   or the audited `afs config unmanage` command (O19, point 5).
+   Losing or corrupting the last good copy does not clear
+   this flag. If policy is unreadable and no eligible copy remains,
+   the result is failed.
+   Only loss of the whole state directory loses the flag. If both policy
+   and the state directory are lost, the host starts unmanaged (O19,
+   point 10). Loss of the state directory does not exempt a present
+   delivery from validation. Part (f) owns the flag's storage.
+   A successful return to unmanaged also retires the previous last good
+   policy from fallback use (5.10, point 6). Clearing the flag alone
+   could let an obsolete policy return on the next read failure `[OWN]`.
 
 ### 5.2 Keys
 
@@ -483,6 +518,12 @@ a cell name (5.3.1).
 |---|---|---|---|---|---|---|
 | `namespace.sysname` | list of strings | 0 to `ns.sysname.count_max` (16) entries, each 1 to `ns.sysname.len_max` (64) bytes, under the namespace specification's per-name rules | the built-in list per target (#80, 5.6.5, point 10) | F, P | reload | L34, point 4; #80, 5.6.5, points 8 and 9 |
 
+**Temporary rule (part (b), B2).** Until #80's per-name rules land,
+`namespace.sysname` remains known but every explicit value, including
+an empty list, raises `SysnameRulesPending`. This refuses F or makes P
+incompatible (section 7). Point 1's replacement rule applies only to
+validated values `[OWN]`.
+
 1. A value, even an empty list, replaces the default list entirely (#80,
    5.6.5, point 8). A list that breaks a per-name rule refuses its source
    (section 7).
@@ -534,8 +575,27 @@ point 4, separates.
    every later client reads, so they never change once released
    `[ADR 0004 O19.1: Firm]`. Their placement in a `policy` table is
    decided (Q1).
-2. What each means, the order in which they are checked, and how they set
-   the policy state: part (c).
+2. Part (b) checks the path and whether it names a table or a value.
+   Only on source success does it pass raw envelope values to part (c).
+   It retains key, value and element positions even for a wrong type.
+   Part (c) checks their types, ranges and meaning in 5.10's order,
+   so there is one place that decides compatibility `[OWN]`.
+3. The only explicit mode is the exact string `"unmanaged"`. It requests
+   return to unmanaged `[ADR 0004 O19.5: Firm]`. A delivery cannot both
+   withdraw policy and configure managed settings. With this directive
+   any nonempty `policy.required` list, any known non-envelope
+   assignment or any configured cell anywhere in P is a structural
+   conflict, even an empty explicit cell header `[OWN]`. A required
+   value would itself be a forbidden assignment. No unread file can
+   resolve that conflict (5.8, point 2). This also prevents silently
+   losing a lock. The contents of a security string never decide the
+   conflict. Empty non-cell tables and ignored or retired paths alone
+   do not conflict. A key ignored and reported here can conflict on a
+   client that knows it. Deliver the directive alone to avoid that
+   difference. A compatible minimum and an empty list are allowed.
+   Apply 5.10, point 4 in full, including the unknown-requirement
+   check before the conflict `[ADR 0004 O19.3: Firm]`
+   `[ADR 0004 O19.7: Firm]`.
 
 #### 5.2.9 Bounds this page sets
 
@@ -690,10 +750,12 @@ it refuses. A value of another syntax type is a type error (section 7).
    refusals; the whole configuration is refused and reported, which is
    the residual. The rules of an earlier refusal are not dropped by it
    (5.8, point 5).
-5. **P collects:** in a policy source, unknown keys are collected for the
-   report and validation continues; the first other failure makes the
-   policy incompatible (section 7). An unknown subtree ignored in P
-   configures no cell (5.2.2, point 1).
+5. **P collects.** In each parsed P source keep the first failure of
+   this section in file order. Continue the path walk through the end
+   of the document for 5.9's report, even after failure, without
+   replacing that reason or using any part of the failed source as a
+   layer `[OWN]`. An ignored subtree configures no cell (5.2.2, point 1).
+   Envelope values go to 5.2.8, point 2.
 6. **Nothing applies before the whole configuration validates.** The
    result of validating all F sources and the policy is one value, built
    before any part of it is used `[ADR 0004 O18.5: Working]`
@@ -719,9 +781,25 @@ it refuses. A value of another syntax type is a type error (section 7).
    later layer silently weakening an earlier one").
 4. **Lists are values.** A list key set in a higher layer replaces the
    lower list; lists are never concatenated across sources `[OWN]`.
-5. **Policy is one unit.** How several P sources form one policy, and
-   what the same key in two of them does: part (c). This page sees the
-   policy only as one validated set of keys (5.8, point 2).
+5. **Policy is one unit** `[ADR 0004 O19.7: Firm]`. Part (c) takes the
+   union of the sources' explicit settings. Across P files apply point
+   3's single-assignment rule within P, independently of F `[OWN]`. This
+   keeps a later file from weakening a lock or an envelope condition.
+   - A key is its schema path and, for a cell key, its canonical
+     `CellName`. This includes reserved keys. Each of the three envelope
+     fields is also a single assignment. A second assignment makes P
+     incompatible, even an identical value or an identical list. No
+     lists are joined. Ignored and retired paths claim no assignment.
+   - Repeated known table headers may supply disjoint keys. Across
+     files, configured cell headers with identical decoded segments
+     denote one cell, even if one is empty. Different decoded spellings
+     of the same canonical configured cell make P incompatible, even
+     for disjoint keys `[OWN]`, extending 5.5, point 3 to the whole unit.
+     Quoting alone does not change a decoded segment. An implicit
+     parent excluded by 5.2.2, point 1 claims no spelling.
+   - Keep both source names and positions for a conflict. Keep each
+     contributing key's own origin on success. The order of files
+     chooses the diagnostic, never an overriding value `[OWN]`.
 6. **Origins.** Every effective value carries its origin (section 4);
    `afs config show --effective --origin` prints them
    `[ADR 0004 O17.3: Working]`.
@@ -761,7 +839,8 @@ it refuses. A value of another syntax type is a type error (section 7).
 
 ### 5.8 Interfaces for parts (c) to (f)
 
-These are names and shapes only. What each part decides is its own.
+The shapes below fix the handoffs. Section 5.10 specifies part (c)'s
+decision. Parts (d) to (f) define their own mechanisms.
 
 1. **Validated layers.** Part (b) provides `validate_local(outcomes) ->
    Result<LocalLayer, LocalRefusal>` for F (a `LocalRefusal` carries the
@@ -784,12 +863,16 @@ These are names and shapes only. What each part decides is its own.
    `validate_policy_source(source) -> PolicyKeys` for one P source, where
    `PolicyKeys` holds that source's known keys with their values, the
    envelope's raw values, the unknown keys for the report, the cell
-   refusals, and the first other failure if any. How the sources' keys
-   form one policy is part (c)'s (5.6, point 5). Neither reads a file or a
-   clock.
+   refusals, and the first other failure if any. Preserve the first
+   configuring position and decoded spelling for each configured cell,
+   including an empty explicit header. A syntax refusal supplies only
+   its source and failure. A failed result exposes no settings or
+   envelope. When the file parsed, even a failed result exposes the
+   value-free cell refusals and 5.9, point 3's bounded summary as
+   evidence only. Neither validator reads a file or a clock.
 2. **The envelope and the policy state** (part (c)): part (c) takes the
-   policy's sources as the caller found them: either "absent" (5.1, point
-   7), or a list of outcomes, each `Unreadable`, `Untrusted` (a trust
+   policy's sources as the caller found them, either "absent" (5.1, point
+   7), or a nonempty list of outcomes, each `Unreadable`, `Untrusted` (a trust
    failure, which may come before any byte is read), `TooMany` (for the
    policy directory, 5.1, point 2) or, for a file, its `PolicyKeys`. An
    outcome is for a policy file, in the order of 5.1, point 2, or for the
@@ -798,16 +881,44 @@ These are names and shapes only. What each part decides is its own.
    already returned entries; that outcome comes first, followed by any
    file outcomes already obtained `[OWN]`. A list with more than
    `config.sources_max` file outcomes makes the policy incompatible, as
-   `TooMany` does `[OWN]`; together with `managed_before`
-   (5.1, point 7) and whether a last good policy exists (part (f)). It
-   returns the policy state of O19, point 4, as a typed value
-   `PolicyState { Unmanaged, Valid(PolicyLayer), Unreadable,
-   Incompatible(reason) }`, the worst outcome, of a directory or a file,
-   deciding (5.1, point 7), so an untrusted directory makes the policy
-   incompatible, never unreadable. An absent policy with `managed_before` true is unreadable, never
-   unmanaged (O19, point 5: "A policy that merely disappears is treated as
-   unreadable"). The policy state is computed independently of F: a local
-   refusal never changes it, and a policy state never refuses F `[OWN]`.
+   `TooMany` does `[OWN]`. Each outcome identifies its source, including
+   failures without bytes. The other inputs are the client's version
+   (5.3, point 6) and one history value supplied by part (f) `[OWN]`.
+   `History` is either `Unmanaged` (flag clear, no eligible copy) or
+   `Managed { has_eligible_last_good: bool }` (managed history, whether
+   by the flag or by the fail-closed rule for inconsistent storage
+   below). Only the managed variant can carry
+   availability of a verified, eligible copy. There is no independent
+   copy input. A retired copy is always ineligible.
+   If the flag is clear but a surviving copy appears eligible, part (f)
+   reports inconsistent history and uses the managed case without a
+   copy for this decision until resolved. Neither a fallback nor an
+   inference of first boot is safe. This does not set the durable flag
+   (5.1, point 7). When applying `Remember`, part (f) uses the actual
+   storage history. From clear or inconsistent history it must retire
+   every pre-existing unretired copy before or atomically with setting
+   `managed_before` (5.10, point 6). The managed case used for the
+   decision cannot stand in for this commit.
+   Part (c) returns one `PolicyDecision` containing a `PolicyState` and
+   5.9's single report, on every path `[OWN]`. The state has exactly the
+   four cases of O19, point 4. The data below are attached to their
+   case only so incompatibility offers no fallback `[OWN]`.
+
+   | State and data | History action on application | Input to 5.8, point 4 |
+   |---|---|---|
+   | `Unmanaged(Absent)` | keep | `Unmanaged` |
+   | `Unmanaged(Directive(origin))` | clear and retire | `Unmanaged` |
+   | `Valid(PolicyLayer)` | remember | the whole new `PolicyLayer` |
+   | `Unreadable(reason, Degraded)` | keep | the verified last good `PolicyLayer` |
+   | `Unreadable(reason, Failed)` | keep | none |
+   | `Incompatible(reason)` | keep | none |
+
+   The action and permitted input follow from the case, never from
+   independent caller choices. Section 5.10 gives the decision and when
+   it can take effect. F and P are classified independently. A local
+   refusal never changes the policy state, and a policy state never
+   refuses F `[OWN]`.
+
    This page gives part (c), for O19, points 3 and 7 `[OWN]`:
    - `is_known(path)`: true when the path is a known key of 5.2, reserved
      keys included; false for a retired or unknown path, and for an
@@ -818,8 +929,12 @@ These are names and shapes only. What each part decides is its own.
      (5.2.2, point 1) sets that key `[OWN]`, so a policy can require a
      per-cell key with no neutral value (`dns_interface`) that it sets on
      some of its cells only. A reserved key's value counts as a value,
-     though every such value refuses its cells;
-   - the client's own version (5.3, point 6).
+     though every such value refuses its cells. A key whose every
+     explicit value is refused has no witness. For `namespace.sysname`
+     while B2 applies (5.2.6), `is_known` is true and `has_value` is false.
+
+   These queries use the same catalogue as 5.8, point 1. Test presence
+   on the composed settings, never on one file in isolation `[OWN]`.
 3. **The classic files** (part (d)): part (d) returns a
    `ClassicContribution` (cells with their servers, and a home cell), each
    cell name built by the one constructor. The resolution order of 5.6,
@@ -833,11 +948,12 @@ These are names and shapes only. What each part decides is its own.
    value covers; `Running` holds the active values of the restart keys and their
    origins (from the running daemon, or empty at start, when the pending
    value becomes active), and
-   `PolicyInput` is `Unmanaged` or `Policy(PolicyLayer)`: the valid
-   policy, or in the degraded state the last good one part (f) loaded.
-   Part (c)'s other states (incompatible, or unreadable with no last good
-   policy) give no `PolicyInput`: the daemon then blocks admissions and
-   fences grants (O19, points 3 and 9) whatever F holds. `Effective`
+   `PolicyInput` is `Unmanaged` or `Policy(PolicyLayer)` as selected by
+   point 2. Only `Unreadable(reason, Degraded)` uses the eligible copy
+   loaded by part (f). No input means no merge or admission, with
+   existing grants fenced (O19, points 3 and 9), whatever F holds.
+   Retain the decision for its history action even when two cases
+   give the same merge input (5.10, point 6). `Effective`
    carries per-key origins, the locked-and-overridden keys, the active
    and pending values of restart keys (5.2.3, point 2), and the refused
    cells as a predicate `is_refused(cell) -> Option<reason>` over any cell
@@ -871,9 +987,35 @@ These are names and shapes only. What each part decides is its own.
 
 ### 5.9 Diagnostics
 
-1. Every refusal names the source, the position of the offending key or
-   value (config-syntax.md, 7, point 1), what was expected, and a hint
-   `[ADR 0004 O18.2: Working]`.
+1. Every refusal identifies its source, states the expectation and
+   gives a hint. For a key or value give its position (config-syntax.md,
+   7, point 1)
+   `[ADR 0004 O18.2: Working]`. Use the syntax position when syntax
+   fails. A refusal about a source as a whole has no token position
+   `[OWN]`. Keep the file, directory or ancestor identity, reason,
+   expectation and hint, with position absent, for a trust or read
+   failure, a directory limit, disappearance of a managed policy
+   (name the expected policy directory), or a file over
+   `MAX_FILE_BYTES` (config-syntax.md, 7, point 1). Never invent a
+   line or column. A missing or unknown requirement points to its
+   referring array element. A duplicate or alias points to the later
+   occurrence and also names the earlier source and position. For an
+   incompatible minimum or bad mode use the envelope value position.
+   Use the bad element for a path error or repeated requirement, the
+   field's value for a bad type or count, and the syntax position
+   when a syntax bound fails first.
+   For `SysnameRulesPending` (5.2.6, B2) name `namespace.sysname` and
+   give the value position without the value. Use the expectation
+   `a list checked against the namespace per-name rules` and the hint
+   `omit this setting while the namespace per-name rules are pending`.
+   For 5.2.8, point 3's conflict identify both sites by source and
+   position. Pair the directive value with the first required element
+   for a nonempty list, otherwise with the first conflicting key or
+   configuring header (5.10, point 4, check 6). The later site is
+   primary. Preserve the selected reason's source even on a degraded
+   result. No diagnostic stores, exposes or formats any part of a
+   policy value, including a required path or offending character,
+   through any accessor, nested cause or formatter (8, point 6).
 2. **The suggestion** for an unknown key in F compares the unknown key's
    last segment with the last segment of each known key valid in F (not
    the envelope, 5.4, point 6): first the known keys of the same table,
@@ -888,14 +1030,189 @@ These are names and shapes only. What each part decides is its own.
 3. **The unknown-policy-key report** names up to
    `config.unknown_reported_max` paths with positions, then a count of
    the rest `[OWN]`. It is an event, raised once per policy load or
-   reload (the event's catalogue entry: the events specification). A path
-   is rendered segment by segment: a segment that is a bare key as is, any
+   reload, including on refusal and with zero occurrences. Absence
+   gives one empty report with zero omitted and the same one event.
+   Defining the catalogue entry in the events specification remains
+   necessary before emission. For the report use the supplied P file
+   outcomes in order. On overflow use only the first `config.sources_max`
+   supplied file outcomes (all if fewer), for reporting only (5.10,
+   point 1). No file from that delivery is admitted for use. Later
+   files contribute neither names nor omissions.
+   Within that bound include every ignored key, retired key marked
+   retired and unknown table root from each trusted file that parsed,
+   even before and after a schema failure in that file `[OWN]`. This
+   keeps delivery problems visible independently of the primary reason.
+   Count once per ignored subtree under 5.5, point 2. Equal paths from
+   different files count separately. Failed parses and sources without
+   bytes contribute nothing.
+   Use 5.1, point 2's file order, then each file's definition order.
+   For an implicit unknown table use the position of the first header
+   creating that prefix. For each source keep at most its first 64
+   records and count its excess. Name the first 64 across the delivery
+   once, with source identity and position. Count all remaining
+   occurrences, including named records displaced by the global cap,
+   exactly once. Never include an ignored value. Render each path
+   segment by segment. Write a bare key as is and any
    other quoted as a basic string, so a dot inside a cell name stays
    visible as part of its segment; every octet outside printable ASCII
    (0x20 to 0x7E) is written as `\xHH`, so no format or bidirectional
    character reaches a terminal or log `[OWN]`.
 4. **Cell refusals** name the cell, the key and the source of the value,
    never the value when it comes from policy `[OWN]`.
+
+### 5.10 Deciding a policy delivery
+
+1. **Inputs.** With no directory failure and no file outcomes the
+   caller supplies absence. This includes a directory with no matching
+   files. With absent delivery and `History::Unmanaged` return
+   `Unmanaged(Absent)`. With absent delivery and managed history use
+   point 5's unreadable branch `[ADR 0004 O19.5: Firm]`. A successful
+   empty read is present. A complete delivery consisting only of
+   empty files gives `Valid` with zero settings and action `Remember`
+   (5.1, points 6 and 7). A failed listing counts even when it yielded
+   no entries. Keep file outcomes already obtained (5.8, point 2)
+   within the bound below. The directory consumes no file slot.
+   `TooMany` or a supplied list over `config.sources_max` file outcomes
+   is a directory failure, reason `too many policy sources`, with the
+   directory as source. A caller detecting overflow during listing
+   reads no files (5.1, point 2). If outcomes are supplied anyway,
+   keep the first `config.sources_max` file outcomes in supplied order
+   (all if fewer) for 5.9's report only. Never examine the tail or use
+   any setting from this delivery `[OWN]`.
+2. **Precedence.** Decide over the whole attempt. Incompatible outranks
+   unreadable, which outranks success (5.1, point 7). Keep the first
+   reason in the winning class. For incompatibility use points 3 and
+   4 in order, then the presence check in point 5. Within a check take
+   the directory outcome first, then file order (5.1, point 2), then
+   definition position and array order. For a repeated definition use
+   the position that first proves a conflict. This gives the same
+   actionable reason for the same delivery whatever the listing order
+   `[OWN]`. Once a stage proves incompatibility later stages cannot
+   replace it. Always complete the report (5.9, point 3). Never use
+   any new setting, act on a directive or replace the last good layer
+   from an incomplete or incompatible delivery `[ADR 0004 O19.7: Firm]`.
+3. **Sources, then composition.** In point 2's order take the first
+   outcome that is untrusted (reason `untrusted policy source`), a
+   directory overflow or a file with a syntax or schema failure. For a
+   failed file use its first failure. These share one rank, so an
+   earlier malformed file precedes a later untrusted file. A syntax
+   or schema failure precedes even a newer minimum elsewhere. If both
+   an untrusted directory and a defensive overflow are supplied, report
+   the untrusted directory `[OWN]`. Record unreadability separately. It
+   cannot stop the inspection. If there is no such incompatibility,
+   check 5.6, point 5's conflicts across all available files, in order
+   of the later definition. For an alias compare configuring headers
+   and for a duplicate compare key positions. First compare the source
+   of the second occurrence, then its position within that source.
+   A conflict already present cannot be repaired by another file `[OWN]`.
+4. **Envelope.** Even when a file or listing is unreadable, perform
+   these checks on the available assignments in the following order.
+   The first failing numbered check selects the reason `[OWN]`.
+   Each failure here proves incompatibility independently of
+   what is unreadable. Checking form before compatibility distinguishes
+   a malformed request from an unsupported one.
+
+   1. Check `min_client_version` when present, first the string type and
+      then the three ASCII decimal components of 5.3, point 6, left
+      to right.
+   2. Check `required` when present. Check array type and count
+      (0 to `config.required_max`) before storing the list. For each
+      element in order check string type, path form (5.3, point 7),
+      then uniqueness by decoded bytes against preceding elements.
+      A well-formed unknown path passes this step.
+   3. Check `mode` when present, first string type, then exact spelling
+      (5.2.8, point 3). No other explicit value is valid.
+   4. Compare a stated minimum numerically by component. A newer
+      minimum, or any stated minimum on a build without a plain release
+      triple, is incompatible (5.3, point 6). An absent minimum imposes
+      no comparison `[ADR 0004 O19.3: Firm]`.
+   5. Check `is_known` for every requirement in list order. The first
+      false result is incompatible `[ADR 0004 O19.3: Firm]`. In
+      particular, no envelope field can be required. An omitted list
+      is empty.
+   6. With the unmanaged directive, reject a nonempty `required`
+      list first, then any available managed assignment or configured
+      cell (5.2.8, point 3). Either proves incompatibility even with
+      an unreadable sibling or listing. Check 5 has already rejected
+      unknown requirements. This structural test needs no presence
+      query `[ADR 0004 O19.7: Firm]`.
+
+5. **Completeness, then presence.** If no incompatibility has been
+   established and any source is unreadable, return `Unreadable` with
+   the first unreadable source and reason. Use `Degraded` exactly when
+   both `managed_before` is true and a verified eligible last good
+   policy is available (the managed case with availability true in
+   5.8, point 2). Otherwise use `Failed`, including for inconsistent
+   history. A failed checksum counts as none (O19, point 8).
+   Degraded uses the whole copy with its cell refusals.
+   Failed prevents mounting at start. On reload it blocks admissions
+   and fences existing grants
+   `[ADR 0004 O19.4: Working]` `[ADR 0004 O19.9: Working]`.
+   Without a directive an unread file might supply a known key, so a
+   missing witness alone proves nothing `[OWN]`. Do not test presence
+   there, even if a witness for another requirement is already present.
+   A directive in such a subset cannot clear history.
+
+   Only on complete delivery test `has_value` in list order against
+   the composed P assignments (5.8, point 2). With a directive the
+   list is already empty by point 4, check 6. The first missing value
+   is incompatible `[ADR 0004 O19.7: Firm]`. No default, local value or
+   last good copy can supply it. A reserved string counts and retains
+   its cell rule `[ADR 0004 O19.6: Firm]`. Every incompatibility in
+   points 2 to 5 gives `Incompatible(reason)` and section 7's failed
+   outcome, even with a good earlier copy.
+
+6. **Success and history.** After all checks pass, the directive gives
+   `Unmanaged(Directive(origin))` with its source and key and value
+   positions, even if the flag is already clear. Without it return
+   `Valid(PolicyLayer)` with the complete validated policy, origins and
+   security values (5.8, point 6). Both unmanaged cases use defaults and
+   F subject to F's own acceptance rules and report unmanaged
+   `[ADR 0004 O19.4: Working]`.
+   Only an affirmative return authorises clearing history
+   `[ADR 0004 O19.5: Firm]`.
+
+   Part (c) returns the action. It performs no I/O. On application the
+   caller and part (f) follow these rules `[OWN]` so a restart cannot
+   mistake disappearance for permission to withdraw policy.
+
+   - **Keep** changes neither the durable flag nor fallback eligibility.
+     Absence alone never clears anything.
+   - **Remember** sets `managed_before` on first application and keeps
+     it set on subsequent applications (5.1, point 7). From clear or
+     inconsistent history, retire every pre-existing unretired copy
+     before or atomically with setting the flag. Retirement makes a
+     copy ineligible for fallback even if the new backup write fails.
+     Commit the flag durably before serving or acknowledging the first
+     policy, including after a return to unmanaged. Save the validated
+     layer as the last good policy. Only a failure confined to writing
+     that backup once the flag is durable permits serving the complete
+     validated delivery without fencing. Report the write failure.
+     Never revert to an older layer or claim the backup succeeded.
+   - **Clear and retire** clears the flag and makes every earlier copy
+     ineligible for fallback. The directive is never a last good policy.
+     The same action follows the successful audited `afs config unmanage`
+     command, which requires actual absence of policy sources, never a
+     failed read or a still-present directive (O19, point 5). The
+     command is a separate operation outside the delivery classifier.
+
+   Commit **Clear and retire** durably before serving as unmanaged
+   or acknowledging withdrawal. If the first `managed_before` commit,
+   any required retirement or the clear-and-retire commit fails or is
+   uncertain, report the storage failure and withhold acknowledgement.
+   Do not mount at start. On reload block new admissions and fence
+   existing grants. Keep these restrictions until resolution `[OWN]`.
+   Neither a valid decision nor a readable backup proves that the
+   flag change is durable.
+
+   For a fleet, replace the old policy with a directive-only final
+   delivery, wait for the hosts to report the durable return, then
+   unassign. Appending the directive to managed settings fails 5.2.8,
+   point 3.
+   Repeating the same directive while it remains delivered leaves
+   history clear. Part (f) specifies durability and recovery. It supplies
+   only an eligible verified copy. The availability of such a copy never
+   substitutes for the history flag.
 
 ## 6. Arithmetic
 
@@ -906,13 +1223,14 @@ These are names and shapes only. What each part decides is its own.
 | version parts | 0 to 2^32 − 1 each | parsed into `u32` with checked arithmetic; compared as a triple |
 | suggestion distance | 2 | one row of at most `MAX_KEY_BYTES` + 1 counters; no sum exceeds 2 × `MAX_KEY_BYTES` |
 | list counts | 5.2's ranges | compared before the list is stored |
+| report occurrences | at most 64 files times 4,096 definitions = 262,144 | check file count first, use checked addition for totals and checked subtraction of the named count, retain at most 64 names in the delivery report |
 
 ## 7. Errors and failure
 
 | Refusal | Raised for | Effect |
 |---|---|---|
-| **Local refusal** (`LocalRefusal`) | in F: a parse error; an unknown key or table; a type or range error; a cell name the constructor refuses; two spellings of one cell; an envelope key; an untrusted source or directory (5.1, point 4); an unreadable source or directory, or a drop-in directory holding more than `config.sources_max` sources (5.1, point 7); a table or value at the wrong kind of path (5.5, point 2); the same key in two sources; a retired key | no F source is used: the whole local configuration is refused; part (e) keeps the last good one `[ADR 0004 O18.5: Working]` and still applies the cell refusals carried in the refusal (5.5, point 4); at start without a last good one, the daemon does not start (decided, Q11) |
-| **Policy incompatible** | in P: an untrusted source or directory (5.1, point 4); a policy directory holding more than `config.sources_max` sources (5.1, point 2); bytes the syntax refuses (decided, Q12; an I/O failure is unreadable instead); a type or range error; a table or value at the wrong kind of path; an unknown enumeration value of a key that is not a security key, `protocol` included; a cell name the constructor refuses; two spellings of one cell; and part (c)'s envelope checks. A retired key is not among them: it is ignored and reported (5.7, point 3) | the whole policy is incompatible: failed health, admissions blocked, grants fenced, never the last good copy `[ADR 0004 O19.3: Firm]` `[ADR 0004 O19.7: Firm]` |
+| **Local refusal** (`LocalRefusal`) | in F: a parse error; an unknown key or table; a type or range error, or a pending namespace rule (`SysnameRulesPending`, 5.2.6, B2); a cell name the constructor refuses; two spellings of one cell; an envelope key; an untrusted source or directory (5.1, point 4); an unreadable source or directory, or a drop-in directory holding more than `config.sources_max` sources (5.1, point 7); a table or value at the wrong kind of path (5.5, point 2); the same key in two sources; a retired key | no F source is used: the whole local configuration is refused; part (e) keeps the last good one `[ADR 0004 O18.5: Working]` and still applies the cell refusals carried in the refusal (5.5, point 4); at start without a last good one, the daemon does not start (decided, Q11) |
+| **Policy incompatible** | in P: an untrusted source or directory (5.1, point 4); a policy directory holding more than `config.sources_max` sources (5.1, point 2); bytes the syntax refuses (decided, Q12; an I/O failure is unreadable instead); a type or range error, or a pending namespace rule (`SysnameRulesPending`, 5.2.6, B2); a table or value at the wrong kind of path; an unknown enumeration value of a key that is not a security key, `protocol` included; a cell name the constructor refuses; two spellings of one cell; a cross-file conflict (5.6, point 5), mixed directive (5.2.8, point 3) or failed envelope check (5.10). A retired key is not among them: it is ignored and reported (5.7, point 3) | the whole policy is incompatible: failed health, admissions blocked, grants fenced, never the last good copy `[ADR 0004 O19.3: Firm]` `[ADR 0004 O19.7: Firm]` |
 | **Cell refused** | in F or P: an unknown value of a security key | that cell, or every cell a machine-wide value applies to, is refused with the reason; the rest serves `[ADR 0004 N8.2: Firm]` `[ADR 0004 O19.6: Firm]` |
 
 Each fails closed: no partial file, policy or cell is used. A refused
@@ -959,6 +1277,9 @@ shows it (5.8, point 4) `[OWN]`.
 | issue #93: only a root-owned file or policy sets a key | 5.1, points 3 to 5 | an F source and a P source each failing one part of the test (file owner, file mode, a directory's owner, a directory's mode) are refused, F as a local refusal and P as incompatible |
 | N8.2 survives a refused file | 5.5, point 4; 5.8, point 1 | a file with `min_class` for a cell and an unknown key elsewhere: the configuration is refused and that cell is still refused; the same with the refusal an unreadable or an untrusted drop-in, whose bytes are not read |
 | one cell name | 5.3.1; 5.5, point 3 | two spellings of one cell refused |
+| O19.1, .3 and .7, one complete envelope and policy | 5.2.8, 5.6, point 5, and 5.10, points 2 to 5 | split fields and witnesses, then repeat a key or add a newer minimum with an unreadable sibling (10, points 10 and 11) |
+| O19.4, .5, .9 and .10, only an affirmative return clears history | 5.1, point 7, 5.8, points 2 and 4, and 5.10, points 1, 5 and 6 | disappear before and after the directive, with and without an eligible copy (10, point 12) |
+| O19.2, one bounded report independent of the result | 5.9, points 1 and 3 | a failed delivery with more than 64 ignored paths and a positionless refusal (10, point 13) |
 
 ## 10. Tests
 
@@ -1021,6 +1342,80 @@ in `crates/ironafs-config/tests/it/`.
    origins and refused cells.
 9. **No partial use:** a refusal returns no layer (the types make a
    partial `LocalLayer` impossible to build).
+10. **Composition.** Same decoded cell in two files, empty and
+    disjoint headers, different keys under the same table, a split
+    envelope and a requirement witnessed only in another file pass.
+    Repeat a scalar, list, reserved assignment and each envelope field,
+    with equal and unequal values. Each fails with both positions.
+    Repeat a cell under another case or final dot with disjoint keys
+    and with empty headers. Check both origins. Ignored implicit
+    parents never collide. Repeated unknowns give separate records.
+11. **Precedence and incomplete delivery.** Compete a source error,
+    cross-file conflict, malformed envelope, newer minimum, unknown
+    requirement and missing known value in pairs. Vary file order,
+    assert the exact reason and referring position, and check that no
+    layer or fallback escapes. Cover each envelope type, range,
+    spelling, overflow and duplicate, including a non-release client
+    with and without a minimum. With a failed listing or file read, a
+    proven conflict, bad envelope, newer minimum or unknown requirement
+    still wins. A malformed source beats a newer minimum in either
+    file order. Without a directive a known key missing only from that
+    subset leaves the result unreadable. Repeat on complete input with
+    and without a witness. Never use a partial delivery even when all
+    witnesses appear. With the directive and a nonempty list requiring
+    `discovery.enabled` or `cells.*.min_class`, fail as incompatible
+    even with a failed listing or unreadable sibling and a verified
+    fallback. Check both sites in either source order. An unknown
+    requirement wins before this conflict.
+12. **State and history.** Assert the state, reason or origin, history
+    action and permitted merge input together. Cover both absence
+    histories, both losses together and an empty directory. Start with
+    a nonempty last good policy and deliberately replace it with one
+    trusted empty file. Assert `Valid` with zero settings and `Remember`.
+    After a successful save the empty layer replaces the nonempty
+    backup and the flag remains set. Remove the delivery and assert
+    `Unreadable(reason, Degraded)` using that empty layer.
+    Cover a valid policy, the directive with either history,
+    an invalid sibling, a competing assignment, a configured
+    cell, a failed envelope and a key ignored here but recognised on a
+    newer client. With an unreadable sibling, an empty requirement
+    list and the directive alone leave the result unreadable. A
+    nonempty list makes it incompatible, with no fallback or clearing.
+    Exercise all history cases on unreadable input. Only managed with
+    a verified eligible copy degrades. A corrupt or retired copy gives
+    no fallback. Check that a clear flag with an eligible copy cannot
+    be constructed. Feed inconsistent storage evidence to part (f)
+    and assert `Unreadable(reason, Failed)` on read failure or
+    disappearance. Incompatible never uses a good copy.
+    Check a repeated directive and independence from local failure.
+    At the caller verify that the first `managed_before` commit and
+    `Clear and retire` each precede serving under the new state and
+    acknowledging it. Simulate failed and uncertain first-flag commits
+    at both start and reload. Assert a storage failure report and no
+    acknowledgement, no mount at start and, on reload, blocked admissions
+    and fenced grants until resolved. Repeat for failed and uncertain
+    withdrawal commits and required retirements.
+    From clear and inconsistent history check that any old unretired
+    copy becomes ineligible before or atomically with setting the flag.
+    With the flag durable, fail only the new backup write. Assert the
+    failure is reported and the validated policy serves without fencing.
+    In these clear or inconsistent history cases, restart with an
+    unreadable delivery and only the copy retired above. Assert
+    `Unreadable(reason, Failed)` even if that copy passes its checksum.
+    Check the command's absence guard, restart after unmanagement
+    and fleet acknowledgement.
+13. **Diagnostics.** Check one report, even empty, in every state.
+    With absence assert zero names and zero omitted. Contrast listing
+    overflow with no reads and a supplied 65-file list. In the latter
+    report ignored keys through file 64 and exclude file 65 even from
+    the omitted count. Both results are incompatible.
+    Split 64 and then 65 or more occurrences across files. Include a
+    retired path, repeated subtree, non-ASCII and quoted segments,
+    unknowns on both sides of a schema failure and in a later file.
+    A failed parse contributes none. Check exact order, total omitted,
+    escaping and absence of value bytes in all accessors and formatted
+    diagnostics, including both conflict sites. Exercise each positionless
+    refusal and the first unreadable source even when degraded.
 
 ## 11. Revisit if
 
