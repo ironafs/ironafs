@@ -223,9 +223,9 @@ pins.
 
 ## Consistency pass
 
-Commit: 5a3cc7cc1ef28e9ed769c3f5860a05d1d8eb79de
+Commit: e109b1ff6b26acdfaa9fd31219bb07f94a6f7445
 
-- [extends] crates/xtask/src/os.rs:764 - clause_problems	fn	28690..30911 | Adds the source_proof::problems stage after the row's own checks, gated on their emptiness, a whole-crate read and no test or stand-in file (os.rs:828-840); binding.rs:93 problems is the binding stage already entered through binding::checked, os.rs:619 compare_with_evidence is the comparison entry point, and self_test/clauses.rs:359 clause_problems only filters one row's violations, so none supplies predicate dispatch.
+- [extends] crates/xtask/src/os.rs:764 - clause_problems	fn	28693..30914 | Adds the source_proof::problems stage after the row's own checks, gated on their emptiness, a whole-crate read and no test or stand-in file (os.rs:828-840); binding.rs:93 problems is the binding stage already entered through binding::checked, os.rs:619 compare_with_evidence is the comparison entry point, and self_test/clauses.rs:359 clause_problems only filters one row's violations, so none supplies predicate dispatch.
 - [extends] crates/xtask/src/os/binding.rs:1614 - unchecked	fn	58186..59933 | A source_proof clause is now listed only when source_proof::enforces refuses its closed predicate, and arg/pointee/operand_type gaps are suppressed while source_proof::requires_operands holds (binding.rs:1625-1635); os.rs:847 unchecked is the inventory-level gaps driver and binding.rs:1360 safe_call_problems the safe-call binding stage, both other stages.
 - [extends] crates/xtask/src/os/binding/tests.rs:771 - unchecked_lists_each_clause_not_yet_established_with_its_reason	fn	27969..29500 | Keeps the same unchecked/adr_contract driver but now asserts both source-proved rows (linux-clock, mem-wipe) list no gaps, dropping the retired SOURCE_RULE expectation; nothing above the floor matched.
 - [extends] crates/xtask/src/os/gaps.rs:42 - PINNED	const	1565..3459 | Retires the linux-clock and mem-wipe source_proof gap pins whose predicates this change proves from source, keeping the remaining entries and dropping the SOURCE_RULE import; nothing above the floor matched.
@@ -384,7 +384,7 @@ Sixty reasons were confirmed in full. Five needed correction.
 4. `COMPILER_FENCE` pointed to the next list tuple. Origin: pre-existing. Kind: consistency between parts. The exact matching list entry is at `resolve.rs:427`.
 5. `doc_attribute` described a two-token test. Origin: pre-existing. Kind: consistency between parts. The final reason describes the one-token `doc` match and the literal-continuation boundary check.
 
-**Final list, `08cbf2d9..5a3cc7cc`.** VERIFIED, zero findings. The
+**Final list, `08cbf2d9..5a3cc7cc`.** VERIFIED, zero findings. Bookkeeping refresh: the whole-change read's minor fix (`e109b1ff`) edited only `clause_problems`' doc comment, which moved that one row's span from `28690..30911` to `28693..30914`; the pin moves to `e109b1ff` and that identity is updated, with no verdict, tag or reason changed. The
 verifier confirmed all five corrections, all 66 identities and labels
 and both removal paragraphs. This supersedes the first two lists.
 
