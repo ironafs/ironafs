@@ -18,7 +18,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::{
-    CHECK, MANIFEST, Violation, engine_limit, git_digest, plan, registry, seeds, verdict,
+    CHECK, MANIFEST, Violation, git_digest, plan, registered_target, registry, seeds, verdict,
     within_limit,
 };
 use crate::Error;
@@ -104,7 +104,7 @@ const CASES: &[Case] = &[
         result: || {
             let registry = registry::parse("target\tother_target\tcap\t1\n")
                 .map_err(|_| Violation::NoTargets)?;
-            engine_limit(&registry, TARGET).map(|_| ())
+            registered_target(&registry, TARGET).map(|_| ())
         },
         expect: |found| matches!(found, Violation::NoBound { target } if target == TARGET),
     },
@@ -209,7 +209,11 @@ fn planted_repository(
     let limit_of = |row: &str| {
         registry::parse(row)
             .ok()
-            .and_then(|registry| engine_limit(&registry, TARGET).ok())
+            .and_then(|registry| {
+                registered_target(&registry, TARGET)
+                    .ok()
+                    .map(|target| target.bound.engine_limit())
+            })
             .ok_or_else(|| failure("a planted registry row", None))
     };
     let fits = "seeds within their registered bound";

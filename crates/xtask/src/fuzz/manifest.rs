@@ -11,8 +11,10 @@
 //! every implemented OS site has one site row, as ADR 0008's appendix
 //! classifies it; every declared decoder and site pairs with one registered
 //! target; every registered target pairs with one `[[bin]]`, one tracked
-//! source and one non-empty seed directory, and declares exactly one bound,
-//! which its seeds meet. On success it prints the census.
+//! source and one non-empty seed directory, and declares one input-length
+//! bound, which its seeds meet. The shared registry parser checks the
+//! optional allocation limit and rejects duplicate target rows. On success
+//! the check prints the census.
 //!
 //! It cannot discover an undeclared decoder, nor tell which decoder a
 //! target drives within one crate: review accounts for both before merge
