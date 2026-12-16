@@ -12,3 +12,6 @@ mod cell_name_invariants;
 mod invariants;
 mod seed_replay;
 mod syntax;
+
+mod schema;
+mod schema_invariants;

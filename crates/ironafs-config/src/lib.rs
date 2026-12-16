@@ -32,6 +32,7 @@
 extern crate alloc;
 
 mod cell_name;
+mod schema;
 mod syntax;
 
 pub use cell_name::{CellName, CellNameError};
@@ -39,4 +40,13 @@ pub use syntax::{
     Document, Element, Entry, Expected, Feature, MAX_ARRAY_ELEMENTS, MAX_DEFINITIONS, MAX_DEPTH,
     MAX_FILE_BYTES, MAX_KEY_BYTES, MAX_LINE_BYTES, MAX_STRING_BYTES, Position, Scalar, SyntaxError,
     SyntaxErrorKind, Table, Value, parse,
+};
+
+pub use schema::{
+    CellReason, ConfiguredCell, DirectoryFailure, DnsScope, EnvelopeKey, Families, FileOutcome,
+    Ignored, IgnoredKind, KnownValue, Layer, LocalLayer, LocalOutcomes, LocalRefusal, Origin,
+    PolicyKeys, PolicyValues, Protocol, RawEnvelope, Read, RefusalRules, Rule, SchemaError,
+    SchemaErrorKind, Scope, SecurityKey, SecurityText, Setting, Site, SourceName, SyntaxReason,
+    Unknowns, default_value, has_value, is_known, is_restart, render_cell_refusal, render_path,
+    validate_local, validate_policy_source,
 };

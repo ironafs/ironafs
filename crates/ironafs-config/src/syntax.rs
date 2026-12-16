@@ -15,6 +15,8 @@ mod document;
 mod error;
 mod parser;
 
+pub(crate) use parser::is_bare;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 

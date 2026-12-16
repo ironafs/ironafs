@@ -305,9 +305,9 @@ pub enum Expected {
     EndOfLine,
 }
 
-impl fmt::Display for Expected {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
+impl Expected {
+    pub(crate) fn description(self) -> &'static str {
+        match self {
             Self::LineStart => "a key, a [table] header or a comment",
             Self::Key => "a key",
             Self::Equals => "'='",
@@ -316,6 +316,12 @@ impl fmt::Display for Expected {
             Self::CommaOrCloseBracket => "',' or ']'",
             Self::DotOrCloseBracket => "'.' or ']'",
             Self::EndOfLine => "the end of the line",
-        })
+        }
+    }
+}
+
+impl fmt::Display for Expected {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.description())
     }
 }

@@ -140,7 +140,7 @@ fn is_bidi_control(character: char) -> bool {
 }
 
 /// A bare key's characters (section 5.1, point 8).
-fn is_bare(character: char) -> bool {
+pub(crate) fn is_bare(character: char) -> bool {
     character.is_ascii_alphanumeric() || character == '_' || character == '-'
 }
 

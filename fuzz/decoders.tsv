@@ -20,6 +20,8 @@ crate	ironafs-xdr	decoders
 crate	xtask	tooling	Repository automation; reads only the repository and tool output.
 decoder	ironafs-config	crates/ironafs-config/src/syntax.rs	parse	ironafs-config_syntax
 decoder	ironafs-config	crates/ironafs-config/src/cell_name.rs	new	ironafs-config_cell_name
+decoder	ironafs-config	crates/ironafs-config/src/schema/reader.rs	validate_local	ironafs-config_local
+decoder	ironafs-config	crates/ironafs-config/src/schema/reader.rs	validate_policy_source	ironafs-config_policy_source
 decoder	ironafs-fuse	crates/ironafs-fuse/src/session.rs	decode	ironafs-fuse_codec
 decoder	ironafs-vfs	crates/ironafs-vfs/src/name/linux.rs	decode	ironafs-vfs_name_linux
 decoder	ironafs-xdr	crates/ironafs-xdr/src/decode.rs	decode_traced	ironafs-xdr_decode
@@ -34,6 +36,8 @@ site	linux-udp6	none	Opens and configures a socket (`linux_udp6::open`, `restric
 site	linux-statvfs	ironafs-os_statvfs
 site	mem-wipe	none	Writes zeros locally (`mem_wipe::wipe`, `zero`).
 target	ironafs-config_cell_name	cap	254
+target	ironafs-config_local	cap	262144
+target	ironafs-config_policy_source	cap	262144
 target	ironafs-config_syntax	cap	262144
 target	ironafs-fuse_codec	cap	4096
 target	ironafs-os_clock	fixed_width	18

@@ -42,6 +42,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ironafs-config_local"
+path = "fuzz_targets/ironafs-config_local.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ironafs-config_policy_source"
+path = "fuzz_targets/ironafs-config_policy_source.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ironafs-config_syntax"
 path = "fuzz_targets/ironafs-config_syntax.rs"
 test = false
