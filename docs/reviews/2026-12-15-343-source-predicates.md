@@ -428,7 +428,11 @@ the relevant spans of `crates/xtask/src/os/scan.rs` and
 consistency between parts). “os.rs:762-764's doc comment omits the new
 source-proof stage the function dispatches — stale after this change;
 fix by naming it.” The doc comment now names the source proofs.
-Fix verification is pending. The read checked the implementation
+The same seat, resumed in the same session, verified the fix at `b2ac818e`: PASS, with only that comment line changed in code and the record's pins, files, verdict and finding stated correctly.
+
+**Carrying the read forward.** The candidate moved after the read: PR head `b2ac818eaed56f488ba73bad89e3390f09dd67db`, squash tree `ebbde968963ba7f14388cc4fffc8567e265c67c5` on the same base `a172d846`. The only changes since `fe339b38` are the verified doc-comment fix and record bookkeeping (this section and the consistency-pass pin), so the read still covers the candidate; any later commit that only updates this record is review-only bookkeeping under ADR 0002.
+
+The read checked the implementation
 and record references by inspection. It left the execution and process
 claims to their original evidence.
 
