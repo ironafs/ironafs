@@ -109,6 +109,16 @@ const SOURCE_PLANTS: &[Plant] = &[
         expected: "failed: output operand is not an exclusive borrow of a zero-initialized local timespec",
     },
     Plant {
+        name: "clock_ids_swapped",
+        row: "linux-clock",
+        edits: &[replace(
+            CLOCK_SOURCE,
+            "OsClock::Boot => CLOCK_BOOTTIME,\n        OsClock::Awake => CLOCK_MONOTONIC,",
+            "OsClock::Boot => CLOCK_MONOTONIC,\n        OsClock::Awake => CLOCK_BOOTTIME,",
+        )],
+        expected: "failed: read must select the ABI clock id from OsClock",
+    },
+    Plant {
         name: "wipe_fence_before_loop",
         row: "mem-wipe",
         edits: &[replace(
@@ -123,6 +133,16 @@ const SOURCE_PLANTS: &[Plant] = &[
             ),
         )],
         expected: "failed: the sole SeqCst compiler fence must follow the slice loop",
+    },
+    Plant {
+        name: "wipe_writes_to_local_byte",
+        row: "mem-wipe",
+        edits: &[replace(
+            WIPE_SOURCE,
+            "fn zero(byte: &mut u8) {\n    let byte: *mut u8 = byte;",
+            "fn zero(input: &mut u8) {\n    let mut local = *input;\n    let byte: *mut u8 = &raw mut local;",
+        )],
+        expected: "failed: the wipe helper must write zero directly through its exclusive byte reference",
     },
     Plant {
         name: "clock_intervening_call",
