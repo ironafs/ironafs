@@ -397,18 +397,39 @@ is outside that scope.
 
 ## Whole-change read
 
-The substantive pins for the required fresh read are target base
-`2bae52a94a9ce6036bfc2c8917f81239e138d4a2`, reviewed branch head
-`5a3cc7cc1ef28e9ed769c3f5860a05d1d8eb79de`, and its pre-record tree
-`5ad905dd900eef27522cccf9432e1aad31309de7`. The read covers
-`docs/adr/0005-ironafs-os.md`, `docs/adr/README.md`,
+Workflow §3 step 8 required a fresh whole-change read for PR #432.
+The branch had merged `main` after review began and had completed two
+fix rounds. The seat was `glm`, served model `glm-5.3`, high effort,
+in a fresh session. Quota headroom was not reported.
+
+- Target base `a172d84640bc29ec69cf1a90d81beb2c1f9e4f61`.
+- PR head `fe339b38bf48b69cc3f02f1fd46d4dd84c6a3761`.
+- Candidate squash tree `82e51c094ece5f5bd94a99bbdb2b916523596bb2`.
+
+PR #431 was the sole change on `main` from `2bae52a9` to `a172d846`.
+It touched `docs/specs/config-schema.md` and added
+`docs/reviews/2026-12-15-m2a-93-schema-amendment.md`. The step 3
+contract re-check on the moved base found that #343 reads or relies
+on neither file and its contract still holds.
+
+The seat read the full substantive diff, including
+`docs/adr/0005-ironafs-os.md`, `docs/adr/README.md`, this review record,
 `crates/xtask/src/os.rs` and, under `crates/xtask/src/os/`,
 `binding.rs`, `binding/tests.rs`, `gaps.rs`, `gaps/tests.rs`,
-`operand.rs`, `resolve.rs`, `self_test/clauses.rs` and
-`source_proof.rs`. The first code round covered the initial whole
-diff. The subsequent seat verdicts covered fix deltas, and the final
-consistency verdict covered the scoped reuse review. A fresh
-whole-change seat verdict and its actual squash candidate pin are
-pending. No whole-change verdict has been carried forward.
+`operand.rs`, `resolve.rs`, `self_test/clauses.rs` and `source_proof.rs`.
+It read both ADR source predicates and `source_proof.rs` in full,
+checked the row cells against `crates/ironafs-os/sites.json`, and read
+the relevant spans of `crates/xtask/src/os/scan.rs` and
+`crates/xtask/src/rust_source.rs`. It compared the closed shapes with
+`linux_clock.rs`, `mem_wipe.rs`, `clock.rs`, `lib.rs` and
+`linux_clock/abi.rs` under `crates/ironafs-os/src/`.
+
+**PASS, one minor** (origin: introduced by the change. kind:
+consistency between parts). “os.rs:762-764's doc comment omits the new
+source-proof stage the function dispatches — stale after this change;
+fix by naming it.” The doc comment now names the source proofs.
+Fix verification is pending. The read checked the implementation
+and record references by inspection. It left the execution and process
+claims to their original evidence.
 
 Written by codex:gpt-6.2-sol for the maintainer.

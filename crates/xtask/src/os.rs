@@ -760,7 +760,7 @@ fn file_violations(
 }
 
 /// How an implemented row's code on `target` departs from its clauses:
-/// the site comparison, the callbacks, the ABI facts and the safe calls.
+/// the site comparison, callbacks, ABI facts, safe calls and source proofs.
 fn clause_problems(
     row: &Row,
     contract: &Contract,
