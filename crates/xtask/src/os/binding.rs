@@ -1609,7 +1609,7 @@ pub(crate) const OPERAND: &str = "operand predicate not yet checked (Part B, #34
 /// held. The reviewed adopter's role requires current evidence for its
 /// whole group before the checker reports it as established.
 // TODO(#343): check the named obligations' evidence records (proof,
-// reviewed, consumer_scope) and the automatic source rules.
+// reviewed, consumer_scope) and any remaining automatic source rules.
 // TODO(#348): release the received_fd role when its evidence is current.
 pub(super) fn unchecked(
     contract: &Contract,
@@ -1622,11 +1622,15 @@ pub(super) fn unchecked(
             found.push((clause.to_string(), EVIDENCE));
         }
     }
-    for clause in contract.on(Column::Foreign, target) {
+    let clauses = contract.on(Column::Foreign, target);
+    let operands_required = super::source_proof::requires_operands(&clauses);
+    for clause in clauses {
         let reason = match clause.name.as_str() {
             "proof" => EVIDENCE,
-            "source_proof" => SOURCE_RULE,
-            "arg" | "pointee" | "operand_type" if !operand::enforces(contract, target, clause) => {
+            "source_proof" if !super::source_proof::enforces(clause) => SOURCE_RULE,
+            "arg" | "pointee" | "operand_type"
+                if !operands_required && !operand::enforces(contract, target, clause) =>
+            {
                 OPERAND
             }
             _ => continue,

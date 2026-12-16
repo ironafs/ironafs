@@ -416,12 +416,15 @@ pub(crate) enum Listed {
     Method(&'static str),
 }
 
+/// The compiler fence's canonical path for call binding.
+pub(super) const COMPILER_FENCE: &str = "core::sync::atomic::compiler_fence";
+
 /// The external-item list: what a path outside the crate may resolve to
 /// where an identity, an impl's trait or a pattern reads it.
 const LIST: &[(&str, Listed)] = &[
     ("core::ptr::write_volatile", Listed::Function),
     ("core::ptr::read_unaligned", Listed::Function),
-    ("core::sync::atomic::compiler_fence", Listed::Function),
+    (COMPILER_FENCE, Listed::Function),
     ("core::sync::atomic::Ordering", Listed::Type),
     (
         "core::sync::atomic::Ordering::Relaxed",

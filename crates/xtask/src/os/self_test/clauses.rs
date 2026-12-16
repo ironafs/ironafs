@@ -28,7 +28,7 @@ use crate::os::operand::adoption::{
 };
 use crate::os::operand::array_output::{EXTRA_CALL, HELPER_BODY, INDIRECT_USE, OUTPUT_FORM};
 use crate::os::operand::{LOCAL_USE, OBJECT_FORM, POINTEE_PROVENANCE, PREDICATE, VALUE_PROOF};
-use crate::os::resolve::{Class, Modules};
+use crate::os::resolve::{COMPILER_FENCE as FENCE, Class, Modules};
 use crate::os::scan::{self, ExternItem, SiteKind};
 use crate::os::{Comparison, CrateFile, Violation, compare};
 use crate::rust_source::tokens_with_strings;
@@ -98,14 +98,195 @@ const PLANTS: &[Plant] = &[
     },
 ];
 
-/// A restriction this check does not establish: added to a row's cell in
-/// the copy (the comparison reads the copy's cells, held equal to the
-/// ADR), it is a gap the pinned list does not hold.
-const UNESTABLISHED: (&str, &str, &str) = (
-    "linux-clock",
-    "`source_proof(clock_private_site)`",
-    "`source_proof(clock_private_site)`, `arg(clock_gettime, 1, non_null())`",
-);
+const CLOCK_SOURCE: &str = "src/linux_clock.rs";
+const WIPE_SOURCE: &str = "src/mem_wipe.rs";
+const WIPE_LOCAL_BYTE: &str = "wipe_writes_to_local_byte";
+
+const SOURCE_PLANTS: &[Plant] = &[
+    Plant {
+        name: "clock_nonzero_local",
+        row: "linux-clock",
+        edits: &[replace(CLOCK_SOURCE, "tv_sec: 0,", "tv_sec: 1,")],
+        expected: "failed: output operand is not an exclusive borrow of a zero-initialized local timespec",
+    },
+    Plant {
+        name: "clock_ids_swapped",
+        row: "linux-clock",
+        edits: &[replace(
+            CLOCK_SOURCE,
+            "OsClock::Boot => CLOCK_BOOTTIME,\n        OsClock::Awake => CLOCK_MONOTONIC,",
+            "OsClock::Boot => CLOCK_MONOTONIC,\n        OsClock::Awake => CLOCK_BOOTTIME,",
+        )],
+        expected: "failed: read must select the ABI clock id from OsClock",
+    },
+    Plant {
+        name: "wipe_fence_before_loop",
+        row: "mem-wipe",
+        edits: &[replace(
+            WIPE_SOURCE,
+            concat!(
+                "    for byte in buffer.iter_mut() {\n        zero(byte);\n    }\n",
+                "    compiler_fence(Ordering::SeqCst);",
+            ),
+            concat!(
+                "    compiler_fence(Ordering::SeqCst);\n",
+                "    for byte in buffer.iter_mut() {\n        zero(byte);\n    }",
+            ),
+        )],
+        expected: "failed: the sole SeqCst compiler fence must follow the slice loop",
+    },
+    Plant {
+        name: WIPE_LOCAL_BYTE,
+        row: "mem-wipe",
+        edits: &[
+            replace(
+                WIPE_SOURCE,
+                "let byte: *mut u8 = byte;",
+                "let mut local = *byte;\n    let out: *mut u8 = &raw mut local;",
+            ),
+            replace(
+                WIPE_SOURCE,
+                "write_volatile(byte, 0)",
+                "write_volatile(out, 0)",
+            ),
+        ],
+        expected: "failed: the wipe helper must write zero directly through its exclusive byte reference",
+    },
+    Plant {
+        name: "clock_intervening_call",
+        row: "linux-clock",
+        edits: &[replace(
+            CLOCK_SOURCE,
+            "        return Err(io::Error::last_os_error());",
+            "        let _ = read_clock(clock);\n        return Err(io::Error::last_os_error());",
+        )],
+        expected: "failed: clock status must be checked immediately and capture errno on every nonzero result",
+    },
+    Plant {
+        name: "clock_checks_only_negative_status",
+        row: "linux-clock",
+        edits: &[replace(CLOCK_SOURCE, "if status != 0", "if status < 0")],
+        expected: "failed: clock status must be checked immediately and capture errno on every nonzero result",
+    },
+    Plant {
+        name: "clock_inverted_fields",
+        row: "linux-clock",
+        edits: &[replace(
+            CLOCK_SOURCE,
+            "(time.tv_sec, time.tv_nsec)",
+            "(time.tv_nsec, time.tv_sec)",
+        )],
+        expected: "failed: clock output must be forwarded as seconds then nanoseconds",
+    },
+    Plant {
+        name: "clock_suppressed_read_error",
+        row: "linux-clock",
+        edits: &[replace(
+            CLOCK_SOURCE,
+            "nanos(clock, time)",
+            "nanos(clock, time.or(Ok((0, 0))))",
+        )],
+        expected: "failed: read_clock must forward the read result to nanos",
+    },
+    Plant {
+        name: "clock_unchecked_arithmetic",
+        row: "linux-clock",
+        edits: &[replace(
+            "src/clock.rs",
+            "whole\n        .checked_mul(NANOS_PER_SECOND)\n        .and_then(|total| total.checked_add(part))\n        .ok_or(ClockError::Overflow { clock })",
+            "Ok(whole * NANOS_PER_SECOND + part)",
+        )],
+        expected: "failed: nanos must reject invalid fields and check arithmetic",
+    },
+    Plant {
+        name: "clock_helper_used_by_child",
+        row: "linux-clock",
+        edits: &[
+            replace(CLOCK_SOURCE, "mod abi;", "mod abi;\nmod extra;"),
+            super::add("src/linux_clock/extra.rs", "use super::read;", &[]),
+        ],
+        expected: "failed: private helper has an additional or unresolved production use",
+    },
+    Plant {
+        name: "wipe_helper_used_by_child",
+        row: "mem-wipe",
+        edits: &[
+            replace(
+                WIPE_SOURCE,
+                "use core::sync::atomic::{Ordering, compiler_fence};",
+                "mod extra;\nuse core::sync::atomic::{Ordering, compiler_fence};",
+            ),
+            super::add("src/mem_wipe/extra.rs", "use super::zero;", &[]),
+        ],
+        expected: "failed: private helper has an additional or unresolved production use",
+    },
+    Plant {
+        name: "clock_macro_import",
+        row: "linux-clock",
+        edits: &[replace(
+            "src/clock.rs",
+            "use std::io;",
+            "use std::io;\nstd::cfg_select! { true => { use std::result::Result::Err; } }",
+        )],
+        expected: "failed: nanos must reject invalid fields and check arithmetic",
+    },
+    Plant {
+        name: "clock_local_try_from_trait",
+        row: "linux-clock",
+        edits: &[replace(
+            "src/clock.rs",
+            "use std::io;",
+            "use std::io;\ntrait TryFrom<T> {}",
+        )],
+        expected: "failed: nanos must reject invalid fields and check arithmetic",
+    },
+    Plant {
+        name: "clock_site_moved_to_child",
+        row: "linux-clock",
+        edits: &[
+            super::add(
+                CLOCK_SOURCE,
+                "mod abi;\nmod inner;\nuse crate::clock::{ClockError, OsClock, nanos};\n\
+                 pub fn read_clock(clock: OsClock) -> Result<u64, ClockError> { inner::read_clock(clock) }",
+                &[],
+            ),
+            super::add(
+                "src/linux_clock/inner.rs",
+                include_str!("../../../../ironafs-os/src/linux_clock.rs"),
+                &[],
+            ),
+            replace(
+                "src/linux_clock/inner.rs",
+                "use crate::clock::{ClockError, OsClock, nanos};",
+                "use super::{ClockError, OsClock, nanos};",
+            ),
+            replace("src/linux_clock/inner.rs", "mod abi;", "use super::abi;"),
+            replace(
+                "src/linux_clock/inner.rs",
+                "use abi::{CLOCK_BOOTTIME, CLOCK_MONOTONIC, timespec};",
+                "use super::abi::{CLOCK_BOOTTIME, CLOCK_MONOTONIC, timespec};",
+            ),
+        ],
+        expected: "failed: read_clock must be the exported linux_clock::read_clock",
+    },
+    Plant {
+        name: "wipe_site_moved_to_child",
+        row: "mem-wipe",
+        edits: &[
+            super::add(
+                WIPE_SOURCE,
+                "mod inner;\npub fn wipe(buffer: &mut [u8]) { inner::wipe(buffer); }",
+                &[],
+            ),
+            super::add(
+                "src/mem_wipe/inner.rs",
+                include_str!("../../../../ironafs-os/src/mem_wipe.rs"),
+                &[],
+            ),
+        ],
+        expected: "failed: wipe must be the exported mem_wipe::wipe",
+    },
+];
 
 /// Runs every clause plant; returns how many it ran.
 ///
@@ -135,12 +316,6 @@ pub(super) fn run(
         "a call the row allows on another target but not this one",
         &found,
     )?;
-    let found = unestablished(originals, inventory, compiled)?;
-    report(
-        output,
-        "a restriction neither checked nor bound to evidence",
-        &found,
-    )?;
     let found = unreadable(adr, inventory)?;
     report(output, "a row text the check cannot read", &found)?;
     let found = impl_count()?;
@@ -157,7 +332,9 @@ pub(super) fn run(
         "a gap the pinned list does not hold, and a pinned entry that is no longer a gap",
         "both diagnostics",
     )?;
-    Ok(ran + operand_cases(root, originals, inventory, compiled, output)?)
+    Ok(ran
+        + source_cases(originals, inventory, compiled, output)?
+        + operand_cases(root, originals, inventory, compiled, output)?)
 }
 
 /// The clause problem of `problems` holding `expected`, or the self-test
@@ -326,39 +503,141 @@ fn other_target(
     )
 }
 
-/// A `non_null` restriction added to a row: no check establishes it, so it
-/// is a gap, and the pinned list does not hold it, so it fails.
-fn unestablished(
+fn source_cases(
     originals: &BTreeMap<PathBuf, String>,
     inventory: &Inventory,
     compiled: &Compiled,
-) -> Result<String, Error> {
-    const NAME: &str = "a restriction neither checked nor bound to evidence";
-    let (row, from, to) = UNESTABLISHED;
-    let (files, compiled) = planted_files(originals, &[], compiled)?;
-    let mut changed = inventory.clone();
-    for entry in changed.rows.iter_mut().filter(|entry| entry.id == row) {
-        if let Some(cell) = entry.columns.get_mut(1) {
-            *cell = cell.replacen(from, to, 1);
+    output: &mut impl Write,
+) -> Result<usize, Error> {
+    let (clean_files, clean_built) = planted_files(originals, &[], compiled)?;
+    let clean = compare(inventory, &clean_files, &clean_built).violations;
+    if !clean.is_empty() {
+        return Err(Error::self_test_findings(
+            CHECK,
+            "source predicates, unplanted",
+            &clean,
+        ));
+    }
+    writeln!(
+        output,
+        "passed: source predicates, unplanted, without review"
+    )
+    .map_err(Error::io("report check-os source cases"))?;
+    let mut failures = Vec::new();
+    for plant in SOURCE_PLANTS {
+        let row = inventory
+            .rows
+            .iter()
+            .find(|row| row.id == plant.row)
+            .ok_or_else(|| {
+                Error::self_test(
+                    CHECK,
+                    plant.name,
+                    vec![format!("missing row {}", plant.row)],
+                )
+            })?;
+        let (files, mut built) = planted_files(originals, plant.edits, compiled)?;
+        // The row copy records the spelling of the write operands.
+        let fixture_inventory =
+            (plant.name == WIPE_LOCAL_BYTE).then(|| recorded(inventory, plant.row, &files));
+        let inventory = fixture_inventory.as_ref().unwrap_or(inventory);
+        for (target, paths) in &mut built {
+            if row.implemented_on(target) {
+                paths.extend(
+                    plant
+                        .edits
+                        .iter()
+                        .filter(|edit| {
+                            edit.from.is_empty() && !originals.contains_key(Path::new(edit.file))
+                        })
+                        .map(|edit| PathBuf::from(edit.file)),
+                );
+            }
+        }
+        let predicate = if plant.row == "linux-clock" {
+            "clock_private_site"
+        } else {
+            "wipe_exclusive_slice_and_order"
+        };
+        let expected: Vec<_> = built
+            .keys()
+            .filter(|target| row.implemented_on(target))
+            .map(|target| Violation::Binding {
+                target: target.clone(),
+                id: plant.row.to_owned(),
+                what: format!("source_proof({predicate}) {}", plant.expected),
+            })
+            .collect();
+        let evidence = row
+            .status
+            .keys()
+            .filter(|target| row.implemented_on(target))
+            .map(|target| (plant.row.to_owned(), target.clone(), predicate.to_owned()))
+            .collect();
+        for (label, comparison) in [
+            ("without review", compare(inventory, &files, &built)),
+            (
+                "with passing fixture review",
+                crate::os::compare_with_evidence(inventory, &files, &built, &evidence),
+            ),
+        ] {
+            let found = comparison.violations;
+            let matching = if found == expected {
+                found.first()
+            } else {
+                None
+            };
+            let name = format!("{} ({label})", plant.name);
+            report_plant(
+                &name,
+                plant.expected,
+                matching,
+                &found,
+                output,
+                &mut failures,
+            )?;
         }
     }
-    let violations = compare(&changed, &files, &compiled).violations;
-    if !violations.is_empty() {
-        return Err(Error::self_test_findings(CHECK, NAME, &violations));
+    unestablished(&clean_files, inventory, &clean_built, output, &mut failures)?;
+    if !failures.is_empty() {
+        return Err(Error::self_test(CHECK, "source predicate cases", failures));
     }
-    let built: BTreeSet<&str> = compiled.keys().map(String::as_str).collect();
-    let found = crate::os::unchecked(&changed, &compiled);
-    let problems = gaps::problems(&found, gaps::PINNED, &built);
-    let only_it = !problems.is_empty()
-        && problems.iter().all(|problem| {
-            problem.contains("arg(clock_gettime, 1, non_null())")
-                && problem.contains("which the pinned list of gaps does not hold")
-        });
-    if only_it {
-        expect(NAME, &problems, "arg(clock_gettime, 1, non_null())")
+    Ok(SOURCE_PLANTS.len() + 1)
+}
+
+/// An unsupported operand on a source-proved row must be refused by binding.
+fn unestablished(
+    files: &[CrateFile],
+    inventory: &Inventory,
+    compiled: &Compiled,
+    output: &mut impl Write,
+    failures: &mut Vec<String>,
+) -> Result<(), Error> {
+    const NAME: &str = "clock_no_output_operand_checker";
+    const REASON: &str = "has no operand checker for `arg(clock_gettime, 1, non_null())`";
+    let mut changed = inventory.clone();
+    let row = changed
+        .rows
+        .iter_mut()
+        .find(|row| row.id == "linux-clock")
+        .ok_or_else(|| Error::self_test(CHECK, NAME, vec!["missing row linux-clock".to_owned()]))?;
+    row.columns[1].push_str(", `arg(clock_gettime, 1, non_null())`");
+    let expected: Vec<_> = compiled
+        .keys()
+        .filter(|target| row.implemented_on(target))
+        .map(|target| Violation::Binding {
+            target: target.clone(),
+            id: row.id.clone(),
+            what: REASON.to_owned(),
+        })
+        .collect();
+    let found = compare(&changed, files, compiled).violations;
+    let matching = if found == expected {
+        found.first()
     } else {
-        Err(Error::self_test(CHECK, NAME, problems))
-    }
+        None
+    };
+    report_plant(NAME, REASON, matching, &found, output, failures)
 }
 
 /// A row text the check cannot read, in the ADR and the copy alike.
@@ -1745,7 +2024,6 @@ fn operand_cases(
 const RANDOM_SOURCE: &str = "src/linux_random.rs";
 const HELPER_CALL: &str = "= arguments(piece) else {";
 const HELPER_TAIL: &str = "    Some([address, length, FLAGS, 0, 0, 0])";
-const FENCE: &str = "core::sync::atomic::compiler_fence";
 const FENCE_ARG: &str =
     "arg(core::sync::atomic::compiler_fence, 0, eq(core::sync::atomic::Ordering::SeqCst))";
 

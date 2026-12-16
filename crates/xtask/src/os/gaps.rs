@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::binding::{EVIDENCE, OPERAND, SOURCE_RULE};
+use super::binding::{EVIDENCE, OPERAND};
 use super::contract::group;
 
 #[cfg(test)]
@@ -40,12 +40,6 @@ impl Gap {
 /// The gaps of the implemented rows.
 // TODO(#343): each entry leaves with the check that establishes it.
 pub(crate) const PINNED: &[Gap] = &[
-    Gap {
-        row: "linux-clock",
-        clause: "source_proof(clock_private_site)",
-        reason: SOURCE_RULE,
-        group: "linux",
-    },
     Gap {
         row: "linux-dontdump",
         clause: "proof(dontdump_owned_aligned_buffer)",
@@ -94,12 +88,6 @@ pub(crate) const PINNED: &[Gap] = &[
         clause: "proof(udp6_bound_and_owned)",
         reason: EVIDENCE,
         group: "linux",
-    },
-    Gap {
-        row: "mem-wipe",
-        clause: "source_proof(wipe_exclusive_slice_and_order)",
-        reason: SOURCE_RULE,
-        group: "all",
     },
     Gap {
         row: "unix-nodump",

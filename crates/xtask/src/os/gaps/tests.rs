@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use super::{Found, Gap, PINNED, problems};
-use crate::os::binding::{EVIDENCE, SOURCE_RULE};
+use crate::os::binding::EVIDENCE;
 
 /// The gaps found if they are exactly `pinned`.
 fn found_as(pinned: &[Gap]) -> Found {
@@ -65,8 +65,8 @@ fn an_entry_that_is_no_longer_a_gap_fails_on_the_targets_built() {
     assert_eq!(
         found_problems,
         [
-            "x86_64-unknown-linux-gnu: the pinned list of gaps holds `linux-clock` \
-          `source_proof(clock_private_site)` (source rule not yet checked), which is no longer a \
+            "x86_64-unknown-linux-gnu: the pinned list of gaps holds `linux-dontdump` \
+          `proof(dontdump_owned_aligned_buffer)` (evidence not yet checked), which is no longer a \
           gap: remove it from os::gaps"
         ]
     );
@@ -86,7 +86,7 @@ fn an_entry_on_no_group_of_point_5_3_fails() {
     let found = problems(&found_as(PINNED), &pinned, &built());
     assert!(
         found.iter().any(|problem| problem
-            == "the pinned list of gaps gives `linux-clock` `source_proof(clock_private_site)` \
+            == "the pinned list of gaps gives `linux-dontdump` `proof(dontdump_owned_aligned_buffer)` \
                 the targets `linux_gnux`, no group of ADR 0005 point 5.3"),
         "{found:?}"
     );
@@ -99,8 +99,8 @@ fn an_entry_pinned_twice_fails() {
     let found = problems(&found_as(PINNED), &pinned, &built());
     assert!(
         found.iter().any(|problem| problem
-            == "the pinned list of gaps holds `linux-clock` `source_proof(clock_private_site)` \
-                (source rule not yet checked) twice"),
+            == "the pinned list of gaps holds `linux-dontdump` `proof(dontdump_owned_aligned_buffer)` \
+                (evidence not yet checked) twice"),
         "{found:?}"
     );
 }
@@ -109,17 +109,17 @@ fn an_entry_pinned_twice_fails() {
 fn a_gap_found_twice_on_one_target_fails() {
     let mut found = found_as(PINNED);
     if let Some(targets) = found.get_mut(&(
-        "linux-clock".to_owned(),
-        "source_proof(clock_private_site)".to_owned(),
-        SOURCE_RULE,
+        "linux-dontdump".to_owned(),
+        "proof(dontdump_owned_aligned_buffer)".to_owned(),
+        EVIDENCE,
     )) {
         targets.push("x86_64-unknown-linux-gnu".to_owned());
     }
     let found_problems = problems(&found, PINNED, &built());
     assert!(
         found_problems.iter().any(|problem| problem
-            == "x86_64-unknown-linux-gnu: `linux-clock` has `source_proof(clock_private_site)` \
-                not yet checked (source rule not yet checked) twice"),
+            == "x86_64-unknown-linux-gnu: `linux-dontdump` has `proof(dontdump_owned_aligned_buffer)` \
+                not yet checked (evidence not yet checked) twice"),
         "{found_problems:?}"
     );
 }

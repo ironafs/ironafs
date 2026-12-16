@@ -112,7 +112,7 @@ pub(crate) struct Reader<'a, 'm> {
     target: &'a str,
     code: &'a Code,
     files: &'a [&'a CrateFile],
-    modules: &'a Modules<'m>,
+    pub(super) modules: &'a Modules<'m>,
     constants: RefCell<BTreeMap<(String, usize), Constant>>,
     declarations: OnceCell<Result<abi::Declarations, &'static str>>,
 }
@@ -494,14 +494,14 @@ impl Reader<'_, '_> {
         format!("{}({})", clause.name, parts.join(", "))
     }
 
-    fn path_is(&self, file: &CrateFile, path: &str, wanted: &str) -> bool {
+    pub(super) fn path_is(&self, file: &CrateFile, path: &str, wanted: &str) -> bool {
         self.modules
             .resolve(path, &file.path)
             .is_ok_and(|found| found.path == wanted)
     }
 
     /// Close a private helper's uses on the compiler-selected program.
-    fn helper_uses(
+    pub(super) fn helper_uses(
         &self,
         defining: &CrateFile,
         callers: &BTreeSet<usize>,
@@ -684,7 +684,7 @@ impl Reader<'_, '_> {
             .find(|file| resolve::module_path(&file.path).as_deref() == Some(module))
     }
 
-    fn declaration(&self, resolved: &Resolved) -> Option<(&CrateFile, &Item)> {
+    pub(super) fn declaration(&self, resolved: &Resolved) -> Option<(&CrateFile, &Item)> {
         let Target::Item { module, name, .. } = &resolved.target else {
             return None;
         };
@@ -720,7 +720,7 @@ impl Reader<'_, '_> {
         (defined.path == file.path && &item.kind == kind).then_some(resolved)
     }
 
-    fn read_type(&self, file: &CrateFile, span: Span, depth: usize) -> Option<Type> {
+    pub(super) fn read_type(&self, file: &CrateFile, span: Span, depth: usize) -> Option<Type> {
         if depth >= MAX_DECLARATIONS {
             return None;
         }
@@ -961,7 +961,7 @@ impl Reader<'_, '_> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Type {
+pub(super) enum Type {
     Named(String),
     Enum(String),
     Struct(String),
@@ -1121,7 +1121,7 @@ struct Fact {
 }
 
 #[derive(Debug)]
-struct Fault {
+pub(super) struct Fault {
     at: usize,
     reason: &'static str,
 }
@@ -1248,7 +1248,7 @@ fn unconditional(file: &CrateFile, attrs: &[grammar::Attr]) -> bool {
     })
 }
 
-fn enclosing(file: &CrateFile, at: usize) -> Option<&Item> {
+pub(super) fn enclosing(file: &CrateFile, at: usize) -> Option<&Item> {
     file.scan.facts.parsed.items.iter().find(|item| {
         item.kind == grammar::Kind::Fn
             && item
@@ -1275,15 +1275,15 @@ fn indices(selector: Option<&Operand>, count: usize) -> Option<std::ops::Range<u
     (!range.is_empty() && range.end <= count).then_some(range)
 }
 
-struct Call<'a> {
-    file: &'a CrateFile,
-    function: &'a Item,
-    span: &'a CallSpan,
-    before: Vec<Span>,
+pub(super) struct Call<'a> {
+    pub(super) file: &'a CrateFile,
+    pub(super) function: &'a Item,
+    pub(super) span: &'a CallSpan,
+    pub(super) before: Vec<Span>,
 }
 
 impl<'a> Call<'a> {
-    fn read(
+    pub(super) fn read(
         file: &'a CrateFile,
         function: &'a Item,
         at: usize,
@@ -1452,7 +1452,7 @@ impl<'a> Call<'a> {
 }
 
 /// The start of the statement after admitted outer attributes.
-fn plain_function(file: &CrateFile, function: &Item) -> bool {
+pub(super) fn plain_function(file: &CrateFile, function: &Item) -> bool {
     let start = function
         .attrs
         .last()
@@ -1474,7 +1474,7 @@ fn bindings(file: &CrateFile, function: &Item, name: &str) -> Vec<usize> {
         .collect()
 }
 
-fn strip_attributes(tokens: &[Token], mut at: usize, end: usize) -> Option<usize> {
+pub(super) fn strip_attributes(tokens: &[Token], mut at: usize, end: usize) -> Option<usize> {
     while punct(tokens.get(at)) == Some('#') {
         let attr = grammar::attribute(tokens, at)?;
         if attr.inner || attr.close >= end || word(tokens, attr.open + 1) != Some("expect") {
@@ -1531,14 +1531,14 @@ fn statement_end(tokens: &[Token], head: usize, limit: usize) -> Option<usize> {
     grammar::first_at_depth(tokens, head, limit, &[';']).map(|semi| semi + 1)
 }
 
-struct Local {
-    ty: Span,
-    init: Span,
+pub(super) struct Local {
+    pub(super) ty: Span,
+    pub(super) init: Span,
     end: usize,
 }
 
 impl Local {
-    fn read(tokens: &[Token], (start, end): Span) -> Option<Self> {
+    pub(super) fn read(tokens: &[Token], (start, end): Span) -> Option<Self> {
         let name = start + 1;
         if word(tokens, start) != Some("let") || !is_name(tokens, name) {
             return None;
@@ -2682,7 +2682,7 @@ impl Reader<'_, '_> {
         .map_err(|_| ABI_IDENTITY)
     }
 
-    fn expected_type(&self, file: &CrateFile, name: &str) -> Option<Type> {
+    pub(super) fn expected_type(&self, file: &CrateFile, name: &str) -> Option<Type> {
         if name.contains("::") || resolve::PRIMITIVES.contains(&name) {
             return self.named_type(file, name, 0);
         }
