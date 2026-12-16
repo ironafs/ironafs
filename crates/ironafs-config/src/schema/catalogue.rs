@@ -300,8 +300,9 @@ pub(super) fn find_entry<'a>(
 }
 
 pub(super) fn known_table(rows: &[Row], layer: Layer, path: &[String]) -> bool {
-    rows.iter()
-        .any(|row| row.allows(layer) && table_prefix(row.table_and_key().0, path))
+    rows.iter().any(|row| {
+        row.replacement.is_none() && row.allows(layer) && table_prefix(row.table_and_key().0, path)
+    })
 }
 
 fn table_exact(pattern: &str, path: &[String]) -> bool {
@@ -324,7 +325,8 @@ pub(super) fn security_path(key: SecurityKey, cell_scoped: bool) -> Option<&'sta
 pub(super) fn known_child_table(rows: &[Row], layer: Layer, parent: &[String], key: &str) -> bool {
     rows.iter().any(|row| {
         let (pattern, _) = row.table_and_key();
-        row.allows(layer)
+        row.replacement.is_none()
+            && row.allows(layer)
             && table_prefix(pattern, parent)
             && pattern
                 .split('.')

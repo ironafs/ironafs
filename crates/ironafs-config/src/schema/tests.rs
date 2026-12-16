@@ -405,6 +405,76 @@ fn retirement_retains_replacement_and_report_kind() {
 }
 
 #[test]
+fn retired_rows_do_not_keep_tables_known() {
+    let rows = [
+        Row {
+            path: "old.key",
+            rule: Check::HomeCell,
+            default: Absent,
+            restart: false,
+            replacement: Some("old.live"),
+        },
+        Row {
+            path: "home_cell",
+            rule: Check::HomeCell,
+            default: Absent,
+            restart: false,
+            replacement: None,
+        },
+        Row {
+            path: "old.live",
+            rule: Check::HomeCell,
+            default: Absent,
+            restart: false,
+            replacement: None,
+        },
+    ];
+    let retired_only_table = &rows[..2];
+    let [local_header, local_value] = [b"[old]\n".as_slice(), b"old = 1\n"].map(|input| {
+        local_with_catalogue(outcomes(FileOutcome::Read(read(input))), retired_only_table)
+            .err()
+            .map(|refused| *refused.first().kind())
+    });
+    let policy = policy_with_catalogue(read(b"[old]\n"), retired_only_table);
+    assert!(policy.values().is_ok());
+    let ignored = policy.unknowns().named();
+    assert_eq!(
+        (
+            local_header,
+            local_value,
+            ignored.first().map(|item| item.kind)
+        ),
+        (
+            Some(SchemaErrorKind::UnknownTable),
+            Some(SchemaErrorKind::UnknownKey),
+            Some(IgnoredKind::UnknownTable),
+        )
+    );
+    assert_eq!(ignored.len(), 1);
+    assert_eq!(ignored[0].path, ["old"]);
+
+    let refused =
+        local_with_catalogue(outcomes(FileOutcome::Read(read(b"old = 1\n"))), &rows).unwrap_err();
+    assert_eq!(refused.first().kind(), &SchemaErrorKind::ExpectedTable);
+
+    let assignment = b"[old]\nkey = 1\n";
+    let refused =
+        local_with_catalogue(outcomes(FileOutcome::Read(read(assignment))), &rows).unwrap_err();
+    assert_eq!(
+        refused.first().kind(),
+        &SchemaErrorKind::Retired {
+            replacement: "old.live"
+        }
+    );
+    let policy = policy_with_catalogue(read(assignment), &rows);
+    assert!(policy.values().is_ok());
+    let ignored = policy.unknowns().named();
+    assert_eq!(ignored.len(), 1);
+    assert_eq!(ignored[0].kind, IgnoredKind::Retired);
+    assert_eq!(ignored[0].path, ["old", "key"]);
+}
+
+#[test]
 fn local_typo_suggestions_are_ordered() {
     for (text, expected) in [
         ("[cells.site]\nprotocl = \"afs3\"\n", &["protocol"][..]),
