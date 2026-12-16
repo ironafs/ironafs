@@ -283,6 +283,166 @@ const CASES: &[Case] = &[
         members: MEMBERS,
         expect: |found| refused(found, ADDED, Refusal::Duplicate { first: 9 }),
     },
+    Case {
+        name: "a target with an unknown suffix key",
+        when: When::Before,
+        change: |dir| {
+            add_row(
+                dir,
+                "target\tbeta_decode\tcap\t4\tmalloc_limit\t1\tWork budget.",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED, Refusal::TargetSuffixKey),
+    },
+    Case {
+        name: "an allocation suffix with its key alone",
+        when: When::Before,
+        change: |dir| add_row(dir, "target\tbeta_decode\tcap\t4\tmalloc_limit_mb"),
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED, Refusal::FieldCount),
+    },
+    Case {
+        name: "an allocation suffix with an extra field",
+        when: When::Before,
+        change: |dir| {
+            add_row(
+                dir,
+                "target\tbeta_decode\tcap\t4\tmalloc_limit_mb\t1\tWork budget.\textra",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED, Refusal::FieldCount),
+    },
+    Case {
+        name: "an allocation suffix without a reason field",
+        when: When::Before,
+        change: |dir| add_row(dir, "target\tbeta_decode\tcap\t4\tmalloc_limit_mb\t1"),
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED, Refusal::MissingReason),
+    },
+    Case {
+        name: "an allocation suffix with an empty reason",
+        when: When::Before,
+        change: |dir| add_row(dir, "target\tbeta_decode\tcap\t4\tmalloc_limit_mb\t1\t"),
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED, Refusal::EmptyField),
+    },
+    Case {
+        name: "an allocation suffix with a whitespace-only reason",
+        when: When::Before,
+        change: |dir| add_row(dir, "target\tbeta_decode\tcap\t4\tmalloc_limit_mb\t1\t "),
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED, Refusal::Space),
+    },
+    Case {
+        name: "an allocation limit with a plus sign",
+        when: When::Before,
+        change: |dir| {
+            add_row(
+                dir,
+                "target\tbeta_decode\tcap\t4\tmalloc_limit_mb\t+1\tWork budget.",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED, Refusal::MallocLimitValue),
+    },
+    Case {
+        name: "an allocation limit with a minus sign",
+        when: When::Before,
+        change: |dir| {
+            add_row(
+                dir,
+                "target\tbeta_decode\tcap\t4\tmalloc_limit_mb\t-1\tWork budget.",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED, Refusal::MallocLimitValue),
+    },
+    Case {
+        name: "a hexadecimal allocation limit",
+        when: When::Before,
+        change: |dir| {
+            add_row(
+                dir,
+                "target\tbeta_decode\tcap\t4\tmalloc_limit_mb\t0x1\tWork budget.",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED, Refusal::MallocLimitValue),
+    },
+    Case {
+        name: "an allocation limit with a non-ASCII digit",
+        when: When::Before,
+        change: |dir| {
+            add_row(
+                dir,
+                "target\tbeta_decode\tcap\t4\tmalloc_limit_mb\t１\tWork budget.",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED, Refusal::MallocLimitValue),
+    },
+    Case {
+        name: "a zero allocation limit",
+        when: When::Before,
+        change: |dir| {
+            add_row(
+                dir,
+                "target\tbeta_decode\tcap\t4\tmalloc_limit_mb\t0\tWork budget.",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED, Refusal::MallocLimitValue),
+    },
+    Case {
+        name: "an allocation limit above 2147483647",
+        when: When::Before,
+        change: |dir| {
+            add_row(
+                dir,
+                "target\tbeta_decode\tcap\t4\tmalloc_limit_mb\t2147483648\tWork budget.",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED, Refusal::MallocLimitValue),
+    },
+    Case {
+        name: "an allocation limit that overflows u64",
+        when: When::Before,
+        change: |dir| {
+            add_row(
+                dir,
+                "target\tbeta_decode\tcap\t4\tmalloc_limit_mb\t18446744073709551616\tWork budget.",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED, Refusal::MallocLimitValue),
+    },
+    Case {
+        name: "a repeated allocation suffix",
+        when: When::Before,
+        change: |dir| {
+            add_row(
+                dir,
+                "target\tbeta_decode\tcap\t4\tmalloc_limit_mb\t1\tWork budget.\tmalloc_limit_mb\t2\tOther budget.",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED, Refusal::FieldCount),
+    },
+    Case {
+        name: "a target row with an allocation limit that duplicates a plain row",
+        when: When::Before,
+        change: |dir| {
+            add_row(
+                dir,
+                "target\talpha_decode\tcap\t4\tmalloc_limit_mb\t1\tWork budget.",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED, Refusal::Duplicate { first: 9 }),
+    },
     // Item 1.
     Case {
         name: "a workspace member without a crate row",
@@ -817,7 +977,7 @@ const CASES: &[Case] = &[
 fn judge(
     dir: &Path,
     when: When,
-    change: fn(&Path) -> Result<(), Error>,
+    change: impl Fn(&Path) -> Result<(), Error>,
     members: &[&str],
 ) -> Result<Result<super::Census, Vec<Violation>>, Error> {
     fixture::remove_dir(dir)?;
@@ -848,7 +1008,7 @@ fn run_cases(root: &Path, output: &mut impl Write) -> Result<(), Error> {
         writeln!(output, "{line}").map_err(Error::io("report check-fuzz-manifest self-test"))
     };
     let dir = root.join("planted");
-    let clean = "a registry that reconciles with its planted repository";
+    let clean = "plain target rows that reconcile with their planted repository";
     let baseline = match judge(&dir, When::Before, |_| Ok(()), MEMBERS)? {
         Ok(census) => {
             report(format!("passed: {clean}"))?;
@@ -858,6 +1018,29 @@ fn run_cases(root: &Path, output: &mut impl Write) -> Result<(), Error> {
             return Err(Error::self_test_findings(CHECK, clean, &found));
         }
     };
+    let allocation_limits = [
+        (
+            "the minimum allocation limit on a capped target",
+            "target\talpha_decode\tcap\t4",
+            "target\talpha_decode\tcap\t4\tmalloc_limit_mb\t1\tWork budget.",
+        ),
+        (
+            "the maximum allocation limit on a fixed-width target",
+            "target\tironafs-os_clock\tfixed_width\t3",
+            "target\tironafs-os_clock\tfixed_width\t3\tmalloc_limit_mb\t2147483647\tWork budget.",
+        ),
+    ];
+    for &(name, plain, with_limit) in &allocation_limits {
+        match judge(
+            &dir,
+            When::Before,
+            |dir| edit(dir, REGISTRY, plain, with_limit),
+            MEMBERS,
+        )? {
+            Ok(_) => report(format!("passed: {name}"))?,
+            Err(found) => return Err(Error::self_test_findings(CHECK, name, &found)),
+        }
+    }
     let staged = "staged Linux headers leave the site rows and targets unchanged";
     match judge(&dir, When::Before, stage_headers, MEMBERS)? {
         Ok(census) => {
@@ -910,7 +1093,8 @@ fn run_cases(root: &Path, output: &mut impl Write) -> Result<(), Error> {
         }
     }
     report(format!(
-        "{CHECK} --self-test: both clean cases passed and all {} planted cases failed as planted",
+        "{CHECK} --self-test: all {} clean cases passed and all {} planted cases failed as planted",
+        allocation_limits.len() + 2,
         CASES.len() + 1
     ))
 }
