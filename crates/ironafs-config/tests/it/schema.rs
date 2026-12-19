@@ -861,7 +861,7 @@ fn policy_unknowns_are_bounded_and_value_free() {
     let escaped = policy("[discovery.\"ué.\\\"\\\\\"]\nchild = \"ignored-sentinel\"\n");
     let mut path = String::new();
     render_path(&escaped.unknowns().named()[0].path, &mut path).unwrap();
-    assert_eq!(path, "discovery.\"u\\xC3\\xA9.\\\"\\\\\"");
+    assert_eq!(path, "discovery.\"u\\xc3\\xa9.\\\"\\\\\"");
     let debug = format!("{escaped:?}");
     assert!(debug.contains(&path), "{debug}");
     assert!(!debug.contains("ignored-sentinel"));
@@ -910,11 +910,11 @@ fn diagnostics_retain_sites_and_redact_data() {
         assert!(!prose.contains("sentinel"));
         assert!(!format!("{a:?}").contains("sentinel"));
         assert!(!format!("{b:?}").contains("private!"));
-        assert!(prose.starts_with("\"src\\xFF\\x0A\\\"\\\\\""));
+        assert!(prose.starts_with("\"src\\xff\\x0a\\\"\\\\\""));
     }
     let unknown = local("[\"futuré\"]\n").unwrap_err();
     let diagnostic = format!("{unknown:?}");
-    assert!(diagnostic.contains("futur\\xC3\\xA9"), "{diagnostic}");
+    assert!(diagnostic.contains("futur\\xc3\\xa9"), "{diagnostic}");
 
     let crlf = policy("# first\r\n\"é\" = \"ok\" !\r\n");
     let failure = crlf.values().unwrap_err();

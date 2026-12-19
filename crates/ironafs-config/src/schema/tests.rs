@@ -6,12 +6,19 @@
 use alloc::format;
 use alloc::string::ToString;
 use core::error::Error;
+use core::fmt::Write;
 
-use super::catalogue::{DefaultValue, Endpoints, EnvelopeForm, ROWS, Row, ValueRule, suggestions};
-use super::diagnostic::{cell_kind, syntax_error};
+use super::catalogue::{
+    DefaultValue, Endpoints, EnvelopeForm, ROWS, Row, ValueRule, presence_bit, presence_bit_in,
+    suggestions,
+};
+use super::diagnostic::{cell_kind, feature_expectation, syntax_error};
 use super::reader::{local_with_catalogue, policy_with_catalogue};
 use super::*;
-use crate::{CellNameError, Expected, Scalar, parse};
+use crate::{
+    CellNameError, Expected, Feature, MAX_ARRAY_ELEMENTS, MAX_DEFINITIONS, MAX_FILE_BYTES,
+    MAX_KEY_BYTES, MAX_LINE_BYTES, MAX_STRING_BYTES, Scalar, parse,
+};
 use DefaultValue::{Absent, EmptyRequired, Setting as DefaultSetting};
 use ValueRule as Check;
 
@@ -272,7 +279,7 @@ fn source_names_share_storage() {
     let values = keys.values().unwrap();
     let source = keys.source();
     assert_eq!(source.as_bytes(), &[b'f', 0xff, b'\n', b'\\']);
-    assert_eq!(source.to_string(), "\"f\\xFF\\x0A\\\\\"");
+    assert_eq!(source.to_string(), "\"f\\xff\\x0a\\\\\"");
     for name in [
         &values.cells()[0].first.source,
         &values.settings()[0].origin.key.source,
@@ -583,4 +590,345 @@ fn diagnostics_project_sentinel_causes_at_construction() {
         }
     );
     assert_eq!(cell_kind(a), cell_kind(b));
+}
+
+crate::variants! {
+    FEATURES: Feature {
+        ByteOrderMark,
+        LiteralString,
+        MultiLineString,
+        InlineTable,
+        ArrayOfTables,
+        DottedKey,
+        Float,
+        DateTime,
+        NonDecimalInteger,
+        PlusSign,
+        Escape @ ('q') => (_),
+        MixedArray,
+        NestedArray,
+        EmptyKey,
+    }
+}
+
+crate::variants! {
+    VALUE_RULES: ValueRule {
+        HomeCell,
+        Protocol,
+        Endpoints @ { kind: Endpoints::Cell, max: 1, port: 7003 } => { .. },
+        CellDiscovery,
+        DnsScope,
+        Interface,
+        Families,
+        DiscoveryEnabled,
+        FlatList @ { max: 1 } => { .. },
+        CacheBytes,
+        Sysname,
+        Security @ (SecurityKey::MinClass) => (_),
+        Envelope @ {
+            field: EnvelopeKey::MinClientVersion,
+            form: EnvelopeForm::VersionTriple,
+        } => { form: EnvelopeForm::VersionTriple, .. },
+        Envelope @ {
+            field: EnvelopeKey::Required,
+            form: EnvelopeForm::DistinctPathList { max: 1 },
+        } => { form: EnvelopeForm::DistinctPathList { .. }, .. },
+        Envelope @ {
+            field: EnvelopeKey::Mode,
+            form: EnvelopeForm::ExactMode("unmanaged"),
+        } => { form: EnvelopeForm::ExactMode(_), .. },
+    }
+}
+
+crate::variants! {
+    EXPECTED: Expected {
+        LineStart,
+        Key,
+        Equals,
+        Value,
+        ValueOrCloseBracket,
+        CommaOrCloseBracket,
+        DotOrCloseBracket,
+        EndOfLine,
+    }
+}
+
+crate::variants! {
+    SYNTAX_REASONS: SyntaxReason {
+        FileTooLarge,
+        InvalidUtf8,
+        BareCarriageReturn,
+        ControlCharacter,
+        BidiControl,
+        LineTooLong,
+        Unsupported,
+        UnsupportedEscape,
+        Unexpected @ (Expected::LineStart) => (_),
+        UnterminatedString,
+        KeyTooLong,
+        StringTooLong,
+        TooDeep,
+        TooManyElements,
+        TooManyDefinitions,
+        LeadingZero,
+        MisplacedUnderscore,
+        IntegerOutOfRange,
+        InvalidValue,
+        Redefined,
+        NotATable,
+    }
+}
+
+crate::variants! {
+    SCHEMA_ERROR_KINDS: SchemaErrorKind {
+        Syntax @ (SyntaxReason::InvalidUtf8) => (_),
+        Unreadable,
+        Untrusted,
+        TooMany,
+        UnknownKey,
+        UnknownTable,
+        Retired @ { replacement: "home_cell" } => { .. },
+        ExpectedTable,
+        ExpectedValue,
+        WrongType,
+        OutOfRange,
+        UnsupportedEnum,
+        InvalidAddress,
+        InvalidPort,
+        InvalidInterface,
+        SysnameRulesPending,
+        DuplicateElement,
+        InvalidCell @ { reason: CellReason::Empty, offset: 0 } => { .. },
+        CellAlias,
+        DuplicateKey,
+        LimitExceeded,
+    }
+}
+
+fn syntax_reason_error(reason: SyntaxReason) -> SchemaError {
+    let owned: Vec<u8>;
+    let input: &[u8] = match reason {
+        SyntaxReason::FileTooLarge => {
+            owned = alloc::vec![b'#'; MAX_FILE_BYTES + 1];
+            &owned
+        }
+        SyntaxReason::InvalidUtf8 => b"\xff",
+        SyntaxReason::BareCarriageReturn => b"a = 1\r",
+        SyntaxReason::ControlCharacter => b"a = \"\x01\"\n",
+        SyntaxReason::BidiControl => "a = \"\u{202e}\"\n".as_bytes(),
+        SyntaxReason::LineTooLong => {
+            owned = alloc::vec![b'#'; MAX_LINE_BYTES + 1];
+            &owned
+        }
+        SyntaxReason::Unsupported => b"\xef\xbb\xbfa = 1\n",
+        SyntaxReason::UnsupportedEscape => b"a = \"\\q\"\n",
+        SyntaxReason::Unexpected(expected) => match expected {
+            Expected::LineStart => b"= 1\n",
+            Expected::Key => b"[]\n",
+            Expected::Equals => b"a 1\n",
+            Expected::Value => b"a =\n",
+            Expected::ValueOrCloseBracket => b"a = [,]\n",
+            Expected::CommaOrCloseBracket => b"a = [1 2]\n",
+            Expected::DotOrCloseBracket => b"[a b]\n",
+            Expected::EndOfLine => b"[a]]\n",
+        },
+        SyntaxReason::UnterminatedString => b"a = \"x\n",
+        SyntaxReason::KeyTooLong => {
+            owned = format!("{} = 1\n", "a".repeat(MAX_KEY_BYTES + 1)).into_bytes();
+            &owned
+        }
+        SyntaxReason::StringTooLong => {
+            owned = format!("a = \"{}\"\n", "a".repeat(MAX_STRING_BYTES + 1)).into_bytes();
+            &owned
+        }
+        SyntaxReason::TooDeep => b"[a.b.c.d.e.f.g.h.i]\n",
+        SyntaxReason::TooManyElements => {
+            owned = format!("a = [{}]\n", "1,".repeat(MAX_ARRAY_ELEMENTS + 1)).into_bytes();
+            &owned
+        }
+        SyntaxReason::TooManyDefinitions => {
+            let mut text = String::new();
+            for index in 0..=MAX_DEFINITIONS {
+                let _ = writeln!(text, "k{index} = 1");
+            }
+            owned = text.into_bytes();
+            &owned
+        }
+        SyntaxReason::LeadingZero => b"a = 01\n",
+        SyntaxReason::MisplacedUnderscore => b"a = 1__2\n",
+        SyntaxReason::IntegerOutOfRange => b"a = 99999999999999999999\n",
+        SyntaxReason::InvalidValue => b"a = maybe\n",
+        SyntaxReason::Redefined => b"a = 1\na = 2\n",
+        SyntaxReason::NotATable => b"a = 1\n[a.b]\n",
+    };
+    let error = syntax_error(Layer::Local, read(b"").name, parse(input).unwrap_err());
+    assert_eq!(error.kind(), &SchemaErrorKind::Syntax(reason));
+    error
+}
+
+#[track_caller]
+fn assert_schema_error_prose(kind: SchemaErrorKind) {
+    let check = |error: &SchemaError| {
+        assert_eq!(error.kind(), &kind);
+        assert_prose(error.expected(), kind);
+        assert_prose(error.hint(), kind);
+    };
+    let local_err =
+        |input: &[u8]| validate_local(outcomes(FileOutcome::Read(read(input)))).unwrap_err();
+    match kind {
+        SchemaErrorKind::Syntax(reason) => check(&syntax_reason_error(reason)),
+        SchemaErrorKind::Unreadable => {
+            check(
+                validate_local(outcomes(FileOutcome::Unreadable(read(b"").name)))
+                    .unwrap_err()
+                    .first(),
+            );
+        }
+        SchemaErrorKind::Untrusted => {
+            check(
+                validate_local(outcomes(FileOutcome::Untrusted(read(b"").name)))
+                    .unwrap_err()
+                    .first(),
+            );
+        }
+        SchemaErrorKind::TooMany => {
+            let refusal = validate_local(LocalOutcomes {
+                main: None,
+                directory: None,
+                failure: Some(DirectoryFailure::TooMany(read(b"").name)),
+                drop_ins: &[],
+            })
+            .unwrap_err();
+            check(refusal.first());
+        }
+        SchemaErrorKind::UnknownKey => check(local_err(b"unknown_key = 1\n").first()),
+        SchemaErrorKind::UnknownTable => check(local_err(b"[unknown_table]\n").first()),
+        SchemaErrorKind::Retired { replacement } => {
+            let rows = [Row {
+                path: "old",
+                rule: Check::HomeCell,
+                default: Absent,
+                restart: false,
+                replacement: Some(replacement),
+            }];
+            let refusal =
+                local_with_catalogue(outcomes(FileOutcome::Read(read(b"old = true\n"))), &rows)
+                    .unwrap_err();
+            check(refusal.first());
+        }
+        SchemaErrorKind::ExpectedTable => check(local_err(b"network = 1\n").first()),
+        SchemaErrorKind::ExpectedValue => check(local_err(b"[home_cell]\n").first()),
+        SchemaErrorKind::WrongType => check(local_err(b"home_cell = 1\n").first()),
+        SchemaErrorKind::OutOfRange => check(local_err(b"[cache]\nsize_max = 1\n").first()),
+        SchemaErrorKind::UnsupportedEnum => {
+            check(local_err(b"[network]\nfamilies = \"other\"\n").first());
+        }
+        SchemaErrorKind::InvalidAddress => {
+            check(local_err(b"[discovery]\nservers = [\"bad\"]\n").first());
+        }
+        SchemaErrorKind::InvalidPort => {
+            check(local_err(b"[discovery]\nservers = [\"192.0.2.1:0\"]\n").first());
+        }
+        SchemaErrorKind::InvalidInterface => {
+            check(local_err(b"[cells.example]\ndns_interface = \"..\"\n").first());
+        }
+        SchemaErrorKind::SysnameRulesPending => {
+            check(local_err(b"[namespace]\nsysname = [\"x\"]\n").first());
+        }
+        SchemaErrorKind::DuplicateElement => {
+            check(local_err(b"[discovery]\nservers = [\"192.0.2.1\", \"192.0.2.1:53\"]\n").first());
+        }
+        SchemaErrorKind::InvalidCell { .. } => check(local_err(b"home_cell = \"\"\n").first()),
+        SchemaErrorKind::CellAlias => {
+            check(local_err(b"[cells.example]\n[cells.EXAMPLE]\n").first());
+        }
+        SchemaErrorKind::DuplicateKey => {
+            let refusal = validate_local(LocalOutcomes {
+                main: Some(FileOutcome::Read(read(b"home_cell = \"a\"\n"))),
+                directory: None,
+                failure: None,
+                drop_ins: &[FileOutcome::Read(read(b"home_cell = \"b\"\n"))],
+            })
+            .unwrap_err();
+            check(refusal.first());
+        }
+        SchemaErrorKind::LimitExceeded => {
+            let rows = ["p.a", "p.b", "p.c", "p.d"].map(|path| Row {
+                path,
+                rule: Check::Envelope {
+                    field: EnvelopeKey::Mode,
+                    form: EnvelopeForm::ExactMode("unmanaged"),
+                },
+                default: Absent,
+                restart: false,
+                replacement: None,
+            });
+            let keys = policy_with_catalogue(read(b"[p]\na = 1\nb = 1\nc = 1\nd = 1\n"), &rows);
+            check(keys.values().unwrap_err());
+        }
+    }
+}
+
+#[test]
+fn schema_expectations_and_hints_follow_prose_rules() {
+    for &feature in FEATURES {
+        assert_prose(feature_expectation(feature), feature);
+        assert_prose(feature.hint(), feature);
+    }
+    for &rule in VALUE_RULES {
+        let (expected, hint) = rule.expectation();
+        assert_prose(expected, rule);
+        assert_prose(hint, rule);
+    }
+    for row in ROWS {
+        let (expected, hint) = row.rule.expectation();
+        assert_prose(expected, row.path);
+        assert_prose(hint, row.path);
+    }
+    for &reason in SYNTAX_REASONS {
+        let error = syntax_reason_error(reason);
+        assert_prose(error.expected(), reason);
+        assert_prose(error.hint(), reason);
+    }
+    for &expected in EXPECTED {
+        let error = syntax_reason_error(SyntaxReason::Unexpected(expected));
+        assert_prose(error.expected(), expected);
+        assert_prose(error.hint(), expected);
+    }
+    for &kind in SCHEMA_ERROR_KINDS {
+        assert_schema_error_prose(kind);
+    }
+}
+
+#[test]
+fn presence_bits_cover_catalogue_and_stop_at_bitset_width() {
+    let mut seen = 0_u32;
+    let mut requirable = 0_u32;
+    for row in ROWS {
+        if is_known(row.path) {
+            let bit = presence_bit(row.path).expect("every requirable catalogue row fits in u32");
+            assert_eq!(bit.count_ones(), 1, "{}", row.path);
+            assert_eq!(seen & bit, 0, "duplicate bit for {}", row.path);
+            seen |= bit;
+            requirable += 1;
+        } else {
+            assert_eq!(presence_bit(row.path), None, "{}", row.path);
+        }
+    }
+    assert_eq!(seen.count_ones(), requirable);
+
+    let mut paths = ["pad"; 33];
+    paths[0] = "r0";
+    paths[31] = "r31";
+    paths[32] = "r32";
+    let rows = paths.map(|path| Row {
+        path,
+        rule: Check::HomeCell,
+        default: Absent,
+        restart: false,
+        replacement: None,
+    });
+    assert_eq!(presence_bit_in(&rows, "r0"), Some(1_u32 << 0));
+    assert_eq!(presence_bit_in(&rows, "r31"), Some(1_u32 << 31));
+    assert_eq!(presence_bit_in(&rows, "r32"), None);
 }

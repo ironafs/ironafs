@@ -137,10 +137,10 @@ impl ValueRule {
             Self::CellDiscovery | Self::DiscoveryEnabled => ("a boolean", "use true or false"),
             Self::DnsScope => (
                 "the string \"host\" or \"servers\"",
-                "select a supported DNS scope",
+                "select a supported resolver scope",
             ),
             Self::Interface => (
-                "an interface name of 1 to 15 ASCII letters, digits, dots, underscores or hyphens, excluding . and ..",
+                "an interface name of 1 to 15 ASCII letters, digits, dots, underscores or hyphens, excluding '.' and '..'",
                 "use a name within the supported range",
             ),
             Self::Families => (

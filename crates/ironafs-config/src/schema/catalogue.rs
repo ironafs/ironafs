@@ -252,6 +252,11 @@ pub(super) static ROWS: &[Row] = &[
     ),
 ];
 
+const _: () = assert!(
+    ROWS.len() <= u32::BITS as usize,
+    "catalogue exceeds presence bitset width"
+);
+
 fn known_row<'a>(rows: &'a [Row], path: &str) -> Option<&'a Row> {
     rows.iter().find(|row| row.path == path && row.requirable())
 }
@@ -335,10 +340,14 @@ pub(super) fn known_child_table(rows: &[Row], layer: Layer, parent: &[String], k
     })
 }
 
-/// A bit for an explicit setting within one successful policy source.
-pub(super) fn presence_bit(path: &str) -> Option<u32> {
-    let index = ROWS
+pub(super) fn presence_bit_in(rows: &[Row], path: &str) -> Option<u32> {
+    let index = rows
         .iter()
         .position(|row| row.path == path && row.requirable())?;
     1_u32.checked_shl(u32::try_from(index).ok()?)
+}
+
+/// A bit for an explicit setting within one successful policy source.
+pub(super) fn presence_bit(path: &str) -> Option<u32> {
+    presence_bit_in(ROWS, path)
 }
