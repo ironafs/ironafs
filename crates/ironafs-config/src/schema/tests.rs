@@ -592,213 +592,118 @@ fn diagnostics_project_sentinel_causes_at_construction() {
     assert_eq!(cell_kind(a), cell_kind(b));
 }
 
-const FEATURES: &[Feature] = &[
-    Feature::ByteOrderMark,
-    Feature::LiteralString,
-    Feature::MultiLineString,
-    Feature::InlineTable,
-    Feature::ArrayOfTables,
-    Feature::DottedKey,
-    Feature::Float,
-    Feature::DateTime,
-    Feature::NonDecimalInteger,
-    Feature::PlusSign,
-    Feature::Escape('q'),
-    Feature::MixedArray,
-    Feature::NestedArray,
-    Feature::EmptyKey,
-];
+crate::variants! {
+    FEATURES: Feature {
+        ByteOrderMark,
+        LiteralString,
+        MultiLineString,
+        InlineTable,
+        ArrayOfTables,
+        DottedKey,
+        Float,
+        DateTime,
+        NonDecimalInteger,
+        PlusSign,
+        Escape @ ('q') => (_),
+        MixedArray,
+        NestedArray,
+        EmptyKey,
+    }
+}
 
-const _: fn(Feature) = |feature| match feature {
-    Feature::ByteOrderMark
-    | Feature::LiteralString
-    | Feature::MultiLineString
-    | Feature::InlineTable
-    | Feature::ArrayOfTables
-    | Feature::DottedKey
-    | Feature::Float
-    | Feature::DateTime
-    | Feature::NonDecimalInteger
-    | Feature::PlusSign
-    | Feature::Escape(_)
-    | Feature::MixedArray
-    | Feature::NestedArray
-    | Feature::EmptyKey => (),
-};
+crate::variants! {
+    VALUE_RULES: ValueRule {
+        HomeCell,
+        Protocol,
+        Endpoints @ { kind: Endpoints::Cell, max: 1, port: 7003 } => { .. },
+        CellDiscovery,
+        DnsScope,
+        Interface,
+        Families,
+        DiscoveryEnabled,
+        FlatList @ { max: 1 } => { .. },
+        CacheBytes,
+        Sysname,
+        Security @ (SecurityKey::MinClass) => (_),
+        Envelope @ {
+            field: EnvelopeKey::MinClientVersion,
+            form: EnvelopeForm::VersionTriple,
+        } => { form: EnvelopeForm::VersionTriple, .. },
+        Envelope @ {
+            field: EnvelopeKey::Required,
+            form: EnvelopeForm::DistinctPathList { max: 1 },
+        } => { form: EnvelopeForm::DistinctPathList { .. }, .. },
+        Envelope @ {
+            field: EnvelopeKey::Mode,
+            form: EnvelopeForm::ExactMode("unmanaged"),
+        } => { form: EnvelopeForm::ExactMode(_), .. },
+    }
+}
 
-const VALUE_RULES: &[ValueRule] = &[
-    ValueRule::HomeCell,
-    ValueRule::Protocol,
-    ValueRule::Endpoints {
-        kind: Endpoints::Cell,
-        max: 1,
-        port: 7003,
-    },
-    ValueRule::CellDiscovery,
-    ValueRule::DnsScope,
-    ValueRule::Interface,
-    ValueRule::Families,
-    ValueRule::DiscoveryEnabled,
-    ValueRule::FlatList { max: 1 },
-    ValueRule::CacheBytes,
-    ValueRule::Sysname,
-    ValueRule::Security(SecurityKey::MinClass),
-    ValueRule::Envelope {
-        field: EnvelopeKey::MinClientVersion,
-        form: EnvelopeForm::VersionTriple,
-    },
-    ValueRule::Envelope {
-        field: EnvelopeKey::Required,
-        form: EnvelopeForm::DistinctPathList { max: 1 },
-    },
-    ValueRule::Envelope {
-        field: EnvelopeKey::Mode,
-        form: EnvelopeForm::ExactMode("unmanaged"),
-    },
-];
+crate::variants! {
+    EXPECTED: Expected {
+        LineStart,
+        Key,
+        Equals,
+        Value,
+        ValueOrCloseBracket,
+        CommaOrCloseBracket,
+        DotOrCloseBracket,
+        EndOfLine,
+    }
+}
 
-const _: fn(ValueRule) = |rule| match rule {
-    ValueRule::HomeCell
-    | ValueRule::Protocol
-    | ValueRule::Endpoints { .. }
-    | ValueRule::CellDiscovery
-    | ValueRule::DnsScope
-    | ValueRule::Interface
-    | ValueRule::Families
-    | ValueRule::DiscoveryEnabled
-    | ValueRule::FlatList { .. }
-    | ValueRule::CacheBytes
-    | ValueRule::Sysname
-    | ValueRule::Security(_) => (),
-    ValueRule::Envelope { form, .. } => match form {
-        EnvelopeForm::VersionTriple
-        | EnvelopeForm::DistinctPathList { .. }
-        | EnvelopeForm::ExactMode(_) => (),
-    },
-};
+crate::variants! {
+    SYNTAX_REASONS: SyntaxReason {
+        FileTooLarge,
+        InvalidUtf8,
+        BareCarriageReturn,
+        ControlCharacter,
+        BidiControl,
+        LineTooLong,
+        Unsupported,
+        UnsupportedEscape,
+        Unexpected @ (Expected::LineStart) => (_),
+        UnterminatedString,
+        KeyTooLong,
+        StringTooLong,
+        TooDeep,
+        TooManyElements,
+        TooManyDefinitions,
+        LeadingZero,
+        MisplacedUnderscore,
+        IntegerOutOfRange,
+        InvalidValue,
+        Redefined,
+        NotATable,
+    }
+}
 
-const EXPECTED: &[Expected] = &[
-    Expected::LineStart,
-    Expected::Key,
-    Expected::Equals,
-    Expected::Value,
-    Expected::ValueOrCloseBracket,
-    Expected::CommaOrCloseBracket,
-    Expected::DotOrCloseBracket,
-    Expected::EndOfLine,
-];
-
-const _: fn(Expected) = |expected| match expected {
-    Expected::LineStart
-    | Expected::Key
-    | Expected::Equals
-    | Expected::Value
-    | Expected::ValueOrCloseBracket
-    | Expected::CommaOrCloseBracket
-    | Expected::DotOrCloseBracket
-    | Expected::EndOfLine => (),
-};
-
-const SYNTAX_REASONS: &[SyntaxReason] = &[
-    SyntaxReason::FileTooLarge,
-    SyntaxReason::InvalidUtf8,
-    SyntaxReason::BareCarriageReturn,
-    SyntaxReason::ControlCharacter,
-    SyntaxReason::BidiControl,
-    SyntaxReason::LineTooLong,
-    SyntaxReason::Unsupported,
-    SyntaxReason::UnsupportedEscape,
-    SyntaxReason::Unexpected(Expected::LineStart),
-    SyntaxReason::UnterminatedString,
-    SyntaxReason::KeyTooLong,
-    SyntaxReason::StringTooLong,
-    SyntaxReason::TooDeep,
-    SyntaxReason::TooManyElements,
-    SyntaxReason::TooManyDefinitions,
-    SyntaxReason::LeadingZero,
-    SyntaxReason::MisplacedUnderscore,
-    SyntaxReason::IntegerOutOfRange,
-    SyntaxReason::InvalidValue,
-    SyntaxReason::Redefined,
-    SyntaxReason::NotATable,
-];
-
-const _: fn(SyntaxReason) = |reason| match reason {
-    SyntaxReason::FileTooLarge
-    | SyntaxReason::InvalidUtf8
-    | SyntaxReason::BareCarriageReturn
-    | SyntaxReason::ControlCharacter
-    | SyntaxReason::BidiControl
-    | SyntaxReason::LineTooLong
-    | SyntaxReason::Unsupported
-    | SyntaxReason::UnsupportedEscape
-    | SyntaxReason::Unexpected(_)
-    | SyntaxReason::UnterminatedString
-    | SyntaxReason::KeyTooLong
-    | SyntaxReason::StringTooLong
-    | SyntaxReason::TooDeep
-    | SyntaxReason::TooManyElements
-    | SyntaxReason::TooManyDefinitions
-    | SyntaxReason::LeadingZero
-    | SyntaxReason::MisplacedUnderscore
-    | SyntaxReason::IntegerOutOfRange
-    | SyntaxReason::InvalidValue
-    | SyntaxReason::Redefined
-    | SyntaxReason::NotATable => (),
-};
-
-const SCHEMA_ERROR_KINDS: &[SchemaErrorKind] = &[
-    SchemaErrorKind::Syntax(SyntaxReason::InvalidUtf8),
-    SchemaErrorKind::Unreadable,
-    SchemaErrorKind::Untrusted,
-    SchemaErrorKind::TooMany,
-    SchemaErrorKind::UnknownKey,
-    SchemaErrorKind::UnknownTable,
-    SchemaErrorKind::Retired {
-        replacement: "home_cell",
-    },
-    SchemaErrorKind::ExpectedTable,
-    SchemaErrorKind::ExpectedValue,
-    SchemaErrorKind::WrongType,
-    SchemaErrorKind::OutOfRange,
-    SchemaErrorKind::UnsupportedEnum,
-    SchemaErrorKind::InvalidAddress,
-    SchemaErrorKind::InvalidPort,
-    SchemaErrorKind::InvalidInterface,
-    SchemaErrorKind::SysnameRulesPending,
-    SchemaErrorKind::DuplicateElement,
-    SchemaErrorKind::InvalidCell {
-        reason: CellReason::Empty,
-        offset: 0,
-    },
-    SchemaErrorKind::CellAlias,
-    SchemaErrorKind::DuplicateKey,
-    SchemaErrorKind::LimitExceeded,
-];
-
-const _: fn(SchemaErrorKind) = |kind| match kind {
-    SchemaErrorKind::Syntax(_)
-    | SchemaErrorKind::Unreadable
-    | SchemaErrorKind::Untrusted
-    | SchemaErrorKind::TooMany
-    | SchemaErrorKind::UnknownKey
-    | SchemaErrorKind::UnknownTable
-    | SchemaErrorKind::Retired { .. }
-    | SchemaErrorKind::ExpectedTable
-    | SchemaErrorKind::ExpectedValue
-    | SchemaErrorKind::WrongType
-    | SchemaErrorKind::OutOfRange
-    | SchemaErrorKind::UnsupportedEnum
-    | SchemaErrorKind::InvalidAddress
-    | SchemaErrorKind::InvalidPort
-    | SchemaErrorKind::InvalidInterface
-    | SchemaErrorKind::SysnameRulesPending
-    | SchemaErrorKind::DuplicateElement
-    | SchemaErrorKind::InvalidCell { .. }
-    | SchemaErrorKind::CellAlias
-    | SchemaErrorKind::DuplicateKey
-    | SchemaErrorKind::LimitExceeded => (),
-};
+crate::variants! {
+    SCHEMA_ERROR_KINDS: SchemaErrorKind {
+        Syntax @ (SyntaxReason::InvalidUtf8) => (_),
+        Unreadable,
+        Untrusted,
+        TooMany,
+        UnknownKey,
+        UnknownTable,
+        Retired @ { replacement: "home_cell" } => { .. },
+        ExpectedTable,
+        ExpectedValue,
+        WrongType,
+        OutOfRange,
+        UnsupportedEnum,
+        InvalidAddress,
+        InvalidPort,
+        InvalidInterface,
+        SysnameRulesPending,
+        DuplicateElement,
+        InvalidCell @ { reason: CellReason::Empty, offset: 0 } => { .. },
+        CellAlias,
+        DuplicateKey,
+        LimitExceeded,
+    }
+}
 
 fn syntax_reason_error(reason: SyntaxReason) -> SchemaError {
     let owned: Vec<u8>;

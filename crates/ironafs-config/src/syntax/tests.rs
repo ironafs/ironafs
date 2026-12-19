@@ -1081,6 +1081,7 @@ const ERROR_POSITION: Position = Position { line: 2, column: 3 };
 const FIRST_DEFINITION: Position = Position { line: 1, column: 1 };
 
 // Generate the representative list and its exhaustiveness check together.
+#[macro_export]
 macro_rules! variants {
     ($all:ident: $kind:ident { $($variant:ident $(@ $value:tt => $pattern:tt)?,)* }) => {
         const $all: &[$kind] = &[$($kind::$variant $($value)?),*];
