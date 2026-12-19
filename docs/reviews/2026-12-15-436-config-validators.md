@@ -3,7 +3,7 @@
 
 # Per-source configuration validators
 
-Class S review of #436 on `9244f59f..648aceef`, the implementation
+Class S review of #436 on `9244f59f..4742597c`, the implementation
 candidate for PR #440. The [configuration schema](../specs/config-schema.md)
 and [syntax specification](../specs/config-syntax.md) govern the change.
 The [amendment review](2026-12-15-m2a-93-schema-amendment.md) records the
@@ -53,14 +53,20 @@ B8's provisional rule. [Schema specification](../specs/config-schema.md#59-diagn
 ## Authorship and review seats
 
 `codex:gpt-6.3-astra` wrote design-b v4. `codex:gpt-6.2-sol`
-wrote the brief and implementation through the Codex CLI at high
-effort, as well as the temporary probe patches and this record.
-OpenAI is the sole author family. The controller,
-`claude-code:claude-opus-5-5`, applied the probe patches and
-contributed no retained tracked text. The seats were reserved before
-dispatch. ADR 0004 N27 required the second code family because the
-per-cell protocol identifier affects wire selection and cache identity.
-The consistency writer and verifier held separate non-author seats.
+wrote the brief, the implementation and code fix round 1 (`4742597c`)
+through the Codex CLI at high effort, as well as the temporary probe
+patches and the initial review record (`bdc98f97`). OpenAI is the sole
+author family of the change. `gemini:gemini-4-neon-high` wrote this
+record update; drafting a review record alone does not count as writing
+the change, so the Gemini security and consistency seats stand
+([workflow §2](../workflow.md#seats-by-class)). The controller,
+`claude-code:claude-opus-5-5`, applied the probe patches and the
+mechanical verdict-list and cut-table replacements, and corrected the
+J1–J4 origin labels and added the approval date. It contributed no
+other retained tracked text. The seats were reserved before dispatch.
+ADR 0004 N27 required the second code family because the per-cell
+protocol identifier affects wire selection and cache identity. The
+consistency writer and verifier held separate non-author seats.
 
 | Round 1 seat and served model | Effort | Scope | Verdict | Quota headroom |
 |---|---|---|---|---|
@@ -83,6 +89,58 @@ same-table candidates first and select the closest three overall, using
 test execution, allocation audit and registry evidence below address the
 three execution and evidence questions. The round required no code fixes.
 [Schema §5.8 and §5.9](../specs/config-schema.md#58-interfaces-for-parts-c-to-f) · [Amendment review](2026-12-15-m2a-93-schema-amendment.md)
+
+### First whole-change read and code fix round 1
+
+Commit `bdc98f97` added the initial review record on top of `648aceef`
+with no change to code, tests, seeds or registry rows. The first step 8
+whole-change read (`deepseek:deepseek-flash`, read-only offline session)
+pinned base `9244f59f`, head `bdc98f97`
+(`bdc98f9772e657c3a9a76dc71a4a73f71619caf7`) and candidate squash tree
+`002aacbf290f7299392b216ba27b17ab6324f6ab`. It read all 21 non-seed
+changed files and structurally checked the four seed files, returning
+**PASS** with two minor findings (`F1` and `F2`). Because code fix
+round 1 changed the implementation at `4742597c` after that read, the
+`bdc98f97` read is superseded for workflow §3 step 8 and a fresh
+whole-change read is required at the final head. [Workflow](../workflow.md)
+
+| Finding | Origin and kind | Disposition and acceptance evidence |
+|---|---|---|
+| F1, minor. `known_table` (`crates/ironafs-config/src/schema/catalogue.rs:302–305` before fix) and `known_child_table` (`:324–334` before fix) did not exclude retired rows (`row.replacement.is_none()`), unlike `known_row`/`requirable`, suggestion ranking and the header value check. Latent under the landed 29-row catalogue because no row currently carries a replacement (`crates/ironafs-config/src/schema/tests.rs:233`). | `origin: pre-existing`, `kind: contract` | Fixed in code fix round 1 (`4742597c`). Added `row.replacement.is_none()` beside `row.allows(layer)` in `crates/ironafs-config/src/schema/catalogue.rs:302–306,325–336` while leaving `find_entry` unfiltered for retired assignments. Added `retired_rows_do_not_keep_tables_known` at `crates/ironafs-config/src/schema/tests.rs:407–475`. Verified **PASS** (**FIXED**, no regression) by `deepseek:deepseek-flash`. [Schema §4](../specs/config-schema.md#4-terms) · [Schema §5.7](../specs/config-schema.md#57-versions-of-the-schema) |
+| F2, minor. The record's "Whole-change read" section still read "Pending: added before merge." | `origin: pre-existing`, `kind: other` | Open pending the fresh whole-change read after this update; that read completes the section at the final head. |
+
+**Code fix round 1 (`4742597c`).** Before either production edit, the
+exact-filter nextest run for
+`schema::tests::retired_rows_do_not_keep_tables_known` compiled and
+exited 100 at `crates/ironafs-config/src/schema/tests.rs:441`, observing
+`(None, Some(ExpectedTable), None)` instead of
+`(Some(UnknownTable), Some(UnknownKey), Some(UnknownTable))` on the
+retired-only table catalogue (`&rows[..2]`, with live `home_cell` and
+retired `old.key`). After adding `row.replacement.is_none()` to both
+predicates, the test verified the three newly fixed cases (local `[old]`
+refused as `UnknownTable`, local `old = 1` refused as `UnknownKey`,
+policy `[old]` accepted with one ignored `UnknownTable` at `["old"]`)
+and the live-sibling controls (`&rows` with `old.live`: local `old = 1`
+refused as `ExpectedTable`, local `[old]\nkey = 1` refused as
+`Retired { replacement: "old.live" }`, and policy `[old]\nkey = 1`
+accepted with one ignored `Retired` at `["old", "key"]`). The green
+package nextest run passed all 143 configuration tests (exit 0). The
+implementer's reuse check against `bdc98f97` reported two changed
+definitions, one added test, zero strong matches and three production
+callers (`Walk::header` at `crates/ironafs-config/src/schema/reader.rs:373`,
+`Walk::entry` at `:497` and `Walk::unknown_entry` at `:540`), all
+behaving as expected under the regression test and package suite.
+
+**Verification of F1.** `deepseek:deepseek-flash` returned **PASS**:
+F1 is **FIXED**, all three newly fixed cases in
+`retired_rows_do_not_keep_tables_known` fail without the fix, and none
+of the three production callers regresses. Residual note: under a
+retired-only table in policy, an assignment matching its retired row
+(`[old]\nkey = 1`) would record both `UnknownTable` for the header and
+`Retired` for the key because `Walk::entry` consults `find_entry` before
+the table-known check (`crates/ironafs-config/src/schema/reader.rs:495–516`).
+That edge is not observable under the current 29 live rows and is not
+covered by the added test.
 
 ## Acceptance evidence, criteria 2–7
 
@@ -200,10 +258,13 @@ evidence remains pending under #75.
 | `cargo --locked xtask check-fuzz-manifest`, `cargo --locked xtask fuzz --self-test` | 0 each | After staging and #435, the checker reconciled 11 targets and 69 seeds. Replay self-test passed clean controls and caught its planted failures. |
 | `cargo xtask reuse-report --worktree HEAD`, `cargo xtask reuse-report --worktree 2f0db251` | 0 each | Matching author inventories. The implementation-time `--require 2f0db251 HEAD` exited 0 on an empty committed range and supplied no verdict coverage. The pinned independent pass below covers the full change. |
 | `cargo --locked xtask check` | 0 | Controller run after a full clean on macOS Arm64 at `648aceef`. 2,316 tests passed and one pre-existing fixture was skipped. Advisory, ban, licence and source checks passed. |
+| Fix round 1 red nextest run (`retired_rows_do_not_keep_tables_known`) | 100 | Exact-filter package run before the production edits failed at `crates/ironafs-config/src/schema/tests.rs:441` on the three newly fixed cases. |
+| Fix round 1 package checks (`cargo nextest run -p ironafs-config`, `cargo clippy --all-targets -p ironafs-config`, `cargo fmt -p ironafs-config`, `cargo fmt --all --check`, `cargo xtask check-pure`, `git diff --check`) | 0 each | Reported at `4742597c`: 143 of 143 configuration tests passed (0 skipped), zero Clippy warnings, clean formatting and whitespace, and all 96 core/alloc-only pure-crate matrix combinations passed. |
+| Fix round 1 reuse reports (`cargo xtask reuse-report --worktree HEAD`, `cargo xtask reuse-report --worktree 9244f59f`) | 0 each | Against `bdc98f97`: two changed definitions, one added test, zero strong matches and three caller rows (floor 40, cap 5). Against `9244f59f`: 212 added and four changed definitions, plus seven manual paths. |
 
 ## Consistency pass
 
-Commit: 648aceef33e3aec212a2a04b242e7994bcc1a92d
+Commit: 4742597cf12f5b3890d42179a11ba27ffc4e8412
 
 - [new] crates/ironafs-config/src/schema.rs:30 - SourceName	struct	765..830 | No ranked candidate; the Arc<[u8]> source-label newtype is new with this change.
 - [departure] crates/ironafs-config/src/schema.rs:35 impl(SourceName) new	fn	912..992 | One-line constructors are per-type (Reader/Registration/BorrowedBytes::new, envelope.rs:444, wait.rs:277, borrowed.rs:41); this one wraps its own shared label.
@@ -282,17 +343,17 @@ Commit: 648aceef33e3aec212a2a04b242e7994bcc1a92d
 - [new] crates/ironafs-config/src/schema/catalogue.rs:84 impl(Row) requirable	fn	2003..2103 | vs zero_write/required/is_direct/was_cut/truncated (inventory.rs:109, catalogue.rs:334, event.rs:331, field.rs:206, fit.rs:44), which test other states: this one tests policy-requirement eligibility.
 - [new] crates/ironafs-config/src/schema/catalogue.rs:92 - row	fn	2184..2379 | vs the TSV row parsers of the registry (crates/xtask/src/fuzz/registry.rs:287) and Rows::row (crates/xtask/src/reuse_report/require/rows.rs:42), and the os test fixture builder (crates/xtask/src/os/tests.rs:26), which builds an xtask Row from arguments: this const fn assembles a catalogue Row from its fields.
 - [new] crates/ironafs-config/src/schema/catalogue.rs:102 - ROWS	static	2381..6268 | No ranked candidate; the 29-row catalogue is the new shared data of both validators and the metadata queries.
-- [new] crates/ironafs-config/src/schema/catalogue.rs:255 - known_row	fn	6270..6403 | vs presence_bit (catalogue.rs:337, 42), which turns a row index into a bit: this one finds a requirable row by exact path.
+- [new] crates/ironafs-config/src/schema/catalogue.rs:255 - known_row	fn	6270..6403 | vs presence_bit (crates/ironafs-config/src/schema/catalogue.rs:339, 42), which turns a row index into a bit: this one finds a requirable row by exact path.
 - [new] crates/ironafs-config/src/schema/catalogue.rs:261 - is_known	fn	6470..6557 | vs is_word/is_hook/is_timestamp/is_triple/is_cfg (trace.rs:295, archive.rs:567, definition.rs:919, os/gate.rs:77, census.rs:1155), character-set or tag checks: this one queries the catalogue.
 - [new] crates/ironafs-config/src/schema/catalogue.rs:267 - is_restart	fn	6612..6722 | vs is_known (catalogue.rs:261), abi's unsigned (abi.rs:867) and the options boolean (wipe/options.rs:141): none returns per-path restart metadata.
 - [new] crates/ironafs-config/src/schema/catalogue.rs:273 - default_value	fn	6782..6989 | No ranked candidate; the built-in default of a known setting is a new metadata query.
-- [departure] crates/ironafs-config/src/schema/catalogue.rs:281 - table_prefix	fn	7065..7368 | Differs from table_exact (catalogue.rs:307), which adds the segment-count equality: prefix-only matching is necessary for wildcard patterns in known_table and known_child_table.
+- [departure] crates/ironafs-config/src/schema/catalogue.rs:281 - table_prefix	fn	7065..7368 | Differs from table_exact (crates/ironafs-config/src/schema/catalogue.rs:308, 100), which adds the segment-count equality: prefix-only matching is necessary for wildcard patterns in known_table and known_child_table.
 - [new] crates/ironafs-config/src/schema/catalogue.rs:290 - find_entry	fn	7370..7659 | vs scenario::find (scenario.rs:127) and VlDb::entry (model/vl.rs:57), which match one stored name: this one matches table-and-key over layer-allowed rows.
-- [new] crates/ironafs-config/src/schema/catalogue.rs:302 - known_table	fn	7661..7842 | vs known_child_table (catalogue.rs:324, 62), which tests a child segment: this one tests the whole concrete path as a table.
-- [reuses] crates/ironafs-config/src/schema/catalogue.rs:307 - table_exact	fn	7844..8059 | Calls table_prefix (crates/ironafs-config/src/schema/catalogue.rs:281) once the pattern's nonempty segment count equals the path length.
-- [new] crates/ironafs-config/src/schema/catalogue.rs:316 - security_path	fn	8061..8331 | No ranked candidate; mapping a reserved key and cell scoping to its schema path is new guidance for render_cell_refusal.
-- [new] crates/ironafs-config/src/schema/catalogue.rs:324 - known_child_table	fn	8333..8772 | vs known_table (catalogue.rs:302, 62), which tests the whole path: this one tests the next segment under a parent.
-- [new] crates/ironafs-config/src/schema/catalogue.rs:337 - presence_bit	fn	8845..9053 | vs known_row (catalogue.rs:255, 42), which finds the row by path: this one shifts its index into the presence bitset.
+- [new] crates/ironafs-config/src/schema/catalogue.rs:302 - known_table	fn	7661..7878 | vs known_child_table (crates/ironafs-config/src/schema/catalogue.rs:325, 72), which tests the next segment under a parent: this one tests the whole concrete path as a table, and the fix adds replacement.is_none() beside allows so a replaced row no longer keeps its table known (envelope rows stay known in policy, unlike requirable's Layer::Local).
+- [reuses] crates/ironafs-config/src/schema/catalogue.rs:308 - table_exact	fn	7880..8095 | Calls table_prefix (crates/ironafs-config/src/schema/catalogue.rs:281) once the pattern's nonempty segment count equals the path length.
+- [new] crates/ironafs-config/src/schema/catalogue.rs:317 - security_path	fn	8097..8367 | No ranked candidate; mapping a reserved key and cell scoping to its schema path is new guidance for render_cell_refusal.
+- [new] crates/ironafs-config/src/schema/catalogue.rs:325 - known_child_table	fn	8369..8849 | vs known_table (crates/ironafs-config/src/schema/catalogue.rs:302, 72), which tests the whole path as a table: this one tests whether the next segment under a parent names a child table, and the fix adds replacement.is_none() beside allows so replaced rows no longer name children.
+- [new] crates/ironafs-config/src/schema/catalogue.rs:339 - presence_bit	fn	8922..9130 | vs known_row (catalogue.rs:255, 42), which finds the row by path: this one shifts its index into the presence bitset.
 - [new] crates/ironafs-config/src/schema/catalogue/suggestion.rs:12 - DISTANCE_MAX	const	296..324 | vs MS_NOSUID/ENOENT/SOCK_DGRAM/GET (linux_mount/abi.rs:11, kernel.rs:27, udp6/abi.rs:75, scenario.rs:256), other protocols' values: 2 bounds a spelling distance.
 - [new] crates/ironafs-config/src/schema/catalogue/suggestion.rs:13 - SUGGESTIONS_MAX	const	325..358 | vs FACILITY_DAEMON/GETATTR/SO_TYPE/PR_GET_DUMPABLE/ESRCH (syslog.rs:38, fuse.rs:18, abi.rs:58, abi.rs:34, kernel.rs:216), other domains' constants: 3 bounds the suggested paths.
 - [new] crates/ironafs-config/src/schema/catalogue/suggestion.rs:15 - suggestions	fn	360..2322 | vs SchemaError::suggestions (diagnostic.rs:208, 40), an accessor of stored suggestions: this one ranks eligible live candidates by distance then catalogue order.
@@ -354,9 +415,10 @@ Commit: 648aceef33e3aec212a2a04b242e7994bcc1a92d
 - [new] crates/ironafs-config/src/schema/tests.rs:225 - catalogue_rows_match_contract	fn	5291..6547 | vs Node::scalar (yaml.rs:43, 40), a yaml projection: this test asserts the whole catalogue against the contract rows.
 - [new] crates/ironafs-config/src/schema/tests.rs:265 - source_names_share_storage	fn	6549..7482 | vs refused_str (syntax/tests.rs:28, 45), which returns a refusal triple, and the presence test (tests/it/schema.rs:101, 40): this one asserts every site shares the source allocation.
 - [new] crates/ironafs-config/src/schema/tests.rs:292 - envelope_is_raw_in_policy_and_unknown_locally	fn	7484..10450 | vs the policy twins failed_policy_hides_envelope/policy_unknowns (tests/it/schema.rs:793,821) and the retirement test (tests.rs:381, 45): this one holds raw syntax values in policy and refuses the table locally.
-- [new] crates/ironafs-config/src/schema/tests.rs:381 - retirement_retains_replacement_and_report_kind	fn	10452..11406 | vs the presence/outcome tests (tests/it/schema.rs:101,336) and the envelope test (tests.rs:292, 45): none exercises a replaced row's replacement and Retired evidence.
-- [new] crates/ironafs-config/src/schema/tests.rs:408 - local_typo_suggestions_are_ordered	fn	11408..12788 | vs refused_str (syntax/tests.rs:28, 45) and the envelope/retirement tests (tests.rs:292,381, 40): none ranks suggestions; this one asserts distance-then-catalogue order and the key-length bound.
-- [new] crates/ironafs-config/src/schema/tests.rs:452 - diagnostics_project_sentinel_causes_at_construction	fn	12790..14743 | vs the integration redaction test (tests/it/schema.rs:871, 46) and refused_str (45): this unit test pins syntax_error's and cell_kind's projections on differing sentinel causes.
+- [new] crates/ironafs-config/src/schema/tests.rs:381 - retirement_retains_replacement_and_report_kind	fn	10452..11406 | vs the presence/outcome tests (crates/ironafs-config/tests/it/schema.rs:101, 47 and 336, 46), envelope (crates/ironafs-config/src/schema/tests.rs:292, 45), local_typo (tests.rs:478, 40) and retired_rows_do_not_keep_tables_known (tests.rs:408, 40), which covers table-scoped retirement and table-knownness: this one pins a top-level retired key's replacement prose, empty settings, !has_value and sentinel redaction.
+- [new] crates/ironafs-config/src/schema/tests.rs:408 - retired_rows_do_not_keep_tables_known	fn	11408..13648 | vs adr_rows_keep_leading_zeroes_and_literal_id_text (crates/xtask/src/os/inventory/tests.rs:1543, 50), which checks ADR row text, envelope_is_raw_in_policy_and_unknown_locally (crates/ironafs-config/src/schema/tests.rs:292, 40), which tests policy envelope handling and UnknownTable locally without retired rows, retirement_retains_replacement_and_report_kind (tests.rs:381, 40), which covers a top-level retired key without testing table-knownness, local_typo (tests.rs:478, 40) and source_walk (crates/ironafs-config/tests/it/schema.rs:57, 40): this test drives retired_only_table (&rows[..2], the [old] table's only row retired) through both entry points, asserting UnknownTable/UnknownKey locally and one UnknownTable ignored entry in policy, then adds live sibling old.live (&rows) to assert ExpectedTable for `old = 1` locally plus Retired for `key = 1` locally and in policy.
+- [new] crates/ironafs-config/src/schema/tests.rs:478 - local_typo_suggestions_are_ordered	fn	13650..15030 | vs refused_str (crates/ironafs-config/src/syntax/tests.rs:28, 45) and the envelope/retirement/retired-rows tests (crates/ironafs-config/src/schema/tests.rs:292,381,408, all 40): none ranks suggestions; this one asserts distance-then-catalogue order and the key-length bound.
+- [new] crates/ironafs-config/src/schema/tests.rs:522 - diagnostics_project_sentinel_causes_at_construction	fn	15032..16985 | vs the integration redaction test (tests/it/schema.rs:871, 46) and refused_str (45): this unit test pins syntax_error's and cell_kind's projections on differing sentinel causes.
 - [new] crates/ironafs-config/src/schema/value.rs:14 - ValueFailure	struct	521..670 | No ranked candidate; the positioned value failure with a related position is new.
 - [new] crates/ironafs-config/src/schema/value.rs:20 - string	fn	672..835 | vs the test builder string (syntax/tests.rs:67, 56), Source::string (source.rs:548), the xdr size helper and json/metadata string (json.rs:285, metadata.rs:487): this one extracts a Scalar::String slice.
 - [new] crates/ironafs-config/src/schema/value.rs:28 - boolean	fn	837..1036 | vs the test builder boolean (syntax/tests.rs:75, 91) and the options boolean (wipe/options.rs:141): this one extracts a Value's bool or refuses WrongType.
@@ -375,12 +437,12 @@ Commit: 648aceef33e3aec212a2a04b242e7994bcc1a92d
 - [new] crates/ironafs-config/tests/it/schema.rs:16 - local	fn	526..773 | vs the invariants' local (schema_invariants.rs:26, 69), which places the input as a drop-in: this one validates the input as the single main file.
 - [new] crates/ironafs-config/tests/it/schema.rs:25 - policy	fn	775..877 | No ranked candidate; the wrapper names the policy entry point used by the tests below.
 - [new] crates/ironafs-config/tests/it/schema.rs:30 - source_syntax_precedes_schema	fn	879..1814 | vs source_walk (schema.rs:57, 48) and the policy cap-seed replay (seed_replay.rs:156, 48): this one asserts both readers suppress evidence after a syntax failure, plus the file-cap boundary.
-- [new] crates/ironafs-config/tests/it/schema.rs:57 - source_walk_respects_definition_order	fn	1816..3163 | vs source_syntax (schema.rs:30, 48), the envelope/retirement tests (src/schema/tests.rs:292,381) and configured_cells (schema.rs:206, 40): this one exercises merged table/entry order and prefix suppression.
+- [new] crates/ironafs-config/tests/it/schema.rs:57 - source_walk_respects_definition_order	fn	1816..3163 | vs source_syntax (crates/ironafs-config/tests/it/schema.rs:30, 48), the envelope/retirement/retired-rows tests (crates/ironafs-config/src/schema/tests.rs:292,381,408, all 40) and configured_cells (tests/it/schema.rs:206, 40): this one exercises merged table/entry order and prefix suppression.
 - [new] crates/ironafs-config/tests/it/schema.rs:101 - presence_is_explicit_and_existential	fn	3165..4420 | vs the retirement test (src/schema/tests.rs:381, 47), local_outcomes (schema.rs:336, 47) and the storage test (src/schema/tests.rs:265, 40): this one queries has_value across files.
 - [new] crates/ironafs-config/tests/it/schema.rs:137 - validation_never_inserts_defaults	fn	4422..4948 | vs retirement_retains_replacement_and_report_kind (src/schema/tests.rs:381) and tests/it/schema.rs:101,206,336,436 (all 40): this one pins that defaults never become settings.
 - [new] crates/ironafs-config/tests/it/schema.rs:152 - sysname_is_known_without_a_witness	fn	4950..5413 | No ranked candidate; this one pins sysname's catalogue metadata and that presence needs an explicit witness.
 - [new] crates/ironafs-config/tests/it/schema.rs:166 - sysname_refuses_explicit_values_pending_rules	fn	5415..6863 | vs tests/it/schema.rs:30,336,518,586,821 (all 40): this one exercises sysname's pending-rules refusal and prose stability across both layers.
-- [new] crates/ironafs-config/tests/it/schema.rs:206 - configured_cells_use_one_constructor	fn	6865..8768 | vs src/schema/tests.rs:292,381 and schema.rs:57,137,259 (all 40): this one drives both entry points through CellName::new with boundary names and alias spellings.
+- [new] crates/ironafs-config/tests/it/schema.rs:206 - configured_cells_use_one_constructor	fn	6865..8768 | vs the envelope/retirement/retired-rows tests (crates/ironafs-config/src/schema/tests.rs:292,381,408) and source_walk/validation_never (crates/ironafs-config/tests/it/schema.rs:57,137, all 40): this one drives both entry points through CellName::new with boundary names and alias spellings.
 - [new] crates/ironafs-config/tests/it/schema.rs:259 - local_duplicate_names_both_origins	fn	8770..11387 | vs the local helper (schema.rs:16, 53), assert_local_model (schema.rs:1061, 50) and the layer test (schema.rs:810, 48): this one exercises cross-file duplicates with both origins.
 - [new] crates/ironafs-config/tests/it/schema.rs:336 - local_outcomes_are_bounded_and_atomic	fn	11389..14619 | vs assert_local_model (schema.rs:1061, 48), the outcomes helper (src/schema/tests.rs:27, 47) and the neighbouring tests: this one exercises the drop-in cap, directory failures and rule retention.
 - [new] crates/ironafs-config/tests/it/schema.rs:433 - SCOPED	const	14621..14694 | No ranked candidate; the two-cell fixture is shared by the twin min_class tests instead of written twice.
@@ -396,7 +458,7 @@ Commit: 648aceef33e3aec212a2a04b242e7994bcc1a92d
 - [new] crates/ironafs-config/tests/it/schema.rs:793 - failed_policy_hides_envelope	fn	26763..27363 | vs the unit envelope test (src/schema/tests.rs:292, 53) and exposes (schema.rs:518, 53): this one isolates the envelope on a refused source.
 - [new] crates/ironafs-config/tests/it/schema.rs:810 - local_layer_cannot_be_forged	fn	27365..27747 | vs the duplicate/replay/outcome tests (schema.rs:259, seed_replay.rs:140, schema.rs:336, 48/48/47): this one pairs the compile-fail doctests with a value round-trip.
 - [new] crates/ironafs-config/tests/it/schema.rs:821 - policy_unknowns_are_bounded_and_value_free	fn	27749..29842 | vs the unit envelope test (src/schema/tests.rs:292, 50), exposes (schema.rs:518, 50) and hides_envelope (schema.rs:793, 47): this one pins the 64/4096 bounds and path escaping.
-- [new] crates/ironafs-config/tests/it/schema.rs:871 - diagnostics_retain_sites_and_redact_data	fn	29844..33097 | vs the unit projection test (src/schema/tests.rs:452, 46) and the source tests (all 40): this one asserts site retention and redaction at the public boundary.
+- [new] crates/ironafs-config/tests/it/schema.rs:871 - diagnostics_retain_sites_and_redact_data	fn	29844..33097 | vs the unit projection test diagnostics_project_sentinel_causes_at_construction (crates/ironafs-config/src/schema/tests.rs:522, 46) and the source_syntax/source_walk/duplicate/address tests (crates/ironafs-config/tests/it/schema.rs:30,57,259,586, all 40): this one asserts site retention and redaction at the public boundary.
 - [new] crates/ironafs-config/tests/it/schema.rs:950 - Model	struct	33099..33219 | vs the syntax Model (tests/it/syntax.rs:104) and the limit Model (events/tests/it/limit.rs:49), which model documents or rates: this one models a local configuration.
 - [new] crates/ironafs-config/tests/it/schema.rs:956 - model	fn	33221..33684 | vs the syntax document generator (tests/it/syntax.rs:178, 55) and Reader::model (operand.rs:856, 40): this one draws the bounded local-config model.
 - [new] crates/ironafs-config/tests/it/schema.rs:972 - valid_local_model_preserves_assignments	fn	33686..33888 | No ranked candidate; this property test runs the shared drawn model through validate_local.
@@ -423,28 +485,41 @@ Commit: 648aceef33e3aec212a2a04b242e7994bcc1a92d
 
 ### Coverage, pins and manual comparisons
 
-Writer `glm:glm-5.3` at high effort in research mode took 61 turns
-plus resumed parts 2 and 3. Verifier `gemini:gemini-4-neon-high` at high
-effort performed three independently dispatched checks. Both seats were
-pinned to the code and full candidate report for `9244f59f..648aceef`
-at the commit above. The writer's first submission covered 215 identities
-with 191 new, 21 departures and three reuses, and reported zero findings.
-The final count is 190 new, 20 departures, three reuses and two extensions.
+On the initial `9244f59f..648aceef` pin, writer `glm:glm-5.3` at high
+effort in research mode took 61 turns plus resumed parts 2 and 3, and
+verifier `gemini:gemini-4-neon-high` at high effort performed three
+independently dispatched checks. That initial submission covered 215
+identities (211 added, four changed) with 191 new, 21 departures and
+three reuses and zero findings, converging at round 3 to 190 new, 20
+departures, three reuses and two extensions. After code fix round 1
+(`4742597c`), both seats ran on the new `9244f59f..4742597c` pin above:
+`glm:glm-5.3` wrote the three new or updated lines (`known_table`,
+`known_child_table` and `retired_rows_do_not_keep_tables_known`), five
+moved definitions (`table_exact`, `security_path`, `presence_bit`,
+`local_typo_suggestions_are_ordered` and
+`diagnostics_project_sentinel_causes_at_construction`) kept their
+previous reasons with updated spans, and `glm:glm-5.3` rewrote nine
+lines in fix round 3; `gemini:gemini-4-neon-high` ran verification
+rounds 4 and 5 on `4742597c`. The final count across the 216
+identities is 191 new, 20 departures, three reuses and two extensions.
 Both consistency seats are uncalibrated on IronAFS for this work.
 Quota headroom was not reported for any round.
 
-`cargo xtask reuse-report 9244f59f..648aceef` printed 211 added
-and four changed identities, seven manual paths and no removed rows.
-The report floor was 40 and its cap was five ranked candidates per
-identity. There were 21 rows with a top score of 100 or more. The writer
-compared ranked candidates to their implementations and checked
-neighbours and other plausible equivalents for rows with weak or
+`cargo xtask reuse-report 9244f59f..4742597c` printed 212 added
+and four changed identities (216 rows), seven manual paths and no
+removed rows. The report floor was 40 and its cap was five ranked
+candidates per identity. There were 21 rows with a top score of 100 or
+more. The writer compared ranked candidates to their implementations and
+checked neighbours and other plausible equivalents for rows with weak or
 absent hits. The verifier read the pinned diff, code and candidate
-blocks for all 215 reasons, including rows without hits, and checked
-the manual paths. The author also inspected the worktree report's
-34 strong comparisons and 269 candidate caller rows. The four syntax
-callers still use the same bare predicate. Syntax diagnostics retain
-the same expected-token prose, and the previous seed replays and
+blocks for all 215 initial reasons, including rows without hits, checked
+the manual paths, and checked the regenerated report and changed and
+affected rows at `4742597c`. The author also inspected the initial
+worktree report's 34 strong comparisons and 269 candidate caller rows,
+plus fix round 1's zero strong matches and three production caller rows
+(`Walk::header`, `Walk::entry` and `Walk::unknown_entry`). The four
+syntax callers still use the same bare predicate. Syntax diagnostics
+retain the same expected-token prose, and the previous seed replays and
 property generator retain their original cases.
 
 Nonzero cut counts follow. The identifiers are relative to
@@ -457,12 +532,12 @@ Nonzero cut counts follow. The identifiers are relative to
 | `src/schema/catalogue/suggestion.rs` | 12 (1), 13 (2) |
 | `src/schema/diagnostic.rs` | 160 (6), 190 (3), 196 (13), 202 (9), 214 (110), 233 (109), 239 (109) |
 | `src/schema/reader.rs` | 120 (62), 139 (11), 237 (4), 286 (1), 488 (6), 566 (4) |
-| `src/schema/tests.rs` | 20 (36), 292 (11), 381 (8) |
+| `src/schema/tests.rs` | 20 (36), 292 (12), 381 (9), 408 (10) |
 | `src/schema/value.rs` | 36 (1), 177 (24) |
-| `src/syntax/error.rs` | 309 (18) |
-| `tests/it/schema.rs` | 16 (2), 30 (7), 57 (7), 166 (2), 206 (8), 259 (13), 336 (13), 481 (7), 518 (7), 549 (3), 586 (15), 720 (3), 752 (1), 810 (4), 821 (4), 871 (4), 996 (24) |
+| `src/syntax/error.rs` | 309 (18), 324 (109) |
+| `tests/it/schema.rs` | 16 (2), 30 (7), 57 (8), 166 (2), 206 (9), 259 (14), 336 (14), 481 (8), 518 (7), 549 (3), 586 (16), 720 (3), 752 (1), 810 (5), 821 (4), 871 (4), 996 (24) |
 | `tests/it/schema_invariants.rs` | 19 (36), 26 (1), 40 (1), 46 (6) |
-| `tests/it/seed_replay.rs` | 140 (8), 156 (3) |
+| `tests/it/seed_replay.rs` | 140 (9), 156 (3) |
 
 The manual comparisons covered all seven paths.
 
@@ -492,7 +567,9 @@ The manual comparisons covered all seven paths.
 |---|---|---:|---:|---|
 | 1 | FAIL | 4 | 4 | F1–F8 sent to fix round 1 |
 | 2 | FAIL | 4 | 5 | G1–G9 and the original F1–F8 sent to fix round 2 |
-| 3 | PASS | 0 | 0 | All 17 entries verified fixed. Zero open findings |
+| 3 | PASS | 0 | 0 | All 17 entries verified fixed at `648aceef`. Zero open findings |
+| 4 | FAIL | 2 | 2 | J1–J4 at `4742597c` sent to owner-approved fix round 3 |
+| 5 | PASS | 0 | 0 | All nine updated lines verified at `4742597c`. Zero open findings |
 
 Each verifier verdict is uncalibrated on IronAFS. All findings concern
 the consistency record. Verification found no concealed
@@ -529,8 +606,37 @@ For fix round 2 the controller gave the writer both rounds' findings
 and each affected row's candidate block. The writer corrected 21 rows
 and the manual notes, and the controller corrected the Cargo table
 references. Round 3 verified F1–F8 and G1–G9 against the full final set
-at the same pin. It accepted the labels, comparison sites and reasons
-with zero findings. The change converged after two record-only fix rounds.
+at `648aceef`. It accepted the labels, comparison sites and reasons
+with zero findings.
+
+After code fix round 1 landed at `4742597c`, `glm:glm-5.3` wrote the
+three new or updated lines (`known_table`, `known_child_table` and
+`retired_rows_do_not_keep_tables_known`) and the five moved definitions
+kept their previous reasons with updated spans. Verification round 4
+(`gemini:gemini-4-neon-high`) returned **FAIL** with two major and two
+minor findings (`J1`–`J4`), all in reason text. No label hid a copy and
+no copy was missed.
+
+| Finding | Origin and kind | Disposition and acceptance evidence |
+|---|---|---|
+| J1, major. `retired_rows_do_not_keep_tables_known` reason misdescribed `envelope_is_raw_in_policy_and_unknown_locally` as covering a retired key's replacement and report kind, and misstated which catalogue produced `ExpectedTable` and `Retired` versus `UnknownKey`. | `origin: introduced by code fix round 1`, `kind: consistency between parts` | Fixed in fix round 3 (verdict line 151). Separates `envelope_is_raw_in_policy_and_unknown_locally` (policy envelope handling and local `UnknownTable` without retired rows) from `retirement_retains_replacement_and_report_kind` (top-level retired key), and states that `retired_only_table` (`&rows[..2]`) asserts `UnknownTable`/`UnknownKey` locally and one ignored `UnknownTable` in policy while `&rows` (with live sibling `old.live`) asserts `ExpectedTable` for `old = 1` locally plus `Retired` for `key = 1` locally and in policy. |
+| J2, major. `known_table` reason called the retired-row guard "the same `replacement.is_none()` requirable filter", conflating it with `Row::requirable()`. | `origin: introduced by code fix round 1`, `kind: consistency between parts` | Fixed in fix round 3 (verdict line 84). Records `replacement.is_none()` beside `allows` so `[policy]` envelope rows remain known in `Layer::Policy`, unlike `Row::requirable()`'s `Layer::Local` check. |
+| J3, minor. Carried-over reason for moved `local_typo_suggestions_are_ordered` omitted its new fourth score-40 candidate `retired_rows_do_not_keep_tables_known` (`crates/ironafs-config/src/schema/tests.rs:408`). | `origin: introduced by code fix round 1`, `kind: consistency between parts` | Fixed in fix round 3 (verdict line 152). Adds `crates/ironafs-config/src/schema/tests.rs:408` to the cited score-40 candidates while keeping `[new]`. |
+| J4, minor. Six unchanged-identity rows had stale candidate line citations or shifted top-five candidates after code fix round 1 (`known_row`, `table_prefix`, `retirement_retains_replacement_and_report_kind`, `source_walk_respects_definition_order`, `configured_cells_use_one_constructor`, `diagnostics_retain_sites_and_redact_data`). | `origin: introduced by code fix round 1`, `kind: consistency between parts` | Fixed in fix round 3 (verdict lines 78, 82, 150, 172, 177 and 193). Updated `presence_bit` (`339`), `table_exact` (`308`), `diagnostics_project_sentinel_causes_at_construction` (`522`) and the shifted top-five candidates incorporating `tests.rs:408` and `478` against each row's report block. |
+
+On 2026-12-18 the owner approved fix round 3 as a third record-only fix
+round scoped to `J1`–`J4` under workflow §3 step 7. `glm:glm-5.3` rewrote exactly
+those nine verdict lines (`78, 82, 84, 150, 151, 152, 172, 177, 193`)
+against each row's own report block for `9244f59f..4742597c`, and the
+controller applied them mechanically with all identities and labels
+unchanged. Verification round 5 (`gemini:gemini-4-neon-high`) returned
+**PASS** with zero findings, confirming that the final list differs
+from round 4's input only in those nine lines and that all identities
+remain unchanged. Major counts fell from 4 to 0 at `648aceef` and from
+2 to 0 at `4742597c`, with all findings confined to reason text and no
+regressions in round 5. The consistency pass converged after three
+record-only fix rounds (two at `648aceef` and one owner-approved round
+scoped to `J1`–`J4` at `4742597c`), alongside one code fix round.
 
 ## Whole-change read
 
@@ -538,4 +644,4 @@ Pending: added before merge.
 
 ---
 
-Written by codex:gpt-6.2-sol for the maintainer.
+Written by codex:gpt-6.2-sol for the maintainer. Update at 4742597c written by gemini:gemini-4-neon-high for the maintainer.
