@@ -62,15 +62,24 @@ the change, so the Gemini security and consistency seats stand
 ([workflow §2](../workflow.md#seats-by-class)). The controller,
 `claude-code:claude-opus-5-5`, applied the probe patches and the
 mechanical verdict-list and cut-table replacements, and corrected the
-J1–J4 origin labels and added the approval date. It contributed no
+J1–J4 origin labels and added the approval date. It also wrote the
+"Whole-change read" section and the routing note below. It contributed no
 other retained tracked text. The seats were reserved before dispatch.
 ADR 0004 N27 required the second code family because the per-cell
 protocol identifier affects wire selection and cache identity. The
 consistency writer and verifier held separate non-author seats.
 
+**Departure from workflow §2 model routing.** By the owner's routing
+decision of 2026-12-11, not yet in `docs/workflow.md`, Codex
+implementation ran on `gpt-6.2-sol` at high effort instead of
+`gpt-6.3-astra` at `xhigh`, and the first code reviewer ran on
+`glm-5.4` instead of the `glm-5.3` pin. The `glm-5.4` verdict is
+uncalibrated on IronAFS. The wording change to the workflow follows
+separately. [Workflow §2](../workflow.md)
+
 | Round 1 seat and served model | Effort | Scope | Verdict | Quota headroom |
 |---|---|---|---|---|
-| First code reviewer, `glm:glm-5.4` | high | `9244f59f..648aceef`, review mode, tracked-only clone, 62 turns, GATE OK | PASS, one minor | not reported |
+| First code reviewer, `glm:glm-5.4` | high | `9244f59f..648aceef`, review mode, tracked-only clone, 62 turns, GATE OK | PASS, one minor (uncalibrated on IronAFS) | not reported |
 | Second code family, `deepseek:deepseek-flash` | max | Same range, research mode, tracked-only clone, 58 turns, off-peak, GATE OK | PASS, zero code findings and one minor acceptance-evidence finding (uncalibrated on IronAFS) | not reported |
 | Security, `gemini:gemini-4-neon-high` | high | Same range, security review with repository read access at `648aceef`, 32 tool calls, dispatch check echoed | PASS, zero findings (uncalibrated on IronAFS) | not reported |
 
@@ -107,7 +116,7 @@ whole-change read is required at the final head. [Workflow](../workflow.md)
 | Finding | Origin and kind | Disposition and acceptance evidence |
 |---|---|---|
 | F1, minor. `known_table` (`crates/ironafs-config/src/schema/catalogue.rs:302–305` before fix) and `known_child_table` (`:324–334` before fix) did not exclude retired rows (`row.replacement.is_none()`), unlike `known_row`/`requirable`, suggestion ranking and the header value check. Latent under the landed 29-row catalogue because no row currently carries a replacement (`crates/ironafs-config/src/schema/tests.rs:233`). | `origin: pre-existing`, `kind: contract` | Fixed in code fix round 1 (`4742597c`). Added `row.replacement.is_none()` beside `row.allows(layer)` in `crates/ironafs-config/src/schema/catalogue.rs:302–306,325–336` while leaving `find_entry` unfiltered for retired assignments. Added `retired_rows_do_not_keep_tables_known` at `crates/ironafs-config/src/schema/tests.rs:407–475`. Verified **PASS** (**FIXED**, no regression) by `deepseek:deepseek-flash`. [Schema §4](../specs/config-schema.md#4-terms) · [Schema §5.7](../specs/config-schema.md#57-versions-of-the-schema) |
-| F2, minor. The record's "Whole-change read" section still read "Pending: added before merge." | `origin: pre-existing`, `kind: other` | Open pending the fresh whole-change read after this update; that read completes the section at the final head. |
+| F2, minor. The record's "Whole-change read" section still read "Pending: added before merge." | `origin: pre-existing`, `kind: other` | Fixed. The section below records the fresh read's pins, files and verdict. |
 
 **Code fix round 1 (`4742597c`).** Before either production edit, the
 exact-filter nextest run for
@@ -640,8 +649,46 @@ scoped to `J1`–`J4` at `4742597c`), alongside one code fix round.
 
 ## Whole-change read
 
-Pending: added before merge.
+`deepseek:deepseek-flash` at max effort, research mode, in a fresh
+session and a fresh tracked-only clone, off-peak, 101 turns, GATE OK.
+Pins: target base `9244f59f900453c46ae14f67fef09b182f4e6196` (main),
+pull request head `b9c5cfe946346254e8dd05708445371594650a98`, and
+candidate squash tree `fd16432c09f510d77bfa016990168825531168e2`, the
+head's tree. The seat confirmed both with `git rev-parse`. It read the
+full substantive diff from the base, 21 non-seed files, including this
+record, and checked the four seed sizes. It also read the configuration
+schema and syntax specifications in full, and the parts of the workflow,
+testing specification, coding standards, amendment review, syntax
+module, fuzz registry and replay that the change relies on. Verdict:
+**PASS**, no blocker or major, five minor findings. The seat is
+uncalibrated on IronAFS.
+
+| Finding | Origin and kind | Disposition and evidence |
+|---|---|---|
+| W1, minor. This section was still pending. | `origin: pre-existing`, `kind: other` | Fixed here. It also closes F2. |
+| W2, minor. The record did not name the owner's routing choice for the first code reviewer and the implementer, and the `glm-5.4` row lacked "uncalibrated on IronAFS". | `origin: pre-existing`, `kind: other` | Fixed in "Authorship and review seats". |
+| W3, minor. The expectations for `Feature::ByteOrderMark` and `ValueRule::Interface` break the crate's prose rule when checked on their own, and the schema prose test does not cover every expectation and hint. | `origin: pre-existing`, `kind: consistency between parts` | Deferred to #442. Rendered diagnostics comply: `SchemaError`'s `Display` writes "expected {expectation}, {hint}" (`crates/ironafs-config/src/schema/diagnostic.rs:253`). |
+| W4, minor. `EnvelopeForm::DistinctPathList { max }` is never read, which might draw a lint. | `origin: pre-existing`, `kind: other` | NOT A DEFECT. `cargo clippy -p ironafs-config --all-targets` reports no warning, and CI's lint job passed at this head. The bound is data for policy delivery validation (part (c) of #93). |
+| W5, minor. `presence_bit` indexes a `u32` by catalogue position, so a 33rd row would make `has_value` return false without error. | `origin: pre-existing`, `kind: contract` | Deferred to #442, which blocks the first #93 change that grows the catalogue past 32 rows. The 29-row catalogue fits, so the landed behaviour is correct either way. |
+
+`claude-code:claude-opus-5-5`, in the controller session, also read the
+production code at this head as an advisory read requested by the owner,
+without a seat brief or dispatch gate; it is not credited as a seat. It
+found no new correctness, contract or safety finding, confirmed W3 and
+W5, and noted one nit, added to #442: `write_quoted` writes upper-case
+`\xHH` (`crates/ironafs-config/src/schema/diagnostic.rs:466`), while the
+events crate and `CellNameError` use lower case. The consistency verdict
+for `write_quoted` gives the specification's `\xHH` as the reason for
+upper case; the placeholder allows either, so #442 settles the case.
+
+After the read, this section and the routing note were added in a
+review-only bookkeeping commit (ADR 0002). It changes only this record,
+so the substantive diff, and the contracts it relies on, are unchanged
+and the read still covers the candidate. The squash candidate's tree
+changes only by this file; its pins are given with the merge request.
 
 ---
 
 Written by codex:gpt-6.2-sol for the maintainer. Update at 4742597c written by gemini:gemini-4-neon-high for the maintainer.
+Whole-change read section and routing note written by
+claude-code:claude-opus-5-5 for the maintainer.
