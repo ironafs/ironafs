@@ -65,7 +65,7 @@ const FRAGMENTS: &[&str] = &[
 /// Arbitrary pieces, half the time inside a string, a header or an array,
 /// so that what a string or an array may hold is reached as often as what
 /// a line may hold.
-fn fragments(source: &mut Source) -> Vec<u8> {
+pub(super) fn fragments(source: &mut Source) -> Vec<u8> {
     let (open, close) = *source.pick(&[
         ("", ""),
         ("", ""),

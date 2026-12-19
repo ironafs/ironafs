@@ -34,13 +34,7 @@ fn replay_seed(name: &str) {
 /// Checks the file-cap fixture's bytes, then replays it through the syntax checks.
 #[track_caller]
 fn replay_file_cap_seed(name: &str, size: usize) -> Result<Document, SyntaxError> {
-    let input = read_seed("ironafs-config_syntax", name);
-    assert_eq!(input.len(), size, "{name}");
-    assert!(
-        input == comments(size, 64),
-        "{name}: different comment bytes"
-    );
-    check_input(&input)
+    check_input(&file_cap_seed("ironafs-config_syntax", name, size))
 }
 
 /// Replays a raw cell name through the constructor's checks.
@@ -128,4 +122,49 @@ fn replay_not_a_table() {
 #[test]
 fn replay_too_deep() {
     replay_seed("too-deep");
+}
+
+/// Checks the byte length and comment layout shared by the boundary seeds.
+#[track_caller]
+fn file_cap_seed(target: &str, name: &str, size: usize) -> Vec<u8> {
+    let input = read_seed(target, name);
+    assert_eq!(input.len(), size, "{target}/{name}");
+    assert!(
+        input == comments(size, 64),
+        "{target}/{name}: different comment bytes"
+    );
+    input
+}
+
+#[test]
+fn replay_local_file_cap_seeds() {
+    use super::schema_invariants::check_local;
+    use ironafs_config::{SchemaErrorKind, SyntaxReason};
+    let target = "ironafs-config_local";
+    let input = file_cap_seed(target, "file-at-cap", 262_144);
+    assert_eq!(check_local(&input).unwrap().settings().len(), 0);
+    let input = file_cap_seed(target, "file-over-cap", 262_145);
+    let refused = check_local(&input).unwrap_err();
+    assert_eq!(
+        refused.first().kind(),
+        &SchemaErrorKind::Syntax(SyntaxReason::FileTooLarge)
+    );
+    assert_eq!(refused.first().position(), None);
+}
+
+#[test]
+fn replay_policy_source_file_cap_seeds() {
+    use super::schema_invariants::check_policy;
+    use ironafs_config::{SchemaErrorKind, SyntaxReason};
+    let target = "ironafs-config_policy_source";
+    let input = file_cap_seed(target, "file-at-cap", 262_144);
+    assert_eq!(check_policy(&input).values().unwrap().settings().len(), 0);
+    let input = file_cap_seed(target, "file-over-cap", 262_145);
+    let refused = check_policy(&input);
+    let refusal = refused.values().unwrap_err();
+    assert_eq!(
+        refusal.kind(),
+        &SchemaErrorKind::Syntax(SyntaxReason::FileTooLarge)
+    );
+    assert_eq!(refusal.position(), None);
 }
