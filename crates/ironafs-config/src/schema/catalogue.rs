@@ -99,7 +99,7 @@ const fn row(path: &'static str, rule: ValueRule, default: DefaultValue) -> Row 
     }
 }
 
-pub(super) static ROWS: &[Row] = &[
+const ROW_LIST: &[Row] = &[
     row("home_cell", Check::HomeCell, Absent),
     row(
         "cells.*.protocol",
@@ -252,6 +252,13 @@ pub(super) static ROWS: &[Row] = &[
     ),
 ];
 
+const _: () = assert!(
+    ROW_LIST.len() <= u32::BITS as usize,
+    "catalogue exceeds presence bitset width"
+);
+
+pub(super) static ROWS: &[Row] = ROW_LIST;
+
 fn known_row<'a>(rows: &'a [Row], path: &str) -> Option<&'a Row> {
     rows.iter().find(|row| row.path == path && row.requirable())
 }
@@ -335,10 +342,14 @@ pub(super) fn known_child_table(rows: &[Row], layer: Layer, parent: &[String], k
     })
 }
 
-/// A bit for an explicit setting within one successful policy source.
-pub(super) fn presence_bit(path: &str) -> Option<u32> {
-    let index = ROWS
+pub(super) fn presence_bit_in(rows: &[Row], path: &str) -> Option<u32> {
+    let index = rows
         .iter()
         .position(|row| row.path == path && row.requirable())?;
     1_u32.checked_shl(u32::try_from(index).ok()?)
+}
+
+/// A bit for an explicit setting within one successful policy source.
+pub(super) fn presence_bit(path: &str) -> Option<u32> {
+    presence_bit_in(ROWS, path)
 }

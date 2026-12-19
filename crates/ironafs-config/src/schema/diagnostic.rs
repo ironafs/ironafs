@@ -298,8 +298,8 @@ pub(super) fn syntax_error(layer: Layer, source: SourceName, error: SyntaxError)
         ),
         SyntaxErrorKind::BareCarriageReturn => (
             Reason::BareCarriageReturn,
-            "an LF or CRLF line end",
-            "use LF or CRLF",
+            "a line feed or carriage-return line feed",
+            "use a line feed or carriage-return line feed",
             None,
         ),
         SyntaxErrorKind::ControlCharacter(_) => (
@@ -424,9 +424,9 @@ pub(super) fn syntax_error(layer: Layer, source: SourceName, error: SyntaxError)
     }
 }
 
-fn feature_expectation(feature: Feature) -> &'static str {
+pub(super) fn feature_expectation(feature: Feature) -> &'static str {
     match feature {
-        Feature::ByteOrderMark => "UTF-8 without a byte order mark",
+        Feature::ByteOrderMark => "valid UTF-8 without a byte order mark",
         Feature::LiteralString | Feature::MultiLineString => "a single-line double-quoted string",
         Feature::InlineTable | Feature::ArrayOfTables => "an ordinary table header",
         Feature::DottedKey => "one key segment",
@@ -463,7 +463,7 @@ pub(super) fn write_quoted(bytes: &[u8], out: &mut impl fmt::Write) -> fmt::Resu
                 out.write_char(char::from(byte))?;
             }
             b' '..=b'~' => out.write_char(char::from(byte))?,
-            _ => write!(out, "\\x{byte:02X}")?,
+            _ => write!(out, "\\x{byte:02x}")?,
         }
     }
     out.write_char('"')
