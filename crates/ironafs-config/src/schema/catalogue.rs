@@ -99,7 +99,7 @@ const fn row(path: &'static str, rule: ValueRule, default: DefaultValue) -> Row 
     }
 }
 
-const ROW_LIST: &[Row] = &[
+pub(super) static ROWS: &[Row] = &[
     row("home_cell", Check::HomeCell, Absent),
     row(
         "cells.*.protocol",
@@ -253,11 +253,9 @@ const ROW_LIST: &[Row] = &[
 ];
 
 const _: () = assert!(
-    ROW_LIST.len() <= u32::BITS as usize,
+    ROWS.len() <= u32::BITS as usize,
     "catalogue exceeds presence bitset width"
 );
-
-pub(super) static ROWS: &[Row] = ROW_LIST;
 
 fn known_row<'a>(rows: &'a [Row], path: &str) -> Option<&'a Row> {
     rows.iter().find(|row| row.path == path && row.requirable())
