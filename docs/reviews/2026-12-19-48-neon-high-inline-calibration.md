@@ -81,7 +81,7 @@ Of the two disputed matches on the design control, one was upheld and one partly
 |---|---|---|---|---|---|
 | Suite custodian | claude-code: `claude-opus-5-5` | default | Claude Code subagent | n/a (author) | n/a |
 | Reduced-plan read | codex: `gpt-6.3-astra` | high | codex CLI, read-only | SOUND WITH CHANGES | uncalibrated on IronAFS |
-| Control screen and rulings, document, design and code controls | DeepSeek: `deepseek-flash` | max | DeepSeek lane | 11 valid reads: 8 FAIL, 3 PASS; 2 reads of the replacement control void (output limit) | uncalibrated on IronAFS |
+| Control screen and rulings, document, design and code controls | DeepSeek: `deepseek-flash` | max | DeepSeek lane | 11 valid reads: 8 FAIL, 3 PASS; 2 reads of the replacement control void (output limit); superseded, not counted: reads of the replaced control and of the replacement's first version | uncalibrated on IronAFS |
 | Control screen and rulings, all controls | GLM: `glm-5.3` | high | GLM lane | 16 valid reads: on the 12 other controls, 4 FAIL and 8 PASS; on the 4 security controls, 2 with findings and 2 without | uncalibrated on IronAFS outside code review |
 | Control screen and rulings, security controls | codex: `gpt-6.2-sol` | xhigh | OpenAI API lane, read-only | 4 valid reads: 3 with findings, 1 without; 1 read void (refused paths), re-run after a rename | uncalibrated on IronAFS for security review |
 | Key and brief check | GLM: `glm-5.3` | high | GLM lane | no blocker or major, 9 minors | uncalibrated on IronAFS outside code review |
@@ -90,7 +90,7 @@ Of the two disputed matches on the design control, one was upheld and one partly
 | Reviewer under test | Gemini: `gemini-4-neon-high` | high | agy CLI, inline | results above | the subject of this record |
 | Review of this record | codex: `gpt-6.2-sol` | high | codex CLI, read-only | below | uncalibrated on IronAFS |
 
-Served models and efforts are those each lane's output reports; for the codex seats, the session header (model, reasoning effort, sandbox).
+Served models and efforts are those each lane's output reports: for the codex CLI seats, the session header (model, reasoning effort, sandbox); for the API seat, the lane's run receipt (model requested and reported, effort).
 
 None reported quota headroom. No run or seat reported a refusal.
 
@@ -120,7 +120,8 @@ Class I. One non-author seat, refute-first, given the record and redacted aggreg
 | 1, review | `bd76256f..2a8cff81` | codex | gpt-6.2-sol | high | FAIL: 1 blocker, 5 major, 3 minor (uncalibrated on IronAFS) |
 | 2, fix verification | `2a8cff81..2cfdfd58` | codex | gpt-6.2-sol | high | FAIL: 1 new major, 2 new minor; 6 findings partly fixed (uncalibrated on IronAFS) |
 | 3, fix verification | `2cfdfd58..cf3fa693` | codex | gpt-6.2-sol | high | FAIL: 1 new major, 2 new minor; 5 findings partly fixed (uncalibrated on IronAFS) |
-| 4, fix verification | `cf3fa693..` the round-3 fix commit | codex | gpt-6.2-sol | high | to be recorded |
+| 4, fix verification | `cf3fa693..70fa0b49` | codex | gpt-6.2-sol | high | FAIL: no blocker; 0 new major, 3 new minor; the whole-change read outstanding (uncalibrated on IronAFS) |
+| Whole-change read | to be recorded | codex | gpt-6.2-sol | high | to be recorded |
 
 Each round's findings were accepted unless noted. A finding counts as cleared only when a later verification marks it FIXED.
 
@@ -137,5 +138,12 @@ Each round's findings were accepted unless noted. A finding counts as cleared on
   - finding 4: the record no longer lifts the label itself, which waits for the workflow change;
   - finding 5: per-seat screen totals;
   - findings 3 and 9: stated as limits, since the receipts are private.
+- **Round 4** (verification of the round-3 commit): FIXED, findings 3, 4, 5 and 9 and all three round-3 findings. PARTLY, finding 6: the whole-change read below is still required. New: three minors (the DeepSeek row did not name the superseded reads; the source of served models did not separate the API seat; this section lacked the third-round permission entry and the convergence note). Fixed and recorded in the commit after it, under the stop rule (minors only), with no further verification round.
+
+**Finding tags.** Round 1's findings are all pre-existing, of kind consistency between parts (the record against its evidence) or other (record format). Round 2's major is pre-existing, of kind contract (the scoring rule). Of its minors, the owner quotation was introduced by fix round 1 and the code qualification is pre-existing; both are other. Round 3's three findings were all introduced by fix round 2: the major and the seat minor of kind other, the table minor consistency between parts. Round 4's minors were introduced by fix round 3, other.
+
+**Convergence note.** Blockers and majors per round, one seat: 1 and 5; 0 and 1; 0 and 1; 0 and 0. Open confirmed correctness or contract findings fell from 1 to 0 by round 3. Findings introduced by the previous fix: round 2, 1 of 3; round 3, 3 of 3; round 4, 3 of 3, all minor. Each fix round has introduced bookkeeping errors in the text it added, and none since round 2 has touched the result. The kinds narrowed from the measurement and its scope to the record's own bookkeeping. This note is written after round 4. Before the third fix round the controller gave the owner these counts in its request, not as a written note.
+
+**Permission for the third fix round.** On December 19, 2026 Pacific, after round 3, the controller asked the owner for a third fix round. It recommended one, limited to wording with no rescoring, because only one major remained and it was in the review history. The owner answered "approve round 3" the same evening.
 
 Written by claude-code:claude-opus-5-5 for the maintainer.
