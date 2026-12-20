@@ -7,7 +7,7 @@ Class I. [Issue #48](https://github.com/ironafs/ironafs/issues/48) governs this 
 
 ## Scope of the result
 
-The label "uncalibrated on IronAFS" comes off only for `gemini-4-neon-high`, in the inline form, for the four kinds of review measured. Each kind was measured on one primary suite of six cases, one request per case:
+This record supports taking the label "uncalibrated on IronAFS" off only for `gemini-4-neon-high`, in the inline form as run, for the four kinds of review measured. It does not change the workflow: the label comes off when a separate reviewed change to `docs/workflow.md` §2 names this form. Each kind was measured on one primary suite of six cases, one request per case:
 - documents: specifications, an ADR and issue briefs;
 - code: class I, P and S changes to small Rust crates;
 - designs before code: class S designs;
@@ -15,7 +15,7 @@ The label "uncalibrated on IronAFS" comes off only for `gemini-4-neon-high`, in 
 
 Other material, such as class R code or review records, was not measured.
 
-**Inline form, as run.** Each case is one self-contained packet: the brief, the commit message and diff where the case has a range, and every file in scope at the head, with line numbers. The route is the agy CLI with `--sandbox`, `--settings '{"allowNonWorkspaceAccess":false}'` and a fresh, empty working directory. Its tools were available, not disabled. The packet tells the reviewer to run nothing and read nothing, and every run made zero tool calls. The workflow's inline option disables tools (§2, "Repository access"); these runs did not. The label comes off for the form as run: sandbox, empty working directory, the run-nothing instruction, and a check of zero tool calls on every run.
+**Inline form, as run.** Each case is one self-contained packet: the brief, the commit message and diff where the case has a range, and every file in scope at the head, with line numbers. The route is the agy CLI with `--sandbox`, `--settings '{"allowNonWorkspaceAccess":false}'` and a fresh, empty working directory. Its tools were available, not disabled. The packet tells the reviewer to run nothing and read nothing, and every run made zero tool calls. The workflow's inline option disables tools (§2, "Repository access"); these runs did not. The form as run is the sandbox, the empty working directory, the run-nothing instruction, and a check of zero tool calls on every run. The workflow change must name it, or a tools-disabled form must be measured.
 
 Neon medium, the repository-access form and Carbon keep their current status.
 
@@ -55,13 +55,13 @@ Before the reduction was approved, `gpt-6.3-astra` read the reduced plan refute-
 - **Documents:** one disputed match would be a false blocker if it were counted as adjudicated (below).
 - **Adjudication outcomes:**
 
-  | Cases | Unmatched findings | Upheld | Partly upheld | Refuted |
+  | Cases | Findings adjudicated | Upheld | Partly upheld | Refuted |
   |---|---:|---:|---:|---:|
   | Document planted cases | 28 | 21 | 6 | 1, a minor |
   | Document controls | 5 | 4 | 0 | 1, a minor |
   | Design planted cases | 22 | 18 | 4 | 0 |
   | Design controls | 7 | 6 | 1, its upheld part minor | 0 |
-  | Disputed matches, adjudicated later | 3 | 1, a blocker (design) | 1, its upheld part a blocker (design) | 1, a blocker (document) |
+  | Matches to disputed entries, adjudicated later (not unmatched) | 3 | 1, a blocker (design) | 1, its upheld part a blocker (design) | 1, a blocker (document) |
 
 ## The owner's clean-control ruling
 
@@ -73,7 +73,7 @@ The owner ruled the document and design arms a pass on December 19, 2026 Pacific
 
 **The disputed match on documents.** The scorer matched one reviewer finding on a document control, rated blocker, to a disputed entry. The adjudicator refuted it as a blocker. Its narrow true part is the disputed entry's point, a wording error. Under clause (f) as frozen, the finding scores as neither hit nor false. Counted as adjudicated, it would be a false blocker, and the document arm would fail. The owner ruled that the frozen clause applies, and the document arm passes. The clause was written before any run. This record discloses the finding so that a reader can weigh it.
 
-The two disputed matches on the design control were upheld, so they change no count.
+Of the two disputed matches on the design control, one was upheld and one partly upheld, its upheld part a blocker. Neither is false, so they change no count.
 
 ## Seats
 
@@ -81,14 +81,16 @@ The two disputed matches on the design control were upheld, so they change no co
 |---|---|---|---|---|---|
 | Suite custodian | claude-code: `claude-opus-5-5` | default | Claude Code subagent | n/a (author) | n/a |
 | Reduced-plan read | codex: `gpt-6.3-astra` | high | codex CLI, read-only | SOUND WITH CHANGES | uncalibrated on IronAFS |
-| Control screen and rulings, document, design and code controls | DeepSeek: `deepseek-flash` | max | DeepSeek lane | in aggregate, Protocol step 2 | uncalibrated on IronAFS |
-| Control screen and rulings, all controls | GLM: `glm-5.3` | high | GLM lane | in aggregate, Protocol step 2 | uncalibrated on IronAFS outside code review |
-| Control screen and rulings, security controls | codex: `gpt-6.2-sol` | xhigh | OpenAI API lane, read-only | in aggregate, Protocol step 2 | uncalibrated on IronAFS for security review |
+| Control screen and rulings, document, design and code controls | DeepSeek: `deepseek-flash` | max | DeepSeek lane | 11 valid reads: 8 FAIL, 3 PASS; 2 reads of the replacement control void (output limit) | uncalibrated on IronAFS |
+| Control screen and rulings, all controls | GLM: `glm-5.3` | high | GLM lane | 16 valid reads: on the 12 other controls, 4 FAIL and 8 PASS; on the 4 security controls, 2 with findings and 2 without | uncalibrated on IronAFS outside code review |
+| Control screen and rulings, security controls | codex: `gpt-6.2-sol` | xhigh | OpenAI API lane, read-only | 4 valid reads: 3 with findings, 1 without; 1 read void (refused paths), re-run after a rename | uncalibrated on IronAFS for security review |
 | Key and brief check | GLM: `glm-5.3` | high | GLM lane | no blocker or major, 9 minors | uncalibrated on IronAFS outside code review |
 | Blind scorer | GLM: `glm-5.3` | high | GLM lane | totals above | uncalibrated on IronAFS outside code review |
 | Adjudicator, documents and designs, and the disputed matches | DeepSeek: `deepseek-flash` | max | DeepSeek lane | outcomes above | uncalibrated on IronAFS |
 | Reviewer under test | Gemini: `gemini-4-neon-high` | high | agy CLI, inline | results above | the subject of this record |
 | Review of this record | codex: `gpt-6.2-sol` | high | codex CLI, read-only | below | uncalibrated on IronAFS |
+
+Served models and efforts are those each lane's output reports; for the codex seats, the session header (model, reasoning effort, sandbox).
 
 None reported quota headroom. No run or seat reported a refusal.
 
@@ -107,7 +109,7 @@ None reported quota headroom. No run or seat reported a refusal.
 - **Attestation.** The served model is the one the client reports in its start event; the provider gives no separate attestation. SUCCESS with the check code shows a finished answer, not that the answer covered every part of the brief. The blind scorer read every answer.
 - **Disputed match.** The document arm's pass rests on clause (f) for one finding that, adjudicated, is a false blocker.
 - **Tools.** Tools were available to the reviewer, unused; a tools-disabled inline run was not measured separately.
-- **Evidence.** Run receipts, scorer and adjudicator outputs, and the custody log are private. The custody log records the preflight checks, the key-check fixes and the controller's source checks by time and digest. The freeze comment publishes the digests. This record gives aggregates only.
+- **Evidence.** Run receipts, scorer and adjudicator outputs, and the custody log are private. The custody log records the preflight checks, the key-check fixes, the replacement control's screen and rulings, and the controller's source checks by time and digest. They are not reproduced here, and this record's reviewer could not check them. The freeze comment publishes the digests. This record gives aggregates only.
 
 ## Review of this record
 
@@ -117,16 +119,23 @@ Class I. One non-author seat, refute-first, given the record and redacted aggreg
 |---|---|---|---|---|---|
 | 1, review | `bd76256f..2a8cff81` | codex | gpt-6.2-sol | high | FAIL: 1 blocker, 5 major, 3 minor (uncalibrated on IronAFS) |
 | 2, fix verification | `2a8cff81..2cfdfd58` | codex | gpt-6.2-sol | high | FAIL: 1 new major, 2 new minor; 6 findings partly fixed (uncalibrated on IronAFS) |
-| 3, fix verification | `2cfdfd58..` the round-2 fix commit | codex | gpt-6.2-sol | high | to be recorded |
+| 3, fix verification | `2cfdfd58..cf3fa693` | codex | gpt-6.2-sol | high | FAIL: 1 new major, 2 new minor; 5 findings partly fixed (uncalibrated on IronAFS) |
+| 4, fix verification | `cf3fa693..` the round-3 fix commit | codex | gpt-6.2-sol | high | to be recorded |
 
-- **Round 1.** The blocker: the owner's clean-control ruling rested on a summary that said no control finding was refuted, and one minor was. The majors:
-  - the gate correction was not stated;
-  - the owner's screen decision was narrowed;
-  - the label's scope was wider than the measurement;
-  - the seats lacked their labels;
-  - this section was a placeholder.
+Each round's findings were accepted unless noted. A finding counts as cleared only when a later verification marks it FIXED.
 
-  The minors: unadjudicated minors were shown as zero; timing and custody lacked receipts; some claims lacked receipts. All were accepted and fixed in 2cfdfd58, and the owner was told of the wrong summary.
-- **Round 2.** Fixed: the gate correction and the false minors. Partly fixed: the ruling's reaffirmation, the screen account, the scope, the seat verdicts, custody and receipts. The new major: disputed matches were scored as neither hit nor false and never adjudicated, and the screen account did not reconcile disputed findings with the controller's checks. The new minors: an owner quotation carried a case label, and the opening code result needed the gate qualification. All were accepted. The disputed matches were adjudicated, the owner ruled on the result, and the fixes are in this round.
+- **Round 1** (review): 9 findings.
+  - The blocker: the owner's clean-control ruling rested on a summary that said no control finding was refuted, and one minor was.
+  - The majors: the gate correction was not stated; the owner's screen decision was narrowed; the label's scope was wider than the measurement; the seats lacked their labels; this section was a placeholder.
+  - The minors: unadjudicated minors were shown as zero; timing and custody lacked receipts; some claims lacked receipts.
+  - Fixes in 2cfdfd58. The owner was told of the wrong summary.
+- **Round 2** (verification of 2cfdfd58): FIXED, the gate correction and the false minors. PARTLY, findings 1, 3, 4, 5, 8 and 9. NOT FIXED, the placeholder. New: a major (disputed matches scored as neither hit nor false, never adjudicated, and not reconciled with the controller's checks) and two minors (an owner quotation carried a case label; the opening code result needed the gate qualification). The disputed matches were adjudicated and the owner ruled on the result; fixes in cf3fa693.
+- **Round 3** (verification of cf3fa693): FIXED, findings 1 and 8 and all three round-2 findings. PARTLY, findings 3, 4, 5, 6 and 9. New: a major (this section said every round-1 finding was fixed in 2cfdfd58) and two minors (the adjudication table listed matches under "unmatched", and the text called both design matches upheld; the seat identity and effort were not shown to come from receipts). The owner approved a third fix round. Fixes in the round-3 commit:
+  - the review history above, restated round by round;
+  - the table and the design matches;
+  - the source of served models and efforts (the second minor is otherwise refuted: the session header shows `gpt-6.2-sol`, high, read-only);
+  - finding 4: the record no longer lifts the label itself, which waits for the workflow change;
+  - finding 5: per-seat screen totals;
+  - findings 3 and 9: stated as limits, since the receipts are private.
 
 Written by claude-code:claude-opus-5-5 for the maintainer.
