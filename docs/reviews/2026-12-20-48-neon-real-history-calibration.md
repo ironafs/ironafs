@@ -104,9 +104,10 @@ Class I. For Claude-written work, §2's first-reviewer order puts GLM first and 
 |---|---|---|---|---|---|
 | 1, review | `bd76256f..8636448a` | codex CLI, read-only | gpt-6.2-sol | high | FAIL: 4 major, 2 minor (uncalibrated on IronAFS) |
 | 2, fix verification | `8636448a..2b99b189` | codex CLI, read-only | gpt-6.2-sol | high | FAIL: 1 new major, 3 new minor; 2 partly fixed (uncalibrated on IronAFS) |
-| 3, fix verification | `2b99b189..` the round-2 fix commit | codex CLI, read-only | gpt-6.2-sol | high | to be recorded |
+| 3, fix verification | `2b99b189..e7bc189b` | codex CLI, read-only | gpt-6.2-sol | high | PASS: 1 new minor (uncalibrated on IronAFS) |
+| Whole-change read, fresh session | to be recorded | codex CLI, read-only | gpt-6.2-sol | high | to be recorded |
 
-Every finding is tagged with its origin (pre-existing, or introduced by fix round 1) and its kind. All six round-1 findings were pre-existing. They were accepted and fixed in `2b99b189`:
+Every finding is tagged with its origin (pre-existing, or introduced by fix round 1) and its kind. All six round-1 findings were pre-existing. They were accepted and addressed in `2b99b189`. Two of them were completed in `e7bc189b`:
 - **Scope (major; contract).** The label now covers only the tasks measured: a code review with its security checks, and a design review. Class R at High, and I and P at Medium, are marked as the owner's ruling. Refutations, verifications, the strongest tier, reproduction and the consistency pass keep the label. All three files say the same.
 - **Comparator (major; contract).** The record names the owner's choice of baseline for the mixed suite. The workflow now says how the baseline is chosen, and that replacing a pin still compares it with the current pin.
 - **Expected set (major; consistency between parts).** The case table now gives each range and the record's own finding labels, including the critical ones.
@@ -119,5 +120,9 @@ Round 2 marked findings 1, 2, 4 and 5 FIXED, and findings 3 and 6 PARTLY fixed: 
 - **Design-review status (minor; introduced by fix round 1, consistency between parts).** Now worded as the status before this run.
 - **Events rediscovery (minor; introduced by fix round 1, consistency between parts).** Now described as a known minor from the same round.
 - **Writer controls (minor; introduced by fix round 1, contract).** The rule now names both controls: the sandbox for terminal commands, and the session allowlist that denies git.
+
+Round 3 marked all six open findings FIXED. It raised one minor (introduced by fix round 1, consistency between parts): this section said that all six round-1 findings were fixed in `2b99b189`. It now says which commit completed which. It was fixed and recorded under the stop rule, with no further verification.
+
+**Convergence note.** Blockers and majors per round, one seat: round 1, 0 and 4; round 2, 0 and 1; round 3, 0 and 0. Findings introduced by the previous fix: round 2, 3 of 4; round 3, 1 of 1, a minor. No correctness or contract finding is open. The kinds narrowed from the label's scope and the method to the record's wording.
 
 Written by claude-code:claude-opus-5-5 for the maintainer.
