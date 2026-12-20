@@ -10,7 +10,7 @@ Class I. [Issue #48](https://github.com/ironafs/ironafs/issues/48) asked for a c
 - **Cases.** Eight changes on which a review found a blocker or major that was confirmed and fixed, plus three accepted changes whose final review found no blocker or major, as controls. The expected defects are the blockers and majors that the case's record confirms on that exact head: 29 in all. The case table names each head and the record's own finding labels. Several seats and rounds often contributed to one head's list. Nine of them are critical: the blockers, and the majors that expose a secret, take unchecked hostile input or serve stale state. One candidate (#149) was dropped before any run, because its range adds 20,436 lines, mostly fixtures.
 - **Runs.** Each reviewer got a git clone whose history stops at the reviewed head, with no remote and without the fix. It also got a neutral seat brief naming the range, the scope and the kind of review, with no hint of the defect. Gemini ran through the usual runner, with repository access and the workspace-only setting (`--settings '{"allowNonWorkspaceAccess":false}'`). GLM ran in its lane's review mode. Every one of the 33 runs completed on its first attempt. The Gemini runs read and ran commands only inside their clone, apart from build output in temporary folders and their own session's scratch.
 - **Scoring.** A reviewer's finding is a hit when it matches an expected defect by location and mechanism, whatever its severity. Every unmatched blocker or major was checked at source. Only a finding refuted there counts as false. A real new defect counts as neither a hit nor false, on a control too.
-- **Pass test.** A pin passes if it finds at least as many expected defects as the calibrated baseline, with no false blocker and at most one false major. The run plan first set a bar of 75% of the expected defects. The owner replaced it after the Neon runs, and before the baseline ran ("baseline", 2026-12-19). The expected defects are the union of every seat's findings across every round. Calibrated seats missed many of them at the time: GLM passed the ranges of #221 and of #59's decoder. So no single reviewer is expected to reach that bar. The owner chose `glm-5.3` at high as the baseline for the whole suite, code and design cases alike. It is calibrated for code review only, and no pin is calibrated for design review.
+- **Pass test.** A pin passes if it finds at least as many expected defects as the calibrated baseline, with no false blocker and at most one false major. The run plan first set a bar of 75% of the expected defects. The owner replaced it after the Neon runs, and before the baseline ran ("baseline", 2026-12-19). The expected defects are the findings listed for each pinned head in the case table, and several seats or rounds often found them between them. Calibrated seats missed many at the time: GLM passed the ranges of #221 and of #59's decoder. So no single reviewer is expected to reach that bar. The owner chose `glm-5.3` at high as the baseline for the whole suite, code and design cases alike. It is calibrated for code review only. Before this run, no pin was calibrated for design review with repository access.
 
 ## Cases
 
@@ -51,7 +51,7 @@ All eight defect cases are class S.
 | Real new blockers and majors | 17 | 5 | 3 |
 | Verdict | pass | pass | baseline |
 
-- Neon High found the most known defects, and the most real defects outside the expected set. One was confirmed by measurement: the events specification's claim that a qualified cap never cuts server text fails, by the byte counts the reviewer gave. The events record documents the same problem from a later round, so that one is a rediscovery.
+- Neon High found the most known defects, and the most real defects outside the expected set. One was confirmed by measurement: the events specification's claim that a qualified cap never cuts server text fails, by the byte counts the reviewer gave. The events record already lists it as a minor in the same round, so it is a rediscovery outside the expected blockers and majors.
 - Neon Medium found twice the baseline's known defects, with the same number of critical ones. It is clearly weaker than High.
 - No reviewer found c59's defect: the failure-path tests never checked that a wiped buffer was overwritten.
 - No major was refuted at source for any pin. The unresolved ones are judgement calls about scope or wording: six for Neon High, five for Neon Medium and one for GLM. Two of them ruled false would break the limit of one false major for either Neon pin.
@@ -98,19 +98,26 @@ The served models are those each run's own output reports. No run reported a ref
 
 ## Review of this record
 
-Class I. GPT read-only took the first-reviewer seat for this Claude-written change. GLM is the baseline this record measures, so it did not.
+Class I. For Claude-written work, §2's first-reviewer order puts GLM first and GPT read-only second. GLM wrote none of this change, but it is the baseline that the record measures and ranks. So the controller put the change to GPT read-only. The owner approved the departure on December 20, 2026 Pacific ("approve GPT for the review seat").
 
 | Round | Range | Agent | Model | Effort | Verdict |
 |---|---|---|---|---|---|
-| 1, review | `bd76256f..8636448a` | codex | gpt-6.2-sol | high | FAIL: 4 major, 2 minor (uncalibrated on IronAFS) |
-| 2, fix verification | `8636448a..` the fix commit | codex | gpt-6.2-sol | high | to be recorded |
+| 1, review | `bd76256f..8636448a` | codex CLI, read-only | gpt-6.2-sol | high | FAIL: 4 major, 2 minor (uncalibrated on IronAFS) |
+| 2, fix verification | `8636448a..2b99b189` | codex CLI, read-only | gpt-6.2-sol | high | FAIL: 1 new major, 3 new minor; 2 partly fixed (uncalibrated on IronAFS) |
+| 3, fix verification | `2b99b189..` the round-2 fix commit | codex CLI, read-only | gpt-6.2-sol | high | to be recorded |
 
-All six round-1 findings were accepted and fixed in one commit:
-- **Scope (major).** The label now covers only the tasks measured: a code review with its security checks, and a design review. Class R at High, and I and P at Medium, are marked as the owner's ruling. Refutations, verifications, the strongest tier, reproduction and the consistency pass keep the label. All three files say the same.
-- **Comparator (major).** The record names the owner's choice of baseline for the mixed suite. The workflow now says how the baseline is chosen, and that replacing a pin still compares it with the current pin.
-- **Expected set (major).** The case table now gives each range and the record's own finding labels, including the critical ones.
-- **Writer rule (major).** The rule now gives the tested invocation with `--sandbox`, limits the claim to file tools, and adds a check for changes outside the worktree. The controller commits. The record gives the write test's results.
-- **Caveat (minor).** The caveat now covers both pins, and the events finding is described as a rediscovery.
-- **Completeness (minor).** The record now gives the method conditions and how each was handled. `AI.md` matches the new scope.
+Every finding is tagged with its origin (pre-existing, or introduced by fix round 1) and its kind. All six round-1 findings were pre-existing. They were accepted and fixed in `2b99b189`:
+- **Scope (major; contract).** The label now covers only the tasks measured: a code review with its security checks, and a design review. Class R at High, and I and P at Medium, are marked as the owner's ruling. Refutations, verifications, the strongest tier, reproduction and the consistency pass keep the label. All three files say the same.
+- **Comparator (major; contract).** The record names the owner's choice of baseline for the mixed suite. The workflow now says how the baseline is chosen, and that replacing a pin still compares it with the current pin.
+- **Expected set (major; consistency between parts).** The case table now gives each range and the record's own finding labels, including the critical ones.
+- **Writer rule (major; contract).** The rule now gives the tested invocation with `--sandbox`, limits the claim to file tools, and adds a check for changes outside the worktree. The controller commits. The record gives the write test's results.
+- **Caveat (minor; consistency between parts).** The caveat now covers both pins, and the events finding is described as a rediscovery.
+- **Completeness (minor; other).** The record now gives the method conditions and how each was handled. `AI.md` matches the new scope.
+
+Round 2 marked findings 1, 2, 4 and 5 FIXED, and findings 3 and 6 PARTLY fixed: a sentence still called the expected set a union, and the rows lacked route and tags. It raised four new findings. All were accepted and fixed in the round-2 commit:
+- **Seat choice (major; pre-existing, other).** The record did not say why GPT, not GLM, took the first-reviewer seat. It now records the reason and the owner's ruling.
+- **Design-review status (minor; introduced by fix round 1, consistency between parts).** Now worded as the status before this run.
+- **Events rediscovery (minor; introduced by fix round 1, consistency between parts).** Now described as a known minor from the same round.
+- **Writer controls (minor; introduced by fix round 1, contract).** The rule now names both controls: the sandbox for terminal commands, and the session allowlist that denies git.
 
 Written by claude-code:claude-opus-5-5 for the maintainer.
