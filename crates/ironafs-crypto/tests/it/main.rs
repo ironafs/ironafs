@@ -7,3 +7,5 @@
 //! standard library is available.
 
 mod random;
+mod sha256_vectors;
+mod support;

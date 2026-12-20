@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# SHA-256 of fixed inputs, IronAFS's own (none taken from a standard's examples).
+# Rows: hex TAB <input hex> TAB <digest>, and repeat TAB <byte hex> TAB <count> TAB <digest>.
+# Digests: OpenSSL 4.1.1 (`openssl dgst -sha256 -r`) and shasum (Perl Digest::SHA 6.02),
+# which agreed on every row; run with Python 3.15.3 on macOS 27.2.1 (arm64), 2026-12-20.
+# How the file was made, and how to remake it byte for byte: GENERATION.md beside it.
+hex		e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+hex	49726f6e414653	de18e28a748155e71f66e05811398f263ad39d060bbb86bf748449adc3b27113
+hex	000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f70717273747576	da18797ed7c3a777f0847f429724a2d8cd5138e6ed2895c3fa1a6d39d18f7ec6
+repeat	00	64	f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b
+repeat	ff	128	e9175db65a9789096ca9cb5524d3abc2107df03e3c9ba3af1aca628f9c5d3bd2
+repeat	5a	1000003	e2d2cce88b0ec604ab44b68bcf4d25f05c58f07213e89a61c95f6d65505e37b5
