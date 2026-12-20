@@ -1552,7 +1552,8 @@ over the test types above.
   The cases run in `crates/ironafs-xdr/src/encode/tests.rs` and
   `crates/ironafs-xdr/tests/it/roundtrip.rs` with
   `cargo nextest run -p ironafs-xdr`. The sizing-order tests landed
-  in #193. The package run passed all 166 tests at `a095820d` on
+  in #193, and the nested shades case (row 4's unit test) in #231.
+  The package run passed all 166 tests at `a095820d` on
   64-bit arm64 macOS (2026-12-20), including the synthetic `usize`
   lengths. Supply those lengths as scalar arguments to the normal
   sizing operations for fields. Inject the other fault cases through
@@ -1585,6 +1586,8 @@ over the test types above.
   for allocator calls outside reservation. Inspect that standalone
   sizing leaves the final `usize` conversion to admission. The phase
   checks observe codec operations without a custom global allocator.
+  The allocator-call inspection is INSPECTED at `5447230a` (#231's
+  record): the one heap request is the write phase's reservation.
   Allocator-wide activity is NOT INSPECTED by the executable cases.
   The placement of the final conversion is INSPECTED in
   `size_within_cap` and `encoded_len`. A platform-width refusal
