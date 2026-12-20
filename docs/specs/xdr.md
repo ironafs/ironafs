@@ -1547,14 +1547,19 @@ over the test types above.
   acquired (5.5, point 6) is not checked. Not exercised directly: the
   other error kinds, an unwind in a secret-bearing message, and the
   freeing of the owned-output entry point's buffer on error.
-- **Sizing error order** (5.5, point 2; section 7), PROPOSED. Run
-  these cases under #59 with `cargo nextest run -p ironafs-xdr`,
-  including a 64-bit venue for the synthetic `usize` lengths. Supply
-  those lengths as scalar arguments to the normal sizing operations
-  for fields. Inject the other fault cases through handwritten visits
-  or handwritten leaf size reports on small values. The scalar
-  reports require no backing payload. The failed visits test the
-  runtime checks outside the generator's valid layouts.
+- **Sizing error order** (5.5, point 2; section 7), EXECUTED for
+  all table rows and the observations below except where marked.
+  The cases run in `crates/ironafs-xdr/src/encode/tests.rs` and
+  `crates/ironafs-xdr/tests/it/roundtrip.rs` with
+  `cargo nextest run -p ironafs-xdr`. The sizing-order tests landed
+  in #193, and the nested shades case (row 4's unit test) in #231.
+  The package run passed all 166 tests at `a095820d` on
+  64-bit arm64 macOS (2026-12-20), including the synthetic `usize`
+  lengths. Supply those lengths as scalar arguments to the normal
+  sizing operations for fields. Inject the other fault cases through
+  handwritten visits or handwritten leaf size reports on small
+  values. The scalar reports require no backing payload. The failed
+  visits test the runtime checks outside the generator's valid layouts.
 
   The sizing fixtures declare caps under interface `test.sizing`
   (5.2, point 5). Each `test.sizing` message has the cap shown and a
@@ -1581,6 +1586,12 @@ over the test types above.
   for allocator calls outside reservation. Inspect that standalone
   sizing leaves the final `usize` conversion to admission. The phase
   checks observe codec operations without a custom global allocator.
+  The allocator-call inspection is INSPECTED at `5447230a` (#231's
+  record): the one heap request is the write phase's reservation.
+  Allocator-wide activity is NOT INSPECTED by the executable cases.
+  The placement of the final conversion is INSPECTED in
+  `size_within_cap` and `encoded_len`. A platform-width refusal
+  at that conversion is NOT INSPECTED by the 64-bit run.
   For lexical cleanup, observe the private context's active cap depth
   after a scoped visit returns or unwinds to its catcher. Check that
   a successful visit, a returned error and a caught unwind each
@@ -1594,6 +1605,9 @@ over the test types above.
   sizing, reservation and entry to writing in that order. A fresh
   caller buffer keeps the allocation acquired in step 3, empty and
   zeroed as best the encoder can (5.5, point 3, steps 5 and 6).
+  The write-error test observes the zeroed bytes before clearing
+  and checks that the capacity at write entry is retained. A direct
+  check that the allocation address is retained is MISSING.
 
   | Case | Value and limits | Expected refusal |
   |---|---|---|
@@ -1766,8 +1780,9 @@ are its tests.
 
 ### 10.6 Gaps
 
-- Executable cases for encoder sizing order (5.5, point 2; 10.2,
-  "Sizing error order") follow under #59.
+- MISSING in 10.2, "Sizing error order": a direct check that a fresh
+  caller buffer has the same allocation address at write entry and
+  after a forwarded write error.
 - The codec generator and its own tests (section 10's opening; the
   generator's specification, section 13, Q4). Until it lands, the test
   types are written by hand, and what 5.1 and 5.2 require of the generator
