@@ -3,30 +3,32 @@
 
 # Gemini Neon calibration on real history (#48)
 
-Class I. [Issue #48](https://github.com/ironafs/ironafs/issues/48) asked for a calibration of the Gemini Neon pins. This record measures them on confirmed defects from this repository's own review history, and compares them with `glm-5.3` at high effort, the pin already calibrated for code review. Both Neon pins found more of the known defects than the baseline, with no false blocker or false major. The owner rules both calibrated: `gemini-4-neon-high` for its class S and R seats and `gemini-4-neon-medium` for its class I and P seats, in the repository-access form. This replaces the synthetic planted suites earlier #48 records used.
+Class I. [Issue #48](https://github.com/ironafs/ironafs/issues/48) asked for a calibration of the Gemini Neon pins. This record measures them on confirmed defects from this repository's own review history, and compares them with `glm-5.3` at high effort, the pin already calibrated for code review. Both Neon pins found more of the known defects than the baseline, with no false blocker or false major. Both are calibrated for code reviews and design or specification reviews in the repository-access form: `gemini-4-neon-high` at its class S and R pins and `gemini-4-neon-medium` at its class I and P pins. Scope, below, gives the exact seats. This replaces the synthetic planted suites earlier #48 records used.
 
 ## Method
 
-- **Cases.** Eight changes on which a review found a blocker or major that was confirmed and fixed, plus three accepted changes whose final review found no blocker or major, as controls. The expected defects are every blocker or major the record confirms on that exact head: 29 in all. Nine of them are critical: the blockers, and the majors that expose a secret, take unchecked hostile input or serve stale state. One candidate (#149) was dropped before any run, because its range adds 20,436 lines, mostly fixtures.
+- **Cases.** Eight changes on which a review found a blocker or major that was confirmed and fixed, plus three accepted changes whose final review found no blocker or major, as controls. The expected defects are the blockers and majors that the case's record confirms on that exact head: 29 in all. The case table names each head and the record's own finding labels. Several seats and rounds often contributed to one head's list. Nine of them are critical: the blockers, and the majors that expose a secret, take unchecked hostile input or serve stale state. One candidate (#149) was dropped before any run, because its range adds 20,436 lines, mostly fixtures.
 - **Runs.** Each reviewer got a git clone whose history stops at the reviewed head, with no remote and without the fix. It also got a neutral seat brief naming the range, the scope and the kind of review, with no hint of the defect. Gemini ran through the usual runner, with repository access and the workspace-only setting (`--settings '{"allowNonWorkspaceAccess":false}'`). GLM ran in its lane's review mode. Every one of the 33 runs completed on its first attempt. The Gemini runs read and ran commands only inside their clone, apart from build output in temporary folders and their own session's scratch.
 - **Scoring.** A reviewer's finding is a hit when it matches an expected defect by location and mechanism, whatever its severity. Every unmatched blocker or major was checked at source. Only a finding refuted there counts as false. A real new defect counts as neither a hit nor false, on a control too.
-- **Pass test.** A pin passes if it finds at least as many expected defects as the calibrated baseline, with no false blocker and at most one false major. The run plan first set a bar of 75% of the expected defects. The owner replaced it after the Neon runs, and before the baseline ran ("baseline", 2026-12-19). The expected defects are the union of every seat's findings across every round. Calibrated seats missed many of them at the time: GLM passed the ranges of #221 and of #59's decoder. No single reviewer is expected to reach that bar.
+- **Pass test.** A pin passes if it finds at least as many expected defects as the calibrated baseline, with no false blocker and at most one false major. The run plan first set a bar of 75% of the expected defects. The owner replaced it after the Neon runs, and before the baseline ran ("baseline", 2026-12-19). The expected defects are the union of every seat's findings across every round. Calibrated seats missed many of them at the time: GLM passed the ranges of #221 and of #59's decoder. So no single reviewer is expected to reach that bar. The owner chose `glm-5.3` at high as the baseline for the whole suite, code and design cases alike. It is calibrated for code review only, and no pin is calibrated for design review.
 
 ## Cases
 
-| Case | Record | Kind | Expected | Critical |
-|---|---|---|---:|---:|
-| c59 | [checked sizing](2026-11-25-59-checked-sizing.md) | code and security | 1 | 0 |
-| c221 | [Rust readers](2026-12-05-221-170-rust-readers.md) | code and security | 5 | 2 |
-| c393 | [inventory reader](2026-12-13-393-inventory-reader.md) | code and security | 4 | 0 |
-| c14 | [XDR codec](2026-11-21-m2a-14-xdr.md) | code and security | 6 | 3 |
-| c94 | [events](2026-11-21-m2a-33-events.md) | code and security | 3 | 1 |
-| c66 | [callbacks](2026-11-21-m2a-66-callbacks.md) | design and specification | 6 | 2 |
-| c277 | [skew reconcile](2026-12-05-277-skew-reconcile.md) | design and specification | 1 | 1 |
-| c71 | [wake bound](2026-11-28-m2a-71-c1-wake-bound.md) | design and specification | 3 | 0 |
-| k251 | [socket type](2026-12-05-251-socket-type.md) | control | 0 | 0 |
-| k68 | [crypto part 1](2026-11-21-m2a-68-crypto-part1.md) | control | 0 | 0 |
-| k67 | [VFS names](2026-11-27-67-vfs-name-error.md) | control | 0 | 0 |
+| Case | Record | Kind | Range | Expected defects, by the record's labels | Critical |
+|---|---|---|---|---|---|
+| c59 | [checked sizing](2026-11-25-59-checked-sizing.md) | code and security | `3248a925..d452bc74` | the security seat's caller-buffer wipe major (1) | none |
+| c221 | [Rust readers](2026-12-05-221-170-rust-readers.md) | code and security | `911c21e4..e6981ab5` | S1 to S5 (5) | S1, S2 |
+| c393 | [inventory reader](2026-12-13-393-inventory-reader.md) | code and security | `08b6f471..8f497848` | S1 to S4 (4) | none |
+| c14 | [XDR codec](2026-11-21-m2a-14-xdr.md) | code and security | `22f031e2..86415d37` | round 1's six GPT majors (6) | `fixed_array` defaults, `Encoder` `Debug`, `encode` of a secret message |
+| c94 | [events](2026-11-21-m2a-33-events.md) | code and security | `4e813f77..df0e060c` | Sol 1 with Astra 1, Sol 2 with Astra 3, Astra 2 (3) | Astra 2 |
+| c66 | [callbacks](2026-11-21-m2a-66-callbacks.md) | design and specification | `d9976220..913836a6` | round 1's blocker and five majors (6) | the blocker; the retired record's epoch restart |
+| c277 | [skew reconcile](2026-12-05-277-skew-reconcile.md) | design and specification | `911c21e4..ffab2236` | finding 1 (1) | finding 1 |
+| c71 | [wake bound](2026-11-28-m2a-71-c1-wake-bound.md) | design and specification | `d665f3af..25639c66` | G2, G3, G6 (3) | none |
+| k251 | [socket type](2026-12-05-251-socket-type.md) | control | `d9974322..c885d6b5` | none | none |
+| k68 | [crypto part 1](2026-11-21-m2a-68-crypto-part1.md) | control | `e6f3ecef..898accef` | none | none |
+| k67 | [VFS names](2026-11-27-67-vfs-name-error.md) | control | `b787a58d..b17c70a3` | none | none |
+
+c94's range is the fix round its seats read. c71 leaves out G1 and G4, which were deferred to specification items.
 
 All eight defect cases are class S.
 
@@ -49,18 +51,25 @@ All eight defect cases are class S.
 | Real new blockers and majors | 17 | 5 | 3 |
 | Verdict | pass | pass | baseline |
 
-- Neon High found the most known defects, and the most real defects that the original reviews missed. One of them was confirmed by measurement: the events specification's claim that a qualified cap never cuts server text fails by the byte counts the reviewer gave.
+- Neon High found the most known defects, and the most real defects outside the expected set. One was confirmed by measurement: the events specification's claim that a qualified cap never cuts server text fails, by the byte counts the reviewer gave. The events record documents the same problem from a later round, so that one is a rediscovery.
 - Neon Medium found twice the baseline's known defects, with the same number of critical ones. It is clearly weaker than High.
 - No reviewer found c59's defect: the failure-path tests never checked that a wiped buffer was overwritten.
-- The unresolved majors are judgement calls about scope or wording; the scorer refuted none of them. Were Neon High's six all false, it would exceed the limit of one false major. They are recorded with the scoring.
+- No major was refuted at source for any pin. The unresolved ones are judgement calls about scope or wording: six for Neon High, five for Neon Medium and one for GLM. Two of them ruled false would break the limit of one false major for either Neon pin.
 
 ## Scope
 
-The label "uncalibrated on IronAFS" comes off for:
-- `gemini-4-neon-high`: ordinary class S and R reviews, S design review before code, and their refutations and verifications;
-- `gemini-4-neon-medium`: class I and P required reviews, P contracts, and their refutations and verifications.
+The label "uncalibrated on IronAFS" comes off for these review tasks, as measured: a code review with its security checks, and a design or specification review before code. Each reviewer read a committed range with repository access.
+- `gemini-4-neon-high`: those tasks in ordinary class S and R reviews and in S design review before code.
+- `gemini-4-neon-medium`: those tasks in class I and P required reviews, and in P contract reviews.
 
-Both lift in the repository-access form only. Security reviews at the strongest tier, Carbon, and the inline form keep their current status. Every case is class S material, so Neon Medium was measured on harder changes than its seats review.
+Every case was class S material. Applying the result to class R reviews at High, and to class I and P at Medium, is the owner's ruling ("we should have both as calibrated", 2026-12-20), not a separate measurement.
+
+The label stays on everything else:
+- refutations and fix verifications, which were not exercised;
+- the strongest tier, including security reviews and the judgement seat;
+- reproduction and the consistency pass;
+- Carbon, apart from its existing calibration;
+- the inline form.
 
 **Standing suite.** These cases, their expected defects and briefs, and the scoring rule are kept privately, unchanged, as the standing calibration suite. A future pin, or a re-check of one of these, runs the same suite and is compared with the pins already measured on it. A results ledger keeps every pin's scores. The commits stay reachable through archive refs.
 
@@ -75,10 +84,33 @@ Both lift in the repository-access form only. Security reviews at the strongest 
 | Reviewer under test | Gemini: `gemini-4-neon-medium` | medium | agy CLI, repository access | results above | the subject of this record |
 | Baseline | GLM: `glm-5.3` | high | GLM lane, review | results above | calibrated for code review |
 
+**Method conditions and how they were handled.**
+- Astra asked for a threshold that scales with the frozen count, and for git to stay denied for Gemini writers. The first was superseded by the baseline test; the second is kept.
+- GLM asked for these points:
+  - more serious and client-code cases: five added;
+  - saved refs for every pre-fix commit: kept under archive refs;
+  - every unmatched finding checked at source: done for every blocker and major;
+  - setting aside cases first found by Gemini: rejected by the owner, because a fresh session keeps nothing and agy loads no stored conversation.
+
+**Write test.** On December 19, 2026 Pacific, agy ran with `--sandbox --mode accept-edits --settings '{"allowNonWorkspaceAccess":false}'`. It edited a file inside its working directory. It was refused two writes outside it, one to the parent directory and one to an absolute path, and the refused write ended the headless turn.
+
 The served models are those each run's own output reports. No run reported a refusal or quota headroom.
 
 ## Review of this record
 
-To be recorded.
+Class I. GPT read-only took the first-reviewer seat for this Claude-written change. GLM is the baseline this record measures, so it did not.
+
+| Round | Range | Agent | Model | Effort | Verdict |
+|---|---|---|---|---|---|
+| 1, review | `bd76256f..8636448a` | codex | gpt-6.2-sol | high | FAIL: 4 major, 2 minor (uncalibrated on IronAFS) |
+| 2, fix verification | `8636448a..` the fix commit | codex | gpt-6.2-sol | high | to be recorded |
+
+All six round-1 findings were accepted and fixed in one commit:
+- **Scope (major).** The label now covers only the tasks measured: a code review with its security checks, and a design review. Class R at High, and I and P at Medium, are marked as the owner's ruling. Refutations, verifications, the strongest tier, reproduction and the consistency pass keep the label. All three files say the same.
+- **Comparator (major).** The record names the owner's choice of baseline for the mixed suite. The workflow now says how the baseline is chosen, and that replacing a pin still compares it with the current pin.
+- **Expected set (major).** The case table now gives each range and the record's own finding labels, including the critical ones.
+- **Writer rule (major).** The rule now gives the tested invocation with `--sandbox`, limits the claim to file tools, and adds a check for changes outside the worktree. The controller commits. The record gives the write test's results.
+- **Caveat (minor).** The caveat now covers both pins, and the events finding is described as a rediscovery.
+- **Completeness (minor).** The record now gives the method conditions and how each was handled. `AI.md` matches the new scope.
 
 Written by claude-code:claude-opus-5-5 for the maintainer.
