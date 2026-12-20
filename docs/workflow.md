@@ -382,7 +382,8 @@ skills.
   at least as many expected defects as the baseline, with no false blocker
   and at most one false major. The baseline is a pin already calibrated
   for that kind of seat and access form. Where no pin
-  is calibrated for a kind of seat, the owner names the baseline, as for
+  is calibrated for that kind of seat and access form, the owner names
+  the baseline, as for
   the first run. Replacing a pin also needs the comparison with the
   current pin that "Changing a pin" requires. The suite stays unchanged so that results compare; every
   pin's scores go into its results ledger, and each calibration has a

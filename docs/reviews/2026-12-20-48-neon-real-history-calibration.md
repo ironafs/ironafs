@@ -111,7 +111,7 @@ Class I. For Claude-written work, §2's first-reviewer order puts GLM first and 
 | W1, whole-change read, fresh session | base `bd76256f`, head `156bcdaf`, tree `63091de3`; all four changed files | codex CLI, read-only | gpt-6.2-sol | high | FAIL: 3 major, 1 minor (uncalibrated on IronAFS) |
 | W2, whole-change read and verification of fix round 3, fresh session | whole change: base `bd76256f`, head `405dd8b9`, tree `95155103`, all four changed files; fix round 3: `156bcdaf..405dd8b9` | codex CLI, read-only | gpt-6.2-sol | high | FAIL: 1 major, 3 minor (uncalibrated on IronAFS) |
 | W3, whole-change read, fresh session | base `bd76256f`, head `4a12294d`, tree `0c4a5e49`; all four changed files | codex CLI, read-only | gpt-6.2-sol | high | FAIL: 1 major, 3 minor (uncalibrated on IronAFS) |
-| W3, verification of fix round 4, same session | `4a12294d..` the round-4 fix commit | codex CLI, read-only | gpt-6.2-sol | high | to be recorded |
+| W3, verification of fix round 4, same session | `4a12294d..cb7e03a0` | codex CLI, read-only | gpt-6.2-sol | high | PASS: 2 new minor, 1 partly fixed (uncalibrated on IronAFS) |
 
 Every finding is tagged with its origin (pre-existing, or introduced by fix round 1) and its kind. All six round-1 findings were pre-existing. They were accepted and addressed in `2b99b189`. Two of them were completed in `e7bc189b`:
 - **Scope (major; contract).** The label now covers only the tasks measured: a code review with its security checks, and a design review. Class R at High, and I and P at Medium, are marked as the owner's ruling. Refutations, verifications, the strongest tier, reproduction and the consistency pass keep the label. All three files say the same.
@@ -137,7 +137,7 @@ Round 3 marked all six open findings FIXED. It raised one minor (introduced by f
 - W2, also the verification of fix round 3: 0 and 1;
 - W3: 0 and 1.
 
-Findings introduced by the previous fix: round 2, 3 of 4; round 3, 0 of 1 (its minor dates from fix round 1); W1, 0 of 4 (all pre-existing); W2, 3 of 4; W3, 4 of 4, all in this section or its rules' wording. Open correctness or contract findings: 3 after round 1 (scope, comparator, writer rule); 0 after round 2; 0 after round 3; 2 after W1 (pooled scoring, writer roots); 1 after W2 (writer transcript); 1 after W3 (the baseline's access form). The kinds narrowed to this section's bookkeeping. The kinds narrowed to the scope of the rules' wording.
+Findings introduced by the previous fix: round 2, 3 of 4; round 3, 0 of 1 (its minor dates from fix round 1); W1, 0 of 4 (all pre-existing); W2, 2 of 4; W3, 2 of 4 (by the W2 bookkeeping commit), with 1 more from fix round 3 and 1 pre-existing. Open correctness or contract findings: 3 after round 1 (scope, comparator, writer rule); 0 after round 2; 0 after round 3; 2 after W1 (pooled scoring, writer roots); 1 after W2 (writer transcript); 1 after W3 (the baseline's access form). The kinds narrowed to this section's bookkeeping. The kinds narrowed to the scope of the rules' wording.
 
 W1 raised four findings, all pre-existing. The owner approved a third fix round for them on December 20, 2026 Pacific ("approve round 3"). The controller asked with the counts above and recommended the round: the fixes were narrow wording, and none touched the scores. It said that if another major came, it would split the Gemini-writer rule into its own change. The fixes are in the round-3 commit:
 - **Pooled scoring (major; contract).** Each kind of seat is now scored separately. The record gives the code and design scores, and both Neon pins pass on each.
@@ -157,16 +157,18 @@ W2 verified fix round 3, read in a fresh session at the same pin as the W1 seat,
   - the writer rule did not keep the transcript (introduced by fix round 3; contract): it now does, and the controller checks its paths;
   - the convergence note left the comparator out of round 1's count (introduced by fix round 3; other): now counted.
 
-W3 read the whole change in a fresh session and confirmed the scores, the scope and Carbon's scope. It marked one W2 fix PARTLY and three FIXED. It raised four findings, all introduced by the W2 bookkeeping commit or by fix round 3:
-- a major: W2's entry lacked its scoped range and per-fix evidence, and the convergence note stopped at W1 (other);
-- a minor: the method said GLM was calibrated when it passed #59's decoder (consistency between parts);
-- a minor: the W2 minors lacked origin tags (other);
-- a minor: the standing-suite rule did not require the baseline's access form to match (contract).
+W3 read the whole change in a fresh session and confirmed the scores, the scope and Carbon's scope. It marked one W2 fix PARTLY and three FIXED. It raised four findings:
+- a major: W2's entry lacked its scoped range and per-fix evidence, and the convergence note stopped at W1 (introduced by the W2 bookkeeping commit; other);
+- a minor: the method said GLM was calibrated when it passed #59's decoder (pre-existing; consistency between parts);
+- a minor: the W2 minors lacked origin tags (introduced by the W2 bookkeeping commit; other);
+- a minor: the standing-suite rule did not require the baseline's access form to match (introduced by fix round 3; contract).
 
 The owner approved a fourth fix round on December 20, 2026 Pacific ("approve round 4"). The controller asked with the counts above. It recommended the round as bookkeeping and one wording fix, verified by resuming W3's session, and said it would park the change rather than ask again. All four are fixed in the round-4 commit:
 - the W2 entry and this note completed;
 - the GLM chronology corrected;
 - the tags added;
 - the baseline required to be calibrated for the same kind of seat and access form.
+
+The verification of fix round 4 marked three findings FIXED and the access-form rule PARTLY: the owner-named fallback still named only the kind of seat. It raised two minors, both introduced by fix round 4 (other): W2's introduced count read 3 of 4, against tags that give 2, and W3's findings shared one origin. All three were fixed and recorded in the commit after it, under the stop rule (minors only), with no further verification. That commit changes one phrase of the workflow and this section's counts and tags. W3's whole-change read and its verification carry forward to it.
 
 Written by claude-code:claude-opus-5-5 for the maintainer.
