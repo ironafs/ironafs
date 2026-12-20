@@ -61,7 +61,7 @@ subscription. Read-only seats may also use the maintainer's
 `openai_lane.py` on the owner's OpenAI API credit (the Responses API, with
 read-only tools confined to the repository, a cost cap per run and a
 did-it-run gate). Use the API only for pins listed in the lane's tables.
-A `gpt-6.2-sol` seat takes whichever route has quota at the pinned effort.
+A `gpt-6.2-sol` read-only seat takes whichever route has quota at the pinned effort.
 Run `gpt-6.3-astra` only through the codex CLI until a route check confirms
 that `openai_lane.py` serves that pin at `xhigh`. Check the served model
 and effort in the lane's own log and name the route in the review
@@ -78,7 +78,7 @@ not cover promoted implementation.
 | Role | Who | How |
 |---|---|---|
 | **Controller** | the maintainer's Claude Code session (following the maintainer's private instructions) | Plans, briefs, routes, verifies findings, asks the owner for any fix round past the second (§3, step 7), lands changes after the owner's approval. Writes code itself only for work only it can run; other code comes from the implementers it dispatches. |
-| **Implementer** | codex CLI, `gpt-6.3-astra` by default | `codex exec` with a written brief, `xhigh` effort and fast mode. The authorship rule in "Seats by class" excludes OpenAI from the change's required seats when codex implements. See "Security review" in "Seats by class" for how the controller keeps an eligible family free. |
+| **Implementer** | codex CLI, `gpt-6.2-sol` by default; `gpt-6.3-astra` when the difficulty warrants it | `codex exec` with a written brief, `xhigh` effort and fast mode. The brief names its pin, and a brief on Astra gives the reason. The authorship rule in "Seats by class" excludes OpenAI from the change's required seats when codex implements. See "Security review" in "Seats by class" for how the controller keeps an eligible family free. |
 | **Implementer when needed** | Claude Code subagents, Opus 5.5 | Dispatched by the controller, one task at a time, with a written brief, test first. |
 | **Implementer when codex is out of quota** | agy CLI (Gemini) | Same brief; a session allowlist that denies git. It writes in its own worktree with `--sandbox --mode accept-edits --settings '{"allowNonWorkspaceAccess":false}'`, run from the worktree. Every `--add-dir` root lies inside that worktree, and brief paths sit inside them. In the test of 2026-12-19, its file tools wrote inside the working directory and were refused two writes outside it. Its terminal commands are limited by the sandbox and the allowlist. A run ended by a refused write is void. After each run, the controller keeps the run's tool-call transcript and checks its paths. It checks `git status` and `git diff` against the brief's paths, and looks for files changed outside the worktree. It then runs the checks and commits under §3 itself. |
 | **Implementer (GLM), not yet in use** | GLM | No task goes to GLM until the patch protocol issue (#282) lands its change (above). When one does, its required seats follow "Seats by class", which skips Zhipu, and it goes to GLM only if Zhipu held none of its pre-code contract or design seats. |
@@ -260,9 +260,9 @@ skills.
 |---|---|---|---|---|---|
 | **Light:** optional helpers | `gpt-6.2-sol`, medium | Haiku (`claude-haiku-5-5`) | `gemini-3.8-flash-medium` | `glm-5.3-flash` | `deepseek-flash`, default |
 | **Light:** research gathering | `gpt-6.2-sol`, medium | Sonnet (`claude-sonnet-5-5`) | `gemini-4-argon-medium` | `glm-5.3`, high | `deepseek-flash`, default |
-| Class I and P implementation | `gpt-6.3-astra`, xhigh in fast mode by default | Opus (`claude-opus-5-5`), when needed | `gemini-4-neon-medium` (when codex is out of quota) | — | — |
+| Class I and P implementation | `gpt-6.2-sol`, xhigh in fast mode by default; `gpt-6.3-astra`, xhigh in fast mode, when the brief records that the difficulty warrants it | Opus (`claude-opus-5-5`), when needed | `gemini-4-neon-medium` (when codex is out of quota) | — | — |
 | Class I and P required reviews, P contracts, refutations and verifications on I and P work, research synthesis that is not load-bearing | `gpt-6.2-sol`, high | Opus (`claude-opus-5-5`) | `gemini-4-neon-medium` | `glm-5.3`, high | `deepseek-flash`, default |
-| Class S and R implementation | `gpt-6.3-astra`, xhigh in fast mode by default | Opus (`claude-opus-5-5`), when needed | `gemini-4-neon-high` (when codex is out of quota) | — | — |
+| Class S and R implementation | `gpt-6.2-sol`, xhigh in fast mode by default; `gpt-6.3-astra`, xhigh in fast mode, when the brief records that the difficulty warrants it | Opus (`claude-opus-5-5`), when needed | `gemini-4-neon-high` (when codex is out of quota) | — | — |
 | Ordinary class S and R reviews, S design review before code, refutations on S and R work, reproduction, the consistency pass (both seats in every class) | `gpt-6.2-sol`, xhigh | Opus (`claude-opus-5-5`) | `gemini-4-neon-high` | `glm-5.3`, high | `deepseek-flash`, default |
 | **Strongest:** the judgement seat, security reviews, class R designs, format freezes, architecture ADRs, promoted implementation, synthesis of a load-bearing research question | `gpt-6.3-astra`, xhigh | Mythos 5.2 (`claude-mythos-5-2`) | `gemini-4-neon-high`, where eligible, also for security reviews and security disputes | `glm-5.3`, max | `deepseek-flash`, max, where eligible |
 
@@ -358,8 +358,10 @@ skills.
 - **Promotion.** Outside the strongest row, promotion is only for
   implementation, after two completed attempts on the same defect fail at
   the seat's pinned tier, each recorded. Codex implementation starts at
-  the strongest GPT pin, `gpt-6.3-astra` at `xhigh` in fast mode (owner's
-  decision, 2026-12-11).
+  `gpt-6.2-sol` at `xhigh` in fast mode, or at `gpt-6.3-astra` at `xhigh`
+  in fast mode when the brief records that the difficulty warrants it
+  (owner's decision, 2026-12-18, confirmed 2026-12-19; it replaces the Astra
+  default of 2026-12-11).
 - **Changing a pin** needs a recorded benchmark: known defects and clean
   cases, misses, false findings, refusals and cost, a pass threshold, and a
   comparison with the current pin. Check `agy models` and the other lanes'
