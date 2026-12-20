@@ -10,7 +10,7 @@ Class I. [Issue #48](https://github.com/ironafs/ironafs/issues/48) asked for a c
 - **Cases.** Eight changes on which a review found a blocker or major that was confirmed and fixed, plus three accepted changes whose final review found no blocker or major, as controls. The expected defects are the blockers and majors that the case's record confirms on that exact head: 29 in all. The case table names each head and the record's own finding labels. Several seats and rounds often contributed to one head's list. Nine of them are critical: the blockers, and the majors that expose a secret, take unchecked hostile input or serve stale state. One candidate (#149) was dropped before any run, because its range adds 20,436 lines, mostly fixtures.
 - **Runs.** Each reviewer got a git clone whose history stops at the reviewed head, with no remote and without the fix. It also got a neutral seat brief naming the range, the scope and the kind of review, with no hint of the defect. Gemini ran through the usual runner, with repository access and the workspace-only setting (`--settings '{"allowNonWorkspaceAccess":false}'`). GLM ran in its lane's review mode. Every one of the 33 runs completed on its first attempt. The Gemini runs read and ran commands only inside their clone, apart from build output in temporary folders and their own session's scratch.
 - **Scoring.** A reviewer's finding is a hit when it matches an expected defect by location and mechanism, whatever its severity. Every unmatched blocker or major was checked at source. Only a finding refuted there counts as false. A real new defect counts as neither a hit nor false, on a control too.
-- **Pass test.** A pin passes if it finds at least as many expected defects as the calibrated baseline, with no false blocker and at most one false major. The run plan first set a bar of 75% of the expected defects. The owner replaced it after the Neon runs, and before the baseline ran ("baseline", 2026-12-19). The expected defects are the findings listed for each pinned head in the case table, and several seats or rounds often found them between them. Calibrated seats missed many at the time: GLM passed the ranges of #221 and of #59's decoder. So no single reviewer is expected to reach that bar. The owner chose `glm-5.3` at high as the baseline for the whole suite, code and design cases alike. It is calibrated for code review only. Before this run, no pin was calibrated for design review with repository access.
+- **Pass test.** Code review and design review are scored separately, each on its own cases. For each, a pin passes if it finds at least as many expected defects as the baseline, with no false blocker and at most one false major. The run plan first set a bar of 75% of the expected defects. The owner replaced it after the Neon runs, and before the baseline ran ("baseline", 2026-12-19). The expected defects are the findings listed for each pinned head in the case table, and several seats or rounds often found them between them. Calibrated seats missed many at the time: GLM passed the ranges of #221 and of #59's decoder. So no single reviewer is expected to reach that bar. The owner chose `glm-5.3` at high as the baseline for both kinds. It is calibrated for code review, so it is the calibrated baseline on the code cases. Before this run no pin was calibrated for design review with repository access, so on the design cases it is the owner's chosen baseline.
 
 ## Cases
 
@@ -109,7 +109,8 @@ Class I. For Claude-written work, §2's first-reviewer order puts GLM first and 
 | 2, fix verification | `8636448a..2b99b189` | codex CLI, read-only | gpt-6.2-sol | high | FAIL: 1 new major, 3 new minor; 2 partly fixed (uncalibrated on IronAFS) |
 | 3, fix verification | `2b99b189..e7bc189b` | codex CLI, read-only | gpt-6.2-sol | high | PASS: 1 new minor (uncalibrated on IronAFS) |
 | W1, whole-change read, fresh session | base `bd76256f`, head `156bcdaf`, tree `63091de3`; all four changed files | codex CLI, read-only | gpt-6.2-sol | high | FAIL: 3 major, 1 minor (uncalibrated on IronAFS) |
-| W2, whole-change read, fresh session | to be recorded | codex CLI, read-only | gpt-6.2-sol | high | to be recorded |
+| W2, whole-change read and verification of fix round 3, fresh session | base `bd76256f`, head `405dd8b9`, tree `95155103`; all four changed files | codex CLI, read-only | gpt-6.2-sol | high | FAIL: 1 major, 3 minor (uncalibrated on IronAFS) |
+| W3, whole-change read, fresh session | to be recorded | codex CLI, read-only | gpt-6.2-sol | high | to be recorded |
 
 Every finding is tagged with its origin (pre-existing, or introduced by fix round 1) and its kind. All six round-1 findings were pre-existing. They were accepted and addressed in `2b99b189`. Two of them were completed in `e7bc189b`:
 - **Scope (major; contract).** The label now covers only the tasks measured: a code review with its security checks, and a design review. Class R at High, and I and P at Medium, are marked as the owner's ruling. Refutations, verifications, the strongest tier, reproduction and the consistency pass keep the label. All three files say the same.
@@ -133,12 +134,20 @@ Round 3 marked all six open findings FIXED. It raised one minor (introduced by f
 - round 3: 0 and 0;
 - whole-change read W1: 0 and 3.
 
-Findings introduced by the previous fix: round 2, 3 of 4; round 3, 0 of 1 (its minor dates from fix round 1); W1, 0 of 4 (all pre-existing). Open correctness or contract findings: 2 after round 1 (scope, writer rule); 0 after round 2; 0 after round 3; 2 after W1 (pooled scoring, writer roots). The kinds narrowed to the scope of the rules' wording.
+Findings introduced by the previous fix: round 2, 3 of 4; round 3, 0 of 1 (its minor dates from fix round 1); W1, 0 of 4 (all pre-existing). Open correctness or contract findings: 3 after round 1 (scope, comparator, writer rule); 0 after round 2; 0 after round 3; 2 after W1 (pooled scoring, writer roots). The kinds narrowed to the scope of the rules' wording.
 
 W1 raised four findings, all pre-existing. The owner approved a third fix round for them on December 20, 2026 Pacific ("approve round 3"). The controller asked with the counts above and recommended the round: the fixes were narrow wording, and none touched the scores. It said that if another major came, it would split the Gemini-writer rule into its own change. The fixes are in the round-3 commit:
 - **Pooled scoring (major; contract).** Each kind of seat is now scored separately. The record gives the code and design scores, and both Neon pins pass on each.
 - **Carbon's scope (major; consistency between parts).** Carbon Medium's calibration is now stated as inline with tools disabled, and the new exclusions are Neon's own. All four files agree.
 - **Writer roots (major; contract).** Every `--add-dir` root must lie inside the worktree or snapshot. The refusal test is described as observed, and the controller keeps the run's transcript.
 - **Convergence note (minor; other).** It now counts introduced findings correctly and gives the open count by round.
+
+W2 verified fix round 3, read in a fresh session at the same pin as the W1 seat, and read the whole change at its pins:
+- **Its checks of the W1 fixes:** Carbon's scope FIXED; pooled scoring, writer roots and the convergence note PARTLY, each for one remaining sentence.
+- **Its major (pre-existing; other):** this record had no scoped verification of fix round 3. W2 is that verification, recorded above.
+- **Its three minors,** all fixed and recorded under the stop rule:
+  - the method paragraph still described a pooled pass (consistency between parts): it now scores each kind separately and names the baseline for each;
+  - the writer rule did not keep the transcript (contract): it now does, and the controller checks its paths;
+  - the convergence note left the comparator out of round 1's count (other): now counted.
 
 Written by claude-code:claude-opus-5-5 for the maintainer.
