@@ -153,7 +153,7 @@ W2 verified fix round 3, read in a fresh session at the same pin as the W1 seat,
   - Convergence note: PARTLY. The introduced-finding counts held, but round 1's count left out the comparator.
 - **Its major (pre-existing; other):** this record had no scoped verification of fix round 3. W2 is that verification, recorded above.
 - **Its three minors,** all fixed and recorded under the stop rule:
-  - the method paragraph still described a pooled pass (introduced by fix round 3, which left it unchanged; consistency between parts): it now scores each kind separately and names the baseline for each;
+  - the method paragraph still described a pooled pass (pre-existing, left unchanged by fix round 3; consistency between parts): it now scores each kind separately and names the baseline for each;
   - the writer rule did not keep the transcript (introduced by fix round 3; contract): it now does, and the controller checks its paths;
   - the convergence note left the comparator out of round 1's count (introduced by fix round 3; other): now counted.
 
