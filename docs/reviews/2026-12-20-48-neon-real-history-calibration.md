@@ -49,10 +49,13 @@ All eight defect cases are class S.
 | False blockers, false majors | 0, 0 | 0, 0 | 0, 0 |
 | Unresolved at source | 6 majors | 5 majors | 1 major |
 | Real new blockers and majors | 17 | 5 | 3 |
+| Code cases found (19 expected) | 9 | 2 | 0 |
+| Design cases found (10 expected) | 4 | 4 | 3 |
 | Verdict | pass | pass | baseline |
 
 - Neon High found the most known defects, and the most real defects outside the expected set. One was confirmed by measurement: the events specification's claim that a qualified cap never cuts server text fails, by the byte counts the reviewer gave. The events record already lists it as a minor in the same round, so it is a rediscovery outside the expected blockers and majors.
 - Neon Medium found twice the baseline's known defects, with the same number of critical ones. It is clearly weaker than High.
+- Both Neon pins also pass for each kind of review scored on its own: on the code cases and on the design cases, each finds at least as many as the baseline, with no false finding.
 - No reviewer found c59's defect: the failure-path tests never checked that a wiped buffer was overwritten.
 - No major was refuted at source for any pin. The unresolved ones are judgement calls about scope or wording: six for Neon High, five for Neon Medium and one for GLM. Two of them ruled false would break the limit of one false major for either Neon pin.
 
@@ -68,8 +71,8 @@ The label stays on everything else:
 - refutations and fix verifications, which were not exercised;
 - the strongest tier, including security reviews and the judgement seat;
 - reproduction and the consistency pass;
-- Carbon, apart from its existing calibration;
-- the inline form.
+- Neon in the inline form;
+- Carbon, apart from its existing calibration (code and security reviews at Medium, inlined with tools disabled).
 
 **Standing suite.** These cases, their expected defects and briefs, and the scoring rule are kept privately, unchanged, as the standing calibration suite. A future pin, or a re-check of one of these, runs the same suite and is compared with the pins already measured on it. A results ledger keeps every pin's scores. The commits stay reachable through archive refs.
 
@@ -105,7 +108,8 @@ Class I. For Claude-written work, §2's first-reviewer order puts GLM first and 
 | 1, review | `bd76256f..8636448a` | codex CLI, read-only | gpt-6.2-sol | high | FAIL: 4 major, 2 minor (uncalibrated on IronAFS) |
 | 2, fix verification | `8636448a..2b99b189` | codex CLI, read-only | gpt-6.2-sol | high | FAIL: 1 new major, 3 new minor; 2 partly fixed (uncalibrated on IronAFS) |
 | 3, fix verification | `2b99b189..e7bc189b` | codex CLI, read-only | gpt-6.2-sol | high | PASS: 1 new minor (uncalibrated on IronAFS) |
-| Whole-change read, fresh session | to be recorded | codex CLI, read-only | gpt-6.2-sol | high | to be recorded |
+| W1, whole-change read, fresh session | base `bd76256f`, head `156bcdaf`, tree `63091de3`; all four changed files | codex CLI, read-only | gpt-6.2-sol | high | FAIL: 3 major, 1 minor (uncalibrated on IronAFS) |
+| W2, whole-change read, fresh session | to be recorded | codex CLI, read-only | gpt-6.2-sol | high | to be recorded |
 
 Every finding is tagged with its origin (pre-existing, or introduced by fix round 1) and its kind. All six round-1 findings were pre-existing. They were accepted and addressed in `2b99b189`. Two of them were completed in `e7bc189b`:
 - **Scope (major; contract).** The label now covers only the tasks measured: a code review with its security checks, and a design review. Class R at High, and I and P at Medium, are marked as the owner's ruling. Refutations, verifications, the strongest tier, reproduction and the consistency pass keep the label. All three files say the same.
@@ -123,6 +127,18 @@ Round 2 marked findings 1, 2, 4 and 5 FIXED, and findings 3 and 6 PARTLY fixed: 
 
 Round 3 marked all six open findings FIXED. It raised one minor (introduced by fix round 1, consistency between parts): this section said that all six round-1 findings were fixed in `2b99b189`. It now says which commit completed which. It was fixed and recorded under the stop rule, with no further verification.
 
-**Convergence note.** Blockers and majors per round, one seat: round 1, 0 and 4; round 2, 0 and 1; round 3, 0 and 0. Findings introduced by the previous fix: round 2, 3 of 4; round 3, 1 of 1, a minor. No correctness or contract finding is open. The kinds narrowed from the label's scope and the method to the record's wording.
+**Convergence note.** Blockers and majors per round:
+- round 1: 0 and 4;
+- round 2: 0 and 1;
+- round 3: 0 and 0;
+- whole-change read W1: 0 and 3.
+
+Findings introduced by the previous fix: round 2, 3 of 4; round 3, 0 of 1 (its minor dates from fix round 1); W1, 0 of 4 (all pre-existing). Open correctness or contract findings: 2 after round 1 (scope, writer rule); 0 after round 2; 0 after round 3; 2 after W1 (pooled scoring, writer roots). The kinds narrowed to the scope of the rules' wording.
+
+W1 raised four findings, all pre-existing. The owner approved a third fix round for them on December 20, 2026 Pacific ("approve round 3"). The controller asked with the counts above and recommended the round: the fixes were narrow wording, and none touched the scores. It said that if another major came, it would split the Gemini-writer rule into its own change. The fixes are in the round-3 commit:
+- **Pooled scoring (major; contract).** Each kind of seat is now scored separately. The record gives the code and design scores, and both Neon pins pass on each.
+- **Carbon's scope (major; consistency between parts).** Carbon Medium's calibration is now stated as inline with tools disabled, and the new exclusions are Neon's own. All four files agree.
+- **Writer roots (major; contract).** Every `--add-dir` root must lie inside the worktree or snapshot. The refusal test is described as observed, and the controller keeps the run's transcript.
+- **Convergence note (minor; other).** It now counts introduced findings correctly and gives the open count by round.
 
 Written by claude-code:claude-opus-5-5 for the maintainer.
