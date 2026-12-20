@@ -21,8 +21,8 @@ not copy them here.
 All four outside families are approved for IronAFS source (owner,
 2026-11-18). CLIs first. Use `openai_lane.py` on the owner's OpenAI API
 credit (owner, 2026-11-23) only for GPT read-only seats at pins listed in
-its tables. For `gpt-6.2-sol`, use whichever route has quota at the pinned
-effort. Run `gpt-6.3-astra` only through the codex CLI until a route check
+its tables. For `gpt-6.2-sol` read-only seats, use whichever route has quota at
+the pinned effort. Run `gpt-6.3-astra` only through the codex CLI until a route check
 confirms that `openai_lane.py` serves that pin at `xhigh`. GPT implementation
 always uses the codex CLI. Credit both routes as `codex` and name the route
 in the record (`docs/workflow.md` §2). The global `openai-lane` skill
@@ -70,8 +70,10 @@ security-review preference (above). In short:
   inheriting the session's.
 - Outside the strongest row, promotion is only for implementation, after
   two completed attempts on the same defect fail at the seat's pinned
-  tier, each recorded. Codex implementation starts at the strongest GPT
-  pin, `gpt-6.3-astra` at `xhigh` in fast mode (owner's decision,
+  tier, each recorded. Codex implementation starts at `gpt-6.2-sol` at
+  `xhigh` in fast mode, or at `gpt-6.3-astra` at `xhigh` in fast mode when
+  the brief records that the difficulty warrants it (owner's decision,
+  2026-12-18, confirmed 2026-12-19; it replaces the Astra default of
   2026-12-11). See "Promotion" in `docs/workflow.md` §2.
 - DeepSeek runs off-peak only. Check `agy models` before pinning a Gemini
   id; ids change.
