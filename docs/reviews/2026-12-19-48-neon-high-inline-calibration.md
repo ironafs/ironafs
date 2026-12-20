@@ -62,6 +62,7 @@ The owner ruled the document and design arms a pass on December 19, 2026 Pacific
 - **Criticality.** One non-critical plant is arguably critical. It was kept under the custodian's uniform rule, and it was found.
 - **Scope.** This is one run per case on one suite per kind, with no reserve run and no Carbon comparison. The plant density is high.
 - **Attestation.** The served model is the one the client reports in its start event. The provider gives no separate attestation.
+- **Uncalibrated seats.** DeepSeek Flash at max (screen reads, rulings and adjudication) and `gpt-6.3-astra` (the read of the reduced plan) are uncalibrated on IronAFS. DeepSeek's own calibration was inconclusive ([record](2026-12-01-48-deepseek-calibration.md)).
 
 ## Review of this record
 
