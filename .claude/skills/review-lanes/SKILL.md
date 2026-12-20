@@ -81,8 +81,11 @@ security-review preference (above). In short:
   the record linking both runs; where Neon is unavailable, Carbon at the
   same effort counts as Gemini's availability. A Gemini
   verdict carries "uncalibrated on IronAFS" unless a calibration covers its
-  pin, effort and kind of seat (today only Carbon Medium, for code reviews
-  and security reviews; #48).
+  pin, effort and kind of seat (today Neon High for its S and R seats and
+  Neon Medium for its I and P seats, both with repository access, and
+  Carbon Medium for code and security reviews; `docs/workflow.md` §2,
+  "Calibration"). Every Gemini run with repository access passes
+  `--settings '{"allowNonWorkspaceAccess":false}'`.
 - At high, `glm-5.3` passed the IronAFS code-review suite
   ([calibration record](../../../docs/reviews/2026-11-21-lane-calibration.md#what-the-pass-covers)).
   Verdicts from every other `glm-5.3` seat, including max-effort seats and

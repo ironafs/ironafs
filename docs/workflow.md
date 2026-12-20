@@ -80,7 +80,7 @@ not cover promoted implementation.
 | **Controller** | the maintainer's Claude Code session (following the maintainer's private instructions) | Plans, briefs, routes, verifies findings, asks the owner for any fix round past the second (§3, step 7), lands changes after the owner's approval. Writes code itself only for work only it can run; other code comes from the implementers it dispatches. |
 | **Implementer** | codex CLI, `gpt-6.3-astra` by default | `codex exec` with a written brief, `xhigh` effort and fast mode. The authorship rule in "Seats by class" excludes OpenAI from the change's required seats when codex implements. See "Security review" in "Seats by class" for how the controller keeps an eligible family free. |
 | **Implementer when needed** | Claude Code subagents, Opus 5.5 | Dispatched by the controller, one task at a time, with a written brief, test first. |
-| **Implementer when codex is out of quota** | agy CLI (Gemini) | Same brief; a session allowlist that denies git. Brief paths must sit inside `--add-dir`. |
+| **Implementer when codex is out of quota** | agy CLI (Gemini) | Same brief; a session allowlist that denies git. Brief paths must sit inside `--add-dir`. It writes in its own worktree with `--mode accept-edits` and `--settings '{"allowNonWorkspaceAccess":false}'`, which refuses writes outside it. A run ended by a refused write is void. After each run the controller checks `git status` and `git diff` against the brief's paths and runs the checks itself. |
 | **Implementer (GLM), not yet in use** | GLM | No task goes to GLM until the patch protocol issue (#282) lands its change (above). When one does, its required seats follow "Seats by class", which skips Zhipu, and it goes to GLM only if Zhipu held none of its pre-code contract or design seats. |
 | **First reviewer of implemented code** | GLM (`glm-review`), for code it did not write | Headless Claude Code on Z.ai's endpoint, read-only. The model and effort come from §2, "Model routing". This is the default; the seat for any change follows "First reviewer, by author" under "Seats by class", which skips GLM when Zhipu wrote any of the change. |
 | **Second family when the class needs two** | GPT read-only, Gemini Neon via agy (`gemini-review`), DeepSeek (`deepseek-review`) or a Claude seat, whichever wrote none of the change and is not already the first reviewer | DeepSeek off-peak only (not Mon–Fri 01–04 or 06–10 UTC). |
@@ -291,10 +291,18 @@ skills.
     included.
   - **Calibration.** A Gemini verdict carries "uncalibrated on IronAFS"
     unless a calibration on IronAFS material covers its pin, effort and
-    kind of seat. Today only Carbon Medium is calibrated, and only for
-    code reviews and security reviews; every other Gemini verdict, Neon or
-    Carbon, carries the label until #48 calibrates its pin and seat. This decision is the
-    owner's exception to "Changing a pin" below.
+    kind of seat. Calibrated today:
+    - `gemini-4-neon-high`, in the repository-access form, for ordinary
+      class S and R reviews, S design review before code, and their
+      refutations and verifications;
+    - `gemini-4-neon-medium`, in the repository-access form, for class I
+      and P required reviews, P contracts, and their refutations and
+      verifications;
+    - `gemini-4-carbon-medium`, for code reviews and security reviews.
+
+    Every other Gemini verdict carries the label, including security
+    reviews at the strongest tier and the inline form
+    ([record](reviews/2026-12-20-48-neon-real-history-calibration.md)).
   - **Live trial.** #180's Class S code review is the first in which Neon
     High holds a required code-review seat under these pins (it held a
     required read on #57 with the owner's approval). Its review record
@@ -307,8 +315,10 @@ skills.
   wider read rule for the snapshot. After the run, the controller checks
   reads against the manifest and the snapshot under the `review-lanes`
   skill's "Did it run?" rules. The controller checks the input size against
-  the manifest and the turn count against the budget (§4). The controller
-  may instead inline the artefact with tools disabled. This decision
+  the manifest and the turn count against the budget (§4). Each run passes
+  `--settings '{"allowNonWorkspaceAccess":false}'`, which keeps agy's file
+  tools inside the snapshot; its `--sandbox` covers only terminal commands.
+  The controller may instead inline the artefact with tools disabled. This decision
   replaces the plan for a dedicated operating-system account in the
   [2026-12-06 Neon record](reviews/2026-12-06-workflow-gemini-neon.md).
 - **GLM: 5.3** (owner's decision, 2026-12-11). Use `glm-5.3` for GLM seats
@@ -349,9 +359,21 @@ skills.
   verdicts carry "uncalibrated on IronAFS" until a calibration passes (the
   Gemini pins, 2026-12-06, then the GLM pin and `gpt-6.3-astra`, 2026-12-11).
 - **Uncalibrated pins.** Until a pin has passed a calibration on IronAFS
-  material (known defects planted in IronAFS code or documents, measured as
-  "Changing a pin" requires), every verdict from it is recorded with
-  "uncalibrated on IronAFS" beside it.
+  material, measured as "Changing a pin" requires, every verdict from it is
+  recorded with "uncalibrated on IronAFS" beside it.
+- **The standing calibration suite.** A calibration runs the controller's
+  standing suite: real changes from this repository's review history whose
+  confirmed blockers and majors are the expected defects, plus accepted
+  changes as controls. Each run gets the repository as it stood at the
+  reviewed head, with no later history, and the brief a seat of that kind
+  gets. Hits match by location and mechanism. Every unmatched blocker or
+  major is checked at source, and only a refuted one counts as false. A pin
+  passes if it finds at least as many expected defects as a pin already
+  calibrated for that kind of seat, with no false blocker and at most one
+  false major. The suite stays unchanged so that results compare; every
+  pin's scores go into its results ledger, and each calibration has a
+  short record in `docs/reviews/`
+  ([first run](reviews/2026-12-20-48-neon-real-history-calibration.md)).
 - **Claude seats** run at the lane's default effort, which is recorded with
   the served model; the other lanes pass their effort as pinned.
 - **Every dispatch and resume** passes the model and effort explicitly, and
