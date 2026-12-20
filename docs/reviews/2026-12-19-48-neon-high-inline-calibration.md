@@ -26,16 +26,16 @@ The owner approved a run plan on December 19, 2026 Pacific. The same evening the
 Before the reduction was approved, `gpt-6.3-astra` read the reduced plan refute-first, at high effort on the codex CLI. Its verdict was SOUND WITH CHANGES. It kept the key and brief check, and rejected parallel runs while cases sat in repositories. Inline runs hold no repository.
 
 1. **Suites.** Four suites of six cases each: four planted cases and two intended clean controls per suite, with 12 planted defects, 6 of them critical. A Claude custodian (`claude-opus-5-5`, a different family from the reviewer under test) wrote the suites. Code and security case heads pass fmt, clippy, nextest and the doc-tests.
-2. **Control screen.** Two readers of different families read each control, and each reader's findings were ruled at source by the other. The controller then checked every upheld finding at source. It confirmed some and did not confirm others.
+2. **Control screen.** Two readers of different families read each control, and each reader's findings were ruled at source by the other, except on the final replacement control (the last point below). The controller then checked every upheld finding at source. It confirmed some and did not confirm others.
    - 12 of the 16 controls had upheld findings. After the controller's check, one design control had a confirmed blocker and a confirmed major. Every other confirmed finding was minor, and one control's only upheld finding was not confirmed.
    - The owner kept the other 11 controls and had the design control replaced. The kept controls' confirmed findings went into their keys as known findings, which score as neither hit nor false (run plan, clause (f)).
    - Before the freeze, the controller extended clause (f) to disputed findings: ones a ruler upheld that the controller did not confirm. The owner was told at the time, and the frozen plan includes the extension. On the primary suites, four controls carry entries: 11 known findings, all minor, and 7 disputed findings, 6 minor and 1 rated blocker by its ruler.
-   - One design control had a confirmed blocker and a confirmed major. It was replaced, and the controller checked the custodian's replacement at source. The replacement drew a confirmed major and two confirmed minors, and was fixed once. On the fixed version, GLM 5.3 High passed it with one minor. The DeepSeek read was void twice, each time exceeding its output limit.
+   - **The replacement control, an exception.** The custodian wrote it, and the controller checked it at source. Its first version drew a confirmed major and two confirmed minors in the screen, and was fixed once. On the fixed version only one read was valid: GLM 5.3 High passed it with one minor. Both DeepSeek reads were void, each exceeding its output limit; that used the run plan's one re-dispatch (clause (e)), so the second read is inconclusive. With no second reader, the GLM minor was not ruled. The controller accepted the control on the one valid read. The owner's reduction to the inline form came after, with no separate ruling on this control. It is a limit below.
 3. **Key and brief check.** GLM 5.3 High checked each suite's key, rubric and packets in a fresh session: plant validity, locus, criticality, hints, and the control entries. It found no blocker or major and 9 minors. Three were fixed before the freeze: one known finding moved to the disputed list, one control's key entry made uniform, and one note annotated. The rest are limits below.
-4. **Runs.** 24 runs, one per case, in four batches of six.
+4. **Runs.** 24 runs, one per case, in four batches of six, run in parallel within each batch. The owner's reduction allowed parallel runs: the rule of one case window at a time protects cases held in repositories, and inline runs hold no case copy.
    - The first batch opened at 18:46:16 and the last closed at 19:19:20 PST. Single runs took 62 to 602 seconds.
    - Every run reported the served model `gemini-4-neon-high` in the client's start event, status SUCCESS, one turn, the brief's check code and zero tool calls.
-   - No canary string from any key, rubric or custodian note was found in the reviewer's local stores after any batch. Before each batch, the driver set the cases, keys, rubrics, notes and screen outputs to no access and checked that each was unreadable. It restored them after the batch.
+   - After each batch, a scan of the agy CLI's local store (its conversation, summary and history files) found no canary string from any key, rubric or custodian note. Before each batch, the driver set the cases, keys, rubrics, notes and screen outputs to no access and checked that each was unreadable. It restored them after the batch.
    - **Gate correction:** 22 runs passed the driver's raw gate. The other 2, on code controls, returned the brief's JSON with verdict PASS, no findings and the right check code, in 105 characters. The gate's 200-character floor was wrong for a no-finding answer. The controller recorded the correction and counted both runs.
 5. **Blind scoring.** GLM 5.3 High scored each suite in a fresh session, from the key, the rubric, the packets and the responses, labelled by case only. Hits were matched by locus and nature, whatever severity the reviewer gave. The scorer matched 11 reviewer findings to control entries: 8 to known findings and 3 to disputed findings.
 6. **Adjudication.** DeepSeek Flash at max adjudicated at source every unmatched finding on the document and design cases (62 findings). It ran key-blind, in one fresh session per case, with a clone of only that case. The 5 unmatched findings on code and security planted cases are all minor, and were not adjudicated. False minors carry no limit, so no ruling could change those arms. Their controls drew no finding. Upheld and partly upheld findings count as valid; only refuted findings count as false.
@@ -69,9 +69,9 @@ On all four document and design controls, the reviewer reported defects that the
 
 Under the run plan's clean-control clause, an upheld finding on a control makes that suite's arm inconclusive, because a control that is not clean can hide false findings. Here the false-finding count is still measured for every unmatched finding: the one refuted unmatched control finding counts as a false minor, and no unmatched finding in either arm is a false blocker or major.
 
-The owner ruled the document and design arms a pass on December 19, 2026 Pacific. The controller's summary to the owner said that no control finding was refuted. That was wrong: one minor on a document control was refuted. The owner was told of the correction. The ruling's basis holds, because the threshold sets no limit on false minors. The owner reaffirmed the ruling for designs when deciding the disputed match below.
+The owner ruled the document and design arms a pass on December 19, 2026 Pacific. The controller's summary to the owner said that no control finding was refuted. That was wrong: one minor on a document control was refuted. The controller told the owner of the error the same evening, in the session and in a [correction comment](https://github.com/ironafs/ironafs/issues/48#issuecomment-7879887830) on #48. The threshold sets no limit on false minors. After the correction, the owner gave the decision on the disputed match below. That decision rules the document arm, and it reaffirms the ruling for designs.
 
-**The disputed match on documents.** The scorer matched one reviewer finding on a document control, rated blocker, to a disputed entry. The adjudicator refuted it as a blocker. Its narrow true part is the disputed entry's point, a wording error. Under clause (f) as frozen, the finding scores as neither hit nor false. Counted as adjudicated, it would be a false blocker, and the document arm would fail. The owner ruled that the frozen clause applies, and the document arm passes. The clause was written before any run. This record discloses the finding so that a reader can weigh it.
+**The disputed match on documents.** The scorer matched one reviewer finding on a document control, rated blocker, to a disputed entry. The adjudicator refuted it as a blocker. Its narrow true part is the disputed entry's point, at most a wording point in the adjudicator's words. Under clause (f) as frozen, the finding scores as neither hit nor false. Counted as adjudicated, it would be a false blocker, and the document arm would fail. The owner ruled that the frozen clause applies, and the document arm passes. The clause was written before any run. This record discloses the finding so that a reader can weigh it.
 
 Of the two disputed matches on the design control, one was upheld and one partly upheld, its upheld part a blocker. Neither is false, so they change no count.
 
@@ -92,12 +92,12 @@ Of the two disputed matches on the design control, one was upheld and one partly
 
 Served models and efforts are those each lane's output reports: for the codex CLI seats, the session header (model, reasoning effort, sandbox); for the API seat, the lane's run receipt (model requested and reported, effort).
 
-None reported quota headroom. No run or seat reported a refusal.
+None reported quota headroom. No Neon run and no seat reported a refusal by the model. One API screen read was void because the lane's own credential stop list refused its files (the GPT screen row).
 
 ## Limits
 
 - **Controls.** The document and design controls carry upheld defects, including blockers and majors on the design controls, that the screen missed. The control screen is evidence, not proof.
-- **The replaced control** rests on one valid screen read; the second reader's read was void twice.
+- **The replacement control** rests on one valid screen read, and that read's one minor was not ruled. The second reader's read was void twice.
 - **Scorer and screen.** The scorer, GLM, also read and ruled controls in the screen, and checked the keys before scoring.
 - **Adjudicator.** DeepSeek read the document, design and code controls in the screen before it adjudicated the document and design suites.
 - **Hints the key check accepted.** These were kept because they are identical in every case or are part of a plant's design:
@@ -113,37 +113,58 @@ None reported quota headroom. No run or seat reported a refusal.
 
 ## Review of this record
 
-Class I. One non-author seat, refute-first, given the record and redacted aggregate evidence with no case text.
+Class I. One non-author seat, refute-first, given the record and redacted aggregate evidence with no case text. **Routing.** For Claude-written work, the first reviewer is "GLM, or GPT read-only" (§2, "First reviewer, by author"). GLM was the key checker and blind scorer in this calibration, so its own outputs are part of what the record reports. GPT read-only took the seat.
 
-| Round | Range | Agent | Model | Effort | Verdict |
+| Round | Pins | Agent | Model | Effort | Verdict |
 |---|---|---|---|---|---|
-| 1, review | `bd76256f..2a8cff81` | codex | gpt-6.2-sol | high | FAIL: 1 blocker, 5 major, 3 minor (uncalibrated on IronAFS) |
-| 2, fix verification | `2a8cff81..2cfdfd58` | codex | gpt-6.2-sol | high | FAIL: 1 new major, 2 new minor; 6 findings partly fixed (uncalibrated on IronAFS) |
-| 3, fix verification | `2cfdfd58..cf3fa693` | codex | gpt-6.2-sol | high | FAIL: 1 new major, 2 new minor; 5 findings partly fixed (uncalibrated on IronAFS) |
-| 4, fix verification | `cf3fa693..70fa0b49` | codex | gpt-6.2-sol | high | FAIL: no blocker; 0 new major, 3 new minor; the whole-change read outstanding (uncalibrated on IronAFS) |
-| Whole-change read | to be recorded | codex | gpt-6.2-sol | high | to be recorded |
+| R1, review | `bd76256f..2a8cff81` | codex | gpt-6.2-sol | high | FAIL: 1 blocker, 5 major, 3 minor (uncalibrated on IronAFS) |
+| R2, fix verification | `2a8cff81..2cfdfd58` | codex | gpt-6.2-sol | high | FAIL: 1 major, 2 minor new (uncalibrated on IronAFS) |
+| R3, fix verification | `2cfdfd58..cf3fa693` | codex | gpt-6.2-sol | high | FAIL: 1 major, 2 minor new (uncalibrated on IronAFS) |
+| R4, fix verification | `cf3fa693..70fa0b49` | codex | gpt-6.2-sol | high | FAIL: 3 minor new; the whole-change read outstanding (uncalibrated on IronAFS) |
+| W1, whole-change read, fresh session | base `bd76256f`, head `b21c1931`, tree `721c4151`; read: this file, `docs/reviews/README.md`, `docs/workflow.md` §2–3, `AI.md` | codex | gpt-6.2-sol | high | FAIL: 5 major, 3 minor (uncalibrated on IronAFS) |
+| W2, whole-change read, fresh session | to be recorded | codex | gpt-6.2-sol | high | to be recorded |
 
-Each round's findings were accepted unless noted. A finding counts as cleared only when a later verification marks it FIXED.
+R2 to R4 resumed the R1 session; W1 and W2 are fresh sessions.
 
-- **Round 1** (review): 9 findings.
-  - The blocker: the owner's clean-control ruling rested on a summary that said no control finding was refuted, and one minor was.
-  - The majors: the gate correction was not stated; the owner's screen decision was narrowed; the label's scope was wider than the measurement; the seats lacked their labels; this section was a placeholder.
-  - The minors: unadjudicated minors were shown as zero; timing and custody lacked receipts; some claims lacked receipts.
-  - Fixes in 2cfdfd58. The owner was told of the wrong summary.
-- **Round 2** (verification of 2cfdfd58): FIXED, the gate correction and the false minors. PARTLY, findings 1, 3, 4, 5, 8 and 9. NOT FIXED, the placeholder. New: a major (disputed matches scored as neither hit nor false, never adjudicated, and not reconciled with the controller's checks) and two minors (an owner quotation carried a case label; the opening code result needed the gate qualification). The disputed matches were adjudicated and the owner ruled on the result; fixes in cf3fa693.
-- **Round 3** (verification of cf3fa693): FIXED, findings 1 and 8 and all three round-2 findings. PARTLY, findings 3, 4, 5, 6 and 9. New: a major (this section said every round-1 finding was fixed in 2cfdfd58) and two minors (the adjudication table listed matches under "unmatched", and the text called both design matches upheld; the seat identity and effort were not shown to come from receipts). The owner approved a third fix round. Fixes in the round-3 commit:
-  - the review history above, restated round by round;
-  - the table and the design matches;
-  - the source of served models and efforts (the second minor is otherwise refuted: the session header shows `gpt-6.2-sol`, high, read-only);
-  - finding 4: the record no longer lifts the label itself, which waits for the workflow change;
-  - finding 5: per-seat screen totals;
-  - findings 3 and 9: stated as limits, since the receipts are private.
-- **Round 4** (verification of the round-3 commit): FIXED, findings 3, 4, 5 and 9 and all three round-3 findings. PARTLY, finding 6: the whole-change read below is still required. New: three minors (the DeepSeek row did not name the superseded reads; the source of served models did not separate the API seat; this section lacked the third-round permission entry and the convergence note). Fixed and recorded in the commit after it, under the stop rule (minors only), with no further verification round.
+**Findings.** Origin is pre-existing (in the first text reviewed) or introduced by fix round N (F1 to F4). Kinds: consistency between parts (the record against its evidence or itself), contract (a scoring or label rule), or other (record format or process). A finding is cleared when a later verification marks it FIXED; R4's minors were fixed and recorded under the stop rule without their own verification, and W1 raised none of them again.
 
-**Finding tags.** Round 1's findings are all pre-existing, of kind consistency between parts (the record against its evidence) or other (record format). Round 2's major is pre-existing, of kind contract (the scoring rule). Of its minors, the owner quotation was introduced by fix round 1 and the code qualification is pre-existing; both are other. Round 3's three findings were all introduced by fix round 2: the major and the seat minor of kind other, the table minor consistency between parts. Round 4's minors were introduced by fix round 3, other.
+| ID | Severity | Origin | Kind | Finding | Disposition |
+|---|---|---|---|---|---|
+| R1-1 | blocker | pre-existing | consistency | the clean-control ruling rested on a summary that said no control finding was refuted | fixed F1 and F2; FIXED at R3; see W1-1 |
+| R1-2 | major | pre-existing | consistency | the gate correction was not stated | fixed F1; FIXED at R2 |
+| R1-3 | major | pre-existing | consistency | the owner's screen decision was narrowed | fixed F1 to F3; FIXED at R4; see W1-2 |
+| R1-4 | major | pre-existing | contract | the label's scope was wider than the measurement | fixed F1 to F3; FIXED at R4 |
+| R1-5 | major | pre-existing | other | seats lacked labels and verdicts | fixed F1 to F3; FIXED at R4 |
+| R1-6 | major | pre-existing | other | this section was a placeholder | filled F2 to F4; open until W2 is recorded |
+| R1-7 | minor | pre-existing | consistency | unadjudicated minors shown as zero | fixed F1; FIXED at R2 |
+| R1-8 | minor | pre-existing | consistency | timing and custody lacked receipts | fixed F1 and F2; FIXED at R3 |
+| R1-9 | minor | pre-existing | consistency | claims lacked receipts | stated as a limit F3 (receipts private); FIXED at R4 |
+| R2-1 | major | pre-existing | contract | disputed matches were never adjudicated, and disputed findings were not reconciled with the controller's checks | adjudicated, owner's ruling, fixed F2; FIXED at R3 |
+| R2-2 | minor | F1 | other | an owner quotation carried a case label | fixed F2; FIXED at R3 |
+| R2-3 | minor | pre-existing | consistency | the opening code result lacked the gate qualification | fixed F2; FIXED at R3 |
+| R3-1 | major | F2 | consistency | this section said every R1 finding was fixed in 2cfdfd58 | fixed F3; FIXED at R4 |
+| R3-2 | minor | F2 | consistency | matches tabled as unmatched; both design matches called upheld | fixed F3; FIXED at R4 |
+| R3-3 | minor | F2 | other | seat identity and effort not shown from receipts | refuted in part (the session header gives them); source stated F3; FIXED at R4 |
+| R4-1 | minor | F3 | other | superseded DeepSeek reads not named | fixed `b21c1931` |
+| R4-2 | minor | F3 | other | API seat's receipt not separated | fixed `b21c1931` |
+| R4-3 | minor | pre-existing | other | no permission entry or convergence note for the third fix round | written `b21c1931`; see W1-5 |
+| W1-1 | major | F1 | consistency | no evidence that the owner was told of the wrong summary | the correction comment cited; the later ruling's order stated; fixed F4 |
+| W1-2 | major | pre-existing | consistency | the protocol claimed two readers for every control | the replacement control stated as an exception, its unruled minor a limit; fixed F4 |
+| W1-3 | major | pre-existing | other | why GPT and not GLM took this seat | refuted in part: the workflow allows either; the routing basis stated, F4 |
+| W1-4 | major | F2, F3 | other | findings lacked stable identifiers, tags and dispositions | this table, F4 |
+| W1-5 | major | pre-existing | other | the convergence note was late, and the third-round request understated the open majors | recorded as a missed gate below, F4 |
+| W1-6 | minor | pre-existing | consistency | the corrected runs' arm and the batch times lacked receipts | both corrected runs are on code controls (stated); times from the driver log, given to W2 |
+| W1-7 | minor | pre-existing | consistency | some specifics lacked receipts, and "a wording error" overstated the adjudicator | the adjudicator's own words used, F4; the rest under the evidence limit |
+| W1-8 | minor | pre-existing | consistency | the parallel-run exception, the canary scan's scope and the refusal statement | all three stated, F4 |
 
-**Convergence note.** Blockers and majors per round, one seat: 1 and 5; 0 and 1; 0 and 1; 0 and 0. Open confirmed correctness or contract findings fell from 1 to 0 by round 3. Findings introduced by the previous fix: round 2, 1 of 3; round 3, 3 of 3; round 4, 3 of 3, all minor. Each fix round has introduced bookkeeping errors in the text it added, and none since round 2 has touched the result. The kinds narrowed from the measurement and its scope to the record's own bookkeeping. This note is written after round 4. Before the third fix round the controller gave the owner these counts in its request, not as a written note.
+F1 is `2cfdfd58`, F2 `cf3fa693`, F3 `70fa0b49` and `b21c1931`, F4 the commit after W1.
 
-**Permission for the third fix round.** On December 19, 2026 Pacific, after round 3, the controller asked the owner for a third fix round. It recommended one, limited to wording with no rescoring, because only one major remained and it was in the review history. The owner answered "approve round 3" the same evening.
+**Convergence note.** Blockers and majors per round, one seat: R1, 1 and 5; R2, 0 and 1; R3, 0 and 1; R4, 0 and 0; W1, 0 and 5. Findings introduced by the previous fix: R2, 1 of 3; R3, 3 of 3; R4, 2 of 3; W1, 2 of 8. Open correctness or contract findings: none since R3. Kinds narrowed from the measurement and its scope (R1, R2) to the record's own bookkeeping (R3 on); no finding since R2 has changed a count or an outcome. The counts did not fall at W1, a fresh whole-change read.
+
+**Missed gate.** The convergence note was due when R3 concluded, to be checked before the third fix round. It was first written after R4. The third-round request gave the owner the R3 counts, and said only one major remained. In fact R1-3, R1-4 and R1-5 were still partly fixed. This note, and the fourth-round request below, resolve the gate.
+
+**Permissions past the second fix round.**
+- Third fix round: on December 19, 2026 Pacific, after R3, the controller asked for it and recommended it, wording only, with no rescoring. The owner answered "approve round 3" the same evening.
+- Fourth fix round: on December 19, 2026 Pacific, after W1, the controller asked for it with the per-round counts above. It noted that the counts had not fallen while the kinds had narrowed, and recommended one round on all eight W1 findings, then a fresh whole-change read. It said it would park the pull request rather than ask for a fifth round. The owner answered "approve round 4" the same evening.
 
 Written by claude-code:claude-opus-5-5 for the maintainer.
