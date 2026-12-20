@@ -33,6 +33,9 @@ record.
 
 Neon medium with repository access is calibrated for specification
 reviews in class I required reviews (workflow §2, "Model routing").
+It took the first seat instead of GLM, the default for codex-written
+work in workflow §2's "First reviewer, by author": the owner routed
+class I and P reviews to Neon medium for this work (2026-12-20).
 
 | Finding | Origin and kind | Disposition and evidence |
 |---|---|---|
