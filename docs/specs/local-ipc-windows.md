@@ -90,6 +90,9 @@ Point 10 of the list that local-ipc.md, 5.2 starts:
       | `Closing` never `Open` | no | yes; the handshake slots it held | one read, one write |
       | `Draining` | no | yes; and the handshake slots it held when it entered | those started before, each awaiting its terminal completion |
 
+      The [server transitions](local-ipc-resources.md#server-transitions),
+      D1/D3/D4 and F5, use these same instance and handshake places.
+
       **Handoffs** `[OWN]`. Two counts are kept, both under the
       admission lock. **Live handles** is every instance from its
       creation until its handle is closed, in any state of the table;
@@ -245,13 +248,17 @@ in local-ipc-resources.md), and the rule that goes with them:
    buffer, the order is: request cancellation, wait for the terminal
    completion, then zero with `ironafs-os`'s wipe (ADR 0005, sheet 24)
    and release. This holds for the client's Windows rows as for the
-   daemon's.
+   daemon's. D4/F5 in 5.6.4, rule 4 apply these ownership and wipe
+   rules to queued output, completed discards and late completions.
 
 ### 5.6 States and ordering
 
 #### 5.6.2 Connection states (daemon)
 
-The Windows rows of the table in local-ipc.md, 5.6.2:
+The Windows rows of the table in local-ipc.md, 5.6.2 follow. The
+PreAttestation-specific transitions precede the common table. On
+other paths D3/D4 of 5.6.4 govern the end of the drain and the
+return of outstanding borrows, with release as in 5.2, point 10.
 
 | State | Event | Next | Rule |
 |---|---|---|---|
@@ -359,6 +366,10 @@ Windows tests are the gate of 10.5.
 Paths and conventions are those of local-ipc.md, section 10.
 
 ### 10.5 Acceptance cases
+
+The [written ownership cases D6 to D10](local-ipc-resources.md#closing-frame-deadlines-and-transport-ownership)
+use a stand-in for `short_completions_keep_bytes` and `pipe_pool`.
+The transport measurements are part of the Windows gate below.
 
 - **Windows gate** (with the Windows layer, on each supported floor;
   gaps until then):
