@@ -16,6 +16,7 @@ path = [
   ".claude/skills/**/SKILL.md",
   ".github/pull_request_template.md",
   "crates/xtask/tests/fixtures/trailers/*.txt",
+  "crates/ironafs-crypto/tests/fixtures/vectors/hmac_seeded.txt",
   "crates/ironafs-crypto/tests/fixtures/vectors/sha256_fixed.txt",
   "crates/ironafs-crypto/tests/fixtures/vectors/sha256_seeded.txt",
   "crates/ironafs-sim/tests/fixtures/golden/**",

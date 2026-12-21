@@ -182,34 +182,57 @@ impl Purposes<'_> {
 }
 
 pub(super) const PURPOSES: Purposes<'static> = Purposes {
-    purposes: &[Purpose {
-        module: "ipc_schema_sha256",
-        file: "crates/ironafs-crypto/src/ipc_schema_sha256.rs",
-        algorithms: &["sha256"],
-        storage: &[("Hasher", "state")],
-        // TODO(#95): the generator's digest file under crates/xtask/src/.
-        production: None,
-        tests: &[
-            Grant {
+    purposes: &[
+        Purpose {
+            module: "ipc_schema_sha256",
+            file: "crates/ironafs-crypto/src/ipc_schema_sha256.rs",
+            algorithms: &["sha256"],
+            storage: &[("Hasher", "state")],
+            // TODO(#95): the generator's digest file under crates/xtask/src/.
+            production: None,
+            tests: &[],
+        },
+        Purpose {
+            module: "opaque_reference_hmac",
+            file: "crates/ironafs-crypto/src/opaque_reference_hmac.rs",
+            algorithms: &["hmac256"],
+            storage: &[("Key", "storage"), ("Computation", "core")],
+            production: None,
+            tests: &[],
+        },
+    ],
+    algorithms: &[
+        Algorithm {
+            module: "sha256",
+            file: "crates/ironafs-crypto/src/sha256.rs",
+            prerequisites: &[],
+        },
+        Algorithm {
+            module: "hmac256",
+            file: "crates/ironafs-crypto/src/hmac256.rs",
+            prerequisites: &["sha256"],
+        },
+    ],
+    joint_tests: &[
+        JointGrant {
+            members: ["ipc_schema_sha256", "opaque_reference_hmac"],
+            grant: Grant {
                 manifest: "crates/ironafs-crypto/Cargo.toml",
                 target: "it",
                 kind: "test",
                 root: "crates/ironafs-crypto/tests/it/main.rs",
             },
-            Grant {
+        },
+        JointGrant {
+            members: ["ipc_schema_sha256", "opaque_reference_hmac"],
+            grant: Grant {
                 manifest: "fuzz/Cargo.toml",
                 target: "ironafs-crypto_sha256_split",
                 kind: "bin",
                 root: "fuzz/fuzz_targets/ironafs-crypto_sha256_split.rs",
             },
-        ],
-    }],
-    algorithms: &[Algorithm {
-        module: "sha256",
-        file: "crates/ironafs-crypto/src/sha256.rs",
-        prerequisites: &[],
-    }],
-    joint_tests: &[],
+        },
+    ],
 };
 
 fn table_names(source: &walk::Source, word: &str) -> bool {

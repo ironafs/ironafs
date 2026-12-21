@@ -6,6 +6,7 @@
 //! Integration tests for `ironafs-crypto`, through its public API, where the
 //! standard library is available.
 
+mod hmac_vectors;
 mod random;
 mod seed_replay;
 mod sha256_split;

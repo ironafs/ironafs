@@ -973,3 +973,72 @@ fn joint_only_table_rejects_unresolved_members() {
     .unwrap();
     fixture::remove_dir(&dir).unwrap();
 }
+
+#[test]
+fn production_table_pins_the_two_purposes_and_joint_targets() {
+    use super::{Algorithm, Grant, JointGrant, PURPOSES, Purpose};
+
+    let schema = concat!("ipc_schema_", "sha256");
+    let reference = concat!("opaque_reference_", "hmac");
+    let schema_file = concat!("crates/ironafs-crypto/src/ipc_schema_", "sha256.rs");
+    let reference_file = concat!("crates/ironafs-crypto/src/opaque_reference_", "hmac.rs");
+    assert_eq!(
+        PURPOSES.purposes,
+        [
+            Purpose {
+                module: schema,
+                file: schema_file,
+                algorithms: &["sha256"],
+                storage: &[("Hasher", "state")],
+                production: None,
+                tests: &[],
+            },
+            Purpose {
+                module: reference,
+                file: reference_file,
+                algorithms: &["hmac256"],
+                storage: &[("Key", "storage"), ("Computation", "core")],
+                production: None,
+                tests: &[],
+            },
+        ]
+    );
+    assert_eq!(
+        PURPOSES.algorithms,
+        [
+            Algorithm {
+                module: "sha256",
+                file: "crates/ironafs-crypto/src/sha256.rs",
+                prerequisites: &[],
+            },
+            Algorithm {
+                module: "hmac256",
+                file: "crates/ironafs-crypto/src/hmac256.rs",
+                prerequisites: &["sha256"],
+            },
+        ]
+    );
+    assert_eq!(
+        PURPOSES.joint_tests,
+        [
+            JointGrant {
+                members: [schema, reference],
+                grant: Grant {
+                    manifest: "crates/ironafs-crypto/Cargo.toml",
+                    target: "it",
+                    kind: "test",
+                    root: "crates/ironafs-crypto/tests/it/main.rs",
+                },
+            },
+            JointGrant {
+                members: [schema, reference],
+                grant: Grant {
+                    manifest: "fuzz/Cargo.toml",
+                    target: "ironafs-crypto_sha256_split",
+                    kind: "bin",
+                    root: "fuzz/fuzz_targets/ironafs-crypto_sha256_split.rs",
+                },
+            },
+        ]
+    );
+}

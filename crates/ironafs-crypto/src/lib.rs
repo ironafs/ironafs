@@ -14,14 +14,16 @@
 //! an off-path sender cannot guess them (C32, point 1).
 //!
 //! Under the dated exception in ADR 0004, C5, point 1, IronAFS provides
-//! its own SHA-256 through purpose modules. The schema-digest purpose
-//! module is for the control IPC schema digest over public data.
+//! SHA-256 for the control IPC schema digest over public data and
+//! HMAC-SHA-256 for opaque references under an installation key.
 
 #![no_std]
 
 extern crate alloc;
 
+mod hmac256;
 pub mod ipc_schema_sha256;
+pub mod opaque_reference_hmac;
 mod random;
 mod sha256;
 
