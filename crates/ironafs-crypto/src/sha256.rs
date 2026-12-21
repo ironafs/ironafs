@@ -142,7 +142,6 @@ impl State {
     }
 
     /// Erases the three persistent fields through the owner's eraser.
-    #[expect(dead_code, reason = "reserved for keyed state owners")]
     pub(crate) fn wipe(&mut self, erase: fn(&mut [u8])) {
         erase(&mut self.chaining);
         erase(&mut self.block);
@@ -151,7 +150,6 @@ impl State {
 
     /// Gives tests the identities and lengths of the live field slices.
     #[cfg(test)]
-    #[expect(dead_code, reason = "reserved for keyed state identity tests")]
     pub(crate) fn regions(&self) -> [(usize, usize); 3] {
         [
             (self.chaining.as_ptr().addr(), self.chaining.len()),

@@ -37,14 +37,14 @@ impl Key {
     /// # Errors
     /// Returns [`WrongKeyLength`] for any other width, after erasing the slice.
     pub fn new(bytes: &mut [u8], wipe: Wipe) -> Result<Self, WrongKeyLength> {
-        let valid = bytes.len() == KEY_LEN;
-        (wipe.erase)(bytes);
-        if !valid {
+        let Ok(input) = <&[u8; KEY_LEN]>::try_from(&*bytes) else {
+            (wipe.erase)(bytes);
             return Err(WrongKeyLength);
-        }
-        Ok(Self {
-            storage: crate::hmac256::KeyStorage,
-        })
+        };
+        let mut storage = crate::hmac256::KeyStorage::allocate(wipe.erase);
+        storage.load(input);
+        (wipe.erase)(bytes);
+        Ok(Self { storage })
     }
 }
 

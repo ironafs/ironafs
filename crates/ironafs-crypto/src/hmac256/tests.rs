@@ -6,7 +6,12 @@
 use alloc::fmt::Write;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use ironafs_test_support::Source;
+
+fn clear(bytes: &mut [u8]) {
+    bytes.fill(0);
+}
 
 fn seeded(seed: u64, length: usize) -> Vec<u8> {
     Source::from_choices(alloc::vec![0, seed]).bulk_bytes(length..=length)
@@ -25,9 +30,9 @@ fn private_seeded_vectors_match_at_all_key_widths() {
             let key_seed = (1 << 40) + 256 * n + u64::try_from(width).unwrap();
             let key = seeded(key_seed, width);
             let expected = tags.next().unwrap();
-            let mut one = super::Core::initialize(&key);
+            let mut one = super::Core::for_key(&key, clear);
             one.update(&message);
-            let mut stream = super::Core::initialize(&key);
+            let mut stream = super::Core::for_key(&key, clear);
             stream.update(&[]);
             for chunk in message.chunks(37) {
                 stream.update(chunk);
@@ -81,9 +86,9 @@ fn check_rfc4231_case(id: usize, key_len: usize, message_len: usize, tag_bits: u
         (key_len, message_len, tag_bits)
     );
 
-    let mut one = super::Core::initialize(&key);
+    let mut one = super::Core::for_key(&key, clear);
     one.update(&message);
-    let mut stream = super::Core::initialize(&key);
+    let mut stream = super::Core::for_key(&key, clear);
     stream.update(&[]);
     for chunk in message.chunks(37) {
         stream.update(chunk);
@@ -177,6 +182,131 @@ fn rfc4231_case_6() {
 fn rfc4231_case_7() {
     // RFC 4231 §4.8.
     check_rfc4231_case(7, 131, 152, 256);
+}
+
+const TRACE_CAPACITY: usize = 32;
+static TRACE_ADDRESS: [AtomicUsize; TRACE_CAPACITY] =
+    [const { AtomicUsize::new(0) }; TRACE_CAPACITY];
+static TRACE_LENGTH: [AtomicUsize; TRACE_CAPACITY] =
+    [const { AtomicUsize::new(0) }; TRACE_CAPACITY];
+static TRACE_NEXT: AtomicUsize = AtomicUsize::new(0);
+static TRACE_OVERFLOW: AtomicBool = AtomicBool::new(false);
+
+fn record_private(bytes: &mut [u8]) {
+    let at = TRACE_NEXT.fetch_add(1, Relaxed);
+    if let (Some(address), Some(length)) = (TRACE_ADDRESS.get(at), TRACE_LENGTH.get(at)) {
+        address.store(bytes.as_ptr().addr(), Relaxed);
+        length.store(bytes.len(), Relaxed);
+    } else {
+        TRACE_OVERFLOW.store(true, Relaxed);
+    }
+    clear(bytes);
+}
+
+fn identity(bytes: &[u8]) -> (usize, usize) {
+    (bytes.as_ptr().addr(), bytes.len())
+}
+
+fn core_regions(core: &super::Core) -> [(usize, usize); 9] {
+    let [ih, ib, ic] = core.inner.regions();
+    let [oh, ob, oc] = core.outer.regions();
+    [
+        identity(core.padded.as_slice()),
+        identity(core.inner_pad.as_slice()),
+        identity(core.outer_pad.as_slice()),
+        ih,
+        ib,
+        ic,
+        oh,
+        ob,
+        oc,
+    ]
+}
+
+const CORE_PLACES: [&str; 9] = ["B", "I", "O", "IH", "IB", "IN", "OH", "OB", "ON"];
+
+#[track_caller]
+fn check_private_trace(begin: usize, places: &[&str], regions: &[(usize, usize)]) {
+    assert!(!TRACE_OVERFLOW.load(Relaxed));
+    assert_eq!(
+        TRACE_NEXT.load(Relaxed),
+        begin + regions.len(),
+        "private wipe count"
+    );
+    let mut wrong_addresses = Vec::new();
+    for (offset, (&place, &(address, length))) in places.iter().zip(regions).enumerate() {
+        let at = begin + offset;
+        if TRACE_ADDRESS[at].load(Relaxed) != address {
+            wrong_addresses.push(place);
+        }
+        assert_eq!(
+            TRACE_LENGTH[at].load(Relaxed),
+            length,
+            "wrong length for {place} at {at}"
+        );
+    }
+    assert!(
+        wrong_addresses.is_empty(),
+        "wrong addresses for {wrong_addresses:?}"
+    );
+}
+
+#[test]
+fn w12_private_wipes_match_independently_borrowed_fields() {
+    TRACE_NEXT.store(0, Relaxed);
+    TRACE_OVERFLOW.store(false, Relaxed);
+    let mut key = super::KeyStorage::allocate(record_private);
+    let k = identity(key.bytes.as_slice());
+    key.load(&[0xa5; 32]);
+    assert!(
+        identity(key.bytes.as_slice()) == k,
+        "K moved during loading"
+    );
+    assert_eq!(TRACE_NEXT.load(Relaxed), 0, "K wiped during loading");
+    let moved = Some(key);
+    drop(moved);
+    check_private_trace(0, &["K"], &[k]);
+
+    let mut first = super::Core::allocate(record_private);
+    let first_regions = core_regions(&first);
+    first.initialize(&[0x55; 64]);
+    assert!(
+        core_regions(&first) == first_regions,
+        "first core moved during setup"
+    );
+    let mut second = super::Core::allocate(record_private);
+    let second_regions = core_regions(&second);
+    second.initialize(&[0x56; 32]);
+    assert!(
+        core_regions(&second) == second_regions,
+        "second core moved during setup"
+    );
+    assert_eq!(TRACE_NEXT.load(Relaxed), 1, "setup wiped a live field");
+
+    let regions: Vec<_> = first_regions.into_iter().chain(second_regions).collect();
+    for (at, &(begin, length)) in regions.iter().enumerate() {
+        let end = begin.checked_add(length).unwrap();
+        assert!(length > 0, "empty field {at}");
+        for (other, &(other_begin, other_length)) in regions.iter().take(at).enumerate() {
+            let other_end = other_begin.checked_add(other_length).unwrap();
+            assert!(
+                end <= other_begin || other_end <= begin,
+                "overlap at fields {other} and {at}"
+            );
+        }
+    }
+    assert!(
+        core_regions(&second) == second_regions,
+        "second core moved before finish"
+    );
+    let _answer = second.finish();
+    check_private_trace(1, &CORE_PLACES, &second_regions);
+    assert!(
+        core_regions(&first) == first_regions,
+        "first core moved before abandonment"
+    );
+    drop(first);
+    check_private_trace(10, &CORE_PLACES, &first_regions);
 }
 
 const EXPECTED_TAGS: &str = "
