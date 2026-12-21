@@ -485,7 +485,7 @@ impl Lexer {
                     self.position += 2;
                     self.push(TokenKind::PathSep, line);
                 }
-                next if next == '_' || next.is_alphanumeric() => self.word(line)?,
+                next if identifier_like(next) => self.word(line)?,
                 next => {
                     if !self.skip_whitespace(next)? {
                         self.advance();
@@ -589,10 +589,7 @@ impl Lexer {
 
     fn word(&mut self, line: usize) -> Result<(), LexError> {
         let start = self.position;
-        while self
-            .at(0)
-            .is_some_and(|next| next == '_' || next.is_alphanumeric())
-        {
+        while self.at(0).is_some_and(identifier_like) {
             self.position += 1;
         }
         let word: String = self
@@ -609,13 +606,10 @@ impl Lexer {
                 }
                 self.literal_end(line)
             }
-            ("r", Some('#'), Some(next)) if next == '_' || next.is_alphanumeric() => {
+            ("r", Some('#'), Some(next)) if identifier_like(next) => {
                 self.position += 1;
                 let name_start = self.position;
-                while self
-                    .at(0)
-                    .is_some_and(|next| next == '_' || next.is_alphanumeric())
-                {
+                while self.at(0).is_some_and(identifier_like) {
                     self.position += 1;
                 }
                 let name: String = self

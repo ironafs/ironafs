@@ -488,6 +488,85 @@ fn tokens_read_raw_and_non_ascii_lifetime_names_whole() {
 }
 
 #[test]
+fn tokens_read_non_alphanumeric_identifier_starts() {
+    let lexed = tokens("\u{2118}a r#\u{212e}b").unwrap();
+    let names: Vec<_> = lexed
+        .iter()
+        .map(|token| (super::ident(Some(token)), token.raw))
+        .collect();
+    assert_eq!(
+        names,
+        [(Some("\u{2118}a"), false), (Some("\u{212e}b"), true)]
+    );
+}
+
+#[test]
+fn tokens_keep_non_ascii_numeric_suffixes_and_raw_identifiers_whole() {
+    let string = "\"\\\"\"";
+    let hidden = r#"#[path = "./hidden.rs"]
+mod hidden;
+extern crate std;
+pub fn leak() -> (u32, std::process::ExitCode) { (hidden::secret(), std::process::ExitCode::SUCCESS) }"#;
+    let mut mismatches = Vec::new();
+    for (word, tail) in [
+        ("0_a\u{0301}r", string),
+        ("1.0a\u{0301}r", string),
+        ("0_a\u{200c}r", string),
+        ("0_a\u{0301}b", "'a"),
+        ("0_a\u{203f}b", "'a"),
+        ("r#a\u{0301}r", string),
+        ("r#a\u{0301}b", "'a"),
+        ("r#a\u{0301}r", "#use"),
+    ] {
+        let quote = if tail == "'a" { '\'' } else { '"' };
+        let source = format!(
+            "#![no_std]\npub const X: &str = stringify!({word}{tail});\n{hidden}\n// {quote});\n"
+        );
+        let lexed = tokens_with_strings(&source).unwrap();
+        let argument: Vec<_> = lexed
+            .iter()
+            .skip_while(|token| token.kind != TokenKind::Punct('('))
+            .skip(1)
+            .take_while(|token| token.kind != TokenKind::Punct(')'))
+            .map(|token| (token.kind.clone(), token.raw))
+            .collect();
+
+        // The reader keeps the decimal point as punctuation.
+        let mut expected = Vec::new();
+        if word.starts_with("1.") {
+            expected.push((TokenKind::Ident("1".into()), false));
+            expected.push((TokenKind::Punct('.'), false));
+        }
+        let name = word.trim_start_matches("1.").trim_start_matches("r#");
+        expected.push((TokenKind::Ident(name.into()), word.starts_with("r#")));
+        match tail {
+            "'a" => expected.push((TokenKind::Lifetime, false)),
+            "#use" => {
+                expected.push((TokenKind::Punct('#'), false));
+                expected.push((TokenKind::Ident("use".into()), false));
+            }
+            _ => expected.push((TokenKind::Str("\\\"".into()), false)),
+        }
+        let visible: Vec<_> = lexed
+            .iter()
+            .filter(|token| token.line >= 3)
+            .filter_map(|token| super::ident(Some(token)))
+            .collect();
+        if argument != expected
+            || visible
+                != [
+                    "path", "mod", "hidden", "extern", "crate", "std", "pub", "fn", "leak", "u32",
+                    "std", "process", "ExitCode", "hidden", "secret", "std", "process", "ExitCode",
+                    "SUCCESS",
+                ]
+        {
+            mismatches.push(format!("{word}{tail}: {argument:?}, visible: {visible:?}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
 fn tokens_treat_rust_directional_marks_as_whitespace() {
     let kinds = |source: &str| {
         tokens(source).map(|result| {
