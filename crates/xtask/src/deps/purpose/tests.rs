@@ -101,6 +101,21 @@ fn doc_rule_checks_loading_after_comment_markers_in_strings_or_prose() {
             4,
         ),
         (
+            "unterminated string before an out-of-line module",
+            "/// say \"oops // mod m;\nfn f() {}",
+            1,
+        ),
+        (
+            "unmatched block-comment marker before an out-of-line module",
+            "/// /* mod m;\nfn f() {}",
+            1,
+        ),
+        (
+            "out-of-line module inside a block comment spanning doc lines",
+            "/// /* mod m;\n/// comment continues here */\nfn f() {}",
+            1,
+        ),
+        (
             "complete Rust comments are skipped between tokens",
             "/// // include!(\"a.rs\");\n/// mod /* outer /* inner */ */ m;\nfn f() {}",
             2,
