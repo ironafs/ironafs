@@ -344,6 +344,6 @@ fn debug_names_expose_no_contents_even_with_alternate_formatting() {
     }
 }
 
-fn vectors() -> Vec<Vector<HmacInput>> {
+pub(super) fn vectors() -> Vec<Vector<HmacInput>> {
     parse_hmac_vectors(&read_hmac_vectors()).unwrap()
 }

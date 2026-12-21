@@ -10,23 +10,34 @@ const MAX_MESSAGE_BYTES: u64 = (1 << 61) - 1;
 #[test]
 fn update_refuses_byte_over_limit_without_changing_state() {
     let mut state = State::new();
-    state.byte_count = MAX_MESSAGE_BYTES.to_le_bytes();
+    state.set_test_count(MAX_MESSAGE_BYTES);
     state.block.fill(0xa5);
-    let (chaining, block, byte_count) = (state.chaining, state.block, state.byte_count);
+    let mut control = State::new();
+    control.set_test_count(MAX_MESSAGE_BYTES);
+    control.block.fill(0xa5);
 
     assert_eq!(state.update(&[0x5a]), Err(LengthError));
     assert_eq!(
-        state.chaining, chaining,
+        &state.chaining, &control.chaining,
         "refusal changed the chaining value"
     );
-    assert_eq!(state.block, block, "refusal changed the block buffer");
-    assert_eq!(state.byte_count, byte_count, "refusal changed the count");
+    assert_eq!(
+        &state.block, &control.block,
+        "refusal changed the block buffer"
+    );
+    assert_eq!(
+        &state.byte_count, &control.byte_count,
+        "refusal changed the count"
+    );
+    assert_eq!(state.update(&[]), Ok(()), "empty update at the limit");
+    assert_eq!(&state.block, &control.block);
+    assert_eq!(&state.byte_count, &control.byte_count);
 }
 
 #[test]
 fn update_accepts_byte_that_reaches_limit() {
     let mut state = State::new();
-    state.byte_count = (MAX_MESSAGE_BYTES - 1).to_le_bytes();
+    state.set_test_count(MAX_MESSAGE_BYTES - 1);
 
     assert_eq!(state.update(&[0x5a]), Ok(()));
     assert_eq!(state.byte_count, MAX_MESSAGE_BYTES.to_le_bytes());

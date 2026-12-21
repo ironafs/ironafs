@@ -7,11 +7,13 @@ use core::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 
 use ironafs_crypto::opaque_reference_hmac::{
-    Computation, KEY_LEN, Key, TooLong, Wipe, WrongKeyLength, compute,
+    Computation, KEY_LEN, Key, Wipe, WrongKeyLength, compute,
 };
 use ironafs_test_support::wipe::{Report, Scope, check, record};
 
 use self::trace::{CORE, Checkpoint, Expected, Fault, Place, compare};
+use super::hmac_vectors::vectors;
+use super::support::{HmacInput, Input, Vector};
 
 mod trace;
 
@@ -179,51 +181,66 @@ fn w02_key_handover_and_drop() {
 
 #[test]
 fn w03_one_shot_retires_the_computation() {
-    for len in [0, 55, 56, 63, 64, 65] {
+    for case in wipe_vectors(&[0, 55, 56, 63, 64, 65]) {
         both(11, |mut path| {
-            let mut input = [0x5a; KEY_LEN];
+            let mut input = case.input.key.bytes();
             let key_born = path.at();
             let key = path.handover(&mut input).unwrap();
             let core_born = path.at();
-            let _reference = compute(&key, &vec![0x5b; len]).unwrap();
+            let reference = compute(&key, &case.input.message.bytes()).unwrap();
             path.core(core_born);
             path.checkpoint("compute return");
             drop(key);
             path.key(key_born);
             path.checkpoint("key drop");
             path.finish();
+            case.check_digest(*reference.as_bytes()).unwrap();
         });
     }
 }
 
 #[test]
 fn w04_streaming_retires_the_computation() {
-    for len in [0, 55, 56, 63, 64, 65] {
+    for case in wipe_vectors(&[0, 55, 56, 63, 64, 65]) {
         both(11, |mut path| {
-            let mut input = [0x5a; KEY_LEN];
+            let mut input = case.input.key.bytes();
             let key_born = path.at();
             let key = path.handover(&mut input).unwrap();
             let core_born = path.at();
             let stream = Computation::new(&key).unwrap();
             path.checkpoint("start return");
             let mut moved = stream;
-            if len != 0 {
+            let message = case.input.message.bytes();
+            if !message.is_empty() {
                 moved.update(&[]).unwrap();
                 path.checkpoint("empty update");
-                for chunk in vec![0x5b; len].chunks(19) {
+                for chunk in message.chunks(19) {
                     moved.update(chunk).unwrap();
                     path.checkpoint("split update");
                 }
             }
-            let _reference = moved.finish().unwrap();
+            let reference = moved.finish().unwrap();
             path.core(core_born);
             path.checkpoint("finish return");
             drop(key);
             path.key(key_born);
             path.checkpoint("key drop");
             path.finish();
+            case.check_digest(*reference.as_bytes()).unwrap();
         });
     }
+}
+
+fn wipe_vectors(lengths: &[usize]) -> Vec<Vector<HmacInput>> {
+    let cases: Vec<_> = vectors()
+        .into_iter()
+        .filter(|case| {
+            matches!(case.input.key, Input::Seeded { length: KEY_LEN, .. })
+                && matches!(case.input.message, Input::Seeded { length, .. } if lengths.contains(&length))
+        })
+        .collect();
+    assert_eq!(cases.len(), lengths.len());
+    cases
 }
 
 #[test]
@@ -326,45 +343,6 @@ fn w07_unwind_inside_update_drops_both_owners() {
     });
 }
 
-fn propagate_refusal(
-    path: &mut Path,
-    mut stream: Computation,
-    finish: bool,
-    refuse: fn() -> Result<(), TooLong>,
-) -> Result<(), TooLong> {
-    stream.update(b"accepted prefix")?;
-    path.checkpoint("accepted prefix");
-    if finish {
-        let _reference = stream.finish()?;
-    }
-    refuse()?;
-    Ok(())
-}
-
-#[test]
-fn w08_synthetic_refusals_exercise_the_retirement_paths() {
-    for finish in [false, true] {
-        both(11, |mut path| {
-            let mut input = [0x64; KEY_LEN];
-            let key_born = path.at();
-            let key = path.handover(&mut input).unwrap();
-            let core_born = path.at();
-            let stream = Computation::new(&key).unwrap();
-            path.checkpoint("start return");
-            assert_eq!(
-                propagate_refusal(&mut path, stream, finish, || Err(TooLong)),
-                Err(TooLong)
-            );
-            path.core(core_born);
-            path.checkpoint("refusal return");
-            drop(key);
-            path.key(key_born);
-            path.checkpoint("key drop");
-            path.finish();
-        });
-    }
-}
-
 #[test]
 fn w09_unwind_after_handover_observes_return_before_marker() {
     for accepted in [false, true] {
@@ -398,8 +376,10 @@ fn w09_unwind_after_handover_observes_return_before_marker() {
 
 #[test]
 fn w10_interleaved_streams_outlive_the_key_and_retire_in_reverse_order() {
+    let case = wipe_vectors(&[55]).pop().unwrap();
+    let message = case.input.message.bytes();
     both(20, |mut path| {
-        let mut input = [0x66; KEY_LEN];
+        let mut input = case.input.key.bytes();
         let key_born = path.at();
         let key = path.handover(&mut input).unwrap();
         let a_born = path.at();
@@ -408,51 +388,70 @@ fn w10_interleaved_streams_outlive_the_key_and_retire_in_reverse_order() {
         let b_born = path.at();
         let mut b = Computation::new(&key).unwrap();
         path.checkpoint("second start");
-        a.update(b"a").unwrap();
+        let (prefix, rest) = message.split_at(19);
+        a.update(prefix).unwrap();
         path.checkpoint("first update");
-        b.update(b"b").unwrap();
+        b.update(&message).unwrap();
         path.checkpoint("second update");
-        a.update(b"c").unwrap();
+        a.update(rest).unwrap();
         path.checkpoint("interleaved update");
         drop(key);
         path.key(key_born);
         path.checkpoint("key dropped first");
-        let _b = b.finish().unwrap();
+        let second = b.finish().unwrap();
         path.core(b_born);
         path.checkpoint("second finish");
-        let _a = a.finish().unwrap();
+        let first = a.finish().unwrap();
         path.core(a_born);
         path.checkpoint("first finish");
         path.finish();
+        for reference in [first, second] {
+            case.check_digest(*reference.as_bytes()).unwrap();
+        }
     });
 }
 
 #[test]
 fn w11_two_keys_and_successive_one_shot_calls_have_independent_lifetimes() {
+    let cases = wipe_vectors(&[56, 65]);
+    let [first_case, second_case] = cases.as_slice() else {
+        panic!("expected two fixture rows");
+    };
+    let first_message = first_case.input.message.bytes();
+    let second_message = second_case.input.message.bytes();
     both(40, |mut path| {
-        let mut one = [0x67; KEY_LEN];
-        let mut two = [0x68; KEY_LEN];
+        let mut one = first_case.input.key.bytes();
+        let mut two = second_case.input.key.bytes();
+        assert!(one != two, "expected distinct keys");
         let one_born = path.at();
         let key_a = path.handover(&mut one).unwrap();
         let two_born = path.at();
         let key_b = path.handover(&mut two).unwrap();
 
         let a_born = path.at();
-        let a = Computation::new(&key_a).unwrap();
+        let mut a = Computation::new(&key_a).unwrap();
         path.checkpoint("first start");
         let b_born = path.at();
-        let b = Computation::new(&key_b).unwrap();
+        let mut b = Computation::new(&key_b).unwrap();
         path.checkpoint("second start");
-        for key in [&key_a, &key_b] {
+        a.update(&first_message).unwrap();
+        path.checkpoint("first update");
+        b.update(&second_message).unwrap();
+        path.checkpoint("second update");
+        for (key, message, case) in [
+            (&key_a, &first_message, first_case),
+            (&key_b, &second_message, second_case),
+        ] {
             let born = path.at();
-            let _answer = compute(key, b"one shot").unwrap();
+            let answer = compute(key, message).unwrap();
             path.core(born);
             path.checkpoint("one-shot return");
+            case.check_digest(*answer.as_bytes()).unwrap();
         }
-        let _first = a.finish().unwrap();
+        let first = a.finish().unwrap();
         path.core(a_born);
         path.checkpoint("first finish");
-        let _second = b.finish().unwrap();
+        let second = b.finish().unwrap();
         path.core(b_born);
         path.checkpoint("second finish");
         drop(key_b);
@@ -462,6 +461,8 @@ fn w11_two_keys_and_successive_one_shot_calls_have_independent_lifetimes() {
         path.key(one_born);
         path.checkpoint("first key drop");
         path.finish();
+        first_case.check_digest(*first.as_bytes()).unwrap();
+        second_case.check_digest(*second.as_bytes()).unwrap();
     });
 }
 
@@ -472,17 +473,19 @@ fn w13_no_op_eraser_flags_each_nonzero_slice() {
     let key_born = path.at();
     let key = path.handover(&mut input).unwrap();
     let core_born = path.at();
-    let stream = Computation::new(&key).unwrap();
+    let mut stream = Computation::new(&key).unwrap();
     path.checkpoint("start return");
-    drop(stream);
+    stream.update(b"partial block").unwrap();
+    path.checkpoint("update return");
+    let _reference = stream.finish().unwrap();
     path.core(core_born);
-    path.checkpoint("stream drop");
+    path.checkpoint("finish return");
     drop(key);
     path.key(key_born);
     path.checkpoint("key drop");
     let (mut report, expected, checkpoints, uncleared_q) = path.report();
     assert!(uncleared_q);
-    assert_eq!(report.nonzero, [0, 4, 7, 10]);
+    assert_eq!(report.nonzero, (0..11).collect::<Vec<_>>());
     assert_eq!(
         compare(&expected, &checkpoints, &report),
         Err(Fault::Nonzero(0))

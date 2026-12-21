@@ -3,6 +3,7 @@
 
 //! Private storage and streaming operations for opaque references.
 
+use crate::sha256::LengthError;
 use alloc::boxed::Box;
 
 #[cfg(test)]
@@ -54,14 +55,14 @@ impl Drop for Core {
 }
 
 impl Core {
-    pub(crate) fn start(key: &KeyStorage) -> Self {
+    pub(crate) fn start(key: &KeyStorage) -> Result<Self, LengthError> {
         Self::for_key(key.bytes.as_ref(), key.erase)
     }
 
-    fn for_key(key: &[u8], erase: fn(&mut [u8])) -> Self {
+    fn for_key(key: &[u8], erase: fn(&mut [u8])) -> Result<Self, LengthError> {
         let mut core = Self::allocate(erase);
-        core.initialize(key);
-        core
+        core.initialize(key)?;
+        Ok(core)
     }
 
     fn allocate(erase: fn(&mut [u8])) -> Self {
@@ -75,20 +76,40 @@ impl Core {
         }
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "the placeholder initializes no keyed state"
-    )]
-    fn initialize(&mut self, _key: &[u8]) {}
+    fn initialize(&mut self, key: &[u8]) -> Result<(), LengthError> {
+        if key.len() <= self.padded.len() {
+            let (prefix, _) = self.padded.split_at_mut(key.len());
+            prefix.copy_from_slice(key);
+        } else {
+            self.inner.update(key)?;
+            self.padded
+                .split_at_mut(32)
+                .0
+                .copy_from_slice(self.inner.finalize());
+            self.inner.wipe(self.erase);
+            *self.inner = crate::sha256::State::new();
+        }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "the placeholder holds no streaming state"
-    )]
-    pub(crate) fn update(&mut self, _bytes: &[u8]) {}
+        for ((inner, outer), byte) in self
+            .inner_pad
+            .iter_mut()
+            .zip(self.outer_pad.iter_mut())
+            .zip(self.padded.iter())
+        {
+            *inner = *byte ^ 0x36;
+            *outer = *byte ^ 0x5c;
+        }
+        self.inner.update(self.inner_pad.as_slice())?;
+        self.outer.update(self.outer_pad.as_slice())?;
+        Ok(())
+    }
 
-    pub(crate) fn finish(self) -> [u8; 32] {
-        drop(self);
-        [0; 32]
+    pub(crate) fn update(&mut self, bytes: &[u8]) -> Result<(), LengthError> {
+        self.inner.update(bytes)
+    }
+
+    pub(crate) fn finish(mut self) -> Result<[u8; 32], LengthError> {
+        self.outer.update(self.inner.finalize())?;
+        Ok(*self.outer.finalize())
     }
 }

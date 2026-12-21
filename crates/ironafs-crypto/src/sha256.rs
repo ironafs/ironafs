@@ -158,6 +158,11 @@ impl State {
         ]
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_test_count(&mut self, count: u64) {
+        self.byte_count = count.to_le_bytes();
+    }
+
     fn buffered(&self) -> usize {
         let [low, ..] = self.byte_count;
         usize::from(low) % BLOCK_LEN

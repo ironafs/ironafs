@@ -60,7 +60,7 @@ impl Computation {
     /// Returns [`TooLong`] if the hash rejects an initialization input.
     pub fn new(key: &Key) -> Result<Self, TooLong> {
         Ok(Self {
-            core: crate::hmac256::Core::start(&key.storage),
+            core: crate::hmac256::Core::start(&key.storage).map_err(|_| TooLong)?,
         })
     }
 
@@ -69,17 +69,16 @@ impl Computation {
     /// # Errors
     /// Returns [`TooLong`] if the message would exceed the byte limit.
     pub fn update<B: AsRef<[u8]> + ?Sized>(&mut self, bytes: &B) -> Result<(), TooLong> {
-        self.core.update(bytes.as_ref());
-        Ok(())
+        self.core.update(bytes.as_ref()).map_err(|_| TooLong)
     }
 
-    /// Consumes the computation and returns the placeholder reference.
+    /// Consumes the computation and returns the opaque reference.
     ///
     /// # Errors
     /// Returns [`TooLong`] if the hash rejects the final input.
     pub fn finish(self) -> Result<Reference, TooLong> {
         Ok(Reference {
-            bytes: self.core.finish(),
+            bytes: self.core.finish().map_err(|_| TooLong)?,
         })
     }
 }

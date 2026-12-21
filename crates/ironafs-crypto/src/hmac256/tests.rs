@@ -13,6 +13,29 @@ fn clear(bytes: &mut [u8]) {
     bytes.fill(0);
 }
 
+const SHA_BYTE_LIMIT: u64 = (1 << 61) - 1;
+
+#[test]
+fn inner_limit_preserves_the_accepted_prefix_after_refusal() {
+    let key = [0xa5; 32];
+    let mut trial = super::Core::for_key(&key, clear).unwrap();
+    let mut control = super::Core::for_key(&key, clear).unwrap();
+    trial.inner.set_test_count(SHA_BYTE_LIMIT - 1);
+    control.inner.set_test_count(SHA_BYTE_LIMIT - 1);
+    assert_eq!(trial.update(&[0x5a]), Ok(()));
+    assert_eq!(control.update(&[0x5a]), Ok(()));
+    assert_eq!(trial.update(&[0xe1]), Err(super::LengthError));
+    assert_eq!(trial.update(&[]), Ok(()));
+    assert_eq!(trial.finish().unwrap(), control.finish().unwrap());
+}
+
+#[test]
+fn outer_limit_refuses_the_inner_digest_during_finish() {
+    let mut core = super::Core::for_key(&[0xa5; 32], clear).unwrap();
+    core.outer.set_test_count(SHA_BYTE_LIMIT - 31);
+    assert_eq!(core.finish(), Err(super::LengthError));
+}
+
 fn seeded(seed: u64, length: usize) -> Vec<u8> {
     Source::from_choices(alloc::vec![0, seed]).bulk_bytes(length..=length)
 }
@@ -30,15 +53,18 @@ fn private_seeded_vectors_match_at_all_key_widths() {
             let key_seed = (1 << 40) + 256 * n + u64::try_from(width).unwrap();
             let key = seeded(key_seed, width);
             let expected = tags.next().unwrap();
-            let mut one = super::Core::for_key(&key, clear);
-            one.update(&message);
-            let mut stream = super::Core::for_key(&key, clear);
-            stream.update(&[]);
+            let mut one = super::Core::for_key(&key, clear).unwrap();
+            one.update(&message).unwrap();
+            let mut stream = super::Core::for_key(&key, clear).unwrap();
+            stream.update(&[]).unwrap();
             for chunk in message.chunks(37) {
-                stream.update(chunk);
+                stream.update(chunk).unwrap();
             }
-            stream.update(&[]);
-            for (actual, count) in [one.finish(), stream.finish()].into_iter().zip(mismatches) {
+            stream.update(&[]).unwrap();
+            for (actual, count) in [one.finish().unwrap(), stream.finish().unwrap()]
+                .into_iter()
+                .zip(mismatches)
+            {
                 let mut hex = String::with_capacity(64);
                 for byte in actual {
                     write!(hex, "{byte:02x}").unwrap();
@@ -86,16 +112,16 @@ fn check_rfc4231_case(id: usize, key_len: usize, message_len: usize, tag_bits: u
         (key_len, message_len, tag_bits)
     );
 
-    let mut one = super::Core::for_key(&key, clear);
-    one.update(&message);
-    let mut stream = super::Core::for_key(&key, clear);
-    stream.update(&[]);
+    let mut one = super::Core::for_key(&key, clear).unwrap();
+    one.update(&message).unwrap();
+    let mut stream = super::Core::for_key(&key, clear).unwrap();
+    stream.update(&[]).unwrap();
     for chunk in message.chunks(37) {
-        stream.update(chunk);
+        stream.update(chunk).unwrap();
     }
-    stream.update(&[]);
-    let one_tag = one.finish();
-    let stream_tag = stream.finish();
+    stream.update(&[]).unwrap();
+    let one_tag = one.finish().unwrap();
+    let stream_tag = stream.finish().unwrap();
     assert_eq!(
         (
             rfc_matches(&one_tag, &expected),
@@ -224,6 +250,7 @@ fn core_regions(core: &super::Core) -> [(usize, usize); 9] {
 }
 
 const CORE_PLACES: [&str; 9] = ["B", "I", "O", "IH", "IB", "IN", "OH", "OB", "ON"];
+const INNER_PLACES: [&str; 3] = ["IH", "IB", "IN"];
 
 #[track_caller]
 fn check_private_trace(begin: usize, places: &[&str], regions: &[(usize, usize)]) {
@@ -269,14 +296,14 @@ fn w12_private_wipes_match_independently_borrowed_fields() {
 
     let mut first = super::Core::allocate(record_private);
     let first_regions = core_regions(&first);
-    first.initialize(&[0x55; 64]);
+    first.initialize(&[0x55; 64]).unwrap();
     assert!(
         core_regions(&first) == first_regions,
         "first core moved during setup"
     );
     let mut second = super::Core::allocate(record_private);
     let second_regions = core_regions(&second);
-    second.initialize(&[0x56; 32]);
+    second.initialize(&[0x56; 32]).unwrap();
     assert!(
         core_regions(&second) == second_regions,
         "second core moved during setup"
@@ -299,7 +326,7 @@ fn w12_private_wipes_match_independently_borrowed_fields() {
         core_regions(&second) == second_regions,
         "second core moved before finish"
     );
-    let _answer = second.finish();
+    let _answer = second.finish().unwrap();
     check_private_trace(1, &CORE_PLACES, &second_regions);
     assert!(
         core_regions(&first) == first_regions,
@@ -307,6 +334,39 @@ fn w12_private_wipes_match_independently_borrowed_fields() {
     );
     drop(first);
     check_private_trace(10, &CORE_PLACES, &first_regions);
+
+    for (length, finish) in [(65, true), (131, false)] {
+        TRACE_NEXT.store(0, Relaxed);
+        let mut core = super::Core::allocate(record_private);
+        let regions = core_regions(&core);
+        let inner = core.inner.regions();
+        core.initialize(&[0xa5; 131][..length]).unwrap();
+        check_private_trace(0, &INNER_PLACES, &inner);
+        assert!(core_regions(&core) == regions, "a field moved during reset");
+        if finish {
+            let _answer = core.finish().unwrap();
+        } else {
+            drop(core);
+        }
+        check_private_trace(3, &CORE_PLACES, &regions);
+    }
+
+    TRACE_NEXT.store(0, Relaxed);
+    let mut core = super::Core::allocate(record_private);
+    let regions = core_regions(&core);
+    core.inner.set_test_count(SHA_BYTE_LIMIT - 64);
+    assert_eq!(core.initialize(&[0xa5; 65]), Err(super::LengthError));
+    assert_eq!(TRACE_NEXT.load(Relaxed), 0, "wipes before refusal returned");
+    assert!(core_regions(&core) == regions, "a field moved on refusal");
+    drop(core);
+    check_private_trace(0, &CORE_PLACES, &regions);
+
+    TRACE_NEXT.store(0, Relaxed);
+    let mut core = super::Core::for_key(&[0xa5; 32], record_private).unwrap();
+    let regions = core_regions(&core);
+    core.outer.set_test_count(SHA_BYTE_LIMIT - 31);
+    assert_eq!(core.finish(), Err(super::LengthError));
+    check_private_trace(0, &CORE_PLACES, &regions);
 }
 
 const EXPECTED_TAGS: &str = "
