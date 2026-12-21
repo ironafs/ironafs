@@ -14,4 +14,6 @@ mod sha256_split;
 mod sha256_split_invariants;
 mod sha256_vectors;
 mod support;
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+mod wipe;
 mod wycheproof;

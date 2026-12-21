@@ -72,6 +72,7 @@ mod source;
 mod splitmix64;
 mod sweep;
 mod timing;
+pub mod wipe;
 pub mod wire;
 
 pub use clock::{SeededClock, TimeOverflow};
