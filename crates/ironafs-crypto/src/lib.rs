@@ -12,11 +12,17 @@
 //! [`CryptoRng`], the production [`Rng`](ironafs_time::Rng) built only
 //! from one (C4, point 7). Keepalive call identities are drawn from it, so
 //! an off-path sender cannot guess them (C32, point 1).
+//!
+//! Under the dated exception in ADR 0004, C5, point 1, IronAFS provides
+//! its own SHA-256 through purpose modules. The schema-digest purpose
+//! module is for the control IPC schema digest over public data.
 
 #![no_std]
 
 extern crate alloc;
 
+pub mod ipc_schema_sha256;
 mod random;
+mod sha256;
 
 pub use random::{CryptoRng, EntropyError, EntropySource};

@@ -4,12 +4,57 @@
 //! Tests for the Rust token reader and the `std` paths it finds.
 
 use super::{
-    CfgTest, LexError, Token, TokenKind, angle_closing, cfg_test_attribute, closing, core_shadows,
-    ends_arrow, integer_literal, line, opening, punct, std_paths, tokens, tokens_with_strings,
-    use_items, use_paths,
+    CfgTest, DocComment, LexError, Token, TokenKind, angle_closing, cfg_test_attribute, closing,
+    core_shadows, doc_comments, ends_arrow, integer_literal, line, opening, punct, std_paths,
+    tokens, tokens_with_strings, use_items, use_paths,
 };
 
 const SEPARATED_TOKENS: &str = "a\n\n/* one\ntwo */ b\n\n\nc";
+
+#[test]
+fn doc_comments_report_line_and_block_forms_in_source_order() {
+    let source = r##"//! inner
+//// ordinary
+/// outer
+let a = "/// literal";
+let b = r#"/*! literal */"#;
+/* nested /** ordinary */ */
+/**/
+/** outer /* nested */ */
+/*! inner */
+/*** ordinary */
+"##;
+    assert_eq!(
+        doc_comments(source).unwrap(),
+        [
+            DocComment::Line {
+                line: 1,
+                start: 0,
+                inner: true,
+                text: " inner".into()
+            },
+            DocComment::Line {
+                line: 3,
+                start: 24,
+                inner: false,
+                text: " outer".into()
+            },
+            DocComment::Block { line: 8 },
+            DocComment::Block { line: 9 },
+        ]
+    );
+}
+
+#[test]
+fn doc_comments_refuse_unterminated_block_comments() {
+    assert_eq!(
+        doc_comments("/// line\n/*! unterminated").unwrap_err(),
+        LexError {
+            line: 2,
+            reason: "unterminated block comment"
+        }
+    );
+}
 
 #[test]
 fn line_keeps_source_locations_after_slicing() {
@@ -443,12 +488,205 @@ fn tokens_read_raw_and_non_ascii_lifetime_names_whole() {
 }
 
 #[test]
+fn tokens_read_non_alphanumeric_identifier_starts() {
+    let lexed = tokens("\u{2118}a r#\u{212e}b").unwrap();
+    let names: Vec<_> = lexed
+        .iter()
+        .map(|token| (super::ident(Some(token)), token.raw))
+        .collect();
+    assert_eq!(
+        names,
+        [(Some("\u{2118}a"), false), (Some("\u{212e}b"), true)]
+    );
+}
+
+#[test]
+fn tokens_keep_non_ascii_numeric_suffixes_and_raw_identifiers_whole() {
+    let string = "\"\\\"\"";
+    let hidden = r#"#[path = "./hidden.rs"]
+mod hidden;
+extern crate std;
+pub fn leak() -> (u32, std::process::ExitCode) { (hidden::secret(), std::process::ExitCode::SUCCESS) }"#;
+    let mut mismatches = Vec::new();
+    for (word, tail) in [
+        ("0_a\u{0301}r", string),
+        ("1.0a\u{0301}r", string),
+        ("0_a\u{200c}r", string),
+        ("0_a\u{0301}b", "'a"),
+        ("0_a\u{203f}b", "'a"),
+        ("r#a\u{0301}r", string),
+        ("r#a\u{0301}b", "'a"),
+        ("r#a\u{0301}r", "#use"),
+    ] {
+        let quote = if tail == "'a" { '\'' } else { '"' };
+        let source = format!(
+            "#![no_std]\npub const X: &str = stringify!({word}{tail});\n{hidden}\n// {quote});\n"
+        );
+        let lexed = tokens_with_strings(&source).unwrap();
+        let argument: Vec<_> = lexed
+            .iter()
+            .skip_while(|token| token.kind != TokenKind::Punct('('))
+            .skip(1)
+            .take_while(|token| token.kind != TokenKind::Punct(')'))
+            .map(|token| (token.kind.clone(), token.raw))
+            .collect();
+
+        // The reader keeps the decimal point as punctuation.
+        let mut expected = Vec::new();
+        if word.starts_with("1.") {
+            expected.push((TokenKind::Ident("1".into()), false));
+            expected.push((TokenKind::Punct('.'), false));
+        }
+        let name = word.trim_start_matches("1.").trim_start_matches("r#");
+        expected.push((TokenKind::Ident(name.into()), word.starts_with("r#")));
+        match tail {
+            "'a" => expected.push((TokenKind::Lifetime, false)),
+            "#use" => {
+                expected.push((TokenKind::Punct('#'), false));
+                expected.push((TokenKind::Ident("use".into()), false));
+            }
+            _ => expected.push((TokenKind::Str("\\\"".into()), false)),
+        }
+        let visible: Vec<_> = lexed
+            .iter()
+            .filter(|token| token.line >= 3)
+            .filter_map(|token| super::ident(Some(token)))
+            .collect();
+        if argument != expected
+            || visible
+                != [
+                    "path", "mod", "hidden", "extern", "crate", "std", "pub", "fn", "leak", "u32",
+                    "std", "process", "ExitCode", "hidden", "secret", "std", "process", "ExitCode",
+                    "SUCCESS",
+                ]
+        {
+            mismatches.push(format!("{word}{tail}: {argument:?}, visible: {visible:?}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn tokens_treat_rust_directional_marks_as_whitespace() {
+    let kinds = |source: &str| {
+        tokens(source).map(|result| {
+            result
+                .into_iter()
+                .map(|token| token.kind)
+                .collect::<Vec<_>>()
+        })
+    };
+    let mut mismatches = Vec::new();
+    for mark in ['\u{200e}', '\u{200f}'] {
+        let checks = [
+            ("identifier boundary", !super::identifier_like(mark)),
+            (
+                "token separator",
+                kinds(&format!("a{mark}b")) == kinds("a b"),
+            ),
+            (
+                "literal suffix boundary",
+                tokens(&format!("\"a\"{mark}b")).is_ok_and(|result| {
+                    result.len() == 1
+                        && result.first().and_then(|token| super::ident(Some(token))) == Some("b")
+                }),
+            ),
+            (
+                "inner attribute at file start",
+                kinds(&format!("#!{mark}[no_std]")) == kinds("#![no_std]"),
+            ),
+            (
+                "frontmatter fence",
+                tokens(&format!("\n{mark}---\n---\n"))
+                    == Err(LexError {
+                        line: 2,
+                        reason: "a frontmatter fence, whose content the compiler skips unread",
+                    }),
+            ),
+            (
+                "opening comments",
+                super::opening_comments(&format!("{mark}// first\n{mark}/* second */\n"))
+                    .is_ok_and(|comments| comments == ["// first", "/* second */"]),
+            ),
+        ];
+        mismatches.extend(
+            checks
+                .into_iter()
+                .filter_map(|(name, passed)| (!passed).then_some((mark, name))),
+        );
+    }
+    assert!(
+        mismatches.is_empty(),
+        "wrong whitespace handling: {mismatches:?}"
+    );
+}
+
+#[test]
+fn tokens_reject_nonpattern_unicode_whitespace() {
+    let extras = [
+        '\u{a0}', '\u{1680}', '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}',
+        '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}', '\u{200a}', '\u{202f}',
+        '\u{205f}', '\u{3000}',
+    ];
+    let expected_shebang = LexError {
+        line: 1,
+        reason: "a shebang line, which the compiler skips unread",
+    };
+    let expected_space = LexError {
+        line: 1,
+        reason: "Unicode whitespace outside Rust's Pattern_White_Space",
+    };
+    let mut mismatches = Vec::new();
+    for space in extras {
+        let source = format!("#!{space}[\"\npub fn fixture() {{}}\n//\"]\n");
+        if tokens(&source).as_ref().err() != Some(&expected_shebang) {
+            mismatches.push(format!("shebang with U+{:04X}", u32::from(space)));
+        }
+        if tokens(&format!("fn{space}fixture() {{}}")).as_ref().err() != Some(&expected_space) {
+            mismatches.push(format!("U+{:04X} in code", u32::from(space)));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "not refused as expected: {mismatches:?}"
+    );
+    assert_eq!(
+        super::opening_comments("\u{a0}// fixture"),
+        Err(expected_space)
+    );
+}
+
+#[test]
+fn tokens_accept_pattern_whitespace_and_allow_other_spaces_in_literals_and_comments() {
+    for space in [
+        '\t', '\n', '\x0b', '\x0c', '\r', ' ', '\u{85}', '\u{200e}', '\u{200f}', '\u{2028}',
+        '\u{2029}',
+    ] {
+        assert_eq!(idents(&format!("a{space}b")), ["a", "b"]);
+        assert_eq!(idents(&format!("#!{space}[no_std]")), ["no_std"]);
+    }
+    let source = "// \u{a0}\n/* \u{a0} */ \"\u{a0}\" '\u{a0}'";
+    assert_eq!(
+        tokens_with_strings(source)
+            .unwrap()
+            .into_iter()
+            .map(|token| token.kind)
+            .collect::<Vec<_>>(),
+        [TokenKind::Str("\u{a0}".into())]
+    );
+}
+
+#[test]
 fn tokens_refuse_a_shebang_line() {
     for source in [
         "#!/usr/bin/env run\nfn main() {}",
         "#! \"\nfn main() {}",
         "\u{feff}#!/bin/x \"\n",
-        "#!/*c*/[no_std]",
+        "#!/// doc\n[no_std]",
+        "#!//! doc\n[no_std]",
+        "#!/** doc */[no_std]",
+        "#!/*! doc */[no_std]",
+        "#!/* opened on the shebang\nfn fixture() {}",
     ] {
         assert_eq!(
             tokens(source),
@@ -498,6 +736,12 @@ fn tokens_read_an_inner_attribute_at_the_start_and_a_leading_byte_order_mark() {
     for source in [
         "#![no_std]",
         "#!  [no_std]",
+        "#!/* ordinary */[no_std]",
+        "#!/* outer\n/* nested */ */[no_std]",
+        "#!/**/[no_std]",
+        "#!/*** ordinary */[no_std]",
+        "#!// ordinary\n[no_std]",
+        "#!//// ordinary\n[no_std]",
         "\u{feff}#![no_std]",
         "\u{feff}fn f() {}",
     ] {
@@ -516,6 +760,9 @@ fn tokens_read_an_inner_attribute_at_the_start_and_a_leading_byte_order_mark() {
             .map(|token| &token.kind),
         Some(&TokenKind::Punct('#'))
     );
+    let lexed = tokens("#!/* first\n/* nested */ */\n[no_std]").unwrap();
+    assert_eq!(lexed.first().map(|token| token.line), Some(1));
+    assert_eq!(lexed.last().map(|token| token.line), Some(3));
 }
 
 #[test]

@@ -56,6 +56,7 @@ fn on_disk(name: &str, optional: bool, features: &[&str]) -> Declaration {
         name: name.into(),
         optional,
         features: features.iter().map(|feature| (*feature).into()).collect(),
+        path: None,
     }
 }
 

@@ -21,7 +21,7 @@ fn read(source: &str) -> Facts {
     facts(&tokens_with_strings(source).unwrap())
 }
 
-/// The crate of `files` (path, source, class) on `target`, and the path
+/// The crate of `files` (a path, source and class) on `target`, and the path
 /// `path` written in `from` resolved there.
 fn resolve(files: &[(&str, &str, Class)], from: &str, path: &str) -> Result<String, String> {
     resolve_on(LINUX, files, from, path)

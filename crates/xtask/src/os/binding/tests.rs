@@ -82,7 +82,7 @@ fn a_conforming_row_passes() {
 }
 
 /// Each count and identity departure planted in `UDP6`: its name, the
-/// source and a phrase the problems found must include.
+/// source and a phrase the problems found must contain.
 fn departures() -> Vec<(&'static str, String, &'static str)> {
     vec![
         (
@@ -398,7 +398,7 @@ const WINDOWS_DNS: &str = "use core::ptr;\n\
      }\n";
 
 /// Each impl, read and link departure planted in `WINDOWS_DNS`: its name,
-/// the source and a phrase the problems must include.
+/// the source and a phrase the problems must contain.
 fn identity_departures() -> Vec<(&'static str, String, &'static str)> {
     vec![
         (

@@ -14,10 +14,12 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::{CHECK, SEAMS, attribute_end, is_punct, item_end, keyword};
+use super::{CHECK, SEAMS, attribute_end, item_end, keyword};
 use crate::Error;
 use crate::metadata::{self, Member, Target, Workspace};
-use crate::rust_source::{self, Token, TokenKind, angle_closing, closing, ident, line, punct};
+use crate::rust_source::{
+    self, Token, TokenKind, angle_closing, closing, ident, is_path_sep, is_punct, line, punct,
+};
 
 #[derive(Clone, Copy)]
 struct Root<'a> {
@@ -568,8 +570,7 @@ impl Census<'_> {
             ancestors,
         } = context;
         let tokens = &source.tokens;
-        let flat = directory.join(format!("{name}.rs"));
-        let nested = child_dir.join("mod.rs");
+        let [flat, nested] = rust_source::module_candidates(directory, name);
         let attributes = rust_source::attributes_before(tokens, at);
         if attributes
             .iter()
@@ -1143,13 +1144,6 @@ fn trait_path(tokens: &[Token], mut at: usize) -> (Vec<String>, usize) {
         at = end + 1;
     }
     (result, at)
-}
-
-fn is_path_sep(tokens: &[Token], at: usize) -> bool {
-    matches!(
-        tokens.get(at).map(|token| &token.kind),
-        Some(TokenKind::PathSep)
-    )
 }
 
 fn is_cfg(attribute: &str) -> bool {

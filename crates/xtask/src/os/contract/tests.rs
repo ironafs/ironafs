@@ -157,7 +157,7 @@ fn planted(id: &str, column: usize, from: &str, to: &str) -> Vec<String> {
 }
 
 /// Each plant: its name, the row, the column, the text it replaces, the
-/// replacement and a phrase the problems found must include.
+/// replacement and a phrase the problems found must contain.
 const PLANTS: &[(&str, &str, usize, &str, &str, &str)] = &[
     (
         "an unknown clause",

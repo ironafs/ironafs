@@ -7,3 +7,8 @@
 //! standard library is available.
 
 mod random;
+mod seed_replay;
+mod sha256_split;
+mod sha256_split_invariants;
+mod sha256_vectors;
+mod support;

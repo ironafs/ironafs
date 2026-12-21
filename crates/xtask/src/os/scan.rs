@@ -16,11 +16,11 @@
 //!
 //! The reader also refuses what could put code out of its sight or make
 //! one target's code differ from what the compiler's file list shows:
-//! macros defined in the crate, `include!` and `#[path]`, assembly, a
+//! macros defined in the crate, file-loading macros and attributes, assembly, a
 //! `cfg` in a file that holds a site (other than the gate of its unit-test
 //! module), and `target_env` anywhere but the crate root's target
 //! allowlist, the gates by which a row's `abi.rs` chooses its C library's
-//! declarations (`#[cfg(target_env = "gnu")] mod gnu;` and
+//! declarations (the `gnu` module gated by `#[cfg(target_env = "gnu")]` and
 //! `pub(super) use gnu::...;`, and `musl`'s; ADR 0005, point 5.2, declares
 //! `struct msghdr` per C library), and the crate root's glibc-only gates.
 //! Those library files may hold no site, so a musl build compiles exactly
@@ -29,7 +29,7 @@
 //!
 //! A **glibc-only gate** is exactly `#[cfg(all(target_os = "linux",
 //! target_env = "gnu"))]`, or that condition inside `any(test, ...)`, on a
-//! `mod NAME;` or a `pub use NAME::...;` of the crate root. It leaves a row
+//! module declaration or a `pub use NAME::...;` of the crate root. It leaves a row
 //! out of the musl build where the row's evidence is withheld there (ADR
 //! 0005, sheet 14). The reader records each module and each import either
 //! form gates. `check-os` requires the modules of the first form to be
@@ -154,12 +154,11 @@ pub(crate) struct Scan {
     pub(crate) sites: Vec<Site>,
     pub(crate) problems: Vec<Problem>,
     /// The modules the crate root's glibc-only gates leave out of a musl
-    /// build (`#[cfg(all(target_os = "linux", target_env = "gnu"))] mod
-    /// NAME;`).
+    /// build (declarations gated by `#[cfg(all(target_os = "linux", target_env = "gnu"))]`).
     pub(crate) glibc_only: Vec<String>,
     /// The modules the crate root's glibc-or-test gates leave out of a musl
     /// build that is not a test build (`#[cfg(any(test, all(target_os =
-    /// "linux", target_env = "gnu")))] mod NAME;`), each with its line.
+    /// "linux", target_env = "gnu")))]`), each with its line.
     pub(crate) glibc_or_test: Vec<(String, usize)>,
     /// The crate root's imports behind either gate (`pub use NAME::...;`).
     pub(crate) glibc_imports: Vec<GatedImport>,
@@ -502,7 +501,7 @@ enum Gate {
 }
 
 /// What the `target_env` at `index` gates, if it is in a glibc-only or
-/// glibc-or-test gate of the crate root on `mod NAME;` or `pub use
+/// glibc-or-test gate of the crate root on a module declaration or `pub use
 /// NAME::...;`.
 fn glibc_gate(tokens: &[Token], index: usize) -> Gate {
     for (shape, at) in [GLIBC_ONLY, GLIBC_ONLY_OR_TEST] {
@@ -1021,7 +1020,7 @@ fn on_extern_block(tokens: &[Token], index: usize) -> bool {
     ident(tokens.get(at)) == Some("unsafe") && ident(tokens.get(at + 1)) == Some("extern")
 }
 
-/// Whether the `cfg` at `index` is `#[cfg(test)] mod tests;`. The inner
+/// Whether the `cfg` at `index` gates the test module. The inner
 /// form `#![cfg(test)]` gates the whole file, not a test module, so it is
 /// not this gate.
 fn is_test_gate(tokens: &[Token], index: usize) -> bool {

@@ -9,12 +9,12 @@
 //! Every member has one crate row; every `decoders` crate declares its
 //! decoders, each anchored to a public function of a tracked source file;
 //! every implemented OS site has one site row, as ADR 0008's appendix
-//! classifies it; every declared decoder and site pairs with one registered
-//! target; every registered target pairs with one `[[bin]]`, one tracked
-//! source and one non-empty seed directory, and declares one input-length
-//! bound, which its seeds meet. The shared registry parser checks the
-//! optional allocation limit and rejects duplicate target rows. On success
-//! the check prints the census.
+//! classifies it; every declared decoder, fuzzed site and property pairs
+//! with one registered target; every registered target pairs with one
+//! `[[bin]]`, one tracked source and one non-empty seed directory, and
+//! declares one input-length bound, which its seeds meet. The shared
+//! registry parser checks the optional allocation limit and rejects
+//! duplicate target rows. On success the check prints the census.
 //!
 //! It cannot discover an undeclared decoder, nor tell which decoder a
 //! target drives within one crate: review accounts for both before merge
@@ -76,6 +76,8 @@ pub(crate) enum Violation {
     NoDecoder { krate: String },
     /// A decoder row whose crate is not classified `decoders`.
     DecoderCrate { line: usize, krate: String },
+    /// A property row whose crate is not a classified workspace member.
+    PropertyCrate { line: usize, krate: String },
     /// The crates classified `sites`, when they are not exactly the one.
     SitesCrate { found: Vec<String> },
     /// A decoder row whose source is not a tracked regular file under its
@@ -93,9 +95,9 @@ pub(crate) enum Violation {
     SiteNotImplemented { line: usize, id: String },
     /// A site row and ADR 0008's appendix disagree.
     AppendixMismatch { id: String, what: String },
-    /// A decoder or site row whose target has no target row.
+    /// A decoder, site or property row whose target has no target row.
     UnregisteredTarget { line: usize, target: String },
-    /// A decoder or site row whose target is not named for its crate.
+    /// A decoder, site or property row whose target is not named for its crate.
     Misnamed {
         line: usize,
         target: String,
@@ -105,7 +107,7 @@ pub(crate) enum Violation {
     BinWithoutRow { target: String },
     /// A target row naming no `[[bin]]`.
     RowWithoutBin { line: usize, target: String },
-    /// A target row named by no decoder or site row, or by more than one.
+    /// A target row named by no decoder, site or property row, or by more than one.
     Unpaired { target: String, rows: usize },
     /// A target's `[[bin]]` path that is not its own tracked source.
     BinPath { target: String, path: String },
@@ -125,6 +127,10 @@ pub(crate) enum Gap {
 }
 
 impl fmt::Display for Violation {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the match specifies one diagnostic for each manifest violation"
+    )]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let file = registry::FILE;
         match self {
@@ -151,6 +157,10 @@ impl fmt::Display for Violation {
             Self::DecoderCrate { line, krate } => write!(
                 formatter,
                 "{file}:{line}: a decoder row of {krate}, which is not classified decoders"
+            ),
+            Self::PropertyCrate { line, krate } => write!(
+                formatter,
+                "{file}:{line}: the property row's crate {krate} must be a workspace member with a crate row"
             ),
             Self::SitesCrate { found } => write!(
                 formatter,
@@ -188,7 +198,7 @@ impl fmt::Display for Violation {
                 prefix,
             } => write!(
                 formatter,
-                "{file}:{line}: the target {target} does not start with {prefix} \
+                "{file}:{line}: the target {target} needs the prefix {prefix} and a subject \
                  (coding standards rule 20)"
             ),
             Self::BinWithoutRow { target } => write!(
@@ -201,7 +211,7 @@ impl fmt::Display for Violation {
             ),
             Self::Unpaired { target, rows } => write!(
                 formatter,
-                "{file}: the target {target} is named by {rows} decoder and site rows, not one"
+                "{file}: the target {target} is named by {rows} decoder, site or property rows, not one"
             ),
             Self::BinPath { target, path } => write!(
                 formatter,
@@ -348,6 +358,7 @@ struct TargetCensus {
 pub(crate) struct Census {
     crates: Vec<(String, &'static str)>,
     decoders: Vec<(String, String, String)>,
+    properties: Vec<(String, String, String)>,
     sites: Vec<(String, String)>,
     targets: Vec<TargetCensus>,
 }
@@ -359,6 +370,9 @@ impl Census {
         }
         for (krate, item, target) in &self.decoders {
             writeln!(output, "{CHECK}: decoder {krate} {item}: {target}")?;
+        }
+        for (krate, target, reason) in &self.properties {
+            writeln!(output, "{CHECK}: property {krate}: {target} ({reason})")?;
         }
         for (id, target) in &self.sites {
             writeln!(output, "{CHECK}: site {id}: {target}")?;
@@ -373,10 +387,11 @@ impl Census {
         let seeds: usize = self.targets.iter().map(|target| target.seeds).sum();
         writeln!(
             output,
-            "{CHECK}: {} crates, {} decoders, {} sites, {} targets with {seeds} tracked seeds \
+            "{CHECK}: {} crates, {} decoders, {} properties, {} sites, {} targets with {seeds} tracked seeds \
              reconcile with {}",
             self.crates.len(),
             self.decoders.len(),
+            self.properties.len(),
             self.sites.len(),
             self.targets.len(),
             registry::FILE
@@ -454,6 +469,11 @@ pub(crate) fn check(
             .iter()
             .map(|row| (row.krate.clone(), row.item.clone(), row.target.clone()))
             .collect(),
+        properties: registry
+            .properties
+            .iter()
+            .map(|row| (row.krate.clone(), row.target.clone(), row.reason.clone()))
+            .collect(),
         sites: registry
             .sites
             .iter()
@@ -506,6 +526,16 @@ fn check_crates(registry: &Registry, members: &[String], violations: &mut Vec<Vi
             violations.push(Violation::DecoderCrate {
                 line: decoder.line,
                 krate: decoder.krate.clone(),
+            });
+        }
+    }
+    for property in &registry.properties {
+        if !(members.contains(&property.krate)
+            && registry.crates.iter().any(|row| row.name == property.krate))
+        {
+            violations.push(Violation::PropertyCrate {
+                line: property.line,
+                krate: property.krate.clone(),
             });
         }
     }
@@ -667,15 +697,21 @@ fn shown(bound: Option<Bound>) -> String {
     bound.map_or_else(|| "none".to_owned(), |bound| bound.to_string())
 }
 
-/// Items 5 and 6 (the pairing half): each decoder and site row's target
-/// registered and named for its crate, and each target row named by
-/// exactly one of them.
+/// Items 5 and 6 (the pairing half): each decoder, site and property row's
+/// target is registered and named for its crate, and each target row is
+/// named by exactly one of them.
 fn check_pairs(registry: &Registry, violations: &mut Vec<Violation>) {
     let site_prefix = format!("{SITES_CRATE}_");
     let named = registry
         .decoders
         .iter()
         .map(|row| (row.line, &row.target, format!("{}_", row.krate)))
+        .chain(
+            registry
+                .properties
+                .iter()
+                .map(|row| (row.line, &row.target, format!("{}_", row.krate))),
+        )
         .chain(registry.sites.iter().filter_map(|row| match &row.target {
             SiteTarget::Target(target) => Some((row.line, target, site_prefix.clone())),
             SiteTarget::None(_) => None,
@@ -689,7 +725,7 @@ fn check_pairs(registry: &Registry, violations: &mut Vec<Violation>) {
                 target: target.clone(),
             });
         }
-        if !target.starts_with(&prefix) {
+        if target.strip_prefix(&prefix).is_none_or(str::is_empty) {
             violations.push(Violation::Misnamed {
                 line,
                 target: target.clone(),

@@ -20,7 +20,7 @@
 //! level and has no crate-level `#![cfg(...)]`, and no file of the library
 //! names `std`, another `no_std`, `unsafe`, assembly, `core::arch`, an
 //! `extern` other than `extern crate alloc;` with no attribute, or a way to
-//! read source from elsewhere (`include!`, `#[path]`, a symbolic link).
+//! read source from elsewhere through a file-loading macro, an attribute or a symbolic link.
 //! The names of the macros that read files or write assembly are refused
 //! anywhere, and so is a `#` that does not open an attribute, since a macro
 //! can join either to the rest from a fragment.
@@ -620,13 +620,13 @@ pub(crate) fn root_cfg_lines(tokens: &[Token]) -> Vec<usize> {
 /// `std`; `no_std` other than at the token `allowed_no_std`; `unsafe`;
 /// `arch`, the module of the processor's own interfaces; the names of
 /// assembly and of the macros that read files, anywhere; a macro
-/// called through a fragment; `#[path]` or a fragment in an attribute; a
+/// called through a fragment; a module filename or a fragment in an attribute; a
 /// `#` not directly followed by `[` or `![`; and `extern` other than an
 /// `extern crate alloc;` with no outer attribute. Only `TEST_SUPPORT_NAMES`
 /// may be selected from `ironafs_test_support`; a root import, glob or
 /// fragment selecting an unknown export makes more names reachable.
 /// A raw identifier such as `r#unsafe` is a name, not the keyword, but
-/// `r#include` still names the macro.
+/// a raw prefix on a file macro still names that macro.
 pub(crate) fn library_names(
     tokens: &[Token],
     allowed_no_std: Option<usize>,
@@ -814,7 +814,7 @@ pub(crate) fn static_violations(workspace: &Workspace) -> Result<(Vec<Violation>
 /// for `extern` and the names of `FILE_MACROS`, whatever its extension, and
 /// none may be a symbolic link.
 /// The `.rs` files below the library's directory, which are all the
-/// library can compile once `#[path]` and `include!` are refused, are read
+/// library can compile once file-loading attributes and macros are refused, are read
 /// as tokens for what the library may not name.
 fn source_violations(workspace: &Workspace, member: &Member) -> Result<Vec<Violation>, Error> {
     let (Some(lib_root), Some(lib_dir)) = (&member.lib_root, member.lib_dir()) else {

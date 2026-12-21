@@ -30,6 +30,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "=0.4.13"
 ironafs-config = { path = "../crates/ironafs-config", version = "=0.0.0" }
+ironafs-crypto = { path = "../crates/ironafs-crypto", version = "=0.0.0" }
 ironafs-fuse = { path = "../crates/ironafs-fuse", version = "=0.0.0" }
 ironafs-vfs = { path = "../crates/ironafs-vfs", version = "=0.0.0" }
 ironafs-xdr = { path = "../crates/ironafs-xdr", version = "=0.0.0" }
@@ -58,6 +59,13 @@ bench = false
 [[bin]]
 name = "ironafs-config_syntax"
 path = "fuzz_targets/ironafs-config_syntax.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ironafs-crypto_sha256_split"
+path = "fuzz_targets/ironafs-crypto_sha256_split.rs"
 test = false
 doc = false
 bench = false

@@ -10,6 +10,7 @@
 
 mod fault;
 pub(crate) mod pure_source;
+mod purpose;
 mod self_test;
 
 use std::collections::BTreeSet;
@@ -94,6 +95,7 @@ const CLIENT_SIDE: &[&str] = &["ironafs-client", "ironafs-cache", "ironafs-vfs"]
 /// `ironafs-events` is not one: Rx reports through its own observer or
 /// typed outcomes.
 const RX_MAY_USE: &[&str] = &["ironafs-xdr", "ironafs-time", "ironafs-crypto"];
+const CRYPTO_MAY_USE: &[&str] = &["ironafs-time"];
 
 /// What a layer crate never reaches through normal or build dependencies
 /// (ADR 0004, C4, point 4).
@@ -282,6 +284,7 @@ pub(crate) enum Rule {
     LayerBypassesCore,
     LayerOutsideList,
     RxKnowsAfs,
+    CryptoBeyondTime,
     ProtocolOnClientSide,
     ShippedOnTestOnly,
     CoreOnDriver,
@@ -302,6 +305,7 @@ pub(crate) enum DependencyScope {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Violation {
     EmptyWorkspace,
+    Purpose(purpose::Finding),
     Unclassified(String),
     NotAMember {
         name: String,
@@ -430,6 +434,9 @@ impl Rule {
                 "ironafs-rx knows nothing of AFS: of the workspace it uses only ironafs-xdr, \
                  ironafs-time and ironafs-crypto (ADR 0004, C4, point 4)"
             }
+            Self::CryptoBeyondTime => {
+                "ironafs-crypto depends only on ironafs-time (ADR 0004, C5, point 1)"
+            }
             Self::ProtocolOnClientSide => {
                 "protocol crates depend on no client-side crate (ironafs-client, ironafs-cache, \
                  ironafs-vfs) (ADR 0004, C4, point 4)"
@@ -481,6 +488,7 @@ impl fmt::Display for Violation {
     )]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Purpose(found) => found.fmt(formatter),
             Self::EmptyWorkspace => write!(
                 formatter,
                 "cargo metadata lists no workspace crates, so nothing was checked"
@@ -719,6 +727,8 @@ fn broken_rule(from: &str, from_kind: Kind, to: &str, to_kind: Kind) -> Option<R
         Some(Rule::LayerBypassesCore)
     } else if from == "ironafs-rx" && !RX_MAY_USE.contains(&to) {
         Some(Rule::RxKnowsAfs)
+    } else if from == "ironafs-crypto" && !CRYPTO_MAY_USE.contains(&to) {
+        Some(Rule::CryptoBeyondTime)
     } else if PROTOCOL.contains(&from) && CLIENT_SIDE.contains(&to) {
         Some(Rule::ProtocolOnClientSide)
     } else {
@@ -1327,7 +1337,7 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
     if self_test {
         return self_test::run(&workspace.target_dir, output);
     }
-    let (violations, scanned) = check_production(&workspace)?;
+    let (violations, scanned) = check_production(&workspace, &purpose::PURPOSES)?;
     if !violations.is_empty() {
         return Err(Error::rules("check-deps", &violations));
     }
@@ -1352,8 +1362,11 @@ pub(super) fn run(self_test: bool, output: &mut impl Write) -> Result<(), Error>
 /// # Errors
 ///
 /// Returns an error if a manifest or a source file cannot be read.
-fn check_production(workspace: &Workspace) -> Result<(Vec<Violation>, Vec<PathBuf>), Error> {
-    check(workspace, THIRD_PARTY, NO_DEPENDENCY_TABLES)
+fn check_production(
+    workspace: &Workspace,
+    purposes: &purpose::Purposes<'_>,
+) -> Result<(Vec<Violation>, Vec<PathBuf>), Error> {
+    check(workspace, THIRD_PARTY, NO_DEPENDENCY_TABLES, purposes)
 }
 
 /// Runs every rule on a workspace; returns the violations and the source
@@ -1366,6 +1379,7 @@ fn check(
     workspace: &Workspace,
     third_party: ThirdPartyLists<'_>,
     no_tables: &[&str],
+    purposes: &purpose::Purposes<'_>,
 ) -> Result<(Vec<Violation>, Vec<PathBuf>), Error> {
     let mut violations = graph_violations(workspace, third_party);
     violations.extend(lint_violations(workspace, OWN_LINTS)?);
@@ -1375,5 +1389,10 @@ fn check(
     violations.extend(fault::violations(workspace));
     let (found, scanned) = pure_source::scan(workspace)?;
     violations.extend(found);
+    violations.extend(
+        purpose::check(workspace, purposes)?
+            .into_iter()
+            .map(Violation::Purpose),
+    );
     Ok((violations, scanned))
 }

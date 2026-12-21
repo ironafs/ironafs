@@ -734,6 +734,7 @@ fn dependency_tables_are_cargo_s_declared_dependencies_not_manifest_text() {
             name: "ironafs-time".into(),
             optional: false,
             features: Vec::new(),
+            path: None,
         }];
     }
     assert_eq!(
@@ -776,6 +777,7 @@ fn name_violations_refuse_a_namesake_whatever_its_source_and_a_declaration_with_
             name: "sim".into(),
             optional: true,
             features: Vec::new(),
+            path: None,
         }];
     }
     assert_eq!(
@@ -806,6 +808,7 @@ fn graph_violations_end_on_a_cycle_of_declared_edges_and_report_a_diamond_once()
         name: package.into(),
         optional: true,
         features: Vec::new(),
+        path: None,
     };
     for found in &mut graph.packages {
         match found.name.as_str() {

@@ -76,6 +76,8 @@ pub(crate) struct Declaration {
     pub(crate) optional: bool,
     /// The features the declaration asks of the dependency.
     pub(crate) features: Vec<String>,
+    /// The dependency's directory when declared by path.
+    pub(crate) path: Option<PathBuf>,
 }
 
 impl std::fmt::Display for Declaration {
@@ -191,10 +193,22 @@ fn output_text(command: &mut Command) -> Result<String, Error> {
 /// # Errors
 ///
 /// Returns an error on a missing member, target or malformed Cargo output.
-pub(crate) fn source_roots(manifest: &Path) -> Result<Vec<(PathBuf, Vec<Target>)>, Error> {
+pub(crate) fn source_roots(manifest: &Path) -> Result<Vec<SourcePackage>, Error> {
     let text = output_text(command(Some(manifest), &[]).arg("--no-deps"))?;
+    parse_source_roots(&text)
+}
+
+/// One package's source targets and dependency declarations without resolution.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SourcePackage {
+    pub(crate) manifest: PathBuf,
+    pub(crate) targets: Vec<Target>,
+    pub(crate) declarations: Vec<Declaration>,
+}
+
+fn parse_source_roots(text: &str) -> Result<Vec<SourcePackage>, Error> {
     let unexpected = || Error::UnexpectedOutput(COMMAND);
-    let doc = json::parse(&text).map_err(|_| unexpected())?;
+    let doc = json::parse(text).map_err(|_| unexpected())?;
     let packages = array(&doc, "packages")?;
     let mut roots = Vec::new();
     for id in array(&doc, "workspace_members")? {
@@ -204,7 +218,11 @@ pub(crate) fn source_roots(manifest: &Path) -> Result<Vec<(PathBuf, Vec<Target>)
         if targets.is_empty() {
             return Err(unexpected());
         }
-        roots.push((PathBuf::from(string(package, "manifest_path")?), targets));
+        roots.push(SourcePackage {
+            manifest: PathBuf::from(string(package, "manifest_path")?),
+            targets,
+            declarations: declared(package)?,
+        });
     }
     Ok(roots)
 }
@@ -240,12 +258,18 @@ fn declared(package: &Value) -> Result<Vec<Declaration>, Error> {
         let Some(Value::Bool(optional)) = dependency.get("optional") else {
             return Err(Error::UnexpectedOutput(COMMAND));
         };
+        let path = match dependency.get("path") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(path)) => Some(PathBuf::from(path)),
+            Some(_) => return Err(Error::UnexpectedOutput(COMMAND)),
+        };
         found.push(Declaration {
             kind: kind.to_owned(),
             package: package.to_owned(),
             name: name.to_owned(),
             optional: *optional,
             features: strings(array(dependency, "features")?)?,
+            path,
         });
     }
     Ok(found)

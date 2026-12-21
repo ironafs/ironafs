@@ -28,6 +28,7 @@ dependencies = [
 name = "ironafs-crypto"
 version = "0.0.0"
 dependencies = [
+ "ironafs-test-support",
  "ironafs-time",
 ]
 

@@ -152,7 +152,7 @@ impl<S: Staging> Staged<'_, S> {
 ///
 /// # Errors
 ///
-/// Returns `io_error` applied to the operation, path and failure of a
+/// Returns `io_error` applied to the operation, its path and failure of a
 /// staging step, and `publish`'s error, also when it follows a rename that
 /// took effect. A failure to remove the staged file is reported after a
 /// `publish` that succeeded, and not beside `publish`'s own error.
@@ -220,7 +220,7 @@ pub(crate) fn write_staged<E>(
 ///
 /// # Errors
 ///
-/// Returns `io_error` applied to the operation, path and failure of a
+/// Returns `io_error` applied to the operation, its path and failure of a
 /// failed create or write (which includes making it readable), at the
 /// staged path, or of a failed rename, at `target`. An error means the rename did not take effect, as
 /// [`Staging::rename`] reports it; a failure to remove the staged file

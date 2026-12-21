@@ -5,7 +5,7 @@
 //! resolved base..head (or WORKTREE) and ranking policy. Worktree reports
 //! append sorted, tab-free # strong lines for displayed matches at or
 //! above the threshold and # caller lines for edited helpers. These
-//! possible references include unchanged files, aliases and function
+//! possible references cover unchanged files, aliases and function
 //! values. Trace ambiguous names, indirection, renames and generated
 //! calls by hand. Warnings are advisory. Other rows use tabs.
 //!
@@ -22,7 +22,7 @@
 //!   Removed items use base coordinates. All other rows use the head.
 //! - A manual row gives a path requiring comparison by the reviewer,
 //!   including changed Rust files without an item row.
-//! - Committed ranges include unranked context rows for unchanged items
+//! - Committed ranges contain unranked context rows for unchanged items
 //!   touched by a diff hunk, such as a second binding on an edited line.
 //!
 //! `--require <base> <head>` checks the range from the merge base to the

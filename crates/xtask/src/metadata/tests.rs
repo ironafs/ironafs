@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Declaration, Member, Package, Target, Workspace, parse_workspace};
+use super::{Declaration, Member, Package, Target, Workspace, parse_source_roots, parse_workspace};
 use crate::Error;
 
 const METADATA: &str = r#"{
@@ -68,6 +68,49 @@ const METADATA: &str = r#"{
   "target_directory": "/w/target",
   "workspace_root": "/w"
 }"#;
+
+#[test]
+fn source_roots_keeps_manifest_target_and_unresolved_declarations() {
+    let source = r#"{
+      "packages": [{"id":"fuzz", "name":"ironafs-fuzz", "manifest_path":"/w/fuzz/Cargo.toml",
+        "targets":[{"name":"test_fuzz", "kind":["bin"], "edition":"2024", "src_path":"/w/fuzz/target.rs"}],
+        "dependencies":[
+          {"name":"ironafs-crypto", "rename":"crypto", "kind":null, "optional":false, "features":[], "path":"/w/crates/ironafs-crypto"},
+          {"name":"registry-fixture", "rename":null, "kind":"build", "optional":false, "features":[]}
+        ]}],
+      "workspace_members":["fuzz"], "resolve":null
+    }"#;
+    let packages = parse_source_roots(source).unwrap();
+    let [package] = packages.as_slice() else {
+        panic!("expected one package: {packages:?}")
+    };
+    assert_eq!(package.manifest, Path::new("/w/fuzz/Cargo.toml"));
+    assert_eq!(package.targets[0].name, "test_fuzz");
+    let declarations: Vec<_> = package
+        .declarations
+        .iter()
+        .map(|d| {
+            (
+                d.kind.as_str(),
+                d.package.as_str(),
+                d.name.as_str(),
+                d.path.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        declarations,
+        [
+            (
+                "normal",
+                "ironafs-crypto",
+                "crypto",
+                Some(Path::new("/w/crates/ironafs-crypto"))
+            ),
+            ("build", "registry-fixture", "registry-fixture", None),
+        ]
+    );
+}
 
 fn package(name: &str, path: bool, member: bool, dependencies: &[&str]) -> Package {
     Package {
@@ -134,6 +177,7 @@ fn declaration(
         name: name.into(),
         optional,
         features: features.iter().map(|feature| (*feature).into()).collect(),
+        path: None,
     }
 }
 

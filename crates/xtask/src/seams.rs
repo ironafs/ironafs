@@ -43,7 +43,7 @@
 //!   other function that does.
 //!
 //! Both checks refuse an attribute holding `path = ...` (directly or in
-//! `cfg_attr`) and the identifier `include` anywhere (a `use` can rename
+//! `cfg_attr`) and the source-inclusion macro anywhere (a `use` can rename
 //! the macro), so every compiled file is where the walk reads it, as what
 //! it is, and none passes as test code under another name. `#[cfg(test)]`
 //! items, a file-level `#![cfg(test)]`, test modules their parent gates
@@ -70,7 +70,9 @@ use std::path::{Path, PathBuf};
 use crate::Error;
 use crate::deps::{self, Kind};
 use crate::metadata::{self, Member, Workspace};
-use crate::rust_source::{self, Token, TokenKind, closing, ident, line, punct};
+use crate::rust_source::{
+    self, Token, TokenKind, closing, ident, is_path_sep, is_punct, line, punct,
+};
 
 #[cfg(test)]
 mod tests;
@@ -211,7 +213,7 @@ pub(crate) enum Violation {
     /// A pure crate names a dependency by a name that is not its
     /// package's, so a crate could be named in source by any name.
     RenamedDependency { krate: String, name: String },
-    /// The `include!` macro, which brings in source from another file,
+    /// The source-inclusion macro, which brings in source from another file,
     /// named anywhere (a `use` can rename it).
     IncludeMacro { file: PathBuf, line: usize },
     /// A seam trait that provides a method.
@@ -264,7 +266,7 @@ pub(crate) enum Violation {
     /// A constructor whose `from` is not the sampling function's `from`
     /// parameter.
     NotFromParameter { file: PathBuf, line: usize },
-    /// A `#[path]` attribute, which can bring in a file the walk does not
+    /// A module filename attribute, which can bring in a file the walk does not
     /// read as what it is.
     PathAttribute { file: PathBuf, line: usize },
     /// An allowance of the constructors' lint where it may not sit.
@@ -550,10 +552,6 @@ fn kind(tokens: &[Token], index: usize) -> Option<&TokenKind> {
 
 fn is_ident(tokens: &[Token], index: usize, word: &str) -> bool {
     ident(tokens.get(index)) == Some(word)
-}
-
-fn is_punct(tokens: &[Token], index: usize, character: char) -> bool {
-    punct(tokens.get(index)) == Some(character)
 }
 
 /// The index just past the item that starts at `start`: its `;` at depth
@@ -848,7 +846,7 @@ fn imports_from_home(tokens: &[Token], index: usize, home: &str) -> bool {
     };
     let private =
         start == 0 || !(is_ident(tokens, start - 1, "pub") || is_punct(tokens, start - 1, ')'));
-    let root = if matches!(kind(tokens, start + 1), Some(TokenKind::PathSep)) {
+    let root = if is_path_sep(tokens, start + 1) {
         start + 2
     } else {
         start + 1
@@ -909,7 +907,7 @@ fn declared_variants(tokens: &[Token]) -> Vec<(String, String, usize)> {
 
 /// The segment before `::` ahead of the identifier at `index`, if any.
 fn variant_path_owner(tokens: &[Token], index: usize) -> Option<&str> {
-    if index < 2 || !matches!(kind(tokens, index - 1), Some(TokenKind::PathSep)) {
+    if index < 2 || !is_path_sep(tokens, index - 1) {
         return None;
     }
     ident(tokens.get(index - 2))
@@ -1061,7 +1059,7 @@ fn angle_end(tokens: &[Token], at: usize, close: usize) -> Result<usize, &'stati
 /// Whether a `::` stands right before `at`: its `<` starts a turbofish.
 fn after_path_separator(tokens: &[Token], at: usize) -> bool {
     at.checked_sub(1)
-        .is_some_and(|before| matches!(kind(tokens, before), Some(TokenKind::PathSep)))
+        .is_some_and(|before| is_path_sep(tokens, before))
 }
 
 /// The index just past a qualified path's `<...>` at `at` and the `::`
@@ -1080,7 +1078,7 @@ fn qualified_end(tokens: &[Token], at: usize, close: usize) -> Result<usize, &'s
             _ => index += 1,
         }
     }
-    if matches!(kind(tokens, end + 1), Some(TokenKind::PathSep)) {
+    if is_path_sep(tokens, end + 1) {
         Ok(end + 1)
     } else {
         Err(UNPLACED)
@@ -1879,9 +1877,8 @@ fn check_sampling_body(
             });
             continue;
         }
-        let path_call = index > 0
-            && matches!(kind(tokens, index - 1), Some(TokenKind::PathSep))
-            && is_punct(tokens, index + 1, '(');
+        let path_call =
+            index > 0 && is_path_sep(tokens, index - 1) && is_punct(tokens, index + 1, '(');
         if !path_call {
             violations.push(Violation::AsValue {
                 file: shown(),

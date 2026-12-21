@@ -13,8 +13,8 @@
 //!   no glob, `self` or renaming; `mod <child>;` (never inline). The only
 //!   cfg-gated `use` and `mod` items are the four-item cfg pairs (`miri`,
 //!   `target_arch`, `target_env`), in a file that holds no site.
-//! - **Attributes.** No `cfg` or `cfg_attr` anywhere but `#[cfg(test)] mod
-//!   tests;`, the pairs, and, on an item of a file without a site,
+//! - **Attributes.** No `cfg` or `cfg_attr` anywhere but the test module
+//!   gated by `#[cfg(test)]`, the pairs, and, on an item of a file without a site,
 //!   `#[cfg_attr(not(miri), expect(dead_code, reason = "..."))]`. Other
 //!   attributes: `doc`, `expect`, `repr`, `must_use`, `inline`, the built-in
 //!   derives,
@@ -255,7 +255,7 @@ pub(crate) enum Def {
     ExternFn,
     /// A static of an extern block.
     ExternStatic,
-    /// A child module, `mod name;`.
+    /// A child module declared in a separate file.
     Mod,
     /// A trait, read in a shared file (a row's file holds none).
     Trait,
@@ -366,7 +366,7 @@ pub(crate) fn text(tokens: &[Token]) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Use,
-    /// `mod name;`
+    /// An out-of-line module declaration.
     Mod,
     /// `mod name { .. }`
     InlineMod,
@@ -987,7 +987,7 @@ fn cfg_predicate(tokens: &[Token], attr: Attr) -> Option<String> {
     })
 }
 
-/// Whether `item` is `#[cfg(test)] mod tests;`.
+/// Whether `item` declares the test module under `#[cfg(test)]`.
 fn test_gate(tokens: &[Token], item: &Item) -> bool {
     item.kind == Kind::Mod
         && item.vis == Vis::Private

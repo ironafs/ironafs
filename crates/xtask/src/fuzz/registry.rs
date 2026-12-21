@@ -3,8 +3,8 @@
 
 //! `fuzz/decoders.tsv`, the fuzz registry (testing.md D9 and 5.5, point
 //! 5): each workspace crate's classification, each declared decoder and
-//! OS site with its fuzz target, and each target's input-length bound and
-//! optional per-allocation limit.
+//! OS site or property with its fuzz target, and each target's input-length
+//! bound and optional per-allocation limit.
 //!
 //! Tab-separated, one row per line; an empty line or one starting with
 //! `#` is a comment. Every other line is a row whose first field names its
@@ -70,6 +70,15 @@ pub(crate) struct DecoderRow {
     pub(crate) target: String,
 }
 
+/// A `property` row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PropertyRow {
+    pub(crate) line: usize,
+    pub(crate) krate: String,
+    pub(crate) target: String,
+    pub(crate) reason: String,
+}
+
 /// A site's classification: its target, or `none` with the reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SiteTarget {
@@ -129,6 +138,7 @@ pub(crate) struct TargetRow {
 pub(crate) struct Registry {
     pub(crate) crates: Vec<CrateRow>,
     pub(crate) decoders: Vec<DecoderRow>,
+    pub(crate) properties: Vec<PropertyRow>,
     pub(crate) sites: Vec<SiteRow>,
     pub(crate) targets: Vec<TargetRow>,
 }
@@ -148,7 +158,7 @@ impl Registry {
 /// Why a line is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
-    /// Not `crate`, `decoder`, `site` or `target`.
+    /// Not `crate`, `decoder`, `property`, `site` or `target`.
     UnknownKind,
     /// Too few or too many fields for its kind.
     FieldCount,
@@ -178,7 +188,7 @@ pub(crate) enum Refusal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Refused {
     pub(crate) line: usize,
-    /// The row's kind as written, when it is one of the four.
+    /// The row's kind as written, when it is recognized.
     pub(crate) kind: Option<&'static str>,
     pub(crate) refusal: Refusal,
 }
@@ -190,7 +200,7 @@ impl fmt::Display for Refused {
         match self.refusal {
             Refusal::UnknownKind => write!(
                 formatter,
-                "a row whose first field is not crate, decoder, site or target"
+                "a row whose first field is not crate, decoder, property, site or target"
             ),
             Refusal::FieldCount => write!(
                 formatter,
@@ -278,6 +288,7 @@ fn remove_last(registry: &mut Registry, kind: &str) {
     match kind {
         "crate" => drop(registry.crates.pop()),
         "decoder" => drop(registry.decoders.pop()),
+        "property" => drop(registry.properties.pop()),
         "site" => drop(registry.sites.pop()),
         _ => drop(registry.targets.pop()),
     }
@@ -301,6 +312,7 @@ fn row<'t>(
     let (kind, rest) = match fields.split_first() {
         Some((&"crate", rest)) => ("crate", rest),
         Some((&"decoder", rest)) => ("decoder", rest),
+        Some((&"property", rest)) => ("property", rest),
         Some((&"site", rest)) => ("site", rest),
         Some((&"target", rest)) => ("target", rest),
         _ => return Err(refuse(None, Refusal::UnknownKind)),
@@ -309,7 +321,7 @@ fn row<'t>(
     let required_count = match (kind, rest) {
         ("crate" | "site", [_, _] | [_, _, _]) => 2,
         ("decoder", [_, _, _, _]) => 4,
-        ("target", _) => 3,
+        ("property", [_, _, _]) | ("target", _) => 3,
         _ => return Err(refuse(Refusal::FieldCount)),
     };
     let (required, trailing) = rest
@@ -337,6 +349,15 @@ fn row<'t>(
                 target: (*target).to_owned(),
             });
             Ok((kind, vec![*krate, *path, *item]))
+        }
+        ("property", [krate, target, reason]) => {
+            registry.properties.push(PropertyRow {
+                line,
+                krate: (*krate).to_owned(),
+                target: (*target).to_owned(),
+                reason: (*reason).to_owned(),
+            });
+            Ok((kind, vec![*target]))
         }
         ("site", [id, target]) => {
             let reason = trailing.first().copied();

@@ -10,6 +10,7 @@ recorded below. Raised in issue #20. Amended 2026-11-20 (#32),
 and by [ADR 0007](0007-fuse-sources-not-read.md) (N31, point 2, as its
 "What it supersedes" states), 2026-11-30.
 Amended 2026-12-15 (#394): C5, point 5.
+Amended 2026-12-20 (#77): C5, point 1.
 
 ## Context
 
@@ -609,6 +610,11 @@ invariant.
    or AFS credential is sent under the name. L41, point 4, is its gate.
 
 ## Review
+
+- **Amendment, 2026-12-20 (#77): C5, point 1.** Records the owner's
+  2026-11-21 decision that SHA-256 uses IronAFS's own vectors with
+  expected values from two independent implementations outside the
+  cargo graph. C5 stays Working.
 
 - **Proposed amendment, 2026-12-14 (#394): C5, point 5.** Adds the
   Linux role ID and group transition, capability clearance and
