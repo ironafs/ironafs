@@ -36,10 +36,6 @@ struct Doc<'a> {
     conditional: bool,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "doc comments and attributes feed one ordered syntax check"
-)]
 pub(super) fn doc_violations(source: &Source, words: &[&str]) -> Vec<Site> {
     let tokens = &source.tokens;
     let mut findings = Vec::new();
@@ -112,7 +108,6 @@ pub(super) fn doc_violations(source: &Source, words: &[&str]) -> Vec<Site> {
     }
     docs.sort_by_key(|doc| doc.start);
     let mut state = DocSyntax::default();
-    let mut block_depth = 0;
     for doc in docs {
         if doc
             .text
@@ -125,9 +120,8 @@ pub(super) fn doc_violations(source: &Source, words: &[&str]) -> Vec<Site> {
             });
         }
         let before = state;
-        let before_comment = block_depth;
         for (offset, text) in doc.text.lines().enumerate() {
-            if read_doc_line(strip_doc_prefixes(text), &mut state, &mut block_depth) {
+            if read_doc_line(strip_doc_prefixes(text), &mut state) {
                 findings.push(Site {
                     line: doc.line + offset,
                     rule: "X3",
@@ -138,7 +132,6 @@ pub(super) fn doc_violations(source: &Source, words: &[&str]) -> Vec<Site> {
             state.path |= before.path;
             state.module |= before.module;
             state.semicolon |= before.semicolon;
-            block_depth = block_depth.min(before_comment);
         }
     }
     findings.sort_by_key(|site| (site.line, site.rule));
@@ -195,25 +188,26 @@ struct DocSyntax {
     semicolon: bool,
 }
 
-fn read_doc_line(mut text: &str, state: &mut DocSyntax, block_depth: &mut usize) -> bool {
+fn read_doc_line(text: &str, state: &mut DocSyntax) -> bool {
+    if (text.contains("//") || text.contains("/*"))
+        && let Ok((_, spellings)) = rust_source::spelled_tokens(text)
+    {
+        // Drop complete comments using the source lexer's literal rules.
+        // Keep checking the literal spellings, including prose in quotes.
+        let mut refused = false;
+        for spelling in spellings {
+            refused |= read_doc_tokens(&spelling, state);
+        }
+        return refused;
+    }
+    // Incomplete Rust syntax in prose cannot suppress the scan.
+    read_doc_tokens(text, state)
+}
+
+fn read_doc_tokens(mut text: &str, state: &mut DocSyntax) -> bool {
     let mut refused = false;
     while !text.is_empty() {
         text = text.trim_start();
-        if let Some(rest) = text.strip_prefix("/*") {
-            *block_depth += 1;
-            text = rest;
-            continue;
-        }
-        if *block_depth != 0
-            && let Some(rest) = text.strip_prefix("*/")
-        {
-            *block_depth -= 1;
-            text = rest;
-            continue;
-        }
-        if *block_depth == 0 && text.starts_with("//") {
-            break;
-        }
         let Some(first) = text.chars().next() else {
             break;
         };
@@ -224,10 +218,6 @@ fn read_doc_line(mut text: &str, state: &mut DocSyntax, block_depth: &mut usize)
         let word_end = word_text
             .find(|ch| !identifier_like(ch))
             .unwrap_or(word_text.len());
-        if *block_depth != 0 {
-            text = text.get(first.len_utf8()..).unwrap_or_default();
-            continue;
-        }
         if word_end > 0 {
             let (word, rest) = word_text.split_at(word_end);
             refused |= FILE_MACROS.contains(&word) || state.path && word == "path";

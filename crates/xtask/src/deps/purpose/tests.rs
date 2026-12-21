@@ -73,6 +73,57 @@ fn doc_rule_checks_code_forms_in_prose_and_fenced_examples() {
 }
 
 #[test]
+fn doc_rule_checks_loading_after_comment_markers_in_strings_or_prose() {
+    let cases = [
+        (
+            "quoted line-comment marker before a file macro",
+            "/// ```rust\n/// let s = \"//\"; include!(\"a.rs\");\n/// ```\nfn f() {}",
+            2,
+        ),
+        (
+            "quoted line-comment marker before a path attribute",
+            "/// ```rust\n/// let s = \"//\"; #[path = \"a.rs\"] mod m {}\n/// ```\nfn f() {}",
+            2,
+        ),
+        (
+            "quoted line-comment marker before an out-of-line module",
+            "/// ```rust\n/// let s = \"//\"; mod m;\n/// ```\nfn f() {}",
+            2,
+        ),
+        (
+            "quoted block-comment marker on a preceding line",
+            "/// ```rust\n/// let s = \"/*\";\n/// mod m;\n/// ```\nfn f() {}",
+            3,
+        ),
+        (
+            "unmatched block-comment marker in earlier prose",
+            "/// /*\nfn earlier() {}\n/// ```rust\n/// mod m;\n/// ```\nfn f() {}",
+            4,
+        ),
+        (
+            "complete Rust comments are skipped between tokens",
+            "/// // include!(\"a.rs\");\n/// mod /* outer /* inner */ */ m;\nfn f() {}",
+            2,
+        ),
+    ];
+    let mismatches: Vec<_> = cases
+        .into_iter()
+        .filter_map(|(name, text, line)| {
+            let tokens = tokens_with_strings(text).unwrap();
+            let sites = super::walk::doc_violations(
+                &super::walk::Source {
+                    text: text.to_owned(),
+                    tokens,
+                },
+                &[],
+            );
+            (sites != [Site { line, rule: "X3" }]).then_some((name, sites))
+        })
+        .collect();
+    assert!(mismatches.is_empty(), "wrong X3 findings: {mismatches:?}");
+}
+
+#[test]
 fn algorithm_descendants_reject_foreign_impls_nested_items_traits_and_macros() {
     for (source, rule) in [
         ("impl crate::EntropySource for [u8; 32] {}", "G8"),
