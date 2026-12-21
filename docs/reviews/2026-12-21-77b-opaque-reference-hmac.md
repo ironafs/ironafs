@@ -138,7 +138,7 @@ wrong answer before its green step.
 
 ## Consistency pass
 
-Commit: 40315340f028d3003a5fdfd9f19e583173954ff1
+Commit: 2ac37c7ab5ced57d012461a19af4c83d83a9fb6a
 
 - [new] crates/ironafs-crypto/src/hmac256.rs:14 - KeyStorage	struct	288..372 | Crate-internal fixed-size boxed 32-byte key custody struct with an injected eraser; no candidates listed; compared sha256.rs:88 State and opaque_reference_hmac.rs:30 Key, neither of which owns a heap-allocated key slice with Drop erasure.
 - [departure] crates/ironafs-crypto/src/hmac256.rs:20 impl(KeyStorage) allocate	fn	396..538 | Allocates a single zeroed 32-byte key box for KeyStorage; distinct type and layout from Core::allocate (hmac256.rs:68, 101, allocates three 64-byte pad boxes and two sha256::State boxes) and opaque_reference_hmac.rs:24 Wipe::new (40).
@@ -149,9 +149,9 @@ Commit: 40315340f028d3003a5fdfd9f19e583173954ff1
 - [reuses] crates/ironafs-crypto/src/hmac256.rs:58 impl(Core) start	fn	1274..1401 | Reuses Core::for_key at :59 with the key's borrowed bytes and eraser; compared random.rs:116 CryptoRng::start, sched.rs:714 Run::start, wipe.rs:95 Scope::start and rust_source.rs:252 start (all 40), unrelated start methods.
 - [reuses] crates/ironafs-crypto/src/hmac256.rs:62 impl(Core) for_key	fn	1407..1582 | Reuses Core::allocate (:68) at :63 and Core::initialize (:79) at :64; no candidates listed; compared Core::start (:58) which delegates here.
 - [departure] crates/ironafs-crypto/src/hmac256.rs:68 impl(Core) allocate	fn	1588..1920 | Allocates Core's three 64-byte zeroed pad boxes and two boxed sha256::State::new instances; distinct struct and fields from KeyStorage::allocate (hmac256.rs:20, 101, single 32-byte key box) and opaque_reference_hmac.rs:24 Wipe::new (40).
-- [departure] crates/ironafs-crypto/src/hmac256.rs:79 impl(Core) initialize	fn	1926..2830 | Performs RFC 2104 key normalization, long-key hash/wipe/reset, 0x36/0x5c pad XOR and initial pad absorption via sha256::State::{update, finalize, wipe, new}; shares signature and `self.inner.update` with Core::update (hmac256.rs:107, 100) and sha256.rs:109 State::update (44), which only absorb message bytes.
-- [reuses] crates/ironafs-crypto/src/hmac256.rs:107 impl(Core) update	fn	2836..2949 | Reuses crate::sha256::State::update at :108; compared Core::initialize (hmac256.rs:79, 100, key/pad setup), sha256.rs:109 State::update (80, delegated target), ipc_schema_sha256.rs:52 Hasher::update (55) and opaque_reference_hmac.rs:71 Computation::update (40).
-- [reuses] crates/ironafs-crypto/src/hmac256.rs:111 impl(Core) finish	fn	2955..3112 | Reuses crate::sha256::State::finalize and State::update at :112-113 to hash the borrowed inner digest into outer in place; compared the five 40-score finish methods (document.rs:234, ipc_schema_sha256.rs:58, opaque_reference_hmac.rs:79, wipe.rs:131, reader.rs:114; cut=5).
+- [departure] crates/ironafs-crypto/src/hmac256.rs:80 impl(Core) initialize	fn	1996..2990 | Performs RFC 2104 key normalization, long-key hash/wipe/reset, 0x36/0x5c pad XOR and initial pad absorption via sha256::State::{update, finalize, wipe, new}; shares signature and `self.inner.update` with Core::update (hmac256.rs:107, 100) and sha256.rs:109 State::update (44), which only absorb message bytes.
+- [reuses] crates/ironafs-crypto/src/hmac256.rs:109 impl(Core) update	fn	2996..3109 | Reuses crate::sha256::State::update at :108; compared Core::initialize (hmac256.rs:79, 100, key/pad setup), sha256.rs:109 State::update (80, delegated target), ipc_schema_sha256.rs:52 Hasher::update (55) and opaque_reference_hmac.rs:71 Computation::update (40).
+- [reuses] crates/ironafs-crypto/src/hmac256.rs:114 impl(Core) finish	fn	3200..3357 | Reuses crate::sha256::State::finalize and State::update at :112-113 to hash the borrowed inner digest into outer in place; compared the five 40-score finish methods (document.rs:234, ipc_schema_sha256.rs:58, opaque_reference_hmac.rs:79, wipe.rs:131, reader.rs:114; cut=5).
 - [new] crates/ironafs-crypto/src/hmac256/rfc4231.rs:4 - CASES	const	125..2065 | Data-only RFC 4231 cases 1-7 table checked by tests/it/rfc4231.rs and src/hmac256/tests.rs; compared the five 40-score CASES tables in xtask (bans, canary, deps, fuzz/manifest, fuzz; cut=7), all unrelated self-test tables.
 - [departure] crates/ironafs-crypto/src/hmac256/tests.rs:12 - clear	fn	364..413 | One-line `bytes.fill(0)` `fn(&mut [u8])` helper for `src/` unit tests; cannot import ironafs-test-support/src/wipe.rs:201 zero (100, private and disallowed in pure library source by xtask/src/pure.rs:81 TEST_SUPPORT_NAMES) or tests/it/hmac_vectors.rs:20 erase (100, separate integration-test crate); also compared wipe/tests.rs:88 keep_last (80), encode.rs:458 zero_to_capacity (60) and record_private (40; cut=10).
 - [departure] crates/ironafs-crypto/src/hmac256/tests.rs:16 - SHA_BYTE_LIMIT	const	415..457 | Independent spec oracle `(1 << 61) - 1` matching sha256.rs:11 MAX_BYTES (60) and sha256/tests.rs:8 MAX_MESSAGE_BYTES (60) so HMAC length-limit unit tests do not depend tautologically on the private production constant.
@@ -473,6 +473,10 @@ Report: `cargo xtask reuse-report 50859e62..40315340` (floor 40, cap 5),
   non-author family. It reconciled 322 of 322 rows and found one wrong
   reason (`decode_hex`: only its visibility changed) and three stale line
   citations. All four are corrected above. The labels stood.
+- Carried to `2ac37c7a`: that commit adds comments citing RFC 2104 and
+  FIPS 198-1 to three `Core` methods. Their identities moved by line and
+  span only; the three verdicts are carried unchanged with the new spans.
+  The other 319 rows are identical in both reports.
 
 Manual and other rows:
 
