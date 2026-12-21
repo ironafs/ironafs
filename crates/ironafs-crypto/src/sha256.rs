@@ -118,36 +118,46 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn finalize(&mut self) -> [u8; 32] {
-        let (first, second) = self.final_blocks();
-        compress(&mut self.chaining, &first);
-        if let Some(last) = second {
-            compress(&mut self.chaining, &last);
-        }
-        self.chaining
-    }
-
-    /// Builds the final one or two blocks before compression (FIPS 180-4, 5.1.1).
-    pub(crate) fn final_blocks(&self) -> ([u8; BLOCK_LEN], Option<[u8; BLOCK_LEN]>) {
+    /// Pads and compresses the final blocks in place (FIPS 180-4, 5.1.1).
+    pub(crate) fn finalize(&mut self) -> &[u8; 32] {
         let buffered = self.buffered();
-        let mut first = [0; BLOCK_LEN];
-        let (pending, padding) = first.split_at_mut(buffered);
-        pending.copy_from_slice(self.block.split_at(buffered).0);
+        let (_, padding) = self.block.split_at_mut(buffered);
+        padding.fill(0);
         if let Some(marker) = padding.first_mut() {
             *marker = 0x80;
         }
 
-        let mut second = None;
-        let last = if buffered < LENGTH_OFFSET {
-            &mut first
-        } else {
-            second.insert([0; BLOCK_LEN])
-        };
+        if buffered >= LENGTH_OFFSET {
+            compress(&mut self.chaining, &self.block);
+            self.block.fill(0);
+        }
+        // The accepted byte count is at most 2^61 - 1.
         let bit_count = u64::from_le_bytes(self.byte_count) << 3;
-        last.split_at_mut(LENGTH_OFFSET)
+        self.block
+            .split_at_mut(LENGTH_OFFSET)
             .1
             .copy_from_slice(&bit_count.to_be_bytes());
-        (first, second)
+        compress(&mut self.chaining, &self.block);
+        &self.chaining
+    }
+
+    /// Erases the three persistent fields through the owner's eraser.
+    #[expect(dead_code, reason = "reserved for keyed state owners")]
+    pub(crate) fn wipe(&mut self, erase: fn(&mut [u8])) {
+        erase(&mut self.chaining);
+        erase(&mut self.block);
+        erase(&mut self.byte_count);
+    }
+
+    /// Gives tests the identities and lengths of the live field slices.
+    #[cfg(test)]
+    #[expect(dead_code, reason = "reserved for keyed state identity tests")]
+    pub(crate) fn regions(&self) -> [(usize, usize); 3] {
+        [
+            (self.chaining.as_ptr().addr(), self.chaining.len()),
+            (self.block.as_ptr().addr(), self.block.len()),
+            (self.byte_count.as_ptr().addr(), self.byte_count.len()),
+        ]
     }
 
     fn buffered(&self) -> usize {

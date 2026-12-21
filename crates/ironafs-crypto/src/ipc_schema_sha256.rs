@@ -56,7 +56,7 @@ impl Hasher {
     /// The digest of everything added.
     #[must_use]
     pub fn finish(mut self) -> [u8; LEN] {
-        self.state.finalize()
+        *self.state.finalize()
     }
 }
 
