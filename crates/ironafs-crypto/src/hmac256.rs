@@ -76,6 +76,7 @@ impl Core {
         }
     }
 
+    /// Derives the padded key K0 (RFC 2104, §2, and FIPS 198-1, §4).
     fn initialize(&mut self, key: &[u8]) -> Result<(), LengthError> {
         if key.len() <= self.padded.len() {
             let (prefix, _) = self.padded.split_at_mut(key.len());
@@ -90,6 +91,7 @@ impl Core {
             *self.inner = crate::sha256::State::new();
         }
 
+        // The inner and outer pads use 0x36 and 0x5c (RFC 2104, §2, and FIPS 198-1, §4).
         for ((inner, outer), byte) in self
             .inner_pad
             .iter_mut()
@@ -108,6 +110,7 @@ impl Core {
         self.inner.update(bytes)
     }
 
+    /// Feeds the inner digest to the outer hash (RFC 2104, §2, and FIPS 198-1, §4).
     pub(crate) fn finish(mut self) -> Result<[u8; 32], LengthError> {
         self.outer.update(self.inner.finalize())?;
         Ok(*self.outer.finalize())

@@ -205,7 +205,7 @@ before handover. This component supplies only the reference bytes.
    first wipe has only the drop group. The eraser returns normally and
    reset writes fixed constants with no intervening fallible step. [OWN]
 6. On U2 the key digest goes straight from IH to the first 32 bytes
-   of B. The inner digest stays in IH and is read into OB. Padding
+   of B. The inner digest stays in IH and is read into OB (§5.8). Padding
    uses IB and OB in place. The only result copied out of keyed storage
    is the final opaque reference. Each owner calls the supplied wipe
    before freeing any of its boxes. [ADR 0004 C5.1: Working]
@@ -255,6 +255,9 @@ before handover. This component supplies only the reference bytes.
 
 ### 5.8 Computation
 
+RFC 2104 §2 (E79) and FIPS 198-1 §4 (E78) define key normalization,
+the two pad bytes and the inner and outer hash steps.
+
 1. Allocate B, I, O and the two states at final size before loading
    the key. For a borrowed key up to 64 bytes, copy directly into
    zeroed B. For a longer private test key, hash it into IH, copy
@@ -279,7 +282,7 @@ before handover. This component supplies only the reference bytes.
    absorbing input. The bit count is then exact when shifted left
    by three. The inner total starts at 64, so the message cap is
    `(1_u64 << 61) - 1 - 64` bytes. The outer total is 96 bytes.
-   These limits include the pads. [OWN]
+   These limits include the pads described in §5.8. [OWN]
 2. The pending block offset is the accepted byte count modulo 64.
    All pad, digest and key writes use fixed equal lengths or lengths
    proved before splitting a slice. [OWN]
@@ -467,7 +470,7 @@ and reconcile exact run and skip ids, not just counts, to the manifest.
 | O | OWN | This specification's API, state and place contracts | §§3–10 |
 
 The external edition entries E53 and E78–E80 are in the
-[register](README.md#register-of-editions). Section 13 lists the remaining
+[register](README.md#register-of-editions). Section 13 records the dated
 edition checks. Sections 10.6 and 10.7 record the conformance sets.
 
 ### 12.1 Observed behaviour
@@ -476,8 +479,13 @@ None. Native runs and release assembly are acceptance evidence.
 
 ## 13. Open questions
 
-- #77: date the E53 recheck, complete the E78–E79 edition checks and
-  check RFC 4231 for updates and obsoletions before promoting this draft.
+On 2026-12-21 the controller checked the NIST CSRC records for E53 and
+E78 and the RFC Editor records for E79 and E80. Both FIPS editions
+remained in force. RFC 6151 and the RFC 2104 errata leave the cited
+construction intact. RFC 4231 has no updates or obsoletions, and its
+editorial erratum leaves the test values unchanged. The
+[register](README.md#register-of-editions) records the locators.
+
 - #77: native venue evidence and per-target release assembly remain
   outstanding. Missing macOS Arm64 and Windows x64 and Arm64 assembly
   gates block shipping there. Native read-back and hosted test deferral

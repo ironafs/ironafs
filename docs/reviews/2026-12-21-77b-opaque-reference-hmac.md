@@ -26,7 +26,8 @@ govern custody, injection and erasure.
 
 - INSPECTED: design pin, applicable ADR text, specification template and
   neighbouring behaviour specifications.
-- MISSING: remaining edition checks in specification §13.
+- EXECUTED (2026-12-21): the controller checked editions E53 and E78–E80.
+  Specification §13 and the edition register record the results.
 - MISSING: verification of the exact repository specification under its
   class and the merge that gives it reviewed status. The design's
   convergence and the dated owner decisions precede that promotion.
@@ -119,6 +120,12 @@ wrong answer before its green step.
   specification text, which was discarded unread; the session was never
   resumed. Every later run had web search disabled. The design author's
   session read the standards' prose and none of that appendix.
+- During the edition checks, the controller read RFC 2104's errata
+  listing for metadata. One entry (erratum 501, against the appendix)
+  quotes one corrected line of the appendix's sample code, which reached
+  the controller's context. The controller writes no implementation
+  code, and no lane was given that page; the RFC text itself was not
+  fetched for the checks.
 - The seeded HMAC file was made by the controller outside the cargo
   graph (`GENERATION.md`). The RFC 4231 transcription was read twice
   independently and both readings agreed on all 35 fields.
