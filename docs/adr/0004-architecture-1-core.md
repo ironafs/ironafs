@@ -414,11 +414,14 @@ interface can replace one.
      specification's, within C44;
    - the installation key's opaque references (O6, point 2).
 
-   Before either function ships, it passes published vectors: the NIST
-   CAVP SHA-256 files and RFC 4231's HMAC-SHA-256 test cases, each named
-   in its test, in a conformance layer that enters the tree under the
-   specifications README's rule for published corpora, with its licence
-   entry and provenance row (#64); no vector made by this code or by a
+   Before either function ships, it passes its vectors. SHA-256 passes
+   IronAFS's own vectors, with inputs chosen by IronAFS and expected
+   values from two independent implementations outside the cargo graph;
+   no NIST CAVP file is copied into the tree (owner, 2026-11-21, #77).
+   HMAC-SHA-256 passes RFC 4231's test cases, each named in its test, in
+   a conformance layer that enters the tree under the specifications
+   README's rule for published corpora, with its licence entry and
+   provenance row (#64). No vector made by this code or by a
    crate in the cargo graph is its own oracle (#77). It offers no comparison or verification, and no session, token or
    packet key passes through it. Its key material is zeroed through the
    volatile wipe of point 5, which the composition supplies, since a
@@ -494,10 +497,11 @@ Why: the constraint on dependencies allows crates for mainstream
 cryptography only, and rxkad's cipher is not mainstream. An interface
 keeps the choice of implementation out of the protocol code. Point 1's
 dated exception trades a third-party dependency in a root daemon, before
-its provider is chosen, for two small functions that must pass published
-vectors before they ship (#64, #77), for two callers that protect no AFS
-traffic (owner, 2026-11-20, #77). `unsafe` is forbidden workspace-wide
-until an ADR names the sites (`AGENTS.md`).
+its provider is chosen, for two small functions that must pass independent
+vectors before they ship, published ones for HMAC-SHA-256 (#64, #77),
+for two callers that protect no AFS traffic (owner, 2026-11-20, #77).
+`unsafe` is forbidden workspace-wide until an ADR names the sites
+(`AGENTS.md`).
 
 ### C6. The protocol code is written from specifications
 
