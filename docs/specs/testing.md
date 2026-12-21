@@ -646,6 +646,9 @@ Everything in 5.2.1, plus:
    the [README](README.md) sets out ("Test vectors and fuzz targets")
    `[T3: owner's decision 8]`. rxkad's cipher has no published corpus; its
    vectors come from its specification and from observed exchanges.
+   For RFC 4231 cases 1–7, use the split between the file integrity
+   integration test and the private computation unit tests on the same
+   revision, under the [README's RFC 4231 exception](README.md#published-conformance-corpora).
 6. **Fuzz seed replay.** Every pull request runs each fuzz target's tracked seeds through the target's assertions as ordinary tests on the stable toolchain, without the fuzzing engine. The pull request also runs each tracked seed once through its fuzz binary under sanitizers, as specified in 5.5, point 5.
 7. **The regression corpus.** Every bug fix adds its minimal reproducer in
    one of the forms of 5.1, point 5, shown red before the fix. Its name
