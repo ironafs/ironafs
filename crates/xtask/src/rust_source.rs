@@ -1127,6 +1127,19 @@ pub(crate) fn punct(token: Option<&Token>) -> Option<char> {
     }
 }
 
+/// Whether the token at `index` is `character`.
+pub(crate) fn is_punct(tokens: &[Token], index: usize, character: char) -> bool {
+    punct(tokens.get(index)) == Some(character)
+}
+
+/// Whether the token at `at` is a path separator.
+pub(crate) fn is_path_sep(tokens: &[Token], at: usize) -> bool {
+    matches!(
+        tokens.get(at).map(|token| &token.kind),
+        Some(TokenKind::PathSep)
+    )
+}
+
 /// Whether the two punctuation characters at `at` touch in the source.
 pub(crate) fn punct_pair(tokens: &[Token], at: usize, first: char, second: char) -> bool {
     let pair = tokens.get(at).zip(tokens.get(at + 1));

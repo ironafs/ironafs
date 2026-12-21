@@ -14,7 +14,8 @@ use crate::metadata::{self, Target, Workspace};
 use crate::os::grammar;
 use crate::pure::FILE_MACROS;
 use crate::rust_source::{
-    self, DocComment, Token, TokenKind, closing, ident, identifier_like, punct, tokens_with_strings,
+    self, DocComment, Token, TokenKind, closing, ident, identifier_like, is_path_sep, is_punct,
+    punct, tokens_with_strings,
 };
 
 #[derive(Default)]
@@ -88,7 +89,7 @@ pub(super) fn doc_violations(source: &Source, words: &[&str]) -> Vec<Site> {
             if !attr.inner && documents_use(tokens, attr.close + 1) {
                 findings.push(Site { line, rule: "X1" });
             } else if body.len() == 3
-                && symbol(body, 1, '=')
+                && is_punct(body, 1, '=')
                 && let Some(text) = literal(body.get(2))
             {
                 docs.push(Doc {
@@ -98,9 +99,9 @@ pub(super) fn doc_violations(source: &Source, words: &[&str]) -> Vec<Site> {
                     conditional,
                 });
             } else if !(body.len() == 4
-                && symbol(body, 1, '(')
+                && is_punct(body, 1, '(')
                 && word(body, 2) == Some("hidden")
-                && symbol(body, 3, ')'))
+                && is_punct(body, 3, ')'))
             {
                 findings.push(Site { line, rule: "X1" });
             }
@@ -891,28 +892,18 @@ fn word(tokens: &[Token], at: usize) -> Option<&str> {
     ident(tokens.get(at))
 }
 
-fn symbol(tokens: &[Token], at: usize, delimiter: char) -> bool {
-    punct(tokens.get(at)) == Some(delimiter)
-}
-
-fn path_separator(tokens: &[Token], at: usize) -> bool {
-    tokens
-        .get(at)
-        .is_some_and(|token| token.kind == TokenKind::PathSep)
-}
-
 pub(super) fn macro_group(tokens: &[Token], open: usize) -> bool {
     let Some(prev) = open.checked_sub(1) else {
         return false;
     };
-    (symbol(tokens, prev, '!')
+    (is_punct(tokens, prev, '!')
         && prev
             .checked_sub(1)
             .and_then(|at| word(tokens, at))
             .is_some())
         || open >= 3
             && word(tokens, open - 3) == Some("macro_rules")
-            && symbol(tokens, open - 2, '!')
+            && is_punct(tokens, open - 2, '!')
 }
 
 fn literal(token: Option<&Token>) -> Option<&str> {
@@ -937,7 +928,7 @@ pub(super) fn attribute_values<'a>(
             continue;
         };
         if word(body, 0) == Some("cfg_attr")
-            && symbol(body, 1, '(')
+            && is_punct(body, 1, '(')
             && closing(body, 1) == end.checked_sub(start + 1)
         {
             let args = grammar::split(tokens, start + 2, end - 1);
@@ -963,7 +954,7 @@ fn attributing_module(tokens: &[Token], mut after: usize) -> Option<usize> {
     let (_, keyword) = grammar::visibility(tokens, after);
     (word(tokens, keyword) == Some("mod")
         && grammar::plain_name(tokens.get(keyword + 1)).is_some()
-        && symbol(tokens, keyword + 2, ';'))
+        && is_punct(tokens, keyword + 2, ';'))
     .then_some(keyword)
 }
 
@@ -981,7 +972,7 @@ fn check_attribute<'a>(
         match word(body, 0) {
             Some("feature") => violations.push(Site { line, rule: "E8" }),
             Some("path") => {
-                let path = (body.len() == 3 && symbol(body, 1, '='))
+                let path = (body.len() == 3 && is_punct(body, 1, '='))
                     .then(|| literal(body.get(2)))
                     .flatten();
                 let module = (top && !attr.inner)
@@ -1006,14 +997,14 @@ fn file_macro<'a>(
     name: &str,
     attribute: bool,
 ) -> Result<&'a str, &'static str> {
-    if name == "include" && symbol(tokens, at + 1, '!') {
+    if name == "include" && is_punct(tokens, at + 1, '!') {
         return Err("E3");
     }
     if name == "include"
         || at
             .checked_sub(1)
-            .is_some_and(|prev| path_separator(tokens, prev))
-        || !symbol(tokens, at + 1, '!')
+            .is_some_and(|prev| is_path_sep(tokens, prev))
+        || !is_punct(tokens, at + 1, '!')
         || closing(tokens, at + 2) != Some(at + 4)
     {
         return Err("E4");
@@ -1026,11 +1017,11 @@ fn build_word(tokens: &[Token], at: usize) -> bool {
     match word(tokens, at) {
         Some("extern") => word(tokens, at + 1) != Some("crate"),
         Some("std") => {
-            path_separator(tokens, at + 1)
+            is_path_sep(tokens, at + 1)
                 && match word(tokens, at + 2) {
                     Some("env" | "ffi") => true,
                     Some("process") => {
-                        path_separator(tokens, at + 3) && word(tokens, at + 4) == Some("ExitCode")
+                        is_path_sep(tokens, at + 3) && word(tokens, at + 4) == Some("ExitCode")
                     }
                     _ => false,
                 }
@@ -1099,13 +1090,13 @@ fn scan(tokens: &[Token], build: bool) -> Scan<'_> {
                 }),
             }
         } else if name == "mod" && !token.raw {
-            if symbol(tokens, at + 1, '$') {
+            if is_punct(tokens, at + 1, '$') {
                 found.violations.push(Site {
                     line: token.line,
                     rule: "E4",
                 });
             } else if let Some(module) = grammar::plain_name(tokens.get(at + 1)) {
-                if symbol(tokens, at + 2, ';') {
+                if is_punct(tokens, at + 2, ';') {
                     if groups.iter().any(|group| group.macro_or_attr) {
                         found.violations.push(Site {
                             line: token.line,
@@ -1120,7 +1111,7 @@ fn scan(tokens: &[Token], build: bool) -> Scan<'_> {
                             paths: path_attrs.remove(&at).unwrap_or_default(),
                         });
                     }
-                } else if symbol(tokens, at + 2, '{') {
+                } else if is_punct(tokens, at + 2, '{') {
                     inline.insert(at + 2, module);
                 }
             }
