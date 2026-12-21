@@ -108,6 +108,7 @@ pub(super) fn doc_violations(source: &Source, words: &[&str]) -> Vec<Site> {
     }
     docs.sort_by_key(|doc| doc.start);
     let mut state = DocSyntax::default();
+    let mut blocks = Vec::new();
     for doc in docs {
         if doc
             .text
@@ -121,7 +122,7 @@ pub(super) fn doc_violations(source: &Source, words: &[&str]) -> Vec<Site> {
         }
         let before = state;
         for (offset, text) in doc.text.lines().enumerate() {
-            if read_doc_line(strip_doc_prefixes(text), &mut state) {
+            if read_doc_line(strip_doc_prefixes(text), &mut state, &mut blocks) {
                 findings.push(Site {
                     line: doc.line + offset,
                     rule: "X3",
@@ -129,9 +130,7 @@ pub(super) fn doc_violations(source: &Source, words: &[&str]) -> Vec<Site> {
             }
         }
         if doc.conditional {
-            state.path |= before.path;
-            state.module |= before.module;
-            state.semicolon |= before.semicolon;
+            state.merge(before);
         }
     }
     findings.sort_by_key(|site| (site.line, site.rule));
@@ -188,26 +187,64 @@ struct DocSyntax {
     semicolon: bool,
 }
 
-fn read_doc_line(text: &str, state: &mut DocSyntax) -> bool {
-    if (text.contains("//") || text.contains("/*"))
+impl DocSyntax {
+    fn merge(&mut self, other: Self) {
+        self.path |= other.path;
+        self.module |= other.module;
+        self.semicolon |= other.semicolon;
+    }
+}
+
+fn read_doc_line(text: &str, state: &mut DocSyntax, blocks: &mut Vec<DocSyntax>) -> bool {
+    if blocks.is_empty()
+        && (text.contains("//") || text.contains("/*"))
         && let Ok((_, spellings)) = rust_source::spelled_tokens(text)
     {
         // Drop complete comments using the source lexer's literal rules.
         // Keep checking the literal spellings, including prose in quotes.
         let mut refused = false;
         for spelling in spellings {
-            refused |= read_doc_tokens(&spelling, state);
+            refused |= read_doc_tokens(&spelling, state, None);
         }
         return refused;
     }
-    // Incomplete Rust syntax in prose cannot suppress the scan.
-    read_doc_tokens(text, state)
+    // Scan incomplete syntax as prose while also carrying the syntax
+    // that would survive if the comment delimiters enclose a Rust comment.
+    read_doc_tokens(text, state, Some(blocks))
 }
 
-fn read_doc_tokens(mut text: &str, state: &mut DocSyntax) -> bool {
+fn read_doc_tokens(
+    mut text: &str,
+    state: &mut DocSyntax,
+    mut blocks: Option<&mut Vec<DocSyntax>>,
+) -> bool {
     let mut refused = false;
+    let mut line_comment = None;
     while !text.is_empty() {
         text = text.trim_start();
+        if let Some(blocks) = blocks.as_deref_mut()
+            && line_comment.is_none()
+        {
+            if let Some(rest) = text.strip_prefix("/*") {
+                blocks.push(*state);
+                text = rest;
+                continue;
+            }
+            if let Some(rest) = text.strip_prefix("*/")
+                && let Some(before) = blocks.pop()
+            {
+                state.merge(before);
+                text = rest;
+                continue;
+            }
+            if blocks.is_empty()
+                && let Some(rest) = text.strip_prefix("//")
+            {
+                line_comment = Some(*state);
+                text = rest;
+                continue;
+            }
+        }
         let Some(first) = text.chars().next() else {
             break;
         };
@@ -235,6 +272,9 @@ fn read_doc_tokens(mut text: &str, state: &mut DocSyntax) -> bool {
             };
             text = text.get(first.len_utf8()..).unwrap_or_default();
         }
+    }
+    if let Some(before) = line_comment {
+        state.merge(before);
     }
     refused
 }
@@ -779,6 +819,7 @@ fn module_candidates(
         }
     }
     if !module.paths.direct {
+        let explicit_count = candidates.len();
         let mut dirs = BTreeSet::new();
         if file == root || reached_by_path || file.file_name().is_some_and(|name| name == "mod.rs")
         {
@@ -824,7 +865,7 @@ fn module_candidates(
                 ));
             }
         }
-        if candidates.is_empty() {
+        if candidates.len() == explicit_count {
             findings.push(Finding::new(
                 workspace,
                 "E1",
@@ -913,7 +954,7 @@ fn literal(token: Option<&Token>) -> Option<&str> {
     }
 }
 
-fn attribute_values<'a>(
+pub(super) fn attribute_values<'a>(
     tokens: &'a [Token],
     start: usize,
     end: usize,

@@ -95,10 +95,11 @@ fn root_alias(tree: &[Token]) -> bool {
                     |(start, end)| branch.get(start..end).map(|tree| (tree, at_crate)),
                 ));
             }
-        } else if ident(branch.first()) == Some(if at_crate { "self" } else { "ironafs_crypto" }) {
-            if branch
-                .get(1)
-                .is_some_and(|token| !token.raw && ident(Some(token)) == Some("as"))
+        } else if let Some(segment) = ident(branch.first()) {
+            if (segment == "ironafs_crypto" || at_crate && segment == "self")
+                && branch
+                    .get(1)
+                    .is_some_and(|token| !token.raw && ident(Some(token)) == Some("as"))
             {
                 return true;
             }
@@ -107,7 +108,7 @@ fn root_alias(tree: &[Token]) -> bool {
                 .is_some_and(|token| token.kind == TokenKind::PathSep)
                 && let Some(children) = branch.get(2..)
             {
-                branches.push((children, true));
+                branches.push((children, segment == "ironafs_crypto"));
             }
         }
     }
@@ -630,7 +631,7 @@ fn allowed_word(
     crypto: Option<&walk::TargetWalk>,
     path: &Path,
 ) -> Option<&'static str> {
-    if path == workspace.root.join(TABLE)
+    if (path == workspace.root.join(TABLE) && inventory.sources.contains_key(path))
         || purpose
             .production
             .is_some_and(|file| path == workspace.root.join(file))

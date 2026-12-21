@@ -166,6 +166,18 @@ const PURPOSE_PLANTS: &[PurposePlant] = &[
         plant: |_| {},
     },
     PurposePlant {
+        case: "c05/unreached-table",
+        rule: Some("N1"),
+        plant: |f| {
+            f.file("xtask", "src/deps.rs", Some("fn f() {}"));
+            f.file(
+                "xtask",
+                "src/deps/purpose.rs",
+                Some("const NOTE: &str = \"fixture_purpose_one\";"),
+            );
+        },
+    },
+    PurposePlant {
         case: "c06",
         rule: None,
         plant: |f| {
@@ -481,7 +493,7 @@ const PURPOSE_PLANTS: &[PurposePlant] = &[
             f.file(
                 OTHER,
                 "src/lib.rs",
-                Some("#[path = \"../../ironafs-crypto/src\"] mod directory;"),
+                Some("#[path = \"../src\"] mod directory;"),
             );
         },
     },
@@ -659,6 +671,18 @@ const PURPOSE_PLANTS: &[PurposePlant] = &[
         case: "c45",
         rule: Some("E1"),
         plant: |f| f.file(OTHER, "src/lib.rs", Some("mod missing;")),
+    },
+    PurposePlant {
+        case: "c45/conditional-default",
+        rule: Some("E1"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("#[cfg_attr(any(), path = \"existing.rs\")] mod missing;"),
+            );
+            f.file(OTHER, "src/existing.rs", Some("fn f() {}"));
+        },
     },
     PurposePlant {
         case: "c45/ambiguous",
@@ -1231,9 +1255,15 @@ const PURPOSE_PLANTS: &[PurposePlant] = &[
         },
     },
     PurposePlant {
+        case: "c80/clean",
+        rule: None,
+        plant: |f| purpose_fuzz(f, FIXTURE_FUZZ, "fn main() {}"),
+    },
+    PurposePlant {
         case: "c80",
         rule: Some("Z1"),
         plant: |f| {
+            purpose_fuzz(f, FIXTURE_FUZZ, "fn main() {}");
             f.file(CRYPTO, "src/lib.rs", Some("pub mod fixture_purpose_one;"));
             f.file(CRYPTO, ALGORITHM_SOURCE, None);
         },
@@ -1274,11 +1304,39 @@ fn run_purpose_fixtures(dir: &Path, output: &mut dyn Write) -> Result<(), Error>
         } else {
             &FIXTURE_TABLE
         };
-        let findings = if plant.case == "c80" {
+        let findings = if matches!(plant.case, "c80" | "c80/clean") {
             super::purpose::check_table(&workspace, table, true)?
         } else {
             super::purpose::check(&workspace, table)?
         };
+        let required: &[(&str, &str)] = match plant.case {
+            "c05/unreached-table" => &[("N1", "crates/xtask/src/deps/purpose.rs")],
+            "c20" => &[
+                ("F1", "crates/ironafs-config/src/lib.rs"),
+                ("N1", "crates/ironafs-config/src/lib.rs"),
+                ("N1", "crates/xtask/src/lib.rs"),
+            ],
+            "c21/absolute" => &[
+                ("F1", "crates/ironafs-crypto/tests/it/helper.rs"),
+                ("F2", "crates/ironafs-crypto/tests/it/helper.rs"),
+            ],
+            "c34" => &[("E2", "crates/ironafs-config/src/lib.rs")],
+            "c45/conditional-default" => &[("E1", "crates/ironafs-config/src/lib.rs")],
+            "c80" => &[("Z1", "crates/ironafs-crypto/src/fixture_algorithm.rs")],
+            _ => &[],
+        };
+        if !required.is_empty() {
+            for &(rule, file) in required {
+                let Some(found) = findings
+                    .iter()
+                    .find(|finding| finding.rule == rule && finding.file == Path::new(file))
+                else {
+                    return Err(Error::self_test_findings(CHECK, plant.case, &findings));
+                };
+                report(output, format!("caught: {}: {found}", plant.case))?;
+            }
+            continue;
+        }
         let expected = if plant.case == "c40/spelling"
             && !workspace
                 .root

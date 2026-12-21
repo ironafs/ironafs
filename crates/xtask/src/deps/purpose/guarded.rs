@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use super::walk::attribute_values;
 use crate::os::grammar::{self, Item, Kind, Shape, Vis};
 use crate::rust_source::{Token, angle_closing, closing, ident, line, punct, type_stop};
 
@@ -18,7 +19,9 @@ pub(super) fn violations(tokens: &[Token], scope: Option<Scope<'_>>) -> Vec<(usi
     };
     let names: BTreeSet<_> = items
         .iter()
-        .filter(|item| matches!(item.kind, Kind::Struct(_) | Kind::Enum))
+        .filter(|item| {
+            matches!(item.kind, Kind::Struct(_) | Kind::Enum) && !conditional(item, tokens)
+        })
         .filter_map(|item| item.name.as_deref())
         .collect();
     let mut open_scopes = BTreeSet::new();
@@ -71,6 +74,16 @@ pub(super) fn violations(tokens: &[Token], scope: Option<Scope<'_>>) -> Vec<(usi
     found.sort_unstable();
     found.dedup();
     found
+}
+
+fn conditional(item: &Item, tokens: &[Token]) -> bool {
+    item.attrs.iter().any(|attr| {
+        let mut values = Vec::new();
+        attribute_values(tokens, attr.open + 1, attr.close, &mut values);
+        values
+            .iter()
+            .any(|(_, body, _)| ident(body.first()) == Some("cfg"))
+    })
 }
 
 pub(super) fn items(tokens: &[Token], scope: Range<usize>) -> Option<Vec<Item>> {

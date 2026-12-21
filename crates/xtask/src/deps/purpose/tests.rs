@@ -116,6 +116,36 @@ fn doc_rule_checks_loading_after_comment_markers_in_strings_or_prose() {
             1,
         ),
         (
+            "path after a block comment spanning doc lines",
+            "/// #[/*\n/// */ path = \"fixture.rs\"]\nfn f() {}",
+            2,
+        ),
+        (
+            "conditional path after a block comment spanning doc lines",
+            "/// #[cfg_attr(all(), /*\n/// */ path = \"fixture.rs\")]\nfn f() {}",
+            2,
+        ),
+        (
+            "module name after a block comment spanning doc lines",
+            "/// mod /*\n/// */ fixture;\nfn f() {}",
+            2,
+        ),
+        (
+            "module semicolon after a block comment spanning doc lines",
+            "/// mod fixture /*\n/// */;\nfn f() {}",
+            2,
+        ),
+        (
+            "path after a comment on a string continuation line",
+            "/// let _ = \"\n/// \"; #[/* */ path = \"fixture.rs\"]\nfn f() {}",
+            2,
+        ),
+        (
+            "module name after a comment on a string continuation line",
+            "/// let _ = \"\n/// \"; mod /* */ fixture;\nfn f() {}",
+            2,
+        ),
+        (
             "complete Rust comments are skipped between tokens",
             "/// // include!(\"a.rs\");\n/// mod /* outer /* inner */ */ m;\nfn f() {}",
             2,
@@ -154,6 +184,37 @@ fn algorithm_descendants_reject_foreign_impls_nested_items_traits_and_macros() {
             "c73: {source}"
         );
     }
+}
+
+#[test]
+fn guarded_impls_require_an_unconditional_local_type() {
+    let cases = [
+        ("#[cfg(any())]", "struct u8;", "u8"),
+        ("#[cfg(test)]", "struct u8;", "u8"),
+        ("#[cfg_attr(all(), cfg(any()))]", "struct u8;", "u8"),
+        (
+            "#[cfg_attr(all(), cfg_attr(all(), cfg(any())))]",
+            "enum String {}",
+            "String",
+        ),
+    ];
+    let mismatches: Vec<_> = cases
+        .into_iter()
+        .flat_map(|(attr, declaration, ty)| {
+            let source = format!("{attr} {declaration}\nimpl FixtureTrait for {ty} {{}}");
+            let tokens = tokens_with_strings(&source).unwrap();
+            [None, Some((&[][..], &[][..]))].map(|scope| {
+                (
+                    attr,
+                    ty,
+                    scope.is_some(),
+                    super::guarded::violations(&tokens, scope),
+                )
+            })
+        })
+        .filter(|(_, _, _, found)| found != &[(2, "G8")])
+        .collect();
+    assert!(mismatches.is_empty(), "wrong G8 findings: {mismatches:?}");
 }
 
 #[test]
@@ -245,6 +306,9 @@ fn forwarding_rejects_visible_imports_and_crate_root_aliases() {
         [] as [(usize, &str); 0]
     );
 }
+
+const NESTED_FN_IN_CONST: &str =
+    "const LEN: () = { fn item() { crate::fixture_algorithm::digest(); } };";
 
 const GUARDED_CASES: &[(&str, &str, &str)] = &[
     (
@@ -376,11 +440,8 @@ const GUARDED_CASES: &[(&str, &str, &str)] = &[
     ("c68", "extern crate core;", "G1"),
     ("c68", "unsafe extern \"C\" { fn fixture(); }", "G1"),
     ("c68", "unknown item span;", "G1"),
-    (
-        "c68",
-        "const LEN: () = { fn item() { crate::fixture_algorithm::digest(); } };",
-        "G4",
-    ),
+    ("c68", NESTED_FN_IN_CONST, "G3"),
+    ("c68", NESTED_FN_IN_CONST, "G4"),
     ("c68", "item_macro!();", "G1"),
     ("c68", "struct Gate; impl Gate { item_macro!(); }", "G1"),
     ("c69", "pub(crate) use core::fmt;", "G5"),
@@ -481,6 +542,40 @@ fn purpose_table_accepts_the_word_only_in_initializer_strings() {
 }
 
 #[test]
+fn forwarding_refuses_qualified_crate_root_aliases() {
+    let cases = [
+        (
+            "self-qualified root before a glob",
+            "use ironafs_crypto;\nuse self::ironafs_crypto as c;\npub use c::*;",
+            2,
+        ),
+        ("super-qualified root", "use super::ironafs_crypto as c;", 1),
+        ("crate-qualified root", "use crate::ironafs_crypto as c;", 1),
+        (
+            "grouped self leaf of a qualified root",
+            "use self::{ironafs_crypto::{self as c}};",
+            1,
+        ),
+    ];
+    let mismatches: Vec<_> = cases
+        .into_iter()
+        .filter_map(|(name, source, line)| {
+            let tokens = tokens_with_strings(source).unwrap();
+            let findings = super::forwarding(&tokens, false, false);
+            (findings != [(line, "F3")]).then_some((name, findings))
+        })
+        .collect();
+    assert!(mismatches.is_empty(), "wrong F3 findings: {mismatches:?}");
+
+    let allowed = "use ironafs_crypto; use self::ironafs_crypto::random::Item as Local;";
+    let tokens = tokens_with_strings(allowed).unwrap();
+    assert_eq!(
+        super::forwarding(&tokens, false, false),
+        [] as [(usize, &str); 0]
+    );
+}
+
+#[test]
 fn stale_allowances_reject_missing_production_entries_and_shared_grants() {
     use super::{Algorithm, Grant, Purpose, Purposes};
     let workspace = crate::metadata::Workspace {
@@ -513,21 +608,51 @@ fn stale_allowances_reject_missing_production_entries_and_shared_grants() {
     };
     let production = super::stale_allowances(&workspace, &inventory, &table, true);
     let fixture = super::stale_allowances(&workspace, &inventory, &table, false);
+    let finding = |rule, file, detail| {
+        super::Finding::new(&workspace, rule, &workspace.root.join(file), 0, detail)
+    };
+    let missing_grant = finding("Z1", super::TABLE, "target grant missing has no target");
+    let missing_production = finding(
+        "Z1",
+        "missing-production.rs",
+        "production grant has no package library file",
+    );
+    let missing_purpose = finding("Z1", "missing.rs", "table entry has no file");
+    let missing_algorithm = finding("Z1", "missing-algorithm.rs", "table entry has no file");
     assert_eq!(
-        production.iter().filter(|issue| issue.rule == "Z1").count(),
-        7,
+        production
+            .iter()
+            .filter(|issue| issue.rule == "Z1")
+            .collect::<Vec<_>>(),
+        [
+            &missing_grant,
+            &missing_production,
+            &missing_grant,
+            &missing_production,
+            &missing_purpose,
+            &missing_purpose,
+            &missing_algorithm,
+        ],
         "c80"
     );
+    let shared = [
+        finding("Z2", super::TABLE, "shared purpose file missing.rs"),
+        finding(
+            "Z2",
+            super::TABLE,
+            "shared production file missing-production.rs",
+        ),
+        finding("Z2", super::TABLE, "shared target grant missing"),
+    ];
     assert_eq!(
-        fixture.iter().filter(|issue| issue.rule == "Z1").count(),
-        0,
+        production
+            .iter()
+            .filter(|issue| issue.rule == "Z2")
+            .collect::<Vec<_>>(),
+        shared.iter().collect::<Vec<_>>(),
         "c80"
     );
-    assert_eq!(
-        fixture.iter().filter(|issue| issue.rule == "Z2").count(),
-        3,
-        "c80"
-    );
+    assert_eq!(fixture, shared, "c80");
 }
 
 #[test]
