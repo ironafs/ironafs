@@ -734,6 +734,47 @@ const CASES: &[Case] = &[
         members: MEMBERS,
         expect: |found| matches!(found, Violation::Misnamed { line: 7, .. }),
     },
+    Case {
+        name: "a property row whose target is not registered",
+        when: When::Before,
+        change: |dir| {
+            add_row(
+                dir,
+                "property\tquiet\tquiet_roundtrip\tRound-trip property.",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::UnregisteredTarget { line: ADDED, .. }),
+    },
+    Case {
+        name: "a property row whose target is named for another crate",
+        when: When::Before,
+        change: |dir| add_row(dir, "property\tquiet\talpha_decode\tRound-trip property."),
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::Misnamed { line: ADDED, .. }),
+    },
+    Case {
+        name: "a property row naming an unknown crate",
+        when: When::Before,
+        change: |dir| {
+            add_row(
+                dir,
+                "property\tother\tother_roundtrip\tRound-trip property.",
+            )
+        },
+        members: MEMBERS,
+        expect: |found| matches!(found, Violation::PropertyCrate { line: ADDED, .. }),
+    },
+    Case {
+        name: "two property rows naming the same target",
+        when: When::Before,
+        change: |dir| {
+            add_row(dir, "property\talpha\talpha_decode\tRound-trip property.")?;
+            add_row(dir, "property\tquiet\talpha_decode\tDeterminism property.")
+        },
+        members: MEMBERS,
+        expect: |found| refused(found, ADDED + 1, Refusal::Duplicate { first: ADDED }),
+    },
     // Item 6.
     Case {
         name: "a [[bin]] without a target row",
@@ -764,7 +805,7 @@ const CASES: &[Case] = &[
         expect: |found| matches!(found, Violation::RowWithoutBin { line: 9, .. }),
     },
     Case {
-        name: "a registered target no decoder or site row names",
+        name: "a registered target no decoder, site or property row names",
         when: When::Before,
         change: |dir| {
             edit(

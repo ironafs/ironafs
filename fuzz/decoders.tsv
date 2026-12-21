@@ -1,5 +1,5 @@
 # The fuzz registry (docs/specs/testing.md D9 and 5.5, point 5): each
-# workspace crate's classification, each declared decoder and OS site with
+# workspace crate's classification, each declared decoder, OS site and property with
 # its fuzz target, and each target's one input-length bound. A target row
 # may end with the fields malloc_limit_mb, a positive MiB limit written in
 # ASCII decimal digits, and the reason for that limit (D9). Omission uses
@@ -10,7 +10,7 @@ crate	ironafs-bans-canary	tooling	Planted calls linted by check-bans; never buil
 crate	ironafs-cache	none	Holds no decoder of input from outside the process: StorePath validates names IronAFS writes in its own state directory.
 crate	ironafs-cli	none	Prints its version and reads no input.
 crate	ironafs-config	decoders
-crate	ironafs-crypto	none	An interface with no decoder yet.
+crate	ironafs-crypto	none	No decoder; its SHA-256 property target has a property row.
 crate	ironafs-events	none	Encodes events for log sinks and decodes no input: ServerText::from_wire only counts server bytes and keeps none of them.
 crate	ironafs-fuse	decoders
 crate	ironafs-os	sites
@@ -28,6 +28,7 @@ decoder	ironafs-config	crates/ironafs-config/src/schema/reader.rs	validate_polic
 decoder	ironafs-fuse	crates/ironafs-fuse/src/session.rs	decode	ironafs-fuse_codec
 decoder	ironafs-vfs	crates/ironafs-vfs/src/name/linux.rs	decode	ironafs-vfs_name_linux
 decoder	ironafs-xdr	crates/ironafs-xdr/src/decode.rs	decode_traced	ironafs-xdr_decode
+property	ironafs-crypto	ironafs-crypto_sha256_split	Streaming in any split gives the one-shot SHA-256; input budget 4096 bytes: one count byte, up to 15 two-byte cuts, and a message of several 64-byte blocks.
 site	linux-clock	ironafs-os_clock
 site	linux-random	none	Fills opaque bytes and handles count and status (`linux_random::getrandom`, `random::fill_with`).
 site	unix-nodump	none	Reads back the process's own dump setting (`unix_nodump::dumpable`, `dump::disable_with`).
@@ -42,6 +43,7 @@ target	ironafs-config_cell_name	cap	254
 target	ironafs-config_local	cap	262144	malloc_limit_mb	4	4 MiB is the next power of two above (MAX_DEPTH + 2) x MAX_FILE_BYTES = 10 x 262,144 bytes, the conservative allowance for decoded header paths of the single varying source (docs/specs/config-syntax.md 5.2).
 target	ironafs-config_policy_source	cap	262144	malloc_limit_mb	4	4 MiB is the next power of two above (MAX_DEPTH + 2) x MAX_FILE_BYTES = 10 x 262,144 bytes, the conservative allowance for decoded header paths of the single varying source (docs/specs/config-syntax.md 5.2).
 target	ironafs-config_syntax	cap	262144
+target	ironafs-crypto_sha256_split	cap	4096
 target	ironafs-fuse_codec	cap	4096
 target	ironafs-os_clock	fixed_width	18
 target	ironafs-os_fdpass	cap	63

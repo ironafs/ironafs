@@ -327,13 +327,16 @@ item that does not apply says why in one line. Ids are stable.
   input, re-encoding gives the input (D3); on error, the offset is
   within the input; and the decoder's memory accounting, where its
   specification defines one, stays within the message's budget for every
-  input, accepted or not. The engine takes its maximum input length as
-  an option `[E44: CONFIRMED]`. Each target declares exactly one
-  input-length bound in `fuzz/decoders.tsv` (10.6), of one of two kinds:
+  input, accepted or not. For a property target, assert the property's
+  invariants, no panic, and the same result for the same input. The
+  engine takes its maximum input length as an option `[E44: CONFIRMED]`.
+  Each target declares exactly one input-length bound in
+  `fuzz/decoders.tsv` (10.6), of one of two kinds:
   - `cap N`: track seeds of N and N+1 bytes and set `-max_len=N+1`. N
     is the decoder's input cap, a documented FUSE harness budget for
-    fuzz inputs only, or the cap on the bounded foreign-result fixture
-    for fdpass (#250).
+    fuzz inputs only, the cap on the bounded foreign-result fixture
+    for fdpass (#250), or a property target's input budget, stated in
+    its row's reason.
   - `fixed_width N`: for a fixed-width owned fixture, track a seed of
     N bytes and set `-max_len=N`.
 
@@ -974,14 +977,15 @@ by nature.
    seed's digest when it can identify the seed. It withholds the engine
    output (O30).
 
-   `check-fuzz-manifest` reconciles the decoders, crate and OS-site
+   `check-fuzz-manifest` reconciles the decoders, properties, crate and OS-site
    classifications, and per-target input-length bounds in
    `fuzz/decoders.tsv` with registered targets, fuzz binaries and tracked
    seed directories. Every declared decoder pairs with a target. Every
-   registered target pairs with one binary and one nonempty seed directory
-   and has one `target` row with exactly one input-length bound. The checker
-   validates the complete optional suffix through the shared registry
-   parser. The parser uses the same duplicate-key check for both forms of
+   registered target pairs with one decoder, site or property row, one binary
+   and one nonempty seed directory, and has one `target` row with exactly one
+   input-length bound. The checker validates the complete optional suffix
+   through the shared registry parser. The parser uses the same
+   duplicate-key check for both forms of
    the row and refuses an unknown suffix key with its own line-specific
    diagnostic. Every `none` or `tooling` classification carries its reason.
    Review accounts for added, changed and removed decoders against

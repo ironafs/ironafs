@@ -164,12 +164,20 @@ pub(super) const PURPOSES: Purposes<'static> = Purposes {
         storage: &[("Hasher", "state")],
         // TODO(#95): the generator's digest file under crates/xtask/src/.
         production: None,
-        tests: &[Grant {
-            manifest: "crates/ironafs-crypto/Cargo.toml",
-            target: "it",
-            kind: "test",
-            root: "crates/ironafs-crypto/tests/it/main.rs",
-        }],
+        tests: &[
+            Grant {
+                manifest: "crates/ironafs-crypto/Cargo.toml",
+                target: "it",
+                kind: "test",
+                root: "crates/ironafs-crypto/tests/it/main.rs",
+            },
+            Grant {
+                manifest: "fuzz/Cargo.toml",
+                target: "ironafs-crypto_sha256_split",
+                kind: "bin",
+                root: "fuzz/fuzz_targets/ironafs-crypto_sha256_split.rs",
+            },
+        ],
     }],
     algorithms: &[Algorithm {
         module: "sha256",
