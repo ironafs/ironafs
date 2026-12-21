@@ -145,11 +145,6 @@ fn doc_rule_checks_loading_after_comment_markers_in_strings_or_prose() {
             "/// let _ = \"\n/// \"; mod /* */ fixture;\nfn f() {}",
             2,
         ),
-        (
-            "complete Rust comments are skipped between tokens",
-            "/// // include!(\"a.rs\");\n/// mod /* outer /* inner */ */ m;\nfn f() {}",
-            2,
-        ),
     ];
     let mismatches: Vec<_> = cases
         .into_iter()
@@ -166,6 +161,108 @@ fn doc_rule_checks_loading_after_comment_markers_in_strings_or_prose() {
         })
         .collect();
     assert!(mismatches.is_empty(), "wrong X3 findings: {mismatches:?}");
+}
+
+#[test]
+fn doc_rule_checks_text_inside_complete_rust_comments() {
+    let text = "/// // include!(\"a.rs\");\n/// mod /* outer /* inner */ */ m;\nfn f() {}";
+    let tokens = tokens_with_strings(text).unwrap();
+    assert_eq!(
+        super::walk::doc_violations(
+            &super::walk::Source {
+                text: text.to_owned(),
+                tokens,
+            },
+            &[],
+        ),
+        [
+            Site {
+                line: 1,
+                rule: "X3"
+            },
+            Site {
+                line: 2,
+                rule: "X3"
+            }
+        ],
+        "commented-out loading and a module split by nested comments"
+    );
+}
+
+#[test]
+fn doc_rule_keeps_reading_through_comment_delimiters() {
+    let cases = [
+        (
+            "line comment after unmatched prose opener",
+            "/// /*\nfn earlier() {}\n/// #[ // x\n/// path = \"fixture.rs\"]\nfn f() {}",
+            4,
+        ),
+        (
+            "line comment after a block opener in a multiline string",
+            "/// let _ = \"/*\n/// \";\n/// #[ // x\n/// path = \"fixture.rs\"]\nfn f() {}",
+            4,
+        ),
+        (
+            "optional doc attribute with a block closer",
+            r##"#[doc = "#[/* y"]
+#[cfg_attr(any(), doc = "*/ x")]
+#[doc = r#"*/ path = "fixture.rs"]"#]
+fn f() {}"##,
+            3,
+        ),
+        (
+            "line marker before a block closer",
+            "/// #[/*\n/// // */ path = \"fixture.rs\"]\nfn f() {}",
+            2,
+        ),
+        (
+            "line marker before a block closer after optional doc text",
+            r##"#[doc = "#[/*"]
+#[cfg_attr(any(), doc = "*/ x")]
+#[doc = r#"// */ path = "fixture.rs"]"#]
+fn f() {}"##,
+            3,
+        ),
+        (
+            "quoted line marker before a line comment",
+            "/// let _ = \"//\"; #[ // x\n/// path = \"fixture.rs\"]\nfn f() {}",
+            2,
+        ),
+        (
+            "quoted line marker before a line comment on a block continuation",
+            "/// /* y\n/// */ let _ = \"//\"; #[ // x\n/// path = \"fixture.rs\"]\nfn f() {}",
+            3,
+        ),
+        (
+            "file macro after a multiline string closes at a line marker",
+            "/// let _ = \"\n/// // \"; include!(\"fixture.rs\");\nfn f() {}",
+            2,
+        ),
+        (
+            "path after a multiline string closes at a line marker",
+            "/// let _ = \"\n/// // \"; #[path = \"fixture.rs\"] mod fixture {}\nfn f() {}",
+            2,
+        ),
+    ];
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|&(name, text, _)| {
+            let tokens = tokens_with_strings(text).unwrap();
+            let sites = super::walk::doc_violations(
+                &super::walk::Source {
+                    text: text.to_owned(),
+                    tokens,
+                },
+                &[],
+            );
+            (name, sites)
+        })
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|&(name, _, line)| (name, vec![Site { line, rule: "X3" }]))
+        .collect();
+    assert_eq!(actual, expected);
 }
 
 #[test]
