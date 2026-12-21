@@ -266,6 +266,89 @@ fn f() {}"##,
 }
 
 #[test]
+fn doc_rules_treat_rust_directional_marks_as_whitespace() {
+    let mut mismatches = Vec::new();
+    for mark in ['\u{200e}', '\u{200f}'] {
+        let path = r#"path = "fixture.rs"]"#;
+        let cases = [
+            (
+                "file macro",
+                format!("/// include{mark}!(\"fixture.rs\");"),
+                1,
+                "X3",
+            ),
+            ("path token", format!("/// #[{mark}{path}"), 1, "X3"),
+            ("module token", format!("/// mod{mark} fixture;"), 1, "X3"),
+            (
+                "line comment",
+                format!("/// #[{mark}// note\n/// {path}"),
+                2,
+                "X3",
+            ),
+            (
+                "block comment",
+                format!("/// #[{mark}/* note */ {path}"),
+                1,
+                "X3",
+            ),
+            (
+                "hidden blank line",
+                format!("/// mod\n/// {mark}> #{mark}\n/// fixture;"),
+                3,
+                "X3",
+            ),
+            (
+                "doc attribute",
+                format!("#[{mark}doc = \"mod fixture;\"]"),
+                1,
+                "X3",
+            ),
+            (
+                "conditional doc attribute",
+                format!("#[{mark}cfg_attr(all(), doc = \"mod fixture;\")]"),
+                1,
+                "X3",
+            ),
+            (
+                "doc inside a conditional attribute",
+                format!("#[cfg_attr(all(), {mark}doc = \"mod fixture;\")]"),
+                1,
+                "X3",
+            ),
+            (
+                "space after the attribute hash",
+                format!("#{mark}[doc = \"mod fixture;\"]"),
+                1,
+                "X3",
+            ),
+            (
+                "nonliteral doc attribute",
+                format!("#[{mark}doc = stringify!(fixture)]"),
+                1,
+                "X1",
+            ),
+            (
+                "purpose word boundary",
+                format!("/// fixture_purpose_one{mark}text"),
+                1,
+                "X2",
+            ),
+        ];
+        for (name, text, line, rule) in cases {
+            let source = super::walk::Source {
+                tokens: tokens_with_strings(&text).unwrap(),
+                text,
+            };
+            let sites = super::walk::doc_violations(&source, &["fixture_purpose_one"]);
+            if sites != [Site { line, rule }] {
+                mismatches.push((mark, name, sites));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "wrong doc findings: {mismatches:?}");
+}
+
+#[test]
 fn algorithm_descendants_reject_foreign_impls_nested_items_traits_and_macros() {
     for (source, rule) in [
         ("impl crate::EntropySource for [u8; 32] {}", "G8"),

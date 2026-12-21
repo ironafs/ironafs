@@ -487,6 +487,61 @@ fn tokens_read_raw_and_non_ascii_lifetime_names_whole() {
 }
 
 #[test]
+fn tokens_treat_rust_directional_marks_as_whitespace() {
+    let kinds = |source: &str| {
+        tokens(source).map(|result| {
+            result
+                .into_iter()
+                .map(|token| token.kind)
+                .collect::<Vec<_>>()
+        })
+    };
+    let mut mismatches = Vec::new();
+    for mark in ['\u{200e}', '\u{200f}'] {
+        let checks = [
+            ("identifier boundary", !super::identifier_like(mark)),
+            (
+                "token separator",
+                kinds(&format!("a{mark}b")) == kinds("a b"),
+            ),
+            (
+                "literal suffix boundary",
+                tokens(&format!("\"a\"{mark}b")).is_ok_and(|result| {
+                    result.len() == 1
+                        && result.first().and_then(|token| super::ident(Some(token))) == Some("b")
+                }),
+            ),
+            (
+                "inner attribute at file start",
+                kinds(&format!("#!{mark}[no_std]")) == kinds("#![no_std]"),
+            ),
+            (
+                "frontmatter fence",
+                tokens(&format!("\n{mark}---\n---\n"))
+                    == Err(LexError {
+                        line: 2,
+                        reason: "a frontmatter fence, whose content the compiler skips unread",
+                    }),
+            ),
+            (
+                "opening comments",
+                super::opening_comments(&format!("{mark}// first\n{mark}/* second */\n"))
+                    .is_ok_and(|comments| comments == ["// first", "/* second */"]),
+            ),
+        ];
+        mismatches.extend(
+            checks
+                .into_iter()
+                .filter_map(|(name, passed)| (!passed).then_some((mark, name))),
+        );
+    }
+    assert!(
+        mismatches.is_empty(),
+        "wrong whitespace handling: {mismatches:?}"
+    );
+}
+
+#[test]
 fn tokens_refuse_a_shebang_line() {
     for source in [
         "#!/usr/bin/env run\nfn main() {}",

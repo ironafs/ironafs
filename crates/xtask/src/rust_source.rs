@@ -149,7 +149,7 @@ pub(crate) fn opening_comments(source: &str) -> Result<Vec<String>, LexError> {
     let mut lexer = start(source, Literals::Drop)?;
     let mut comments = Vec::new();
     while let Some(next) = lexer.at(0) {
-        if next.is_whitespace() {
+        if is_whitespace(next) {
             lexer.advance();
             continue;
         }
@@ -270,11 +270,17 @@ fn start(source: &str, literals: Literals) -> Result<Lexer, LexError> {
     Ok(lexer)
 }
 
+/// Includes Rust's pattern whitespace while retaining Unicode whitespace
+/// already accepted by the source reader.
+pub(crate) fn is_whitespace(next: char) -> bool {
+    next.is_whitespace() || matches!(next, '\u{200e}' | '\u{200f}')
+}
+
 /// Whether `next` could be part of an identifier: `_`, an ASCII letter or
 /// digit, or any character outside ASCII but whitespace. Wider than the
 /// compiler's rule, so the reader fails closed.
 pub(crate) fn identifier_like(next: char) -> bool {
-    next == '_' || next.is_ascii_alphanumeric() || (!next.is_ascii() && !next.is_whitespace())
+    next == '_' || next.is_ascii_alphanumeric() || (!next.is_ascii() && !is_whitespace(next))
 }
 
 struct Lexer {
@@ -323,7 +329,7 @@ impl Lexer {
             return Ok(());
         }
         let mut offset = 2;
-        while self.at(offset).is_some_and(char::is_whitespace) {
+        while self.at(offset).is_some_and(is_whitespace) {
             offset += 1;
         }
         if self.at(offset) == Some('[') {
@@ -343,7 +349,7 @@ impl Lexer {
     fn frontmatter(&self) -> Result<(), LexError> {
         let mut offset = 0;
         let mut line = self.line;
-        while let Some(next) = self.at(offset).filter(|next| next.is_whitespace()) {
+        while let Some(next) = self.at(offset).filter(|&next| is_whitespace(next)) {
             if next == '\n' {
                 line += 1;
             }
@@ -447,7 +453,7 @@ impl Lexer {
                 next if next == '_' || next.is_alphanumeric() => self.word(line)?,
                 next => {
                     self.advance();
-                    if !next.is_whitespace() {
+                    if !is_whitespace(next) {
                         self.push(TokenKind::Punct(next), line);
                     }
                 }

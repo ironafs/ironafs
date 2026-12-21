@@ -685,6 +685,19 @@ const PURPOSE_PLANTS: &[PurposePlant] = &[
         },
     },
     PurposePlant {
+        case: "c45/directional-whitespace",
+        rule: Some("E8"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("#[\u{200e}path = \"left-path.rs\"] mod\u{200e} left;\n#[\u{200f}path = \"right-path.rs\"] mod\u{200f} right;"),
+            );
+            f.file(OTHER, "src/left-path.rs", Some("#![feature(test)]"));
+            f.file(OTHER, "src/right-path.rs", Some("#![feature(test)]"));
+        },
+    },
+    PurposePlant {
         case: "c45/ambiguous",
         rule: Some("E1"),
         plant: |f| {
@@ -1322,6 +1335,10 @@ fn run_purpose_fixtures(dir: &Path, output: &mut dyn Write) -> Result<(), Error>
             ],
             "c34" => &[("E2", "crates/ironafs-config/src/lib.rs")],
             "c45/conditional-default" => &[("E1", "crates/ironafs-config/src/lib.rs")],
+            "c45/directional-whitespace" => &[
+                ("E8", "crates/ironafs-config/src/left-path.rs"),
+                ("E8", "crates/ironafs-config/src/right-path.rs"),
+            ],
             "c80" => &[("Z1", "crates/ironafs-crypto/src/fixture_algorithm.rs")],
             _ => &[],
         };

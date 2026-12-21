@@ -154,7 +154,7 @@ fn documents_use(tokens: &[Token], mut at: usize) -> bool {
 
 fn strip_doc_prefixes(mut text: &str) -> &str {
     loop {
-        text = text.trim_start();
+        text = text.trim_start_matches(rust_source::is_whitespace);
         if let Some(rest) = text.strip_prefix('>') {
             text = rest;
         } else if let Some(rest) = list_marker(text) {
@@ -163,7 +163,7 @@ fn strip_doc_prefixes(mut text: &str) -> &str {
             break;
         }
     }
-    text = text.trim_end();
+    text = text.trim_end_matches(rust_source::is_whitespace);
     if text == "#" {
         ""
     } else {
@@ -200,7 +200,7 @@ fn read_doc_line(mut text: &str, state: &mut DocSyntax, pending_block: &mut DocS
     let mut refused = false;
     let mut line_comment = DocSyntax::default();
     while !text.is_empty() {
-        text = text.trim_start();
+        text = text.trim_start_matches(rust_source::is_whitespace);
         // Scan the text inside possible comments and preserve the syntax
         // from before each opener for the reading that ignores the comment.
         if let Some(rest) = text.strip_prefix("//") {
