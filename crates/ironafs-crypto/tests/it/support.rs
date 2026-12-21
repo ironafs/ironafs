@@ -274,7 +274,7 @@ pub(super) fn parse_hmac_vectors(
     parse_vectors(contents, hmac_inputs(), true, parse_hmac_input)
 }
 
-fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+pub(super) fn decode_hex(hex: &str) -> Option<Vec<u8>> {
     let (pairs, tail) = hex.as_bytes().as_chunks::<2>();
     if !tail.is_empty() {
         return None;
@@ -291,4 +291,86 @@ fn hex_digit(byte: u8) -> Option<u8> {
         b'a'..=b'f' => Some(byte - b'a' + 10),
         _ => None,
     }
+}
+
+/// File identity and disposition lines pinned independently of the manifest.
+pub(super) struct CorpusFile {
+    pub(super) path: &'static str,
+    pub(super) manifest: &'static str,
+    pub(super) sha256: &'static str,
+    pub(super) run: usize,
+    pub(super) skip: usize,
+    pub(super) inventory: &'static [&'static str],
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum IntegrityError {
+    Manifest,
+    Digest,
+}
+
+impl CorpusFile {
+    #[track_caller]
+    pub(super) fn read(&self) -> (String, Vec<u8>) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let manifest = fs::read_to_string(root.join(self.manifest)).unwrap();
+        let bytes = fs::read(root.join(self.path)).unwrap();
+        self.verify(&manifest, &bytes).unwrap();
+        (manifest, bytes)
+    }
+
+    pub(super) fn verify(&self, manifest: &str, bytes: &[u8]) -> Result<(), IntegrityError> {
+        let path = format!("crates/ironafs-crypto/{}", self.path);
+        let record = format!(
+            "{path}  SHA-256 {}  run {}  skip {}",
+            self.sha256, self.run, self.skip
+        );
+        let mut files = manifest.lines().filter(|line| line.contains("  SHA-256 "));
+        if files.next() != Some(record.as_str())
+            || files.next().is_some()
+            || self.inventory.iter().any(|expected| {
+                let (label, _) = expected.split_once(':').unwrap();
+                let mut entries = manifest
+                    .lines()
+                    .filter(|line| line.split_once(':').is_some_and(|(key, _)| key == label));
+                entries.next() != Some(*expected) || entries.next().is_some()
+            })
+        {
+            return Err(IntegrityError::Manifest);
+        }
+        let expected = decode_hex(self.sha256).unwrap();
+        let actual = ironafs_crypto::ipc_schema_sha256::digest(bytes).unwrap();
+        if actual.as_slice() != expected {
+            return Err(IntegrityError::Digest);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct MacCase {
+    pub(super) id: usize,
+    pub(super) key: Vec<u8>,
+    pub(super) message: Vec<u8>,
+    pub(super) tag: Vec<u8>,
+}
+
+impl MacCase {
+    pub(super) fn matches_tag(&self, actual: &[u8; LEN]) -> bool {
+        actual.get(..self.tag.len()) == Some(self.tag.as_slice())
+    }
+}
+
+/// Separates the sole plain multiline string declaration from its surroundings.
+pub(super) fn literal_parts<'a>(
+    source: &'a str,
+    start: &str,
+) -> Option<(&'a str, &'a str, &'a str)> {
+    const END: &str = "\n\";\n";
+    let (prefix, rest) = source.split_once(start)?;
+    let (data, suffix) = rest.split_once(END)?;
+    if source.matches(start).count() != 1 || suffix.contains(END) {
+        return None;
+    }
+    Some((prefix, data, suffix))
 }

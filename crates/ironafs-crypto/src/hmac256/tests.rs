@@ -58,6 +58,127 @@ fn private_seeded_vectors_match_at_all_key_widths() {
     );
 }
 
+#[track_caller]
+fn rfc_row(id: usize) -> [&'static str; 4] {
+    let row = super::rfc4231::CASES.lines().skip(1).nth(id - 1).unwrap();
+    let fields: Vec<_> = row.split('\t').collect();
+    let [number, key, message, bits, expected] = fields.as_slice() else {
+        panic!("RFC 4231 case {id}: invalid row");
+    };
+    assert_eq!(number.parse::<usize>(), Ok(id));
+    [key, message, bits, expected]
+}
+
+#[track_caller]
+fn check_rfc4231_case(id: usize, key_len: usize, message_len: usize, tag_bits: usize) {
+    let [key, message, bits, expected] = rfc_row(id);
+    assert_eq!(bits.parse::<usize>(), Ok(tag_bits));
+    let key = rfc_hex(key);
+    let message = rfc_hex(message);
+    let expected = rfc_hex(expected);
+    assert_eq!(
+        (key.len(), message.len(), expected.len() * 8),
+        (key_len, message_len, tag_bits)
+    );
+
+    let mut one = super::Core::initialize(&key);
+    one.update(&message);
+    let mut stream = super::Core::initialize(&key);
+    stream.update(&[]);
+    for chunk in message.chunks(37) {
+        stream.update(chunk);
+    }
+    stream.update(&[]);
+    let one_tag = one.finish();
+    let stream_tag = stream.finish();
+    assert_eq!(
+        (
+            rfc_matches(&one_tag, &expected),
+            rfc_matches(&stream_tag, &expected)
+        ),
+        (true, true),
+        "RFC 4231 case {id}: tag mismatch (one-shot {one_tag:02x?}, streaming {stream_tag:02x?}, expected {expected:02x?})"
+    );
+}
+
+fn rfc_matches(actual: &[u8; 32], expected: &[u8]) -> bool {
+    actual.get(..expected.len()) == Some(expected)
+}
+
+#[test]
+fn rfc4231_computation_comparator_detects_retained_bits() {
+    let [_, _, _, full] = rfc_row(1);
+    let mut expected = rfc_hex(full);
+    let mut actual: [u8; 32] = expected.clone().try_into().unwrap();
+    assert!(rfc_matches(&actual, &expected));
+    expected[0] ^= 1;
+    assert!(!rfc_matches(&actual, &expected));
+
+    let [_, _, _, prefix] = rfc_row(5);
+    let mut expected = rfc_hex(prefix);
+    actual.get_mut(..16).unwrap().copy_from_slice(&expected);
+    assert!(rfc_matches(&actual, &expected));
+    expected[0] ^= 0x80;
+    assert!(!rfc_matches(&actual, &expected));
+    expected[0] ^= 0x80;
+    expected[15] ^= 1;
+    assert!(!rfc_matches(&actual, &expected));
+    expected[15] ^= 1;
+    actual[16] ^= 0x80;
+    assert!(rfc_matches(&actual, &expected));
+}
+
+fn rfc_hex(text: &str) -> Vec<u8> {
+    let (pairs, tail) = text.as_bytes().as_chunks::<2>();
+    assert_eq!(tail, []);
+    pairs
+        .iter()
+        .map(|pair| u8::from_str_radix(core::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn rfc4231_case_1() {
+    // RFC 4231 §4.2.
+    check_rfc4231_case(1, 20, 8, 256);
+}
+
+#[test]
+fn rfc4231_case_2() {
+    // RFC 4231 §4.3.
+    check_rfc4231_case(2, 4, 28, 256);
+}
+
+#[test]
+fn rfc4231_case_3() {
+    // RFC 4231 §4.4.
+    check_rfc4231_case(3, 20, 50, 256);
+}
+
+#[test]
+fn rfc4231_case_4() {
+    // RFC 4231 §4.5.
+    check_rfc4231_case(4, 25, 50, 256);
+}
+
+#[test]
+fn rfc4231_case_5() {
+    // RFC 4231 §4.6.
+    check_rfc4231_case(5, 20, 20, 128);
+}
+
+#[test]
+fn rfc4231_case_6() {
+    // RFC 4231 §4.7.
+    check_rfc4231_case(6, 131, 54, 256);
+}
+
+#[test]
+fn rfc4231_case_7() {
+    // RFC 4231 §4.8.
+    check_rfc4231_case(7, 131, 152, 256);
+}
+
 const EXPECTED_TAGS: &str = "
 b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad
 bc35d1b231de42a09ef7a76955e6d168d27faa6af8ed3771f879a4c996da4fc0

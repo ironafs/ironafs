@@ -414,7 +414,8 @@ and purpose unit tests.
 
 ### 10.6 RFC 4231 conformance
 
-The manifest is `tests/conformance/ietf-rfc4231/SOURCE.md`. The sole
+The [RFC manifest](../../crates/ironafs-crypto/tests/conformance/ietf-rfc4231/SOURCE.md)
+records the file digest and inventory. The sole
 transcription is `src/hmac256/rfc4231.rs`, a data-only test child.
 The dated decisions are in §12. The provenance row, terms, notices and
 licence evidence are required at intake. `tests/it/rfc4231.rs` checks the
@@ -428,8 +429,8 @@ Cases 6 and 7 exercise the long-key path.
 
 ### 10.7 Project Wycheproof conformance
 
-The manifest is `tests/conformance/wycheproof-hmac-sha256/SOURCE.md`.
-Intake pins the unmodified HMAC-SHA-256 file and its provenance row.
+The [Wycheproof manifest](../../crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/SOURCE.md)
+pins the unmodified HMAC-SHA-256 file and its provenance row.
 `tests/it/wycheproof.rs` validates the digest and full inventory before
 running each 32-byte generation case through both public modes. This
 exercises §§5.7–5.8. Count verification-only cases and other key
@@ -465,10 +466,9 @@ and reconcile exact run and skip ids, not just counts, to the manifest.
 | D4 | DECISION | #77, owner decisions of 2026-11-22 and 2026-12-21 on transcription, wipers, rule 21, vectors, assembly and test placement | §§1, 5.7, 9–10, 13 |
 | O | OWN | This specification's API, state and place contracts | §§3–10 |
 
-The pending external edition entries E53 and E78–E80 are in the
-[register](README.md#register-of-editions). Their retrieval and status
-checks are the open item in §13. The conformance sets are recorded under
-Tests.
+The external edition entries E53 and E78–E80 are in the
+[register](README.md#register-of-editions). Section 13 lists the remaining
+edition checks. Sections 10.6 and 10.7 record the conformance sets.
 
 ### 12.1 Observed behaviour
 
@@ -476,12 +476,8 @@ None. Native runs and release assembly are acceptance evidence.
 
 ## 13. Open questions
 
-- #77: date the E53 recheck and complete E78–E80 retrieval, status,
-  updates and errata records before relying on the external passages or
-  promoting this draft.
-- #77: record the RFC 4231 terms check and the existing dated ruling.
-  Pin the Wycheproof edition, schema, licence, file digest and exact
-  run and skip inventory. Complete both admissions before adding data.
+- #77: date the E53 recheck, complete the E78–E79 edition checks and
+  check RFC 4231 for updates and obsoletions before promoting this draft.
 - #77: native venue evidence and per-target release assembly remain
   outstanding. Missing macOS Arm64 and Windows x64 and Arm64 assembly
   gates block shipping there. Native read-back and hosted test deferral

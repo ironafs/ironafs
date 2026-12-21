@@ -25,14 +25,34 @@ govern custody, injection and erasure.
 ## Status and evidence
 
 - INSPECTED: design pin, applicable ADR text, specification template and
-  neighbouring behaviour specifications. The worktree contains the T1
-  documentation and no implementation change.
-- MISSING: dated edition checks for §13. The RFC terms check and
-  Wycheproof intake also remain open. The RFC transcription ruling
-  supplies no new licence text.
+  neighbouring behaviour specifications.
+- MISSING: remaining edition checks in specification §13.
 - MISSING: verification of the exact repository specification under its
   class and the merge that gives it reviewed status. The design's
   convergence and the dated owner decisions precede that promotion.
 - PROPOSED: implementation evidence in specification §§9–10.
   Native runs, release assembly and code review belong to the
   implementation record.
+
+## Conformance intake
+
+The controller read RFC 4231 §§4.2–4.8 and transcribed the seven cases.
+The controller checked the tags using OpenSSL 4.1.1 and Perl
+Digest::SHA 6.02. Codex independently extracted and checked the
+values from those sections on 2026-12-21. After writing the sole data
+module, Codex compared case number, key, message, output width and
+expected tag. All 35 fields agreed. Editorial erratum 3853 affects
+the key label only.
+[RFC 4231 intake](../../crates/ironafs-crypto/tests/conformance/ietf-rfc4231/SOURCE.md)
+
+The controller pinned the unmodified Wycheproof file and checked its
+Apache-2.0 terms. The full inventory admits 54 generation cases, with
+108 verification-only cases and 12 other key widths skipped.
+[Wycheproof intake](../../crates/ironafs-crypto/tests/conformance/wycheproof-hmac-sha256/SOURCE.md)
+
+On 2026-12-21, the working change on `c55a9c21` passed all eight
+integration integrity and parser checks in debug and release on
+macOS 27.2.1 Arm64 before the computation runs. In both profiles,
+RFC cases 1–7 and Wycheproof generation cases 1–27 and 82–108
+failed their one-shot and streaming tag comparisons against the
+all-zero stub. The three seeded computation tests failed as expected.

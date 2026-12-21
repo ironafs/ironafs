@@ -17,7 +17,7 @@ use super::support::{
     read_hmac_vectors,
 };
 
-fn erase(bytes: &mut [u8]) {
+pub(super) fn erase(bytes: &mut [u8]) {
     bytes.fill(0);
 }
 
@@ -31,7 +31,7 @@ fn public_streaming_matches_seeded_tags() {
     check_public_vectors(streaming);
 }
 
-fn streaming(key: &Key, bytes: &[u8]) -> Result<Reference, TooLong> {
+pub(super) fn streaming(key: &Key, bytes: &[u8]) -> Result<Reference, TooLong> {
     let mut computation = Computation::new(key)?;
     computation.update(&[])?;
     for part in bytes.chunks(37) {
@@ -128,12 +128,7 @@ const TAGS_START: &str = "const EXPECTED_TAGS: &str = \"\n";
 const TAGS_END: &str = "\n\";\n";
 
 fn projection(source: &str) -> Option<&str> {
-    let (_, rest) = source.split_once(TAGS_START)?;
-    let (data, suffix) = rest.split_once(TAGS_END)?;
-    if source.matches(TAGS_START).count() != 1 || suffix.contains(TAGS_END) {
-        return None;
-    }
-    Some(data)
+    super::support::literal_parts(source, TAGS_START).map(|(_, data, _)| data)
 }
 
 fn tag_lines(rows: &[Vector<HmacInput>]) -> String {

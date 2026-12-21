@@ -8,8 +8,10 @@
 
 mod hmac_vectors;
 mod random;
+mod rfc4231;
 mod seed_replay;
 mod sha256_split;
 mod sha256_split_invariants;
 mod sha256_vectors;
 mod support;
+mod wycheproof;

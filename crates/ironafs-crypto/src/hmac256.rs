@@ -4,6 +4,8 @@
 //! Private storage and streaming operations for opaque references.
 
 #[cfg(test)]
+mod rfc4231;
+#[cfg(test)]
 mod tests;
 
 pub(crate) struct KeyStorage;
