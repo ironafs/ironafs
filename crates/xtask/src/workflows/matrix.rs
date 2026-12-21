@@ -120,7 +120,7 @@ fn rules<'a>(matrix: &'a BTreeMap<String, Node>, key: &str) -> Result<Vec<Row<'a
 }
 
 /// Include entries can add to original products without overwriting an
-/// original dimension. An unmatched include adds a standalone row.
+/// original dimension. An unmatched inclusion adds a standalone row.
 fn expand(matrix: &Node) -> Result<Vec<Row<'_>>, &'static str> {
     let matrix = matrix
         .map()

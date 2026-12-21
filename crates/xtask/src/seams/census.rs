@@ -568,8 +568,7 @@ impl Census<'_> {
             ancestors,
         } = context;
         let tokens = &source.tokens;
-        let flat = directory.join(format!("{name}.rs"));
-        let nested = child_dir.join("mod.rs");
+        let [flat, nested] = rust_source::module_candidates(directory, name);
         let attributes = rust_source::attributes_before(tokens, at);
         if attributes
             .iter()

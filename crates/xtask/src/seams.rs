@@ -43,7 +43,7 @@
 //!   other function that does.
 //!
 //! Both checks refuse an attribute holding `path = ...` (directly or in
-//! `cfg_attr`) and the identifier `include` anywhere (a `use` can rename
+//! `cfg_attr`) and the source-inclusion macro anywhere (a `use` can rename
 //! the macro), so every compiled file is where the walk reads it, as what
 //! it is, and none passes as test code under another name. `#[cfg(test)]`
 //! items, a file-level `#![cfg(test)]`, test modules their parent gates
@@ -211,7 +211,7 @@ pub(crate) enum Violation {
     /// A pure crate names a dependency by a name that is not its
     /// package's, so a crate could be named in source by any name.
     RenamedDependency { krate: String, name: String },
-    /// The `include!` macro, which brings in source from another file,
+    /// The source-inclusion macro, which brings in source from another file,
     /// named anywhere (a `use` can rename it).
     IncludeMacro { file: PathBuf, line: usize },
     /// A seam trait that provides a method.
@@ -264,7 +264,7 @@ pub(crate) enum Violation {
     /// A constructor whose `from` is not the sampling function's `from`
     /// parameter.
     NotFromParameter { file: PathBuf, line: usize },
-    /// A `#[path]` attribute, which can bring in a file the walk does not
+    /// A module filename attribute, which can bring in a file the walk does not
     /// read as what it is.
     PathAttribute { file: PathBuf, line: usize },
     /// An allowance of the constructors' lint where it may not sit.

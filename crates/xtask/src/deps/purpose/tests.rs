@@ -1,0 +1,542 @@
+// SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Unit tests for recognising code and data loading in Rust source.
+
+use super::walk::{Site, source_violations};
+use crate::rust_source::tokens_with_strings;
+
+#[test]
+fn doc_rule_checks_literal_forms_at_every_attribute_depth() {
+    for value in [
+        r#"concat!("a", "b")"#,
+        "stringify!(a)",
+        r#"include_str!("a")"#,
+        r#""a\x62""#,
+    ] {
+        for attr in [
+            format!("doc = {value}"),
+            format!("cfg_attr(all(), doc = {value})"),
+            format!("cfg_attr(all(), cfg_attr(all(), doc = {value}))"),
+        ] {
+            let text = format!("#[{attr}] fn f() {{}}");
+            let tokens = tokens_with_strings(&text).unwrap();
+            assert_eq!(
+                super::walk::doc_violations(&super::walk::Source { text, tokens }, &[]),
+                [Site {
+                    line: 1,
+                    rule: "X1"
+                }],
+                "c23: {attr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn doc_rule_checks_code_forms_in_prose_and_fenced_examples() {
+    for form in [
+        "include!(\"a.rs\");",
+        "include_str!(\"a\");",
+        "include_bytes!(\"a\");",
+        "#[path = \"a.rs\"]",
+        "mod fixture_algorithm;",
+    ] {
+        for text in [
+            format!("/// {form}"),
+            format!("/// > - ```rust\n/// >   {form}\n/// >   ```"),
+            format!("/// # {form}"),
+        ] {
+            let tokens = tokens_with_strings(&text).unwrap();
+            assert!(
+                super::walk::doc_violations(&super::walk::Source { text, tokens }, &[])
+                    .iter()
+                    .any(|issue| issue.rule == "X3"),
+                "c44: {form}"
+            );
+        }
+    }
+    for blank in ["#\t", "#\r", "#\u{a0}"] {
+        let text = format!(
+            "/// #[\n/// {blank}\n/// path = \"a.rs\"\n/// ]\n/// mod\n/// {blank}\n/// fixture_algorithm;"
+        );
+        let tokens = tokens_with_strings(&text).unwrap();
+        assert_eq!(
+            super::walk::doc_violations(&super::walk::Source { text, tokens }, &[])
+                .iter()
+                .filter(|issue| issue.rule == "X3")
+                .count(),
+            2,
+            "c44: {blank:?}"
+        );
+    }
+}
+
+#[test]
+fn algorithm_descendants_reject_foreign_impls_nested_items_traits_and_macros() {
+    for (source, rule) in [
+        ("impl crate::EntropySource for [u8; 32] {}", "G8"),
+        ("struct S; fn f() { impl S {} }", "G4"),
+        ("trait Fixture {}", "G9"),
+        ("macro_rules! fixture { () => {} }", "G6"),
+    ] {
+        let tokens = tokens_with_strings(source).unwrap();
+        assert!(
+            super::guarded::violations(&tokens, None)
+                .iter()
+                .any(|(_, found)| *found == rule),
+            "c73: {source}"
+        );
+    }
+}
+
+#[test]
+fn doc_text_refuses_non_literal_docs_and_code_loading() {
+    let cases = [
+        ("c22", "/// fixture_purpose_one\nfn f() {}", "X2"),
+        (
+            "c22",
+            r#"#![cfg_attr(all(), cfg_attr(all(), doc = r"fixture_purpose_one"))]"#,
+            "X2",
+        ),
+        ("c23", r#"#![doc = concat!("a", "b")]"#, "X1"),
+        ("c23", r"#![cfg_attr(all(), doc = stringify!(a))]", "X1"),
+        (
+            "c23",
+            r#"#![cfg_attr(all(), cfg_attr(all(), doc = "a\x62"))]"#,
+            "X1",
+        ),
+        ("c23", "#![doc(test(attr(allow(dead_code))))]", "X1"),
+        ("c23", "/** block docs */\nfn f() {}", "X1"),
+        ("c23", "/// import docs\npub use core::fmt;", "X1"),
+        ("c44", "/// >     #[path = \"a.rs\"]", "X3"),
+        ("c44", "/// -     mod fixture_algorithm;", "X3"),
+        ("c44", "/// #[\n/// #\t\n/// # path = \"a.rs\"\n/// ]", "X3"),
+        ("c44", "/// mod\n/// #\r\n/// # fixture_algorithm;", "X3"),
+        ("c44", "/// mod\n/// #\u{a0}\n/// fixture_algorithm;", "X3"),
+        (
+            "c44",
+            r##"#[doc = "mod"] #[cfg_attr(any(), doc = "gap")] #[doc = "# fixture_algorithm;"]"##,
+            "X3",
+        ),
+        (
+            "c44",
+            r#"#[cfg_attr(all(), cfg_attr(all(), doc = "> 1.     mod fixture_algorithm;"))]"#,
+            "X3",
+        ),
+        (
+            "c44",
+            "/// text with an unmatched quote \" then include_bytes!",
+            "X3",
+        ),
+    ];
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|(_, text, _)| {
+            let source = super::walk::Source {
+                text: (*text).to_owned(),
+                tokens: tokens_with_strings(text).unwrap(),
+            };
+            super::walk::doc_violations(&source, &["fixture_purpose_one"])
+                .into_iter()
+                .map(|site| site.rule)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let expected: Vec<_> = cases.iter().map(|(_, _, rule)| vec![*rule]).collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn forwarding_rejects_visible_imports_and_crate_root_aliases() {
+    for (source, crypto, granted, rule) in [
+        ("pub use ironafs_crypto::*;", false, false, "F1"),
+        ("pub(crate) use ironafs_crypto as c;", false, false, "F1"),
+        ("pub(crate) use super::helper::Hasher;", false, true, "F2"),
+        ("use ironafs_crypto as c;", false, false, "F3"),
+        ("use ::ironafs_crypto as c;", false, false, "F3"),
+        ("use ironafs_crypto::{self as c};", false, false, "F3"),
+        ("extern crate ironafs_crypto;", false, false, "F3"),
+        ("pub mod forward { pub use crate::*; }", true, false, "K3"),
+        ("pub use crate::{*, random};", true, false, "K3"),
+        ("use crate::random::{self, CryptoRng};", true, false, "K3"),
+        ("use super::{self as r};", true, false, "K3"),
+        ("extern crate self as c;", true, false, "K3"),
+    ] {
+        let tokens = tokens_with_strings(source).unwrap();
+        assert!(
+            super::forwarding(&tokens, crypto, granted)
+                .iter()
+                .any(|(_, found)| *found == rule),
+            "{rule}: {source}"
+        );
+    }
+    let tokens =
+        tokens_with_strings("use ironafs_crypto::fixture_purpose_one::{self as fixture, *};")
+            .unwrap();
+    assert_eq!(
+        super::forwarding(&tokens, false, true),
+        [] as [(usize, &str); 0]
+    );
+}
+
+const GUARDED_CASES: &[(&str, &str, &str)] = &[
+    (
+        "c60",
+        "use crate::fixture_algorithm as a; pub use a as forwarded;",
+        "G5",
+    ),
+    (
+        "c60",
+        "use crate::fixture_algorithm as a; pub type Forward = a::State;",
+        "G5",
+    ),
+    (
+        "c60",
+        "use crate::fixture_algorithm as a; pub const SIZE: usize = a::LEN;",
+        "G5",
+    ),
+    (
+        "c60",
+        "use crate::fixture_algorithm as a; pub fn forward() -> a::State { loop {} }",
+        "G5",
+    ),
+    (
+        "c61",
+        "struct Other { field: crate::fixture_algorithm::State }",
+        "G3",
+    ),
+    (
+        "c61",
+        "struct Hasher { pub state: crate::fixture_algorithm::State }",
+        "G3",
+    ),
+    (
+        "c61",
+        "const N: usize = crate::fixture_algorithm::LEN;",
+        "G3",
+    ),
+    ("c61", "enum Variant { fixture_algorithm }", "G3"),
+    (
+        "c61",
+        "struct Gate; impl Trait for Gate { type Field = crate::fixture_algorithm::State; }",
+        "G3",
+    ),
+    (
+        "c61",
+        "struct Hasher { state: (), other: crate::fixture_algorithm::State }",
+        "G3",
+    ),
+    (
+        "c61",
+        "fn state() -> crate::fixture_algorithm::State { loop {} }",
+        "G3",
+    ),
+    (
+        "c61",
+        "const LEN: usize = { crate::fixture_algorithm::LEN };",
+        "G3",
+    ),
+    (
+        "c61",
+        "static LEN: usize = crate::fixture_algorithm::LEN;",
+        "G3",
+    ),
+    (
+        "c62",
+        "fn f() { test!(crate::fixture_algorithm::State); }",
+        "G6",
+    ),
+    ("c62", "macro_rules! m { () => {} }", "G6"),
+    ("c63", "mod child {}", "G7"),
+    ("c63", "mod child;", "G7"),
+    (
+        "c64",
+        "struct Gate; fn f() { impl Gate { fn g() {} } }",
+        "G4",
+    ),
+    (
+        "c64",
+        "struct Gate; const N: () = { impl Gate { fn g() {} } };",
+        "G4",
+    ),
+    (
+        "c64",
+        "struct Gate; fn f() { impl Leak for Gate { type H = crate::fixture_algorithm::State; } }",
+        "G4",
+    ),
+    (
+        "c64",
+        "struct Hasher; fn f() { impl Hasher { pub(crate) fn inner(self) -> crate::fixture_algorithm::State { loop {} } } }",
+        "G4",
+    ),
+    (
+        "c64",
+        "struct Gate; enum E { Foo = { impl Gate {} 0 } }",
+        "G4",
+    ),
+    (
+        "c64",
+        "struct Gate { bytes: [u8; { impl Gate {} 0 }] }",
+        "G4",
+    ),
+    (
+        "c65",
+        "fn f() -> [u8; { crate::fixture_algorithm::LEN }] { [0; 0] }",
+        "G3",
+    ),
+    (
+        "c65",
+        "fn f<T>() where T: Into<[u8; { crate::fixture_algorithm::LEN }]> {}",
+        "G3",
+    ),
+    (
+        "c66",
+        "impl crate::random::EntropySource for [u8; 32] {}",
+        "G8",
+    ),
+    ("c66", "impl<T> SomeTrait for T {}", "G8"),
+    (
+        "c66",
+        "impl SomeTrait for String { fn f() { crate::fixture_algorithm::digest(); } }",
+        "G8",
+    ),
+    (
+        "c67",
+        "trait Gate { fn f() { crate::fixture_algorithm::digest(); } }",
+        "G9",
+    ),
+    ("c68", "fn r#gate() {}", "G1"),
+    ("c68", "extern crate core;", "G1"),
+    ("c68", "unsafe extern \"C\" { fn fixture(); }", "G1"),
+    ("c68", "unknown item span;", "G1"),
+    (
+        "c68",
+        "const LEN: () = { fn item() { crate::fixture_algorithm::digest(); } };",
+        "G4",
+    ),
+    ("c68", "item_macro!();", "G1"),
+    ("c68", "struct Gate; impl Gate { item_macro!(); }", "G1"),
+    ("c69", "pub(crate) use core::fmt;", "G5"),
+];
+
+#[test]
+fn guarded_items_reject_references_that_can_escape_the_file() {
+    let fields = [("Hasher", "state")];
+    for &(case, source, rule) in GUARDED_CASES {
+        let production = source
+            .replace(
+                "crate::fixture_algorithm",
+                "ironafs_crypto::fixture_purpose_one",
+            )
+            .replace("fixture_algorithm", "fixture_purpose_one");
+        for (text, word, storage) in [
+            (source, "fixture_algorithm", fields.as_slice()),
+            (production.as_str(), "fixture_purpose_one", &[]),
+        ] {
+            let tokens = tokens_with_strings(text).unwrap();
+            let found = super::guarded::violations(&tokens, Some((&[word], storage)));
+            assert!(
+                found.iter().any(|(_, seen)| *seen == rule),
+                "{case}: {text}: {found:?}"
+            );
+        }
+    }
+    let tokens = tokens_with_strings("struct Hasher { state: crate::fixture_algorithm::State } impl Hasher { fn f(&self) { crate::fixture_algorithm::digest(); } }").unwrap();
+    assert_eq!(
+        super::guarded::violations(
+            &tokens,
+            Some((&["fixture_algorithm"], &[("Hasher", "state")]))
+        ),
+        [] as [(usize, &str); 0]
+    );
+}
+
+#[test]
+fn guarded_items_refuse_each_nested_item_keyword() {
+    for keyword in [
+        "impl",
+        "use",
+        "mod",
+        "macro_rules",
+        "macro",
+        "struct",
+        "enum",
+        "union",
+        "trait",
+        "type",
+        "const",
+        "static",
+        "fn",
+        "extern",
+    ] {
+        let source = format!("fn outer() {{ fixture!({keyword}); }}");
+        let tokens = tokens_with_strings(&source).unwrap();
+        assert!(
+            super::guarded::violations(&tokens, Some((&["fixture_purpose_one"], &[])))
+                .iter()
+                .any(|(_, rule)| *rule == "G4"),
+            "c64: {keyword}"
+        );
+    }
+}
+
+#[test]
+fn purpose_table_accepts_the_word_only_in_initializer_strings() {
+    for (text, expected) in [
+        (
+            r#"const PURPOSES: &[&str] = &["fixture_purpose_one", "fixture_algorithm"];"#,
+            true,
+        ),
+        (
+            r#"const PURPOSES: &str = "fixture_purpose_one"; const NAME: &str = "fixture_purpose_one";"#,
+            false,
+        ),
+        (
+            r#"const PURPOSES: &str = "fixture_purpose_one"; // fixture_purpose_one"#,
+            false,
+        ),
+        (r"const PURPOSES: &str = fixture_purpose_one;", false),
+        (
+            r#"const PURPOSES: &[&str] = &[#[cfg(test)] "fixture_purpose_one"];"#,
+            false,
+        ),
+    ] {
+        let source = super::walk::Source {
+            text: text.to_owned(),
+            tokens: tokens_with_strings(text).unwrap(),
+        };
+        assert_eq!(
+            super::table_names(&source, "fixture_purpose_one"),
+            expected,
+            "c05/c24: {text}"
+        );
+    }
+}
+
+#[test]
+fn stale_allowances_reject_missing_production_entries_and_shared_grants() {
+    use super::{Algorithm, Grant, Purpose, Purposes};
+    let workspace = crate::metadata::Workspace {
+        root: "/fixture".into(),
+        target_dir: "/fixture/target".into(),
+        members: Vec::new(),
+        packages: Vec::new(),
+    };
+    let inventory = super::walk::Inventory::default();
+    let grant = &[Grant {
+        manifest: "Cargo.toml",
+        target: "missing",
+        kind: "test",
+        root: "tests/missing.rs",
+    }];
+    let row = |module| Purpose {
+        module,
+        file: "missing.rs",
+        algorithms: &[],
+        storage: &[],
+        production: Some("missing-production.rs"),
+        tests: grant,
+    };
+    let table = Purposes {
+        purposes: &[row("fixture_purpose_one"), row("fixture_purpose_two")],
+        algorithms: &[Algorithm {
+            module: "fixture_algorithm",
+            file: "missing-algorithm.rs",
+        }],
+    };
+    let production = super::stale_allowances(&workspace, &inventory, &table, true);
+    let fixture = super::stale_allowances(&workspace, &inventory, &table, false);
+    assert_eq!(
+        production.iter().filter(|issue| issue.rule == "Z1").count(),
+        7,
+        "c80"
+    );
+    assert_eq!(
+        fixture.iter().filter(|issue| issue.rule == "Z1").count(),
+        0,
+        "c80"
+    );
+    assert_eq!(
+        fixture.iter().filter(|issue| issue.rule == "Z2").count(),
+        3,
+        "c80"
+    );
+}
+
+#[test]
+fn walk_refuses_unresolvable_source_forms() {
+    for (case, source, rule) in [
+        ("c32", r#"include!("fixture.rs");"#, "E3"),
+        ("c33", r#"#[path = "dir"] mod fixture { mod child; }"#, "E2"),
+        ("c36", "check!(include);", "E4"),
+        ("c36", "use core::include as pull;", "E4"),
+        ("c36", r#"core::include_str!("fixture.txt");"#, "E4"),
+        ("c36", r#"include_str!(concat!("a", "b"));"#, "E4"),
+        ("c36", r#"include_str!(env!("FIXTURE"));"#, "E4"),
+        ("c36", r#"include_str!("a\x62");"#, "E4"),
+        ("c36", r#"#[path = "f\x2ers"] mod fixture;"#, "E2"),
+        ("c36", r#"#[path = concat!("a", "b")] mod fixture;"#, "E2"),
+        (
+            "c38",
+            r#"mod inline { #[path = "a.rs"] mod fixture; }"#,
+            "E2",
+        ),
+        (
+            "c38",
+            r#"fn test() { #[path = "a.rs"] mod fixture; }"#,
+            "E2",
+        ),
+        ("c38", r#"#![path = "a.rs"] mod fixture;"#, "E2"),
+        ("c38", r#"#[path = "a.rs"] fn test() {}"#, "E2"),
+        ("c39", "macro_rules! test { () => { mod fixture; } }", "E4"),
+        (
+            "c39",
+            "macro_rules! test { ($m:ident) => { mod $m; } }",
+            "E4",
+        ),
+        (
+            "c41",
+            r#"#[doc = include_str!("fixture.txt")] fn test() {}"#,
+            "E5",
+        ),
+        ("c42", "#![feature(test)]", "E8"),
+        (
+            "c42",
+            "#![cfg_attr(all(), cfg_attr(all(), feature(test)))]",
+            "E8",
+        ),
+    ] {
+        let tokens = tokens_with_strings(source).unwrap();
+        assert_eq!(
+            source_violations(&tokens, false),
+            [Site { line: 1, rule }],
+            "{case}: {source}"
+        );
+    }
+}
+
+#[test]
+fn walk_limits_standard_library_names_in_build_scripts() {
+    for source in [
+        "use std::fs;",
+        "use std::process::Command;",
+        "use std::*;",
+        "use std::{fs, env};",
+        "use ::r#std::process::{ExitCode, Command};",
+        "let _ = 1usize << 0 > ::std::fs::write(\"out\", b\"\").is_ok() as usize;",
+        "extern crate std;",
+    ] {
+        let tokens = tokens_with_strings(source).unwrap();
+        assert_eq!(
+            source_violations(&tokens, true),
+            [Site {
+                line: 1,
+                rule: "B6"
+            }],
+            "c57: {source}"
+        );
+    }
+    let tokens = tokens_with_strings("use std::ffi::OsString; use std::process::ExitCode; fn f() { std::env::var_os(\"TARGET\"); }").unwrap();
+    assert_eq!(source_violations(&tokens, true), []);
+}

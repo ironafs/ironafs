@@ -7,7 +7,7 @@
 //! set is read from the compiler's own outputs: cargo's artifact messages
 //! say where each library's metadata was written, which names its target
 //! and profile, and the compiler's dependency-info file beside it lists the
-//! files it read, which must include the library root. The check passes
+//! files it read, which must contain the library root. The check passes
 //! only if the two sets are equal, so a skipped crate, target or profile,
 //! an extra build, or a build that read nothing fails it.
 

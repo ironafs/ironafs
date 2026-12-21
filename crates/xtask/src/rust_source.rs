@@ -5,7 +5,7 @@
 //!
 //! By default comments, string and character literals are dropped, so text inside them
 //! never counts as a use. Everything else becomes identifiers, lifetimes,
-//! path separators and single punctuation characters.
+//! double-colon separators and single punctuation characters.
 //!
 //! The reader follows the lexical rules of the 2024 edition, which
 //! `check-deps` requires of every crate. Where it could part from the
@@ -172,6 +172,31 @@ pub(crate) fn tokens(source: &str) -> Result<Vec<Token>, LexError> {
     Ok(lex(source, Literals::Drop)?.tokens)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DocComment {
+    Line {
+        line: usize,
+        start: usize,
+        inner: bool,
+        text: String,
+    },
+    Block {
+        line: usize,
+    },
+}
+
+/// Reports doc comments in source order, with the lexer locating their
+/// boundaries and skipping comment markers in literals.
+///
+/// # Errors
+/// Returns the same lexical errors as `tokens`.
+pub(crate) fn doc_comments(source: &str) -> Result<Vec<DocComment>, LexError> {
+    let mut lexer = start(source, Literals::Drop)?;
+    lexer.docs = Some(Vec::new());
+    lexer.run()?;
+    Ok(lexer.docs.unwrap_or_default())
+}
+
 /// Splits Rust source into tokens as `tokens` does, but keeps the text of
 /// each plain and raw string literal as a `TokenKind::Str`, for checks that
 /// read an attribute's string argument. Byte, C and character literals are
@@ -182,6 +207,14 @@ pub(crate) fn tokens(source: &str) -> Result<Vec<Token>, LexError> {
 /// As `tokens`.
 pub(crate) fn tokens_with_strings(source: &str) -> Result<Vec<Token>, LexError> {
     Ok(lex(source, Literals::Strings)?.tokens)
+}
+
+/// The flat and nested default source names of an out-of-line module.
+pub(crate) fn module_candidates(directory: &Path, name: &str) -> [PathBuf; 2] {
+    [
+        directory.join(format!("{name}.rs")),
+        directory.join(name).join("mod.rs"),
+    ]
 }
 
 /// Keeps plain C strings in addition to the literals kept by
@@ -223,6 +256,7 @@ fn start(source: &str, literals: Literals) -> Result<Lexer, LexError> {
         line: 1,
         tokens: Vec::new(),
         literals,
+        docs: None,
         spellings: Vec::new(),
         token_start: 0,
         after_literal: false,
@@ -239,7 +273,7 @@ fn start(source: &str, literals: Literals) -> Result<Lexer, LexError> {
 /// Whether `next` could be part of an identifier: `_`, an ASCII letter or
 /// digit, or any character outside ASCII but whitespace. Wider than the
 /// compiler's rule, so the reader fails closed.
-fn identifier_like(next: char) -> bool {
+pub(crate) fn identifier_like(next: char) -> bool {
     next == '_' || next.is_ascii_alphanumeric() || (!next.is_ascii() && !next.is_whitespace())
 }
 
@@ -253,6 +287,7 @@ struct Lexer {
     tokens: Vec<Token>,
     literals: Literals,
     spellings: Vec<String>,
+    docs: Option<Vec<DocComment>>,
 }
 
 impl Lexer {
@@ -354,13 +389,37 @@ impl Lexer {
 
     /// Consumes one complete line or nested block comment, if present.
     fn comment(&mut self) -> Result<bool, LexError> {
+        let line = self.line;
         match (self.at(0), self.at(1)) {
             (Some('/'), Some('/')) => {
+                let start = self.position;
+                let inner = self.at(2) == Some('!');
+                let doc = self.docs.is_some()
+                    && (inner || (self.at(2) == Some('/') && self.at(3) != Some('/')));
+                let text_start = self.position + 3;
                 while self.at(0).is_some_and(|next| next != '\n') {
                     self.advance();
                 }
+                if doc {
+                    let text = self.spelling(text_start)?;
+                    if let Some(docs) = &mut self.docs {
+                        docs.push(DocComment::Line {
+                            line,
+                            start,
+                            inner,
+                            text,
+                        });
+                    }
+                }
             }
-            (Some('/'), Some('*')) => self.block_comment()?,
+            (Some('/'), Some('*')) => {
+                let doc =
+                    self.at(2) == Some('!') || (self.at(2) == Some('*') && self.at(3) != Some('/'));
+                self.block_comment()?;
+                if doc && let Some(docs) = &mut self.docs {
+                    docs.push(DocComment::Block { line });
+                }
+            }
             _ => return Ok(false),
         }
         Ok(true)

@@ -453,7 +453,7 @@ fn read_imports(tokens: &[Token], found: &mut Declarations) -> Result<(), String
     Ok(())
 }
 
-/// Checks that the attributes before the `struct` at `at` include
+/// Checks that the attributes before the `struct` at `at` contain
 /// `#[repr(C)]` and no other `repr`.
 fn repr_c_only(tokens: &[Token], at: usize) -> Result<(), String> {
     let start = tokens

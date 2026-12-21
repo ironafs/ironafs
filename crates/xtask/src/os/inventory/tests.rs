@@ -1847,7 +1847,7 @@ fn problems_name_each_planted_departure() {
     assert_caught(&text, &cases);
 }
 
-/// Each case's plant changes the copy, and the problems found include its
+/// Each case's plant changes the copy, and the problems found contain its
 /// expected phrase.
 #[track_caller]
 fn assert_caught(text: &str, cases: &[(&str, String, &str)]) {

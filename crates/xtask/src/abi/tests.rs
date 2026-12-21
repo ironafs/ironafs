@@ -796,7 +796,7 @@ fn declarations_refuse_imports_whose_binding_is_not_established_structurally() {
     }
 }
 
-/// A row `row` whose declaration files are `files` (path under
+/// A row `row` whose declaration files are `files` (a path under
 /// `src/row/`, text), all read by the compiler unless listed in `unread`:
 /// what `row_declarations` makes of them.
 fn row_of(

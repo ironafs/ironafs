@@ -177,9 +177,9 @@ impl Snapshot {
             if members.is_empty() {
                 return Err(refusal("empty workspace"));
             }
-            for (member, targets) in members {
-                for path in
-                    std::iter::once(&member).chain(targets.iter().map(|target| &target.root))
+            for member in members {
+                for path in std::iter::once(&member.manifest)
+                    .chain(member.targets.iter().map(|target| &target.root))
                 {
                     let relative = path
                         .strip_prefix(&workspace)
@@ -191,7 +191,7 @@ impl Snapshot {
                         return Err(refusal(format!("missing workspace input {relative}")));
                     }
                 }
-                seen.insert(member);
+                seen.insert(member.manifest);
             }
         }
         self.files.retain(|path, _| rust(path));

@@ -5,7 +5,7 @@
 //! (XDR profile, section 10). One file with three includers: the encoder
 //! unit tests (`mod shaded` under `src/encode/tests.rs`), the integration
 //! suite (`tests/it/main.rs`) and the fuzz target
-//! (`fuzz/fuzz_targets/ironafs-xdr_decode.rs`), the last two by `#[path]`.
+//! (`fuzz/fuzz_targets/ironafs-xdr_decode.rs`), the last two through a module filename attribute.
 //! It imports through its parent's alias, `super::xdr`, because the crate
 //! under test has a different path in each: the unit tests' parent binds
 //! `use crate as xdr` and the other two bind `use ironafs_xdr as xdr`.

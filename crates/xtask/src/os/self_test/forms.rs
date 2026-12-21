@@ -770,7 +770,7 @@ pub(super) const FORMS: &[Case] = &[
     },
 ];
 
-/// Forms the grammar must accept, each a small set of row files (path and
+/// Forms the grammar must accept, each a small set of row files (a path and
 /// source): every file passes the grammar, and every name it leaves to
 /// resolution resolves as it needs on a Linux target.
 const POSITIVE: &[(&str, &[(&str, &str)])] = &[

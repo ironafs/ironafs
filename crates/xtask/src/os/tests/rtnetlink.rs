@@ -62,7 +62,7 @@ fn the_real_adr_s_pending_group_set_refuses_the_same_source() {
 
 /// The regression plan's departures this check establishes, planted in
 /// the conforming source: name, plants, and a phrase the problems must
-/// include. The operand predicates' departures are the operand check's
+/// contain. The operand predicates' departures are the operand check's
 /// (#348).
 const DEPARTURES: &[(&str, &[Edit], &str)] = &[(
     "a missing call",

@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// Keep whole: the dependency and purpose plants share the check-deps
+// self-test entry point and its fixture vocabulary.
+
 //! `check-deps --self-test`: plants each forbidden edge and each forbidden
 //! name in a fixture workspace and proves the check fails on it with what
 //! was planted, and passes on the clean fixture.
@@ -8,6 +11,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use super::purpose::{Algorithm, Grant, Purpose, Purposes};
 use super::{
     DependencyScope, Rule, THIRD_PARTY, ThirdPartyLists, Violation, check, check_production,
 };
@@ -19,6 +23,1297 @@ use crate::metadata::Workspace;
 mod tests;
 
 const CHECK: &str = "check-deps";
+
+const CRYPTO: &str = "ironafs-crypto";
+const OTHER: &str = "ironafs-config";
+const PURPOSE_SOURCE: &str = "src/fixture_purpose_one.rs";
+const ALGORITHM_SOURCE: &str = "src/fixture_algorithm.rs";
+const LIBRARY: &str = "mod fixture_algorithm;\npub mod fixture_purpose_one;\n";
+const PURPOSE_IMPORTS: &str = "use ironafs_crypto::fixture_purpose_one::*; use ironafs_crypto::r#fixture_purpose_one as w; fn f() { ironafs_crypto::fixture_purpose_one::digest(); }";
+const FIXTURE_FUZZ: &str = "[package]\nname = \"fixture-fuzz\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n[[bin]]\nname = \"fixture_digest\"\npath = \"src/main.rs\"\n";
+const FIXTURE_GRANTS: &[Grant<'_>] = &[
+    Grant {
+        manifest: "crates/ironafs-crypto/Cargo.toml",
+        target: "it",
+        kind: "test",
+        root: "crates/ironafs-crypto/tests/it/main.rs",
+    },
+    Grant {
+        manifest: "fuzz/Cargo.toml",
+        target: "fixture_digest",
+        kind: "bin",
+        root: "fuzz/src/main.rs",
+    },
+];
+const FIRST_PURPOSE: Purpose<'_> = Purpose {
+    module: "fixture_purpose_one",
+    file: "crates/ironafs-crypto/src/fixture_purpose_one.rs",
+    algorithms: &["fixture_algorithm"],
+    storage: &[("Hasher", "state")],
+    production: Some("crates/xtask/src/owner.rs"),
+    tests: FIXTURE_GRANTS,
+};
+const FIXTURE_TABLE: Purposes<'_> = Purposes {
+    purposes: &[FIRST_PURPOSE],
+    algorithms: &[Algorithm {
+        module: "fixture_algorithm",
+        file: "crates/ironafs-crypto/src/fixture_algorithm.rs",
+    }],
+};
+const TWO_PURPOSES: Purposes<'_> = Purposes {
+    purposes: &[
+        FIRST_PURPOSE,
+        Purpose {
+            module: "fixture_purpose_two",
+            file: "crates/ironafs-crypto/src/fixture_purpose_two.rs",
+            algorithms: &[],
+            storage: &[],
+            production: None,
+            tests: &[],
+        },
+    ],
+    algorithms: FIXTURE_TABLE.algorithms,
+};
+
+fn purpose_fixture() -> Fixture {
+    let mut fixture = Fixture::default();
+    fixture.add_crate(CRYPTO, &[]);
+    fixture.add_crate(OTHER, &[]);
+    fixture.add_crate("xtask", &[CRYPTO]);
+    fixture.file(CRYPTO, "src/lib.rs", Some(LIBRARY));
+    fixture.file(
+        CRYPTO,
+        ALGORITHM_SOURCE,
+        Some("pub(crate) fn digest() {}\n"),
+    );
+    fixture.file(
+        CRYPTO,
+        PURPOSE_SOURCE,
+        Some("pub fn digest() { crate::fixture_algorithm::digest(); }\n"),
+    );
+    fixture.file(
+        CRYPTO,
+        "tests/it/main.rs",
+        Some("mod helper;\nuse ironafs_crypto::fixture_purpose_one as purpose;\n"),
+    );
+    fixture.file(
+        CRYPTO,
+        "tests/it/helper.rs",
+        Some("use ironafs_crypto::fixture_purpose_one;\n"),
+    );
+    fixture.file("xtask", "src/lib.rs", Some("mod owner; mod deps;\n"));
+    fixture.file(
+        "xtask",
+        "src/owner.rs",
+        Some("fn run() { ironafs_crypto::fixture_purpose_one::digest(); }\n"),
+    );
+    fixture.file("xtask", "src/deps.rs", Some("mod purpose;\n"));
+    fixture.file(
+        "xtask",
+        "src/deps/purpose.rs",
+        Some("const PURPOSES: &[&str] = &[\"fixture_purpose_one\", \"fixture_algorithm\"];\n"),
+    );
+    fixture
+}
+
+struct PurposePlant {
+    case: &'static str,
+    rule: Option<&'static str>,
+    plant: fn(&mut Fixture),
+}
+
+const PURPOSE_PLANTS: &[PurposePlant] = &[
+    PurposePlant {
+        case: "c01",
+        rule: None,
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "tests/it/main.rs",
+                Some(&format!("mod helper; {PURPOSE_IMPORTS}")),
+            );
+            f.file(CRYPTO, "tests/it/helper.rs", Some(PURPOSE_IMPORTS));
+        },
+    },
+    PurposePlant {
+        case: "c02",
+        rule: None,
+        plant: |f| {
+            purpose_fuzz(
+                f,
+                FIXTURE_FUZZ,
+                "#[path = \"../../crates/ironafs-crypto/tests/it/helper.rs\"] mod helper; use ironafs_crypto::fixture_purpose_one; fn main() {}",
+            );
+        },
+    },
+    PurposePlant {
+        case: "c03",
+        rule: None,
+        plant: |f| {
+            f.file("xtask", "src/owner.rs", Some("struct Owner; impl Owner { fn f() { ironafs_crypto::fixture_purpose_one::digest(); } } fn f<const N: usize>() -> [u8; { N }] where [(); { N }]: Sized { ironafs_crypto::fixture_purpose_one::digest(); [0; N] }"));
+        },
+    },
+    PurposePlant {
+        case: "c04",
+        rule: None,
+        plant: |f| {
+            f.file(CRYPTO, PURPOSE_SOURCE, Some("pub struct Hasher { state: crate::fixture_algorithm::State } impl Hasher { fn f() { crate::fixture_algorithm::digest(); } }"));
+        },
+    },
+    PurposePlant {
+        case: "c05",
+        rule: None,
+        plant: |_| {},
+    },
+    PurposePlant {
+        case: "c06",
+        rule: None,
+        plant: |f| {
+            f.root_file("clippy.toml", "");
+            f.root_file(".github/workflows/ci.yml", "");
+            f.file(OTHER, "tests/it/main.rs", Some("const A: &str = include_str!(\"../../../../clippy.toml\"); const B: &str = include_str!(\"../../../../.github/workflows/ci.yml\"); const C: &str = include_str!(\"../../../xtask/src/lib.rs\");"));
+        },
+    },
+    PurposePlant {
+        case: "c07",
+        rule: None,
+        plant: |_| {},
+    },
+    PurposePlant {
+        case: "c09",
+        rule: None,
+        plant: |f| {
+            f.file(
+                OTHER,
+                "tests/fixtures/note.rs",
+                Some("#![doc = concat!(\"text\")] pub use ironafs_crypto::*; \""),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c10",
+        rule: Some("N1"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("fn f() { ironafs_crypto::fixture_purpose_one::digest(); }"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c11",
+        rule: Some("N1"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("struct F { pub inner: ::ironafs_crypto::fixture_purpose_one::Hasher }"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c12",
+        rule: Some("N1"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("use ironafs_crypto::fixture_purpose_one as h;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c13",
+        rule: Some("N1"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("use ironafs_crypto::fixture_purpose_one as h; use self::h as extra;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c14",
+        rule: Some("N1"),
+        plant: |f| {
+            f.file(OTHER, "src/lib.rs", Some("use ironafs_crypto::*; use ironafs_crypto::fixture_purpose_one::*; fn f() { fixture_purpose_one::digest(); }"));
+        },
+    },
+    PurposePlant {
+        case: "c15",
+        rule: Some("N1"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("use ironafs_crypto::r#fixture_purpose_one;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c16",
+        rule: Some("F3"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("extern crate ironafs_crypto as c;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c16/unrenamed",
+        rule: Some("F3"),
+        plant: |f| f.file(OTHER, "src/lib.rs", Some("extern crate ironafs_crypto;")),
+    },
+    PurposePlant {
+        case: "c17",
+        rule: Some("B5"),
+        plant: |f| {
+            f.dependency_line(
+                OTHER,
+                "crypto = { path = \"../ironafs-crypto\", package = \"ironafs-crypto\" }",
+            );
+        },
+    },
+    PurposePlant {
+        case: "c17/library",
+        rule: Some("B5"),
+        plant: |f| f.manifest_tail(CRYPTO, "[lib]\nname = \"fixture_library\"\n"),
+    },
+    PurposePlant {
+        case: "c17/fuzz",
+        rule: Some("B5"),
+        plant: |f| {
+            purpose_fuzz(
+                f,
+                &format!(
+                    "{FIXTURE_FUZZ}\n[dependencies]\nc = {{ path = \"../crates/ironafs-crypto\", package = \"ironafs-crypto\" }}\n"
+                ),
+                "fn main() {}",
+            );
+        },
+    },
+    PurposePlant {
+        case: "c18",
+        rule: Some("F3"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("use ironafs_crypto as c; pub use c::*;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c19",
+        rule: Some("F1"),
+        plant: |f| f.file(OTHER, "src/lib.rs", Some("pub use ironafs_crypto::*;")),
+    },
+    PurposePlant {
+        case: "c19a",
+        rule: Some("F1"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/bin/tool.rs",
+                Some("pub use ironafs_crypto::*; fn main() {}"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c20",
+        rule: Some("F1"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("pub use ironafs_crypto::fixture_purpose_one;"),
+            );
+            f.file(
+                "xtask",
+                "src/lib.rs",
+                Some("mod owner; mod deps; pub use ironafs_config::fixture_purpose_one as h;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c21",
+        rule: Some("F2"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "tests/it/helper.rs",
+                Some("pub(crate) use super::purpose::Hasher;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c21/absolute",
+        rule: Some("F2"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "tests/it/helper.rs",
+                Some("pub use ironafs_crypto::fixture_purpose_one::Hasher;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c22",
+        rule: Some("X2"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("/// fixture_purpose_one\nfn f() {}"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c22a",
+        rule: Some("X2"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                ALGORITHM_SOURCE,
+                Some("#[path = \"../child.rs\"] mod child; pub(crate) fn digest() {}"),
+            );
+            f.file(
+                CRYPTO,
+                "child.rs",
+                Some("/// fixture_algorithm\nstruct Child;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c23",
+        rule: Some("X1"),
+        plant: |f| f.file(OTHER, "src/lib.rs", Some("#![doc = concat!(\"text\")]")),
+    },
+    PurposePlant {
+        case: "c24",
+        rule: Some("N4"),
+        plant: |f| {
+            f.file(
+                "xtask",
+                "src/deps/purpose.rs",
+                Some("const PURPOSES: &str = \"fixture_purpose_one\"; // fixture_purpose_one"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c25",
+        rule: Some("N1"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/lib.rs",
+                Some(&format!("{LIBRARY}pub mod fixture_purpose_two;")),
+            );
+            f.file(
+                CRYPTO,
+                "src/fixture_purpose_two.rs",
+                Some("pub fn digest() {}"),
+            );
+            f.file(
+                CRYPTO,
+                "tests/it/helper.rs",
+                Some("use ironafs_crypto::{fixture_purpose_one, fixture_purpose_two};"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c26",
+        rule: Some("N1"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "tests/fixtures/note.txt",
+                Some("fixture_purpose_one"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c30",
+        rule: Some("E2"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("#[path = \"../../ironafs-crypto/src/fixture_algorithm.rs\"] mod outside;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c31",
+        rule: Some("N5"),
+        plant: |f| {
+            purpose_fuzz(
+                f,
+                FIXTURE_FUZZ,
+                "#[path = \"../../crates/ironafs-crypto/src/fixture_algorithm.rs\"] mod outside;",
+            );
+        },
+    },
+    PurposePlant {
+        case: "c32",
+        rule: Some("E3"),
+        plant: |f| f.file(OTHER, "src/lib.rs", Some("include!(\"fixture.rs\");")),
+    },
+    PurposePlant {
+        case: "c33",
+        rule: Some("E2"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("#[path = \"../src\"] mod inline { mod missing; }"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c34",
+        rule: Some("E2"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("#[path = \"../../ironafs-crypto/src\"] mod directory;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c35",
+        rule: Some("N2"),
+        plant: |f| {
+            purpose_fuzz(
+                f,
+                &FIXTURE_FUZZ.replace("fixture_digest", "different"),
+                "#[path = \"../../crates/ironafs-crypto/tests/it/main.rs\"] mod it; fn main() {}",
+            );
+        },
+    },
+    PurposePlant {
+        case: "c36",
+        rule: Some("E4"),
+        plant: |f| f.file(OTHER, "src/lib.rs", Some("macro_fixture!(include_str);")),
+    },
+    PurposePlant {
+        case: "c37",
+        rule: Some("N5"),
+        plant: |f| {
+            purpose_fuzz(
+                f,
+                FIXTURE_FUZZ,
+                "#[cfg_attr(all(), cfg_attr(all(), path = \"../../crates/ironafs-crypto/src/fixture_algorithm.rs\"))] mod outside;",
+            );
+        },
+    },
+    PurposePlant {
+        case: "c37/single",
+        rule: Some("N5"),
+        plant: |f| {
+            purpose_fuzz(
+                f,
+                FIXTURE_FUZZ,
+                "#[cfg_attr(all(), path = \"../../crates/ironafs-crypto/src/fixture_algorithm.rs\")] mod outside;",
+            );
+        },
+    },
+    PurposePlant {
+        case: "c38",
+        rule: Some("E2"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("fn f() { #[path = \"fixture.rs\"] mod outside; }"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c39",
+        rule: Some("E4"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("macro_rules! m { () => { mod fixture; } }"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c40",
+        rule: Some("E6"),
+        plant: |_| {},
+    },
+    PurposePlant {
+        case: "c40/module-link",
+        rule: Some("E6"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("#[path = \"../symbolic\"] mod linked;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c40/data-link",
+        rule: Some("E6"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("const DATA: &str = include_str!(\"../symbolic\");"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c40/spelling",
+        rule: Some("E6"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("#[path = \"fixture.rs\"] mod linked;"),
+            );
+            f.file(OTHER, "src/Fixture.rs", Some(""));
+        },
+    },
+    PurposePlant {
+        case: "c41",
+        rule: Some("E5"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("const OUT: &str = include_str!(\"../../../../out.txt\");"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c41/data-word",
+        rule: Some("E5"),
+        plant: |f| {
+            f.root_file("data.txt", "fixture_purpose_one");
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("const DATA: &str = include_str!(\"../../../data.txt\");"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c41/in-attribute",
+        rule: Some("E5"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("#![doc = include_str!(\"lib.rs\")]"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c42",
+        rule: Some("E8"),
+        plant: |f| purpose_fuzz(f, FIXTURE_FUZZ, "#![feature(test)]"),
+    },
+    PurposePlant {
+        case: "c43",
+        rule: Some("E9"),
+        plant: |f| f.file(OTHER, "src/lib.rs", Some("const S: &str = \"unterminated;")),
+    },
+    PurposePlant {
+        case: "c44",
+        rule: Some("X3"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("/// > - #[path = \"fixture.rs\"]\nfn f() {}"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c44/text-file",
+        rule: Some("X3"),
+        plant: |f| {
+            f.file(
+                OTHER,
+                "src/lib.rs",
+                Some("#[path = \"fixture.txt\"] mod fixture;"),
+            );
+            f.file(
+                OTHER,
+                "src/fixture.txt",
+                Some("/// > - #[path = \"fixture.rs\"]\nfn f() {}"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c45",
+        rule: Some("E1"),
+        plant: |f| f.file(OTHER, "src/lib.rs", Some("mod missing;")),
+    },
+    PurposePlant {
+        case: "c45/ambiguous",
+        rule: Some("E1"),
+        plant: |f| {
+            f.file(OTHER, "src/lib.rs", Some("mod ambiguous;"));
+            f.file(OTHER, "src/ambiguous.rs", Some(""));
+            f.file(OTHER, "src/ambiguous/mod.rs", Some(""));
+        },
+    },
+    PurposePlant {
+        case: "c50",
+        rule: Some("N2"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "tests/other.rs",
+                Some("#[path = \"it/helper.rs\"] mod helper;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c51",
+        rule: Some("N2"),
+        plant: |f| {
+            f.manifest_tail(CRYPTO, "[[test]]\nname = \"it\"\npath = \"tests/it/main.rs\"\n[[test]]\nname = \"it2\"\npath = \"tests/it/main.rs\"\n");
+        },
+    },
+    PurposePlant {
+        case: "c51/outside",
+        rule: Some("B1"),
+        plant: |f| {
+            purpose_fuzz(
+                f,
+                &FIXTURE_FUZZ.replace("src/main.rs", "../crates/ironafs-config/src/lib.rs"),
+                "",
+            );
+        },
+    },
+    PurposePlant {
+        case: "c51/example",
+        rule: Some("N2"),
+        plant: |f| {
+            f.manifest_tail(
+                CRYPTO,
+                "[[example]]\nname = \"fixture\"\npath = \"tests/it/main.rs\"\n",
+            );
+        },
+    },
+    PurposePlant {
+        case: "c51/bench",
+        rule: Some("N2"),
+        plant: |f| {
+            f.manifest_tail(
+                CRYPTO,
+                "[[bench]]\nname = \"fixture\"\npath = \"tests/it/main.rs\"\n",
+            );
+        },
+    },
+    PurposePlant {
+        case: "c51/build",
+        rule: Some("N2"),
+        plant: |f| f.package_line(CRYPTO, "build = \"tests/it/main.rs\""),
+    },
+    PurposePlant {
+        case: "c51/autodiscovered",
+        rule: Some("N2"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "examples/x.rs",
+                Some("#[path = \"../tests/it/helper.rs\"] mod helper;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c51/library",
+        rule: Some("B1"),
+        plant: |f| f.manifest_tail(OTHER, "[lib]\npath = \"../ironafs-crypto/src/lib.rs\"\n"),
+    },
+    PurposePlant {
+        case: "c52",
+        rule: Some("N2"),
+        plant: |f| {
+            purpose_fuzz(
+                f,
+                &FIXTURE_FUZZ.replace("fixture_digest", "fixture_digest_copy"),
+                "#[path = \"../../crates/ironafs-crypto/tests/it/helper.rs\"] mod helper;",
+            );
+        },
+    },
+    PurposePlant {
+        case: "c52/member",
+        rule: Some("N2"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/bin/fixture_digest.rs",
+                Some("#[path = \"../../tests/it/helper.rs\"] mod helper;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c52/relocated",
+        rule: Some("N2"),
+        plant: |f| {
+            f.root_file(
+                "fuzz/Cargo.toml",
+                &FIXTURE_FUZZ.replace("main.rs", "moved.rs"),
+            );
+            f.root_file(
+                "fuzz/src/moved.rs",
+                "#[path = \"../../crates/ironafs-crypto/tests/it/helper.rs\"] mod helper;",
+            );
+        },
+    },
+    PurposePlant {
+        case: "c53",
+        rule: Some("N3"),
+        plant: |f| {
+            f.file(
+                "xtask",
+                "src/lib.rs",
+                Some("mod owner; mod deps; #[path = \"owner.rs\"] mod again;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c53/target",
+        rule: Some("N3"),
+        plant: |f| {
+            f.file(
+                "xtask",
+                "tests/extra.rs",
+                Some("#[path = \"../src/owner.rs\"] mod owner;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c54",
+        rule: Some("N5"),
+        plant: |f| {
+            f.file(CRYPTO, "src/lib.rs", Some("mod fixture_algorithm; pub mod fixture_purpose_one; #[path = \"fixture_algorithm.rs\"] mod again;"));
+        },
+    },
+    PurposePlant {
+        case: "c54/purpose",
+        rule: Some("N5"),
+        plant: |f| {
+            f.file(CRYPTO, "src/lib.rs", Some("mod fixture_algorithm; pub mod fixture_purpose_one; #[path = \"fixture_purpose_one.rs\"] mod again;"));
+        },
+    },
+    PurposePlant {
+        case: "c54/ambiguous",
+        rule: Some("E1"),
+        plant: |f| f.file(CRYPTO, "src/fixture_algorithm/mod.rs", Some("")),
+    },
+    PurposePlant {
+        case: "c54/library-child",
+        rule: Some("N5"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                ALGORITHM_SOURCE,
+                Some("#[path = \"child.rs\"] mod child;"),
+            );
+            f.file(CRYPTO, "src/child.rs", Some(""));
+            f.file(
+                CRYPTO,
+                "tests/extra.rs",
+                Some("#[path = \"../src/child.rs\"] mod child;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c54/package-child",
+        rule: Some("N5"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                ALGORITHM_SOURCE,
+                Some("#[path = \"../child.rs\"] mod child;"),
+            );
+            f.file(CRYPTO, "child.rs", Some(""));
+            f.file(
+                CRYPTO,
+                "tests/extra.rs",
+                Some("#[path = \"../child.rs\"] mod child;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c55",
+        rule: Some("B3"),
+        plant: |f| f.file(OTHER, "tests/fixtures/Cargo.toml", Some("")),
+    },
+    PurposePlant {
+        case: "c55/tracked",
+        rule: Some("B3"),
+        plant: |f| f.root_file("tools/x/Cargo.toml", ""),
+    },
+    PurposePlant {
+        case: "c55/non-member",
+        rule: Some("B2"),
+        plant: |f| {
+            f.add_outside_crate("local-helper", &[]);
+            f.depend(OTHER, "local-helper");
+        },
+    },
+    PurposePlant {
+        case: "c55/path-dependency",
+        rule: Some("B2"),
+        plant: |f| {
+            f.root_file(
+                "fuzz/extra/Cargo.toml",
+                "[package]\nname = \"extra\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+            );
+            f.root_file("fuzz/extra/src/lib.rs", "");
+            purpose_fuzz(
+                f,
+                &format!("{FIXTURE_FUZZ}\n[dependencies]\nextra = {{ path = \"extra\" }}"),
+                "fn main() {}",
+            );
+        },
+    },
+    PurposePlant {
+        case: "c56",
+        rule: Some("B4"),
+        plant: |f| f.manifest_tail(OTHER, "[lib]\nproc-macro = true\n"),
+    },
+    PurposePlant {
+        case: "c56/fuzz",
+        rule: Some("B4"),
+        plant: |f| {
+            purpose_fuzz(
+                f,
+                &format!("{FIXTURE_FUZZ}\n[lib]\nproc-macro = true\n"),
+                "fn main() {}",
+            );
+            f.root_file("fuzz/src/lib.rs", "");
+        },
+    },
+    PurposePlant {
+        case: "c56/non-member",
+        rule: Some("B4"),
+        plant: |f| {
+            f.add_outside_crate("local-proc", &[]);
+            f.manifest_tail("local-proc", "[lib]\nproc-macro = true\n");
+            f.depend(OTHER, "local-proc");
+        },
+    },
+    PurposePlant {
+        case: "c57",
+        rule: Some("B6"),
+        plant: |f| f.file(OTHER, "build.rs", Some("use std::{fs, env}; fn main() {}")),
+    },
+    PurposePlant {
+        case: "c57/build-dependency",
+        rule: Some("B6"),
+        plant: |f| {
+            f.file("xtask", "build.rs", Some("fn main() {}"));
+            f.manifest_tail(
+                "xtask",
+                "[build-dependencies]\nironafs-crypto = { path = \"../ironafs-crypto\" }\n",
+            );
+        },
+    },
+    PurposePlant {
+        case: "c57/control",
+        rule: None,
+        plant: |f| {
+            f.file("xtask", "build.rs", Some("use std::ffi::OsString; use std::process::ExitCode; fn main() -> ExitCode { let name: Option<OsString> = std::env::var_os(\"TARGET\"); ExitCode::SUCCESS }"));
+        },
+    },
+    PurposePlant {
+        case: "c60",
+        rule: Some("G3"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                PURPOSE_SOURCE,
+                Some("pub type Forward = crate::fixture_algorithm::State;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c61",
+        rule: Some("G3"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                PURPOSE_SOURCE,
+                Some("pub struct Hasher { pub state: crate::fixture_algorithm::State }"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c62",
+        rule: Some("G6"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                PURPOSE_SOURCE,
+                Some("fn f() { fixture!(crate::fixture_algorithm::digest()); }"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c63",
+        rule: Some("G7"),
+        plant: |f| f.file("xtask", "src/owner.rs", Some("mod child {}")),
+    },
+    PurposePlant {
+        case: "c64",
+        rule: Some("G4"),
+        plant: |f| {
+            f.file("xtask", "src/owner.rs", Some("struct Gate; fn f() { impl Gate { fn make() { ironafs_crypto::fixture_purpose_one::digest(); } } }"));
+        },
+    },
+    PurposePlant {
+        case: "c65",
+        rule: Some("G3"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                PURPOSE_SOURCE,
+                Some("fn f() -> [u8; { crate::fixture_algorithm::LEN }] { [0; 0] }"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c66",
+        rule: Some("G8"),
+        plant: |f| f.file(CRYPTO, PURPOSE_SOURCE, Some("impl SomeTrait for String {}")),
+    },
+    PurposePlant {
+        case: "c67",
+        rule: Some("G9"),
+        plant: |f| f.file(CRYPTO, PURPOSE_SOURCE, Some("trait Gate { fn f() {} }")),
+    },
+    PurposePlant {
+        case: "c68",
+        rule: Some("G1"),
+        plant: |f| f.file(CRYPTO, PURPOSE_SOURCE, Some("item_macro!();")),
+    },
+    PurposePlant {
+        case: "c69",
+        rule: Some("G5"),
+        plant: |f| f.file(CRYPTO, PURPOSE_SOURCE, Some("pub(crate) use core::fmt;")),
+    },
+    PurposePlant {
+        case: "c70",
+        rule: Some("K2"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/lib.rs",
+                Some("pub mod fixture_algorithm; pub mod fixture_purpose_one;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c70/algorithm-child",
+        rule: Some("K2"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/lib.rs",
+                Some(&format!(
+                    "{LIBRARY} #[path = \"../extra.rs\"] pub mod extra;"
+                )),
+            );
+            f.file(
+                CRYPTO,
+                "extra.rs",
+                Some("pub use crate::fixture_algorithm;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c70/reexport-absolute",
+        rule: Some("K2"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/lib.rs",
+                Some(&format!(
+                    "{LIBRARY}pub use crate::fixture_algorithm::digest;"
+                )),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c70/reexport-relative",
+        rule: Some("K2"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/lib.rs",
+                Some(&format!("{LIBRARY}pub use fixture_algorithm::digest;")),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c70/type-alias",
+        rule: Some("K2"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/lib.rs",
+                Some(&format!(
+                    "{LIBRARY} pub type Exposed = fixture_algorithm::State;"
+                )),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c70/crate-docs",
+        rule: Some("K1"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/lib.rs",
+                Some(&format!("//! fixture_purpose_one\n{LIBRARY}")),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c70/duplicate-word",
+        rule: Some("K1"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/lib.rs",
+                Some(&format!("{LIBRARY}// fixture_purpose_one\n")),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c70/algorithm-attribute",
+        rule: Some("K2"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/lib.rs",
+                Some(&format!("#[cfg(test)] {LIBRARY}")),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c70/purpose-attribute",
+        rule: Some("K1"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/lib.rs",
+                Some("mod fixture_algorithm; #[cfg(test)] pub mod fixture_purpose_one;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c70/purpose-child",
+        rule: Some("K1"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/lib.rs",
+                Some(&format!(
+                    "{LIBRARY} #[path = \"../extra.rs\"] pub mod extra;"
+                )),
+            );
+            f.file(
+                CRYPTO,
+                "extra.rs",
+                Some("pub use crate::fixture_purpose_one;"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c71",
+        rule: Some("K3"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/lib.rs",
+                Some(&format!(
+                    "{LIBRARY} pub mod forward {{ pub use crate::*; }}"
+                )),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c71/child",
+        rule: Some("K3"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/lib.rs",
+                Some(&format!(
+                    "{LIBRARY} #[path = \"../forward.rs\"] mod forward;"
+                )),
+            );
+            f.file(CRYPTO, "forward.rs", Some("pub use crate as root;"));
+        },
+    },
+    PurposePlant {
+        case: "c72",
+        rule: Some("K2"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/lib.rs",
+                Some(&format!(
+                    "{LIBRARY} #[path = \"../extra.rs\"] pub mod extra;"
+                )),
+            );
+            f.file(
+                CRYPTO,
+                "extra.rs",
+                Some("pub fn f() { crate::fixture_algorithm::digest(); }"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c72/sibling",
+        rule: Some("K2"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                "src/lib.rs",
+                Some(&format!("{LIBRARY} mod random;")),
+            );
+            f.file(
+                CRYPTO,
+                "src/random.rs",
+                Some("fn f() { crate::fixture_algorithm::digest(); }"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c73",
+        rule: Some("G8"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                ALGORITHM_SOURCE,
+                Some("#[path = \"../child.rs\"] mod child; pub(crate) fn digest() {}"),
+            );
+            f.file(
+                CRYPTO,
+                "child.rs",
+                Some("impl crate::EntropySource for [u8] {}"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c73/library-child",
+        rule: Some("G8"),
+        plant: |f| {
+            f.file(
+                CRYPTO,
+                ALGORITHM_SOURCE,
+                Some("#[path = \"child.rs\"] mod child;"),
+            );
+            f.file(
+                CRYPTO,
+                "src/child.rs",
+                Some("impl crate::EntropySource for [u8] {}"),
+            );
+        },
+    },
+    PurposePlant {
+        case: "c80",
+        rule: Some("Z1"),
+        plant: |f| {
+            f.file(CRYPTO, "src/lib.rs", Some("pub mod fixture_purpose_one;"));
+            f.file(CRYPTO, ALGORITHM_SOURCE, None);
+        },
+    },
+];
+
+fn purpose_fuzz(fixture: &mut Fixture, manifest: &str, code: &str) {
+    fixture.root_file("fuzz/Cargo.toml", manifest);
+    fixture.root_file("fuzz/src/main.rs", code);
+}
+
+fn run_purpose_fixtures(dir: &Path, output: &mut dyn Write) -> Result<(), Error> {
+    for (index, plant) in PURPOSE_PLANTS.iter().enumerate() {
+        let mut fixture = purpose_fixture();
+        (plant.plant)(&mut fixture);
+        if plant.case != "c17" {
+            fixture.depend(OTHER, CRYPTO);
+        }
+        let home = dir.join(format!("purpose-{index}"));
+        let manifest = fixture.write(&home)?;
+        let root = manifest
+            .parent()
+            .ok_or(Error::UnexpectedOutput("fixture manifest path"))?;
+        let workspace =
+            crate::metadata::load_in(Some(&manifest), &fixture.config(&home), |command| {
+                command.env("CARGO_TARGET_DIR", root.join("target"));
+            })?;
+        fixture::git(&workspace.root, &["init", "-q"])?;
+        if plant.case == "c55/tracked" {
+            fixture::git(&workspace.root, &["add", "--", "tools/x/Cargo.toml"])?;
+        }
+        if matches!(plant.case, "c40" | "c40/module-link" | "c40/data-link") {
+            let link = workspace.root.join("crates/ironafs-config/symbolic");
+            fixture_symlink(&workspace.root.join("Cargo.toml"), &link)?;
+        }
+        let table = if plant.case == "c25" {
+            &TWO_PURPOSES
+        } else {
+            &FIXTURE_TABLE
+        };
+        let findings = if plant.case == "c80" {
+            super::purpose::check_table(&workspace, table, true)?
+        } else {
+            super::purpose::check(&workspace, table)?
+        };
+        let expected = if plant.case == "c40/spelling"
+            && !workspace
+                .root
+                .join("crates/ironafs-config/src/fixture.rs")
+                .exists()
+        {
+            Some("E2")
+        } else {
+            plant.rule
+        };
+        if let Some(rule) = expected {
+            if let Some(found) = findings.iter().find(|finding| {
+                finding.rule == rule
+                    && (!matches!(plant.case, "c40/module-link" | "c40/data-link")
+                        || finding.file.ends_with("src/lib.rs"))
+            }) {
+                report(output, format!("caught: {}: {found}", plant.case))?;
+                continue;
+            }
+        } else if findings.is_empty() {
+            report(output, format!("passed: {}", plant.case))?;
+            continue;
+        }
+        return Err(Error::self_test_findings(CHECK, plant.case, &findings));
+    }
+    Ok(())
+}
+
+fn fixture_symlink(source: &Path, link: &Path) -> Result<(), Error> {
+    #[cfg(unix)]
+    let result = std::os::unix::fs::symlink(source, link);
+    #[cfg(windows)]
+    let result = std::os::windows::fs::symlink_file(source, link);
+    result.map_err(Error::path_io("plant purpose fixture symbolic link", link))
+}
 
 /// The third-party lists the fixtures replace. These admit the bindings
 /// the clean fixture uses and the relay with an inactive dependency used
@@ -298,6 +1593,43 @@ struct Case {
 }
 
 const CASES: &[Case] = &[
+    Case {
+        name: "ironafs-crypto on a second workspace crate",
+        plant: |fixture| fixture.depend("ironafs-crypto", "ironafs-xdr"),
+        expect: &[|found| {
+            is_edge(
+                found,
+                "ironafs-crypto",
+                "ironafs-xdr",
+                Rule::CryptoBeyondTime,
+            )
+        }],
+    },
+    Case {
+        name: "ironafs-crypto on a third-party crate",
+        plant: |fixture| {
+            fixture.add_third_party("outside-crypto-fixture", &[]);
+            fixture.depend("ironafs-crypto", "outside-crypto-fixture");
+        },
+        expect: &[|found| is_third_party(found, "ironafs-crypto", "outside-crypto-fixture")],
+    },
+    Case {
+        name: "ironafs-crypto on a workspace build dependency beyond ironafs-time",
+        plant: |fixture| {
+            fixture.manifest_tail(
+                "ironafs-crypto",
+                "[build-dependencies]\nironafs-xdr = { path = \"../ironafs-xdr\" }\n",
+            );
+        },
+        expect: &[|found| {
+            is_edge(
+                found,
+                "ironafs-crypto",
+                "ironafs-xdr",
+                Rule::CryptoBeyondTime,
+            )
+        }],
+    },
     Case {
         name: "an unclassified workspace crate",
         plant: |fixture| fixture.add_crate("ironafs-new", &[]),
@@ -1931,6 +3263,12 @@ struct Control {
 
 const CONTROLS: &[Control] = &[
     Control {
+        name: "ironafs-crypto on a development dependency",
+        plant: |fixture| {
+            fixture.manifest_tail("ironafs-crypto", "[dev-dependencies]\nironafs-test-support = { path = \"../ironafs-test-support\" }\n");
+        },
+    },
+    Control {
         name: "ironafs-test-support reaching ironafs-disk through a binary it depends on",
         plant: |fixture| {
             fixture.depend("ironafsd", "ironafs-disk");
@@ -2021,6 +3359,7 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
 
     run_own_fixtures(dir, output)?;
     let xdr_cases = run_xdr_fixtures(dir, output)?;
+    run_purpose_fixtures(dir, output)?;
 
     // A third-party crate declares ironafs-net, behind a feature no one turns
     // on, in a workspace with no member of that name.
@@ -2033,7 +3372,12 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     );
     let case = "a declaration of ironafs-net with no such member";
     let workspace = no_member.load(&dir.join("no-member"), CHECK, case)?;
-    let (found, _) = check(&workspace, &fixture_third_party(), &[])?;
+    let (found, _) = check(
+        &workspace,
+        &fixture_third_party(),
+        &[],
+        &super::purpose::Purposes::NONE,
+    )?;
     let as_planted = matches!(found.as_slice(), [Violation::NoMemberForName { from, name }]
         if from == "helper" && name == "ironafs-net");
     if !as_planted {
@@ -2046,7 +3390,12 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
     absent.add_crate("ironafs-time", &[]);
     absent.add_crate("xtask", &["ironafs-time"]);
     let workspace = absent.load(&dir.join("absent"), CHECK, "the three crates absent")?;
-    let (found, _) = check(&workspace, &fixture_third_party(), &[])?;
+    let (found, _) = check(
+        &workspace,
+        &fixture_third_party(),
+        &[],
+        &super::purpose::Purposes::NONE,
+    )?;
     if !found.is_empty() {
         return Err(Error::self_test_findings(
             CHECK,
@@ -2062,7 +3411,7 @@ fn run_in(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         members: Vec::new(),
         packages: Vec::new(),
     };
-    let (found, _) = check_production(&empty)?;
+    let (found, _) = check_production(&empty, &super::purpose::Purposes::NONE)?;
     if found != [Violation::EmptyWorkspace] {
         return Err(Error::self_test_findings(
             CHECK,
@@ -2115,7 +3464,12 @@ fn run_named(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
                 )],
             ));
         };
-        let (found, _) = check(&workspace, &fixture_third_party(), &[])?;
+        let (found, _) = check(
+            &workspace,
+            &fixture_third_party(),
+            &[],
+            &super::purpose::Purposes::NONE,
+        )?;
         let exact = found.iter().all(
             |violation| !matches!(violation, Violation::Namesake { id: found, .. } if found != id),
         );
@@ -2166,7 +3520,12 @@ fn run_inactive(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
                 )],
             ));
         }
-        let (found, _) = check(&workspace, &fixture_third_party(), &[])?;
+        let (found, _) = check(
+            &workspace,
+            &fixture_third_party(),
+            &[],
+            &super::purpose::Purposes::NONE,
+        )?;
         match found.first() {
             Some(first) if as_planted(&inactive.case, &found) => {
                 report(output, format!("caught: {name}: {first}"))?;
@@ -2200,7 +3559,7 @@ fn run_own_fixtures(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         "\n[dev-dependencies]\nironafs-time = { path = \"../ironafs-time\" }\n",
     );
     let workspace = tables.load(&dir.join("tables"), CHECK, "dependency tables")?;
-    let (found, _) = check_production(&workspace)?;
+    let (found, _) = check_production(&workspace, &super::purpose::Purposes::NONE)?;
     let case = "ironafs-os with a dependency table";
     let [
         violation @ Violation::DependencyTable {
@@ -2234,7 +3593,7 @@ fn run_own_fixtures(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         "\n[\"dev-depend\\u0065ncies\"]\nironafs-time = { path = \"../ironafs-time\" }\n",
     );
     let workspace = escaped.load(&dir.join("escaped"), CHECK, "an escaped dependency key")?;
-    let (found, _) = check_production(&workspace)?;
+    let (found, _) = check_production(&workspace, &super::purpose::Purposes::NONE)?;
     let as_planted = matches!(found.as_slice(), [Violation::DependencyTable { name, line, .. }]
         if name == "ironafs-os" && line == "declares the dev ironafs-time");
     if !as_planted {
@@ -2268,7 +3627,12 @@ fn run_own_fixtures(dir: &Path, output: &mut impl Write) -> Result<(), Error> {
         CHECK,
         "ironafs-disk outside the workspace",
     )?;
-    let (found, _) = check(&workspace, &fixture_third_party(), &[])?;
+    let (found, _) = check(
+        &workspace,
+        &fixture_third_party(),
+        &[],
+        &super::purpose::Purposes::NONE,
+    )?;
     // It is a local crate outside the workspace, a namesake, and what xtask
     // declares has no member of that name: each rule reports it.
     let as_planted = matches!(found.as_slice(), [
@@ -2312,7 +3676,7 @@ fn run_xdr_fixtures(dir: &Path, output: &mut dyn Write) -> Result<usize, Error> 
     );
     let case = "XDR with only a development dependency";
     let workspace = clean.load(&dir.join("xdr-clean"), CHECK, case)?;
-    let (found, _) = check_production(&workspace)?;
+    let (found, _) = check_production(&workspace, &super::purpose::Purposes::NONE)?;
     if !found.is_empty() {
         return Err(Error::self_test_findings(CHECK, case, &found));
     }
@@ -2353,7 +3717,7 @@ fn run_xdr_fixtures(dir: &Path, output: &mut dyn Write) -> Result<usize, Error> 
             fixture.dependency_line(XDR, declaration);
         }
         let workspace = fixture.load(&dir.join(case), CHECK, case)?;
-        let (found, _) = check_production(&workspace)?;
+        let (found, _) = check_production(&workspace, &super::purpose::Purposes::NONE)?;
         let [
             violation @ Violation::DependencyTable {
                 name,
@@ -2397,5 +3761,10 @@ fn check_fixture(
     case: &'static str,
 ) -> Result<(Vec<Violation>, Vec<PathBuf>), Error> {
     let workspace = fixture.load(dir, CHECK, case)?;
-    check(&workspace, &fixture_third_party(), &[])
+    check(
+        &workspace,
+        &fixture_third_party(),
+        &[],
+        &super::purpose::Purposes::NONE,
+    )
 }

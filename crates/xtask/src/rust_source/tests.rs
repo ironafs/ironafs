@@ -4,12 +4,56 @@
 //! Tests for the Rust token reader and the `std` paths it finds.
 
 use super::{
-    CfgTest, LexError, Token, TokenKind, angle_closing, cfg_test_attribute, closing, core_shadows,
-    ends_arrow, integer_literal, line, opening, punct, std_paths, tokens, tokens_with_strings,
-    use_items, use_paths,
+    CfgTest, DocComment, LexError, Token, TokenKind, angle_closing, cfg_test_attribute, closing,
+    core_shadows, doc_comments, ends_arrow, integer_literal, line, opening, punct, std_paths,
+    tokens, tokens_with_strings, use_items, use_paths,
 };
 
 const SEPARATED_TOKENS: &str = "a\n\n/* one\ntwo */ b\n\n\nc";
+
+#[test]
+fn doc_comments_report_line_and_block_forms_in_source_order() {
+    let source = r##"//! inner
+//// ordinary
+/// outer
+let a = "/// literal";
+let b = r#"/*! literal */"#;
+/* nested /** ordinary */ */
+/**/
+/** outer /* nested */ */
+/*! inner */
+"##;
+    assert_eq!(
+        doc_comments(source).unwrap(),
+        [
+            DocComment::Line {
+                line: 1,
+                start: 0,
+                inner: true,
+                text: " inner".into()
+            },
+            DocComment::Line {
+                line: 3,
+                start: 24,
+                inner: false,
+                text: " outer".into()
+            },
+            DocComment::Block { line: 8 },
+            DocComment::Block { line: 9 },
+        ]
+    );
+}
+
+#[test]
+fn doc_comments_refuse_unterminated_block_comments() {
+    assert_eq!(
+        doc_comments("/// line\n/*! unterminated").unwrap_err(),
+        LexError {
+            line: 2,
+            reason: "unterminated block comment"
+        }
+    );
+}
 
 #[test]
 fn line_keeps_source_locations_after_slicing() {

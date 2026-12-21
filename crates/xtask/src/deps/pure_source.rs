@@ -13,7 +13,7 @@
 //! would hide a path from it: renames and globs of the standard library,
 //! imported or renamed built-in macros, macro path fragments, macros called
 //! and attributes built through a fragment, a `#` that does not open an
-//! attribute, `#[path]`, and the names of the macros that read files,
+//! attribute, the module filename attribute, and the names of the macros that read files,
 //! `global_asm` and the printing macros anywhere. It refuses `unsafe` and
 //! `extern` too, which reach the operating system with no path at all.
 //!
@@ -194,7 +194,7 @@ pub(super) fn is_scanned(kind: Kind) -> bool {
 
 /// Reads the library source of `ironafs-client`, and reports each
 /// forbidden name. A unit-test module is left out only
-/// where its parent declares it as `#[cfg(test)] mod tests;` (coding
+/// where its parent gates the test module with `#[cfg(test)]` (coding
 /// standards rule 15): then it never reaches a shipped build. Returns the
 /// violations and the files read.
 ///
@@ -362,10 +362,10 @@ fn check_file(file: &Path, shown: &Path, violations: &mut Vec<Violation>) -> Res
 /// the scan could see: `unsafe`, `extern` and assembly, hidden clocks, the
 /// standard hash collections and their random state, printing macros,
 /// macro path fragments, macros called and attributes built through a
-/// fragment, a `#` not directly followed by `[` or `![`, `#[path]`, and the
+/// fragment, a `#` without an attribute delimiter, a module filename attribute, and the
 /// names of the macros that read files, `global_asm` and the printing
 /// macros anywhere. A raw identifier such as `r#unsafe` is a name, not the
-/// keyword, but `r#include` still names the macro.
+/// keyword, but a raw prefix on a file macro still names that macro.
 pub(super) fn hidden_names(tokens: &[Token]) -> Vec<(usize, String, &'static str)> {
     let mut found = Vec::new();
     let mut attribute_depth: Option<usize> = None;
