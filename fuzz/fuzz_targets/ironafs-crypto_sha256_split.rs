@@ -3,7 +3,7 @@
 
 #![no_main]
 
-//! Checks that streaming over arbitrary splits gives the one-shot SHA-256 digest.
+//! Checks split and one-shot SHA-256 and HMAC-SHA-256 results.
 
 use libfuzzer_sys::fuzz_target;
 

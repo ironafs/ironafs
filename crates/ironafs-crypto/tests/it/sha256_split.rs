@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Adrian Ana <adrian@adrianana.com>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use ironafs_crypto::opaque_reference_hmac::{Computation, compute};
 use ironafs_test_support::{Property, Source};
 
-use super::sha256_split_invariants::{Split, check_input};
+use super::sha256_split_invariants::{Split, check_input, synthetic_key};
 
 const MULTIPLE_PARTS: &str = "at least two non-empty parts";
 const BLOCK_BOUNDARY: &str = "a cut on a 64-byte boundary";
@@ -44,11 +45,61 @@ fn generate(source: &mut Source) -> Vec<u8> {
 
 #[test]
 fn streaming_matches_one_shot_for_seeded_splits() {
-    Property::new("SHA-256 streaming matches one-shot across splits")
+    Property::new("SHA-256 and HMAC-SHA-256 streaming match one-shot across splits")
         .cases(512)
         .require_label(MULTIPLE_PARTS, 48)
         .require_label(BLOCK_BOUNDARY, 32)
         .check(generate, |input| {
             let _ = check_input(input);
         });
+}
+
+#[track_caller]
+fn check_received_parts(input: &[u8], expected: &[&[u8]]) {
+    let split = Split::new(input);
+    let key = synthetic_key(input).unwrap();
+    let mut stream = Computation::new(&key).unwrap();
+    let mut received = Vec::new();
+    split
+        .update_parts(|part| {
+            received.push(part);
+            stream.update(part)
+        })
+        .unwrap();
+    assert_eq!(received, expected);
+    assert_eq!(
+        stream.finish().unwrap().as_bytes(),
+        compute(&key, split.message).unwrap().as_bytes()
+    );
+    let _ = check_input(input);
+}
+
+#[test]
+fn empty_message_delivers_every_empty_part() {
+    check_received_parts(&[], &[&[]]);
+    check_received_parts(&[2, 0, 0, 0, 0], &[&[], &[], &[]]);
+}
+
+#[test]
+fn boundary_cuts_deliver_every_part_in_order() {
+    let message: Vec<_> = (0_u8..67).collect();
+    let cuts = [67_u16, 64, 55, 0, 56, 63, 65, 64, 67];
+    let mut input = vec![u8::try_from(cuts.len()).unwrap()];
+    input.extend(cuts.into_iter().flat_map(u16::to_le_bytes));
+    input.extend(&message);
+    check_received_parts(
+        &input,
+        &[
+            &[],
+            &message[..55],
+            &message[55..56],
+            &message[56..63],
+            &message[63..64],
+            &[],
+            &message[64..65],
+            &message[65..],
+            &[],
+            &[],
+        ],
+    );
 }

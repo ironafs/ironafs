@@ -10,7 +10,7 @@ crate	ironafs-bans-canary	tooling	Planted calls linted by check-bans; never buil
 crate	ironafs-cache	none	Holds no decoder of input from outside the process: StorePath validates names IronAFS writes in its own state directory.
 crate	ironafs-cli	none	Prints its version and reads no input.
 crate	ironafs-config	decoders
-crate	ironafs-crypto	none	No decoder; its SHA-256 property target has a property row.
+crate	ironafs-crypto	none	No decoder. SHA-256 and HMAC-SHA-256 share a split property.
 crate	ironafs-events	none	Encodes events for log sinks and decodes no input: ServerText::from_wire only counts server bytes and keeps none of them.
 crate	ironafs-fuse	decoders
 crate	ironafs-os	sites
@@ -28,7 +28,7 @@ decoder	ironafs-config	crates/ironafs-config/src/schema/reader.rs	validate_polic
 decoder	ironafs-fuse	crates/ironafs-fuse/src/session.rs	decode	ironafs-fuse_codec
 decoder	ironafs-vfs	crates/ironafs-vfs/src/name/linux.rs	decode	ironafs-vfs_name_linux
 decoder	ironafs-xdr	crates/ironafs-xdr/src/decode.rs	decode_traced	ironafs-xdr_decode
-property	ironafs-crypto	ironafs-crypto_sha256_split	Streaming in any split gives the one-shot SHA-256; input budget 4096 bytes: one count byte, up to 15 two-byte cuts, and a message of several 64-byte blocks.
+property	ironafs-crypto	ironafs-crypto_sha256_split	Streaming SHA-256 and HMAC-SHA-256 match one call for every split. The 4096-byte budget covers a count byte, up to 15 two-byte cuts and a message of several 64-byte blocks.
 site	linux-clock	ironafs-os_clock
 site	linux-random	none	Fills opaque bytes and handles count and status (`linux_random::getrandom`, `random::fill_with`).
 site	unix-nodump	none	Reads back the process's own dump setting (`unix_nodump::dumpable`, `dump::disable_with`).
